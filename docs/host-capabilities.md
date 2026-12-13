@@ -32,6 +32,6 @@
 4. **换版不依赖 idle。** `dsh-agent-loop/src/agent.ts:271–307,314–339,375–420`：一段 running 可连续多个 turn；`turn-stopping` 后仍可追加 step，异常也可能绕过此事件。按 Agent 实例和 turn 在首次 pre-step 的 `next()` 前合并复核并固定快照，先切再失效；内置目录及斜杠监听器都在 next 返回后读。不能用每次 list/get 都重新读磁盘代替。仍在执行的子任务继续持有旧版引用，显式撤权优先于固定版本。该时序需用实际 composition 验证。
 5. **正文与资源一起固定。** `dsh-skill/src/index.ts:65–98,176–224` 只描述和渲染 resourceBase，不复制目录、不冻结文件。按不可变版本提供正文、路径和完整相对资源，验证调用侧可读；更新失败保留仍授权的完整旧版，首次失败不启用。不要把工作树实时路径配给历史正文。
 
-## 集成验证清单（待执行）
+## 集成验证清单（执行范围见[验收报告](release-validation.md)）
 
 从 [原生 Registry 夹具](../tests/provider-registry.test.mjs) 出发，但不能只测无策略的独立 Provider。用 A/B 不同目录、同目录不同会话、关闭组和共享 preset 冷查询，对比 snapshot、原生模型工具、用户文本注入及 Web Remote；交叉猜名、伪 scope、撤权后旧候选均应失败。再检查菜单热缓存与重连、同名原生胜者和命令、仅资源变化、连续两轮无 idle、派生任务跨 Worktree、冷恢复、异常刷新及重叠读取。将实际结果与未覆盖入口分别写入验收记录。
