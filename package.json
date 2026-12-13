@@ -1,0 +1,304 @@
+{
+  "name": "@lmgatex/dsh-mattpocock-skills",
+  "version": "0.24.0-alpha.22",
+  "private": true,
+  "description": "Matt Pocock 技能分发与可选协作管理插件（可复现构建）",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./lib/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./controls": {
+      "types": "./lib/types/controls/index.d.ts",
+      "default": "./lib/controls/index.js"
+    },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./host": {
+      "types": "./lib/types/host.d.ts",
+      "default": "./lib/host.js"
+    },
+    "./client": {
+      "types": "./lib/types/client.d.ts",
+      "default": "./lib/client.js"
+    },
+    "./locale/en.json": "./locale/en.json",
+    "./locale/zh.json": "./locale/zh.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/catalog.js",
+    "lib/provider.js",
+    "lib/types/index.d.ts",
+    "lib/types/catalog.d.ts",
+    "lib/types/provider.d.ts",
+    "lib/controls/index.js",
+    "lib/controls/policy.js",
+    "lib/controls/supervision-audit.js",
+    "lib/controls/supervision-config.js",
+    "lib/controls/supervision-ledger.js",
+    "lib/controls/state.js",
+    "lib/controls/storage.js",
+    "lib/controls/validation.js",
+    "lib/types/controls/index.d.ts",
+    "lib/types/controls/policy.d.ts",
+    "lib/types/controls/supervision-audit.d.ts",
+    "lib/types/controls/supervision-config.d.ts",
+    "lib/types/controls/supervision-ledger.d.ts",
+    "lib/types/controls/state.d.ts",
+    "lib/types/controls/storage.d.ts",
+    "lib/types/controls/validation.d.ts",
+    "lib/controls/refresh-gate.js",
+    "lib/types/controls/refresh-gate.d.ts",
+    "lib/controls/instrument-state.js",
+    "lib/controls/decision-result.js",
+    "lib/types/controls/decision-result.d.ts",
+    "lib/controls/instrument-storage.js",
+    "lib/controls/instruments.js",
+    "lib/controls/versioned-storage.js",
+    "lib/types/controls/instrument-state.d.ts",
+    "lib/types/controls/instrument-storage.d.ts",
+    "lib/types/controls/instruments.d.ts",
+    "lib/types/controls/versioned-storage.d.ts",
+    "lib/host.js",
+    "lib/runtime.js",
+    "lib/silent-replay.js",
+    "lib/types/silent-replay.d.ts",
+    "lib/silent-ptc-sdk.js",
+    "lib/types/silent-ptc-sdk.d.ts",
+    "lib/silent-compaction.js",
+    "lib/types/silent-compaction.d.ts",
+    "lib/model-tools.js",
+    "lib/model-tool-contract.js",
+    "lib/types/model-tool-contract.d.ts",
+    "lib/types/model-tools.d.ts",
+    "lib/controls/model-output.js",
+    "lib/types/controls/model-output.d.ts",
+    "lib/client.js",
+    "lib/types/host.d.ts",
+    "lib/types/runtime.d.ts",
+    "lib/types/client.d.ts",
+    "lib/controls/windows.js",
+    "lib/controls/resources.js",
+    "lib/controls/git-worktrees.js",
+    "lib/controls/consumption.js",
+    "lib/controls/read-wait.js",
+    "lib/controls/remote-contract.js",
+    "lib/controls/recommendation-contract.js",
+    "lib/controls/owner-decision-policy.js",
+    "lib/controls/runtime-state.js",
+    "lib/controls/native-executions.js",
+    "lib/controls/history.js",
+    "lib/controls/worktree-bindings.js",
+    "lib/controls/worktree-observations.js",
+    "lib/types/controls/history.d.ts",
+    "lib/types/controls/worktree-bindings.d.ts",
+    "lib/types/controls/worktree-observations.d.ts",
+    "lib/types/controls/windows.d.ts",
+    "lib/types/controls/resources.d.ts",
+    "lib/types/controls/git-worktrees.d.ts",
+    "lib/types/controls/consumption.d.ts",
+    "lib/types/controls/read-wait.d.ts",
+    "lib/types/controls/remote-contract.d.ts",
+    "lib/types/controls/recommendation-contract.d.ts",
+    "lib/types/controls/owner-decision-policy.d.ts",
+    "lib/types/controls/runtime-state.d.ts",
+    "lib/types/controls/native-executions.d.ts",
+    "cordis.patch.yml",
+    "generated/catalog.json",
+    "vendor/mattpocock-skills/",
+    "PROVENANCE.json",
+    "vendor-files.json",
+    "source-lock.json",
+    "README.md",
+    "README.zh-CN.md",
+    "MIGRATION.md",
+    "CONTROLS.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "locale/en.json",
+    "locale/zh.json",
+    "assets/notification-sounds/CC0-1.0.txt",
+    "assets/notification-sounds/SOURCE.json",
+    "assets/notification-sounds/bubble.mp3",
+    "assets/notification-sounds/modal.mp3",
+    "assets/notification-sounds/popup.mp3",
+    "assets/notification-sounds/toast.mp3"
+  ],
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "skills",
+    "matt-pocock",
+    "subagents"
+  ],
+  "author": "LMGateX",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LMGateX/dsh-mattpocock-skills.git"
+  },
+  "homepage": "https://github.com/LMGateX/dsh-mattpocock-skills#readme",
+  "bugs": {
+    "url": "https://github.com/LMGateX/dsh-mattpocock-skills/issues"
+  },
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "0.3.0-rc.1"
+  },
+  "packageManager": "pnpm@11.8.0",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "entry": "./lib/client.js",
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-session-status",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-api-gateway"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-skill": "0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "3.20.0",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-workspace": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-subagent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-sandbox": "0.3.0-rc.1",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.0",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-brand": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-chunked-list": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-util-time": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-util-values": "0.3.0-rc.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-skill": "0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "3.20.0",
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "yaml": "2.9.0",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-query": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-workspace": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-subagent": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-registry": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-fs": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-subprocess": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-sandbox-policy": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-sandbox": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-api-gateway": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-renderer": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-conversation": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-sidebar-right": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-workspace": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-tool": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-package-manifest": "0.3.0-rc.1",
+    "react": "19.3.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "zod": "4.6.5",
+    "@deepseek-ai/dsh-client-ui-chat": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-util-values": "0.3.0-rc.1",
+    "happy-dom": "20.14.5",
+    "react-dom": "19.3.1",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.0",
+    "@deepseek-ai/dsh-client-ui-session-status": "0.3.0-rc.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-session": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session-store": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-workspace": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-storage-domain": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-subagent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-typert-protocol": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-sandbox": {
+      "optional": true
+    },
+    "@deepseek-ai/cordis-plugin-loader": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-agent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-attachment": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-brand": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-chunked-list": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-util-time": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-util-values": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
+    }
+  }
+}

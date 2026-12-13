@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 1,
+  "package": {
+    "name": "@lmgatex/dsh-mattpocock-skills",
+    "version": "0.7.1",
+    "private": true
+  },
+  "source": {
+    "commit": "b8fe19ef2c9f46c0a5a1b111243accd3bcfc0971",
+    "branch": "release/0.7.1-native-observation",
+    "clean": true
+  },
+  "verificationCommit": "770b0e79e6667eab1f460221d8fe48ada36f2e6d",
+  "artifact": {
+    "name": "lmgatex-dsh-mattpocock-skills-0.7.1.tgz",
+    "bytes": 471954,
+    "sha256": "326a4343794609baae07b36108b2096e4cc8a6633d11d127f4caded44ee1ed70",
+    "members": 180,
+    "fixedFiles": 95,
+    "vendorFiles": 85,
+    "manifestPreserved": true
+  },
+  "tools": {
+    "node": "v24.17.0",
+    "pnpm": "11.8.0",
+    "typescript": "5.9.3",
+    "tar": "GNU tar 1.35"
+  },
+  "validation": {
+    "rootTests": {
+      "total": 977,
+      "passed": 774,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 203
+    },
+    "newNativeExecutions": {
+      "total": 9,
+      "passed": 9,
+      "failed": 0
+    },
+    "newNativeExecutionRuntime": {
+      "total": 8,
+      "passed": 8,
+      "failed": 0
+    },
+    "clientTests": {
+      "total": 39,
+      "passed": 39,
+      "failed": 0,
+      "skipped": 0
+    },
+    "consumptionTests": {
+      "total": 24,
+      "passed": 24,
+      "failed": 0,
+      "skipped": 0
+    },
+    "exactArchiveVerifier": "passed",
+    "prepackVerifier": "passed",
+    "extensionGate": "native execution writes require extensionEnabled; management-off adds/updates nothing and preserves readable rows",
+    "buildModules": 76,
+    "fixedFiles": 95,
+    "vendorFiles": 85,
+    "packedFiles": 180,
+    "vendorBytes": 296048,
+    "vendorRootSha256": "70a9375e80b05d578f0329ff30d97ab7d08fef9c5a6a78a0df5dbfe986e5beb8",
+    "clientBytes": 278167,
+    "clientExternals": [
+      "@deepseek-ai/dsh-client-ui-primitives",
+      "react"
+    ],
+    "modelTools": 8,
+    "conditionalAuditTools": 1,
+    "remoteMethods": 16,
+    "notRun": [
+      "dual-root suite",
+      "no-host-root suite",
+      "isolated headless install/mount",
+      "real-model trial",
+      "graphical-browser/GUI acceptance",
+      "local DSH/Profile install",
+      "npm publish"
+    ],
+    "modelInvoked": false,
+    "installedOnHost": false,
+    "guiTested": false
+  },
+  "boundaries": {
+    "noPush": false,
+    "noTag": false,
+    "noRelease": false,
+    "noNpmPublish": true,
+    "noLocalInstall": true,
+    "noStrongBindingWriterAdded": true,
+    "noNewModelTool": true,
+    "noNewRemoteMethod": true,
+    "noNewStorageDomain": true
+  },
+  "release": {
+    "tag": "v0.7.1",
+    "tagCommit": "770b0e79e6667eab1f460221d8fe48ada36f2e6d",
+    "url": "https://github.com/LMGateX/dsh-mattpocock-skills/releases/tag/v0.7.1",
+    "sourceCommit": "b8fe19ef2c9f46c0a5a1b111243accd3bcfc0971",
+    "verificationCommit": "770b0e79e6667eab1f460221d8fe48ada36f2e6d",
+    "assets": [
+      "lmgatex-dsh-mattpocock-skills-0.7.1.tgz",
+      "lmgatex-dsh-mattpocock-skills-0.7.1.tgz.sha256",
+      "lmgatex-dsh-mattpocock-skills-0.7.1.tgz.size",
+      "lmgatex-dsh-mattpocock-skills-0.7.1.tgz.source-commit",
+      "lmgatex-dsh-mattpocock-skills-0.7.1.tgz.pnpm-version"
+    ]
+  }
+}

@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict'
+import { after, test } from 'node:test'
+
+const hostRoot = process.env.DSH_RECOVERY_HOST_ROOT ?? process.env.DSH_CONTROLS_HOST_ROOT
+if (!hostRoot && process.env.DSH_RECOVERY_NATIVE_REQUIRED === '1') throw new Error('Native input progress requires an explicit DSH host')
+const { React, activation, mount, snapshot, summary, ok, window, closeFixture } = hostRoot ? await import('./fixtures/client-recovery-native.mjs') : {}
+if (closeFixture) after(closeFixture)
+
+function progress(view) {
+  const small = summary(view)
+  return { sessionId: view.sessionId, instance: view.instance, caller: view.caller, policy: small.policy,
+    policyGrants: { revision: view.policyGrants.revision }, scope: { kind: 'coordinator' },
+    records: { summary: { countingScope: 'instance', totalTickets: 4, totalTaskReferences: 2,
+      pendingUserDecisionCount: 1, awaitingImplementationCount: 0 }, workflows: [{ workflowId: 'Fixture flow', lastActivity: 2,
+      referenceCount: 2, ticketCount: 4, axes: [{ axisKey: 'stage', label: '阶段', counting: 'exclusive', unreported: 0,
+        statuses: [{ statusKey: 'progress', label: '进行中', count: 4 }] }] }], needsRecordCheck: false },
+    windows: null, health: [{ scope: 'windows', status: 'unknown', reason: 'fixture-windows-unavailable' }] }
+}
+
+test('a cancelled old scope cannot trap the next reader in loading or release a physical slot early', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner'), calls = []
+  const f = await mount(t, { view, components: [0], summaryMode: 'pending',
+    readInputProgress: (_, signal) => new Promise(resolve => calls.push({ resolve, signal })) })
+  const answer = async key => React.act(async () => f.initial.pendingSummaries.at(-1).resolve(ok({ rows: [{
+    sessionId: view.sessionId, status: 'current', version: key.repeat(64),
+    summary: { ...summary(view), inputDecisionVisible: true, inputProgressScope: key.repeat(64) },
+  }] })))
+  await answer('a')
+  await f.refreshSummary()
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  await answer('b')
+  assert.equal(calls[0].signal.aborted, true)
+  await React.act(async () => { t.mock.timers.tick(10001) })
+  assert.equal(calls.length, 1)
+  assert.match(f.container.textContent, /待你裁决 1.*暂不可用/)
+  assert.equal(f.initial.fullCalls.length, 0)
+  await React.act(async () => calls[0].resolve(ok(progress(view))))
+  assert.equal(calls.length, 2)
+  assert.doesNotMatch(f.container.textContent, /Fixture flow/)
+  await React.act(async () => calls[1].resolve(ok(progress(view))))
+  assert.match(f.container.textContent, /Fixture flow/)
+})
+
+test('same-scope churn keeps one narrow read, coalesces catch-up and retains warm progress until authority changes', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner'), calls = []
+  const f = await mount(t, { view, components: [0], summaryMode: 'pending',
+    readInputProgress: (_, signal) => new Promise(resolve => calls.push({ resolve, signal })) })
+  let seq = 0
+  const push = async (scope, n) => {
+    if (seq) await f.refreshSummary()
+    view.records.summary.pendingUserDecisionCount = n
+    const value = { ...summary(view), inputDecisionVisible: true, inputProgressScope: scope.repeat(64) }
+    const version = String(++seq).padStart(64, '0')
+    await React.act(async () => f.initial.pendingSummaries.at(-1).resolve(ok({ rows: [{ sessionId: view.sessionId, status: 'current', version, summary: value }] })))
+  }
+  await push('a', 0); await push('a', 1); await push('a', 2)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].signal.aborted, false)
+  await React.act(async () => calls[0].resolve(ok(progress(view))))
+  assert.equal(calls.length, 2, 'one trailing read for two changes')
+  assert.match(f.container.textContent, /待你裁决 2.*Fixture flow/)
+  await push('a', 0)
+  assert.match(f.container.textContent, /裁决设置.*Fixture flow/)
+  await push('b', 1)
+  assert.equal(calls[1].signal.aborted, true)
+  assert.doesNotMatch(f.container.textContent, /Fixture flow/)
+  assert.match(f.container.textContent, /待你裁决 1/)
+  await React.act(async () => calls[1].resolve(ok(progress(view))))
+  assert.equal(calls.length, 3)
+  assert.doesNotMatch(f.container.textContent, /Fixture flow/)
+  await React.act(async () => calls[2].resolve(ok(progress(view))))
+  assert.match(f.container.textContent, /Fixture flow/)
+  assert.equal(f.initial.fullCalls.length, 0)
+})
+
+test('failed progress leaves the authorized decision visible without automatically reading history', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  const f = await mount(t, { view, components: [0], summaryMode: 'pending', readInputProgress: async () => { throw new Error('unavailable') } })
+  await React.act(async () => f.initial.pendingSummaries[0].resolve(ok({ rows: [{ sessionId: view.sessionId, status: 'current',
+    version: 'c'.repeat(64), summary: { ...summary(view), inputDecisionVisible: true } }] })))
+  assert.match(f.container.textContent, /待你裁决 1/)
+  assert.equal(f.initial.fullCalls.length, 0)
+  await React.act(async () => f.container.querySelector('[aria-label=查看完整协作摘要]').click())
+  assert.equal(f.initial.fullCalls.length, 1)
+  await f.render(f.initial, 'other-session')
+  assert.doesNotMatch(f.container.textContent, /待你裁决 1/)
+})
+
+test('independent decision count follows authorized summary while progress is blocked across versions', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner'), requests = []
+  const f = await mount(t, { view, components: [0], summaryMode: 'pending',
+    readInputProgress: () => new Promise(resolve => requests.push(resolve)) })
+  const publish = async (n, visible = true, display = true) => {
+    if (f.initial.pendingSummaries.length > 0 && view.records.businessRevision > 1) await f.refreshSummary()
+    view.records.summary.pendingUserDecisionCount = n
+    const value = summary(view)
+    value.inputDecisionVisible = visible
+    value.policy.display = { ...value.policy.display, inputSummary: display }
+    const version = String(view.records.businessRevision++).padStart(64, '0')
+    await React.act(async () => f.initial.pendingSummaries.at(-1).resolve(ok({ rows: [{ sessionId: view.sessionId, status: 'current', version, summary: value }] })))
+  }
+  await publish(0)
+  assert.equal(requests.length, 1)
+  await publish(1)
+  assert.match(f.container.textContent, /待你裁决 1/)
+  await publish(2)
+  assert.match(f.container.textContent, /待你裁决 2/)
+  assert.equal(requests.length, 1, 'no extra physical request')
+  await publish(0)
+  assert.doesNotMatch(f.container.textContent, /待你裁决/)
+  await publish(1, false)
+  assert.doesNotMatch(f.container.textContent, /待你裁决/)
+  await publish(1)
+  await React.act(async () => requests[0](ok(progress(view))))
+  assert.equal(requests.length, 2)
+  const stale = progress(view); stale.records.summary.pendingUserDecisionCount = 0
+  await React.act(async () => requests[1](ok(stale)))
+  assert.match(f.container.textContent, /待你裁决 1/)
+  await publish(1, false, false)
+  assert.doesNotMatch(f.container.textContent, /待你裁决/)
+  assert.equal(f.initial.fullCalls.length, 0)
+})
+
+test('decision-only compact and full projections hide task, Team and legacy controls across mode changes', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  view.policy.decisionOnly = true
+  const narrow = progress(view)
+  narrow.policy.decisionOnly = true; narrow.health = []
+  narrow.ownerDecisionPolicy = { status: 'active', expiresAt: null }
+  narrow.records.workflows = []
+  narrow.records.needsRecordCheck = true
+  const f = await mount(t, { view, components: [0], summaryMode: 'pending', readInputProgress: async () => ok(narrow) })
+  const authorize = async (token, decisionOnly) => {
+    const value = summary(view)
+    if (decisionOnly) value.policy.decisionOnly = true
+    await React.act(async () => f.initial.pendingSummaries.at(-1).resolve(ok({ rows: [{ sessionId: view.sessionId, status: 'current', version: token.repeat(64), summary: value }] })))
+  }
+  const noManagement = () => {
+    assert.doesNotMatch(f.container.textContent, /任务引用|旧票|Fixture flow|待落实|记录核对|团队成员|整票负责人|在跑/)
+    assert.equal(f.container.querySelector('[data-input-entrance="T"], [data-input-entrance="S"], [data-input-entrance="M"], [aria-label="工作流进度"], [aria-label="协作详情导航"]'), null)
+  }
+  await authorize('a', true)
+  assert.match(f.container.textContent, /待你裁决 1.*推荐支持 启用/); noManagement()
+  assert.equal(f.initial.fullCalls.length, 0)
+  await React.act(async () => f.container.querySelector('[data-input-entrance="pending"]').click())
+  assert.match(f.container.textContent, /Native fixture decision/); noManagement()
+  await React.act(async () => f.container.querySelector('[aria-label="关闭详情"]').click())
+  narrow.records.summary.pendingUserDecisionCount = 0; view.records.summary.pendingUserDecisionCount = 0
+  await f.refreshSummary(); await authorize('b', true)
+  assert.match(f.container.textContent, /裁决设置/); noManagement()
+  delete view.policy.decisionOnly; delete narrow.policy.decisionOnly
+  narrow.health = progress(view).health
+  narrow.records.workflows = progress(view).records.workflows
+  await f.refreshSummary(); await authorize('c', false)
+  assert.match(f.container.textContent, /Fixture flow/)
+  assert.ok(f.container.querySelector('[data-input-entrance="T"]'))
+})
+
+test('Team v2 compact and expanded views agree, then return to S without stale delivery details', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  const usage = (used, capacity) => ({ used, capacity, available: capacity - used, overcommitted: false, overage: 0, gap: capacity - used })
+  view.windows = { instance: view.instance, scope: { kind: 'coordinator' }, T: usage(2, 3), S: { ...usage(1, 3), countKnown: true, depth: null }, tickets: [], executions: [] }
+  view.team = { role: 'lead', used: 2, members: [{ ownerId: 'alpha', name: '甲', taskIds: ['task-1', 'task-2'], omittedTasks: 0 }, { ownerId: 'beta', name: '乙', taskIds: ['task-3'], omittedTasks: 0 }], omittedMembers: 0 }
+  const deliveryCounts = { owners: 1, review: 1, waiting: 1, candidates: 0 }
+  view.team.delivery = { ...deliveryCounts, omitted: 0, rows: [
+    { workflowId: 'flow', localTicketId: 'A', generation: 1, taskId: 'task-1', ownerId: 'alpha', activity: 'helper-running', report: { authorSessionId: 'alpha', value: { state: 'waiting', condition: '独立输入', notifier: '乙', resume: '复验' } } },
+    { workflowId: 'flow', localTicketId: 'B', generation: 1, taskId: null, ownerId: null, activity: 'unlinked', report: null },
+  ] }
+  let current = view
+  const f = await mount(t, { view, components: [0, 3], readInputProgress: async () => ok({ ...progress(current), windows: { T: current.windows.T, S: current.windows.S }, health: [],
+    ...(current.team === undefined ? {} : { team: { role: 'lead', used: current.team.used, delivery: deliveryCounts } }) }) })
+  const composer = f.container.querySelector('textarea'); composer.value = '未发送草稿'; composer.focus()
+  const section = () => f.container.querySelector('[aria-label="协作进度摘要"]')
+  const member = () => section().querySelector('[data-input-entrance="M"]')
+  const detail = () => section().querySelector('[aria-label="团队成员详情"]')
+  const count = () => [section().querySelector('[data-input-entrance="T"]').textContent, member().textContent]
+  assert.deepEqual(count(), ['T 2/3', '整票负责人 1 · 待核 1 · 等待 1 · 待集成 0'])
+  assert.equal(section().querySelector('[data-input-entrance="S"]'), null)
+  await React.act(async () => member().click())
+  assert.deepEqual(count(), ['T 2/3', '整票负责人 1 · 待核 1 · 等待 1 · 待集成 0'])
+  assert.match(detail()?.textContent ?? '', /甲：task-1、task-2/)
+  assert.match(detail().textContent, /flow \/ A.*助手在跑.*负责人报告：等待 独立输入/)
+  assert.match(detail().textContent, /flow \/ B.*未关联/)
+  assert.match(detail().querySelector('details > summary').textContent, /S 在跑诊断/)
+  const { team: _, ...ordinary } = view
+  current = f.initial.view = ordinary
+  await f.refresh()
+  assert.equal(detail(), null)
+  assert.equal(member(), null)
+  assert.equal(section().querySelector('[data-input-entrance="S"]')?.textContent, 'S 1/3')
+  assert.doesNotMatch(section().textContent, /甲|task-1|逐票交付状态|待集成/)
+  assert.equal(composer.value, '未发送草稿')
+  assert.strictEqual(composer.ownerDocument.activeElement, composer)
+})
+
+test('native collapsed progress uses only the bounded current projection; explicit open and close control the full read', { skip: !hostRoot }, async t => {
+  const view = snapshot(), calls = []
+  const f = await mount(t, { view, components: [0], fullMode: 'pending', readInputProgress: async (id, signal) => {
+    calls.push({ id, signal }); return ok(progress(view))
+  } })
+  const composer = f.container.querySelector('textarea')
+  composer.value = 'not sent'; composer.focus()
+  const section = () => f.container.querySelector('[aria-label="协作进度摘要"]')
+  assert.match(section()?.textContent ?? '', /Fixture flow/)
+  assert.match(section().textContent, /任务引用 2/)
+  assert.doesNotMatch(section().textContent, /Native fixture decision/)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(f.initial.fullCalls, [], 'folded input never requests complete history')
+  await React.act(async () => section().querySelector('[aria-label="查看待你裁决事项"]').click())
+  assert.equal(f.initial.fullCalls.length, 1, 'user disclosure starts the full observation')
+  await React.act(async () => f.initial.pending[0].resolve(ok(view)))
+  assert.match(f.container.querySelector('[aria-label="待你裁决详情"]')?.textContent ?? '', /Native fixture decision/)
+  await React.act(async () => section().querySelector('[aria-label="关闭详情"]').click())
+  assert.doesNotMatch(section()?.textContent ?? '', /Native fixture decision/)
+  assert.equal(f.initial.fullCalls.length, 1)
+  assert.equal(composer.value, 'not sent')
+  assert.strictEqual(f.container.querySelector('textarea'), composer)
+  assert.strictEqual(composer.ownerDocument.activeElement, composer)
+})
+
+for (const recover of ['retry', 'cancel']) test('native explicit opening can ' + recover + ' after a transient full read failure', { skip: !hostRoot }, async t => {
+  const view = snapshot(), f = await mount(t, { view, components: [0], fullMode: 'pending', readInputProgress: async () => ok(progress(view)) })
+  const section = () => f.container.querySelector('[aria-label="协作进度摘要"]')
+  const detail = () => f.container.querySelector('[aria-label="待你裁决详情"]')
+  const composer = f.container.querySelector('textarea'); composer.value = 'unsent'; composer.focus()
+  await React.act(async () => section().querySelector('[aria-label="查看待你裁决事项"]').click())
+  await React.act(async () => f.initial.pending[0].resolve({ ok: false, error: Object.assign(new Error(
+    'client api: mattpocockControls/readSession failed: transport failure for /api/mattpocockControls/readSession: HTTP 503'), { code: 'gateway/internal' }) }))
+  assert.match(section()?.textContent ?? '', /正在恢复/)
+  assert.equal(detail(), null)
+  assert.doesNotMatch(section().textContent, /Native fixture decision|Fixture flow/)
+  const action = [...section().querySelectorAll('button')].find(button => button.textContent === (recover === 'retry' ? '重试读取详情' : '取消打开详情'))
+  assert.ok(action, 'the explicit pending choice offers an authorized recovery action')
+  if (recover === 'retry') {
+    await React.act(async () => { action.click(); action.click() })
+    assert.equal(f.initial.fullCalls.length, 2, 'double click joins one retry')
+    const next = snapshot(); next.records.decisions[0].value.question = 'Fresh after retry'
+    await React.act(async () => f.initial.pending[1].resolve(ok(next)))
+    assert.match(detail()?.textContent ?? '', /Fresh after retry/)
+  } else {
+    await React.act(async () => action.click())
+    assert.equal(f.initial.fullCalls.length, 1, 'cancellation performs no more full reads')
+    assert.match(section()?.textContent ?? '', /Fixture flow/)
+    assert.equal(detail(), null)
+  }
+  assert.strictEqual(f.container.querySelector('textarea'), composer)
+  assert.equal(composer.value, 'unsent'); assert.strictEqual(window.document.activeElement, composer)
+})
+
+test('input opened from the compact projection survives three verified outages without replaying old detail', { skip: !hostRoot }, async t => {
+  const { createRoot } = await import('react-dom/client')
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 })
+  const current = snapshot(), compactCalls = []
+  const app = await activation(current, { readInputProgress: async id => { compactCalls.push(id); return ok(progress(current)) } })
+  app.summaryMode = 'pending'
+  const box = window.document.createElement('div'); window.document.body.append(box)
+  const root = createRoot(box), seat = app.seats[0], sessionId = current.sessionId
+  t.after(async () => { await React.act(async () => root.unmount()); await app.dispose(); box.remove(); t.mock.timers.reset() })
+  const act = fn => React.act(async () => { fn(); await new Promise(resolve => setImmediate(resolve)) })
+  const advance = at => act(() => { t.mock.timers.setTime(at); t.mock.timers.tick(0) })
+  const answer = row => act(() => app.pendingSummaries.at(-1).resolve(ok({ rows: [row ?? { sessionId, status: 'current',
+    version: app.view.records.businessRevision.toString(16).padStart(64, '0'), summary: summary(app.view) }] })))
+  const section = () => box.querySelector('[aria-label="协作进度摘要"]')
+  const detail = () => box.querySelector('[aria-label="待你裁决详情"]')
+  await act(() => root.render(React.createElement(React.Fragment, null, React.createElement(seat.component, { sessionId, ...seat.inject(sessionId) }), React.createElement('textarea'))))
+  const composer = box.querySelector('textarea'); composer.value = 'draft'; composer.focus()
+  await advance(0); await answer()
+  assert.deepEqual(compactCalls, [sessionId]); assert.equal(app.fullCalls.length, 0)
+  await act(() => section().querySelector('[aria-label="查看待你裁决事项"]').click())
+  assert.match(detail()?.textContent ?? '', /Native fixture decision/)
+  await act(() => detail().querySelector('[data-decision-item] summary').click())
+  await act(() => { detail().scrollTop = 87; detail().dispatchEvent(new window.Event('scroll')) })
+  for (let i = 1; i <= 3; i++) {
+    await advance(i * 10_000 - 5_000); await answer({ sessionId, status: 'unavailable', reason: 'summary-policy-unavailable' })
+    assert.equal(section(), null)
+    const next = structuredClone(app.view)
+    next.records.businessRevision++; next.records.decisions[0].value.question = 'Latest detail ' + i
+    app.view = next
+    await advance(i * 10_000); await answer()
+    assert.match(detail()?.textContent ?? '', new RegExp('Latest detail ' + i))
+    assert.equal(detail().querySelector('[data-decision-item]').open, true)
+    assert.equal(detail().scrollTop, 87)
+    assert.strictEqual(window.document.activeElement, composer)
+    assert.equal(composer.value, 'draft')
+  }
+  assert.deepEqual(compactCalls, [sessionId], 'open details do not add a competing compact poll')
+})
+
+test('unavailable compact progress offers only an explicit full read while the input display is authorized', { skip: !hostRoot }, async t => {
+  const f = await mount(t, { components: [0], readInputProgress: async () => { throw new Error('fixture narrow budget exceeded') } })
+  const full = () => f.container.querySelector('[aria-label="查看完整协作摘要"]')
+  assert.equal(f.initial.fullCalls.length, 0, 'errors never automatically fall back to full history')
+  assert.ok(full(), 'authorized users can still explicitly request full detail')
+  await React.act(async () => full().click())
+  assert.equal(f.initial.fullCalls.length, 1)
+  assert.ok(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
+  const next = structuredClone(f.initial.view); next.caller.principalId = 'new fixture reader'; next.policy.configurationRevision++
+  f.initial.view = next; await f.refreshSummary()
+  assert.equal(f.initial.fullCalls.length, 1, 'an explicit full read never carries over to a different reader')
+  assert.ok(full(), 'the new reader can make their own explicit choice')
+  const off = structuredClone(next); off.policy.display.inputSummary = false; off.policy.configurationRevision++
+  f.initial.view = off; await f.refreshSummary()
+  assert.equal(full(), null, 'OFF exposes no fallback or old reading')
+  assert.equal(f.container.querySelector('[aria-label="协作进度摘要"]'), null)
+})
+
+for (const code of ['gateway/invocation-unavailable', 'gateway/method-unavailable']) test('a client proxy for a missing narrow Host method falls back: ' + code, { skip: !hostRoot }, async t => {
+  let reads = 0
+  const f = await mount(t, { components: [0], readInputProgress: async () => { reads++; return { ok: false,
+    error: { code, message: 'fixture endpoint unavailable' } } } })
+  assert.equal(reads, 1)
+  assert.equal(f.initial.fullCalls.length, 1)
+  assert.ok(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
+})
+
+test('a narrow missing-method reply delivered after its deadline cannot start a full poll', { skip: !hostRoot }, async t => {
+  const pending = Promise.withResolvers()
+  let wall = Date.now()
+  t.mock.method(Date, 'now', () => wall)
+  const f = await mount(t, { components: [0], readInputProgress: () => pending.promise })
+  assert.equal(f.initial.fullCalls.length, 0)
+  wall += 10_100 // The suspended browser has not delivered the timeout callback yet.
+  await React.act(async () => pending.resolve({ ok: false, error: { code: 'gateway/invocation-unavailable', message: 'fixture late' } }))
+  assert.equal(f.initial.fullCalls.length, 0)
+})
+
+test('keyboard focus follows explicit input-detail open and returns to the compact entrance on close', { skip: !hostRoot }, async t => {
+  const view = snapshot()
+  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok(progress(view)) })
+  const entrance = () => f.container.querySelector('[aria-label="查看待你裁决事项"]')
+  const controls = entrance().getAttribute('aria-controls')
+  assert.ok(controls && window.document.getElementById(controls)?.hidden)
+  entrance().focus()
+  await React.act(async () => entrance().click())
+  const region = f.container.querySelector('[aria-label="待你裁决详情"]')
+  assert.equal(region.id, controls)
+  assert.strictEqual(window.document.activeElement, region)
+  const close = region.querySelector('[aria-label="关闭详情"]')
+  close.focus(); await React.act(async () => close.click())
+  assert.strictEqual(window.document.activeElement, entrance())
+  await React.act(async () => entrance().click())
+  const toggle = entrance(); toggle.focus()
+  await React.act(async () => toggle.click())
+  assert.strictEqual(window.document.activeElement, entrance(), 'same-category keyboard toggle returns to its compact entrance')
+})
+
+test('a continuously ready assigned summary fences the prior assignment before the full reply', { skip: !hostRoot }, async t => {
+  const view = snapshot()
+  const scope = { kind: 'assigned', workflowId: 'Fixture flow', ticketIds: ['A'] }
+  view.records.scope = scope; view.records.summary.countingScope = 'assignment'
+  const narrow = progress(view); narrow.scope = scope; narrow.records.summary.countingScope = 'assignment'
+  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok(narrow) })
+  await React.act(async () => f.container.querySelector('[aria-label="查看待你裁决事项"]').click())
+  const detail = () => f.container.querySelector('[aria-label="待你裁决详情"]')
+  assert.match(detail()?.textContent ?? '', /Native fixture decision/)
+  f.initial.mode = 'pending'; f.initial.summaryMode = 'pending'
+  const next = structuredClone(view); next.records.scope.ticketIds = ['B']
+  next.records.decisions[0].value.question = 'Current B body'
+  await f.refreshSummary()
+  await React.act(async () => f.initial.pendingSummaries.at(-1).resolve(ok({ rows: [{ sessionId: view.sessionId,
+    status: 'current', version: 'b'.repeat(64), summary: summary(next) }] })))
+  assert.equal(detail(), null, 'coarse assignment scope is not proof that the old body is still authorized')
+  assert.doesNotMatch(f.container.textContent, /Native fixture decision/)
+  assert.ok(f.initial.pending.length > 0, 'wait for a full read for the new lightweight cut')
+  await React.act(async () => f.initial.pending.at(-1).resolve(ok(next)))
+  assert.equal(detail(), null, 'same caller and coarse scope do not revive a different assignment selection')
+})

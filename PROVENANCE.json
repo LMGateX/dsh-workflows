@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "generator": {
+    "name": "update-source",
+    "package": "@lmgatex/dsh-mattpocock-skills",
+    "version": 1
+  },
+  "sourceLockSha256": "7f568342434375abbd88987bf9eee338e9ca0ddcc6218c000a257ae66f08513f",
+  "sourceDistribution": {
+    "repository": "https://github.com/LMGateX/mattpocock-skills-distribution.git",
+    "tag": "v0.3.1",
+    "tagObject": "9231a060772908bf8d399cc66fe76e867ffbaf22",
+    "commit": "1058f7f3601835b49d55ce3f2f5eac4b3e7266e1",
+    "verifier": {
+      "path": ".distribution/scripts/verify-channels.mjs",
+      "sha256": "f62039d108fdbfd0bf56165dd8e35a407cf6c11ab1be361351ea37e8bc401bf7",
+      "invocation": [
+        "node",
+        ".distribution/scripts/verify-channels.mjs"
+      ]
+    }
+  },
+  "upstream": {
+    "repository": "https://github.com/mattpocock/skills",
+    "release": "v1.3.2",
+    "commit": "d1478fcb140db0b93c0c8df17bcfd311844749d0",
+    "contentSha256": "82092e4b2b0283298a202ab0e1fee777b0fa1526cfedbf6bb30029c914347537"
+  },
+  "manifests": [
+    {
+      "channel": "beta",
+      "path": "vendor/mattpocock-skills/.distribution/channels/beta.json",
+      "schemaVersion": 1,
+      "sha256": "b92c231d0a82c858c5dda6a833105c8fe9d3694396f151c50af2ff05acdd4c2b",
+      "skillCount": 27
+    },
+    {
+      "channel": "stable",
+      "path": "vendor/mattpocock-skills/.distribution/channels/stable.json",
+      "schemaVersion": 1,
+      "sha256": "4916d9cf353f9baa5a267f4424e936a8b34020dad22cc361f7c12bafab8a6e8e",
+      "skillCount": 27
+    }
+  ],
+  "catalog": {
+    "path": "generated/catalog.json",
+    "sha256": "deaaa39f37812869142a143cc36e69ce6a50424d589fb18371398fd7bdab09cd",
+    "skillCount": 27
+  },
+  "inventory": {
+    "path": "vendor-files.json",
+    "root": "vendor/mattpocock-skills",
+    "hashAlgorithm": "sha256",
+    "fileCount": 85,
+    "totalBytes": 296048,
+    "rootSha256": "70a9375e80b05d578f0329ff30d97ab7d08fef9c5a6a78a0df5dbfe986e5beb8"
+  }
+}

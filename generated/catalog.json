@@ -1,0 +1,518 @@
+{
+  "schemaVersion": 1,
+  "distribution": {
+    "repository": "https://github.com/LMGateX/mattpocock-skills-distribution.git",
+    "tag": "v0.3.1",
+    "tagObject": "9231a060772908bf8d399cc66fe76e867ffbaf22",
+    "commit": "1058f7f3601835b49d55ce3f2f5eac4b3e7266e1",
+    "upstreamCommit": "d1478fcb140db0b93c0c8df17bcfd311844749d0"
+  },
+  "channels": {
+    "beta": [
+      "ask-matt",
+      "code-review",
+      "codebase-design",
+      "diagnosing-bugs",
+      "domain-modeling",
+      "grill-me",
+      "grill-with-docs",
+      "grilling",
+      "handoff",
+      "implement",
+      "implement-spec",
+      "improve-codebase-architecture",
+      "pr",
+      "prototype",
+      "research",
+      "retro",
+      "setup-matt-pocock-skills",
+      "tdd",
+      "teach",
+      "to-questionnaire",
+      "to-spec",
+      "to-tickets",
+      "triage",
+      "wait-what",
+      "wayfinder",
+      "wizard",
+      "writing-for-agents"
+    ],
+    "stable": [
+      "ask-matt",
+      "code-review",
+      "codebase-design",
+      "diagnosing-bugs",
+      "domain-modeling",
+      "grill-me",
+      "grill-with-docs",
+      "grilling",
+      "handoff",
+      "implement",
+      "implement-spec",
+      "improve-codebase-architecture",
+      "pr",
+      "prototype",
+      "research",
+      "retro",
+      "setup-matt-pocock-skills",
+      "tdd",
+      "teach",
+      "to-questionnaire",
+      "to-spec",
+      "to-tickets",
+      "triage",
+      "wait-what",
+      "wayfinder",
+      "wizard",
+      "writing-for-agents"
+    ]
+  },
+  "skills": [
+    {
+      "name": "ask-matt",
+      "description": "Ask which skill or flow fits your situation. A router over the skills in this repo.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/ask-matt",
+      "skillPath": "skills/engineering/ask-matt/SKILL.md",
+      "bodyByteOffset": 151,
+      "sha256": "1371f5ce005de0992a44b137748bfb960a56948aa9871b405fe9d90b24332e3c"
+    },
+    {
+      "name": "code-review",
+      "description": "Review the changes since a fixed point (commit, branch, tag, or merge-base) along two axes: Standards (does the code follow this repo's documented coding standards?) and Spec (does the code match what the originating issue/spec asked for?). Runs both reviews in parallel sub-agents and reports them side by side. Use when the user wants to review a branch, a PR, work-in-progress changes, or asks to \"review since X\".",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/code-review",
+      "skillPath": "skills/engineering/code-review/SKILL.md",
+      "bodyByteOffset": 461,
+      "sha256": "9c921a8d88138a41401d8897ca1bb852088ab1b7b605cdd04edc13e3e8aab6dd"
+    },
+    {
+      "name": "codebase-design",
+      "description": "Shared vocabulary for designing deep modules. Use when the user wants to design or improve a module's interface, find deepening opportunities, decide where a seam goes, make code more testable or AI-navigable, or when another skill needs the deep-module vocabulary.",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/codebase-design",
+      "skillPath": "skills/engineering/codebase-design/SKILL.md",
+      "bodyByteOffset": 309,
+      "sha256": "2c20617f87ec8af6a434859f381b2f061a69b530444e74eb39e78bb016a6d1e2"
+    },
+    {
+      "name": "diagnosing-bugs",
+      "description": "Diagnosis loop for hard bugs and performance regressions. Use when the user says \"diagnose\"/\"debug this\", or reports something broken/throwing/failing/slow.",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/diagnosing-bugs",
+      "skillPath": "skills/engineering/diagnosing-bugs/SKILL.md",
+      "bodyByteOffset": 200,
+      "sha256": "849198df88cdb65fd0d97236604c1fca7ff2f22d2f705f9724a800d0266b118d"
+    },
+    {
+      "name": "domain-modeling",
+      "description": "Build and sharpen a project's domain model. Use when discussing codebase terminology, writing or editing a GLOSSARY.md, or recording or editing an ADR.",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/domain-modeling",
+      "skillPath": "skills/engineering/domain-modeling/SKILL.md",
+      "bodyByteOffset": 195,
+      "sha256": "7b925d7b1e341a2eeae33ad68a8a8c0ab889a38ddd22a7598e4c240e5a7556a3"
+    },
+    {
+      "name": "grill-me",
+      "description": "A relentless interview to sharpen a plan or design.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/productivity/grill-me",
+      "skillPath": "skills/productivity/grill-me/SKILL.md",
+      "bodyByteOffset": 119,
+      "sha256": "caaf8b8de1684f96e26b28f3c29189db5c89cce4b73e1c93d86164f66ef88637"
+    },
+    {
+      "name": "grill-with-docs",
+      "description": "A relentless interview to sharpen a plan or design, which also creates docs (ADR's and glossary) as we go.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/grill-with-docs",
+      "skillPath": "skills/engineering/grill-with-docs/SKILL.md",
+      "bodyByteOffset": 181,
+      "sha256": "7de372c13488f1ee96cc11cd8907b56b6809cc93eef776eeddd37de6b6cbe3fe"
+    },
+    {
+      "name": "grilling",
+      "description": "Grill the user relentlessly about a plan, decision, or idea. Use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases.",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/productivity/grilling",
+      "skillPath": "skills/productivity/grilling/SKILL.md",
+      "bodyByteOffset": 189,
+      "sha256": "a146842ed93ca43d833550fa9adf02e58cb63c83fea9d4b4522995b82242d4e2"
+    },
+    {
+      "name": "handoff",
+      "description": "Compact the current conversation into a handoff document for another agent to pick up.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "frontmatterExtensions": {
+        "argument-hint": "What will the next session be used for?"
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/productivity/handoff",
+      "skillPath": "skills/productivity/handoff/SKILL.md",
+      "bodyByteOffset": 210,
+      "sha256": "4cbb043950dad2ffd3662ff1a5a0b51ae676004b5cae10e3787e8ee7a4ee69d3"
+    },
+    {
+      "name": "implement",
+      "description": "Implement a piece of work based on a spec or set of tickets.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/implement",
+      "skillPath": "skills/engineering/implement/SKILL.md",
+      "bodyByteOffset": 131,
+      "sha256": "483bdc4ccf4ac31d86ac7beeaa0d0db80313e71e120bb8c59b3196ae5decd53d"
+    },
+    {
+      "name": "implement-spec",
+      "description": "Implement the result of /to-spec and /to-tickets in code.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/implement-spec",
+      "skillPath": "skills/engineering/implement-spec/SKILL.md",
+      "bodyByteOffset": 133,
+      "sha256": "8d8300f7f12325dbfc99cad124a4bcc96ac0d02d0b2d73dfb348e9262afacfc4"
+    },
+    {
+      "name": "improve-codebase-architecture",
+      "description": "Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/improve-codebase-architecture",
+      "skillPath": "skills/engineering/improve-codebase-architecture/SKILL.md",
+      "bodyByteOffset": 214,
+      "sha256": "35b03a3db61e0f5aa333ea59b54963e45a3d2ace6649b2ef4f9576603e2582a6"
+    },
+    {
+      "name": "pr",
+      "description": "Use when writing a PR body.",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "metadata": {
+        "credits": {
+          "author": "Dex Horthy",
+          "organisation": "Humanlayer",
+          "skill": "show-me",
+          "url": "https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md"
+        }
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/pr",
+      "skillPath": "skills/engineering/pr/SKILL.md",
+      "bodyByteOffset": 250,
+      "sha256": "ab63f1cf78647389edcd386c9427c5dfca27ed2836930c24773ffee834c19bcd"
+    },
+    {
+      "name": "prototype",
+      "description": "Build a throwaway prototype to answer a design question. Use when the user wants to sanity-check whether a state model or logic feels right, or explore what a UI should look like.",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/prototype",
+      "skillPath": "skills/engineering/prototype/SKILL.md",
+      "bodyByteOffset": 217,
+      "sha256": "714de632d116bb73f65cdb5a882db15b9369a6713b9a47c0fad827848f0bfbe3"
+    },
+    {
+      "name": "research",
+      "description": "Investigate a question against high-trust primary sources and capture the findings as a Markdown file in the repo. Use when the user wants a topic researched, docs or API facts gathered, or reading legwork delegated to a background agent.",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/research",
+      "skillPath": "skills/engineering/research/SKILL.md",
+      "bodyByteOffset": 275,
+      "sha256": "1f629e18ab899412683bc6a1c4efb4339999e27c2fdac328f26ee10a8c031d33"
+    },
+    {
+      "name": "retro",
+      "description": "Conduct a retrospective on a coding session.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/retro",
+      "skillPath": "skills/engineering/retro/SKILL.md",
+      "bodyByteOffset": 111,
+      "sha256": "33fbc28568e3146f20fd908b12998bc0ab30aa4f4c87288199a40793efa94696"
+    },
+    {
+      "name": "setup-matt-pocock-skills",
+      "description": "Configure this repo for the engineering skills: set up its issue tracker, triage label vocabulary, and domain doc layout. Run once before first use of the other engineering skills.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/setup-matt-pocock-skills",
+      "skillPath": "skills/engineering/setup-matt-pocock-skills/SKILL.md",
+      "bodyByteOffset": 266,
+      "sha256": "b01e05bfe8c323171275c6ceec78b12f1bd4c62dfd26c2cfe8be806d3883f1ed"
+    },
+    {
+      "name": "tdd",
+      "description": "Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions \"red-green-refactor\", or wants integration tests.",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/tdd",
+      "skillPath": "skills/engineering/tdd/SKILL.md",
+      "bodyByteOffset": 181,
+      "sha256": "5505d25bbaa8fc14a79e4d20163936958992a2995b7f1dd1d6197edc9ed722e0"
+    },
+    {
+      "name": "teach",
+      "description": "Teach the user a new skill or concept, within this workspace.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "frontmatterExtensions": {
+        "argument-hint": "What would you like to learn about?"
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/productivity/teach",
+      "skillPath": "skills/productivity/teach/SKILL.md",
+      "bodyByteOffset": 179,
+      "sha256": "550482c2d674b085c9043b87bfdc14a8f2ec453c736119e7fcbb1e9332bffeba"
+    },
+    {
+      "name": "to-questionnaire",
+      "description": "Turn a decision you can't fully answer into a questionnaire for someone else to fill in.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/productivity/to-questionnaire",
+      "skillPath": "skills/productivity/to-questionnaire/SKILL.md",
+      "bodyByteOffset": 164,
+      "sha256": "b5eb929842ee0e93d867c5e906d183d350f2f2d149eaeaa86967d94d8eda1d3b"
+    },
+    {
+      "name": "to-spec",
+      "description": "Turn the current conversation into a spec and publish it to the project issue tracker: no interview, just synthesis of what you've already discussed.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/to-spec",
+      "skillPath": "skills/engineering/to-spec/SKILL.md",
+      "bodyByteOffset": 218,
+      "sha256": "43ad9cf318e5e7d3d1fa360253a37021796dc87a0c2e595ad262661a10f85088"
+    },
+    {
+      "name": "to-tickets",
+      "description": "Break a plan, spec, or the current conversation into a set of tracer-bullet tickets, each declaring its blocking edges, published to the configured tracker (edges as text in one file per ticket locally, or native blocking links on a real tracker).",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/to-tickets",
+      "skillPath": "skills/engineering/to-tickets/SKILL.md",
+      "bodyByteOffset": 317,
+      "sha256": "56ec23c5b2782785d4e65bff9e315b6d3aeb4ef977c174a219e99489fada1995"
+    },
+    {
+      "name": "triage",
+      "description": "Move issues and external PRs through a state machine of triage roles, categorise, verify, grill if needed, and write agent-ready briefs.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/triage",
+      "skillPath": "skills/engineering/triage/SKILL.md",
+      "bodyByteOffset": 202,
+      "sha256": "917b0baf74be583e74f110857ed45df2766617f75c00baf61fd136d7af515edf"
+    },
+    {
+      "name": "wait-what",
+      "description": "Stop. That last message did not land: re-pitch it.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/productivity/wait-what",
+      "skillPath": "skills/productivity/wait-what/SKILL.md",
+      "bodyByteOffset": 121,
+      "sha256": "d961bb37defd975c539427edb8f450cdbccdcdd552e213c1ece46676a7970905"
+    },
+    {
+      "name": "wayfinder",
+      "description": "Plan a huge chunk of work (more than one agent session can hold) as a shared map of decision tickets on your issue tracker, and resolve them one at a time until the way to the destination is clear.",
+      "invocation": {
+        "modelInvocable": false,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/wayfinder",
+      "skillPath": "skills/engineering/wayfinder/SKILL.md",
+      "bodyByteOffset": 266,
+      "sha256": "0c9fa96791aebf3b7d654cf35c6aadde97d81f57c17b07d13b27c14d9c46561f"
+    },
+    {
+      "name": "wizard",
+      "description": "Generate an interactive bash wizard that walks a human through steps only they can perform. Use when provisioning infrastructure, setting up credentials or CI secrets, walking an unfamiliar third-party dashboard, or running a one-off migration or cutover. Don't invoke this for steps the agent can perform itself.",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/engineering/wizard",
+      "skillPath": "skills/engineering/wizard/SKILL.md",
+      "bodyByteOffset": 348,
+      "sha256": "bdf31d48211ea559878f95a4f344aeabf8d85897488ba564382bab0b000daac1"
+    },
+    {
+      "name": "writing-for-agents",
+      "description": "Writing documents for agents. Use when creating or editing skills, or modifying AGENTS.md or CLAUDE.md.",
+      "invocation": {
+        "modelInvocable": true,
+        "userInvocable": true
+      },
+      "channels": [
+        "beta",
+        "stable"
+      ],
+      "directory": "skills/productivity/writing-for-agents",
+      "skillPath": "skills/productivity/writing-for-agents/SKILL.md",
+      "bodyByteOffset": 150,
+      "sha256": "551adca942227b44192edba88acd4e8db911f0121ce58ad16944ccf6a896a74a"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+node_modules/
+coverage/
+*.tgz
+*.log
+.DS_Store
+.worktrees/
+.source-stage-*/
+.source-backup-*/
+.source-update.lock
+
+# Raw local research/probes/receipts can contain user, session and machine data.
+# Keep them locally without adding them to this public repository; publish only
+# the sanitized contract/verification summaries under docs/*.md.
+/docs/research/
+/.agents/evidence/
+/host-patches/*.tap
+/host-patches/source-typecheck.txt

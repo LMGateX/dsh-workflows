@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+import {fixture,policy,workflow,ticket,caller,signal,mountedFixture,loadSDK} from './fixtures/runtime-host.mjs'
+import { createTestSession } from './fixtures/session-sdk.mjs'
+
+test('explicit source history cleanup removes old record bodies and derived copies without changing current progress or replay safety',async t=>{
+ const f=await fixture(t,{initialPolicy:policy()})
+ await f.apply('put-workflow',{value:workflow})
+ await f.apply('put-ticket',{localTicketId:'A',value:ticket('partial','unique-old-source-marker')})
+ await f.apply('put-ticket',{localTicketId:'A',value:ticket('repair','current-report')})
+ const before=await f.read(),rev=before.records.revision
+ const result=await f.runtime.historyAction(caller('root'),'root',{action:'purge-source',domain:'records',request:{operationId:'source-clear-A',expectedRevision:rev,throughRevision:rev,targets:[{kind:'ticket',workflowId:'flow',localTicketId:'A'}]}},signal())
+ assert.equal(result.sourceRecordsDeleted,true)
+ assert.equal(result.sourceRemovedVersions,1)
+ assert.equal(result.derivedHistoryDeleted,true)
+ assert.equal(result.derivedPurgedRows,1)
+ assert.equal(result.acknowledgedSuppressionRows,1)
+ assert.equal(result.nativeConversationDeleted,false)
+ const raw=await f.instrumentStorage.read(before.instance.instrumentInstanceId)
+ assert(!JSON.stringify(raw).includes('unique-old-source-marker'))
+ assert(JSON.stringify(raw).includes('current-report'))
+ const page=await f.runtime.historyAction(caller('root'),'root',{action:'query',query:{kind:'ticket',recordId:JSON.stringify(['flow','A'])}},signal())
+ const detail=await f.runtime.historyAction(caller('root'),'root',{action:'detail',historyIds:page.rows.map(r=>r.historyId)},signal())
+ assert(!JSON.stringify(detail).includes('unique-old-source-marker'))
+ assert.equal((await f.read()).records.tickets[0].value.summary,'current-report')
+ const replay=await f.runtime.historyAction(caller('root'),'root',{action:'purge-source',domain:'records',request:{operationId:'source-clear-A',expectedRevision:rev,throughRevision:rev,targets:[{kind:'ticket',workflowId:'flow',localTicketId:'A'}]}},signal())
+ assert.equal(replay.replayed,true)
+ assert.equal(replay.sourceRemovedVersions,1)
+ assert.equal(replay.derivedPurgedRows,1)
+})
+
+test('lossless compact and latest-only purge acknowledge both stages without claiming any deletion',async t=>{
+ const f=await fixture(t,{initialPolicy:policy()})
+ await f.apply('put-workflow',{value:workflow})
+ await f.apply('put-ticket',{localTicketId:'A',value:ticket('partial','latest-only')})
+ const history=async request=>f.runtime.historyAction(caller('root'),'root',request,signal())
+ const read=async()=>history({action:'query',query:{kind:'ticket'}})
+ const before=await read()
+ const compact=await history({action:'compact-source',domain:'records',request:{operationId:'lossless',expectedRevision:before.sourceRevisions.records}})
+ const afterCompact=await read(),rev=afterCompact.sourceRevisions.records
+ const purge={action:'purge-source',domain:'records',request:{operationId:'latest-only',expectedRevision:rev,throughRevision:rev,targets:[{kind:'ticket',workflowId:'flow',localTicketId:'A'}]}}
+ const done=await history(purge)
+ for(const receipt of [compact,done,await history(purge)]){
+  assert.equal(receipt.derivedHistoryDeleted,false)
+  assert.equal(receipt.sourceRecordsDeleted,false)
+  assert.equal(receipt.derivedPurgedRows,0)
+  assert.equal(receipt.acknowledgedSuppressionRows,0)
+  assert.equal(receipt.sourceRemovedVersions,0)
+  assert.equal(receipt.derivedOutcome,'completed')
+  assert.equal(receipt.sourceOutcome,'completed')
+  assert.equal(receipt.nativeConversationDeleted,false)
+ }
+ assert.deepEqual((await read()).rows,before.rows)
+})
+
+test('mounted cleanup receipt distinguishes actual removal and leaves the native conversation unchanged',async t=>{
+ const {createUserMessage}=await loadSDK('@deepseek-ai/dsh-llm')
+ const f=await mountedFixture(t,{configureBeforeMount({root}){
+  root.session=createTestSession(root.id,[],root.session.header)
+  root.session.append('user/message',createUserMessage({content:[{type:'text',text:'shared old wording'}],source:{kind:'user'}}),{surfaceOp:'append'})
+ }})
+ await f.saveEnabledFixturePolicy(policy())
+ for(const [expectedRevision,fields] of [{action:'put-workflow',value:workflow},{action:'put-ticket',localTicketId:'A',value:ticket('partial','shared old wording')},{action:'put-ticket',localTicketId:'A',value:ticket('repair','current')}].entries()){
+  const result=await f.execute('mattpocock_record',{request:{action:'apply',command:{...fields,operationId:'native-control-'+expectedRevision,expectedRevision,workflowId:'flow'}}})
+  assert.equal(result.isError,false)
+ }
+ const action=request=>f.execute('mattpocock_history',{request})
+ const page=await action({action:'query',query:{kind:'ticket'}}),rev=page.value.sourceRevisions.records
+ const before=[...f.root.session.ownEvents()],beforeSurface=f.root.session.deriveMessages()
+ assert.equal(beforeSurface[0].content[0].text,'shared old wording')
+ const request={action:'purge-source',domain:'records',request:{operationId:'native-control-purge',expectedRevision:rev,throughRevision:rev,targets:[{kind:'ticket',workflowId:'flow',localTicketId:'A'}]}}
+ const completed=await action(request)
+ assert.equal(completed.isError,false);assert.equal(completed.value.kind,'receipt')
+ assert.equal(completed.value.operationId,'native-control-purge');assert.equal(completed.value.sourceRemovedVersions,1);assert.equal(completed.value.derivedPurgedRows,1)
+ assert.equal(completed.value.nativeConversationDeleted,false)
+ assert.equal((await action(request)).value.replayed,true)
+ assert.deepEqual([...f.root.session.ownEvents()],before)
+ assert.deepEqual(f.root.session.deriveMessages(),beforeSurface)
+})
+
+test('legacy completed receipts replay only evidenced counts without rewriting saved acknowledgements',async t=>{
+ const f=await fixture(t,{initialPolicy:policy()})
+ await f.apply('put-workflow',{value:workflow})
+ await f.apply('put-ticket',{localTicketId:'A',value:ticket('partial','old')})
+ await f.apply('put-ticket',{localTicketId:'A',value:ticket('repair','current')})
+ const rev=(await f.read()).records.revision
+ const input={action:'purge-source',domain:'records',request:{operationId:'legacy-completed',expectedRevision:rev,throughRevision:rev,targets:[{kind:'ticket',workflowId:'flow',localTicketId:'A'}]}}
+ const cleanup=()=>f.runtime.historyAction(caller('root'),'root',input,signal())
+ const actual=await cleanup()
+ const journal=[...f.units].find(([key])=>key.startsWith('cleanup_'))[1]
+ const saved=await journal.read(),{tracksDerived,derivedCount,...legacyPlan}=saved.rows[0]
+ const {derivedOutcome,derivedPurgedRows,acknowledgedSuppressionRows,sourceOutcome,sourceRemovedVersions,operationId,...legacyResult}=actual
+ const legacy={...saved,rows:[{...legacyPlan,result:legacyResult}]}
+ const bytes=JSON.stringify(legacy)
+ journal.read=async()=>legacy
+ journal.compareAndSwap=async()=>assert.fail('legacy replay must not rewrite its journal')
+ await f.reopen()
+ const replay=await cleanup()
+ assert.equal(replay.replayed,true);assert.equal(replay.sourceRemovedVersions,1);assert.equal(replay.sourceRecordsDeleted,true)
+ assert.equal(replay.derivedOutcome,'completed');assert.equal(replay.derivedPurgedRows,null);assert.equal(replay.derivedHistoryDeleted,null)
+ assert.equal(JSON.stringify(legacy),bytes)
+})

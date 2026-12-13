@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Matt Pocock 技能与可选协作管理",
+    "description": "分发不可变的 Matt Pocock 技能，并提供可选协作管理；显式子代理初始目录仅在宿主提供原生 activation seam 时使用，本插件不再装载替代 provider。"
+  }
+}

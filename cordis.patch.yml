@@ -1,0 +1,7 @@
+# Independent immutable Skills provider; stable remains the default.
+# This is the only patch: no stock subagent row is disabled or replaced.
+- insert:
+    - id: dsh-mattpocock-skills
+      name: "@lmgatex/dsh-mattpocock-skills"
+      config:
+        channel: stable
