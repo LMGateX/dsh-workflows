@@ -1,0 +1,33 @@
+# DSH Workflows 0.1.0 实现说明
+
+[需求](requirements.md) · [使用与格式](workflow-guide.md) · [宿主接口依据](host-capabilities.md) · [回归证据](verification.md)
+
+## 运行路径与代码边界
+
+| 边界 | 入口 | 行为 |
+| --- | --- | --- |
+| 注册 | `src/index.ts` | 每次挂载同步注册一个 `dsh-workflows` Provider；Host 未完成、身份不明或卸载均不提供 Skills。 |
+| 授权 | `src/host.ts` | 沿用宿主认证与工作区证明，使用 owner 而非调用者提交的路径决定范围。远程配置必须通过操作员检查，写入前再核对工作区、会话与运行状态。 |
+| 协议 | `src/workflows/types.ts`、`contract.ts`、`src/controls/remote-contract.ts` | `workflowsControls.workflows` 的 read、preview、save、refresh、switch；严格校验字段。界面只拿清单和元数据，不下发正文或缓存目录。 |
+| 存储 | `src/workflows/host.ts` | `workflows_source_bindings` 域。一个 CAS 文档保存库、工作区覆盖和按 owner 绑定的会话。全局设置修订独立于首次绑定产生的存储修订，拒绝陈旧设置。 |
+| 内容 | `src/workflows/source-tree.ts`、`loader.ts`、`cache.ts` | 磁盘和 Git 均先构造树视图，再识别格式、校验、读取普通资源及发布内容寻址快照。Matt 仍由 `src/provider.ts` 校验原版哈希。 |
+| 组合 | `src/workflows/settings.ts`、`manager.ts` | 主包提供引导，附加包只补充清单。先解决同名，再生成原生候选。`get` 再查当前授权和版本，不能仅凭已知名称加载。 |
+| 界面 | `src/client-workflows.ts`、`src/client.ts` | 使用原生插件设置入口、主题变量和可选语言服务。配置草稿、来源预览、组合预览与会话切换分开；过期请求不得覆盖新选择。 |
+
+## 数据与版本
+
+`library.sources[]` 用登记 ID 标识来源，不使用目录 basename 或描述文件中的业务 ID 作为唯一键。全局库使用 Host 绝对路径。`binding:null` 继承 `library.fallback`，`primary:null` 关闭插件 Skills；`matt` 是内置包，`local` 携带工作区内联来源，其余为登记 ID。`extras[]` 不得重复或包含主包。`winners` 的键是 Skill 名，值是来源 ID 或表示排除插件项的 `@host`。
+
+- 全局登记不会向所有会话注册所有来源。工作区覆盖不会修改全局默认；保存整个设置草稿要核对修订号。应用到当前会话是单独的 switch，要求主会话及关联任务空闲。
+- 第一次经验证的读取会固定会话选择。旧会话按 owner ID 和工作区校验，不能跨工作区复用。删除仍被默认或工作区引用的来源会被拒绝；成功删除会将残留历史引用设为关闭，防止随后重用相同 ID。普通改选不等于撤权。
+- `agent/pre-step` 提前固定执行快照，避免原生列表缓存跳过 list。运行中父子共享 owner 快照；最后的相关 Agent 空闲后释放，下一次读取使用有效更新。身份与权限始终优先。手动变更已引用的库路径属于重新配置，应先等任务结束。
+- Git 模式只针对本地分支，先确定提交，再从同一树读取元数据和 blob。无需 checkout、merge、fetch 或临时 Worktree；未提交文件只在磁盘模式可见。
+- 活跃来源约每两秒复核一次，磁盘以文件与目录状态为信号，分支按引用检查；单来源在途加载合并。重建先校验，再原子发布。注册表失效会触发重新收集，Web 客户端自身菜单另有缓存。
+- 读取错误不拼接部分包。按工作区、根路径、绑定和来源查找最后一个完整组合；最多缓存 128 个组合。无旧组合时拒绝该组。程序重启不保证能恢复源文件已丢失的历史正文。
+- 资源快照保存在插件私有临时目录，卸载时清理。仅预览的内存条目闲置约一分钟后回收，已发布的文件保留到卸载供历史引用。频繁生成大量新版本会增加磁盘用量；宿主异常退出时可能残留临时文件。会话绑定不因退出实时列表而删除。
+
+## 原项目耦合与兼容边界
+
+独立包、插件、Remote、存储域、模型工具、消息来源和客户端标签均换用新标识。旧 `mattpocock_*` 工具名不作为别名。协作仪器中的 workflow、ticket、decision 仍是业务记录，不强行等同于描述文件的 stages。切换技能不重写业务历史；未启用 Matt 时不要求运行其初始化 Skill。旧总开关仍控制整个插件，单独关闭工作流则不影响协作。
+
+原生同名规则优先，检测范围限当前 live Agent 的胜者。不能枚举被其他来源遮蔽的次席。不要同时挂载两个发布 Matt 的插件。当前版本不负责全局加载器、远程执行机器目录同步、永久历史版本归档或流程自动编排。

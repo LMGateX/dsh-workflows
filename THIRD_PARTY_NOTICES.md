@@ -33,3 +33,25 @@ The plugin-owned compatible implementation in [native-subagent-0.2.1-alpha.1.js]
 > Copyright (c) 2026 DeepSeek
 
 This component was licensed under the MIT License. Its complete upstream permission, notice and disclaimer text was embedded at the beginning of the distributed implementation. The plugin does not claim DeepSeek endorsement, modify the installed SDK, or replace native permission and continuation ownership.
+
+## Base adapter and runtime parser
+
+Based on [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22), MIT, Copyright (c) 2026 LMGateX. See [LICENSE](LICENSE). No local user workflow is included in the release.
+
+The separately installed runtime dependency [yaml 2.9.0](https://www.npmjs.com/package/yaml/v/2.9.0) uses the following license:
+
+```text
+Copyright Eemeli Aro <eemeli@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+```
