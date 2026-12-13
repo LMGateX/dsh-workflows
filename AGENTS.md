@@ -1,6 +1,6 @@
 # Repository Instructions
 
-Before implementing or reviewing this repository, read `docs/workflow-design.md` and `docs/architecture.md`. For compatibility checks consult `docs/host-capabilities.md`; record new evidence in `docs/verification.md`. Treat inherited release records as history, never as permission to install or publish.
+Before implementing or reviewing this repository, read `docs/workflow-design.md` and `docs/architecture.md`. For compatibility checks consult `docs/host-capabilities.md`; record new evidence in `docs/release-validation.md`. Treat inherited release records as history, never as permission to install or publish.
 
 The workspace design supersedes the historical adapter notes in `docs/DESIGN.md`. In particular, do not rewrite vendored Skill bodies, add runtime fetching, change channel semantics, or alter provider precedence without explicit user approval and a matching design-document update.
 

@@ -2,7 +2,7 @@
 
 **开发约定：** 仅不采用 Matt Pocock 的复杂 TDD 工作流。不限制需求、设计、任务拆分、测试、评审、记录和发布文档的深度；测试不强制先于代码，但不能省略必要验证。
 
-文档入口：[产品需求与范围](requirements.md) · [术语表](../GLOSSARY.md) · [组合决策](adr/0001-workflow-composition.md) · [分支读取提案](adr/0002-branch-binding.md) · [项目记录与待决事项](project-log.md) · [验收与结果](verification.md)
+文档入口：[产品需求与范围](requirements.md) · [术语表](../GLOSSARY.md) · [组合决策](adr/0001-workflow-composition.md) · [分支读取提案](adr/0002-branch-binding.md) · [项目记录与待决事项](project-log.md) · [验收与结果](release-validation.md)
 
 目标：把固定使用 Matt Pocock Skills 的 DSH 插件改为按工作区选择工作流的插件，保留已有协作能力。用户可以直接使用普通 Skills 目录，也可以在项目里持续开发自己的工作流。
 

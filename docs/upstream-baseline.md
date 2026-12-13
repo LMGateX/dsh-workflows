@@ -1,6 +1,6 @@
 # 原版基线：v0.24.0-alpha.22
 
-2026-12-14（UTC+08:00），[V01](verification.md) 的原版侧。独立检出 [LMGateX/dsh-mattpocock-skills 标签](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22)，`git describe --tags --exact-match` 与 `git rev-parse HEAD` 确认提交 [`0a91d8c7fa78683b55ba219650f8e38a3fd79a30`](https://github.com/LMGateX/dsh-mattpocock-skills/blob/0a91d8c7fa78683b55ba219650f8e38a3fd79a30/package.json)。以下结果针对原包 `@lmgatex/dsh-mattpocock-skills`，不能替代新包的回归、安装或工作区隔离验收。
+2026-12-14（UTC+08:00），[V01](release-validation.md) 的原版侧。独立检出 [LMGateX/dsh-mattpocock-skills 标签](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22)，`git describe --tags --exact-match` 与 `git rev-parse HEAD` 确认提交 [`0a91d8c7fa78683b55ba219650f8e38a3fd79a30`](https://github.com/LMGateX/dsh-mattpocock-skills/blob/0a91d8c7fa78683b55ba219650f8e38a3fd79a30/package.json)。以下结果针对原包 `@lmgatex/dsh-mattpocock-skills`，不能替代新包的回归、安装或工作区隔离验收。
 
 ## 原版实测
 

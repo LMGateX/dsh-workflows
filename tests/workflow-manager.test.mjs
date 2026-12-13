@@ -10,7 +10,7 @@ import { createWorkflowHost } from '../lib/workflows/host.js'
 import { WorkflowManager } from '../lib/workflows/manager.js'
 
 const bind = (primary, extras = [], winners = {}) => ({ primary, extras, winners })
-async function fixture(t) {
+async function fixture(t, checkNative = false) {
   const root = await mkdtemp(join(tmpdir(), 'workflow-manager-'))
   const paths = ['a','b','c'].map(id => ({ id, path: join(root, id), name: id }))
   for (const {path,id} of paths) {
@@ -30,7 +30,10 @@ async function fixture(t) {
   const host = createWorkflowHost(async () => store, async key => scopes.get(key), signal)
   const ctx = new Context()
   await ctx.plugin(SkillRegistry)
-  const manager = new WorkflowManager('stable', () => invalidate(), () => {})
+  const manager = new WorkflowManager('stable', () => invalidate(), () => {}, !checkNative ? undefined : async scope => {
+    const { skills } = await ctx.skills.snapshot({scope:scope.agent, cwd:scope.root})
+    return new Set(skills.filter(skill => skill.provider !== 'dsh-workflows').map(skill => skill.name))
+  })
   ctx.skills.registerProvider(control => { invalidate = control.invalidate; return manager.provider(async () => host) })
   t.after(async () => { await ctx.fiber.dispose(); await manager.close(); await rm(root, {recursive:true,force:true}) })
   const request = (key, action, fields = {}) => manager.request(host, scopes.get(key), { workspaceId:key.id, action, ...fields }, signal)
@@ -112,4 +115,26 @@ test('branch advances invalidate cached discovery without checking out files or 
   await changed
   assert.equal(await get(a),'next'); assert.equal(await get(b),'next')
   assert.match(git('status','--porcelain').toString(),/M plan/)
+})
+
+test('Host conflicts block a proposed selection; excluding the plugin copy leaves the native body intact', async t => {
+  const {a,select,request,ctx,get,library} = await fixture(t,true)
+  ctx.skills.register({name:'plan', description:'Host plan', content:'native', source:'runtime'})
+  const view = await request(a,'preview',{settings:{library,binding:bind('a')}})
+  assert.deepEqual(view.conflicts.plan,['a','@host'])
+  await assert.rejects(select(a,bind('a')),/DSH owns/)
+  await select(a,bind('a',[],{plan:'@host'})); await request(a,'switch')
+  assert.equal(await get(a),'native')
+})
+
+test('only the primary B contributes entry and stage hints; plain A remains accessible',async t=>{
+  const {a,select,request,ctx,paths} = await fixture(t,true)
+  paths[0].path = join(process.cwd(),'examples/notice-b')
+  paths[1].path = join(process.cwd(),'examples/notes-a')
+  await select(a,bind('a',['b'])); await request(a,'switch')
+  const list = () => ctx.skills.list({scope:a})
+  assert.deepEqual((await list()).map(row=>row.name),['brief-note','check-notice','draft-notice'])
+  assert.match((await ctx.skills.get('draft-notice',{scope:a})).description,/Entry/)
+  await select(a,bind('b',['a'])); await request(a,'switch')
+  assert.doesNotMatch((await ctx.skills.get('draft-notice',{scope:a})).description,/Entry/)
 })

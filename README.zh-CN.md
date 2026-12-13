@@ -24,6 +24,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.1.0.tgz"
 4. 跨分支共享时设置仓库根路径、本地分支 `main`、子目录 `engineering/process`。只读提交，不会切换分支或拉取远程。调试未提交的内容时切回工作目录模式。
 5. 从全局库选附加包，按来源解决重名。只想保留协作时，关闭主工作流，不要关闭插件总开关。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](docs/architecture.md) · [验收记录](docs/verification.md) · [开发计划](docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](docs/architecture.md) · [验收记录](docs/release-validation.md) · [开发计划](docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

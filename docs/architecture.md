@@ -1,6 +1,6 @@
 # DSH Workflows 0.1.0 实现说明
 
-[需求](requirements.md) · [使用与格式](workflow-guide.md) · [宿主接口依据](host-capabilities.md) · [回归证据](verification.md)
+[需求](requirements.md) · [使用与格式](workflow-guide.md) · [宿主接口依据](host-capabilities.md) · [回归证据](release-validation.md)
 
 ## 运行路径与代码边界
 

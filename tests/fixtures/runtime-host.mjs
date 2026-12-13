@@ -26,6 +26,14 @@ registerHooks({
         assert(existsSync(new URL(url)), 'the expected Host module is missing from the selected bundle')
         return { url, shortCircuit: true }
       }
+      // A bare extracted archive has no installed dependencies. Resolve its declared parser
+      // from the frozen development lock; the PluginManager test installs the actual tgz.
+      if (context.parentURL.startsWith(bundleLib) && specifier === 'yaml') {
+        const local = createRequire(import.meta.url)
+        const declared = JSON.parse(readFileSync(join(bundle, 'package.json'), 'utf8')).dependencies?.yaml
+        assert.equal(declared, local('yaml/package.json').version)
+        return { url: pathToFileURL(local.resolve(specifier)).href, shortCircuit: true }
+      }
       if (context.parentURL.startsWith(bundleLib) && (specifier.startsWith('@deepseek-ai/') || specifier === 'zod'))
         return { url: pathToFileURL(sdkRequire.resolve(specifier)).href, shortCircuit: true }
     }

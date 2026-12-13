@@ -36,6 +36,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](docs/verification.md) distinguishes these runs from default tests. See [architecture](docs/architecture.md), [requirements](docs/requirements.md) and [change log](CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](docs/release-validation.md) distinguishes these runs from default tests. See [architecture](docs/architecture.md), [requirements](docs/requirements.md) and [change log](CHANGELOG.md).
 
 Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek or Matt Pocock.

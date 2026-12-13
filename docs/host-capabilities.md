@@ -1,6 +1,6 @@
 # DSH 0.3.0-rc.1 的 Skill 隔离与刷新边界
 
-对应 [R04–R07](requirements.md) 和 [V03–V07](verification.md)。依据是 Web 运行环境 `DSH_INSTALL_DIR` 下 `@deepseek-ai/dsh` 及其依赖的 `package.json`、随包 TypeScript 源码；下文 `dsh-X/文件` 指 `@deepseek-ai/dsh-X` 包内路径，核对版本均为 `0.3.0-rc.1`。这是**源码核对**，不是两工作区实测、浏览器验收或其他版本的兼容承诺。
+对应 [R04–R07](requirements.md) 和 [V03–V07](release-validation.md)。依据是 Web 运行环境 `DSH_INSTALL_DIR` 下 `@deepseek-ai/dsh` 及其依赖的 `package.json`、随包 TypeScript 源码；下文 `dsh-X/文件` 指 `@deepseek-ai/dsh-X` 包内路径，核对版本均为 `0.3.0-rc.1`。这是**源码核对**，不是两工作区实测、浏览器验收或其他版本的兼容承诺。
 
 **结论：** 在 rc.1 的真实 Agent 上可对目录和按名读取同时做隔离。不能从冷会话菜单查询可靠识别会话，也不能靠 Host 失效通知立即更新 Web 菜单。版本冻结、授权、资源保留和同名处理是插件职责。若验收要求冷会话也精确展示或原生菜单即时更新，单靠 Provider 不够。
 
