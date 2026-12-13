@@ -40,7 +40,7 @@ test('real optional Remote read confirms OFF; explicit switch saves server-scope
   assert.equal(remote.calls[0].request.expectedRevision, 0)
   assert.equal(remote.calls[0].request.expectedScope.ownerSessionId, 'owner')
   assert.match(f.container.textContent, /服务端.*生效|服务端.*active/)
-  assert(remote.mounts.includes('@lmgatex/dsh-mattpocock-skills/recommendation-support'))
+  assert(remote.mounts.includes('@lmgatex/dsh-workflows/recommendation-support'))
 })
 
 test('persistent mode saves a null duration and the same switch disables it', options, async t => {
@@ -211,7 +211,7 @@ test('deselecting Settings aborts a real read outside JSON and fences its late s
   const selector = f.container.querySelector('[aria-label="选择预授权会话"]')
   await host.React.act(async () => { selector.value = 'owner'; selector.dispatchEvent(new host.window.Event('change', { bubbles: true })); await host.settle() })
   assert(resolveRead); assert.equal(remote.reads[0].signal.aborted, false)
-  const read = remote.wire.find(row => row.endpoint === 'mattpocockRecommendationSupport/readOwnerDecisionPolicy')
+  const read = remote.wire.find(row => row.endpoint === 'workflowsRecommendationSupport/readOwnerDecisionPolicy')
   assert.deepEqual(Object.keys(read.args), ['sessionId'])
   await host.React.act(async () => { selector.value = ''; selector.dispatchEvent(new host.window.Event('change', { bubbles: true })); await host.settle() })
   assert.equal(remote.reads[0].signal.aborted, true)

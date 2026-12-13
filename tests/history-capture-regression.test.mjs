@@ -8,7 +8,7 @@ import { operatorPeer } from './fixtures/peer.mjs'
 import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
 const { MemoryHistoryStorage, SessionHistory, parseHistoryDocument } = await import('../src/controls/history.ts')
 
-const apply = (f, command) => f.execute('mattpocock_record', { request: { action: 'apply', command } })
+const apply = (f, command) => f.execute('workflows_record', { request: { action: 'apply', command } })
 const call = (f, tool, request) => f.execute(tool, { request })
 const dec = (f, workflowId, decisionId, expectedRevision, extra = {}) => apply(f, { action: 'put-decision', operationId: 'decision-' + expectedRevision, expectedRevision, workflowId, decisionId, value: { question: 'fixture?', status: 'pending', pending: true, ...extra } })
 
@@ -25,9 +25,9 @@ test('authored references follow their workflow, ticket and ordinary decision ve
     const result = await apply(f, { ...fields, expectedRevision, workflowId: 'flow', operationId: 'authored-ref-' + expectedRevision })
     assert.equal(result.value.historyCapture.status, 'recorded')
   }
-  const page = await call(f, 'mattpocock_history', { action: 'query', query: {} })
+  const page = await call(f, 'workflows_history', { action: 'query', query: {} })
   const rows = page.value.rows.filter(row => row.sourceDomain === 'instruments')
-  const detail = await call(f, 'mattpocock_history', { action: 'detail', historyIds: rows.map(row => row.historyId) })
+  const detail = await call(f, 'workflows_history', { action: 'detail', historyIds: rows.map(row => row.historyId) })
   const snapshots = []
   for (const row of detail.value.rows) {
     const body = await call(f, row.detail.tool, { action: 'detail', locator: row.detail.locator })
@@ -91,8 +91,8 @@ test('mounted history retains decisions on both sides of the old composite-key l
   assert.deepEqual([short, long, ordinary].map(x => x.value.appliedRevision), [2, 3, 4])
   const [shortKey,longKey] = [124,125].map(n => JSON.stringify([workflowId, 'd'.repeat(n)]).length)
   assert.deepEqual([shortKey,longKey], [256,257])
-  const current = await call(f, 'mattpocock_record', { action: 'read', query: { kind: 'decision' } })
-  const history = await call(f, 'mattpocock_history', { action: 'query', query: { kind: 'decision' } })
+  const current = await call(f, 'workflows_record', { action: 'read', query: { kind: 'decision' } })
+  const history = await call(f, 'workflows_history', { action: 'query', query: { kind: 'decision' } })
   assert.equal(current.isError, false); assert.equal(history.isError, false)
   assert.equal(current.value.total, 3)
   assert.equal(history.value.total, 3, 'three committed, source-available decisions must retain all three derived observations')
@@ -102,7 +102,7 @@ test('mounted history retains decisions on both sides of the old composite-key l
   const decisionId = 'd'.repeat(125), recordId = JSON.stringify([workflowId, decisionId])
   const updated = await dec(f, workflowId, decisionId, 4, { result: 'Updated fixture body' })
   assert.equal(updated.value.historyCapture.status, 'recorded')
-  const first = await call(f, 'mattpocock_history', { action: 'query', query: { kind: 'decision', recordId, limit: 1 } })
+  const first = await call(f, 'workflows_history', { action: 'query', query: { kind: 'decision', recordId, limit: 1 } })
   assert.equal(first.isError, false)
   assert.equal(first.value.total, 2)
   assert.equal(first.value.nextCursor.recordId, recordId)
@@ -115,14 +115,14 @@ test('mounted history retains decisions on both sides of the old composite-key l
   const [row] = continued.value.rows
   assert.equal(row.version, 5)
   const detail = { action: 'detail', locator: row.detail.locator }
-  const body = await call(f, 'mattpocock_record', detail)
+  const body = await call(f, 'workflows_record', detail)
   assert.equal(body.isError, false)
   assert.equal(JSON.parse(body.value.data).snapshot.result, 'Updated fixture body')
-  const context = await call(f, 'mattpocock_history', { action: 'set-context', kind: 'decision', recordId, included: false })
+  const context = await call(f, 'workflows_history', { action: 'set-context', kind: 'decision', recordId, included: false })
   assert.equal(context.isError, false)
-  const purge = await call(f, 'mattpocock_history', { action: 'purge', historyIds: [row.historyId] })
+  const purge = await call(f, 'workflows_history', { action: 'purge', historyIds: [row.historyId] })
   assert.equal(purge.isError, false)
-  assert.equal((await call(f, 'mattpocock_record', detail)).isError, true)
+  assert.equal((await call(f, 'workflows_record', detail)).isError, true)
   assert.equal((await call(f, first.value.next.tool, first.value.next.request)).value.rows[0].purged, true)
 })
 
@@ -159,7 +159,7 @@ async function mountedJson(t, openHistory) {
   const open = backend.kv.open.bind(backend.kv)
   const attempts = []
   backend.kv.open = descriptor => {
-    if (!descriptor.name.startsWith('mattpocock_history_')) return open(descriptor)
+    if (!descriptor.name.startsWith('workflows_history_')) return open(descriptor)
     attempts.push(descriptor.name)
     return openHistory(descriptor, attempts.length, () => open(descriptor))
   }
@@ -200,7 +200,7 @@ test('same mounted host retries the exact rejected history open and persists the
   assert.equal(f.attempts.length, 1)
   const readSource = () => f.mounted.ports.instrumentStorage.read(outcome.snapshot.instance.instrumentInstanceId)
   assert.equal((await readSource()).revision, 1)
-  const suffix = f.attempts[0].slice('mattpocock_'.length)
+  const suffix = f.attempts[0].slice('workflows_'.length)
   await assert.rejects(f.mounted.ports.openUnitStorage(suffix, value => value), error => error.code === 'invalid-state')
   await f.runtime.preStep(f.who, signal(), [], '1:1')
   await f.runtime.preStep(f.who, signal(), [], '1:2')
@@ -244,7 +244,7 @@ test('a mounted history write with a lost receipt retains the uncertain live han
   assert.equal(outcome.appliedRevision, 1)
   const path = join(f.directory, f.attempts[0] + '.json'), bytes = await readFile(path, 'utf8')
   assert.equal(JSON.parse(bytes).tables.records.state.rows[0].recordId, 'flow')
-  const suffix = f.attempts[0].slice('mattpocock_'.length)
+  const suffix = f.attempts[0].slice('workflows_'.length)
   const [first, second] = await Promise.all([f.mounted.ports.openUnitStorage(suffix, parseHistoryDocument), f.mounted.ports.openUnitStorage(suffix, parseHistoryDocument)])
   assert.equal(first, second)
   await assert.rejects(first.read(), error => error.code === 'storage-uncertain')

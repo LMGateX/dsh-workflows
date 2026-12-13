@@ -1,4 +1,13 @@
-# 协作仪器：设置、派发、当前状态与历史清理
+# DSH Workflows 协作仪器：设置、派发、当前状态与历史清理
+
+## 先选工作区，再决定要启用什么
+
+在「协作与提醒」中选择配置编辑范围。「本工作区插件总开关」同时控制本插件的 Skills 分发和协作。保持总开关开启时，两者可独立使用：
+
+- **只用协作**：在「工作流与 Skills」的「工作区绑定」中自定义并关闭工作流，保存工作流设置。关闭会同时移除附加包，不关闭协作。再打开「协作管理总闸（全局）」和「本工作区协作管理」。
+- **只用 Skills**：保留工作流绑定，关闭「本工作区协作管理」。无需关闭影响所有工作区的全局协作总闸。
+
+工作流绑定与协作策略分别保存。新会话使用新绑定；默认工作流提供 Matt Pocock 的 Skills。协作记录中的 `workflowId` 是任务分组，不是 Skills 来源。当前模型工具使用 `workflows_*` 前缀。下文 0.4.5 至 0.24.0-alpha 系列版本号记录前身插件的演进，不是 DSH Workflows 的版本或安装证明。
 
 ## 进度尚未加载时查看裁决
 
@@ -6,7 +15,7 @@
 
 ## 完整协作：只给模型需要的工具
 
-打开插件设置 →「协作与提醒」，先选「配置编辑范围」。全局协作总闸影响所有工作区；技能分发、工作区协作、模式和下列选项可以逐项继承全局默认。旧配置没有工具偏好时保留原来的工具集。
+打开插件设置 →「协作与提醒」，先选「配置编辑范围」。全局协作总闸影响所有工作区；插件总开关、工作区协作、模式和下列选项可以逐项继承全局默认。旧配置没有工具偏好时保留原来的工具集。
 
 | 展开项 | 决定什么 |
 | --- | --- |
@@ -22,21 +31,21 @@
 
 ## 只需要「待你裁决」？
 
-在插件设置的「协作与提醒」中选择本工作区，保持技能分发开启，打开全局协作总闸和「本工作区协作管理」，再将「协作管理模式」设为「仅待你裁决」并保存。全局总闸已开时，只需要更改该工作区。原有配置未选择此模式的，仍按「完整协作」运行。
+在插件设置的「协作与提醒」中选择本工作区，保持「本工作区插件总开关」开启，打开全局协作总闸和「本工作区协作管理」，再将「协作管理模式」设为「仅待你裁决」并保存。全局总闸已开时，只需要更改该工作区。原有配置未选择此模式的，仍按「完整协作」运行。
 
 - 有待答问题时，在输入框上方点「待你裁决 N」展开，在右栏点「答复此项」保存。默认移出待决列表；如果只是部分答复，可勾选「保存后仍待你裁决」。没有问题时，输入区保留「裁决设置」。也可以直接在会话中回复，由模型登记。
 - 此模式自动启用裁决，未指定偏好时默认异步裁决、显示输入区摘要。若之前明确关闭了摘要或右栏，请在「界面显示」开启。原生提问优先、浏览器提醒与推荐支持仍按各自设置生效。
-- 主会话只获得本插件的 `mattpocock_decision` 工具和裁决提示。子代理不获得本插件的协作工具或摘要。票、任务引用、T/S、子代理管理、工作树观察和监督暂停；不影响 DSH 原生能力，也不删除旧数据或释放已有占位。切回「完整协作」恢复原配置。
+- 主会话只获得本插件的 `workflows_decision` 工具和裁决提示。子代理不获得本插件的协作工具或摘要。票、任务引用、T/S、子代理管理、工作树观察和监督暂停；不影响 DSH 原生能力，也不删除旧数据或释放已有占位。切回「完整协作」恢复原配置。
 
 以下有关任务、窗口、工作树和监督的说明仅适用于完整协作。
 
 ## Team v2：整票自治
 
-插件协作跟随主会话的原生 Team 开关。Lead 管计划、跨票例外、真人裁决和集成验收；受派整票的直属成员负责组建并带领本票助手，逐项完成验收后向 Lead 交回候选。角色提示不授予仪器权限。T 是显式票位，M 是进行中共享任务的非 Lead 负责人数（可含助手），S 是实际运行证据。普通模式保留原 T/S；关闭插件协作继续静默。
+完整协作中的 Team 模式跟随主会话的原生 Team 开关。Lead 管计划、跨票例外、真人裁决和集成验收；受派整票的直属成员负责组建并带领本票助手，逐项完成验收后向 Lead 交回候选。角色提示不授予仪器权限。T 是显式票位，M 是进行中共享任务的非 Lead 负责人数（可含助手），S 是实际运行证据。普通模式保留原 T/S；关闭插件协作继续静默。
 
 插件不自动派工、发消息、合并、变更任务完成状态或释放 T。整票候选交回后原负责人继续负责补验；最终验收才完成共享任务。
 
-需要逐票可见性时，Lead 用 `mattpocock_team link` 将已持有的 T 代次与当前原生任务 ID、修订明确关联；`unlink` 只解除指定关联。现任直属负责人可对自己的已关联任务读取 `status`，并以返回的关联 ID、代次、任务修订、`modeToken` 及 `reportRevision`（填到 `expectedReportRevision`）提交 `report`（进展、等待或候选）。切换 Team 模式或升级后先重新读取 `status`，不要重发旧请求。只填关键变化及简短证据指针。工具不会通知别人，也不授予票据读取权；需要交接仍用原生消息。
+需要逐票可见性时，Lead 用 `workflows_team link` 将已持有的 T 代次与当前原生任务 ID、修订明确关联；`unlink` 只解除指定关联。现任直属负责人可对自己的已关联任务读取 `status`，并以返回的关联 ID、代次、任务修订、`modeToken` 及 `reportRevision`（填到 `expectedReportRevision`）提交 `report`（进展、等待或候选）。切换 Team 模式或升级后先重新读取 `status`，不要重发旧请求。只填关键变化及简短证据指针。工具不会通知别人，也不授予票据读取权；需要交接仍用原生消息。
 
 主会话摘要显示整票负责人、待核、等待、待集成；展开分别显示逐票运行证据、作者报告以及 M/S 诊断。未关联、证据不足或板不可读不等于空闲、阻塞或失败。改派、票位换代或 Team 模式变化后，旧报告不再作为当前事实。
 
@@ -50,6 +59,8 @@
 ## DSH Team 整票协作
 
 原生 Team 开启且按票推进时，用本节替代 root 逐步派工的流程。**root（Lead）派整票 → 直属 Team 成员担任每票唯一负责人 → 负责人派自己的下级助手（subsubagents）**。助手交结果给负责人，负责人把整票做到可集成才交回 root。其他模式沿用原流程。原票、项目质量要求、用户授权和宿主限制始终有效。
+
+仅在 DSH Workflows 协作已启用且有相应权限时使用 `workflows_*` 工具。工作流绑定只决定本插件提供哪些 Skills，不是整票协作的前提。未使用插件票位时，跳过下文的 T 操作，仍按原生 Team 任务和消息交接。
 
 ### root：派整票，不派第一步
 
@@ -81,13 +92,13 @@
 
 ## 0.24.0-alpha.14：任务状态与逐票补派
 
-有 `capabilities.taskReferenceProgress=true` 且票进度启用时，agent 可用 `mattpocock_record` 的 `apply / set-task-progress` 标记已登记引用，仅在开工、整票受阻、解阻或验收交付等关键变化时写入。摘要按可见任务引用分组统计，旧引用没有标记就显示「未标记」。不用再建旧票，也不会从 S、测试或子代理结束猜业务状态。Root 的结算提示优先服务在办票的收口；整票停工与显式释放仍遵照项目约定。参见[工具与调度契约](<docs/TICKET_CLOSEOUT.md>)。
+有 `capabilities.taskReferenceProgress=true` 且票进度启用时，agent 可用 `workflows_record` 的 `apply / set-task-progress` 标记已登记引用，仅在开工、整票受阻、解阻或验收交付等关键变化时写入。摘要按可见任务引用分组统计，旧引用没有标记就显示「未标记」。不用再建旧票，也不会从 S、测试或子代理结束猜业务状态。Root 的结算提示优先服务在办票的收口；整票停工与显式释放仍遵照项目约定。参见[工具与调度契约](<docs/TICKET_CLOSEOUT.md>)。
 
 > **模型工具输出（0.10.0 起）：** [插件模型工具输出减负](<docs/BOUNDED_TOOL_OUTPUTS.md>) 已实施：默认 schema-2 有界当前视图/小回执、按授权版本分段取正文，覆盖插件各工具的同类大返回。它不要求 DSH 补丁、改宿主配置或清理旧 spill；历史 snapshot 返回不作为当前调用格式。
 
 ## 0.24.0-alpha.11：工具调用排错与续读
 
-PTC 模式请在 `run_code` 里调用 `tools.mattpocock_record({request:{action:"read"}})`。窗口汇总在返回的 `windows`，`window-ticket`／`window-execution` 是合法明细查询。`policy.detail` 是该概览的响应字段，不是查询类别；只传同一调用者收到的 `policy.detail.locator`，用 `tools.mattpocock_record({request:{action:"detail",locator}})` 续读。分页 `revisions` 若所需领域为 `null`，先读概览或该领域，不用其他水位替代；外层超时取消写入后先核实当前状态，不盲目重试。见[工具诊断契约](<docs/MODEL_TOOL_DIAGNOSTICS.md>)。
+PTC 模式请在 `run_code` 里调用 `tools.workflows_record({request:{action:"read"}})`。窗口汇总在返回的 `windows`，`window-ticket`／`window-execution` 是合法明细查询。`policy.detail` 是该概览的响应字段，不是查询类别；只传同一调用者收到的 `policy.detail.locator`，用 `tools.workflows_record({request:{action:"detail",locator}})` 续读。分页 `revisions` 若所需领域为 `null`，先读概览或该领域，不用其他水位替代；外层超时取消写入后先核实当前状态，不盲目重试。见[工具诊断契约](<docs/MODEL_TOOL_DIAGNOSTICS.md>)。
 
 ## 0.24.0-alpha.8：模型摘要何时刷新
 
@@ -99,7 +110,7 @@ PTC 模式请在 `run_code` 里调用 `tools.mattpocock_record({request:{action:
 
 ## 0.24.0-alpha.1：适配 DSH 0.2.3-alpha.2
 
-原生 `enter_worktree`（工具可用时）新建成功才产生观测；重用与 `exit_worktree` 不产生创建记录；历史 `create_worktree` 仍可回放。普通派发使用继承当前有效目录的原生 `subagent` / `subagent_fork`，再以 `mattpocock_assign` 授受权仪器范围。宿主 header 仅保存原项目，故显式 `mattpocock_delegate.worktree` 拒绝新请求，不写创建意图或派发，不推翻已有回执。见[兼容性核对](<docs/HOST_COMPATIBILITY.md>)。
+原生 `enter_worktree`（工具可用时）新建成功才产生观测；重用与 `exit_worktree` 不产生创建记录；历史 `create_worktree` 仍可回放。普通派发使用继承当前有效目录的原生 `subagent` / `subagent_fork`，再以 `workflows_assign` 授受权仪器范围。宿主 header 仅保存原项目，故显式 `workflows_delegate.worktree` 拒绝新请求，不写创建意图或派发，不推翻已有回执。见[兼容性核对](<docs/HOST_COMPATIBILITY.md>)。
 
 ## 0.23.0：工具调用契约与当前行动摘要分层
 
@@ -164,7 +175,7 @@ S列表名称同时更正为与DSH原生子代理tab相同的 `projectionValues.
 
 - 先读取真实 capability 与当前受权事实。新支持使用独立可选 Remote，旧端缺能力仅显示不支持，不破坏普通阅读，也不回退为全局策略写入。代理没有开启/续期本策略的模型工具入口，即使有旧的 policy-write grant 也不能自开。
 - 首次登记真实新用户问题时，recommendation 必须严格等于 options 中唯一选项 key；理由可放背景。自由文字或 label 仍可阅读，但不猜成许可。首次未获绑定的旧项、普通编辑或 reopen 不能补授资格，不扫描旧 backlog。
-- put-decision 成功返回 candidate 仍是未决问题。代理依据该支持，再用现有 mattpocock_record/apply 在 **同一 decisionId** 提交 adopt-decision-recommendation；value 为 optionKey、decisionRevision、policyEpochId、policyRevision，expectedRevision 仍使用当前业务修订。后端再次核验实际权限/assignment、源修订、策略/到期和精确选项，持久提交后才是 adopted，无须用户逐项再点一次。
+- put-decision 成功返回 candidate 仍是未决问题。代理依据该支持，再用现有 workflows_record/apply 在 **同一 decisionId** 提交 adopt-decision-recommendation；value 为 optionKey、decisionRevision、policyEpochId、policyRevision，expectedRevision 仍使用当前业务修订。后端再次核验实际权限/assignment、源修订、策略/到期和精确选项，持久提交后才是 adopted，无须用户逐项再点一次。
 - 采用显示为“按预授权策略选择”，作者仍是实际 agent，不冒充用户刚刚亲答；保留选项、源修订和原授权来源。原 result、awaiting、引用、约束与任务承诺不自动清除，采用不代表任务落实或业务完成。真正人工答复继续原受认证路径，旧采用不得覆盖先提交的人工修正。
 - 失效/不可用/不合格不是批准，按原任务权限和交互模式处理；合法 candidate 应先显式采用，而不是再重复请求一次人工点击。恢复时当前与历史可查；必要执行约束沿原任务/有效上下文承接，不强开 awaiting 或批量改 included/excluded 来缓存结果。
 
@@ -186,11 +197,11 @@ S列表名称同时更正为与DSH原生子代理tab相同的 `projectionValues.
 
 0.18.0 批次只隔离开发/测试并发布，**该历史批次不为现有本机DSH安装或激活**，不改当前Profile/共享SDK/GUI或重启；源码、精确制品、隔离fixture与实际GUI验收分别记录。
 
-## 当前提供什么
+## 协作能力与版本沿革
 
-协作仪器是不可变 Skills 分发之外的可选扩展。当前源码版本为 0.20.0（机械验收、精确制品与发布状态见[验证摘要](<docs/VERIFICATION.md>)；包版本不代表本机安装版本）：参考 T/S、工作树绑定与创建观测、持久关系登记、有界当前投影、主动历史查询、显式历史副本与源旧历史清理、native-observed 执行事实、dispose 后迟到 end 的覆盖处理，以及 Host/Client 接口均已实现。0.10.2 的默认模型面仍是七个固定工具 + 条件 `mattpocock_audit`；`mattpocock_execute` 已移除，`mattpocock_delegate` 默认不注册，只有 profile 显式设置 `delegate: true` 时才作为可选第八项启用。0.9.0 将执行事实的 `initialCwd` 迁移为来源明确的 `headerCwd`，不再由 header 路径相等生成实际初始目录/工作树关联；delegate 的结果分别报告 creation、binding、assignment。没有新增模型工具、Remote 方法或存储域。0.10.2 只修正模型工具请求描述，不改变运行面。包内容、安装状态和当前进程实际启用仍是三件事，安装不会自动开启管理或改写启动请求。0.10.2 的本机安装/重启为当时历史，不作为当前版本证明；当前安装版本与运行时加载应分别核验。
+前身插件在 0.20.0 时的协作能力如下（机械验收、精确制品与发布状态见[验证摘要](<docs/VERIFICATION.md>)；包版本不代表本机安装版本）：参考 T/S、工作树绑定与创建观测、持久关系登记、有界当前投影、主动历史查询、显式历史副本与源旧历史清理、native-observed 执行事实、dispose 后迟到 end 的覆盖处理，以及 Host/Client 接口均已实现。0.10.2 的默认模型面仍是七个固定工具 + 条件审计工具；旧版执行工具已移除，托管委派 默认不注册，只有 profile 显式设置 `delegate: true` 时才作为可选第八项启用。0.9.0 将执行事实的 `initialCwd` 迁移为来源明确的 `headerCwd`，不再由 header 路径相等生成实际初始目录/工作树关联；delegate 的结果分别报告 creation、binding、assignment。没有新增模型工具、Remote 方法或存储域。0.10.2 只修正模型工具请求描述，不改变运行面。包内容、安装状态和当前进程实际启用仍是三件事，安装不会自动开启管理或改写启动请求。0.10.2 的本机安装/重启为当时历史，不作为当前版本证明；当前安装版本与运行时加载应分别核验。
 
-> **2026-11-04 事实边界（0.9.0 源码实施）：** `headerCwd` 只是 child header 的来源值，不证明实际初始目录、当前目录或目录使用。已接受/不确定的 delegate 操作必须保留已有 child，不应改用 native 重建；必要时对同一真实 child 显式 `mattpocock_assign`。`recording: failed` 不再单独表示“没有创建”，而要与 `creation`/`binding`/`assignment` 分项读取。迟到 end 使用已保存的 owner/session/run 事实处理，旧 run 不会覆盖新 run；无法归属时在既有 health 明示覆盖缺口。详见[事实边界与恢复设计](<docs/INSTRUMENT_FACT_BOUNDARIES.md>)。
+> **2026-11-04 事实边界（0.9.0 源码实施）：** `headerCwd` 只是 child header 的来源值，不证明实际初始目录、当前目录或目录使用。已接受/不确定的 delegate 操作必须保留已有 child，不应改用 native 重建；必要时对同一真实 child 显式 `workflows_assign`。`recording: failed` 不再单独表示“没有创建”，而要与 `creation`/`binding`/`assignment` 分项读取。迟到 end 使用已保存的 owner/session/run 事实处理，旧 run 不会覆盖新 run；无法归属时在既有 health 明示覆盖缺口。详见[事实边界与恢复设计](<docs/INSTRUMENT_FACT_BOUNDARIES.md>)。
 
 **业务判断由 agent 按 Skills、用户约定和任务文档作出。** 仪器记录进度、待办、真实绑定和执行事实，不另设统一完成标准、容量审批或工作树处置审批。主代理自己用已授权的 Git/Shell 工具准备、合并和清理工作树。
 
@@ -198,7 +209,7 @@ S列表名称同时更正为与DSH原生子代理tab相同的 `projectionValues.
 |---|---|---|
 | 设置与会话仪器 | 全局默认、工作区覆盖、owner 归属、受授票范围、原生客户端入口 | 管理默认关闭；保存设置不等于安装启用 |
 | T/S | 占用、参考值、超额、统计覆盖程度；T 与 S 独立，S 的在跑数是宿主的实时运行状态（live Agent.status，idle 常驻不计），读取为内存投影，并按 `S.depth` 给出 direct/deeper/unknown 深度结构 | S 枚举不完整或成员资格不可读时是明示下界（总数未知）；超限或未知不拒绝派发，不另要求批准；被计为 running 的 run 无 end 消失时按子代理自身日志的公开词表产生 item（不可读时明示 unobservable）并唤醒主代理 |
-| 绑定式创建（delegate，opt-in） | 创建前技术授权、持久意图、原生 continuable 创建、header 来源核对、worktree binding 与票范围 assignment；结果分别报告 creation / binding / assignment。普通无绑定 lane 改由宿主原生 `subagent`/`subagent_fork` 创建 | 默认不注册；只有 profile 显式 `delegate: true` 才启用。只在需要 ticket↔tree 强绑定或持久意图/幂等时使用；header 不证明实际 cwd 时保持 binding unconfirmed/unknown；已接受/不确定的操作不要另建 child，先核对返回的已有 child，必要时对它显式 assign。`mattpocock_worktree reconcile` 只修 binding，不补 assignment。native + assign 是今后普通新 lane 的默认路径 |
+| 绑定式创建（delegate，opt-in） | 创建前技术授权、持久意图、原生 continuable 创建、header 来源核对、worktree binding 与票范围 assignment；结果分别报告 creation / binding / assignment。普通无绑定 lane 改由宿主原生 `subagent`/`subagent_fork` 创建 | 默认不注册；只有 profile 显式 `delegate: true` 才启用。只在需要 ticket↔tree 强绑定或持久意图/幂等时使用；header 不证明实际 cwd 时保持 binding unconfirmed/unknown；已接受/不确定的操作不要另建 child，先核对返回的已有 child，必要时对它显式 assign。`workflows_worktree reconcile` 只修 binding，不补 assignment。native + assign 是今后普通新 lane 的默认路径 |
 | 续聊 | 原生 send_message 继续同一个 child、历史和目录 | 后续消息不是重新创建，不用它改绑旧 child 的 cwd |
 | 工作树状态 | active / discarded / cleaned 的实际作者报告，与程序绑定事实分别保存 | discarded 未清理仍提醒；cleaned 退出当前视图，保留历史 |
 | 当前注入 | 新鲜读取、按类别有界摘要、待办计数、查询定位、变更去重 | 摘要不是全部正文，unknown 不是 0 |
@@ -206,13 +217,13 @@ S列表名称同时更正为与DSH原生子代理tab相同的 `projectionValues.
 | 数据整理 | 历史副本 purge；records / windows / worktrees 的源 checkpoint 与定向旧历史删除 | 保留当前/最新值及技术去重保护；不删除原生聊天或磁盘工作树 |
 | 旧资源账本 | 兼容读取与旧关系检查 | 写入入口关闭；自有树需可信程序成功清理来源才退出，borrowed retired 仅脱离关系，仍保留提示 |
 
-0.4.5 起协作管理采用两级总闸：「协作管理总闸（全局）」全局唯一，「本工作区总闸」按工作区解析且默认关闭；两级都打开后本工作区的「协作功能」才生效，原因分别显示为「全局总闸已关闭」「本工作区总闸已关闭」。技能分发改为按工作区独立的「本工作区技能分发」开关（默认开启），不经过协作总闸；保存策略后技能目录立即刷新，无需重启。原生文件权限、工具权限及其他宿主限制继续适用；T/S 参考值不替代这些权限。
+前身插件 0.4.5 的历史设置（当前开关见文首）：协作管理采用两级总闸：「协作管理总闸（全局）」全局唯一，「本工作区总闸」按工作区解析且默认关闭；两级都打开后本工作区的「协作功能」才生效，原因分别显示为「全局总闸已关闭」「本工作区总闸已关闭」。技能分发改为按工作区独立的「本工作区技能分发」开关（默认开启），不经过协作总闸；保存策略后技能目录立即刷新，无需重启。原生文件权限、工具权限及其他宿主限制继续适用；T/S 参考值不替代这些权限。
 
 0.13.0 起不再随包提供兼容 provider、旧 SDK 补丁、启动设置或旧 CLI。增强 cwd 只使用宿主原生 `startActivation` seam：0.13.0 当时声明 `engines.dsh: "~0.2.1-alpha.2"` 并拒绝 `0.2.1-alpha.1`；当前 0.20.0 已改为 `>=0.2.2-rc.1`，仅验 rc.1；没有原生 seam 时能力为 unsupported，显式 cwd 的委托失败关闭。完整验收范围见[验证摘要](<docs/VERIFICATION.md>)。
 
 ## 创建子代理时指定工作树：只使用原生 seam
 
-`mattpocock_delegate` 的显式 cwd 直接交给宿主原生 `startActivation`；会话工作目录 owner 记录初始目录。没有这个原生 seam 时，能力报告 `nativeInitialChildCwd: unsupported`，显式 cwd 的委托在创建 child 之前失败关闭；省略 cwd 则继续继承父目录。0.13.0 不再有启动设置、下次启动请求、兼容 provider、`mattpocock-native-subagent` 行或旧 CLI。
+`workflows_delegate` 的显式 cwd 直接交给宿主原生 `startActivation`；会话工作目录 owner 记录初始目录。没有这个原生 seam 时，能力报告 `nativeInitialChildCwd: unsupported`，显式 cwd 的委托在创建 child 之前失败关闭；省略 cwd 则继续继承父目录。0.13.0 不再有启动设置、下次启动请求、兼容 provider、`mattpocock-native-subagent` 行或旧 CLI。
 
 插件不擅自更改 Profile 中手工写入的旧行或旧设置；升级时由维护者按 [MIGRATION.md](MIGRATION.md#plugin-0130-native-cwd-migration) 清理显式覆盖并从备份恢复旧 SDK 补丁。关闭／重装 bundle 不改变已有 child 的 cwd／身份，不删除树、绑定或原生历史；原生 send_message 和只读历史仍可用。插件不负责 Git 工作树的创建、合并和删除，也不扩大原生文件／工具权限。
 
@@ -222,7 +233,7 @@ S列表名称同时更正为与DSH原生子代理tab相同的 `projectionValues.
 
 任务正文、验收、依赖、领取和业务关闭仍在项目约定来源维护。仪器只在需要T、任务授权或关联时保存引用；普通研究／原生派发不强制先建workflow或票，不维护另一份done。
 
-`mattpocock_record` 的 `apply` 新增 `put-task-reference`：command保留operationId／expectedRevision／workflowId／references，使用localTicketId作为稳定本地handle，value只允许source／locator／label。source可为external（instance／project／taskId）、repository（repositoryAnchor／relativePath／可选anchor）或unverified；均为作者声明，不认证源状态／权限。locator可更新但不触发网络／文件读取；创建后的source身份不能静默替换。没有新statuses、任务正文、summary或disposition字段。
+`workflows_record` 的 `apply` 新增 `put-task-reference`：command保留operationId／expectedRevision／workflowId／references，使用localTicketId作为稳定本地handle，value只允许source／locator／label。source可为external（instance／project／taskId）、repository（repositoryAnchor／relativePath／可选anchor）或unverified；均为作者声明，不认证源状态／权限。locator可更新但不触发网络／文件读取；创建后的source身份不能静默替换。没有新statuses、任务正文、summary或disposition字段。
 
 - Workflow可用 `axes: []` 作协作分组。同workflow内引用与旧票handle不碰撞，已声明同源tuple使用同handle；unverified不自动去重，旧externalRef不自动认证／合并。同源跨workflow的两个T单元不冒称外部两项独立任务。
 - T的reserve／reacquire、assignment.ticketIds和decision.ticketIds均可使用引用或旧票handle；新占位／授权／绑定式创建在本地对象读取unknown时拒绝猜测。release仍独立，只表示退出本会话推进集合，不要求先写delivered／blocked，不自动关闭来源票／decision或结束child。
@@ -273,25 +284,25 @@ T 明细来自 held=true 的显式占位，不由票业务标签推断；受授�
 
 ## 2. 准备工作树，再创建与续聊
 
-> 2026-11-03 已接受“原生派发优先 + 强绑定 delegate”；2026-11-04 的 0.9.0 进一步收窄目录事实并补齐恢复：普通无绑定 lane 用宿主原生创建，插件只观察/登记；`mattpocock_delegate` 仍默认不注册。原生生命周期事实写入 owner runtime 文档，读取时给出 activity 与 inferred lane，并只对 coordinator 返回；dispose 后到达的已发布 end 使用已有 owner/run 事实处理。`headerCwd` 不证明实际初始 cwd，也不再产生 initial-cwd 工作树关联。详见[设计](<docs/NATIVE_DISPATCH_FIRST.md>)、[事实边界](<docs/INSTRUMENT_FACT_BOUNDARIES.md>)与[验证](<docs/VERIFICATION.md>)。
+> 2026-11-03 已接受“原生派发优先 + 强绑定 delegate”；2026-11-04 的 0.9.0 进一步收窄目录事实并补齐恢复：普通无绑定 lane 用宿主原生创建，插件只观察/登记；`workflows_delegate` 仍默认不注册。原生生命周期事实写入 owner runtime 文档，读取时给出 activity 与 inferred lane，并只对 coordinator 返回；dispose 后到达的已发布 end 使用已有 owner/run 事实处理。`headerCwd` 不证明实际初始 cwd，也不再产生 initial-cwd 工作树关联。详见[设计](<docs/NATIVE_DISPATCH_FIRST.md>)、[事实边界](<docs/INSTRUMENT_FACT_BOUNDARIES.md>)与[验证](<docs/VERIFICATION.md>)。
 
 **默认路径（native-first，普通无绑定 lane）**
 
 1. 主代理按任务约定判断是否需要工作树；需要写隔离时用宿主 `create_worktree`（或已有 Git 工具）建树并核对原生权限。只读研究/review 可共享稳定检出，不要求每个 lane 建树。插件会自动观测成功的 `create_worktree`。
 2. 用宿主 `subagent`（或 `subagent_fork`）创建 child，显式传 `cwd`；省略 `cwd` 保持原生继承。配置、模型路由和权限沿用原生父代理规则。
-3. 有票时用 `mattpocock_assign` 对真实直接 child 登记 workflow/ticket；没有票的研究 lane 省略。
+3. 有票时用 `workflows_assign` 对真实直接 child 登记 workflow/ticket；没有票的研究 lane 省略。
 4. 后续用原生 `send_message` 继续同一 child，不为一次追问另建 child，也不修改它已有的 cwd。
-5. 主代理自己决定合并与清理；这条路径只产生 observation + assignment，没有强 binding。观测看注入快照；用 `mattpocock_worktree` 读取 binding，处置树观测时用 `update-observation`。`cleaned` 是作者声明，不是宿主物理删除回执。
+5. 主代理自己决定合并与清理；这条路径只产生 observation + assignment，没有强 binding。观测看注入快照；用 `workflows_worktree` 读取 binding，处置树观测时用 `update-observation`。`cleaned` 是作者声明，不是宿主物理删除回执。
 
 **delegate 默认关闭。** 需要试用时，在插件 profile 配置中显式加 `delegate: true` 并重新加载/重启；不启用时模型面没有该工具，native 路径、assignment、binding/observation 读取和历史卡片不受影响。是否安装、是否启用、当前进程是否已加载仍是三件事。
 
 **强绑定路径（可选，默认不注册；只有 profile 设置 `delegate: true` 时才可用）**
 
-1. 先准备/创建树，再调用 `mattpocock_delegate`，传 `worktree`、`workflowId`、`ticketIds`、`operationId`。它在创建前持久化意图，以该树为请求初始 cwd 创建 child，核对实际 `child/parent/cwd` header（只作为来源值），创建 binding（task/ticketIds）并尝试 assignment。creation 被接受不等于 binding 或 assignment 已完成。
+1. 先准备/创建树，再调用 `workflows_delegate`，传 `worktree`、`workflowId`、`ticketIds`、`operationId`。它在创建前持久化意图，以该树为请求初始 cwd 创建 child，核对实际 `child/parent/cwd` header（只作为来源值），创建 binding（task/ticketIds）并尝试 assignment。creation 被接受不等于 binding 或 assignment 已完成。
 2. 读取返回的 creation/binding/assignment、childId 与登记状态。持久意图不是已绑定证明；header 核对匹配只支持声明式 binding，不证明实际初始/当前目录。
 3. 省略 `worktree` 时仍会记录继承 cwd 的 binding，但它不是某棵专用树的强绑定；若 lane 之后自己用 `create_worktree` 建树，那棵树只进 observation，不会自动改写这条 binding。
 
-**当前失败后的安全操作：** 原生接受回执中的 childId 必须保留，不因 header/binding 失败改用 native 再创建同一任务。confirm 失败会跳过 assign，同 operationId 回放不自动补票范围，reconcile 也只核对 binding；核验当前父子关系与权限后，可对已有 child 显式调用 `mattpocock_assign`。不确定是否创建/授权成功时先查原操作与真实 child，不凭请求中的 ticketIds 当授予证明。0.9.0 已把 creation/binding/assignment 作为独立结果字段返回；重放可另带当前 `recovery`，但不重派、不隐式授权。省略 worktree 也不让 header 变成实际初始目录证明。
+**当前失败后的安全操作：** 原生接受回执中的 childId 必须保留，不因 header/binding 失败改用 native 再创建同一任务。confirm 失败会跳过 assign，同 operationId 回放不自动补票范围，reconcile 也只核对 binding；核验当前父子关系与权限后，可对已有 child 显式调用 `workflows_assign`。不确定是否创建/授权成功时先查原操作与真实 child，不凭请求中的 ticketIds 当授予证明。0.9.0 已把 creation/binding/assignment 作为独立结果字段返回；重放可另带当前 `recovery`，但不重派、不隐式授权。省略 worktree 也不让 header 变成实际初始目录证明。
 
 delegate 的持久意图/幂等也适用于省略 `worktree` 的托管创建；本指南只展开强绑定场景。
 
@@ -313,10 +324,10 @@ delegate 请求示例（强绑定 lane）：
 
 上述“可信技术授权 → 持久意图 → 原生副作用 → 持久会话检查与实际绑定核对”只适用于 **delegate 的强绑定路径**。预检查不创建 child，也不是可反复使用的权限令牌；真正创建时再次检查父身份、当前权限与目录。权限不足、目录映射不支持或安装版没有公开初始 cwd 能力时明确返回失败/unsupported；不先写一条仿佛已获授权的创建意图。native-first 路径由宿主自己的 `create_worktree`/`subagent({cwd})` 授权与核对负责；省略 cwd 的普通派发保持原生继承。
 
-**ticket↔worktree 的权威记录是 worktree binding**：delegate 创建，`mattpocock_worktree` 读/更新/重核对，`mattpocock_history` 查历史。`mattpocock_assign` 只写 child↔ticket 权限；已移除的 `mattpocock_execute` 从未包含 cwd/bindingId，不能回答 ticket↔tree（0.7.0 不再注册；旧会话记录只读保留）。
+**ticket↔worktree 的权威记录是 worktree binding**：delegate 创建，`workflows_worktree` 读/更新/重核对，`workflows_history` 查历史。`workflows_assign` 只写 child↔ticket 权限；已移除的旧版执行工具从未包含 cwd/bindingId，不能回答 ticket↔tree（0.7.0 不再注册；旧会话记录只读保留）。
 
 
-已有绑定读取、状态更新及重核对使用 mattpocock_worktree。更新请求形状：
+已有绑定读取、状态更新及重核对使用 workflows_worktree。更新请求形状：
 
 ~~~json
 {"request":{"action":"update","command":{"operationId":"清理报告操作标识","bindingId":"已有绑定ID","expectedRevision":7,"state":"cleaned","notes":"按任务约定完成了工作树清理"}}}
@@ -339,7 +350,7 @@ workflow 自定义进度轴、状态键、含义和互斥/重叠计数。仪器�
 | T | held 的票占位与参考值 | 占位、释放和重新占位记录 |
 | S | 当前实时运行状态、未核对事实、参考值和 countKnown | 历史执行、结束/释放回执与实际来源 |
 | 新工作树关系 | 未 cleaned 的绑定/意图；discarded 未清理仍提醒 | 包括已 cleaned 的保留历史 |
-| 原生执行事实 | 最近 64 行 native-observed（state/outcome/读取时 activity；worktree=observed，lane=inferred） | `mattpocock_history` 的 `kind: native-execution`，按 owner 文档修订保留版本 |
+| 原生执行事实 | 最近 64 行 native-observed（state/outcome/读取时 activity；worktree=observed，lane=inferred） | `workflows_history` 的 `kind: native-execution`，按 owner 文档修订保留版本 |
 | 配置、授权与通知 | 当前策略、必要限制、尚待处理的技术计数 | 实际已捕获的历史；旧未记录区间标 snapshot-only/缺口 |
 | 个人已读/隐藏 | 不代替业务待办判断 | 使用个人视图读取，不混入共享 owner 历史 |
 
@@ -358,11 +369,11 @@ workflow 自定义进度轴、状态键、含义和互斥/重叠计数。仪器�
 - 被计为 running 的 run 既无 `subagent/end` 也无 idle 转换却消失时，只读该 child 自身日志的最后一个 `turn/end`（或 `subagent/end` 的 stopReason），按公开词表在快照的 `nativeStops` 报告真实结局或明示 `unobservable`（附证据指针），并沿用 notification 通道唤醒主代理；同一失败 turn 以 `itemId=sessionId[:runId]:turn` 与既有 durable notification 行去重，后续 turn 再次失败是新 item，重新观测到 running、start 边或迟到 end 后清除。目录不可读时不宣称任何结局。
 - 超出参考值、参考值调小或宿主统计不全都不增加容量审批，不拒绝原本有效的派发，也不强制取消已有执行。agent 根据任务安排推进规模。
 
-0.7.0 不再注册 mattpocock_execute：普通 child 直接用原生 `subagent({cwd})`/`subagent_fork`，后续用 `send_message`；执行事实由原生生命周期观察。程序回执仍由宿主事件取得，模型不能自报。
+0.7.0 不再注册 旧版 execute：普通 child 直接用原生 `subagent({cwd})`/`subagent_fork`，后续用 `send_message`；执行事实由原生生命周期观察。程序回执仍由宿主事件取得，模型不能自报。
 
 ## 5. 主动历史查询与显式清理
 
-使用 mattpocock_history 查询本会话授权范围的保留记录。初次 query 冻结 cut；后续分页保持相同筛选及 nextCursor。摘要页不是正文，detail 按 historyIds 读取；coverage 明示真实来源、snapshot-only、purged 或未记录缺口。
+使用 workflows_history 查询本会话授权范围的保留记录。初次 query 冻结 cut；后续分页保持相同筛选及 nextCursor。摘要页不是正文，detail 按 historyIds 读取；coverage 明示真实来源、snapshot-only、purged 或未记录缺口。
 
 ~~~json
 {"request":{"action":"query","query":{"kind":"worktree","recordId":"绑定ID","limit":20}}}
@@ -398,20 +409,23 @@ records/windows 使用显式 targets，worktrees 使用 bindingIds；均保留�
 
 | 模型工具 | 用途 |
 |---|---|
-| mattpocock_controls | 读取设置；有显式策略委托时保存 |
-| mattpocock_record | 读取本会话仪器，提交作者的流程/票/裁决记录 |
-| mattpocock_window | T 占位、释放与重新占位 |
-| mattpocock_resource | 旧资源只读检查，写入已关闭 |
-| mattpocock_assign | 对真实直接子代理登记受授票范围 |
-| mattpocock_history | 分页历史、详情、当前范围及显式副本/源旧历史整理 |
-| mattpocock_worktree | **读取/更新绑定**、观测处置、程序重核对；不创建 binding |
-| mattpocock_delegate | **opt-in 强绑定创建**：只有 profile `delegate: true` 时注册；创建 child 并写 worktree binding/task/tickets；仅在需要 ticket↔tree 强绑定、持久意图/幂等/创建前范围检查时使用；普通无绑定 lane 用原生 subagent({cwd}) + assign |
+| workflows_controls | 读取设置；有显式策略委托时保存 |
+| workflows_record | 读取本会话仪器，提交作者的流程/票/裁决记录 |
+| workflows_decision | 裁决专用记录，供主会话使用 |
+| workflows_team | 按原生 Team 角色关联票位与共享任务，查询状态或报告进展 |
+| workflows_audit | 读取获授权的监督记录 |
+| workflows_window | T 占位、释放与重新占位 |
+| workflows_resource | 旧资源只读检查，写入已关闭 |
+| workflows_assign | 对真实直接子代理登记受授票范围 |
+| workflows_history | 分页历史、详情、当前范围及显式副本/源旧历史整理 |
+| workflows_worktree | **读取/更新绑定**、观测处置、程序重核对；不创建 binding |
+| workflows_delegate | **opt-in 强绑定创建**：只有 profile `delegate: true` 时注册；创建 child 并写 worktree binding/task/tickets；仅在需要 ticket↔tree 强绑定、持久意图/幂等/创建前范围检查时使用；普通无绑定 lane 用原生 subagent + assign |
 
 工具使用真实调用 Agent/session，不接受正文自报 principal、owner、作者或执行回执。策略委托可撤销，子代理不能自授权。源清理由实际 owner coordinator 或认证用户执行；Session 导航和输入的 operationId 都不是授权。原生/preset 隐藏工具时按不可用处理，不绕过。
 
 **ticket↔worktree 看 binding，不看 assignment/execution**：binding 由 opt-in delegate 写、worktree 读/更新；assignment 只写 child↔ticket 权限；已移除的 execute 从未包含 cwd/bindingId。0.7.1 的 native-observed execution fact 只回答“这个 native child 最近一次观测到的生命周期”，**不是** binding；读取时工作树/lane 关联已明确标 `observed`/`inferred`。
 
-0.8.0 默认工具面是七项（controls、record、window、resource、assign、history、worktree）+ 条件 `mattpocock_audit`；`mattpocock_delegate` 是显式 `delegate: true` 的可选第八项。客户端仍声明九个 wire key，供 opt-in delegate 与历史卡片；历史 0.6.0 发行版的九个固定工具（含 `mattpocock_execute`）记录保留为历史。C 已实施但不新增工具/Remote 方法；强绑定写入口仍只有 delegate。
+0.8.0 默认工具面是七项（controls、record、window、resource、assign、history、worktree）+ 条件审计工具；托管委派 是显式 `delegate: true` 的可选第八项。当时客户端仍声明九个 wire key，供 opt-in delegate 与历史卡片；历史 0.6.0 发行版的九个固定工具（含 旧版 execute）记录保留为历史。C 已实施但不新增工具/Remote 方法；强绑定写入口仍只有 delegate。
 
 ## 6.1. 0.10.0 模型结果迁移
 

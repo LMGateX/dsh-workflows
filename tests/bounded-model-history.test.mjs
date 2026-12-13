@@ -20,7 +20,7 @@ async function body(f, locator) {
   const pieces = []
   let offset = 0, expectedHash, total
   for (let count = 0; count < 100; count++) {
-    const piece = await read(f, 'mattpocock_record', { action: 'detail', locator, offset })
+    const piece = await read(f, 'workflows_record', { action: 'detail', locator, offset })
     assert.equal(piece.kind, 'content')
     assert.equal(piece.offset, offset)
     assert.equal(piece.nextOffset, offset + Buffer.byteLength(piece.data))
@@ -65,7 +65,7 @@ test('large history pages advance from the emitted row; detail distinguishes mis
   } })
   await f.saveEnabledFixturePolicy(policy())
   // Tracer fails on the old model contract before creating the large fixture.
-  await read(f, 'mattpocock_record', { action: 'read' })
+  await read(f, 'workflows_record', { action: 'read' })
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'history-flow', expectedRevision: 0,
     workflowId: 'flow', action: 'put-workflow', value: workflow }, signal())
   const count = 100
@@ -75,7 +75,7 @@ test('large history pages advance from the emitted row; detail distinguishes mis
       question: 'Question-' + index + ' ' + '\n'.repeat(9000), status: 'pending', pending: true,
       result: 'Synthetic-History-Body-' + index + '-' + ' 漢😀\\"' } }, signal())
   const ids = [], sequences = []
-  let next = { tool: 'mattpocock_history', request: { action: 'query', query: { kind: 'decision', limit: 100 } } }, pages = 0
+  let next = { tool: 'workflows_history', request: { action: 'query', query: { kind: 'decision', limit: 100 } } }, pages = 0
   do {
     countWork = pages === 0
     const page = await read(f, next.tool, next.request)
@@ -91,7 +91,7 @@ test('large history pages advance from the emitted row; detail distinguishes mis
     if (page.nextCursor !== null) assert.equal(page.nextCursor.after, page.rows.at(-1).sequence)
     assert.equal(page.more, page.nextCursor !== null)
     assert.equal(page.next === null, !page.more)
-    if (page.next !== null) assert.deepEqual(page.next, { tool: 'mattpocock_history', request: { action: 'query', query: { kind: 'decision', limit: 100, cursor: page.nextCursor } } })
+    if (page.next !== null) assert.deepEqual(page.next, { tool: 'workflows_history', request: { action: 'query', query: { kind: 'decision', limit: 100, cursor: page.nextCursor } } })
     next = page.next
     pages++
     assert.ok(pages < 20)
@@ -115,7 +115,7 @@ test('large history pages advance from the emitted row; detail distinguishes mis
     runtimeDetail = await f.runtime.historyAction(caller('root'), 'root', detailQuery, signal())
     runtimeCandidates = candidates
     candidates = 0
-    mountedDetail = await read(f, 'mattpocock_history', detailQuery)
+    mountedDetail = await read(f, 'workflows_history', detailQuery)
   } finally { Array.prototype.find = find }
   t.diagnostic(JSON.stringify({ detailRequested: detailQuery.historyIds.length, runtimeCandidates, mountedCandidates: candidates }))
   for (const result of [runtimeDetail, mountedDetail]) {
@@ -125,13 +125,13 @@ test('large history pages advance from the emitted row; detail distinguishes mis
   assert.ok(runtimeCandidates <= count, 'full detail must not scan retained rows once for every ID')
   assert.ok(candidates <= count, 'model detail must not scan retained rows once for every ID')
   const allTwenty = ids.slice(0, 20)
-  const batch = await read(f, 'mattpocock_history', { action: 'detail', historyIds: allTwenty })
+  const batch = await read(f, 'workflows_history', { action: 'detail', historyIds: allTwenty })
   assert.deepEqual(new Set([...batch.rows.map(row => row.historyId), ...batch.remainingHistoryIds]), new Set(allTwenty))
   assert.deepEqual(batch.missingHistoryIds, [])
   const deliveredDetails = batch.rows.map(row => row.historyId)
   let detailPage = batch, detailPages = 1
   while (detailPage.next !== null) {
-    assert.deepEqual(detailPage.next, { tool: 'mattpocock_history', request: { action: 'detail', historyIds: detailPage.remainingHistoryIds } })
+    assert.deepEqual(detailPage.next, { tool: 'workflows_history', request: { action: 'detail', historyIds: detailPage.remainingHistoryIds } })
     detailPage = await read(f, detailPage.next.tool, detailPage.next.request)
     deliveredDetails.push(...detailPage.rows.map(row => row.historyId))
     assert.ok(++detailPages <= 20)
@@ -141,7 +141,7 @@ test('large history pages advance from the emitted row; detail distinguishes mis
   assert.equal(deliveredDetails.length, allTwenty.length, 'unmodified detail next requests never duplicate or omit deferred rows')
   t.diagnostic(JSON.stringify({ requestedLargeDetails: 20, deliveredRows: batch.rows.length, deferredRows: batch.remainingHistoryIds.length, resultBytes: bytes(batch) }))
   const selected = ids.slice(0, 19), absent = 'history-id-that-was-never-recorded'
-  const detail = await read(f, 'mattpocock_history', { action: 'detail', historyIds: [...selected, absent] })
+  const detail = await read(f, 'workflows_history', { action: 'detail', historyIds: [...selected, absent] })
   assert.deepEqual(detail.missingHistoryIds, [absent])
   assert.deepEqual(new Set([...detail.rows.map(row => row.historyId), ...detail.remainingHistoryIds]), new Set(selected))
   assert(!detail.remainingHistoryIds.includes(absent))
@@ -149,20 +149,20 @@ test('large history pages advance from the emitted row; detail distinguishes mis
   assert.ok(row.detail?.locator)
   const expected = await f.runtime.historyAction(caller('root'), 'root', { action: 'detail', historyIds: [row.historyId] }, signal())
   assert.deepEqual(await body(f, row.detail.locator), expected.rows[0], 'locator reconstructs the actual authorized retained row')
-  await read(f, 'mattpocock_history', { action: 'purge', historyIds: [row.historyId] })
-  const old = await f.execute('mattpocock_record', { request: { action: 'detail', locator: row.detail.locator } })
+  await read(f, 'workflows_history', { action: 'purge', historyIds: [row.historyId] })
+  const old = await f.execute('workflows_record', { request: { action: 'detail', locator: row.detail.locator } })
   assert.equal(old.isError, true, 'purge cannot resurrect a previously selected body')
   assert.ok(bytes(old.error) <= 8192)
-  const tombstone = await read(f, 'mattpocock_history', { action: 'detail', historyIds: [row.historyId] })
+  const tombstone = await read(f, 'workflows_history', { action: 'detail', historyIds: [row.historyId] })
   assert.equal(tombstone.rows[0].purged, true)
   assert.equal(tombstone.rows[0].detail, undefined)
   assert.deepEqual(tombstone.missingHistoryIds, [])
-  const current = await read(f, 'mattpocock_record', { action: 'read', query: { kind: 'decision', limit: 20 } })
+  const current = await read(f, 'workflows_record', { action: 'read', query: { kind: 'decision', limit: 20 } })
   assert.equal(current.total, count, 'purging a derived copy does not delete current business obligations')
   await f.runtime.assign(caller('root'), { sessionId: 'child' }, signal())
-  const childHistory = await f.execute('mattpocock_history', { request: { action: 'query' } }, f.child)
+  const childHistory = await f.execute('workflows_history', { request: { action: 'query' } }, f.child)
   assert.equal(childHistory.isError, true, 'assigned current scope does not become coordinator history access')
-  const childBody = await f.execute('mattpocock_record', { request: { action: 'detail', locator: detail.rows.at(-1).detail.locator } }, f.child)
+  const childBody = await f.execute('workflows_record', { request: { action: 'detail', locator: detail.rows.at(-1).detail.locator } }, f.child)
   assert.equal(childBody.isError, true, 'a locator is not an access grant')
   t.diagnostic(JSON.stringify({ retainedDecisions: count, queryPages: pages, maximumReadBytes: 65536 }))
 })
@@ -184,11 +184,11 @@ test('warm history continuation reauthorizes and rereads its source without hash
     }
   } })
   await f.saveEnabledFixturePolicy(policy())
-  await read(f, 'mattpocock_record', { action: 'apply', command: { action: 'put-workflow', operationId: 'content-flow', expectedRevision: 0, workflowId: 'flow', value: workflow } })
-  await read(f, 'mattpocock_record', { action: 'apply', command: { action: 'put-decision', operationId: 'content-decision', expectedRevision: 1, workflowId: 'flow', decisionId: 'D', value: { question: 'Question?', status: 'pending', pending: true, result: marker + '漢😀\"'.repeat(12000), context: '文字\\'.repeat(12000) } } })
-  const page = await read(f, 'mattpocock_history', { action: 'query', query: { kind: 'decision' } })
+  await read(f, 'workflows_record', { action: 'apply', command: { action: 'put-workflow', operationId: 'content-flow', expectedRevision: 0, workflowId: 'flow', value: workflow } })
+  await read(f, 'workflows_record', { action: 'apply', command: { action: 'put-decision', operationId: 'content-decision', expectedRevision: 1, workflowId: 'flow', decisionId: 'D', value: { question: 'Question?', status: 'pending', pending: true, result: marker + '漢😀\"'.repeat(12000), context: '文字\\'.repeat(12000) } } })
+  const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'decision' } })
   const row = page.rows[0], locator = row.detail.locator
-  const first = await read(f, 'mattpocock_record', { action: 'detail', locator })
+  const first = await read(f, 'workflows_record', { action: 'detail', locator })
   assert.equal(first.done, false)
   reads = hashUpdates = 0
   const next = await read(f, first.next.tool, first.next.request)
@@ -199,7 +199,7 @@ test('warm history continuation reauthorizes and rereads its source without hash
   assert.equal(hashUpdates, 0, 'the already verified exact source must not be re-encoded or hashed')
   const otherCaller = await f.execute(first.next.tool, { request: first.next.request }, f.child)
   assert.equal(otherCaller.isError, true, 'a warm owner locator grants nothing to another session')
-  await read(f, 'mattpocock_history', { action: 'purge', historyIds: [row.historyId] })
+  await read(f, 'workflows_history', { action: 'purge', historyIds: [row.historyId] })
   const removed = await f.execute(first.next.tool, { request: first.next.request })
   assert.equal(removed.isError, true, 'a warm cache cannot retain access after purge')
 })
@@ -207,12 +207,12 @@ test('warm history continuation reauthorizes and rereads its source without hash
 test('a warm history locator cannot continue after collaboration policy revocation', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await read(f, 'mattpocock_record', { action: 'apply', command: { action: 'put-workflow', operationId: 'revoked-flow', expectedRevision: 0, workflowId: 'flow', value: workflow } })
-  const page = await read(f, 'mattpocock_history', { action: 'query', query: { kind: 'workflow' } })
+  await read(f, 'workflows_record', { action: 'apply', command: { action: 'put-workflow', operationId: 'revoked-flow', expectedRevision: 0, workflowId: 'flow', value: workflow } })
+  const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'workflow' } })
   const request = { action: 'detail', locator: page.rows[0].detail.locator }
-  await read(f, 'mattpocock_record', request)
+  await read(f, 'workflows_record', request)
   await f.runtime.savePolicy(operator, { ...policy(), extensionEnabled: false }, 1, signal())
-  const denied = await f.execute('mattpocock_record', { request })
+  const denied = await f.execute('workflows_record', { request })
   assert.equal(denied.isError, true, 'a warm encoded result cannot bypass current collaboration policy')
 })
 
@@ -223,12 +223,12 @@ test('an oversized immutable history body encodes only the requested range on wa
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'large-workflow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { ...workflow, axes: [{ ...workflow.axes[0], statuses }] } }, signal())
-  const page = await read(f, 'mattpocock_history', { action: 'query', query: { kind: 'workflow' } })
+  const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'workflow' } })
   const row = page.rows[0], locator = row.detail.locator
   const source = await f.runtime.historyAction(caller('root'), 'root', { action: 'detail', historyIds: [row.historyId] }, signal())
   const wire = Buffer.from(JSON.stringify(source.rows[0], (_key, value) => value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value))
   assert.ok(wire.length > 4 * 1024 * 1024, 'legal source exceeds the strong UTF-8 cache')
-  const begin = await read(f, 'mattpocock_record', { action: 'detail', locator })
+  const begin = await read(f, 'workflows_record', { action: 'detail', locator })
   assert.equal(begin.totalBytes, wire.length)
   assert.equal(begin.contentHash, createHash('sha256').update(wire).digest('hex'))
   const far = wire.lastIndexOf(Buffer.from('漢'), wire.length - 20_000)
@@ -245,13 +245,13 @@ test('an oversized immutable history body encodes only the requested range on wa
   })
   const requested = [far, begin.nextOffset, wire.length]
   for (const offset of requested) {
-    const piece = await read(f, 'mattpocock_record', { action: 'detail', locator, offset })
+    const piece = await read(f, 'workflows_record', { action: 'detail', locator, offset })
     assert.equal(piece.contentHash, begin.contentHash)
     assert.equal(piece.totalBytes, wire.length)
     assert.equal(piece.data, wire.toString('utf8', offset, piece.nextOffset))
     assert.equal(piece.done, piece.nextOffset === wire.length)
   }
-  const midCodePoint = await f.execute('mattpocock_record', { request: { action: 'detail', locator, offset: far + 1 } })
+  const midCodePoint = await f.execute('workflows_record', { request: { action: 'detail', locator, offset: far + 1 } })
   assert.equal(midCodePoint.isError, true)
   t.diagnostic(JSON.stringify({ totalBytes: wire.length, warmRequests: requested.length + 1, bodyHashParts, encodedBodyBytes }))
   assert.equal(bodyHashParts, 0, 'unchanged oversized bodies must not be hashed again')
@@ -271,7 +271,7 @@ test('mounted history reports a safe source refresh failure without changing the
   await f.saveEnabledFixturePolicy(policy())
   failing = true
   const request = { action: 'query', query: { kind: 'workflow' } }
-  const model = await read(f, 'mattpocock_history', request)
+  const model = await read(f, 'workflows_history', request)
   assert.equal(model.sourceRefresh.status, 'unknown')
   assert.ok(model.sourceRefresh.failures.includes('records: unavailable'))
   assert.ok(!JSON.stringify(model).includes(marker))

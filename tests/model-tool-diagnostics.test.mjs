@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
 
-const record = 'mattpocock_record'
+const record = 'workflows_record'
 for (const [kind, repair] of [
   ['policy.detail', /response field.*locator.*action:"detail"/u],
   ['window-summary', /action:"read".*windows summary.*window-ticket or window-execution/u],
@@ -42,7 +42,7 @@ test('admitted record action and query shapes are discoverable through the publi
     const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
     // Check the declaration, not the prose JSDoc, to prove real SDK projection.
     const declaration = renderToolsSdk([schema]).replace(/\/\*\*[\s\S]*?\*\//gu, '')
-    assert.match(declaration, /mattpocock_record:\s*\{/u)
+    assert.match(declaration, /workflows_record:\s*\{/u)
     assert.match(declaration, /action:\s*"read"/u)
     assert.match(declaration, /kind:\s*"workflow".*"window-ticket".*"window-execution"/u)
     assert.match(declaration, /locator:\s*string/u)

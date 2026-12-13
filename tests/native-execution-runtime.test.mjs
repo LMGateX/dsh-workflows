@@ -511,11 +511,11 @@ test('management off leaves a late end unwritten and does not report a false obs
 test('C adds no model tool and no Remote method', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  const visible = f.ctx.tools.getAll(f.root).map(row => row.name).filter(name => name.startsWith('mattpocock_')).sort()
-  assert.deepEqual(visible, ['mattpocock_assign', 'mattpocock_controls', 'mattpocock_history',
-    'mattpocock_record', 'mattpocock_resource', 'mattpocock_window', 'mattpocock_worktree'])
+  const visible = f.ctx.tools.getAll(f.root).map(row => row.name).filter(name => name.startsWith('workflows_')).sort()
+  assert.deepEqual(visible, ['workflows_assign', 'workflows_controls', 'workflows_history',
+    'workflows_record', 'workflows_resource', 'workflows_window', 'workflows_worktree'])
   assert.equal(visible.length, 7)
-  assert.equal(f.ctx.tools.get('mattpocock_delegate'), undefined, 'delegate is opt-in, not part of the default C surface')
-  assert.equal(core.REMOTE_METHODS.filter(method => method !== 'readObservedSession' && method !== 'readInputProgress').length, 14)
+  assert.equal(f.ctx.tools.get('workflows_delegate'), undefined, 'delegate is opt-in, not part of the default C surface')
+  assert.equal(core.REMOTE_METHODS.filter(method => method !== 'readObservedSession' && method !== 'readInputProgress' && method !== 'workflows').length, 14)
   assert.equal(core.REMOTE_METHODS.includes('readNativeExecutions'), false)
 })

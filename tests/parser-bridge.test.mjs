@@ -14,7 +14,7 @@ const hostRoot = process.env.DSH_CONTROLS_HOST_ROOT
 test('native JSON schema rows and exact CAS candidates need no second representation', { skip: !hostRoot }, async () => {
   const { DomainFacility, defineDomain, domainTable, JsonStorageBackend, z } = await loadStorageSdk(hostRoot)
   const root = await mkdtemp(join(tmpdir(), 'mattpocock-parser-bridge-'))
-  const name = 'mattpocock_parser_bridge'
+  const name = 'workflows_parser_bridge'
   const backend = new JsonStorageBackend(root)
   const host = new DomainFacility({ storage: { backend: { get: () => backend } }, emit() {}, logger: { warn() {}, error() {} } }, { backend: 'json' })
   const spec = defineDomain({ name, version: 1, tables: { records: domainTable(z.unknown().transform(parseWindowDocument)) } })
@@ -56,7 +56,7 @@ test('a generic unproven parser result still requires detached deep freeze', asy
 test('a native instruments row retains exact parsed identity and cannot retain a caller-owned mutable command', { skip: !hostRoot }, async () => {
   const { DomainFacility, defineDomain, domainTable, JsonStorageBackend, z } = await loadStorageSdk(hostRoot)
   const root = await mkdtemp(join(tmpdir(), 'mattpocock-instrument-bridge-'))
-  const name = 'mattpocock_instrument_bridge', instanceId = 'fixture-instance', sid = 'fixture-owner'
+  const name = 'workflows_instrument_bridge', instanceId = 'fixture-instance', sid = 'fixture-owner'
   const backend = new JsonStorageBackend(root)
   const host = new DomainFacility({ storage: { backend: { get: () => backend } }, emit() {}, logger: { warn() {}, error() {} } }, { backend: 'json' })
   const spec = defineDomain({ name, version: 1, tables: { records: domainTable(z.unknown().transform(parseInstrumentDocument)) } })

@@ -158,7 +158,7 @@ test('mounted Remote forwards combined transport signal into its first cold auth
   } })
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {})
-  const pending = gateway.invoke({ namespace: 'mattpocockControls', method: 'readSession', args: { sessionId: f.child.id }, peer: f.peer, signal: control.signal })
+  const pending = gateway.invoke({ namespace: 'workflowsControls', method: 'readSession', args: { sessionId: f.child.id }, peer: f.peer, signal: control.signal })
   const rejected = assert.rejects(pending, error => error.cause === reason)
   const received = await entered.promise
   control.abort(reason); release.resolve(); await rejected

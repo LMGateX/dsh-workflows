@@ -21,7 +21,7 @@ export function policyRemote(t, options = {}) {
       return { appliedRevision: snapshot.revision, replayed: false, operation: { action: request.action, epochId: epoch?.epochId ?? null, expiresAt: epoch?.expiresAt ?? null }, snapshot: structuredClone(snapshot) }
     } }
   class PolicyService extends TypertRemoteService {
-    constructor(ctx) { super(ctx, 'mattpocockRecommendationSupport') }
+    constructor(ctx) { super(ctx, 'workflowsRecommendationSupport') }
     readOwnerDecisionPolicy(sessionId, signal) { return service.readOwnerDecisionPolicy(sessionId, signal) }
     saveOwnerDecisionPolicy(sessionId, request) { return service.saveOwnerDecisionPolicy(sessionId, request) }
   }
@@ -32,7 +32,7 @@ export function policyRemote(t, options = {}) {
       new TypertRegistry(ctx)
       const unwrap = async result => { result = await result; if (!result.ok) throw result.error; return result.value }
       class BaseService extends TypertRemoteService {
-        constructor(ctx) { super(ctx, 'mattpocockControls') }
+        constructor(ctx) { super(ctx, 'workflowsControls') }
         readPolicy() { return unwrap(base.readPolicy()) }
         listWorkspaces() { return unwrap(base.listWorkspaces()) }
         readSession(sessionId, signal) { return unwrap(base.readSession(sessionId, signal)) }

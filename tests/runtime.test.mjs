@@ -152,14 +152,14 @@ test('actual installed host runs the native subagent directly; no execute wrappe
   assert.equal(activity.running, 0); assert.equal(activity.total, 0)
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'installed-wf', expectedRevision: 0, action: 'put-workflow', workflowId: 'flow', value: workflow }, signal())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'installed-tk-A', expectedRevision: 1, action: 'put-ticket', workflowId: 'flow', localTicketId: 'A', value: ticket() }, signal())
-  const T = await f.execute('mattpocock_window', { request: { action: 'reserve', operationId: 'installed-T', workflowId: 'flow', localTicketId: 'A' } })
+  const T = await f.execute('workflows_window', { request: { action: 'reserve', operationId: 'installed-T', workflowId: 'flow', localTicketId: 'A' } })
   assert.equal(T.isError, false)
   let nativeCalls = 0
   f.ctx.tools.register(sdk.defineTool({ name: 'subagent', description: 'mechanical native', parameters: {},
     output: { schema: { type: 'null' }, render: () => [] }, async execute() { nativeCalls++; return null } }))
   assert.equal((await f.execute('subagent')).isError, false)
   assert.equal(nativeCalls, 1, 'the host tool body ran once')
-  assert.equal(f.ctx.tools.get('mattpocock_execute'), undefined)
+  assert.equal(f.ctx.tools.get('workflows_execute'), undefined)
   const snap = await f.runtime.readSession(caller('root'), 'root', signal())
   assert.equal(snap.windows.T.used, 1)
   assert.equal(snap.windows.runtimeKnowledge.known, false)
@@ -193,9 +193,9 @@ test('synthetic nested native subagent dispatch is observed once; the next step 
   assert.equal(snap.windows.S.used, 1)
   assert.equal(f.agents.has('ptc-native-child'), true)
   const injected = [...(result.additionalContexts ?? []), ...(result.value?.additionalContexts ?? [])]
-  assert(!injected.some(context => context.source.kind === 'mattpocock-controls'), 'nested native results never publish owned snapshots')
+  assert(!injected.some(context => context.source.kind === 'workflows-controls'), 'nested native results never publish owned snapshots')
   const next = await f.ctx.waterfall('agent/pre-step', { agent: f.root, turn: 1, step: 2, signal: signal(), messages: [] }, async () => ({ kind: 'enter', messages: [] }))
-  const contexts = next.messages.filter(context => context.source.kind === 'mattpocock-controls')
+  const contexts = next.messages.filter(context => context.source.kind === 'workflows-controls')
   assert.equal(contexts.length, 1)
   assert.match(contexts[0].content[0].text, /ptc-native-child/)
 })
@@ -307,7 +307,7 @@ test('fresh pre-step snapshots retain source authors; disabled/hide does not era
   const sameStep = await f.runtime.preStep(caller('root'), signal(), [], '1:1')
   assert.equal(sameStep.length, 0, 'a later pass of the same admitted step is not installed again')
   const after = await f.runtime.preStep(caller('root'), signal(), [], '1:2')
-  assert.equal(before[0].source.kind, 'mattpocock-controls')
+  assert.equal(before[0].source.kind, 'workflows-controls')
   assert.equal(after[0].source.form, 'snapshot')
   assert.match(after[0].content[0].text, /最新业务报告-watermark/)
   assert.doesNotMatch(before[0].content[0].text, /最新业务报告-watermark/)
@@ -511,7 +511,7 @@ test('bounded snapshot representation degrades to sourced short unknown rather t
   }
   for (const messages of [await f.runtime.preStep(caller('root'), signal())]) {
     assert.equal(messages.length, 1)
-    assert.equal(messages[0].source.kind, 'mattpocock-controls')
+    assert.equal(messages[0].source.kind, 'workflows-controls')
     assert.match(messages[0].content[0].text, /Current detail is unknown/)
     assert.match(messages[0].content[0].text, /Accepted business input is retained/)
     assert(messages[0].content[0].text.length <= 512)
@@ -547,12 +547,12 @@ test('oversized source snapshot produces bounded locators while preserving full 
   assert(messages[0].content[0].text.length < 24000)
   const facts = JSON.parse(messages[0].content[0].text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
   const locator = facts.records.decisions.query
-  assert.deepEqual(locator, { tool: 'mattpocock_record', action: 'read', query: { kind: 'decision', limit: 20 } })
+  assert.deepEqual(locator, { tool: 'workflows_record', action: 'read', query: { kind: 'decision', limit: 20 } })
   const { createModelTools } = await import('../src/model-tools.ts')
   const page = await createModelTools(f.runtime).current(caller('root'), locator.query, signal())
   assert.deepEqual(page.rows.map(row => row.recordId), [JSON.stringify(['flow', 'large-source-detail'])])
   assert.equal(typeof page.rows[0].detail.locator, 'string')
-  assert.equal(messages[0].source.kind, 'mattpocock-controls')
+  assert.equal(messages[0].source.kind, 'workflows-controls')
   assert(f.runtime.context(caller('root')).length < 512)
   const retained = await f.read()
   assert.equal(retained.records.decisions[0].value.question.length, 65536)
@@ -646,7 +646,7 @@ test('uncertain policy stays silent without altering native messages or settled 
   assert.equal(decision.messages[0].source, native.source)
   assert.equal(decision, original, 'without policy proof the plugin does not append even an unavailable notice')
   assert.equal(decision.messages.length, 1)
-  const hidden = await f.execute('mattpocock_record', { request: { action: 'read' } })
+  const hidden = await f.execute('workflows_record', { request: { action: 'read' } })
   assert.equal(hidden.isError, true)
   assert.equal(hidden.error.info.code, 'UNKNOWN_TOOL')
   f.ctx.tools.register(sdk.defineTool({ name: 'fault_native', description: 'settled ordinary native result', parameters: {},
@@ -661,7 +661,7 @@ test('uncertain policy stays silent without altering native messages or settled 
   assert.equal(result.additionalContexts[0].id, native.id)
   // Fail-closed collaboration leaves only the ordinary tool's own context.
   assert.equal(result.additionalContexts.length, 1)
-  assert.equal(result.additionalContexts.some(context => context.source.kind === 'mattpocock-controls'), false)
+  assert.equal(result.additionalContexts.some(context => context.source.kind === 'workflows-controls'), false)
 })
 
 test('caller cancellation during an uncertain pre-step policy read retains the exact SDK reason', async t => {
@@ -690,10 +690,10 @@ test('uncertain window evidence remains explicitly unknown when collaboration po
   const storage = f.mounted.ports.windowStorage, read = storage.read
   storage.read = async () => { throw new core.ControlsError('storage-uncertain', 'controlled uncertain window storage') }
   t.after(() => { storage.read = read })
-  const current = await f.execute('mattpocock_record', { request: { action: 'read' } })
+  const current = await f.execute('workflows_record', { request: { action: 'read' } })
   assert.equal(current.isError, false, current.error?.message)
   assert.equal(current.value.windows, null, 'an admitted workspace does not turn missing facts into empty counts')
-  const health = await f.execute('mattpocock_record', { request: { action: 'read', query: { kind: 'health' } } })
+  const health = await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'health' } } })
   assert.equal(health.isError, false, health.error?.message)
   assert(health.value.rows.some(row => row.scope === 'windows' && row.status === 'unknown' && row.reason === 'storage-uncertain'))
   assert.doesNotMatch(JSON.stringify(health), /controlled uncertain window storage/)
@@ -805,7 +805,7 @@ test('actual Host steering notice is accepted immediately but consumed only by o
   assert.equal(notice.authorPrincipalId, 'user:operator')
   assert.equal(notice.state, 'accepted')
   assert.equal(notice.messageId, notices[0].id)
-  const wireAck = await f.execute('mattpocock_record', { request: { action: 'notificationCommitted', notificationId: notice.notificationId, messageId: notice.messageId } })
+  const wireAck = await f.execute('workflows_record', { request: { action: 'notificationCommitted', notificationId: notice.notificationId, messageId: notice.messageId } })
   assert.equal(wireAck.isError, true)
   assert.equal((await unit.read()).notifications[0].state, 'accepted')
   // Identical prose/id with ordinary user provenance is NOT program notice proof.
@@ -890,9 +890,9 @@ test('actual Host startup outbox waits for factory receipt observers before stee
   const persisted = await seed.units.get('runtime_bindings').read()
   assert.equal(persisted.notifications[0].state, 'pending')
   const seedUnits = new Map([
-    ['mattpocock_controls', new Map([['state', await seed.controlsStorage.read()]])],
-    ['mattpocock_instruments', new Map([[instanceId, await seed.instrumentStorage.read(instanceId)]])],
-    ['mattpocock_runtime_bindings', new Map([['state', persisted]])],
+    ['workflows_controls', new Map([['state', await seed.controlsStorage.read()]])],
+    ['workflows_instruments', new Map([[instanceId, await seed.instrumentStorage.read(instanceId)]])],
+    ['workflows_runtime_bindings', new Map([['state', persisted]])],
   ])
   let factoryReturned = false, flushCalls = 0
   const steered = []

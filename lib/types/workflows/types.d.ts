@@ -1,0 +1,71 @@
+export interface Source {
+    id: string;
+    name: string;
+    path: string;
+    branch?: string;
+    subdir?: string;
+}
+export interface Stage {
+    id: string;
+    name: string;
+    skill: string;
+}
+export interface SkillInfo {
+    name: string;
+    description: string;
+}
+export interface LoadedSkill extends SkillInfo {
+    content: string;
+    resourcePath: string;
+}
+export interface Info {
+    id: string;
+    name: string;
+    description?: string;
+    version?: string;
+    revision: string;
+    entry?: string;
+    stages?: Stage[];
+    skills: SkillInfo[];
+}
+export interface Loaded extends Info {
+    skills: LoadedSkill[];
+}
+export interface Binding {
+    primary: string | null;
+    local?: Source;
+    extras: string[];
+    winners: Record<string, string>;
+}
+export interface Library {
+    sources: Source[];
+    fallback: Binding;
+}
+export interface WorkflowSettings {
+    library: Library;
+    binding: Binding | null;
+}
+export interface Stored extends WorkflowSettings {
+    revision: number;
+}
+export interface WorkflowRequest {
+    workspaceId: string;
+    sessionId?: string;
+    action: 'read' | 'preview' | 'save' | 'refresh' | 'switch';
+    source?: Source;
+    settings?: WorkflowSettings;
+    revision?: number;
+}
+export interface WorkflowView extends Stored {
+    usage?: Record<string, string[]>;
+    effective: Binding;
+    session?: Binding;
+    preview?: Info;
+    sources: Info[];
+    conflicts: Record<string, string[]>;
+    skills: (SkillInfo & {
+        source: string;
+    })[];
+    errors: string[];
+    refreshedAt: number;
+}

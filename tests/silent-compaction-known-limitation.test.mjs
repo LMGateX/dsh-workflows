@@ -50,7 +50,7 @@ test('DSH 0.3.0-rc.1 diagnostic: observe native compactRegion declarations after
   await ctx.plugin(BasicCompactionEngine, { auto: false })
   const session = await mountTestSession(ctx, ctx.sessions, 'silent-compaction-limitation', { cwd: '/synthetic' })
   const config = { provider: 'offline-fake', model: 'offline-fake' }
-  const schema = { name: 'mattpocock_record', description: 'HISTORICAL_COLLABORATION_TOOL_SCHEMA', parameters: { type: 'object' } }
+  const schema = { name: 'workflows_record', description: 'HISTORICAL_COLLABORATION_TOOL_SCHEMA', parameters: { type: 'object' } }
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('request/header', { reason: 'initial', header: { config, tools: [schema] } })
@@ -58,7 +58,7 @@ test('DSH 0.3.0-rc.1 diagnostic: observe native compactRegion declarations after
   session.append('system/message', { turn: 1, step: 1, message: createMessage({ role: 'system', content: [], source: { kind: 'system-prompt', sections: [] } }) }, { surfaceOp: 'append' })
   const first = user('Unrelated user context before.')
   const body = 'HISTORICAL_COLLABORATION_RUNTIME_BODY'
-  const owned = user(body, { kind: 'mattpocock-controls', form: 'snapshot', sections: [{ name: 'collaboration-instrument', text: body }] })
+  const owned = user(body, { kind: 'workflows-controls', form: 'snapshot', sections: [{ name: 'collaboration-instrument', text: body }] })
   const last = user('Unrelated user context after.')
 
   // Match the gap before the normal AgentLoop commits the requested series reset.

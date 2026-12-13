@@ -3,14 +3,15 @@ import type { Context, Fiber } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 
 import { CATALOG } from './catalog.js'
-import { createMattPocockSkillProvider } from './provider.js'
+import { WorkflowManager } from './workflows/manager.js'
+import type { WorkflowHost } from './workflows/host.js'
 
 export { CATALOG, parseCatalog } from './catalog.js'
 export type { CatalogInvocation, CatalogSkill, SkillCatalog } from './catalog.js'
 export { PACKAGE_ROOT, PROVIDER_NAME, createMattPocockSkillProvider } from './provider.js'
 export type { ProviderDiagnostic, ProviderOptions, SkillFileReader } from './provider.js'
 
-export const name = 'dsh-mattpocock-skills'
+export const name = 'dsh-workflows'
 export const inject = ['skills'] as const
 
 /**
@@ -33,7 +34,7 @@ export interface Config {
 
 export const Config: Schema<Config> = Schema.object({
   channel: Schema.union([...CHANNELS]).default(DEFAULT_CHANNEL),
-  delegate: Schema.boolean().default(false).description('注册绑定式 mattpocock_delegate（默认关闭；普通派发用宿主原生 subagent）'),
+  delegate: Schema.boolean().default(false).description('注册绑定式 workflows_delegate（默认关闭；普通派发用宿主原生 subagent）'),
 }).description('选择 Matt Pocock 技能分发渠道')
 
 /** Settle only this bundle's policy Host activation, not the surrounding loader or profile. */
@@ -48,49 +49,48 @@ async function settleHostMount(fiber: Fiber, signal?: AbortSignal): Promise<void
   finally { subscription?.[Symbol.dispose]() }
 }
 
-/** Register one immutable bundled Skill provider for the selected channel. */
+/** Mount one provider; use only the verified Host scope to choose its contents. */
 export function apply(ctx: Context, config: Config = { channel: DEFAULT_CHANNEL }): void {
   const logger = ctx.logger(name)
-  let resolveScope: NonNullable<import('./provider.js').ProviderOptions['scopeAllowed']> | undefined
+  let workflows: WorkflowHost | undefined
   let hostMount: Fiber | undefined
-  let invalidateSkills: (() => void) | undefined
-  let revision = 0
-  const catalogChanged = () => {
-    revision++
-    invalidateSkills?.()
-  }
-  ctx.skills.registerProvider((control) => {
-    invalidateSkills = control.invalidate
-    return createMattPocockSkillProvider(config.channel, {
-      lifecycleSignal: control.signal,
-      diagnostic: (message) => logger.warn(message),
-      async scopeAllowed(agent, signal) {
-        // Profile recomposition can publish this row before its injected Host fiber has settled.
-        // Pending dependencies settle without a resolver; only the actual Host can grant access.
-        if (resolveScope === undefined && hostMount !== undefined) await settleHostMount(hostMount, signal)
-        signal?.throwIfAborted()
-        const checked = revision
-        // Never turn an unavailable policy reader into permission to distribute.
-        return resolveScope !== undefined && await resolveScope(agent, signal) && checked === revision
-      },
+  let invalidate = () => {}
+  const manager = new WorkflowManager(config.channel, () => invalidate(), text => logger.warn(text), async (scope, signal) => {
+    const { skills } = await ctx.skills.snapshot({ scope: scope.agent, cwd: scope.root, signal })
+    return new Set(skills.filter(skill => skill.provider !== name).map(skill => skill.name))
+  })
+  ctx.skills.registerProvider(control => {
+    invalidate = control.invalidate
+    control.signal.addEventListener('abort', () => { void manager.close().catch(error => logger.warn(String(error))) }, { once: true })
+    return manager.provider(async signal => {
+      if (!workflows && hostMount) await settleHostMount(hostMount, signal)
+      control.signal.throwIfAborted()
+      return workflows
     })
   })
   if (typeof ctx.inject === 'function') hostMount = ctx.inject(['storageDomain', 'tools', 'agents', 'workspaceRegistry', 'sessionQuery', 'systemPrompt', 'typert', 'connection'], async (scope) => {
     let active = true
     scope.effect(() => () => {
       active = false
-      resolveScope = undefined
-      catalogChanged()
+      workflows = undefined
+      invalidate()
     })
     try {
       const [{ mountHost }, { createRuntime }] = await Promise.all([import('./host.js'), import('./runtime.js')])
       if (!active) return
-      const host = await mountHost(scope, { createRuntime, onPolicyChanged: catalogChanged, delegate: config.delegate === true })
+      const host = await mountHost(scope, { createRuntime, onPolicyChanged: () => invalidate(),
+        onWorkflows: manager.request.bind(manager), delegate: config.delegate === true })
       if (!active) return
-      resolveScope = host.skillsEnabledForScope
-      catalogChanged()
+      workflows = host.workflows
+      scope.on('agent/pre-step', async ({ agent, signal }, next) => {
+        await manager.begin(host.workflows, agent, signal)
+        return next()
+      })
+      scope.on('agent/status', ({ agent, status }) => { if (status === 'idle') manager.idle(agent.id) })
+      scope.on('agent/disposed', ({ agent }) => manager.idle(agent.id))
+      invalidate()
     } catch (error) {
-      if (active) scope.logger(name).warn('Workspace controls unavailable; bundled Skills require verified workspace policy: %s', error)
+      if (active) logger.warn('Workspace controls unavailable; Skills require verified workspace policy: %s', error)
     }
   })
 }

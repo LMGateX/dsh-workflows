@@ -240,7 +240,7 @@ async function mountedInputFixture(t) {
   const saved = await host.saveEnabledFixturePolicy(enabled)
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(host.ctx, {})
-  const remote = (method, args, readSignal = signal()) => gateway.invoke({ namespace: 'mattpocockControls', method, args, peer: host.peer, signal: readSignal })
+  const remote = (method, args, readSignal = signal()) => gateway.invoke({ namespace: 'workflowsControls', method, args, peer: host.peer, signal: readSignal })
   const sessionId = host.root.id
   await remote('applyInstrument', { sessionId, command: { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
     action: 'put-workflow', value: { title: 'Fixture workflow', axes: [] } } })

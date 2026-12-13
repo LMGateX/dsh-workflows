@@ -104,7 +104,7 @@ export interface OwnerDecisionPolicyPublic {
     readonly scope: 'new-decisions';
     readonly reason: string | null;
 }
-export declare const RECOMMENDATION_REMOTE_NAMESPACE: "mattpocockRecommendationSupport";
+export declare const RECOMMENDATION_REMOTE_NAMESPACE: "workflowsRecommendationSupport";
 export declare const RECOMMENDATION_REMOTE_METHODS: readonly ["readOwnerDecisionPolicy", "saveOwnerDecisionPolicy"];
 export interface RecommendationRemote {
     readOwnerDecisionPolicy(sessionId: string, signal?: AbortSignal): Promise<OwnerDecisionPolicySnapshot>;

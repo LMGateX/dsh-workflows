@@ -20,14 +20,14 @@ async function pathExists(path) {
 }
 
 test('declares one private installable DSH bundle', async () => {
-  assert.equal(packageJson.name, '@lmgatex/dsh-mattpocock-skills')
-  assert.equal(packageJson.version, '0.24.0-alpha.22')
+  assert.equal(packageJson.name, '@lmgatex/dsh-workflows')
+  assert.equal(packageJson.version, '0.1.0')
   assert.equal(packageJson.private, true)
   assert.equal(packageJson.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.deepEqual(packageJson.dsh?.client, EXPECTED_CLIENT)
   assert.deepEqual(packageJson.engines, EXPECTED_ENGINES)
-  assert.equal(packageJson.dependencies, undefined)
-  assert.equal(packageJson.scripts, undefined)
+  assert.deepEqual(packageJson.dependencies, { yaml: '2.9.0' })
+  assert.deepEqual(Object.keys(packageJson.scripts), ['build', 'test'])
   assert.deepEqual(packageJson.peerDependencies, EXPECTED_PEERS)
   assert.deepEqual(packageJson.peerDependenciesMeta, EXPECTED_PEER_META)
   assert.deepEqual(packageJson.files, PACKAGE_FILES_ALLOWLIST)
@@ -40,8 +40,8 @@ test('declares one private installable DSH bundle', async () => {
     {
       insert: [
         {
-          id: 'dsh-mattpocock-skills',
-          name: '@lmgatex/dsh-mattpocock-skills',
+          id: 'dsh-workflows',
+          name: '@lmgatex/dsh-workflows',
           config: { channel: 'stable' },
         },
       ],
@@ -58,7 +58,7 @@ test('Team v2 ships the copyable project instructions verbatim', async () => {
 
 test('exports the closed channel set declared by the vendored distribution', async () => {
   const plugin = await import('../lib/index.js')
-  assert.equal(plugin.name, 'dsh-mattpocock-skills')
+  assert.equal(plugin.name, 'dsh-workflows')
   assert.deepEqual(plugin.inject, ['skills'])
   // The channel set is a public interface: it only ever grows, and `stable` stays the default.
   assert.deepEqual(plugin.CHANNELS, ['beta', 'stable'])
@@ -85,7 +85,7 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
   const entries = await readdir(join(root, 'src'), { recursive: true, withFileTypes: true })
   const sources = entries.filter(entry => entry.isFile() && entry.name.endsWith('.ts'))
     .map(entry => join(entry.parentPath, entry.name).slice(join(root, 'src').length + 1).split('\\').join('/')).sort()
-  const privateBrowserSources = ['client-notifications.ts', 'client-notification-sounds.ts', 'client-notification-sound-data.ts', 'client-subagents.ts', 'client-recommendation-policy.ts', 'client-input-progress.ts', 'client-task-progress.ts']
+  const privateBrowserSources = ['client-workflows.ts', 'client-notifications.ts', 'client-notification-sounds.ts', 'client-notification-sound-data.ts', 'client-subagents.ts', 'client-recommendation-policy.ts', 'client-input-progress.ts', 'client-task-progress.ts']
   assert.deepEqual(sources.filter(path => path.startsWith('client-')), [...privateBrowserSources].sort())
   assert.equal(sources.filter(path => !path.includes('/')).length, 11 + privateBrowserSources.length)
   assert.equal(sources.filter(path => path.startsWith('controls/')).length, 28)
@@ -101,14 +101,14 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
     'lib/' + path.replace(/\.ts$/, '.js'),
     'lib/types/' + path.replace(/\.ts$/, '.d.ts'),
   ]).sort()
-  const actual = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/')).sort()
-  assert.equal(actual.length, 78)
+  const actual = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/')).flatMap(path => path.endsWith('/') ? expected.filter(item => item.startsWith(path)) : [path]).sort()
+  assert.equal(actual.length, 94)
   assert.deepEqual(actual, expected)
   assert.deepEqual(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).sort(), expected)
   const inventory = JSON.parse(await readFile(join(root, 'vendor-files.json'), 'utf8'))
   assert.deepEqual(FIXED_PACKED_FILES.filter(path => path.startsWith('locale/')).sort(), ['locale/en.json', 'locale/zh.json'])
-  assert.equal(FIXED_PACKED_FILES.length, 98)
+  assert.equal(FIXED_PACKED_FILES.length, 118)
   assert.equal(inventory.entries.length, 85)
   assert.equal(EXPECTED_PACKED_FILES, FIXED_PACKED_FILES.length + inventory.entries.length)
-  assert.equal(EXPECTED_PACKED_FILES, 183)
+  assert.equal(EXPECTED_PACKED_FILES, 203)
 })

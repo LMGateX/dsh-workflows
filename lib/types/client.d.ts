@@ -14,11 +14,11 @@ import type { WorktreeBindingCurrent } from './controls/worktree-bindings.js';
 import type { WorktreeObservationView } from './controls/worktree-observations.js';
 import type { NativeExecutionView } from './controls/native-executions.js';
 import type { ControlsRemote as HostControlsRemote, HostCaller, NativeStopRow, PolicyGrants, RuntimeSnapshot, SessionSummary, SessionSummaryBatch, ObservedSessionRequest } from './controls/remote-contract.js';
-export declare const PACKAGE_NAME = "@lmgatex/dsh-mattpocock-skills";
-export declare const TAB_KIND = "mattpocock-collaboration";
+export declare const PACKAGE_NAME = "@lmgatex/dsh-workflows";
+export declare const TAB_KIND = "workflows-collaboration";
 export declare const TAB_ID: string;
 export declare const ROW_KEY: string;
-export declare const OWN_TOOL_NAMES: readonly ["mattpocock_record", "mattpocock_window", "mattpocock_resource", "mattpocock_controls", "mattpocock_assign", "mattpocock_history", "mattpocock_worktree", "mattpocock_delegate", "mattpocock_audit", "mattpocock_decision", "mattpocock_team"];
+export declare const OWN_TOOL_NAMES: readonly ["workflows_record", "workflows_window", "workflows_resource", "workflows_controls", "workflows_assign", "workflows_history", "workflows_worktree", "workflows_delegate", "workflows_audit", "workflows_decision", "workflows_team"];
 export declare const UNSUPPORTED_SEATS: readonly {
     key: string;
     reason: string;
@@ -429,7 +429,19 @@ export declare function SupervisionHistory(props: {
     readonly remote: ControlsRemote;
     readonly sessionId: string | null;
 }): ReactElement;
-export declare function SettingsPage(props: PluginConfigViewProps & RecommendationPolicyFace & {
+export interface WorkflowLocale {
+    resolveText(text: {
+        zh: string;
+        en: string;
+    }): string;
+    getSnapshot(): {
+        active: string;
+    };
+    subscribe(fn: () => void): () => void;
+}
+export declare function SettingsPage(props: PluginConfigViewProps & {
+    readonly workflowLocale?: WorkflowLocale | undefined;
+} & RecommendationPolicyFace & {
     readonly remote: ControlsRemote;
     readonly refreshAll: () => void;
     readonly observe: (sessionId: string) => SessionObservation;

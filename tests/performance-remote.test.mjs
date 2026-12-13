@@ -6,7 +6,7 @@ async function remote(t) {
   const f = await mountedFixture(t)
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {})
-  return { ...f, invoke: () => gateway.invoke({ namespace: 'mattpocockControls', method: 'readSession', args: { sessionId: 'root' }, peer: f.peer, signal: signal() }) }
+  return { ...f, invoke: () => gateway.invoke({ namespace: 'workflowsControls', method: 'readSession', args: { sessionId: 'root' }, peer: f.peer, signal: signal() }) }
 }
 test('mounted Remote reuses only a strictly validated immutable representation and keeps authorization before reuse', async t => {
   const f = await remote(t)

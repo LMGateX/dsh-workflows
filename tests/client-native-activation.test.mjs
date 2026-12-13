@@ -41,12 +41,12 @@ async function shellBaseline() {
   return sdkBaseline ??= await withShell(() => readShellModules(hostRequire))
 }
 
-const pluginId = '@lmgatex/dsh-mattpocock-skills'
+const pluginId = '@lmgatex/dsh-workflows'
 const clientSource = async () => process.env.DSH_CONTROLS_CLIENT_BUNDLE
   ? readFile(process.env.DSH_CONTROLS_CLIENT_BUNDLE, 'utf8') : (await buildClient()).code
 
 function assertUnmounted(f) {
-  for (const namespace of ['remote.mattpocockControls', 'remote.mattpocockRecommendationSupport'])
+  for (const namespace of ['remote.workflowsControls', 'remote.workflowsRecommendationSupport'])
     assert.equal(f.ctx.get(namespace), undefined, namespace)
   for (const seat of ['plugins.bundle.config', 'plugins.row.config', 'conversation.session.header.utilities',
     'conversation.input.dock', 'sidebar.right.pane.tab', 'sidebar.right.pane.tab.title', 'sidebar.session.row.leading', 'tool.call.toolview'])
@@ -100,7 +100,7 @@ test('native Client plugin fiber activates after self-mounting its declared Remo
   assert.equal(fiber.state, 2) // Public Cordis FiberState.ACTIVE.
   assert.equal(f.ctx.slots.entriesOfSlot('plugins.bundle.config').length, 1)
   assert.equal(f.tabs.length, 1)
-  assert.ok(f.calls.some(call => call.endpoint === 'mattpocockControls/readPolicy'))
+  assert.ok(f.calls.some(call => call.endpoint === 'workflowsControls/readPolicy'))
 })
 
 test('native Client teardown removes all namespace-owned UI and permits a clean remount', native, async t => {
@@ -112,14 +112,14 @@ test('native Client teardown removes all namespace-owned UI and permits a clean 
     assert.equal(fiber.state, 2)
     for (const seat of seats) assert.equal(f.ctx.slots.entriesOfSlot(seat).length, seat === 'tool.call.toolview' ? 11 : ['conversation.session.header.utilities', 'conversation.input.dock'].includes(seat) ? 2 : 1, seat)
     assert.equal(f.tabs.length, 1)
-    assert.ok(f.ctx.get('remote.mattpocockControls'))
-    assert.ok(f.ctx.get('remote.mattpocockRecommendationSupport'))
+    assert.ok(f.ctx.get('remote.workflowsControls'))
+    assert.ok(f.ctx.get('remote.workflowsRecommendationSupport'))
     await fiber.dispose()
     assert.equal(fiber.state, 4) // Actual unload must settle, not only UI disappearance.
     for (const seat of seats) assert.equal(f.ctx.slots.entriesOfSlot(seat).length, 0, seat)
     assert.equal(f.tabs.length, 0)
-    assert.equal(f.ctx.get('remote.mattpocockControls'), undefined)
-    assert.equal(f.ctx.get('remote.mattpocockRecommendationSupport'), undefined)
+    assert.equal(f.ctx.get('remote.workflowsControls'), undefined)
+    assert.equal(f.ctx.get('remote.workflowsRecommendationSupport'), undefined)
   }
 })
 
@@ -186,9 +186,9 @@ test('published Client loader shares the immediate React provider between the bu
       const container = shell.document.getElementById('root')
       root = reactDOMClient.createRoot(container)
       const unknown = { status: 'unknown' }, noop = () => {}
-      reactDOM.flushSync(() => root.render(react.createElement(client.SourceCard, { toolName: 'mattpocock_record', phase: 'preparing', block: { time: 1 }, callId: 'fixture',
+      reactDOM.flushSync(() => root.render(react.createElement(client.SourceCard, { toolName: 'workflows_record', phase: 'preparing', block: { time: 1 }, callId: 'fixture',
         summary: { sessionId: 'fixture', getSnapshot: () => unknown, retain: () => noop, subscribe: () => noop }, useDisclosure: () => ({ expanded: false, toggle: noop }) })))
-      assert.match(container.querySelector('[data-tool="mattpocock_record"]')?.textContent ?? '', /mattpocock_record/u)
+      assert.match(container.querySelector('[data-tool="workflows_record"]')?.textContent ?? '', /workflows_record/u)
     } finally {
       try { root?.unmount() } finally { await modules.dispose() }
     }
@@ -264,7 +264,7 @@ test('native browser graph removal and re-add replace the fiber without leaked o
   assert.deepEqual(modules.entries.state.getSnapshot().failures, [])
   for (const seat of seats) assert.equal(f.ctx.slots.entriesOfSlot(seat).length, 0, seat)
   assert.equal(f.tabs.length, 0)
-  assert.equal(f.ctx.get('remote.mattpocockControls'), undefined)
+  assert.equal(f.ctx.get('remote.workflowsControls'), undefined)
   assert.equal(originalFiber.state, 4)
   assertUnmounted(f)
   await modules.entries.sync({ rev: 'synthetic-readded', entries: [{ id, url: '/synthetic-client.js', rev: 'synthetic-client' }],

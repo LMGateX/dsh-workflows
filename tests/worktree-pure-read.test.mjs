@@ -23,7 +23,7 @@ async function mounted(t) {
     return source.get(name)
   }
   const gateway = new TypertGatewayService(f.ctx, {})
-  const remote = (method, args, control = signal()) => gateway.invoke({ namespace: 'mattpocockControls', method, args, peer: f.peer, signal: control })
+  const remote = (method, args, control = signal()) => gateway.invoke({ namespace: 'workflowsControls', method, args, peer: f.peer, signal: control })
   return { ...f, source, other, remote }
 }
 
@@ -32,7 +32,7 @@ async function admitted(f, agent, step, commit = false) {
   const decision = await f.ctx.waterfall('agent/pre-step', { agent, messages, turn: 1, step, signal: signal() },
     async () => ({ kind: 'enter', messages }))
   assert.equal(decision.kind, 'enter')
-  const owned = decision.messages.filter(message => message.source.kind === 'mattpocock-controls')
+  const owned = decision.messages.filter(message => message.source.kind === 'workflows-controls')
   if (commit) for (const message of owned) agent.session.append('user/message', message, { surfaceOp: 'append' })
   return owned.map(message => message.content[0].text).join('\n')
 }

@@ -33,7 +33,7 @@ export function generateClientDeclaration(root = path.resolve(path.dirname(fileU
 
 /** Build a closed browser graph; no dependency installation or host boot occurs. */
 export async function buildClient({ root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
-  entry = 'src/client.ts', packageName = '@lmgatex/dsh-mattpocock-skills', output, declaration = false, declarationOutput } = {}) {
+  entry = 'src/client.ts', packageName = '@lmgatex/dsh-workflows', output, declaration = false, declarationOutput } = {}) {
   root = await fs.realpath(path.resolve(root))
   const modules = new Map()
   const externals = new Set()

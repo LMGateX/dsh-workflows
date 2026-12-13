@@ -4,8 +4,8 @@ import { caller, core, mountedFixture, operator, policy, signal, workflow, ticke
 import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 
 const minimal = () => ({ ...policy(), workspaceOverrides: { W: { workspace: { decisionOnly: true } } } })
-const tool = 'mattpocock_decision'
-const shown = (f, agent = f.root) => f.ctx.tools.getAll(agent).map(row => row.name).filter(name => name.startsWith('mattpocock_'))
+const tool = 'workflows_decision'
+const shown = (f, agent = f.root) => f.ctx.tools.getAll(agent).map(row => row.name).filter(name => name.startsWith('workflows_'))
 const step = async (f, n, agent = f.root) => {
   const reply = await f.ctx.waterfall('agent/pre-step', { agent, messages: [], turn: 1, step: n, signal: signal() }, async () => ({ kind: 'enter', messages: [] }))
   return reply.messages.map(m => m.content[0].text).join('\n')
@@ -43,8 +43,8 @@ test('decision-only owner can ask on an empty ledger, retry, read details and re
   assert.deepEqual(shown(f, f.child), [])
   assert.equal(await step(f, 1, f.child), '')
   const first = await step(f, 1)
-  assert.match(first, /mattpocock_decision/)
-  assert.doesNotMatch(first, /mattpocock_(?!decision)|ticket|worktree|subagent|awaitingImplementation/i)
+  assert.match(first, /workflows_decision/)
+  assert.doesNotMatch(first, /workflows_(?!decision)|ticket|worktree|subagent|awaitingImplementation/i)
   assert.equal(f.runtime.context(caller('root')), '')
   const page = await invoke(f, { action: 'read' })
   assert.equal(page.revisions.business, 0)
@@ -76,18 +76,18 @@ test('decision-only owner can ask on an empty ledger, retry, read details and re
 test('decision-only cuts off stale management operations and projections; switching back restores data', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  assert.ok(shown(f).includes('mattpocock_record'))
+  assert.ok(shown(f).includes('workflows_record'))
   assert.ok(!shown(f).includes(tool))
   const apply = command => f.runtime.applyInstrument(operator, 'root', command, signal())
   await apply({ action: 'put-workflow', workflowId: 'w', operationId: 'w', expectedRevision: 0, value: workflow })
   const old = { action: 'put-ticket', workflowId: 'w', localTicketId: 'old', operationId: 't', expectedRevision: 1, value: ticket('partial', 'must-not-leak') }
   await apply(old)
-  const previous = await f.execute('mattpocock_record', { request: { action: 'read', query: { kind: 'ticket' } } })
+  const previous = await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'ticket' } } })
   const locator = previous.value.rows[0].detail.locator
   await f.runtime.savePolicy(operator, minimal(), 1, signal())
   assert.deepEqual(shown(f), [tool])
   assert.deepEqual(shown(f, f.child), [])
-  assert.doesNotMatch(await step(f, 1), /must-not-leak|mattpocock_record|worktree|subagent/i)
+  assert.doesNotMatch(await step(f, 1), /must-not-leak|workflows_record|worktree|subagent/i)
   await assert.rejects(apply({ ...old, operationId: 'blocked', expectedRevision: 2 }), /full collaboration/)
   await assert.rejects(f.runtime.historyAction(operator, 'root', { action: 'query', query: {} }, signal()), /full collaboration/)
   assert.doesNotMatch(JSON.stringify(await f.execute(tool, { request: { action: 'detail', locator } })), /must-not-leak/)
@@ -117,7 +117,7 @@ test('decision-only limits old calls, skips management sources and keeps legacy 
   for (const name of ['nativeActivity', 'nativeSubagentActivity', 'nativeSubagentCountState', 'nativeSubagentStops']) {
     t.mock.method(f.mounted.ports, name, () => { reads.push(name); throw Error('unrelated management read') })
   }
-  const result = await executeRegistryTool(f.ctx, { name: 'mattpocock_controls', arguments: { request: { action: 'read' } }, callId: 'stale', agent: f.root, signal: signal(), toolStep: stale }, loadSDK)
+  const result = await executeRegistryTool(f.ctx, { name: 'workflows_controls', arguments: { request: { action: 'read' } }, callId: 'stale', agent: f.root, signal: signal(), toolStep: stale }, loadSDK)
   assert.equal(result.isError, true)
   const text = await step(f, 1)
   assert.match(text, /Which colour/)

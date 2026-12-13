@@ -1,0 +1,16 @@
+// Shared wire types. Never send Skill bodies or resource cache paths to the client.
+export interface Source { id: string; name: string; path: string; branch?: string; subdir?: string }
+// path = directory or repository root (absolute or workspace-relative); subdir relative to path.
+export interface Stage { id: string; name: string; skill: string }
+export interface SkillInfo { name: string; description: string }
+export interface LoadedSkill extends SkillInfo { content: string; resourcePath: string }
+export interface Info { id: string; name: string; description?: string; version?: string; revision: string; entry?: string; stages?: Stage[]; skills: SkillInfo[] }
+export interface Loaded extends Info { skills: LoadedSkill[] }
+// primary: 'matt' = built-in, null = disabled, 'local' = inline, otherwise library id.
+export interface Binding { primary: string | null; local?: Source; extras: string[]; winners: Record<string,string> }
+export interface Library { sources: Source[]; fallback: Binding }
+export interface WorkflowSettings { library: Library; binding: Binding | null } // null inherits
+export interface Stored extends WorkflowSettings { revision: number }
+export interface WorkflowRequest { workspaceId: string; sessionId?: string; action: 'read' | 'preview' | 'save' | 'refresh' | 'switch'; source?: Source; settings?: WorkflowSettings; revision?: number }
+// switch = adopt saved workspace selection in current session; preview source or draft settings
+export interface WorkflowView extends Stored { usage?: Record<string,string[]>; effective: Binding; session?: Binding; preview?: Info; sources: Info[]; conflicts: Record<string,string[]>; skills: (SkillInfo & {source: string})[]; errors: string[]; refreshedAt: number }

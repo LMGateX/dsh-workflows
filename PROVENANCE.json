@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "generator": {
     "name": "update-source",
-    "package": "@lmgatex/dsh-mattpocock-skills",
+    "package": "@lmgatex/dsh-workflows",
     "version": 1
   },
   "sourceLockSha256": "7f568342434375abbd88987bf9eee338e9ca0ddcc6218c000a257ae66f08513f",

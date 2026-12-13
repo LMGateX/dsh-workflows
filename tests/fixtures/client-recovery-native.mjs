@@ -84,7 +84,7 @@ export async function activation(initial = snapshot(), options = {}) {
   }
   // Only transport/lifecycle are controlled; slot declaration/injection/registration
   // go through the actual native SlotRegistry and its original SlotCore.
-  const ctx = { slots: nativeContext.slots, remote: { $mount: async () => {}, mattpocockControls: remote },
+  const ctx = { slots: nativeContext.slots, remote: { $mount: async () => {}, workflowsControls: remote },
     inject: (_deps, callback) => callback(ctx),
     effect: callback => { const cleanup = callback(); cleanups.push(cleanup); return cleanup },
     sidebarRightTabs: { register: () => () => {} },

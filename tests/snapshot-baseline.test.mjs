@@ -17,7 +17,7 @@ async function ready(t, configure = () => {}, runtimeCreated) {
 const propose = (f, control = signal(), messages = [], step = 1) => f.ctx.waterfall('agent/pre-step', {
   agent: f.root, messages, turn: 1, step, signal: control,
 }, async () => ({ kind: 'enter', messages }))
-const snapshots = decision => decision.messages.filter(message => message.source.kind === 'mattpocock-controls')
+const snapshots = decision => decision.messages.filter(message => message.source.kind === 'workflows-controls')
 const body = message => message.content[0].text
 // Deliberately wrap the Host's own prepended listener so we can observe a
 // prepared snapshot before rejecting, rewriting or cancelling the native step.
@@ -60,11 +60,11 @@ test('a native tool batch leaves snapshot publication to the next admitted model
   const f = await ready(t)
   const { ToolStep } = await loadSDK('@deepseek-ai/dsh-tools/pipeline')
   const batch = await f.ctx.tools.execute({ agent: f.root, signal: signal(), toolStep: ToolStep.capture(f.ctx.tools, f.root),
-    calls: [1, 2, 3].map(n => ({ type: 'tool-call', id: `batch-${n}`, name: 'mattpocock_controls', arguments: '{"request":{"action":"read"}}' })),
+    calls: [1, 2, 3].map(n => ({ type: 'tool-call', id: `batch-${n}`, name: 'workflows_controls', arguments: '{"request":{"action":"read"}}' })),
   })
   assert.equal(batch.results.length, 3)
   assert.ok(batch.results.every(row => !row.result.isError))
-  assert.equal(batch.additionalContexts.filter(message => message.source.kind === 'mattpocock-controls').length, 0)
+  assert.equal(batch.additionalContexts.filter(message => message.source.kind === 'workflows-controls').length, 0)
   assert.deepEqual(f.root.session.deriveMessages(), [])
   const native = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'ordinary native input' }] })
   const accepted = await propose(f, signal(), [native], 2)
@@ -180,7 +180,7 @@ test('a source-spoofed message with the prepared id and body is not the owned ba
   assert.equal(body(f.root.session.deriveMessages()[0]), body(first))
   const retry = snapshots(await propose(f, signal(), [], 2))
   assert.equal(retry.length, 1)
-  assert.equal(retry[0].source.kind, 'mattpocock-controls')
+  assert.equal(retry[0].source.kind, 'workflows-controls')
 })
 
 test('Agent replacement and native Session replacement reinstall even when copied old input remains visible', async t => {
@@ -462,7 +462,7 @@ test('a transport ACK does not supersede the visible actionable decision snapsho
     value: { question: 'Distinct actionable detail', status: 'undecided', pending: true } })
   await fence()
   const [notice] = notices
-  assert.equal(notice.source.kind, 'mattpocock-controls-notification')
+  assert.equal(notice.source.kind, 'workflows-controls-notification')
   assert.equal((await f.runtimeStorage.read()).notifications[0].state, 'accepted')
   const [first] = snapshots(await propose(f, signal(), [notice]))
   assert.match(body(first), /Distinct actionable detail/, 'a generic notice cannot stand in for verified decision detail')
@@ -518,12 +518,12 @@ test('role-specific guidance never asks an unassigned child to recover a missing
   await write(1, { action: 'put-ticket', operationId: 'pointer-ticket', localTicketId: 'A', value: ticket() })
   await f.runtime.assign(rootCaller, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const [assigned] = snapshots(await propose(child, signal(), [], 2))
-  assert.match(body(assigned), /mattpocock_record/)
-  assert.doesNotMatch(body(assigned), /mattpocock_history|mattpocock_worktree/)
-  assert.match(f.runtime.context(childCaller), /mattpocock_record/)
-  assert.doesNotMatch(f.runtime.context(childCaller), /mattpocock_history|mattpocock_worktree|missing or stale/)
+  assert.match(body(assigned), /workflows_record/)
+  assert.doesNotMatch(body(assigned), /workflows_history|workflows_worktree/)
+  assert.match(f.runtime.context(childCaller), /workflows_record/)
+  assert.doesNotMatch(f.runtime.context(childCaller), /workflows_history|workflows_worktree|missing or stale/)
   await propose(f)
-  assert.match(f.runtime.context(rootCaller), /mattpocock_history/)
+  assert.match(f.runtime.context(rootCaller), /workflows_history/)
   await f.runtime.assign(rootCaller, { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())
   assert.equal(f.runtime.context(childCaller), '', 'authoritative assignment changes invalidate the pointer')
   const read = await f.runtime.readSession(childCaller, 'child', signal())

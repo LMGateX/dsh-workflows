@@ -68,7 +68,7 @@ test('ordinary ended rows become counts while live, abnormal, unknown and linked
   assert.equal(facts.nativeExecutions.total, 8)
   assert.deepEqual(facts.nativeExecutions.rows, [])
   assert.equal(facts.nativeExecutions.more, true)
-  assert.equal(facts.nativeExecutions.query.tool, 'mattpocock_record')
+  assert.equal(facts.nativeExecutions.query.tool, 'workflows_record')
   assert.doesNotMatch(text.split('Current runtime notices:')[1].split(marker)[0], /normal-0|Native-observed executions/)
   snapshot.nativeExecutions[7].runId = 'same-count-new-run'
   const changed = await feed.readForConsumption(identity)
@@ -134,7 +134,7 @@ test('truncated window reasons point to an authorized overview, not a window row
   for (const truncated of [windows.reason, windows.runtimeKnowledge.reason]) {
     assert.equal(truncated.truncated, true)
     assert.equal(truncated.originalChars, reason.length)
-    assert.deepEqual(truncated.query, { tool: 'mattpocock_record', action: 'read' })
+    assert.deepEqual(truncated.query, { tool: 'workflows_record', action: 'read' })
   }
   assert.equal((await feed.readForConsumption(identity)).text, null)
   snapshot.windows.reason = reason.slice(0, -1) + '!'
@@ -150,7 +150,7 @@ test('clipped record and window scopes point to the overview scope and optional 
   for (const clipped of [records.scope, windows.scope]) {
     assert.equal(clipped.ticketIds.total, 16)
     assert.equal(clipped.ticketIds.more, true)
-    assert.deepEqual(clipped.ticketIds.query, { tool: 'mattpocock_record', action: 'read' })
+    assert.deepEqual(clipped.ticketIds.query, { tool: 'workflows_record', action: 'read' })
   }
   assert.match(text, /top-level scope applies to records and windows/i)
   assert.match(text, /assigned scope.*scopeDetail\.locator/i)
@@ -248,7 +248,7 @@ test('frozen same fixtures measure baseline 8ff0d7e and candidate protocol/notic
     const baseline = baselineMeasurements[name], candidate = parts(newText)
     assert.deepEqual(frozen, snapshot, 'formatter must never mutate a source')
     assert.ok(candidate.total.bytes < baseline.total.bytes, name + ' should reduce this same fixture')
-    if (name === 'assigned-child') assert.doesNotMatch(newText, /"tool":"mattpocock_history"/)
+    if (name === 'assigned-child') assert.doesNotMatch(newText, /"tool":"workflows_history"/)
     t.diagnostic(JSON.stringify({ fixture: name, baselineCommit: '8ff0d7e8f4bc1fe72ff3a7327e907677c0fba8c9', baseline, candidate }))
   }
 })
@@ -295,7 +295,7 @@ test('OFF known-empty categories share [] without confusing restricted or unknow
   assert.match(text, /\[\] means known empty/)
   assert.match(text, /OFF.*no new|OFF.*do not initiate/)
   assert.equal(facts.policy.sources, undefined)
-  assert.deepEqual(facts.policy.query, { tool: 'mattpocock_record', action: 'read' })
+  assert.deepEqual(facts.policy.query, { tool: 'workflows_record', action: 'read' })
   snapshot.health.push({ scope: 'resources', status: 'restricted', reason: 'coordinator-only' })
   const restricted = parse((await feedFor(snapshot).readForConsumption(identity)).text)
   assert.equal(restricted.resources.coverage, 'restricted')

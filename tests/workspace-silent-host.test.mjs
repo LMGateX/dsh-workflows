@@ -7,8 +7,8 @@ import { createTestSession } from './fixtures/session-sdk.mjs'
 
 const installedHost = { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'set DSH_CONTROLS_HOST_ROOT for installed-host probes' }
 const capture = (ctx, agent) => sdk.ToolStep.capture(ctx.tools, agent)
-const owned = step => step.declarations.map(t => t.name).filter(name => name.startsWith('mattpocock_'))
-const execute = (ctx, agent, toolStep) => executeRegistryTool(ctx, { name: 'mattpocock_controls', arguments: { request: { action: 'read' } }, callId: 'silent-controls', agent, signal: signal(), toolStep }, loadSDK)
+const owned = step => step.declarations.map(t => t.name).filter(name => name.startsWith('workflows_'))
+const execute = (ctx, agent, toolStep) => executeRegistryTool(ctx, { name: 'workflows_controls', arguments: { request: { action: 'read' } }, callId: 'silent-controls', agent, signal: signal(), toolStep }, loadSDK)
 
 test('Team v2 admits role guidance without global instruments and restores ordinary behavior', installedHost, async t => {
   let board, nested, fork
@@ -39,18 +39,18 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   const promptFor = (agent, toolStep = capture(ctx, agent)) => ctx.systemPrompt.assemble({ scope: agent, agent, toolStep, signal: signal(), modelSelection: { provider: 'test', model: 'test' } }).then(assembly => JSON.stringify(assembly))
   const peer = sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Keep peer input.' }] })
   const old = capture(ctx, child)
-  assert.ok(owned(old).includes('mattpocock_record'))
-  const ordinary = await f.execute('mattpocock_record', { request: { action: 'read' } }, child)
+  assert.ok(owned(old).includes('workflows_record'))
+  const ordinary = await f.execute('workflows_record', { request: { action: 'read' } }, child)
   assert.notEqual(ordinary.isError, true, ordinary.error?.message)
-  assert.equal((await pre(child, 1)).messages.filter(message => message.source.kind === 'mattpocock-controls').length, 1)
+  assert.equal((await pre(child, 1)).messages.filter(message => message.source.kind === 'workflows-controls').length, 1)
   board.setMode(true)
   const readsBeforeMemberUse = board.reads
   for (const agent of [child, nested]) {
     const step = capture(ctx, agent)
-    assert.deepEqual(owned(step), agent === child ? ['mattpocock_team'] : [])
+    assert.deepEqual(owned(step), agent === child ? ['workflows_team'] : [])
     assert.ok(step.declarations.some(tool => tool.name === 'test_native_team'))
     const prompt = await promptFor(agent, step)
-    assert.doesNotMatch(prompt, /mattpocock_record|Collaboration instruments/)
+    assert.doesNotMatch(prompt, /workflows_record|Collaboration instruments/)
     assert.match(prompt, /direct delegator/)
     if (agent === child) {
       assert.match(prompt, /if explicitly entrusted with a whole ticket/)
@@ -63,18 +63,18 @@ test('Team v2 admits role guidance without global instruments and restores ordin
     }
     assert.deepEqual((await pre(agent, 2, [peer])).messages, [peer])
   }
-  const capturedRead = await executeRegistryTool(ctx, { name: 'mattpocock_record', arguments: { request: { action: 'read' } }, callId: 'team-stale-record', agent: child, signal: signal(), toolStep: old }, loadSDK)
+  const capturedRead = await executeRegistryTool(ctx, { name: 'workflows_record', arguments: { request: { action: 'read' } }, callId: 'team-stale-record', agent: child, signal: signal(), toolStep: old }, loadSDK)
   assert.equal(capturedRead.isError, true, 'pinned record overview must not leak T/S')
-  const writes = await executeRegistryTool(ctx, { name: 'mattpocock_window', arguments: { request: { action: 'release', workflowId: 'flow', localTicketId: 'A', generation: 1, operationId: 'stale-release' } }, callId: 'team-stale-window', agent: child, signal: signal(), toolStep: old }, loadSDK)
+  const writes = await executeRegistryTool(ctx, { name: 'workflows_window', arguments: { request: { action: 'release', workflowId: 'flow', localTicketId: 'A', generation: 1, operationId: 'stale-release' } }, callId: 'team-stale-window', agent: child, signal: signal(), toolStep: old }, loadSDK)
   assert.equal(writes.isError, true, 'captured plugin window surface is not authority')
   const userRead = await runtime.readSession(operator, child.id, signal())
   assert.equal(userRead.team.role, 'member'); assert.ok(userRead.records, 'operator keeps the existing authorized read')
   const compact = await runtime.readInputProgress(operator, child.id, signal())
   assert.deepEqual(compact.team, { role: 'member' }); assert.equal(compact.windows, null); assert.equal(compact.records, null)
   assert.equal(board.reads, readsBeforeMemberUse, 'unlinked prompts and member panel do not sample the board')
-  assert.equal((await f.execute('mattpocock_team', { request: { action: 'status', taskId: 'task-1' } }, child)).isError, true)
+  assert.equal((await f.execute('workflows_team', { request: { action: 'status', taskId: 'task-1' } }, child)).isError, true)
   const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
-  const teamSdk = renderToolsSdk([{ name: 'mattpocock_team', description: 'Team delivery', parameters: { type: 'object' }, output: {} }])
+  const teamSdk = renderToolsSdk([{ name: 'workflows_team', description: 'Team delivery', parameters: { type: 'object' }, output: {} }])
   const boundary = (type, step) => ctx.emit('session/event', child.session, child.session.append(type, { turn: 1, step }))
   child.session.append('turn/start', { turn: 1 })
   boundary('step/start', 1)
@@ -84,7 +84,7 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   }) }, { surfaceOp: 'append' })
   const control = signal()
   const admitted = await ctx.systemPrompt.assemble({ scope: child, agent: child, toolStep: capture(ctx, child), signal: control, modelSelection: { provider: 'test', model: 'test' } })
-  const sections = admitted.contexts.filter(section => section.name === 'mattpocock-team-role').map(({ name, text }) => ({ name, text }))
+  const sections = admitted.contexts.filter(section => section.name === 'workflows-team-role').map(({ name, text }) => ({ name, text }))
   assert.equal(sections.length, 1)
   const retained = sdk.createUserMessage({ source: { kind: 'runtime-context', form: 'snapshot', sections },
     content: [{ type: 'text', text: '<system-reminder>\nThe following information describes your current session:\n\n' + sections[0].text + '\n</system-reminder>' }] })
@@ -98,7 +98,7 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   boundary('step/end', 2)
   assert.equal((await runtime.readInputProgress(operator, fork.id, signal())).team, undefined)
   assert.doesNotMatch(await promptFor(fork), /Team direct member|Team helper/)
-  assert.ok(owned(capture(ctx, root)).includes('mattpocock_record'))
+  assert.ok(owned(capture(ctx, root)).includes('workflows_record'))
   const lead = await runtime.readSession(operator, root.id, signal())
   assert.equal(lead.windows.T.used, 1, 'the captured release did not mutate T')
   assert.equal(lead.windows.S.used, 1, 'native running observation remains available to Lead')
@@ -117,14 +117,14 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   await Promise.resolve()
   const currentSurface = [...child.session.surface.nodes].map(seq => child.session.deriveEventMessage(child.session.eventAt(seq)))
   assert.ok(currentSurface.some(message => message?.id === peer.id))
-  assert.doesNotMatch(JSON.stringify(currentSurface), /mattpocock_team:/)
+  assert.doesNotMatch(JSON.stringify(currentSurface), /workflows_team:/)
   boundary('step/end', 3)
   child.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   assert.deepEqual(await coldReplay(child.session), child.session.deriveMessages())
   assert.ok(!currentSurface.some(message => message?.id === retained.id), 'former Team guidance is absent from the ordinary surface')
   assert.ok(child.session.ownEvents().some(event => event.type === 'user/message' && event.data.id === retained.id), 'reconciliation preserves raw history')
-  assert.ok(owned(capture(ctx, child)).includes('mattpocock_record'))
-  assert.notEqual((await f.execute('mattpocock_record', { request: { action: 'read' } }, child)).isError, true)
+  assert.ok(owned(capture(ctx, child)).includes('workflows_record'))
+  assert.notEqual((await f.execute('workflows_record', { request: { action: 'read' } }, child)).isError, true)
   board.setMode(true)
   await runtime.savePolicy(operator, { ...intent, extensionEnabled: false }, 1, signal())
   for (const agent of [root, child]) {
@@ -151,7 +151,7 @@ test('settings turn off collaboration in existing owner and child tool sets with
   await runtime.preStep({ kind: 'agent', principalId: 'agent:a', sessionId: 'a' }, signal())
   await runtime.preStep({ kind: 'agent', principalId: 'agent:b', sessionId: 'b' }, signal())
   const oldStep = capture(ctx, a)
-  assert(owned(oldStep).includes('mattpocock_controls'))
+  assert(owned(oldStep).includes('workflows_controls'))
   assert.equal((await execute(ctx, a, oldStep)).isError, false)
   await runtime.savePolicy(operator, { ...enabled, workspaceOverrides: { A: { workspace: { enabled: false } } } }, 1, signal())
   for (const agent of [a, child]) {
@@ -161,10 +161,10 @@ test('settings turn off collaboration in existing owner and child tool sets with
   }
   assert.equal((await execute(ctx, a, oldStep)).isError, true, 'stale admitted steps cannot enter plugin effects')
   const other = capture(ctx, b)
-  assert(owned(other).includes('mattpocock_delegate'))
+  assert(owned(other).includes('workflows_delegate'))
   assert.equal((await execute(ctx, b, other)).isError, false)
   await runtime.savePolicy(operator, enabled, 2, signal())
-  for (const agent of [a, child, b]) assert(owned(capture(ctx, agent)).includes('mattpocock_controls'), 're-enabled trusted Agents see the tool on their next capture')
+  for (const agent of [a, child, b]) assert(owned(capture(ctx, agent)).includes('workflows_controls'), 're-enabled trusted Agents see the tool on their next capture')
 })
 
 async function coldReplay(session) {
@@ -292,16 +292,16 @@ for (const { executor, held } of requestProbes) test(
   const enabled = policy()
   const disable = () => runtime.savePolicy(operator, { ...enabled, workspaceOverrides: { W: { workspace: { enabled: false } } } }, 1, signal())
   await runtime.savePolicy(operator, enabled, 0, signal())
-  const ownedNames = tools => [...new Set((tools ?? []).map(tool => tool.name).filter(name => name.startsWith('mattpocock_')))].sort()
+  const ownedNames = tools => [...new Set((tools ?? []).map(tool => tool.name).filter(name => name.startsWith('workflows_')))].sort()
   const ownedContent = request => ({
     nativeTools: ownedNames(request.tools),
     historyTools: ownedNames([...(request.toolHistory?.tools ?? []), ...(request.toolHistory?.updates ?? []).flatMap(update => update.additions)]),
-    ptcDeclaration: request.messages.some(message => message.role === 'system' && /mattpocock_\w+:/.test(JSON.stringify(message.content))),
-    snapshot: request.messages.some(message => message.source?.kind === 'mattpocock-controls'),
+    ptcDeclaration: request.messages.some(message => message.role === 'system' && /workflows_\w+:/.test(JSON.stringify(message.content))),
+    snapshot: request.messages.some(message => message.source?.kind === 'workflows-controls'),
   })
   const assertEnabled = request => {
     const { nativeTools, ptcDeclaration, snapshot } = ownedContent(request)
-    assert(executor === 'native' ? nativeTools.includes('mattpocock_controls') : ptcDeclaration, 'ON must expose owned tool declarations')
+    assert(executor === 'native' ? nativeTools.includes('workflows_controls') : ptcDeclaration, 'ON must expose owned tool declarations')
     assert(snapshot, 'ON must expose the owned snapshot')
   }
   const assertUnrelated = (request, text) => {
@@ -318,7 +318,7 @@ for (const { executor, held } of requestProbes) test(
   assert.equal(requests.length, 1)
   assertEnabled(requests[0])
   const original = structuredClone(agent.session.ownEvents())
-  assert(original.some(event => event.type === 'user/message' && event.data.source.kind === 'mattpocock-controls'))
+  assert(original.some(event => event.type === 'user/message' && event.data.source.kind === 'workflows-controls'))
   if (held) {
     const pending = follow('ordinary held input')
     try {
@@ -344,8 +344,8 @@ for (const { executor, held } of requestProbes) test(
           attempted = true
           // Old declarations still reach the interpreter; the current policy
           // withdraws the actual execution without breaking unrelated bindings.
-          assert.equal(typeof functions.mattpocock_controls, 'function')
-          await assert.rejects(functions.mattpocock_controls(settings), /unknown tool|collaboration is unavailable/i)
+          assert.equal(typeof functions.workflows_controls, 'function')
+          await assert.rejects(functions.workflows_controls(settings), /unknown tool|collaboration is unavailable/i)
           rejected = true
           await functions.unrelated_host_tool({})
           otherRan = true
@@ -371,7 +371,7 @@ for (const { executor, held } of requestProbes) test(
   const request = requests.at(-1)
   assert.deepEqual(ownedContent(request), silent, 'fresh OFF request contains no owned material')
   const serialized = JSON.stringify(request.messages)
-  assert(!serialized.includes('mattpocock_controls'))
+  assert(!serialized.includes('workflows_controls'))
   assert(!serialized.includes('fixture-not-yet-admitted-plugin-snapshot'))
   assertUnrelated(request, 'ordinary second input')
   assert.deepEqual(agent.session.ownEvents().slice(0, original.length), original, 'earlier raw transcript and request records are unchanged')
@@ -390,16 +390,16 @@ for (const { executor, held } of requestProbes) test(
       assertUnrelated(current, text)
       const { nativeTools, historyTools, snapshot } = ownedContent(current)
       assert.equal(snapshot, true)
-      assert.deepEqual(nativeTools, executor === 'native' ? ['mattpocock_decision'] : [])
-      assert.ok(historyTools.every(name => name === 'mattpocock_decision'))
+      assert.deepEqual(nativeTools, executor === 'native' ? ['workflows_decision'] : [])
+      assert.ok(historyTools.every(name => name === 'workflows_decision'))
       const messages = JSON.stringify(current.messages)
-      assert.doesNotMatch(messages, /mattpocock_(?!decision)|collaboration-instrument/)
-      if (executor === 'ptc') assert.match(messages, /mattpocock_decision:/)
+      assert.doesNotMatch(messages, /workflows_(?!decision)|collaboration-instrument/)
+      if (executor === 'ptc') assert.match(messages, /workflows_decision:/)
     }
     await runtime.savePolicy(operator, enabled, 4, signal())
     await follow('back to full')
     assertEnabled(requests.at(-1))
-    assert.doesNotMatch(JSON.stringify(requests.at(-1).messages), /mattpocock_decision/)
+    assert.doesNotMatch(JSON.stringify(requests.at(-1).messages), /workflows_decision/)
     const off = { record: false, controls: false, history: false, worktree: false, resource: false, assign: false, window: false, delegate: false, audit: false, team: false }
     let revision = 5
     for (const [selection, names, quick = false] of [
@@ -416,14 +416,14 @@ for (const { executor, held } of requestProbes) test(
       await follow(text)
       const current = requests.at(-1)
       assertUnrelated(current, text)
-      const expected = names.map(name => 'mattpocock_' + name)
+      const expected = names.map(name => 'workflows_' + name)
       const { nativeTools, historyTools, snapshot } = ownedContent(current)
-      const bindings = current.messages.filter(m => m.role === 'system').flatMap(m => [...JSON.stringify(m.content).matchAll(/(mattpocock_[a-z]+):/g)].map(match => match[1]))
+      const bindings = current.messages.filter(m => m.role === 'system').flatMap(m => [...JSON.stringify(m.content).matchAll(/(workflows_[a-z]+):/g)].map(match => match[1]))
       assert.deepEqual(executor === 'native' ? nativeTools : [...new Set(bindings)].sort(), expected, text)
       assert.ok(historyTools.every(name => expected.includes(name)), text)
       assert.equal(snapshot, quick || !!selection.record, text)
       const prompts = current.messages.filter(m => m.role === 'user').map(m => JSON.stringify(m.content)).join(' ')
-      for (const ref of prompts.matchAll(/mattpocock_[a-z]+/g)) assert.ok(expected.includes(ref[0]), text + ': stale guidance ' + ref[0])
+      for (const ref of prompts.matchAll(/workflows_[a-z]+/g)) assert.ok(expected.includes(ref[0]), text + ': stale guidance ' + ref[0])
     }
     assert.deepEqual(prompts(await coldReplay(agent.session)), prompts(requests.at(-1).messages), 'custom tool transitions remain cold-readable')
   }
@@ -442,7 +442,7 @@ for (const { executor, held } of requestProbes) test(
     await pending
     assert.equal(requests.length, count + 1, 'already captured assembly completes normally')
     const { nativeTools, ptcDeclaration } = ownedContent(requests.at(-1))
-    assert(executor === 'native' ? nativeTools.includes('mattpocock_controls') : ptcDeclaration, 'already captured declarations remain pinned')
+    assert(executor === 'native' ? nativeTools.includes('workflows_controls') : ptcDeclaration, 'already captured declarations remain pinned')
     await follow('ordinary fresh input after assembly barrier')
     assert.deepEqual(ownedContent(requests.at(-1)), silent)
   }

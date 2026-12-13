@@ -365,7 +365,7 @@ test('unassigned children are silent and assigned children get concise guidance,
 
 test('actual model tool description, controls save and bounded current DTO expose the mode and source', async t => {
   const f = await mountedFixture(t)
-  const description = f.ctx.tools.get('mattpocock_controls').description
+  const description = f.ctx.tools.get('workflows_controls').description
   assert.ok(description.includes('pendingDecisions {enabled?: boolean, interactionMode?: "native-question" | "async-decision"}'))
   const decode = result => {
     assert.notEqual(result.isError, true, result.error?.message)
@@ -378,17 +378,17 @@ test('actual model tool description, controls save and bounded current DTO expos
   const grant = await f.mounted.ports.readPolicyGrants()
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {})
-  await gateway.invoke({ namespace: 'mattpocockControls', method: 'grantPolicy', args: { sessionId: 'root', enabled: true, expectedRevision: grant.revision }, peer: f.peer, signal: signal() })
+  await gateway.invoke({ namespace: 'workflowsControls', method: 'grantPolicy', args: { sessionId: 'root', enabled: true, expectedRevision: grant.revision }, peer: f.peer, signal: signal() })
   const request = { action: 'save', intent: modePolicy('async-decision'), expectedRevision: 1 }
-  const receipt = decode(await f.execute('mattpocock_controls', { request }))
+  const receipt = decode(await f.execute('workflows_controls', { request }))
   assert.equal(receipt.configurationRevision, 2)
-  const current = decode(await f.execute('mattpocock_record', { request: { action: 'read' } }))
+  const current = decode(await f.execute('workflows_record', { request: { action: 'read' } }))
   assert.equal(current.policy.pendingDecisions.interactionMode, 'async-decision')
   assert.equal(current.policy.sources['pendingDecisions.interactionMode'], 'global')
-  const detail = decode(await f.execute('mattpocock_record', { request: { action: 'detail', locator: current.policy.detail.locator } }))
+  const detail = decode(await f.execute('workflows_record', { request: { action: 'detail', locator: current.policy.detail.locator } }))
   assert.equal(detail.done, true)
   assert.equal(JSON.parse(detail.data).pendingDecisions.interactionMode, 'async-decision')
-  const stale = await f.execute('mattpocock_controls', { request: { ...request, expectedRevision: 1 } })
+  const stale = await f.execute('workflows_controls', { request: { ...request, expectedRevision: 1 } })
   assert.equal(stale.isError, true)
   const text = textFrom(await f.runtime.preStep(caller('root'), signal(), [], 'next:1'))
   assert.equal(factsFrom(text).policy.pendingDecisions.interactionMode, 'async-decision')

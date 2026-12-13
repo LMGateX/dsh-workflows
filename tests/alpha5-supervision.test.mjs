@@ -76,8 +76,8 @@ test('one opt-in boundary for a new observer never enters complete Runtime proje
   const committed = deferred()
   let full = 0, records = 0, windows = 0
   const f = await mountedFixture(t, { seedUnits: new Map([
-    ['mattpocock_supervision_config', new Map([['state', config]])],
-    ['mattpocock_' + suffix, new Map([['state', initialSupervisionDocument('root', 'W', now)]])],
+    ['workflows_supervision_config', new Map([['state', config]])],
+    ['workflows_' + suffix, new Map([['state', initialSupervisionDocument('root', 'W', now)]])],
   ]), runtimeCreated(runtime, ports) {
     const fullRead = runtime.readSession.bind(runtime)
     runtime.readSession = (...args) => { full++; return fullRead(...args) }
@@ -110,7 +110,7 @@ test('one opt-in boundary for a new observer never enters complete Runtime proje
 
 const options = { skip: !process.env.DSH_CONTROLS_HOST_ROOT }
 const marker = 'SYNTHETIC_PRIVATE_BACKEND_VALUE'
-const modelRead = (f, query) => f.execute('mattpocock_record', { request: { action: 'read', ...(query ? { query } : {}) } })
+const modelRead = (f, query) => f.execute('workflows_record', { request: { action: 'read', ...(query ? { query } : {}) } })
 test('typed model adapter hides backend payload but preserves real abort and native tool output', options, async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
@@ -123,7 +123,7 @@ test('typed model adapter hides backend payload but preserves real abort and nat
   const abort = new Error('caller abort identity')
   const controller = new AbortController()
   f.runtime.readModelCurrent = async () => { controller.abort(abort); throw failure }
-  const tool = f.ctx.tools.get('mattpocock_record')
+  const tool = f.ctx.tools.get('workflows_record')
   await assert.rejects(tool.execute({ request: { action: 'read' } }, { agent: f.root, signal: controller.signal, concludeTurn() {}, deferContext() {} }), error => error === abort)
   f.ctx.tools.register(sdk.defineTool({ name: 'fixture_native_failure', description: 'Independent native tool fixture', parameters: {},
     output: { schema: { type: 'json' }, render: () => [] }, async execute() { throw failure } }))
@@ -177,7 +177,7 @@ for (const [label, dryRun, delivery, expected] of [
     reviewer: { routeMode: 'explicit', provider: 'fixture', model: 'fixture' }, delivery, ...roots }, workspaceOverrides: {} }
   const opened = deferred(), initialized = deferred(), committed = deferred(), slotReserved = deferred()
   const injected = [], reviews = []
-  const f = await mountedFixture(t, { seedUnits: new Map([['mattpocock_supervision_config', new Map([['state', config]])]]), configureBeforeMount({ ctx, root }) {
+  const f = await mountedFixture(t, { seedUnits: new Map([['workflows_supervision_config', new Map([['state', config]])]]), configureBeforeMount({ ctx, root }) {
     root.inject = message => injected.push(message)
     ctx.provide('llm', { async *stream(request) {
       reviews.push(request)

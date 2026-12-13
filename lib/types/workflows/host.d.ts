@@ -1,0 +1,33 @@
+import type { Agent } from '@deepseek-ai/dsh-agent';
+import { type VersionedStorage } from '../controls/versioned-storage.js';
+import type { Binding, Library, Stored, WorkflowRequest, WorkflowSettings, WorkflowView } from './types.js';
+export interface WorkflowScope {
+    workspaceId: string;
+    root: string;
+    /** Trusted owner, not necessarily the requesting Agent. */
+    sessionId?: string;
+    agent?: Agent;
+    running: boolean;
+}
+export interface WorkflowHost {
+    scope(scope: object | undefined, signal?: AbortSignal): Promise<WorkflowScope | undefined>;
+    read(workspaceId: string): Promise<Stored>;
+    save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>;
+    usage(): Promise<Record<string, string[]>>;
+    session(sessionId: string, workspaceId: string): Promise<Binding | undefined>;
+    bind(sessionId: string, binding: Binding, workspaceId: string): Promise<void>;
+}
+export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>;
+interface WorkflowDocument {
+    revision: number;
+    settingsRevision: number;
+    library: Library;
+    workspaces: Record<string, Binding>;
+    sessions: Record<string, {
+        workspaceId: string;
+        binding: Binding;
+    }>;
+}
+export declare const parseWorkflowDocument: (value: unknown) => WorkflowDocument;
+export declare function createWorkflowHost(open: () => Promise<VersionedStorage<WorkflowDocument>>, scope: WorkflowHost['scope'], signal: AbortSignal, beforeWrite?: () => Promise<void>): WorkflowHost;
+export {};

@@ -25,12 +25,12 @@ async function setup(t) {
 test('mounted v2 keeps small exact fields and omits long fields into separate explicit previews', async t => {
   const f = await setup(t)
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ticket', expectedRevision: 1, workflowId: 'flow', localTicketId: 'T', action: 'put-ticket', value: { title: 'Short exact title', statuses: { delivery: ['partial'] } } }, signal())
-  const page = await execute(f, 'mattpocock_record', { action: 'read', query: { kind: 'ticket' } })
+  const page = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'ticket' } })
   assert.deepEqual(page.rows[0].statuses, { delivery: ['partial'] })
   assert.equal(page.rows[0].title, 'Short exact title')
   const question = 'Long 漢😀\n'.repeat(1000)
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'decision', expectedRevision: 2, workflowId: 'flow', decisionId: 'D', action: 'put-decision', value: { question, status: 'open', pending: true } }, signal())
-  const decisions = await execute(f, 'mattpocock_record', { action: 'read', query: { kind: 'decision' } })
+  const decisions = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'decision' } })
   assert.equal(Object.hasOwn(decisions.rows[0], 'question'), false)
   const preview = decisions.rows[0].previews.question
   assert.equal(preview.truncated, true)
@@ -50,8 +50,8 @@ test('mounted current target selects composite identities exactly and rejects am
     ['decision', { workflowId: 'flow', decisionId: 'D' }, '["flow","D"]'],
     ['status-count', { workflowId: 'flow', axisKey: 'delivery' }, '["flow","delivery"]'],
   ]) {
-    const modern = await execute(f, 'mattpocock_record', { action: 'read', query: { kind, target } })
-    const legacy = await execute(f, 'mattpocock_record', { action: 'read', query: { kind, workflowId: 'flow', recordId } })
+    const modern = await execute(f, 'workflows_record', { action: 'read', query: { kind, target } })
+    const legacy = await execute(f, 'workflows_record', { action: 'read', query: { kind, workflowId: 'flow', recordId } })
     assert.equal(modern.rows.length, 1)
     assert.equal(modern.rows[0].recordId, recordId)
     assert.deepEqual(modern.query, legacy.query)
@@ -65,9 +65,9 @@ test('mounted current target selects composite identities exactly and rejects am
     { kind: 'decision', target: null },
     { kind: 'decision', target: { workflowId: 'flow', decisionId: '' } },
   ]) {
-    const result = await f.execute('mattpocock_record', { request: { action: 'read', query } })
+    const result = await f.execute('workflows_record', { request: { action: 'read', query } })
     assert.equal(result.isError, true, JSON.stringify(query))
-    await assert.rejects(f.ctx.tools.get('mattpocock_record').execute({ request: { action: 'read', query } }, { agent: f.root, signal: signal(), concludeTurn() {}, deferContext() {} }), error => error.code === 'invalid-input')
+    await assert.rejects(f.ctx.tools.get('workflows_record').execute({ request: { action: 'read', query } }, { agent: f.root, signal: signal(), concludeTurn() {}, deferContext() {} }), error => error.code === 'invalid-input')
   }
 })
 
@@ -75,14 +75,14 @@ test('mounted next requests execute unchanged across current pages and canonical
   const f = await setup(t)
   for (let index = 0; index < 3; index++) await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ticket-' + index, expectedRevision: index + 1, workflowId: 'flow', localTicketId: 'T' + index, action: 'put-ticket', value: { title: 'Ticket ' + index, statuses: { delivery: ['partial'] } } }, signal())
   const ids = []
-  let next = { tool: 'mattpocock_record', request: { action: 'read', query: { kind: 'ticket', workflowId: 'flow', limit: 1 } } }
+  let next = { tool: 'workflows_record', request: { action: 'read', query: { kind: 'ticket', workflowId: 'flow', limit: 1 } } }
   while (next !== null) {
     const page = await execute(f, next.tool, next.request)
     ids.push(...page.rows.map(row => row.recordId))
     assert.equal(page.next === null, !page.more)
     if (page.next) {
       assert.deepEqual(page.next.request.query, { kind: 'ticket', workflowId: 'flow', limit: 1, cursor: page.nextCursor })
-      assert.equal(page.next.tool, 'mattpocock_record')
+      assert.equal(page.next.tool, 'workflows_record')
     }
     next = page.next
     assert.ok(ids.length <= 3)
@@ -90,9 +90,9 @@ test('mounted next requests execute unchanged across current pages and canonical
   assert.deepEqual(new Set(ids), new Set(['["flow","T0"]', '["flow","T1"]', '["flow","T2"]']))
   const context = '漢😀\n\\"'.repeat(6000)
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'large', expectedRevision: 4, workflowId: 'flow', decisionId: 'D', action: 'put-decision', value: { question: 'Exact body', context, status: 'open' } }, signal())
-  const page = await execute(f, 'mattpocock_record', { action: 'read', query: { kind: 'decision', target: { workflowId: 'flow', decisionId: 'D' } } })
+  const page = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'decision', target: { workflowId: 'flow', decisionId: 'D' } } })
   const chunks = []
-  next = { tool: 'mattpocock_record', request: { action: 'detail', locator: page.rows[0].detail.locator } }
+  next = { tool: 'workflows_record', request: { action: 'detail', locator: page.rows[0].detail.locator } }
   let previous = 0, hash, total
   while (next !== null) {
     const part = await execute(f, next.tool, next.request)
@@ -103,7 +103,7 @@ test('mounted next requests execute unchanged across current pages and canonical
     assert.equal(part.contentHash, hash); assert.equal(part.totalBytes, total)
     chunks.push(part.data)
     assert.equal(part.next === null, part.done)
-    if (part.next) assert.deepEqual(part.next, { tool: 'mattpocock_record', request: { action: 'detail', locator: part.locator, offset: part.nextOffset } })
+    if (part.next) assert.deepEqual(part.next, { tool: 'workflows_record', request: { action: 'detail', locator: part.locator, offset: part.nextOffset } })
     assert.ok(part.nextOffset > previous || part.done)
     previous = part.nextOffset; next = part.next
     assert.ok(chunks.length < 20)
@@ -119,7 +119,7 @@ test('mounted history next preserves its structured cut/filter and absent summar
   const f = await setup(t)
   for (let index = 0; index < 3; index++) await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'question-' + index, expectedRevision: index + 1, workflowId: 'flow', decisionId: 'D' + index, action: 'put-decision', value: { question: 'Question ' + index, status: 'open' } }, signal())
   const ids = []
-  let next = { tool: 'mattpocock_history', request: { action: 'query', query: { kind: 'decision', limit: 1 } } }, cut
+  let next = { tool: 'workflows_history', request: { action: 'query', query: { kind: 'decision', limit: 1 } } }, cut
   while (next !== null) {
     const page = await execute(f, next.tool, next.request)
     assert.equal(page.rows.length, 1)
@@ -127,7 +127,7 @@ test('mounted history next preserves its structured cut/filter and absent summar
     ids.push(page.rows[0].historyId)
     cut ??= page.cut; assert.equal(page.cut, cut)
     if (page.more) {
-      assert.equal(page.next.tool, 'mattpocock_history')
+      assert.equal(page.next.tool, 'workflows_history')
       assert.equal(page.next.request.query.kind, 'decision')
       assert.equal(page.next.request.query.limit, 1)
       assert.deepEqual(page.next.request.query.cursor, page.nextCursor)
@@ -141,20 +141,20 @@ test('mounted history next preserves its structured cut/filter and absent summar
 
 test('mounted audit preserves unknown and not-recorded episode coverage without inventing zero or completion', async t => {
   const config = { schemaVersion: 1, revision: 0, defaults: { enabled: true, dryRun: true }, workspaceOverrides: {} }
-  const name = 'mattpocock_supervision_state_' + createHash('sha256').update('root').digest('hex').slice(0, 32)
+  const name = 'workflows_supervision_state_' + createHash('sha256').update('root').digest('hex').slice(0, 32)
   for (const status of ['unknown', 'not-recorded']) {
-    const seedUnits = new Map([['mattpocock_supervision_config', new Map([['state', config]])]])
+    const seedUnits = new Map([['workflows_supervision_config', new Map([['state', config]])]])
     if (status === 'unknown') seedUnits.set(name, new Map([['state', { schemaVersion: 999, corrupt: true }]]))
     const f = await mountedFixture(t, { seedUnits })
     await f.saveEnabledFixturePolicy(policy())
-    const overview = await execute(f, 'mattpocock_audit', { action: 'read' })
+    const overview = await execute(f, 'workflows_audit', { action: 'read' })
     assert.equal(overview.coverage.episodes.status, status)
     assert.equal(overview.collections.episode.coverage, status)
     assert.equal(overview.collections.episode.total, null)
     assert.equal(overview.collections.episode.more, null)
     assert.equal(overview.collections.episode.query, null)
     assert.equal(typeof overview.collections.episode.reason, 'string')
-    const page = await execute(f, 'mattpocock_audit', { action: 'read', query: { kind: 'episode' } })
+    const page = await execute(f, 'workflows_audit', { action: 'read', query: { kind: 'episode' } })
     assert.equal(page.coverage, status)
     assert.deepEqual(page.auditCoverage.episodes, overview.coverage.episodes)
     assert.equal(page.auditCoverage.persistence, overview.coverage.persistence)
@@ -165,7 +165,7 @@ test('mounted audit preserves unknown and not-recorded episode coverage without 
     assert.equal(page.next, null)
     assert.equal(page.nextCursor, null)
     assert.equal(typeof page.reason, 'string')
-    const denied = await f.execute('mattpocock_audit', { request: { action: 'read' } }, f.child)
+    const denied = await f.execute('workflows_audit', { request: { action: 'read' } }, f.child)
     assert.equal(denied.isError, true)
   }
 })
@@ -176,18 +176,18 @@ test('resource facts retain structured reasons but raw receipt diagnostics are n
   const adapter = createModelTools(f.runtime)
   const who = await adapter.identity(caller('root'), signal())
   // Public adapter projection seam supplements (not replaces) the mounted tests above.
-  const resource = await adapter.project('mattpocock_resource', who, { action: 'read' }, { resourceId: 'R', status: 'retained', actualCanRetire: { allowed: false, reasons: ['identity-unknown'], facts: null, ledgerRevision: 1, checkedAt: 2 } }, signal())
+  const resource = await adapter.project('workflows_resource', who, { action: 'read' }, { resourceId: 'R', status: 'retained', actualCanRetire: { allowed: false, reasons: ['identity-unknown'], facts: null, ledgerRevision: 1, checkedAt: 2 } }, signal())
   assert.deepEqual(resource.actualCanRetire.reasons, ['identity-unknown'])
   const largeReasons = Array.from({ length: 100 }, (_, index) => 'live-observation-reason-' + index)
-  const largeResource = await adapter.project('mattpocock_resource', who, { action: 'read' }, { resourceId: 'R', status: 'retained', actualCanRetire: { allowed: false, reasons: largeReasons, facts: null, ledgerRevision: 1, checkedAt: 2 } }, signal())
+  const largeResource = await adapter.project('workflows_resource', who, { action: 'read' }, { resourceId: 'R', status: 'retained', actualCanRetire: { allowed: false, reasons: largeReasons, facts: null, ledgerRevision: 1, checkedAt: 2 } }, signal())
   assert.equal(Object.hasOwn(largeResource.actualCanRetire, 'reasons'), false)
   assert.equal(largeResource.actualCanRetire.previews.reasons.truncated, true)
-  assert.deepEqual(largeResource.actualCanRetire.observation, { coverage: 'live-current-only', read: { tool: 'mattpocock_resource', request: { action: 'read', resourceId: 'R' } } })
+  assert.deepEqual(largeResource.actualCanRetire.observation, { coverage: 'live-current-only', read: { tool: 'workflows_resource', request: { action: 'read', resourceId: 'R' } } })
   const coverage = { records: 'unknown', reason: 'storage-unavailable' }
-  const short = await adapter.project('mattpocock_window', who, { action: 'reserve' }, { appliedRevision: 2, generation: 1, ignored: false, coverage }, signal())
+  const short = await adapter.project('workflows_window', who, { action: 'reserve' }, { appliedRevision: 2, generation: 1, ignored: false, coverage }, signal())
   assert.deepEqual(short.coverage, coverage)
   const diagnostic = 'Detail 漢😀'.repeat(200)
-  const long = await adapter.project('mattpocock_window', who, { action: 'reserve' }, { appliedRevision: 2, generation: 1, ignored: false, diagnostic }, signal())
+  const long = await adapter.project('workflows_window', who, { action: 'reserve' }, { appliedRevision: 2, generation: 1, ignored: false, diagnostic }, signal())
   assert.equal(long.diagnostic, 'operation-diagnostic-unavailable')
   assert.doesNotMatch(JSON.stringify(long), /Detail 漢😀/)
   assert.ok(Buffer.byteLength(JSON.stringify(long)) <= 8192)
@@ -197,27 +197,27 @@ test('resource facts retain structured reasons but raw receipt diagnostics are n
 test('mounted target supports reference and held-terminal selectors without granting history or releasing slots', async t => {
   const f = await setup(t)
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'reference', expectedRevision: 1, workflowId: 'flow', localTicketId: 'R', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:R' } }, signal())
-  const reference = await execute(f, 'mattpocock_record', { action: 'read', query: { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'R' } } })
+  const reference = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'R' } } })
   assert.deepEqual(reference.rows[0].source, { kind: 'unverified' })
   assert.equal(reference.rows[0].sourceObservation, 'authored-unverified')
   const terminal = { title: 'Terminal', axes: [{ axisKey: 'delivery', label: 'Delivery', counting: 'exclusive', statuses: [{ statusKey: 'delivered', label: 'Delivered', terminal: true }] }] }
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'terminal-flow', expectedRevision: 2, action: 'put-workflow', workflowId: 'done', value: terminal }, signal())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ticket', expectedRevision: 3, action: 'put-ticket', workflowId: 'done', localTicketId: 'T', value: { title: 'Held', statuses: { delivery: ['delivered'] } } }, signal())
-  const receipt = await execute(f, 'mattpocock_window', { action: 'reserve', operationId: 'hold', workflowId: 'done', localTicketId: 'T' })
+  const receipt = await execute(f, 'workflows_window', { action: 'reserve', operationId: 'hold', workflowId: 'done', localTicketId: 'T' })
   assert.equal(receipt.generation, 1)
   for (const kind of ['window-ticket', 'pending-release']) {
-    const page = await execute(f, 'mattpocock_record', { action: 'read', query: { kind, target: { workflowId: 'done', localTicketId: 'T' } } })
+    const page = await execute(f, 'workflows_record', { action: 'read', query: { kind, target: { workflowId: 'done', localTicketId: 'T' } } })
     assert.equal(page.rows.length, 1)
     assert.equal(page.rows[0].recordId, '["done","T"]')
     assert.equal(page.rows[0].generation, 1)
   }
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['R'] }, signal())
-  const child = await execute(f, 'mattpocock_record', { action: 'read', query: { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'R' } } }, f.child)
+  const child = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'R' } } }, f.child)
   assert.equal(child.rows.length, 1)
-  const unrelated = await execute(f, 'mattpocock_record', { action: 'read', query: { kind: 'ticket', target: { workflowId: 'done', localTicketId: 'T' } } }, f.child)
+  const unrelated = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'ticket', target: { workflowId: 'done', localTicketId: 'T' } } }, f.child)
   assert.deepEqual(unrelated.rows, [])
-  assert.equal((await f.execute('mattpocock_history', { request: { action: 'query' } }, f.child)).isError, true)
-  const current = await execute(f, 'mattpocock_record', { action: 'read' })
+  assert.equal((await f.execute('workflows_history', { request: { action: 'query' } }, f.child)).isError, true)
+  const current = await execute(f, 'workflows_record', { action: 'read' })
   assert.equal(current.windows.T.used, 1)
 })
 
@@ -229,11 +229,11 @@ test('mounted oversized structured fields are omitted with previews and authoriz
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: workflowValue }, signal())
   const statuses = { checks: keys }
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ticket', expectedRevision: 1, workflowId: 'flow', localTicketId: 'T', action: 'put-ticket', value: { title: 'Exact', statuses } }, signal())
-  const page = await execute(f, 'mattpocock_record', { action: 'read', query: { kind: 'ticket', target: { workflowId: 'flow', localTicketId: 'T' } } })
+  const page = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'ticket', target: { workflowId: 'flow', localTicketId: 'T' } } })
   assert.equal(Object.hasOwn(page.rows[0], 'statuses'), false)
   assert.equal(page.rows[0].previews.statuses.truncated, true)
   assert.equal(page.rows[0].previews.statuses.totalBytes, Buffer.byteLength(JSON.stringify(statuses)))
-  const body = await execute(f, 'mattpocock_record', { action: 'detail', locator: page.rows[0].detail.locator })
+  const body = await execute(f, 'workflows_record', { action: 'detail', locator: page.rows[0].detail.locator })
   assert.equal(body.done, true); assert.equal(body.next, null)
   assert.deepEqual(JSON.parse(body.data).value.statuses, statuses)
 })
@@ -271,7 +271,7 @@ test('mounted byte-deferred history detail next consumes exact remaining IDs fro
   }))
   await store.compareAndSwap(initial.revision, history.parseHistoryDocument({ ...initial, revision: initial.revision + 1, rows: [...initial.rows, ...rows] }))
   const ids = rows.map(row => row.historyId), delivered = []
-  let next = { tool: 'mattpocock_history', request: { action: 'detail', historyIds: ids } }, count = 0
+  let next = { tool: 'workflows_history', request: { action: 'detail', historyIds: ids } }, count = 0
   while (next !== null) {
     const page = await execute(f, next.tool, next.request)
     assert.ok(page.rows.length > 0)
@@ -287,7 +287,7 @@ test('mounted byte-deferred history detail next consumes exact remaining IDs fro
       else { assert.equal(Object.hasOwn(row, 'summary'), false); assert.equal(row.previews.summary.totalBytes, 1000) }
       delivered.push(row.historyId)
     }
-    if (page.next !== null) assert.deepEqual(page.next, { tool: 'mattpocock_history', request: { action: 'detail', historyIds: page.remainingHistoryIds } })
+    if (page.next !== null) assert.deepEqual(page.next, { tool: 'workflows_history', request: { action: 'detail', historyIds: page.remainingHistoryIds } })
     next = page.next
     assert.ok(++count <= 20)
   }

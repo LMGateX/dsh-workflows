@@ -37,18 +37,18 @@ test('Team tool selection changes link guidance, not native leadership, closeout
   current.ticketCloseout = [{ workflowId: 'flow', localTicketId: 'A', generation: 4, runningCoverage: 'running', pendingDispatches: 0 }]
   current.records.capabilities.taskReferenceProgress = true
   const lead = await read({})
-  assert.match(lead.text, /mattpocock_team link/)
+  assert.match(lead.text, /workflows_team link/)
   assert.match(lead.text, /both the shared task and the first message.*whole ticket/i)
-  assert.doesNotMatch(lead.text, /Root closeout:|mattpocock_delegate|mattpocock_assign/)
+  assert.doesNotMatch(lead.text, /Root closeout:|workflows_delegate|workflows_assign/)
   const noLink = await read({ team: false })
   assert.notEqual(noLink.actionKey, lead.actionKey)
-  assert.doesNotMatch(noLink.text, /mattpocock_team/)
+  assert.doesNotMatch(noLink.text, /workflows_team/)
   assert.match(noLink.text, /Team Lead:/)
-  assert.match(noLink.text, /mattpocock_window release/)
+  assert.match(noLink.text, /workflows_window release/)
   const off = { team: false, window: false, history: false, worktree: false, assign: false, delegate: false }
   const records = await read(off)
-  assert.doesNotMatch(records.text, /mattpocock_(?!record)|explicitly release T/)
-  assert.match(records.text, /mattpocock_record set-task-progress/)
+  assert.doesNotMatch(records.text, /workflows_(?!record)|explicitly release T/)
+  assert.match(records.text, /workflows_record set-task-progress/)
   assert.match(records.text, /verify integration and acceptance first/)
   const view = facts(records.text)
   assert.equal(view.team.delivery.rows[0].taskId, 'task-a')
@@ -65,7 +65,7 @@ test('Team tool selection changes link guidance, not native leadership, closeout
   delete current.team
   const ordinary = await read({})
   assert.match(ordinary.text, /Root closeout:/)
-  assert.doesNotMatch(ordinary.text, /mattpocock_team/)
+  assert.doesNotMatch(ordinary.text, /workflows_team/)
   assert.equal((await read({ team: false })).actionKey, ordinary.actionKey)
 })
 
@@ -74,7 +74,7 @@ test('record remains a valid current lookup when all other guidance tools are of
   const off = Object.fromEntries(optional.map(key => [key, false]))
   const { text, freshness } = await read(off)
   assert.equal(freshness, 'current')
-  assert.doesNotMatch(text, /mattpocock_(?!record)|update-observation|T reserve\/reacquire/)
+  assert.doesNotMatch(text, /workflows_(?!record)|update-observation|T reserve\/reacquire/)
   assert.match(text, /T pending release: review pendingRelease/)
   const data = facts(text)
   assert.equal(data.pendingRelease.rows[0].generation, 4)
@@ -83,19 +83,19 @@ test('record remains a valid current lookup when all other guidance tools are of
   assert.equal(data.nativeExecutions.rows[0].activity, 'running')
   assert.equal(data.nativeExecutions.historyQuery, undefined)
   for (const page of [data.windows.tickets, data.worktreeObservations, data.nativeExecutions, data.pendingRelease]) {
-    assert.equal(page.query.tool, 'mattpocock_record')
+    assert.equal(page.query.tool, 'workflows_record')
   }
 })
 
 test('each change to an actionable guidance tool updates the owner action key and only the applicable instructions', async () => {
   const { read } = fixture()
   const full = await read({})
-  assert.equal(facts(full.text).nativeExecutions.historyQuery.tool, 'mattpocock_history')
+  assert.equal(facts(full.text).nativeExecutions.historyQuery.tool, 'workflows_history')
   for (const name of optional) {
     const selected = { [name]: false }
     const changed = await read(selected)
     assert.notEqual(changed.actionKey, full.actionKey, name)
-    for (const key of optional) assert.equal(changed.text.includes('mattpocock_' + key), name !== key, name + ' vs ' + key)
+    for (const key of optional) assert.equal(changed.text.includes('workflows_' + key), name !== key, name + ' vs ' + key)
     if (name === 'worktree') assert.doesNotMatch(changed.text, /reconcile|update-observation/)
     const repeated = await read(selected)
     assert.equal(repeated.text, null)
@@ -110,13 +110,13 @@ test('unmounted or unrelated tools do not create owner actions, and authored too
   const { read, current } = fixture()
   current.delegateRegistered = false
   const initial = await read({})
-  assert.doesNotMatch(initial.text, /mattpocock_delegate/)
+  assert.doesNotMatch(initial.text, /workflows_delegate/)
   const unused = await read({ delegate: false, resource: false, controls: false, audit: false })
   assert.equal(unused.actionKey, initial.actionKey)
-  const title = 'Compare mattpocock_window to mattpocock_history'
+  const title = 'Compare workflows_window to workflows_history'
   current.records.tickets.push({ workflowId: 'flow', localTicketId: 'A', revision: 1, value: { title }, history: [] })
   const { text } = await read({ window: false, history: false })
-  assert.doesNotMatch(text.split(marker)[0], /mattpocock_window|mattpocock_history/)
+  assert.doesNotMatch(text.split(marker)[0], /workflows_window|workflows_history/)
   assert.equal(facts(text).records.tickets.rows[0].value.title, title)
 })
 
@@ -129,7 +129,7 @@ test('an existing worker assignment and its record recovery survive switching of
   const feed = new InstrumentConsumption({ readSnapshot: async () => current })
   const initial = await feed.readForConsumption(worker)
   assert.match(initial.text, /Assigned work/)
-  assert.match(initial.text, /mattpocock_record/)
+  assert.match(initial.text, /workflows_record/)
   current.policy = policy(Object.fromEntries(optional.map(key => [key, false])))
   const unchanged = await feed.readForConsumption(worker)
   assert.equal(unchanged.text, null)

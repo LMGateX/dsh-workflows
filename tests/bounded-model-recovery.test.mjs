@@ -106,7 +106,7 @@ test('a native-stop page keeps witnessed outcomes when worktree enrichment is un
 })
 
 async function modelRead(f, query, agent = f.root) {
-  const result = await f.execute('mattpocock_record', { request: { action: 'read', ...(query ? { query } : {}) } }, agent)
+  const result = await f.execute('workflows_record', { request: { action: 'read', ...(query ? { query } : {}) } }, agent)
   assert.equal(result.error, undefined)
   assert.equal(result.value.schemaVersion, 2, 'recovery must use the actual bounded typed model result, not an automatic snapshot')
   const rendered = result.content.filter(row => row.type === 'text').map(row => row.text).join('')
@@ -180,7 +180,7 @@ test('mounted selected pages keep their CAS revisions and separate FIFO, project
   const continuation = await f.execute(page.next.tool, { request: page.next.request })
   assert.equal(continuation.error, undefined)
   assert(continuation.value.rows.every(row => !page.rows.some(prior => prior.recordId === row.recordId)))
-  const write = await f.execute('mattpocock_record', { request: { action: 'apply', command: { action: 'put-workflow', operationId: 'from-page-cas', expectedRevision: page.revisions.business, workflowId: 'next-flow', value: workflow } } })
+  const write = await f.execute('workflows_record', { request: { action: 'apply', command: { action: 'put-workflow', operationId: 'from-page-cas', expectedRevision: page.revisions.business, workflowId: 'next-flow', value: workflow } } })
   assert.equal(write.error, undefined)
   assert.equal(write.value.businessRevision, 7)
 })
@@ -306,7 +306,7 @@ test('record recovery reports an unknown positive running lower bound rather tha
 let operation = 0
 async function apply(f, action, fields, agent = f.root) {
   const current = await modelRead(f, undefined, agent)
-  const result = await f.execute('mattpocock_record', { request: { action: 'apply', command: {
+  const result = await f.execute('workflows_record', { request: { action: 'apply', command: {
     operationId: 'recovery-op-' + ++operation, expectedRevision: action === 'set-decision-view' ? current.revisions.viewer : current.revisions.business,
     workflowId: 'flow', action, ...fields,
   } } }, agent)
@@ -344,7 +344,7 @@ test('model read and query recover every terminal held slot as pending release w
   await apply(f, 'put-workflow', { value: terminal })
   for (const localTicketId of ['T1', 'T2', 'T3']) {
     await apply(f, 'put-ticket', { localTicketId, value: ticket() })
-    const held = await f.execute('mattpocock_window', { request: { action: 'reserve', operationId: 'hold-' + localTicketId, workflowId: 'flow', localTicketId } })
+    const held = await f.execute('workflows_window', { request: { action: 'reserve', operationId: 'hold-' + localTicketId, workflowId: 'flow', localTicketId } })
     assert.equal(held.error, undefined)
     await apply(f, 'put-ticket', { localTicketId, value: ticket('delivered') })
   }
@@ -355,7 +355,7 @@ test('model read and query recover every terminal held slot as pending release w
   assert.equal(obligations.total, 3)
   assert.equal(obligations.more, true)
   assert.equal(obligations.shown, 2)
-  assert.deepEqual(obligations.query, { tool: 'mattpocock_record', action: 'read', query: { kind: 'pending-release', limit: 20 } })
+  assert.deepEqual(obligations.query, { tool: 'workflows_record', action: 'read', query: { kind: 'pending-release', limit: 20 } })
   const rows = await pages(f, 'pending-release')
   assert.deepEqual(rows.map(row => row.localTicketId).sort(), ['T1', 'T2', 'T3'])
   for (const row of rows) {
@@ -383,7 +383,7 @@ test('hidden matters survive management OFF, and a later focused query does not 
   assert(persisted)
   const policyState = await f.runtime.readPolicy(operator, signal())
   const off = await f.runtime.savePolicy(operator, { extensionEnabled: false, defaults: {}, workspaceOverrides: {} }, policyState.revision, signal())
-  const denied = await f.execute('mattpocock_record', { request: { action: 'read' } })
+  const denied = await f.execute('workflows_record', { request: { action: 'read' } })
   assert.equal(denied.isError, true)
   assert.equal(denied.error.info.code, 'UNKNOWN_TOOL')
   assert.equal((await f.runtime.readPolicy(operator, signal())).extensionEnabled, false)
@@ -578,7 +578,7 @@ test('mounted native stops preserve witnessed facts across enrichment failures b
 
   fault = 'runtime-unverified'
   try {
-    const denied = await f.execute('mattpocock_record', { request: { action: 'read', query } })
+    const denied = await f.execute('workflows_record', { request: { action: 'read', query } })
     assert.equal(denied.isError, true)
     assert.doesNotMatch(JSON.stringify(denied.content), /stop-tree|private fixture|subagent[/]end/)
   } finally { fault = undefined; runtimeFailures = 0 }
@@ -616,7 +616,7 @@ test('assigned model recovery preserves all-ticket and creator scope without ope
   await f.saveEnabledFixturePolicy(policy())
   await apply(f, 'put-workflow', { value: workflow })
   for (const localTicketId of ['T1', 'T2']) await apply(f, 'put-ticket', { localTicketId, value: ticket() })
-  const assign = await f.execute('mattpocock_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['T1'] } })
+  const assign = await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['T1'] } })
   assert.equal(assign.error, undefined)
   const matter = (question, ticketIds) => ({ question, status: 'pending', pending: true, awaitingImplementation: true, ...(ticketIds ? { ticketIds } : {}) })
   await apply(f, 'put-decision', { decisionId: 'assigned', value: matter('Assigned visible matter', ['T1']) })
@@ -643,11 +643,11 @@ test('assigned model recovery preserves all-ticket and creator scope without ope
     assert.equal(query.coverage, 'restricted')
     assert.deepEqual(query.rows, [])
   }
-  const history = await f.execute('mattpocock_history', { request: { action: 'query', query: { kind: 'decision', limit: 20 } } }, f.child)
+  const history = await f.execute('workflows_history', { request: { action: 'query', query: { kind: 'decision', limit: 20 } } }, f.child)
   assert(history.error || history.isError)
   assert.match(JSON.stringify(history.error ?? history.value), /coordinator|access-denied/)
   assert(Buffer.byteLength(JSON.stringify(history.error ?? history.value)) <= 8192)
-  const revoked = await f.execute('mattpocock_assign', { request: { sessionId: 'child', workflowId: null } })
+  const revoked = await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: null } })
   assert.equal(revoked.error, undefined)
   const empty = await modelRead(f, undefined, f.child)
   assert.equal(empty.scope.kind, 'assigned')

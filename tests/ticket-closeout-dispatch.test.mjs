@@ -5,7 +5,7 @@ import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
 const factsMarker = 'Current runtime facts (null means unavailable/unknown, not zero):\n'
-const owned = decision => decision.messages.filter(message => message.source.kind === 'mattpocock-controls')
+const owned = decision => decision.messages.filter(message => message.source.kind === 'workflows-controls')
 const body = message => message.content[0].text
 const facts = message => JSON.parse(body(message).split(factsMarker)[1])
 const propose = (f, step, messages = [], agent = f.root) => f.ctx.waterfall('agent/pre-step',
@@ -102,7 +102,7 @@ test('Team v2 fences linked reports by role, task revision, mode and held T gene
     board = teamFixture(host, { tasks: [first] })
   })
   const { runtime, child, root, agents, ctx } = f
-  const cmd = (agent, request) => f.execute('mattpocock_team', { request }, agent)
+  const cmd = (agent, request) => f.execute('workflows_team', { request }, agent)
   const ok = async (agent, request) => {
     const result = await cmd(agent, request); assert.notEqual(result.isError, true, JSON.stringify(result)); return result.value
   }
@@ -138,7 +138,7 @@ test('Team v2 fences linked reports by role, task revision, mode and held T gene
   const captured = sdk.ToolStep.capture(ctx.tools, child)
   board.setTasks([{ ...task, ownerId: 'sibling', revision: 3 }, helperTask])
   assert.equal((await cmd(child, report)).isError, true)
-  assert.equal((await executeRegistryTool(ctx, { name: 'mattpocock_team', arguments: { request: report }, callId: 'stale-Team', agent: child, signal: signal(), toolStep: captured }, loadSDK)).isError, true)
+  assert.equal((await executeRegistryTool(ctx, { name: 'workflows_team', arguments: { request: report }, callId: 'stale-Team', agent: child, signal: signal(), toolStep: captured }, loadSDK)).isError, true)
   assert.equal((await ok(agents.get('sibling'), status)).report, null)
   assert.doesNotMatch(await prompt(child), /Current verified linked delivery tasks/)
   const [moved] = owned(await propose(f, 3)); assert.ok(moved); confirm(f, moved)
@@ -301,7 +301,7 @@ async function delegateBeforeRun(f, ticketIds) {
     await f.runtime.created(caller(child.id), signal(), child)
     return { childId: child.id, messageId: 'accepted-for-later' }
   }
-  const dispatched = await f.execute('mattpocock_delegate', { request: { description: 'Two ticket slice', prompt: 'Work across both assigned tasks.',
+  const dispatched = await f.execute('workflows_delegate', { request: { description: 'Two ticket slice', prompt: 'Work across both assigned tasks.',
     operationId: 'multi-closeout', workflowId: 'flow', ticketIds } })
   assert.notEqual(dispatched.isError, true, dispatched.error?.message)
   assert.equal(dispatched.value.assignment, 'granted')

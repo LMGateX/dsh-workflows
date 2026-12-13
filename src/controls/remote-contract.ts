@@ -1,3 +1,5 @@
+import { parseWorkflowRequest } from '../workflows/contract.js'
+import type { WorkflowRequest, WorkflowView } from '../workflows/types.js'
 import { parsePolicyIntent, parsePolicySnapshot, DISPLAY_NAMES } from './policy.js'
 import { parseSupervisionConfigIntent, parseSupervisionConfigSnapshot } from './supervision-config.js'
 import type { SupervisionConfigIntent, SupervisionConfigSnapshot } from './supervision-config.js'
@@ -15,8 +17,8 @@ import type { CreateWorktree, ResourceBusiness, RetireDisposition } from './reso
 import { array, boundedArray, boolean, freeze, id, invalid, record, revision } from './validation.js'
 
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
-export const REMOTE_NAMESPACE = 'mattpocockControls' as const
-export const REMOTE_METHODS = ['readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession'] as const
+export const REMOTE_NAMESPACE = 'workflowsControls' as const
+export const REMOTE_METHODS = ['workflows', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession'] as const
 export type RemoteMethod = typeof REMOTE_METHODS[number]
 export type HostJson = null | boolean | number | string | HostJson[] | { [key: string]: HostJson }
 export interface HostCaller { readonly kind: 'user' | 'agent'; readonly principalId: string; readonly sessionId: string | null }
@@ -384,6 +386,7 @@ export type ResourceAction =
   | { readonly action: 'request-retire'; readonly resourceId: string; readonly disposition: RetireDisposition }
 
 export interface ControlsRemote {
+  workflows(request: WorkflowRequest): Promise<WorkflowView>
   readPolicy(): Promise<PolicySnapshot>
   savePolicy(intent: PolicyIntent, expectedRevision: number): Promise<PolicySnapshot>
   readSupervisionConfig(): Promise<SupervisionConfigSnapshot>
@@ -529,14 +532,15 @@ const sessionCodec = strict('SessionId', value => id(value, 'sessionId'))
 const jsonCodec = strict('Json', parseHostJson)
 const revisionCodec = strict('Revision', value => revision(value, 'expectedRevision'))
 function descriptor(method: RemoteMethod, parameters: readonly [string, TypertCodec][], result: TypertCodec): InvocationDescriptor {
-  return { id: '@lmgatex/dsh-mattpocock-skills#' + REMOTE_NAMESPACE + '/' + method, service: REMOTE_NAMESPACE, namespace: REMOTE_NAMESPACE, method,
+  return { id: '@lmgatex/dsh-workflows#' + REMOTE_NAMESPACE + '/' + method, service: REMOTE_NAMESPACE, namespace: REMOTE_NAMESPACE, method,
     invocation: { kind: 'direct' }, parameters: parameters.map(([name, codec]) => ({ name, wire: name, source: 'json', codec })), result,
     ...((method === 'readSession' || method === 'readObservedSession' || method === 'readSummaries' || method === 'readInputProgress' || method === 'readSupervision' || method === 'historyAction') ? { cancellation: { parameter: 'signal' as const } } : {}) }
 }
 /** The same strict contract is registered on Host and selected by Client $mount. */
 export const REMOTE_CONTRIBUTION: TypertRemoteContribution = Object.freeze({
-  package: '@lmgatex/dsh-mattpocock-skills',
+  package: '@lmgatex/dsh-workflows',
   descriptors: Object.freeze([
+    descriptor('workflows', [['request', strict('WorkflowRequest', parseWorkflowRequest)]], jsonCodec),
     descriptor('readPolicy', [], strict('PolicySnapshot', parsePolicySnapshot)),
     descriptor('savePolicy', [['intent', strict('PolicyIntent', parsePolicyIntent)], ['expectedRevision', revisionCodec]], strict('PolicySnapshot', parsePolicySnapshot)),
     descriptor('readSupervisionConfig', [], strict('SupervisionConfigSnapshot', parseSupervisionConfigSnapshot)),

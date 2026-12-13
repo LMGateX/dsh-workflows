@@ -5,12 +5,12 @@ import { isAbsolute, join, resolve, sep } from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
-export const name = 'dsh-mattpocock-phase4-verifier'
+export const name = 'dsh-workflows-phase4-verifier'
 export const inject = ['skills']
 
 // Source-owned expectation, never the installed provider's derived invocation.
 const catalog = JSON.parse(await readFile(new URL('../../generated/catalog.json', import.meta.url), 'utf8'))
-const providerName = 'dsh-mattpocock-skills'
+const providerName = 'dsh-workflows'
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 function invocationKind(invocation) {
@@ -105,7 +105,7 @@ export async function apply(ctx, config) {
   const load = (require, name) => import(pathToFileURL(require.resolve(name)).href)
   const [{ Context }, { SkillRegistry }, { createMattPocockSkillProvider }] = await Promise.all([
     load(runtimeRequire, '@deepseek-ai/cordis'), load(runtimeRequire, '@deepseek-ai/dsh-skill'),
-    load(profileRequire, '@lmgatex/dsh-mattpocock-skills'),
+    load(profileRequire, '@lmgatex/dsh-workflows'),
   ])
   // This private Registry checks shipped bytes, not workspace authorization.
   const corpus = new Context()

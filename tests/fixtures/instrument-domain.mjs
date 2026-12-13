@@ -15,8 +15,8 @@ export async function openInstrumentDomain(storageRoot) {
   try {
     // Dedicated single-table units: no uncoordinated sibling table can write a
     // possibly committed single-file backend image after an uncertain failure.
-    const registry = await facility.open(defineDomain({ name: 'mattpocock_controls', version: 1, layout: 'single', tables: { controls: domainTable(z.unknown().transform(parseControlsDocument)) } }))
-    const domain = await facility.open(defineDomain({ name: 'mattpocock_instruments', version: 1, layout: 'single', tables: { instruments: domainTable(z.unknown().transform(parseInstrumentDocument)) } }))
+    const registry = await facility.open(defineDomain({ name: 'workflows_controls', version: 1, layout: 'single', tables: { controls: domainTable(z.unknown().transform(parseControlsDocument)) } }))
+    const domain = await facility.open(defineDomain({ name: 'workflows_instruments', version: 1, layout: 'single', tables: { instruments: domainTable(z.unknown().transform(parseInstrumentDocument)) } }))
     const table = domain.table('instruments')
     const fixture = await instrumentFixture({ controlStorage: createDomainControlsStorage(registry.table('controls')), storage: createDomainInstrumentStorage(table) })
     return { ...fixture, table, events, close }

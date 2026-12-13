@@ -428,7 +428,7 @@ nativeTest('native full transport failures recover opened decision, body and scr
     await React.act(async () => { void f.props()[1].observer.refresh(); await settle() })
     const request = f.initial.pending.at(-1)
     await React.act(async () => request.resolve({ ok: false, error: Object.assign(new Error(
-      'client api: mattpocockControls/readSession failed: transport failure for /api/mattpocockControls/readSession: HTTP 503'), { code: 'gateway/internal' }) }))
+      'client api: workflowsControls/readSession failed: transport failure for /api/workflowsControls/readSession: HTTP 503'), { code: 'gateway/internal' }) }))
     assert.equal(f.props()[0].summary.getSnapshot().status, 'ready', 'lightweight authorization remains ready throughout')
     const shell = f.container.querySelector(sectionSelector)
     assert.match(shell?.textContent ?? '', /暂不可用|正在恢复/)
@@ -452,7 +452,7 @@ nativeTest('native full transport failures recover opened decision, body and scr
 for (const failure of [
   { code: 'controls/access-denied', message: 'access denied' },
   { code: 'controls/association-conflict', message: 'scope conflict' },
-  { code: 'gateway/internal', message: 'client api: mattpocockControls/readSession failed: transport failure for /api/mattpocockControls/readSession: HTTP 401' },
+  { code: 'gateway/internal', message: 'client api: workflowsControls/readSession failed: transport failure for /api/workflowsControls/readSession: HTTP 401' },
   { code: 'gateway/internal', message: 'unclassified gateway failure' },
 ]) nativeTest('native full hard loss discards reading even before a batched ready: ' + failure.message, async t => {
   const f = await mount(t, { components: [0] }); await open(f)
@@ -482,7 +482,7 @@ nativeTest('native transport recovery cannot inherit reading across a same-bucke
   f.initial.mode = 'pending'
   await React.act(async () => { void f.props()[1].observer.refresh(); await settle() })
   await React.act(async () => f.initial.pending.at(-1).resolve({ ok: false, error: Object.assign(new Error(
-    'client api: mattpocockControls/readSession failed: transport failure for /api/mattpocockControls/readSession: HTTP 503'), { code: 'gateway/internal' }) }))
+    'client api: workflowsControls/readSession failed: transport failure for /api/workflowsControls/readSession: HTTP 503'), { code: 'gateway/internal' }) }))
   assert.match(f.container.querySelector(sectionSelector)?.textContent ?? '', /正在恢复/)
   const next = structuredClone(initial)
   next.records.scope.ticketIds = ['new-lane']; next.records.businessRevision++

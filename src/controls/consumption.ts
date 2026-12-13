@@ -165,7 +165,7 @@ function provenance(row: { readonly provenance: InstrumentCurrentProvenance } | 
 // Reserve space for reference facts and shared guidance within the existing overall text bound.
 const CATEGORY_TEXT_BUDGET = 1600
 const FIELD_TEXT_BUDGET = 384
-const recordOverview = { tool: 'mattpocock_record', action: 'read' } as const
+const recordOverview = { tool: 'workflows_record', action: 'read' } as const
 interface QueryLocator { readonly [key: string]: unknown }
 // Continuations recover the current authorized representation, never coordinator-only history.
 const CURRENT_KINDS: Readonly<Record<string, string>> = { workflows: 'workflow', tickets: 'ticket', decisions: 'decision',
@@ -174,7 +174,7 @@ const CURRENT_KINDS: Readonly<Record<string, string>> = { workflows: 'workflow',
   resources: 'resource', worktree: 'worktree-binding', 'worktree-observations': 'worktree-observation', 'native-stops': 'native-stop',
   nativeExecutions: 'native-execution', 'pending-release': 'pending-release', capabilities: 'capability', health: 'health' }
 function currentLocator(kind: string, row?: Record<string, unknown>): QueryLocator | undefined {
-  if (kind === 'decision-only') return { tool: 'mattpocock_decision', request: { action: 'read',
+  if (kind === 'decision-only') return { tool: 'workflows_decision', request: { action: 'read',
     ...(row === undefined ? {} : { query: { kind: 'decision', target: { workflowId: row.workflowId, decisionId: row.decisionId } } }) } }
   const name = CURRENT_KINDS[kind]
   if (name === undefined) return undefined
@@ -190,7 +190,7 @@ function currentLocator(kind: string, row?: Record<string, unknown>): QueryLocat
     else if (typeof row.axisKey === 'string') recordId = JSON.stringify([row.workflowId, row.axisKey])
     else if (typeof row.workflowId === 'string') recordId = row.workflowId
   }
-  return { tool: 'mattpocock_record', action: 'read', query: { kind: name, ...(recordId === undefined ? {} : { recordId }),
+  return { tool: 'workflows_record', action: 'read', query: { kind: name, ...(recordId === undefined ? {} : { recordId }),
     ...(kind === 'task-reference-progress' && typeof row?.workflowId === 'string' ? { workflowId: row.workflowId } : {}), limit: 20 } }
 }
 function brief(value: unknown, query: QueryLocator | undefined, depth = 0, textBudget = FIELD_TEXT_BUDGET): unknown {
@@ -368,7 +368,7 @@ function nativeExecutionFacts(snapshot: ConsumptionSnapshot, important: readonly
     more: (projected.rows?.length ?? 0) < rows.length, ordinaryEnded: rows.length - important.length,
     query: currentLocator('nativeExecutions'), detailsCoverage: 'live-current-only; recorded history is separate',
     ...(tools.history && snapshot.sessionId === snapshot.instance.ownerSessionId && snapshot.records?.scope.kind === 'coordinator'
-      ? { historyQuery: { tool: 'mattpocock_history', action: 'query', query: { kind: 'native-execution', limit: 20 } } } : {}),
+      ? { historyQuery: { tool: 'workflows_history', action: 'query', query: { kind: 'native-execution', limit: 20 } } } : {}),
     currentFactsSignature: currentSignature(sorted(rows, row => row.sessionId)) }
 }
 function facts(snapshot: ConsumptionSnapshot, important: readonly NativeExecutionView[], tickets: TicketClaimRows, closeout: readonly TicketCloseoutRow[] | undefined, tools: GuidanceTools) {
@@ -575,9 +575,9 @@ function ownerActionKey(snapshot: ConsumptionSnapshot, resources: unknown, impor
 // A snapshot is historical at the next action boundary, even if its text is still visible.
 const observationBoundary = 'Point-in-time only; use authoritative reads when the next action needs current facts.'
 const overviewCall = `${recordOverview.tool}({"request":{"action":"${recordOverview.action}"}})`
-const detailCall = 'mattpocock_record({request:{action:"detail",locator}})'
+const detailCall = 'workflows_record({request:{action:"detail",locator}})'
 const assignedScopeRecovery = `For exact assigned scope, use the returned scopeDetail.locator, if present, in ${detailCall}.`
-const referenceProgressGuidance = 'Use mattpocock_record set-task-progress only at key transitions: start, whole-ticket block/unblock, and accepted delivery. The task source remains authoritative.'
+const referenceProgressGuidance = 'Use workflows_record set-task-progress only at key transitions: start, whole-ticket block/unblock, and accepted delivery. The task source remains authoritative.'
 
 /** One common decision protocol; only the presentation/wait fragments differ by preference. */
 function decisionGuidance(snapshot: ConsumptionSnapshot): string {
@@ -608,16 +608,16 @@ function recommendationGuidance(snapshot: ConsumptionSnapshot): string {
   if (ownerPolicy === undefined) return 'Recommendation support: unsupported. Missing owner policy capability is not active authorization; continue the ordinary user-question flow.'
   if (ownerPolicy.status !== 'active' || !p.extensionEnabled || p.workspaceEnabled === false || p.features.pendingDecisions.status !== 'configured') return 'Recommendation support: ' + (ownerPolicy.status === 'active' ? 'feature-disabled' : ownerPolicy.status) + '. No new adoption authorization; continue the ordinary user-question flow. Historical adoption remains an agent-authored source, not a new permission.'
   if (p.decisionOnly) return 'Recommendation support: active for new decisions only. Give a recommendation exactly equal to one unique options key. A candidate is not adoption. Explicitly adopt a valid candidate with action=adopt-decision-recommendation on the SAME decisionId; value contains only the returned optionKey, decisionRevision, policyEpochId and policyRevision. Only an adopted receipt records a selection, not a fresh user reply. Do not ask again for the same preauthorized choice. Required personal confirmation, other permissions and missing external input still apply. On recovery, conflict, expiry, revocation or a user reply, reread before acting; never replay stale authorization.'
-  return 'Recommendation support: active for this owner instance' + (snapshot.team?.role === 'lead' ? ' (Lead only)' : ' and currently authorized descendants') + ', new decisions only. First put-decision must state a genuine pending user question with recommendation exactly equal to one unique options key. A candidate is not adoption: use mattpocock_record apply action=adopt-decision-recommendation on the SAME decisionId with the returned exact optionKey/decisionRevision/policyEpochId/policyRevision and current business CAS. Only an adopted receipt records selection; preserve result, references, awaitingImplementation and task constraints. Do not request repeated human confirmation for the same preauthorized path choice: explicitly adopt a valid candidate. Path selection does not supply missing external input, expand execution permissions or prove task completion; wait for required input without asking for the same choice again. Higher-priority or task requirements for personal item-by-item confirmation still prevail. On recovery, read the current decision via mattpocock_record read before adoption to obtain current support and businessRevision CAS; sourceRevision is not business CAS. Conflict, expiry, revocation or a prior human reply: reread current state; no retry loop or stale authorization replay. It is prior operator authorization, not a fresh human reply or additional operation permission; do not self-enable, extend or replay it as new authorization.'
+  return 'Recommendation support: active for this owner instance' + (snapshot.team?.role === 'lead' ? ' (Lead only)' : ' and currently authorized descendants') + ', new decisions only. First put-decision must state a genuine pending user question with recommendation exactly equal to one unique options key. A candidate is not adoption: use workflows_record apply action=adopt-decision-recommendation on the SAME decisionId with the returned exact optionKey/decisionRevision/policyEpochId/policyRevision and current business CAS. Only an adopted receipt records selection; preserve result, references, awaitingImplementation and task constraints. Do not request repeated human confirmation for the same preauthorized path choice: explicitly adopt a valid candidate. Path selection does not supply missing external input, expand execution permissions or prove task completion; wait for required input without asking for the same choice again. Higher-priority or task requirements for personal item-by-item confirmation still prevail. On recovery, read the current decision via workflows_record read before adoption to obtain current support and businessRevision CAS; sourceRevision is not business CAS. Conflict, expiry, revocation or a prior human reply: reread current state; no retry loop or stale authorization replay. It is prior operator authorization, not a fresh human reply or additional operation permission; do not self-enable, extend or replay it as new authorization.'
 }
 
 function decisionOnlyProtocol(snapshot: ConsumptionSnapshot): string {
   return ['This decision summary supersedes earlier record instructions. ' + observationBoundary,
     decisionGuidance(snapshot),
-    'Read current decisions with mattpocock_decision({request:{action:"read"}}); use returned locators with mattpocock_decision({request:{action:"detail",locator}}). [] means known empty.',
+    'Read current decisions with workflows_decision({request:{action:"read"}}); use returned locators with workflows_decision({request:{action:"detail",locator}}). [] means known empty.',
     snapshot.policy.features.pendingDecisions.status === 'configured'
-      ? 'New question: mattpocock_decision({request:{action:"apply",command:{action:"put-decision",workflowId:"decisions",decisionId,operationId,expectedRevision,value:{question,status,pending:true,addressee:{kind:"user"}}}}}). Use a new operationId per change and current revisions.business for expectedRevision, not sourceRevision.'
-      : 'For existing decisions only, use mattpocock_decision({request:{action:"apply",command}}) with action put-decision, a new operationId per change and current revisions.business for expectedRevision.',
+      ? 'New question: workflows_decision({request:{action:"apply",command:{action:"put-decision",workflowId:"decisions",decisionId,operationId,expectedRevision,value:{question,status,pending:true,addressee:{kind:"user"}}}}}). Use a new operationId per change and current revisions.business for expectedRevision, not sourceRevision.'
+      : 'For existing decisions only, use workflows_decision({request:{action:"apply",command}}) with action put-decision, a new operationId per change and current revisions.business for expectedRevision.',
     'Replies: update the SAME decisionId and workflowId with the question, status and source. Keep partial replies pending; pending=false only for explicit resolution. Use result.answer, result.source, result.included and result.excluded for structured replies. Agent reports are not user authorizations.',
     recommendationGuidance(snapshot),
   ].join('\n')
@@ -631,7 +631,7 @@ function referenceGuidance(snapshot: ConsumptionSnapshot, tools: GuidanceTools):
   const enabled = p.extensionEnabled && p.workspaceEnabled !== false && ['windows', 'ticketProgress', 'pendingDecisions'].some(key => p.features[key as 'windows' | 'ticketProgress' | 'pendingDecisions'].status === 'configured')
   if (!enabled) return sourceLimits + 'New task-reference registration is inactive; old references/closeout remain.'
   const purpose = (tools.assign || tools.delegate ? 'association/' : '') + (tools.window ? 'T/' : '') + 'instrument access'
-  return sourceLimits + 'When ' + purpose + ' is needed, register with mattpocock_record put-task-reference using source+locator (empty workflow axes allowed). Tracker/spec owns task body/acceptance/completion. Unreferenced native research needs no reference/T.'
+  return sourceLimits + 'When ' + purpose + ' is needed, register with workflows_record put-task-reference using source+locator (empty workflow axes allowed). Tracker/spec owns task body/acceptance/completion. Unreferenced native research needs no reference/T.'
 }
 
 function protocol(snapshot: ConsumptionSnapshot, closeout: boolean, tools: GuidanceTools): string {
@@ -658,7 +658,7 @@ function protocol(snapshot: ConsumptionSnapshot, closeout: boolean, tools: Guida
     'Root closeout: finish held tickets before filling slots. This turn, natively dispatch/resume an independent, verifiable slice or take it yourself. Pause only dependent work. Unknown is not idle; check accepted or pending work before duplicating it (pendingDispatches covers only managed leases, not native inboxes). Whole-ticket stop needs a project-permitted, verified external blocker with no independent slice (name the owner and resume condition), or explicit maintainer instruction; do not release T to open a new ticket. A child result is not delivery.')
   lines.push(decisionGuidance(snapshot))
   if (team && snapshot.team?.role === 'lead' && snapshot.team.delivery !== undefined) lines.push(
-    (tools.team ? 'For tracked whole tickets use mattpocock_team link with the live T generation and native task ID/revision. ' : '')
+    (tools.team ? 'For tracked whole tickets use workflows_team link with the live T generation and native task ID/revision. ' : '')
       + 'Team delivery reports are authored separately from live run evidence. Review unlinked or unconfirmed tickets and owners stopped without any known follow-up; check accepted work first. Do not duplicate or infer completion, blocking, lost contact or free capacity from quiet or unknown activity.')
   lines.push(recommendationGuidance(snapshot))
   lines.push(referenceGuidance(snapshot, tools))
@@ -668,11 +668,11 @@ function protocol(snapshot: ConsumptionSnapshot, closeout: boolean, tools: Guida
   } else lines.push('Legacy decisions: preserve pending/awaiting/result applicability and exclusions; no inferred clearance or new records.')
   if (managementOn && !team) {
     lines.push('Use native enter_worktree/exit_worktree when available for write isolation; read-only work may share a stable checkout. Native subagent/subagent_fork inherit the current checkout'
-      + (tools.assign ? '; use mattpocock_assign for scope' : '')
+      + (tools.assign ? '; use workflows_assign for scope' : '')
       + '. This instrument neither creates nor deletes trees; an observation never becomes a strong binding.'
-      + (tools.worktree ? ' Mark cleaned via mattpocock_worktree update-observation only when the tree needs no further attention.' : ''))
-    if (tools.delegate) lines.push('Opt-in mattpocock_delegate is not the default dispatch path. DSH 0.2.3 does not support its explicit worktree binding. If a delegate operation was accepted or its result is uncertain, do not create another child: keep the existing child, re-read its effects'
-      + (tools.assign ? ' and use an explicit mattpocock_assign when assignment is needed' : '')
+      + (tools.worktree ? ' Mark cleaned via workflows_worktree update-observation only when the tree needs no further attention.' : ''))
+    if (tools.delegate) lines.push('Opt-in workflows_delegate is not the default dispatch path. DSH 0.2.3 does not support its explicit worktree binding. If a delegate operation was accepted or its result is uncertain, do not create another child: keep the existing child, re-read its effects'
+      + (tools.assign ? ' and use an explicit workflows_assign when assignment is needed' : '')
       + (tools.worktree ? '; reconcile only rechecks binding' : '')
       + '. A native tree observation never becomes a strong binding.')
   }
@@ -685,10 +685,10 @@ function protocol(snapshot: ConsumptionSnapshot, closeout: boolean, tools: Guida
   else if (p.workspaceEnabled === false) lines.push('Management feature is OFF for this workspace: existing records and execution facts remain.')
   else if (p.features.windows.status === 'configured') {
     if (tools.window) {
-      lines.push('Windows explicitly enabled: mattpocock_window records explicit T reserve/release/reacquire; S is separate. Only trusted program receipts release S, not business labels.')
+      lines.push('Windows explicitly enabled: workflows_window records explicit T reserve/release/reacquire; S is separate. Only trusted program receipts release S, not business labels.')
       lines.push('Reference discipline: every handle used for T reserve/reacquire' + (tools.assign ? ' or instrument assignment' : '')
-        + ' must already exist in this instrument as an authorized task reference or retained legacy ticket. mattpocock_window reserve rejects an unregistered handle'
-        + (!team && tools.delegate ? ', and an opted-in mattpocock_delegate does too' : '')
+        + ' must already exist in this instrument as an authorized task reference or retained legacy ticket. workflows_window reserve rejects an unregistered handle'
+        + (!team && tools.delegate ? ', and an opted-in workflows_delegate does too' : '')
         + '; the rejection names it. Do not mirror tickets for this.')
     } else {
       lines.push('Windows are configured. Missing observations are unknown. Only trusted program receipts release S, not business labels.')
@@ -705,7 +705,7 @@ function currentNotices(snapshot: ConsumptionSnapshot, tools: GuidanceTools): st
   const lines: string[] = []
   // Counts and identities live once in facts; notices carry only the required disposition.
   if ((snapshot.pendingRelease ?? []).length > 0) lines.push('T pending release: review pendingRelease'
-    + (tools.window ? '; use mattpocock_window release with exact workflowId/localTicketId/generation' : '')
+    + (tools.window ? '; use workflows_window release with exact workflowId/localTicketId/generation' : '')
     + '. Held until explicit release; no business completion inferred.',
     ...(snapshot.team?.role === 'lead' ? ['A Team candidate or a historical marker does not qualify: verify integration and acceptance first.'] : []))
   if ((snapshot.nativeStops ?? []).length > 0) lines.push('Native child outcomes to handle: review nativeStops; unknown/unobservable is not a cause. Items clear only on a new run or published end, not a business report.')
@@ -769,7 +769,7 @@ function workerActionKey(snapshot: ConsumptionSnapshot, partition: WorkerPartiti
 }
 function workerText(snapshot: ConsumptionSnapshot, partition: WorkerPartition): string {
   const guidance = 'Assigned worker instrument state: current task scope only. Follow task sources, user agreements and Host permissions. References are authored navigation, not source status; summaries are not approval, task completion or cleanup proof. Hand user questions back to the main agent unless explicitly authorized. This snapshot is a point-in-time observation, not a substitute for native validation. '
-  const readGuidance = 'Use mattpocock_record read only when your next action needs current authorized detail.'
+  const readGuidance = 'Use workflows_record read only when your next action needs current authorized detail.'
   if (partition === null) return guidance + readGuidance + '\n{"assignment":null,"records":null}'
   const { scope, ticketIds, inScope, relevant } = partition
   const records = snapshot.records
@@ -888,8 +888,8 @@ function render(snapshot: ConsumptionSnapshot, owner: boolean) {
 
 function diagnostic(reason: string, captured: boolean, decisionOnly: boolean): string {
   const code = /^[a-z][a-z0-9-]{0,63}$/.test(reason) ? reason : 'snapshot-read-failed'
-  if (decisionOnly) return `Decision state ${captured ? 'stale' : 'unknown'}: ${code}. No current decisions asserted. Read with mattpocock_decision({request:{action:"read"}}).`
-  return `Instrument state ${captured ? 'stale' : 'unknown'}: ${code}. No current facts are asserted. Prior facts are not current capacity, completion or release proof. Accepted business input is retained; use mattpocock_record read for current authorized details.`
+  if (decisionOnly) return `Decision state ${captured ? 'stale' : 'unknown'}: ${code}. No current decisions asserted. Read with workflows_decision({request:{action:"read"}}).`
+  return `Instrument state ${captured ? 'stale' : 'unknown'}: ${code}. No current facts are asserted. Prior facts are not current capacity, completion or release proof. Accepted business input is retained; use workflows_record read for current authorized details.`
 }
 
 /** A parent consumption seam; it owns neither native admission nor message delivery. */

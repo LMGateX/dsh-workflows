@@ -26,7 +26,7 @@ test('admitted put-decision explains how to mark one real option without grantin
   assert.equal(ownerPolicy.effective.status, 'disabled', 'writing guidance is also needed without preauthorization')
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
   const { tools } = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
-  const schema = tools.find(tool => tool.name === 'mattpocock_record')
+  const schema = tools.find(tool => tool.name === 'workflows_record')
   assert.ok(schema, 'the real model request advertises the tool')
   const apply = schema.parameters.properties.request.oneOf.find(branch => branch.properties.action.const === 'apply')
   const put = apply.properties.command.oneOf.find(branch => branch.properties.action.const === 'put-decision')
@@ -53,8 +53,8 @@ test('mounted guidance adopts the same path explicitly without re-confirmation o
   await f.saveEnabledFixturePolicy(policy())
   const initial = await f.runtime.readOwnerDecisionPolicy(operator, 'root', signal())
   await f.runtime.saveOwnerDecisionPolicy(operator, 'root', { operationId: 'enable', expectedRevision: 0, expectedScope: initial.instance, action: 'enable', durationMs: null }, signal())
-  const apply = async command => value(await f.execute('mattpocock_record', { request: { action: 'apply', command } }))
-  const read = async () => value(await f.execute('mattpocock_record', { request: { action: 'read', query: { kind: 'decision' } } }))
+  const apply = async command => value(await f.execute('workflows_record', { request: { action: 'apply', command } }))
+  const read = async () => value(await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'decision' } } }))
   await apply({ operationId: 'flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Read-only runtime path', axes: [] } })
   const put = await apply({ operationId: 'question', expectedRevision: 1, workflowId: 'flow', decisionId: 'runtime-path', action: 'put-decision', references: ['task:runtime-input'], value: question })
   assert.equal(put.recommendation.status, 'candidate')
@@ -66,7 +66,7 @@ test('mounted guidance adopts the same path explicitly without re-confirmation o
 
   // This is the G regression: the mounted model-facing instruction must positively direct
   // adoption, rather than let missing follow-through inputs imply another human choice.
-  const description = f.ctx.tools.get('mattpocock_record').description
+  const description = f.ctx.tools.get('workflows_record').description
   assert.match(description, /do not reconfirm the same authorized path/)
   assert.match(description, /SAME decisionId/)
   assert.match(description, /current businessRevision \(not decisionRevision\) as expectedRevision/)
@@ -92,7 +92,7 @@ test('mounted guidance adopts the same path explicitly without re-confirmation o
   // Unrelated business progress separates global CAS from the candidate's source revision.
   const progressed = await apply({ operationId: 'progress', expectedRevision: put.businessRevision, workflowId: 'other', action: 'put-workflow', value: { title: 'Independent progress', axes: [] } })
   const command = { operationId: 'adopt', expectedRevision: candidate.decisionRevision, workflowId: 'flow', decisionId: 'runtime-path', action: 'adopt-decision-recommendation', references: ['decision:path-selection-only'], value: { optionKey: candidate.optionKey, decisionRevision: candidate.decisionRevision, policyEpochId: candidate.policyEpochId, policyRevision: candidate.policyRevision } }
-  const stale = await f.execute('mattpocock_record', { request: { action: 'apply', command } })
+  const stale = await f.execute('workflows_record', { request: { action: 'apply', command } })
   assert.equal(stale.isError, true)
   assert.match(stale.error.message, /revision/i)
   const current = await read()
@@ -105,12 +105,12 @@ test('mounted guidance adopts the same path explicitly without re-confirmation o
   // not an automatic adopter, scanner, or a claim that a full PTC program/model ran.
   let parent, nestedParent
   f.ctx.on('tools/post-execute', async (exec, result, next) => {
-    if (exec.name === 'mattpocock_record' && exec.parent !== undefined) nestedParent = exec.parent
+    if (exec.name === 'workflows_record' && exec.parent !== undefined) nestedParent = exec.parent
     return next()
   })
   f.ctx.tools.register(sdk.defineTool({ name: 'fixture_adopt_path', description: 'explicit nested adoption probe', parameters: {}, output: { schema: { type: 'json' }, render: (_, result) => [{ type: 'text', text: JSON.stringify(result) }] }, async execute(_, exec) {
     parent = { token: exec.token, host: exec.host }
-    return value(await executeRegistryTool(f.ctx, { name: 'mattpocock_record', arguments: { request: { action: 'apply', command } }, callId: 'nested-path-adopt', rootCallId: exec.rootCallId, parent, agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep }, loadSDK))
+    return value(await executeRegistryTool(f.ctx, { name: 'workflows_record', arguments: { request: { action: 'apply', command } }, callId: 'nested-path-adopt', rootCallId: exec.rootCallId, parent, agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep }, loadSDK))
   } }))
   const adopted = value(await f.execute('fixture_adopt_path'))
   assert.equal(nestedParent?.token, parent.token)
@@ -134,6 +134,6 @@ test('mounted guidance adopts the same path explicitly without re-confirmation o
   assert.deepEqual(row.history.at(-1).references, ['task:runtime-input', 'decision:path-selection-only'])
   await checkPermissions()
   assert.equal(effects, 0, 'adopting a path neither executes nor authorizes external effects')
-  const forbiddenPolicy = await f.execute('mattpocock_controls', { request: { action: 'save', intent: policy(), expectedRevision: 1 } })
+  const forbiddenPolicy = await f.execute('workflows_controls', { request: { action: 'save', intent: policy(), expectedRevision: 1 } })
   assert.equal(forbiddenPolicy.isError, true, 'adoption does not grant agent policy-write authority')
 })

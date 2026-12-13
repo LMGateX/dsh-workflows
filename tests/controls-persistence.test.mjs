@@ -29,7 +29,7 @@ async function fixture(t) {
     async resolveSession(session) { return identities.get(session) },
     async verifyWorkspace(workspace) { return workspace === 'W' },
   }
-  const spec = host.defineDomain({ name: 'mattpocock_controls', version: 1, layout: 'single',
+  const spec = host.defineDomain({ name: 'workflows_controls', version: 1, layout: 'single',
     tables: { controls: host.domainTable(host.z.unknown().transform(parseControlsDocument)) } })
   let backend, facility, domain
   const open = async () => {
@@ -111,7 +111,7 @@ test('actual JSON pre-publication I/O failure publishes nothing; core stays unkn
   let state = await f.open()
   const a = await state.core.ensureSession('host', 'A')
   const before = await state.storage.read()
-  const bytes = await readFile(join(f.root, 'mattpocock_controls.json'))
+  const bytes = await readFile(join(f.root, 'workflows_controls.json'))
   const count = f.events.length
   const saved = join(f.temporary, 'saved')
   await rename(f.root, saved)
@@ -126,7 +126,7 @@ test('actual JSON pre-publication I/O failure publishes nothing; core stays unkn
     await unlink(f.root)
     await rename(saved, f.root)
   }
-  assert(bytes.equals(await readFile(join(f.root, 'mattpocock_controls.json'))))
+  assert(bytes.equals(await readFile(join(f.root, 'workflows_controls.json'))))
   state = await f.open()
   assert.deepEqual(await state.storage.read(), before)
   assert.deepEqual((await state.core.readSession('host', 'A')).instance, a.instance)

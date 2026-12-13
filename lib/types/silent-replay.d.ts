@@ -4,7 +4,7 @@ import { type ReplayScope } from './silent-ptc-sdk.js';
 export declare function hasCollaborationToolHistory(session: Session, scope?: ReplayScope): boolean;
 /** True only for a standalone generated collaboration message, never an ordinary chat mention. */
 export declare function isOwnedCollaborationReplayMessage(message: Message): boolean;
-export declare const TEAM_ROLE_SECTION = "mattpocock-team-role";
+export declare const TEAM_ROLE_SECTION = "workflows-team-role";
 export declare function stripRuntimeContext(message: UserMessage, teamRole?: string, roleOnly?: boolean): UserMessage | null | 'unsupported' | undefined;
 export declare function stripPtcSystemMessage(message: SystemMessage, scope?: ReplayScope): SystemMessage | 'unsupported' | undefined;
 interface Position {

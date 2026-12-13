@@ -1,9 +1,9 @@
 // Historical DSH 0.2.3-alpha.2 `tools:sdk` projection only. The Host must
 // identify the structured section before calling this helper.
 const collaborationTools = new Set([
-  'mattpocock_assign', 'mattpocock_audit', 'mattpocock_controls', 'mattpocock_decision', 'mattpocock_delegate',
-  'mattpocock_history', 'mattpocock_record', 'mattpocock_resource', 'mattpocock_window', 'mattpocock_worktree',
-  'mattpocock_team',
+  'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_decision', 'workflows_delegate',
+  'workflows_history', 'workflows_record', 'workflows_resource', 'workflows_window', 'workflows_worktree',
+  'workflows_team',
 ])
 
 /** Match only names owned by this bundle's verified collaboration surface. */
@@ -119,7 +119,7 @@ function canonicalProjection(text: string, scope: ReplayScope): string | undefin
   // Never partially shadow a mixed SDK: the no-op system replacement loses
   // section attribution, so a later withdrawal could not clean it again.
   if (typeof scope === 'object' && owned.every(member => scope.names.includes(member.key))) return text
-  const teamOnly = owned.length === 1 && owned[0]!.key === 'mattpocock_team'
+  const teamOnly = owned.length === 1 && owned[0]!.key === 'workflows_team'
   if (!owned.length || (scope === 'direct' && teamOnly) || (scope === 'former' && !teamOnly)) return text
   return text.slice(0, argsStart) + keepMembers(argsBody, args) + separator + keepMembers(outputBody, output) + suffix
 }

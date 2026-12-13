@@ -11,7 +11,7 @@ import { CATALOG } from './catalog.js'
 import type { CatalogSkill, SkillCatalog } from './catalog.js'
 import type { Channel } from './index.js'
 
-export const PROVIDER_NAME = 'dsh-mattpocock-skills'
+export const PROVIDER_NAME = 'dsh-workflows'
 export const PACKAGE_ROOT = fileURLToPath(new URL('../', import.meta.url))
 
 export type ProviderDiagnostic = (message: string) => void

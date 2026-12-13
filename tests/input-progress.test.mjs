@@ -131,7 +131,7 @@ async function openClientRemote(t, f) {
   const gateway = new TypertGatewayService(f.ctx, {})
   const client = new sdk.Context(); new sdk.TypertRegistry(client)
   const wire = []
-  const invoke = (method, args, peer = f.peer, control = signal()) => gateway.invoke({ namespace: 'mattpocockControls', method, args, peer, signal: control })
+  const invoke = (method, args, peer = f.peer, control = signal()) => gateway.invoke({ namespace: 'workflowsControls', method, args, peer, signal: control })
   client.provide('connection', { isLoopback: true, generation: { getSnapshot: () => undefined, subscribe: () => () => {} }, registerGenerationSource: () => () => {}, start: () => ({ stop() {} }),
     rpc: { open() { throw new Error('no streams in unary fixture') }, async call(channel, endpoint, payload, control) {
       assert.equal(channel, '/api')
@@ -141,7 +141,7 @@ async function openClientRemote(t, f) {
   clientGateway.apply(client)
   const remove = await client.remote.$mount(core.REMOTE_CONTRIBUTION)
   t.after(async () => { await remove(); await client.fiber.dispose() })
-  return { remote: client.remote.mattpocockControls, invoke, wire }
+  return { remote: client.remote.workflowsControls, invoke, wire }
 }
 
 async function historyFixture(t, versions) {
@@ -156,7 +156,7 @@ async function historyFixture(t, versions) {
   for (let i = 0; i < versions; i++) add('put-decision', { decisionId: 'D', value: { question: 'historical-question-only ' + '年'.repeat(150), status: 'historical' } })
   add('put-decision', { decisionId: 'D', value: { question: 'current-decision-private', status: 'pending', pending: true, addressee: { kind: 'user' } } })
   const instruments = { ...instance, schemaVersion: 1, revision: events.length, events }
-  const seedUnits = new Map([['mattpocock_controls', new Map([['state', controls]])], ['mattpocock_instruments', new Map([['I', instruments]])]])
+  const seedUnits = new Map([['workflows_controls', new Map([['state', controls]])], ['workflows_instruments', new Map([['I', instruments]])]])
   const opened = [], writes = []
   const f = await mountedFixture(t, { seedUnits, configureBeforeMount({ ctx }) {
     const kv = ctx.storage.backend.get().kv
@@ -184,7 +184,7 @@ test('mounted readInputProgress sends identical current DTO across 1 and 3000 re
     assert.equal(outcome.value.records.summary.pendingUserDecisionCount, 1)
     assert.equal(outcome.value.records.summary.totalTickets, 1)
     assert.equal(writes.length, baseline, 'progress must not persist history, knowledge, notifications or associations')
-    assert(opened.slice(openBaseline).every(name => /^mattpocock_(?:instruments|windows|owner_decision_policy)/.test(name)), opened.slice(openBaseline).join(','))
+    assert(opened.slice(openBaseline).every(name => /^workflows_(?:instruments|windows|owner_decision_policy)/.test(name)), opened.slice(openBaseline).join(','))
     assert.deepEqual(f.sessionReads, [], 'reading resident progress must not open logs or replay history')
     const json = JSON.stringify(outcome.value)
     assert(Buffer.byteLength(json) < 2048)

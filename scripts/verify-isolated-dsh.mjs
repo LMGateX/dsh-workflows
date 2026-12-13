@@ -6,10 +6,9 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { parseChecksumText, requirePnpmVersion } from './verify-package.mjs'
+import { EXPECTED_ENGINES, parseChecksumText, requirePnpmVersion } from './verify-package.mjs'
 
-/** Historical Phase 4 gate version; the default so the original runbook semantics stay intact. */
-const EXPECTED_DSH_VERSION = '0.1.2-rc.1'
+const EXPECTED_DSH_VERSION = EXPECTED_ENGINES.dsh
 
 /** Credential-free task used only when a host app handles --help before mounting the profile. */
 const MOUNT_TASK = 'respond with the single word ok'
@@ -65,13 +64,13 @@ function assertNoBuildApproval(log, label) {
 }
 
 function assertConfigDump(text, channel, label) {
-  const idRows = text.match(/^\s*-\s+id:\s*['"]?dsh-mattpocock-skills['"]?\s*$/gm) || []
-  const nameRows = text.match(/^\s+name:\s*['"]?@lmgatex\/dsh-mattpocock-skills['"]?\s*$/gm) || []
+  const idRows = text.match(/^\s*-\s+id:\s*['"]?dsh-workflows['"]?\s*$/gm) || []
+  const nameRows = text.match(/^\s+name:\s*['"]?@lmgatex\/dsh-workflows['"]?\s*$/gm) || []
   assert(idRows.length === 1, label + ' must contain exactly one package Host id row')
   assert(nameRows.length === 1, label + ' must contain exactly one package Host name row')
-  const block = "- id: dsh-mattpocock-skills\n  name: '@lmgatex/dsh-mattpocock-skills'\n  config:\n    channel: " + channel
+  const block = "- id: dsh-workflows\n  name: '@lmgatex/dsh-workflows'\n  config:\n    channel: " + channel
   assert(text.split(block).length - 1 === 1, label + ' package Host row must use channel ' + channel)
-  assert(!text.includes('@lmgatex/dsh-mattpocock-skills/client'), label + ' contains a forbidden package client row')
+  assert(!text.includes('@lmgatex/dsh-workflows/client'), label + ' contains a forbidden package client row')
 }
 
 /**
@@ -83,7 +82,7 @@ function assertConfigDump(text, channel, label) {
 function channelOverlay(channel) {
   return [
     '# Injected by verify-isolated-dsh.mjs; a profile selecting a declared channel.',
-    '- id: dsh-mattpocock-skills',
+    '- id: dsh-workflows',
     '  config:',
     '    channel: ' + channel,
     '',
@@ -93,7 +92,7 @@ function channelOverlay(channel) {
 function verifierOverlay(verifier, channel, output) {
   return [
     '- insert:',
-    '    - id: dsh-mattpocock-phase4-verifier',
+    '    - id: dsh-workflows-phase4-verifier',
     '      name: ' + JSON.stringify(verifier),
     '      config:',
     '        channel: ' + channel,
@@ -120,6 +119,8 @@ async function readChannels(source) {
 async function verifyInstallation({ kind, specification, home, source, verifier, channels, work, evidence }) {
   assert((await readdir(home)).length === 0, kind + ' DSH_HOME was not fresh')
   const env = { ...process.env, DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1' }
+  delete env.DSH_PROFILE
+  delete env.DSH_PROFILE_DIR
   const install = run('dsh', ['plugin', '--profile', 'headless', 'add', specification, '--save-exact'], {
     cwd: source, env, label: kind + ' install',
   })
@@ -198,7 +199,7 @@ async function main() {
   assert((await readFile(options.pnpmVersionFile, 'utf8')).trim() === pnpm, 'pnpm version does not match artifact record')
   assert(run('git', ['-C', options.source, 'status', '--porcelain=v1', '--untracked-files=all'], { cwd: options.source, env: process.env, label: 'source cleanliness check' }).stdout.length === 0, 'source Git tree must be clean')
 
-  const work = await mkdtemp(join(tmpdir(), 'dsh-mattpocock-phase4-isolated-'))
+  const work = await mkdtemp(join(tmpdir(), 'dsh-workflows-phase4-isolated-'))
   await chmod(work, 0o700)
   const realTmp = await realpath(tmpdir())
   assert((await realpath(work)).startsWith(realTmp + sep), 'isolated work root escaped the system temporary directory')

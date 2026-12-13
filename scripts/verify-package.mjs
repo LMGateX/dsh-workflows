@@ -90,6 +90,8 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'lib/types/controls/owner-decision-policy.d.ts',
   'lib/types/controls/runtime-state.d.ts',
   'lib/types/controls/native-executions.d.ts',
+  'lib/workflows/',
+  'lib/types/workflows/',
   'cordis.patch.yml',
   'generated/catalog.json',
   'vendor/mattpocock-skills/',
@@ -104,6 +106,10 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'THIRD_PARTY_NOTICES.md',
   'locale/en.json',
   'locale/zh.json',
+  'assets/icon.svg',
+  'docs/DETAIL.md',
+  'docs/DETAIL.zh.md',
+  'docs/preview.svg',
   'assets/notification-sounds/CC0-1.0.txt',
   'assets/notification-sounds/SOURCE.json',
   'assets/notification-sounds/bubble.mp3',
@@ -193,6 +199,9 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'lib/types/controls/owner-decision-policy.d.ts',
   'lib/types/controls/runtime-state.d.ts',
   'lib/types/controls/native-executions.d.ts',
+  ...['cache', 'contract', 'host', 'loader', 'manager', 'settings', 'source-tree', 'types'].flatMap(name => [
+    `lib/workflows/${name}.js`, `lib/types/workflows/${name}.d.ts`,
+  ]),
   'LICENSE',
   'package.json',
   'PROVENANCE.json',
@@ -205,6 +214,10 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'vendor-files.json',
   'locale/en.json',
   'locale/zh.json',
+  'assets/icon.svg',
+  'docs/DETAIL.md',
+  'docs/DETAIL.zh.md',
+  'docs/preview.svg',
   'assets/notification-sounds/CC0-1.0.txt',
   'assets/notification-sounds/SOURCE.json',
   'assets/notification-sounds/bubble.mp3',
@@ -213,7 +226,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'assets/notification-sounds/toast.mp3',
 ])
 
-const EXPECTED_VERSION = '0.24.0-alpha.22'
+const EXPECTED_VERSION = '0.1.0'
 // Only the exact target has passed the alpha release gate. Keep prerelease matching narrow.
 export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: '0.3.0-rc.1' })
 
@@ -267,7 +280,6 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'src',
   'tests',
   'scripts',
-  'docs',
   'node_modules',
   'tsconfig.json',
   'tsconfig.client.json',
@@ -275,7 +287,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 98
+const EXPECTED_FIXED_PACKED_FILES = 118
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024
@@ -326,33 +338,43 @@ export function matchesPackedFileBytes(path, sourceBytes, packedBytes) {
 
 const EXPECTED_LOCALE_META = Object.freeze(Object.fromEntries(Object.entries({
   "locale/en.json": {
-    "title": "Matt Pocock Skills and Optional Collaboration Controls",
-    "description": "Distributes immutable Matt Pocock Skills with optional collaboration controls; explicit initial subagent directories use the host’s native activation seam when the host provides it, and this plugin loads no replacement provider."
+    "title": "DSH Workflows",
+    "description": "In Workflows & Skills, choose a primary workflow and optional Skill packs for each workspace. Matt Pocock is the default. Only bind trusted folders: the model can read their instructions. Branch mode reads local commits, not uncommitted changes. You can turn off workflow Skills and keep collaboration on.",
+    "detail": "docs/DETAIL.md"
   },
   "locale/zh.json": {
-    "title": "Matt Pocock 技能与可选协作管理",
-    "description": "分发不可变的 Matt Pocock 技能，并提供可选协作管理；显式子代理初始目录仅在宿主提供原生 activation seam 时使用，本插件不再装载替代 provider。"
+    "title": "DSH Workflows 工作流",
+    "description": "在「工作流与 Skills」中为每个工作区选择主工作流和附加 Skills 包，默认使用 Matt Pocock。模型可读取所选目录中的指令，请只绑定可信目录。指定分支时只读取本地提交，不含未提交修改。关闭工作流后，仍可单独启用协作。",
+    "detail": "docs/DETAIL.zh.md"
   }
 }).map(([path, meta]) => [path, Object.freeze(meta)])))
 
 export function validatePackageLocale(path, value) {
   assert(Object.hasOwn(EXPECTED_LOCALE_META, path), 'unexpected locale metadata path ' + path)
   assert(value && typeof value === 'object' && !Array.isArray(value) && sameJson(Object.keys(value).sort(), ['meta']), 'locale dictionary must contain only metadata: ' + path)
-  assert(value.meta && typeof value.meta === 'object' && !Array.isArray(value.meta) && sameJson(Object.keys(value.meta).sort(), ['description', 'title']), 'locale metadata must contain exactly title and description: ' + path)
-  for (const field of ['title', 'description']) assert(typeof value.meta[field] === 'string' && value.meta[field] === EXPECTED_LOCALE_META[path][field], 'locale metadata ' + field + ' differs from the accepted display text: ' + path)
+  assert(value.meta && typeof value.meta === 'object' && !Array.isArray(value.meta) && sameJson(Object.keys(value.meta).sort(), ['description', 'detail', 'title']), 'locale metadata must contain exactly title, description and detail: ' + path)
+  for (const field of ['title', 'description', 'detail']) assert(typeof value.meta[field] === 'string' && value.meta[field] === EXPECTED_LOCALE_META[path][field], 'locale metadata ' + field + ' differs from the accepted display text: ' + path)
 }
 
 async function requirePackageLocales(root) {
-  for (const path of Object.keys(EXPECTED_LOCALE_META)) validatePackageLocale(path, parseStrictJsonBytes(await readFile(join(root, path)), path))
+  for (const [path, meta] of Object.entries(EXPECTED_LOCALE_META)) {
+    validatePackageLocale(path, parseStrictJsonBytes(await readFile(join(root, path)), path))
+    const detail = await readFile(join(root, meta.detail), 'utf8')
+    assert(/^!\[[^\]\r\n]+\]\(preview\.svg\)\n?$/.test(detail), 'expected a single local preview image: ' + meta.detail)
+  }
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === EXPECTED_FIXED_PACKED_FILES, 'internal package allowlist count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
+  assert(PACKAGE_FILES_ALLOWLIST.length === 104, 'internal package allowlist count must remain exactly 104')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
-  assert(sameJson(PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/')).sort(), FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).sort()), 'prebuilt module exact allowlists disagree')
+  const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))
+  const libFiles = FIXED_PACKED_FILES.filter(path => path.startsWith('lib/'))
+  const covered = (path, pattern) => pattern.endsWith('/') ? path.startsWith(pattern) : path === pattern
+  assert(libFiles.every(path => libPatterns.some(pattern => covered(path, pattern)))
+    && libPatterns.every(pattern => libFiles.some(path => covered(path, pattern))), 'prebuilt module exact allowlists disagree')
   assert(packageJson && typeof packageJson === 'object' && !Array.isArray(packageJson), 'package.json must contain an object')
-  assert(packageJson.name === '@lmgatex/dsh-mattpocock-skills', 'package name is not the accepted package identity')
+  assert(packageJson.name === '@lmgatex/dsh-workflows', 'package name is not the accepted package identity')
   assert(packageJson.version === EXPECTED_VERSION, 'verifier requires the current release version ' + EXPECTED_VERSION)
   assert(packageJson.private === true, 'package must remain private')
   assert(packageJson.type === 'module', 'package must remain ESM')
@@ -373,6 +395,7 @@ export function validatePackagePolicy(packageJson) {
     './package.json': './package.json',
     './locale/en.json': './locale/en.json',
     './locale/zh.json': './locale/zh.json',
+    './icon': './assets/icon.svg',
   }
   // Subpath order is immaterial; conditional targets must still put types first.
   assert(packageJson.exports && sameJson(Object.keys(packageJson.exports).sort(), Object.keys(exports).sort())
@@ -380,7 +403,12 @@ export function validatePackagePolicy(packageJson) {
   assert(!Object.hasOwn(packageJson, 'bin'), 'package must not declare a bin after the compatibility CLI retirement')
   assert(packageJson.dsh?.bundle?.patch === './cordis.patch.yml', 'DSH bundle patch target is invalid')
   assert(sameJson(packageJson.dsh?.client, EXPECTED_CLIENT), 'optional DSH client graph differs from the accepted web integration')
-  for (const key of ['scripts', 'dependencies', 'optionalDependencies', 'bundledDependencies', 'bundleDependencies', 'publishConfig']) {
+  assert(sameJson(packageJson.dependencies, { yaml: '2.9.0' }), 'runtime dependencies must be exactly yaml 2.9.0')
+  assert(sameJson(packageJson.scripts, {
+    build: 'tsc -p tsconfig.json && node scripts/build-client.mjs --out lib/client.js --declaration',
+    test: 'node --test --test-concurrency=4 tests/*.test.mjs',
+  }), 'scripts must match the accepted build and test commands')
+  for (const key of ['optionalDependencies', 'bundledDependencies', 'bundleDependencies', 'publishConfig']) {
     assert(!Object.hasOwn(packageJson, key), 'package.json must not declare ' + key)
   }
   return {
@@ -583,7 +611,7 @@ export async function compareCommittedBuild(root) {
       process.umask(previousUmask)
     }
     const [committed, built] = await Promise.all([walkRegularFiles(join(root, 'lib')), walkRegularFiles(builtRoot)])
-    const expectedPaths = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/')).map(path => path.slice(4)).sort()
+    const expectedPaths = FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).map(path => path.slice(4)).sort()
     assert(sameJson(committed.map(entry => entry.path).sort(), expectedPaths), 'committed lib does not match the exact prebuilt module allowlist')
     assert(!built.some(entry => clientPaths.has(entry.path)), 'Host tsc must not emit standalone Client artifacts')
     const differences = diffFileInventories(committed.filter(entry => !clientPaths.has(entry.path)), built)

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { deferred, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
 import { createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
 
-const owned = decision => [...decision.messages].filter(message => message.source.kind === 'mattpocock-controls')
+const owned = decision => [...decision.messages].filter(message => message.source.kind === 'workflows-controls')
 
 test('Host separates preparation, actual projection work and native committed append in bounded anonymous logs', {
   skip: !process.env.DSH_CONTROLS_HOST_ROOT, timeout: 8000,

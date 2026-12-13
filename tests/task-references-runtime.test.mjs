@@ -117,13 +117,13 @@ function dto(result) {
 test('mounted progress command marks an existing reference without rewriting the source or T', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  const apply = (command, expectedRevision, agent) => f.execute('mattpocock_record', { request: { action: 'apply', command: {
+  const apply = (command, expectedRevision, agent) => f.execute('workflows_record', { request: { action: 'apply', command: {
     workflowId: 'flow', operationId: 'progress-' + expectedRevision + '-' + command.action, expectedRevision, ...command,
   } } }, agent)
   dto(await apply({ action: 'put-workflow', value: { title: 'References', axes: [] } }, 0))
   dto(await apply({ action: 'put-task-reference', localTicketId: 'R', value: reference() }, 1))
-  dto(await f.execute('mattpocock_window', { request: { action: 'reserve', operationId: 'hold-R', workflowId: 'flow', localTicketId: 'R' } }))
-  dto(await f.execute('mattpocock_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['R'] } }))
+  dto(await f.execute('workflows_window', { request: { action: 'reserve', operationId: 'hold-R', workflowId: 'flow', localTicketId: 'R' } }))
+  dto(await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['R'] } }))
   const mark = { action: 'set-task-progress', localTicketId: 'R', value: { status: 'blocked',
     blocker: { reason: 'Contract unavailable', owner: 'Upstream maintainer', resumeWhen: 'Receive the signed contract' } } }
   const rejected = await apply({ ...mark, value: { status: 'blocked' } }, 2, f.child)
@@ -133,23 +133,23 @@ test('mounted progress command marks an existing reference without rewriting the
   assert.equal(receipt.kind, 'receipt')
   assert.equal(receipt.read.query.kind, 'task-reference')
   assert.equal(receipt.read.query.recordId, '["flow","R"]')
-  const row = dto(await f.execute('mattpocock_record', { request: { action: 'read', query: receipt.read.query } })).rows[0]
+  const row = dto(await f.execute('workflows_record', { request: { action: 'read', query: receipt.read.query } })).rows[0]
   assert.equal(row.progressStatus, 'blocked')
   assert.doesNotMatch(JSON.stringify(row), /Upstream maintainer/, 'blocker detail is not in the page preview')
-  const exact = dto(await f.execute('mattpocock_record', { request: { action: 'detail', locator: row.detail.locator } }))
+  const exact = dto(await f.execute('workflows_record', { request: { action: 'detail', locator: row.detail.locator } }))
   const saved = JSON.parse(exact.data).value
   assert.equal(saved.locator, reference().locator)
   assert.equal(saved.progress.status, 'blocked')
   assert.deepEqual(saved.progress.blocker, mark.value.blocker)
   assert.equal(saved.progress.author.sessionId, 'child')
-  assert.equal(dto(await f.execute('mattpocock_record', { request: { action: 'read' } })).windows.T.used, 1)
+  assert.equal(dto(await f.execute('workflows_record', { request: { action: 'read' } })).windows.T.used, 1)
 })
 
 test('mounted reference receipts query the reference kind and locators/cursors fence a narrowed effective grant', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   let revision = 0
-  const apply = async command => dto(await f.execute('mattpocock_record', { request: { action: 'apply', command: { operationId: 'reference-' + revision, expectedRevision: revision++, workflowId: 'flow', ...command } } }))
+  const apply = async command => dto(await f.execute('workflows_record', { request: { action: 'apply', command: { operationId: 'reference-' + revision, expectedRevision: revision++, workflowId: 'flow', ...command } } }))
   await apply({ action: 'put-workflow', value: { title: 'References', axes: [] } })
   for (const localTicketId of ['A', 'B']) {
     const result = await apply({ action: 'put-task-reference', localTicketId, value: { ...reference(), source: { ...reference().source, taskId: localTicketId } } })
@@ -157,19 +157,19 @@ test('mounted reference receipts query the reference kind and locators/cursors f
     assert.equal(result.read.query.recordId, JSON.stringify(['flow', localTicketId]))
     assert.equal(result.snapshot, undefined)
   }
-  dto(await f.execute('mattpocock_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['A', 'B'] } }))
-  const current = dto(await f.execute('mattpocock_record', { request: { action: 'read' } }, f.child))
+  dto(await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['A', 'B'] } }))
+  const current = dto(await f.execute('workflows_record', { request: { action: 'read' } }, f.child))
   assert.deepEqual(current.records.capabilities, { taskReferences: true, taskReferenceProgress: true, storageVersions: [1, 2, 3, 4, 5, 6], structuredDecisionResults: true, decisionRecommendationAdoption: true })
   assert.equal(current.collections.ticket.total, 0)
   assert.equal(current.collections['task-reference'].total, 2)
-  const first = dto(await f.execute('mattpocock_record', { request: { action: 'read', query: { kind: 'task-reference', limit: 1 } } }, f.child))
+  const first = dto(await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'task-reference', limit: 1 } } }, f.child))
   const locator = first.rows[0].detail.locator
-  const part = dto(await f.execute('mattpocock_record', { request: { action: 'detail', locator } }, f.child))
+  const part = dto(await f.execute('workflows_record', { request: { action: 'detail', locator } }, f.child))
   assert.equal(JSON.parse(part.data).value.source.kind, 'external')
   assert.equal(part.done, true)
-  dto(await f.execute('mattpocock_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] } }))
-  const staleDetail = await f.execute('mattpocock_record', { request: { action: 'detail', locator } }, f.child)
-  const stalePage = await f.execute('mattpocock_record', { request: { action: 'read', query: { kind: 'task-reference', limit: 1, cursor: first.nextCursor } } }, f.child)
+  dto(await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] } }))
+  const staleDetail = await f.execute('workflows_record', { request: { action: 'detail', locator } }, f.child)
+  const stalePage = await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'task-reference', limit: 1, cursor: first.nextCursor } } }, f.child)
   assert.equal(staleDetail.isError, true)
   assert.equal(stalePage.isError, true)
   const snapshot = await f.runtime.readSession(caller('child'), 'child', signal())

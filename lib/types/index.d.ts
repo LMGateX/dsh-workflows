@@ -4,7 +4,7 @@ export { CATALOG, parseCatalog } from './catalog.js';
 export type { CatalogInvocation, CatalogSkill, SkillCatalog } from './catalog.js';
 export { PACKAGE_ROOT, PROVIDER_NAME, createMattPocockSkillProvider } from './provider.js';
 export type { ProviderDiagnostic, ProviderOptions, SkillFileReader } from './provider.js';
-export declare const name = "dsh-mattpocock-skills";
+export declare const name = "dsh-workflows";
 export declare const inject: readonly ["skills"];
 /**
  * Channels declared by the vendored distribution. Sorting is stable and the set is
@@ -21,5 +21,5 @@ export interface Config {
     delegate?: boolean;
 }
 export declare const Config: Schema<Config>;
-/** Register one immutable bundled Skill provider for the selected channel. */
+/** Mount one provider; use only the verified Host scope to choose its contents. */
 export declare function apply(ctx: Context, config?: Config): void;

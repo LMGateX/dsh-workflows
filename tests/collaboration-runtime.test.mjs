@@ -302,11 +302,11 @@ test('mounted native public history and worktree tools use the RuntimeFacade wit
  const f=await mountedFixture(t)
  await f.runtime.savePolicy({kind:'user',principalId:'user:operator',sessionId:null},policy(),0,signal())
  await f.runtime.applyInstrument(caller('root'),'root',{action:'put-workflow',operationId:'mounted-history-flow',expectedRevision:0,workflowId:'flow',value:workflow},signal())
- const history=await f.execute('mattpocock_history',{request:{action:'query',query:{kind:'workflow'}}})
+ const history=await f.execute('workflows_history',{request:{action:'query',query:{kind:'workflow'}}})
  assert.equal(history.isError,false)
  assert.equal(history.value.total,1)
  assert.equal(Object.hasOwn(history.value.rows[0],'snapshot'),false)
- const worktrees=await f.execute('mattpocock_worktree',{request:{action:'read'}})
+ const worktrees=await f.execute('workflows_worktree',{request:{action:'read'}})
  assert.equal(worktrees.isError,false)
  assert.equal(worktrees.value.schemaVersion,2)
  assert.equal(worktrees.value.kind,'current')
@@ -314,10 +314,10 @@ test('mounted native public history and worktree tools use the RuntimeFacade wit
  assert.equal(worktrees.value.collections.binding.more,false)
  assert.equal(worktrees.value.collections.observation.total,0)
  assert.equal(worktrees.value.collections.observation.more,false)
- const bindings=await f.execute('mattpocock_worktree',{request:{action:'read',query:{kind:'binding'}}})
+ const bindings=await f.execute('workflows_worktree',{request:{action:'read',query:{kind:'binding'}}})
  assert.equal(bindings.isError,false)
  assert.deepEqual(bindings.value.rows,[])
- const child=await f.execute('mattpocock_history',{request:{action:'query',query:{}}},f.child)
+ const child=await f.execute('workflows_history',{request:{action:'query',query:{}}},f.child)
  assert.equal(child.isError,true)
 })
 
@@ -331,7 +331,7 @@ test('the mounted worktree tool lets every advertised action through its host ga
   [{action:'reconcile',operationId:'gate-reconcile'},/unknown binding operation/],
  ]
  for(const [request,expectedError] of cases){
-  const result=await f.execute('mattpocock_worktree',{request})
+  const result=await f.execute('workflows_worktree',{request})
   assert.equal(result.isError,expectedError!==null,request.action)
   if(expectedError!==null)assert.match(result.error.message,expectedError,request.action+' must reach the runtime')
  }

@@ -76,6 +76,98 @@ function normalText(container) {
 async function click(element) { await React.act(async () => element.click()) }
 async function select(element, value) { await React.act(async () => { element.value = value; element.dispatchEvent(new element.ownerDocument.defaultView.Event('change', { bubbles: true })) }) }
 
+test('workflow settings preview a Git library source, fence stale drafts, and adopt a saved binding explicitly', async t => {
+  const calls = []
+  const fallback = { primary: 'matt', extras: [], winners: {} }
+  let state = { library: { sources: [], fallback }, binding: null, revision: 7 }
+  let stale = true
+  const f = fixture({
+    listWorkspaces: async () => ok([{ id: 'alpha', title: 'Alpha', status: 'ok', sessionIds: ['session-A'] }]),
+    workflows: async request => {
+      calls.push(copy(request))
+      if (request.action === 'save') {
+        if (stale) return { ok: false, error: new Error('revision conflict') }
+        state = { ...request.settings, revision: 8 }
+      }
+      const preview = request.source && { ...request.source, skills: [{ name: 'review', description: 'Review changes' }], revision: 'commit-42', entry: 'review', stages: [{ id: 's', name: 'Check', skill: 'review' }] }
+      const effective = state.binding ?? fallback
+      return ok(copy({ ...state, effective, sources: [], preview, usage: {}, conflicts: {}, skills: [], errors: [], refreshedAt: 1,
+        session: request.action === 'switch' ? effective : fallback }))
+    },
+  })
+  const workflowLocale = { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: ({ en }) => en }
+  const { container, window } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale })
+  const panel = named(container, 'Workflows & Skills')
+  await click(panel.querySelector('summary'))
+  await click(button(panel, 'Add local source'))
+  await typeText(window, named(panel, 'Display name'), 'Tools')
+  await typeText(window, named(panel, 'Host directory or repository root'), '/repo')
+  await select(named(panel, 'Read mode'), 'git')
+  await typeText(window, named(panel, 'Local branch (no remote fetch)'), 'main')
+  assert.equal(button(panel, 'Add to draft').disabled, true)
+  await click(button(panel, 'Preview source'))
+  assert.match(panel.textContent, /commit-42.*Check → review/)
+  await typeText(window, named(panel, 'Subdirectory (optional)'), 'process')
+  assert.equal(button(panel, 'Add to draft').disabled, true, 'editing invalidates preview')
+  await click(button(panel, 'Preview source'))
+  const source = calls.at(-1).source
+  assert.deepEqual(source, { id: source.id, name: 'Tools', path: '/repo', branch: 'main', subdir: 'process' })
+  await click(button(panel, 'Add to draft'))
+  await select(named(panel, 'Binding mode'), 'override')
+  await select(named(panel, 'Primary workflow'), source.id)
+  assert.equal(named(panel, 'Target session').disabled, true)
+  await click(button(panel, 'Save workflows'))
+  assert.match(panel.textContent, /Draft retained.*revision conflict/)
+  stale = false
+  await click(button(panel, 'Save workflows'))
+  assert.equal(calls.at(-1).revision, 7)
+  assert.equal(calls.at(-1).workspaceId, 'alpha')
+  assert.deepEqual(state.library, { sources: [source], fallback })
+  assert.equal(state.binding.primary, source.id)
+  await select(named(panel, 'Target session'), 'session-A')
+  assert.equal(calls.at(-1).action, 'read')
+  assert.match(panel.textContent, /Differs from workspace/)
+  await click(button(panel, 'Adopt workspace settings'))
+  assert.deepEqual(calls.at(-1), { workspaceId: 'alpha', sessionId: 'session-A', action: 'switch', revision: 8 })
+  assert.match(panel.textContent, /Matches workspace/)
+  assert.deepEqual(f.calls.policy, [])
+})
+
+test('workflow settings resolve pack conflicts, clear extras when off, and require removal confirmation', async t => {
+  const requests = []
+  const fallback = { primary: 'matt', extras: [], winners: {} }
+  const library = { fallback, sources: [{ id: 'tools', name: 'Tools', path: '/repo' }] }
+  const f = fixture({ workflows: async request => {
+    requests.push(copy(request))
+    const binding = request.settings?.binding ?? null
+    const conflicts = binding?.extras.length ? { design: ['matt', 'tools'], review: ['tools', '@host'] } : {}
+    return ok(copy({ revision: 11, library, binding, effective: binding ?? fallback, usage: { tools: ['session:previous'] },
+      sources: [], skills: [], conflicts, errors: conflicts.design && !binding.winners.design ? ['Unresolved Skill conflict: design'] : [], refreshedAt: 1 }))
+  } })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  const panel = named(container, '工作流与 Skills')
+  await click(panel.querySelector('summary'))
+  await select(named(panel, '绑定方式'), 'override')
+  await click(named(panel, '工作区绑定').querySelector('input[type=checkbox]'))
+  await click(button(panel, '预览组合'))
+  assert.equal(button(panel, '保存工作流设置').disabled, true)
+  await select(named(panel, 'design'), 'tools')
+  assert.deepEqual([...named(panel, 'review').options].map(item => item.value), ['', '@host'])
+  await select(named(panel, 'review'), '@host')
+  await click(button(panel, '预览组合'))
+  assert.deepEqual(requests.at(-1).settings.binding, { primary: 'matt', extras: ['tools'], winners: { design: 'tools', review: '@host' } })
+  await click(button(panel, '移除'))
+  assert.match(panel.textContent, /session:previous/)
+  assert.equal(button(panel, '确认移除').disabled, true)
+  await select(named(panel, '主工作流'), '')
+  await click(button(panel, '移除'))
+  await click(button(panel, '确认移除'))
+  await click(button(panel, '保存工作流设置'))
+  assert.deepEqual(requests.at(-1).settings, { library: { fallback, sources: [] }, binding: { primary: null, extras: [], winners: {} } })
+  await click(button(panel, '手动刷新'))
+  assert.equal(requests.at(-1).action, 'refresh')
+})
+
 test('settings switches the committed supervision body and cancels an obsolete read', async t => {
   const next = Promise.withResolvers()
   const calls = [], commits = []
@@ -521,7 +613,7 @@ test('model tool overrides select record scope independently of display, feature
   await click(summary); assert.equal(panel.open, true)
   assert.match(summary.textContent, /已选 8 \/ 10 · 完整记录/)
   assert.equal(panel.querySelectorAll('select').length, toolKeys.length)
-  assert.deepEqual([...panel.querySelectorAll('code')].map(row => row.textContent).sort(), toolKeys.map(key => 'mattpocock_' + key).sort())
+  assert.deepEqual([...panel.querySelectorAll('code')].map(row => row.textContent).sort(), toolKeys.map(key => 'workflows_' + key).sort())
   assert.match(named(panel, '模型工具：团队协作').closest('label').textContent, /原生 Team.*角色权限/)
   await select(named(panel, '模型工具：团队协作'), 'off')
   assert.match(summary.textContent, /已选 7 \/ 10/)
@@ -531,7 +623,7 @@ test('model tool overrides select record scope independently of display, feature
   assert.match(window.closest('label').textContent, /全局默认 · 禁用/)
   await select(record, 'decisions'); await select(window, 'on')
   assert.match(summary.textContent, /已选 9 \/ 10 · 裁决专用/)
-  assert.match(record.closest('label').textContent, /mattpocock_decision.*工作区覆盖 · 裁决专用/)
+  assert.match(record.closest('label').textContent, /workflows_decision.*工作区覆盖 · 裁决专用/)
   assert.match(panel.textContent, /不阻止其他工具读取关联数据/)
   assert.match(panel.textContent, /新增裁决.*待裁决事项/)
   assert.match(named(container, '保存前预览').textContent, /模型工具 · 协作记录：完整记录.*裁决专用/)
@@ -585,7 +677,7 @@ test('workspace decision-only mode saves one inherited override and preserves fu
   assert.equal(mode().value, 'inherit')
   await select(named(container, '请求启用交付监督'), 'on')
   await select(mode(), 'on')
-  assert.match(named(container, '生效状态').textContent, /启用 Skills 和待你裁决/)
+  assert.match(named(container, '生效状态').textContent, /已启用待你裁决/)
   assert.match(named(container, '裁决交互偏好').closest('label').textContent, /异步裁决优先.*已配置/)
   assert.match(named(container, '输入区摘要').closest('label').textContent, /显示 · 安全初始值/)
   assert.match(named(container, '保存前预览').textContent, /协作管理模式：完整协作.*仅待你裁决/)
@@ -665,18 +757,18 @@ test('Workspace settings show three effective modes and require a later save to 
   const { container } = await mount(t, client.SettingsPage, f.props)
   const collaboration = () => named(container, '本工作区协作管理')
   const state = () => named(container, '生效状态').textContent
-  assert.match(state(), /停用 Matt Pocock/)
+  assert.match(state(), /插件已停用/)
   assert.equal(collaboration().disabled, true)
-  await select(named(container, '本工作区技能分发'), 'inherit')
-  assert.match(state(), /仅启用 Skills/)
-  assert.equal(collaboration().disabled, true, 'Skills must first be saved as its own transition')
+  await select(named(container, '本工作区插件总开关'), 'inherit')
+  assert.match(state(), /插件已启用，协作关闭/)
+  assert.equal(collaboration().disabled, true, 'Plugin must first be saved as its own transition')
   await click(button(container, '保存并应用配置'))
   assert.equal(f.calls.policy[0].revision, 42)
   assert.deepEqual(f.calls.policy[0].intent.workspaceOverrides['work-one'], { workspace: { enabled: false }, windows: { ticketWindowSize: 3 }, display: { inputSummary: true } })
-  assert.match(state(), /仅启用 Skills/)
+  assert.match(state(), /插件已启用，协作关闭/)
   assert.equal(collaboration().disabled, false)
   await select(collaboration(), 'on')
-  assert.match(state(), /启用 Skills 和协作管理/)
+  assert.match(state(), /已启用完整协作/)
   await click(button(container, '保存并应用配置'))
   assert.equal(f.calls.policy[1].revision, 43)
   assert.equal(f.calls.policy[1].intent.workspaceOverrides['work-one'].workspace.enabled, true)
@@ -936,11 +1028,11 @@ test('real DOM exposes the workspace gate and skill switch as explicit per-works
   const f = fixture()
   const { container } = await mount(t, client.SettingsPage, f.props)
   const gate = named(container, '本工作区协作管理')
-  const skills = named(container, '本工作区技能分发')
+  const skills = named(container, '本工作区插件总开关')
   assert.equal(gate.value, 'inherit')
   assert.equal(skills.value, 'inherit')
   assert.match(normalText(container), /本工作区协作管理继承全局启用禁用未生效/)
-  assert.match(normalText(container), /本工作区技能分发继承全局启用禁用启用/)
+  assert.match(normalText(container), /本工作区插件总开关继承全局启用禁用启用/)
   await select(named(container, '配置编辑范围'), 'work-one')
   await select(gate, 'on')
   await select(skills, 'off')
@@ -1015,7 +1107,7 @@ test('live collaboration seats disappear on explicit silence while historical to
   function Seats() { return React.createElement(React.Fragment, null,
     React.createElement(client.HeaderEntry, face), React.createElement(client.InputSummary, face),
     React.createElement(client.Details, { ...face, observer, remote: { readSupervision: async () => ok(null) }, useTabInfo: () => ({ tab: { visible: true } }) }),
-    React.createElement(client.SourceCard, { ...face, phase: 'result', callId: 'c', toolName: 'mattpocock_record', block, useDisclosure: () => ({ expanded: true, toggle: () => {} }) })) }
+    React.createElement(client.SourceCard, { ...face, phase: 'result', callId: 'c', toolName: 'workflows_record', block, useDisclosure: () => ({ expanded: true, toggle: () => {} }) })) }
   const { container } = await mount(t, Seats, {})
   const flush = async () => React.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   await flush()
@@ -1067,7 +1159,7 @@ test('hidden header input and source cards use summary policy without retaining 
   }
   function Gates() { return React.createElement(React.Fragment, null,
     React.createElement(client.HeaderEntry, { sessionId: 'gate', ...face }), React.createElement(client.InputSummary, { sessionId: 'gate', ...face }),
-    React.createElement(client.SourceCard, { phase: 'result', callId: 'c', toolName: 'mattpocock_record', block, useDisclosure: useDisclosureStub, ...face })) }
+    React.createElement(client.SourceCard, { phase: 'result', callId: 'c', toolName: 'workflows_record', block, useDisclosure: useDisclosureStub, ...face })) }
   const { container } = await mount(t, Gates, {})
   const flush = async () => React.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   await flush()
@@ -1094,7 +1186,7 @@ test('expanded source card uses readable code blocks, preserves raw details, and
   let opened = 0
   const block = { kind: 'tool-result', time: 1, seq: 2, call: { argsRaw: JSON.stringify({ request: { action: 'read', workflowId: 'W' } }) },
     content: [{ type: 'text', text: JSON.stringify({ ok: true, rows: [1, 2] }) }], isError: false }
-  function Card() { return React.createElement(client.SourceCard, { phase: 'result', callId: 'c', toolName: 'mattpocock_record', block,
+  function Card() { return React.createElement(client.SourceCard, { phase: 'result', callId: 'c', toolName: 'workflows_record', block,
     summary: summaryObserver, observe: () => {}, openDetails: () => { opened++ }, useDisclosure: () => ({ expanded: true, toggle: () => {} }) }) }
   const { container, root } = await mount(t, Card, {})
   assert.equal(container.querySelectorAll('pre[data-code-block="json"]').length, 2)
@@ -1103,7 +1195,7 @@ test('expanded source card uses readable code blocks, preserves raw details, and
   const raw = container.querySelector('details[data-json-block]')
   assert(raw, 'raw source disclosure must exist'); assert.equal(raw.open, false)
   await click(raw.querySelector('summary')); assert.equal(raw.open, true)
-  assert.match(container.textContent, /original historical source|mattpocock_record/)
+  assert.match(container.textContent, /original historical source|workflows_record/)
   await click(button(container, '打开当前实例')); assert.equal(opened, 1)
   summary.policy.display.timeline = false
   await React.act(async () => root.render(React.createElement(Card)))
@@ -1124,7 +1216,7 @@ test('expanded source card distinguishes unknown input, empty output, plain text
   const observation = { status: 'ready', value: summary, error: null }
   const summaryObserver = { getSnapshot: () => observation, subscribe: () => () => {}, retain: () => () => {}, refresh: () => {} }
   const empty = { kind: 'tool-result', time: 1, seq: 2, call: null, content: [], isError: false }
-  function Card({ value }) { return React.createElement(client.SourceCard, { phase: 'result', callId: 'c', toolName: 'mattpocock_record', block: value,
+  function Card({ value }) { return React.createElement(client.SourceCard, { phase: 'result', callId: 'c', toolName: 'workflows_record', block: value,
     summary: summaryObserver, observe: () => {}, openDetails: () => assert.fail('timeline is closed'), useDisclosure: () => ({ expanded: true, toggle: () => {} }) }) }
   const { container, root } = await mount(t, Card, { value: empty })
   assert.match(container.textContent, /输入未知（调用头不在当前窗口）/)
@@ -1176,7 +1268,7 @@ test('settings visual hierarchy distinguishes scope, draft, grouped controls and
     assert.equal(panel.tagName, 'DETAILS'); assert.equal(panel.open, false)
     assert.equal(panel.querySelector('summary').tabIndex, 0)
   }
-  assert.doesNotMatch(normalText(container), /mattpocock_|工作树绑定|参考上限|本浏览器提醒|原始接口诊断/)
+  assert.doesNotMatch(normalText(container), /workflows_|工作树绑定|参考上限|本浏览器提醒|原始接口诊断/)
   assert.match(normalText(container), /已选 10 \/ 10 · 完整记录 · 协作未生效/)
   assert.equal(named(container, '保存前预览').closest('details'), null, 'primary save is reachable while panels are closed')
   for (const title of ['协作功能', '参考上限', '界面显示位置']) {

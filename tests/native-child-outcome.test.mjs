@@ -90,7 +90,7 @@ test('plugin-owned model health and admitted snapshots omit raw native failures,
   assert.equal(remote.nativeStops[0].diagnostic, `${code}: ${message}`)
   assert.match(remote.health.find(row => row.scope === 'native-subagent-outcome').reason, /SYNTHETIC-NATIVE/i)
   const query = async kind => {
-    const result = await f.execute('mattpocock_record', { request: { action: 'read', query: { kind } } })
+    const result = await f.execute('workflows_record', { request: { action: 'read', query: { kind } } })
     assert.notEqual(result.isError, true, result.error?.message)
     return result
   }
@@ -101,7 +101,7 @@ test('plugin-owned model health and admitted snapshots omit raw native failures,
   const native = (await loadSDK('@deepseek-ai/dsh-llm')).createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: message }] })
   const decision = await f.ctx.waterfall('agent/pre-step', { agent: f.root, messages: [native], turn: 1, step: 1, signal: signal() }, async () => ({ kind: 'enter', messages: [native] }))
   assert.equal(decision.messages[0], native)
-  const owned = decision.messages.find(row => row.source.kind === 'mattpocock-controls')?.content[0]?.text
+  const owned = decision.messages.find(row => row.source.kind === 'workflows-controls')?.content[0]?.text
   assert.match(owned, /worker turn 3 turn failed/)
   for (const wire of [JSON.stringify(health), JSON.stringify(stops), owned]) assert.doesNotMatch(wire, /SYNTHETIC-NATIVE/i)
 })

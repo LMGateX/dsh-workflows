@@ -24,7 +24,7 @@ async function sourceFixture(t, configure = () => {}) {
   async function step(n) {
     const decision = await f.ctx.waterfall('agent/pre-step', { agent: f.root, messages: [], turn: 1, step: n, signal: signal() },
       async () => ({ kind: 'enter', messages: [] }))
-    const additions = [...decision.messages].filter(message => message.source.kind === 'mattpocock-controls')
+    const additions = [...decision.messages].filter(message => message.source.kind === 'workflows-controls')
     for (const message of additions) f.root.session.append('user/message', message, { surfaceOp: 'append' })
     return additions.map(message => message.content[0].text)
   }

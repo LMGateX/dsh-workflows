@@ -22,7 +22,7 @@ const hostRoot = process.env.DSH_CONTROLS_HOST_ROOT
 const options = { skip: !hostRoot && 'set DSH_CONTROLS_HOST_ROOT for genuine PluginManager probes' }
 const repo = fileURLToPath(new URL('../', import.meta.url))
 const run = promisify(execFile)
-const pluginName = '@lmgatex/dsh-mattpocock-skills'
+const pluginName = '@lmgatex/dsh-workflows'
 const nativeEntrySha256 = async root => {
   const require = createRequire(join(root, 'package.json'))
   return createHash('sha256').update(await readFile(require.resolve('@deepseek-ai/dsh-subagent'))).digest('hex')
@@ -80,10 +80,10 @@ async function packageMetadata(ctx, expectInstalled) {
   assert(root, 'actual public manager must list the inserted Skills provider row')
   for (const row of [bundle, root]) {
     assert.equal(row.meta?.error, undefined)
-    assert.equal(row.meta?.title?.en, 'Matt Pocock Skills and Optional Collaboration Controls')
-    assert.equal(row.meta?.title?.zh, 'Matt Pocock 技能与可选协作管理')
-    assert.match(row.meta?.description?.en ?? '', /native activation seam/)
-    assert.match(row.meta?.description?.zh ?? '', /原生 activation seam/)
+    assert.equal(row.meta?.title?.en, 'DSH Workflows')
+    assert.equal(row.meta?.title?.zh, 'DSH Workflows 工作流')
+    assert.match(row.meta?.description?.en ?? '', /primary workflow/)
+    assert.match(row.meta?.description?.zh ?? '', /主工作流/)
   }
   assert.equal(rows.some(row => row.moduleName === pluginName + '/native-subagent'), false, 'retired compatibility provider row must not be composed')
   assert.equal(rows.some(row => row.moduleName === pluginName + '/compatibility'), false, 'retired compatibility export must not be composed')
@@ -113,7 +113,7 @@ async function worker(scenario, tarball) {
   assert(defaultRows.some(row => row.id === 'subagent' && row.name === '@deepseek-ai/dsh-subagent'))
   assert(defaultRows.some(row => row.id === 'webserver'), 'actual default Web layer participates')
   const retainedRows = new Set([
-    'subagent', 'dsh-mattpocock-skills', 'workspace', 'storage', 'storage-json', 'storage-domain',
+    'subagent', 'dsh-workflows', 'workspace', 'storage', 'storage-json', 'storage-domain',
     'session', 'session-data-persisted', 'session-persistence-jsonl', 'session-query-sqlite', 'agent', 'agent-loop',
     'session-projection', 'system-prompt', 'tools',
   ])
@@ -159,7 +159,7 @@ async function worker(scenario, tarball) {
     const workspaceDir = join(home, 'manager-proof-workspace')
     await mkdir(workspaceDir, { recursive: true })
     assert.equal(ctx.get('webServer'), undefined, 'bounded smoke is not an HTTP/GUI launch')
-    await ctx.workspaceRegistry.create(workspaceDir, 'Manager proof')
+    const workspace = await ctx.workspaceRegistry.create(workspaceDir, 'Manager proof')
     const { agent } = await ctx.agents.create({ sessionId: 'manager-proof-' + scenario, meta: { cwd: workspaceDir }, agentOptions: {} })
     assert.equal(ctx.agents.get(agent.id), agent, 'lookup is an actual factory-registered Agent')
     const unrelated = { name: 'manager-unrelated', provider: 'manager-unrelated', source: 'runtime', description: 'Unrelated host skill', content: 'Unrelated body' }
@@ -168,7 +168,7 @@ async function worker(scenario, tarball) {
       const lookup = { cwd: workspaceDir, scope: agent }
       const listed = await ctx.skills.list(lookup)
       assert(listed.some(skill => skill.name === unrelated.name), 'independent Skills remain available')
-      const bundled = listed.find(skill => skill.name === 'tdd' && skill.provider === 'dsh-mattpocock-skills')
+      const bundled = listed.find(skill => skill.name === 'tdd' && skill.provider === 'dsh-workflows')
       if (!bundled) return false
       assert.equal((await ctx.skills.get('tdd', lookup))?.provider, bundled.provider)
       for (const otherScope of [{ cwd: workspaceDir }, { cwd: workspaceDir, scope: { id: agent.id } }]) {
@@ -184,7 +184,7 @@ async function worker(scenario, tarball) {
       let observation, hostWasReady
       const stop = ctx.on('skills/change', () => {
         if (observation !== undefined) return
-        hostWasReady = ctx.get('mattpocockControls') !== undefined
+        hostWasReady = ctx.get('workflowsControls') !== undefined
         const global = ctx.skills.list({ cwd: workspaceDir })
         // Run after provider registration to exercise cancellation during the nested Host startup.
         const aborted = Promise.resolve().then(async () => {
@@ -218,9 +218,51 @@ async function worker(scenario, tarball) {
       assert.equal(installed.enabled, true)
       assert.equal(profileRequire(pluginName + '/package.json').version, expectedVersion)
       await packageMetadata(ctx, true)
-      assert.equal((await pluginRow()).patchId, 'dsh-mattpocock-skills')
+      assert.equal((await pluginRow()).patchId, 'dsh-workflows')
       assert.equal(await skillMounted(), true)
       await startupLookup()
+
+      const { TypertGatewayService } = await load('@deepseek-ai/dsh-api-gateway')
+      const gateway = new TypertGatewayService(ctx, {})
+      const workflows = (action, fields = {}) => gateway.invoke({
+        namespace: 'workflowsControls', method: 'workflows', peer: ctx.connection.browserPeer,
+        args: { request: { workspaceId: workspace.id, sessionId: agent.id, action, ...fields } },
+        signal: new AbortController().signal,
+      })
+      const defaults = await workflows('read')
+      assert.equal(defaults.session.primary, 'matt')
+      const source = { id: 'proof', name: 'Proof', path: join(workspaceDir, 'playbooks') }
+      const skillDir = join(source.path, 'local-proof')
+      await mkdir(skillDir, { recursive: true })
+      await writeFile(join(skillDir, 'SKILL.md'), 'Local proof body')
+      const library = { ...defaults.library, sources: [source] }
+      const select = async (binding, previous) => {
+        const before = await workflows('read')
+        const saved = await workflows('save', { revision: before.revision, settings: { library, binding } })
+        assert.equal(saved.revision, before.revision + 1)
+        const stored = await workflows('read')
+        assert.deepEqual(stored.binding, binding)
+        assert.equal(stored.session.primary, previous, 'saving settings must not switch an existing session')
+      }
+      await select({ primary: source.id, extras: [], winners: {} }, 'matt')
+      assert.equal(await skillMounted(), true)
+      assert.equal((await workflows('switch')).session.primary, source.id)
+      const lookup = { cwd: workspaceDir, scope: agent }
+      assert.equal(await skillMounted(), false)
+      assert.equal(await ctx.skills.get('tdd', lookup), undefined)
+      assert((await ctx.skills.list(lookup)).some(row => row.name === 'local-proof' && row.provider === 'dsh-workflows'))
+      assert.equal((await ctx.skills.get('local-proof', lookup))?.content, 'Local proof body')
+
+      await select({ primary: null, extras: [], winners: {} }, source.id)
+      assert.equal((await workflows('switch')).session.primary, null)
+      assert.deepEqual((await ctx.skills.list(lookup)).map(row => row.name), [unrelated.name])
+      assert.equal(await ctx.skills.get('local-proof', lookup), undefined)
+      assert.equal(await ctx.skills.get('tdd', lookup), undefined)
+      await select(null, null)
+      assert.equal((await workflows('switch')).session.primary, 'matt')
+      assert.equal(await skillMounted(), true)
+      assert.equal(await ctx.skills.get('local-proof', lookup), undefined)
+
       assert.equal(entry('webserver')?.disabled, true, 'manager recomposition must retain the no-listen overlay')
       assert.equal(token(ctx.subagents), initial, 'manager install must not replace the stock provider')
       assert.equal(entry('subagent').fiber.uid, uid)

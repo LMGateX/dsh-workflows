@@ -53,7 +53,7 @@ function authorityFixture(workspacePath) {
 const modelIdentity = (caller, sessionId) => ({ caller, sessionId, instance: { instrumentInstanceId: 'I', ownerSessionId: 'owner', controlWorkspaceId: 'W' }, scope: { kind: 'coordinator' } })
 const modelCurrent = (caller, sessionId) => ({ ...modelIdentity(caller, sessionId), policy: {}, revisions: {}, records: null, windows: null, nativeCount: null, collections: { 'worktree-binding': { rows: [], version: '0', coverage: 'current' }, 'worktree-observation': { rows: [], version: '0', coverage: 'current' } } })
 const collaborationPolicy = { revision: 0, extensionEnabled: true, defaults: {}, workspaceOverrides: { W: { workspace: { enabled: true } } } }
-const policyUnits = policy => new Map([['mattpocock_controls', new Map([['state', { schemaVersion: 1, revision: 0, policy, instances: [], associations: [] }]])]])
+const policyUnits = policy => new Map([['workflows_controls', new Map([['state', { schemaVersion: 1, revision: 0, policy, instances: [], associations: [] }]])]])
 function installStorage(ctx, units) {
   const backend = { kv: { async open(descriptor) {
     let rows = units.get(descriptor.name); if (!rows) { rows = new Map(); units.set(descriptor.name, rows) }
@@ -84,7 +84,7 @@ async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map
   let permissionTail = Promise.resolve()
   const runtime = {
     serializePolicyPermission(effect) { const result = permissionTail.then(effect); permissionTail = result.catch(() => {}); return result },
-    async readPolicy(caller) { calls.push(caller); return units.get('mattpocock_controls')?.get('state')?.policy ?? { revision: 0, extensionEnabled: false, defaults: {}, workspaceOverrides: {} } },
+    async readPolicy(caller) { calls.push(caller); return units.get('workflows_controls')?.get('state')?.policy ?? { revision: 0, extensionEnabled: false, defaults: {}, workspaceOverrides: {} } },
     async savePolicy(caller, intent, expectedRevision) { calls.push(caller); return { ...intent, revision: expectedRevision + 1 } },
     async readSession(caller, sessionId) { calls.push(caller); return { sessionId, capabilities: api.HOST_CAPABILITIES } },
     // Required explicit model-only capability; no production full-read fallback.
@@ -100,7 +100,7 @@ async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map
   const mounted = await api.mountHost(ctx, { delegate: runtimeExtras.delegate !== undefined, createRuntime: async ports => { factorySetup?.(ports, runtime, ctx, f.owner); return runtime } })
   const gateway = new sdk.TypertGatewayService(ctx, {})
   t.after(async () => { await mounted.dispose(); await domainFacility.closeAll() })
-  const invoke = (method, args = {}, peer = operator) => gateway.invoke({ namespace: 'mattpocockControls', method, args, peer, signal: signal() })
+  const invoke = (method, args = {}, peer = operator) => gateway.invoke({ namespace: 'workflowsControls', method, args, peer, signal: signal() })
   return { ctx, mounted, gateway, invoke, calls, events, owner: f.owner, owned, units, runtime }
 }
 
@@ -384,15 +384,15 @@ test('continuable creation port uses only public native start, exact parent and 
 test('worktree registered tool routes the actual session and cannot fabricate program attribution', options, async t => {
   const calls = []
   const f = await collaborationAssembly(t, { async worktreeAction() { throw new Error('model current must not call the full registry reader') }, async readModelCurrent(caller, sessionId) { calls.push({ caller, sessionId }); return modelCurrent(caller, sessionId) } })
-  const result = await execute(f, 'mattpocock_worktree', { action: 'read' })
+  const result = await execute(f, 'workflows_worktree', { action: 'read' })
   assert.equal(result.isError, false)
   assert.equal(result.value.schemaVersion, 2)
   assert.equal(result.value.collections.binding.total, 0)
   assert.equal(calls[0].caller.principalId, 'agent:owner')
   assert.equal(calls[0].sessionId, 'owner')
-  assert.equal((await execute(f, 'mattpocock_worktree', { action: 'read' }, { ...f.owner })).isError, true)
-  assert.equal((await execute(f, 'mattpocock_worktree', { action: 'read', actualCwd: '/forged' })).isError, true)
-  assert.equal((await execute(f, 'mattpocock_worktree', { action: 'program-receipt' })).isError, true)
+  assert.equal((await execute(f, 'workflows_worktree', { action: 'read' }, { ...f.owner })).isError, true)
+  assert.equal((await execute(f, 'workflows_worktree', { action: 'read', actualCwd: '/forged' })).isError, true)
+  assert.equal((await execute(f, 'workflows_worktree', { action: 'program-receipt' })).isError, true)
   assert.equal(calls.length, 1)
 })
 
@@ -405,7 +405,7 @@ test('installed PTC forwards native results and peer contexts, then publishes fr
   const recordFailures = new Map(), rejectedQueryKinds = ['policy.detail', 'window-summary', 'fixture-private-query']
   const tree = { created: true, path: '/fixture-tree-from-program', branch: 'program-tree', baseCommit: 'a'.repeat(40), repositoryRoot: '/fixture' }
   const outerId = 'snapshot-fixture-program'
-  const owned = messages => messages.filter(message => message.source?.kind === 'mattpocock-controls')
+  const owned = messages => messages.filter(message => message.source?.kind === 'workflows-controls')
   const peerMessages = new Map(['read_fixture', 'check_fixture', 'enter_worktree', 'run_code'].map(name => [name, sdk.createUserMessage({
     content: [{ type: 'text', text: `Peer context for ${name}` }], source: { kind: 'user' },
   })]))
@@ -422,13 +422,13 @@ test('installed PTC forwards native results and peer contexts, then publishes fr
     language: 'typescript', programFormat: 'function-body',
     resolve: request => ({ ...request, timeoutMs: 60000 }),
     async run({ bindings }) {
-      const { read_fixture, check_fixture, enter_worktree, mattpocock_record } = bindings[0].functions
+      const { read_fixture, check_fixture, enter_worktree, workflows_record } = bindings[0].functions
       typedValues.push(await read_fixture({}), await check_fixture({}), await enter_worktree({}))
       for (const kind of rejectedQueryKinds) {
-        try { await mattpocock_record({ request: { action: 'read', query: { kind } } }) }
+        try { await workflows_record({ request: { action: 'read', query: { kind } } }) }
         catch (error) { recordFailures.set(kind, error.message) }
       }
-      typedValues.push(await mattpocock_record({ request: { action: 'read' } }))
+      typedValues.push(await workflows_record({ request: { action: 'read' } }))
       return { output: [] }
     },
     async release() {},
@@ -498,7 +498,7 @@ test('installed PTC forwards native results and peer contexts, then publishes fr
   assert.match(privateFailure, /request[.]query[.]kind/i)
   assert.doesNotMatch(privateFailure, /fixture-private-query/u)
   assert.equal(typedValues[3].value.scope.kind, 'coordinator')
-  const nonRecordPosts = postResults.filter(post => post.name !== 'mattpocock_record')
+  const nonRecordPosts = postResults.filter(post => post.name !== 'workflows_record')
   assert.deepEqual(nonRecordPosts.map(post => post.name), [...peerMessages.keys()])
   for (const { name, decision, result, rootCallId } of nonRecordPosts) {
     assert.equal(rootCallId, outerId)
@@ -529,7 +529,7 @@ test('installed PTC forwards native results and peer contexts, then publishes fr
   const dispatches = events.filter(event => event.type === 'tool/ptc-dispatch')
   assert.deepEqual(dispatches.map(event => [event.data.name, event.data.isError]), [
     ['read_fixture', false], ['check_fixture', false], ['enter_worktree', false],
-    ...rejectedQueryKinds.map(() => ['mattpocock_record', true]), ['mattpocock_record', false],
+    ...rejectedQueryKinds.map(() => ['workflows_record', true]), ['workflows_record', false],
   ])
   assert(dispatches.every(event => event.data.rootCallId === outerId))
   const caller = { kind: 'agent', principalId: `agent:${agent.id}`, sessionId: agent.id }
@@ -551,39 +551,39 @@ test('host without a native activation seam fails closed and creates no child, w
 test('deprecated resource tool and old UI service are read-only before reaching runtime', options, async t => {
   const requests = []
   const f = await collaborationAssembly(t, { async resourceAction(_, __, request) { requests.push(request); return { resourceId: request.resourceId, status: 'retained', actualCanRetire: { allowed: false, checkedAt: 1, ledgerRevision: 1, reasons: ['unknown physical state'], facts: null } } } })
-  assert.equal((await execute(f, 'mattpocock_resource', { action: 'read', resourceId: 'R' })).isError, false)
-  const borrow = await execute(f, 'mattpocock_resource', { action: 'borrow', path: '/prepared/tree' })
+  assert.equal((await execute(f, 'workflows_resource', { action: 'read', resourceId: 'R' })).isError, false)
+  const borrow = await execute(f, 'workflows_resource', { action: 'borrow', path: '/prepared/tree' })
   assert.equal(borrow.isError, true)
   assert.match(borrow.content[0].text, /only reads recorded resources; pass \{action:"read", resourceId\}/)
   await assert.rejects(f.invoke('resourceAction', { sessionId: 'owner', request: { action: 'retain', resourceId: 'R' } }), { code: 'feature-disabled' })
   assert.equal(requests.length, 1)
   // Model text states the actual read capability, not deprecation or a switch state.
-  assert.match(f.ctx.tools.get('mattpocock_resource').description, /Use host worktree tools or Git/)
-  assert.doesNotMatch(f.ctx.tools.get('mattpocock_resource').description, /deprecated|disabled/i)
-  assert.match(f.ctx.tools.get('mattpocock_resource').description, /Single-target read only; no collection query, create, borrow or retire action/)
+  assert.match(f.ctx.tools.get('workflows_resource').description, /Use host worktree tools or Git/)
+  assert.doesNotMatch(f.ctx.tools.get('workflows_resource').description, /deprecated|disabled/i)
+  assert.match(f.ctx.tools.get('workflows_resource').description, /Single-target read only; no collection query, create, borrow or retire action/)
 })
 
 test('delegate tool preserves native permission pipeline and accepts only safe creation fields', options, async t => {
   const calls = []
   const f = await collaborationAssembly(t, { async delegate(caller, request, exec) { calls.push({ caller, request, exec }); return { accepted: true } } })
   const request = { description: 'Worker', prompt: 'Implement', provider: 'fork', worktree: '/prepared/tree-A', operationId: 'OP', workflowId: 'WF', ticketIds: ['T'] }
-  const result = await execute(f, 'mattpocock_delegate', request)
+  const result = await execute(f, 'workflows_delegate', request)
   assert.equal(result.isError, false)
   assert.equal(calls[0].caller.principalId, 'agent:owner')
   assert.equal(calls[0].exec.agent, f.owner)
   assert.deepEqual(calls[0].request, request)
   for (const field of ['childId', 'agentOptions', 'cwd', 'maxDepth', 'actualCwd', 'author', 'model', 'reasoning_effort']) {
-    assert.equal((await execute(f, 'mattpocock_delegate', { ...request, [field]: 'forged' })).isError, true, field)
+    assert.equal((await execute(f, 'workflows_delegate', { ...request, [field]: 'forged' })).isError, true, field)
   }
-  const remove = f.ctx.tools.guard({ name: 'deny-collaboration', preflight({ execution }) { return execution.name === 'mattpocock_delegate' ? { kind: 'reject', error: 'native policy denied' } : { kind: 'allow' } } })
+  const remove = f.ctx.tools.guard({ name: 'deny-collaboration', preflight({ execution }) { return execution.name === 'workflows_delegate' ? { kind: 'reject', error: 'native policy denied' } : { kind: 'allow' } } })
   t.after(remove)
-  assert.equal((await execute(f, 'mattpocock_delegate', request)).isError, true)
+  assert.equal((await execute(f, 'workflows_delegate', request)).isError, true)
   assert.equal(calls.length, 1)
-  const description = f.ctx.tools.get('mattpocock_delegate').description
+  const description = f.ctx.tools.get('workflows_delegate').description
   assert.match(description, /operationId/)
   assert.match(description, /Opt-in creation/)
   assert.match(description, /explicit worktree argument is unsupported/)
-  assert.match(description, /native subagent\/subagent_fork and mattpocock_assign/)
+  assert.match(description, /native subagent\/subagent_fork and workflows_assign/)
   assert.doesNotMatch(description, /Preferred flow|let the lane create its own tree/)
 })
 
@@ -606,11 +606,11 @@ test('history registered tool exposes all retained-history actions without calle
     { action: 'purge', range: { fromSequence: 1, toSequence: 2 }, archivedOnly: true },
     { action: 'compact' },
   ]
-  for (const request of requests) assert.equal((await execute(f, 'mattpocock_history', request)).isError, false)
+  for (const request of requests) assert.equal((await execute(f, 'workflows_history', request)).isError, false)
   assert.equal(calls.length, 5)
   for (const call of calls) { assert.equal(call.caller.principalId, 'agent:owner'); assert.equal(call.sessionId, 'owner') }
-  assert.equal((await execute(f, 'mattpocock_history', { action: 'query', query: {}, principalId: 'user:operator' })).isError, true)
-  assert.equal((await execute(f, 'mattpocock_history', { action: 'receipt' })).isError, true)
+  assert.equal((await execute(f, 'workflows_history', { action: 'query', query: {}, principalId: 'user:operator' })).isError, true)
+  assert.equal((await execute(f, 'workflows_history', { action: 'receipt' })).isError, true)
   assert.equal(calls.length, 5)
 })
 

@@ -9,7 +9,7 @@ import { EXPECTED_PACKED_FILES, repositoryRoot, runTarball } from './verify-pack
 
 const version = JSON.parse(await readFile(join(repositoryRoot, 'package.json'), 'utf8')).version
 const temporary = await mkdtemp(join(tmpdir(), 'dsh-package-e2e-'))
-const tarball = join(temporary, 'lmgatex-dsh-mattpocock-skills-' + version + '.tgz')
+const tarball = join(temporary, 'lmgatex-dsh-workflows-' + version + '.tgz')
 const checksum = join(temporary, 'sha256.txt')
 const size = join(temporary, 'size.txt')
 const sourceCommit = join(temporary, 'source-commit.txt')

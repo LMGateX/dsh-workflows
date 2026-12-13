@@ -10,7 +10,7 @@ export interface ModelBinding {
   principal: string
   scopeFingerprint: string
   /** The authenticated binding prevents reuse between distinct body readers. */
-  detailTool?: 'mattpocock_decision' | 'mattpocock_controls' | 'mattpocock_history' | 'mattpocock_worktree' | 'mattpocock_resource' | 'mattpocock_audit'
+  detailTool?: 'workflows_decision' | 'workflows_controls' | 'workflows_history' | 'workflows_worktree' | 'workflows_resource' | 'workflows_audit'
 }
 export type ModelSourceDomain = 'records' | 'windows' | 'assignment' | 'worktree-binding' | 'observation' | 'policy' | 'resource' | 'audit' | 'history'
 export interface ModelSource {
@@ -285,7 +285,7 @@ export function createModelOutput(options: { secret?: Uint8Array; mountEpoch?: s
     const payload = selectorPayload(type, binding, fields)
     const iv = randomBytes(12)
     const cipher = createCipheriv('aes-256-gcm', secret, iv)
-    cipher.setAAD(Buffer.from('mattpocock-model-output-v2'))
+    cipher.setAAD(Buffer.from('workflows-model-output-v2'))
     const encrypted = Buffer.concat([cipher.update(payload, 'utf8'), cipher.final()])
     const token = 'm2.' + Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64url')
     if (Buffer.byteLength(token) > TOKEN_LIMIT) throw new ModelOutputError('invalid-selector', 'Selected locator identity exceeds its bounded representation')
@@ -300,7 +300,7 @@ export function createModelOutput(options: { secret?: Uint8Array; mountEpoch?: s
       const bytes = Buffer.from(encoded, 'base64url')
       if (bytes.length < 29 || bytes.toString('base64url') !== encoded) throw invalid()
       const decipher = createDecipheriv('aes-256-gcm', secret, bytes.subarray(0, 12))
-      decipher.setAAD(Buffer.from('mattpocock-model-output-v2'))
+      decipher.setAAD(Buffer.from('workflows-model-output-v2'))
       decipher.setAuthTag(bytes.subarray(12, 28))
       value = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8')) as Record<string, unknown>
     } catch { throw invalid() }
@@ -401,8 +401,8 @@ export function createModelOutput(options: { secret?: Uint8Array; mountEpoch?: s
       const bytes = 'bytes' in body ? body.bytes.subarray(offset, windowEnd) : await canonicalWindow(value, body.index, offset, windowEnd, signal)
       signal?.throwIfAborted()
       if (offset < totalBytes && (bytes[0]! & 0xc0) === 0x80) throw invalidOffset()
-      const { detailTool = 'mattpocock_record', ...identity } = binding
-      const action = detailTool === 'mattpocock_record' || detailTool === 'mattpocock_decision' ? 'detail' : 'content'
+      const { detailTool = 'workflows_record', ...identity } = binding
+      const action = detailTool === 'workflows_record' || detailTool === 'workflows_decision' ? 'detail' : 'content'
       const envelope = (end: number) => ({ ...identity, schemaVersion: 2 as const, representationVersion: representation, kind: 'content' as const, contentType: 'application/json' as const, encoding: 'utf-8' as const, next: end === totalBytes ? null : { tool: detailTool, request: { action, locator: request.locator, offset: end } }, locator: request.locator, sourceVersion: source.sourceVersion, contentHash, totalBytes, offset, nextOffset: end, done: end === totalBytes, data: bytes.toString('utf8', 0, end - offset), ...(source.coverage === undefined ? {} : { coverage: source.coverage }) })
       // Upper bound by raw bytes first, then account for all JSON string escaping and metadata.
       let low = offset

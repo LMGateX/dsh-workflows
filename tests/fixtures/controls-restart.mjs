@@ -9,7 +9,7 @@ const { DomainFacility, defineDomain, domainTable, JsonStorageBackend, z } = awa
 const backend = new JsonStorageBackend(storageRoot)
 const facility = new DomainFacility({ storage: { backend: { get() { return backend } } }, emit() {}, logger: { warn() {}, error() {} } }, { backend: 'json' })
 try {
-  const domain = await facility.open(defineDomain({ name: 'mattpocock_controls', version: 1, layout: 'single',
+  const domain = await facility.open(defineDomain({ name: 'workflows_controls', version: 1, layout: 'single',
     tables: { controls: domainTable(z.unknown().transform(parseControlsDocument)) } }))
   const core = new WorkspaceControls(createDomainControlsStorage(domain.table('controls')), {
     async authorizePolicy(principal) { assert.equal(principal, 'host') },

@@ -268,7 +268,7 @@ test('summary current-row matrix keeps bounded payloads while allowing CPU to sc
 
 function assertConsumedObligation(messages) {
   assert.equal(messages.length, 1)
-  assert.equal(messages[0].source.kind, 'mattpocock-controls')
+  assert.equal(messages[0].source.kind, 'workflows-controls')
   const text = messages[0].content.map(part => part.text ?? '').join('')
   const facts = JSON.parse(text.split(String.fromCharCode(10)).at(-1))
   assert.equal(facts.records.summary.pendingUserDecisionCount, 1)

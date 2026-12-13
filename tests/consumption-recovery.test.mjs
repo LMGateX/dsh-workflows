@@ -66,7 +66,7 @@ test('assigned consumption recovers a real candidate ahead of old awaits through
   assert.equal(row.pending, true)
   assert.equal(row.awaitingImplementation, true)
   assert.equal(rows.length + omitted, 5)
-  assert.equal(query.tool, 'mattpocock_record')
+  assert.equal(query.tool, 'workflows_record')
   assert.equal(query.query.kind, 'decision')
   const request = { action: query.action, query: { ...query.query, target: { workflowId: current.assignment.workflowId, decisionId: row.decisionId } } }
   const recovered = value(await f.execute(query.tool, { request }, f.child))

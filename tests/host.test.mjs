@@ -126,7 +126,7 @@ test('policy writes default denied for agents, exact operator grants are revisio
   await assert.rejects(port.authority.authorizePolicy('agent:owner', 'write'), { code: 'access-denied' })
 })
 const collaborationPolicy = { revision: 0, extensionEnabled: true, defaults: {}, workspaceOverrides: { W: { workspace: { enabled: true } } } }
-const enabledUnits = (seedUnits = new Map()) => new Map([...seedUnits, ['mattpocock_controls', new Map([['state', { schemaVersion: 1, revision: 0, policy: collaborationPolicy, instances: [], associations: [] }]])]])
+const enabledUnits = (seedUnits = new Map()) => new Map([...seedUnits, ['workflows_controls', new Map([['state', { schemaVersion: 1, revision: 0, policy: collaborationPolicy, instances: [], associations: [] }]])]])
 async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map(), connectionShape = 'operator') {
   const ctx = new sdk.Context(), f = authorityFixture()
   const operator = operatorPeer(ctx)
@@ -153,7 +153,7 @@ async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map
   let permissionTail = Promise.resolve()
   const runtime = {
     serializePolicyPermission(effect) { const result = permissionTail.then(effect); permissionTail = result.catch(() => {}); return result },
-    async readPolicy(caller) { calls.push(caller); return units.get('mattpocock_controls')?.get('state')?.policy ?? { revision: 0, extensionEnabled: false, defaults: {}, workspaceOverrides: {} } },
+    async readPolicy(caller) { calls.push(caller); return units.get('workflows_controls')?.get('state')?.policy ?? { revision: 0, extensionEnabled: false, defaults: {}, workspaceOverrides: {} } },
     async savePolicy(caller, intent, expectedRevision) { calls.push(caller); return { ...intent, revision: expectedRevision + 1 } },
     async readSession(caller, sessionId) { calls.push(caller); return { sessionId, capabilities: api.HOST_CAPABILITIES } },
     async withSupervisionOwner(caller, sessionId, control, read) {
@@ -176,7 +176,7 @@ async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map
   t.after(async () => {
     try { await mounted.dispose(); await domainFacility.closeAll() } finally { await ctx.fiber.dispose() }
   })
-  const invoke = (method, args = {}, peer = operator) => gateway.invoke({ namespace: 'mattpocockControls', method, args, peer, signal: signal() })
+  const invoke = (method, args = {}, peer = operator) => gateway.invoke({ namespace: 'workflowsControls', method, args, peer, signal: signal() })
   return { ctx, mounted, gateway, invoke, calls, events, owner: f.owner, owned, units, runtime }
 }
 const collaborationAssembly = (t, runtimeExtras, factorySetup, seedUnits, connectionShape) => assembly(t, runtimeExtras, factorySetup, enabledUnits(seedUnits), connectionShape)
@@ -185,7 +185,7 @@ test('host mount derives the same operator principal from the alpha.3+ browserPe
   const f = await collaborationAssembly(t, {}, undefined, new Map(), 'browserPeer')
   assert.equal((await f.invoke('readPolicy')).revision, 0)
   assert.equal(f.calls[0].principalId, 'user:operator')
-  assert.equal((await executeModelTool(f.ctx, { name: 'mattpocock_controls', arguments: { request: { action: 'read' } }, callId: 'browser-peer-call', agent: f.owner, signal: signal() }, load)).isError, false)
+  assert.equal((await executeModelTool(f.ctx, { name: 'workflows_controls', arguments: { request: { action: 'read' } }, callId: 'browser-peer-call', agent: f.owner, signal: signal() }, load)).isError, false)
 })
 test('mounted Remote accepts a distinct owner credential and observes its revocation', options, async t => {
   const { Peer } = await load('@deepseek-ai/dsh-client-connection')
@@ -212,7 +212,7 @@ test('mounted Remote accepts a distinct owner credential and observes its revoca
 
 test('mounted record description narrows new questions without rejecting legacy closeout', options, async t => {
   const f = await assembly(t)
-  const description = f.ctx.tools.get('mattpocock_record').description
+  const description = f.ctx.tools.get('workflows_record').description
   assert.match(description, /New decisions: genuine unresolved user questions only, pending=true and addressee.kind=user/)
   assert.match(description, /implementation[/]research[/]completion belong in existing spec[/]ADR[/]task records/)
   assert.match(description, /same decisionId/)
@@ -236,7 +236,7 @@ test('actual Cordis/Typert gateway dispatches strict bound Remote and rejects fo
   await assert.rejects(f.invoke('savePolicy', { intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {}, principal: 'fake' }, expectedRevision: 0 }))
   assert.equal((await f.invoke('readSession', { sessionId: 'owner' })).sessionId, 'owner')
   assert.equal(f.units.size, 3, 'mount opens only the documents it reads')
-  assert.deepEqual([...f.units.keys()].sort(), ['mattpocock_controls', 'mattpocock_policy_grants', 'mattpocock_supervision_config'])
+  assert.deepEqual([...f.units.keys()].sort(), ['workflows_controls', 'workflows_policy_grants', 'workflows_supervision_config'])
   assert.equal(await f.mounted.ports.instrumentStorage.read('missing'), undefined)
   assert.equal(await f.mounted.ports.windowStorage.read('missing'), undefined)
   assert.equal(await f.mounted.ports.resourceStorage.read(), undefined)
@@ -284,15 +284,15 @@ test('PTC-style post-execute passes peer contexts through without publishing or 
 test('actual registry native/nested tool execution authenticates caller and cannot self-grant policy', options, async t => {
   const f = await collaborationAssembly(t)
   const execute = (name, args, agent = f.owner) => executeModelTool(f.ctx, { name, arguments: args, callId: 'fixture-call', agent, signal: signal() }, load)
-  assert.equal((await execute('mattpocock_controls', { request: { action: 'read' } })).isError, false)
-  assert.equal((await execute('mattpocock_controls', { request: { action: 'save', intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {} }, expectedRevision: 0 } })).isError, true)
-  assert.equal((await execute('mattpocock_record', { request: { action: 'read', principal: 'user:operator' } })).isError, true)
-  const noCaller = await executeRegistryTool(f.ctx, { name: 'mattpocock_controls', arguments: { request: { action: 'read' } }, callId: 'no-caller', signal: signal() }, load)
+  assert.equal((await execute('workflows_controls', { request: { action: 'read' } })).isError, false)
+  assert.equal((await execute('workflows_controls', { request: { action: 'save', intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {} }, expectedRevision: 0 } })).isError, true)
+  assert.equal((await execute('workflows_record', { request: { action: 'read', principal: 'user:operator' } })).isError, true)
+  const noCaller = await executeRegistryTool(f.ctx, { name: 'workflows_controls', arguments: { request: { action: 'read' } }, callId: 'no-caller', signal: signal() }, load)
   assert.equal(noCaller.isError, true)
   await f.invoke('grantPolicy', { sessionId: 'owner', enabled: true, expectedRevision: 0 })
-  assert.equal((await execute('mattpocock_controls', { request: { action: 'save', intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {} }, expectedRevision: 0 } })).isError, false)
+  assert.equal((await execute('workflows_controls', { request: { action: 'save', intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {} }, expectedRevision: 0 } })).isError, false)
   await f.invoke('grantPolicy', { sessionId: 'owner', enabled: false, expectedRevision: 1 })
-  assert.equal((await execute('mattpocock_controls', { request: { action: 'save', intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {} }, expectedRevision: 0 } })).isError, true)
+  assert.equal((await execute('workflows_controls', { request: { action: 'save', intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {} }, expectedRevision: 0 } })).isError, true)
 })
 test('next admitted native pre-step appends a separate snapshot; post-result preserves original identities', options, async t => {
   const f = await collaborationAssembly(t)
@@ -320,7 +320,7 @@ test('telemetry forwards real event identities without parsing report text and d
   await f.mounted.dispose()
   assert(f.events.some(event => event.kind === 'subagent-start' && event.runId === 'epoch-1'))
   assert(f.events.some(event => event.kind === 'subagent-end' && !Object.hasOwn(event, 'lastAssistantMessage')))
-  assert.equal(f.ctx.tools.get('mattpocock_controls'), undefined)
+  assert.equal(f.ctx.tools.get('workflows_controls'), undefined)
   assert.equal(f.events.at(-1).kind, 'runtime-dispose')
 })
 
@@ -338,7 +338,7 @@ test('shared Client contribution is browser-safe strict schema data and rejects 
   assert.throws(() => contract.parseHostJson(-0))
   const sparse = []; sparse.length = 1; assert.throws(() => contract.parseHostJson(sparse))
   const msg = api.makeSnapshotMessage('saved revision 4')
-  assert.equal(msg.source.kind, 'mattpocock-controls'); assert.equal(msg.source.form, 'snapshot')
+  assert.equal(msg.source.kind, 'workflows-controls'); assert.equal(msg.source.form, 'snapshot')
   assert.equal(msg.source.sections[0].text, msg.content[0].text)
 })
 test('rejected native step neither consumes nor injects instrument messages', options, async t => {
@@ -430,7 +430,7 @@ test('actual Client Remote accepts final readSession AbortSignal and never sends
   clientGateway.apply(client)
   const remove = await client.remote.$mount(contract.REMOTE_CONTRIBUTION)
   t.after(remove)
-  const remote = client.remote.mattpocockControls
+  const remote = client.remote.workflowsControls
   assert.equal((await remote.readSession('owner', signal())).ok, true)
   assert.deepEqual(Object.keys(wire[0].args), ['sessionId'])
   let enteredResolve; const entered = new Promise(resolve => { enteredResolve = resolve })
@@ -456,7 +456,7 @@ test('actual Client Remote cancels conditional session reads without serializing
     } } })
   clientGateway.apply(client)
   const remove = await client.remote.$mount(contract.REMOTE_CONTRIBUTION); t.after(remove)
-  const remote = client.remote.mattpocockControls, entered = Promise.withResolvers(), settled = Promise.withResolvers()
+  const remote = client.remote.workflowsControls, entered = Promise.withResolvers(), settled = Promise.withResolvers()
   f.runtime.readObservedSession = async (caller, sid, control) => {
     assert.equal(caller.principalId, f.mounted.ports.operatorPrincipal)
     assert.equal(sid, 'owner'); entered.resolve(control)
@@ -479,8 +479,8 @@ test('mounted full observation at browser cadence transfers 3000 versions once, 
   const events = [{ revision: 1, recordedAt: 1, author, command: { action: 'put-workflow', operationId: 'flow', workflowId: 'flow', expectedRevision: 0, value: { title: 'Observed flow', axes: [] } } }]
   for (let i = 1; i <= 3000; i++) events.push({ revision: i + 1, recordedAt: i + 1, author, command: { action: 'put-decision', operationId: 'decision-' + i, workflowId: 'flow', decisionId: 'one', expectedRevision: i, value: { question: 'Question ' + i, context: 'historical context '.repeat(16), status: 'task-defined', pending: true, addressee: { kind: 'user', principalId: 'user:operator' } } } })
   const units = new Map([
-    ['mattpocock_controls', new Map([['state', { schemaVersion: 1, revision: 0, policy: collaborationPolicy, instances: [instance], associations: [{ sessionId: 'owner', instrumentInstanceId: 'I', parentSessionId: null }] }]])],
-    ['mattpocock_instruments', new Map([['I', { schemaVersion: 1, ...instance, revision: events.length, events }]])],
+    ['workflows_controls', new Map([['state', { schemaVersion: 1, revision: 0, policy: collaborationPolicy, instances: [instance], associations: [{ sessionId: 'owner', instrumentInstanceId: 'I', parentSessionId: null }] }]])],
+    ['workflows_instruments', new Map([['I', { schemaVersion: 1, ...instance, revision: events.length, events }]])],
   ])
   let elapsed = 0, reads = 0, brokenRecords = false, queueRuntime
   t.mock.method(performance, 'now', () => elapsed)
@@ -542,7 +542,7 @@ test('actual summary Remote uses a bounded codec and a signal channel, not JSON 
     control.throwIfAborted(); calls.push({ caller, request })
     return { rows: request.sessions.map(row => ({ sessionId: row.sessionId, status: 'unavailable', reason: 'fixture-unavailable' })) }
   }
-  const remote = client.remote.mattpocockControls
+  const remote = client.remote.workflowsControls
   const result = await remote.readSummaries({ sessions: [{ sessionId: 'owner' }] }, signal())
   assert.equal(result.ok, true)
   assert.deepEqual(result.value.rows, [{ sessionId: 'owner', status: 'unavailable', reason: 'fixture-unavailable' }])
@@ -588,7 +588,7 @@ test('a local subagent/end after registry loss is still delivered without a fabr
 test('instrument tool rejects forged principal fields at both outer and business argument envelopes', options, async t => {
   const f = await collaborationAssembly(t)
   for (const args of [{ request: { action: 'read' }, principal: 'user:operator' }, { request: { action: 'read', sessionId: 'another-root' } }]) {
-    const outcome = await executeModelTool(f.ctx, { name: 'mattpocock_controls', arguments: args, callId: 'forged-envelope', agent: f.owner, signal: signal() }, load)
+    const outcome = await executeModelTool(f.ctx, { name: 'workflows_controls', arguments: args, callId: 'forged-envelope', agent: f.owner, signal: signal() }, load)
     assert.equal(outcome.isError, true)
   }
 })
@@ -606,7 +606,7 @@ test('operator revocation and agent policy commits share one permission-effect q
   const revocation = f.invoke('grantPolicy', { sessionId: 'owner', enabled: false, expectedRevision: 1 })
   await revokeQueued
   f.runtime.savePolicy = (caller, intent, expected) => f.runtime.serializePolicyPermission(() => controls.savePolicy(caller.principalId, intent, expected))
-  const policy = executeModelTool(f.ctx, { name: 'mattpocock_controls', arguments: { request: { action: 'save', intent: { extensionEnabled: false, defaults: {}, workspaceOverrides: {} }, expectedRevision: 0 } }, callId: 'revoked-save', agent: f.owner, signal: signal() }, load)
+  const policy = executeModelTool(f.ctx, { name: 'workflows_controls', arguments: { request: { action: 'save', intent: { extensionEnabled: false, defaults: {}, workspaceOverrides: {} }, expectedRevision: 0 } }, callId: 'revoked-save', agent: f.owner, signal: signal() }, load)
   try {
     await Promise.race([policyQueued, policy.then(result => assert.fail('save never reached the permission queue: ' + result.error?.message))])
   } finally { release() }
@@ -677,12 +677,12 @@ test('concrete resource Git adapter composes with actual host runner prefix, aut
   assert.equal(f.launched.length, before)
 })
 test('operator workspace navigation exposes actual sessionIds without loading cold sessions or creating instruments', options, async t => {
-  const f = await assembly(t), beforeRows = [...f.units.get('mattpocock_controls')]
+  const f = await assembly(t), beforeRows = [...f.units.get('workflows_controls')]
   const beforeAgents = f.mounted.ports.liveAgents()
   f.ctx.sessionQuery.observeSession = async () => { throw new Error('navigation must not observe/resume Sessions') }
   const rows = await f.invoke('listWorkspaces')
   assert.deepEqual(rows[0].sessionIds, ['owner', 'fork', 'cold'])
-  assert.deepEqual([...f.units.get('mattpocock_controls')], beforeRows)
+  assert.deepEqual([...f.units.get('workflows_controls')], beforeRows)
   assert.deepEqual(f.mounted.ports.liveAgents(), beforeAgents)
   await assert.rejects(f.invoke('listWorkspaces', {}, operatorPeer(f.ctx, { id: 'unrelated-peer' })))
 })
@@ -697,7 +697,7 @@ test('owned notifications never activate cold owners and accepted attempts have 
   assert.equal(one.status, 'accepted'); assert.equal(two.status, 'accepted'); assert.notEqual(one.messageId, two.messageId)
   assert.equal(inbox.length, 2); assert.equal(f.owner.status, 'idle')
   for (const message of inbox) {
-    assert.equal(message.source.kind, 'mattpocock-controls-notification'); assert.equal(message.source.form, 'notice')
+    assert.equal(message.source.kind, 'workflows-controls-notification'); assert.equal(message.source.form, 'notice')
     assert.equal(message.source.notificationId, notificationInput.notificationId)
     assert.equal(message.source.businessRevision, 7); assert.equal(message.source.authorPrincipalId, 'agent:child')
     assert(message.source.summary.length <= 120); assert.equal(message.content[0].text, message.source.summary)
@@ -759,7 +759,7 @@ test('durability rejection or a model-owned receipt claim never acknowledges an 
 test('runtime unit suffix and exact parser share one pending/open handle, not a backend reopen', options, async t => {
   const f = await assembly(t), backend = f.ctx.get('storage').backend.get('fixture').kv, original = backend.open.bind(backend)
   let opens = 0
-  backend.open = async descriptor => { if (descriptor.name === 'mattpocock_runtime_bindings') opens++; return original(descriptor) }
+  backend.open = async descriptor => { if (descriptor.name === 'workflows_runtime_bindings') opens++; return original(descriptor) }
   const parser = value => { assert(Number.isSafeInteger(value.revision)); assert.equal(typeof value.value, 'string'); return { revision: value.revision, value: value.value } }
   const [one, two] = await Promise.all([f.mounted.ports.openRuntimeStorage(parser), f.mounted.ports.openUnitStorage('runtime_bindings', parser)])
   assert.equal(one, two); assert.equal(opens, 1)
@@ -786,16 +786,16 @@ test('supervision config remote is operator-only, independently revisioned and d
 
 test('audit tool is absent by default, appears only with enabled config and separates memory and durable observations', options, async t => {
   const off = await assembly(t)
-  assert.equal(off.ctx.tools.get('mattpocock_audit'), undefined)
+  assert.equal(off.ctx.tools.get('workflows_audit'), undefined)
   const config = new Map([['state', { schemaVersion: 1, revision: 0, defaults: { enabled: true, deliverableRoots: ['src'] }, workspaceOverrides: {} }]])
   const f = await collaborationAssembly(t, {
     async readSession() { return { instance: { ownerSessionId: 'owner', controlWorkspaceId: 'W' }, policy: { extensionEnabled: true, workspaceEnabled: true } } },
-  }, undefined, new Map([['mattpocock_supervision_config', config]]))
-  assert.ok(f.ctx.tools.get('mattpocock_audit'))
+  }, undefined, new Map([['workflows_supervision_config', config]]))
+  assert.ok(f.ctx.tools.get('workflows_audit'))
   const result = Object.freeze({ isError: false, value: null, content: [] })
   await f.ctx.waterfall('tools/post-execute', { agent: f.owner, signal: signal(), name: 'write', callId: 'audit-write-1', arguments: { path: 'src/a.ts' } }, result, async () => ({ kind: 'accept' }))
   await f.ctx.waterfall('tools/post-execute', { agent: f.owner, signal: signal(), name: 'write', callId: 'audit-write-2', rootCallId: 'ptc-outer', arguments: { path: 'src/b.ts' } }, result, async () => ({ kind: 'accept' }))
-  const audited = await executeModelTool(f.ctx, { name: 'mattpocock_audit', arguments: { request: { action: 'read' } }, callId: 'audit-read-1', agent: f.owner, signal: signal() }, load)
+  const audited = await executeModelTool(f.ctx, { name: 'workflows_audit', arguments: { request: { action: 'read' } }, callId: 'audit-read-1', agent: f.owner, signal: signal() }, load)
   assert.equal(audited.isError, false)
   assert.equal(audited.value.coverage.persistence, 'mixed')
   assert.deepEqual(audited.value.coverage.summary, { persistence: 'memory-only', status: 'current' })
@@ -810,7 +810,7 @@ test('audit tool is absent by default, appears only with enabled config and sepa
   assert.equal(audited.value.summary.productFiles.more, false)
   assert.match(audited.value.note, /no model call/i)
   await f.invoke('saveSupervisionConfig', { intent: { defaults: { enabled: false }, workspaceOverrides: {} }, expectedRevision: 0 })
-  assert.equal(f.ctx.tools.get('mattpocock_audit'), undefined)
+  assert.equal(f.ctx.tools.get('workflows_audit'), undefined)
 })
 
 
@@ -822,8 +822,8 @@ test('scheduled dry-run persists one episode and exposes it through the read-onl
   const f = await collaborationAssembly(t, {
     async readSession() { return { instance: { ownerSessionId: 'owner', controlWorkspaceId: 'W' }, policy: { extensionEnabled: true, workspaceEnabled: true } } },
   }, undefined, new Map([
-    ['mattpocock_supervision_config', new Map([['state', config]])],
-    ['mattpocock_supervision_state_' + hash, new Map([['state', state]])],
+    ['workflows_supervision_config', new Map([['state', config]])],
+    ['workflows_supervision_state_' + hash, new Map([['state', state]])],
   ]))
   const result = Object.freeze({ isError: false, value: null, content: [] })
   await f.ctx.waterfall('tools/post-execute', { agent: f.owner, signal: signal(), name: 'write', callId: 'scheduled-write', arguments: { path: 'src/a.ts' } }, result, async () => ({ kind: 'accept' }))
@@ -848,12 +848,12 @@ test('optional reviewer records adapter token usage without a real provider', op
   const f = await collaborationAssembly(t, {
     async readSession() { return { instance: { ownerSessionId: 'owner', controlWorkspaceId: 'W' }, policy: { extensionEnabled: true, workspaceEnabled: true } } },
   }, (_ports, _runtime, ctx, owner) => { ctx.provide('llm', fakeLlm); owner.model = { current: () => ({ provider: 'fixture', model: 'fixture' }) }; owner.inject = message => injected.push(message) }, new Map([
-    ['mattpocock_supervision_config', new Map([['state', config]])],
-    ['mattpocock_supervision_state_' + hash, new Map([['state', state]])],
+    ['workflows_supervision_config', new Map([['state', config]])],
+    ['workflows_supervision_state_' + hash, new Map([['state', state]])],
   ]))
   await f.ctx.waterfall('tools/post-execute', { agent: f.owner, signal: signal(), name: 'write', callId: 'review-write', arguments: { path: 'src/a.ts' } }, Object.freeze({ isError: false, value: null, content: [] }), async () => ({ kind: 'accept' }))
   await new Promise(resolve => setTimeout(resolve, 30))
-  const saved = f.units.get('mattpocock_supervision_state_' + hash).get('state')
+  const saved = f.units.get('workflows_supervision_state_' + hash).get('state')
   assert.equal(saved.dailyTokens, 15)
   assert.equal(saved.episodes.length, 1)
   assert.equal(saved.episodes[0].verdict, 'on-track')
@@ -870,8 +870,8 @@ test('assigned ticket off marks the scheduled episode as research/review', optio
     async readSession() { return { instance: { ownerSessionId: 'owner', controlWorkspaceId: 'W' }, policy: { extensionEnabled: true, workspaceEnabled: true },
       assignment: { workflowId: 'flow', ticketIds: ['T1'] }, records: { tickets: [{ workflowId: 'flow', localTicketId: 'T1', revision: 1, value: { title: 'research', statuses: {}, suspicionMode: 'off' }, history: [] }] } } },
   }, undefined, new Map([
-    ['mattpocock_supervision_config', new Map([['state', config]])],
-    ['mattpocock_supervision_state_' + hash, new Map([['state', state]])],
+    ['workflows_supervision_config', new Map([['state', config]])],
+    ['workflows_supervision_state_' + hash, new Map([['state', state]])],
   ]))
   await f.ctx.waterfall('tools/post-execute', { agent: f.owner, signal: signal(), name: 'write', callId: 'research-write', arguments: { path: 'src/a.ts' } }, Object.freeze({ isError: false, value: null, content: [] }), async () => ({ kind: 'accept' }))
   await new Promise(resolve => setTimeout(resolve, 20))
@@ -886,7 +886,7 @@ test('cached runtime unit preserves table-wide indeterminate latch after committ
   let opens = 0
   backend.open = async descriptor => {
     const unit = await original(descriptor)
-    if (descriptor.name !== 'mattpocock_uncertain_shared') return unit
+    if (descriptor.name !== 'workflows_uncertain_shared') return unit
     opens++; const put = unit.putRecord.bind(unit)
     unit.putRecord = async (...args) => { await put(...args); throw new Error('fixture committed-but-unacknowledged write') }
     return unit

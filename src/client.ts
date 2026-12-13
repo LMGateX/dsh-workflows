@@ -12,6 +12,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import { WorkflowSettingsPanel } from './client-workflows.js'
 import { NativeSubagentTree, createSubagentNavigationSource } from './client-subagents.js'
 import { CompactInputProgress, teamDeliveryText, teamInputHint, teamMemberCountText, useInputProgress } from './client-input-progress.js'
 import type { InputProgressChoice } from './client-input-progress.js'
@@ -36,11 +37,11 @@ import type { NativeExecutionView } from './controls/native-executions.js'
 import { REMOTE_CONTRIBUTION, parseHostJson, parsePolicyGrants, SUMMARY_BATCH_LIMIT, SUMMARY_RESPONSE_LIMIT, parseSessionSummaryBatch, parseSessionSummaryRequest, parseObservedSessionEnvelope, parseTeamSummary } from './controls/remote-contract.js'
 import type { ControlsRemote as HostControlsRemote, HostJson, HostCaller, InputProgress, InputTaskProgressCounts, NativeStopRow, PolicyGrants, RuntimeSnapshot, SessionSummary, SessionSummaryBatch, ObservedSessionRequest } from './controls/remote-contract.js'
 
-export const PACKAGE_NAME = '@lmgatex/dsh-mattpocock-skills'
-export const TAB_KIND = 'mattpocock-collaboration'
+export const PACKAGE_NAME = '@lmgatex/dsh-workflows'
+export const TAB_KIND = 'workflows-collaboration'
 export const TAB_ID = PACKAGE_NAME + ':collaboration'
-export const ROW_KEY = PACKAGE_NAME + '#dsh-mattpocock-skills'
-export const OWN_TOOL_NAMES = ['mattpocock_record', 'mattpocock_window', 'mattpocock_resource', 'mattpocock_controls', 'mattpocock_assign', 'mattpocock_history', 'mattpocock_worktree', 'mattpocock_delegate', 'mattpocock_audit', 'mattpocock_decision', 'mattpocock_team'] as const
+export const ROW_KEY = PACKAGE_NAME + '#dsh-workflows'
+export const OWN_TOOL_NAMES = ['workflows_record', 'workflows_window', 'workflows_resource', 'workflows_controls', 'workflows_assign', 'workflows_history', 'workflows_worktree', 'workflows_delegate', 'workflows_audit', 'workflows_decision', 'workflows_team'] as const
 export const UNSUPPORTED_SEATS = Object.freeze([
   { key: 'secondary-header', reason: 'No additive full-width secondary session header slot.' },
   { key: 'persistent-session-list-badge', reason: 'Native leading decoration is idle-only; hover detail is hover-only.' },
@@ -108,7 +109,7 @@ function isTemporaryFullTransport(error: unknown, observed: boolean): boolean {
   // DSH Web folds carrier failures and unrelated failures into gateway/internal.
   // Match only its known per-endpoint HTTP unavailability, never raw errors,
   // HTTP authentication failures, protocol faults, or Host error text.
-  const endpoint = 'mattpocockControls/' + (observed ? 'readObservedSession' : 'readSession')
+  const endpoint = 'workflowsControls/' + (observed ? 'readObservedSession' : 'readSession')
   return error !== null && typeof error === 'object' && 'code' in error && error.code === 'gateway/internal' && 'message' in error
     && [502, 503, 504].some(status => error.message === `client api: ${endpoint} failed: transport failure for /api/${endpoint}: HTTP ${status}`)
 }
@@ -1116,7 +1117,7 @@ function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & Summa
   const [opening, setOpening] = useState<InputOpening | null>(null)
   const clearOpening = useCallback(() => setOpening(null), [])
   const [explicitFullKey, setExplicitFullKey] = useState<string | null>(null)
-  const [regionId] = useState(() => 'mattpocock-input-details-' + ++nextInputDisclosureId)
+  const [regionId] = useState(() => 'workflows-input-details-' + ++nextInputDisclosureId)
   const compactFocus = useRef<InputDisclosure | null>(null)
   const [recheck, setRecheck] = useState(0)
   const eligible = summary.sessionId === sessionId && observer.sessionId === sessionId && permitsSummaryDisplay(observation, sessionId, 'inputSummary')
@@ -1648,7 +1649,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
     view !== null && !view.policy.decisionOnly && inputWindows(view) !== null, view?.team?.role ?? null])
   const [localReading, setLocalReading] = useState<InputReadingPosition | null>(null)
   const { reading, setReading } = props.readingControl ?? { reading: localReading, setReading: setLocalReading }
-  const [regionPrefix] = useState(() => props.readingControl?.regionId ?? 'mattpocock-input-details-' + ++nextInputDisclosureId)
+  const [regionPrefix] = useState(() => props.readingControl?.regionId ?? 'workflows-input-details-' + ++nextInputDisclosureId)
   const records = view === null ? null : inputRecords(view)
   const decisionOnly = view?.policy.decisionOnly === true
   const pending = records?.summary.pendingUserDecisionCount
@@ -2502,7 +2503,7 @@ const CAPACITY_LABELS = { ticketWindowSize: '任务票参考上限（T）', runn
 const SOURCE_LABELS = { workspace: '工作区覆盖', global: '全局默认', 'safe-initial': '安全初始值' } satisfies Record<EffectivePolicy['sources'][PolicyField], string>
 const POLICY_FIELD_LABELS: Readonly<Record<PolicyField | 'extensionEnabled' | 'collaborationEnabled', string>> = {
   ...Object.fromEntries(TOOL_NAMES.map(name => [toolField(name), '模型工具 · ' + TOOL_LABELS[name][0]])) as Record<`tools.${ToolName}`, string>,
-  extensionEnabled: '协作管理总闸（全局）', collaborationEnabled: '实际生效的协作管理', 'workspace.enabled': '本工作区协作管理', 'workspace.decisionOnly': '协作管理模式', 'skills.enabled': '本工作区技能分发', 'binding.enabled': FEATURE_LABELS.binding, 'lifecycle.enabled': FEATURE_LABELS.lifecycle,
+  extensionEnabled: '协作管理总闸（全局）', collaborationEnabled: '实际生效的协作管理', 'workspace.enabled': '本工作区协作管理', 'workspace.decisionOnly': '协作管理模式', 'skills.enabled': '本工作区插件总开关', 'binding.enabled': FEATURE_LABELS.binding, 'lifecycle.enabled': FEATURE_LABELS.lifecycle,
   'windows.enabled': FEATURE_LABELS.windows, 'ticketProgress.enabled': FEATURE_LABELS.ticketProgress, 'pendingDecisions.enabled': FEATURE_LABELS.pendingDecisions, 'pendingDecisions.interactionMode': '裁决交互偏好',
   'windows.ticketWindowSize': CAPACITY_LABELS.ticketWindowSize, 'windows.runningSubagentLimit': CAPACITY_LABELS.runningSubagentLimit,
   'display.header': DISPLAY_LABELS.header, 'display.inputSummary': DISPLAY_LABELS.inputSummary, 'display.rightPanel': DISPLAY_LABELS.rightPanel,
@@ -2510,7 +2511,7 @@ const POLICY_FIELD_LABELS: Readonly<Record<PolicyField | 'extensionEnabled' | 'c
 }
 function policyFeatureText(value: EffectivePolicy['features'][typeof FEATURE_NAMES[number]]): string {
   const state = ({ configured: '已配置（仅意图）', disabled: '未启用', unsupported: '条件不满足' } satisfies Record<typeof value.status, string>)[value.status]
-  const reasons = { 'extension-disabled': '全局总闸已关闭', 'workspace-disabled': '本工作区协作管理已关闭', 'skills-disabled': 'Matt Pocock Skills 已停用', 'decision-only': '仅待你裁决模式', 'feature-disabled': '此功能已关闭', 'workspace-unverified': '工作区未核验', 'window-capacity-unset': '参考上限未配置' } satisfies Record<Exclude<typeof value.reason, null>, string>
+  const reasons = { 'extension-disabled': '全局总闸已关闭', 'workspace-disabled': '本工作区协作管理已关闭', 'skills-disabled': '插件已停用', 'decision-only': '仅待你裁决模式', 'feature-disabled': '此功能已关闭', 'workspace-unverified': '工作区未核验', 'window-capacity-unset': '参考上限未配置' } satisfies Record<Exclude<typeof value.reason, null>, string>
   return state + (value.reason === null ? '' : ' · ' + reasons[value.reason])
 }
 function policyImpactText(value: unknown, field?: string): string {
@@ -2556,7 +2557,7 @@ function ModelToolsSettings(props: { readonly preview: EffectivePolicy; readonly
     return h('label', { key: name, style: { ...settingsField, alignItems: 'baseline', justifyContent: 'space-between' } },
       h('span', { style: { flex: '1 1 220px', minWidth: 0 } },
         h('strong', { style: { fontWeight: 600 } }, label),
-        h('code', { style: { ...settingsCaption, marginLeft: '8px' } }, 'mattpocock_' + tool),
+        h('code', { style: { ...settingsCaption, marginLeft: '8px' } }, 'workflows_' + tool),
         h('span', { style: { ...settingsHint, display: 'block', margin: '2px 0 0' } }, description),
         name === 'record' && tools.record === 'decisions' && !preview.features.pendingDecisions.requested
           ? h('span', { style: { ...settingsCaption, color: settingsWarning } }, '新增裁决需在「功能与上限」中启用「待裁决事项」。') : null),
@@ -2800,7 +2801,12 @@ function RecommendationSettingsTarget(props: { readonly sessionId: string; reado
   if (observation.status !== 'ready' || props.sessionId !== observer.sessionId || observation.value.sessionId !== props.sessionId) return diagnostic('目标会话归属/授权状态未知，暂不可配置。')
   return h(OwnerDecisionPolicyPanel, { key, view: observation.value, observer, source: props.source })
 }
-export function SettingsPage(props: PluginConfigViewProps & RecommendationPolicyFace & { readonly remote: ControlsRemote; readonly refreshAll: () => void; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
+export interface WorkflowLocale {
+  resolveText(text: { zh: string; en: string }): string
+  getSnapshot(): { active: string }
+  subscribe(fn: () => void): () => void
+}
+export function SettingsPage(props: PluginConfigViewProps & { readonly workflowLocale?: WorkflowLocale | undefined } & RecommendationPolicyFace & { readonly remote: ControlsRemote; readonly refreshAll: () => void; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
   const [saved, setSaved] = useState<PolicySnapshot | null>(null)
   const [draft, setDraft] = useState<PolicyIntent | null>(null)
   const [workspaces, setWorkspaces] = useState<readonly WorkspaceChoice[]>([])
@@ -2826,10 +2832,11 @@ export function SettingsPage(props: PluginConfigViewProps & RecommendationPolicy
       .finally(() => { if (active) setReadingPolicy(false) })
     return () => { active = false }
   }, [props.remote, props.view, reload])
-  if (props.view === 'summary') return h('span', null, 'Skills、模型工具、协作管理与个人提醒。')
+  if (props.view === 'summary') return h('span', null, props.workflowLocale?.resolveText({ zh: '工作流、Skills、模型工具、协作与提醒。', en: 'Workflows, Skills, model tools, collaboration and alerts.' }) ?? '工作流、Skills、模型工具、协作与提醒。')
+  const workflowSettings = typeof props.remote.workflows === 'function' ? h(WorkflowSettingsPanel, { key: 'workflows', remote: props.remote, workspaces, locale: props.workflowLocale }) : null
   const pageStyle = { display: 'grid', gap: '12px', minWidth: 0, width: '100%', maxWidth: '1040px', margin: '0 auto', color: 'var(--dsw-alias-label-primary, CanvasText)', fontSize: '14px', lineHeight: 1.6, overflowWrap: 'anywhere' as const }
   const recommendationSettings = h(RecommendationSettings, { key: 'recommendation-settings', workspaces, unknown: navigation !== 'ready', observe: props.observe, recommendationPolicy: props.recommendationPolicy })
-  if (saved === null || draft === null) return h('section', { 'aria-label': '插件配置', style: pageStyle }, recommendationSettings,
+  if (saved === null || draft === null) return h('section', { 'aria-label': '插件配置', style: pageStyle }, workflowSettings, recommendationSettings,
     h('section', { 'aria-label': '工作区协作管理', style: settingsCard }, h('h3', null, '协作管理'), diagnostic(message ?? '读取已保存的协作配置…'), h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取协作配置')))
   const selected = workspaces.find(row => row.workspaceId === workspace)
   const sessionChoices = settingsSessionChoices(workspaces, workspace)
@@ -2884,17 +2891,17 @@ export function SettingsPage(props: PluginConfigViewProps & RecommendationPolicy
       h('label', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px 12px', alignItems: 'center', fontWeight: 600, minWidth: 0 } }, '配置编辑范围',
         h('select', { 'aria-label': '配置编辑范围', value: workspace ?? '', disabled: busy, style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => { setWorkspace(event.target.value || null); setInspection(null) } },
           ...workspaces.map(row => h('option', { key: row.workspaceId, value: row.workspaceId }, row.label + (row.verified ? '' : '（未核验）'))), h('option', { value: '' }, '全局默认'))),
-      h('span', { 'aria-label': '生效状态', role: 'status', style: { fontSize: '13px' } }, '保存后：', settingsState(!preview.skillsEnabled ? '停用 Matt Pocock' : !preview.collaborationEnabled ? '仅启用 Skills' : preview.decisionOnly ? '启用 Skills 和待你裁决' : '启用 Skills 和协作管理', preview.collaborationEnabled ? 'accent' : 'muted'))),
+      h('span', { 'aria-label': '生效状态', role: 'status', style: { fontSize: '13px' } }, '保存后：', settingsState(!preview.skillsEnabled ? '插件已停用' : !preview.collaborationEnabled ? '插件已启用，协作关闭' : preview.decisionOnly ? '已启用待你裁决' : '已启用完整协作', preview.collaborationEnabled ? 'accent' : 'muted'))),
     h('div', { style: { ...settingsGrid, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '0 32px', alignItems: 'center', margin: '6px 0' } },
-      gateField('skills.enabled', scopeWord + '技能分发', preview.skillsEnabled, preview.skillsEnabled ? '启用' : '禁用'),
+      gateField('skills.enabled', scopeWord + '插件总开关', preview.skillsEnabled, preview.skillsEnabled ? '启用' : '禁用'),
       h('div', { style: { minWidth: 0, padding: '8px 0' } },
         h(Checkbox, { label: '协作管理总闸（全局）', checked: draft.extensionEnabled, disabled: busy, onChange: (checked: boolean) => { setDraft({ ...draft, extensionEnabled: checked }); setMessage(null) } }),
-        h('p', { style: { ...settingsCaption, margin: '6px 0 0' } }, '影响所有工作区，不影响技能分发。')),
+        h('p', { style: { ...settingsCaption, margin: '6px 0 0' } }, '影响所有工作区，不影响插件总开关。只关闭 Skills，请在工作区绑定中选择关闭，不影响协作。')),
       gateField('workspace.enabled', scopeWord + '协作管理', preview.collaborationEnabled, preview.collaborationEnabled ? '已生效' : preview.workspaceEnabled ? '已启用，暂未生效' : '未生效', !preview.skillsEnabled || skillsReopening),
       gateField('workspace.decisionOnly', '协作管理模式', preview.decisionOnly, preview.decisionOnly ? '仅待你裁决' : '完整协作')),
     h('div', { style: { ...settingsHint, borderTop: settingsBorder, paddingTop: '10px', margin: 0 } },
       preview.decisionOnly ? '仅待你裁决：协作开启后，仅向主会话提供裁决工具。其他协作功能暂停，原配置保留。' : '完整协作可分别选择模型工具、功能与显示位置。如只需处理裁决，可切换为「仅待你裁决」。',
-      skillsReopening ? diagnostic('请先保存以重新开启 Skills；之后可单独开启协作管理。') : !preview.skillsEnabled ? diagnostic('停用 Skills 时协作不会生效。') : !verified ? diagnostic('工作区未核验；协作不会生效。') : !draft.extensionEnabled ? diagnostic('全局总闸已关闭。可先配置，开启总闸和工作区协作后才生效。') : null))
+      skillsReopening ? diagnostic('请先保存以重新开启插件；之后可单独开启协作管理。') : !preview.skillsEnabled ? diagnostic('插件已停用，Skills 和协作均不会生效。') : !verified ? diagnostic('工作区未核验；协作不会生效。') : !draft.extensionEnabled ? diagnostic('全局总闸已关闭。可先配置，开启总闸和工作区协作后才生效。') : null))
   const featureField = (name: typeof FEATURE_NAMES[number]): ReactElement => booleanField((name + '.enabled') as PolicyField, FEATURE_LABELS[name], policyFeatureText(preview.features[name]))
   const interactionField = 'pendingDecisions.interactionMode' as const
   const interactionMode = preview.pendingDecisions.interactionMode
@@ -2912,6 +2919,7 @@ export function SettingsPage(props: PluginConfigViewProps & RecommendationPolicy
     ? JSON.stringify(savedIntent.defaults) !== JSON.stringify(protectedDraft.defaults)
     : JSON.stringify(savedIntent.workspaceOverrides[id]) !== JSON.stringify(protectedDraft.workspaceOverrides[id])))
   return h('section', { 'aria-label': '插件配置', style: pageStyle },
+    workflowSettings,
     h('header', null, h('h2', { style: { margin: 0, fontSize: '22px', lineHeight: 1.4, fontWeight: 650 } }, '协作与提醒'),
       h('p', { style: { ...settingsHint, margin: '4px 0' } }, '切换范围保留草稿，保存会提交全部策略更改。下方独立设置分别保存。')),
     !scopeReady ? h('section', { 'aria-label': '工作区协作管理', style: settingsGroup },
@@ -3030,9 +3038,9 @@ export function sourceAction(toolName: string, request: Record<string, unknown> 
   if (commandAction !== null) return commandAction
   const action = request === null ? null : sourceTextField(request.action)
   if (action !== null) return action
-  if (toolName === 'mattpocock_assign') return 'assign'
-  if (toolName === 'mattpocock_delegate') return 'delegate'
-  return toolName.replace(/^mattpocock_/u, '') || 'instrument'
+  if (toolName === 'workflows_assign') return 'assign'
+  if (toolName === 'workflows_delegate') return 'delegate'
+  return toolName.replace(/^workflows_/u, '') || 'instrument'
 }
 export function sourceTarget(request: Record<string, unknown> | null): string {
   if (request === null) return ''
@@ -3165,7 +3173,7 @@ export function SourceCard(props: ToolCallViewProps & SummaryFace): ReactElement
   const disclosure = props.useDisclosure()
   const view = useMemo(() => sourceView(props), [props.phase, props.block, props.toolName])
   const annotate = observation.status === 'ready' && observation.value.policy.collaborationEnabled === true && observation.value.policy.display.timeline
-    && (!observation.value.policy.decisionOnly || props.toolName === 'mattpocock_decision')
+    && (!observation.value.policy.decisionOnly || props.toolName === 'workflows_decision')
   const canOpenDetails = annotate && observation.status === 'ready' && observation.value.policy.display.rightPanel
   const open = disclosure.expanded && view.expandable
   const body = useMemo(() => open ? sourceBody(props, props.openDetails, annotate, canOpenDetails) : null,
@@ -3195,8 +3203,8 @@ export async function apply(ctx: Context): Promise<void> {
   const recommendationPolicy = installRecommendationPolicy(ctx)
   // $mount creates the namespace. Requiring it on the bootstrap itself would
   // prevent apply from running; all consumers instead belong to this child scope.
-  await ctx.inject(['remote.mattpocockControls'], (ctx) => {
-    const remote = (ctx.remote as typeof ctx.remote & { readonly mattpocockControls: ControlsRemote }).mattpocockControls
+  await ctx.inject(['remote.workflowsControls'], (ctx) => {
+    const remote = (ctx.remote as typeof ctx.remote & { readonly workflowsControls: ControlsRemote }).workflowsControls
     const summaries = new SummaryScheduler((request, signal) => remote.readSummaries(request, signal))
     const observers = new SessionObserverCache((id, signal) => remote.readSession(id, signal), undefined, undefined, undefined, id => summaries.snapshot(id),
       typeof remote.readObservedSession === 'function' ? (request, signal) => remote.readObservedSession(request, signal) : undefined)
@@ -3221,10 +3229,11 @@ export async function apply(ctx: Context): Promise<void> {
     } })
     const definition: SidebarRightTabDefinition = { id: TAB_ID, kind: TAB_KIND, title: () => '协作', keepMounted: false }
     ctx.effect(() => ctx.sidebarRightTabs.register(definition), 'collaboration: tab type')
+    const workflowLocale: WorkflowLocale | undefined = ctx.get?.('locale', false)
     ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key: PACKAGE_NAME,
-      inject: () => ({ remote, refreshAll, observe, recommendationPolicy }) }, SettingsPage))
+      inject: () => ({ remote, refreshAll, observe, recommendationPolicy, workflowLocale }) }, SettingsPage))
     ctx.slots.inject('plugins.row.config', () => ctx.slots.register({ name: 'plugins.row.config', key: ROW_KEY,
-      inject: () => ({ remote, refreshAll, observe, recommendationPolicy }) }, SettingsPage))
+      inject: () => ({ remote, refreshAll, observe, recommendationPolicy, workflowLocale }) }, SettingsPage))
     ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({ name: 'conversation.session.header.utilities',
       id: TAB_ID + ':header', order: 100, inject: face }, HeaderEntry))
     ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({ name: 'conversation.session.header.utilities',

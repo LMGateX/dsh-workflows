@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const hostRoot = process.env.DSH_CONTROLS_HOST_ROOT
 const options = { skip: !hostRoot && 'set DSH_CONTROLS_HOST_ROOT for actual SDK locale metadata' }
 const repo = fileURLToPath(new URL('../', import.meta.url))
-const pluginName = '@lmgatex/dsh-mattpocock-skills'
+const pluginName = '@lmgatex/dsh-workflows'
 const parentURL = pathToFileURL(join(repo, 'package.json')).href
 let app, ctx, load
 
@@ -31,10 +31,10 @@ after(async () => { await ctx?.fiber.dispose() })
 test('actual SDK resolves package-root localized Skill and optional management metadata', options, () => {
   const meta = app.readPluginMeta(pluginName, parentURL)
   assert.equal(meta?.error, undefined)
-  assert.equal(meta?.title?.en, 'Matt Pocock Skills and Optional Collaboration Controls')
-  assert.equal(meta?.title?.zh, 'Matt Pocock 技能与可选协作管理')
-  assert.match(meta?.description?.en ?? '', /immutable Matt Pocock Skills/)
-  assert.match(meta?.description?.zh ?? '', /不可变.*技能/)
+  assert.equal(meta?.title?.en, 'DSH Workflows')
+  assert.equal(meta?.title?.zh, 'DSH Workflows 工作流')
+  assert.match(meta?.description?.en ?? '', /primary workflow/)
+  assert.match(meta?.description?.zh ?? '', /主工作流/)
 })
 
 test('actual disabled Loader rows retain localized metadata without evaluating provider modules', options, async () => {
@@ -68,8 +68,8 @@ test('actual disabled Loader rows retain localized metadata without evaluating p
     assert.equal(root.enabled, false)
     assert.equal(root.fiberPhase, null)
     assert.equal(root.meta?.error, undefined)
-    assert.equal(root.meta?.title?.zh, 'Matt Pocock 技能与可选协作管理')
-    assert.match(root.meta?.description?.zh ?? '', /原生 activation seam/)
+    assert.equal(root.meta?.title?.zh, 'DSH Workflows 工作流')
+    assert.match(root.meta?.description?.zh ?? '', /附加 Skills 包/)
     assert.equal(globalThis[Symbol.for(markerKey)], 0, 'provider entry was not evaluated')
     assert.equal(ctx.get('subagents'), undefined)
     assert.equal(ctx.get('skills'), undefined)

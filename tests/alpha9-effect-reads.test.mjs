@@ -120,11 +120,11 @@ async function warmMounted(t) {
   await admit()
   await admit()
   assert.deepEqual(await admit(), ['prepared-cache'], 'control: unchanged warm step is proved and reusable')
-  return { ...f, other, admit, remote: (method, args) => gateway.invoke({ namespace: 'mattpocockControls', method, args, peer: f.peer, signal: signal() }) }
+  return { ...f, other, admit, remote: (method, args) => gateway.invoke({ namespace: 'workflowsControls', method, args, peer: f.peer, signal: signal() }) }
 }
 
 test('a history query with no backfill work preserves the prepared owner cut', async t => {
-  const snapshots = session => session.ownEvents().filter(event => event.type === 'user/message' && event.data.source.kind === 'mattpocock-controls').length
+  const snapshots = session => session.ownEvents().filter(event => event.type === 'user/message' && event.data.source.kind === 'workflows-controls').length
   const f = await warmMounted(t)
   const seen = snapshots(f.root.session)
   const result = await f.remote('historyAction', { sessionId: f.root.id, request: { action: 'query', query: { kind: 'configuration' } } })

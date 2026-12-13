@@ -66,7 +66,7 @@ async function mountedSummary(t) {
   const f = await mountedFixture(t, { enabledNativeCounter: true })
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {}), ports = f.mounted.ports
-  const readRemote = async version => (await gateway.invoke({ namespace: 'mattpocockControls', method: 'readSummaries', args: { request: request('root', version) }, peer: f.peer, signal: signal() })).rows[0]
+  const readRemote = async version => (await gateway.invoke({ namespace: 'workflowsControls', method: 'readSummaries', args: { request: request('root', version) }, peer: f.peer, signal: signal() })).rows[0]
   return { ...f, ports, readRemote }
 }
 async function pendingMatter(f, ticketIds = []) {
@@ -334,7 +334,7 @@ test('aborting an opened workspace status wait releases the summary FIFO to an e
     await Promise.race([entered.promise, pending.then(() => assert.fail('the summary must enter workspace status'))])
     writer = f.runtime.savePolicy(operator, { ...policy(), extensionEnabled: false }, 1, signal()).then(value => { saved = value })
     await settle() // enqueue the revocation before invoking the next authenticated read
-    subsequent = gateway.invoke({ namespace: 'mattpocockControls', method: 'readSummaries', args: { request: request('root') }, peer: f.peer, signal: signal() }).then(value => { later = value.rows[0] })
+    subsequent = gateway.invoke({ namespace: 'workflowsControls', method: 'readSummaries', args: { request: request('root') }, peer: f.peer, signal: signal() }).then(value => { later = value.rows[0] })
     await settle()
     assert.equal(calls, 1, 'later reads cannot enter the workspace source while the head holds the FIFO')
     assert.equal(saved, undefined, 'revocation does not pass the live read')
@@ -391,7 +391,7 @@ test('mounted Remote reads only authorized supervision owner and audit state, ne
   } })
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {})
-  const read = sessionId => gateway.dispatchRpc('mattpocockControls/readSupervision', { args: { sessionId } }, signal(), f.peer)
+  const read = sessionId => gateway.dispatchRpc('workflowsControls/readSupervision', { args: { sessionId } }, signal(), f.peer)
   const ports = f.mounted.ports, visits = []
   const open = ports.openUnitStorage.bind(ports)
   ports.openUnitStorage = async (...args) => { visits.push(args[0]); return open(...args) }
@@ -433,7 +433,7 @@ test('32 cold owner summary rows recheck current sources with bounded identity f
   const gateway = new TypertGatewayService(f.ctx, {}), beforeLogs = f.sessionReads.length
   const read = async sessions => {
     stats = new Map(); records = 0
-    const response = await gateway.dispatchRpc('mattpocockControls/readSummaries', { args: { request: { sessions } } }, signal(), f.peer)
+    const response = await gateway.dispatchRpc('workflowsControls/readSummaries', { args: { request: { sessions } } }, signal(), f.peer)
     assert.equal(response.ok, true)
     assert.equal(f.sessionReads.length, beforeLogs, 'cold owner does not require a session log')
     return response.value.rows
@@ -460,7 +460,7 @@ test('operator Remote summaries are silent while collaboration is OFF and recove
   await f.saveEnabledFixturePolicy(enabled)
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {})
-  const invoke = (method, args) => gateway.invoke({ namespace: 'mattpocockControls', method, args, peer: f.peer, signal: signal() })
+  const invoke = (method, args) => gateway.invoke({ namespace: 'workflowsControls', method, args, peer: f.peer, signal: signal() })
   const remoteRead = async version => (await invoke('readSummaries', { request: request('root', version) })).rows[0]
   const who = caller('root')
   await f.runtime.applyInstrument(who, 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Task', axes: [] } }, signal())

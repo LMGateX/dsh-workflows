@@ -1,3 +1,5 @@
+import { type WorkflowHandler, type WorkflowHost } from './workflows/host.js';
+import type { WorkflowRequest, WorkflowView } from './workflows/types.js';
 import type { Context } from '@deepseek-ai/cordis';
 import type { ConsumptionTiming } from './controls/consumption.js';
 import type { AuthorizedGitRunner } from './controls/git-worktrees.js';
@@ -21,8 +23,8 @@ import type { OwnerDecisionPolicySaveRequest, OwnerDecisionPolicySnapshot, Owner
 import type { HostCaller, HostJson, PolicyGrants, ResourceAction, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js';
 declare module '@deepseek-ai/dsh-llm' {
     interface MessageSourceMap {
-        'mattpocock-controls-notification': {
-            readonly kind: 'mattpocock-controls-notification';
+        'workflows-controls-notification': {
+            readonly kind: 'workflows-controls-notification';
             readonly form: 'notice';
             readonly summary: string;
             readonly notificationId: string;
@@ -31,16 +33,16 @@ declare module '@deepseek-ai/dsh-llm' {
             readonly businessRevision: number;
             readonly authorPrincipalId: string;
         };
-        'mattpocock-controls': {
-            readonly kind: 'mattpocock-controls';
+        'workflows-controls': {
+            readonly kind: 'workflows-controls';
             readonly form: 'snapshot';
             readonly sections: readonly {
                 readonly name: string;
                 readonly text: string;
             }[];
         };
-        'mattpocock-controls-supervision': {
-            readonly kind: 'mattpocock-controls-supervision';
+        'workflows-controls-supervision': {
+            readonly kind: 'workflows-controls-supervision';
             readonly form: 'notice';
             readonly summary: string;
             readonly episodeId: string;
@@ -368,6 +370,7 @@ export interface HostPorts {
     authorizeCaller(caller: HostCaller, sessionId?: string, signal?: AbortSignal): Promise<void>;
 }
 export interface HostOptions {
+    readonly onWorkflows?: WorkflowHandler;
     createRuntime(ports: HostPorts): Promise<RuntimeFacade>;
     /** Opt in to the binding-first delegate creation tool; omitted means disabled. */
     readonly delegate?: boolean;
@@ -375,6 +378,7 @@ export interface HostOptions {
     readonly onPolicyChanged?: () => void;
 }
 export interface HostMount {
+    readonly workflows: WorkflowHost;
     /** Workspace Skill delivery follows the trusted session scope, not the current checkout. */
     readonly skillsEnabledForScope: (scope: object | undefined, signal?: AbortSignal) => Promise<boolean>;
     readonly service: MattPocockControlsService;
@@ -411,12 +415,14 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     private readonly sessionRepresentation;
     private readonly observationTokens;
     constructor(ctx: Context, runtime: RuntimeFacade, ports: HostPorts, grants: VersionedStorage<PolicyGrants>, supervision: VersionedStorage<SupervisionConfigSnapshot>, lifecycle: {
+        readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>;
         readonly signal: AbortSignal;
         track<T>(work: () => Promise<T>): Promise<T>;
         readonly onPolicyChanged?: () => void;
         readonly onSupervisionChanged?: (snapshot: SupervisionConfigSnapshot) => void;
     });
     private run;
+    workflows(request: WorkflowRequest): Promise<WorkflowView>;
     readPolicy(): Promise<PolicySnapshot>;
     readSupervisionConfig(): Promise<SupervisionConfigSnapshot>;
     saveSupervisionConfig(intent: unknown, expectedRevision: unknown): Promise<SupervisionConfigSnapshot>;

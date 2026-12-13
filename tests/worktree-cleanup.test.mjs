@@ -16,14 +16,14 @@ const test = childRoot ? () => {} : nodeTest
 const sourceRoot = new URL('../src/controls/', import.meta.url).href
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.startsWith(sourceRoot) && specifier.endsWith('.js') && specifier.startsWith('.')) {
+    if (context.parentURL?.startsWith(new URL('../', sourceRoot).href) && specifier.endsWith('.js') && specifier.startsWith('.')) {
       const candidate = new URL(specifier.slice(0, -3) + '.ts', context.parentURL)
       if (existsSync(candidate)) return { url: candidate.href, shortCircuit: true }
     }
     return nextResolve(specifier, context)
   },
   load(url, context, nextLoad) {
-    if (url.startsWith(sourceRoot) && url.endsWith('.ts')) {
+    if (url.startsWith(new URL('../', sourceRoot).href) && url.endsWith('.ts')) {
       const source = ts.transpileModule(readFileSync(fileURLToPath(url), 'utf8'), {
         compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, verbatimModuleSyntax: true }, fileName: fileURLToPath(url),
       }).outputText

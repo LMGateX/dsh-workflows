@@ -98,7 +98,7 @@ test('structured results survive Remote decode and render answer, source and sco
   await host.runtime.savePolicy(operator, policy(undefined, { display: { inputSummary: true } }), 0, signal())
   await host.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
     action: 'put-workflow', value: { title: 'Scoped runtime', axes: [] } }, signal())
-  const written = await host.execute('mattpocock_record', { request: { action: 'apply', command: {
+  const written = await host.execute('workflows_record', { request: { action: 'apply', command: {
     operationId: 'structured-answer', expectedRevision: 1, workflowId: 'flow', decisionId: 'D', action: 'put-decision',
     references: ['native:message-42'], value: { question: 'Choose runtime input', status: 'partial reply', pending: true,
       awaitingImplementation: true, addressee: { kind: 'user' }, result: structured } } } })

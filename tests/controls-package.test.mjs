@@ -110,7 +110,7 @@ test('development pack has exact closed inventory and a dependency-free controls
     assert.equal(typeof controls.parseHostJson, 'function')
     assert.equal(typeof controls.parseRuntimeDocument, 'function')
     const output = execFileSync(process.execPath, ['--input-type=module', '-e',
-      'import { WorkspaceControls, MemoryControlsStorage, SessionInstruments, SessionWindows, createResourceModule, InstrumentConsumption } from "@lmgatex/dsh-mattpocock-skills/controls"; console.log(typeof WorkspaceControls, typeof MemoryControlsStorage, typeof SessionInstruments, typeof SessionWindows, typeof createResourceModule, typeof InstrumentConsumption)'],
+      'import { WorkspaceControls, MemoryControlsStorage, SessionInstruments, SessionWindows, createResourceModule, InstrumentConsumption } from "@lmgatex/dsh-workflows/controls"; console.log(typeof WorkspaceControls, typeof MemoryControlsStorage, typeof SessionInstruments, typeof SessionWindows, typeof createResourceModule, typeof InstrumentConsumption)'],
       { cwd: packed, encoding: 'utf8' })
     assert.equal(output.trim(), 'function function function function function function')
   } finally {

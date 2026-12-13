@@ -51,17 +51,17 @@ function validMembers() {
   ]
 }
 
-test('0.24.0-alpha.22 package policy admits exactly two metadata locale files and exports', () => {
-  const candidate = { ...packageJson, version: '0.24.0-alpha.22' }
-  assert.equal(validatePackagePolicy(candidate).version, '0.24.0-alpha.22')
+test('0.1.0 package policy admits exactly two metadata locale files and exports', () => {
+  const candidate = { ...packageJson, version: '0.1.0' }
+  assert.equal(validatePackagePolicy(candidate).version, '0.1.0')
   assert.deepEqual(PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('locale/')), ['locale/en.json', 'locale/zh.json'])
 })
 
 test('package policy accepts the current private source-only manifest', () => {
   const result = validatePackagePolicy(packageJson)
   assert.deepEqual(result, {
-    name: '@lmgatex/dsh-mattpocock-skills',
-    version: '0.24.0-alpha.22',
+    name: '@lmgatex/dsh-workflows',
+    version: '0.1.0',
     private: true,
     files: PACKAGE_FILES_ALLOWLIST.length,
     peerDependencies: Object.keys(EXPECTED_PEERS).sort(),
@@ -75,8 +75,12 @@ test('package policy rejects release, lifecycle, publication, client graph, and 
     [{ ...packageJson, version: '1.0.0' }, new RegExp(String(packageJson.version).replaceAll('.', '\\.'))],
     [{ ...packageJson, private: false }, /private/],
     [{ ...packageJson, scripts: { prepare: 'tsc' } }, /scripts/],
+    [{ ...packageJson, scripts: { ...packageJson.scripts, postinstall: 'tsc' } }, /scripts/],
     [{ ...packageJson, publishConfig: { access: 'public' } }, /publishConfig/],
     [{ ...packageJson, dependencies: {} }, /dependencies/],
+    [{ ...packageJson, dependencies: { yaml: '^2.9.0' } }, /dependencies/],
+    [{ ...packageJson, dependencies: { ...packageJson.dependencies, extra: '1.0.0' } }, /dependencies/],
+    [{ ...packageJson, exports: { ...packageJson.exports, './icon': './docs/preview.svg' } }, /exports/],
     [{ ...packageJson, dsh: { ...packageJson.dsh, client: './client.js' } }, /client/],
     [{ ...packageJson, files: [...packageJson.files, 'scripts/'] }, /allowlist/],
     [{ ...packageJson, files: [...packageJson.files, 'docs/'] }, /allowlist/],
@@ -84,7 +88,7 @@ test('package policy rejects release, lifecycle, publication, client graph, and 
     [{ ...packageJson, files: [...packageJson.files.filter(path => !path.startsWith('locale/')), 'locale/**/*.json'] }, /allowlist/],
     [{ ...packageJson, exports: { ...packageJson.exports, './locale/fr.json': './locale/en.json' } }, /exports/],
     [{ ...packageJson, exports: { ...packageJson.exports, './compatibility': './lib/compatibility/managed-sdk.js' } }, /exports/],
-    [{ ...packageJson, bin: { 'dsh-mattpocock-skills-cwd': './lib/compatibility/cli.js' } }, /bin/],
+    [{ ...packageJson, bin: { 'dsh-workflows-cwd': './lib/compatibility/cli.js' } }, /bin/],
     [{ ...packageJson, exports: { ...packageJson.exports, './locale/en.json': { default: './locale/en.json' } } }, /exports/],
     [{ ...packageJson, exports: { ...packageJson.exports, './host': { types: './src/host.ts', default: './lib/host.js' } } }, /exports/],
     [{ ...packageJson, dsh: { ...packageJson.dsh, client: { ...EXPECTED_CLIENT, platform: 'desktop' } } }, /client/],
@@ -106,26 +110,29 @@ test('locale metadata verification rejects unknown structure and changed public 
     { ...value, controls: {} },
     { meta: { ...value.meta, title: 'Official DSH Native Subagent' } },
     { meta: { ...value.meta, description: '' } },
+    { meta: { ...value.meta, detail: 'docs/DETAIL.zh.md' } },
     { meta: { ...value.meta, icon: 'other.svg' } },
   ]) assert.throws(() => validatePackageLocale('locale/en.json', candidate), /locale|metadata/i)
 })
 
-test('exact package inventory contains 98 fixed files, 85 vendor files and 78 JS/DTS outputs', async () => {
-  assert.equal(FIXED_PACKED_FILES.length, 98)
-  assert.equal(EXPECTED_PACKED_FILES, 183)
-  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 78)
+test('exact package inventory contains 118 fixed files, 85 vendor files and 94 JS/DTS outputs', async () => {
+  assert.equal(FIXED_PACKED_FILES.length, 118)
+  assert.equal(EXPECTED_PACKED_FILES, 203)
+  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 94)
   const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
   assert.equal(inventory.fileCount, 85)
   const members = await expectedTarMembers(root, inventory)
-  assert.equal(members.size, 183)
-  for (const path of ['locale/en.json', 'locale/zh.json']) assert.equal(members.get('package/' + path)?.type, 'file')
+  assert.equal(members.size, 203)
+  for (const path of ['locale/en.json', 'locale/zh.json', 'assets/icon.svg', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg']) {
+    assert.equal(members.get('package/' + path)?.type, 'file')
+  }
   for (const retired of ['compatibility/initial-cwd.recipe.json', 'locale/worktree-bridge/en.json', 'bin']) assert.equal(members.get('package/' + retired), undefined)
 })
 
 test('packaged notification audio and CC0 provenance are exact non-exported members', async () => {
   const files = ['CC0-1.0.txt', 'SOURCE.json', 'bubble.mp3', 'modal.mp3', 'popup.mp3', 'toast.mp3'].map(name => 'assets/notification-sounds/' + name)
   for (const inventory of [packageJson.files, PACKAGE_FILES_ALLOWLIST, FIXED_PACKED_FILES]) {
-    assert.deepEqual(inventory.filter(path => path.startsWith('assets/')).sort(), files)
+    assert.deepEqual(inventory.filter(path => path.startsWith('assets/')).sort(), ['assets/icon.svg', ...files])
   }
   const provenance = JSON.parse(await readFile(resolve(root, 'assets/notification-sounds/SOURCE.json'), 'utf8'))
   assert.equal(provenance.sounds.length, 4)
@@ -265,7 +272,7 @@ test('packed-byte comparison accepts only exact source or its one removed manife
     Buffer.from(JSON.stringify(Object.fromEntries(Object.entries(packageJson).reverse()), null, 2) + '\n'),
     Buffer.from(JSON.stringify(packageJson)),
     Buffer.from(JSON.stringify(withoutManager, null, 2) + '\n'),
-    Buffer.from(source.toString().replace('Matt Pocock', 'Matt P0cock')),
+    Buffer.from(source.toString().replace('dsh-workflows', 'dsh-workfl0ws')),
   ]
   assert.equal(typeof packageManager, 'string')
   for (const bytes of changedForms) assert.equal(matchesPackedFileBytes('package.json', source, bytes), false)

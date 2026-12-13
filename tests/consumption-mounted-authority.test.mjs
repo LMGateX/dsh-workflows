@@ -43,14 +43,14 @@ async function ready(t, { nativeRegistration = false, scopedWorkspaceService = f
   })
   const first = await step(1)
   assert.equal(first.messages[0], peer)
-  assert.equal(first.messages[1]?.source.kind, 'mattpocock-controls')
+  assert.equal(first.messages[1]?.source.kind, 'workflows-controls')
   await new Promise(setImmediate)
   return { ...fixture, first, peer, step, runtimePorts, checkWorkspaceWith(fn) { checkWorkspace = fn } }
 }
 
 test('a real scoped WorkspaceRegistry service does not make a verified owner appear replaced', async t => {
   const f = await ready(t, { scopedWorkspaceService: true })
-  assert.equal(f.first.messages[1]?.source.kind, 'mattpocock-controls')
+  assert.equal(f.first.messages[1]?.source.kind, 'workflows-controls')
   f.root.session.append('user/message', f.first.messages[1], { surfaceOp: 'append' })
   assert.deepEqual((await f.step(2)).messages, [f.peer])
 })
@@ -82,7 +82,7 @@ for (const loss of ['workspace policy', 'Session identity', 'workspace identity'
     const prepare = f.runtime.preStep.bind(f.runtime)
     f.runtime.preStep = async (...args) => {
       const result = await prepare(...args)
-      assert.equal(result[0]?.source.kind, 'mattpocock-controls', 'otherwise no candidate would exercise the post-check')
+      assert.equal(result[0]?.source.kind, 'workflows-controls', 'otherwise no candidate would exercise the post-check')
       f.checkWorkspaceWith(async () => {
         f.checkWorkspaceWith(async () => 'ok') // Only the original publication check is held.
         entered.resolve()
@@ -149,7 +149,7 @@ test('native iteration drops a prepared owner snapshot after the verified worksp
   t.after(f.ctx.on('agent/pre-step', async (_payload, next) => {
     const decision = await next()
     const before = decision.messages
-    assert.equal(before[1]?.source.kind, 'mattpocock-controls')
+    assert.equal(before[1]?.source.kind, 'workflows-controls')
     f.ctx.workspaceRegistry.get = () => undefined
     assert.deepEqual([...before].map(message => message.source.kind), ['user'], 'the native iterator must reject the withdrawn proof')
     return decision
@@ -164,8 +164,8 @@ for (const lost of ['the native registration', 'the exact registered Session', '
     t.after(f.ctx.on('agent/pre-step', async (_payload, next) => {
       const decision = await next()
       const before = decision.messages
-      assert.equal(before[1]?.source.kind, 'mattpocock-controls')
-      if (lost === 'the mounted controls source') await f.ctx.storageDomain.get('mattpocock_controls').close()
+      assert.equal(before[1]?.source.kind, 'workflows-controls')
+      if (lost === 'the mounted controls source') await f.ctx.storageDomain.get('workflows_controls').close()
       else {
         const get = f.ctx.sessions.get.bind(f.ctx.sessions)
         const nextSession = lost === 'the native registration' ? undefined : createTestSession(f.root.id, [], f.root.session.header)

@@ -19,7 +19,7 @@ const client = registration.factory(name => {
 async function activation(t, readSession, plugin = client, readSummaries) {
   const entries = [], cleanups = []
   const remote = { readPolicy: async () => ({ ok: true, value: { revision: 1, extensionEnabled: false, defaults: {}, workspaceOverrides: {} } }), readSession, readSummaries }
-  const ctx = { remote: { $mount: async () => {}, mattpocockControls: remote },
+  const ctx = { remote: { $mount: async () => {}, workflowsControls: remote },
     inject: (_dependencies, callback) => callback(ctx),
     effect: callback => { const cleanup = callback(); cleanups.push(cleanup); return cleanup },
     slots: { inject: (_name, callback) => callback(), register: (options, component) => { entries.push({ options, component }); return () => {} } },

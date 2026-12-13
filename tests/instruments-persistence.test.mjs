@@ -85,7 +85,7 @@ test('actual pre-publication failure does not publish business records and locks
   await state.apply('put-workflow', { value: definition })
   await state.apply('put-workflow', { value: definition }, 'B', 'B')
   const a = await state.read(), b = await state.read('B', 'B')
-  const bytes = await readFile(join(f.root, 'mattpocock_instruments.json'))
+  const bytes = await readFile(join(f.root, 'workflows_instruments.json'))
   const count = state.events.length
   const saved = join(f.temporary, 'saved')
   await rename(f.root, saved)
@@ -98,7 +98,7 @@ test('actual pre-publication failure does not publish business records and locks
     const freshWrapper = new SessionInstruments(state.controls, createDomainInstrumentStorage(state.table), state.authority)
     await assert.rejects(freshWrapper.read('A', 'A'), error => error.code === 'storage-uncertain')
   } finally { await unlink(f.root); await rename(saved, f.root) }
-  assert(bytes.equals(await readFile(join(f.root, 'mattpocock_instruments.json'))))
+  assert(bytes.equals(await readFile(join(f.root, 'workflows_instruments.json'))))
   state = await f.reopen()
   assert.deepEqual(await state.read(), a)
   assert.deepEqual(await state.read('B', 'B'), b)

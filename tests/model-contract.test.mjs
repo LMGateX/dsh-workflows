@@ -6,9 +6,9 @@ import { caller, mountedFixture, operator, policy, sdk, signal } from './fixture
 // Model-facing contract: publish usable request shapes and safe rejections. An omitted
 // optional field and explicit null are equivalent only where the request contract says so.
 
-const FIXED_TOOLS = ['mattpocock_controls', 'mattpocock_record', 'mattpocock_window',
-  'mattpocock_resource', 'mattpocock_assign', 'mattpocock_history', 'mattpocock_worktree']
-const OPT_IN_TOOLS = ['mattpocock_delegate']
+const FIXED_TOOLS = ['workflows_controls', 'workflows_record', 'workflows_window',
+  'workflows_resource', 'workflows_assign', 'workflows_history', 'workflows_worktree']
+const OPT_IN_TOOLS = ['workflows_delegate']
 
 async function readyMounted(t, options) {
   const f = await mountedFixture(t, options)
@@ -26,16 +26,16 @@ async function modelSchemas(f) {
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
   return (await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })).tools
 }
-const collaborationNames = schemas => schemas.map(row => row.name).filter(name => name.startsWith('mattpocock_')).sort()
+const collaborationNames = schemas => schemas.map(row => row.name).filter(name => name.startsWith('workflows_')).sort()
 
 test('only active collaboration advertises the seven fixed tools; delegate and audit remain conditional', async t => {
   const f = await mountedFixture(t)
   for (const name of FIXED_TOOLS) assert.ok(f.ctx.tools.get(name), name + ' must be registered')
   assert.equal(FIXED_TOOLS.length, 7)
   for (const name of OPT_IN_TOOLS) assert.equal(f.ctx.tools.get(name), undefined, name + ' is opt-in and must stay unregistered by default')
-  assert.equal(f.ctx.tools.get('mattpocock_execute'), undefined, 'execute is retired and must not be a model tool')
-  assert.equal(f.ctx.tools.get('mattpocock_audit'), undefined, 'audit is conditional and stays off by default')
-  assert.equal(f.ctx.tools.get('mattpocock_execute', f.root), undefined)
+  assert.equal(f.ctx.tools.get('workflows_execute'), undefined, 'execute is retired and must not be a model tool')
+  assert.equal(f.ctx.tools.get('workflows_audit'), undefined, 'audit is conditional and stays off by default')
+  assert.equal(f.ctx.tools.get('workflows_execute', f.root), undefined)
   assert.deepEqual(collaborationNames(await modelSchemas(f)), [], 'registry definitions are not model exposure while collaboration is OFF')
   await f.saveEnabledFixturePolicy(policy())
   assert.deepEqual(collaborationNames(await modelSchemas(f)), [...FIXED_TOOLS].sort())
@@ -55,10 +55,10 @@ test('delegate config is opt-in and defaults off', async () => {
 
 test('delegate documents explicit binding refusal and ordinary native dispatch', async t => {
   const f = await mountedFixture(t, { delegate: true })
-  const description = f.ctx.tools.get('mattpocock_delegate').description
+  const description = f.ctx.tools.get('workflows_delegate').description
   assert.match(description, /Opt-in creation/)
   assert.match(description, /explicit worktree argument is unsupported/)
-  assert.match(description, /native subagent\/subagent_fork and mattpocock_assign/)
+  assert.match(description, /native subagent\/subagent_fork and workflows_assign/)
   assert.match(description, /enter_worktree/)
   assert.match(description, /operationId/)
   assert.match(description, /ticketIds/)
@@ -66,7 +66,7 @@ test('delegate documents explicit binding refusal and ordinary native dispatch',
   assert.match(description, /not a completed binding or assignment/, 'native acceptance is not binding or assignment completion')
   assert.match(description, /use that existing child/, 'an accepted or uncertain creation reuses its existing child')
   assert.match(description, /never create it again/, 'metadata failure is never a reason for a second creation')
-  assert.match(description, /grant it explicitly to the same child with mattpocock_assign/, 'a missing or failed grant is completed explicitly, not reparsed as creation')
+  assert.match(description, /grant it explicitly to the same child with workflows_assign/, 'a missing or failed grant is completed explicitly, not reparsed as creation')
   assert.doesNotMatch(description, /child starts there/, 'the absolute directory claim is removed')
   assert.doesNotMatch(description, /Preferred flow/)
   assert.doesNotMatch(description, /let the lane create its own tree/)
@@ -74,11 +74,11 @@ test('delegate documents explicit binding refusal and ordinary native dispatch',
 
 test('the runtime snapshot reports trusted delegate registration instead of inferring it from cwd capability', async t => {
   const withoutDelegate = await readyMounted(t)
-  assert.equal(withoutDelegate.ctx.tools.get('mattpocock_delegate'), undefined)
+  assert.equal(withoutDelegate.ctx.tools.get('workflows_delegate'), undefined)
   const defaultSnapshot = await withoutDelegate.runtime.readSession(caller('root'), 'root', signal())
   assert.equal(defaultSnapshot.delegateRegistered, false)
   const opted = await readyMounted(t, { delegate: true })
-  assert.ok(opted.ctx.tools.get('mattpocock_delegate'))
+  assert.ok(opted.ctx.tools.get('workflows_delegate'))
   const optedSnapshot = await opted.runtime.readSession(caller('root'), 'root', signal())
   assert.equal(optedSnapshot.delegateRegistered, true, 'registration comes from the trusted Host option')
   assert.ok(optedSnapshot.capabilities.some(row => row.key === 'nativeInitialChildCwd'),
@@ -87,11 +87,11 @@ test('the runtime snapshot reports trusted delegate registration instead of infe
 
 test('recommendation guidance and schema stay fixed across active and withdrawn owner policy', async t => {
   const f = await readyMounted(t)
-  const surface = async () => (await modelSchemas(f)).find(row => row.name === 'mattpocock_record')
+  const surface = async () => (await modelSchemas(f)).find(row => row.name === 'workflows_record')
   const baseline = await surface()
   assert.ok(baseline, 'an enabled workspace advertises the record schema')
   const before = JSON.stringify(baseline)
-  const description = f.ctx.tools.get('mattpocock_record').description
+  const description = f.ctx.tools.get('workflows_record').description
   assert.match(description, /capabilities.decisionRecommendationAdoption=true and current active owner authorization/)
   assert.match(description, /recommendation exactly equal to a unique options.key/)
   assert.match(description, /If support is missing, unknown or not eligible, use the ordinary user-question flow/)
@@ -105,7 +105,7 @@ test('recommendation guidance and schema stay fixed across active and withdrawn 
   const disabled = await f.runtime.saveOwnerDecisionPolicy(operator, 'root', { operationId: 'disable', expectedRevision: 1, expectedScope: initial.instance, action: 'disable' }, signal())
   assert.equal(disabled.snapshot.effective.status, 'disabled')
   assert.equal(JSON.stringify(await surface()), before)
-  assert.equal(f.ctx.tools.get('mattpocock_record').description, description)
+  assert.equal(f.ctx.tools.get('workflows_record').description, description)
 })
 
 test('an assignment grant accepts an omitted workflowId and omitted ticketIds', async t => {
@@ -118,23 +118,23 @@ test('an assignment grant accepts an omitted workflowId and omitted ticketIds', 
 
 test('model-facing rejections name the accepted values', async t => {
   const f = await readyMounted(t, { delegate: true })
-  const provider = await f.execute('mattpocock_delegate', { request: { description: 'x', prompt: 'y', provider: 'bogus' } })
+  const provider = await f.execute('workflows_delegate', { request: { description: 'x', prompt: 'y', provider: 'bogus' } })
   assert.equal(provider.isError, true)
   assert.match(text(provider), /accepted provider values: spawn, fork/)
-  const worktree = await f.execute('mattpocock_worktree', { request: { action: 'bogus' } })
+  const worktree = await f.execute('workflows_worktree', { request: { action: 'bogus' } })
   assert.equal(worktree.isError, true)
   const worktreeMessage = worktree.error?.message ?? ''
   assert.match(worktreeMessage, /worktree action required at request\.action/u)
   assert.doesNotMatch(worktreeMessage, /bogus/u)
   assert.match(worktreeMessage, /expected one of .*"action":"update-observation","command"/)
-  const history = await f.execute('mattpocock_history', { request: { action: 'bogus' } })
+  const history = await f.execute('workflows_history', { request: { action: 'bogus' } })
   assert.equal(history.isError, true)
   assert.match(text(history), /accepted actions: query, detail, set-context, purge/)
 })
 
 test('a nested worktree action names the expected shape without echoing the input', async t => {
   const f = await readyMounted(t)
-  const result = await f.execute('mattpocock_worktree', {
+  const result = await f.execute('workflows_worktree', {
     request: { 'update-observation': { action: 'update-observation', command: {} }, 'fixture-private-key': true },
   })
   assert.equal(result.isError, true)
@@ -151,12 +151,12 @@ test('model tool descriptions publish the top-level action requests they accept'
     assert.doesNotMatch(description(name), /\b(?:read|save|apply)=\{/u,
       name + ' must not describe a nested request-key envelope')
   }
-  assert.match(description('mattpocock_controls'), /\{action:"read"/u)
-  assert.match(description('mattpocock_controls'), /\{action:"save"/u)
-  assert.match(description('mattpocock_record'), /\{action:"read"/u)
-  assert.match(description('mattpocock_record'), /\{action:"detail"/u)
-  assert.match(description('mattpocock_record'), /\{action:"apply"/u)
-  assert.match(description('mattpocock_history'), /\{action:"query"/u)
-  assert.match(description('mattpocock_history'), /\{action:"detail"/u)
-  assert.match(description('mattpocock_history'), /\{action:"purge-source"/u)
+  assert.match(description('workflows_controls'), /\{action:"read"/u)
+  assert.match(description('workflows_controls'), /\{action:"save"/u)
+  assert.match(description('workflows_record'), /\{action:"read"/u)
+  assert.match(description('workflows_record'), /\{action:"detail"/u)
+  assert.match(description('workflows_record'), /\{action:"apply"/u)
+  assert.match(description('workflows_history'), /\{action:"query"/u)
+  assert.match(description('workflows_history'), /\{action:"detail"/u)
+  assert.match(description('workflows_history'), /\{action:"purge-source"/u)
 })

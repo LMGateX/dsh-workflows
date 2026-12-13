@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { caller, mountedFixture, policy, signal, ticket, workflow } from './fixtures/runtime-host.mjs'
 
-const record = 'mattpocock_record'
+const record = 'workflows_record'
 const invoke = (f, request, agent) => f.execute(record, { request }, agent)
 const value = result => { assert.notEqual(result.isError, true, result.error?.message); return result.value }
 const put = async (f, action, expectedRevision, fields) => value(await invoke(f, { action: 'apply', command: { action, expectedRevision, operationId: 'seed-' + expectedRevision, ...fields } }))
@@ -103,10 +103,10 @@ test('standalone worktree rejects its malformed cursor before projecting the reg
   await f.saveEnabledFixturePolicy(policy())
   const reads = observeReads(f.mounted.ports)
   const request = { action: 'read', query: { kind: 'binding', cursor: 'not-a-cursor' } }
-  const denied = await f.execute('mattpocock_worktree', { request }, f.child)
+  const denied = await f.execute('workflows_worktree', { request }, f.child)
   assert.equal(denied.isError, true)
   assert.match(denied.error.message, /Access denied/u)
-  const invalid = await f.execute('mattpocock_worktree', { request })
+  const invalid = await f.execute('workflows_worktree', { request })
   assert.equal(invalid.isError, true)
   assert.match(invalid.error.message, /Page cursor is invalid/u)
   assert.deepEqual(reads, [])
@@ -128,7 +128,7 @@ test('mounted standalone worktree reads only needed registries in one authorized
     return store
   }
   for (const [kind, expected] of [['binding', ['bindings']], ['observation', ['bindings', 'observations']]]) {
-    const page = value(await f.execute('mattpocock_worktree', { request: { action: 'read', query: { kind } } }))
+    const page = value(await f.execute('workflows_worktree', { request: { action: 'read', query: { kind } } }))
     assert.equal(page.coverage, 'current')
     assert.equal(page.query.kind, kind)
     assert.deepEqual(reads, expected)
@@ -138,7 +138,7 @@ test('mounted standalone worktree reads only needed registries in one authorized
   const project = f.runtime.readModelCurrent.bind(f.runtime)
   let cuts = 0
   f.runtime.readModelCurrent = (...args) => { cuts++; return project(...args) }
-  const overview = value(await f.execute('mattpocock_worktree', { request: { action: 'read' } }))
+  const overview = value(await f.execute('workflows_worktree', { request: { action: 'read' } }))
   assert.equal(overview.kind, 'current')
   assert.deepEqual(Object.keys(overview.collections).sort(), ['binding', 'observation'])
   assert.equal(cuts, 1, 'both registries share one authorized current cut')
@@ -151,7 +151,7 @@ test('controls rejects its malformed cursor before requesting the complete saved
   const source = f.runtime.readPolicy.bind(f.runtime)
   let reads = 0
   f.runtime.readPolicy = (...args) => { reads++; return source(...args) }
-  const invalid = await f.execute('mattpocock_controls', { request: { action: 'read', query: { kind: 'workspace', cursor: 'not-a-cursor' } } })
+  const invalid = await f.execute('workflows_controls', { request: { action: 'read', query: { kind: 'workspace', cursor: 'not-a-cursor' } } })
   assert.equal(invalid.isError, true)
   assert.match(invalid.error.message, /Page cursor is invalid/u)
   assert.equal(reads, 0)
@@ -159,16 +159,16 @@ test('controls rejects its malformed cursor before requesting the complete saved
 
 test('owner-only audit rejects its malformed cursor before opening the retained episode source', async t => {
   const config = { schemaVersion: 1, revision: 0, defaults: { enabled: true, dryRun: true }, workspaceOverrides: {} }
-  const f = await mountedFixture(t, { seedUnits: new Map([['mattpocock_supervision_config', new Map([['state', config]])]]) })
+  const f = await mountedFixture(t, { seedUnits: new Map([['workflows_supervision_config', new Map([['state', config]])]]) })
   await f.saveEnabledFixturePolicy(policy())
   const ports = f.mounted.ports, open = ports.openUnitStorage.bind(ports)
   let episodes = 0
   ports.openUnitStorage = (name, parse) => { if (name.startsWith('supervision_state_')) episodes++; return open(name, parse) }
   const request = { action: 'read', query: { kind: 'episode', cursor: 'not-a-cursor' } }
-  const denied = await f.execute('mattpocock_audit', { request }, f.child)
+  const denied = await f.execute('workflows_audit', { request }, f.child)
   assert.equal(denied.isError, true)
   assert.match(denied.error.message, /Access denied/u)
-  const invalid = await f.execute('mattpocock_audit', { request })
+  const invalid = await f.execute('workflows_audit', { request })
   assert.equal(invalid.isError, true)
   assert.match(invalid.error.message, /Page cursor is invalid/u)
   assert.equal(episodes, 0)

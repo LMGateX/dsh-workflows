@@ -47,7 +47,7 @@ async function mount(t, initial = snapshot(), catalog = { child: catalogRow('Nat
     const parent = list.byId[id]?.parentId
     return parent ? { childSessionId: id, parentSessionId: parent, mode: 'continuable' } : undefined
   } }
-  const ctx = { remote: { $mount: async () => {}, mattpocockControls: remote }, inject: async (_, fn) => fn(ctx),
+  const ctx = { remote: { $mount: async () => {}, workflowsControls: remote }, inject: async (_, fn) => fn(ctx),
     effect: fn => { const cleanup = fn(); if (typeof cleanup === 'function') effects.push(cleanup) },
     sessions, sidebarRight: { mounted: { getSnapshot: () => mounted }, openResource: (...args) => opened.push(args), openTab: () => assert.fail('wrong native navigation') },
     sidebarRightTabs: { register: () => () => {} }, slots: { inject: (_, fn) => fn(), register: (definition, component) => seats.push({ definition, component }) } }

@@ -1,6 +1,7 @@
 {
   "meta": {
-    "title": "Matt Pocock Skills and Optional Collaboration Controls",
-    "description": "Distributes immutable Matt Pocock Skills with optional collaboration controls; explicit initial subagent directories use the host’s native activation seam when the host provides it, and this plugin loads no replacement provider."
+    "title": "DSH Workflows",
+    "description": "In Workflows & Skills, choose a primary workflow and optional Skill packs for each workspace. Matt Pocock is the default. Only bind trusted folders: the model can read their instructions. Branch mode reads local commits, not uncommitted changes. You can turn off workflow Skills and keep collaboration on.",
+    "detail": "docs/DETAIL.md"
   }
 }

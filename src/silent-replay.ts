@@ -6,7 +6,7 @@ import { isCollaborationToolName, stripSilentPtcSdk, type ReplayScope } from './
 export function hasCollaborationToolHistory(session: Session, scope: ReplayScope = 'silent'): boolean {
   const { tools, updates } = session.toolHistory()
   const stale = ({ name }: { name: string }) => typeof scope === 'object' ? isCollaborationToolName(name) && !scope.names.includes(name)
-    : name === 'mattpocock_team' ? scope !== 'direct'
+    : name === 'workflows_team' ? scope !== 'direct'
     : scope !== 'former' && isCollaborationToolName(name)
   return tools.some(stale) || updates.some(update => update.additions.some(stale))
 }
@@ -20,9 +20,9 @@ export function isOwnedCollaborationReplayMessage(message: Message): boolean {
 
 function standaloneKind(kind: string): 'snapshot' | 'notice' | undefined {
   switch (kind) {
-    case 'mattpocock-controls': return 'snapshot'
-    case 'mattpocock-controls-notification':
-    case 'mattpocock-controls-supervision': return 'notice'
+    case 'workflows-controls': return 'snapshot'
+    case 'workflows-controls-notification':
+    case 'workflows-controls-supervision': return 'notice'
     default: return undefined
   }
 }
@@ -33,8 +33,8 @@ function sourceFields(source: Message['source']): { readonly kind: string; reado
   return source
 }
 
-const RUNTIME_CONTEXT_SECTION = 'mattpocock-controls'
-export const TEAM_ROLE_SECTION = 'mattpocock-team-role'
+const RUNTIME_CONTEXT_SECTION = 'workflows-controls'
+export const TEAM_ROLE_SECTION = 'workflows-team-role'
 const RUNTIME_CONTEXT_INTROS = [
   'The following information describes your current session:',
   'The following information describes your current session. It replaces earlier versions of this context, including any retained in conversation summaries.',

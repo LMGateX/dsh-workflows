@@ -140,7 +140,7 @@ for (const [name, port] of [['windows', 'captureWindowStorage'], ['resources', '
     const f = await mountedFixture(t, { configureBeforeMount({ ctx }) {
       const facility = ctx.storageDomain, open = facility.open.bind(facility)
       facility.open = async (spec, ...args) => {
-        if (spec.name !== 'mattpocock_' + name) return open(spec, ...args)
+        if (spec.name !== 'workflows_' + name) return open(spec, ...args)
         opens++
         entered.resolve()
         await release.promise

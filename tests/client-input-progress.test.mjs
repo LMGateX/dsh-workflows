@@ -225,7 +225,7 @@ for (const recover of ['retry', 'cancel']) test('native explicit opening can ' +
   const composer = f.container.querySelector('textarea'); composer.value = 'unsent'; composer.focus()
   await React.act(async () => section().querySelector('[aria-label="查看待你裁决事项"]').click())
   await React.act(async () => f.initial.pending[0].resolve({ ok: false, error: Object.assign(new Error(
-    'client api: mattpocockControls/readSession failed: transport failure for /api/mattpocockControls/readSession: HTTP 503'), { code: 'gateway/internal' }) }))
+    'client api: workflowsControls/readSession failed: transport failure for /api/workflowsControls/readSession: HTTP 503'), { code: 'gateway/internal' }) }))
   assert.match(section()?.textContent ?? '', /正在恢复/)
   assert.equal(detail(), null)
   assert.doesNotMatch(section().textContent, /Native fixture decision|Fixture flow/)

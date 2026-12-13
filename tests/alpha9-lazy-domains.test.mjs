@@ -17,7 +17,7 @@ for (const [name, readStorage] of Object.entries(readers)) test(`a mounted ${nam
   const failure = new Error('temporary fixture open failure')
   let attempts = 0
   backend.open = async descriptor => {
-    if (descriptor.name === 'mattpocock_' + name) {
+    if (descriptor.name === 'workflows_' + name) {
       if (++attempts === 1) throw failure
       entered.resolve()
       await release.promise
@@ -44,11 +44,11 @@ for (const [name, readStorage] of Object.entries(readers)) test(`a mounted ${nam
 })
 
 test('a mounted domain with an invalid stored record does not reopen on demand', async t => {
-  const f = await mountedFixture(t, { seedUnits: new Map([['mattpocock_resources', new Map([['resources', { revision: -1 }]])]]) })
+  const f = await mountedFixture(t, { seedUnits: new Map([['workflows_resources', new Map([['resources', { revision: -1 }]])]]) })
   const backend = f.ctx.storage.backend.get().kv, open = backend.open.bind(backend)
   let attempts = 0
   backend.open = descriptor => {
-    if (descriptor.name === 'mattpocock_resources') attempts++
+    if (descriptor.name === 'workflows_resources') attempts++
     return open(descriptor)
   }
   for (let n = 0; n < 3; n++) await assert.rejects(readers.resources(f.mounted.ports), { code: 'invalid-record' })
@@ -61,7 +61,7 @@ test('a late successful lazy open is released without reviving the disposed moun
   const entered = deferred(), release = deferred()
   let attempts = 0, closes = 0
   backend.open = async descriptor => {
-    if (descriptor.name !== 'mattpocock_resources') return open(descriptor)
+    if (descriptor.name !== 'workflows_resources') return open(descriptor)
     attempts++
     entered.resolve()
     await release.promise
@@ -76,7 +76,7 @@ test('a late successful lazy open is released without reviving the disposed moun
   release.resolve()
   await Promise.all([rejected, shutdown])
   assert.equal(closes, 1)
-  assert.equal(f.ctx.storageDomain.get('mattpocock_resources'), undefined)
+  assert.equal(f.ctx.storageDomain.get('workflows_resources'), undefined)
   await assert.rejects(readers.resources(f.mounted.ports), { code: 'access-denied' })
   assert.equal(attempts, 1)
 })

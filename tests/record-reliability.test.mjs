@@ -226,7 +226,7 @@ test('settled record replay and revision rejection keep a proven model cut warm 
   async function step(n) {
     const admitted = await f.ctx.waterfall('agent/pre-step', { agent: f.root, messages: [], turn: 1, step: n, signal: signal() },
       async () => ({ kind: 'enter', messages: [] }))
-    const contents = admitted.messages.filter(message => message.source.kind === 'mattpocock-controls')
+    const contents = admitted.messages.filter(message => message.source.kind === 'workflows-controls')
     for (const message of contents) f.root.session.append('user/message', message, { surfaceOp: 'append' })
     return contents.length
   }
@@ -260,7 +260,7 @@ test('held T reports terminal status and label only from the selected workflow a
   const window = (action, localTicketId, operationId, generation, workflowId = 'flow') => f.runtime.applyTicketWindow(caller('root'), 'root',
     { action, operationId, workflowId, localTicketId, ...(generation === undefined ? {} : { generation }) }, signal())
   async function current() {
-    const result = await f.execute('mattpocock_record', { request: { action: 'read', query: { kind: 'pending-release' } } })
+    const result = await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'pending-release' } } })
     assert.equal(result.isError, false, result.error?.message)
     assert.equal(result.value.coverage, 'current')
     return result.value.rows.map(({ workflowId, localTicketId, generation, label }) => ({ workflowId, localTicketId, generation, label }))

@@ -1,3 +1,7 @@
+# DSH Workflows
+
+当前计划见[实施计划与验收清单](workflow-design.md)，证据见[验收记录](verification.md)。下文仅归档原项目记录。
+
 # Implementation Plan and Gates
 
 ## alpha.22：输入区待裁决独立显示

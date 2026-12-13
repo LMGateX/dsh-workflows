@@ -9,7 +9,7 @@ const instance = { instrumentInstanceId: 'I', ownerSessionId: 'root', controlWor
 const policy = (patch = {}) => resolvePolicy({ revision: 1, extensionEnabled: true, defaults: {}, workspaceOverrides: {
   W: { workspace: { enabled: true, decisionOnly: true }, ...patch },
 } }, 'W', true)
-const forbidden = /private-|mattpocock_(?!decision)|worktree|subagent|child|descendant|ticket|awaiting|implementation|nativeStops|nativeExecutions|pendingRelease|assignment|resources|windows|T\/S|taskReference/i
+const forbidden = /private-|workflows_(?!decision)|worktree|subagent|child|descendant|ticket|awaiting|implementation|nativeStops|nativeExecutions|pendingRelease|assignment|resources|windows|T\/S|taskReference/i
 const facts = text => JSON.parse(text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
 function question(id) {
   return { workflowId: 'decisions', decisionId: id, revision: 7,
@@ -48,7 +48,7 @@ test('a narrow decision snapshot does not carry Team guidance or admit a member 
   current.teamToken = 'private-team-proof'
   current.ticketCloseout = [{ workflowId: 'private-flow', localTicketId: 'private-id', generation: 2 }]
   const lead = await read()
-  assert.match(lead.text, /mattpocock_decision/)
+  assert.match(lead.text, /workflows_decision/)
   assert.doesNotMatch(lead.text, /team|lead|ticketCloseout/i)
   assert.doesNotMatch(lead.actionKey, /team|ticketCloseout/i)
   for (const role of ['member', 'unknown']) {
@@ -74,10 +74,10 @@ test('decision-only owner receives questions, scoped answers, preference and exa
   assert.match(text, /Keep this answer/)
   const { records } = facts(text)
   assert.equal(records.summary.pendingUserDecisionCount, 1)
-  assert.deepEqual(records.decisions.query, { tool: 'mattpocock_decision', request: { action: 'read' } })
+  assert.deepEqual(records.decisions.query, { tool: 'workflows_decision', request: { action: 'read' } })
   const [row] = records.decisions.rows
   assert.deepEqual(row.recommendationSupport, candidate.recommendationSupport)
-  assert.deepEqual(row.query, { tool: 'mattpocock_decision', request: { action: 'read', query: { kind: 'decision',
+  assert.deepEqual(row.query, { tool: 'workflows_decision', request: { action: 'read', query: { kind: 'decision',
     target: { workflowId: 'decisions', decisionId: 'new' } } } })
   assert.equal(row.source.author.kind, 'agent')
   assert.deepEqual(records.answers.rows[0].result, current.records.decisions.at(-1).value.result)
@@ -156,7 +156,7 @@ test('decision-only record tool still shows existing matters without offering ne
   assert.match(closed.text, /Which format/)
   assert.match(closed.text, /Local only/)
   assert.match(closed.text, /SAME decisionId/)
-  assert.match(closed.text, /mattpocock_decision/)
+  assert.match(closed.text, /workflows_decision/)
   assert.doesNotMatch(closed.text, /New question:|New decisions:|adopt-decision-recommendation/)
   assert.doesNotMatch(closed.text, forbidden)
   current.policy = projected(true)
@@ -190,7 +190,7 @@ test('decision-only read failure uses only its own recovery entry; stale content
   const feed = new InstrumentConsumption({ readSnapshot: async () => { if (down) throw new Error('private-error'); return current } })
   const cold = await feed.readForConsumption(identity)
   assert.equal(cold.freshness, 'unavailable')
-  assert.match(cold.text, /mattpocock_decision/)
+  assert.match(cold.text, /workflows_decision/)
   assert.doesNotMatch(cold.text, forbidden)
   down = false
   const healthy = await feed.readForConsumption(identity)

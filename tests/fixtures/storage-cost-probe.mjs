@@ -117,7 +117,7 @@ async function trial(c, name, bytes, file) {
 try {
   for (const c of cases) for (const n of c.sizes) {
     if (args.size && !args.has(c.name)) continue
-    const name = 'mattpocock_' + c.name + '_' + n, file = join(root, name + '.json')
+    const name = 'workflows_' + c.name + '_' + n, file = join(root, name + '.json')
     const input = JSON.stringify({ unit: { name, version: 1 }, global: null, tables: { records: c.rows(n) } }, null, 2) + '\n'
     const bytes = Buffer.byteLength(input), medians = []
     for (let i = 0; i < 3; i++) {

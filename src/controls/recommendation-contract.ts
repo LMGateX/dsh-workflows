@@ -33,7 +33,7 @@ export interface RecommendationCandidate {readonly optionKey:string;readonly dec
 export type RecommendationReason='policy-disabled'|'policy-expired'|'feature-disabled'|'no-creation-binding'|'decision-changed'|'not-pending-user'|'no-exact-recommendation'|'policy-epoch-changed'|'different-addressee'
 export type RecommendationOutcome={readonly status:'candidate';readonly candidate:RecommendationCandidate}|{readonly status:'adopted';readonly selection:DecisionPolicySelection}|{readonly status:'not-eligible';readonly reason:RecommendationReason}|{readonly status:'unknown';readonly reason:'policy-unavailable'|'projection-unavailable'}
 export interface OwnerDecisionPolicyPublic {readonly revision:number|null;readonly status:OwnerDecisionPolicyStatus;readonly epochId:string|null;readonly expiresAt:number|null;readonly scope:'new-decisions';readonly reason:string|null}
-export const RECOMMENDATION_REMOTE_NAMESPACE='mattpocockRecommendationSupport' as const
+export const RECOMMENDATION_REMOTE_NAMESPACE='workflowsRecommendationSupport' as const
 export const RECOMMENDATION_REMOTE_METHODS=['readOwnerDecisionPolicy','saveOwnerDecisionPolicy'] as const
 export interface RecommendationRemote {
  readOwnerDecisionPolicy(sessionId:string,signal?:AbortSignal):Promise<OwnerDecisionPolicySnapshot>
@@ -139,10 +139,10 @@ export function evaluateRecommendationSupport(row:{readonly revision:number;read
 }
 function strict(name:string,parse:(value:unknown)=>unknown):TypertCodec {return {mode:'strict',typeSymbol:RECOMMENDATION_REMOTE_NAMESPACE+'#'+name,create:()=>({parse})}}
 function descriptor(method:typeof RECOMMENDATION_REMOTE_METHODS[number],parameters:readonly [string,TypertCodec][],result:TypertCodec):InvocationDescriptor {
- return {id:'@lmgatex/dsh-mattpocock-skills#'+RECOMMENDATION_REMOTE_NAMESPACE+'/'+method,service:RECOMMENDATION_REMOTE_NAMESPACE,namespace:RECOMMENDATION_REMOTE_NAMESPACE,method,invocation:{kind:'direct'},parameters:parameters.map(([name,codec])=>({name,wire:name,source:'json',codec})),result,...(method==='readOwnerDecisionPolicy'?{cancellation:{parameter:'signal' as const}}:{})}
+ return {id:'@lmgatex/dsh-workflows#'+RECOMMENDATION_REMOTE_NAMESPACE+'/'+method,service:RECOMMENDATION_REMOTE_NAMESPACE,namespace:RECOMMENDATION_REMOTE_NAMESPACE,method,invocation:{kind:'direct'},parameters:parameters.map(([name,codec])=>({name,wire:name,source:'json',codec})),result,...(method==='readOwnerDecisionPolicy'?{cancellation:{parameter:'signal' as const}}:{})}
 }
 const sessionCodec=strict('SessionId',v=>id(v,'sessionId'))
-export const RECOMMENDATION_REMOTE_CONTRIBUTION:TypertRemoteContribution=freeze({package:'@lmgatex/dsh-mattpocock-skills/recommendation-support',descriptors:[
+export const RECOMMENDATION_REMOTE_CONTRIBUTION:TypertRemoteContribution=freeze({package:'@lmgatex/dsh-workflows/recommendation-support',descriptors:[
  descriptor('readOwnerDecisionPolicy',[['sessionId',sessionCodec]],strict('OwnerDecisionPolicySnapshot',parseOwnerDecisionPolicySnapshot)),
  descriptor('saveOwnerDecisionPolicy',[['sessionId',sessionCodec],['request',strict('OwnerDecisionPolicySaveRequest',parseOwnerDecisionPolicySaveRequest)]],strict('OwnerDecisionPolicySaveResult',parseOwnerDecisionPolicySaveResult)),
 ]})

@@ -29,7 +29,7 @@ async function ownerFixture(t, configurePorts = () => {}, configureHost = () => 
   const next = async () => {
     const decision = await f.ctx.waterfall('agent/pre-step', { agent: f.root, messages: [], turn: 1, step: ++step, signal: signal() },
       async () => ({ kind: 'enter', messages: [] }))
-    const rows = [...decision.messages].filter(message => message.source.kind === 'mattpocock-controls')
+    const rows = [...decision.messages].filter(message => message.source.kind === 'workflows-controls')
     for (const message of rows) f.root.session.append('user/message', message, { surfaceOp: 'append' })
     return rows.map(row => row.content[0].text)
   }
@@ -130,7 +130,7 @@ test('a live change after prepare fences the actual native candidate iteration',
   t.after(f.ctx.on('agent/pre-step', async (_payload, next) => {
     const decision = await next()
     if (candidates === undefined) {
-      assert.equal([...decision.messages].filter(message => message.source.kind === 'mattpocock-controls').length, 1)
+      assert.equal([...decision.messages].filter(message => message.source.kind === 'workflows-controls').length, 1)
       candidates = decision.messages
       f.child.status = 'running'
     }
@@ -146,10 +146,10 @@ test('a live change after prepare fences the actual native candidate iteration',
 test('an already-open mounted source becoming unreadable invalidates the warm body immediately', installedHost, async t => {
   const f = await ownerFixture(t)
   await f.next(); await setImmediate(); await f.next()
-  await f.ctx.storageDomain.get('mattpocock_instruments').close()
+  await f.ctx.storageDomain.get('workflows_instruments').close()
   const [text] = await f.next()
   assert.match(text, /^Instrument state stale: snapshot-read-failed/)
-  assert.doesNotMatch(text, /Current runtime facts|mattpocock_instruments/)
+  assert.doesNotMatch(text, /Current runtime facts|workflows_instruments/)
 })
 
 test('an uncertain write in a shared mounted table withdraws another owner’s warm body', installedHost, async t => {
@@ -158,7 +158,7 @@ test('an uncertain write in a shared mounted table withdraws another owner’s w
     const kv = ctx.storage.backend.get().kv, open = kv.open.bind(kv)
     kv.open = async descriptor => {
       const unit = await open(descriptor)
-      if (descriptor.name !== 'mattpocock_instruments') return unit
+      if (descriptor.name !== 'workflows_instruments') return unit
       const put = unit.putRecord.bind(unit)
       return { ...unit, async putRecord(...args) {
         if (injectFault) throw new Error('synthetic failure inside instrument table CAS')

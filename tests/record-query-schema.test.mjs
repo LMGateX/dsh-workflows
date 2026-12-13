@@ -7,7 +7,7 @@ test('mounted record machine schema accepts only one matching selector form', as
   await f.saveEnabledFixturePolicy(policy())
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
   const assembled = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
-  const schema = assembled.tools.find(tool => tool.name === 'mattpocock_record')
+  const schema = assembled.tools.find(tool => tool.name === 'workflows_record')
   assert.ok(schema, 'the admitted record tool advertises the machine schema')
   if (process.env.DSH_CONTROLS_HOST_ROOT) {
     const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
@@ -34,7 +34,7 @@ test('mounted record machine schema accepts only one matching selector form', as
     [{ kind: 'window-execution', target: { workflowId: 'flow' } }, /target is supported for/u],
   ]) {
     assert.notEqual(validate(query).length, 0, JSON.stringify(query))
-    const result = await f.execute('mattpocock_record', { request: { action: 'read', query } })
+    const result = await f.execute('workflows_record', { request: { action: 'read', query } })
     assert.equal(result.isError, true)
     assert.match(result.error.message, repair)
   }
@@ -45,7 +45,7 @@ test('the admitted schema advertises a narrow progress marker, not a second tick
   await f.saveEnabledFixturePolicy(policy())
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
   const assembled = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
-  const tool = assembled.tools.find(tool => tool.name === 'mattpocock_record')
+  const tool = assembled.tools.find(tool => tool.name === 'workflows_record')
   assert.ok(tool)
   const validate = value => sdk.validateJsonSchemaValue(tool.parameters, { request: { action: 'apply', command: {
     action: 'set-task-progress', workflowId: 'flow', localTicketId: 'task-1', expectedRevision: 2, operationId: 'marker-1', value,

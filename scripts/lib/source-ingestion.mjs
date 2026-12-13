@@ -588,7 +588,7 @@ function provenanceFromArtifacts(lock, sourceLockSha256, upstream, sourceVerifie
     schemaVersion: PROVENANCE_SCHEMA_VERSION,
     generator: {
       name: 'update-source',
-      package: '@lmgatex/dsh-mattpocock-skills',
+      package: '@lmgatex/dsh-workflows',
       version: GENERATOR_VERSION,
     },
     sourceLockSha256,
@@ -633,7 +633,7 @@ function provenanceFromArtifacts(lock, sourceLockSha256, upstream, sourceVerifie
 }
 
 async function prepareVerifiedClone(source, lock) {
-  const temp = await mkdtemp(join(tmpdir(), 'dsh-mattpocock-source-'))
+  const temp = await mkdtemp(join(tmpdir(), 'dsh-workflows-source-'))
   const repo = join(temp, 'repository')
   try {
     execFileSync('git', ['clone', '--quiet', '--no-checkout', '--', source, repo], {

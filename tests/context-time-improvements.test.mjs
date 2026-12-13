@@ -155,7 +155,7 @@ test('mounted preStep keeps native input, single-step delivery and compaction re
   const native = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Keep native business input.' }] })
   const propose = step => f.ctx.waterfall('agent/pre-step', { agent: f.root, messages: [native], turn: 1, step, signal: signal() },
     async () => ({ kind: 'enter', messages: [native] }))
-  const snapshots = request => request.messages.filter(message => message.source.kind === 'mattpocock-controls')
+  const snapshots = request => request.messages.filter(message => message.source.kind === 'workflows-controls')
   const first = await propose(1)
   assert.equal(first.messages[0], native)
   const owned = snapshots(first)
@@ -293,9 +293,9 @@ test('bounded reference omissions keep authorized current locators and unknown s
   assert.equal(category.total, 40)
   assert.ok(category.shown > 0 && category.shown < 40)
   assert.equal(category.more, true)
-  assert.deepEqual(category.query, { tool: 'mattpocock_record', action: 'read', query: { kind: 'task-reference', limit: 20 } })
+  assert.deepEqual(category.query, { tool: 'workflows_record', action: 'read', query: { kind: 'task-reference', limit: 20 } })
   const row = category.rows[0]
-  assert.deepEqual(row.query, { tool: 'mattpocock_record', action: 'read', query: { kind: 'task-reference', recordId: '["flow","R000"]', limit: 20 } })
+  assert.deepEqual(row.query, { tool: 'workflows_record', action: 'read', query: { kind: 'task-reference', recordId: '["flow","R000"]', limit: 20 } })
   assert.equal(row.sourceEvidence, 'authored')
   assert.equal(row.sourceState, 'unknown')
   assert.ok(row.value.label)
@@ -316,7 +316,7 @@ test('reference capability gates new guidance and unknown counts never become bu
   assert.equal(facts.records.summary.totalTaskReferences, null)
   assert.equal(facts.records.summary.totalTickets, 0)
   assert.match(result.text, /Task-reference capability is unknown or unsupported/)
-  assert.doesNotMatch(result.text, /Record it first with mattpocock_record put-ticket/)
+  assert.doesNotMatch(result.text, /Record it first with workflows_record put-ticket/)
   f.current = { ...f.current, records: referenceRecords([]) }
   result = await f.read()
   facts = JSON.parse(result.text.split(factsMarker)[1])
@@ -328,16 +328,16 @@ test('reference capability gates new guidance and unknown counts never become bu
   assert.match(result.text, /source state remains unknown/)
   assert.match(result.text, /T release is explicit, not business proof/)
   assert.doesNotMatch(result.text, /explicit release may mean pause or handoff/)
-  assert.doesNotMatch(result.text, /Take each ticket to its declared delivered state|Record it first with mattpocock_record put-ticket/)
+  assert.doesNotMatch(result.text, /Take each ticket to its declared delivered state|Record it first with workflows_record put-ticket/)
   const enabled = f.current.policy
   f.current = { ...f.current, policy: { ...enabled, features: Object.fromEntries(Object.entries(enabled.features).map(([key, value]) => [key, { ...value, requested: false, status: 'disabled' }])) } }
   result = await f.read()
   assert.match(result.text, /New task-reference registration is inactive/)
-  assert.doesNotMatch(result.text, /register with mattpocock_record put-task-reference/)
+  assert.doesNotMatch(result.text, /register with workflows_record put-task-reference/)
   f.current = { ...f.current, policy: { ...enabled, extensionEnabled: false } }
   result = await f.read()
   assert.match(result.text, /Management feature is OFF/)
-  assert.doesNotMatch(result.text, /register with mattpocock_record put-task-reference/)
+  assert.doesNotMatch(result.text, /register with workflows_record put-task-reference/)
   assert.equal(JSON.parse(result.text.split(factsMarker)[1]).records.summary.totalTaskReferences, 0)
 })
 

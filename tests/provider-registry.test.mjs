@@ -149,7 +149,7 @@ test('provider registration is owned and disposed by the Cordis plugin fiber', a
     assert.equal((await mounted.ctx.skills.list()).length, plugin.CATALOG.channels.stable.length)
     const activeGet = mounted.ctx.skills.get('ask-matt')
     await mounted.packageFiber.dispose()
-    await assert.rejects(activeGet, (error) => error?.message === 'skill provider "dsh-mattpocock-skills" disposed')
+    await assert.rejects(activeGet, (error) => error?.message === 'skill provider "dsh-workflows" disposed')
     assert.deepEqual(await mounted.ctx.skills.list(), [])
     assert.equal(await mounted.ctx.skills.get('ask-matt'), undefined)
   } finally {

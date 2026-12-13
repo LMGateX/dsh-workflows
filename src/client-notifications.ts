@@ -6,9 +6,9 @@ import type { DecisionValue } from './controls/instrument-state.js'
 import { localNotificationSoundFactory } from './client-notification-sounds.js'
 
 /** Browser-only private module. No imports of Host/runtime and no work at module load. */
-export const NOTIFICATION_PREFS_KEY = '@lmgatex/mattpocock:browser-notifications:v1'
-export const NOTIFICATION_LEDGER_KEY = '@lmgatex/mattpocock:notification-attempts:v1'
-const LOCK_NAME = '@lmgatex/mattpocock:notification-claim:v1'
+export const NOTIFICATION_PREFS_KEY = '@lmgatex/workflows:browser-notifications:v1'
+export const NOTIFICATION_LEDGER_KEY = '@lmgatex/workflows:notification-attempts:v1'
+const LOCK_NAME = '@lmgatex/workflows:notification-claim:v1'
 export const NOTIFICATION_LEDGER_LIMIT = 256
 const LEDGER_TTL = 24 * 60 * 60 * 1000
 export interface BrowserNotificationPreferences {

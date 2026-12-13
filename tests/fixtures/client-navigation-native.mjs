@@ -63,7 +63,7 @@ export async function mount(t, options = {}) {
   Object.assign(api, options.api)
   if (options.installRemote) await options.installRemote(ctx, api)
   await ctx.plugin({ name: 'navigation-base-ports', apply(c) {
-    if (!options.installRemote) { c.provide('remote', { $mount: async () => {}, mattpocockControls: api }); c.provide('remote.mattpocockControls', api) }
+    if (!options.installRemote) { c.provide('remote', { $mount: async () => {}, workflowsControls: api }); c.provide('remote.workflowsControls', api) }
     c.provide('sidebarRight', { mounted: nativeSidebar.sidebar.mounted, openResource: (...args) => { opened.push(args); nativeSidebar.sidebar.openResource(...args) }, openTab: () => assert.fail('no main navigation') })
     c.provide('sidebarRightTabs', { register: definition => nativeSidebar.tabs.register(definition) })
   } })

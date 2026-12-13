@@ -61,10 +61,10 @@ test('mounted cleanup receipt distinguishes actual removal and leaves the native
  }})
  await f.saveEnabledFixturePolicy(policy())
  for(const [expectedRevision,fields] of [{action:'put-workflow',value:workflow},{action:'put-ticket',localTicketId:'A',value:ticket('partial','shared old wording')},{action:'put-ticket',localTicketId:'A',value:ticket('repair','current')}].entries()){
-  const result=await f.execute('mattpocock_record',{request:{action:'apply',command:{...fields,operationId:'native-control-'+expectedRevision,expectedRevision,workflowId:'flow'}}})
+  const result=await f.execute('workflows_record',{request:{action:'apply',command:{...fields,operationId:'native-control-'+expectedRevision,expectedRevision,workflowId:'flow'}}})
   assert.equal(result.isError,false)
  }
- const action=request=>f.execute('mattpocock_history',{request})
+ const action=request=>f.execute('workflows_history',{request})
  const page=await action({action:'query',query:{kind:'ticket'}}),rev=page.value.sourceRevisions.records
  const before=[...f.root.session.ownEvents()],beforeSurface=f.root.session.deriveMessages()
  assert.equal(beforeSurface[0].content[0].text,'shared old wording')

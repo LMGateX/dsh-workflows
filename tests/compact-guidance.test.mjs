@@ -10,10 +10,10 @@ const supervisionConfig = { schemaVersion: 1, revision: 0, defaults: { enabled: 
 
 test('mounted descriptions publish output guidance by capability, not a repeated body protocol', async t => {
   const f = await mountedFixture(t, { delegate: true, seedUnits: new Map([
-    ['mattpocock_supervision_config', new Map([['state', supervisionConfig]])],
+    ['workflows_supervision_config', new Map([['state', supervisionConfig]])],
   ]) })
   const descriptions = Object.fromEntries([...fixed, 'audit', 'delegate'].map(suffix =>
-    [suffix, f.ctx.tools.get('mattpocock_' + suffix).description]))
+    [suffix, f.ctx.tools.get('workflows_' + suffix).description]))
   const sizes = Object.fromEntries(Object.entries(descriptions).map(([name, text]) =>
     [name, { bytes: Buffer.byteLength(text), chars: text.length }]))
   t.diagnostic(JSON.stringify({ sizes, defaultBytes: fixed.reduce((n, name) => n + sizes[name].bytes, 0),
@@ -23,7 +23,7 @@ test('mounted descriptions publish output guidance by capability, not a repeated
     assert.match(descriptions[name], /receipt/u)
   }
   for (const name of ['controls', 'resource', 'history', 'worktree', 'audit']) {
-    assert.match(descriptions[name], /mattpocock_record.*detail/u, name + ' points to the real body reader')
+    assert.match(descriptions[name], /workflows_record.*detail/u, name + ' points to the real body reader')
     assert.match(descriptions[name], /not (?:an? )?(?:authorization )?credential/u)
     assert.doesNotMatch(descriptions[name], /canonical JSON|complete reassembly/u)
     assert.match(descriptions[name], /next:\{tool,request\}/u)
@@ -39,12 +39,12 @@ test('mounted descriptions publish output guidance by capability, not a repeated
 
 test('record defines shared command types once and default mounted descriptions shrink at least twenty percent', async t => {
   const f = await mountedFixture(t)
-  const record = f.ctx.tools.get('mattpocock_record').description
+  const record = f.ctx.tools.get('workflows_record').description
   for (const field of ['operationId: string', 'expectedRevision: number', 'workflowId: string, references?: string[]']) {
     assert.equal(record.split(field).length - 1, 1, field + ' is defined once')
   }
   assert.match(record, /CommandFields/u)
-  const bytes = fixed.reduce((n, name) => n + Buffer.byteLength(f.ctx.tools.get('mattpocock_' + name).description), 0)
+  const bytes = fixed.reduce((n, name) => n + Buffer.byteLength(f.ctx.tools.get('workflows_' + name).description), 0)
   assert.ok(bytes <= Math.floor(baselineBytes * 0.8), JSON.stringify({ baselineBytes, bytes }))
 })
 
@@ -65,7 +65,7 @@ function examples(description) {
   })
 }
 async function execute(f, suffix, request) {
-  const result = await f.execute('mattpocock_' + suffix, { request })
+  const result = await f.execute('workflows_' + suffix, { request })
   assert.notEqual(result.isError, true, result.error?.message)
   const rendered = result.content.filter(row => row.type === 'text').map(row => row.text).join('')
   assert.deepEqual(JSON.parse(rendered), result.value)
@@ -76,10 +76,10 @@ async function execute(f, suffix, request) {
 
 test('published examples for all nine tools execute through real mounted tools without dropping authority', async t => {
   const f = await mountedFixture(t, { delegate: true, seedUnits: new Map([
-    ['mattpocock_supervision_config', new Map([['state', supervisionConfig]])],
+    ['workflows_supervision_config', new Map([['state', supervisionConfig]])],
   ]) })
   await f.saveEnabledFixturePolicy(policy())
-  const published = suffix => examples(f.ctx.tools.get('mattpocock_' + suffix).description)
+  const published = suffix => examples(f.ctx.tools.get('workflows_' + suffix).description)
   const apply = command => execute(f, 'record', { action: 'apply', command })
   await apply({ operationId: 'example-flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Reply task', axes: [] } })
   await apply({ operationId: 'example-question', expectedRevision: 1, workflowId: 'flow', action: 'put-decision', decisionId: 'question-1', value: { question: 'Which path?', status: 'open', pending: true, awaitingImplementation: true, addressee: { kind: 'user' } } })
@@ -129,6 +129,6 @@ test('published examples for all nine tools execute through real mounted tools w
   assert.equal(await f.mounted.ports.resourceStorage.compareAndSwap(0, parseResourceDocument({ schemaVersion: 1, revision: 1, resources: [resource], leases: [] })), true)
   const readResource = await execute(f, 'resource', published('resource')[0])
   assert.equal(readResource.actualCanRetire.allowed, false, 'read success does not turn unknown physical facts into retirement permission')
-  const absent = await f.execute('mattpocock_resource', { request: { action: 'read', resourceId: 'absent-resource' } })
+  const absent = await f.execute('workflows_resource', { request: { action: 'read', resourceId: 'absent-resource' } })
   assert.equal(absent.isError, true, 'a well-typed read cannot fabricate an existing resource')
 })

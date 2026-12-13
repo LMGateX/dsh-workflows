@@ -1,3 +1,4 @@
+import type { WorkflowRequest, WorkflowView } from '../workflows/types.js';
 import type { SupervisionConfigIntent, SupervisionConfigSnapshot } from './supervision-config.js';
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './policy.js';
 import type { InstrumentScope, InstrumentSnapshot } from './instruments.js';
@@ -10,8 +11,8 @@ import type { InstrumentCommand } from './instrument-state.js';
 import type { TicketWindowCommand } from './windows.js';
 import type { CreateWorktree, ResourceBusiness, RetireDisposition } from './resources.js';
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
-export declare const REMOTE_NAMESPACE: "mattpocockControls";
-export declare const REMOTE_METHODS: readonly ["readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession"];
+export declare const REMOTE_NAMESPACE: "workflowsControls";
+export declare const REMOTE_METHODS: readonly ["workflows", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession"];
 export type RemoteMethod = typeof REMOTE_METHODS[number];
 export type HostJson = null | boolean | number | string | HostJson[] | {
     [key: string]: HostJson;
@@ -282,6 +283,7 @@ export type ResourceAction = {
     readonly disposition: RetireDisposition;
 };
 export interface ControlsRemote {
+    workflows(request: WorkflowRequest): Promise<WorkflowView>;
     readPolicy(): Promise<PolicySnapshot>;
     savePolicy(intent: PolicyIntent, expectedRevision: number): Promise<PolicySnapshot>;
     readSupervisionConfig(): Promise<SupervisionConfigSnapshot>;

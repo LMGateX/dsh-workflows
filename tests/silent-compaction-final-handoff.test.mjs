@@ -20,9 +20,9 @@ test('compaction diagnostic: observe the held ON handoff separately from fresh O
   }())
 
   const names = tools => tools.map(tool => tool.name)
-  const onTools = ['bash', 'mattpocock_record'], offTools = ['bash']
+  const onTools = ['bash', 'workflows_record'], offTools = ['bash']
   const ordinary = sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'ordinary compaction input' }] })
-  const owned = sdk.createUserMessage({ source: { kind: 'mattpocock-controls', form: 'snapshot', sections: [] },
+  const owned = sdk.createUserMessage({ source: { kind: 'workflows-controls', form: 'snapshot', sections: [] },
     content: [{ type: 'text', text: 'old owned snapshot' }] })
   const makeRequest = () => {
     const tools = onTools.map(name => ({ name, description: name, parameters: { type: 'object' } }))
@@ -69,5 +69,5 @@ test('compaction diagnostic: observe the held ON handoff separately from fresh O
   assert.equal(calls.length, 2)
   assert.deepEqual(inputOf(calls[1]), offInput, 'fresh OFF strips only the owned input')
   const { tools, history, messages } = inputOf(calls[0])
-  t.diagnostic(`In-flight diagnostic: compaction held adapter payload ${JSON.stringify({ tools, history, snapshot: messages.some(message => message.source?.kind === 'mattpocock-controls') })}`)
+  t.diagnostic(`In-flight diagnostic: compaction held adapter payload ${JSON.stringify({ tools, history, snapshot: messages.some(message => message.source?.kind === 'workflows-controls') })}`)
 })

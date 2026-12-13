@@ -6,29 +6,29 @@ import { pathToFileURL } from 'node:url'
 import { stripSilentPtcSdk } from '../src/silent-ptc-sdk.ts'
 
 const owned = [
-  'mattpocock_assign', 'mattpocock_audit', 'mattpocock_controls', 'mattpocock_delegate',
-  'mattpocock_history', 'mattpocock_record', 'mattpocock_resource', 'mattpocock_window', 'mattpocock_worktree',
+  'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_delegate',
+  'workflows_history', 'workflows_record', 'workflows_resource', 'workflows_window', 'workflows_worktree',
 ]
 
 test('unknown SDK layouts retain definite old declarations and report unsupported', () => {
   for (const text of [
-    'interface ToolOutputMap { mattpocock_record: string; }',
-    'interface ToolArgsMap\r\n{\r\n  readonly "mattpocock_audit"?: string\r\n}',
-    "type ToolArgsMap = { native_run: string, 'mattpocock_delegate': unknown }",
-    'declare const tools: { mattpocock_history(): string; native_run(): void }',
-    'declare const tools: { native_run: (x: string) => Promise<unknown>; mattpocock_resource: () => string; }',
-    '```typescript\ninterface ToolArgsMap { mattpocock_assign: unknown }\n```',
+    'interface ToolOutputMap { workflows_record: string; }',
+    'interface ToolArgsMap\r\n{\r\n  readonly "workflows_audit"?: string\r\n}',
+    "type ToolArgsMap = { native_run: string, 'workflows_delegate': unknown }",
+    'declare const tools: { workflows_history(): string; native_run(): void }',
+    'declare const tools: { native_run: (x: string) => Promise<unknown>; workflows_resource: () => string; }',
+    '```typescript\ninterface ToolArgsMap { workflows_assign: unknown }\n```',
   ]) assert.deepEqual(stripSilentPtcSdk(text), { status: 'unsupported', text })
 })
 
 test('prose, comments, literals, nested members, near names and retired tools are not declarations', () => {
   for (const text of [
-    'Do not call tools.mattpocock_record, or use mattpocock_delegate: unknown in an example.',
-    '/* interface ToolArgsMap { mattpocock_record: string; } */',
-    'type Reminder = "interface ToolArgsMap { mattpocock_record: string; }"',
-    'interface ToolArgsMap { native_run: { mattpocock_record: string; }; }',
-    'interface ThirdParty { mattpocock_record: string; }',
-    'interface ToolOutputMap { mattpocock_recording: string; mattpocock_execute: unknown; }',
+    'Do not call tools.workflows_record, or use workflows_delegate: unknown in an example.',
+    '/* interface ToolArgsMap { workflows_record: string; } */',
+    'type Reminder = "interface ToolArgsMap { workflows_record: string; }"',
+    'interface ToolArgsMap { native_run: { workflows_record: string; }; }',
+    'interface ThirdParty { workflows_record: string; }',
+    'interface ToolOutputMap { workflows_recording: string; workflows_execute: unknown; }',
   ]) assert.deepEqual(stripSilentPtcSdk(text), { status: 'unchanged', text })
 })
 
@@ -45,9 +45,9 @@ test('exact 0.3.0-rc.1 renderer: paired projection is identical to rendering wit
   const request = { type: 'object', properties: { request: {} }, required: ['request'] }
   const tool = (name, parameters = request, output = {}, description = `Documentation for ${name}`) => ({ name, parameters, output, description })
   const nested = { type: 'object', properties: {
-    mattpocock_record: { type: 'string', description: 'Keep this nested data key and */ text.' },
+    workflows_record: { type: 'string', description: 'Keep this nested data key and */ text.' },
     'symbols :};': { type: 'array', items: { oneOf: [
-      { type: 'string', enum: ['literal mattpocock_record: unknown;', '\n};', '\u2028literal', '*/', '\"'] },
+      { type: 'string', enum: ['literal workflows_record: unknown;', '\n};', '\u2028literal', '*/', '\"'] },
       { type: 'object', properties: { inside: { type: 'boolean' } }, additionalProperties: false },
     ] } },
   } }
@@ -55,10 +55,10 @@ test('exact 0.3.0-rc.1 renderer: paired projection is identical to rendering wit
     tool('bash', { type: 'object', properties: { command: { type: 'string' }, description: { type: 'string' } }, required: ['command', 'description'] }),
     tool('a-third-party'),
     tool('cua'),
-    tool('mattpocock_audit-extra', nested, nested, 'References mattpocock_audit and mattpocock_record: unknown; must remain verbatim. */'),
-    tool('mattpocock_delegate\n}\ninterface ToolOutputMap {'),
-    tool('mattpocock_execute'),
-    tool('mattpocock_recording'),
+    tool('workflows_audit-extra', nested, nested, 'References workflows_audit and workflows_record: unknown; must remain verbatim. */'),
+    tool('workflows_delegate\n}\ninterface ToolOutputMap {'),
+    tool('workflows_execute'),
+    tool('workflows_recording'),
     tool('quoted\"\\\u2028tool'),
     tool('read_image'),
     tool('工具'),
@@ -75,11 +75,11 @@ test('exact 0.3.0-rc.1 renderer: paired projection is identical to rendering wit
     }
   }
 
-  const text = renderToolsSdk([tool('mattpocock_record'), tool('native_run')])
+  const text = renderToolsSdk([tool('workflows_record'), tool('native_run')])
   for (const changed of [
-    text.replace('  mattpocock_record: JsonValue;\n', ''), // a declaration exists in just one map
-    text.replace('  mattpocock_record: JsonValue;', '  mattpocock_record: JsonValue;\n  mattpocock_record: JsonValue;'),
-    text.replace('  mattpocock_record: JsonValue;', '  "mattpocock_record": JsonValue;'), // not alpha.2 spelling
+    text.replace('  workflows_record: JsonValue;\n', ''), // a declaration exists in just one map
+    text.replace('  workflows_record: JsonValue;', '  workflows_record: JsonValue;\n  workflows_record: JsonValue;'),
+    text.replace('  workflows_record: JsonValue;', '  "workflows_record": JsonValue;'), // not alpha.2 spelling
     text.replace('interface ToolOutputMap {', 'interface ToolOutputMap\n{'),
     text.replaceAll('\n', '\r\n'),
   ]) assert.deepEqual(stripSilentPtcSdk(changed), { status: 'unsupported', text: changed })

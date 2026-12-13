@@ -2,7 +2,7 @@ import { type FileHandle } from 'node:fs/promises';
 import type { SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill';
 import type { SkillCatalog } from './catalog.js';
 import type { Channel } from './index.js';
-export declare const PROVIDER_NAME = "dsh-mattpocock-skills";
+export declare const PROVIDER_NAME = "dsh-workflows";
 export declare const PACKAGE_ROOT: string;
 export type ProviderDiagnostic = (message: string) => void;
 export type SkillFileReader = (handle: FileHandle, signal: AbortSignal | undefined) => Promise<Buffer>;

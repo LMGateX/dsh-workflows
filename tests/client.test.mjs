@@ -50,13 +50,13 @@ function contextFixture() {
     ['sidebar.right.pane.tab', 'keyed'], ['sidebar.right.pane.tab.title', 'keyed'], ['sidebar.session.row.leading', 'list'], ['tool.call.toolview', 'keyed'],
   ])
   const remote = { $mount: async contribution => { mounts.push(contribution); return async () => {} },
-    mattpocockControls: { readPolicy: async () => ok(policy), savePolicy: async intent => ok({ ...intent, revision: 5 }),
+    workflowsControls: { readPolicy: async () => ok(policy), savePolicy: async intent => ok({ ...intent, revision: 5 }),
       listWorkspaces: async () => ok([]), readSession: async id => ok(snapshot(id)), readSupervision: async () => ok(null),
       readSummaries: async request => ok({ rows: request.sessions.map(({ sessionId }) => ({ sessionId, status: 'current', version: 'a'.repeat(64), summary: summarySnapshot(sessionId) })) }), applyInstrument: async () => ok({}),
       historyAction: async () => ok({}), worktreeAction: async () => ok({}) } }
   const ctx = { remote, inject: (dependencies, callback) => {
-    if (dependencies.length === 1 && ['sessions', 'remote.mattpocockRecommendationSupport'].includes(dependencies[0])) return // optional services are absent in this legacy read fixture
-    assert.deepEqual(dependencies, ['remote.mattpocockControls']); return callback(ctx)
+    if (dependencies.length === 1 && ['sessions', 'remote.workflowsRecommendationSupport'].includes(dependencies[0])) return // optional services are absent in this legacy read fixture
+    assert.deepEqual(dependencies, ['remote.workflowsControls']); return callback(ctx)
   },
     effect: callback => { const cleanup = callback(); effects.push(cleanup); return cleanup },
     slots: { inject: (key, callback) => { assert(declarations.has(key), 'unknown native slot'); return callback() },
@@ -70,7 +70,7 @@ function contextFixture() {
 }
 
 test('closed lazy client only requests implicit baseline and inlines private pure modules', () => {
-  assert.equal(registration.id, '@lmgatex/dsh-mattpocock-skills')
+  assert.equal(registration.id, '@lmgatex/dsh-workflows')
   assert.deepEqual([...new Set(requests)].sort(), [PRIMITIVES_ID, 'react'].sort())
   assert.deepEqual([...built.externals].sort(), [PRIMITIVES_ID, 'react'].sort())
   assert(built.modules.includes('src/controls/remote-contract.ts'))
@@ -399,31 +399,31 @@ test('policy delegation carries the actual grant revision and cannot be self-gra
 test('sourceView keeps English wire action and target values without a translated map', () => {
   const view = (toolName, argsRaw, extra = {}) => client.sourceView({ phase: 'result', callId: 'c', toolName,
     block: { time: 1, seq: 2, call: { argsRaw }, content: [], isError: false, ...extra } })
-  assert.equal(view('mattpocock_record', JSON.stringify({ request: { action: 'read' } })).summary, 'read')
-  assert.equal(view('mattpocock_record', JSON.stringify({ request: { command: { action: 'put-ticket', workflowId: 'W', localTicketId: 'T', expectedRevision: 7 } } })).summary, 'put-ticket · W/T · rev 7')
-  assert.equal(view('mattpocock_delegate', JSON.stringify({ request: { description: 'Worker', workflowId: 'W' } })).summary, 'delegate · W · Worker')
-  const failed = view('mattpocock_record', JSON.stringify({ request: { action: 'read' } }), { isError: true, error: { name: 'Error', code: 'E_BAD', reason: 'bad input' } })
+  assert.equal(view('workflows_record', JSON.stringify({ request: { action: 'read' } })).summary, 'read')
+  assert.equal(view('workflows_record', JSON.stringify({ request: { command: { action: 'put-ticket', workflowId: 'W', localTicketId: 'T', expectedRevision: 7 } } })).summary, 'put-ticket · W/T · rev 7')
+  assert.equal(view('workflows_delegate', JSON.stringify({ request: { description: 'Worker', workflowId: 'W' } })).summary, 'delegate · W · Worker')
+  const failed = view('workflows_record', JSON.stringify({ request: { action: 'read' } }), { isError: true, error: { name: 'Error', code: 'E_BAD', reason: 'bad input' } })
   assert.equal(failed.summary, 'read · failed: bad input'); assert(failed.color)
-  const stopped = view('mattpocock_record', JSON.stringify({ request: { action: 'read' } }), { isError: true, error: { name: 'Error', code: 'interrupted' } })
+  const stopped = view('workflows_record', JSON.stringify({ request: { action: 'read' } }), { isError: true, error: { name: 'Error', code: 'interrupted' } })
   assert.equal(stopped.summary, 'read · interrupted'); assert(stopped.color)
-  const preparing = client.sourceView({ phase: 'preparing', callId: 'c', toolName: 'mattpocock_record', block: { time: 1 } })
+  const preparing = client.sourceView({ phase: 'preparing', callId: 'c', toolName: 'workflows_record', block: { time: 1 } })
   assert.equal(preparing.summary, ''); assert.equal(preparing.expandable, false)
-  const running = client.sourceView({ phase: 'start', callId: 'c', toolName: 'mattpocock_record', block: { time: 1, argsRaw: JSON.stringify({ request: { action: 'read' } }) } })
+  const running = client.sourceView({ phase: 'start', callId: 'c', toolName: 'workflows_record', block: { time: 1, argsRaw: JSON.stringify({ request: { action: 'read' } }) } })
   assert.equal(running.summary, 'read · running')
 })
 
 test('timeline registration claims exactly this package tools and retains historical result blocks', async () => {
   const fixture = contextFixture(); await client.apply(fixture.ctx)
   const keys = fixture.entries.filter(row => row.options?.name === 'tool.call.toolview').map(row => row.options.key)
-  assert.deepEqual(keys, ['mattpocock_record', 'mattpocock_window', 'mattpocock_resource', 'mattpocock_controls', 'mattpocock_assign', 'mattpocock_history', 'mattpocock_worktree', 'mattpocock_delegate', 'mattpocock_audit', 'mattpocock_decision', 'mattpocock_team'])
-  assert.equal(keys.includes('mattpocock_execute'), false)
+  assert.deepEqual(keys, ['workflows_record', 'workflows_window', 'workflows_resource', 'workflows_controls', 'workflows_assign', 'workflows_history', 'workflows_worktree', 'workflows_delegate', 'workflows_audit', 'workflows_decision', 'workflows_team'])
+  assert.equal(keys.includes('workflows_execute'), false)
   assert.equal(client.OWN_TOOL_NAMES.length, 11, 'full-mode instruments, audit, decision-only and Team cards')
-  assert.equal(client.OWN_TOOL_NAMES.includes('mattpocock_execute'), false)
-  assert.equal(client.OWN_TOOL_NAMES.includes('mattpocock_audit'), true)
+  assert.equal(client.OWN_TOOL_NAMES.includes('workflows_execute'), false)
+  assert.equal(client.OWN_TOOL_NAMES.includes('workflows_audit'), true)
   assert(!keys.includes('bash')); assert(!keys.includes('ask_user_question'))
   const summaries = new client.SummaryScheduler(async () => ok({ rows: [] }))
   const block = { kind: 'tool-result', time: 1, seq: 2, call: null, content: [{ type: 'text', text: 'original historical result' }], isError: false }
-  const base = { summary: summaries.observe('A'), openDetails: () => {}, phase: 'result', callId: 'c', toolName: 'mattpocock_record', block }
+  const base = { summary: summaries.observe('A'), openDetails: () => {}, phase: 'result', callId: 'c', toolName: 'workflows_record', block }
   const collapsed = client.SourceCard({ ...base, useDisclosure: () => ({ expanded: false, toggle: () => {} }) })
   assert.doesNotMatch(JSON.stringify(collapsed), /original historical result/)
   const expanded = client.SourceCard({ ...base, useDisclosure: () => ({ expanded: true, toggle: () => {} }) })
@@ -578,15 +578,15 @@ test('settings selects and inspects a cached Session on-page without sidebar/mod
   const signals = []
   let resolveA
   let savedArgs
-  fixture.ctx.remote.mattpocockControls.listWorkspaces = async () => ok([{ id: 'workspace-one', title: 'One', status: 'ok', sessionIds: ['A', 'B'] }])
-  fixture.ctx.remote.mattpocockControls.readSession = (id, signal) => {
+  fixture.ctx.remote.workflowsControls.listWorkspaces = async () => ok([{ id: 'workspace-one', title: 'One', status: 'ok', sessionIds: ['A', 'B'] }])
+  fixture.ctx.remote.workflowsControls.readSession = (id, signal) => {
     reads.push(id); signals.push(signal)
     if (id === 'A') return new Promise(resolve => { resolveA = resolve })
     return Promise.resolve(ok(snapshot(id, { policy: { ...snapshot(id).policy, configurationRevision: 99 } })))
   }
-  fixture.ctx.remote.mattpocockControls.savePolicy = async (...args) => { savedArgs = args; return ok({ ...args[0], revision: 5 }) }
-  fixture.ctx.remote.mattpocockControls.resume = () => { throw new Error('must not resume') }
-  fixture.ctx.remote.mattpocockControls.ensureSession = () => { throw new Error('must not create an instance') }
+  fixture.ctx.remote.workflowsControls.savePolicy = async (...args) => { savedArgs = args; return ok({ ...args[0], revision: 5 }) }
+  fixture.ctx.remote.workflowsControls.resume = () => { throw new Error('must not resume') }
+  fixture.ctx.remote.workflowsControls.ensureSession = () => { throw new Error('must not create an instance') }
   await client.apply(fixture.ctx)
   const registration = fixture.entries.find(row => row.options?.name === 'plugins.bundle.config')
   const props = { view: 'page', ...registration.options.inject() }
@@ -625,7 +625,7 @@ test('mounted Session history is explicit, summary-paged with lossless cursor, f
   const fixture = contextFixture()
   const calls = []
   const cursor = { ...instance, cut: 2, after: 1, kind: null, recordId: null }
-  fixture.ctx.remote.mattpocockControls.historyAction = async (id, request) => {
+  fixture.ctx.remote.workflowsControls.historyAction = async (id, request) => {
     calls.push([id, clone(request)])
     if (request.action === 'detail') return ok({ revision: 2, rows: [historyRow('h:1', 'worktree', { snapshot: { literal: '正文只在展开时返回' } })], missingHistoryIds: [], coverage: historyPage([]).coverage, notRecorded: false })
     return ok(request.query.cursor ? historyPage([historyRow('h:2')]) : historyPage([historyRow('h:1')], { nextCursor: cursor }))
@@ -665,14 +665,14 @@ test('mounted Session history is explicit, summary-paged with lossless cursor, f
 
 test('mounted history explicitly archives/reincludes records and permanently purges only one instrument row', async t => {
   const fixture = contextFixture(); const calls = []; let refreshes = 0
-  fixture.ctx.remote.mattpocockControls.historyAction = async (id, request) => {
+  fixture.ctx.remote.workflowsControls.historyAction = async (id, request) => {
     calls.push([id, clone(request)])
     if (request.action === 'query') return ok(historyPage([historyRow('h:1', 'ticket', { flags: { done: true } })]))
     return ok({ revision: 3, operation: { action: request } })
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const mounted = hookFixture(); t.after(() => mounted.unmount())
-  const props = { sessionId: 'A', instance, remote: fixture.ctx.remote.mattpocockControls, refresh: async () => { refreshes++ } }
+  const props = { sessionId: 'A', instance, remote: fixture.ctx.remote.workflowsControls, refresh: async () => { refreshes++ } }
   let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   assert.match(JSON.stringify(tree), /永久删除.*不.*Git/)
@@ -691,12 +691,12 @@ test('mounted history explicitly archives/reincludes records and permanently pur
 
 test('history fences late pages/details across filters and Session switches, and incomplete detail coverage stays unknown', async t => {
   const fixture = contextFixture(); const pending = []; const requests = []; const signals = []
-  fixture.ctx.remote.mattpocockControls.historyAction = (id, request, signal) => {
+  fixture.ctx.remote.workflowsControls.historyAction = (id, request, signal) => {
     requests.push([id, clone(request)]); signals.push(signal); return new Promise(resolve => pending.push(resolve))
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const mounted = hookFixture(); t.after(() => mounted.unmount())
-  let props = { sessionId: 'A', instance, remote: fixture.ctx.remote.mattpocockControls, refresh: async () => {} }
+  let props = { sessionId: 'A', instance, remote: fixture.ctx.remote.workflowsControls, refresh: async () => {} }
   let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   button(tree, '查询历史').props.onClick()
   tree = mounted.render(client.HistoryPanel, props)
@@ -727,9 +727,9 @@ test('history fences late pages/details across filters and Session switches, and
 test('mounted worktree bindings omit cleaned trees, retain discarded reminders and register business state without Git operations', async t => {
   const fixture = contextFixture(); const calls = []
   let current = [bindingRow('active'), bindingRow('discarded', 'discarded'), bindingRow('cleaned', 'cleaned')]
-  fixture.ctx.remote.mattpocockControls.readSession = async id => ok(snapshot(id, { worktreeBindings: current }))
-  fixture.ctx.remote.mattpocockControls.worktreeAction = async (id, request) => { calls.push([id, clone(request)]); const row = bindingRow('discarded', 'cleaned', 3); return ok({ ...row, value: { ...row.value, business: { state: request.command.state, notes: request.command.notes } }, history: [] }) }
-  fixture.ctx.remote.mattpocockControls.resourceAction = () => { throw new Error('legacy physical operations forbidden') }
+  fixture.ctx.remote.workflowsControls.readSession = async id => ok(snapshot(id, { worktreeBindings: current }))
+  fixture.ctx.remote.workflowsControls.worktreeAction = async (id, request) => { calls.push([id, clone(request)]); const row = bindingRow('discarded', 'cleaned', 3); return ok({ ...row, value: { ...row.value, business: { state: request.command.state, notes: request.command.notes } }, history: [] }) }
+  fixture.ctx.remote.workflowsControls.resourceAction = () => { throw new Error('legacy physical operations forbidden') }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const registration = fixture.entries.find(row => row.options?.name === 'sidebar.right.pane.tab')
   const injected = registration.options.inject('session-one'); const release = injected.observer.retain(); t.after(release); await settle()
@@ -764,7 +764,7 @@ test('mounted windows show reference overage and signed gap while countKnown fal
   const windows = { instance, capability: 'cooperative', status: 'overcommitted', reason: null, runtimeKnowledge: { runtimeId: 'native-one', known: true, reason: null },
     T: { used: 5, capacity: 4, available: 0, overcommitted: true, overage: 1, gap: -1 },
     S: { used: 0, capacity: 3, available: 3, overcommitted: false, overage: 0, gap: 3, countKnown: false, byState: { unknown: 0 } } }
-  fixture.ctx.remote.mattpocockControls.readSession = async id => ok(snapshot(id, { windows }))
+  fixture.ctx.remote.workflowsControls.readSession = async id => ok(snapshot(id, { windows }))
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const header = fixture.entries.find(row => row.options?.name === 'conversation.session.header.utilities')
   const face = header.options.inject('session-one'); const release = face.observe().retain(); t.after(release); await settle()
@@ -850,8 +850,8 @@ test('native execution and created-tree observations show inferred lanes and hea
 
 test('binding aggregate failure stays unknown in mounted header and late A write cannot refresh or report success under B', async t => {
   const fixture = contextFixture(); let resolveWrite; let refreshes = 0
-  fixture.ctx.remote.mattpocockControls.readSession = async id => ok(snapshot(id, { worktreeBindings: [], health: [{ scope: 'worktree-bindings', status: 'unknown', reason: 'registry unavailable' }] }))
-  fixture.ctx.remote.mattpocockControls.worktreeAction = async () => new Promise(resolve => { resolveWrite = resolve })
+  fixture.ctx.remote.workflowsControls.readSession = async id => ok(snapshot(id, { worktreeBindings: [], health: [{ scope: 'worktree-bindings', status: 'unknown', reason: 'registry unavailable' }] }))
+  fixture.ctx.remote.workflowsControls.worktreeAction = async () => new Promise(resolve => { resolveWrite = resolve })
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const face = fixture.entries.find(row => row.options?.name === 'conversation.session.header.utilities').options.inject('session-one')
   const release = face.observe().retain(); t.after(release); await settle()
@@ -859,10 +859,10 @@ test('binding aggregate failure stays unknown in mounted header and late A write
   assert.match(JSON.stringify(header), /工作树绑定未知/)
   assert(!JSON.stringify(header).includes('工作树绑定 0'))
   const view = face.observe().getSnapshot().value
-  const panel = client.WorktreeBindingsPanel({ view, remote: fixture.ctx.remote.mattpocockControls, refresh: async () => {} })
+  const panel = client.WorktreeBindingsPanel({ view, remote: fixture.ctx.remote.workflowsControls, refresh: async () => {} })
   assert.match(JSON.stringify(panel), /registry unavailable/)
   const mounted = hookFixture(); t.after(() => mounted.unmount())
-  let props = { sessionId: 'A', row: bindingRow('binding'), remote: fixture.ctx.remote.mattpocockControls, refresh: async () => { refreshes++ } }
+  let props = { sessionId: 'A', row: bindingRow('binding'), remote: fixture.ctx.remote.workflowsControls, refresh: async () => { refreshes++ } }
   let tree = mounted.render(client.WorktreeBindingEditor, props); mounted.mountEffects()
   button(tree, '保存业务登记（不执行 Git）').props.onClick()
   props = { ...props, sessionId: 'B', row: bindingRow('other') }
@@ -880,11 +880,11 @@ test('lossless history boundaries reject malformed summaries and binding writes 
     historyPage([historyRow('h:1')], { revision: undefined }),
     historyPage([historyRow('h:1')], { nextCursor: { ...instance, cut: 2, after: -0, kind: null, recordId: null } }),
   ]
-  fixture.ctx.remote.mattpocockControls.historyAction = async () => ok(replies.shift())
-  fixture.ctx.remote.mattpocockControls.worktreeAction = async () => ok({ bindingId: 'binding', revision: 3 })
+  fixture.ctx.remote.workflowsControls.historyAction = async () => ok(replies.shift())
+  fixture.ctx.remote.workflowsControls.worktreeAction = async () => ok({ bindingId: 'binding', revision: 3 })
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const history = hookFixture(); t.after(() => history.unmount())
-  const props = { sessionId: 'A', instance, remote: fixture.ctx.remote.mattpocockControls, refresh: async () => {} }
+  const props = { sessionId: 'A', instance, remote: fixture.ctx.remote.workflowsControls, refresh: async () => {} }
   let tree = history.render(client.HistoryPanel, props); history.mountEffects()
   for (let index = 0; index < 3; index++) {
     button(tree, '查询历史').props.onClick(); await settle(); tree = history.render(client.HistoryPanel, props)
@@ -902,7 +902,7 @@ test('mounted detail editors retain Session-qualified identities and reject an u
   const fixture = contextFixture()
   const records = { instance, businessRevision: 2, workflows: [], tickets: [], decisions: [{ workflowId: 'wf', decisionId: 'choice', value: { question: '沿任务约定裁决', status: '自定义', pending: true } }],
     summary: { countingScope: 'instance', totalTickets: 0, pendingUserDecisionCount: 0, awaitingImplementationCount: 0, statusCounts: [] } }
-  fixture.ctx.remote.mattpocockControls.readSession = async id => ok(snapshot(id, { records }))
+  fixture.ctx.remote.workflowsControls.readSession = async id => ok(snapshot(id, { records }))
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const registration = fixture.entries.find(row => row.options?.name === 'sidebar.right.pane.tab')
   const injected = registration.options.inject('A'); const release = injected.observer.retain(); t.after(release); await settle()
@@ -921,14 +921,14 @@ test('mounted detail editors retain Session-qualified identities and reject an u
 
 test('mounted history source cleanup uses source document CAS and row cut while preserving current and separate copy actions', async t => {
   const fixture = contextFixture(); const calls = []; let refreshes = 0
-  fixture.ctx.remote.mattpocockControls.historyAction = async (id, request) => {
+  fixture.ctx.remote.workflowsControls.historyAction = async (id, request) => {
     calls.push([id, clone(request)])
     if (request.action === 'query') return ok(historyPage([historyRow('h:1', 'worktree', { version: 7 })], { revision: 99, sourceRevisions: { records: 12, windows: 15, worktrees: 18 } }))
     return ok({ scope: 'selected-source-history-only', domain: 'worktrees', sourceRecordsDeleted: true, derivedHistoryDeleted: false, sourceRemovedVersions: 2, derivedPurgedRows: 0, sourceOutcome: 'completed', derivedOutcome: 'completed', nativeConversationDeleted: false, revision: 19, replayed: false, removedVersions: 2 })
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const mounted = hookFixture(); t.after(() => mounted.unmount())
-  const props = { sessionId: 'owner-one', instance, remote: fixture.ctx.remote.mattpocockControls, refresh: async () => { refreshes++ } }
+  const props = { sessionId: 'owner-one', instance, remote: fixture.ctx.remote.workflowsControls, refresh: async () => { refreshes++ } }
   let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   const action = button(tree, '删除此对象截至本版本的源旧历史（保当前）')
@@ -956,7 +956,7 @@ test('mounted source cleanup maps only authenticated source row identities to on
     { kind: 'runtime-knowledge', sourceDomain: 'windows', recordId: 'i-one', domain: 'windows', expectedRevision: 29, target: { kind: 'knowledge' } },
   ]
   const fixture = contextFixture(); const calls = []; let current
-  fixture.ctx.remote.mattpocockControls.historyAction = async (_id, request) => {
+  fixture.ctx.remote.workflowsControls.historyAction = async (_id, request) => {
     calls.push(clone(request))
     if (request.action === 'query') return ok(historyPage([historyRow('h:1', current.kind, { sourceDomain: current.sourceDomain, recordId: current.recordId, version: 7 })],
       { revision: 99, sourceRevisions: { records: 23, windows: 29, worktrees: 31 } }))
@@ -964,7 +964,7 @@ test('mounted source cleanup maps only authenticated source row identities to on
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const mounted = hookFixture(); t.after(() => mounted.unmount())
-  const props = { sessionId: 'owner-one', instance, remote: fixture.ctx.remote.mattpocockControls, refresh: async () => {} }
+  const props = { sessionId: 'owner-one', instance, remote: fixture.ctx.remote.workflowsControls, refresh: async () => {} }
   let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   for (const entry of cases) {
     current = entry; button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
@@ -985,13 +985,13 @@ test('source cleanup partial or uncertain receipts remain unknown and expose the
     { phase: 'partial', derivedHistoryDeleted: true, sourceRecordsDeleted: false, sourceOutcome: 'failed-or-uncertain', nativeConversationDeleted: false, error: 'source CAS failed' },
     { scope: 'selected-source-history-only', domain: 'worktrees', sourceRecordsDeleted: true, derivedHistoryDeleted: true, nativeConversationDeleted: false, revision: 19, replayed: false, receiptRecording: 'failed-or-uncertain', error: 'receipt write failed' },
   ]
-  fixture.ctx.remote.mattpocockControls.historyAction = async (_id, request) => {
+  fixture.ctx.remote.workflowsControls.historyAction = async (_id, request) => {
     if (request.action === 'query') return ok(historyPage([historyRow('h:1', 'worktree', { version: 7 })], { sourceRevisions: { worktrees: 18 } }))
     writes.push(clone(request)); return ok(partials.shift())
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const mounted = hookFixture(); t.after(() => mounted.unmount())
-  const props = { sessionId: 'owner-one', instance, remote: fixture.ctx.remote.mattpocockControls, refresh: async () => { refreshes++ } }
+  const props = { sessionId: 'owner-one', instance, remote: fixture.ctx.remote.workflowsControls, refresh: async () => { refreshes++ } }
   let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   for (let index = 0; index < 2; index++) {
     button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
@@ -1006,13 +1006,13 @@ test('source cleanup partial or uncertain receipts remain unknown and expose the
 
 test('source cleanup is disabled for unknown source CAS or malformed selectors and does not confuse copy deletion with source deletion', async t => {
   const fixture = contextFixture(); let current; let writes = 0
-  fixture.ctx.remote.mattpocockControls.historyAction = async (_id, request) => {
+  fixture.ctx.remote.workflowsControls.historyAction = async (_id, request) => {
     if (request.action !== 'query') { writes++; throw new Error('disabled source action must not dispatch') }
     return ok(historyPage([historyRow('h:1', current.kind ?? 'worktree', current.row ?? {})], current.page ?? {}))
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const mounted = hookFixture(); t.after(() => mounted.unmount())
-  const props = { sessionId: 'selected-child', instance, remote: fixture.ctx.remote.mattpocockControls, refresh: async () => {} }
+  const props = { sessionId: 'selected-child', instance, remote: fixture.ctx.remote.workflowsControls, refresh: async () => {} }
   let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   const cases = [
     { row: { version: 7 } },
@@ -1043,14 +1043,14 @@ test('source cleanup is disabled for unknown source CAS or malformed selectors a
 
 test('late source cleanup acknowledgement is cancelled and fenced when the selected Session changes', async t => {
   const fixture = contextFixture(); let resolveWrite; let pendingSignal; let refreshes = 0; const calls = []
-  fixture.ctx.remote.mattpocockControls.historyAction = async (id, request, signal) => {
+  fixture.ctx.remote.workflowsControls.historyAction = async (id, request, signal) => {
     calls.push([id, clone(request)])
     if (request.action === 'query') return ok(historyPage([historyRow('h:1')], { sourceRevisions: { worktrees: 18 } }))
     pendingSignal = signal; return new Promise(resolve => { resolveWrite = resolve })
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const mounted = hookFixture(); t.after(() => mounted.unmount())
-  let props = { sessionId: 'owner-one', instance, remote: fixture.ctx.remote.mattpocockControls, refresh: async () => { refreshes++ } }
+  let props = { sessionId: 'owner-one', instance, remote: fixture.ctx.remote.workflowsControls, refresh: async () => { refreshes++ } }
   let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   button(tree, '删除此对象截至本版本的源旧历史（保当前）').props.onClick()

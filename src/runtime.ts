@@ -938,7 +938,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const known=await registeredTickets(caller,sessionId)
     if(known===null)throw new LocalHandleReadUnavailable()
     if(known.has(workflowId+'\u0000'+localTicketId))return
-    throw new ControlsError('invalid-input','task handle "'+localTicketId+'" is not registered in workflow "'+workflowId+'"; register a minimal mattpocock_record put-task-reference first, or omit workflowId for a ticketless research lane')
+    throw new ControlsError('invalid-input','task handle "'+localTicketId+'" is not registered in workflow "'+workflowId+'"; register a minimal workflows_record put-task-reference first, or omit workflowId for a ticketless research lane')
   }
   /** Raw grants are upper bounds, not independent owner overrides. Verify every real edge
    * on each read/CAS attempt; restoring a parent scope intentionally restores its raw grants. */
@@ -1304,7 +1304,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(rows.length===0)return undefined
     const current=()=>actor.board()?.proof===board.proof&&storageProof===versionedStorageProof(storage)
       &&sameSources(windowProof,ports.consumptionStorageProof?.(instance.instrumentInstanceId,true,instance.controlWorkspaceId)??[])
-    return current()?{current,text:'Current verified linked delivery tasks (your tasks only): '+JSON.stringify(rows)+'. Use mattpocock_team status then report only significant progress, waiting or a ready candidate; keep sending essential handoffs via native messages.'}:undefined
+    return current()?{current,text:'Current verified linked delivery tasks (your tasks only): '+JSON.stringify(rows)+'. Use workflows_team status then report only significant progress, waiting or a ready candidate; keep sending essential handoffs via native messages.'}:undefined
   })
 
   const inputProgress=(caller:HostCaller,sessionId:string,signal:AbortSignal):Promise<InputProgress>=>queue.read(signal,async()=>{
@@ -2557,7 +2557,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const policy=await readSessionPolicy(sessionId,signal)
       if(policy && !recordTool(policy))return []
       decisionOnly=policy!==undefined&&recordTool(policy)==='decisions'
-      if(decisionOnly)return install('Decision state unavailable. Read mattpocock_decision before acting.', 'decision-unavailable|'+identityKey)
+      if(decisionOnly)return install('Decision state unavailable. Read workflows_decision before acting.', 'decision-unavailable|'+identityKey)
       return install('Instrument context unavailable: '+failureReason(error)+'. Accepted business input is retained; missing facts are not execution capacity or business completion proof.','unavailable|'+identityKey)
     }
     let view:SessionControlsView,permission:InstrumentScope
@@ -2999,7 +2999,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       if(view.association.parentSessionId===null&&view.instance.ownerSessionId===id
         &&agent.session.header.parentSession===undefined&&agent.session.header.origin!=='subagent'){
         const {history,worktree}=view.policy.tools
-        const readers=['mattpocock_record for records',...(history?['mattpocock_history for scoped history']:[]),...(worktree?['mattpocock_worktree for recorded bindings']:[])]
+        const readers=['workflows_record for records',...(history?['workflows_history for scoped history']:[]),...(worktree?['workflows_worktree for recorded bindings']:[])]
         const last=readers.pop()!
         const options=readers.length===0?last:readers.join(', ')+(readers.length===1?' or ':', or ')+last
         return 'Collaboration instruments are point-in-time observations. When an action requires current facts, use '+options+'. Native validation still applies.'
@@ -3007,7 +3007,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const step=snapshotSteps.get(agent),proof=step?.pointer
       return step?.session===agent.session&&proof!==undefined&&proof.instanceId===instanceId
         &&proof.epoch===snapshotAuthority.epoch(instanceId)&&!proof.signal.aborted
-        ?'Assigned collaboration instruments are point-in-time observations. Use mattpocock_record for authorized task details only when the next action requires current facts. Native validation still applies.':''
+        ?'Assigned collaboration instruments are point-in-time observations. Use workflows_record for authorized task details only when the next action requires current facts. Native validation still applies.':''
     },
     async historyAction(caller,sessionId,input,signal,projectRead){
       const r=record(input,'history action'),view=await identity(caller,sessionId,signal)

@@ -17,7 +17,7 @@ test('mounted structured writes retain scoped results through bounded current an
     assert.ok(Buffer.byteLength(rendered) <= (output.value.kind === 'receipt' ? 8192 : 65536))
     return output.value
   }
-  await execute('mattpocock_record', { action: 'apply', command: {
+  await execute('workflows_record', { action: 'apply', command: {
     operationId: 'workflow', expectedRevision: 0, action: 'put-workflow', workflowId: 'flow',
     value: { title: 'Scoped integration', axes: [] },
   } })
@@ -26,21 +26,21 @@ test('mounted structured writes retain scoped results through bounded current an
     const result = { answer, selectedOptionKey: 'read-only',
       source: { kind: 'authored-user-citation', messageId: 'message-42', text: 'Read only' },
       included: ['isolated tests'], excluded: ['local installation', 'production restart'] }
-    const receipt = await execute('mattpocock_record', { action: 'apply', command: {
+    const receipt = await execute('workflows_record', { action: 'apply', command: {
       operationId: 'reply-' + revision, expectedRevision: revision, action: 'put-decision',
       workflowId: 'flow', decisionId: 'D', references: ['source:message-42'],
       value: { question: 'Which boundary?', status: 'partial reply', pending: true, awaitingImplementation: true, result },
     } })
     revision++
     assert.equal(receipt.businessRevision, revision)
-    const current = await execute('mattpocock_record', { action: 'read' })
+    const current = await execute('workflows_record', { action: 'read' })
     assert.equal(current.records.capabilities.structuredDecisionResults, true)
     assert.deepEqual(current.records.capabilities.storageVersions, [1, 2, 3, 4, 5, 6])
-    const page = await execute('mattpocock_record', { action: 'read', query: {
+    const page = await execute('workflows_record', { action: 'read', query: {
       kind: 'decision', target: { workflowId: 'flow', decisionId: 'D' },
     } })
     assert.equal(page.rows.length, 1)
-    let next = { tool: 'mattpocock_record', request: { action: 'detail', locator: page.rows[0].detail.locator } }
+    let next = { tool: 'workflows_record', request: { action: 'detail', locator: page.rows[0].detail.locator } }
     const chunks = []
     let offset = 0, total, hash
     while (next !== null) {

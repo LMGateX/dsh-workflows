@@ -51,7 +51,7 @@ async function seededMounted(t, oldVersions) {
 
 function execution(f, index) {
   const callId = 'scale-direct-' + index
-  return { name: 'mattpocock_record', arguments: args, callId, rootCallId: callId, token: Symbol(callId), agent: f.root, signal: signal(), deferContext() {}, concludeTurn() {} }
+  return { name: 'workflows_record', arguments: args, callId, rootCallId: callId, token: Symbol(callId), agent: f.root, signal: signal(), deferContext() {}, concludeTurn() {} }
 }
 function assertCurrent(value, expectedSummary, expectedRevision) {
   assert.equal(value.schemaVersion, 2)
@@ -77,8 +77,8 @@ test('42 MB legacy projection cannot amplify 300 unchanged mounted model reads, 
   assert.ok(large.fullBytes > 42_000_000, 'the real full read reproduces the ~42 MB historical amplification')
   assert.ok(large.fullBytes > small.fullBytes * 100)
   assert.deepEqual(large.sourceSummary, small.sourceSummary, 'both histories describe exactly the same current obligations')
-  const tool = large.ctx.tools.get('mattpocock_record')
-  const smallValue = await small.ctx.tools.get('mattpocock_record').execute(args, execution(small, 'small'))
+  const tool = large.ctx.tools.get('workflows_record')
+  const smallValue = await small.ctx.tools.get('workflows_record').execute(args, execution(small, 'small'))
   const first = await tool.execute(args, execution(large, 0))
   const smallBytes = bytes(smallValue), firstBytes = bytes(first)
   t.diagnostic(JSON.stringify({ source: 'controlled-memory', oldVersions: 200, smallFullBytes: small.fullBytes, largeFullBytes: large.fullBytes, smallModelBytes: smallBytes, largeModelBytes: firstBytes }))
@@ -92,7 +92,7 @@ test('42 MB legacy projection cannot amplify 300 unchanged mounted model reads, 
   large.ctx.on('tools/pre-execute', async (exec, next) => {
     if (expectedNested.has(exec.callId)) {
       const expected = expectedNested.get(exec.callId)
-      assert.equal(exec.name, 'mattpocock_record')
+      assert.equal(exec.name, 'workflows_record')
       assert.equal(exec.parent?.token, expected.parent.token, 'actual SDK nested execution retains its outer parent token')
       assert.equal(exec.parent.host, expected.parent.host, 'actual SDK nested execution carries its outer target')
       assert.equal(exec.rootCallId, expected.rootCallId, 'actual SDK nested execution retains its root call identity')
@@ -105,7 +105,7 @@ test('42 MB legacy projection cannot amplify 300 unchanged mounted model reads, 
       outerTokens.push(exec.token)
       const parent = { token: exec.token, host: exec.host }
       expectedNested.set(exec.callId + ':record', { parent, rootCallId: exec.rootCallId })
-      return executeRegistryTool(large.ctx, { name: 'mattpocock_record', arguments: args, callId: exec.callId + ':record', rootCallId: exec.rootCallId, parent, agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep }, loadSDK)
+      return executeRegistryTool(large.ctx, { name: 'workflows_record', arguments: args, callId: exec.callId + ':record', rootCallId: exec.rootCallId, parent, agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep }, loadSDK)
     } }))
   for (let index = 0; index < CALLS; index++) {
     if (index > 0) {
@@ -121,7 +121,7 @@ test('42 MB legacy projection cannot amplify 300 unchanged mounted model reads, 
       assert.equal(outer.isError, false)
       result = outer.value
       nestedCount++
-    } else result = await large.execute('mattpocock_record', args)
+    } else result = await large.execute('workflows_record', args)
     const text = renderedText(result)
     const size = Buffer.byteLength(text, 'utf8')
     assert.ok(size <= LIMIT)

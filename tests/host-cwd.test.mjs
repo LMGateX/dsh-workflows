@@ -126,7 +126,7 @@ async function fixture(t, { beforeChildDirectory, mounted = false } = {}) {
     await ctx.plugin(sdk.SandboxPolicyService, { mode: 'read-only', workspaceRoot: temp })
     const policy = { revision: 0, extensionEnabled: true, defaults: {}, workspaceOverrides: { [workspace.id]: { workspace: { enabled: true } } } }
     const backend = { kv: { async open(descriptor) {
-      const rows = descriptor.name === 'mattpocock_controls'
+      const rows = descriptor.name === 'workflows_controls'
         ? { state: { schemaVersion: 1, revision: 0, policy, instances: [], associations: [] } } : {}
       return { async loadAll() { return { global: null, tables: { records: rows } } }, async putRecord(_table, key, value) { rows[key] = structuredClone(value) }, async deleteRecord(_table, key) { delete rows[key] }, async close() {} }
     } } }
@@ -165,7 +165,7 @@ test('mounted creation port starts one real child per reserved id in the inherit
     const child = f.ctx.agents.get(childId)
     assert(child, 'real registry must contain the reserved child')
     assert.equal(initialized.agent, child)
-    assert(f.ctx.tools.get('mattpocock_controls', child), 'agent/created admits the verified child before its first tool step')
+    assert(f.ctx.tools.get('workflows_controls', child), 'agent/created admits the verified child before its first tool step')
     assert.equal(f.ctx.workingDirectory.get(child.session), f.pathB)
     assert.equal(f.ctx.sandboxPolicy.resolve({ session: child.session }).mode, 'read-only', 'directory selection never widens inherited file policy')
     assert.equal(child.session.header.cwd, f.pathA, 'header is the inherited source, not effective cwd')

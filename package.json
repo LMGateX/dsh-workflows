@@ -1,8 +1,8 @@
 {
-  "name": "@lmgatex/dsh-mattpocock-skills",
-  "version": "0.24.0-alpha.22",
+  "name": "@lmgatex/dsh-workflows",
+  "version": "0.1.0",
   "private": true,
-  "description": "Matt Pocock 技能分发与可选协作管理插件（可复现构建）",
+  "description": "Workspace-specific Skills and optional collaboration for DeepSeek Harness",
   "type": "module",
   "sideEffects": false,
   "main": "./lib/index.js",
@@ -27,7 +27,8 @@
       "default": "./lib/client.js"
     },
     "./locale/en.json": "./locale/en.json",
-    "./locale/zh.json": "./locale/zh.json"
+    "./locale/zh.json": "./locale/zh.json",
+    "./icon": "./assets/icon.svg"
   },
   "files": [
     "lib/index.js",
@@ -108,6 +109,8 @@
     "lib/types/controls/owner-decision-policy.d.ts",
     "lib/types/controls/runtime-state.d.ts",
     "lib/types/controls/native-executions.d.ts",
+    "lib/workflows/",
+    "lib/types/workflows/",
     "cordis.patch.yml",
     "generated/catalog.json",
     "vendor/mattpocock-skills/",
@@ -122,6 +125,10 @@
     "THIRD_PARTY_NOTICES.md",
     "locale/en.json",
     "locale/zh.json",
+    "assets/icon.svg",
+    "docs/DETAIL.md",
+    "docs/DETAIL.zh.md",
+    "docs/preview.svg",
     "assets/notification-sounds/CC0-1.0.txt",
     "assets/notification-sounds/SOURCE.json",
     "assets/notification-sounds/bubble.mp3",
@@ -134,17 +141,18 @@
     "dsh",
     "skills",
     "matt-pocock",
-    "subagents"
+    "subagents",
+    "workflows"
   ],
   "author": "LMGateX",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LMGateX/dsh-mattpocock-skills.git"
+    "url": "git+https://github.com/LMGateX/dsh-workflows.git"
   },
-  "homepage": "https://github.com/LMGateX/dsh-mattpocock-skills#readme",
+  "homepage": "https://github.com/LMGateX/dsh-workflows#readme",
   "bugs": {
-    "url": "https://github.com/LMGateX/dsh-mattpocock-skills/issues"
+    "url": "https://github.com/LMGateX/dsh-workflows/issues"
   },
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
@@ -201,7 +209,6 @@
     "@deepseek-ai/schemastery": "3.20.0",
     "@types/node": "24.13.3",
     "typescript": "5.9.3",
-    "yaml": "2.9.0",
     "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
     "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
     "@deepseek-ai/dsh-session-query": "0.3.0-rc.1",
@@ -300,5 +307,12 @@
     "zod": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "yaml": "2.9.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/build-client.mjs --out lib/client.js --declaration",
+    "test": "node --test --test-concurrency=4 tests/*.test.mjs"
   }
 }

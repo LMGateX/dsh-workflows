@@ -93,9 +93,9 @@ export function selectedTools(policy: EffectivePolicy, owner: boolean): string[]
   for (const key of TOOL_NAMES) {
     if (key === 'record') {
       const mode = recordTool(policy)
-      if (mode === true) result.push('mattpocock_record')
-      else if (mode === 'decisions' && owner) result.push('mattpocock_decision')
-    } else if (!policy.decisionOnly && policy.tools[key]) result.push('mattpocock_' + key)
+      if (mode === true) result.push('workflows_record')
+      else if (mode === 'decisions' && owner) result.push('workflows_decision')
+    } else if (!policy.decisionOnly && policy.tools[key]) result.push('workflows_' + key)
   }
   return result
 }
