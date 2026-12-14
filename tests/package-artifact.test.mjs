@@ -130,6 +130,43 @@ test('exact package inventory contains 443 fixed files, 85 vendor files and 94 J
   for (const retired of ['compatibility/initial-cwd.recipe.json', 'locale/worktree-bridge/en.json', 'bin']) assert.equal(members.get('package/' + retired), undefined)
 })
 
+test('bilingual packages preserve licenses, baselines and only the ten upstream executables', async () => {
+  const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
+  const members = await expectedTarMembers(root, inventory)
+  const paths = packageJson.files.filter(path => path.startsWith('bilingual/'))
+  assert.equal(paths.length, 282)
+  for (const [name, count] of [['mattpocock', 132], ['superpowers', 150]]) {
+    const prefix = 'bilingual/' + name + '/'
+    assert.equal(paths.filter(path => path.startsWith(prefix)).length, count)
+    for (const file of ['LICENSE', 'README.md', 'baseline.json']) assert(paths.includes(prefix + file))
+  }
+  const executable = paths.filter(path => members.get('package/' + path).mode === 0o755)
+  assert.equal(executable.length, 10)
+  assert(executable.every(path => path.startsWith('bilingual/superpowers/skills/')))
+  assert.deepEqual(packageJson.publishConfig, { executableFiles: executable })
+  for (const publishConfig of [undefined, { executableFiles: executable.slice(1) },
+    { executableFiles: [...executable, 'bilingual/mattpocock/LICENSE'] }, { ...packageJson.publishConfig, access: 'public' }]) {
+    assert.throws(() => validatePackagePolicy({ ...packageJson, publishConfig }), /publishConfig/)
+  }
+  for (const path of ['bilingual/', 'bilingual/superpowers/', 'bilingual/mattpocock-v1.3.2-zh-CN.tar.gz']) {
+    assert.throws(() => validatePackagePolicy({ ...packageJson, files: [...packageJson.files, path] }), /allowlist/)
+  }
+})
+
+test('bilingual source rejects extra files and symlinked resources before packing', async t => {
+  const temporary = await mkdtemp(join(tmpdir(), 'dsh-bilingual-policy-'))
+  t.after(() => rm(temporary, { recursive: true, force: true }))
+  await mkdir(join(temporary, 'examples'))
+  const dir = join(temporary, 'bilingual/mattpocock')
+  await mkdir(dir, { recursive: true })
+  const draft = join(dir, 'draft.md')
+  await writeFile(draft, 'unreviewed')
+  await assert.rejects(expectedTarMembers(temporary, { entries: [] }), /unexpected bilingual file: .*draft.md/)
+  await rm(draft)
+  await symlink('missing', join(dir, 'LICENSE'))
+  await assert.rejects(expectedTarMembers(temporary, { entries: [] }), /unexpected bilingual file: .*LICENSE/)
+})
+
 test('authoring package includes all four collections and only their reviewed text files', () => {
   const guides = ['docs/workflow-guide.md', 'docs/workflow-author-guide.md', 'docs/bilingual-authoring.md']
   for (const inventory of [packageJson.files, PACKAGE_FILES_ALLOWLIST, FIXED_PACKED_FILES]) {

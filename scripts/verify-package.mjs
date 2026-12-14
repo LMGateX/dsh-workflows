@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
 import { chmod, copyFile, lstat, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, posix, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { parseStrictJsonBytes, verifyCommittedArtifacts } from './lib/source-ingestion.mjs'
@@ -899,37 +899,25 @@ export function checkAuthorLinks(path, markdown) {
   }
 }
 
-async function checkExampleTree(root) {
-  assert((await lstat(join(root, 'examples'))).isDirectory(), 'examples must be a real directory')
-  for (const entry of await readdir(join(root, 'examples'), { recursive: true, withFileTypes: true })) {
-    const path = relative(root, join(entry.parentPath, entry.name)).split('\\').join('/')
+async function checkReviewedTree(root, folder, label, allowed) {
+  const directory = join(root, folder)
+  assert((await lstat(directory)).isDirectory(), folder + ' must be a real directory')
+  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
+    const path = relative(root, join(entry.parentPath, entry.name)).split(sep).join('/')
     if (entry.isDirectory()) {
-      assert(AUTHOR_FILES.some(file => file.startsWith(path + '/')), 'unexpected example directory: ' + path)
+      assert(allowed.some(file => file.startsWith(path + '/')), 'unexpected ' + label + ' directory: ' + path)
     } else {
-      assert(entry.isFile() && /\.(md|yaml)$/.test(path) && AUTHOR_FILES.includes(path), 'unexpected example file: ' + path)
-    }
-  }
-}
-
-async function checkBilingualTree(root) {
-  assert((await lstat(join(root, 'bilingual'))).isDirectory(), 'bilingual must be a real directory')
-  for (const name of ['mattpocock', 'superpowers']) {
-    const directory = join(root, 'bilingual', name)
-    assert((await lstat(directory)).isDirectory(), 'expected real bilingual directory: ' + name)
-    for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
-      const path = relative(root, join(entry.parentPath, entry.name)).split('\\').join('/')
-      if (entry.isDirectory()) {
-        assert(BILINGUAL_FILES.some(file => file.startsWith(path + '/')), 'unexpected bilingual directory: ' + path)
-      } else {
-        assert(entry.isFile() && BILINGUAL_FILES.includes(path), 'unexpected bilingual file: ' + path)
-      }
+      assert(entry.isFile() && allowed.includes(path), 'unexpected ' + label + ' file: ' + path)
     }
   }
 }
 
 export async function expectedTarMembers(root, inventory) {
-  await checkExampleTree(root)
-  await checkBilingualTree(root)
+  await checkReviewedTree(root, 'examples', 'example', AUTHOR_FILES.filter(path => /\.(md|yaml)$/.test(path)))
+  assert((await lstat(join(root, 'bilingual'))).isDirectory(), 'bilingual must be a real directory')
+  for (const name of ['mattpocock', 'superpowers']) {
+    await checkReviewedTree(root, 'bilingual/' + name, 'bilingual', BILINGUAL_FILES)
+  }
   const expected = new Map()
   for (const path of FIXED_PACKED_FILES) {
     const absolute = join(root, ...path.split('/'))
