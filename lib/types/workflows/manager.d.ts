@@ -6,6 +6,7 @@ export declare class WorkflowManager {
     private readonly changed;
     private readonly warn;
     private readonly nativeNames?;
+    private authoring?;
     private readonly cache;
     private readonly matt;
     private readonly bundled;
@@ -23,6 +24,7 @@ export declare class WorkflowManager {
     private resolve;
     private binding;
     private current;
+    private boundSnapshot;
     provider(getHost: (signal?: AbortSignal) => Promise<WorkflowHost | undefined>): SkillProvider;
     request(host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal): Promise<WorkflowView>;
 }

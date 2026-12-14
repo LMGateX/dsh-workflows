@@ -10,10 +10,10 @@ export interface Loaded extends Info { skills: LoadedSkill[] }
 export interface Binding { primary: string | null; local?: Source; extras: string[]; winners: Record<string,string> }
 export interface Library { sources: Source[]; fallback: Binding }
 export interface WorkflowSettings { library: Library; binding: Binding | null } // null inherits
-export interface Stored extends WorkflowSettings { revision: number }
+export interface Stored extends WorkflowSettings { authoringEnabled?: boolean; revision: number }
 export const operations = ['status', 'auto', 'manual', 'begin', 'finish', 'cancel', 'apply', 'hold', 'preview', 'takeover'] as const
 export type Operation = typeof operations[number]
 export interface Publication { mode: 'auto' | 'manual'; state: 'active' | 'pending' | 'editing' | 'held' | 'failed'; revision?: string; editId?: string; error?: string; startedAt?: number; baseRevision?: string; takeoverToken?: string }
-export interface WorkflowRequest { operation?: Operation; sourceId?: string; editId?: string; takeoverToken?: string; fromAgent?: boolean; scope?: 'library' | 'global' | 'workspace'; workspaceId: string; sessionId?: string; action: 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication'; source?: Source; settings?: WorkflowSettings; revision?: number }
+export interface WorkflowRequest { enabled?: boolean; operation?: Operation; sourceId?: string; editId?: string; takeoverToken?: string; fromAgent?: boolean; scope?: 'library' | 'global' | 'workspace'; workspaceId: string; sessionId?: string; action: 'authoring' | 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication'; source?: Source; settings?: WorkflowSettings; revision?: number }
 // switch = adopt saved workspace selection in current session; preview source or draft settings
-export interface WorkflowView extends Stored { publications?: Record<string, Publication>; inheritingWorkspaceIds?: string[]; canSwitch?: boolean; lastGood?: Info[]; usage?: Record<string,string[]>; effective: Binding; session?: Binding; preview?: Info; sources: Info[]; conflicts: Record<string,string[]>; skills: (SkillInfo & {source: string})[]; errors: string[]; refreshedAt: number }
+export interface WorkflowView extends Stored { authoringConflicts?: string[]; publications?: Record<string, Publication>; inheritingWorkspaceIds?: string[]; canSwitch?: boolean; lastGood?: Info[]; usage?: Record<string,string[]>; effective: Binding; session?: Binding; preview?: Info; sources: Info[]; conflicts: Record<string,string[]>; skills: (SkillInfo & {source: string})[]; errors: string[]; refreshedAt: number }

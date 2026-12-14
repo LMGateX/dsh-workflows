@@ -1,3 +1,9 @@
+# DSH Workflows 0.7.0
+
+- 工作区可单独提供内置 `workflow-authoring`，默认关闭，无需绑定主包。
+- `workflows_edit` 增加 `resolve` 和 `validate`。按路径查询当前保护要求，未绑定集合也能只读检查。
+- 继续使用 DSH 0.3.0-rc.2；不自动绑定、发布或更改已有工作流。
+
 # DSH Workflows 0.4.1
 
 仅支持 [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)。仍使用 rc.1 的用户请保留 [Workflows 0.4.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.4.0)。

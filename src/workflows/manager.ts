@@ -3,7 +3,7 @@ import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
 import { SourceCache } from './cache.js'
-import { compose, describe, selection } from './settings.js'
+import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
 import type { WorkflowHost, WorkflowScope } from './host.js'
 import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type WorkflowRequest, type WorkflowSettings, type WorkflowView } from './types.js'
 
@@ -18,7 +18,18 @@ interface Snapshot {
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
+function customCandidate(skill: Loaded['skills'][number], revision: string): SkillCandidate {
+  return Object.freeze({
+    name: skill.name, description: skill.description,
+    invocation: Object.freeze({ modelInvocable: true, userInvocable: true }),
+    provider: PROVIDER_NAME, source: 'custom', rank: Number.MAX_SAFE_INTEGER,
+    resourceBase: Object.freeze({ kind: 'directory' as const, path: skill.resourcePath }),
+    path: join(skill.resourcePath, 'SKILL.md'), locator: revision,
+  })
+}
+
 export class WorkflowManager {
+  private authoring?: Promise<Loaded>
   private readonly cache: SourceCache
   private readonly matt: SkillProvider
   private readonly bundled: Promise<readonly SkillCandidate[]>
@@ -81,13 +92,7 @@ export class WorkflowManager {
       catch (error) { failures.push(`${source.name}: ${message(error)}`); continue }
       sources.push(describe(loaded))
       available.set(source.id, loaded.skills.map(skill => {
-        const candidate: SkillCandidate = Object.freeze({
-          name: skill.name, description: skill.description,
-          invocation: Object.freeze({ modelInvocable: true, userInvocable: true }),
-          provider: PROVIDER_NAME, source: 'custom', rank: Number.MAX_SAFE_INTEGER,
-          resourceBase: Object.freeze({ kind: 'directory' as const, path: skill.resourcePath }),
-          path: join(skill.resourcePath, 'SKILL.md'), locator: loaded.revision,
-        })
+        const candidate = customCandidate(skill, loaded.revision)
         bodies.set(candidate, skill.content)
         return candidate
       }))
@@ -117,6 +122,27 @@ export class WorkflowManager {
     const settings = await host.read(workspaceId)
     const effective = settings.binding ?? settings.library.fallback
     const binding = sessionId ? await this.binding(host, sessionId, effective, workspaceId) : effective
+    const snapshot = await this.boundSnapshot(host, scope, settings, binding)
+    // Keep guidance outside session pins and last-good snapshots. Turning it off must
+    // revoke even a cached candidate, without replacing an in-flight workflow.
+    if (!settings.authoringEnabled || authoringConflicts(snapshot.sources, binding).length) return snapshot
+    try {
+      this.authoring ??= this.cache.preview(authoringSource, root)
+      const loaded = await this.authoring
+      const skill = loaded.skills.find(row => row.name === AUTHORING)
+      if (!skill) throw new Error('Missing built-in ' + AUTHORING)
+      const candidate = customCandidate(skill, loaded.revision)
+      return { ...snapshot, candidates: [...snapshot.candidates, candidate],
+        bodies: new Map(snapshot.bodies).set(candidate, skill.content) }
+    } catch (error) {
+      delete this.authoring
+      this.warn(message(error))
+      return snapshot
+    }
+  }
+
+  private async boundSnapshot(host: WorkflowHost, scope: WorkflowScope, settings: WorkflowSettings, binding: Binding) {
+    const { workspaceId, root, sessionId } = scope
     const key = JSON.stringify([workspaceId, root, binding, selection(settings, binding)])
     const pin = sessionId && this.pinned.get(sessionId)
     if (pin && scope.running && pin.key === key) return pin.snapshot
@@ -125,7 +151,7 @@ export class WorkflowManager {
     if (next.errors.length) {
       this.warn(next.errors.join('; '))
       const fallback = this.previous.get(key)
-      if (!fallback) return undefined
+      if (!fallback) return { ...next, candidates: [] }
       result = fallback
     } else {
       result = next
@@ -152,7 +178,7 @@ export class WorkflowManager {
         const value = await this.current(host, who)
         signal?.throwIfAborted()
         const current = await host.scope(scope, signal)
-        if (current?.sessionId === who.sessionId && current?.workspaceId === who.workspaceId && generation === this.generation && host === await getHost(signal)) return value
+        if (current?.sessionId === who.sessionId && current?.workspaceId === who.workspaceId && host === await getHost(signal) && generation === this.generation) return value
       } catch (error) { signal?.throwIfAborted(); this.warn(message(error)) }
       return undefined
     }
@@ -180,6 +206,13 @@ export class WorkflowManager {
   async request(host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal): Promise<WorkflowView> {
     const { workspaceId, sessionId, root } = scope
     const { action } = request
+    if (action === 'authoring') {
+      signal.throwIfAborted()
+      await host.setAuthoring(workspaceId, request.enabled!, request.revision!)
+      this.generation++
+      this.changed()
+      return this.request(host, scope, { workspaceId, action: 'read' }, signal)
+    }
     let stored = await host.read(workspaceId)
     const settings = (action === 'save' || action === 'preview') && request.settings ? request.settings : stored
     if (action === 'save' && request.scope) {
@@ -217,8 +250,10 @@ export class WorkflowManager {
       try { preview = describe(await this.cache.preview(request.source, root)) }
       catch (error) { errors.unshift(message(error)) }
     }
+    let nativeAuthoring = false
     if (this.nativeNames && scope.agent && !request.source) {
       const names = await this.nativeNames(scope, signal)
+      nativeAuthoring = names.has(AUTHORING)
       for (const skill of skills) {
         if (!names.has(skill.name)) continue
         conflicts[skill.name] = [...(conflicts[skill.name] ?? [skill.source]), '@host']
@@ -271,7 +306,17 @@ export class WorkflowManager {
       try { publications[source.id] = this.cache.status(source, root, owner, request.fromAgent) }
       catch (error) { errors.push(message(error)) }
     }
-    return { ...stored, publications, library: settings.library, binding: settings.binding, effective, sources, skills, errors, conflicts, refreshedAt: Date.now(),
+    const collisions = new Set(authoringConflicts(lastGood ?? sources, effective, nativeAuthoring))
+    // Discovery can still be serving an earlier session binding. Inspect only its
+    // already verified snapshot; never open an old source to populate a warning.
+    if (session && sessionId && action !== 'preview') {
+      const key = JSON.stringify([workspaceId, root, session, selection(stored, session)])
+      const pin = this.pinned.get(sessionId)
+      const active = scope.running && pin?.key === key ? pin.snapshot : this.previous.get(key)
+      for (const id of authoringConflicts(active?.sources ?? [], session)) collisions.add(id)
+    }
+    return { ...stored, authoringConflicts: [...collisions],
+      publications, library: settings.library, binding: settings.binding, effective, sources, skills, errors, conflicts, refreshedAt: Date.now(),
       ...await host.impact(), ...(lastGood ? { lastGood } : {}),
       ...(sessionId ? { canSwitch: !scope.running } : {}),
       ...(session ? { session } : {}), ...(preview ? { preview } : {}) }

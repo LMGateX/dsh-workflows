@@ -1,6 +1,6 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.6.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.6.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.6.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.7.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.7.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.7.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。主工作流和附加包都只提供 Skills 和资源，不额外注入流程提示。任务、待你裁决、Team、子代理和 Worktree 管理不要求使用某套工作方法。
 
@@ -9,14 +9,16 @@
 仅支持 [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)。以下示例面向 Linux Web 配置，需 GitHub CLI。先备份目标配置；如已安装原插件，先禁用以避免重名。请下载发行附件，不是 GitHub 自动生成的源码压缩包。
 
 ```sh
-gh release download v0.6.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.6.0.tgz' -p 'SHA256SUMS'
+gh release download v0.7.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.7.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.6.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.7.0.tgz"
 ```
 
 按插件管理器提示决定是否重启，刷新 Web 后进入插件设置。目录位于 **DSH Host 所在机器**。只选择可信内容，模型可以读取其中的指令。
 
 ## 使用内置 Skills
+
+在「工作流与 Skills → 工作区配置 → 工作流创作助手」点「启用创作助手」，即可使用 `/workflow-authoring`。默认关闭，无需启用主工作流。助手按路径查询当前是否需要事务，未绑定的集合也能检查，不会自动绑定。
 
 初始默认仍是 Matt Pocock。想只在一个项目试用 **Superpowers**，展开「工作流与 Skills」，在「工作区配置」选「本工作区自定义」。将它设为主工作流，或保留原主项、在附加包中勾选它。预览并保存后，新建会话试用 `/using-superpowers`。内置 15 项 Skills 及配套资源，不安装平台钩子，也不提供上游平台专用工具。升级不会改选工作流。
 
@@ -28,11 +30,11 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.6.0.tgz"
 
 长时间改写前，先选已有会话，点「开始编辑」。编辑事务没有时限，无需续约。重启后可用原会话继续编辑。DSH 会先核对访问权限，再从持久化的稳定快照恢复 Skill 正文和资源，不会发布未完成的修改。
 
-预览候选版本、检查交接关系后，点「完成编辑并应用」。取消编辑会暂停发布，不会回滚磁盘文件。可选创作包使用 `workflows_edit` 执行这些步骤。要换会话继续改写，请在「来源更新」选择目标会话并确认接管，原事务 ID 随即失效。
+预览候选版本、检查交接关系后，点「完成编辑并应用」。取消编辑会暂停发布，不会回滚磁盘文件。内置创作助手使用 `workflows_edit` 执行这些步骤。要换会话继续改写，请在「来源更新」选择目标会话并确认接管，原事务 ID 随即失效。
 
 ## 配置本地工作流
 
-**工作流库 / 全局默认 / 工作区配置** 分别保存；已有会话在工作区内切换。本地来源可选「识别中文伴生文件」。安装包附[创作指南](docs/workflow-author-guide.md)、[工程示例](examples/engineering-workflow/README.md)与[可选创作包](examples/workflow-authoring/README.md)，不自动启用。
+**工作流库 / 全局默认 / 工作区配置** 分别保存；已有会话在工作区内切换。本地来源可选「识别中文伴生文件」。安装包附[创作指南](docs/workflow-author-guide.md)、[工程示例](examples/engineering-workflow/README.md)与[内置创作助手](examples/workflow-authoring/README.md)，不自动启用。
 
 1. 展开「工作流与 Skills」，确认工作区。只希望改变当前项目时，选「本工作区自定义」，不要改全局默认。
 2. 将主工作流设为「直接绑定目录」。若工作区为本源码仓库，可填写 `examples/notice`；或填任意 Host 可读目录。填写来源显示名称。
@@ -42,6 +44,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.6.0.tgz"
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.6.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.6.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.6.0/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.7.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.7.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.7.0/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

@@ -40,6 +40,7 @@ export interface WorkflowSettings {
     binding: Binding | null;
 }
 export interface Stored extends WorkflowSettings {
+    authoringEnabled?: boolean;
     revision: number;
 }
 export declare const operations: readonly ["status", "auto", "manual", "begin", "finish", "cancel", "apply", "hold", "preview", "takeover"];
@@ -55,6 +56,7 @@ export interface Publication {
     takeoverToken?: string;
 }
 export interface WorkflowRequest {
+    enabled?: boolean;
     operation?: Operation;
     sourceId?: string;
     editId?: string;
@@ -63,12 +65,13 @@ export interface WorkflowRequest {
     scope?: 'library' | 'global' | 'workspace';
     workspaceId: string;
     sessionId?: string;
-    action: 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication';
+    action: 'authoring' | 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication';
     source?: Source;
     settings?: WorkflowSettings;
     revision?: number;
 }
 export interface WorkflowView extends Stored {
+    authoringConflicts?: string[];
     publications?: Record<string, Publication>;
     inheritingWorkspaceIds?: string[];
     canSwitch?: boolean;

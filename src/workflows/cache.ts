@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { encodeSnapshot, loadSource, restoreSnapshot, sourceLocation, sourceStamp } from './loader.js'
+import { encodeSnapshot, loadSource, publicationIdentity, restoreSnapshot, sourceStamp } from './loader.js'
 import type { Guard, WorkflowHost } from './host.js'
 import type { Loaded, Operation, Publication, Source } from './types.js'
 
@@ -53,7 +53,7 @@ export class SourceCache {
   }
 
   private entry(source: Source, root: string) {
-    const key = createHash('sha256').update(JSON.stringify([sourceLocation(source, root), source.hideCompanions === true])).digest('hex')
+    const { key } = publicationIdentity(source, root)
     let row = this.entries.get(key)
     if (!row) {
       row = { key, source, root, observed: false, usedAt: Date.now(), generation: 0 }

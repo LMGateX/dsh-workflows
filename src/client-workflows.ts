@@ -175,6 +175,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       else if (draft && saved) input.settings = scopedSettings(scope, saved, draft)
     }
     if (action === 'publication' && saved) Object.assign(input, options.publication, { revision: saved.revision })
+    if (action === 'authoring' && saved) { input.revision = saved.revision; input.enabled = !saved.authoringEnabled }
     confirm(undefined)
     if (action === 'save' && saved) input.revision = saved.revision
     if (action === 'switch' && saved) input.revision = saved.revision
@@ -194,11 +195,14 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       } else {
         setSaved(view); update({ library: view.library, binding: view.binding }); setSession(sessionId)
         if (action === 'publication' && options.publication?.operation === 'preview' && !view.preview && !view.errors.length) setError(t('无法预览来源', 'Source preview unavailable'))
-        if (action === 'save' || (action !== 'publication' && action !== 'read' && !view.errors.length)) setNotice(action === 'save' ? t('工作流设置已保存。', 'Workflow settings saved.') : action === 'switch' ? t('已更新会话绑定。', 'Session binding updated.') : t('已刷新。', 'Refreshed.'))
+        if (action === 'authoring') setNotice(t('已保存本工作区的创作助手设置。', 'Authoring assistant setting saved for this workspace.'))
+        else if (action === 'save' || (action !== 'publication' && action !== 'read' && !view.errors.length)) setNotice(action === 'save' ? t('工作流设置已保存。', 'Workflow settings saved.') : action === 'switch' ? t('已更新会话绑定。', 'Session binding updated.') : t('已刷新。', 'Refreshed.'))
         if (options.next) move(options.next)
       }
     } catch (reason) {
-      if (generation === serial.current) setError((action === 'save' ? t('未确认保存，草稿已保留。', 'Save not confirmed. Draft retained. ') : '') + (reason instanceof Error ? reason.message : String(reason)))
+      const prefix = action === 'save' ? t('未确认保存，草稿已保留。', 'Save not confirmed. Draft retained. ') :
+        action === 'authoring' ? t('未确认保存创作助手设置，请重新读取核对。', 'Authoring setting not confirmed. Reload to verify. ') : ''
+      if (generation === serial.current) setError(prefix + (reason instanceof Error ? reason.message : String(reason)))
     } finally { if (generation === serial.current) setPending(false) }
   }
   useEffect(() => { void request('read'); return () => { serial.current++ } }, [remote, workspaceId])
@@ -315,7 +319,12 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   }
   const savedBinding = global ? saved.library.fallback : saved.effective
   const resultTitle = preview ? (global ? t('全局默认预览', 'Global default preview') : t('工作区预览', 'Workspace preview')) : t('已保存的工作区配置', 'Saved workspace configuration')
+  const authoringWarning = (view: WorkflowView) => view.authoringConflicts?.length
+    ? problem(t('workflow-authoring 同名冲突，内置助手不会替换已有选择：', 'workflow-authoring name conflict. The built-in assistant will not override: ') +
+      view.authoringConflicts.map(id => id === '@host' ? t('宿主或已排除项', 'Host or excluded Skill') : id === 'local' ? t('直接绑定目录', 'Bound directory') : name(id)).join(', '))
+    : null
   const effective = group(resultTitle,
+    preview && !choosing && authoringWarning(preview),
     hint(describe(shown.effective) + ' · ' + new Date(shown.refreshedAt).toLocaleString()),
     !choosing && shown.errors.length ? problem(t('校验未通过：', 'Validation failed: ') + shown.errors.join(' · ')) : null,
     !choosing && !!shown.lastGood?.length && h('div', { style: box }, h('strong', null, t('仍在使用上次有效快照', 'Still using last valid snapshot')),
@@ -334,12 +343,19 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       Object.entries(resolving.winners).filter(([skill]) => !Object.hasOwn(shown.conflicts, skill)).map(([skill, winner]) => h('div', { key: skill, style: row }, skill, ' → ', winner === '@host' ? t('排除此 Skill', 'Exclude this Skill') : name(winner), action(t('重置选择', 'Reset choice'), () => resolve(skill, ''))))))
   const canSave = dirty && !editing && !remove && !choosing && !preview?.errors.length && !(preview && unresolved)
   const saveLabel = global ? t('保存全局默认', 'Save global default') : scope === 'library' ? t('保存工作流库', 'Save library') : t('保存工作区配置', 'Save workspace settings')
+  const authoring = group(t('工作流创作助手', 'Workflow authoring assistant'),
+    hint(t('内置 workflow-authoring 提供编写、检查和更新工作流的指导。无需启用主工作流，也无需绑定目录。', 'The built-in workflow-authoring Skill guides writing, checking and updating workflows. No primary workflow or directory binding is required.')),
+    hint(t('开关仅在本工作区单独保存，不写入项目文件，也不授予写入、应用、推送或发版权限。', 'Saved separately for this workspace. This does not write project files or grant permission to write, apply, push or release.')),
+    h('div', { style: row }, hint(saved.authoringEnabled ? t('已启用', 'Enabled') : t('已停用（默认）', 'Disabled (default)')),
+      action(saved.authoringEnabled ? t('停用创作助手', 'Disable authoring assistant') : t('启用创作助手', 'Enable authoring assistant'), () => request('authoring'), lock)),
+    lock && hint(t('请先保存或放弃绑定草稿，再切换创作助手。', 'Save or discard the binding draft before changing the assistant.')),
+    authoringWarning(saved))
   const workspaceSection = group(t('工作区绑定', 'Workspace binding'),
     choose(t('绑定方式', 'Binding mode'), binding ? 'override' : 'inherit', [['inherit', t('继承全局', 'Inherit global default')], ['override', t('本工作区自定义', 'Customize workspace')]], mode => update({ library, binding: mode === 'inherit' ? null : library.fallback })),
     h('div', { style: row }, action(t('查看全局默认', 'View global default'), () => navigate({ scope: 'global' })),
       binding ? action(t('恢复继承', 'Restore inheritance'), () => update({ library, binding: null })) : action(t('改为独立配置', 'Customize workspace'), () => update({ library, binding: library.fallback }))),
       binding ? bindingFields(false, binding) : hint(describe(primary)),
-      hint(t('关闭工作流同时移除附加包，不关闭协作。启用仍受插件总开关控制。', 'Off clears extra packs without disabling collaboration. The plugin master switch still applies.')),
+      hint(t('关闭主工作流会移除附加包，不关闭创作助手或协作。启用仍受插件总开关控制。', 'Turning off the primary workflow clears extra packs, not the assistant or collaboration. The plugin master switch still applies.')),
       h('div', { style: row }, action(t('预览组合', 'Preview selection'), () => request('preview'), !!editing), action(t('手动刷新', 'Refresh sources'), () => request('refresh'), lock)))
   const librarySection = group(t('全局工作流库', 'Global library') + ' · ' + options.length,
     hint(t('登记不等于启用。请先保存来源，再到全局默认或工作区配置选择。仅展示可核验的关联。', 'Registration does not enable a source. Save it first, then choose it in Global default or Workspace settings. Only verified references are shown.')),
@@ -371,8 +387,10 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
         action(t('取消', 'Cancel'), () => setDestination(undefined)))),
     h('fieldset', { disabled: !!next, style: { ...stack, border: 0, padding: 0, margin: 0 } },
     hint(t('仅绑定可信目录。工作流可能向模型提供指令及文件；只有宿主可访问所选会话的代理时，才能检查宿主同名项。', 'Bind only trusted directories. Workflows may supply instructions and files to the model. Host name conflicts can only be checked when the selected session’s agent is available.')),
+      scope !== 'library' && hint(t('首次绑定前，请先预览并核对内容。首次绑定会建立生效快照，之后仍可继续创作；解除绑定不会删除文件。', 'Check the preview before binding. The first binding creates the active snapshot. You can keep editing, and unbinding does not delete files.')),
       scope !== 'library' && hint(t('已保存：', 'Saved: ') + scopeHint + describe(savedBinding)),
       dirty && scope !== 'library' && hint(t('未保存的草稿：', 'Unsaved draft: ') + describe(resolving)),
+      scope === 'workspace' && authoring,
       scope === 'library' ? librarySection : global ? globalSection : workspaceSection,
       scope === 'workspace' && !lock && publicationControls(saved, target, t, publication => request('publication', { publication }), confirming, confirm),
       (scope === 'workspace' || (global && !!preview)) && effective,

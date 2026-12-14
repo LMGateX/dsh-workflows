@@ -43,8 +43,14 @@ export function parseSettings(value: unknown): WorkflowSettings {
 }
 
 export function parseWorkflowRequest(value: unknown): WorkflowRequest {
-  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope', 'operation', 'sourceId', 'editId', 'takeoverToken'])
+  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope', 'operation', 'sourceId', 'editId', 'takeoverToken', 'enabled'])
   const { action, scope } = row
+  if (action === 'authoring') {
+    record(row, 'authoring request', ['action', 'workspaceId', 'sessionId', 'revision', 'enabled'])
+    return { action, workspaceId: id(row.workspaceId, 'workspaceId'), revision: revision(row.revision, 'revision'),
+      enabled: boolean(row.enabled, 'enabled'), ...(row.sessionId === undefined ? {} : { sessionId: id(row.sessionId, 'sessionId') }) }
+  }
+  if (row.enabled !== undefined) invalid('unexpected authoring flag')
   if (action === 'publication') {
     if (row.revision === undefined || row.settings !== undefined || row.source !== undefined || scope !== undefined || !operations.includes(row.operation as Operation)) invalid('invalid publication request')
     if (row.operation === 'takeover' && (!row.sessionId || !row.takeoverToken)) invalid('takeover requires confirmation and a session')

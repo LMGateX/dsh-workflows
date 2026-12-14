@@ -33,6 +33,7 @@ export interface WorkflowHost {
     protect(guard: Guard, expectedSettings?: number): Promise<Guard>;
     scope(scope: object | undefined, signal?: AbortSignal): Promise<WorkflowScope | undefined>;
     read(workspaceId: string): Promise<Stored>;
+    setAuthoring(workspaceId: string, enabled: boolean, revision: number): Promise<void>;
     save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>;
     usage(): Promise<Record<string, string[]>>;
     impact(): Promise<Pick<WorkflowView, 'usage' | 'inheritingWorkspaceIds'>>;
@@ -41,6 +42,7 @@ export interface WorkflowHost {
 }
 export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>;
 interface WorkflowDocument {
+    authoring?: Record<string, boolean>;
     guards?: Record<string, LegacyGuard>;
     revision: number;
     settingsRevision: number;

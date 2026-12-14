@@ -144,3 +144,37 @@ test('workflows_edit does not treat a replaced inline directory as the pinned lo
   assert.equal((await f.execute('workflows_edit', { operation: 'begin', sourceId: 'local' })).isError, true)
   assert.equal(calls, 0)
 })
+
+test('authoring checks unbound files without creating a pin, then follows actual publication scope', async t => {
+  const workspacePath = await mkdtemp(join(tmpdir(), 'workflow-author-'))
+  t.after(() => rm(workspacePath, { recursive: true, force: true }))
+  const f = await mountedFixture(t, { workspacePath, async onWorkflows() { assert.fail('unexpected publication') } })
+  const invoke = (operation, args = {}) => f.execute('workflows_edit', { operation, ...args })
+  const resolve = async path => (await invoke('resolve', { path })).value
+  const folder = join(workspacePath, 'draft')
+  await mkdir(join(folder, 'plan'), { recursive: true })
+  await writeFile(join(folder, 'plan', 'SKILL.md'), 'Private body')
+  const host = f.mounted.workflows
+  const before = await host.read('W')
+  assert.deepEqual(await resolve('draft/new'), { protection: 'not_required' })
+  const checked = await invoke('validate', { path: 'draft' })
+  assert.equal(checked.value?.valid, true, JSON.stringify(checked.content))
+  assert.equal(checked.value.skillCount, 1)
+  assert.doesNotMatch(JSON.stringify(checked), /Private body|workflow-author-/)
+  assert.deepEqual(await host.read('W'), before)
+  assert.equal(await host.session('root', 'W'), undefined)
+  for (const op of ['resolve', 'validate']) {
+    for (const args of [{}, { path: '../other' }, { path: folder }, { path: '.', editId: 'a' }, { path: '.', sourceId: 'local' }])
+      assert.equal((await invoke(op, args)).isError, true)
+  }
+  const local = { ...binding('local'), local: { id: 'inline', name: 'Draft', path: 'draft' } }
+  await host.save('W', { library: before.library, binding: local }, before.revision)
+  assert.deepEqual(await resolve('draft/new'), { protection: 'restricted' })
+  await host.bind('root', local, 'W')
+  assert.deepEqual(await resolve('draft/new'), { protection: 'required', sourceIds: ['local'] })
+  assert.deepEqual(await resolve('draft-other'), { protection: 'not_required' })
+  await host.save('W', { library: before.library, binding: null }, before.revision + 1)
+  assert.deepEqual(await resolve('draft/new'), { protection: 'restricted' })
+  await host.bind('root', before.library.fallback, 'W')
+  assert.deepEqual(await resolve('draft/new'), { protection: 'not_required' })
+})

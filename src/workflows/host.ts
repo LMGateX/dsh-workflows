@@ -1,5 +1,5 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { ControlsError, freeze, id, increment, invalid, record, revision } from '../controls/validation.js'
+import { ControlsError, boolean, freeze, id, increment, invalid, record, revision } from '../controls/validation.js'
 import { immutableDocumentParser, type VersionedStorage } from '../controls/versioned-storage.js'
 import { parseBinding, parseLibrary, parseSettings } from './contract.js'
 import { SUPERPOWERS_ID } from './types.js'
@@ -52,6 +52,7 @@ export interface WorkflowHost {
   protect(guard: Guard, expectedSettings?: number): Promise<Guard>
   scope(scope: object | undefined, signal?: AbortSignal): Promise<WorkflowScope | undefined>
   read(workspaceId: string): Promise<Stored>
+  setAuthoring(workspaceId: string, enabled: boolean, revision: number): Promise<void>
   save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>
   usage(): Promise<Record<string, string[]>>
   impact(): Promise<Pick<WorkflowView, 'usage' | 'inheritingWorkspaceIds'>>
@@ -64,6 +65,7 @@ export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request
 // One CAS covers library removals, workspace references and revoked session pins.
 // Session pinning does not invalidate an open settings editor.
 interface WorkflowDocument {
+  authoring?: Record<string, boolean>
   guards?: Record<string, LegacyGuard>
   revision: number
   settingsRevision: number
@@ -110,13 +112,14 @@ function checkReferences(doc: WorkflowDocument, sessions = true, redact = false,
 }
 
 export const parseWorkflowDocument = immutableDocumentParser((value: unknown): WorkflowDocument => {
-  const row = record(value, 'workflow state', ['revision', 'settingsRevision', 'library', 'workspaces', 'sessions', 'guards'])
+  const row = record(value, 'workflow state', ['revision', 'settingsRevision', 'library', 'workspaces', 'sessions', 'guards', 'authoring'])
+  const authoring = row.authoring === undefined ? undefined : bindings(row.authoring, item => boolean(item, 'authoring'))
   const guards = row.guards === undefined ? undefined : bindings<LegacyGuard>(row.guards, item => {
     const g = record(item, 'publication guard', ['manual', 'held', 'active'])
     if (typeof g.manual !== 'boolean' || typeof g.held !== 'boolean') invalid('invalid publication guard')
     return { manual: g.manual, held: g.held, active: g.active === null ? null : id(g.active, 'active revision') }
   })
-  const doc = { ...(guards ? { guards } : {}), revision: revision(row.revision, 'revision'), settingsRevision: revision(row.settingsRevision, 'settingsRevision'),
+  const doc = { ...(authoring ? { authoring } : {}), ...(guards ? { guards } : {}), revision: revision(row.revision, 'revision'), settingsRevision: revision(row.settingsRevision, 'settingsRevision'),
     library: parseLibrary(row.library), workspaces: bindings(row.workspaces, parseBinding), sessions: bindings(row.sessions, item => {
       const saved = record(item, 'session workflow', ['workspaceId', 'binding'])
       return { workspaceId: id(saved.workspaceId, 'workspaceId'), binding: parseBinding(saved.binding) }
@@ -129,7 +132,7 @@ export const parseWorkflowDocument = immutableDocumentParser((value: unknown): W
 const initial = parseWorkflowDocument({ revision: 0, settingsRevision: 0, workspaces: {}, sessions: {},
   library: { sources: [], fallback: { primary: 'matt', extras: [], winners: {} } } })
 function settings(doc: WorkflowDocument, key: string): Stored {
-  return { revision: doc.settingsRevision, library: doc.library, binding: Object.hasOwn(doc.workspaces, key) ? doc.workspaces[key]! : null }
+  return { authoringEnabled: doc.authoring?.[key] === true, revision: doc.settingsRevision, library: doc.library, binding: Object.hasOwn(doc.workspaces, key) ? doc.workspaces[key]! : null }
 }
 
 export function createWorkflowHost(open: () => Promise<VersionedStorage<WorkflowDocument>>,
@@ -195,6 +198,17 @@ export function createWorkflowHost(open: () => Promise<VersionedStorage<Workflow
       const binding = parseBinding(value)
       await update(doc => JSON.stringify(pin(doc, key, workspaceId)) === JSON.stringify(binding)
         ? doc : { ...doc, sessions: { ...doc.sessions, [key]: { workspaceId, binding } } })
+    },
+    async setAuthoring(key, enabled, expected) {
+      id(key, 'workspaceId')
+      boolean(enabled, 'enabled')
+      await update(doc => {
+        if (expected !== doc.settingsRevision) throw new ControlsError('revision-conflict', 'workflow settings changed; reload before saving')
+        if ((doc.authoring?.[key] === true) === enabled) return doc
+        const authoring = { ...doc.authoring, [key]: enabled }
+        if (!enabled) delete authoring[key]
+        return { ...doc, authoring, settingsRevision: increment(expected) }
+      })
     },
     async save(key, value, expected) {
       id(key, 'workspaceId')

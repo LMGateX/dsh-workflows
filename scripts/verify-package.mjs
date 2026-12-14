@@ -425,7 +425,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'lib/types/controls/owner-decision-policy.d.ts',
   'lib/types/controls/runtime-state.d.ts',
   'lib/types/controls/native-executions.d.ts',
-  ...['cache', 'contract', 'host', 'loader', 'manager', 'settings', 'source-tree', 'types'].flatMap(name => [
+  ...['cache', 'contract', 'host', 'loader', 'manager', 'protection', 'settings', 'source-tree', 'types', 'validate'].flatMap(name => [
     `lib/workflows/${name}.js`, `lib/types/workflows/${name}.d.ts`,
   ]),
   'LICENSE',
@@ -454,7 +454,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'assets/notification-sounds/toast.mp3',
 ])
 
-const EXPECTED_VERSION = '0.6.0'
+const EXPECTED_VERSION = '0.7.0'
 // Only the exact target has passed the alpha release gate. Keep prerelease matching narrow.
 export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: '0.3.0-rc.2' })
 
@@ -515,7 +515,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 441
+const EXPECTED_FIXED_PACKED_FILES = 445
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024

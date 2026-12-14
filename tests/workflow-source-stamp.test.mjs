@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
-import { sourceLocation, sourceStamp } from '../lib/workflows/loader.js'
+import { publicationIdentity, sourceLocation, sourceStamp } from '../lib/workflows/loader.js'
 
 const source = { id: 'team', name: 'Team', path: 'process' }
 
 test('publication key shares lexical locations without merging branches', () => {
   const root = tmpdir()
   const key = sourceLocation(source, root)
+  assert.deepEqual(publicationIdentity(source, root), { path: join(root, 'process'),
+    key: createHash('sha256').update(JSON.stringify([key, false])).digest('hex') })
   assert.equal(key, sourceLocation({ ...source, id: 'local', name: 'Other', path: root, subdir: './process//.', hideCompanions: true }, root))
   assert.notEqual(key, sourceLocation({ ...source, branch: 'main' }, root))
   assert.notEqual(key, sourceLocation(source, join(root, 'other')))

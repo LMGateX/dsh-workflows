@@ -123,7 +123,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             workflowId?: string;
             kind: string;
         };
-        coverage: "unknown" | "current" | "not-recorded" | "restricted";
+        coverage: "unknown" | "restricted" | "current" | "not-recorded";
     } & {
         schemaVersion: 2;
         representationVersion: number;
@@ -188,7 +188,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
                 shown: number;
                 total: number | null;
                 more: boolean;
-                coverage: "unknown" | "current" | "not-recorded" | "restricted";
+                coverage: "unknown" | "restricted" | "current" | "not-recorded";
             };
         };
         scopeDetail?: never;
@@ -232,7 +232,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
                 shown: number;
                 total: number | null;
                 more: boolean;
-                coverage: "unknown" | "current" | "not-recorded" | "restricted";
+                coverage: "unknown" | "restricted" | "current" | "not-recorded";
             };
         };
         scopeDetail: {
@@ -307,7 +307,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             workflowId?: string;
             kind: string;
         };
-        coverage: "unknown" | "current" | "not-recorded" | "restricted";
+        coverage: "unknown" | "restricted" | "current" | "not-recorded";
     } & {
         schemaVersion: 2;
         representationVersion: number;
@@ -376,7 +376,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             workflowId?: string;
             kind: string;
         };
-        coverage: "unknown" | "current" | "not-recorded" | "restricted";
+        coverage: "unknown" | "restricted" | "current" | "not-recorded";
     } & {
         schemaVersion: 2;
         representationVersion: number;
@@ -407,7 +407,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
                 shown: number;
                 total: number | null;
                 more: boolean;
-                coverage: "unknown" | "current" | "not-recorded" | "restricted";
+                coverage: "unknown" | "restricted" | "current" | "not-recorded";
                 query: {
                     tool: string;
                     action: string;
@@ -486,7 +486,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             workflowId?: string;
             kind: string;
         };
-        coverage: "unknown" | "current" | "not-recorded" | "restricted";
+        coverage: "unknown" | "restricted" | "current" | "not-recorded";
     } & {
         schemaVersion: 2;
         representationVersion: number;
@@ -763,7 +763,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             workflowId?: string;
             kind: string;
         };
-        coverage: "unknown" | "current" | "not-recorded" | "restricted";
+        coverage: "unknown" | "restricted" | "current" | "not-recorded";
     } & {
         schemaVersion: 2;
         representationVersion: number;
@@ -799,7 +799,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
                 shown: number;
                 total: number | null;
                 more: boolean | null;
-                coverage: "unknown" | "current" | "not-recorded" | "restricted";
+                coverage: "unknown" | "restricted" | "current" | "not-recorded";
                 reason: string | null;
                 source: Record<string, unknown>;
                 query: {

@@ -1,5 +1,7 @@
 import { createWorkflowHost, parsePublication, parseWorkflowDocument, type WorkflowHandler, type WorkflowHost, type WorkflowScope } from './workflows/host.js'
 import { parseWorkflowRequest } from './workflows/contract.js'
+import { resolveProtection } from './workflows/protection.js'
+import { validateCollection } from './workflows/validate.js'
 import { isDeepStrictEqual } from 'node:util'
 import { SUPERPOWERS_ID } from './workflows/types.js'
 import type { WorkflowRequest, WorkflowView } from './workflows/types.js'
@@ -3029,18 +3031,57 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     // inherits a snapshot but may not act as the owner of its parent's edit transaction.
     const publish = options.onWorkflows
     if (publish) {
+      // Query the complete binding document, not a filtered list of visible settings.
+      // Neither workspace paths nor foreign source identities leave this boundary.
+      const resolvePath = async (scope: WorkflowScope, path: string, signal: AbortSignal) => {
+        const unknown = { protection: 'unknown' } as const
+        try {
+          const store = await openWorkflowStorage()
+          const read = async () => {
+            const raw = await store.read()
+            return raw === undefined ? undefined : parseWorkflowDocument(raw)
+          }
+          const doc = await read()
+          const roots = new Map<string, string>()
+          const proofs = await Promise.all(ctx.workspaceRegistry.list().map(async row => {
+            const current = await provePolicyWorkspace(row.id, signal).catch(() => undefined)
+            if (current?.() && ctx.workspaceRegistry.get(row.id) === row && isAbsolute(row.path)) roots.set(row.id, row.path)
+            return current
+          }))
+          signal.throwIfAborted()
+          const result = await resolveProtection(doc, scope, path, roots)
+          if ((await read())?.revision !== doc?.revision || proofs.some(current => current && !current())) return unknown
+          return result
+        } catch { signal.throwIfAborted(); return unknown }
+      }
       const editTool = defineTool({ name: 'workflows_edit',
-        description: 'Manage publication of an already bound workflow, not files. status without sourceId lists eligible IDs. Use status with sourceId to recover your editId. Before writing call begin (idempotent for the owner). Edits persist until explicitly closed. Check preview, then finish only if authorized, or cancel to hold without reverting files. Both require sourceId and editId. Verify with status. Only users can take over.',
-        parameters: { operation: { type: 'string', required: true }, sourceId: { type: 'string' }, editId: { type: 'string' } },
+        description: 'Before editing workflows, resolve with workspace-relative path. not_required: no transaction; restricted/unknown: stop and coordinate; required: status then begin for every sourceId before writing. Recheck after scope changes. validate with collection path checks structure without binding. status without ID lists eligible sources; with ID recovers your editId. Edits persist; begin is idempotent. Check preview, finish only if authorized or cancel to hold without reverting files (both require sourceId and editId). Verify with status. Only users can take over.',
+        parameters: { operation: { type: 'string', required: true }, path: { type: 'string' }, sourceId: { type: 'string' }, editId: { type: 'string' } },
         output: { schema: { type: 'json' }, render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },
         async execute(args, exec) {
           const signal = AbortSignal.any([exec.signal, lifetime.signal])
           try {
             const agent = exec.agent
             agentCaller(ctx, agent)
-            const { operation, sourceId: rawId, editId } = toolRecord(args, 'tool arguments', ['operation', 'sourceId', 'editId'])
+            const { operation, path, sourceId: rawId, editId } = toolRecord(args, 'tool arguments', ['operation', 'path', 'sourceId', 'editId'])
+            if (operation === 'resolve' || operation === 'validate') {
+              if (rawId !== undefined || editId !== undefined || typeof path !== 'string' || !path.trim() ||
+                  path.length > 4096 || path.includes('\0') || isAbsolute(path) || path.split(/[\\/]/).includes('..'))
+                throw new RequestError('Supply only operation and a workspace-relative path without .. segments.')
+              return await track(async () => {
+                const scope = await workflows.scope(agent, signal)
+                if (!agent || !scope || scope.sessionId !== agent.id || agent.session.header.origin === 'subagent') return deny('live workflow owner required')
+                const result = operation === 'validate' ? await validateCollection(scope.root, path, signal)
+                  : await resolvePath(scope, path, signal)
+                const latest = await workflows.scope(agent, signal)
+                signal.throwIfAborted()
+                if (latest?.sessionId !== agent.id || latest.workspaceId !== scope.workspaceId || latest.root !== scope.root) return deny('workflow scope changed')
+                return result
+              })
+            }
+            if (path !== undefined) throw new RequestError('Only resolve and validate accept path.')
             if (operation !== 'status' && operation !== 'begin' && operation !== 'finish' && operation !== 'cancel' && operation !== 'preview')
-              throw new RequestError('Expected status, begin, finish, cancel or preview.')
+              throw new RequestError('Expected resolve, validate, status, begin, finish, cancel or preview.')
             if ((operation === 'finish' || operation === 'cancel') !== (editId !== undefined))
               throw new RequestError('Supply editId only and always for finish or cancel.')
             const sourceId = rawId === undefined && operation === 'status' ? undefined : id(rawId, 'sourceId')

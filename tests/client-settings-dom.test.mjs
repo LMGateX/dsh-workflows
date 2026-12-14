@@ -147,6 +147,61 @@ test('workflow settings preview a Git library source, fence stale drafts, and ad
   assert.deepEqual(f.calls.policy, [])
 })
 
+test('workspace authoring is an independent CAS even without a binding, and preserves dirty drafts', async t => {
+  const calls = []
+  const fallback = { primary: null, extras: [], winners: {} }
+  const library = { sources: [{ id: 'tools', name: 'Tools', path: '/tools' }], fallback }
+  let revision = 8, authoringEnabled = false
+  const f = fixture({ workflows: async request => {
+    calls.push(copy(request))
+    if (request.action === 'authoring') {
+      authoringEnabled = request.enabled
+      revision++
+    }
+    const binding = request.settings?.binding ?? null
+    return ok(copy({ revision, library, binding, effective: binding ?? fallback, sources: [], skills: [], conflicts: {}, errors: [], refreshedAt: 1,
+      authoringEnabled, authoringConflicts: binding?.primary === 'tools' ? ['tools'] : [] }))
+  } })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  const panel = named(container, '工作流与 Skills')
+  await click(panel.querySelector('summary'))
+  assert.match(normalText(panel), /首次绑定前.*预览.*生效快照.*解除绑定不会删除文件/)
+  assert.match(named(panel, '工作流创作助手').textContent, /无需启用主工作流.*不写入项目文件.*不授予.*已停用/)
+  await click(button(panel, '启用创作助手'))
+  assert.deepEqual(calls.at(-1), { action: 'authoring', workspaceId: 'work-one', revision: 8, enabled: true })
+  assert.equal(named(panel, '绑定方式').value, 'inherit')
+  await select(named(panel, '绑定方式'), 'override')
+  await select(named(panel, '主工作流'), 'tools')
+  assert.equal(button(panel, '停用创作助手').disabled, true)
+  await click(button(panel, '预览组合'))
+  assert.match(named(panel, '工作区预览').textContent, /workflow-authoring 同名冲突.*Tools · tools/)
+  assert.equal(button(panel, '保存工作区配置').disabled, false)
+  await click(button(panel, '放弃草稿并重读'))
+  await click(button(panel, '停用创作助手'))
+  assert.deepEqual(calls.at(-1), { action: 'authoring', workspaceId: 'work-one', revision: 9, enabled: false })
+  assert.deepEqual(calls.map(row => row.action), ['read', 'authoring', 'preview', 'read', 'authoring'])
+  assert.deepEqual(f.calls.policy, [])
+})
+
+test('authoring reports host conflicts and failed writes without claiming a new state', async t => {
+  const effective = { primary: null, extras: [], winners: {} }
+  const f = fixture({ workflows: async request => request.action === 'authoring'
+    ? { ok: false, error: new Error('revision conflict') }
+    : ok({ revision: 3, library: { sources: [], fallback: effective }, binding: null, effective, sources: [], skills: [], conflicts: {},
+      errors: [], refreshedAt: 1, authoringEnabled: true, authoringConflicts: ['@host'] }) })
+  const workflowLocale = { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: ({ en }) => en }
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale })
+  const panel = named(container, 'Workflows & Skills')
+  await click(panel.querySelector('summary'))
+  assert.match(normalText(panel), /first binding.*active snapshot/)
+  assert.match(named(panel, 'Workflow authoring assistant').textContent, /workflow-authoring name conflict.*Host/)
+  await click(button(panel, 'Disable authoring assistant'))
+  assert.match(normalText(panel), /not confirmed.*Reload to verify.*revision conflict/)
+  assert.equal(button(panel, 'Disable authoring assistant').disabled, false)
+  await click(button(panel, 'Global default'))
+  assert.doesNotMatch(normalText(panel), /Disable authoring assistant/)
+})
+
 test('workflow settings offer Superpowers as an extra or primary without changing Matt defaults', async t => {
   const id = '@dsh/superpowers'
   const fallback = { primary: 'matt', extras: [], winners: {} }

@@ -1,4 +1,6 @@
-# DSH Workflows 0.4.1 实现说明
+# DSH Workflows 0.7.0 实现说明
+
+工作区创作助手由独立配置控制，沿用原生 Provider，不加入来源绑定或发布记录。`workflows_edit` 的路径操作在主会话身份校验后独立于来源 ID 分派：`protection.ts` 只读检查当前宿主绑定，`validate.ts` 只读解析工作区集合。见[条件保护契约](authoring-protection.md)。
 
 [需求](requirements.md) · [使用与格式](workflow-guide.md) · [宿主接口依据](host-capabilities.md) · [回归证据](release-validation.md)
 

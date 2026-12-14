@@ -2,6 +2,17 @@ import { fileURLToPath } from 'node:url'
 import { SUPERPOWERS_ID } from './types.js'
 import type { Binding, Info, Loaded, Source, WorkflowSettings } from './types.js'
 
+export const AUTHORING = 'workflow-authoring'
+// Not a selectable library entry: no binding, publication or user source ID is reserved.
+export const authoringSource: Source = Object.freeze({ id: AUTHORING, name: AUTHORING,
+  path: fileURLToPath(new URL('../../examples/workflow-authoring/', import.meta.url)), hideCompanions: true })
+
+export function authoringConflicts(sources: Info[], binding: Binding, native = false) {
+  const ids = sources.filter(source => source.skills.some(skill => skill.name === AUTHORING)).map(source => source.id)
+  if (native || binding.winners[AUTHORING] === '@host') ids.push('@host')
+  return ids
+}
+
 const superpowers: Source = Object.freeze({ id: SUPERPOWERS_ID, name: 'Superpowers',
   path: fileURLToPath(new URL('../../bilingual/superpowers/', import.meta.url)), hideCompanions: true })
 

@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 const hostRoot = process.env.DSH_CONTROLS_HOST_ROOT
 const options = { skip: !hostRoot && 'set DSH_CONTROLS_HOST_ROOT for the actual DSH compatibility gate' }
 
-test('0.6.0 is accepted only by the exact DSH 0.3.0-rc.2 engine gate', options, async () => {
+test('0.7.0 is accepted only by the exact DSH 0.3.0-rc.2 engine gate', options, async () => {
   assert(isAbsolute(hostRoot))
   const host = JSON.parse(await readFile(join(hostRoot, 'package.json'), 'utf8'))
   assert.equal(host.version, '0.3.0-rc.2', 'run the gate on the exact published 0.3.0-rc.2 host')
@@ -16,7 +16,7 @@ test('0.6.0 is accepted only by the exact DSH 0.3.0-rc.2 engine gate', options, 
   const require = createRequire(join(hostRoot, 'package.json'))
   const { evaluatePluginCompatibility } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')).href)
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(manifest.version, '0.6.0')
+  assert.equal(manifest.version, '0.7.0')
   assert.equal(manifest.engines.dsh, host.version)
   assert.equal(evaluatePluginCompatibility(manifest, {}, host.version), undefined)
   // The engine gate alone ignores peers, including independently versioned Cordis packages.

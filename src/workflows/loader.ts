@@ -26,9 +26,19 @@ function directory(path: string, root: string) {
 }
 
 // Publication identity only; never substitute this key for a validated load.
-export function sourceLocation(source: Source, root: string): string {
+function sourceDirectory(source: Source, root: string) {
   const subdir = relativeDir(source.subdir ?? '.', 'subdir')
-  return JSON.stringify([resolve(directory(source.path, root), subdir), source.branch ?? null])
+  return resolve(directory(source.path, root), subdir)
+}
+
+export function sourceLocation(source: Source, root: string): string {
+  return JSON.stringify([sourceDirectory(source, root), source.branch ?? null])
+}
+
+// Keep the 0.6 storage key byte-for-byte stable for both editing and discovery.
+export function publicationIdentity(source: Source, root: string) {
+  const identity = JSON.stringify([sourceLocation(source, root), source.hideCompanions === true])
+  return { key: createHash('sha256').update(identity).digest('hex'), path: sourceDirectory(source, root) }
 }
 
 // A metadata-only observation, not a content revision. No Skill body is opened
@@ -104,8 +114,13 @@ function skill(file: FileData): LoadedSkill {
   return { name, description, resourcePath, content }
 }
 
+interface SkillChecks {
+  paired: Set<string>
+  report(code: 'missing-resource' | 'companion-reference' | 'invalid-skill' | 'duplicate-name', path: string): void
+}
+
 // Check direct local file links, not URLs, code examples, or arbitrary prose.
-function checkLinks(item: LoadedSkill, files: Map<string, FileData>) {
+function checkLinks(item: LoadedSkill, files: Map<string, FileData>, checks?: SkillChecks) {
   let fence = ''
   for (const line of item.content.split('\n')) {
     const marker = /^ {0,3}(```|~~~)/.exec(line)?.[1]
@@ -116,28 +131,34 @@ function checkLinks(item: LoadedSkill, files: Map<string, FileData>) {
       if (!link || link.startsWith('/') || link.includes(':') || link.startsWith('../') || !posix.extname(link)) continue
       let path: string
       try { path = decodeURIComponent(link) } catch { continue }
-      if (!files.has(posix.join(item.resourcePath, path))) {
+      const target = posix.join(item.resourcePath, path)
+      if (checks?.paired.has(target)) checks.report('companion-reference', `${item.resourcePath}/SKILL.md`)
+      if (!files.has(target)) {
+        if (checks) { checks.report('missing-resource', `${item.resourcePath}/SKILL.md`); continue }
         throw new Error(`${item.resourcePath}/SKILL.md: missing resource ${link}`)
       }
     }
   }
 }
 
-async function candidates(tree: Tree, dir: string): Promise<string[]> {
+async function candidates(tree: Tree, dir: string, orphan?: (path: string) => void): Promise<string[]> {
   const found: string[] = []
   for (const name of await tree.list(dir)) {
     if (name.toLowerCase() === '.git') continue
     const path = posix.join(dir, name)
     if (await tree.kind(path) !== 'directory') continue
     if (await tree.kind(posix.join(path, 'SKILL.md'))) found.push(path)
+    else if (orphan && await tree.kind(posix.join(path, 'SKILL.zh-CN.md'))) orphan(posix.join(path, 'SKILL.zh-CN.md'))
   }
   return found
 }
 
-async function discover(tree: Tree) {
-  const direct = await candidates(tree, '.')
-  const nested = await tree.kind('skills') === 'directory' ? await candidates(tree, 'skills') : []
-  if (direct.length && nested.length) throw new Error('Ambiguous Skills directories: bind skills/ explicitly or separate the collections')
+export class AmbiguousCollection extends Error {}
+
+async function discover(tree: Tree, orphan?: (path: string) => void) {
+  const direct = await candidates(tree, '.', orphan)
+  const nested = await tree.kind('skills') === 'directory' ? await candidates(tree, 'skills', orphan) : []
+  if (direct.length && nested.length) throw new AmbiguousCollection('Ambiguous Skills directories: bind skills/ explicitly or separate the collections')
   return direct.length ? direct : nested
 }
 
@@ -156,9 +177,9 @@ async function collect(tree: Tree, dir: string, paths: string[], signal?: AbortS
   }
 }
 
-const companionSuffix = '.zh-CN.md'
+export const companionSuffix = '.zh-CN.md'
 
-function executionFiles(files: FileData[]) {
+export function executionFiles(files: FileData[]) {
   const paths = new Set(files.map(file => file.path))
   return files.filter(({ path }) => {
     if (!path.endsWith(companionSuffix) || posix.basename(path).length === companionSuffix.length) return true
@@ -205,12 +226,8 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   const base = directory(source.path, root)
   const subdir = relativeDir(source.subdir ?? '.', 'subdir')
   const tree = source.branch === undefined ? await diskTree(base, subdir, signal) : await gitTree(base, source.branch, subdir, signal)
-  const dirs = await discover(tree)
+  const { dirs, collected } = await readCollection(tree, signal)
   if (!dirs.length) throw new Error(`${base}/${subdir}: no Skill directories containing SKILL.md`)
-  const paths: string[] = []
-  for (const dir of dirs) await collect(tree, dir, paths, signal)
-  // Validate the whole source (paths, types, file count and byte limit) before filtering.
-  const collected = await tree.read(paths, maxBytes)
   const resources = source.hideCompanions ? executionFiles(collected) : collected
   const skills = parseSkills(dirs, resources)
   await tree.verify(signal)
@@ -220,18 +237,39 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   return loaded
 }
 
-function parseSkills(dirs: string[], resources: FileData[]) {
+export async function readCollection(tree: Tree, signal?: AbortSignal, orphan?: (path: string) => void) {
+  const dirs = await discover(tree, orphan)
+  const paths: string[] = []
+  for (const dir of dirs) await collect(tree, dir, paths, signal)
+  // Validate the whole source (paths, types, file count and byte limit) before filtering.
+  return { dirs, collected: dirs.length ? await tree.read(paths, maxBytes) : [] }
+}
+
+export function parseSkills(dirs: string[], resources: FileData[], checks?: SkillChecks) {
   const byPath = new Map(resources.map(file => [file.path, file]))
   const names = new Set<string>()
-  return dirs.map(dir => {
-    const file = byPath.get(posix.join(dir, 'SKILL.md'))
-    if (!file) throw new Error(`${dir}/SKILL.md: missing regular file`)
-    const item = skill(file)
-    checkLinks(item, byPath)
-    if (names.has(item.name)) throw new Error(`${file.path}: duplicate Skill name ${item.name}`)
+  const skills: LoadedSkill[] = []
+  for (const dir of dirs) {
+    const path = posix.join(dir, 'SKILL.md')
+    const file = byPath.get(path)
+    let item: LoadedSkill
+    try {
+      if (!file) throw new Error(`${path}: missing regular file`)
+      item = skill(file)
+    } catch (error) {
+      if (!checks) throw error
+      checks.report('invalid-skill', path)
+      continue
+    }
+    checkLinks(item, byPath, checks)
+    if (names.has(item.name)) {
+      if (!checks) throw new Error(`${path}: duplicate Skill name ${item.name}`)
+      checks.report('duplicate-name', path)
+    }
     names.add(item.name)
-    return item
-  })
+    skills.push(item)
+  }
+  return skills
 }
 
 async function materialize(source: Source, cacheDir: string, skills: LoadedSkill[], resources: FileData[],

@@ -52,9 +52,9 @@ function validMembers() {
   ]
 }
 
-test('0.6.0 package policy admits exactly two metadata locale files and exports', () => {
-  const candidate = { ...packageJson, version: '0.6.0' }
-  assert.equal(validatePackagePolicy(candidate).version, '0.6.0')
+test('0.7.0 package policy admits exactly two metadata locale files and exports', () => {
+  const candidate = { ...packageJson, version: '0.7.0' }
+  assert.equal(validatePackagePolicy(candidate).version, '0.7.0')
   assert.deepEqual(PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('locale/')), ['locale/en.json', 'locale/zh.json'])
 })
 
@@ -62,7 +62,7 @@ test('package policy accepts the current private source-only manifest', () => {
   const result = validatePackagePolicy(packageJson)
   assert.deepEqual(result, {
     name: '@lmgatex/dsh-workflows',
-    version: '0.6.0',
+    version: '0.7.0',
     private: true,
     files: PACKAGE_FILES_ALLOWLIST.length,
     peerDependencies: Object.keys(EXPECTED_PEERS).sort(),
@@ -116,14 +116,14 @@ test('locale metadata verification rejects unknown structure and changed public 
   ]) assert.throws(() => validatePackageLocale('locale/en.json', candidate), /locale|metadata/i)
 })
 
-test('exact package inventory contains 441 fixed files, 85 vendor files and 94 JS/DTS outputs', async () => {
-  assert.equal(FIXED_PACKED_FILES.length, 441)
-  assert.equal(EXPECTED_PACKED_FILES, 526)
-  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 94)
+test('exact package inventory contains 445 fixed files, 85 vendor files and 98 JS/DTS outputs', async () => {
+  assert.equal(FIXED_PACKED_FILES.length, 445)
+  assert.equal(EXPECTED_PACKED_FILES, 530)
+  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 98)
   const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
   assert.equal(inventory.fileCount, 85)
   const members = await expectedTarMembers(root, inventory)
-  assert.equal(members.size, 526)
+  assert.equal(members.size, 530)
   for (const path of ['locale/en.json', 'locale/zh.json', 'assets/icon.svg', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg']) {
     assert.equal(members.get('package/' + path)?.type, 'file')
   }

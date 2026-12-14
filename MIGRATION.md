@@ -1,5 +1,11 @@
 # 迁移、升级与回退 / Migration
 
+## 0.6.0 → 0.7.0
+
+保持 DSH 0.3.0-rc.2，先备份配置与插件存储。旧设置默认不提供创作助手，不迁移已有来源和编辑事务。切换助手会写入新版绑定文档字段；旧版严格解析器不认识该字段。回退请同时恢复匹配的旧版存储备份，先另存升级后的工作成果。
+
+Stay on DSH 0.3.0-rc.2. Existing workspaces default to off. Back up settings and plugin storage before upgrading. After toggling the assistant, a downgrade requires restoring matching old storage; preserve later work separately.
+
 DSH Workflows is separate from the original Matt Pocock adapter. Keep your old profile backup and release archive. Never run two providers of the same bundled Skills unless you have resolved their overlapping names.
 
 ## 从 0.4.0 升级到 0.4.1 / Host compatibility

@@ -246,15 +246,15 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
 }
 
 // Installed SDK registries + actual mountHost/RuntimeFacade composition. No GUI/profile boot.
-export async function mountedFixture(t, { futureNativeActivityKnown = false, delegate = false, seedUnits = new Map(), sessionLogs = new Map(), configureBeforeMount, onWorkflows, runtimeCreated, enabledNativeCounter = false } = {}) {
+export async function mountedFixture(t, { workspacePath = '/fixture', futureNativeActivityKnown = false, delegate = false, seedUnits = new Map(), sessionLogs = new Map(), configureBeforeMount, onWorkflows, runtimeCreated, enabledNativeCounter = false } = {}) {
   const ctx = new sdk.Context(), agents = new Map(), nativeLive = new Set()
-  const root = actualAgent('root'), child = actualAgent('child', { parent: 'root', managed: true })
+  const root = actualAgent('root', { cwd: workspacePath }), child = actualAgent('child', { cwd: workspacePath, parent: 'root', managed: true })
   agents.set(root.id, root); agents.set(child.id, child)
   const peer = operatorPeer(ctx)
   ctx.provide('connection', { operator: peer, rpc: { intercept() { return async () => {} } } })
   ctx.provide('agents', { get: id => agents.get(id), list: () => [...agents.values()] })
-  const workspace = { id: 'W', path: '/fixture', title: 'Fixture', status: async () => 'ok' }
-  ctx.provide('workspaceRegistry', { get: id => id === 'W' ? workspace : undefined, list: () => [workspace], resolveByPath: async path => path === '/fixture' ? workspace : undefined })
+  const workspace = { id: 'W', path: workspacePath, title: 'Fixture', status: async () => 'ok' }
+  ctx.provide('workspaceRegistry', { get: id => id === 'W' ? workspace : undefined, list: () => [workspace], resolveByPath: async path => path === workspacePath ? workspace : undefined })
   // Controlled cold-log fixture: only the child session ids a test registered have a readable
   // own-event suffix; every other id is an unreadable log (never invented data).
   const sessionReads = []
@@ -263,7 +263,7 @@ export async function mountedFixture(t, { futureNativeActivityKnown = false, del
     sessionReads.push(key)
     const events = sessionLogs.get(key)
     if (events === undefined) throw new Error('No cold session log for ' + key)
-    return { header: { id: key, version: 4, createdAt: 0, cwd: '/fixture' }, inheritedEventCount: 0, events, [Symbol.dispose]() {} }
+    return { header: { id: key, version: 4, createdAt: 0, cwd: workspacePath }, inheritedEventCount: 0, events, [Symbol.dispose]() {} }
   } })
   new sdk.TypertRegistry(ctx); new sdk.SystemPrompt(ctx, sdk.SystemPrompt.Config({})); new sdk.ToolsService(ctx)
   ctx.tools.setRoot(new sdk.NativeToolRegistry())
