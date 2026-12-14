@@ -1,5 +1,11 @@
 # 迁移、升级与回退 / Migration
 
+## 0.7.0 → 0.8.0
+
+仍使用 DSH 0.3.0-rc.2。若自维护的创作说明要求每轮逐文件查询，请改为首次写入前对整个编辑范围调用 `prepare`。`resolve` 仍可用于只读诊断。回退到 0.7 时请同步恢复旧版创作说明，旧版不支持 `prepare`。
+
+Stay on DSH 0.3.0-rc.2. If your own authoring instructions require a per-file check each turn, switch to `prepare` for the whole editing scope before the first write. Keep `resolve` for read-only diagnostics. Restore the previous instructions if you downgrade to 0.7, which lacks `prepare`.
+
 ## 0.6.0 → 0.7.0
 
 保持 DSH 0.3.0-rc.2，先备份配置与插件存储。旧设置默认不提供创作助手，不迁移已有来源和编辑事务。切换助手会写入新版绑定文档字段；旧版严格解析器不认识该字段。回退请同时恢复匹配的旧版存储备份，先另存升级后的工作成果。

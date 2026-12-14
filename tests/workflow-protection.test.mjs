@@ -88,6 +88,17 @@ test('fallback, override and pinned session must agree on editable IDs', async t
   assert.deepEqual(doc.sessions, {})
 })
 
+test('protection never offers an edit that the publication tool cannot close', async t => {
+  const { check, doc, root } = await fixture(t, local('draft'))
+  doc.sessions.S = pin('W', local('draft', { id: 'other-inline-id' }))
+  assert.deepEqual(await check('draft'), restricted)
+  const legacy = '@dsh/superpowers'
+  doc.library.sources = [source(legacy, join(root, 'draft'))]
+  doc.workspaces.W = binding(legacy)
+  doc.sessions.S = pin('W', binding(legacy))
+  assert.deepEqual(await check('draft'), restricted)
+})
+
 test('oversized protection answers never return a partial list of guards', async t => {
   const ids = Array.from({ length: 40 }, (_, i) => 'x'.repeat(220) + i)
   const { check, doc, root } = await fixture(t, binding(...ids))

@@ -16,7 +16,7 @@ test('remounted host restores the exact transaction and snapshot without reading
   const mount = async seedUnits => {
     const manager = new WorkflowManager('stable', () => {}, () => {})
     t.after(() => manager.close())
-    const fixture = await mountedFixture(t, { seedUnits, onWorkflows: manager.request.bind(manager) })
+    const fixture = await mountedFixture(t, { workspacePath: folder, seedUnits, onWorkflows: manager.request.bind(manager) })
     return { manager, fixture, invoke: async (operation, fields = {}) => {
       const result = await fixture.execute('workflows_edit', { operation, sourceId: 'local', ...fields })
       assert.notEqual(result.isError, true, JSON.stringify(result.content))
@@ -32,6 +32,9 @@ test('remounted host restores the exact transaction and snapshot without reading
   await first.manager.close()
   await rm(live, { recursive:true })
   const next = await mount(saved)
+  const prepared = await next.fixture.execute('workflows_edit', { operation: 'prepare', path: 'live' })
+  assert.deepEqual(prepared.value, { state: 'ready', protection: 'required', created: 0, resumed: 1,
+    edits: [{ sourceId: 'local', editId: started.editId, baseRevision: started.revision }] })
   const resumed = await next.invoke('status')
   assert.equal(resumed.editId, started.editId); assert.equal(resumed.revision, started.revision)
   const provider = next.manager.provider(async () => next.fixture.mounted.workflows)

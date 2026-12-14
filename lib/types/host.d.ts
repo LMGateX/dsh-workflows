@@ -23,6 +23,11 @@ import type { OwnerDecisionPolicySaveRequest, OwnerDecisionPolicySnapshot, Owner
 import type { HostCaller, HostJson, PolicyGrants, ResourceAction, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js';
 declare module '@deepseek-ai/dsh-llm' {
     interface MessageSourceMap {
+        'workflows-edit-change': {
+            readonly kind: 'workflows-edit-change';
+            readonly form: 'notice';
+            readonly summary: string;
+        };
         'workflows-controls-notification': {
             readonly kind: 'workflows-controls-notification';
             readonly form: 'notice';

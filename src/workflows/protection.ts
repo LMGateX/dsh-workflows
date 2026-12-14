@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { parseWorkflowDocument, WorkflowScope } from './host.js'
 import { publicationIdentity } from './loader.js'
 import { selection } from './settings.js'
-import type { Binding, Source } from './types.js'
+import { SUPERPOWERS_ID, type Binding, type Library, type Source } from './types.js'
 
 type Bindings = Pick<ReturnType<typeof parseWorkflowDocument>, 'library' | 'workspaces' | 'sessions'>
 export type Protection = { protection: 'required'; sourceIds: string[] } |
@@ -36,7 +36,7 @@ async function canonicalDirectory(path: string) {
 
 // No caller-supplied links, including intermediate links: a directory operation
 // can affect either the link itself or its destination. Do not probe outside root.
-async function targetPath(root: string, path: string) {
+async function targetPath(root: string, path: string, directoryOnly: boolean) {
   if (!isAbsolute(root) || !path.trim() || path.length > 4096 || isAbsolute(path) ||
       path === '~' || path.startsWith('~/') ||
       /[\\:\x00-\x1f]/.test(path) || path.split('/').includes('..')) return
@@ -50,7 +50,7 @@ async function targetPath(root: string, path: string) {
       if (error.code !== 'ENOENT') throw error
     })
     if (!info) break
-    if (!info.isDirectory() && !(cursor === target && info.isFile() && info.nlink === 1)) return
+    if (!info.isDirectory() && (directoryOnly || cursor !== target || !info.isFile() || info.nlink !== 1)) return
   }
   return { physical: target, logical: resolve(root, path) }
 }
@@ -63,13 +63,24 @@ function publication(source: Source, root: string | undefined) {
   return publicationIdentity(source, root ?? '')
 }
 
-/** A read-only check against one trusted binding snapshot. Never bind or load a Skill. */
-export async function resolveProtection(doc: Bindings | undefined, scope: WorkflowScope, path: string,
-  roots: ReadonlyMap<string, string> = new Map()): Promise<Protection> {
+// Only start edits that this same session can preview and close through the tool.
+export function eligibleSources(current: Binding, pinned: Binding, library: Library) {
+  const selected = new Set([current.primary, ...current.extras])
+  return [pinned.primary, ...pinned.extras].filter((key): key is string =>
+    key !== null && key !== 'matt' && key !== SUPERPOWERS_ID && selected.has(key) &&
+    (key === 'local' ? isDeepStrictEqual(current.local, pinned.local) : library.sources.some(row => row.id === key)))
+}
+
+interface Target { key: string; source: Source; physical: string }
+export type ProtectionPlan = { protection: 'required'; targets: Target[] } | { protection: 'unknown' | 'restricted' | 'not_required' }
+
+/** Private host plan. Never return publication keys or paths to the caller. */
+export async function planProtection(doc: Bindings | undefined, scope: WorkflowScope, path: string,
+  roots: ReadonlyMap<string, string> = new Map(), directoryOnly = true): Promise<ProtectionPlan> {
   const { workspaceId, sessionId, root } = scope
   if (!sessionId) return { protection: 'restricted' }
   try {
-    const target = await targetPath(root, path)
+    const target = await targetPath(root, path, directoryOnly)
     if (!target) return { protection: 'unknown' }
     if (!doc) return { protection: 'not_required' }
     const { library, workspaces, sessions } = doc
@@ -80,13 +91,12 @@ export async function resolveProtection(doc: Bindings | undefined, scope: Workfl
     const sources = (binding: Binding) => selection({ library, binding }, binding).filter((item): item is Source =>
       item !== 'matt' && (item.id === 'local' || registered.has(item.id)))
 
-    // Mirror the manager's fromAgent check. A historical pin alone is not enough.
-    const pinned = pin ? sources(pin.binding) : []
-    const editable = new Map<string, string>()
+    const eligible = new Set(pin ? eligibleSources(effective, pin.binding, library) : [])
+    const editable = new Map<string, Source>()
     for (const source of sources(effective)) {
-      if (pinned.some(item => isDeepStrictEqual(source, item))) {
+      if (eligible.has(source.id)) {
         const { key } = publication(source, root)
-        if (!editable.has(key)) editable.set(key, source.id)
+        if (!editable.has(key)) editable.set(key, source)
       }
     }
 
@@ -102,23 +112,32 @@ export async function resolveProtection(doc: Bindings | undefined, scope: Workfl
     for (const [id, binding] of Object.entries(workspaces)) add(binding, id)
     for (const saved of Object.values(sessions)) add(saved.binding, saved.workspaceId)
 
-    const required = new Set<string>()
+    const required = new Map<string, string>()
     for (const [key, directory] of bound) {
       const physical = await canonicalDirectory(directory)
       // An ancestor rename can also remove a configured symlink, not its referent.
       if (!contains(physical, target.physical) && !contains(target.physical, physical) &&
           !contains(target.logical, directory) && !contains(target.physical, directory)) continue
-      const id = editable.get(key)
-      if (!id) return { protection: 'restricted' }
-      required.add(id)
+      if (!editable.has(key)) return { protection: 'restricted' }
+      required.set(key, physical)
     }
     // Do not expose foreign binding order through the result.
-    const sourceIds = [...editable.values()].filter(id => required.has(id))
-    // A partial list could invite writes while another publication remains live.
-    if (Buffer.byteLength(JSON.stringify(sourceIds)) > 8000) return { protection: 'unknown' }
-    return sourceIds.length ? { protection: 'required', sourceIds } : { protection: 'not_required' }
+    const targets = [...editable].filter(([key]) => required.has(key))
+      .map(([key, source]) => ({ key, source, physical: required.get(key)! }))
+    return targets.length ? { protection: 'required', targets } : { protection: 'not_required' }
   } catch {
     // Do not disclose other bindings, their paths or raw filesystem errors.
     return { protection: 'unknown' }
   }
+}
+
+/** A read-only check against one trusted binding snapshot. Never bind or load a Skill. */
+export async function resolveProtection(doc: Bindings | undefined, scope: WorkflowScope, path: string,
+  roots: ReadonlyMap<string, string> = new Map()): Promise<Protection> {
+  const plan = await planProtection(doc, scope, path, roots, false)
+  if (plan.protection !== 'required') return plan
+  const sourceIds = plan.targets.map(item => item.source.id)
+  // A partial list could invite writes while another publication remains live.
+  if (Buffer.byteLength(JSON.stringify(sourceIds)) > 8000) return { protection: 'unknown' }
+  return { protection: 'required', sourceIds }
 }

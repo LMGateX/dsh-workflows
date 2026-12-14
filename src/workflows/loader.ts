@@ -323,7 +323,7 @@ function restoredDirs(files: FileData[]) {
   return [...dirs]
 }
 
-export async function restoreSnapshot(source: Source, revision: string, payload: string, cacheDir: string, signal?: AbortSignal): Promise<Loaded> {
+export async function decodeSnapshot(source: Source, revision: string, payload: string, signal?: AbortSignal) {
   signal?.throwIfAborted()
   if (!/^[0-9a-f]{64}$/.test(revision) || typeof payload !== 'string' || !payload.length || payload.length > maxEncoded || payload.length % 4) invalid()
   const compressed = Buffer.from(payload, 'base64')
@@ -363,5 +363,10 @@ export async function restoreSnapshot(source: Source, revision: string, payload:
   }
   if (digest(files) !== revision || (source.hideCompanions && executionFiles(files).length !== files.length)) invalid()
   const skills = parseSkills(restoredDirs(files), files)
+  return { skills, files, commit }
+}
+
+export async function restoreSnapshot(source: Source, revision: string, payload: string, cacheDir: string, signal?: AbortSignal): Promise<Loaded> {
+  const { skills, files, commit } = await decodeSnapshot(source, revision, payload, signal)
   return materialize(source, cacheDir, skills, files, revision, commit, signal)
 }

@@ -8,6 +8,13 @@ import type { Loaded, Operation, Publication, Source } from './types.js'
 
 const quiet = 15_000
 const token = (value: string) => createHash('sha256').update(value).digest('hex')
+export const editOwner = (workspaceId: string, sessionId: string) => JSON.stringify([workspaceId, sessionId])
+export const ownerToken = token
+
+export function startEdit(guard: Guard, owner: string): Guard {
+  return { ...guard, held: true, edit: { owner, id: randomUUID(), startedAt: Date.now(), baseRevision: guard.active } }
+}
+
 interface Entry {
   key: string
   source: Source
@@ -240,7 +247,7 @@ export class SourceCache {
           return // resuming an edit never rotates its ID or start time
         }
         if (!row.value && !row.guard!.held && !row.guard!.manual) await this.observe(row, false, host)
-        await save({ ...row.guard!, held: true, edit: { owner: current, id: randomUUID(), startedAt: Date.now(), baseRevision: row.guard!.active } })
+        await save(startEdit(row.guard!, current))
         return
       }
       const owns = edit && edit.owner === current && edit.id === editId

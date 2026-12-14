@@ -1,4 +1,6 @@
-# DSH Workflows 0.7.0 实现说明
+# DSH Workflows 0.8.0 实现说明
+
+`prepare` 是主会话的集合级写前准备，复用现有来源发布键和存储，不建立每文件或每轮锁。跨来源是多个受版本保护的操作，不提供全局原子提交。见[编辑周期](editing-cycle.md)。
 
 工作区创作助手由独立配置控制，沿用原生 Provider，不加入来源绑定或发布记录。`workflows_edit` 的路径操作在主会话身份校验后独立于来源 ID 分派：`protection.ts` 只读检查当前宿主绑定，`validate.ts` 只读解析工作区集合。见[条件保护契约](authoring-protection.md)。
 

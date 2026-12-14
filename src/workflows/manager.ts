@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
-import { SourceCache } from './cache.js'
+import { editOwner, SourceCache } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
 import type { WorkflowHost, WorkflowScope } from './host.js'
 import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type WorkflowRequest, type WorkflowSettings, type WorkflowView } from './types.js'
@@ -229,7 +229,7 @@ export class WorkflowManager {
     const effective = global ? settings.library.fallback : settings.binding ?? settings.library.fallback
     const editable = selection(settings, effective).filter(source => source !== 'matt' &&
       (source.id === 'local' || settings.library.sources.some(item => item.id === source.id)))
-    const owner = sessionId && JSON.stringify([workspaceId, sessionId])
+    const owner = sessionId && editOwner(workspaceId, sessionId)
     let preview: Info | undefined
     if (action === 'publication') {
       const source = editable.find(item => item !== 'matt' && item.id === request.sourceId)

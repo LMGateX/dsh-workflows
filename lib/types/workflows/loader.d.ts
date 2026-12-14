@@ -22,5 +22,10 @@ export declare function readCollection(tree: Tree, signal?: AbortSignal, orphan?
 }>;
 export declare function parseSkills(dirs: string[], resources: FileData[], checks?: SkillChecks): LoadedSkill[];
 export declare function encodeSnapshot(value: Loaded, signal?: AbortSignal): Promise<string>;
+export declare function decodeSnapshot(source: Source, revision: string, payload: string, signal?: AbortSignal): Promise<{
+    skills: LoadedSkill[];
+    files: FileData[];
+    commit: string;
+}>;
 export declare function restoreSnapshot(source: Source, revision: string, payload: string, cacheDir: string, signal?: AbortSignal): Promise<Loaded>;
 export {};

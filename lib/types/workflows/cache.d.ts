@@ -1,5 +1,8 @@
-import type { WorkflowHost } from './host.js';
+import type { Guard, WorkflowHost } from './host.js';
 import type { Loaded, Operation, Publication, Source } from './types.js';
+export declare const editOwner: (workspaceId: string, sessionId: string) => string;
+export declare const ownerToken: (value: string) => string;
+export declare function startEdit(guard: Guard, owner: string): Guard;
 export declare class SourceCache {
     private readonly invalidate;
     private readonly entries;

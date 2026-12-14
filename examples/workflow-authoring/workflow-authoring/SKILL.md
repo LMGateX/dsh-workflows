@@ -9,11 +9,13 @@ Author, inspect, test or maintain a collection whether never bound, currently bo
 
 ## Before writing
 
-From the owner session use `workflows_edit` before the first write each turn. Repeat on resume (including after compaction or restart), scope changes or known binding changes. Check each target, including new files, with a workspace-relative path, e.g. `{"operation":"resolve","path":"list-lab/skills/check-range/SKILL.md"}`. Other workspaces, sessions or overlapping bindings can matter. The answer is current protection, not a lock or write permission; coordinate concurrent writers.
+Agree on a completion milestone with the user. Before the first write of this editing cycle, the owner session calls `workflows_edit` once for the collection or smallest common directory covering the work. Use a workspace-relative path: `{"operation":"prepare","path":"list-lab"}`. This protects publication, not files or write permissions. Coordinate concurrent writers.
 
-- `not_required`: write within permission without a transaction. Use ordinary files, not a temporary binding, invented snapshot or draft transaction.
-- `required`: for every ID in `sourceIds`, pass it as `sourceId` to `status`. Recover your `editId` and `baseRevision` for unfinished work. Call `begin` and verify your `editId` for every affected source before any write. Repeating `begin` for your open edit returns the same transaction.
-- `restricted` or `unknown`, unavailable tool, incomplete coverage or changed ownership: stop writing and coordinate with the user. An empty source list proves nothing. Only the user can take over in settings.
+- `state: ready`, `protection: not_required`: edit ordinary files within permission without a transaction or temporary binding.
+- `state: ready`, `protection: required`: the tool resumes your edits and starts missing ones. Check `created`, `resumed` and retain each entry in `edits` (`sourceId`, `editId`, `baseRevision`).
+- `state: blocked`, unavailable tool or uncertain coverage: stop writing and coordinate with the user. Even partial success blocks writing; transactions already opened stay open. Only the user can take over in settings.
+
+Within scope, do not repeat preparation per file or per turn, including additions, translations, revisions, tests, commits and progress reports. Prepare again on scope expansion, binding changes, takeover, session switch or loss of trusted context. Use `resolve` only for read-only diagnosis.
 
 ## Compose
 
@@ -29,12 +31,12 @@ Only for collaboration, consult the [tool guide](references/collaboration-tools.
 
 ## Check and hand back
 
-Run `{"operation":"validate","path":"list-lab"}` with the workspace-relative collection directory, not a Skill file. This read-only structure check neither binds, persists nor publishes. Report `valid`, `skillCount`, `pairedCount` and `diagnostics`; flag omissions when `truncated` is true. Check routing, handoffs and resources separately. Passing is not business acceptance. Authoring never auto-binds: the user decides after preview whether to establish the first bound snapshot. Unbinding keeps the files.
+At stage checks, after fixes and for final acceptance, not after each write, run `{"operation":"validate","path":"list-lab"}` with the workspace-relative collection directory, not a Skill file. This read-only structure check neither binds, persists nor publishes. Report `valid`, `skillCount`, `pairedCount` and `diagnostics`; flag omissions when `truncated` is true. Check routing, handoffs and resources separately. Passing is not business acceptance. Authoring never auto-binds: the user decides after preview whether to establish the first bound snapshot. Unbinding keeps the files.
 
-Only for your open transactions, per source:
+Keep edits open until the agreed milestone (e.g. a coordinated release). Waiting, passing a stage, committing or pushing does not end the cycle. For each open transaction:
 
 - Run `preview` with the source ID. It does not publish. If checks fail or approval is pending, keep the edit open and report what remains.
-- Only when complete and authorized, call `finish` with `sourceId` and `editId`. This publishes locally; Git pushes and external releases need separate permission. Only on explicit abandonment call `cancel` with both IDs. This holds publication without reverting files.
+- Only at the agreed milestone with local approval, call `finish` with `sourceId` and `editId`. This publishes locally; Git pushes and external releases need separate permission. Only on explicit abandonment call `cancel` with both IDs. This holds publication without reverting files.
 - Recheck `status` for that source. After finishing, confirm `active` and the previewed revision; after cancellation, confirm `held`. Report the actual state and revisions. If they differ from expectations, stop and report the discrepancy rather than claiming success.
 
 Return proposed edits and glossary additions. Explain behavior changes in the author’s language. Compare one normal case and one boundary case; distinguish expected from observed results.

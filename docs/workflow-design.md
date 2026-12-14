@@ -1,6 +1,7 @@
 # dsh-workflows：设计约定与实施计划
 
 现行[创作与条件发布保护契约](authoring-protection.md)取代早期需手工添加创作包的说明。
+按[工作流编辑周期](editing-cycle.md)准备整个目标范围，交付条件由用户与 Agent 约定。
 
 > 首版后的已确认方向见[工作流配置与作者支持](workflow-next.md)。下文保留首版设计与验收记录。
 
