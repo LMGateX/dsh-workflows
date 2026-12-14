@@ -1,3 +1,9 @@
+# DSH 0.3.0-rc.2 兼容复核（Workflows 0.4.1）
+
+对比 [rc.1 与 rc.2](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.3.0-rc.1...dsh-v0.3.0-rc.2)，Skill Registry、Skill 工具、会话 Skill 目录与 Worktree 的源码未变。下方 rc.1 的隔离与刷新边界继续适用，行号保留为原始证据。
+
+[升级指南](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/docs/upgrade-guide/v0.3.0-rc.1/cua-bundle-retired/guide.zh.md)涉及的旧 CUA 组合包不是本插件依赖。插件管理页新增的 `plugins.item.control` 用于内置项；本插件无需改用该槽位。Agent Loop 对废弃 `agents` 启动配置改为忽略，本插件不依赖该配置。测试与发行包校验见[验收记录](release-validation.md)。
+
 # DSH 0.3.0-rc.1 的 Skill 隔离与刷新边界
 
 对应 [R04–R07](requirements.md) 和 [V03–V07](release-validation.md)。依据是 Web 运行环境 `DSH_INSTALL_DIR` 下 `@deepseek-ai/dsh` 及其依赖的 `package.json`、随包 TypeScript 源码；下文 `dsh-X/文件` 指 `@deepseek-ai/dsh-X` 包内路径，核对版本均为 `0.3.0-rc.1`。这是**源码核对**，不是两工作区实测、浏览器验收或其他版本的兼容承诺。

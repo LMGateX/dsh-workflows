@@ -14,7 +14,7 @@ import { clientSdk, clientRegistration, loadClientModule, readShellModules, stat
 export const hostRoot = process.env.DSH_RECOVERY_HOST_ROOT ?? process.env.DSH_CONTROLS_HOST_ROOT
 if (!hostRoot) throw new Error('Set DSH_RECOVERY_HOST_ROOT to an isolated native DSH host; no native slot fallback')
 const metadata = JSON.parse(await readFile(join(hostRoot, 'package.json'), 'utf8'))
-assert.equal(metadata.version, '0.3.0-rc.1', 'run native recovery against the exact supported host')
+assert.equal(metadata.version, '0.3.0-rc.2', 'run native recovery against the exact supported host')
 export const window = new Window({ url: 'http://recovery-fixture.test/' })
 window.document.write('<!doctype html><html><head></head><body><div id="root"></div></body></html>')
 const previous = new Map()

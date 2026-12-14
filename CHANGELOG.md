@@ -1,3 +1,10 @@
+# DSH Workflows 0.4.1
+
+仅支持 [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)。仍使用 rc.1 的用户请保留 [Workflows 0.4.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.4.0)。
+
+- 同步更新宿主版本检查、SDK 依赖、打包校验和原生集成测试。
+- 沿用纯 Skills 集合、默认渠道、工作区配置与会话绑定。无需迁移插件数据。升级和回退时请[匹配宿主和插件版本](https://github.com/LMGateX/dsh-workflows/blob/v0.4.1/MIGRATION.md)。
+
 # DSH Workflows 0.4.0
 
 仅支持 DSH `0.3.0-rc.1`。**破坏性变更：只加载纯 Skills 集合。**

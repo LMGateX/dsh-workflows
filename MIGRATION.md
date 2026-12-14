@@ -2,6 +2,13 @@
 
 DSH Workflows is separate from the original Matt Pocock adapter. Keep your old profile backup and release archive. Never run two providers of the same bundled Skills unless you have resolved their overlapping names.
 
+## 从 0.4.0 升级到 0.4.1 / Host compatibility
+
+- 先完成在途任务，备份 profile、插件数据和旧包。升级 DSH 至 `0.3.0-rc.2` 后再使用 `0.4.1`。如果仍在 `0.3.0-rc.1`，请保留 `0.4.0`。回退也要匹配这两个版本，不需要版本豁免。
+- 本次不改插件存储格式。升级后核对插件已启用，并在新会话确认所选工作流。若从更早版本跨级升级，仍需检查下文的纯 Skills 目录要求。
+
+Use Workflows 0.4.1 with DSH 0.3.0-rc.2 only. Keep 0.4.0 on rc.1. No plugin data migration is needed from 0.4.0.
+
 ## 从 0.3.0 升级到 0.4.0：迁移到纯 Skills 集合 / Skills-only collections
 
 **破坏性变更。** 等在途任务完成，备份 profile、`workflows_*` 存储及原发行包。按[安装说明](README.zh-CN.md)校验新包。旧目录不会自动改写，升级前先核对以下绑定。

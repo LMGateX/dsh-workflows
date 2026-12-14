@@ -131,4 +131,4 @@ description: 根据用户给出的活动名称和主题拟三条中文标题。
 | 保存未确认或提示 `reload before saving` | 记录草稿改动，重新读取已保存值后再合并修改。放弃草稿会丢失未保存内容；不要直接用过期修订覆盖他人更改。 |
 | 会话与工作区不同、斜杠菜单没更新 | 核对目标工作区和会话 ID、插件总开关、已保存的组合、排除项及来源错误。等待空闲后显式切换；菜单仍旧时刷新 Web 页面，再用新会话对照。 |
 
-实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/src/workflows/host.ts)。
+实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.4.1/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.4.1/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.4.1/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.4.1/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.4.1/src/workflows/host.ts)。
