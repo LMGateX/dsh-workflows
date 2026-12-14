@@ -1,4 +1,9 @@
+import { fileURLToPath } from 'node:url'
+import { SUPERPOWERS_ID } from './types.js'
 import type { Binding, Info, Loaded, Source, WorkflowSettings } from './types.js'
+
+const superpowers: Source = Object.freeze({ id: SUPERPOWERS_ID, name: 'Superpowers',
+  path: fileURLToPath(new URL('../../bilingual/superpowers/', import.meta.url)), hideCompanions: true })
 
 export function selection(settings: WorkflowSettings, binding: Binding) {
   const { primary, local, extras } = binding
@@ -8,6 +13,8 @@ export function selection(settings: WorkflowSettings, binding: Binding) {
   return ids.map((id): Source | 'matt' => {
     if (id === 'matt') return id
     const source = id === 'local' ? local : settings.library.sources.find(item => item.id === id)
+    // A pre-existing user source keeps its identity across upgrade.
+    if (!source && id === SUPERPOWERS_ID) return superpowers
     if (!source) throw new Error(`Missing workflow source: ${id}`)
     return id === 'local' ? { ...source, id } : source
   })

@@ -1,6 +1,7 @@
 import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChangeEvent, ReactElement, ReactNode } from 'react'
 import type { ControlsRemote, WorkflowLocale, WorkspaceChoice } from './client.js'
+import { SUPERPOWERS_ID } from './workflows/types.js'
 import type { Binding, Info, Source, WorkflowRequest, WorkflowSettings, WorkflowView } from './workflows/types.js'
 
 const border = '1px solid var(--dsw-alias-border-l2)'
@@ -170,7 +171,10 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   if (!draft || !saved) return h('div', { style: stack }, heading, feedback(), action(t('重新读取', 'Retry'), () => request('read'), pending))
   const { library, binding } = draft
   const primary = binding ?? library.fallback
-  const options: [string, string][] = [['matt', 'Matt Pocock · ' + t('内置', 'Built-in')], ...library.sources.map((s): [string, string] => [s.id, s.name + ' · ' + s.id])]
+  const builtIn = t('内置', 'Built-in')
+  const options: [string, string][] = [['matt', 'Matt Pocock · ' + builtIn]]
+  if (!library.sources.some(source => source.id === SUPERPOWERS_ID)) options.push([SUPERPOWERS_ID, 'Superpowers · ' + builtIn])
+  for (const source of library.sources) options.push([source.id, source.name + ' · ' + source.id])
   const name = (id: string) => options.find(([key]) => key === id)?.[1] ?? id
   const describe = (value: Binding) => !value.primary ? t('关闭', 'Off') : [value.primary === 'local' && value.local ? location(value.local, t) : name(value.primary), ...value.extras.map(name)].join(' + ')
   const setBinding = (global: boolean, value: Binding) => update(global ? { ...draft, library: { ...library, fallback: value } } : { ...draft, binding: value })
@@ -222,6 +226,9 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       item && action(t('预览 / 编辑', 'Preview / edit'), () => edit(item), !!editing || !!remove),
       item && action(t('移除', 'Remove'), () => setRemove(id), !!editing || !!remove)),
       item && hint(t('本地 · ', 'Local · ') + location(item, t)),
+      !item && hint(t('双语资料（相对插件目录）：', 'Bilingual reference (relative to the plugin directory): ')
+        + (id === SUPERPOWERS_ID ? 'bilingual/superpowers/' : 'bilingual/mattpocock/')
+        + t('。中文译稿不进入执行快照。', '. Chinese translations are excluded from execution snapshots.')),
       info && (!item || saved.library.sources.includes(item)) ? infoDetails(info, t) : hint(t('未载入此来源', 'Not loaded')),
       impact,
       remove === id ? h('div', { style: stack },

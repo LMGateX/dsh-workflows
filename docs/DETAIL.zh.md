@@ -1,1 +1,1 @@
-![两个工作区共用同一主工作流，只有其中一个启用了附加 Skills 包。](preview.svg)
+![两个工作区共用主工作流，只有一个选用了 Superpowers 等附加包。](preview.svg)

@@ -1,6 +1,6 @@
 # 迁移、升级与回退 / Migration
 
-This is a separate plugin, not an in-place upgrade. Keep your old profile backup and release archive. Never run two providers of the same bundled Skills unless you have resolved their overlapping names.
+DSH Workflows is separate from the original Matt Pocock adapter. Keep your old profile backup and release archive. Never run two providers of the same bundled Skills unless you have resolved their overlapping names.
 
 ## 从原插件迁移
 
@@ -8,6 +8,12 @@ This is a separate plugin, not an in-place upgrade. Keep your old profile backup
 2. 在插件管理器禁用 `@lmgatex/dsh-mattpocock-skills`。无需删除其数据。按[安装说明](README.zh-CN.md)安装 `@lmgatex/dsh-workflows`。
 3. 新包使用 `dsh-workflows` 插件标识、独立的 `workflows_*` 存储和模型工具、`workflowsControls` 远程接口。默认内置 Matt 的 stable 渠道。不导入原项目协作授权、票据或历史。按需重新确认工作区与协作设置。
 4. 更新项目约定中指向旧模型工具的名称，参考[协作说明](CONTROLS.md)。不要批量替换业务文档或上游 Skills。新建会话核对清单，再启用附加包。
+
+## 从 0.2.0 升级到 0.3.0
+
+- 等相关任务结束，备份目标 profile、`workflows_*` 存储和旧发行包。核对宿主仍为 `0.3.0-rc.1`，按[安装说明](README.zh-CN.md)校验新包。升级后核对原有渠道、默认组合、工作区和会话绑定，不需要迁移业务数据。
+- 新增的 Superpowers 不会自动启用，也不会替换已有的本地同名来源。若要改用内置包，先在组合中取消对应本地包，选择内置项并预览保存；旧会话需空闲后单独切换。Matt 双语资料只供对照，不要再登记成第二份来源。
+- 0.2.0 不认识内置 `@dsh/superpowers`。回退前停止写入、另存新增数据，并准备恢复升级前的兼容绑定和旧发行包。只改全局默认不能清除工作区或历史会话中的引用。
 
 ## 从 0.1.0 升级到 0.2.0
 

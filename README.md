@@ -1,6 +1,6 @@
 # DSH Workflows
 
-[中文](README.zh-CN.md) · [Download v0.2.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.2.0) · [Workflow authoring guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/main/docs/workflow-guide.md)
+[中文](README.zh-CN.md) · [Download v0.3.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.3.0) · [Workflow authoring guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/docs/workflow-guide.md)
 
 Use different Skills in different DeepSeek Harness workspaces. Keep the bundled Matt Pocock set in one project, use a local team library in another, or read a workflow from `main` while coding on a feature branch. Collaboration controls are independent.
 
@@ -11,14 +11,20 @@ Use different Skills in different DeepSeek Harness workspaces. Keep the bundled 
 Back up the target profile first. Disable the original Matt Pocock adapter to avoid duplicate skill names. The following example targets the Web profile and requires GitHub CLI and `sha256sum`:
 
 ```sh
-gh release download v0.2.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.2.0.tgz' -p 'SHA256SUMS'
+gh release download v0.3.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.3.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.2.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.3.0.tgz"
 ```
 
 Follow any restart notice from the plugin manager, then reload Web. In the plugin settings expand **Workflows & Skills**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. Existing sessions keep their selection; explicitly switch an idle session to adopt the workspace settings.
 
-## Try it
+## Built-in Skills
+
+Matt Pocock remains the initial default. To try **Superpowers** in just one workspace, select it as the primary workflow or keep your primary and add Superpowers as a pack. Preview and save, then try `/using-superpowers` in a new session. The 15 Skills and their resources are included, not platform hooks or platform-specific tools. Upgrading does not change existing selections.
+
+Read the Simplified Chinese drafts alongside the English originals: [Matt Pocock](bilingual/mattpocock/README.md) · [Superpowers](bilingual/superpowers/README.md). No activation or directory binding is needed to read them. Matt still uses the original channel, not a second provider. Built-in Superpowers always excludes paired Chinese files from execution snapshots.
+
+## Try a local workflow
 
 1. With the source checkout as your workspace, select **Bind a directory**, enter `examples/notice-b` as the path and choose working tree mode. Preview the two Skills and save.
 2. Start a new session. Invoke `/draft-notice` with an event description, then `/check-notice`. Stages provide guidance, not automatic execution.
@@ -29,7 +35,7 @@ The host reads local paths, not files on a remote browser. Treat Skill instructi
 
 ## Author workflows
 
-Save library, global defaults and workspace settings independently. Opt into **Hide Chinese companions** per source. The archive includes a [design guide](docs/workflow-author-guide.md), [engineering example](examples/engineering-workflow/README.md) and [optional authoring pack](examples/workflow-authoring/README.md).
+Save library, global defaults and workspace settings independently. Opt into **Hide Chinese companions** for local sources. The archive includes a [design guide](docs/workflow-author-guide.md), [engineering example](examples/engineering-workflow/README.md) and [optional authoring pack](examples/workflow-authoring/README.md).
 
 ## Develop
 
@@ -40,6 +46,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.2.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.2.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.2.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.2.0/CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/CHANGELOG.md).
 
-Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek or Matt Pocock.
+Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek, Matt Pocock or Jesse Vincent.

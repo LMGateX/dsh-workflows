@@ -1,4 +1,5 @@
 // Shared wire types. Never send Skill bodies or resource cache paths to the client.
+export const SUPERPOWERS_ID = '@dsh/superpowers'
 export interface Source { id: string; name: string; path: string; branch?: string; subdir?: string; hideCompanions?: boolean }
 // path = directory or repository root (absolute or workspace-relative); subdir relative to path.
 export interface Stage { id: string; name: string; skill: string }
@@ -6,7 +7,7 @@ export interface SkillInfo { name: string; description: string }
 export interface LoadedSkill extends SkillInfo { content: string; resourcePath: string }
 export interface Info { sourceCommit?: string; id: string; name: string; description?: string; version?: string; revision: string; entry?: string; stages?: Stage[]; skills: SkillInfo[] }
 export interface Loaded extends Info { skills: LoadedSkill[] }
-// primary: 'matt' = built-in, null = disabled, 'local' = inline, otherwise library id.
+// primary: 'matt' or SUPERPOWERS_ID = built-in, null = disabled, 'local' = inline, otherwise library id.
 export interface Binding { primary: string | null; local?: Source; extras: string[]; winners: Record<string,string> }
 export interface Library { sources: Source[]; fallback: Binding }
 export interface WorkflowSettings { library: Library; binding: Binding | null } // null inherits

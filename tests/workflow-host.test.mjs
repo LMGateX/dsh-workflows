@@ -6,6 +6,20 @@ import { operatorPeer } from './fixtures/peer.mjs'
 const binding = primary => ({ primary, extras: [], winners: {} })
 const library = { sources: [{ id: 'blue', name: 'Blue', path: '/blue' }], fallback: binding('matt') }
 
+test('legacy library ID cannot silently transfer workspace or session references to Superpowers', async () => {
+  const { createWorkflowHost } = await import('../lib/workflows/host.js')
+  const id = '@dsh/superpowers'
+  const legacy = { sources: [{id, name:'Legacy', path:'/legacy'}], fallback: binding('matt') }
+  let raw = { revision:1, settingsRevision:1, library:legacy, workspaces:{ W:binding(id) },
+    sessions:{ S:{workspaceId:'W',binding:binding(id)} } }
+  const host = createWorkflowHost(async () => ({ read:async () => raw, compareAndSwap:async (_, next) => {raw=next; return true} }),
+    async () => undefined, new AbortController().signal)
+  await assert.rejects(host.save('W',{library,binding:binding(id)},1), /missing workflow source/)
+  await host.save('W',{library,binding:null},1)
+  assert.deepEqual(await host.session('S','W'), binding(null))
+  await assert.rejects(host.save('W',{library:legacy,binding:null},2), /reserved source id/)
+})
+
 test('workflow CAS keeps defaults, overrides and pins separate; removal revokes pins atomically', async t => {
   const { mounted: { workflows: host } } = await mountedFixture(t)
   const defaults = await host.read('W')

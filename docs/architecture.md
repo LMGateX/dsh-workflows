@@ -1,4 +1,4 @@
-# DSH Workflows 0.2.0 实现说明
+# DSH Workflows 0.3.0 实现说明
 
 [需求](requirements.md) · [使用与格式](workflow-guide.md) · [宿主接口依据](host-capabilities.md) · [回归证据](release-validation.md)
 
@@ -14,12 +14,18 @@
 | 组合 | `src/workflows/settings.ts`、`manager.ts` | 主包提供引导，附加包只补充清单。先解决同名，再生成原生候选。`get` 再查当前授权和版本，不能仅凭已知名称加载。 |
 | 界面 | `src/client-workflows.ts`、`src/client.ts` | 使用原生插件设置入口、主题变量和可选语言服务。配置草稿、来源预览、组合预览与会话切换分开；过期请求不得覆盖新选择。 |
 
+## 内置来源（0.3.0）
+
+- `matt` 仍按原渠道和访问规则加载。`bilingual/mattpocock/` 是平铺的英文与中文对照资料，不进入 Matt 的加载路径。
+- `@dsh/superpowers` 指向包内 `bilingual/superpowers/`，按普通 A 格式走通用加载器，强制 `hideCompanions: true`。配对中文稿不进入执行快照，根目录的中文索引也不是 Skill。不注册平台钩子，不在线获取上游内容。
+- 两个内置项都可作主项或附加包，无需写入本地来源列表。沿用组合、同名处理、会话绑定和授权规则，不改变 Provider 优先级。安装双语资料不触发绑定变更。
+
 ## 数据与版本
 
 - 配置页通过已授权客户端目录补充标题，宿主按核验成功的工作区列出继承和引用，历史引用仅保留匿名占用提示。
-- `hideCompanions` 默认关闭。开启后在完成原始资源安全检查后、解析正文链接和发布资源前剔除同目录配对中文稿。Git 来源用 `sourceCommit` 跟踪提交，`revision` 标识执行内容；关闭时沿用旧提交语义。
+- 本地来源的 `hideCompanions` 默认关闭。开启后在完成原始资源安全检查后、解析正文链接和发布资源前剔除同目录配对中文稿。Git 来源用 `sourceCommit` 跟踪提交，`revision` 标识执行内容；关闭时沿用旧提交语义。
 
-`library.sources[]` 用登记 ID 标识来源，不使用目录 basename 或描述文件中的业务 ID 作为唯一键。全局库使用 Host 绝对路径。`binding:null` 继承 `library.fallback`，`primary:null` 关闭插件 Skills；`matt` 是内置包，`local` 携带工作区内联来源，其余为登记 ID。`extras[]` 不得重复或包含主包。`winners` 的键是 Skill 名，值是来源 ID 或表示排除插件项的 `@host`。
+`library.sources[]` 用登记 ID 标识来源，不使用目录 basename 或描述文件中的业务 ID 作为唯一键。全局库使用 Host 绝对路径。`binding:null` 继承 `library.fallback`，`primary:null` 关闭插件 Skills；`matt` 和 `@dsh/superpowers` 分别指内置 Matt Pocock 和 Superpowers，`local` 携带工作区内联来源，其余为登记 ID。`extras[]` 不得重复或包含主包。`winners` 的键是 Skill 名，值是来源 ID 或表示排除插件项的 `@host`。
 
 - 全局登记不会向所有会话注册所有来源。工作区覆盖不会修改全局默认；按 library、global、workspace 各自提交，客户端保留其他范围原值，宿主拒绝跨范围更改，仍由同一修订号防止并发覆盖。旧版无 scope 请求保留原子保存兼容性。应用到当前会话是单独的 switch，要求主会话及关联任务空闲。
 - 第一次经验证的读取会固定会话选择。旧会话按 owner ID 和工作区校验，不能跨工作区复用。删除仍被默认或工作区引用的来源会被拒绝；成功删除会将残留历史引用设为关闭，防止随后重用相同 ID。普通改选不等于撤权。

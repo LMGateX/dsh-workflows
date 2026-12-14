@@ -1,1 +1,1 @@
-![Two workspaces share a primary workflow. Only one adds the extra Skill pack.](preview.svg)
+![Two workspaces share a primary workflow. Only one adds a pack such as Superpowers.](preview.svg)

@@ -1,0 +1,472 @@
+{
+  "repository": "https://github.com/obra/superpowers",
+  "version": "v7.1.0",
+  "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+  "authority": "en",
+  "locale": "zh-CN",
+  "status": "translation-draft",
+  "pairs": [
+    {
+      "upstream": "skills/brainstorming/SKILL.md",
+      "original": "skills/brainstorming/SKILL.md",
+      "translation": "skills/brainstorming/SKILL.zh-CN.md",
+      "originalSha256": "76fc1645fc9f1d0945e523808d7cbcc4df5edc03dfa6b634f52bc20d7f7733d3",
+      "translationSha256": "666c15be023592caba08bb105de2af9aad401f205c687aaaefc90578579a3f2d"
+    },
+    {
+      "upstream": "skills/brainstorming/builder-check-prompt.md",
+      "original": "skills/brainstorming/builder-check-prompt.md",
+      "translation": "skills/brainstorming/builder-check-prompt.zh-CN.md",
+      "originalSha256": "36d51a4723d6f0a3ce5811a0ea3b3a8424f07533947e1355f5d8cb8cce40c55e",
+      "translationSha256": "bf253bea57dd8038a7d16eaee5ab0fc07c321a6ea9251f30bb11f205e49ecfee"
+    },
+    {
+      "upstream": "skills/brainstorming/visual-companion.md",
+      "original": "skills/brainstorming/visual-companion.md",
+      "translation": "skills/brainstorming/visual-companion.zh-CN.md",
+      "originalSha256": "508018aaf70a317f74b3c74e6c8f8f32aecf8f05765826fd909a26a1b3cd3cc9",
+      "translationSha256": "571768faa8d75f06b47cd62ee5f36af09ba211cc24c698032d7b95254c1eb2cb"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/SKILL.md",
+      "original": "skills/diagnosing-superpowers/SKILL.md",
+      "translation": "skills/diagnosing-superpowers/SKILL.zh-CN.md",
+      "originalSha256": "ab305a571efeeaf0273c2401328e8ab87caf99747664360da4b420846260b601",
+      "translationSha256": "dda735d2a35fe2b003c1d24339553b91eca082965cd6c08b62672471de0b4078"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/analyst-common.md",
+      "original": "skills/diagnosing-superpowers/prompts/analyst-common.md",
+      "translation": "skills/diagnosing-superpowers/prompts/analyst-common.zh-CN.md",
+      "originalSha256": "ea5f9019161fc53b4aa13678e708d871d67371f0cd0dedc0410cadf7501c981f",
+      "translationSha256": "a09c63334a6e30d39d385c1d0fd90aea50298b1f37923a12d20afe0d8cf0360a"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/cost-and-time.md",
+      "original": "skills/diagnosing-superpowers/prompts/cost-and-time.md",
+      "translation": "skills/diagnosing-superpowers/prompts/cost-and-time.zh-CN.md",
+      "originalSha256": "fe97a66d4db3b436816ef82694bda413b522b3a862dd41978da01e358fffecc4",
+      "translationSha256": "4cadf708f2586d870e480a3b5c90471efe6992a5b9c3d1c484f22f38adf6a761"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/plan-adherence.md",
+      "original": "skills/diagnosing-superpowers/prompts/plan-adherence.md",
+      "translation": "skills/diagnosing-superpowers/prompts/plan-adherence.zh-CN.md",
+      "originalSha256": "1dcbab82033598a2e9c9ee42e950d4b1822d2c871c02cef9e102cdd5cbbda113",
+      "translationSha256": "fb3f88ed84a08a586fef8d5ee482aed386a35d484e68f9c02b07107bc1aa91ed"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/quality-evidence.md",
+      "original": "skills/diagnosing-superpowers/prompts/quality-evidence.md",
+      "translation": "skills/diagnosing-superpowers/prompts/quality-evidence.zh-CN.md",
+      "originalSha256": "749d11cf678f379ed77a29274cad456634e0284aa523639a1a214a9f2b986eb1",
+      "translationSha256": "6de4ec1d09ea0a420917753fb6de4755477d1e6adf2f78e264deb720d1efacf6"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/repeated-work.md",
+      "original": "skills/diagnosing-superpowers/prompts/repeated-work.md",
+      "translation": "skills/diagnosing-superpowers/prompts/repeated-work.zh-CN.md",
+      "originalSha256": "895027f2dfa4b1b8bcdb7ac9aec8d45a80bff212fad6ec6cad5ab38fa68322f5",
+      "translationSha256": "3a733891c956ee261412ac9c4abad92c1356d1446214cb1ad2bbd13140277281"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/request-conflicts.md",
+      "original": "skills/diagnosing-superpowers/prompts/request-conflicts.md",
+      "translation": "skills/diagnosing-superpowers/prompts/request-conflicts.zh-CN.md",
+      "originalSha256": "e800e38d8b7752c212c76c5c3ed75cd78b749684263ea0c313586f26af6f4b5c",
+      "translationSha256": "bb2ac021f331828356e6d1419093f7f30b6b8e9cba3256a68beadc130f515b8d"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/scrub-audit.md",
+      "original": "skills/diagnosing-superpowers/prompts/scrub-audit.md",
+      "translation": "skills/diagnosing-superpowers/prompts/scrub-audit.zh-CN.md",
+      "originalSha256": "ad8a8d26d3b3140a97147bc5533a057679dcefd0f430a699bdcf1bd80da553e4",
+      "translationSha256": "b44e6adb5af269be17a7976700ebee1bb604c15e6138c08028c8300cfd83bbfd"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/scrub.md",
+      "original": "skills/diagnosing-superpowers/prompts/scrub.md",
+      "translation": "skills/diagnosing-superpowers/prompts/scrub.zh-CN.md",
+      "originalSha256": "8d5d10ca00740d4694dfd525a674c087620bbabc305f932ab470b50f9ebaef94",
+      "translationSha256": "2a4a3d2e0de4869a7da04f87a873b726b483716e1dac028173f3b7e1a94bdc22"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/similar-session.md",
+      "original": "skills/diagnosing-superpowers/prompts/similar-session.md",
+      "translation": "skills/diagnosing-superpowers/prompts/similar-session.zh-CN.md",
+      "originalSha256": "96b144a84af96bb154c052133aa40c8827450aef182a3f8420a826f11308d205",
+      "translationSha256": "fc7b227d21f1ae1958fba8e4c127438227de52016eccd480878971c0e8f21ed1"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/skill-timeline.md",
+      "original": "skills/diagnosing-superpowers/prompts/skill-timeline.md",
+      "translation": "skills/diagnosing-superpowers/prompts/skill-timeline.zh-CN.md",
+      "originalSha256": "45d604d583b57a77b9033eced8eb875ef342af70fcd66cf7d15c6dc89964890f",
+      "translationSha256": "6e6fd4088a48d85b39cac250941d3077ab93e6d0f2cfd1be05c6d9f87f7b09da"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/prompts/stumbles.md",
+      "original": "skills/diagnosing-superpowers/prompts/stumbles.md",
+      "translation": "skills/diagnosing-superpowers/prompts/stumbles.zh-CN.md",
+      "originalSha256": "1f2d1f048aff7b8b400006301f1ce8c232ecc7e9d5f705af27a849b2c03ea2e7",
+      "translationSha256": "6b199e05b49e52be3ccd0cf7d3d76f51d749643260e6808176da444c65c8843f"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/references/context-safety.md",
+      "original": "skills/diagnosing-superpowers/references/context-safety.md",
+      "translation": "skills/diagnosing-superpowers/references/context-safety.zh-CN.md",
+      "originalSha256": "10e18ebff744536d5f1eef5b98a4fe142560a47e2402d944b7786c5378e3b8b8",
+      "translationSha256": "4950db61d820411abaa0bd725fed5acbbe95c98b90b24a97f4cc8f0e2393aa39"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/references/github-issues.md",
+      "original": "skills/diagnosing-superpowers/references/github-issues.md",
+      "translation": "skills/diagnosing-superpowers/references/github-issues.zh-CN.md",
+      "originalSha256": "63b2b837ab29d54259cde4da4abbb9923d18154db2088809c288930355062946",
+      "translationSha256": "6d34d94917eb9db9a01c8a46eff9f74d687c8ffb60568411bb79421b3ba42e96"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/references/redaction-policy.md",
+      "original": "skills/diagnosing-superpowers/references/redaction-policy.md",
+      "translation": "skills/diagnosing-superpowers/references/redaction-policy.zh-CN.md",
+      "originalSha256": "2a5f1b52b8eba457a840daf979fbd6bc6793e2b27544f7e3799d26760ee77e21",
+      "translationSha256": "239a54087ebdb892a6ab98f987280c363e212b7a6425969e70bf44eda921da63"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/references/session-discovery.md",
+      "original": "skills/diagnosing-superpowers/references/session-discovery.md",
+      "translation": "skills/diagnosing-superpowers/references/session-discovery.zh-CN.md",
+      "originalSha256": "6d1dced083e5d978448a78df298cf515531b0eb39b2854a4a2afbffeb69a7435",
+      "translationSha256": "fb8ec8eb8757c00bf2184440c793a3a2b569e920c3dae1ed9432fa8b1bb1b68c"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/templates/bundle-README.md",
+      "original": "skills/diagnosing-superpowers/templates/bundle-README.md",
+      "translation": "skills/diagnosing-superpowers/templates/bundle-README.zh-CN.md",
+      "originalSha256": "2e6ddc6b106028d5ebd00a50ad93a77111d675c219ee1273cd0857869e8d51ec",
+      "translationSha256": "bd279d9b345c9fc36f49c408cfa50e8487f6c9f78b69c89bf1e72f7a7fc2235f"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/templates/case.md",
+      "original": "skills/diagnosing-superpowers/templates/case.md",
+      "translation": "skills/diagnosing-superpowers/templates/case.zh-CN.md",
+      "originalSha256": "597892462be83bc478536ec91f7c285f6dd25d119c560734a3a180fe8471301d",
+      "translationSha256": "9cf296ba19a62dbf36ddeac69116c42da0477a4ee1df6f42f80b8a848b387c64"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/templates/issue.md",
+      "original": "skills/diagnosing-superpowers/templates/issue.md",
+      "translation": "skills/diagnosing-superpowers/templates/issue.zh-CN.md",
+      "originalSha256": "594b1076a739d174027f8ac59cc85f06164f717d356543f965ffc14564f8e539",
+      "translationSha256": "d40428345087b38ec15b7427f10ffbfc5fc1c77d42be3a4debb579ea18309eef"
+    },
+    {
+      "upstream": "skills/diagnosing-superpowers/templates/report.md",
+      "original": "skills/diagnosing-superpowers/templates/report.md",
+      "translation": "skills/diagnosing-superpowers/templates/report.zh-CN.md",
+      "originalSha256": "38295d0fd785e8608f330815c59ebd7047942002ec7085aecbed54681f56b0c1",
+      "translationSha256": "b9183f9b65ae98cabf21e19297a001f2b47e00047dfd1cbff0b26048079e95c6"
+    },
+    {
+      "upstream": "skills/dispatching-parallel-agents/SKILL.md",
+      "original": "skills/dispatching-parallel-agents/SKILL.md",
+      "translation": "skills/dispatching-parallel-agents/SKILL.zh-CN.md",
+      "originalSha256": "1968923066f3b707eb01d1992cdf4c42284c3855f70253b9cd5000ff45fca13c",
+      "translationSha256": "c8dc38621c8770d145a908026f8e4cc0ee77f451437ebd2d9a0669fd8f3b0b4b"
+    },
+    {
+      "upstream": "skills/executing-plans/SKILL.md",
+      "original": "skills/executing-plans/SKILL.md",
+      "translation": "skills/executing-plans/SKILL.zh-CN.md",
+      "originalSha256": "a567f05258a0613e5dce5f00c4e56a0d1be10f58278f8de0855365135890f45e",
+      "translationSha256": "35789806c9810af30cac0d555edce2c16134ceb9ca29157714ed4efc64afd3aa"
+    },
+    {
+      "upstream": "skills/finishing-a-development-branch/SKILL.md",
+      "original": "skills/finishing-a-development-branch/SKILL.md",
+      "translation": "skills/finishing-a-development-branch/SKILL.zh-CN.md",
+      "originalSha256": "7824c297fbe22e14d21d7622c7ebdc24c23aac3e2887762586ab2de860a8f9b9",
+      "translationSha256": "2dedaf7904fedb778d7ff682891aa57948f67ed7a2681c2af1b8891b539dd8c9"
+    },
+    {
+      "upstream": "skills/receiving-code-review/SKILL.md",
+      "original": "skills/receiving-code-review/SKILL.md",
+      "translation": "skills/receiving-code-review/SKILL.zh-CN.md",
+      "originalSha256": "091df1629510af1b92fc4abd6f96732ebedb4cb2c0f3457e8f2740b0504a2438",
+      "translationSha256": "193ca6a44e42e4c019c4c58141568ab5d5ea6eedfa83fecf055f81db07f5a098"
+    },
+    {
+      "upstream": "skills/requesting-code-review/SKILL.md",
+      "original": "skills/requesting-code-review/SKILL.md",
+      "translation": "skills/requesting-code-review/SKILL.zh-CN.md",
+      "originalSha256": "945314838339f49893344b64a86a3efc6cefba961a369595d46d7c16ca82d331",
+      "translationSha256": "489acc312f65f4eb6b40f43bf123d9bad2421dbd2b613727b1c47a93b4fc659f"
+    },
+    {
+      "upstream": "skills/requesting-code-review/code-reviewer.md",
+      "original": "skills/requesting-code-review/code-reviewer.md",
+      "translation": "skills/requesting-code-review/code-reviewer.zh-CN.md",
+      "originalSha256": "82e370be6b3447523816286195571e4216ba56ba1ad6ad0e87862294c4c78dcb",
+      "translationSha256": "c012b13bf75c281d98ea30b0eb39578642597b98886e4cd1f782d3bbab77db99"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/SKILL.md",
+      "original": "skills/subagent-driven-development/SKILL.md",
+      "translation": "skills/subagent-driven-development/SKILL.zh-CN.md",
+      "originalSha256": "f1fb1d55d7d3b98b35c6991851fbdcb8183ea9c72fa95e87513e3e643eb6d25c",
+      "translationSha256": "9d4046ecaeac65b89e8fe401b7446f9479cd18ee36f70c94a22b30b93a31ecc7"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/implementer-prompt.md",
+      "original": "skills/subagent-driven-development/implementer-prompt.md",
+      "translation": "skills/subagent-driven-development/implementer-prompt.zh-CN.md",
+      "originalSha256": "b8ddb561a3a0e881be025f89f96978d9bacd9c07e117a4f75104362534f8b2f0",
+      "translationSha256": "45e3adcdd29fa579eae3200c9bbddd6b9fd28caa080de0a947a15d07d4ff286f"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/re-review-prompt.md",
+      "original": "skills/subagent-driven-development/re-review-prompt.md",
+      "translation": "skills/subagent-driven-development/re-review-prompt.zh-CN.md",
+      "originalSha256": "ad54d0a10f1c2c8e656456e0a46e654af5dfe5ee6bcef63428cfd69b8dcd9311",
+      "translationSha256": "26a185b4978df44efb2c6431d9c5f08fea9b01ddb7d0905d7be049013ff72e71"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/references/batching.md",
+      "original": "skills/subagent-driven-development/references/batching.md",
+      "translation": "skills/subagent-driven-development/references/batching.zh-CN.md",
+      "originalSha256": "b54dc7e23dbfb90db89bcb2fb3af591aabf6a271a165fbc0da4c6f9439980eac",
+      "translationSha256": "266ccb769284fa44a50b4e843da49eb05db1e44e06ce5b3e1ccb2e39d3bd0812"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/references/branch-guard.md",
+      "original": "skills/subagent-driven-development/references/branch-guard.md",
+      "translation": "skills/subagent-driven-development/references/branch-guard.zh-CN.md",
+      "originalSha256": "e411798d30dbc55beda46011ed4100e578b823d304d3804f66648b08ceeddffc",
+      "translationSha256": "36f1f5bd260c5047d629113cd480061825acd28d6da4a0b3f833d7d4640a0fbc"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/references/cannot-verify.md",
+      "original": "skills/subagent-driven-development/references/cannot-verify.md",
+      "translation": "skills/subagent-driven-development/references/cannot-verify.zh-CN.md",
+      "originalSha256": "e698713a15e0eabf1a2ab26ffe1bb04bf70c9d6d2e2060d44a0f9a1bdd4408bf",
+      "translationSha256": "80fe58459095fa31bbace7953f3c23eac9cd81ac702d8832fc3e77e5d7bc26f4"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/references/final-review.md",
+      "original": "skills/subagent-driven-development/references/final-review.md",
+      "translation": "skills/subagent-driven-development/references/final-review.zh-CN.md",
+      "originalSha256": "800f8f406660c859b2d5d2a24e5100d5f567e2e32f0a1063da92489d568184cb",
+      "translationSha256": "b345361f4a97ac314b85e06944d3ec732836c048b9b987a4b9e150382b4214ed"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/references/fix-loop.md",
+      "original": "skills/subagent-driven-development/references/fix-loop.md",
+      "translation": "skills/subagent-driven-development/references/fix-loop.zh-CN.md",
+      "originalSha256": "1938ce707915efc44021e563ebc29666329e20ad861b6c50b89f305b8f4e8d8b",
+      "translationSha256": "b1a40f797742782b49bb9617c84045eca16114ef569bddae3131866163b69be8"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/references/handling-reports.md",
+      "original": "skills/subagent-driven-development/references/handling-reports.md",
+      "translation": "skills/subagent-driven-development/references/handling-reports.zh-CN.md",
+      "originalSha256": "8f759cdd4936220c38aab05b6d6c48c6df8ac8f146b0f37a6d2facbf87133c67",
+      "translationSha256": "5b22337bbf40df42539ee367448512435002e72a551749f478c55ece045ab382"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/references/preflight.md",
+      "original": "skills/subagent-driven-development/references/preflight.md",
+      "translation": "skills/subagent-driven-development/references/preflight.zh-CN.md",
+      "originalSha256": "3ea21c5fc1af1a190ac8a9d19ceb0849b47bf2ffe27b87dffcc21b6a0539776c",
+      "translationSha256": "12d9d19a8952550e9e365bdb63993fc48ca55d643a0938297ce34688c367761d"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/references/resuming.md",
+      "original": "skills/subagent-driven-development/references/resuming.md",
+      "translation": "skills/subagent-driven-development/references/resuming.zh-CN.md",
+      "originalSha256": "ff6e38bde2276faa2a7e93513086caded0ea10edbf2ec7f349a7e3b0d7c668c4",
+      "translationSha256": "e3745266464ca3e0b54fb61511fe469fc860212d2143b1e96385ce688d679dea"
+    },
+    {
+      "upstream": "skills/subagent-driven-development/task-reviewer-prompt.md",
+      "original": "skills/subagent-driven-development/task-reviewer-prompt.md",
+      "translation": "skills/subagent-driven-development/task-reviewer-prompt.zh-CN.md",
+      "originalSha256": "61a04c2fb29907887d8babee1594f5e35ae26d461e7e584f5b7c283215165e08",
+      "translationSha256": "f31859767533cbf8bc930ffe96617a97a2310f622f2aa2746401f972baf8dd9e"
+    },
+    {
+      "upstream": "skills/systematic-debugging/SKILL.md",
+      "original": "skills/systematic-debugging/SKILL.md",
+      "translation": "skills/systematic-debugging/SKILL.zh-CN.md",
+      "originalSha256": "4dde5f76c1be1fa303299b7396dfe628ea91ed46e77287886894192647ef7ea8",
+      "translationSha256": "081acf8e7b03e795914c464084bc170bdb43a04479fb07585d2a8fa5d2c0dc85"
+    },
+    {
+      "upstream": "skills/systematic-debugging/condition-based-waiting.md",
+      "original": "skills/systematic-debugging/condition-based-waiting.md",
+      "translation": "skills/systematic-debugging/condition-based-waiting.zh-CN.md",
+      "originalSha256": "e8318032f57e4c93727f426a4a54c7ece688b5e5303061f8bf987d0c926918bd",
+      "translationSha256": "757d2d5748515fc13db606d023fe0350e7dcbfbad92e2e4c93e55bb6fee9d3a8"
+    },
+    {
+      "upstream": "skills/systematic-debugging/defense-in-depth.md",
+      "original": "skills/systematic-debugging/defense-in-depth.md",
+      "translation": "skills/systematic-debugging/defense-in-depth.zh-CN.md",
+      "originalSha256": "09859b8ddde6fc68802c82565308403f9e19dbd8014c9760be6160dcf25f6f41",
+      "translationSha256": "3fa0a42bd708244f58d82f189b8a33357888b2a56ac6e2aec992dfa5bef9cc0b"
+    },
+    {
+      "upstream": "skills/systematic-debugging/root-cause-tracing.md",
+      "original": "skills/systematic-debugging/root-cause-tracing.md",
+      "translation": "skills/systematic-debugging/root-cause-tracing.zh-CN.md",
+      "originalSha256": "75b933b6a8c40bdb2031b10f21654395b56ec6ab6bc7b018c18d3fe57aeb7fb8",
+      "translationSha256": "bdef4398019773759e6d641053fad85086995f6a4afc51f622c0d8b239e19801"
+    },
+    {
+      "upstream": "skills/test-driven-development/SKILL.md",
+      "original": "skills/test-driven-development/SKILL.md",
+      "translation": "skills/test-driven-development/SKILL.zh-CN.md",
+      "originalSha256": "64b03fce4aee5a97a93160cea8111f3ba13a17b7c001db4bd5836d67fd10705d",
+      "translationSha256": "d2a7703448b93949ea482490381981f4f6478c2d936957212d5aeaf7bfddcd0d"
+    },
+    {
+      "upstream": "skills/test-driven-development/writing-good-tests.md",
+      "original": "skills/test-driven-development/writing-good-tests.md",
+      "translation": "skills/test-driven-development/writing-good-tests.zh-CN.md",
+      "originalSha256": "51471c853306ff92ca8bb41dcaea05f31c0e46b03651f8f3c99754b7172f4ae1",
+      "translationSha256": "3d8175d36f7155962cee1614c46df8788db4e3e86b04c5b01ec87709cb1383d6"
+    },
+    {
+      "upstream": "skills/using-git-worktrees/SKILL.md",
+      "original": "skills/using-git-worktrees/SKILL.md",
+      "translation": "skills/using-git-worktrees/SKILL.zh-CN.md",
+      "originalSha256": "6bbbcfc3efe0babb016239d0a9faa487a5dc4714e4a20f45994c19950a3ecdd0",
+      "translationSha256": "f07a23c45290a7701ef9756db22621ebe1d9507cfd6d88119d464b37055a02c3"
+    },
+    {
+      "upstream": "skills/using-superpowers/SKILL.md",
+      "original": "skills/using-superpowers/SKILL.md",
+      "translation": "skills/using-superpowers/SKILL.zh-CN.md",
+      "originalSha256": "82c5c8866ad7f5dd4440ce66bd7806ba48a2f13771beae5cf112e53f08fe36ba",
+      "translationSha256": "c6897754542a32f35ac0bf16bb800e8af1390f63b4ecffc81dc747801034f692"
+    },
+    {
+      "upstream": "skills/using-superpowers/references/antigravity-tools.md",
+      "original": "skills/using-superpowers/references/antigravity-tools.md",
+      "translation": "skills/using-superpowers/references/antigravity-tools.zh-CN.md",
+      "originalSha256": "4880f6de3da4e32f9659ebe7a72b9e0ebfff04e028c2ed96173f86d0387a04c0",
+      "translationSha256": "99bdba138a14da44c95ad8392c29ccba6d2778db6f4a56612a5dca2eccbb0d52"
+    },
+    {
+      "upstream": "skills/using-superpowers/references/claude-code-tools.md",
+      "original": "skills/using-superpowers/references/claude-code-tools.md",
+      "translation": "skills/using-superpowers/references/claude-code-tools.zh-CN.md",
+      "originalSha256": "5a7c8f2c9581525601cdbb572cec33fe318ff74f7bdc21c93eed33204462713e",
+      "translationSha256": "3a55c4929b0f4b359be500f240f7983df991432a7ab5b2bbe9925bd65c31dc66"
+    },
+    {
+      "upstream": "skills/using-superpowers/references/codex-tools.md",
+      "original": "skills/using-superpowers/references/codex-tools.md",
+      "translation": "skills/using-superpowers/references/codex-tools.zh-CN.md",
+      "originalSha256": "43985d1b0920c09da26abceba33497721ba588949924d5f8a3ef658463e299a3",
+      "translationSha256": "3d74058cd1d6364439de9aed072af8cf9f5499eda16866ba3da75ed275858d4b"
+    },
+    {
+      "upstream": "skills/using-superpowers/references/gemini-tools.md",
+      "original": "skills/using-superpowers/references/gemini-tools.md",
+      "translation": "skills/using-superpowers/references/gemini-tools.zh-CN.md",
+      "originalSha256": "3bfd8e6e168458f2d1096f293c4b62d2ae445d4130f7de58c6327b2625fba0b9",
+      "translationSha256": "64d8955433f582a9e0581124d50b4e87a3a9d565ef2e15cdbcead0d84b5f3fa2"
+    },
+    {
+      "upstream": "skills/using-superpowers/references/hermes-tools.md",
+      "original": "skills/using-superpowers/references/hermes-tools.md",
+      "translation": "skills/using-superpowers/references/hermes-tools.zh-CN.md",
+      "originalSha256": "994ba908f7555ddae085188612348790049d1b44d0e43243ee9fbfb6ffd62956",
+      "translationSha256": "bd608b9d3caaef3fb7f775973c69f99f1c5566ced3f82723e3e5b610661780ba"
+    },
+    {
+      "upstream": "skills/using-superpowers/references/muse-tools.md",
+      "original": "skills/using-superpowers/references/muse-tools.md",
+      "translation": "skills/using-superpowers/references/muse-tools.zh-CN.md",
+      "originalSha256": "388630c08b649d79b1e16c49ba6a9a9f7716a55f8f5672be03c043d51c358916",
+      "translationSha256": "a7ba93ddf3c819395babeb3c7f5cc3e81d9a2197037babce5063f9b9c2bb8c71"
+    },
+    {
+      "upstream": "skills/using-superpowers/references/pi-tools.md",
+      "original": "skills/using-superpowers/references/pi-tools.md",
+      "translation": "skills/using-superpowers/references/pi-tools.zh-CN.md",
+      "originalSha256": "703dbc83d23ecab9c6f388460c38abc482e9dee2fe6772a8c7a255152ad3a4d5",
+      "translationSha256": "8fc93c1c6a3d4647a5100ef3f75a6c8d375bc4fc54a7711abfc9254e28797265"
+    },
+    {
+      "upstream": "skills/verification-before-completion/SKILL.md",
+      "original": "skills/verification-before-completion/SKILL.md",
+      "translation": "skills/verification-before-completion/SKILL.zh-CN.md",
+      "originalSha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3",
+      "translationSha256": "096a36ad38103fb0c1d6e178cddb3004ee4cf95e0492868fcf8fabdc131bc749"
+    },
+    {
+      "upstream": "skills/writing-plans/SKILL.md",
+      "original": "skills/writing-plans/SKILL.md",
+      "translation": "skills/writing-plans/SKILL.zh-CN.md",
+      "originalSha256": "8b9dc99f47da6f61983203fe4dc0f47d4ca7bdb75bfe81964b2ccbf3b32e3b3b",
+      "translationSha256": "18b223f9647fd490aba2bac91da93229b021b7bcdb134f6c25a05b87c4403da0"
+    },
+    {
+      "upstream": "skills/writing-skills/SKILL.md",
+      "original": "skills/writing-skills/SKILL.md",
+      "translation": "skills/writing-skills/SKILL.zh-CN.md",
+      "originalSha256": "cbcc3623470fe1a73b81c5f67fd61856e7fe9318129661949355976872bab233",
+      "translationSha256": "e0e7fd669cd9ff4e9bbb3cfb7d549270f71a79fda984983453f5216f757de877"
+    },
+    {
+      "upstream": "skills/writing-skills/references/CLAUDE_MD_TESTING.md",
+      "original": "skills/writing-skills/references/CLAUDE_MD_TESTING.md",
+      "translation": "skills/writing-skills/references/CLAUDE_MD_TESTING.zh-CN.md",
+      "originalSha256": "0b379a3415e185d3c434b3ad283d8aa132f3022c2a4f210f168865b5986bcef0",
+      "translationSha256": "9440b48a949fc78cf74f5c25428fbe96f22fd6179d365f7d4806a2fa9734dbf5"
+    },
+    {
+      "upstream": "skills/writing-skills/references/anthropic-best-practices.md",
+      "original": "skills/writing-skills/references/anthropic-best-practices.md",
+      "translation": "skills/writing-skills/references/anthropic-best-practices.zh-CN.md",
+      "originalSha256": "217629b356c09c9bd11017c9788e8fc654ca1b32c92d4a51cd490e16dd65e59a",
+      "translationSha256": "4b111a360304563d558877fd711a303931adff3157f311b240fdd8d494c62662"
+    },
+    {
+      "upstream": "skills/writing-skills/references/bulletproofing.md",
+      "original": "skills/writing-skills/references/bulletproofing.md",
+      "translation": "skills/writing-skills/references/bulletproofing.zh-CN.md",
+      "originalSha256": "9423fe353eb4772fe9b6b899714a7ce5969426496d48873953a1513579a5c576",
+      "translationSha256": "ee93d97b1efa85029f55612f5a84789c4078965fd15a97cd853cb13f1be54c8b"
+    },
+    {
+      "upstream": "skills/writing-skills/references/discovery.md",
+      "original": "skills/writing-skills/references/discovery.md",
+      "translation": "skills/writing-skills/references/discovery.zh-CN.md",
+      "originalSha256": "18f7312e871cacdd7fbd687079a77f5bd2c03439a5a72a59611f47e3fba18657",
+      "translationSha256": "118e8fc9ebf3bca26c8902331eeee3b2a097c6f5ebc5b593181d1ecf0d2814d7"
+    },
+    {
+      "upstream": "skills/writing-skills/references/flowcharts.md",
+      "original": "skills/writing-skills/references/flowcharts.md",
+      "translation": "skills/writing-skills/references/flowcharts.zh-CN.md",
+      "originalSha256": "8b1f542391f274f0d33f3457ac099a3d317d6877eaa3b8d3b1ebef151b55fda7",
+      "translationSha256": "19f72180d005e265376161f6130e39d113e3096b19c63a383800a957ade895ef"
+    },
+    {
+      "upstream": "skills/writing-skills/references/persuasion-principles.md",
+      "original": "skills/writing-skills/references/persuasion-principles.md",
+      "translation": "skills/writing-skills/references/persuasion-principles.zh-CN.md",
+      "originalSha256": "a51bc9bf75189ea73a27b3fb504a2fdfdb966fb1f7f1cdf03203230a216ccc03",
+      "translationSha256": "ea114d24a6f82bc3760c7ff37e21e3faa84e54b202ae07b5244426fce9fca7ac"
+    },
+    {
+      "upstream": "skills/writing-skills/references/testing-skills-with-subagents.md",
+      "original": "skills/writing-skills/references/testing-skills-with-subagents.md",
+      "translation": "skills/writing-skills/references/testing-skills-with-subagents.zh-CN.md",
+      "originalSha256": "1b2c3c8bf545021e843c90ef36b233e13367a550f8e6368a4e6bb1521f4ca757",
+      "translationSha256": "514eb2a7fb4fd1b043e80482ea12f1e1530d4f31a0647c4a0302801ad615a437"
+    }
+  ]
+}

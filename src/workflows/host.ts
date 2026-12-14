@@ -2,6 +2,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ControlsError, freeze, id, increment, invalid, record, revision } from '../controls/validation.js'
 import { immutableDocumentParser, type VersionedStorage } from '../controls/versioned-storage.js'
 import { parseBinding, parseLibrary, parseSettings } from './contract.js'
+import { SUPERPOWERS_ID } from './types.js'
 import type { Binding, Library, Stored, WorkflowRequest, WorkflowSettings, WorkflowView } from './types.js'
 
 export interface WorkflowScope {
@@ -66,9 +67,8 @@ function usage(doc: WorkflowDocument, sessions = true, visible?: ReadonlyMap<str
   return Object.fromEntries(result)
 }
 
-const available = (library: Library) => new Set(['matt', ...library.sources.map(item => item.id)])
-function checkReferences(doc: WorkflowDocument, sessions = true, redact = false) {
-  const ids = available(doc.library)
+const available = (library: Library) => new Set(['matt', SUPERPOWERS_ID, ...library.sources.map(item => item.id)])
+function checkReferences(doc: WorkflowDocument, sessions = true, redact = false, ids = available(doc.library)) {
   const missing = Object.entries(usage(doc, sessions, redact ? new Map() : undefined)).filter(([key]) => !ids.has(key))
   if (missing.length) invalid('missing workflow source: ' + missing.map(([key, labels]) => key + ' (' + labels.join(', ') + ')').join('; '))
 }
@@ -140,8 +140,13 @@ export function createWorkflowHost(open: () => Promise<VersionedStorage<Workflow
         if (binding === null) delete workspaces[key]
         else Object.defineProperty(workspaces, key, { value: binding, enumerable: true })
         const next = { ...doc, library, workspaces, settingsRevision: increment(expected) }
-        checkReferences(next, false, visibility !== undefined)
         const ids = available(library)
+        // Removing a legacy collision must revoke pins, never silently switch them to the built-in.
+        const hadCustom = doc.library.sources.some(source => source.id === SUPERPOWERS_ID)
+        const hasCustom = library.sources.some(source => source.id === SUPERPOWERS_ID)
+        if (!hadCustom && hasCustom) invalid('reserved source id: ' + SUPERPOWERS_ID)
+        if (hadCustom && !hasCustom) ids.delete(SUPERPOWERS_ID)
+        checkReferences(next, false, visibility !== undefined, ids)
         // Do not leave a reusable source ID in a historical session after removal.
         next.sessions = Object.fromEntries(Object.entries(doc.sessions).map(([session, pin]) => [session,
           references(pin.binding).every(source => ids.has(source)) ? pin : { ...pin, binding: { primary: null, extras: [], winners: {} } }]))

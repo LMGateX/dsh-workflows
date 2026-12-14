@@ -1,3 +1,11 @@
+# DSH Workflows 0.3.0
+
+仅支持 DSH `0.3.0-rc.1`。升级不改变全局默认、工作区选择或已绑定会话。
+
+- 新增内置 Superpowers v7.1.0（15 项 Skills），可作主工作流或附加包，无需登记目录。不含平台钩子。
+- 随包提供 [Matt Pocock v1.3.2](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/bilingual/mattpocock/README.md) 和 [Superpowers](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/bilingual/superpowers/README.md) 的简体中文对照索引。译稿不参与内置执行；Matt 仍走原渠道，不重复注册。
+- [安装与试用](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/README.zh-CN.md) · [升级与回退](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/MIGRATION.md)
+
 # DSH Workflows 0.2.0
 
 仅支持 DSH `0.3.0-rc.1`。升级前备份配置和数据。

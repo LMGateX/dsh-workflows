@@ -42,6 +42,28 @@ async function fixture(t, checkNative = false) {
   return {request,select,manager,a,b,scopes,paths,library,ctx,host,get,signal}
 }
 
+test('bundled Superpowers loads independently or alongside Matt, without exposing Chinese resources', async t => {
+  const { a, b, ctx, select, request, host } = await fixture(t)
+  const id = '@dsh/superpowers'
+  await select(a, bind(id))
+  await select(b, bind('matt', [id]))
+  const skills = await ctx.skills.list({scope:a})
+  assert.equal(skills.length, 15)
+  assert.equal((await ctx.skills.list({scope:b})).length, 42)
+  assert.equal(await ctx.skills.get('tdd', {scope:a}), undefined)
+  const entry = await ctx.skills.get('using-superpowers', {scope:a})
+  assert.match(entry.content, /1%/)
+  const { readdir } = await import('node:fs/promises')
+  const files = await readdir(entry.resourceBase.path, {recursive:true})
+  assert.ok(files.includes('SKILL.md'))
+  assert.ok(!files.some(file => file.endsWith('.zh-CN.md')))
+  assert.equal((await host.read('a')).library.fallback.primary, 'matt')
+  await select(a, bind('matt'))
+  assert.equal((await ctx.skills.list({scope:a})).length, 15)
+  await request(a,'switch')
+  assert.equal((await ctx.skills.list({scope:a})).length, 27)
+})
+
 test('registry isolates same-name bodies at identical cwd and preserves an old session until explicit switch', async t => {
   const {select, request, a, b, get, ctx, scopes} = await fixture(t)
   await select(a,bind('a')); await select(b,bind('b'))

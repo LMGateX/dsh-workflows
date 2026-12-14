@@ -2,7 +2,16 @@
 
 工作流决定本插件向会话提供哪些 Skills。**全局库登记来源，工作区选择组合，会话保留自己的绑定。** 想试用一套新方法，只改一个工作区即可，不必改全局默认，也不用把文件放进 DSH 的全局 Skills 目录。
 
-## 第一次试用：起草并核对一份通知
+## 不绑定目录，直接试用内置包
+
+1. 打开插件配置页的 **工作流与 Skills → 工作区配置**，选目标工作区和 **本工作区自定义**。
+2. 想单独使用 Superpowers，就把它设为主工作流并取消其他附加包。想保留 Matt Pocock 的使用方式，就选 Matt 为主项、勾选 Superpowers 附加包。无需在工作流库重复登记。
+3. 点 **预览组合**。单独使用 Superpowers 时，来源清单应有 15 项。若曾经手动加载同一套 Skills，先排除重复来源，再 **保存工作区配置**。
+4. 新建会话试用 `/using-superpowers`，或等已有会话空闲后 **切换到工作区配置**。这里只提供 Skills 和配套资源，不安装会话启动钩子；上游提到的平台专用工具不一定在 DSH 可用。
+
+只读中文译稿请打开 [Matt Pocock 对照索引](../bilingual/mattpocock/README.md) 或 [Superpowers 对照索引](../bilingual/superpowers/README.md)，无需配置。两套内置均以英文为准：Matt 的 27 项对照资料不新增工作流入口，也不改变原渠道；内置 Superpowers 始终隔离配对中文稿。下文的伴生文件选项只需在自行绑定的本地来源上设置。
+
+## 第一次试用本地目录：起草并核对一份通知
 
 以下操作假设 Host 上已有本仓库源码，且 DSH Workflows 已启用。若通过浏览器远程使用 DSH，路径指运行 DSH 的机器，不是浏览器所在的电脑。只加载你信任、检查过的目录和分支；本地 Skill 的说明和正文会提供给模型。
 
@@ -146,4 +155,4 @@ stages:
 | 保存未确认或提示 `reload before saving` | 记录草稿改动，重新读取已保存值后再合并修改。放弃草稿会丢失未保存内容；不要直接用过期修订覆盖他人更改。 |
 | 会话与工作区不同、斜杠菜单没更新 | 核对目标工作区和会话 ID、插件总开关、已保存的组合、排除项及来源错误。等待空闲后显式切换；菜单仍旧时刷新 Web 页面，再用新会话对照。 |
 
-实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.2.0/src/client-workflows.ts) · [格式解析](https://github.com/LMGateX/dsh-workflows/blob/v0.2.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.2.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.2.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.2.0/src/workflows/host.ts)。
+实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/src/client-workflows.ts) · [格式解析](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/src/workflows/host.ts)。

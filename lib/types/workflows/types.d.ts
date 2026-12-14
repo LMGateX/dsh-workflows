@@ -1,3 +1,4 @@
+export declare const SUPERPOWERS_ID = "@dsh/superpowers";
 export interface Source {
     id: string;
     name: string;

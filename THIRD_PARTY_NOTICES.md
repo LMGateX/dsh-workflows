@@ -22,7 +22,15 @@ The Matt Pocock Skills files are licensed under the MIT License:
 
 The complete upstream MIT license will remain alongside the vendored source at `vendor/mattpocock-skills/LICENSE`. The adapter's own license is in the repository root `LICENSE`.
 
-No Matt Pocock endorsement or affiliation is implied.
+The [bilingual reference](bilingual/mattpocock/README.md) groups the 27 Skill directories from [v1.3.2](https://github.com/mattpocock/skills/tree/d1478fcb140db0b93c0c8df17bcfd311844749d0) under one `skills/` directory. It includes the [upstream license](bilingual/mattpocock/LICENSE) and [file mapping and checksums](bilingual/mattpocock/baseline.json). It is not a second built-in source.
+
+## Superpowers
+
+The [bundled collection](bilingual/superpowers/README.md) contains 15 Skills and their resources from [obra/superpowers v7.1.0](https://github.com/obra/superpowers/tree/522986dabe61efd8bee711a6ffe30df679cf6195), commit `522986dabe61efd8bee711a6ffe30df679cf6195`. It does not install upstream platform hooks. See the [MIT license](bilingual/superpowers/LICENSE) and [file mapping and checksums](bilingual/superpowers/baseline.json).
+
+> Copyright (c) 2025 Jesse Vincent
+
+The Simplified Chinese companion drafts and indexes for both collections are unofficial additions for readers. The English originals govern built-in execution. No affiliation with or endorsement by either upstream author is implied.
 
 ## DeepSeek Harness compatible SubagentRuntime (historical; removed in 0.13.0)
 

@@ -58,6 +58,185 @@ const AUTHOR_FILES = Object.freeze([
   'examples/workflow-authoring/workflow-authoring/references/terminology.zh-CN.md',
 ])
 
+// Keep this inventory independent of the manifest, the checkout and the translation baselines.
+const BILINGUAL_EXECUTABLES = new Set([
+  'bilingual/superpowers/skills/brainstorming/scripts/start-server.sh',
+  'bilingual/superpowers/skills/brainstorming/scripts/stop-server.sh',
+  'bilingual/superpowers/skills/executing-plans/scripts/task-done',
+  'bilingual/superpowers/skills/executing-plans/scripts/task-start',
+  'bilingual/superpowers/skills/subagent-driven-development/scripts/review-package',
+  'bilingual/superpowers/skills/subagent-driven-development/scripts/sdd-repo',
+  'bilingual/superpowers/skills/subagent-driven-development/scripts/sdd-workspace',
+  'bilingual/superpowers/skills/subagent-driven-development/scripts/task-brief',
+  'bilingual/superpowers/skills/systematic-debugging/find-polluter.sh',
+  'bilingual/superpowers/skills/writing-skills/render-graphs.js',
+])
+const BILINGUAL_FILES = Object.freeze([
+  'bilingual/mattpocock/LICENSE',
+  'bilingual/mattpocock/README.md',
+  'bilingual/mattpocock/baseline.json',
+  ...[
+    'ask-matt/PHASE-BOUNDARIES.md',
+    'ask-matt/SKILL.md',
+    'ask-matt/agents/openai.yaml',
+    'code-review/SKILL.md',
+    'code-review/agents/openai.yaml',
+    'codebase-design/DEEPENING.md',
+    'codebase-design/DESIGN-IT-TWICE.md',
+    'codebase-design/SKILL.md',
+    'codebase-design/agents/openai.yaml',
+    'diagnosing-bugs/SKILL.md',
+    'diagnosing-bugs/agents/openai.yaml',
+    'diagnosing-bugs/scripts/hitl-loop.template.sh',
+    'domain-modeling/ADR-FORMAT.md',
+    'domain-modeling/GLOSSARY-FORMAT.md',
+    'domain-modeling/SKILL.md',
+    'domain-modeling/agents/openai.yaml',
+    'grill-me/SKILL.md',
+    'grill-me/agents/openai.yaml',
+    'grill-with-docs/SKILL.md',
+    'grill-with-docs/agents/openai.yaml',
+    'grilling/SKILL.md',
+    'grilling/agents/openai.yaml',
+    'handoff/SKILL.md',
+    'handoff/agents/openai.yaml',
+    'implement-spec/SKILL.md',
+    'implement-spec/agents/openai.yaml',
+    'implement/SKILL.md',
+    'implement/agents/openai.yaml',
+    'improve-codebase-architecture/HTML-REPORT.md',
+    'improve-codebase-architecture/SKILL.md',
+    'improve-codebase-architecture/agents/openai.yaml',
+    'pr/CREDITS.md',
+    'pr/SKILL.md',
+    'pr/agents/openai.yaml',
+    'prototype/LOGIC.md',
+    'prototype/SKILL.md',
+    'prototype/UI.md',
+    'prototype/agents/openai.yaml',
+    'research/SKILL.md',
+    'research/agents/openai.yaml',
+    'retro/SKILL.md',
+    'retro/agents/openai.yaml',
+    'setup-matt-pocock-skills/SKILL.md',
+    'setup-matt-pocock-skills/agents/openai.yaml',
+    'setup-matt-pocock-skills/domain.md',
+    'setup-matt-pocock-skills/issue-tracker-github.md',
+    'setup-matt-pocock-skills/issue-tracker-gitlab.md',
+    'setup-matt-pocock-skills/issue-tracker-local.md',
+    'setup-matt-pocock-skills/triage-labels.md',
+    'tdd/SKILL.md',
+    'tdd/agents/openai.yaml',
+    'tdd/mocking.md',
+    'tdd/tests.md',
+    'teach/GLOSSARY-FORMAT.md',
+    'teach/LEARNING-RECORD-FORMAT.md',
+    'teach/MISSION-FORMAT.md',
+    'teach/RESOURCES-FORMAT.md',
+    'teach/SKILL.md',
+    'teach/agents/openai.yaml',
+    'to-questionnaire/SKILL.md',
+    'to-questionnaire/agents/openai.yaml',
+    'to-spec/SKILL.md',
+    'to-spec/agents/openai.yaml',
+    'to-tickets/SKILL.md',
+    'to-tickets/agents/openai.yaml',
+    'triage/AGENT-BRIEF.md',
+    'triage/OUT-OF-SCOPE.md',
+    'triage/SKILL.md',
+    'triage/agents/openai.yaml',
+    'wait-what/SKILL.md',
+    'wait-what/agents/openai.yaml',
+    'wayfinder/SKILL.md',
+    'wayfinder/agents/openai.yaml',
+    'wizard/SKILL.md',
+    'wizard/agents/openai.yaml',
+    'wizard/template.sh',
+    'writing-for-agents/SKILL-MECHANICS.md',
+    'writing-for-agents/SKILL.md',
+    'writing-for-agents/agents/openai.yaml',
+  ].flatMap(file => file.endsWith('.md') ? [file, file.slice(0, -3) + '.zh-CN.md'] : [file])
+    .map(file => 'bilingual/mattpocock/skills/' + file),
+  'bilingual/superpowers/LICENSE',
+  'bilingual/superpowers/README.md',
+  'bilingual/superpowers/baseline.json',
+  ...[
+    'brainstorming/SKILL.md',
+    'brainstorming/builder-check-prompt.md',
+    'brainstorming/scripts/frame-template.html',
+    'brainstorming/scripts/helper.js',
+    'brainstorming/scripts/server.cjs',
+    'brainstorming/visual-companion.md',
+    'diagnosing-superpowers/SKILL.md',
+    'diagnosing-superpowers/prompts/analyst-common.md',
+    'diagnosing-superpowers/prompts/cost-and-time.md',
+    'diagnosing-superpowers/prompts/plan-adherence.md',
+    'diagnosing-superpowers/prompts/quality-evidence.md',
+    'diagnosing-superpowers/prompts/repeated-work.md',
+    'diagnosing-superpowers/prompts/request-conflicts.md',
+    'diagnosing-superpowers/prompts/scrub-audit.md',
+    'diagnosing-superpowers/prompts/scrub.md',
+    'diagnosing-superpowers/prompts/similar-session.md',
+    'diagnosing-superpowers/prompts/skill-timeline.md',
+    'diagnosing-superpowers/prompts/stumbles.md',
+    'diagnosing-superpowers/references/context-safety.md',
+    'diagnosing-superpowers/references/github-issues.md',
+    'diagnosing-superpowers/references/redaction-policy.md',
+    'diagnosing-superpowers/references/session-discovery.md',
+    'diagnosing-superpowers/templates/bundle-README.md',
+    'diagnosing-superpowers/templates/case.md',
+    'diagnosing-superpowers/templates/issue.md',
+    'diagnosing-superpowers/templates/report.md',
+    'dispatching-parallel-agents/SKILL.md',
+    'executing-plans/SKILL.md',
+    'finishing-a-development-branch/SKILL.md',
+    'receiving-code-review/SKILL.md',
+    'requesting-code-review/SKILL.md',
+    'requesting-code-review/code-reviewer.md',
+    'subagent-driven-development/SKILL.md',
+    'subagent-driven-development/implementer-prompt.md',
+    'subagent-driven-development/re-review-prompt.md',
+    'subagent-driven-development/references/batching.md',
+    'subagent-driven-development/references/branch-guard.md',
+    'subagent-driven-development/references/cannot-verify.md',
+    'subagent-driven-development/references/final-review.md',
+    'subagent-driven-development/references/fix-loop.md',
+    'subagent-driven-development/references/handling-reports.md',
+    'subagent-driven-development/references/preflight.md',
+    'subagent-driven-development/references/resuming.md',
+    'subagent-driven-development/task-reviewer-prompt.md',
+    'systematic-debugging/SKILL.md',
+    'systematic-debugging/condition-based-waiting-example.ts',
+    'systematic-debugging/condition-based-waiting.md',
+    'systematic-debugging/defense-in-depth.md',
+    'systematic-debugging/root-cause-tracing.md',
+    'test-driven-development/SKILL.md',
+    'test-driven-development/writing-good-tests.md',
+    'using-git-worktrees/SKILL.md',
+    'using-superpowers/SKILL.md',
+    'using-superpowers/references/antigravity-tools.md',
+    'using-superpowers/references/claude-code-tools.md',
+    'using-superpowers/references/codex-tools.md',
+    'using-superpowers/references/gemini-tools.md',
+    'using-superpowers/references/hermes-tools.md',
+    'using-superpowers/references/muse-tools.md',
+    'using-superpowers/references/pi-tools.md',
+    'verification-before-completion/SKILL.md',
+    'writing-plans/SKILL.md',
+    'writing-skills/SKILL.md',
+    'writing-skills/references/CLAUDE_MD_TESTING.md',
+    'writing-skills/references/anthropic-best-practices.md',
+    'writing-skills/references/bulletproofing.md',
+    'writing-skills/references/discovery.md',
+    'writing-skills/references/flowcharts.md',
+    'writing-skills/references/graphviz-conventions.dot',
+    'writing-skills/references/persuasion-principles.md',
+    'writing-skills/references/testing-skills-with-subagents.md',
+  ].flatMap(file => file.endsWith('.md') ? [file, file.slice(0, -3) + '.zh-CN.md'] : [file])
+    .map(file => 'bilingual/superpowers/skills/' + file),
+  ...BILINGUAL_EXECUTABLES,
+].sort())
+
 export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'lib/index.js',
   'lib/catalog.js',
@@ -142,6 +321,7 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'cordis.patch.yml',
   'generated/catalog.json',
   'vendor/mattpocock-skills/',
+  ...BILINGUAL_FILES,
   'PROVENANCE.json',
   'vendor-files.json',
   'source-lock.json',
@@ -260,6 +440,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'source-lock.json',
   'THIRD_PARTY_NOTICES.md',
   'vendor-files.json',
+  ...BILINGUAL_FILES,
   'locale/en.json',
   'locale/zh.json',
   'assets/icon.svg',
@@ -275,7 +456,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'assets/notification-sounds/toast.mp3',
 ])
 
-const EXPECTED_VERSION = '0.2.0'
+const EXPECTED_VERSION = '0.3.0'
 // Only the exact target has passed the alpha release gate. Keep prerelease matching narrow.
 export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: '0.3.0-rc.1' })
 
@@ -336,7 +517,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 161
+const EXPECTED_FIXED_PACKED_FILES = 443
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024
@@ -414,7 +595,7 @@ async function requirePackageLocales(root) {
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === 147, 'internal package allowlist count must remain exactly 147')
+  assert(PACKAGE_FILES_ALLOWLIST.length === 429, 'internal package allowlist count must remain exactly 429')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
   const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))
@@ -457,7 +638,9 @@ export function validatePackagePolicy(packageJson) {
     build: 'tsc -p tsconfig.json && node scripts/build-client.mjs --out lib/client.js --declaration',
     test: 'node --test --test-concurrency=4 tests/*.test.mjs',
   }), 'scripts must match the accepted build and test commands')
-  for (const key of ['optionalDependencies', 'bundledDependencies', 'bundleDependencies', 'publishConfig']) {
+  // pnpm pack otherwise strips execute permissions, even from tracked 100755 files.
+  assert(sameJson(packageJson.publishConfig, { executableFiles: [...BILINGUAL_EXECUTABLES] }), 'publishConfig must only preserve the reviewed bilingual executables')
+  for (const key of ['optionalDependencies', 'bundledDependencies', 'bundleDependencies']) {
     assert(!Object.hasOwn(packageJson, key), 'package.json must not declare ' + key)
   }
   return {
@@ -728,13 +911,33 @@ async function checkExampleTree(root) {
   }
 }
 
+async function checkBilingualTree(root) {
+  assert((await lstat(join(root, 'bilingual'))).isDirectory(), 'bilingual must be a real directory')
+  for (const name of ['mattpocock', 'superpowers']) {
+    const directory = join(root, 'bilingual', name)
+    assert((await lstat(directory)).isDirectory(), 'expected real bilingual directory: ' + name)
+    for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
+      const path = relative(root, join(entry.parentPath, entry.name)).split('\\').join('/')
+      if (entry.isDirectory()) {
+        assert(BILINGUAL_FILES.some(file => file.startsWith(path + '/')), 'unexpected bilingual directory: ' + path)
+      } else {
+        assert(entry.isFile() && BILINGUAL_FILES.includes(path), 'unexpected bilingual file: ' + path)
+      }
+    }
+  }
+}
+
 export async function expectedTarMembers(root, inventory) {
   await checkExampleTree(root)
+  await checkBilingualTree(root)
   const expected = new Map()
   for (const path of FIXED_PACKED_FILES) {
     const absolute = join(root, ...path.split('/'))
     const info = await lstat(absolute)
     assert(info.isFile() && !info.isSymbolicLink(), 'fixed package path must be a regular file: ' + path)
+    if (path.startsWith('bilingual/')) {
+      assert(canonicalFileMode(info.mode) === (BILINGUAL_EXECUTABLES.has(path) ? 0o755 : 0o644), 'unexpected bilingual executable bit: ' + path)
+    }
     const sourceBytes = await readFile(absolute)
     if (AUTHOR_FILES.includes(path) && path.endsWith('.md')) checkAuthorLinks(path, sourceBytes.toString('utf8'))
     expected.set('package/' + path, {

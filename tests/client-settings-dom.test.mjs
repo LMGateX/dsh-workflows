@@ -100,6 +100,7 @@ test('workflow settings preview a Git library source, fence stale drafts, and ad
   const panel = named(container, 'Workflows & Skills')
   await click(panel.querySelector('summary'))
   await click(button(panel, 'Workflow library'))
+  assert.match(normalText(panel), /Bilingual reference.*bilingual\/mattpocock\/.*bilingual\/superpowers\/.*Chinese translations are excluded from execution snapshots/)
   await click(button(panel, 'Add local source'))
   await typeText(window, named(panel, 'Display name'), 'Tools')
   await typeText(window, named(panel, 'Host directory or repository root'), '/repo')
@@ -146,6 +147,53 @@ test('workflow settings preview a Git library source, fence stale drafts, and ad
   assert.deepEqual(f.calls.policy, [])
 })
 
+test('workflow settings offer Superpowers as an extra or primary without changing Matt defaults', async t => {
+  const id = '@dsh/superpowers'
+  const fallback = { primary: 'matt', extras: [], winners: {} }
+  const library = { fallback, sources: [] }
+  const requests = []
+  const f = fixture({ workflows: async request => {
+    requests.push(copy(request))
+    const binding = request.settings?.binding ?? null
+    return ok(copy({ revision: 1, library, binding, effective: binding ?? fallback, sources: [], skills: [], conflicts: {}, errors: [], refreshedAt: 1 }))
+  } })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  const panel = named(container, '工作流与 Skills')
+  await click(panel.querySelector('summary'))
+  await click(button(panel, '工作流库'))
+  assert.match(normalText(panel), /双语资料.*bilingual\/mattpocock\/.*bilingual\/superpowers\/.*中文译稿不进入执行快照/)
+  await click(button(panel, '工作区配置'))
+  await select(named(panel, '绑定方式'), 'override')
+  const primary = named(panel, '主工作流')
+  assert.equal(primary.value, 'matt')
+  assert.equal(primary.querySelector(`option[value="${id}"]`).textContent, 'Superpowers · 内置')
+  const extra = () => named(panel, '工作区绑定').querySelector('input[type=checkbox]')
+  assert.equal(extra().checked, false)
+  await click(extra())
+  await click(button(panel, '预览组合'))
+  assert.deepEqual(requests.at(-1).settings, { library, binding: { ...fallback, extras: [id] } })
+  await select(primary, id)
+  assert.equal(extra().closest('label').textContent, 'Matt Pocock · 内置')
+  await click(button(panel, '保存工作区配置'))
+  assert.deepEqual(requests.at(-1).settings, { library, binding: { primary: id, extras: [], winners: {} } })
+})
+
+test('a pre-existing library ID hides only the conflicting built-in Superpowers', async t => {
+  const id = '@dsh/superpowers'
+  const fallback = { primary: 'matt', extras: [], winners: {} }
+  const library = { fallback, sources: [{ id, name: 'Legacy', path: '/legacy' }] }
+  const f = fixture({ workflows: async () => ok(copy({ revision: 1, library, binding: null, effective: fallback, sources: [], skills: [], conflicts: {}, errors: [], refreshedAt: 1 })) })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  const panel = named(container, '工作流与 Skills')
+  await click(panel.querySelector('summary'))
+  await click(button(panel, '查看全局默认'))
+  assert.deepEqual([...named(panel, '全局默认').options].map(option => option.textContent), ['关闭', 'Matt Pocock · 内置', 'Legacy · ' + id])
+  assert.equal(panel.querySelector('input[type=checkbox]').closest('label').textContent, 'Legacy · ' + id)
+  await click(button(panel, '工作流库'))
+  assert.match(normalText(panel), /Legacy.*本地 · \/legacy/)
+  assert.doesNotMatch(panel.textContent, /Superpowers · 内置|bilingual\/superpowers/)
+})
+
 test('workflow settings resolve pack conflicts, clear extras when off, and require removal confirmation', async t => {
   const requests = []
   const fallback = { primary: 'matt', extras: [], winners: {} }
@@ -161,7 +209,8 @@ test('workflow settings resolve pack conflicts, clear extras when off, and requi
   const panel = named(container, '工作流与 Skills')
   await click(panel.querySelector('summary'))
   await select(named(panel, '绑定方式'), 'override')
-  await click(named(panel, '工作区绑定').querySelector('input[type=checkbox]'))
+  const tools = [...named(panel, '工作区绑定').querySelectorAll('label')].find(label => label.textContent === 'Tools · tools')
+  await click(tools.querySelector('input[type=checkbox]'))
   await click(button(panel, '预览组合'))
   assert.equal(button(panel, '保存工作区配置').disabled, true)
   await select(named(panel, 'design'), 'tools')
