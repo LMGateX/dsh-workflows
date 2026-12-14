@@ -22,6 +22,14 @@
 - 原生安装：`scripts/verify-isolated-dsh.mjs` 对检出和只读归档分别创建新的 headless 配置，核对配置、渠道和原生 Registry；`tests/plugin-manager-compatibility.test.mjs` 另测 Web 组成下的真实 PluginManager 与 Typert 调用，不启动 Web 监听。
 - 归档绑定：按原版复核设置 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE`，另传只读 `DSH_CONTROLS_TARBALL` 和 `DSH_CONTROLS_TARBALL_SHA256` 重跑。绑定入口使用解包代码；源码专用测试仍检查检出，不能把两轮数量相加当作不同用例。
 
+## 2026-12-14 · 0.4.1
+
+候选 `a23f087815187803b671c4a1e411cedf293680f6`。本轮将上述复现环境中的 CLI 和 SDK 替换为 `0.3.0-rc.2`，原生验收显式指定 `--expected-dsh-version 0.3.0-rc.2`。核对 [DSH 标签源码](https://github.com/deepseek-ai/deepseek-harness/tree/3c8592f5417a5cb74e52832ac656260f3a3b58ee) 与 rc.1 的差异，见[宿主复核](host-capabilities.md)。
+
+- 冻结安装、构建、Client 类型、分发源再生成比对与 vendor 校验通过。真实宿主版本检查接受 rc.2，拒绝 rc.1、rc.3 和正式版版本字符串，未使用版本豁免。
+- 源码和只读归档绑定各 1,923 项通过，0 失败、0 跳过。覆盖 Web 组合下原生 PluginManager 挂载、停用与恢复。临时 headless 配置中两渠道的检出与归档 Registry 报告逐字节一致。未修改日常 profile，未做浏览器视觉或模型评测。
+- 严格验包：526 个普通文件，0 符号链接，1,252,283 字节，SHA-256 `e6f5f6768d07bbb1076ced558eb8ef4dbf20d222c851160915267b107004f8f6`。
+
 ## 2026-12-14 · 0.4.0
 
 候选 `a4a54b1df4f85e387187a99165d269b0fbebebae`，使用上述隔离环境与 DSH 0.3.0-rc.1。历史版本的两种工作流格式验收不再作为现行加载规则。
