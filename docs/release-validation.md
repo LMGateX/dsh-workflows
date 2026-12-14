@@ -22,6 +22,15 @@
 - 原生安装：`scripts/verify-isolated-dsh.mjs` 对检出和只读归档分别创建新的 headless 配置，核对配置、渠道和原生 Registry；`tests/plugin-manager-compatibility.test.mjs` 另测 Web 组成下的真实 PluginManager 与 Typert 调用，不启动 Web 监听。
 - 归档绑定：按原版复核设置 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE`，另传只读 `DSH_CONTROLS_TARBALL` 和 `DSH_CONTROLS_TARBALL_SHA256` 重跑。绑定入口使用解包代码；源码专用测试仍检查检出，不能把两轮数量相加当作不同用例。
 
+## 2026-12-14 · 0.6.0
+
+候选 `ed708f1dfac46e4d9fe55a833eed18b816663931`。独立 Git 工作树、锁定 SDK、单独的 HOME / DSH_HOME / TMPDIR 和 DSH 0.3.0-rc.2。
+
+- 源码、只读归档绑定各 1,944 项通过，0 失败、0 跳过。另在直接解包目录验证管理器、加载器和来源指纹 34 项。隔离 headless 安装后两渠道检出与归档 Registry 报告逐字节一致。构建、客户端类型、vendor、分发源再生成和严格验包通过。
+- 覆盖模拟时钟前进一年、同一持有者幂等恢复、跨会话接管、拒绝旧确认和旧 ID、并发 CAS、撤权、0.5 暂停兼容、损坏快照、二进制和可执行位、Git 来源、工具和双语 DOM。定向回归发现另一管理器完成发布后旧目录未失效，补充恢复时的失效通知后重跑通过。
+- 重建宿主夹具并移除工作副本后，原会话仍能读取原正文及取消事务。另用三个独立 Node 进程加载解包代码并传递序列化的 SDK 存储夹具：开始并写草稿 → 恢复同一 ID、读取旧版、预览并完成 → 核实新版和事务已关闭。未模拟断电、跨宿主并发写或实际浏览器视觉效果。
+- 526 个普通文件，1,263,124 字节，SHA-256 `0f2eb0468dd5c34e9c953780654e0676fa4c03f4ed103f521933b719103d24f2`。
+
 ## 2026-12-14 · 0.5.0
 
 候选 `0459e2aac31985b1b3773ca5fc8fe42c09ebf5a5`。独立 Git 工作树、空白 HOME / DSH_HOME / TMPDIR，沿用隔离的 DSH `0.3.0-rc.2` 和锁定 SDK。
