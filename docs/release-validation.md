@@ -22,6 +22,16 @@
 - 原生安装：`scripts/verify-isolated-dsh.mjs` 对检出和只读归档分别创建新的 headless 配置，核对配置、渠道和原生 Registry；`tests/plugin-manager-compatibility.test.mjs` 另测 Web 组成下的真实 PluginManager 与 Typert 调用，不启动 Web 监听。
 - 归档绑定：按原版复核设置 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE`，另传只读 `DSH_CONTROLS_TARBALL` 和 `DSH_CONTROLS_TARBALL_SHA256` 重跑。绑定入口使用解包代码；源码专用测试仍检查检出，不能把两轮数量相加当作不同用例。
 
+## 2026-12-14 · 0.3.0
+
+候选 `82e10e452263be0981a8bd09103b4c56454f255c`，DSH 0.3.0-rc.1，独立 HOME、DSH_HOME 和 TMPDIR。
+
+- 源码与绑定只读包两轮全量各 1,920 项通过、0 失败、0 跳过。Host 编译、Client 类型检查、构建和 vendor 校验通过。
+- 首次 prepack 因清单测试仍有未提交改动而停止，纳入最终提交后重跑通过。严格归档 528 个普通文件，0 符号链接，1,252,800 字节。SHA-256 `dde70395837352a2d61eeaddc7e620509ac5f6353862a90b40eab6e28de93f1d`。
+- 27 + 15 项 Skill、50 + 66 对中英文 Markdown；比对基线、原文及隔离快照。严格清单保留 10 项上游脚本的执行位，不自动运行这些脚本。两种 headless 安装报告逐字节一致，Matt stable / beta 各 27 项。
+- 隔离 Web 组成（无监听）以真实 PluginManager 演练 0.2.0 → 0.3.0，Typert 验证修订、工作区覆盖和会话固定值。首次探针在新提供方挂载前请求遭拒，修正等待条件和探针子进程缺少的目录读取导入后通过。显式切换后真实 Agent 可读 `using-superpowers`、其资源目录不含中文稿，原 `tdd` 不再可读。
+- DOM 测试覆盖主项、附加、默认值及旧登记 ID 冲突。未人工验收登录后的浏览器页面，未调用模型评估上游工作流。
+
 ## 2026-12-14 · 0.2.0
 
 验证候选 `54d05e3dc6deef1c225612dd37db558652202958`。复用下述隔离运行约束，每项使用独立临时 HOME、DSH_HOME 与 TMPDIR；未启动替代 Web 服务，未读取个人会话作为测试数据。
