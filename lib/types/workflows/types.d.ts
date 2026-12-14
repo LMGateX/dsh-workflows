@@ -42,7 +42,7 @@ export interface WorkflowSettings {
 export interface Stored extends WorkflowSettings {
     revision: number;
 }
-export declare const operations: readonly ["status", "auto", "manual", "begin", "finish", "cancel", "apply", "hold", "preview"];
+export declare const operations: readonly ["status", "auto", "manual", "begin", "finish", "cancel", "apply", "hold", "preview", "takeover"];
 export type Operation = typeof operations[number];
 export interface Publication {
     mode: 'auto' | 'manual';
@@ -50,12 +50,15 @@ export interface Publication {
     revision?: string;
     editId?: string;
     error?: string;
-    expiresAt?: number;
+    startedAt?: number;
+    baseRevision?: string;
+    takeoverToken?: string;
 }
 export interface WorkflowRequest {
     operation?: Operation;
     sourceId?: string;
     editId?: string;
+    takeoverToken?: string;
     fromAgent?: boolean;
     scope?: 'library' | 'global' | 'workspace';
     workspaceId: string;

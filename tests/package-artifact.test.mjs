@@ -52,9 +52,9 @@ function validMembers() {
   ]
 }
 
-test('0.5.0 package policy admits exactly two metadata locale files and exports', () => {
-  const candidate = { ...packageJson, version: '0.5.0' }
-  assert.equal(validatePackagePolicy(candidate).version, '0.5.0')
+test('0.6.0 package policy admits exactly two metadata locale files and exports', () => {
+  const candidate = { ...packageJson, version: '0.6.0' }
+  assert.equal(validatePackagePolicy(candidate).version, '0.6.0')
   assert.deepEqual(PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('locale/')), ['locale/en.json', 'locale/zh.json'])
 })
 
@@ -62,7 +62,7 @@ test('package policy accepts the current private source-only manifest', () => {
   const result = validatePackagePolicy(packageJson)
   assert.deepEqual(result, {
     name: '@lmgatex/dsh-workflows',
-    version: '0.5.0',
+    version: '0.6.0',
     private: true,
     files: PACKAGE_FILES_ALLOWLIST.length,
     peerDependencies: Object.keys(EXPECTED_PEERS).sort(),

@@ -9,14 +9,28 @@ export interface WorkflowScope {
     agent?: Agent;
     running: boolean;
 }
-export interface Guard {
+interface LegacyGuard {
     manual: boolean;
     held: boolean;
     active: string | null;
 }
+export interface Edit {
+    owner: string;
+    id: string;
+    startedAt: number;
+    baseRevision: string | null;
+}
+export interface Guard extends LegacyGuard {
+    key: string;
+    revision: number;
+    edit?: Edit;
+    payload?: string;
+    stamp?: string;
+}
+export declare const parsePublication: (value: unknown) => Guard;
 export interface WorkflowHost {
-    guard(key: string): Promise<Guard | undefined>;
-    protect(key: string, guard: Guard, expected: number): Promise<void>;
+    guard(key: string): Promise<Guard>;
+    protect(guard: Guard, expectedSettings?: number): Promise<Guard>;
     scope(scope: object | undefined, signal?: AbortSignal): Promise<WorkflowScope | undefined>;
     read(workspaceId: string): Promise<Stored>;
     save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>;
@@ -27,7 +41,7 @@ export interface WorkflowHost {
 }
 export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>;
 interface WorkflowDocument {
-    guards?: Record<string, Guard>;
+    guards?: Record<string, LegacyGuard>;
     revision: number;
     settingsRevision: number;
     library: Library;
@@ -38,5 +52,5 @@ interface WorkflowDocument {
     }>;
 }
 export declare const parseWorkflowDocument: (value: unknown) => WorkflowDocument;
-export declare function createWorkflowHost(open: () => Promise<VersionedStorage<WorkflowDocument>>, scope: WorkflowHost['scope'], signal: AbortSignal, beforeWrite?: () => Promise<void>, visibility?: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>): WorkflowHost;
+export declare function createWorkflowHost(open: () => Promise<VersionedStorage<WorkflowDocument>>, scope: WorkflowHost['scope'], signal: AbortSignal, beforeWrite?: () => Promise<void>, visibility?: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>, publication?: (key: string) => Promise<VersionedStorage<Guard>>): WorkflowHost;
 export {};

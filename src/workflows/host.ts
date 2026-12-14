@@ -14,11 +14,42 @@ export interface WorkflowScope {
   running: boolean
 }
 
-export interface Guard { manual: boolean; held: boolean; active: string | null }
+interface LegacyGuard { manual: boolean; held: boolean; active: string | null }
+export interface Edit { owner: string; id: string; startedAt: number; baseRevision: string | null }
+export interface Guard extends LegacyGuard {
+  key: string
+  revision: number
+  edit?: Edit
+  payload?: string
+  stamp?: string
+}
+
+// One private record per source. No bodies, owner identities or resource paths in settings.
+export const parsePublication = immutableDocumentParser((value: unknown): Guard => {
+  const g = record(value, 'publication', ['revision', 'key', 'manual', 'held', 'active', 'edit', 'payload', 'stamp'])
+  if (typeof g.manual !== 'boolean' || typeof g.held !== 'boolean') invalid('invalid publication flags')
+  const digest = (x: unknown) => {
+    if (typeof x !== 'string' || !/^[a-f0-9]{64}$/.test(x)) invalid('invalid publication digest')
+    return x
+  }
+  const guard: Guard = { key: digest(g.key), revision: revision(g.revision, 'publication revision'),
+    manual: g.manual, held: g.held, active: g.active === null ? null : digest(g.active) }
+  if (g.edit !== undefined) {
+    const e = record(g.edit, 'edit', ['owner', 'id', 'startedAt', 'baseRevision'])
+    if (!g.held || e.baseRevision !== guard.active) invalid('invalid edit base')
+    guard.edit = { owner: digest(e.owner), id: id(e.id, 'edit id'), startedAt: revision(e.startedAt, 'edit start'), baseRevision: guard.active }
+  }
+  if (g.payload !== undefined) {
+    if (!guard.active || typeof g.payload !== 'string' || !g.payload.length || g.payload.length > 140 * 1024 * 1024) invalid('invalid publication snapshot')
+    guard.payload = g.payload
+    guard.stamp = id(g.stamp, 'snapshot stamp')
+  } else if (g.stamp !== undefined) invalid('missing snapshot payload')
+  return freeze(guard)
+})
 
 export interface WorkflowHost {
-  guard(key: string): Promise<Guard | undefined>
-  protect(key: string, guard: Guard, expected: number): Promise<void>
+  guard(key: string): Promise<Guard>
+  protect(guard: Guard, expectedSettings?: number): Promise<Guard>
   scope(scope: object | undefined, signal?: AbortSignal): Promise<WorkflowScope | undefined>
   read(workspaceId: string): Promise<Stored>
   save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>
@@ -33,7 +64,7 @@ export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request
 // One CAS covers library removals, workspace references and revoked session pins.
 // Session pinning does not invalidate an open settings editor.
 interface WorkflowDocument {
-  guards?: Record<string, Guard>
+  guards?: Record<string, LegacyGuard>
   revision: number
   settingsRevision: number
   library: Library
@@ -80,7 +111,7 @@ function checkReferences(doc: WorkflowDocument, sessions = true, redact = false,
 
 export const parseWorkflowDocument = immutableDocumentParser((value: unknown): WorkflowDocument => {
   const row = record(value, 'workflow state', ['revision', 'settingsRevision', 'library', 'workspaces', 'sessions', 'guards'])
-  const guards = row.guards === undefined ? undefined : bindings<Guard>(row.guards, item => {
+  const guards = row.guards === undefined ? undefined : bindings<LegacyGuard>(row.guards, item => {
     const g = record(item, 'publication guard', ['manual', 'held', 'active'])
     if (typeof g.manual !== 'boolean' || typeof g.held !== 'boolean') invalid('invalid publication guard')
     return { manual: g.manual, held: g.held, active: g.active === null ? null : id(g.active, 'active revision') }
@@ -103,7 +134,8 @@ function settings(doc: WorkflowDocument, key: string): Stored {
 
 export function createWorkflowHost(open: () => Promise<VersionedStorage<WorkflowDocument>>,
   scope: WorkflowHost['scope'], signal: AbortSignal, beforeWrite?: () => Promise<void>,
-  visibility?: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>): WorkflowHost {
+  visibility?: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>,
+  publication?: (key: string) => Promise<VersionedStorage<Guard>>): WorkflowHost {
   async function read() {
     signal.throwIfAborted()
     const raw = await (await open()).read()
@@ -124,15 +156,28 @@ export function createWorkflowHost(open: () => Promise<VersionedStorage<Workflow
   }
   return {
     scope,
-    async guard(key) { return (await read()).guards?.[key] },
-    async protect(key, guard, expected) {
-      await update(doc => {
-        if (doc.settingsRevision !== expected) throw new ControlsError('revision-conflict', 'Reload workflow settings before publication')
-        const guards = { ...doc.guards }
-        if (guard.held || guard.manual) guards[key] = guard
-        else delete guards[key]
-        return { ...doc, guards }
-      })
+    async guard(key) {
+      if (!publication) throw new Error('Workflow publication storage unavailable')
+      const raw = await (await publication(key)).read()
+      signal.throwIfAborted()
+      if (raw === undefined) {
+        const legacy = (await read()).guards?.[key]
+        return { key, revision: 0, ...(legacy ?? { manual: false, held: false, active: null }) }
+      }
+      const saved = parsePublication(raw)
+      if (saved.key !== key) invalid('publication key mismatch')
+      return saved
+    },
+    async protect(guard, expectedSettings) {
+      if (!publication) throw new Error('Workflow publication storage unavailable')
+      const next = parsePublication({ ...guard, revision: increment(guard.revision) })
+      const store = await publication(next.key)
+      if (beforeWrite) await beforeWrite()
+      if (expectedSettings !== undefined && (await read()).settingsRevision !== expectedSettings)
+        throw new ControlsError('revision-conflict', 'Reload workflow settings before publication')
+      signal.throwIfAborted()
+      if (!await store.compareAndSwap(guard.revision, next)) throw new ControlsError('revision-conflict', 'Publication changed; recheck status')
+      return next
     },
     async read(key) { return settings(await read(), id(key, 'workspaceId')) },
     async usage() { return usage(await read(), true, await visibility?.()) },

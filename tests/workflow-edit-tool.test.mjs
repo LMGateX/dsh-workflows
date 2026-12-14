@@ -7,9 +7,43 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WorkflowManager } from '../lib/workflows/manager.js'
 
+test('remounted host restores the exact transaction and snapshot without reading a missing working tree', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'workflow-remount-'))
+  const live = join(folder, 'live')
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  await mkdir(join(live, 'plan'), { recursive: true })
+  await writeFile(join(live, 'plan', 'SKILL.md'), 'Original')
+  const mount = async seedUnits => {
+    const manager = new WorkflowManager('stable', () => {}, () => {})
+    t.after(() => manager.close())
+    const fixture = await mountedFixture(t, { seedUnits, onWorkflows: manager.request.bind(manager) })
+    return { manager, fixture, invoke: async (operation, fields = {}) => {
+      const result = await fixture.execute('workflows_edit', { operation, sourceId: 'local', ...fields })
+      assert.notEqual(result.isError, true, JSON.stringify(result.content))
+      return result.value
+    } }
+  }
+  const first = await mount()
+  const host = first.fixture.mounted.workflows
+  const current = { ...binding('local'), local: { id:'inline', name:'Inline', path:live } }
+  await host.save('W', { library, binding:current }, 0); await host.bind('root', current, 'W')
+  const started = await first.invoke('begin')
+  const saved = first.fixture.snapshotUnits()
+  await first.manager.close()
+  await rm(live, { recursive:true })
+  const next = await mount(saved)
+  const resumed = await next.invoke('status')
+  assert.equal(resumed.editId, started.editId); assert.equal(resumed.revision, started.revision)
+  const provider = next.manager.provider(async () => next.fixture.mounted.workflows)
+  const scope = next.fixture.root
+  const [candidate] = await provider.list({ scope })
+  assert.equal((await provider.get(candidate, { scope })).content, 'Original')
+  assert.equal((await next.invoke('cancel', { editId: started.editId })).state, 'held')
+})
+
 test('owner tool and real manager publish only after a completed edit', async t => {
   const manager = new WorkflowManager('stable', () => {}, () => {})
-  const folder = await mkdtemp(join(tmpdir(), 'workflow-lease-'))
+  const folder = await mkdtemp(join(tmpdir(), 'workflow-edit-'))
   t.after(async () => { await manager.close(); await rm(folder, { recursive: true, force: true }) })
   const f = await mountedFixture(t, { onWorkflows: manager.request.bind(manager) })
   const host = f.mounted.workflows
@@ -24,8 +58,17 @@ test('owner tool and real manager publish only after a completed edit', async t 
     assert.notEqual(result.isError, true, JSON.stringify(result.content))
     return result.value
   }
-  const { editId, revision } = await invoke('begin')
+  const { editId, revision, startedAt, baseRevision } = await invoke('begin')
   assert.ok(editId && revision)
+  assert.equal(baseRevision, revision)
+  assert.ok(Number.isSafeInteger(startedAt))
+  for (const operation of ['status', 'begin']) {
+    const recovered = await invoke(operation)
+    assert.equal(recovered.editId, editId)
+    assert.equal(recovered.startedAt, startedAt)
+    assert.equal(recovered.baseRevision, revision)
+    assert.ok(!('expiresAt' in recovered))
+  }
   await writeFile(file, 'new')
   const draft = await invoke('preview')
   assert.equal(draft.revision, revision)
@@ -33,6 +76,16 @@ test('owner tool and real manager publish only after a completed edit', async t 
   const applied = await invoke('finish', { editId })
   assert.equal(applied.revision, draft.preview.revision)
   assert.equal(applied.state, 'active')
+  const verified = await invoke('status')
+  assert.equal(verified.revision, applied.revision)
+  assert.equal(verified.editId, undefined)
+  const next = await invoke('begin')
+  assert.notEqual(next.editId, editId)
+  assert.equal((await f.execute('workflows_edit', { operation: 'finish', sourceId: 'local', editId })).isError, true)
+  await invoke('cancel', { editId: next.editId })
+  const cancelled = await invoke('status')
+  assert.equal(cancelled.state, 'held')
+  assert.equal(cancelled.editId, undefined)
 })
 
 const binding = primary => ({ primary, extras: [], winners: {} })
@@ -42,7 +95,8 @@ test('workflows_edit dispatches only bound source operations and projects bounde
   const calls = []
   const f = await mountedFixture(t, { async onWorkflows(_host, scope, request) {
     calls.push({ session: scope.sessionId, request })
-    return { publications: { blue: { state: 'editing', mode: 'auto', editId: 'token', error: 'x'.repeat(50000) } },
+    return { publications: { blue: { state: 'editing', mode: 'auto', editId: 'token', startedAt: 123, baseRevision: 'x'.repeat(50000),
+      takeoverToken: 'ui-only', expiresAt: 321, error: 'x'.repeat(50000) } },
       library, preview: { id: 'blue', revision: 'hash', skills: Array(1024).fill({ name: 'a'.repeat(500), description: 'private' }) } }
   } })
   const invoke = (operation, args = {}, agent = f.root) => f.execute('workflows_edit', { operation, ...args }, agent)
@@ -54,9 +108,9 @@ test('workflows_edit dispatches only bound source operations and projects bounde
   assert.deepEqual((await invoke('status')).value, { sourceIds: ['blue'], total: 1 })
   assert.equal(f.ctx.tools.get('workflows_edit', f.child), undefined)
   assert.equal(f.ctx.tools.get('workflows_edit', { ...f.root }), undefined)
-  for (const operation of ['apply', 'hold', 'manual', 'auto', 'finish', 'cancel', 'read'])
+  for (const operation of ['apply', 'hold', 'manual', 'auto', 'finish', 'cancel', 'read', 'takeover'])
     assert.equal((await invoke(operation, blue)).isError, true)
-  for (const args of [{ sourceId: 'red' }, { sourceId: 'matt' }, { ...blue, path: '/other' }, { ...blue, sessionId: 'child' }, { ...blue, editId: 'extra' }])
+  for (const args of [{ sourceId: 'red' }, { sourceId: 'matt' }, { ...blue, path: '/other' }, { ...blue, sessionId: 'child' }, { ...blue, editId: 'extra' }, { ...blue, takeoverToken: 'ui-only' }])
     assert.equal((await invoke('begin', args)).isError, true)
   assert.equal(calls.length, 0)
   for (const operation of ['status', 'begin', 'preview', 'finish', 'cancel']) {
@@ -65,8 +119,10 @@ test('workflows_edit dispatches only bound source operations and projects bounde
     assert.notEqual(result.isError, true, JSON.stringify(result.content))
     assert.deepEqual(calls.at(-1), { session: 'root', request: { action: 'publication', workspaceId: 'W', sessionId: 'root', fromAgent: true, operation, ...args } })
     assert.equal(result.value.editId, 'token')
+    assert.equal(result.value.startedAt, 123)
+    assert.equal(result.value.baseRevision.length, 128)
     assert.ok(Buffer.byteLength(JSON.stringify(result.value)) < 8192)
-    assert.doesNotMatch(JSON.stringify(result), /private|[/]blue/)
+    assert.doesNotMatch(JSON.stringify(result), /private|[/]blue|takeoverToken|ui-only|expiresAt/)
     assert.equal(result.value.preview?.count, operation === 'preview' ? 1024 : undefined)
   }
   await host.save('W', { library, binding: binding('red') }, 1)

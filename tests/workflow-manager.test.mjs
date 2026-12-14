@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -27,7 +27,16 @@ async function fixture(t, checkNative = false) {
     if ((doc?.revision ?? 0) !== rev) return false
     doc = next; return true
   } }
-  const host = createWorkflowHost(async () => store, async key => scopes.get(key), signal)
+  const records = new Map()
+  const open = async key => ({
+    read: async () => records.has(key) ? JSON.parse(records.get(key)) : undefined,
+    compareAndSwap: async (revision, next) => {
+      if ((JSON.parse(records.get(key) ?? '{}').revision ?? 0) !== revision) return false
+      records.set(key, JSON.stringify(next))
+      return true
+    },
+  })
+  const host = createWorkflowHost(async () => store, async key => scopes.get(key), signal, undefined, undefined, open)
   const ctx = new Context()
   await ctx.plugin(SkillRegistry)
   const manager = new WorkflowManager('stable', () => invalidate(), () => {}, !checkNative ? undefined : async scope => {
@@ -39,7 +48,7 @@ async function fixture(t, checkNative = false) {
   const request = (key, action, fields = {}) => manager.request(host, scopes.get(key), { workspaceId:key.id, action, ...fields }, signal)
   const select = async (key, binding) => request(key,'save',{settings:{binding,library},revision:(await host.read(key.id)).revision})
   const get = async key => (await ctx.skills.get('plan',{scope:key,cwd:root}))?.content
-  return {request,select,manager,a,b,scopes,paths,library,ctx,host,get,signal}
+  return {request,select,manager,a,b,scopes,paths,library,ctx,host,get,signal,records}
 }
 
 test('publication: trailing quiet window, independent sources and reverted bytes do not churn registry', async t => {
@@ -66,7 +75,7 @@ test('publication: trailing quiet window, independent sources and reverted bytes
   assert.equal(await read(), 'second'); assert.equal(changes, 2)
 })
 
-test('publication: one shared lease, private preview, failed finish, pinned parent, held cancellation and explicit recovery', async t => {
+test('publication: one shared transaction, private preview, failed finish, pinned parent, held cancellation and explicit recovery', async t => {
   const { a, b, paths, get, request, select, scopes, host, manager, signal } = await fixture(t)
   await select(a, bind('a')); await select(b, bind('a'))
   assert.equal(await get(a), 'Plan a'); assert.equal(await get(b), 'Plan a')
@@ -95,29 +104,126 @@ test('publication: one shared lease, private preview, failed finish, pinned pare
   await op(b, 'apply'); assert.equal(await get(a), 'unpublished')
 })
 
-test('publication: restart, manual updates and expired edits fail closed without archived bodies', async t => {
+test('publication: manual snapshot and indefinite owner survive restart, missing files and large clock changes', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 })
-  const { a, paths, get, request, select, host, scopes, signal } = await fixture(t)
+  const { a, paths, get, request, select, host, scopes, signal, manager } = await fixture(t)
+  const folder = join(paths[0].path, 'plan')
+  await writeFile(join(folder, 'data.bin'), Buffer.from([0, 255, 1]))
   await select(a, bind('a')); await get(a)
   const op = (operation, editId) => request(a, 'publication', { sourceId: 'a', operation, editId, revision: 1 })
-  const file = join(paths[0].path, 'plan/SKILL.md')
-  await op('manual'); await writeFile(file, 'draft')
+  await op('manual'); await writeFile(join(folder, 'SKILL.md'), 'draft')
   await request(a, 'refresh'); t.mock.timers.tick(60000); assert.equal(await get(a), 'Plan a')
+  const cold = () => {
+    const m = new WorkflowManager('stable', () => {}, () => {})
+    t.after(() => m.close())
+    return m
+  }
+  const other = cold()
+  const read = m => m.request(host, scopes.get(a), { action: 'read', workspaceId: 'a' }, signal)
+  assert.equal((await read(other)).sources[0].skills[0].description, 'Plan a')
+  await op('apply'); assert.equal(await get(a), 'draft')
+  await op('auto'); const original = (await op('begin')).publications.a
+  await manager.close()
+  await rm(folder, { recursive: true })
+  t.mock.timers.tick(365 * 86400000)
+  const reopened = cold()
+  const view = await read(reopened)
+  assert.equal(view.publications.a.state, 'editing')
+  assert.equal(view.publications.a.editId, original.editId)
+  assert.equal(view.publications.a.startedAt, original.startedAt)
+  assert.equal(view.publications.a.baseRevision, original.revision)
+  const provider = reopened.provider(async () => host)
+  const [candidate] = await provider.list({scope:a})
+  assert.equal((await provider.get(candidate, {scope:a})).content, 'draft')
+  assert.deepEqual(await readFile(join(candidate.resourceBase.path, 'data.bin')), Buffer.from([0, 255, 1]))
+  const resumed = await reopened.request(host, scopes.get(a), { action:'publication', workspaceId:'a', sourceId:'a', operation:'begin', revision:1 }, signal)
+  assert.equal(resumed.publications.a.editId, original.editId)
+  await host.bind('a', bind(null), 'a')
+  assert.equal(await provider.get(candidate, {scope:a}), undefined)
+  assert.deepEqual(await provider.list({scope:a}), [])
+})
+
+test('publication: explicit takeover rotates ID, rejects stale confirmations and old owner across managers', async t => {
+  const { a, b, paths, get, select, host, scopes, signal, manager } = await fixture(t)
+  await select(a, bind('a')); await select(b, bind('a')); await get(a); await get(b)
+  const reopened = new WorkflowManager('stable', () => {}, () => {})
+  t.after(() => reopened.close())
+  const send = async (agent, operation, fields = {}) => {
+    const m = agent === a ? manager : reopened
+    const view = await m.request(host, scopes.get(agent), { workspaceId:agent.id, action:'publication', sourceId:'a', operation, revision:2, ...fields }, signal)
+    return view.publications.a
+  }
+  const first = await send(a,'begin')
+  await writeFile(join(paths[0].path, 'plan/SKILL.md'), 'in progress')
+  const { takeoverToken, editId } = await send(b,'status')
+  assert.ok(takeoverToken && !editId && takeoverToken !== first.editId)
+  assert.equal((await send(b,'status',{fromAgent:true})).takeoverToken, undefined)
+  await assert.rejects(send(b,'takeover',{fromAgent:true,takeoverToken}))
+  await assert.rejects(send(b,'takeover'))
+  await assert.rejects(send(b,'hold'))
+  const next = await send(b,'takeover',{takeoverToken})
+  assert.ok(next.editId && next.editId !== first.editId)
+  assert.equal(next.baseRevision,first.revision)
+  for (const operation of ['finish','cancel','hold']) await assert.rejects(send(a,operation,{editId:first.editId}))
+  await assert.rejects(send(a,'takeover',{takeoverToken}))
+  assert.equal(await get(a),'Plan a')
+  await send(b,'finish',{editId:next.editId})
+  assert.equal((await send(a,'status')).state,'active')
+  assert.equal(await get(a),'in progress')
+})
+
+test('publication: concurrent begin is fenced by storage CAS and drafts never appear in settings', async t => {
+  const { a,b,paths,select,host,scopes,manager,signal,records } = await fixture(t)
+  await select(a, bind('a')); await select(b, bind('a'))
   const other = new WorkflowManager('stable', () => {}, () => {})
   t.after(() => other.close())
-  const restored = () => other.request(host, scopes.get(a), { action: 'read', workspaceId: 'a' }, signal)
-  assert.equal((await restored()).sources.length, 0)
-  await op('apply'); assert.equal(await get(a), 'draft')
-  await op('auto'); const { editId } = (await op('begin')).publications.a
-  await writeFile(file, 'unfinished')
+  const start = (m,agent) => m.request(host,scopes.get(agent),{ workspaceId:agent.id, action:'publication', sourceId:'a', operation:'begin', revision:2 },signal)
+  const results = await Promise.allSettled([start(manager,a),start(other,b)])
+  assert.equal(results.filter(x=>x.status==='fulfilled').length,1)
+  const [key,raw] = [...records][0]
+  assert.ok(JSON.parse(raw).payload)
+  await writeFile(join(paths[0].path,'plan/SKILL.md'),'not published')
+  const result = await manager.request(host,scopes.get(a),{workspaceId:'a',action:'read'},signal)
+  assert.doesNotMatch(JSON.stringify(result), /payload|not published/)
+  assert.equal(records.get(key),raw)
+})
+
+test('publication: legacy hold never promotes mismatched files, and matching bytes bootstrap durable recovery', async t => {
+  const { a, paths, select, host, scopes, signal, records } = await fixture(t)
+  await select(a, bind('a'))
+  const [key, raw] = [...records][0]
+  const { active } = JSON.parse(raw)
+  records.clear()
+  const file = join(paths[0].path,'plan/SKILL.md')
+  const doc = { revision: 1, settingsRevision: 1, library: (await host.read('a')).library, workspaces: { a: bind('a') }, sessions: {},
+    guards: { [key]: { manual: false, held: true, active } } }
+  const legacy = createWorkflowHost(async () => ({ read: async () => doc }), async key => scopes.get(key), signal, undefined, undefined, async key => ({
+    read: async () => records.has(key) ? JSON.parse(records.get(key)) : undefined,
+    compareAndSwap: async (_, next) => { records.set(key, JSON.stringify(next)); return true },
+  }))
   const cold = new WorkflowManager('stable', () => {}, () => {})
   t.after(() => cold.close())
-  const view = await cold.request(host, scopes.get(a), { action: 'read', workspaceId: 'a' }, signal)
-  assert.equal(view.publications.a.state, 'held'); assert.equal(view.sources.length, 0)
-  t.mock.timers.tick(30 * 60000)
-  await assert.rejects(op('finish', editId), /expired/)
-  assert.equal((await op('status')).publications.a.state, 'held')
-  assert.equal(await get(a), 'draft')
+  const read = () => cold.request(legacy, scopes.get(a), { workspaceId:'a', action:'read' }, signal)
+  await writeFile(file, 'unpublished')
+  assert.equal((await read()).sources.length, 0); assert.equal(records.size, 0)
+  await writeFile(file, 'Plan a')
+  assert.equal((await read()).publications.a.state, 'held')
+  assert.ok(JSON.parse(records.get(key)).payload)
+})
+
+test('publication: a damaged snapshot cannot release a draft or erase the edit', async t => {
+  const { a, paths, select, request, host, scopes, signal, records } = await fixture(t)
+  await select(a, bind('a'))
+  const first = await request(a,'publication',{sourceId:'a',operation:'begin',revision:1})
+  const [key,raw] = [...records][0]
+  records.set(key, JSON.stringify({ ...JSON.parse(raw), payload:'AAAA' }))
+  await writeFile(join(paths[0].path, 'plan/SKILL.md'),'unpublished')
+  const cold = new WorkflowManager('stable', () => {}, () => {})
+  t.after(() => cold.close())
+  const next = await cold.request(host, scopes.get(a), { workspaceId:'a', action:'refresh' }, signal)
+  assert.equal(next.sources.length, 0)
+  assert.equal(next.publications.a.editId, first.publications.a.editId)
+  assert.equal(next.publications.a.state, 'editing')
 })
 
 test('bundled Superpowers loads independently or alongside Matt, without exposing Chinese resources', async t => {

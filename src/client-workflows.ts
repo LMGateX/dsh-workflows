@@ -29,27 +29,40 @@ function infoDetails(info: Info) {
     h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, info.skills.map(skill => h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', skill.description))))
 }
 
-type PublicationCommand = { sourceId: string; operation: Operation; editId?: string }
+type PublicationCommand = { sourceId: string; operation: Operation; editId?: string; takeoverToken?: string }
+type PublicationConfirmation = { sourceId: string; target: string; operation: 'takeover' | 'hold' }
 function publicationControls(saved: WorkflowView, target: string, t: Text, send: (command: PublicationCommand) => void,
-  confirming: string | undefined, confirm: (id?: string) => void) {
+  confirming: PublicationConfirmation | undefined, confirm: (next?: PublicationConfirmation) => void) {
   const entries = Object.entries(saved.publications ?? {})
   if (!entries.length) return null
   const states = { active: t('已生效', 'Active'), pending: t('有待应用的变更', 'Changes pending'),
     editing: t('编辑中，已暂停更新', 'Editing · updates paused'), held: t('已暂停，等待确认', 'Held for confirmation'), failed: t('校验失败', 'Validation failed') }
   return group(t('来源更新', 'Source updates'),
     hint(t('自动模式等待变更稳定；手动刷新会立即检查并应用未暂停的自动来源。手动模式需单独应用。运行中的任务保留原快照。', 'Automatic updates wait for changes to settle. Refresh sources can apply unpaused automatic sources immediately. Apply manual sources individually. Running tasks keep their snapshot.')),
-    !target && hint(t('如要开始编辑，请先在下方「已有会话的工作流」选择目标会话。', 'To start editing, select a target session under Existing session workflows below.')),
+    !target && hint(t('如要开始或接管编辑，请先在下方「已有会话的工作流」选择目标会话。', 'To begin or take over an edit, select a target session under Existing session workflows below.')),
     ...entries.map(([sourceId, publication]) => {
       const source = sourceId === 'local' ? saved.effective.local : saved.library.sources.find(item => item.id === sourceId)
-      const { state, mode, revision, error, editId, expiresAt } = publication
+      const { state, mode, revision, error, editId, takeoverToken, startedAt, baseRevision } = publication
       const editing = state === 'editing'
-      const run = (operation: Operation) => send({ sourceId, operation, ...((operation === 'finish' || operation === 'cancel') && editId ? { editId } : {}) })
+      const canTakeOver = editing && target && !editId && takeoverToken
+      const canHold = state !== 'held' && (!editing || takeoverToken || (target && editId))
+      const pending = confirming?.sourceId === sourceId && confirming.target === target ? confirming.operation : undefined
+      const run = (operation: Operation) => {
+        const command: PublicationCommand = { sourceId, operation }
+        if (editing && (operation === 'takeover' || operation === 'hold' || operation === 'finish' || operation === 'cancel')) {
+          if (editId && target && operation !== 'takeover') command.editId = editId
+          else if (takeoverToken && (operation === 'hold' || operation === 'takeover')) command.takeoverToken = takeoverToken
+          else return
+        }
+        send(command)
+      }
       return h('div', { key: sourceId, style: { ...stack, borderTop: border, paddingTop: 12, overflowWrap: 'anywhere' } },
         h('div', { style: row }, h('strong', null, source?.name ?? sourceId, ' · ', states[state]),
           choose(t('更新方式', 'Update mode'), mode, [['auto', t('自动', 'Automatic')], ['manual', t('手动', 'Manual')]], value => run(value === 'manual' ? 'manual' : 'auto'), editing)),
         source && hint(location(source, t)),
         hint(revision ? t('生效版本：', 'Active revision: ') + revision : t('暂无生效版本', 'No active revision')),
-        editing && expiresAt !== undefined && hint(t('编辑租约到期：', 'Edit lease expires: ') + new Date(expiresAt).toLocaleString()),
+        editing && startedAt !== undefined && hint(t('开始编辑时间：', 'Edit started: ') + new Date(startedAt).toLocaleString()),
+        editing && baseRevision && hint(t('编辑基准版本：', 'Base revision: ') + baseRevision),
         error && problem(error),
         h('div', { style: row },
           action(t('检查状态', 'Check status'), () => run('status')),
@@ -58,8 +71,12 @@ function publicationControls(saved: WorkflowView, target: string, t: Text, send:
           !editing && target && action(t('开始编辑', 'Begin edit'), () => run('begin')),
           editing && target && editId && action(t('完成编辑并应用', 'Finish and apply'), () => run('finish'), false, true),
           editing && target && editId && action(t('取消编辑并保持暂停', 'Cancel edit and hold'), () => run('cancel')),
-          state !== 'held' && action(editing ? t('中断编辑', 'Interrupt edit') : t('暂停更新', 'Hold updates'), () => confirm(sourceId))),
-        confirming === sourceId && h('div', { style: row },
+          canTakeOver && action(t('接管编辑', 'Take over edit'), () => confirm({ sourceId, target, operation: 'takeover' })),
+          canHold && action(editing ? t('中断编辑', 'Interrupt edit') : t('暂停更新', 'Hold updates'), () => confirm({ sourceId, target, operation: 'hold' }))),
+        pending === 'takeover' && canTakeOver && h('div', { style: row },
+          hint(t(`由会话 ${target} 接管编辑？原事务将失效，不会发布或还原磁盘文件。`, `Transfer this edit to session ${target}? The old transaction becomes invalid. Files are not published or reverted.`)),
+          action(t('确认接管', 'Confirm takeover'), () => run('takeover')), action(t('返回', 'Back'), () => confirm())),
+        pending === 'hold' && canHold && h('div', { style: row },
           hint(t('这会中断该来源的编辑并暂停应用变更，不会还原磁盘文件。', 'This interrupts any edit for this source and holds updates. Files on disk are not reverted.')),
           action(t('确认暂停', 'Confirm hold'), () => run('hold')), action(t('返回', 'Back'), () => confirm())),
         saved.preview?.id === sourceId && group(t('候选版本（仅预览）', 'Candidate (preview only)'), infoDetails(saved.preview)))
@@ -136,7 +153,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const [session, setSession] = useState('')
   const [editing, setEditing] = useState<Source>()
   const [sample, setSample] = useState<Info>()
-  const [confirming, confirm] = useState<string>()
+  const [confirming, confirm] = useState<PublicationConfirmation>()
   const [remove, setRemove] = useState<string>()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')

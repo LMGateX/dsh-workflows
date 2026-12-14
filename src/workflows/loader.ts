@@ -2,11 +2,21 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, posix, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import { gzip, gunzip } from 'node:zlib'
 import { parse } from 'yaml'
 import { branchTip, diskTree, gitTree, relativeDir, type FileData, type Tree } from './source-tree.js'
 import type { Loaded, LoadedSkill, Source } from './types.js'
 
 const maxFiles = 8192
+const maxBytes = 64 * 1024 * 1024
+const maxHeader = 4096 + 32
+const maxExpanded = maxBytes + maxFiles * (maxHeader + 1) + 80
+const maxEncoded = Math.ceil((maxExpanded + 1024 * 1024) / 3) * 4
+const compress = promisify(gzip)
+const decompress = promisify(gunzip)
+// Attribute only the private immutable tree, never retain source buffers or paths on the wire.
+const targets = new WeakMap<LoadedSkill[], string>()
 const decoder = new TextDecoder('utf-8', { fatal: true })
 const watches = new WeakMap<Loaded, { key: string; verify?: Tree['verify'] }>()
 
@@ -157,12 +167,17 @@ function executionFiles(files: FileData[]) {
   })
 }
 
+function header({ path, bytes, executable }: FileData) { return JSON.stringify([path, bytes.length, executable]) }
+
+function digest(files: FileData[]) {
+  const hash = createHash('sha256')
+  for (const file of files) hash.update(header(file)).update(file.bytes)
+  return hash.digest('hex')
+}
+
 // Build privately, then publish all resource roots at once. Identical loads
 // converge on the same immutable directory, including concurrent refreshes.
-async function publish(cache: string, files: FileData[], signal?: AbortSignal) {
-  const hash = createHash('sha256')
-  for (const { path, bytes, executable } of files) hash.update(JSON.stringify([path, bytes.length, executable])).update(bytes)
-  const revision = hash.digest('hex')
+async function publish(cache: string, files: FileData[], revision: string, signal?: AbortSignal) {
   const target = resolve(cache, revision)
   const exists = async () => lstat(target).then(s => s.isDirectory(), (e: NodeJS.ErrnoException) => {
     if (e.code !== 'ENOENT') throw e
@@ -195,11 +210,20 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   const paths: string[] = []
   for (const dir of dirs) await collect(tree, dir, paths, signal)
   // Validate the whole source (paths, types, file count and byte limit) before filtering.
-  const collected = await tree.read(paths, 64 * 1024 * 1024)
+  const collected = await tree.read(paths, maxBytes)
   const resources = source.hideCompanions ? executionFiles(collected) : collected
+  const skills = parseSkills(dirs, resources)
+  await tree.verify(signal)
+  const loaded = await materialize(source, cacheDir, skills, resources, digest(resources), tree.commit, signal)
+  const key = JSON.stringify([source, root])
+  watches.set(loaded, tree.commit ? { key } : { key, verify: tree.verify })
+  return loaded
+}
+
+function parseSkills(dirs: string[], resources: FileData[]) {
   const byPath = new Map(resources.map(file => [file.path, file]))
   const names = new Set<string>()
-  const skills = dirs.map(dir => {
+  return dirs.map(dir => {
     const file = byPath.get(posix.join(dir, 'SKILL.md'))
     if (!file) throw new Error(`${dir}/SKILL.md: missing regular file`)
     const item = skill(file)
@@ -208,15 +232,98 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
     names.add(item.name)
     return item
   })
-  await tree.verify(signal)
-  const snapshot = await publish(cacheDir, resources, signal)
+}
+
+async function materialize(source: Source, cacheDir: string, skills: LoadedSkill[], resources: FileData[],
+  revision: string, commit?: string, signal?: AbortSignal): Promise<Loaded> {
+  const snapshot = await publish(cacheDir, resources, revision, signal)
   signal?.throwIfAborted()
   for (const item of skills) item.resourcePath = join(snapshot.target, item.resourcePath)
-  // A translation-only commit changes the watched tip, not the execution revision.
-  const revision = snapshot.revision
-  const loaded: Loaded = { id: source.id, name: source.name, skills, revision }
-  if (tree.commit) loaded.sourceCommit = tree.commit
-  const key = JSON.stringify([source, root])
-  watches.set(loaded, tree.commit ? { key } : { key, verify: tree.verify })
-  return loaded
+  targets.set(skills, snapshot.target)
+  return { id: source.id, name: source.name, skills, revision, ...(commit ? { sourceCommit: commit } : {}) }
+}
+
+// WFS1: a Git provenance line followed by canonical digest headers and raw bytes.
+// Only durable writes pay for compression. The live checkout may already be gone.
+export async function encodeSnapshot(value: Loaded, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
+  const target = targets.get(value.skills)
+  if (!target) throw new Error('Missing private workflow snapshot')
+  const tree = await diskTree(target, '.', signal)
+  const paths: string[] = []
+  for (const dir of await discover(tree)) await collect(tree, dir, paths, signal)
+  const files = await tree.read(paths, maxBytes)
+  await tree.verify(signal)
+  if (digest(files) !== value.revision) throw new Error('Workflow snapshot digest changed')
+  const parts: Buffer[] = [Buffer.from(`WFS1:${value.sourceCommit ?? ''}\n`)]
+  for (const file of files) {
+    const line = Buffer.from(header(file) + '\n')
+    if (line.length > maxHeader + 1) throw new Error('Workflow snapshot path too long')
+    parts.push(line, file.bytes)
+  }
+  const zipped = await compress(Buffer.concat(parts))
+  signal?.throwIfAborted()
+  return zipped.toString('base64')
+}
+
+function invalid(): never { throw new Error('Invalid workflow snapshot') }
+
+// Infer the collection layout from the entry files; nested SKILL.md resources
+// deeper than the two recognized layouts never become additional Skills.
+function restoredDirs(files: FileData[]) {
+  const dirs = new Set<string>()
+  for (const { path } of files) {
+    if (/^(?:skills\/)?[^/]+\/SKILL\.md$/.test(path)) dirs.add(posix.dirname(path))
+  }
+  if (!dirs.size) invalid()
+  const nested = ![...dirs].some(dir => !dir.includes('/'))
+  for (const { path } of files) {
+    const [first, second] = path.split('/', 2)
+    if (!dirs.has(nested ? `${first}/${second}` : first!)) invalid()
+  }
+  if (!nested && [...dirs].some(dir => dir.includes('/'))) invalid()
+  return [...dirs]
+}
+
+export async function restoreSnapshot(source: Source, revision: string, payload: string, cacheDir: string, signal?: AbortSignal): Promise<Loaded> {
+  signal?.throwIfAborted()
+  if (!/^[0-9a-f]{64}$/.test(revision) || typeof payload !== 'string' || !payload.length || payload.length > maxEncoded || payload.length % 4) invalid()
+  const compressed = Buffer.from(payload, 'base64')
+  if (compressed.toString('base64') !== payload) invalid()
+  const data = await decompress(compressed, { maxOutputLength: maxExpanded })
+  signal?.throwIfAborted()
+  let offset = 0
+  function line(max: number) {
+    const block = data.subarray(offset, offset + max + 1)
+    const end = block.indexOf(10)
+    if (end < 0) invalid()
+    offset += end + 1
+    return block.toString('utf8', 0, end)
+  }
+  const first = line(69)
+  if (!first.startsWith('WFS1:')) invalid()
+  const commit = first.slice(5)
+  if (source.branch === undefined ? commit !== '' : !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) invalid()
+  const files: FileData[] = []
+  const seen = new Set<string>()
+  let remaining = maxBytes
+  while (offset < data.length) {
+    if (files.length >= maxFiles) invalid()
+    const raw = line(maxHeader)
+    let fields: unknown
+    try { fields = JSON.parse(raw) } catch { invalid() }
+    if (!Array.isArray(fields) || fields.length !== 3) invalid()
+    const [path, size, executable] = fields
+    if (typeof path !== 'string' || relativeDir(path, 'snapshot resource') !== path || !path.includes('/') || seen.has(path) ||
+        typeof executable !== 'boolean' || !Number.isSafeInteger(size) || size < 0 || size > remaining || size > data.length - offset) invalid()
+    const file = { path, bytes: data.subarray(offset, offset + size), executable }
+    if (header(file) !== raw) invalid()
+    seen.add(path)
+    files.push(file)
+    remaining -= size
+    offset += size
+  }
+  if (digest(files) !== revision || (source.hideCompanions && executionFiles(files).length !== files.length)) invalid()
+  const skills = parseSkills(restoredDirs(files), files)
+  return materialize(source, cacheDir, skills, files, revision, commit, signal)
 }

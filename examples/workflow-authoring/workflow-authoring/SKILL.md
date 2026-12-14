@@ -5,7 +5,10 @@ description: Draft or revise software workflow Skills, pair English instructions
 
 Start from one request. Define the trigger, inputs, output and acceptance check. Do not carry out the workflow you are writing.
 
-Before changing a live collection, call `workflows_edit` with `operation: status` to list eligible sources. Confirm the target `sourceId` (not a path); call `begin` with that ID before the first write. Keep the returned `editId` and repeat `begin` before expiry to renew. If the target is unclear, held for someone else, or the tool is unavailable, stage drafts outside the live source and ask the owner instead of editing it.
+For a new, unbound collection, draft outside live sources; no publication transaction is needed. For a live collection, use `workflows_edit` from the owner session:
+
+1. List eligible sources with `operation: status`. Confirm the `sourceId` (not a path), then request `status` for that source. Before the first write, call `begin` and check for your `editId`. Repeating `begin` for your open edit returns the same transaction.
+2. After interruption, context compaction or restart, call `status` with the same source to recover your `editId` and `baseRevision`. Resume only your own unfinished work. If ownership changed, the source is unclear, or the tool is unavailable, stop writing and ask the user. Only the user can take over in settings.
 
 Write a plain Skills collection, not a workflow manifest. Use `<name>/SKILL.md` directly under the collection root or under `skills/`, never both. Match the frontmatter `name` to the directory and put triggers in `description`.
 
@@ -17,6 +20,10 @@ Reuse the project glossary. For ambiguous terms or changes to obligations, consu
 
 Only for collaboration, consult the [tool guide](references/collaboration-tools.md). Examples: record tickets and progress (`workflows_record`), request a decision (`workflows_decision`), assign an existing direct child (`workflows_assign`), inspect worktree bindings (`workflows_worktree`), review history (`workflows_history`). Provide a permitted fallback; never bypass approval.
 
-For an open edit, use `preview` with the same source ID after checking the changes. A preview does not publish or prove the handoffs work. Only when complete and authorized, call `finish` with the source and edit IDs and report the returned state. If abandoning the edit, use `cancel` with both IDs; this holds publication without undoing files. If interrupted or the lease is lost, stop writing and ask the owner to check the pending changes.
+Before handing back a live edit:
+
+- Check routing, handoffs and resources. Run `preview` with the source ID; it neither publishes nor proves the handoffs work. If checks fail or approval is pending, keep the edit open and report what remains.
+- Only when complete and authorized, call `finish` with `sourceId` and `editId`. This publishes locally; Git pushes and external releases need separate permission. If abandoning the edit, call `cancel` with both IDs. This holds publication without reverting files.
+- Recheck `status` for that source. After finishing, confirm `active` and the previewed revision; after cancellation, confirm `held`. Report the actual state and revisions. If they differ from expectations, stop and report the discrepancy rather than claiming success.
 
 Return proposed edits and glossary additions. Explain behavior changes in the author’s language. Compare one normal case and one boundary case; distinguish expected from observed results.

@@ -1,6 +1,6 @@
 import type { SkillProvider } from '@deepseek-ai/dsh-skill';
 import type { WorkflowHost, WorkflowScope } from './host.js';
-import type { WorkflowRequest, WorkflowView } from './types.js';
+import { type WorkflowRequest, type WorkflowView } from './types.js';
 export declare class WorkflowManager {
     private readonly channel;
     private readonly changed;

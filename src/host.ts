@@ -1,4 +1,4 @@
-import { createWorkflowHost, parseWorkflowDocument, type WorkflowHandler, type WorkflowHost, type WorkflowScope } from './workflows/host.js'
+import { createWorkflowHost, parsePublication, parseWorkflowDocument, type WorkflowHandler, type WorkflowHost, type WorkflowScope } from './workflows/host.js'
 import { parseWorkflowRequest } from './workflows/contract.js'
 import { isDeepStrictEqual } from 'node:util'
 import { SUPERPOWERS_ID } from './workflows/types.js'
@@ -2939,12 +2939,13 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       return { workspaceId, root: workspace.path, sessionId: owner, running, ...(agent ? { agent } : {}) }
     }
     const openWorkflowStorage = () => ports.openUnitStorage('source_bindings', parseWorkflowDocument)
+    const openPublication = (key: string) => ports.openUnitStorage('publication_' + key.slice(0, 40), parsePublication)
     const workflows = createWorkflowHost(openWorkflowStorage, async (scope, signal) => {
       const agent = liveScope(scope)
       if (!agent) return undefined
       const resolved = await workflowScope(agent.id, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, true)
       return resolved?.agent === agent && liveScope(scope) === agent ? resolved : undefined
-    }, lifetime.signal)
+    }, lifetime.signal, undefined, undefined, openPublication)
     const requestWorkflows = async (request: WorkflowRequest, signal: AbortSignal): Promise<WorkflowView> => {
       if (!options.onWorkflows) throw new ControlsError('feature-disabled', 'workflow settings unavailable')
       const { workspaceId, sessionId } = request
@@ -2974,7 +2975,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           if (current?.() && ctx.workspaceRegistry.get(row.id) === row) visible.set(row.id, new Set(row.sessionIds))
         }
         return visible
-      })
+      }, openPublication)
       return options.onWorkflows(checked, scope, request, signal)
     }
     const service = new MattPocockControlsService(ctx, active, ports, grants, supervisionStorage, { workflows: requestWorkflows, signal: lifetime.signal, track, onPolicyChanged, onSupervisionChanged: snapshot => syncAuditTool(snapshot) })
@@ -3025,11 +3026,11 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const toolRecord: typeof record = (value, where, keys) => toolInput(() => record(value, where, keys),
       where + ' must be a JSON object' + (keys === undefined ? '.' : ' with only these keys: ' + keys.join(', ') + '.'))
     // Publication is a Skills operation, independent of collaboration tools. A child
-    // inherits a snapshot but may not act as the owner of its parent's edit lease.
+    // inherits a snapshot but may not act as the owner of its parent's edit transaction.
     const publish = options.onWorkflows
     if (publish) {
       const editTool = defineTool({ name: 'workflows_edit',
-        description: 'Manage publication of an already bound workflow, not files. status without sourceId lists eligible IDs. For one sourceId: status, begin (also renews your lease), preview, finish or cancel. finish and cancel require editId from begin. Cancel holds publication; it never reverts files.',
+        description: 'Manage publication of an already bound workflow, not files. status without sourceId lists eligible IDs. Use status with sourceId to recover your editId. Before writing call begin (idempotent for the owner). Edits persist until explicitly closed. Check preview, then finish only if authorized, or cancel to hold without reverting files. Both require sourceId and editId. Verify with status. Only users can take over.',
         parameters: { operation: { type: 'string', required: true }, sourceId: { type: 'string' }, editId: { type: 'string' } },
         output: { schema: { type: 'json' }, render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },
         async execute(args, exec) {
@@ -3043,7 +3044,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             if ((operation === 'finish' || operation === 'cancel') !== (editId !== undefined))
               throw new RequestError('Supply editId only and always for finish or cancel.')
             const sourceId = rawId === undefined && operation === 'status' ? undefined : id(rawId, 'sourceId')
-            const lease = editId === undefined ? {} : { editId: id(editId, 'editId') }
+            const transaction = editId === undefined ? {} : { editId: id(editId, 'editId') }
             return await track(async () => {
               const scope = await workflows.scope(agent, signal)
               if (!agent || !scope || scope.sessionId !== agent.id || agent.session.header.origin === 'subagent') return deny('live workflow owner required')
@@ -3065,8 +3066,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
                 const now = await workflows.scope(agent, signal)
                 if (now?.sessionId !== sessionId || now.workspaceId !== workspaceId || now.root !== scope.root ||
                     !isDeepStrictEqual(await workflows.session(sessionId, workspaceId), pinned)) return deny('workflow scope changed before publication')
-              })
-              const view = await publish(checked, latest, { action: 'publication', workspaceId, sessionId, fromAgent: true, operation, sourceId, ...lease }, signal)
+              }, undefined, openPublication)
+              const view = await publish(checked, latest, { action: 'publication', workspaceId, sessionId, fromAgent: true, operation, sourceId, ...transaction }, signal)
               signal.throwIfAborted()
               const item = view.publications && Object.hasOwn(view.publications, sourceId) ? view.publications[sourceId] : undefined
               if (!item) return deny('workflow publication unavailable')
@@ -3074,7 +3075,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
               return { sourceId, mode: item.mode, state: item.state,
                 ...(item.revision && { revision: item.revision.slice(0, 128) }),
                 ...(item.editId && { editId: id(item.editId, 'editId') }),
-                ...(item.expiresAt !== undefined && { expiresAt: item.expiresAt }),
+                ...(item.startedAt !== undefined && { startedAt: item.startedAt }),
+                ...(item.baseRevision && { baseRevision: item.baseRevision.slice(0, 128) }),
                 ...(item.error && { error: previewText(item.error, 512).text }),
                 ...(preview && { preview: { revision: preview.revision.slice(0, 128), count: preview.skills.length,
                   names: preview.skills.slice(0, 16).map(skill => previewText(skill.name, 96).text) } }),

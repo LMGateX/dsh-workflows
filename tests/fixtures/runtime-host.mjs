@@ -328,7 +328,8 @@ export async function mountedFixture(t, { futureNativeActivityKnown = false, del
   // Counter-specific fixtures start with collaboration admitted; ordinary fixture
   // mounts intentionally remain OFF until an individual test enables them.
   if (enabledNativeCounter) await saveEnabledFixturePolicy(policy())
-  return { ctx, root, child, agents, nativeLive, peer, runtime, mounted, sessionLogs, sessionReads, saveEnabledFixturePolicy, get runtimeStorage() { return runtimeStorage },
+  return { ctx, root, child, agents, nativeLive, peer, runtime, mounted, sessionLogs, sessionReads, saveEnabledFixturePolicy,
+    snapshotUnits: () => structuredClone(units), get runtimeStorage() { return runtimeStorage },
     // This fixture stands in for a normal model dispatch; raw/stale calls use executeRegistryTool directly.
     execute(name, args = {}, agent = root) { return executeModelTool(ctx, { name, arguments: args, callId: 'registry-' + ++serial, agent, signal: signal() }, load) },
   }

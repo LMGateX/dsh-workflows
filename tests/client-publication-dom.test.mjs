@@ -55,6 +55,7 @@ async function setup(t, en = false) {
   const calls = []
   const effective = { primary: 'tools', extras: ['matt'], winners: {} }
   const library = { sources: [{ id: 'tools', name: 'Tools', path: '/tools' }], fallback: effective }
+  let owner = 'owner'
   const publication = { mode: 'auto', state: 'pending', revision: 'stable' }
   const remote = {
     readPolicy: async () => ok({ revision: 1, extensionEnabled: false, defaults: {}, workspaceOverrides: {} }),
@@ -64,11 +65,19 @@ async function setup(t, en = false) {
       calls.push(request)
       const { operation, sessionId } = request
       if (operation === 'manual' || operation === 'auto') publication.mode = operation
-      if (operation === 'begin') publication.state = 'editing'
+      if (operation === 'begin' || operation === 'takeover') {
+        owner = sessionId
+        publication.state = 'editing'
+      }
       if (operation === 'hold' || operation === 'cancel') publication.state = 'held'
       if (operation === 'apply' || operation === 'finish') publication.state = 'active'
       const tools = { ...publication }
-      if (tools.state === 'editing' && sessionId === 'owner') tools.editId = 'private-handle'
+      if (tools.state === 'editing') {
+        tools.startedAt = 1700000000000
+        tools.baseRevision = 'original-1'
+        if (sessionId === owner) tools.editId = owner === 'owner' ? 'private-handle' : 'new-handle'
+        else tools.takeoverToken = 'confirmation-key'
+      }
       const preview = operation === 'preview' ? { id: 'tools', name: 'Tools', revision: 'candidate-2', skills: [] } : undefined
       return ok({ effective, library, binding: null, publications: { tools }, preview, revision: 42, sources: [], skills: [], conflicts: {}, errors: [], refreshedAt: 1 })
     },
@@ -101,13 +110,47 @@ test('saved source updates: mode, isolated candidate, explicit apply, errors and
   assert.doesNotMatch(panel.textContent, /Validate and apply/)
 })
 
+test('only a selected non-owner can confirm takeover; session changes clear confirmation and use the new edit ID', async t => {
+  const { panel, calls, publication } = await setup(t, true)
+  publication.state = 'editing'
+  await click(button(panel, 'Check status'))
+  assert.match(panel.textContent, /Edit started: .*Base revision: original-1/)
+  assert.doesNotMatch(panel.textContent, /Take over edit|confirmation-key|lease expires/)
+  await select(named(panel, 'Target session'), 'other')
+  const count = calls.length
+  await click(button(panel, 'Take over edit'))
+  assert.match(panel.textContent, /Transfer this edit to session other.*old transaction becomes invalid/)
+  assert.doesNotMatch(panel.textContent, /private-handle|confirmation-key|Finish and apply/)
+  await click(button(panel, 'Back'))
+  assert.doesNotMatch(panel.textContent, /Confirm takeover/)
+  await click(button(panel, 'Take over edit'))
+  assert.equal(calls.length, count)
+  await select(named(panel, 'Target session'), 'owner')
+  assert.doesNotMatch(panel.textContent, /Confirm takeover|Take over edit/)
+  await select(named(panel, 'Target session'), 'other')
+  assert.doesNotMatch(panel.textContent, /Confirm takeover/)
+  await click(button(panel, 'Take over edit'))
+  await click(button(panel, 'Confirm takeover'))
+  const command = { action: 'publication', workspaceId: 'alpha', sessionId: 'other', revision: 42, sourceId: 'tools' }
+  assert.deepEqual(calls.at(-1), { ...command, operation: 'takeover', takeoverToken: 'confirmation-key' })
+  assert.doesNotMatch(panel.textContent, /Take over edit|new-handle|private-handle|confirmation-key/)
+  await click(button(panel, 'Finish and apply'))
+  assert.deepEqual(calls.at(-1), { ...command, operation: 'finish', editId: 'new-handle' })
+})
+
 test('edit controls follow the selected session; interruption needs explicit confirmation', async t => {
   const { panel, calls } = await setup(t)
   await select(named(panel, '目标会话'), 'owner')
   const command = { action: 'publication', workspaceId: 'alpha', sessionId: 'owner', revision: 42, sourceId: 'tools' }
   await click(button(panel, '开始编辑'))
   assert.deepEqual(calls.at(-1), { ...command, operation: 'begin' })
-  assert.doesNotMatch(panel.textContent, /private-handle|校验并应用/)
+  assert.doesNotMatch(panel.textContent, /private-handle|确认接管|接管编辑|校验并应用|租约|到期/)
+  assert.ok(panel.textContent.includes('开始编辑时间：' + new Date(1700000000000).toLocaleString()))
+  assert.match(panel.textContent, /编辑基准版本：original-1/)
+  await click(button(panel, '中断编辑'))
+  await click(button(panel, '确认暂停'))
+  assert.deepEqual(calls.at(-1), { ...command, operation: 'hold', editId: 'private-handle' })
+  await click(button(panel, '开始编辑'))
   await click(button(panel, '完成编辑并应用'))
   assert.deepEqual(calls.at(-1), { ...command, operation: 'finish', editId: 'private-handle' })
   await click(button(panel, '开始编辑'))
@@ -122,6 +165,6 @@ test('edit controls follow the selected session; interruption needs explicit con
   await click(button(panel, '中断编辑'))
   assert.equal(calls.length, count)
   await click(button(panel, '确认暂停'))
-  assert.deepEqual(calls.at(-1), { ...command, sessionId: 'other', operation: 'hold' })
+  assert.deepEqual(calls.at(-1), { ...command, sessionId: 'other', operation: 'hold', takeoverToken: 'confirmation-key' })
   assert.match(panel.textContent, /已暂停，等待确认/)
 })

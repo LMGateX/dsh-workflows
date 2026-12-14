@@ -5,7 +5,7 @@ import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
 import { SourceCache } from './cache.js'
 import { compose, describe, selection } from './settings.js'
 import type { WorkflowHost, WorkflowScope } from './host.js'
-import type { Binding, Info, Loaded, WorkflowRequest, WorkflowSettings, WorkflowView } from './types.js'
+import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type WorkflowRequest, type WorkflowSettings, type WorkflowView } from './types.js'
 
 interface Snapshot {
   sources: Info[]
@@ -76,7 +76,8 @@ export class WorkflowManager {
         continue
       }
       let loaded: Loaded
-      try { loaded = preview ? await this.cache.preview(source, root) : await this.cache.read(source, root, observe, force, host, defer) }
+      const builtin = source.id === SUPERPOWERS_ID && !settings.library.sources.some(item => item.id === source.id)
+      try { loaded = preview ? await this.cache.preview(source, root) : await this.cache.read(source, root, observe, force, builtin ? undefined : host, defer) }
       catch (error) { failures.push(`${source.name}: ${message(error)}`); continue }
       sources.push(describe(loaded))
       available.set(source.id, loaded.skills.map(skill => {
@@ -206,10 +207,10 @@ export class WorkflowManager {
             !selection(stored, binding).some(item => isDeepStrictEqual(item, source))) throw new Error('Workflow is not bound to this session')
       } else if (request.revision !== stored.revision) throw new Error('Reload workflow settings before publication')
       signal.throwIfAborted()
-      const candidate = await this.cache.operate(source, root, host, stored.revision, request.operation, owner, request.editId)
+      const candidate = await this.cache.operate(source, root, host, stored.revision, request.operation, owner, request.editId, request.takeoverToken)
       if (candidate) preview = describe(candidate)
     }
-    const result = await this.resolve(host, settings, effective, root, false, action === 'refresh', action === 'preview', request.operation === 'preview')
+    const result = await this.resolve(host, settings, effective, root, false, action === 'refresh', action === 'preview' || action === 'save', request.operation === 'preview')
     const { skills, sources, conflicts, errors } = result
     const failedLoad = errors.length > 0
     if (action === 'preview' && request.source) {
@@ -236,7 +237,7 @@ export class WorkflowManager {
         }
       }
       if (!global && settings.binding && !isDeepStrictEqual(stored.library, settings.library)) {
-        errors.push(...(await this.resolve(host, settings, settings.library.fallback, root, false)).errors)
+        errors.push(...(await this.resolve(host, settings, settings.library.fallback, root, false, false, true)).errors)
       }
       if (errors.length) throw new Error(errors.join('; '))
       stored = await host.save(workspaceId, settings, request.revision!)
@@ -253,7 +254,7 @@ export class WorkflowManager {
       this.generation++
       this.changed()
     }
-    if (global && action === 'save' && stored.binding) {
+    if (action === 'save') {
       return this.request(host, scope, { workspaceId, action: 'read' }, signal)
     }
     const session = sessionId && await host.session(sessionId, workspaceId)
@@ -267,7 +268,7 @@ export class WorkflowManager {
     const publications: NonNullable<WorkflowView['publications']> = Object.create(null)
     if (action !== 'preview') for (const source of editable) {
       if (source === 'matt') continue
-      try { publications[source.id] = this.cache.status(source, root, owner) }
+      try { publications[source.id] = this.cache.status(source, root, owner, request.fromAgent) }
       catch (error) { errors.push(message(error)) }
     }
     return { ...stored, publications, library: settings.library, binding: settings.binding, effective, sources, skills, errors, conflicts, refreshedAt: Date.now(),

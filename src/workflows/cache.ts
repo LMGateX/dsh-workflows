@@ -2,18 +2,18 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { loadSource, sourceLocation, sourceStamp } from './loader.js'
+import { encodeSnapshot, loadSource, restoreSnapshot, sourceLocation, sourceStamp } from './loader.js'
 import type { Guard, WorkflowHost } from './host.js'
 import type { Loaded, Operation, Publication, Source } from './types.js'
 
 const quiet = 15_000
-const lease = 30 * 60_000
+const token = (value: string) => createHash('sha256').update(value).digest('hex')
 interface Entry {
   key: string
   source: Source
   root: string
   guard?: Guard
-  edit?: { owner: string; id: string; expiresAt: number }
+  observer?: WorkflowHost
   value?: Loaded
   stamp?: string
   dirtyAt?: number
@@ -70,7 +70,6 @@ export class SourceCache {
     try {
       await previous
       this.controller.signal.throwIfAborted()
-      if (row.edit && row.edit.expiresAt <= Date.now()) delete row.edit
       return await task()
     } finally {
       done()
@@ -85,12 +84,17 @@ export class SourceCache {
       for (const [key, row] of this.entries) {
         if (this.controller.signal.aborted) break
         if (row.tail) continue
-        if (!row.observed && !row.edit && !row.guard?.held && !row.guard?.manual && Date.now() - row.usedAt > 60_000) {
+        if (!row.observed && Date.now() - row.usedAt > 60_000) {
           this.entries.delete(key)
           continue
         }
         if (row.observed) {
-          try { await this.run(row, () => this.observe(row, false)) } catch { /* reported on read */ }
+          try {
+            await this.run(row, async () => {
+              await this.init(row, row.observer)
+              await this.observe(row, false, row.observer)
+            })
+          } catch { /* reported on read */ }
         }
       }
     } finally { this.checking = false }
@@ -120,7 +124,18 @@ export class SourceCache {
     if (row.observed && changed) this.invalidate()
   }
 
-  private async observe(row: Entry, force: boolean, defer = false) {
+  private async commit(row: Entry, next: Loaded, stamp: string, host?: WorkflowHost, expected?: number) {
+    const guard = row.guard!
+    if (host && (guard.edit || guard.held || guard.stamp !== stamp || guard.active !== next.revision || !guard.payload)) {
+      const payload = await encodeSnapshot(next, this.controller.signal)
+      if (stamp !== await this.stamp(row)) throw new Error('Workflow changed while saving snapshot; retry')
+      row.guard = await host.protect({ key: row.key, revision: guard.revision, manual: guard.manual,
+        held: false, active: next.revision, stamp, payload }, expected)
+    }
+    this.publish(row, next, stamp)
+  }
+
+  private async observe(row: Entry, force: boolean, host?: WorkflowHost, defer = false) {
     const protectedSource = row.guard?.held || row.guard?.manual
     try {
       const stamp = await this.stamp(row).catch(error => { delete row.stamp; throw error })
@@ -134,12 +149,16 @@ export class SourceCache {
       if (!row.value && row.failure && !force) throw new Error(row.failure)
       const next = await this.candidate(row, stamp)
       if (protectedSource && next.revision !== row.guard?.active) throw new Error('Saved snapshot unavailable; review and apply this workflow')
-      this.publish(row, next, stamp)
+      if (protectedSource) {
+        // A 0.5 guard has only a digest. Upgrade it only from identical bytes.
+        if (host && !row.guard?.payload) row.guard = await host.protect({ ...row.guard!, stamp, payload: await encodeSnapshot(next, this.controller.signal) })
+        this.publish(row, next, stamp)
+      } else await this.commit(row, next, stamp, host)
       return next
     } catch (error) {
       row.failure = message(error)
       // Keep an invalid candidate quarantined until another stamp or explicit retry.
-      if (!force && row.value) return row.value
+      if ((!force || protectedSource) && row.value) return row.value
       throw error
     }
   }
@@ -148,13 +167,37 @@ export class SourceCache {
     const row = this.entry(source, root)
     return this.run(row, async () => {
       await this.init(row, host)
-      try { return identify(await this.observe(row, force, defer), source) }
+      if (observe && host) row.observer = host
+      try { return identify(await this.observe(row, force, host, defer), source) }
       finally { row.observed ||= observe }
     })
   }
 
   private async init(row: Entry, host?: WorkflowHost) {
-    row.guard ??= await host?.guard(row.key) ?? { manual: false, held: false, active: null }
+    if (!host) {
+      row.guard ??= { key: row.key, revision: 0, manual: false, held: false, active: null }
+      return
+    }
+    const guard = await host.guard(row.key)
+    if (row.guard?.revision === guard.revision && row.guard?.active === guard.active) return
+    const previous = row.value?.revision
+    row.guard = guard
+    row.generation++
+    delete row.dirtyAt
+    delete row.failure
+    delete row.stamp
+    delete row.value
+    if (!guard.payload || !guard.active) return
+    this.directory ??= mkdtemp(join(tmpdir(), 'dsh-workflows-'))
+    try {
+      row.value = await restoreSnapshot(row.source, guard.active, guard.payload, await this.directory, this.controller.signal)
+      row.stamp = guard.stamp!
+      if (row.observed && previous !== guard.active) this.invalidate()
+    } catch (error) {
+      row.failure = message(error)
+      // A damaged protected snapshot cannot promote an unreviewed working tree.
+      this.controller.signal.throwIfAborted()
+    }
   }
 
   async preview(source: Source, root: string) {
@@ -165,61 +208,62 @@ export class SourceCache {
     })
   }
 
-  status(source: Source, root: string, owner?: string): Publication {
-    const row = this.entry(source, root)
-    const { guard, edit, value, failure } = row
+  status(source: Source, root: string, owner?: string, fromAgent = false): Publication {
+    const { guard, value, failure, dirtyAt } = this.entry(source, root)
+    const edit = guard?.edit
     return { mode: guard?.manual ? 'manual' : 'auto',
-      state: edit ? 'editing' : guard?.held ? 'held' : failure ? 'failed' : row.dirtyAt !== undefined ? 'pending' : 'active',
+      state: edit ? 'editing' : guard?.held ? 'held' : failure ? 'failed' : dirtyAt !== undefined ? 'pending' : 'active',
       ...(value ? { revision: value.revision } : {}), ...(failure ? { error: failure } : {}),
-      ...(edit ? { expiresAt: edit.expiresAt, ...(owner === edit.owner ? { editId: edit.id } : {}) } : {}) }
+      ...(edit ? { startedAt: edit.startedAt, ...(edit.baseRevision ? { baseRevision: edit.baseRevision } : {}),
+        ...(owner && token(owner) === edit.owner ? { editId: edit.id } : fromAgent ? {} : { takeoverToken: token(edit.id) }) } : {}) }
   }
 
-  async operate(source: Source, root: string, host: WorkflowHost, revision: number, operation: Operation, owner?: string, editId?: string) {
+  async operate(source: Source, root: string, host: WorkflowHost, revision: number, operation: Operation,
+    owner?: string, editId?: string, takeoverToken?: string) {
     const row = this.entry(source, root)
     return this.run(row, async () => {
       await this.init(row, host)
-      const guard = row.guard!
-      const save = async (manual: boolean, held: boolean, active = row.value?.revision ?? guard.active) => {
-        const next = { manual, held, active }
-        await host.protect(row.key, next, revision)
-        row.guard = next
+      const edit = row.guard!.edit
+      const current = owner && token(owner)
+      const save = async (next: Guard) => {
+        row.guard = await host.protect(next, revision)
         row.generation++
       }
-      const edit = row.edit
       if (operation === 'status') return
-      if (operation === 'preview') {
-        const value = await this.candidate(row, await this.stamp(row))
-        if (edit && edit.owner === owner) edit.expiresAt = Date.now() + lease
-        return identify(value, source)
-      }
-      if (operation === 'begin') {
-        if (!owner || (edit && edit.owner !== owner)) throw new Error('A single owner session is required for editing')
-        if (!row.value && !guard.held && !guard.manual) await this.observe(row, false)
-        await save(guard.manual, true)
-        row.edit = { owner, id: edit?.id ?? randomUUID(), expiresAt: Date.now() + lease }
+      if (operation === 'preview') return identify(await this.candidate(row, await this.stamp(row)), source)
+      if (operation === 'begin' || operation === 'takeover') {
+        if (!current) throw new Error('An owner session is required for editing')
+        if (operation === 'takeover') {
+          if (!edit || current === edit.owner || token(edit.id) !== takeoverToken) throw new Error('Edit changed; confirm takeover again')
+        } else if (edit) {
+          if (edit.owner !== current) throw new Error('Another session owns this edit')
+          return // resuming an edit never rotates its ID or start time
+        }
+        if (!row.value && !row.guard!.held && !row.guard!.manual) await this.observe(row, false, host)
+        await save({ ...row.guard!, held: true, edit: { owner: current, id: randomUUID(), startedAt: Date.now(), baseRevision: row.guard!.active } })
         return
       }
+      const owns = edit && edit.owner === current && edit.id === editId
       if (operation === 'finish' || operation === 'cancel') {
-        if (!edit || edit.owner !== owner || edit.id !== editId) throw new Error('Missing, foreign or expired edit transaction')
-      } else if (edit && operation !== 'hold') throw new Error('Finish or interrupt editing first')
+        if (!owns) throw new Error('Missing, foreign or superseded edit transaction')
+      } else if (operation === 'hold') {
+        if (edit ? !owns && token(edit.id) !== takeoverToken : takeoverToken || editId) throw new Error('Edit changed; confirm interruption again')
+      } else if (edit) throw new Error('Finish or interrupt editing first')
       if (operation === 'hold' || operation === 'cancel') {
-        await save(guard.manual, true)
-        delete row.edit
+        const { edit: _edit, ...guard } = row.guard!
+        await save({ ...guard, held: true })
         return
       }
       if (operation === 'auto' || operation === 'manual') {
-        if (!row.value && !guard.held && !guard.manual) await this.observe(row, false)
-        await save(operation === 'manual', guard.held || !row.value)
+        if (!row.value && !row.guard!.held && !row.guard!.manual) await this.observe(row, false, host)
+        await save({ ...row.guard!, manual: operation === 'manual', held: row.guard!.held || !row.value })
         return
       }
       if (operation !== 'apply' && operation !== 'finish') throw new Error('Unknown publication operation')
       try {
         const stamp = await this.stamp(row)
         const next = await this.candidate(row, stamp)
-        if (edit && edit.expiresAt <= Date.now()) throw new Error('Expired edit transaction')
-        await save(guard.manual, false, next.revision)
-        delete row.edit
-        this.publish(row, next, stamp)
+        await this.commit(row, next, stamp, host, revision)
       } catch (error) {
         row.failure = message(error)
         throw error

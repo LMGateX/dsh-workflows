@@ -43,16 +43,19 @@ export function parseSettings(value: unknown): WorkflowSettings {
 }
 
 export function parseWorkflowRequest(value: unknown): WorkflowRequest {
-  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope', 'operation', 'sourceId', 'editId'])
+  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope', 'operation', 'sourceId', 'editId', 'takeoverToken'])
   const { action, scope } = row
   if (action === 'publication') {
     if (row.revision === undefined || row.settings !== undefined || row.source !== undefined || scope !== undefined || !operations.includes(row.operation as Operation)) invalid('invalid publication request')
+    if (row.operation === 'takeover' && (!row.sessionId || !row.takeoverToken)) invalid('takeover requires confirmation and a session')
+    if (row.takeoverToken !== undefined && row.operation !== 'takeover' && row.operation !== 'hold') invalid('unexpected takeover token')
     return { action, operation: row.operation as Operation, sourceId: id(row.sourceId, 'sourceId'), workspaceId: id(row.workspaceId, 'workspaceId'),
-      ...(row.revision === undefined ? {} : { revision: revision(row.revision, 'revision') }),
+      revision: revision(row.revision, 'revision'),
+      ...(row.takeoverToken === undefined ? {} : { takeoverToken: id(row.takeoverToken, 'takeoverToken') }),
       ...(row.sessionId === undefined ? {} : { sessionId: id(row.sessionId, 'sessionId') }),
       ...(row.editId === undefined ? {} : { editId: id(row.editId, 'editId') }) }
   }
-  if (row.operation !== undefined || row.sourceId !== undefined || row.editId !== undefined) invalid('unexpected publication fields')
+  if (row.takeoverToken !== undefined || row.operation !== undefined || row.sourceId !== undefined || row.editId !== undefined) invalid('unexpected publication fields')
   if (scope !== undefined && scope !== 'global' && scope !== 'library' && scope !== 'workspace') invalid('invalid workflow scope')
   if (row.source !== undefined && action !== 'preview') invalid('only preview accepts a source')
   if (action !== 'read' && action !== 'save' && action !== 'preview' && action !== 'switch' && action !== 'refresh') invalid('invalid workflow action')
