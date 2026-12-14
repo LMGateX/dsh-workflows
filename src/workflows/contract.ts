@@ -1,4 +1,4 @@
-import { boundedArray, id, invalid, record, revision } from '../controls/validation.js'
+import { boolean, boundedArray, id, invalid, record, revision } from '../controls/validation.js'
 import type { Binding, Library, Source, WorkflowRequest, WorkflowSettings } from './types.js'
 
 function path(value: unknown, field: string): string {
@@ -7,8 +7,9 @@ function path(value: unknown, field: string): string {
 }
 
 function source(value: unknown): Source {
-  const row = record(value, 'source', ['id', 'name', 'path', 'branch', 'subdir'])
+  const row = record(value, 'source', ['id', 'name', 'path', 'branch', 'subdir', 'hideCompanions'])
   return { id: id(row.id, 'source.id'), name: id(row.name, 'source.name'), path: path(row.path, 'source.path'),
+    ...(row.hideCompanions === undefined ? {} : { hideCompanions: boolean(row.hideCompanions, 'source.hideCompanions') }),
     ...(row.branch === undefined ? {} : { branch: path(row.branch, 'source.branch') }),
     ...(row.subdir === undefined ? {} : { subdir: path(row.subdir, 'source.subdir') }) }
 }
@@ -41,13 +42,15 @@ export function parseSettings(value: unknown): WorkflowSettings {
 }
 
 export function parseWorkflowRequest(value: unknown): WorkflowRequest {
-  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision'])
-  const action = row.action
+  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope'])
+  const { action, scope } = row
+  if (scope !== undefined && scope !== 'global' && scope !== 'library' && scope !== 'workspace') invalid('invalid workflow scope')
+  if (row.source !== undefined && action !== 'preview') invalid('only preview accepts a source')
   if (action !== 'read' && action !== 'save' && action !== 'preview' && action !== 'switch' && action !== 'refresh') invalid('invalid workflow action')
   if (action === 'switch' && row.sessionId === undefined) invalid('switch requires sessionId')
   if (action === 'save' && (row.settings === undefined || row.revision === undefined)) invalid('save requires settings and revision')
   if (action === 'preview' && row.source === undefined && row.settings === undefined) invalid('preview requires source or settings')
-  return { action, workspaceId: id(row.workspaceId, 'workspaceId'),
+  return { action, ...(scope === undefined ? {} : { scope }), workspaceId: id(row.workspaceId, 'workspaceId'),
     ...(row.sessionId === undefined ? {} : { sessionId: id(row.sessionId, 'sessionId') }),
     ...(row.source === undefined ? {} : { source: source(row.source) }),
     ...(row.settings === undefined ? {} : { settings: parseSettings(row.settings) }),

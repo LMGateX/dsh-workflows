@@ -49,7 +49,7 @@ export const UNSUPPORTED_SEATS = Object.freeze([
 ])
 
 export interface CapabilityView { readonly key: string; readonly status: string; readonly reason: string | null }
-export interface WorkspaceChoice { readonly workspaceId: string; readonly label: string; readonly verified: boolean; readonly sessionIds: readonly string[] | null }
+export interface WorkspaceChoice { readonly workspaceId: string; readonly label: string; readonly verified: boolean; readonly sessionTitles?: Record<string, string>; readonly sessionIds: readonly string[] | null }
 export type ClientSessionSnapshot = RuntimeSnapshot
 type RemoteProjection<T> = { [K in keyof T]: NonNullable<T[K]> extends (...args: infer A) => Promise<infer R> ? (...args: A) => Promise<RemoteResult<R>> : never }
 export type ControlsRemote = RemoteProjection<HostControlsRemote>
@@ -2806,7 +2806,7 @@ export interface WorkflowLocale {
   getSnapshot(): { active: string }
   subscribe(fn: () => void): () => void
 }
-export function SettingsPage(props: PluginConfigViewProps & { readonly workflowLocale?: WorkflowLocale | undefined } & RecommendationPolicyFace & { readonly remote: ControlsRemote; readonly refreshAll: () => void; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
+export function SettingsPage(props: PluginConfigViewProps & { readonly workflowTitles?: () => Readonly<Record<string, { title?: string; displayTitle?: string }>> | undefined; readonly workflowLocale?: WorkflowLocale | undefined } & RecommendationPolicyFace & { readonly remote: ControlsRemote; readonly refreshAll: () => void; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
   const [saved, setSaved] = useState<PolicySnapshot | null>(null)
   const [draft, setDraft] = useState<PolicyIntent | null>(null)
   const [workspaces, setWorkspaces] = useState<readonly WorkspaceChoice[]>([])
@@ -2823,7 +2823,18 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowL
     setNavigation('loading'); setReadingPolicy(true)
     void props.remote.listWorkspaces().then(list => {
       const rows = decodeWorkspaces(remoteValue(list)); if (!active) return
-      setWorkspaces(rows); setWorkspace(rows[0]?.workspaceId ?? null); setInspection(null); setNavigation('ready')
+      // Use titles already visible to the Client. No Host log reads or session opens.
+      const catalog = props.workflowTitles?.()
+      const choices = rows.map(row => {
+        if (!catalog || !row.verified || !row.sessionIds) return row
+        const sessionTitles = Object.fromEntries(row.sessionIds.flatMap(id => {
+          const item = Object.hasOwn(catalog, id) ? catalog[id] : undefined
+          const label = item?.displayTitle?.trim() || item?.title?.trim()
+          return label ? [[id, label]] : []
+        }))
+        return { ...row, sessionTitles }
+      })
+      setWorkspaces(choices); setWorkspace(rows[0]?.workspaceId ?? null); setInspection(null); setNavigation('ready')
     }).catch(() => { if (active) { setWorkspaces([]); setWorkspace(null); setInspection(null); setNavigation('failed') } })
     void props.remote.readPolicy().then(policy => {
       const snapshot = parsePolicySnapshot(remoteValue(policy)); if (!active) return
@@ -3230,10 +3241,13 @@ export async function apply(ctx: Context): Promise<void> {
     const definition: SidebarRightTabDefinition = { id: TAB_ID, kind: TAB_KIND, title: () => '协作', keepMounted: false }
     ctx.effect(() => ctx.sidebarRightTabs.register(definition), 'collaboration: tab type')
     const workflowLocale: WorkflowLocale | undefined = ctx.get?.('locale', false)
+    const workflowTitles = () => {
+      try { return ctx.get?.('sessions', false)?.list.getSnapshot().byId } catch { return undefined }
+    }
     ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key: PACKAGE_NAME,
-      inject: () => ({ remote, refreshAll, observe, recommendationPolicy, workflowLocale }) }, SettingsPage))
+      inject: () => ({ remote, refreshAll, observe, recommendationPolicy, workflowLocale, workflowTitles }) }, SettingsPage))
     ctx.slots.inject('plugins.row.config', () => ctx.slots.register({ name: 'plugins.row.config', key: ROW_KEY,
-      inject: () => ({ remote, refreshAll, observe, recommendationPolicy, workflowLocale }) }, SettingsPage))
+      inject: () => ({ remote, refreshAll, observe, recommendationPolicy, workflowLocale, workflowTitles }) }, SettingsPage))
     ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({ name: 'conversation.session.header.utilities',
       id: TAB_ID + ':header', order: 100, inject: face }, HeaderEntry))
     ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({ name: 'conversation.session.header.utilities',

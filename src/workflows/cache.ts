@@ -80,7 +80,7 @@ export class SourceCache {
   }
 
   async read(source: Source, root: string, observe: boolean, force = false) {
-    const key = JSON.stringify([root, source.id, source.name, source.path, source.subdir, source.branch])
+    const key = JSON.stringify([root, source.id, source.name, source.path, source.subdir, source.branch, source.hideCompanions === true])
     let row = this.entries.get(key)
     if (!row) {
       row = { source, root, observed: false, usedAt: Date.now() }

@@ -22,7 +22,10 @@ export async function sourceChanged(source: Source, root: string, previous: Load
   const watch = watches.get(previous)
   if (!watch || watch.key !== JSON.stringify([source, root])) return true
   try {
-    if (source.branch !== undefined) return await branchTip(directory(source.path, root), source.branch, signal) !== previous.revision
+    if (source.branch !== undefined) {
+      const tip = await branchTip(directory(source.path, root), source.branch, signal)
+      return tip !== (previous.sourceCommit ?? previous.revision)
+    }
     if (!watch.verify) return true
     await watch.verify(signal)
     return false
@@ -162,6 +165,17 @@ async function collect(tree: Tree, dir: string, paths: string[], signal?: AbortS
   }
 }
 
+const companionSuffix = '.zh-CN.md'
+
+function executionFiles(files: FileData[]) {
+  const paths = new Set(files.map(file => file.path))
+  return files.filter(({ path }) => {
+    if (!path.endsWith(companionSuffix) || posix.basename(path).length === companionSuffix.length) return true
+    // Exact sibling only: an unpaired localized resource is still part of the workflow.
+    return !paths.has(path.slice(0, -companionSuffix.length) + '.md')
+  })
+}
+
 // Build privately, then publish all resource roots at once. Identical loads
 // converge on the same immutable directory, including concurrent refreshes.
 async function publish(cache: string, files: FileData[], signal?: AbortSignal) {
@@ -199,7 +213,9 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   if (!dirs.length) throw new Error(`${base}/${subdir}: no Skill directories containing SKILL.md`)
   const paths: string[] = []
   for (const dir of dirs) await collect(tree, dir, paths, signal)
-  const resources = await tree.read(paths, 64 * 1024 * 1024)
+  // Validate the whole source (paths, types, file count and byte limit) before filtering.
+  const collected = await tree.read(paths, 64 * 1024 * 1024)
+  const resources = source.hideCompanions ? executionFiles(collected) : collected
   const byPath = new Map(resources.map(file => [file.path, file]))
   const names = new Set<string>()
   const skills = dirs.map(dir => {
@@ -219,7 +235,10 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   const snapshot = await publish(cacheDir, [...files, ...resources], signal)
   signal?.throwIfAborted()
   for (const item of skills) item.resourcePath = join(snapshot.target, item.resourcePath)
-  const loaded = { id: source.id, name, ...details, skills, revision: tree.commit ?? snapshot.revision }
+  // A translation-only commit changes the watched tip, not the execution revision.
+  const revision = source.hideCompanions ? snapshot.revision : tree.commit ?? snapshot.revision
+  const loaded: Loaded = { id: source.id, name, ...details, skills, revision }
+  if (source.hideCompanions && tree.commit) loaded.sourceCommit = tree.commit
   const key = JSON.stringify([source, root])
   watches.set(loaded, tree.commit ? { key } : { key, verify: tree.verify })
   return loaded

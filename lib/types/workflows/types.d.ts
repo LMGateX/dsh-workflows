@@ -4,6 +4,7 @@ export interface Source {
     path: string;
     branch?: string;
     subdir?: string;
+    hideCompanions?: boolean;
 }
 export interface Stage {
     id: string;
@@ -19,6 +20,7 @@ export interface LoadedSkill extends SkillInfo {
     resourcePath: string;
 }
 export interface Info {
+    sourceCommit?: string;
     id: string;
     name: string;
     description?: string;
@@ -49,6 +51,7 @@ export interface Stored extends WorkflowSettings {
     revision: number;
 }
 export interface WorkflowRequest {
+    scope?: 'library' | 'global' | 'workspace';
     workspaceId: string;
     sessionId?: string;
     action: 'read' | 'preview' | 'save' | 'refresh' | 'switch';
@@ -57,6 +60,9 @@ export interface WorkflowRequest {
     revision?: number;
 }
 export interface WorkflowView extends Stored {
+    inheritingWorkspaceIds?: string[];
+    canSwitch?: boolean;
+    lastGood?: Info[];
     usage?: Record<string, string[]>;
     effective: Binding;
     session?: Binding;

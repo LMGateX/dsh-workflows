@@ -231,14 +231,20 @@ async function worker(scenario, tarball) {
       })
       const defaults = await workflows('read')
       assert.equal(defaults.session.primary, 'matt')
-      const source = { id: 'proof', name: 'Proof', path: join(workspaceDir, 'playbooks') }
+      assert.equal(defaults.canSwitch, true)
+      assert(defaults.inheritingWorkspaceIds.includes(workspace.id))
+      const source = { id: 'proof', name: 'Proof', path: join(workspaceDir, 'playbooks'), hideCompanions: true }
       const skillDir = join(source.path, 'local-proof')
       await mkdir(skillDir, { recursive: true })
       await writeFile(join(skillDir, 'SKILL.md'), 'Local proof body')
+      await writeFile(join(skillDir, 'SKILL.zh-CN.md'), 'Author only')
       const library = { ...defaults.library, sources: [source] }
+      const registered = await workflows('save', { scope: 'library', revision: defaults.revision, settings: { library, binding: null } })
+      assert.deepEqual(registered.library, library)
+      await assert.rejects(workflows('save', { scope: 'global', revision: registered.revision, settings: { library, binding: library.fallback } }))
       const select = async (binding, previous) => {
         const before = await workflows('read')
-        const saved = await workflows('save', { revision: before.revision, settings: { library, binding } })
+        const saved = await workflows('save', { scope: 'workspace', revision: before.revision, settings: { library, binding } })
         assert.equal(saved.revision, before.revision + 1)
         const stored = await workflows('read')
         assert.deepEqual(stored.binding, binding)
@@ -252,6 +258,9 @@ async function worker(scenario, tarball) {
       assert.equal(await ctx.skills.get('tdd', lookup), undefined)
       assert((await ctx.skills.list(lookup)).some(row => row.name === 'local-proof' && row.provider === 'dsh-workflows'))
       assert.equal((await ctx.skills.get('local-proof', lookup))?.content, 'Local proof body')
+      const proof = (await ctx.skills.get('local-proof', lookup)).resourceBase
+      assert.equal(proof.kind, 'directory')
+      await assert.rejects(readFile(join(proof.path, 'SKILL.zh-CN.md')), { code: 'ENOENT' })
 
       await select({ primary: null, extras: [], winners: {} }, source.id)
       assert.equal((await workflows('switch')).session.primary, null)

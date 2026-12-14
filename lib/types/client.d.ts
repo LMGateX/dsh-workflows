@@ -32,6 +32,7 @@ export interface WorkspaceChoice {
     readonly workspaceId: string;
     readonly label: string;
     readonly verified: boolean;
+    readonly sessionTitles?: Record<string, string>;
     readonly sessionIds: readonly string[] | null;
 }
 export type ClientSessionSnapshot = RuntimeSnapshot;
@@ -440,6 +441,10 @@ export interface WorkflowLocale {
     subscribe(fn: () => void): () => void;
 }
 export declare function SettingsPage(props: PluginConfigViewProps & {
+    readonly workflowTitles?: () => Readonly<Record<string, {
+        title?: string;
+        displayTitle?: string;
+    }>> | undefined;
     readonly workflowLocale?: WorkflowLocale | undefined;
 } & RecommendationPolicyFace & {
     readonly remote: ControlsRemote;

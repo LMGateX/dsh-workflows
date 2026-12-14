@@ -2960,6 +2960,18 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         if (!latest || latest.workspaceId !== workspaceId || latest.sessionId !== scope.sessionId || !current())
           return deny('workflow scope changed before save')
         if (request.action === 'switch' && latest.running) return deny('switch requires an idle session')
+      }, async () => {
+        // Historical references still count, but disclose only IDs from verified navigation rows.
+        const proofs = await Promise.all(ctx.workspaceRegistry.list().map(async row => ({
+          row, current: await provePolicyWorkspace(row.id, signal).catch(() => undefined),
+        })))
+        signal.throwIfAborted()
+        if (!current()) return deny('workflow workspace changed during request')
+        const visible = new Map<string, ReadonlySet<string>>()
+        for (const { row, current } of proofs) {
+          if (current?.() && ctx.workspaceRegistry.get(row.id) === row) visible.set(row.id, new Set(row.sessionIds))
+        }
+        return visible
       })
       return options.onWorkflows(checked, scope, request, signal)
     }

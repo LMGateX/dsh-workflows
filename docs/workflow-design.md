@@ -1,5 +1,7 @@
 # dsh-workflows：设计约定与实施计划
 
+> 首版后的已确认方向见[工作流配置与作者支持](workflow-next.md)。下文保留首版设计与验收记录。
+
 **开发约定：** 仅不采用 Matt Pocock 的复杂 TDD 工作流。不限制需求、设计、任务拆分、测试、评审、记录和发布文档的深度；测试不强制先于代码，但不能省略必要验证。
 
 文档入口：[产品需求与范围](requirements.md) · [术语表](../GLOSSARY.md) · [组合决策](adr/0001-workflow-composition.md) · [分支读取提案](adr/0002-branch-binding.md) · [项目记录与待决事项](project-log.md) · [验收与结果](release-validation.md)

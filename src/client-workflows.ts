@@ -7,7 +7,7 @@ const border = '1px solid var(--dsw-alias-border-l2)'
 const stack = { display: 'grid', gap: '12px', minWidth: 0 }
 const row = { display: 'flex', alignItems: 'center', flexWrap: 'wrap' as const, gap: '8px 12px', minWidth: 0 }
 const box = { ...stack, padding: '14px 16px', border, borderRadius: 12, margin: 0 }
-const control = { font: 'inherit', color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-base)', border, borderRadius: 8, minHeight: 36, padding: '6px 10px', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' as const }
+const control = { fontFamily: 'inherit', fontSize: 'inherit', lineHeight: 'inherit', color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-base)', borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--dsw-alias-border-l2)', borderRadius: 8, minHeight: 36, padding: '6px 10px', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' as const }
 const muted = { color: 'var(--dsw-alias-label-secondary)', fontSize: 13, margin: 0 }
 const summary = { cursor: 'pointer', fontWeight: 600, padding: '6px 0' }
 const action = (label: string, onClick: () => void, disabled = false, primary = false) => h('button', { type: 'button', disabled, style: { ...control, ...(primary ? { fontWeight: 600, borderColor: 'var(--dsw-alias-state-business-primary)' } : {}), cursor: disabled ? 'default' : 'pointer', opacity: disabled ? .55 : 1 }, onClick }, label)
@@ -21,10 +21,10 @@ const choose = (label: string, value: string, items: [string, string][], change:
 type Text = (zh: string, en: string) => string
 type PanelProps = { remote: ControlsRemote; workspaces: readonly WorkspaceChoice[]; locale: WorkflowLocale | undefined }
 const empty = (): Binding => ({ primary: null, extras: [], winners: {} })
-const location = (source: Source, t: Text) => [source.path, source.branch ? 'Git: ' + source.branch : t('工作目录', 'Working tree'), source.subdir].filter(Boolean).join(' · ')
+const location = (source: Source, t: Text) => [source.path, source.branch ? 'Git: ' + source.branch : t('工作目录', 'Working tree'), source.subdir, source.hideCompanions && t('隐藏中文伴生稿', 'Chinese companions hidden')].filter(Boolean).join(' · ')
 function infoDetails(info: Info, t: Text) {
   return h('details', null, h('summary', { style: summary }, info.name, ' · ', info.skills.length, ' Skills', info.version ? ' · ' + info.version : ''),
-    hint(info.revision), info.description && h('p', null, info.description), info.entry && h('div', null, t('入口：', 'Entry: '), info.entry),
+    info.sourceCommit && hint('Git: ' + info.sourceCommit), hint(info.revision), info.description && h('p', null, info.description), info.entry && h('div', null, t('入口：', 'Entry: '), info.entry),
     info.stages?.length ? h('ol', null, info.stages.map(stage => h('li', { key: stage.id }, stage.name, ' → ', stage.skill))) : null,
     h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, info.skills.map(skill => h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', skill.description))))
 }
@@ -43,7 +43,38 @@ function sourceFields(source: Source, set: (value: Source) => void, t: Text) {
       if (mode === 'git') next.branch = ''; else delete next.branch
       set(next)
     }), source.branch !== undefined ? input(t('本地分支（不会拉取远端）', 'Local branch (no remote fetch)'), 'branch') : null,
-    input(t('子目录（可选）', 'Subdirectory (optional)'), 'subdir'))
+    input(t('子目录（可选）', 'Subdirectory (optional)'), 'subdir'),
+    h('label', { style: row }, h('input', { type: 'checkbox', checked: !!source.hideCompanions, onChange: (event: ChangeEvent<HTMLInputElement>) => {
+      const next = { ...source }
+      if (event.target.checked) next.hideCompanions = true; else delete next.hideCompanions
+      set(next)
+    } }), t('识别中文伴生文件', 'Hide Chinese companions')),
+    hint(t('不将有同目录原稿的 *.zh-CN.md 放入执行资源。不会限制宿主的文件访问。', 'Exclude paired *.zh-CN.md files from execution resources. Host file permissions are unchanged.')))
+}
+
+type Scope = 'library' | 'global' | 'workspace'
+type Destination = { scope: Scope; id?: string }
+// A prepared source or conflict resolution can only change its own slice of the opening revision.
+function scopedSettings(scope: Scope, saved: WorkflowSettings, draft: WorkflowSettings): WorkflowSettings {
+  const { library, binding } = saved
+  if (scope === 'workspace') return { library, binding: draft.binding }
+  if (scope === 'global') return { library: { ...library, fallback: draft.library.fallback }, binding }
+  return { library: { ...library, sources: draft.library.sources }, binding }
+}
+
+function disambiguate(rows: [string, string][]): Map<string, string> {
+  const counts = new Map<string, number>()
+  for (const [, label] of rows) counts.set(label, (counts.get(label) ?? 0) + 1)
+  const labels = new Map<string, string>(), seen = new Set<string>()
+  for (const [id, label] of rows) {
+    let text = label
+    if (counts.get(label)! > 1) {
+      text += ' · ' + (id.length > 12 ? id.slice(0, 4) + '…' + id.slice(-6) : id)
+      if (seen.has(text)) text = label + ' · ' + id
+    }
+    seen.add(text); labels.set(id, text)
+  }
+  return labels
 }
 
 export function WorkflowSettingsPanel({ workspaces, remote, locale }: PanelProps): ReactElement {
@@ -62,7 +93,8 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const [saved, setSaved] = useState<WorkflowView>()
   const [draft, setDraft] = useState<WorkflowSettings>()
   const [preview, setPreview] = useState<WorkflowView>()
-  const [globalPreview, setGlobalPreview] = useState(false)
+  const [scope, setScope] = useState<Scope>('workspace')
+  const [destination, setDestination] = useState<Destination>()
   const [choosing, setChoosing] = useState(false)
   const [session, setSession] = useState('')
   const [editing, setEditing] = useState<Source>()
@@ -77,14 +109,17 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const update = (value: WorkflowSettings) => { setDraft(value); setPreview(undefined); setChoosing(false); setError(''); setNotice(''); setRemove(undefined) }
   const edit = (source?: Source) => { setEditing(source); setSample(undefined); setError(''); setNotice(''); setRemove(undefined) }
   // Opening revisions belong to the saved draft. Neither preview nor a failed CAS advances them.
-  async function request(action: WorkflowRequest['action'], options: { source?: Source; global?: boolean; target?: string } = {}) {
+  async function request(action: WorkflowRequest['action'], options: { source?: Source; target?: string; next?: Destination } = {}) {
     const generation = ++serial.current
     const sessionId = options.target ?? target
-    const { source, global } = options
+    const { source } = options
     const input: WorkflowRequest = { workspaceId, action, ...(sessionId ? { sessionId } : {}) }
-    if (source) input.source = source
-    else if (action === 'preview' && draft) input.settings = global ? { library: draft.library, binding: null } : draft
-    else if (action === 'save' && draft && saved) { input.settings = draft; input.revision = saved.revision }
+    if (action === 'preview' || action === 'save') {
+      input.scope = scope
+      if (source) input.source = source
+      else if (draft && saved) input.settings = scopedSettings(scope, saved, draft)
+    }
+    if (action === 'save' && saved) input.revision = saved.revision
     if (action === 'switch' && saved) input.revision = saved.revision
     setPending(true); setError(''); setNotice(''); setRemove(undefined)
     if (action === 'preview') { if (source) setSample(undefined); else { setPreview(undefined); setChoosing(false) } }
@@ -97,10 +132,11 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
         if (source) {
           if (!view.preview) throw new Error(view.errors.join(' · ') || t('无法预览来源', 'Source preview unavailable'))
           setSample(view.preview)
-        } else { setPreview(view); setGlobalPreview(!!global) }
+        } else setPreview(view)
       } else {
         setSaved(view); update({ library: view.library, binding: view.binding }); setSession(sessionId)
-        if (action !== 'read' && !view.errors.length) setNotice(action === 'save' ? t('工作流设置已保存。', 'Workflow settings saved.') : action === 'switch' ? t('已更新会话绑定。', 'Session binding updated.') : t('已刷新。', 'Refreshed.'))
+        if (action === 'save' || (action !== 'read' && !view.errors.length)) setNotice(action === 'save' ? t('工作流设置已保存。', 'Workflow settings saved.') : action === 'switch' ? t('已更新会话绑定。', 'Session binding updated.') : t('已刷新。', 'Refreshed.'))
+        if (options.next) move(options.next)
       }
     } catch (reason) {
       if (generation === serial.current) setError((action === 'save' ? t('未确认保存，草稿已保留。', 'Save not confirmed. Draft retained. ') : '') + (reason instanceof Error ? reason.message : String(reason)))
@@ -110,7 +146,26 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const dirty = !!draft && !!saved && (saved.library !== draft.library || saved.binding !== draft.binding)
   const lock = dirty || !!editing || !!remove
   useEffect(() => { mark(dirty || !!editing); return () => mark(false) }, [dirty, editing, mark])
-  const heading = choose(t('目标工作区', 'Workspace'), workspaceId, workspaces.map(item => [item.workspaceId, item.label + ' · ' + item.workspaceId + (item.verified ? '' : t('（未核验）', ' (unverified)'))]), select, lock)
+  const scopes = { library: t('工作流库', 'Workflow library'), global: t('全局默认', 'Global default'), workspace: t('工作区配置', 'Workspace settings') }
+  const labels = disambiguate(workspaces.map(item => [item.workspaceId, item.label]))
+  const sessions = disambiguate((workspace.sessionIds ?? []).map(id => [id, workspace.sessionTitles && Object.hasOwn(workspace.sessionTitles, id) ? workspace.sessionTitles[id]?.trim() || id : id]))
+  const global = scope === 'global'
+  function move(next: Destination) {
+    setDestination(undefined); setScope(next.scope); setPreview(undefined); setChoosing(false)
+    if (next.id) select(next.id)
+  }
+  function navigate(next: Destination) {
+    if (lock) setDestination(next)
+    else { setError(''); setNotice(''); move(next) }
+  }
+  const heading = h('div', { style: stack },
+    h('div', { role: 'group', 'aria-label': t('配置范围', 'Configuration scope'), style: row },
+      h('strong', null, t('配置范围', 'Configuration scope')),
+      (['library', 'global', 'workspace'] as const).map(key => h('button', { key, type: 'button', 'aria-pressed': key === scope,
+        disabled: !saved || pending || !!destination, onClick: () => { if (scope !== key) navigate({ scope: key }) },
+        style: { ...control, cursor: 'pointer', ...(key === scope ? { fontWeight: 600, borderColor: 'var(--dsw-alias-state-business-primary)', boxShadow: 'inset 0 -2px var(--dsw-alias-state-business-primary)' } : {}) } }, scopes[key]))),
+    scope === 'workspace' && choose(t('目标工作区', 'Workspace'), workspaceId, workspaces.map(item => [item.workspaceId, labels.get(item.workspaceId)! + (item.verified ? '' : t('（未核验）', ' (unverified)'))]), id => navigate({ scope, id }), !!destination),
+    h('details', null, h('summary', { style: summary }, t('核验工作区：', 'Verification workspace: '), labels.get(workspaceId), workspace.verified ? t(' · 已核验', ' · Verified') : t(' · 未核验', ' · Unverified')), hint(workspaceId), target && hint(t('用于检查宿主同名项的会话：', 'Session for host name checks: ') + target)))
   const feedback = () => h('div', { role: 'status' }, pending ? h('progress', { 'aria-label': t('处理中', 'Working') }) : error ? problem(error) : notice)
   if (!draft || !saved) return h('div', { style: stack }, heading, feedback(), action(t('重新读取', 'Retry'), () => request('read'), pending))
   const { library, binding } = draft
@@ -141,29 +196,46 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
         h('input', { type: 'checkbox', checked: value.extras.includes(id), onChange: (event: ChangeEvent<HTMLInputElement>) => change({ ...value, winners: {},
           extras: event.target.checked ? [...value.extras, id] : value.extras.filter(item => item !== id) }) }), title))) : null)
   }
+  const visible = new Set(workspaces.filter(item => item.verified).map(item => item.workspaceId))
+  const inherited = (saved.inheritingWorkspaceIds ?? []).filter(id => visible.has(id))
+  const showNames = (ids: string[]) => ids.map(id => labels.get(id)).join(' · ') || '—'
+  const inheritedText = t('可核验的继承工作区', 'Verified inheriting workspaces') + (saved.inheritingWorkspaceIds ? ` (${inherited.length}): ${showNames(inherited)}` : t('：未知', ': unknown'))
+  const sessionNames = new Map<string, string>()
+  for (const item of workspaces) if (item.verified) for (const id of item.sessionIds ?? []) {
+    const title = item.sessionTitles && Object.hasOwn(item.sessionTitles, id) ? item.sessionTitles[id]?.trim() : ''
+    sessionNames.set(id, labels.get(item.workspaceId) + ' / ' + (title || id))
+  }
   const libraryRows = options.map(([id, title]) => {
     const item = library.sources.find(source => source.id === id)
     const info = saved.sources.find(source => source.id === id)
     const usage = saved.usage && Object.hasOwn(saved.usage, id) ? saved.usage[id] ?? [] : []
-    const referenced = [binding, library.fallback].some(value => value?.primary === id || value?.extras.includes(id)) || usage.some(key => key.startsWith('workspace:') && key !== 'workspace:' + workspaceId)
+    const direct = usage.filter(key => key.startsWith('workspace:')).map(key => key.slice(10))
+    const owners = usage.filter(key => key.startsWith('session:')).map(key => key.slice(8))
+    const viaDefault = library.fallback.primary === id || library.fallback.extras.includes(id)
+    const referenced = viaDefault || binding?.primary === id || binding?.extras.includes(id) || !!direct.length
+    const impact = h('div', { style: stack },
+      hint(viaDefault ? t('用于全局默认 · ', 'Global default · ') + inheritedText : t('未用于全局默认', 'Not in global default')),
+      hint(t('工作区直接引用：', 'Direct workspace references: ') + showNames(direct.filter(id => visible.has(id)))),
+      hint(t('已有会话引用：', 'Existing session references: ') + (owners.map(id => sessionNames.get(id)).filter(Boolean).join(' · ') || '—')),
+      (!saved.usage || direct.some(id => !visible.has(id)) || owners.some(id => !sessionNames.has(id))) && hint(t('部分关联无法核验，未显示标识。', 'Some bindings could not be verified. Identifiers are hidden.')))
     return h('div', { key: id, style: { ...stack, borderTop: border, paddingTop: 10 } }, h('div', { style: row }, h('strong', null, title),
-      item && action(t('预览 / 编辑', 'Preview / edit'), () => edit(item), !!editing),
-      item && action(t('移除', 'Remove'), () => setRemove(id), !!editing)),
+      item && action(t('预览 / 编辑', 'Preview / edit'), () => edit(item), !!editing || !!remove),
+      item && action(t('移除', 'Remove'), () => setRemove(id), !!editing || !!remove)),
       item && hint(t('本地 · ', 'Local · ') + location(item, t)),
       info && (!item || saved.library.sources.includes(item)) ? infoDetails(info, t) : hint(t('未载入此来源', 'Not loaded')),
-      remove === id ? h('div', { style: stack }, hint(t('已保存的关联：', 'Saved bindings: ') + (usage.join(' · ') || '—')),
+      impact,
+      remove === id ? h('div', { style: stack },
         problem(referenced ? t('请先更改引用它的默认或工作区绑定。', 'Change the default or workspace bindings that reference this source first.') : t('保存后将停用引用它的会话绑定，不删除用户目录。', 'Saving disables affected session bindings without deleting files.')),
         h('div', { style: row }, action(t('确认移除', 'Confirm removal'), () => changeSources(library.sources.filter(source => source.id !== id)), referenced || !saved.usage), action(t('取消', 'Cancel'), () => setRemove(undefined)))) : null)
   })
   const editor = editing ? h('div', { style: box },
     hint(t('仅限 Host 绝对路径。若其他加载器也在加载该路径，Skills 可能重复。', 'Use an absolute Host path. Other loaders may already expose the same Skills.')),
-    existing && problem(t('改动路径也会更新引用此来源的旧会话。', 'Changing this path also updates existing sessions using this source.')),
+    existing && problem(t('修改来源会影响上方列出的工作区和已绑定会话。', 'Changing this source affects workspaces and bound sessions listed above.')),
     sourceFields(editing, edit, t), sample && infoDetails(sample, t),
     h('div', { style: row }, action(t('预览来源', 'Preview source'), () => request('preview', { source: editing }), !editing.path.trim() || !editing.name.trim()),
       action(existing ? t('更新草稿', 'Update draft') : t('添加到草稿', 'Add to draft'), () => accept(editing), !sample), action(t('取消', 'Cancel'), () => edit())), feedback()) : null
   const shown = preview ?? saved
-  const fallback = !!preview && globalPreview || !binding
-  const resolving = fallback ? library.fallback : primary
+  const resolving = global ? library.fallback : primary
   const conflicts = Object.entries(shown.conflicts)
   const unresolved = conflicts.filter(([skill, ids]) => {
     const winner = resolving.winners[skill]
@@ -172,45 +244,75 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const resolve = (skill: string, winner: string) => {
     const winners = { ...resolving.winners }
     if (winner) Object.defineProperty(winners, skill, { value: winner, enumerable: true }); else delete winners[skill]
-    setBinding(fallback, { ...resolving, winners })
+    setBinding(global, { ...resolving, winners })
     // Keep every selector available, but hide stale validation and merged output until rechecked.
-    setPreview(shown); setGlobalPreview(fallback); setChoosing(true)
+    setPreview(shown); setChoosing(true)
   }
-  const effective = group(preview ? (globalPreview ? t('全局默认预览', 'Global default preview') : t('工作区预览', 'Workspace preview')) : t('已保存的工作区配置', 'Saved workspace configuration'),
+  const savedBinding = global ? saved.library.fallback : saved.effective
+  const resultTitle = preview ? (global ? t('全局默认预览', 'Global default preview') : t('工作区预览', 'Workspace preview')) : t('已保存的工作区配置', 'Saved workspace configuration')
+  const effective = group(resultTitle,
     hint(describe(shown.effective) + ' · ' + new Date(shown.refreshedAt).toLocaleString()),
     !choosing && shown.errors.length ? problem(t('校验未通过：', 'Validation failed: ') + shown.errors.join(' · ')) : null,
+    !choosing && !!shown.lastGood?.length && h('div', { style: box }, h('strong', null, t('仍在使用上次有效快照', 'Still using last valid snapshot')),
+      shown.lastGood.map(info => h('div', { key: info.id }, hint(info.name + ' · ' + info.revision), infoDetails(info, t)))),
     shown.sources.map(info => h('div', { key: info.id }, infoDetails(info, t))),
     !choosing && h('details', null, h('summary', { style: summary }, t('合并清单', 'Merged list'), ' · ', shown.skills.length, ' Skills'),
       h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, shown.skills.map(skill => h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', name(skill.source), ' — ', skill.description)))),
+    !global && !binding && (conflicts.length || Object.keys(resolving.winners).length) ? hint(t('继承的冲突选择仅可在全局默认中调整，或先改为独立配置。', 'Resolve inherited conflicts in Global default or customize this workspace first.')) :
     dirty && !preview ? hint(t('草稿已更改，重新预览以查看冲突。', 'Draft changed. Preview again to check conflicts.')) : h('div', { style: stack },
-      conflicts.length > 0 && hint(fallback ? t('选择保留的来源。正在修改全局默认。', 'Choose which source to keep. Changes affect the global default.') : t('选择保留的来源。', 'Choose which source to keep.')),
+      conflicts.length > 0 && hint(global ? t('选择保留的来源。正在修改全局默认。', 'Choose which source to keep. Changes affect the global default.') : t('选择保留的来源。', 'Choose which source to keep.')),
       conflicts.length > 0 && hint(t('待解决：', 'Unresolved: ') + unresolved + ' / ' + conflicts.length),
       conflicts.map(([skill, ids]) => h('div', { key: skill }, ids.includes('@host') && hint(t('宿主优先，需排除插件项：', 'Host owns this name. Exclude: ') + ids.filter(id => id !== '@host').map(name).join(', ')), choose(skill, resolving.winners[skill] ?? '', [
         ['', t('选择来源', 'Choose source')], ...(ids.includes('@host') ? [] : ids).map((id): [string, string] => [id, name(id)]), ['@host', t('排除此 Skill', 'Exclude this Skill')],
       ], id => resolve(skill, id)))),
-      choosing && action(t('重新校验组合', 'Recheck selection'), () => request('preview', { global: fallback }), !!editing),
+      choosing && action(t('重新校验组合', 'Recheck selection'), () => request('preview'), !!editing),
       Object.entries(resolving.winners).filter(([skill]) => !Object.hasOwn(shown.conflicts, skill)).map(([skill, winner]) => h('div', { key: skill, style: row }, skill, ' → ', winner === '@host' ? t('排除此 Skill', 'Exclude this Skill') : name(winner), action(t('重置选择', 'Reset choice'), () => resolve(skill, ''))))))
-  const savedSession = target ? saved.session : undefined
-  return h('fieldset', { disabled: pending, style: { ...stack, padding: '12px 0', border: 0, margin: 0 } },
-    heading, hint(t('工作流独立保存；新会话使用新绑定。切换工作区或会话前请先保存或放弃草稿。', 'Workflows save separately. New sessions use the new binding. Save or discard drafts before switching workspace or session.')),
-    hint(t('仅绑定可信目录。工作流可能向模型提供指令及文件；只有宿主可访问所选会话的代理时，才能检查宿主同名项。', 'Bind only trusted directories. Workflows may supply instructions and files to the model. Host name conflicts can only be checked when the selected session’s agent is available.')),
-    h('details', { style: box }, h('summary', { style: summary }, t('全局工作流库', 'Global library'), ' · ', options.length),
-      hint(t('登记不等于启用。全局默认影响继承它的工作区。', 'Registration does not enable a source. Defaults affect inheriting workspaces.')),
-      ...libraryRows, editor ?? action(t('添加本地来源', 'Add local source'), () => edit({ id: 'source-' + Date.now(), name: '', path: '' })),
-      bindingFields(true, library.fallback), action(t('预览全局默认', 'Preview global default'), () => request('preview', { global: true }), !!editing)),
-    group(t('工作区绑定', 'Workspace binding'), choose(t('绑定方式', 'Binding mode'), binding ? 'override' : 'inherit', [['inherit', t('继承全局', 'Inherit global default')], ['override', t('本工作区自定义', 'Customize workspace')]], mode => update({ library, binding: mode === 'inherit' ? null : library.fallback })),
+  const canSave = dirty && !editing && !remove && !choosing && !preview?.errors.length && !(preview && unresolved)
+  const saveLabel = global ? t('保存全局默认', 'Save global default') : scope === 'library' ? t('保存工作流库', 'Save library') : t('保存工作区配置', 'Save workspace settings')
+  const workspaceSection = group(t('工作区绑定', 'Workspace binding'),
+    choose(t('绑定方式', 'Binding mode'), binding ? 'override' : 'inherit', [['inherit', t('继承全局', 'Inherit global default')], ['override', t('本工作区自定义', 'Customize workspace')]], mode => update({ library, binding: mode === 'inherit' ? null : library.fallback })),
+    h('div', { style: row }, action(t('查看全局默认', 'View global default'), () => navigate({ scope: 'global' })),
+      binding ? action(t('恢复继承', 'Restore inheritance'), () => update({ library, binding: null })) : action(t('改为独立配置', 'Customize workspace'), () => update({ library, binding: library.fallback }))),
       binding ? bindingFields(false, binding) : hint(describe(primary)),
       hint(t('关闭工作流同时移除附加包，不关闭协作。启用仍受插件总开关控制。', 'Off clears extra packs without disabling collaboration. The plugin master switch still applies.')),
-      h('div', { style: row }, action(t('预览组合', 'Preview selection'), () => request('preview'), !!editing), action(t('手动刷新', 'Refresh sources'), () => request('refresh'), lock))),
-    effective,
-    h('div', { style: row }, action(t('保存工作流设置', 'Save workflows'), () => request('save'), !dirty || !!editing || !!remove || choosing || !!preview?.errors.length, true),
-      action(dirty ? t('放弃草稿并重读', 'Discard and reload') : t('重新读取', 'Reload'), () => request('read'), !!editing),
-      hint(t('修订 ', 'Revision ') + saved.revision + (dirty ? t(' · 未保存', ' · Unsaved') : ''))),
-    !editing && feedback(),
-    group(t('会话绑定', 'Session binding'), choose(t('目标会话', 'Target session'), target, [['', t('选择会话', 'Choose session')], ...(workspace.sessionIds ?? []).map((id): [string, string] => [id, id])], id => request('read', { target: id }), lock || !workspace.sessionIds?.length),
+      h('div', { style: row }, action(t('预览组合', 'Preview selection'), () => request('preview'), !!editing), action(t('手动刷新', 'Refresh sources'), () => request('refresh'), lock)))
+  const librarySection = group(t('全局工作流库', 'Global library') + ' · ' + options.length,
+    hint(t('登记不等于启用。请先保存来源，再到全局默认或工作区配置选择。仅展示可核验的关联。', 'Registration does not enable a source. Save it first, then choose it in Global default or Workspace settings. Only verified references are shown.')),
+    ...libraryRows, editor ?? action(t('添加本地来源', 'Add local source'), () => edit({ id: 'source-' + Date.now(), name: '', path: '' }), !!remove))
+  const globalSection = group(t('全局默认组合', 'Global selection'), hint(inheritedText),
+    hint(t('保存后，继承全局的工作区将对新会话使用此组合；已有绑定不自动切换。', 'Inheriting workspaces use this selection for new sessions. Existing bindings stay unchanged.')),
+    bindingFields(true, library.fallback), h('div', { style: row }, action(t('预览全局默认', 'Preview global default'), () => request('preview'))))
+  const savedSession = target ? saved.session : undefined
+  const sessionBlock = h('details', { style: box },
+    h('summary', { style: summary }, t('已有会话的工作流', 'Existing session workflows'), target && ' · ' + sessions.get(target)),
+    hint(t('已有会话保留原绑定，可在下方切换到工作区已保存的配置。', 'Existing sessions keep their binding. You can switch to the saved workspace settings below.')),
+    choose(t('目标会话', 'Target session'), target, [['', t('选择会话', 'Choose session')], ...sessions], id => request('read', { target: id }), lock || !sessions.size),
       workspace.sessionIds === null ? hint(t('会话列表不完整，请重新打开设置。', 'Session list unavailable. Reopen settings to retry.')) : !workspace.sessionIds.length && hint(t('该工作区暂无会话。', 'No sessions in this workspace.')),
+    target && hint(target), target && hint(t('工作区已保存：', 'Saved workspace: ') + describe(saved.effective)),
       target && (savedSession ? hint(describe(savedSession) + (JSON.stringify(savedSession) === JSON.stringify(saved.effective) ? t(' · 与工作区一致', ' · Matches workspace') : t(' · 与工作区不同', ' · Differs from workspace'))) : hint(t('尚无会话绑定', 'No session binding yet'))),
       hint(t('仅空闲时可切换，会影响所属主会话及共享绑定的子代理。斜杠菜单可能需要刷新页面。', 'Switch only when idle. This affects the owning session and agents sharing its binding. Reload the page if the slash menu is stale.')),
-      target && action(t('退出会话查看（保留草稿）', 'Exit session view (keep draft)'), () => { setSession(''); setPreview(undefined); setChoosing(false); setError(''); setNotice('') }),
-      target && action(t('切换到工作区配置', 'Adopt workspace settings'), () => request('switch'), lock)))
+    target && saved.canSwitch === false && hint(t('暂时不可切换，请在空闲后重新读取。', 'Cannot switch yet. Reload when idle.')),
+    target && action(t('切换到工作区配置', 'Adopt workspace settings'), () => request('switch'), lock || saved.canSwitch !== true))
+  const scopeHint = global ? '' : saved.binding ? t('本工作区自定义 · ', 'Workspace override · ') : t('继承全局 · ', 'Inherited · ')
+  const next = destination
+  return h('fieldset', { disabled: pending, style: { ...stack, padding: '12px 0', border: 0, margin: 0 } },
+    heading,
+    next && group(t('有未保存的更改', 'Unsaved changes'),
+      hint(t('即将前往：', 'Switching to: ') + (next.id ? labels.get(next.id) : scopes[next.scope])),
+      scope === 'library' && hint(t('请先保存工作流库，再在组合中选择新来源。若仍在编辑，请取消切换后先预览并加入草稿。', 'Save the library before using a new source. If still editing, cancel navigation and preview the source before adding it to the draft.')),
+      h('div', { style: row },
+        action(t('保存并继续', 'Save and continue'), () => { setDestination(undefined); void request('save', { next }) }, !canSave, true),
+        action(t('放弃并继续', 'Discard and continue'), () => { edit(); update({ library: saved.library, binding: saved.binding }); move(next) }),
+        action(t('取消', 'Cancel'), () => setDestination(undefined)))),
+    h('fieldset', { disabled: !!next, style: { ...stack, border: 0, padding: 0, margin: 0 } },
+    hint(t('仅绑定可信目录。工作流可能向模型提供指令及文件；只有宿主可访问所选会话的代理时，才能检查宿主同名项。', 'Bind only trusted directories. Workflows may supply instructions and files to the model. Host name conflicts can only be checked when the selected session’s agent is available.')),
+      scope !== 'library' && hint(t('已保存：', 'Saved: ') + scopeHint + describe(savedBinding)),
+      dirty && scope !== 'library' && hint(t('未保存的草稿：', 'Unsaved draft: ') + describe(resolving)),
+      scope === 'library' ? librarySection : global ? globalSection : workspaceSection,
+      (scope === 'workspace' || (global && !!preview)) && effective,
+      h('div', { style: row }, action(saveLabel, () => request('save'), !canSave, true),
+        action(dirty ? t('放弃草稿并重读', 'Discard and reload') : t('重新读取', 'Reload'), () => request('read'), !!editing || !!remove),
+        hint(t('修订 ', 'Revision ') + saved.revision + (dirty ? t(' · 未保存', ' · Unsaved') : ''))),
+      !editing && feedback(),
+      scope === 'workspace' && sessionBlock))
 }

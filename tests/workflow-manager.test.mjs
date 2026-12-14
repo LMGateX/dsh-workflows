@@ -90,6 +90,7 @@ test('running parent and child stay on one revision; malformed changes retain th
   await writeFile(file,'')
   const view = await request(a,'refresh')
   assert.match(view.errors.join(' '),/Last valid snapshot/)
+  assert.equal(view.lastGood[0].id, 'a')
   assert.equal(await get(a),'new plan')
   await writeFile(file,'recovered')
   await request(a,'refresh')
@@ -137,4 +138,42 @@ test('only the primary B contributes entry and stage hints; plain A remains acce
   assert.match((await ctx.skills.get('draft-notice',{scope:a})).description,/Entry/)
   await select(a,bind('b',['a'])); await request(a,'switch')
   assert.doesNotMatch((await ctx.skills.get('draft-notice',{scope:a})).description,/Entry/)
+})
+
+test('scoped saves reject sibling changes; global preview bypasses overrides without replacing them', async t => {
+  const { a, b, request, select, library, get, host, scopes } = await fixture(t)
+  await select(a, bind('a'))
+  await host.save('off', { library, binding: bind(null) }, 1)
+  assert.equal(await get(a), 'Plan a')
+  assert.equal(await get(b), undefined)
+  const settings = { library: { ...library, fallback: bind('c') }, binding: bind('a') }
+  for (const scope of ['library', 'workspace']) {
+    await assert.rejects(request(a,'save',{scope,settings,revision:2}), /outside the selected workflow scope/)
+  }
+  const global = { scope: 'global', revision: 2, settings }
+  assert.equal((await request(a, 'preview', global)).effective.primary, 'c')
+  const view = await request(a, 'save', global)
+  assert.equal(view.effective.primary, 'a')
+  assert.equal(view.canSwitch, true)
+  assert.equal((await host.read('off')).binding.primary, null)
+  assert.equal((await host.read('b')).library.fallback.primary, 'c')
+  assert.equal(await get(b), undefined)
+  await request(b, 'switch')
+  assert.equal(await get(b), 'Plan c')
+  scopes.get(b).running = true
+  assert.equal((await request(b,'read')).canSwitch, false)
+  await assert.rejects(request(a,'save',global), /reload before saving/)
+})
+
+test('workflow navigation counts verified inheritance and masks unavailable references', async () => {
+  let state
+  const visible = new Map([['A', new Set(['visible'])], ['B', new Set()]])
+  const host = createWorkflowHost(async () => ({ read: async () => state, compareAndSwap: async (_, next) => { state = next; return true } }),
+    async () => undefined, new AbortController().signal, undefined, async () => visible)
+  const { library } = await host.read('A')
+  for (const [revision, id] of ['A','private'].entries()) await host.save(id, { library, binding: bind('matt') }, revision)
+  for (const id of ['visible','inactive']) await host.bind(id, bind('matt'), 'A')
+  const impact = await host.impact()
+  assert.deepEqual(impact.inheritingWorkspaceIds, ['B'])
+  assert.deepEqual(impact.usage.matt.sort(), ['default', 'session:?', 'session:visible', 'workspace:?', 'workspace:A'])
 })

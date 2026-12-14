@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
@@ -184,9 +185,21 @@ export class WorkflowManager {
     const { action } = request
     let stored = await host.read(workspaceId)
     const settings = (action === 'save' || action === 'preview') && request.settings ? request.settings : stored
-    const effective = settings.binding ?? settings.library.fallback
+    if (action === 'save' && request.scope) {
+      if (request.revision !== stored.revision) throw new Error('Workflow settings changed; reload before saving')
+      // Never let a stale editor submit sibling drafts. Legacy unscoped clients
+      // retain their atomic combined save and the same CAS revision check.
+      if ((request.scope !== 'library' && !isDeepStrictEqual(settings.library.sources, stored.library.sources)) ||
+          (request.scope !== 'global' && !isDeepStrictEqual(settings.library.fallback, stored.library.fallback)) ||
+          (request.scope !== 'workspace' && !isDeepStrictEqual(settings.binding, stored.binding))) {
+        throw new Error('Changes outside the selected workflow scope; save each scope separately')
+      }
+    }
+    const global = request.scope === 'global' && (action === 'preview' || action === 'save')
+    const effective = global ? settings.library.fallback : settings.binding ?? settings.library.fallback
     const result = await this.resolve(settings, effective, root, false, action === 'refresh')
     const { skills, sources, conflicts, errors } = result
+    const failedLoad = errors.length > 0
     let preview: Info | undefined
     if (action === 'preview' && request.source) {
       try { preview = describe(await this.cache.read(request.source, root, false, true)) }
@@ -205,7 +218,13 @@ export class WorkflowManager {
       if (settings.library.sources.some(source => !isAbsolute(source.path)) || settings.library.fallback.local) {
         throw new Error('Global sources require absolute paths. Use a workspace binding for relative paths.')
       }
-      if (settings.binding && JSON.stringify(stored.library) !== JSON.stringify(settings.library)) {
+      if (request.scope === 'library') {
+        const original = new Map(stored.library.sources.map(source => [source.id, source]))
+        for (const source of settings.library.sources) {
+          if (!isDeepStrictEqual(original.get(source.id), source)) await this.cache.read(source, root, false, true)
+        }
+      }
+      if (!global && settings.binding && !isDeepStrictEqual(stored.library, settings.library)) {
         errors.push(...(await this.resolve(settings, settings.library.fallback, root, false)).errors)
       }
       if (errors.length) throw new Error(errors.join('; '))
@@ -223,14 +242,20 @@ export class WorkflowManager {
       this.generation++
       this.changed()
     }
+    if (global && action === 'save' && stored.binding) {
+      return this.request(host, scope, { workspaceId, action: 'read' }, signal)
+    }
     const session = sessionId && await host.session(sessionId, workspaceId)
+    let lastGood: Info[] | undefined
     if (errors.length && !preview && action !== 'preview') {
       const key = JSON.stringify([workspaceId, root, effective, selection(settings, effective)])
       const last = this.previous.get(key)
+      if (failedLoad && last) lastGood = last.sources
       if (last) errors.push(`Last valid snapshot: ${last.sources.map(row => row.revision).join(', ')}`)
     }
     return { ...stored, library: settings.library, binding: settings.binding, effective, sources, skills, errors, conflicts, refreshedAt: Date.now(),
-      ...(host.usage ? { usage: await host.usage() } : {}),
+      ...await host.impact(), ...(lastGood ? { lastGood } : {}),
+      ...(sessionId ? { canSwitch: !scope.running } : {}),
       ...(session ? { session } : {}), ...(preview ? { preview } : {}) }
   }
 }

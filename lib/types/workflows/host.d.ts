@@ -14,6 +14,7 @@ export interface WorkflowHost {
     read(workspaceId: string): Promise<Stored>;
     save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>;
     usage(): Promise<Record<string, string[]>>;
+    impact(): Promise<Pick<WorkflowView, 'usage' | 'inheritingWorkspaceIds'>>;
     session(sessionId: string, workspaceId: string): Promise<Binding | undefined>;
     bind(sessionId: string, binding: Binding, workspaceId: string): Promise<void>;
 }
@@ -29,5 +30,5 @@ interface WorkflowDocument {
     }>;
 }
 export declare const parseWorkflowDocument: (value: unknown) => WorkflowDocument;
-export declare function createWorkflowHost(open: () => Promise<VersionedStorage<WorkflowDocument>>, scope: WorkflowHost['scope'], signal: AbortSignal, beforeWrite?: () => Promise<void>): WorkflowHost;
+export declare function createWorkflowHost(open: () => Promise<VersionedStorage<WorkflowDocument>>, scope: WorkflowHost['scope'], signal: AbortSignal, beforeWrite?: () => Promise<void>, visibility?: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>): WorkflowHost;
 export {};

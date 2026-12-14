@@ -15,6 +15,7 @@ import {
   PACKAGE_FILES_ALLOWLIST,
   FIXED_PACKED_FILES,
   EXPECTED_PACKED_FILES,
+  checkAuthorLinks,
   expectedTarMembers,
   expectedPackedFileBytes,
   matchesPackedFileBytes,
@@ -51,9 +52,9 @@ function validMembers() {
   ]
 }
 
-test('0.1.0 package policy admits exactly two metadata locale files and exports', () => {
-  const candidate = { ...packageJson, version: '0.1.0' }
-  assert.equal(validatePackagePolicy(candidate).version, '0.1.0')
+test('0.2.0 package policy admits exactly two metadata locale files and exports', () => {
+  const candidate = { ...packageJson, version: '0.2.0' }
+  assert.equal(validatePackagePolicy(candidate).version, '0.2.0')
   assert.deepEqual(PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('locale/')), ['locale/en.json', 'locale/zh.json'])
 })
 
@@ -61,7 +62,7 @@ test('package policy accepts the current private source-only manifest', () => {
   const result = validatePackagePolicy(packageJson)
   assert.deepEqual(result, {
     name: '@lmgatex/dsh-workflows',
-    version: '0.1.0',
+    version: '0.2.0',
     private: true,
     files: PACKAGE_FILES_ALLOWLIST.length,
     peerDependencies: Object.keys(EXPECTED_PEERS).sort(),
@@ -115,18 +116,58 @@ test('locale metadata verification rejects unknown structure and changed public 
   ]) assert.throws(() => validatePackageLocale('locale/en.json', candidate), /locale|metadata/i)
 })
 
-test('exact package inventory contains 118 fixed files, 85 vendor files and 94 JS/DTS outputs', async () => {
-  assert.equal(FIXED_PACKED_FILES.length, 118)
-  assert.equal(EXPECTED_PACKED_FILES, 203)
+test('exact package inventory contains 161 fixed files, 85 vendor files and 94 JS/DTS outputs', async () => {
+  assert.equal(FIXED_PACKED_FILES.length, 161)
+  assert.equal(EXPECTED_PACKED_FILES, 246)
   assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 94)
   const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
   assert.equal(inventory.fileCount, 85)
   const members = await expectedTarMembers(root, inventory)
-  assert.equal(members.size, 203)
+  assert.equal(members.size, 246)
   for (const path of ['locale/en.json', 'locale/zh.json', 'assets/icon.svg', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg']) {
     assert.equal(members.get('package/' + path)?.type, 'file')
   }
   for (const retired of ['compatibility/initial-cwd.recipe.json', 'locale/worktree-bridge/en.json', 'bin']) assert.equal(members.get('package/' + retired), undefined)
+})
+
+test('authoring package includes all four collections and only their reviewed text files', () => {
+  const guides = ['docs/workflow-guide.md', 'docs/workflow-author-guide.md', 'docs/bilingual-authoring.md']
+  for (const inventory of [packageJson.files, PACKAGE_FILES_ALLOWLIST, FIXED_PACKED_FILES]) {
+    for (const guide of guides) assert(inventory.includes(guide), guide)
+    const examples = inventory.filter(path => path.startsWith('examples/'))
+    assert.equal(examples.length, 40)
+    assert(examples.every(path => /\.(md|yaml)$/.test(path)))
+    for (const [name, count] of Object.entries({ 'notes-a': 1, 'notice-b': 2, 'workflow-authoring': 1, 'engineering-workflow': 10 })) {
+      const skills = examples.filter(path => path.startsWith('examples/' + name + '/') && path.endsWith('/SKILL.md'))
+      assert.equal(skills.length, count, name)
+    }
+  }
+  for (const path of ['examples/', 'examples/notes-a/extra.md', 'examples/notice-b/tool.js']) {
+    assert.throws(() => validatePackagePolicy({ ...packageJson, files: [...packageJson.files, path] }), /allowlist/)
+  }
+})
+
+test('package source rejects unexpected example files, directories and symlinks before packing', async t => {
+  const temporary = await mkdtemp(join(tmpdir(), 'dsh-example-policy-'))
+  t.after(() => rm(temporary, { recursive: true, force: true }))
+  for (const leaf of ['draft.md', 'hook.js', 'extra-dir', 'SKILL.md']) {
+    const source = join(temporary, leaf)
+    const dir = join(source, 'examples/notes-a/brief-note')
+    await mkdir(dir, { recursive: true })
+    if (leaf === 'extra-dir') await mkdir(join(dir, leaf))
+    else if (leaf === 'SKILL.md') await symlink('missing', join(dir, leaf))
+    else await writeFile(join(dir, leaf), 'unreviewed')
+    await assert.rejects(expectedTarMembers(source, { entries: [] }), /unexpected example (file|directory)/)
+  }
+})
+
+test('authoring links resolve inside the archive, not merely in the checkout', () => {
+  const guide = 'docs/workflow-author-guide.md'
+  checkAuthorLinks(guide, '[Skill](../examples/workflow-authoring/README.md#example) [sample](../examples/notice-b/) `[label](template.md)`')
+  checkAuthorLinks(guide, '```md\n[label](template.md)\n```\n[online](https://example.org/)')
+  for (const href of ['workflow-next.md', '../src/index.ts', '../../README.md', '/README.md']) {
+    assert.throws(() => checkAuthorLinks(guide, '[missing](' + href + ')'), /absent from the release package/)
+  }
 })
 
 test('packaged notification audio and CC0 provenance are exact non-exported members', async () => {

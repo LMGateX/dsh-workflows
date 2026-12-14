@@ -11,6 +11,53 @@ import { parseStrictJsonBytes, verifyCommittedArtifacts } from './lib/source-ing
 
 export const repositoryRoot = fileURLToPath(new URL('../', import.meta.url))
 
+// Fixed entries only: never pack unreviewed drafts or other files from an example directory.
+const AUTHOR_FILES = Object.freeze([
+  'docs/workflow-author-guide.md',
+  'docs/bilingual-authoring.md',
+  'docs/workflow-guide.md',
+  'examples/engineering-workflow/README.md',
+  'examples/engineering-workflow/skills/bug-diagnosis/SKILL.md',
+  'examples/engineering-workflow/skills/bug-diagnosis/SKILL.zh-CN.md',
+  'examples/engineering-workflow/skills/code-review-project/SKILL.md',
+  'examples/engineering-workflow/skills/code-review-project/SKILL.zh-CN.md',
+  'examples/engineering-workflow/skills/documentation/SKILL.md',
+  'examples/engineering-workflow/skills/documentation/SKILL.zh-CN.md',
+  'examples/engineering-workflow/skills/engineering-guide/SKILL.md',
+  'examples/engineering-workflow/skills/engineering-guide/SKILL.zh-CN.md',
+  'examples/engineering-workflow/skills/implementation/SKILL.md',
+  'examples/engineering-workflow/skills/implementation/SKILL.zh-CN.md',
+  'examples/engineering-workflow/skills/release-check/SKILL.md',
+  'examples/engineering-workflow/skills/release-check/SKILL.zh-CN.md',
+  'examples/engineering-workflow/skills/requirement-analysis/SKILL.md',
+  'examples/engineering-workflow/skills/requirement-analysis/SKILL.zh-CN.md',
+  'examples/engineering-workflow/skills/requirement-analysis/acceptance.md',
+  'examples/engineering-workflow/skills/requirement-analysis/acceptance.zh-CN.md',
+  'examples/engineering-workflow/skills/task-planning/SKILL.md',
+  'examples/engineering-workflow/skills/task-planning/SKILL.zh-CN.md',
+  'examples/engineering-workflow/skills/task-planning/plan.md',
+  'examples/engineering-workflow/skills/task-planning/plan.zh-CN.md',
+  'examples/engineering-workflow/skills/technical-design/SKILL.md',
+  'examples/engineering-workflow/skills/technical-design/SKILL.zh-CN.md',
+  'examples/engineering-workflow/skills/verification/SKILL.md',
+  'examples/engineering-workflow/skills/verification/SKILL.zh-CN.md',
+  'examples/engineering-workflow/skills/verification/evidence.md',
+  'examples/engineering-workflow/skills/verification/evidence.zh-CN.md',
+  'examples/engineering-workflow/workflow.yaml',
+  'examples/notes-a/brief-note/SKILL.md',
+  'examples/notice-b/playbooks/check-notice/SKILL.md',
+  'examples/notice-b/playbooks/draft-notice/SKILL.md',
+  'examples/notice-b/playbooks/draft-notice/format.md',
+  'examples/notice-b/workflow.yaml',
+  'examples/workflow-authoring/README.md',
+  'examples/workflow-authoring/workflow-authoring/SKILL.md',
+  'examples/workflow-authoring/workflow-authoring/SKILL.zh-CN.md',
+  'examples/workflow-authoring/workflow-authoring/references/collaboration-tools.md',
+  'examples/workflow-authoring/workflow-authoring/references/collaboration-tools.zh-CN.md',
+  'examples/workflow-authoring/workflow-authoring/references/terminology.md',
+  'examples/workflow-authoring/workflow-authoring/references/terminology.zh-CN.md',
+])
+
 export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'lib/index.js',
   'lib/catalog.js',
@@ -110,6 +157,7 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'docs/DETAIL.md',
   'docs/DETAIL.zh.md',
   'docs/preview.svg',
+  ...AUTHOR_FILES,
   'assets/notification-sounds/CC0-1.0.txt',
   'assets/notification-sounds/SOURCE.json',
   'assets/notification-sounds/bubble.mp3',
@@ -218,6 +266,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'docs/DETAIL.md',
   'docs/DETAIL.zh.md',
   'docs/preview.svg',
+  ...AUTHOR_FILES,
   'assets/notification-sounds/CC0-1.0.txt',
   'assets/notification-sounds/SOURCE.json',
   'assets/notification-sounds/bubble.mp3',
@@ -226,7 +275,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'assets/notification-sounds/toast.mp3',
 ])
 
-const EXPECTED_VERSION = '0.1.0'
+const EXPECTED_VERSION = '0.2.0'
 // Only the exact target has passed the alpha release gate. Keep prerelease matching narrow.
 export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: '0.3.0-rc.1' })
 
@@ -287,7 +336,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 118
+const EXPECTED_FIXED_PACKED_FILES = 161
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024
@@ -365,7 +414,7 @@ async function requirePackageLocales(root) {
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === 104, 'internal package allowlist count must remain exactly 104')
+  assert(PACKAGE_FILES_ALLOWLIST.length === 147, 'internal package allowlist count must remain exactly 147')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
   const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))
@@ -655,12 +704,39 @@ function inventoryMode(mode) {
   throw new Error('unsupported inventory mode ' + JSON.stringify(mode))
 }
 
+// Author guides and examples use inline links. Code samples are not navigation targets.
+export function checkAuthorLinks(path, markdown) {
+  const prose = markdown.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, '').replace(/`[^`\n]*`/g, '')
+  for (const [, href] of prose.matchAll(/\]\(([^)\s]+)\)/g)) {
+    if (/^(?:https?:|mailto:|#)/i.test(href)) continue
+    const relativePath = decodeURIComponent(href.split(/[?#]/)[0])
+    const target = posix.join(posix.dirname(path), relativePath)
+    const packed = FIXED_PACKED_FILES.includes(target) || FIXED_PACKED_FILES.some(file => file.startsWith(target.replace(/\/?$/, '/')))
+    assert(!posix.isAbsolute(relativePath) && packed, path + ': local link is absent from the release package: ' + href)
+  }
+}
+
+async function checkExampleTree(root) {
+  assert((await lstat(join(root, 'examples'))).isDirectory(), 'examples must be a real directory')
+  for (const entry of await readdir(join(root, 'examples'), { recursive: true, withFileTypes: true })) {
+    const path = relative(root, join(entry.parentPath, entry.name)).split('\\').join('/')
+    if (entry.isDirectory()) {
+      assert(AUTHOR_FILES.some(file => file.startsWith(path + '/')), 'unexpected example directory: ' + path)
+    } else {
+      assert(entry.isFile() && /\.(md|yaml)$/.test(path) && AUTHOR_FILES.includes(path), 'unexpected example file: ' + path)
+    }
+  }
+}
+
 export async function expectedTarMembers(root, inventory) {
+  await checkExampleTree(root)
   const expected = new Map()
   for (const path of FIXED_PACKED_FILES) {
     const absolute = join(root, ...path.split('/'))
-    const [info, sourceBytes] = await Promise.all([lstat(absolute), readFile(absolute)])
+    const info = await lstat(absolute)
     assert(info.isFile() && !info.isSymbolicLink(), 'fixed package path must be a regular file: ' + path)
+    const sourceBytes = await readFile(absolute)
+    if (AUTHOR_FILES.includes(path) && path.endsWith('.md')) checkAuthorLinks(path, sourceBytes.toString('utf8'))
     expected.set('package/' + path, {
       type: 'file', mode: canonicalFileMode(info.mode), size: expectedPackedFileBytes(path, sourceBytes).length,
       ...(path === 'package.json' ? { sourceSize: sourceBytes.length } : {}),

@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { loadSource } from '../lib/workflows/loader.js'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const source = { id: 'example', name: 'Engineering', path: 'examples/engineering-workflow' }
+const names = [
+  'engineering-guide', 'requirement-analysis', 'technical-design', 'task-planning', 'implementation',
+  'bug-diagnosis', 'verification', 'code-review-project', 'documentation', 'release-check',
+]
+const templates = new Map([
+  ['requirement-analysis', 'acceptance.md'], ['task-planning', 'plan.md'], ['verification', 'evidence.md'],
+])
+
+test('engineering example: both modes load ten Skills and isolation retains only execution resources', async t => {
+  const cache = await mkdtemp(join(tmpdir(), 'dsh-engineering-example-'))
+  t.after(() => rm(cache, { recursive: true, force: true }))
+  const original = await loadSource(source, root, cache)
+  const isolated = await loadSource({ ...source, hideCompanions: true }, root, cache)
+  for (const loaded of [original, isolated]) {
+    assert.equal(loaded.entry, names[0])
+    assert.deepEqual(loaded.skills.map(s => s.name).sort(), [...names].sort())
+    assert.deepEqual(loaded.stages.map(s => s.skill).sort(), names.slice(1).sort())
+  }
+
+  for (const skill of isolated.skills) {
+    const before = original.skills.find(s => s.name === skill.name)
+    assert.equal(skill.content, before.content)
+    assert.equal(skill.description, before.description)
+    const template = templates.get(skill.name)
+    const files = ['SKILL.md']
+    if (template) {
+      assert.ok(skill.content.includes(`](${template})`), skill.name)
+      files.push(template)
+    }
+    assert.deepEqual((await readdir(skill.resourcePath)).sort(), files.sort())
+    for (const file of files) {
+      const companion = file.replace(/\.md$/, '.zh-CN.md')
+      const english = await readFile(join(skill.resourcePath, file), 'utf8')
+      const chinese = await readFile(join(before.resourcePath, companion), 'utf8')
+      assert.equal(english, await readFile(join(before.resourcePath, file), 'utf8'))
+      assert.match(chinese, /\p{Script=Han}/u)
+      assert.deepEqual(chinese.match(/`[^`]+`/g), english.match(/`[^`]+`/g), `${skill.name}/${file}`)
+    }
+  }
+})
+
+test('optional authoring pack exposes only the English entry and its two references when paired drafts are hidden', async t => {
+  const cache = await mkdtemp(join(tmpdir(), 'workflow-authoring-'))
+  t.after(() => rm(cache, { recursive: true, force: true }))
+  const loaded = await loadSource({ ...source, path: 'examples/workflow-authoring', hideCompanions: true }, root, cache)
+  assert.deepEqual(loaded.skills.map(row => row.name), ['workflow-authoring'])
+  const [skill] = loaded.skills
+  assert.deepEqual(skill.content.match(/workflows_[a-z]+/g), ['workflows_record', 'workflows_decision', 'workflows_assign', 'workflows_worktree', 'workflows_history'])
+  assert.deepEqual((await readdir(skill.resourcePath)).sort(), ['SKILL.md', 'references'])
+  assert.deepEqual((await readdir(join(skill.resourcePath, 'references'))).sort(), ['collaboration-tools.md', 'terminology.md'])
+})

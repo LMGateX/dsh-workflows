@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { SourceCache } from '../lib/workflows/cache.js'
 import { loadSource, sourceChanged } from '../lib/workflows/loader.js'
 
 const source = { id: 'team', name: 'Team', path: 'engineering/process' }
@@ -95,12 +96,66 @@ test('Disk refuses escaped subdirectories, linked resources and cancelled reads'
   await assert.rejects(load(), /link/)
 })
 
+test('A: opt-in pairs are isolated before link checks and publication, with separate cache entries', async t => {
+  const { put, root } = await fixture(t)
+  const hidden = { ...source, hideCompanions: true }
+  let changes = 0
+  const cache = new SourceCache(() => { changes++ })
+  t.after(() => cache.close())
+  await put('plan/SKILL.md', body + '[local](guide.zh-CN.md)')
+  await put('plan/SKILL.zh-CN.md', '[draft](missing.md)')
+  await put('plan/ref/guide.md', 'guide')
+  await put('plan/ref/guide.zh-CN.md', 'translation')
+  await put('plan/guide.zh-CN.md', 'unpaired')
+  await put('plan/ref/check.md', 'guide')
+  await put('plan/ref/check.zh-cn.md', 'other spelling')
+  const original = await cache.read(source, root, false)
+  const first = await cache.read(hidden, root, true)
+  assert.notEqual(first.revision, original.revision)
+  assert.equal(first.skills.length, 1)
+  const skill = first.skills[0]
+  assert.equal(skill.content, '# Plan\r\n[local](guide.zh-CN.md)')
+  assert.equal(skill.description, 'Plan changes')
+  for (const name of ['SKILL.zh-CN.md', 'ref/guide.zh-CN.md']) {
+    await readFile(join(original.skills[0].resourcePath, name))
+    await assert.rejects(readFile(join(skill.resourcePath, name)), { code: 'ENOENT' })
+  }
+  assert.equal(await readFile(join(skill.resourcePath, 'guide.zh-CN.md'), 'utf8'), 'unpaired')
+  assert.equal(await readFile(join(skill.resourcePath, 'ref/check.zh-cn.md'), 'utf8'), 'other spelling')
+  assert.equal((await cache.read({ ...source, hideCompanions: false }, root, false)).revision, original.revision)
+  await put('plan/SKILL.zh-CN.md', 'new draft')
+  await put('plan/ref/guide.zh-CN.md', 'new translation')
+  assert.deepEqual(await cache.read(hidden, root, true), first)
+  assert.equal(changes, 0)
+  await put('plan/ref/guide.md', 'new guide')
+  assert.notEqual((await cache.read(hidden, root, true)).revision, first.revision)
+  assert.equal(changes, 1)
+  await put('plan/SKILL.md', body + '[draft](ref/guide.zh-CN.md)')
+  await assert.rejects(cache.read(hidden, root, true), /missing resource ref\/guide\.zh-CN\.md/)
+  await cache.read(source, root, false)
+})
+
+test('A: companion files cannot replace an entry or bypass file type and aggregate limits', async t => {
+  const { folder, load, put } = await fixture(t)
+  const hidden = { ...source, hideCompanions: true }
+  await put('plan/SKILL.zh-CN.md', 'draft')
+  await assert.rejects(load(hidden), /no Skill/)
+  await put('plan/SKILL.md', body)
+  await truncate(join(folder, 'plan/SKILL.zh-CN.md'), 64 * 1024 * 1024 + 1)
+  await assert.rejects(load(hidden), /size limit/)
+  await put('plan/SKILL.zh-CN.md', 'draft')
+  await put('plan/notes.md', 'notes')
+  await symlink(folder, join(folder, 'plan/notes.zh-CN.md'), 'junction')
+  await assert.rejects(load(hidden), /links and non-regular/)
+})
+
+function git(cwd, ...args) {
+  return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+    { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
+}
+
 test('Git: independent worktrees read a pinned local branch without switching or touching dirty files', async t => {
   const { root, cache, put } = await fixture(t)
-  function git(cwd, ...args) {
-    return execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
-      { cwd, encoding: 'utf8', stdio: 'pipe' }).trim()
-  }
   git(root, 'init', '-b', 'main')
   git(root, 'commit', '--allow-empty', '-m', 'empty')
   const a = join(dirname(root), 'a')
@@ -136,4 +191,32 @@ test('Git: independent worktrees read a pinned local branch without switching or
   assert.equal(await sourceChanged(binding, a, second), true)
   await assert.rejects(load(a), /refs\/heads\/main/)
   await assert.rejects(loadSource({ ...binding, branch: 'renamed~1' }, root, cache))
+})
+
+test('B: branch tips track translations separately from the execution digest', async t => {
+  const { root, put, load } = await fixture(t)
+  git(root, 'init', '-b', 'main')
+  const binding = { ...source, branch: 'main', path: '.', subdir: source.path, hideCompanions: true }
+  await put('workflow.yaml', descriptor)
+  await put('custom/set/plan/SKILL.md', body)
+  const draft = 'custom/set/plan/SKILL.zh-CN.md'
+  await put(draft, 'v1')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'initial')
+  git(root, 'branch', 'prior')
+  const initial = await load(binding)
+  assert.equal(initial.sourceCommit, git(root, 'rev-parse', 'HEAD'))
+  await assert.rejects(readFile(join(initial.skills[0].resourcePath, 'SKILL.zh-CN.md')), { code: 'ENOENT' })
+  await put(draft, 'v2')
+  git(root, 'commit', '-am', 'translation only')
+  assert.equal(await sourceChanged(binding, root, initial), true)
+  const refreshed = await load(binding)
+  assert.equal(refreshed.revision, initial.revision)
+  assert.equal(refreshed.skills[0].resourcePath, initial.skills[0].resourcePath)
+  assert.equal(refreshed.sourceCommit, git(root, 'rev-parse', 'HEAD'))
+  assert.equal(await sourceChanged(binding, root, refreshed), false)
+  await put('custom/set/plan/SKILL.md', body + 'Updated')
+  git(root, 'commit', '-am', 'execution')
+  assert.notEqual((await load(binding)).revision, initial.revision)
+  assert.deepEqual(await load({ ...binding, branch: 'prior' }), initial)
 })

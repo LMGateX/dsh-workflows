@@ -87,18 +87,19 @@ test('workflow settings preview a Git library source, fence stale drafts, and ad
       calls.push(copy(request))
       if (request.action === 'save') {
         if (stale) return { ok: false, error: new Error('revision conflict') }
-        state = { ...request.settings, revision: 8 }
+        state = { ...request.settings, revision: state.revision + 1 }
       }
-      const preview = request.source && { ...request.source, skills: [{ name: 'review', description: 'Review changes' }], revision: 'commit-42', entry: 'review', stages: [{ id: 's', name: 'Check', skill: 'review' }] }
+      const preview = request.source && { ...request.source, skills: [{ name: 'review', description: 'Review changes' }], sourceCommit: 'commit-42', revision: 'digest-42', entry: 'review', stages: [{ id: 's', name: 'Check', skill: 'review' }] }
       const effective = state.binding ?? fallback
       return ok(copy({ ...state, effective, sources: [], preview, usage: {}, conflicts: {}, skills: [], errors: [], refreshedAt: 1,
-        session: request.action === 'switch' ? effective : fallback }))
+        canSwitch: true, session: request.action === 'switch' ? effective : fallback }))
     },
   })
   const workflowLocale = { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: ({ en }) => en }
   const { container, window } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale })
   const panel = named(container, 'Workflows & Skills')
   await click(panel.querySelector('summary'))
+  await click(button(panel, 'Workflow library'))
   await click(button(panel, 'Add local source'))
   await typeText(window, named(panel, 'Display name'), 'Tools')
   await typeText(window, named(panel, 'Host directory or repository root'), '/repo')
@@ -109,26 +110,38 @@ test('workflow settings preview a Git library source, fence stale drafts, and ad
   assert.match(panel.textContent, /commit-42.*Check → review/)
   await typeText(window, named(panel, 'Subdirectory (optional)'), 'process')
   assert.equal(button(panel, 'Add to draft').disabled, true, 'editing invalidates preview')
+  const hide = panel.querySelector('input[type=checkbox]')
+  assert.equal(hide.checked, false)
+  await click(hide)
   await click(button(panel, 'Preview source'))
   const source = calls.at(-1).source
-  assert.deepEqual(source, { id: source.id, name: 'Tools', path: '/repo', branch: 'main', subdir: 'process' })
+  assert.equal(calls.at(-1).scope, 'library')
+  assert.deepEqual(source, { id: source.id, name: 'Tools', path: '/repo', branch: 'main', subdir: 'process', hideCompanions: true })
   await click(button(panel, 'Add to draft'))
-  await select(named(panel, 'Binding mode'), 'override')
-  await select(named(panel, 'Primary workflow'), source.id)
-  assert.equal(named(panel, 'Target session').disabled, true)
-  await click(button(panel, 'Save workflows'))
+  await click(button(panel, 'Workspace settings'))
+  assert.match(panel.textContent, /Save the library before/)
+  await click(button(panel, 'Save and continue'))
   assert.match(panel.textContent, /Draft retained.*revision conflict/)
   stale = false
-  await click(button(panel, 'Save workflows'))
+  assert.equal(calls.at(-1).settings.binding, null)
+  await click(button(panel, 'Save library'))
   assert.equal(calls.at(-1).revision, 7)
   assert.equal(calls.at(-1).workspaceId, 'alpha')
   assert.deepEqual(state.library, { sources: [source], fallback })
+  assert.equal(calls.at(-1).scope, 'library')
+  await click(button(panel, 'Workspace settings'))
+  await select(named(panel, 'Binding mode'), 'override')
+  await select(named(panel, 'Primary workflow'), source.id)
+  assert.equal(named(panel, 'Target session').disabled, true)
+  await click(button(panel, 'Save workspace settings'))
+  assert.equal(calls.at(-1).scope, 'workspace')
+  assert.equal(calls.at(-1).revision, 8)
   assert.equal(state.binding.primary, source.id)
   await select(named(panel, 'Target session'), 'session-A')
   assert.equal(calls.at(-1).action, 'read')
   assert.match(panel.textContent, /Differs from workspace/)
   await click(button(panel, 'Adopt workspace settings'))
-  assert.deepEqual(calls.at(-1), { workspaceId: 'alpha', sessionId: 'session-A', action: 'switch', revision: 8 })
+  assert.deepEqual(calls.at(-1), { workspaceId: 'alpha', sessionId: 'session-A', action: 'switch', revision: 9 })
   assert.match(panel.textContent, /Matches workspace/)
   assert.deepEqual(f.calls.policy, [])
 })
@@ -150,22 +163,83 @@ test('workflow settings resolve pack conflicts, clear extras when off, and requi
   await select(named(panel, '绑定方式'), 'override')
   await click(named(panel, '工作区绑定').querySelector('input[type=checkbox]'))
   await click(button(panel, '预览组合'))
-  assert.equal(button(panel, '保存工作流设置').disabled, true)
+  assert.equal(button(panel, '保存工作区配置').disabled, true)
   await select(named(panel, 'design'), 'tools')
   assert.deepEqual([...named(panel, 'review').options].map(item => item.value), ['', '@host'])
   await select(named(panel, 'review'), '@host')
   await click(button(panel, '预览组合'))
   assert.deepEqual(requests.at(-1).settings.binding, { primary: 'matt', extras: ['tools'], winners: { design: 'tools', review: '@host' } })
-  await click(button(panel, '移除'))
-  assert.match(panel.textContent, /session:previous/)
-  assert.equal(button(panel, '确认移除').disabled, true)
+  await click(button(panel, '工作流库'))
+  await click(button(panel, '取消'))
+  assert.equal(named(panel, 'design').value, 'tools')
   await select(named(panel, '主工作流'), '')
+  await click(button(panel, '保存工作区配置'))
+  const off = { primary: null, extras: [], winners: {} }
+  assert.deepEqual(requests.at(-1).settings, { library, binding: off })
+  await click(button(panel, '工作流库'))
+  assert.doesNotMatch(panel.textContent, /previous/)
   await click(button(panel, '移除'))
   await click(button(panel, '确认移除'))
-  await click(button(panel, '保存工作流设置'))
-  assert.deepEqual(requests.at(-1).settings, { library: { fallback, sources: [] }, binding: { primary: null, extras: [], winners: {} } })
+  await click(button(panel, '保存工作流库'))
+  assert.equal(requests.at(-1).scope, 'library')
+  assert.deepEqual(requests.at(-1).settings, { library: { fallback, sources: [] }, binding: off })
+  await click(button(panel, '工作区配置'))
   await click(button(panel, '手动刷新'))
   assert.equal(requests.at(-1).action, 'refresh')
+})
+
+test('workflow globals preserve overrides, gate navigation and show only verified impact', async t => {
+  const calls = []
+  const fallback = { primary: 'matt', extras: [], winners: {} }
+  const binding = { primary: 'tools', extras: [], winners: {} }
+  const library = { fallback, sources: [{ id: 'tools', name: 'Tools', path: '/repo' }] }
+  const f = fixture({
+    listWorkspaces: async () => ok([
+      { id: 'alpha', title: 'Demo', status: 'ok', sessionIds: ['a', 'b', 'fallback-id'] },
+      { id: 'other', title: 'Demo', status: 'ok', sessionIds: [] },
+      { id: 'opaque', title: 'Hidden', status: 'unknown', sessionIds: [] },
+    ]),
+    workflows: async request => {
+      calls.push(copy(request))
+      const draft = request.settings?.library ?? library
+      return ok(copy({ revision: 3, library: draft, binding, effective: request.action === 'preview' ? draft.fallback : binding,
+        inheritingWorkspaceIds: ['other', 'opaque'], usage: { tools: ['workspace:alpha', 'session:a', 'session:?', 'workspace:private'] },
+        canSwitch: false, session: binding, sources: [], skills: [], conflicts: {}, refreshedAt: 1,
+        errors: request.action === 'preview' ? [] : ['missing path'], lastGood: [{ id: 'tools', name: 'Tools', revision: 'retained-42', skills: [] }] }))
+    },
+  })
+  const workflowTitles = () => ({ a: { displayTitle: '设计' }, b: { title: '设计' }, unseen: { title: 'private' } })
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowTitles })
+  const panel = named(container, '工作流与 Skills')
+  await click(panel.querySelector('summary'))
+  assert.match(normalText(panel), /missing path.*仍在使用上次有效快照.*retained-42/)
+  assert.deepEqual([...named(panel, '目标工作区').options].map(o => o.textContent), ['Demo · alpha', 'Demo · other', 'Hidden（未核验）'])
+  const session = named(panel, '目标会话')
+  assert.equal(session.closest('details').open, false)
+  assert.deepEqual([...session.options].map(o => o.textContent), ['选择会话', '设计 · a', '设计 · b', 'fallback-id'])
+  await select(session, 'a')
+  assert.equal(button(panel, '切换到工作区配置').disabled, true)
+  await select(named(panel, '主工作流'), 'local')
+  await click(named(panel, '工作区绑定').querySelector('input[type=checkbox]'))
+  await click(button(panel, '预览组合'))
+  assert.equal(calls.at(-1).settings.binding.local.hideCompanions, true)
+  await click(button(panel, '查看全局默认'))
+  await click(button(panel, '放弃并继续'))
+  assert.match(panel.textContent, /可核验的继承工作区 .*1.*Demo · other/)
+  assert.doesNotMatch(panel.textContent, /Hidden|private/)
+  await select(named(panel, '全局默认'), '')
+  await click(button(panel, '预览全局默认'))
+  assert.equal(calls.at(-1).scope, 'global')
+  assert.deepEqual(calls.at(-1).settings.binding, binding)
+  await click(button(panel, '保存全局默认'))
+  assert.equal(calls.at(-1).scope, 'global')
+  assert.deepEqual(calls.at(-1).settings, { library: { ...library, fallback: { ...fallback, primary: null } }, binding })
+  assert.match(panel.textContent, /工作流设置已保存/)
+  await click(button(panel, '工作流库'))
+  assert.match(panel.textContent, /工作区直接引用：Demo · alpha.*已有会话引用：Demo · alpha . 设计/)
+  assert.doesNotMatch(panel.textContent, /private/)
+  await click(button(panel, '移除'))
+  assert.equal(button(panel, '确认移除').disabled, true)
 })
 
 test('settings switches the committed supervision body and cancels an obsolete read', async t => {

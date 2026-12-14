@@ -18,6 +18,7 @@ export interface WorkflowHost {
   read(workspaceId: string): Promise<Stored>
   save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>
   usage(): Promise<Record<string, string[]>>
+  impact(): Promise<Pick<WorkflowView, 'usage' | 'inheritingWorkspaceIds'>>
   session(sessionId: string, workspaceId: string): Promise<Binding | undefined>
   bind(sessionId: string, binding: Binding, workspaceId: string): Promise<void>
 }
@@ -50,7 +51,7 @@ function references(binding: Binding): string[] {
   return binding.primary === null ? [] : [...(binding.primary === 'local' ? [] : [binding.primary]), ...binding.extras]
 }
 
-function usage(doc: WorkflowDocument, sessions = true): Record<string, string[]> {
+function usage(doc: WorkflowDocument, sessions = true, visible?: ReadonlyMap<string, ReadonlySet<string>>): Record<string, string[]> {
   const result = new Map<string, string[]>()
   function add(binding: Binding, label: string) {
     for (const key of references(binding)) {
@@ -60,15 +61,15 @@ function usage(doc: WorkflowDocument, sessions = true): Record<string, string[]>
     }
   }
   add(doc.library.fallback, 'default')
-  for (const [key, item] of Object.entries(doc.workspaces)) add(item, 'workspace:' + key)
-  if (sessions) for (const [key, item] of Object.entries(doc.sessions)) add(item.binding, 'session:' + key)
+  for (const [key, item] of Object.entries(doc.workspaces)) add(item, 'workspace:' + (!visible || visible.has(key) ? key : '?'))
+  if (sessions) for (const [key, item] of Object.entries(doc.sessions)) add(item.binding, 'session:' + (!visible || visible.get(item.workspaceId)?.has(key) ? key : '?'))
   return Object.fromEntries(result)
 }
 
 const available = (library: Library) => new Set(['matt', ...library.sources.map(item => item.id)])
-function checkReferences(doc: WorkflowDocument, sessions = true) {
+function checkReferences(doc: WorkflowDocument, sessions = true, redact = false) {
   const ids = available(doc.library)
-  const missing = Object.entries(usage(doc, sessions)).filter(([key]) => !ids.has(key))
+  const missing = Object.entries(usage(doc, sessions, redact ? new Map() : undefined)).filter(([key]) => !ids.has(key))
   if (missing.length) invalid('missing workflow source: ' + missing.map(([key, labels]) => key + ' (' + labels.join(', ') + ')').join('; '))
 }
 
@@ -91,7 +92,8 @@ function settings(doc: WorkflowDocument, key: string): Stored {
 }
 
 export function createWorkflowHost(open: () => Promise<VersionedStorage<WorkflowDocument>>,
-  scope: WorkflowHost['scope'], signal: AbortSignal, beforeWrite?: () => Promise<void>): WorkflowHost {
+  scope: WorkflowHost['scope'], signal: AbortSignal, beforeWrite?: () => Promise<void>,
+  visibility?: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>): WorkflowHost {
   async function read() {
     signal.throwIfAborted()
     const raw = await (await open()).read()
@@ -113,7 +115,13 @@ export function createWorkflowHost(open: () => Promise<VersionedStorage<Workflow
   return {
     scope,
     async read(key) { return settings(await read(), id(key, 'workspaceId')) },
-    async usage() { return usage(await read()) },
+    async usage() { return usage(await read(), true, await visibility?.()) },
+    async impact() {
+      const visible = await visibility?.()
+      const doc = await read()
+      return { usage: usage(doc, true, visible),
+        ...(visible ? { inheritingWorkspaceIds: [...visible.keys()].filter(key => !Object.hasOwn(doc.workspaces, key)) } : {}) }
+    },
     async session(key, workspaceId) {
       return pin(await read(), id(key, 'sessionId'), workspaceId)
     },
@@ -132,7 +140,7 @@ export function createWorkflowHost(open: () => Promise<VersionedStorage<Workflow
         if (binding === null) delete workspaces[key]
         else Object.defineProperty(workspaces, key, { value: binding, enumerable: true })
         const next = { ...doc, library, workspaces, settingsRevision: increment(expected) }
-        checkReferences(next, false)
+        checkReferences(next, false, visibility !== undefined)
         const ids = available(library)
         // Do not leave a reusable source ID in a historical session after removal.
         next.sessions = Object.fromEntries(Object.entries(doc.sessions).map(([session, pin]) => [session,
