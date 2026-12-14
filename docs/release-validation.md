@@ -22,6 +22,15 @@
 - 原生安装：`scripts/verify-isolated-dsh.mjs` 对检出和只读归档分别创建新的 headless 配置，核对配置、渠道和原生 Registry；`tests/plugin-manager-compatibility.test.mjs` 另测 Web 组成下的真实 PluginManager 与 Typert 调用，不启动 Web 监听。
 - 归档绑定：按原版复核设置 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE`，另传只读 `DSH_CONTROLS_TARBALL` 和 `DSH_CONTROLS_TARBALL_SHA256` 重跑。绑定入口使用解包代码；源码专用测试仍检查检出，不能把两轮数量相加当作不同用例。
 
+## 2026-12-14 · 0.7.0
+
+候选 `fe69f8a0b46e32bad68197195a3b2bb78edacc6e`。独立 Git 工作树、隔离 HOME / DSH_HOME / TMPDIR 和 DSH 0.3.0-rc.2，使用锁定 SDK 和本地编译器。
+
+- 源码、只读归档绑定各 1,964 项通过，0 失败、0 跳过。直接解包的工作流测试 61/61；另用解包的管理器与挂载工具夹具验证从无主包启动助手、起草并检查、首次绑定切换、事务中关闭助手、原 ID 完成后新版可读。
+- 覆盖工作区隔离、CAS 与重开、同名优先级、英文资源、双语 DOM、未创建子目录、跨工作区与持久会话、重叠键、链接和有界诊断。未在真实浏览器操作或模拟跨宿主并发写。
+- 定向校验修正新模块的精确清单及切换请求夹具。旧提交检出的测试缺少新增模块，在包含全部生成物的干净候选提交重跑通过。构建、客户端类型、vendor、分发源再生成、严格验包和隔离 headless 双渠道注册报告比对通过。
+- 530 个普通文件，1,273,370 字节，SHA-256 `59ae20c21c2f1f7b6bbdaa3a6d1790796771d204eb0135bd801f3933cd1fb2f6`。
+
 ## 2026-12-14 · 0.6.0
 
 候选 `ed708f1dfac46e4d9fe55a833eed18b816663931`。独立 Git 工作树、锁定 SDK、单独的 HOME / DSH_HOME / TMPDIR 和 DSH 0.3.0-rc.2。
