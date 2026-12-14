@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { join, posix } from 'node:path'
@@ -23,7 +24,11 @@ export function relativeDir(input: string, field: string): string {
   return posix.join(input, '.').replace(/\/$/, '')
 }
 
-export async function diskTree(base: string, subdir: string, signal?: AbortSignal): Promise<Tree> {
+interface DiskTree extends Tree {
+  stamp(dirs: string[]): string
+}
+
+export async function diskTree(base: string, subdir: string, signal?: AbortSignal): Promise<DiskTree> {
   const root = await realpath(base)
   let dir = root
   for (const part of subdir.split('/')) {
@@ -46,6 +51,19 @@ export async function diskTree(base: string, subdir: string, signal?: AbortSigna
   }
   const stat = (path: string) => observe(path, signal)
   return {
+    stamp(dirs) {
+      // Discovery also probes unrelated siblings. Only hash the discovered Skill
+      // subtrees, not e.g. the repository root whenever a README is saved.
+      const roots = new Set(dirs)
+      const hash = createHash('sha256')
+      for (const [path, token] of observed) {
+        const [first, second] = path.split('/', 2)
+        if (roots.has(first!) || (first === 'skills' && second && roots.has(`skills/${second}`))) {
+          hash.update(JSON.stringify([path, token]))
+        }
+      }
+      return hash.digest('hex')
+    },
     async kind(path) {
       const s = await stat(path)
       return !s ? undefined : s.isDirectory() ? 'directory' : s.isFile() ? 'file' : 'unsupported'

@@ -63,7 +63,7 @@ export class WorkflowManager {
     }
   }
 
-  private async resolve(settings: WorkflowSettings, binding: Binding, root: string, observe: boolean, force = false): Promise<Snapshot> {
+  private async resolve(host: WorkflowHost, settings: WorkflowSettings, binding: Binding, root: string, observe: boolean, force = false, preview = false, defer = false): Promise<Snapshot> {
     const sources: Info[] = []
     const bodies = new Map<SkillCandidate, string>()
     const available = new Map<string, readonly SkillCandidate[]>()
@@ -76,7 +76,7 @@ export class WorkflowManager {
         continue
       }
       let loaded: Loaded
-      try { loaded = await this.cache.read(source, root, observe, force) }
+      try { loaded = preview ? await this.cache.preview(source, root) : await this.cache.read(source, root, observe, force, host, defer) }
       catch (error) { failures.push(`${source.name}: ${message(error)}`); continue }
       sources.push(describe(loaded))
       available.set(source.id, loaded.skills.map(skill => {
@@ -119,7 +119,7 @@ export class WorkflowManager {
     const key = JSON.stringify([workspaceId, root, binding, selection(settings, binding)])
     const pin = sessionId && this.pinned.get(sessionId)
     if (pin && scope.running && pin.key === key) return pin.snapshot
-    const next = await this.resolve(settings, binding, root, true)
+    const next = await this.resolve(host, settings, binding, root, true)
     let result: Snapshot
     if (next.errors.length) {
       this.warn(next.errors.join('; '))
@@ -193,12 +193,27 @@ export class WorkflowManager {
     }
     const global = request.scope === 'global' && (action === 'preview' || action === 'save')
     const effective = global ? settings.library.fallback : settings.binding ?? settings.library.fallback
-    const result = await this.resolve(settings, effective, root, false, action === 'refresh')
+    const editable = selection(settings, effective).filter(source => source !== 'matt' &&
+      (source.id === 'local' || settings.library.sources.some(item => item.id === source.id)))
+    const owner = sessionId && JSON.stringify([workspaceId, sessionId])
+    let preview: Info | undefined
+    if (action === 'publication') {
+      const source = editable.find(item => item !== 'matt' && item.id === request.sourceId)
+      if (!source || source === 'matt' || !request.operation) throw new Error('Select a bound local workflow')
+      if (request.fromAgent) {
+        const binding = sessionId && await host.session(sessionId, workspaceId)
+        if (!binding || !['status', 'begin', 'finish', 'cancel', 'preview'].includes(request.operation) ||
+            !selection(stored, binding).some(item => isDeepStrictEqual(item, source))) throw new Error('Workflow is not bound to this session')
+      } else if (request.revision !== stored.revision) throw new Error('Reload workflow settings before publication')
+      signal.throwIfAborted()
+      const candidate = await this.cache.operate(source, root, host, stored.revision, request.operation, owner, request.editId)
+      if (candidate) preview = describe(candidate)
+    }
+    const result = await this.resolve(host, settings, effective, root, false, action === 'refresh', action === 'preview', request.operation === 'preview')
     const { skills, sources, conflicts, errors } = result
     const failedLoad = errors.length > 0
-    let preview: Info | undefined
     if (action === 'preview' && request.source) {
-      try { preview = describe(await this.cache.read(request.source, root, false, true)) }
+      try { preview = describe(await this.cache.preview(request.source, root)) }
       catch (error) { errors.unshift(message(error)) }
     }
     if (this.nativeNames && scope.agent && !request.source) {
@@ -217,11 +232,11 @@ export class WorkflowManager {
       if (request.scope === 'library') {
         const original = new Map(stored.library.sources.map(source => [source.id, source]))
         for (const source of settings.library.sources) {
-          if (!isDeepStrictEqual(original.get(source.id), source)) await this.cache.read(source, root, false, true)
+          if (!isDeepStrictEqual(original.get(source.id), source)) await this.cache.preview(source, root)
         }
       }
       if (!global && settings.binding && !isDeepStrictEqual(stored.library, settings.library)) {
-        errors.push(...(await this.resolve(settings, settings.library.fallback, root, false)).errors)
+        errors.push(...(await this.resolve(host, settings, settings.library.fallback, root, false)).errors)
       }
       if (errors.length) throw new Error(errors.join('; '))
       stored = await host.save(workspaceId, settings, request.revision!)
@@ -234,7 +249,7 @@ export class WorkflowManager {
       await host.bind(sessionId, effective, workspaceId)
       this.pinned.delete(sessionId)
     }
-    if (action === 'switch' || action === 'save' || action === 'refresh') {
+    if (action === 'switch' || action === 'save') {
       this.generation++
       this.changed()
     }
@@ -249,7 +264,13 @@ export class WorkflowManager {
       if (failedLoad && last) lastGood = last.sources
       if (last) errors.push(`Last valid snapshot: ${last.sources.map(row => row.revision).join(', ')}`)
     }
-    return { ...stored, library: settings.library, binding: settings.binding, effective, sources, skills, errors, conflicts, refreshedAt: Date.now(),
+    const publications: NonNullable<WorkflowView['publications']> = Object.create(null)
+    if (action !== 'preview') for (const source of editable) {
+      if (source === 'matt') continue
+      try { publications[source.id] = this.cache.status(source, root, owner) }
+      catch (error) { errors.push(message(error)) }
+    }
+    return { ...stored, publications, library: settings.library, binding: settings.binding, effective, sources, skills, errors, conflicts, refreshedAt: Date.now(),
       ...await host.impact(), ...(lastGood ? { lastGood } : {}),
       ...(sessionId ? { canSwitch: !scope.running } : {}),
       ...(session ? { session } : {}), ...(preview ? { preview } : {}) }

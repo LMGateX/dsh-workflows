@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useRef, useState, useSyncExternalStore }
 import type { ChangeEvent, ReactElement, ReactNode } from 'react'
 import type { ControlsRemote, WorkflowLocale, WorkspaceChoice } from './client.js'
 import { SUPERPOWERS_ID } from './workflows/types.js'
-import type { Binding, Info, Source, WorkflowRequest, WorkflowSettings, WorkflowView } from './workflows/types.js'
+import type { Binding, Info, Operation, Source, WorkflowRequest, WorkflowSettings, WorkflowView } from './workflows/types.js'
 
 const border = '1px solid var(--dsw-alias-border-l2)'
 const stack = { display: 'grid', gap: '12px', minWidth: 0 }
@@ -27,6 +27,43 @@ function infoDetails(info: Info) {
   return h('details', null, h('summary', { style: summary }, info.name, ' · ', info.skills.length, ' Skills'),
     info.sourceCommit && hint('Git: ' + info.sourceCommit), hint(info.revision),
     h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, info.skills.map(skill => h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', skill.description))))
+}
+
+type PublicationCommand = { sourceId: string; operation: Operation; editId?: string }
+function publicationControls(saved: WorkflowView, target: string, t: Text, send: (command: PublicationCommand) => void,
+  confirming: string | undefined, confirm: (id?: string) => void) {
+  const entries = Object.entries(saved.publications ?? {})
+  if (!entries.length) return null
+  const states = { active: t('已生效', 'Active'), pending: t('有待应用的变更', 'Changes pending'),
+    editing: t('编辑中，已暂停更新', 'Editing · updates paused'), held: t('已暂停，等待确认', 'Held for confirmation'), failed: t('校验失败', 'Validation failed') }
+  return group(t('来源更新', 'Source updates'),
+    hint(t('自动模式等待变更稳定；手动刷新会立即检查并应用未暂停的自动来源。手动模式需单独应用。运行中的任务保留原快照。', 'Automatic updates wait for changes to settle. Refresh sources can apply unpaused automatic sources immediately. Apply manual sources individually. Running tasks keep their snapshot.')),
+    !target && hint(t('如要开始编辑，请先在下方「已有会话的工作流」选择目标会话。', 'To start editing, select a target session under Existing session workflows below.')),
+    ...entries.map(([sourceId, publication]) => {
+      const source = sourceId === 'local' ? saved.effective.local : saved.library.sources.find(item => item.id === sourceId)
+      const { state, mode, revision, error, editId, expiresAt } = publication
+      const editing = state === 'editing'
+      const run = (operation: Operation) => send({ sourceId, operation, ...((operation === 'finish' || operation === 'cancel') && editId ? { editId } : {}) })
+      return h('div', { key: sourceId, style: { ...stack, borderTop: border, paddingTop: 12, overflowWrap: 'anywhere' } },
+        h('div', { style: row }, h('strong', null, source?.name ?? sourceId, ' · ', states[state]),
+          choose(t('更新方式', 'Update mode'), mode, [['auto', t('自动', 'Automatic')], ['manual', t('手动', 'Manual')]], value => run(value === 'manual' ? 'manual' : 'auto'), editing)),
+        source && hint(location(source, t)),
+        hint(revision ? t('生效版本：', 'Active revision: ') + revision : t('暂无生效版本', 'No active revision')),
+        editing && expiresAt !== undefined && hint(t('编辑租约到期：', 'Edit lease expires: ') + new Date(expiresAt).toLocaleString()),
+        error && problem(error),
+        h('div', { style: row },
+          action(t('检查状态', 'Check status'), () => run('status')),
+          action(t('预览候选版本', 'Preview candidate'), () => run('preview')),
+          !editing && action(t('校验并应用', 'Validate and apply'), () => run('apply'), false, true),
+          !editing && target && action(t('开始编辑', 'Begin edit'), () => run('begin')),
+          editing && target && editId && action(t('完成编辑并应用', 'Finish and apply'), () => run('finish'), false, true),
+          editing && target && editId && action(t('取消编辑并保持暂停', 'Cancel edit and hold'), () => run('cancel')),
+          state !== 'held' && action(editing ? t('中断编辑', 'Interrupt edit') : t('暂停更新', 'Hold updates'), () => confirm(sourceId))),
+        confirming === sourceId && h('div', { style: row },
+          hint(t('这会中断该来源的编辑并暂停应用变更，不会还原磁盘文件。', 'This interrupts any edit for this source and holds updates. Files on disk are not reverted.')),
+          action(t('确认暂停', 'Confirm hold'), () => run('hold')), action(t('返回', 'Back'), () => confirm())),
+        saved.preview?.id === sourceId && group(t('候选版本（仅预览）', 'Candidate (preview only)'), infoDetails(saved.preview)))
+    }))
 }
 
 function sourceFields(source: Source, set: (value: Source) => void, t: Text) {
@@ -99,6 +136,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const [session, setSession] = useState('')
   const [editing, setEditing] = useState<Source>()
   const [sample, setSample] = useState<Info>()
+  const [confirming, confirm] = useState<string>()
   const [remove, setRemove] = useState<string>()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -106,10 +144,10 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const serial = useRef(0)
   const { workspaceId } = workspace
   const target = workspace.sessionIds?.includes(session) ? session : ''
-  const update = (value: WorkflowSettings) => { setDraft(value); setPreview(undefined); setChoosing(false); setError(''); setNotice(''); setRemove(undefined) }
+  const update = (value: WorkflowSettings) => { confirm(undefined); setDraft(value); setPreview(undefined); setChoosing(false); setError(''); setNotice(''); setRemove(undefined) }
   const edit = (source?: Source) => { setEditing(source); setSample(undefined); setError(''); setNotice(''); setRemove(undefined) }
   // Opening revisions belong to the saved draft. Neither preview nor a failed CAS advances them.
-  async function request(action: WorkflowRequest['action'], options: { source?: Source; target?: string; next?: Destination } = {}) {
+  async function request(action: WorkflowRequest['action'], options: { source?: Source; target?: string; next?: Destination; publication?: PublicationCommand } = {}) {
     const generation = ++serial.current
     const sessionId = options.target ?? target
     const { source } = options
@@ -119,8 +157,11 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       if (source) input.source = source
       else if (draft && saved) input.settings = scopedSettings(scope, saved, draft)
     }
+    if (action === 'publication' && saved) Object.assign(input, options.publication, { revision: saved.revision })
+    confirm(undefined)
     if (action === 'save' && saved) input.revision = saved.revision
     if (action === 'switch' && saved) input.revision = saved.revision
+    if (saved?.preview) { const { preview: _, ...withoutCandidate } = saved; setSaved(withoutCandidate) }
     setPending(true); setError(''); setNotice(''); setRemove(undefined)
     if (action === 'preview') { if (source) setSample(undefined); else { setPreview(undefined); setChoosing(false) } }
     try {
@@ -135,7 +176,8 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
         } else setPreview(view)
       } else {
         setSaved(view); update({ library: view.library, binding: view.binding }); setSession(sessionId)
-        if (action === 'save' || (action !== 'read' && !view.errors.length)) setNotice(action === 'save' ? t('工作流设置已保存。', 'Workflow settings saved.') : action === 'switch' ? t('已更新会话绑定。', 'Session binding updated.') : t('已刷新。', 'Refreshed.'))
+        if (action === 'publication' && options.publication?.operation === 'preview' && !view.preview && !view.errors.length) setError(t('无法预览来源', 'Source preview unavailable'))
+        if (action === 'save' || (action !== 'publication' && action !== 'read' && !view.errors.length)) setNotice(action === 'save' ? t('工作流设置已保存。', 'Workflow settings saved.') : action === 'switch' ? t('已更新会话绑定。', 'Session binding updated.') : t('已刷新。', 'Refreshed.'))
         if (options.next) move(options.next)
       }
     } catch (reason) {
@@ -151,7 +193,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const sessions = disambiguate((workspace.sessionIds ?? []).map(id => [id, workspace.sessionTitles && Object.hasOwn(workspace.sessionTitles, id) ? workspace.sessionTitles[id]?.trim() || id : id]))
   const global = scope === 'global'
   function move(next: Destination) {
-    setDestination(undefined); setScope(next.scope); setPreview(undefined); setChoosing(false)
+    confirm(undefined); setDestination(undefined); setScope(next.scope); setPreview(undefined); setChoosing(false)
     if (next.id) select(next.id)
   }
   function navigate(next: Destination) {
@@ -315,6 +357,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       scope !== 'library' && hint(t('已保存：', 'Saved: ') + scopeHint + describe(savedBinding)),
       dirty && scope !== 'library' && hint(t('未保存的草稿：', 'Unsaved draft: ') + describe(resolving)),
       scope === 'library' ? librarySection : global ? globalSection : workspaceSection,
+      scope === 'workspace' && !lock && publicationControls(saved, target, t, publication => request('publication', { publication }), confirming, confirm),
       (scope === 'workspace' || (global && !!preview)) && effective,
       h('div', { style: row }, action(saveLabel, () => request('save'), !canSave, true),
         action(dirty ? t('放弃草稿并重读', 'Discard and reload') : t('重新读取', 'Reload'), () => request('read'), !!editing || !!remove),

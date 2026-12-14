@@ -42,6 +42,84 @@ async function fixture(t, checkNative = false) {
   return {request,select,manager,a,b,scopes,paths,library,ctx,host,get,signal}
 }
 
+test('publication: trailing quiet window, independent sources and reverted bytes do not churn registry', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  const { SourceCache } = await import('../lib/workflows/cache.js')
+  const { paths } = await fixture(t)
+  let changes = 0
+  const cache = new SourceCache(() => changes++)
+  t.after(() => cache.close())
+  const read = async (i = 0) => (await cache.read(paths[i], '/', true)).skills[0].content
+  const put = (text, i = 0) => writeFile(join(paths[i].path, 'plan/SKILL.md'), text)
+  await read(); await read(1)
+  await put('first'); await put('independent', 1)
+  assert.equal(await read(), 'Plan a'); await read(1)
+  t.mock.timers.tick(14000)
+  await put('second'); assert.equal(await read(), 'Plan a')
+  t.mock.timers.tick(1000)
+  assert.equal(await read(1), 'independent')
+  assert.equal(await read(), 'Plan a')
+  t.mock.timers.tick(14000)
+  assert.equal(await read(), 'second')
+  await put('discard'); await read(); await put('second'); await read()
+  t.mock.timers.tick(16000)
+  assert.equal(await read(), 'second'); assert.equal(changes, 2)
+})
+
+test('publication: one shared lease, private preview, failed finish, pinned parent, held cancellation and explicit recovery', async t => {
+  const { a, b, paths, get, request, select, scopes, host, manager, signal } = await fixture(t)
+  await select(a, bind('a')); await select(b, bind('a'))
+  assert.equal(await get(a), 'Plan a'); assert.equal(await get(b), 'Plan a')
+  const op = async (key, operation, editId) => request(key, 'publication', { sourceId: 'a', operation, editId, revision: (await host.read(key.id)).revision })
+  const file = join(paths[0].path, 'plan/SKILL.md')
+  const first = (await op(a, 'begin')).publications.a
+  assert.ok(first.editId)
+  assert.equal((await op(a, 'begin')).publications.a.editId, first.editId)
+  assert.equal((await op(b, 'status')).publications.a.editId, undefined)
+  await assert.rejects(op(b, 'begin')); await assert.rejects(op(b, 'finish', first.editId))
+  await assert.rejects(op(b, 'apply')); await assert.rejects(op(a, 'cancel', 'stale'))
+  await writeFile(file, '')
+  await assert.rejects(op(a, 'finish', first.editId), /empty Skill/)
+  assert.equal((await op(a, 'status')).publications.a.state, 'editing')
+  await writeFile(file, 'new plan')
+  assert.notEqual((await op(a, 'preview')).preview.revision, first.revision)
+  await request(b, 'refresh'); assert.equal(await get(b), 'Plan a')
+  scopes.get(a).running = true; await manager.begin(host, a, signal)
+  await op(a, 'finish', first.editId)
+  assert.equal(await get(a), 'Plan a'); assert.equal(await get(b), 'new plan')
+  manager.idle(a.id); scopes.get(a).running = false
+  const second = (await op(a, 'begin')).publications.a
+  await writeFile(file, 'unpublished'); await op(a, 'cancel', second.editId)
+  assert.equal((await request(a, 'refresh')).publications.a.state, 'held')
+  assert.equal(await get(a), 'new plan')
+  await op(b, 'apply'); assert.equal(await get(a), 'unpublished')
+})
+
+test('publication: restart, manual updates and expired edits fail closed without archived bodies', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  const { a, paths, get, request, select, host, scopes, signal } = await fixture(t)
+  await select(a, bind('a')); await get(a)
+  const op = (operation, editId) => request(a, 'publication', { sourceId: 'a', operation, editId, revision: 1 })
+  const file = join(paths[0].path, 'plan/SKILL.md')
+  await op('manual'); await writeFile(file, 'draft')
+  await request(a, 'refresh'); t.mock.timers.tick(60000); assert.equal(await get(a), 'Plan a')
+  const other = new WorkflowManager('stable', () => {}, () => {})
+  t.after(() => other.close())
+  const restored = () => other.request(host, scopes.get(a), { action: 'read', workspaceId: 'a' }, signal)
+  assert.equal((await restored()).sources.length, 0)
+  await op('apply'); assert.equal(await get(a), 'draft')
+  await op('auto'); const { editId } = (await op('begin')).publications.a
+  await writeFile(file, 'unfinished')
+  const cold = new WorkflowManager('stable', () => {}, () => {})
+  t.after(() => cold.close())
+  const view = await cold.request(host, scopes.get(a), { action: 'read', workspaceId: 'a' }, signal)
+  assert.equal(view.publications.a.state, 'held'); assert.equal(view.sources.length, 0)
+  t.mock.timers.tick(30 * 60000)
+  await assert.rejects(op('finish', editId), /expired/)
+  assert.equal((await op('status')).publications.a.state, 'held')
+  assert.equal(await get(a), 'draft')
+})
+
 test('bundled Superpowers loads independently or alongside Matt, without exposing Chinese resources', async t => {
   const { a, b, ctx, select, request, host } = await fixture(t)
   const id = '@dsh/superpowers'
@@ -128,7 +206,7 @@ test('branch advances invalidate cached discovery without checking out files or 
   await select(a,bind('a')); await select(b,bind('a'))
   assert.equal(await get(a),'Plan a'); assert.equal(await get(b),'Plan a')
   const changed = new Promise((resolve,reject) => {
-    const timer = setTimeout(() => reject(new Error('missing registry refresh')), 12000)
+    const timer = setTimeout(() => reject(new Error('missing registry refresh')), 30000)
     const stop = ctx.on('skills/change', () => { clearTimeout(timer); stop(); resolve() })
     t.after(() => { clearTimeout(timer); stop() })
   })

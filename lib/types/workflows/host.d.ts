@@ -9,7 +9,14 @@ export interface WorkflowScope {
     agent?: Agent;
     running: boolean;
 }
+export interface Guard {
+    manual: boolean;
+    held: boolean;
+    active: string | null;
+}
 export interface WorkflowHost {
+    guard(key: string): Promise<Guard | undefined>;
+    protect(key: string, guard: Guard, expected: number): Promise<void>;
     scope(scope: object | undefined, signal?: AbortSignal): Promise<WorkflowScope | undefined>;
     read(workspaceId: string): Promise<Stored>;
     save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>;
@@ -20,6 +27,7 @@ export interface WorkflowHost {
 }
 export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>;
 interface WorkflowDocument {
+    guards?: Record<string, Guard>;
     revision: number;
     settingsRevision: number;
     library: Library;

@@ -14,7 +14,11 @@ export interface WorkflowScope {
   running: boolean
 }
 
+export interface Guard { manual: boolean; held: boolean; active: string | null }
+
 export interface WorkflowHost {
+  guard(key: string): Promise<Guard | undefined>
+  protect(key: string, guard: Guard, expected: number): Promise<void>
   scope(scope: object | undefined, signal?: AbortSignal): Promise<WorkflowScope | undefined>
   read(workspaceId: string): Promise<Stored>
   save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>
@@ -29,6 +33,7 @@ export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request
 // One CAS covers library removals, workspace references and revoked session pins.
 // Session pinning does not invalidate an open settings editor.
 interface WorkflowDocument {
+  guards?: Record<string, Guard>
   revision: number
   settingsRevision: number
   library: Library
@@ -74,8 +79,13 @@ function checkReferences(doc: WorkflowDocument, sessions = true, redact = false,
 }
 
 export const parseWorkflowDocument = immutableDocumentParser((value: unknown): WorkflowDocument => {
-  const row = record(value, 'workflow state', ['revision', 'settingsRevision', 'library', 'workspaces', 'sessions'])
-  const doc = { revision: revision(row.revision, 'revision'), settingsRevision: revision(row.settingsRevision, 'settingsRevision'),
+  const row = record(value, 'workflow state', ['revision', 'settingsRevision', 'library', 'workspaces', 'sessions', 'guards'])
+  const guards = row.guards === undefined ? undefined : bindings<Guard>(row.guards, item => {
+    const g = record(item, 'publication guard', ['manual', 'held', 'active'])
+    if (typeof g.manual !== 'boolean' || typeof g.held !== 'boolean') invalid('invalid publication guard')
+    return { manual: g.manual, held: g.held, active: g.active === null ? null : id(g.active, 'active revision') }
+  })
+  const doc = { ...(guards ? { guards } : {}), revision: revision(row.revision, 'revision'), settingsRevision: revision(row.settingsRevision, 'settingsRevision'),
     library: parseLibrary(row.library), workspaces: bindings(row.workspaces, parseBinding), sessions: bindings(row.sessions, item => {
       const saved = record(item, 'session workflow', ['workspaceId', 'binding'])
       return { workspaceId: id(saved.workspaceId, 'workspaceId'), binding: parseBinding(saved.binding) }
@@ -114,6 +124,16 @@ export function createWorkflowHost(open: () => Promise<VersionedStorage<Workflow
   }
   return {
     scope,
+    async guard(key) { return (await read()).guards?.[key] },
+    async protect(key, guard, expected) {
+      await update(doc => {
+        if (doc.settingsRevision !== expected) throw new ControlsError('revision-conflict', 'Reload workflow settings before publication')
+        const guards = { ...doc.guards }
+        if (guard.held || guard.manual) guards[key] = guard
+        else delete guards[key]
+        return { ...doc, guards }
+      })
+    },
     async read(key) { return settings(await read(), id(key, 'workspaceId')) },
     async usage() { return usage(await read(), true, await visibility?.()) },
     async impact() {

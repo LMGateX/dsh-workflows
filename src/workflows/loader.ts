@@ -15,6 +15,27 @@ function directory(path: string, root: string) {
   return path === '~' || path.startsWith('~/') ? resolve(homedir(), path.slice(2)) : resolve(root, path)
 }
 
+// Publication identity only; never substitute this key for a validated load.
+export function sourceLocation(source: Source, root: string): string {
+  const subdir = relativeDir(source.subdir ?? '.', 'subdir')
+  return JSON.stringify([resolve(directory(source.path, root), subdir), source.branch ?? null])
+}
+
+// A metadata-only observation, not a content revision. No Skill body is opened
+// or parsed while waiting for edits to settle.
+export async function sourceStamp(source: Source, root: string, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
+  const base = directory(source.path, root)
+  const subdir = relativeDir(source.subdir ?? '.', 'subdir')
+  if (source.branch !== undefined) return branchTip(base, source.branch, signal)
+  const tree = await diskTree(base, subdir, signal)
+  const dirs = await discover(tree)
+  const paths: string[] = []
+  for (const dir of dirs) await collect(tree, dir, paths, signal)
+  await tree.verify(signal)
+  return tree.stamp(dirs)
+}
+
 // An observation is a hint to refresh, not an authorization or fallback to cached data.
 export async function sourceChanged(source: Source, root: string, previous: Loaded, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted()
@@ -192,9 +213,9 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   signal?.throwIfAborted()
   for (const item of skills) item.resourcePath = join(snapshot.target, item.resourcePath)
   // A translation-only commit changes the watched tip, not the execution revision.
-  const revision = source.hideCompanions ? snapshot.revision : tree.commit ?? snapshot.revision
+  const revision = snapshot.revision
   const loaded: Loaded = { id: source.id, name: source.name, skills, revision }
-  if (source.hideCompanions && tree.commit) loaded.sourceCommit = tree.commit
+  if (tree.commit) loaded.sourceCommit = tree.commit
   const key = JSON.stringify([source, root])
   watches.set(loaded, tree.commit ? { key } : { key, verify: tree.verify })
   return loaded

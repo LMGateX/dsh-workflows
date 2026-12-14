@@ -1,4 +1,5 @@
 import { boolean, boundedArray, id, invalid, record, revision } from '../controls/validation.js'
+import { operations, type Operation } from './types.js'
 import type { Binding, Library, Source, WorkflowRequest, WorkflowSettings } from './types.js'
 
 function path(value: unknown, field: string): string {
@@ -42,8 +43,16 @@ export function parseSettings(value: unknown): WorkflowSettings {
 }
 
 export function parseWorkflowRequest(value: unknown): WorkflowRequest {
-  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope'])
+  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope', 'operation', 'sourceId', 'editId'])
   const { action, scope } = row
+  if (action === 'publication') {
+    if (row.revision === undefined || row.settings !== undefined || row.source !== undefined || scope !== undefined || !operations.includes(row.operation as Operation)) invalid('invalid publication request')
+    return { action, operation: row.operation as Operation, sourceId: id(row.sourceId, 'sourceId'), workspaceId: id(row.workspaceId, 'workspaceId'),
+      ...(row.revision === undefined ? {} : { revision: revision(row.revision, 'revision') }),
+      ...(row.sessionId === undefined ? {} : { sessionId: id(row.sessionId, 'sessionId') }),
+      ...(row.editId === undefined ? {} : { editId: id(row.editId, 'editId') }) }
+  }
+  if (row.operation !== undefined || row.sourceId !== undefined || row.editId !== undefined) invalid('unexpected publication fields')
   if (scope !== undefined && scope !== 'global' && scope !== 'library' && scope !== 'workspace') invalid('invalid workflow scope')
   if (row.source !== undefined && action !== 'preview') invalid('only preview accepts a source')
   if (action !== 'read' && action !== 'save' && action !== 'preview' && action !== 'switch' && action !== 'refresh') invalid('invalid workflow action')

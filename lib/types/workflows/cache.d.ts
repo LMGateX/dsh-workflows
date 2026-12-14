@@ -1,4 +1,5 @@
-import type { Loaded, Source } from './types.js';
+import type { WorkflowHost } from './host.js';
+import type { Loaded, Operation, Publication, Source } from './types.js';
 export declare class SourceCache {
     private readonly invalidate;
     private readonly entries;
@@ -9,7 +10,28 @@ export declare class SourceCache {
     constructor(invalidate: () => void);
     close(): Promise<void>;
     resetObservers(): void;
+    private entry;
+    private run;
     private check;
-    private load;
-    read(source: Source, root: string, observe: boolean, force?: boolean): Promise<Loaded>;
+    private stamp;
+    private candidate;
+    private publish;
+    private observe;
+    read(source: Source, root: string, observe: boolean, force?: boolean, host?: WorkflowHost, defer?: boolean): Promise<{
+        id: string;
+        name: string;
+        skills: import("./types.js").LoadedSkill[];
+        sourceCommit?: string;
+        revision: string;
+    }>;
+    private init;
+    preview(source: Source, root: string): Promise<Loaded>;
+    status(source: Source, root: string, owner?: string): Publication;
+    operate(source: Source, root: string, host: WorkflowHost, revision: number, operation: Operation, owner?: string, editId?: string): Promise<{
+        id: string;
+        name: string;
+        skills: import("./types.js").LoadedSkill[];
+        sourceCommit?: string;
+        revision: string;
+    } | undefined>;
 }

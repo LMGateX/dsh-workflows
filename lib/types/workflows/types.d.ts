@@ -42,16 +42,31 @@ export interface WorkflowSettings {
 export interface Stored extends WorkflowSettings {
     revision: number;
 }
+export declare const operations: readonly ["status", "auto", "manual", "begin", "finish", "cancel", "apply", "hold", "preview"];
+export type Operation = typeof operations[number];
+export interface Publication {
+    mode: 'auto' | 'manual';
+    state: 'active' | 'pending' | 'editing' | 'held' | 'failed';
+    revision?: string;
+    editId?: string;
+    error?: string;
+    expiresAt?: number;
+}
 export interface WorkflowRequest {
+    operation?: Operation;
+    sourceId?: string;
+    editId?: string;
+    fromAgent?: boolean;
     scope?: 'library' | 'global' | 'workspace';
     workspaceId: string;
     sessionId?: string;
-    action: 'read' | 'preview' | 'save' | 'refresh' | 'switch';
+    action: 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication';
     source?: Source;
     settings?: WorkflowSettings;
     revision?: number;
 }
 export interface WorkflowView extends Stored {
+    publications?: Record<string, Publication>;
     inheritingWorkspaceIds?: string[];
     canSwitch?: boolean;
     lastGood?: Info[];
