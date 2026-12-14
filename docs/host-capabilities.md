@@ -34,4 +34,4 @@
 
 ## 集成验证清单（执行范围见[验收报告](release-validation.md)）
 
-从 [原生 Registry 夹具](../tests/provider-registry.test.mjs) 出发，但不能只测无策略的独立 Provider。用 A/B 不同目录、同目录不同会话、关闭组和共享 preset 冷查询，对比 snapshot、原生模型工具、用户文本注入及 Web Remote；交叉猜名、伪 scope、撤权后旧候选均应失败。再检查菜单热缓存与重连、同名原生胜者和命令、仅资源变化、连续两轮无 idle、派生任务跨 Worktree、冷恢复、异常刷新及重叠读取。将实际结果与未覆盖入口分别写入验收记录。
+从 [原生 Registry 夹具](../tests/provider-registry.test.mjs) 出发，但不能只测无策略的独立 Provider。用不同工作区的独立目录、同目录不同会话、关闭组和共享 preset 冷查询，对比 snapshot、原生模型工具、用户文本注入及 Web Remote；交叉猜名、伪 scope、撤权后旧候选均应失败。再检查菜单热缓存与重连、同名原生胜者和命令、仅资源变化、连续两轮无 idle、派生任务跨 Worktree、冷恢复、异常刷新及重叠读取。将实际结果与未覆盖入口分别写入验收记录。

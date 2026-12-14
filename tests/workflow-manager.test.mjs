@@ -150,16 +150,36 @@ test('Host conflicts block a proposed selection; excluding the plugin copy leave
   assert.equal(await get(a),'native')
 })
 
-test('only the primary B contributes entry and stage hints; plain A remains accessible',async t=>{
-  const {a,select,request,ctx,paths} = await fixture(t,true)
-  paths[0].path = join(process.cwd(),'examples/notice-b')
-  paths[1].path = join(process.cwd(),'examples/notes-a')
-  await select(a,bind('a',['b'])); await request(a,'switch')
-  const list = () => ctx.skills.list({scope:a})
-  assert.deepEqual((await list()).map(row=>row.name),['brief-note','check-notice','draft-notice'])
-  assert.match((await ctx.skills.get('draft-notice',{scope:a})).description,/Entry/)
-  await select(a,bind('b',['a'])); await request(a,'switch')
-  assert.doesNotMatch((await ctx.skills.get('draft-notice',{scope:a})).description,/Entry/)
+test('notice and notes examples compose in either order', async t => {
+  const { a, select, request, ctx, paths } = await fixture(t, true)
+  paths[0].path = join(process.cwd(), 'examples/notice')
+  paths[1].path = join(process.cwd(), 'examples/notes')
+  for (const binding of [bind('a', ['b']), bind('b', ['a'])]) {
+    await select(a, binding)
+    await request(a, 'switch')
+    const list = await ctx.skills.list({ scope: a })
+    assert.deepEqual(list.map(row => row.name), ['brief-note', 'check-notice', 'draft-notice'])
+  }
+})
+
+test('Neither primary nor extra sources inject workflow.yaml hints into Skill descriptions', async t => {
+  const { a, select, request, ctx, paths } = await fixture(t)
+  const [primary, extra] = paths
+  await writeFile(join(extra.path, 'plan/SKILL.md'), '---\nname: review\ndescription: Review changes\n---\nReview')
+  for (const [source, name] of [[primary, 'plan'], [extra, 'review']]) {
+    await writeFile(join(source.path, 'workflow.yaml'), [
+      'name: Other', 'skillsDir: .', `entry: ${name}`, `stages: [{ id: start, name: Begin, skill: ${name} }]`,
+    ].join('\n'))
+  }
+  const view = await select(a, bind('a', ['b']))
+  assert.deepEqual(view.sources.map(s => s.name), ['a', 'b'])
+  await request(a, 'switch')
+  const expected = { plan: 'Plan a', review: 'Review changes' }
+  const list = await ctx.skills.list({ scope: a })
+  assert.deepEqual(Object.fromEntries(list.map(s => [s.name, s.description])), expected)
+  for (const [name, description] of Object.entries(expected)) {
+    assert.equal((await ctx.skills.get(name, { scope: a })).description, description)
+  }
 })
 
 test('scoped saves reject sibling changes; global preview bypasses overrides without replacing them', async t => {

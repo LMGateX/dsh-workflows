@@ -4,9 +4,8 @@ import { homedir } from 'node:os'
 import { dirname, join, posix, resolve } from 'node:path'
 import { parse } from 'yaml'
 import { branchTip, diskTree, gitTree, relativeDir, type FileData, type Tree } from './source-tree.js'
-import type { Loaded, LoadedSkill, Source, Stage } from './types.js'
+import type { Loaded, LoadedSkill, Source } from './types.js'
 
-const manifest = 'workflow.yaml'
 const maxFiles = 8192
 const decoder = new TextDecoder('utf-8', { fatal: true })
 const watches = new WeakMap<Loaded, { key: string; verify?: Tree['verify'] }>()
@@ -58,33 +57,6 @@ function textOf(file: FileData) {
   catch { throw new Error(`${file.path}: invalid UTF-8`) }
 }
 
-function descriptor(file: FileData, source: Source) {
-  const data = yaml(textOf(file), manifest)
-  for (const key of Object.keys(data)) {
-    if (!['id', 'name', 'version', 'description', 'skillsDir', 'stages', 'entry'].includes(key)) throw new Error(`${manifest}: unexpected field ${key}`)
-  }
-  const skillsDir = data.skillsDir === undefined ? 'skills' : relativeDir(field(data.skillsDir, 'workflow.yaml.skillsDir'), 'workflow.yaml.skillsDir')
-  if (data.id !== undefined) field(data.id, 'workflow.yaml.id') // Source.id, not a repository declaration, owns this registration.
-  const name = data.name === undefined ? source.name : field(data.name, 'workflow.yaml.name')
-  const details: Pick<Loaded, 'description' | 'version' | 'stages' | 'entry'> = {}
-  for (const key of ['description', 'version', 'entry'] as const) {
-    if (data[key] !== undefined) details[key] = field(data[key], `${manifest}.${key}`)
-  }
-  if (data.stages !== undefined) {
-    if (!Array.isArray(data.stages)) throw new Error('workflow.yaml.stages: expected a list')
-    const ids = new Set<string>()
-    details.stages = data.stages.map((row, index): Stage => {
-      const label = `workflow.yaml.stages[${index}]`
-      const item = record(row, label)
-      const id = field(item.id, `${label}.id`)
-      if (ids.has(id)) throw new Error(`${label}: duplicate stage id ${id}`)
-      ids.add(id)
-      return { id, name: field(item.name, `${label}.name`), skill: field(item.skill, `${label}.skill`) }
-    })
-  }
-  return { skillsDir, name, details }
-}
-
 function skill(file: FileData): LoadedSkill {
   const path = file.path
   const text = textOf(file)
@@ -131,23 +103,11 @@ async function candidates(tree: Tree, dir: string): Promise<string[]> {
   return found
 }
 
-async function discover(tree: Tree, source: Source) {
-  const kind = await tree.kind(manifest)
-  if (kind) {
-    if (kind !== 'file') throw new Error(`${manifest}: expected a regular file`)
-    const files = await tree.read([manifest], 256 * 1024)
-    const { skillsDir, name, details } = descriptor(files[0]!, source)
-    let dir = '.'
-    for (const part of skillsDir.split('/')) {
-      dir = posix.join(dir, part)
-      if (await tree.kind(dir) !== 'directory') throw new Error(`workflow.yaml.skillsDir: missing or unsafe directory ${dir}`)
-    }
-    return { name, details, files, dirs: await candidates(tree, dir) }
-  }
+async function discover(tree: Tree) {
   const direct = await candidates(tree, '.')
   const nested = await tree.kind('skills') === 'directory' ? await candidates(tree, 'skills') : []
-  if (direct.length && nested.length) throw new Error('Ambiguous Skills directories: specify skills/ or set workflow.yaml.skillsDir')
-  return { name: source.name, details: {} as Partial<Pick<Loaded, 'stages' | 'entry'>>, files: [], dirs: direct.length ? direct : nested }
+  if (direct.length && nested.length) throw new Error('Ambiguous Skills directories: bind skills/ explicitly or separate the collections')
+  return direct.length ? direct : nested
 }
 
 async function collect(tree: Tree, dir: string, paths: string[], signal?: AbortSignal) {
@@ -209,7 +169,7 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   const base = directory(source.path, root)
   const subdir = relativeDir(source.subdir ?? '.', 'subdir')
   const tree = source.branch === undefined ? await diskTree(base, subdir, signal) : await gitTree(base, source.branch, subdir, signal)
-  const { name, details, dirs, files } = await discover(tree, source)
+  const dirs = await discover(tree)
   if (!dirs.length) throw new Error(`${base}/${subdir}: no Skill directories containing SKILL.md`)
   const paths: string[] = []
   for (const dir of dirs) await collect(tree, dir, paths, signal)
@@ -227,17 +187,13 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
     names.add(item.name)
     return item
   })
-  if (details.entry && !names.has(details.entry)) throw new Error(`workflow.yaml.entry: unknown Skill ${details.entry}`)
-  details.stages?.forEach(({ skill }, index) => {
-    if (!names.has(skill)) throw new Error(`workflow.yaml.stages[${index}].skill: unknown Skill ${skill}`)
-  })
   await tree.verify(signal)
-  const snapshot = await publish(cacheDir, [...files, ...resources], signal)
+  const snapshot = await publish(cacheDir, resources, signal)
   signal?.throwIfAborted()
   for (const item of skills) item.resourcePath = join(snapshot.target, item.resourcePath)
   // A translation-only commit changes the watched tip, not the execution revision.
   const revision = source.hideCompanions ? snapshot.revision : tree.commit ?? snapshot.revision
-  const loaded: Loaded = { id: source.id, name, ...details, skills, revision }
+  const loaded: Loaded = { id: source.id, name: source.name, skills, revision }
   if (source.hideCompanions && tree.commit) loaded.sourceCommit = tree.commit
   const key = JSON.stringify([source, root])
   watches.set(loaded, tree.commit ? { key } : { key, verify: tree.verify })

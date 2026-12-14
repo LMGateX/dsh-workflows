@@ -7,11 +7,6 @@ export interface Source {
     subdir?: string;
     hideCompanions?: boolean;
 }
-export interface Stage {
-    id: string;
-    name: string;
-    skill: string;
-}
 export interface SkillInfo {
     name: string;
     description: string;
@@ -24,11 +19,7 @@ export interface Info {
     sourceCommit?: string;
     id: string;
     name: string;
-    description?: string;
-    version?: string;
     revision: string;
-    entry?: string;
-    stages?: Stage[];
     skills: SkillInfo[];
 }
 export interface Loaded extends Info {

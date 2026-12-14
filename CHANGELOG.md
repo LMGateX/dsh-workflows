@@ -1,3 +1,11 @@
+# DSH Workflows 0.4.0
+
+仅支持 DSH `0.3.0-rc.1`。**破坏性变更：只加载纯 Skills 集合。**
+
+- 不再读取根目录的 `workflow.yaml`，也不再向 Skill 说明注入入口或阶段。集合名称取自来源配置；有多条路径时，用普通 Skill 说明分流与交接。
+- 若原来依靠 `skillsDir` 指向自定义目录，请直接绑定该目录或设置子目录。通知与短笺示例现位于 `examples/notice` 和 `examples/notes`。详见[迁移说明](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/MIGRATION.md)。
+- 同步更新中英文 `/workflow-authoring` 和工程示例。保留两套内置工作流、中文伴生隔离、工作区组合和会话绑定。
+
 # DSH Workflows 0.3.0
 
 仅支持 DSH `0.3.0-rc.1`。升级不改变全局默认、工作区选择或已绑定会话。

@@ -43,12 +43,10 @@ const AUTHOR_FILES = Object.freeze([
   'examples/engineering-workflow/skills/verification/SKILL.zh-CN.md',
   'examples/engineering-workflow/skills/verification/evidence.md',
   'examples/engineering-workflow/skills/verification/evidence.zh-CN.md',
-  'examples/engineering-workflow/workflow.yaml',
-  'examples/notes-a/brief-note/SKILL.md',
-  'examples/notice-b/playbooks/check-notice/SKILL.md',
-  'examples/notice-b/playbooks/draft-notice/SKILL.md',
-  'examples/notice-b/playbooks/draft-notice/format.md',
-  'examples/notice-b/workflow.yaml',
+  'examples/notes/brief-note/SKILL.md',
+  'examples/notice/skills/check-notice/SKILL.md',
+  'examples/notice/skills/draft-notice/SKILL.md',
+  'examples/notice/skills/draft-notice/format.md',
   'examples/workflow-authoring/README.md',
   'examples/workflow-authoring/workflow-authoring/SKILL.md',
   'examples/workflow-authoring/workflow-authoring/SKILL.zh-CN.md',
@@ -456,7 +454,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'assets/notification-sounds/toast.mp3',
 ])
 
-const EXPECTED_VERSION = '0.3.0'
+const EXPECTED_VERSION = '0.4.0'
 // Only the exact target has passed the alpha release gate. Keep prerelease matching narrow.
 export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: '0.3.0-rc.1' })
 
@@ -517,7 +515,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 443
+const EXPECTED_FIXED_PACKED_FILES = 441
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024
@@ -595,7 +593,7 @@ async function requirePackageLocales(root) {
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === 429, 'internal package allowlist count must remain exactly 429')
+  assert(PACKAGE_FILES_ALLOWLIST.length === 427, 'internal package allowlist count must remain exactly 427')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
   const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))
@@ -913,7 +911,7 @@ async function checkReviewedTree(root, folder, label, allowed) {
 }
 
 export async function expectedTarMembers(root, inventory) {
-  await checkReviewedTree(root, 'examples', 'example', AUTHOR_FILES.filter(path => /\.(md|yaml)$/.test(path)))
+  await checkReviewedTree(root, 'examples', 'example', AUTHOR_FILES.filter(path => path.endsWith('.md')))
   assert((await lstat(join(root, 'bilingual'))).isDirectory(), 'bilingual must be a real directory')
   for (const name of ['mattpocock', 'superpowers']) {
     await checkReviewedTree(root, 'bilingual/' + name, 'bilingual', BILINGUAL_FILES)

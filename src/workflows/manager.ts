@@ -79,13 +79,9 @@ export class WorkflowManager {
       try { loaded = await this.cache.read(source, root, observe, force) }
       catch (error) { failures.push(`${source.name}: ${message(error)}`); continue }
       sources.push(describe(loaded))
-      const primary = source.id === binding.primary
       available.set(source.id, loaded.skills.map(skill => {
-        const entry = primary && skill.name === loaded.entry
-        const stages = primary ? loaded.stages?.filter(stage => stage.skill === skill.name).map(stage => stage.name) : []
-        const hint = [entry ? 'Entry' : '', ...(stages ?? [])].filter(Boolean).join(' · ')
         const candidate: SkillCandidate = Object.freeze({
-          name: skill.name, description: hint ? `[${loaded.name}: ${hint}] ${skill.description}` : skill.description,
+          name: skill.name, description: skill.description,
           invocation: Object.freeze({ modelInvocable: true, userInvocable: true }),
           provider: PROVIDER_NAME, source: 'custom', rank: Number.MAX_SAFE_INTEGER,
           resourceBase: Object.freeze({ kind: 'directory' as const, path: skill.resourcePath }),

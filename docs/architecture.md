@@ -1,4 +1,4 @@
-# DSH Workflows 0.3.0 实现说明
+# DSH Workflows 0.4.0 实现说明
 
 [需求](requirements.md) · [使用与格式](workflow-guide.md) · [宿主接口依据](host-capabilities.md) · [回归证据](release-validation.md)
 
@@ -10,14 +10,14 @@
 | 授权 | `src/host.ts` | 沿用宿主认证与工作区证明，使用 owner 而非调用者提交的路径决定范围。远程配置必须通过操作员检查，写入前再核对工作区、会话与运行状态。 |
 | 协议 | `src/workflows/types.ts`、`contract.ts`、`src/controls/remote-contract.ts` | `workflowsControls.workflows` 的 read、preview、save、refresh、switch；严格校验字段。界面只拿清单和元数据，不下发正文或缓存目录。 |
 | 存储 | `src/workflows/host.ts` | `workflows_source_bindings` 域。一个 CAS 文档保存库、工作区覆盖和按 owner 绑定的会话。全局设置修订独立于首次绑定产生的存储修订，拒绝陈旧设置。 |
-| 内容 | `src/workflows/source-tree.ts`、`loader.ts`、`cache.ts` | 磁盘和 Git 均先构造树视图，再识别格式、校验、读取普通资源及发布内容寻址快照。Matt 仍由 `src/provider.ts` 校验原版哈希。 |
-| 组合 | `src/workflows/settings.ts`、`manager.ts` | 主包提供引导，附加包只补充清单。先解决同名，再生成原生候选。`get` 再查当前授权和版本，不能仅凭已知名称加载。 |
+| 内容 | `src/workflows/source-tree.ts`、`loader.ts`、`cache.ts` | 磁盘和 Git 均先构造树视图，再识别集合目录、校验、读取普通资源及发布内容寻址快照。Matt 仍由 `src/provider.ts` 校验原版哈希。 |
+| 组合 | `src/workflows/settings.ts`、`manager.ts` | 主项与附加包都只贡献 Skills 和资源，不注入流程提示。先解决同名，再生成原生候选。`get` 再查当前授权和版本，不能仅凭已知名称加载。 |
 | 界面 | `src/client-workflows.ts`、`src/client.ts` | 使用原生插件设置入口、主题变量和可选语言服务。配置草稿、来源预览、组合预览与会话切换分开；过期请求不得覆盖新选择。 |
 
 ## 内置来源（0.3.0）
 
 - `matt` 仍按原渠道和访问规则加载。`bilingual/mattpocock/` 是平铺的英文与中文对照资料，不进入 Matt 的加载路径。
-- `@dsh/superpowers` 指向包内 `bilingual/superpowers/`，按普通 A 格式走通用加载器，强制 `hideCompanions: true`。配对中文稿不进入执行快照，根目录的中文索引也不是 Skill。不注册平台钩子，不在线获取上游内容。
+- `@dsh/superpowers` 指向包内 `bilingual/superpowers/`，按普通 Skills 集合走通用加载器，强制 `hideCompanions: true`。配对中文稿不进入执行快照，根目录的中文索引也不是 Skill。不注册平台钩子，不在线获取上游内容。
 - 两个内置项都可作主项或附加包，无需写入本地来源列表。沿用组合、同名处理、会话绑定和授权规则，不改变 Provider 优先级。安装双语资料不触发绑定变更。
 
 ## 数据与版本
@@ -25,7 +25,9 @@
 - 配置页通过已授权客户端目录补充标题，宿主按核验成功的工作区列出继承和引用，历史引用仅保留匿名占用提示。
 - 本地来源的 `hideCompanions` 默认关闭。开启后在完成原始资源安全检查后、解析正文链接和发布资源前剔除同目录配对中文稿。Git 来源用 `sourceCommit` 跟踪提交，`revision` 标识执行内容；关闭时沿用旧提交语义。
 
-`library.sources[]` 用登记 ID 标识来源，不使用目录 basename 或描述文件中的业务 ID 作为唯一键。全局库使用 Host 绝对路径。`binding:null` 继承 `library.fallback`，`primary:null` 关闭插件 Skills；`matt` 和 `@dsh/superpowers` 分别指内置 Matt Pocock 和 Superpowers，`local` 携带工作区内联来源，其余为登记 ID。`extras[]` 不得重复或包含主包。`winners` 的键是 Skill 名，值是来源 ID 或表示排除插件项的 `@host`。
+`library.sources[]` 用登记 ID 标识来源，显示名称来自登记或直接绑定设置，不以目录名为唯一键。磁盘和 Git 都在选定的根（含可选子目录）查找 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`。两处都匹配时报错，不合并、不递归查找；外层 `workflow.yaml` 不参与解析。
+
+全局库使用 Host 绝对路径。`binding:null` 继承 `library.fallback`，`primary:null` 关闭插件 Skills；`matt` 和 `@dsh/superpowers` 分别指内置 Matt Pocock 和 Superpowers，`local` 携带工作区内联来源，其余为登记 ID。`extras[]` 不得重复或包含主包。`winners` 的键是 Skill 名，值是来源 ID 或表示排除插件项的 `@host`。
 
 - 全局登记不会向所有会话注册所有来源。工作区覆盖不会修改全局默认；按 library、global、workspace 各自提交，客户端保留其他范围原值，宿主拒绝跨范围更改，仍由同一修订号防止并发覆盖。旧版无 scope 请求保留原子保存兼容性。应用到当前会话是单独的 switch，要求主会话及关联任务空闲。
 - 第一次经验证的读取会固定会话选择。旧会话按 owner ID 和工作区校验，不能跨工作区复用。删除仍被默认或工作区引用的来源会被拒绝；成功删除会将残留历史引用设为关闭，防止随后重用相同 ID。普通改选不等于撤权。
@@ -37,6 +39,6 @@
 
 ## 原项目耦合与兼容边界
 
-独立包、插件、Remote、存储域、模型工具、消息来源和客户端标签均换用新标识。旧 `mattpocock_*` 工具名不作为别名。协作仪器中的 workflow、ticket、decision 仍是业务记录，不强行等同于描述文件的 stages。切换技能不重写业务历史；未启用 Matt 时不要求运行其初始化 Skill。旧总开关仍控制整个插件，单独关闭工作流则不影响协作。
+独立包、插件、Remote、存储域、模型工具、消息来源和客户端标签均换用新标识。旧 `mattpocock_*` 工具名不作为别名。协作仪器中的 workflow、ticket、decision 仍是独立的业务记录。切换技能不重写业务历史；未启用 Matt 时不要求运行其初始化 Skill。旧总开关仍控制整个插件，单独关闭工作流则不影响协作。
 
 原生同名规则优先，检测范围限当前 live Agent 的胜者。不能枚举被其他来源遮蔽的次席。不要同时挂载两个发布 Matt 的插件。当前版本不负责全局加载器、远程执行机器目录同步、永久历史版本归档或流程自动编排。

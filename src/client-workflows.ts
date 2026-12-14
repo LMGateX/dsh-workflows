@@ -23,10 +23,9 @@ type Text = (zh: string, en: string) => string
 type PanelProps = { remote: ControlsRemote; workspaces: readonly WorkspaceChoice[]; locale: WorkflowLocale | undefined }
 const empty = (): Binding => ({ primary: null, extras: [], winners: {} })
 const location = (source: Source, t: Text) => [source.path, source.branch ? 'Git: ' + source.branch : t('工作目录', 'Working tree'), source.subdir, source.hideCompanions && t('隐藏中文伴生稿', 'Chinese companions hidden')].filter(Boolean).join(' · ')
-function infoDetails(info: Info, t: Text) {
-  return h('details', null, h('summary', { style: summary }, info.name, ' · ', info.skills.length, ' Skills', info.version ? ' · ' + info.version : ''),
-    info.sourceCommit && hint('Git: ' + info.sourceCommit), hint(info.revision), info.description && h('p', null, info.description), info.entry && h('div', null, t('入口：', 'Entry: '), info.entry),
-    info.stages?.length ? h('ol', null, info.stages.map(stage => h('li', { key: stage.id }, stage.name, ' → ', stage.skill))) : null,
+function infoDetails(info: Info) {
+  return h('details', null, h('summary', { style: summary }, info.name, ' · ', info.skills.length, ' Skills'),
+    info.sourceCommit && hint('Git: ' + info.sourceCommit), hint(info.revision),
     h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, info.skills.map(skill => h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', skill.description))))
 }
 
@@ -229,7 +228,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       !item && hint(t('双语资料（相对插件目录）：', 'Bilingual reference (relative to the plugin directory): ')
         + (id === SUPERPOWERS_ID ? 'bilingual/superpowers/' : 'bilingual/mattpocock/')
         + t('。中文译稿不进入执行快照。', '. Chinese translations are excluded from execution snapshots.')),
-      info && (!item || saved.library.sources.includes(item)) ? infoDetails(info, t) : hint(t('未载入此来源', 'Not loaded')),
+      info && (!item || saved.library.sources.includes(item)) ? infoDetails(info) : hint(t('未载入此来源', 'Not loaded')),
       impact,
       remove === id ? h('div', { style: stack },
         problem(referenced ? t('请先更改引用它的默认或工作区绑定。', 'Change the default or workspace bindings that reference this source first.') : t('保存后将停用引用它的会话绑定，不删除用户目录。', 'Saving disables affected session bindings without deleting files.')),
@@ -238,7 +237,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const editor = editing ? h('div', { style: box },
     hint(t('仅限 Host 绝对路径。若其他加载器也在加载该路径，Skills 可能重复。', 'Use an absolute Host path. Other loaders may already expose the same Skills.')),
     existing && problem(t('修改来源会影响上方列出的工作区和已绑定会话。', 'Changing this source affects workspaces and bound sessions listed above.')),
-    sourceFields(editing, edit, t), sample && infoDetails(sample, t),
+    sourceFields(editing, edit, t), sample && infoDetails(sample),
     h('div', { style: row }, action(t('预览来源', 'Preview source'), () => request('preview', { source: editing }), !editing.path.trim() || !editing.name.trim()),
       action(existing ? t('更新草稿', 'Update draft') : t('添加到草稿', 'Add to draft'), () => accept(editing), !sample), action(t('取消', 'Cancel'), () => edit())), feedback()) : null
   const shown = preview ?? saved
@@ -261,8 +260,8 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
     hint(describe(shown.effective) + ' · ' + new Date(shown.refreshedAt).toLocaleString()),
     !choosing && shown.errors.length ? problem(t('校验未通过：', 'Validation failed: ') + shown.errors.join(' · ')) : null,
     !choosing && !!shown.lastGood?.length && h('div', { style: box }, h('strong', null, t('仍在使用上次有效快照', 'Still using last valid snapshot')),
-      shown.lastGood.map(info => h('div', { key: info.id }, hint(info.name + ' · ' + info.revision), infoDetails(info, t)))),
-    shown.sources.map(info => h('div', { key: info.id }, infoDetails(info, t))),
+      shown.lastGood.map(info => h('div', { key: info.id }, hint(info.name + ' · ' + info.revision), infoDetails(info)))),
+    shown.sources.map(info => h('div', { key: info.id }, infoDetails(info))),
     !choosing && h('details', null, h('summary', { style: summary }, t('合并清单', 'Merged list'), ' · ', shown.skills.length, ' Skills'),
       h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, shown.skills.map(skill => h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', name(skill.source), ' — ', skill.description)))),
     !global && !binding && (conflicts.length || Object.keys(resolving.winners).length) ? hint(t('继承的冲突选择仅可在全局默认中调整，或先改为独立配置。', 'Resolve inherited conflicts in Global default or customize this workspace first.')) :

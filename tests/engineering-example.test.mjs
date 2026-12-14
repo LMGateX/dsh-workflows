@@ -22,9 +22,8 @@ test('engineering example: both modes load ten Skills and isolation retains only
   const original = await loadSource(source, root, cache)
   const isolated = await loadSource({ ...source, hideCompanions: true }, root, cache)
   for (const loaded of [original, isolated]) {
-    assert.equal(loaded.entry, names[0])
+    assert.equal(loaded.name, source.name)
     assert.deepEqual(loaded.skills.map(s => s.name).sort(), [...names].sort())
-    assert.deepEqual(loaded.stages.map(s => s.skill).sort(), names.slice(1).sort())
   }
 
   for (const skill of isolated.skills) {
@@ -55,6 +54,11 @@ test('optional authoring pack exposes only the English entry and its two referen
   const loaded = await loadSource({ ...source, path: 'examples/workflow-authoring', hideCompanions: true }, root, cache)
   assert.deepEqual(loaded.skills.map(row => row.name), ['workflow-authoring'])
   const [skill] = loaded.skills
+  const companion = await readFile(join(root, 'examples/workflow-authoring', skill.name, 'SKILL.zh-CN.md'), 'utf8')
+  assert.deepEqual(companion.match(/`[^`]+`/g), skill.content.match(/`[^`]+`/g))
+  assert.match(skill.content, /router Skill/)
+  assert.match(companion, /路由 Skill/)
+  for (const text of [skill.content, companion]) assert.doesNotMatch(text, /workflow\.yaml|skillsDir/)
   assert.deepEqual(skill.content.match(/workflows_[a-z]+/g), ['workflows_record', 'workflows_decision', 'workflows_assign', 'workflows_worktree', 'workflows_history'])
   assert.deepEqual((await readdir(skill.resourcePath)).sort(), ['SKILL.md', 'references'])
   assert.deepEqual((await readdir(join(skill.resourcePath, 'references'))).sort(), ['collaboration-tools.md', 'terminology.md'])

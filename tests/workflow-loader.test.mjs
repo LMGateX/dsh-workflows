@@ -9,8 +9,6 @@ import { loadSource, sourceChanged } from '../lib/workflows/loader.js'
 
 const source = { id: 'team', name: 'Team', path: 'engineering/process' }
 const body = '---\r\nname: plan\r\ndescription: >-\r\n  Plan changes\r\n---\r\n# Plan\r\n'
-const descriptor = ['id: upstream', 'name: 团队', 'version: "1.0"', 'description: workflow', 'skillsDir: custom/set',
-  'entry: plan', 'stages:', '  - { id: one, name: Begin, skill: plan }'].join('\n')
 
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-workflow-'))
@@ -27,7 +25,7 @@ async function fixture(t) {
   return { root, folder, cache, put, load: (args = source) => loadSource(args, root, cache) }
 }
 
-test('A: direct and repository paths; concurrent loads, binary resources and dirty updates', async t => {
+test('direct and repository paths; concurrent loads, binary resources and dirty updates', async t => {
   const { root, folder, load, put } = await fixture(t)
   await assert.rejects(load(), /no Skill/)
   await put('skills/plan/SKILL.md', body)
@@ -50,33 +48,43 @@ test('A: direct and repository paths; concurrent loads, binary resources and dir
   assert.equal((await load({ ...source, subdir: 'skills' })).skills[0].name, 'plan')
 })
 
-test('B: custom directory wins; broken YAML, references and duplicate names never fall back to A', async t => {
+test('An outer workflow.yaml cannot select a directory or resolve ambiguous discovery', async t => {
   const { put, load } = await fixture(t)
-  await put('extra/SKILL.md', 'plain body')
   await put('custom/set/plan/SKILL.md', body)
-  await put('workflow.yaml', descriptor)
-  const result = await load()
-  assert.equal(result.id, source.id)
-  assert.equal(result.name, '团队')
-  assert.equal(result.version, '1.0')
-  assert.deepEqual(result.stages, [{ id: 'one', name: 'Begin', skill: 'plan' }])
-  assert.equal(result.entry, 'plan')
-  assert.deepEqual(result.skills.map(s => s.name), ['plan'])
-  for (const [bad, expected] of [
-    ['name: [', /workflow.yaml/],
-    ['skillsDir: ../bad', /skillsDir/],
-    ['skillsDir: missing', /skillsDir/],
-    [descriptor.replace('entry: plan', 'entry: missing'), /workflow.yaml.entry/],
-    [descriptor.replace('skill: plan', 'skill: missing'), /stages\[0\].skill/],
-  ]) {
-    await put('workflow.yaml', bad)
-    await assert.rejects(load(), expected)
+  await put('workflow.yaml', 'skillsDir: custom/set')
+  await assert.rejects(load(), /no Skill/)
+  const selected = await load({ ...source, subdir: 'custom/set' })
+  assert.deepEqual(selected.skills.map(s => s.name), ['plan'])
+  await put('extra/SKILL.md', 'plain body')
+  assert.deepEqual((await load()).skills.map(s => s.name), ['extra'])
+  await put('skills/plan/SKILL.md', body)
+  await assert.rejects(load(), /Ambiguous/)
+})
+
+test('Outer workflow.yaml is unrelated to source metadata and the execution digest', async t => {
+  const { put, load } = await fixture(t)
+  await put('skills/plan/SKILL.md', body)
+  const original = await load()
+  assert.equal(original.id, source.id)
+  assert.equal(original.name, source.name)
+  for (const text of ['name: Other\nversion: "1.0"\ndescription: ignored\nentry: plan', 'name: [', 'skillsDir: ../bad']) {
+    await put('workflow.yaml', text)
+    assert.deepEqual(await load(), original)
   }
-  await put('workflow.yaml', descriptor)
+  await put('skills/plan/workflow.yaml', 'ordinary resource')
+  const changed = await load()
+  assert.notEqual(changed.revision, original.revision)
+  assert.equal(await readFile(join(changed.skills[0].resourcePath, 'workflow.yaml'), 'utf8'), 'ordinary resource')
+})
+
+test('Duplicate and invalid Skill names are rejected in explicitly selected collections', async t => {
+  const { put, load } = await fixture(t)
+  const selected = { ...source, subdir: 'custom/set' }
+  await put('custom/set/plan/SKILL.md', body)
   await put('custom/set/copy/SKILL.md', body)
-  await assert.rejects(load(), /duplicate Skill/)
+  await assert.rejects(load(selected), /duplicate Skill/)
   await put('custom/set/copy/SKILL.md', body.replace('name: plan', 'name: invalid/name'))
-  await assert.rejects(load(), /invalid Skill name/)
+  await assert.rejects(load(selected), /invalid Skill name/)
 })
 
 test('Direct local Markdown references require resources but examples and remote links do not', async t => {
@@ -96,7 +104,7 @@ test('Disk refuses escaped subdirectories, linked resources and cancelled reads'
   await assert.rejects(load(), /link/)
 })
 
-test('A: opt-in pairs are isolated before link checks and publication, with separate cache entries', async t => {
+test('opt-in pairs are isolated before link checks and publication, with separate cache entries', async t => {
   const { put, root } = await fixture(t)
   const hidden = { ...source, hideCompanions: true }
   let changes = 0
@@ -135,7 +143,7 @@ test('A: opt-in pairs are isolated before link checks and publication, with sepa
   await cache.read(source, root, false)
 })
 
-test('A: companion files cannot replace an entry or bypass file type and aggregate limits', async t => {
+test('companion files cannot replace an entry or bypass file type and aggregate limits', async t => {
   const { folder, load, put } = await fixture(t)
   const hidden = { ...source, hideCompanions: true }
   await put('plan/SKILL.zh-CN.md', 'draft')
@@ -162,9 +170,8 @@ test('Git: independent worktrees read a pinned local branch without switching or
   const b = join(dirname(root), 'b')
   git(root, 'worktree', 'add', '-b', 'feature/a', a)
   git(root, 'worktree', 'add', '-b', 'fix/b', b)
-  const binding = { ...source, branch: 'main', path: '.', subdir: source.path }
+  const binding = { ...source, branch: 'main', path: '.', subdir: `${source.path}/custom/set` }
   const load = cwd => loadSource(binding, cwd, cache)
-  await put('workflow.yaml', descriptor)
   await put('custom/set/plan/SKILL.md', body)
   const asset = 'custom/set/plan/assets/binary'
   const artifact = Buffer.from([1, 10, 0, 255])
@@ -193,11 +200,10 @@ test('Git: independent worktrees read a pinned local branch without switching or
   await assert.rejects(loadSource({ ...binding, branch: 'renamed~1' }, root, cache))
 })
 
-test('B: branch tips track translations separately from the execution digest', async t => {
+test('Git: branch tips track translations separately from the execution digest', async t => {
   const { root, put, load } = await fixture(t)
   git(root, 'init', '-b', 'main')
-  const binding = { ...source, branch: 'main', path: '.', subdir: source.path, hideCompanions: true }
-  await put('workflow.yaml', descriptor)
+  const binding = { ...source, branch: 'main', path: '.', subdir: `${source.path}/custom/set`, hideCompanions: true }
   await put('custom/set/plan/SKILL.md', body)
   const draft = 'custom/set/plan/SKILL.zh-CN.md'
   await put(draft, 'v1')
@@ -215,6 +221,13 @@ test('B: branch tips track translations separately from the execution digest', a
   assert.equal(refreshed.skills[0].resourcePath, initial.skills[0].resourcePath)
   assert.equal(refreshed.sourceCommit, git(root, 'rev-parse', 'HEAD'))
   assert.equal(await sourceChanged(binding, root, refreshed), false)
+  await put('custom/set/workflow.yaml', 'name: [')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'unrelated file')
+  const unrelated = await load(binding)
+  assert.equal(unrelated.sourceCommit, git(root, 'rev-parse', 'HEAD'))
+  assert.equal(unrelated.revision, initial.revision)
+  assert.deepEqual(unrelated.skills, initial.skills)
   await put('custom/set/plan/SKILL.md', body + 'Updated')
   git(root, 'commit', '-am', 'execution')
   assert.notEqual((await load(binding)).revision, initial.revision)

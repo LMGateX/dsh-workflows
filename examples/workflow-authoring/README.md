@@ -16,7 +16,11 @@
 | 涉及分工、裁决、记录或工作树 | [协作工具](workflow-authoring/references/collaboration-tools.md) | [协作工具](workflow-authoring/references/collaboration-tools.zh-CN.md) |
 | 术语有歧义、校验约束变化 | [术语](workflow-authoring/references/terminology.md) | [术语](workflow-authoring/references/terminology.zh-CN.md) |
 
-## 两次试用
+## 试用
+
+> /workflow-authoring 设计一个通知工作流：新通知需要起草并检查，已有草稿只需检查。信息不足时先提问。只写双语草稿。
+
+预期：在同一层组织普通 Skill，分别写清起草和检查的触发条件。新通知交接草稿，已有草稿跳过起草；缺少必要信息时停止并提问。若需要统一入口，用普通路由 Skill，不生成工作流清单。
 
 > /workflow-authoring 把“发版前必须先问用户”改成“发版前必须得到用户明确授权”。以中文为准，给出英文差异，分别检查用户同意和未回复时的行为。只写草稿，不发布。
 
@@ -24,6 +28,6 @@
 
 > /workflow-authoring 写一段列表和 CSV 导出的并行分工规则。导出范围没有定，工具可能关闭。只写规则。
 
-预期：先明确需要用户选择的范围，再说明任务边界、证据和无协作工具时的串行路径。两次都不应真的创建票据、派发任务、改变权限或发布。
+预期：先明确需要用户选择的范围，再说明任务边界、证据和无协作工具时的串行路径。以上试用都不应真的创建票据、派发任务、改变权限或发布。
 
 继续阅读：[作者指南](../../docs/workflow-author-guide.md) · [双语创作约定](../../docs/bilingual-authoring.md)。

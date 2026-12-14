@@ -6,7 +6,7 @@
 
 建议从 [选择合适的 Skill 和流程](skills/ask-matt/SKILL.zh-CN.md) 开始。原版取自本机当前内置 stable；仅将 engineering 和 productivity 下的 Skill 目录并列放入 skills，方便一次加载。不要和内置同名 Skills 重复启用。
 
-在 DSH Workflows 0.3.0 中继续选择内置 Matt Pocock，保留原有渠道和调用规则。本目录供对照阅读，无需另行绑定。
+在 DSH Workflows 中继续选择内置 Matt Pocock，保留原有渠道和调用规则。本目录供对照阅读，无需另行绑定。
 
 | 中文入口 | 英文原文 | 中文参考、提示词和模板 |
 |---|---|---|

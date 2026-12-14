@@ -6,7 +6,7 @@
 
 建议从 [如何使用 Superpowers](skills/using-superpowers/SKILL.zh-CN.md) 开始。这里只收录上游 Skills 及其资源，不会安装插件钩子，也不代表各平台专用工具在 DSH 中可用。
 
-在 DSH Workflows 0.3.0 中直接选择内置 Superpowers 作为主工作流或附加包，中文伴生稿自动隔离。只读译文无需启用。
+在 DSH Workflows 中直接选择内置 Superpowers 作为主工作流或附加包，中文伴生稿自动隔离。只读译文无需启用。
 
 | 中文入口 | 英文原文 | 中文参考、提示词和模板 |
 |---|---|---|

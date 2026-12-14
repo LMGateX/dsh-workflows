@@ -1,6 +1,6 @@
 {
   "name": "@lmgatex/dsh-workflows",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "publishConfig": {
     "executableFiles": [
@@ -455,12 +455,10 @@
     "examples/engineering-workflow/skills/verification/SKILL.zh-CN.md",
     "examples/engineering-workflow/skills/verification/evidence.md",
     "examples/engineering-workflow/skills/verification/evidence.zh-CN.md",
-    "examples/engineering-workflow/workflow.yaml",
-    "examples/notes-a/brief-note/SKILL.md",
-    "examples/notice-b/playbooks/check-notice/SKILL.md",
-    "examples/notice-b/playbooks/draft-notice/SKILL.md",
-    "examples/notice-b/playbooks/draft-notice/format.md",
-    "examples/notice-b/workflow.yaml",
+    "examples/notes/brief-note/SKILL.md",
+    "examples/notice/skills/check-notice/SKILL.md",
+    "examples/notice/skills/draft-notice/SKILL.md",
+    "examples/notice/skills/draft-notice/format.md",
     "examples/workflow-authoring/README.md",
     "examples/workflow-authoring/workflow-authoring/SKILL.md",
     "examples/workflow-authoring/workflow-authoring/SKILL.zh-CN.md",

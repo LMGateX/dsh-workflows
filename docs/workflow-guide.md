@@ -16,12 +16,12 @@
 以下操作假设 Host 上已有本仓库源码，且 DSH Workflows 已启用。若通过浏览器远程使用 DSH，路径指运行 DSH 的机器，不是浏览器所在的电脑。只加载你信任、检查过的目录和分支；本地 Skill 的说明和正文会提供给模型。
 
 1. 打开 DSH Workflows 的插件配置页，展开 **工作流与 Skills**，在 **工作区配置** 按名称选中已核验的目标工作区。若没有可选项，先在目标项目中建立会话，再打开配置页。
-2. 在 **工作区绑定** 中选 **本工作区自定义 → 主工作流 → 直接绑定目录**。显示名称填 `通知试用`，读取模式选 **工作目录（含未提交修改）**。若工作区就是源码仓库根目录，路径填 `examples/notice-b`；否则填该目录在 Host 上的绝对路径。子目录留空，取消不需要的附加包。
-3. 点 **预览组合**，展开「社区活动通知」和 **合并清单**。应有 `draft-notice`、`check-notice` 两项，入口为前者。核对后点 **保存工作区配置**，确认修订更新。
-4. 在该工作区新建会话，从 `/` 菜单选 `draft-notice` 并附上「读书会已定周六下午三点在二楼举行，报名方式还没决定」。通知应按[格式文件](../examples/notice-b/playbooks/draft-notice/format.md)列出时间、地点，参加方式写「待定」。
-5. 同一会话再选 `/check-notice`，要求按原记录核对。应分别核对名称、时间、地点、参加方式。**阶段不会自动运行**，也不会替用户发布通知。
+2. 在 **工作区绑定** 中选 **本工作区自定义 → 主工作流 → 直接绑定目录**。显示名称填 `通知试用`，读取模式选 **工作目录（含未提交修改）**。若工作区就是源码仓库根目录，路径填 `examples/notice`；否则填该目录在 Host 上的绝对路径。子目录留空，取消不需要的附加包。
+3. 点 **预览组合**，展开「通知试用」和 **合并清单**。应有 `draft-notice`、`check-notice` 两项。核对后点 **保存工作区配置**，确认修订更新。
+4. 在该工作区新建会话，从 `/` 菜单选 `draft-notice` 并附上「读书会已定周六下午三点在二楼举行，报名方式还没决定」。通知应按[格式文件](../examples/notice/skills/draft-notice/format.md)列出时间、地点，参加方式写「待定」。
+5. 同一会话再选 `/check-notice`，要求按原记录核对。应分别核对名称、时间、地点、参加方式。两个 Skill 各自调用，不会替用户发布通知。
 
-若只想用一个普通 Skill，把第 2 步路径改成 `examples/notes-a`，预览应只有 `brief-note`。调用 `/brief-note` 并给出同一段记录，检查是否分为「已定」和「待确认」。想恢复原状，把绑定方式改回原来的选择并保存；已绑定会话另行切换。
+若只想用一个普通 Skill，把第 2 步路径改成 `examples/notes`，预览应只有 `brief-note`。调用 `/brief-note` 并给出同一段记录，检查是否分为「已定」和「待确认」。想恢复原状，把绑定方式改回原来的选择并保存；已绑定会话另行切换。
 
 ## 给不同项目分配 Skills
 
@@ -34,13 +34,13 @@
 | 仅本项目改用另一套组合 | 工作区绑定 → 本工作区自定义 | 可选库中来源、内置项或直接绑定目录；自定义后不再跟随全局组合 |
 | 只停用本插件提供的 Skills | 本工作区自定义 → 主工作流 → 关闭 | 一并清空附加包；不关闭协作，不移除其他提供方的 Skills |
 
-**登记并混用两个样例。** 在工作流库添加显示名称 `短笺` 和 `examples/notes-a` 的完整绝对路径。点 **预览来源**，确认出现 `brief-note`，再点 **添加到草稿 → 保存工作流库**。切到 **工作区配置**，保留通知工作流作为工作区主项，在 **附加包** 勾选短笺。预览组合应有三项；保存后新会话既能写通知，也能整理短笺。附加包只补充 Skills，即使它也有描述文件，入口和阶段提示仍只来自主工作流。
+**登记并混用两个样例。** 在工作流库添加显示名称 `短笺` 和 `examples/notes` 的完整绝对路径。点 **预览来源**，确认出现 `brief-note`，再点 **添加到草稿 → 保存工作流库**。切到 **工作区配置**，保留通知工作流作为工作区主项，在 **附加包** 勾选短笺。预览组合应有三项；保存后新会话既能写通知，也能整理短笺。主项和附加包都只提供 Skills 和资源，不额外注入流程提示。
 
 **草稿和保存。** 编辑已登记来源用 **预览 / 编辑 → 预览来源 → 更新草稿**。预览不保存；每次只保存当前范围，先保存库来源，再选为主项或附加包。切换范围或工作区时，已完成编辑的草稿可选择保存并继续、放弃并继续或取消。切换目标会话或手动刷新前先处理草稿。要检查未选中的库来源，单独预览它；「未载入此来源」不等于文件有错。
 
 **同名怎么办？** 建议编辑前在「已有会话的工作流」中选好目标会话，让插件在可取得该会话 Agent 时也核对宿主当前可见的名称。
 
-- 同一来源内部重名：改一个 Skill 的名称并同步更新入口和阶段引用。不能在 UI 中二选一。
+- 同一来源内部重名：改一个 Skill 的名称并同步更新正文中的引用。不能在 UI 中二选一。
 - 主项与附加包或多个包重名：按 Skill 逐一选择保留哪个来源，点 **重新校验组合**，再看合并清单。继承全局时请进入「全局默认」预览并处理冲突；仅本项目需要例外时先改为自定义。更换主项或附加包后重新检查选择。
 - 提示 `DSH owns …`：选择 **排除此 Skill** 以保留宿主项，或给本地 Skill 改名。排除会略过本插件中该名称的所有副本，不能凭空创建宿主项。需要撤销时用 **重置选择** 后重新预览。预检不是所有提供方的完整清单，实际可用项还要在目标会话确认。
 
@@ -48,7 +48,7 @@
 
 ## 识别中文伴生文件
 
-在库来源或直接绑定的目录勾选 **识别中文伴生文件**（默认关闭）。同目录存在 `SKILL.md` 或 `guide.md` 时，仅相应的 `SKILL.zh-CN.md` 或 `guide.zh-CN.md` 不进入执行快照；嵌套目录同样处理。未配对或大小写不同的中文资源仍保留。只提供中文稿不能代替英文入口。所有文件仍经过类型和容量检查，执行正文不得链接已排除的伴生稿。
+在库来源或直接绑定的目录勾选 **识别中文伴生文件**（默认关闭）。同目录存在 `SKILL.md` 或 `guide.md` 时，仅相应的 `SKILL.zh-CN.md` 或 `guide.zh-CN.md` 不进入执行快照；嵌套目录同样处理。未配对或大小写不同的中文资源仍保留。只提供中文稿不能代替 `SKILL.md`。所有文件仍经过类型和容量检查，执行正文不得链接已排除的伴生稿。
 
 启用后，Git 提交与执行摘要分别显示。仅改伴生稿可以改变提交，不改变执行摘要。隔离只影响本插件提供的快照，不限制宿主直接读文件，也不负责翻译。若采用独立语言目录，直接绑定构建好的执行树。详见[双语约定](bilingual-authoring.md)、[作者设计指南](workflow-author-guide.md)、[十项工程示例](../examples/engineering-workflow/README.md)。
 
@@ -60,7 +60,7 @@
 | Host 目录或仓库根路径 | 全局库保存要求绝对路径，例如 `/srv/team-guides`。工作区直接绑定还可以填相对工作区根目录的 `engineering/process`，或用 `~/` 表示 Host 运行用户的主目录。 |
 | 工作目录 | 读磁盘，包括未提交和未跟踪的文件。适合本地编辑。目录可以不是 Git 仓库。 |
 | 指定本地分支 | 路径填 Host 上存在的仓库根目录；分支单填 `main` 等本地分支名；子目录另填 `engineering/process`。不要把三项拼成一个路径。 |
-| 子目录（可选） | 相对于上述路径，留空表示根目录。与清单中的 `skillsDir` 一样使用 `/`，允许 `.`，不能用绝对路径、`..` 段、`.git` 段、反斜杠、冒号或控制字符。 |
+| 子目录（可选） | 相对于上述路径，留空表示根目录。使用 `/`，允许 `.`，不能用绝对路径、`..` 段、`.git` 段、反斜杠、冒号或控制字符。 |
 
 路径、分支、子目录各最多 4096 个字符，填写时不能全为空白或含 NUL。库最多登记 1024 个本地来源，每套组合最多 256 个附加包，主项与附加包不可重复。
 
@@ -70,17 +70,19 @@
 
 想让模型协助起草或核对中英文指令，可单独加载[工作流创作 Skill](../examples/workflow-authoring/README.md)。它是可选示例，不会自动启用。
 
-### A：只有 Skills 的目录
+### 选择集合根目录
 
-建一个集合目录，下面每个 Skill 单独占一个子目录。可直接采用[短笺样例](../examples/notes-a/brief-note/SKILL.md)的布局，也可在仓库根下多套一层 `skills/`：
+建一个集合目录，下面每个 Skill 单独占一个子目录。可直接采用[短笺样例](../examples/notes/brief-note/SKILL.md)的布局，也可在仓库根下多套一层 `skills/`：
 
 ```text
-notes-a/brief-note/SKILL.md
+notes/brief-note/SKILL.md
 或
 my-repo/skills/brief-note/SKILL.md
 ```
 
-分别绑定 `notes-a` 或 `my-repo`，不是单个 `SKILL.md` 或 `brief-note`。加载器只在这两层找直接包含 `SKILL.md` 的目录，不递归搜索任意分类层级。如果两处都有候选，明确绑定内层 `skills/`，或用 B 的 `skillsDir: "."` 指定根层。
+分别绑定 `notes` 或 `my-repo`，不是单个 `SKILL.md` 或 `brief-note`。加载器仅检查集合根和其 `skills/` 下直接包含 `SKILL.md` 的子目录，不递归搜索分类层级。两处都有候选时会报错；要用内层就指定子目录 `skills`，要用根层则将两套集合分开。
+
+来源使用登记或直接绑定时填写的显示名称。外层 `workflow.yaml` 会被忽略。若已有 `team/playbooks/brief-note/SKILL.md`，直接绑定 `team/playbooks`，或绑定 `team` 并填写子目录 `playbooks`。
 
 新建 UTF-8 的 `SKILL.md`，例如：
 
@@ -98,37 +100,11 @@ description: 根据用户给出的活动名称和主题拟三条中文标题。
 - `name` 最多 64 位，只能由小写英文字母和数字组成的段以单个 `-` 相连，如 `event-title`。不能有连续或首尾连字符。带头时按声明名调用，不按目录名调用。
 - 说明写清适用任务，正文写明输入、缺项时怎么问、完成后输出什么。自定义 Skills 同时面向用户和模型，额外头字段不是调用权限开关；内置 Matt 仍遵循自身渠道和调用规则。
 
-### B：在集合根目录增加描述文件
-
-从[社区活动通知样例](../examples/notice-b/workflow.yaml)复制布局，或按下方最小例子把上面的文件放在 `my-flow/skills/event-title/SKILL.md`，在 `my-flow/workflow.yaml` 写：
-
-```yaml
-name: 活动标题
-version: "1.0"
-entry: event-title
-stages:
-  - { id: title, name: 拟标题, skill: event-title }
-```
-
-绑定 `my-flow`。加载器优先读取文件名完全匹配的 `workflow.yaml`，出错不会降级为 A。顶层是 YAML 映射，以下字段均可省略，不接受其他顶层键。字符串去掉首尾空白后必须非空，数字式版本或纯数字标识要加引号；不要使用 YAML 别名。
-
-| 字段 | 含义与校验 |
-| --- | --- |
-| `id` | 字符串，工作流作者的标识，不覆盖库的登记 ID。 |
-| `name` | 详情及主工作流提示中的名称；省略则用来源显示名称。 |
-| `description` | 说明用途的字符串。 |
-| `version` | 用于展示的字符串，不用于选分支或判断文件是否变化。 |
-| `skillsDir` | 相对于描述文件所在目录，默认 `skills`；样例使用 `playbooks`。其直接子目录中至少有一个 Skill。 |
-| `entry` | 本来源已有的 Skill 名，不是阶段 ID 或文件路径。 |
-| `stages` | 有序列表。每项必须包含非空字符串 `id`、`name`、`skill`。阶段 ID 不重复，`skill` 引用本来源已有名称。 |
-
-作为主项时，插件在相应 Skill 的说明中加上入口或阶段提示。若组合中排除了对应 Skill，清单不会因为它是入口而自动补回。阶段不产生任务记录、状态门槛或自动执行顺序。
-
 ### 附带资源与容量
 
-把模板、参考文本等放在对应 Skill 目录内，像[起草说明](../examples/notice-b/playbooks/draft-notice/SKILL.md)那样使用 `[通知格式](format.md)`，让模型相对于该 Skill 的资源目录读取。加载器递归收集识别出的 Skill 目录内的普通文件，忽略 `.git`，不打包整个仓库。避免符号链接、子模块和特殊文件；也不要把与 Skill 无关的私有文件放在其中。
+把模板、参考文本等放在对应 Skill 目录内，像[起草说明](../examples/notice/skills/draft-notice/SKILL.md)那样使用 `[通知格式](format.md)`，让模型相对于该 Skill 的资源目录读取。加载器递归收集识别出的 Skill 目录内的普通文件，忽略 `.git`，不打包整个仓库。避免符号链接、子模块和特殊文件；也不要把与 Skill 无关的私有文件放在其中。
 
-每个来源的 `workflow.yaml` 最多 256 KiB；各 Skill 的正文和附带资源合计最多 8192 个文件、64 MiB。描述文件与 Skill 正文须为 UTF-8。简单的本地 Markdown 文件链接会检查目标是否随包存在，但代码块、网址、上级目录引用等不属于完整依赖校验。预览成功后仍应在会话里实际读取一次模板。
+每个来源中各 Skill 的正文和附带资源合计最多 8192 个文件、64 MiB。Skill 正文须为 UTF-8。简单的本地 Markdown 文件链接会检查目标是否随包存在，但代码块、网址、上级目录引用等不属于完整依赖校验。预览成功后仍应在会话里实际读取一次模板。
 
 ## 保存以后：会话、刷新、协作
 
@@ -148,11 +124,11 @@ stages:
 | 现象或提示 | 下一步 |
 | --- | --- |
 | `no Skill directories` / `Ambiguous Skills directories` | 核对路径和子目录拼接后的根，检查文件名大小写、目录层级及是否同时存在两个候选集合。 |
-| `invalid YAML` / `workflow.yaml.stages[0].skill` / `unknown Skill` | 按报错文件和字段检查缩进、引号、名称。下标从 0 开始，`[0]` 是第一项；检查的是 Skill 名，不是目录名或阶段名。 |
+| `invalid YAML` | 检查报错的 `SKILL.md` 文件头是否正确缩进、引号是否成对，以及 `name` 和 `description` 是否为非空字符串。 |
 | `missing resource` / `changed during load` | 按报错的 Skill 相对路径补齐资源，或等编辑器完成全部写入再刷新。分支模式需确认文件属于所选提交。 |
 | `show-ref` / `ls-tree` 失败 | 核对 Host 的 Git、仓库根、实际存在的本地分支以及目标提交中的子目录。不会回退到当前检出内容。 |
 | 刷新失败仍能用旧版 | 查看校验错误和可能出现的 `Last valid snapshot`。同一绑定此前成功使用过且内存中仍有完整快照时可沿用旧版；首次失败或无可用旧版时不提供这组 Skills。修复后刷新，不能把缓存当作永久备份。 |
 | 保存未确认或提示 `reload before saving` | 记录草稿改动，重新读取已保存值后再合并修改。放弃草稿会丢失未保存内容；不要直接用过期修订覆盖他人更改。 |
 | 会话与工作区不同、斜杠菜单没更新 | 核对目标工作区和会话 ID、插件总开关、已保存的组合、排除项及来源错误。等待空闲后显式切换；菜单仍旧时刷新 Web 页面，再用新会话对照。 |
 
-实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/src/client-workflows.ts) · [格式解析](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.3.0/src/workflows/host.ts)。
+实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.4.0/src/workflows/host.ts)。

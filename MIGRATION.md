@@ -2,6 +2,17 @@
 
 DSH Workflows is separate from the original Matt Pocock adapter. Keep your old profile backup and release archive. Never run two providers of the same bundled Skills unless you have resolved their overlapping names.
 
+## 从 0.3.0 升级到 0.4.0：迁移到纯 Skills 集合 / Skills-only collections
+
+**破坏性变更。** 等在途任务完成，备份 profile、`workflows_*` 存储及原发行包。按[安装说明](README.zh-CN.md)校验新包。旧目录不会自动改写，升级前先核对以下绑定。
+
+The loader ignores the outer `workflow.yaml`. For a custom folder such as `playbooks/`, bind that folder directly or set the source subdirectory to `playbooks`. Preview the actual Skill names before saving.
+
+1. 检查工作流库和工作区直接绑定的路径。插件只查找集合根的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，不再读取或校验外层 `workflow.yaml`。若两处都有，明确选择内层 `skills/`；若要用根层，把它单独整理为集合。
+2. 旧来源若用 `skillsDir` 指向非标准目录，例如 `team/playbooks/draft/SKILL.md`，工作目录模式可直接绑定 `team/playbooks`。分支模式保留仓库根路径和本地分支，把子目录从 `team` 改为 `team/playbooks`。无需搬动 Skills。
+3. 在来源设置中填写原先要显示的名称。主项和附加包都不再注入流程提示；需要保留的使用建议写入自有 Skill 的说明或正文。
+4. 更新指向仓库样例的路径：短笺绑定 `examples/notes`，通知绑定 `examples/notice`（Skills 在 `skills/` 下）。预览名称、数量、重名处理及资源，保存后新建会话试用。已绑定的会话需要改选时，等相关任务空闲后显式切换。
+
 ## 从原插件迁移
 
 1. 核对 DSH 版本严格为 `0.3.0-rc.1`，保存原插件版本、配置、持久数据与原发行包。先完成在途任务，不要直接复用正在等待旧工具调用的会话。

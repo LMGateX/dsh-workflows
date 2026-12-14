@@ -89,7 +89,7 @@ test('workflow settings preview a Git library source, fence stale drafts, and ad
         if (stale) return { ok: false, error: new Error('revision conflict') }
         state = { ...request.settings, revision: state.revision + 1 }
       }
-      const preview = request.source && { ...request.source, skills: [{ name: 'review', description: 'Review changes' }], sourceCommit: 'commit-42', revision: 'digest-42', entry: 'review', stages: [{ id: 's', name: 'Check', skill: 'review' }] }
+      const preview = request.source && { ...request.source, skills: [{ name: 'review', description: 'Review changes' }], sourceCommit: 'commit-42', revision: 'digest-42' }
       const effective = state.binding ?? fallback
       return ok(copy({ ...state, effective, sources: [], preview, usage: {}, conflicts: {}, skills: [], errors: [], refreshedAt: 1,
         canSwitch: true, session: request.action === 'switch' ? effective : fallback }))
@@ -108,7 +108,7 @@ test('workflow settings preview a Git library source, fence stale drafts, and ad
   await typeText(window, named(panel, 'Local branch (no remote fetch)'), 'main')
   assert.equal(button(panel, 'Add to draft').disabled, true)
   await click(button(panel, 'Preview source'))
-  assert.match(panel.textContent, /commit-42.*Check → review/)
+  assert.match(panel.textContent, /commit-42.*digest-42.*review · Review changes/)
   await typeText(window, named(panel, 'Subdirectory (optional)'), 'process')
   assert.equal(button(panel, 'Add to draft').disabled, true, 'editing invalidates preview')
   const hide = panel.querySelector('input[type=checkbox]')

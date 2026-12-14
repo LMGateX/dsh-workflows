@@ -8,6 +8,7 @@ Use the project glossary first. Add only ambiguous terms, with the scope, prefer
 | 用户裁决 | user decision | An agent recommendation is not the user’s choice. |
 | 直属子代理 | direct child agent | A descendant several levels down is not a direct child. |
 | 票据 | ticket | A branch name alone does not establish a ticket assignment. |
+| 路由 Skill | router Skill | Recommends a path in prose; it does not schedule tasks. |
 
 Preserve `MUST`, `MUST NOT`, `SHOULD` and `MAY` as distinct obligations. Check the scope of negation and exceptions: “only if approved” states a prerequisite, not a command to proceed whenever approved. Keep Skill and tool names, IDs, paths, commands, enum values and placeholders stable. Check the links in each version separately.
 
