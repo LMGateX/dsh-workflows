@@ -22,6 +22,15 @@
 - 原生安装：`scripts/verify-isolated-dsh.mjs` 对检出和只读归档分别创建新的 headless 配置，核对配置、渠道和原生 Registry；`tests/plugin-manager-compatibility.test.mjs` 另测 Web 组成下的真实 PluginManager 与 Typert 调用，不启动 Web 监听。
 - 归档绑定：按原版复核设置 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE`，另传只读 `DSH_CONTROLS_TARBALL` 和 `DSH_CONTROLS_TARBALL_SHA256` 重跑。绑定入口使用解包代码；源码专用测试仍检查检出，不能把两轮数量相加当作不同用例。
 
+## 2026-12-14 · 0.4.0
+
+候选 `a4a54b1df4f85e387187a99165d269b0fbebebae`，使用上述隔离环境与 DSH 0.3.0-rc.1。历史版本的两种工作流格式验收不再作为现行加载规则。
+
+- 编译、Client 类型检查、vendor 校验与专项测试（87 项）通过。源码全量和只读归档绑定全量各 1,923 项通过、0 失败、0 跳过。
+- 外层旧清单不会变更目录选择、登记名称、磁盘内容摘要或主附包 Skill 描述。覆盖显式子目录、双匹配、Git 提交与执行摘要、中文伴生隔离。示例仅打包 Markdown，双语创作 Skill 继续引用五个协作工具。
+- 原生 headless 两份安装报告一致。隔离 Web 组成（无监听）用 PluginManager 从 0.3.0 升至 0.4.0，检查工作区覆盖、修订与会话绑定，再通过 Typert 切换至 Superpowers 和带有损坏外层清单的创作包副本。真实 Agent 可读更新后的英文路由指令，资源快照不含入口中文稿。未做登录浏览器视觉检查或模型执行评测。
+- 严格验包：526 个普通文件、0 符号链接、1,252,064 字节。SHA-256 `7a24659b720a5b6a398e8002bf9f44acdaa8e2aa2a645b1c3e796be66d854f32`。
+
 ## 2026-12-14 · 0.3.0
 
 候选 `82e10e452263be0981a8bd09103b4c56454f255c`，DSH 0.3.0-rc.1，独立 HOME、DSH_HOME 和 TMPDIR。
