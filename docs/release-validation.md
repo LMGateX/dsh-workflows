@@ -22,6 +22,15 @@
 - 原生安装：`scripts/verify-isolated-dsh.mjs` 对检出和只读归档分别创建新的 headless 配置，核对配置、渠道和原生 Registry；`tests/plugin-manager-compatibility.test.mjs` 另测 Web 组成下的真实 PluginManager 与 Typert 调用，不启动 Web 监听。
 - 归档绑定：按原版复核设置 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE`，另传只读 `DSH_CONTROLS_TARBALL` 和 `DSH_CONTROLS_TARBALL_SHA256` 重跑。绑定入口使用解包代码；源码专用测试仍检查检出，不能把两轮数量相加当作不同用例。
 
+## 2026-12-15 · 0.8.0
+
+候选 `47669489df5d8de4c3df29d2bda37cdbbd3d33b1`。独立工作树，空白 HOME、DSH_HOME、TMPDIR，隔离 DSH 0.3.0-rc.2、Node 24.22.3 和锁定 SDK。
+
+- 源码、只读归档绑定各 1,982/1,982，零失败、零跳过。解包工作流测试 79/79。构建、客户端类型、vendor 与分发源再生成、严格预打包与验包、隔离 headless 安装双渠道 Registry 报告比对均通过。
+- 挂载工具夹具中，未绑定集合无需事务，绑定后一次 `prepare` 覆盖 50 个双语 Skill、十轮改写及新增第 51 个 Skill。期间发布记录不变、Provider 仍读旧版，最终一次 `finish` 才切换。覆盖别名去重、多来源预检、部分成功重试、并发接管、受限路径、超大回执、旧快照及匿名变更提示。
+- 两个独立进程加载 0.7.0 正式归档与本次归档，传递序列化 SDK 存储夹具：旧版 `begin` 留下草稿，新版 `prepare` 复用原 ID、基准和开始时间，验收后才应用。未修改真实历史会话、未测浏览器视觉效果或跨宿主并发写。
+- 534 个普通文件，1,279,937 字节，SHA-256 `459cb2deb647ee1051d1e6fe01ac60eb1354f7ad5464d76bf0ffcc0ef9ac60b2`。
+
 ## 2026-12-14 · 0.7.0
 
 候选 `fe69f8a0b46e32bad68197195a3b2bb78edacc6e`。独立 Git 工作树、隔离 HOME / DSH_HOME / TMPDIR 和 DSH 0.3.0-rc.2，使用锁定 SDK 和本地编译器。
