@@ -22,6 +22,15 @@
 - 原生安装：`scripts/verify-isolated-dsh.mjs` 对检出和只读归档分别创建新的 headless 配置，核对配置、渠道和原生 Registry；`tests/plugin-manager-compatibility.test.mjs` 另测 Web 组成下的真实 PluginManager 与 Typert 调用，不启动 Web 监听。
 - 归档绑定：按原版复核设置 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE`，另传只读 `DSH_CONTROLS_TARBALL` 和 `DSH_CONTROLS_TARBALL_SHA256` 重跑。绑定入口使用解包代码；源码专用测试仍检查检出，不能把两轮数量相加当作不同用例。
 
+## 2026-12-14 · 0.5.0
+
+候选 `0459e2aac31985b1b3773ca5fc8fe42c09ebf5a5`。独立 Git 工作树、空白 HOME / DSH_HOME / TMPDIR，沿用隔离的 DSH `0.3.0-rc.2` 和锁定 SDK。
+
+- 构建、客户端类型、vendor、重新生成比对、严格预打包和临时归档端到端校验通过。开发期未提交时验包夹具从旧 HEAD 取出 0.4.1 而被 0.5.0 版本门禁拒绝，未放宽校验，改在干净候选上重跑。
+- 源码与只读归档绑定各 1,935 项通过，0 失败、0 跳过；另在独立解包目录直接运行加载、来源指纹和管理器 27 项通过。两渠道临时 headless 安装的检出与归档 Registry 逐字节一致。
+- 覆盖按来源静默合并、相同内容不刷新、真实 Git 分支推进、父子快照、手动模式、跨会话占用、过期/重开保护、预览与校验失败、真实工具到管理器及双语 DOM。重开验证使用新管理器和原存储，不是异常断电试验。未做浏览器视觉或模型效果评测。
+- 526 个普通文件，1,257,690 字节，SHA-256 `b999dd029d5f2016ffae5b9af155927cd5f6a64c84dd8443ac6d09838797f041`。
+
 ## 2026-12-14 · 0.4.1
 
 候选 `a23f087815187803b671c4a1e411cedf293680f6`。本轮将上述复现环境中的 CLI 和 SDK 替换为 `0.3.0-rc.2`，原生验收显式指定 `--expected-dsh-version 0.3.0-rc.2`。核对 [DSH 标签源码](https://github.com/deepseek-ai/deepseek-harness/tree/3c8592f5417a5cb74e52832ac656260f3a3b58ee) 与 rc.1 的差异，见[宿主复核](host-capabilities.md)。
