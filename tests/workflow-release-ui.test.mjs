@@ -59,9 +59,9 @@ async function typeText(window, node, value) {
 const fallback = { primary: 'matt', extras: [], winners: {} }
 const versions = ['v2.0.0-rc.1', 'v1.10.0', 'v1.9.0']
 const family = { name: 'Tools', path: '/tools' }
-const release = (subdir, index) => ({ ...family, versioned: true, id: 'git-' + index, subdir, git: { branch: 'main', commit: 'a'.repeat(40), tree: 'b'.repeat(40) } })
+const release = (subdir, index) => ({ ...family, versioned: true, hideCompanions: true, id: 'git-' + index, subdir, git: { branch: 'main', commit: 'a'.repeat(40), tree: 'b'.repeat(40) } })
 const inspection = { ...family, branch: 'main', head: 'c'.repeat(40), releases: versions.map(release), warnings: ['Verify manually'] }
-async function open(t, sources = [], inspect = () => inspection, initial = {}) {
+async function open(t, sources = [], inspect = () => inspection, initial = {}, rejectPolicy = false) {
   const calls = []
   let state = { library: { fallback, sources }, binding: null, revision: 3, ...initial }
   let session = fallback
@@ -73,6 +73,13 @@ async function open(t, sources = [], inspect = () => inspection, initial = {}) {
       calls.push(copy(input))
       if (input.action === 'save') state = { ...input.settings, revision: state.revision + 1 }
       if (input.action === 'subscribe') state = { ...state, revision: state.revision + 1, library: { fallback, sources: input.inspection.releases } }
+      if (input.action === 'companions') {
+        if (rejectPolicy) throw new Error('Workflow settings changed')
+        const target = state.library.sources.find(item => item.id === input.sourceId)
+        const updated = state.library.sources.map(item => item.path === target.path && item.git?.branch === target.git?.branch
+          ? { ...item, hideCompanions: input.hideCompanions } : item)
+        state = { ...state, revision: state.revision + 1, library: { fallback, sources: updated } }
+      }
       const effective = state.effective ?? state.binding ?? fallback
       if (input.action === 'switch') session = input.mode === 'follow' ? { ...effective, sessionMode: 'follow' } : { ...session, primary: input.versionId ?? session.primary, sessionMode: 'pin' }
       const result = { ...state, effective, session, canSwitch: true,
@@ -102,7 +109,7 @@ test('inspect a workflow root, confirm the full baseline, follow stable and pin 
   await fill('Workflow directory', '/Tools')
   await press('Inspect workflow')
   const source = calls.at(-1).source
-  assert.deepEqual(calls.at(-1), { action: 'inspect', workspaceId: 'alpha', source: { ...family, path: '/Tools', id: source.id } })
+  assert.deepEqual(calls.at(-1), { action: 'inspect', workspaceId: 'alpha', source: { ...family, path: '/Tools', id: source.id, hideCompanions: true } })
   assert.match(panel.textContent, /Verify manually.*Latest stable release: v1.10.0/)
   assert.match(panel.textContent, /Register together: v2.0.0-rc.1, v1.10.0, v1.9.0.*Workflow-Release/)
   const [, current, old] = inspection.releases
@@ -114,7 +121,7 @@ test('inspect a workflow root, confirm the full baseline, follow stable and pin 
   await pick('Release version', current.id)
   assert.doesNotMatch(panel.textContent, /after · new/)
   await press('Confirm import')
-  assert.deepEqual(calls.at(-1), { action: 'subscribe', workspaceId: 'alpha', source: { ...family, id: source.id, branch: 'main' }, revision: 3, inspection })
+  assert.deepEqual(calls.at(-1), { action: 'subscribe', workspaceId: 'alpha', source: { ...family, id: source.id, branch: 'main', hideCompanions: true }, revision: 3, inspection })
   assert.equal(calls.some(c => c.action === 'save'), false)
   assert.match(named(panel, 'Tools · Git · main · /tools').textContent, /Manage releases · 3/)
   assert.doesNotMatch(panel.textContent, /Save library|Not loaded|Add to draft/)
@@ -187,6 +194,10 @@ test('Git and local sources can coexist without selecting the same directory twi
   assert.ok(named(panel, 'Tools · Git · main · /tools'))
   await press('Check for updates')
   assert.equal(calls.at(-1).source.branch, '-')
+  assert.equal(calls.at(-1).source.hideCompanions, false)
+  await press('Cancel')
+  await press('Add Git subscription')
+  assert.equal(calls.at(-1).source.hideCompanions, true)
   await press('Cancel')
   await press('Workspace settings')
   await pick('Binding mode', 'override')
@@ -211,4 +222,89 @@ test('workspace distinguishes the saved baseline from the adopted release and pi
   assert.equal(named(panel, 'Pinned release').value, latest.id)
   await press('Save workspace settings')
   assert.deepEqual(calls.at(-1).settings.binding, { ...fallback, primary: latest.id })
+})
+
+test('explicitly keeping companions survives inspection, confirmation and import mode changes', async t => {
+  const { panel, calls, press, fill, pick } = await open(t, [], source => ({ ...inspection,
+    releases: inspection.releases.map(item => ({ ...item, hideCompanions: source.hideCompanions })) }))
+  await press('Add workflow')
+  const checkbox = () => panel.querySelector('input[type=checkbox]')
+  assert.equal(checkbox().checked, true)
+  await click(checkbox())
+  assert.match(panel.textContent, /not additional Skills/)
+  await pick('Import type', 'ordinary')
+  assert.equal(checkbox().checked, false)
+  await pick('Import type', 'releases')
+  await fill('Workflow directory', '/tools')
+  await press('Inspect workflow')
+  assert.equal(calls.at(-1).source.hideCompanions, false)
+  await press('Confirm import')
+  assert.equal(calls.at(-1).source.hideCompanions, false)
+  assert.match(panel.textContent, /keep paired drafts/)
+})
+
+test('mixed releases require explicit family-wide confirmation and keep local and Git separate', async t => {
+  const local = { ...family, versioned: true, id: 'old-local', subdir: 'v1.9.0' }
+  const latest = { ...local, id: 'latest-local', subdir: 'v1.10.0', hideCompanions: true }
+  const { panel, calls, press } = await open(t, [local, latest, ...inspection.releases])
+  const card = named(panel, 'Tools · Local directory · /tools')
+  assert.match(card.textContent, /policies differ/)
+  assert.match(card.textContent, /exclude paired drafts.*keep paired drafts/)
+  assert.equal(button(card, 'Check for updates').disabled, true)
+  assert.equal(button(card, 'Add Git subscription').disabled, false)
+  await press('Unify companion policy')
+  assert.match(card.textContent, /all 2 registered releases.*including pinned sessions/)
+  await press('Cancel')
+  assert.equal(calls.at(-1).action, 'read')
+  await press('Unify companion policy')
+  assert.equal(card.querySelector('input[type=checkbox]').checked, true)
+  await press('Apply to entire workflow')
+  assert.deepEqual(calls.at(-1), { action: 'companions', sourceId: latest.id, workspaceId: 'alpha', hideCompanions: true, revision: 3 })
+  assert.equal(button(card, 'Check for updates').disabled, false)
+  await click(button(card, 'Change companion policy'))
+  assert.equal(button(card, 'Apply to entire workflow').disabled, true)
+  await click(card.querySelector('input[type=checkbox]'))
+  await press('Apply to entire workflow')
+  assert.equal(calls.at(-1).revision, 4)
+  assert.equal(calls.at(-1).hideCompanions, false)
+  assert.match(card.textContent, /keep paired drafts/)
+  assert.match(named(panel, 'Tools · Git · main · /tools').textContent, /exclude paired drafts/)
+})
+
+test('legacy policy wins on rediscovery; preview counts reflect actual results, not configuration', async t => {
+  const releases = inspection.releases.map(({ hideCompanions, ...item }) => item)
+  const old = { ...releases[2], companions: { paired: 46, excluded: 0 } }
+  const { panel, calls, press, fill } = await open(t, [old], () => ({ ...inspection, releases }))
+  assert.match(panel.textContent, /46 paired · 0 excluded · 46 kept/)
+  await press('Preview release')
+  assert.match(panel.textContent, /46 paired · 0 excluded · 46 kept.*checked/)
+  await press('Close preview')
+  await press('Add workflow')
+  await fill('Workflow directory', '/tools')
+  await press('Inspect workflow')
+  assert.equal(calls.at(-1).source.hideCompanions, true)
+  assert.match(panel.textContent, /keep paired drafts.*uses its saved policy/)
+  await press('Preview release')
+  assert.match(panel.textContent, /counts unavailable/)
+  assert.doesNotMatch(panel.textContent, /: 0 paired/)
+  await press('Confirm import')
+  assert.equal(calls.at(-1).source.hideCompanions, false)
+})
+
+test('policy conflict retains the confirmed draft and never relabels an active release', async t => {
+  const source = { ...inspection.releases[1], companions: { paired: 46, excluded: 46 } }
+  const { panel, press, calls } = await open(t, [source], undefined, {}, true)
+  await press('Preview release')
+  assert.match(panel.textContent, /46 paired · 46 excluded · 0 kept.*checked/)
+  await press('Close preview')
+  await press('Change companion policy')
+  await click(panel.querySelector('input[type=checkbox]'))
+  await press('Apply to entire workflow')
+  assert.match(panel.textContent, /Policy change not confirmed.*Workflow settings changed/)
+  assert.equal(panel.querySelector('input[type=checkbox]').checked, false)
+  assert.equal(calls.at(-1).revision, 3)
+  await press('Cancel')
+  assert.match(panel.textContent, /exclude paired drafts/)
+  assert.doesNotMatch(panel.textContent, /keep paired drafts/)
+  assert.equal(button(panel, 'Reload').disabled, false)
 })

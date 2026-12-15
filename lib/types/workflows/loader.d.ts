@@ -27,6 +27,7 @@ export declare function decodeSnapshot(source: Source, revision: string, payload
     skills: LoadedSkill[];
     files: FileData[];
     commit: string;
+    paired: number | undefined;
 }>;
 export declare function restoreSnapshot(source: Source, revision: string, payload: string, cacheDir: string, signal?: AbortSignal): Promise<Loaded>;
 export {};

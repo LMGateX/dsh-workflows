@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { SourceCache } from '../lib/workflows/cache.js'
+import { describe } from '../lib/workflows/settings.js'
 import { loadSource, sourceChanged } from '../lib/workflows/loader.js'
 
 const source = { id: 'team', name: 'Team', path: 'engineering/process' }
@@ -119,6 +120,9 @@ test('opt-in pairs are isolated before link checks and publication, with separat
   await put('plan/ref/check.zh-cn.md', 'other spelling')
   const original = await cache.read(source, root, false)
   const first = await cache.read(hidden, root, true)
+  assert.deepEqual(describe(original).companions, { paired: 2, excluded: 0 })
+  assert.deepEqual(describe(first).companions, { paired: 2, excluded: 2 })
+  assert.deepEqual(describe(await cache.preview(hidden, root)).companions, first.companions)
   assert.notEqual(first.revision, original.revision)
   assert.equal(first.skills.length, 1)
   const skill = first.skills[0]
@@ -142,6 +146,25 @@ test('opt-in pairs are isolated before link checks and publication, with separat
   await put('plan/SKILL.md', body + '[draft](ref/guide.zh-CN.md)')
   await assert.rejects(cache.read(hidden, root, true, true), /missing resource ref\/guide\.zh-CN\.md/)
   await cache.read(source, root, false)
+})
+
+test('preview and adopted pairing statistics change independently of the execution digest', async t => {
+  const { put, root } = await fixture(t)
+  const hidden = { ...source, hideCompanions: true }
+  let changes = 0
+  const cache = new SourceCache(() => { changes++ })
+  t.after(() => cache.close())
+  await put('plan/SKILL.md', body)
+  const first = await cache.read(hidden, root, true)
+  assert.deepEqual(first.companions, { paired: 0, excluded: 0 })
+  await put('plan/SKILL.zh-CN.md', 'draft')
+  const preview = await cache.preview(hidden, root)
+  assert.deepEqual(describe(preview).companions, { paired: 1, excluded: 1 })
+  assert.deepEqual(await cache.read(hidden, root, true), first)
+  const adopted = await cache.read(hidden, root, true, true)
+  assert.equal(adopted.revision, first.revision)
+  assert.deepEqual(adopted.companions, preview.companions)
+  assert.equal(changes, 0)
 })
 
 test('companion files cannot replace an entry or bypass file type and aggregate limits', async t => {

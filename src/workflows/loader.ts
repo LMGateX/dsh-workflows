@@ -18,7 +18,7 @@ const maxEncoded = Math.ceil((maxExpanded + 1024 * 1024) / 3) * 4
 const compress = promisify(gzip)
 const decompress = promisify(gunzip)
 // Attribute only the private immutable tree, never retain source buffers or paths on the wire.
-const targets = new WeakMap<LoadedSkill[], string>()
+const targets = new WeakMap<LoadedSkill[], { path: string; excluded: number | undefined }>()
 const decoder = new TextDecoder('utf-8', { fatal: true })
 const watches = new WeakMap<Loaded, { key: string; verify?: Tree['verify'] }>()
 
@@ -279,10 +279,12 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   }
   const { dirs, collected } = await readCollection(tree, signal)
   if (!dirs.length) throw new Error(`${base}/${subdir}: no Skill directories containing SKILL.md`)
-  const resources = source.hideCompanions ? executionFiles(collected) : collected
+  const filtered = executionFiles(collected)
+  const paired = collected.length - filtered.length
+  const resources = source.hideCompanions ? filtered : collected
   const skills = parseSkills(dirs, resources)
   await tree.verify(signal)
-  const loaded = await materialize(source, cacheDir, skills, resources, digest(resources), tree.commit, signal)
+  const loaded = await materialize(source, cacheDir, skills, resources, paired, digest(resources), tree.commit, signal)
   const key = JSON.stringify([source, root])
   watches.set(loaded, tree.commit ? { key } : { key, verify: tree.verify })
   return loaded
@@ -324,27 +326,32 @@ export function parseSkills(dirs: string[], resources: FileData[], checks?: Skil
 }
 
 async function materialize(source: Source, cacheDir: string, skills: LoadedSkill[], resources: FileData[],
-  revision: string, commit?: string, signal?: AbortSignal): Promise<Loaded> {
+  paired: number | undefined, revision: string, commit?: string, signal?: AbortSignal): Promise<Loaded> {
   const snapshot = await publish(cacheDir, resources, revision, signal)
   signal?.throwIfAborted()
   for (const item of skills) item.resourcePath = join(snapshot.target, item.resourcePath)
-  targets.set(skills, snapshot.target)
-  return { id: source.id, name: source.name, skills, revision, ...(commit ? { sourceCommit: commit } : {}) }
+  const excluded = source.hideCompanions ? paired : undefined
+  targets.set(skills, { path: snapshot.target, excluded })
+  return { id: source.id, name: source.name, skills, revision, ...(commit ? { sourceCommit: commit } : {}),
+    ...(paired === undefined ? {} : { companions: { paired, excluded: excluded ?? 0 } }) }
 }
 
 // WFS1: a Git provenance line followed by canonical digest headers and raw bytes.
+// WFS2 appends the count of excluded pairs to the provenance line only. This
+// advisory detail never changes the execution digest or stores hidden content.
 // Only durable writes pay for compression. The live checkout may already be gone.
 export async function encodeSnapshot(value: Loaded, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted()
   const target = targets.get(value.skills)
   if (!target) throw new Error('Missing private workflow snapshot')
-  const tree = await diskTree(target, '.', signal)
+  const tree = await diskTree(target.path, '.', signal)
   const paths: string[] = []
   for (const dir of await discover(tree)) await collect(tree, dir, paths, signal)
   const files = await tree.read(paths, maxBytes)
   await tree.verify(signal)
   if (digest(files) !== value.revision) throw new Error('Workflow snapshot digest changed')
-  const parts: Buffer[] = [Buffer.from(`WFS1:${value.sourceCommit ?? ''}\n`)]
+  const commit = value.sourceCommit ?? ''
+  const parts: Buffer[] = [Buffer.from(target.excluded === undefined ? `WFS1:${commit}\n` : `WFS2:${commit}:${target.excluded}\n`)]
   for (const file of files) {
     const line = Buffer.from(header(file) + '\n')
     if (line.length > maxHeader + 1) throw new Error('Workflow snapshot path too long')
@@ -389,9 +396,10 @@ export async function decodeSnapshot(source: Source, revision: string, payload: 
     offset += end + 1
     return block.toString('utf8', 0, end)
   }
-  const first = line(69)
-  if (!first.startsWith('WFS1:')) invalid()
-  const commit = first.slice(5)
+  const first = line(74)
+  const filtered = /^WFS2:([a-f0-9]*):(0|[1-9][0-9]{0,3})$/.exec(first)
+  if (filtered ? !source.hideCompanions : !first.startsWith('WFS1:')) invalid()
+  const commit = filtered ? filtered[1]! : first.slice(5)
   if (source.git && commit !== source.git.commit) invalid()
   if (source.git || source.branch !== undefined ? !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) : commit !== '') invalid()
   const files: FileData[] = []
@@ -413,12 +421,19 @@ export async function decodeSnapshot(source: Source, revision: string, payload: 
     remaining -= size
     offset += size
   }
-  if (digest(files) !== revision || (source.hideCompanions && executionFiles(files).length !== files.length)) invalid()
+  if (digest(files) !== revision) invalid()
+  const retained = files.length - executionFiles(files).length
+  if (source.hideCompanions && retained) invalid()
+  // WFS1 contains no evidence of how many files were removed. A later checkout
+  // cannot attest to a previous snapshot, so never infer zero or rescan here.
+  const excluded = filtered ? Number(filtered[2]) : undefined
+  if (excluded !== undefined && files.length + excluded > maxFiles) invalid()
+  const paired = source.hideCompanions ? excluded : retained
   const skills = parseSkills(restoredDirs(files), files)
-  return { skills, files, commit }
+  return { skills, files, commit, paired }
 }
 
 export async function restoreSnapshot(source: Source, revision: string, payload: string, cacheDir: string, signal?: AbortSignal): Promise<Loaded> {
-  const { skills, files, commit } = await decodeSnapshot(source, revision, payload, signal)
-  return materialize(source, cacheDir, skills, files, revision, commit, signal)
+  const { skills, files, commit, paired } = await decodeSnapshot(source, revision, payload, signal)
+  return materialize(source, cacheDir, skills, files, paired, revision, commit, signal)
 }

@@ -457,7 +457,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'assets/notification-sounds/toast.mp3',
 ])
 
-const EXPECTED_VERSION = '0.11.0'
+const EXPECTED_VERSION = '0.12.0'
 // Only the exact target has passed the alpha release gate. Keep prerelease matching narrow.
 export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: '0.3.0-rc.2' })
 

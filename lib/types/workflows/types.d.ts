@@ -22,6 +22,10 @@ export interface LoadedSkill extends SkillInfo {
     resourcePath: string;
 }
 export interface Info {
+    companions?: {
+        paired: number;
+        excluded: number;
+    };
     sourceCommit?: string;
     id: string;
     name: string;
@@ -72,6 +76,7 @@ export interface Inspection {
     warnings: string[];
 }
 export interface WorkflowRequest {
+    hideCompanions?: boolean;
     inspection?: Inspection;
     mode?: 'follow' | 'pin';
     versionId?: string;
@@ -84,7 +89,7 @@ export interface WorkflowRequest {
     scope?: 'library' | 'global' | 'workspace';
     workspaceId: string;
     sessionId?: string;
-    action: 'inspect' | 'subscribe' | 'discover' | 'authoring' | 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication';
+    action: 'companions' | 'inspect' | 'subscribe' | 'discover' | 'authoring' | 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication';
     source?: Source;
     settings?: WorkflowSettings;
     revision?: number;

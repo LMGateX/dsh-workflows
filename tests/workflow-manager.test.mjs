@@ -12,7 +12,7 @@ import { WorkflowManager } from '../lib/workflows/manager.js'
 const bind = (primary, extras = [], winners = {}) => ({ primary, extras, winners })
 async function fixture(t, checkNative = false) {
   const root = await mkdtemp(join(tmpdir(), 'workflow-manager-'))
-  const paths = ['a','b','c'].map(id => ({ id, path: join(root, id), name: id }))
+  const paths = ['a','b','c'].map(id => ({ id, path: join(root, id), name: id, hideCompanions: false }))
   for (const {path,id} of paths) {
     await mkdir(join(path,'plan'), {recursive:true})
     await writeFile(join(path,'plan/SKILL.md'), 'Plan ' + id)
@@ -50,6 +50,17 @@ async function fixture(t, checkNative = false) {
   const get = async key => (await ctx.skills.get('plan',{scope:key,cwd:root}))?.content
   return {request,select,manager,a,b,scopes,paths,library,ctx,host,get,signal,records}
 }
+
+test('unscoped first save defaults both library and inline sources, except explicit opt-out', async t => {
+  const { a, paths, library, request } = await fixture(t)
+  const [{ hideCompanions: _a, ...first }, second, { hideCompanions: _c, ...inline }] = paths
+  const local = { ...inline, id: 'local' }
+  const settings = { library: { ...library, sources: [first, second] }, binding: { ...bind('local'), local } }
+  const view = await request(a, 'save', { settings, revision: 0 })
+  assert.deepEqual(view.library.sources, [{ ...first, hideCompanions: true }, second])
+  assert.deepEqual(view.binding.local, { ...local, hideCompanions: true })
+  assert.equal(view.library.sources[1].hideCompanions, false)
+})
 
 test('publication: trailing quiet window, independent sources and reverted bytes do not churn registry', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 })

@@ -9,7 +9,7 @@
 3. 点 **预览组合**。单独使用 Superpowers 时，来源清单应有 15 项。若曾经手动加载同一套 Skills，先排除重复来源，再 **保存工作区配置**。
 4. 新建会话试用 `/using-superpowers`，或等已有会话空闲后 **解除固定，跟随工作区**。这里只提供 Skills 和配套资源，不安装会话启动钩子；上游提到的平台专用工具不一定在 DSH 可用。
 
-只读中文译稿请打开 [Matt Pocock 对照索引](../bilingual/mattpocock/README.md) 或 [Superpowers 对照索引](../bilingual/superpowers/README.md)，无需配置。两套内置均以英文为准：Matt 的 27 项对照资料不新增工作流入口，也不改变原渠道；内置 Superpowers 始终隔离配对中文稿。下文的伴生文件选项只需在自行绑定的本地来源上设置。
+只读中文译稿请打开 [Matt Pocock 对照索引](../bilingual/mattpocock/README.md) 或 [Superpowers 对照索引](../bilingual/superpowers/README.md)，无需配置。两套内置均以英文为准：Matt 的 27 项对照资料不新增工作流入口，也不改变原渠道；内置 Superpowers 始终隔离配对中文稿。下文的伴生稿选项只针对自定义来源。
 
 ## 第一次试用本地目录：起草并核对一份通知
 
@@ -55,9 +55,23 @@
 
 ## 识别中文伴生文件
 
-在库来源或直接绑定的目录勾选 **识别中文伴生文件**（默认关闭）。同目录存在 `SKILL.md` 或 `guide.md` 时，仅相应的 `SKILL.zh-CN.md` 或 `guide.zh-CN.md` 不进入执行快照；嵌套目录同样处理。未配对或大小写不同的中文资源仍保留。只提供中文稿不能代替 `SKILL.md`。所有文件仍经过类型和容量检查，执行正文不得链接已排除的伴生稿。
+**Skill 数量和配对稿数量是两件事。** 只有 `SKILL.md` 是入口。即使保留 `SKILL.zh-CN.md`，它也只是可读取的资源，不会注册第二个 Skill 或自动拼入正文。
 
-启用后，Git 提交与执行摘要分别显示。仅改伴生稿可以改变提交，不改变执行摘要。隔离只影响本插件提供的快照，不限制宿主直接读文件，也不负责翻译。若采用独立语言目录，直接绑定构建好的执行树。详见[双语约定](bilingual-authoring.md)、[作者设计指南](workflow-author-guide.md)、[十项工程示例](../examples/engineering-workflow/README.md)。
+新建版本化工作流、普通 Skills 目录或工作区直接绑定时，默认勾选 **从执行资源中排除中文伴生稿（推荐）**。若明确需要运行时读取配对译稿，请取消勾选。已有来源保持原设置，旧版未设置时仍保留。
+
+| 资源示例 | 勾选后的行为 |
+| --- | --- |
+| `SKILL.md` 与 `SKILL.zh-CN.md` | 仅排除后者 |
+| 同一个子目录中的 `guide.md` 与 `guide.zh-CN.md` | 仅排除后者 |
+| 只有 `guide.zh-CN.md`、原稿在别处、后缀大小写不同或普通中文文件 | 保留，不计为配对稿 |
+
+所有文件仍经过类型和容量检查，执行正文不得链接已排除的伴生稿。若切换后提示缺少资源，检查正文是否直接引用译稿；需要它时保留配对稿，否则修正创作区并另发新版。
+
+**核对策略和数量。** 在工作流卡片查看策略，在 **管理版本 → 预览版本** 核对具体内容。例如 23 个 Skill 的入口及各自一份参考资料都有配对译稿，可以检测到 46 个配对稿：启用排除时排除 46 个，关闭时保留 46 个，入口始终是 23 个。计数只反映实际预览或载入的内容；未提供计数不等于没有配对稿。
+
+**更改已登记来源。** 普通来源用 **预览 / 编辑**，直接绑定在工作区修改。版本化来源用卡片上的 **调整伴生稿策略**；历史版本设置不一致时，先 **统一伴生稿策略** 才能新增版本。核对范围后 **确认应用到整个工作流**，所有使用该家族的工作区和会话都会受影响，但不更改固定版本，在途任务沿用原快照。
+
+普通 Git 分支来源仅改已排除的伴生稿可以改变提交，不改变执行摘要。隔离只影响本插件提供的快照，不限制宿主直接读文件，也不负责翻译。若采用独立语言目录，直接绑定构建好的执行树。详见[双语约定](bilingual-authoring.md)、[作者设计指南](workflow-author-guide.md)、[十项工程示例](../examples/engineering-workflow/README.md)。
 
 ## 路径与版本怎么填
 
@@ -162,4 +176,4 @@ description: 根据用户给出的活动名称和主题拟三条中文标题。
 | 保存未确认或提示 `reload before saving` | 记录草稿改动，重新读取已保存值后再合并修改。放弃草稿会丢失未保存内容；不要直接用过期修订覆盖他人更改。 |
 | 会话与工作区不同、斜杠菜单没更新 | 核对目标工作区和会话 ID、插件总开关、已保存的组合、排除项及来源错误。等待空闲后显式切换；菜单仍旧时刷新 Web 页面，再用新会话对照。 |
 
-实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/src/workflows/host.ts)。
+实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.12.0/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.12.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.12.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.12.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.12.0/src/workflows/host.ts)。

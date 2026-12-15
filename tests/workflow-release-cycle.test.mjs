@@ -76,7 +76,7 @@ test('discover and register releases without adoption; upgrade and roll back onl
   assert.equal(await host.session(root.id, 'W'), undefined)
   const registered = await register(old)
   assert.equal(registered.effective.primary, 'matt')
-  assert.deepEqual((await host.read('B')).library.sources, [old])
+  assert.deepEqual((await host.read('B')).library.sources, [{ ...old, hideCompanions: true }])
   assert.equal((await host.read('B')).binding, null)
   await select(root, old.id)
   await select(second, old.id)
@@ -89,10 +89,10 @@ test('discover and register releases without adoption; upgrade and roll back onl
   const next = { ...family, id: 'green', versioned: true, subdir: latest.releases[0] }
   const preview = await request(root, 'preview', { source: next })
   assert.notEqual(preview.preview.revision, firstPreview.preview.revision)
-  assert.deepEqual((await host.read('W')).library.sources, [old])
+  assert.deepEqual((await host.read('W')).library.sources, [{ ...old, hideCompanions: true }])
   assert.equal(await body(root), 'Original plan')
   await register(next)
-  assert.deepEqual((await host.read('B')).library.sources, [old, next])
+  assert.deepEqual((await host.read('B')).library.sources, [old, next].map(item => ({ ...item, hideCompanions: true })))
   await request(root, 'refresh')
   assert.equal(await body(session('after-registration')), 'Original plan')
 

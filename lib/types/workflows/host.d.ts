@@ -28,13 +28,17 @@ export interface Guard extends LegacyGuard {
     stamp?: string;
 }
 export declare const parsePublication: (value: unknown) => Guard;
+interface CompanionPolicy {
+    sourceId: string;
+    hideCompanions: boolean;
+}
 export interface WorkflowHost {
     guard(key: string): Promise<Guard>;
     protect(guard: Guard, expectedSettings?: number): Promise<Guard>;
     scope(scope: object | undefined, signal?: AbortSignal): Promise<WorkflowScope | undefined>;
     read(workspaceId: string): Promise<Stored>;
     setAuthoring(workspaceId: string, enabled: boolean, revision: number): Promise<void>;
-    save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>;
+    save(workspaceId: string, settings: WorkflowSettings, revision: number, policy?: CompanionPolicy): Promise<Stored>;
     usage(): Promise<Record<string, string[]>>;
     impact(): Promise<Pick<WorkflowView, 'usage' | 'inheritingWorkspaceIds'>>;
     session(sessionId: string, workspaceId: string): Promise<Binding | undefined>;

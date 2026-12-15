@@ -1,4 +1,4 @@
-# DSH Workflows 0.11.0 实现说明
+# DSH Workflows 0.12.0 实现说明
 
 ## 模型可见的工作流归属
 
@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | 注册 | `src/index.ts` | 每次挂载同步注册一个 `dsh-workflows` Provider；Host 未完成、身份不明或卸载均不提供 Skills。 |
 | 授权 | `src/host.ts` | 沿用宿主认证与工作区证明，使用 owner 而非调用者提交的路径决定范围。远程配置必须通过操作员检查，写入前再核对工作区、会话与运行状态。 |
-| 协议 | `src/workflows/types.ts`、`contract.ts`、`src/controls/remote-contract.ts` | `workflowsControls.workflows` 的 read、preview、save、refresh、inspect、subscribe、switch 等操作；严格校验字段。界面只拿清单和元数据，不下发正文或缓存目录。 |
+| 协议 | `src/workflows/types.ts`、`contract.ts`、`src/controls/remote-contract.ts` | `workflowsControls.workflows` 的 read、preview、save、refresh、inspect、subscribe、companions、switch 等操作；严格校验字段。界面只拿清单和元数据，不下发正文或缓存目录。 |
 | 存储 | `src/workflows/host.ts` | `workflows_source_bindings` 域。一个 CAS 文档保存库、工作区覆盖和按 owner 绑定的会话。全局设置修订独立于首次绑定产生的存储修订，拒绝陈旧设置。 |
 | 内容 | `src/workflows/source-tree.ts`、`loader.ts`、`cache.ts` | 磁盘和 Git 均先构造树视图，再识别集合目录、校验、读取普通资源及发布内容寻址快照。Matt 仍由 `src/provider.ts` 校验原版哈希。 |
 | 组合 | `src/workflows/settings.ts`、`manager.ts` | 主项与附加包贡献 Skills 和资源，另列归属而不注入业务流程。先解决同名，再生成原生候选。`get` 再查当前授权和版本，不能仅凭已知名称加载。 |
@@ -38,6 +38,13 @@
 - `@dsh/superpowers` 指向包内 `bilingual/superpowers/`，按普通 Skills 集合走通用加载器，强制 `hideCompanions: true`。配对中文稿不进入执行快照，根目录的中文索引也不是 Skill。不注册平台钩子，不在线获取上游内容。
 - 两个内置项都可作主项或附加包，无需写入本地来源列表。沿用组合、同名处理、会话绑定和授权规则，不改变 Provider 优先级。安装双语资料不触发绑定变更。
 
+## 中文伴生稿策略
+
+- 新建自定义来源默认 `hideCompanions: true`，用户取消时显式写入 `false`。宿主区分新来源、已有家族新增版本与历史记录：新来源补默认值，新增版本沿用家族选择，历史记录缺失字段仍按 `false` 解释，不静默迁移。普通来源和工作区内联来源走各自编辑入口。
+- 版本化家族按 `[path, git?.branch]` 匹配。`companions` 请求包含 `workspaceId`、族内 `sourceId`、目标 `hideCompanions`、设置 `revision` 和可选的 `sessionId`。宿主按已存条目确定整组，不能用常规 `save` 改写发行策略。历史混合策略阻止自动和手动新增，不以排序第一项猜测。
+- 变更前检查发布保护并校验目标策略下的资源；编辑、暂停、手动模式不能借切换策略绕过。整体确认不改版本路径、来源 ID、Git 对象或会话选择。运行中的任务保留原资源，后续按安全边界采用。
+- `Info.companions` 只传已加载或预览的配对数 `paired` 和实际排除数 `excluded`，两者之差为保留的配对稿数。过滤后的持久快照用 `WFS2` 保存统计；旧过滤快照无法还原计数时省略该字段，不填零。降级须恢复配套的升级前备份。
+
 ## 数据与版本
 
 SourceCache 按规范化位置、分支与资源过滤策略分组串行处理。每个自定义来源使用独立的 DSH Storage Domain（`workflows_publication_` 加来源摘要前缀，记录核对完整键）。模式、暂停、事务身份、完整稳定快照和指纹同一 CAS，先持久后切换；与工作流绑定文档分离，设置与工具不传正文。旧 guards 仅在独立记录缺失时作为升级基线；旧版已丢失的编辑者身份不能推断，保持暂停。
@@ -45,7 +52,7 @@ SourceCache 按规范化位置、分支与资源过滤策略分组串行处理�
 启动不枚举快照。通过当前授权和绑定后按需恢复，目录和正文由已校验快照重建，活跃任务仍钉住原资源。每来源只保留最近一次发布，不作历史归档。解除绑定不等于擦除备份；未绑定时不提供内容。与其他 DSH 域一样，只支持单一宿主写入。见[发布契约](workflow-design.md#刷新与会话隔离)。
 
 - 配置页通过已授权客户端目录补充标题，宿主按核验成功的工作区列出继承和引用，历史引用仅保留匿名占用提示。
-- 本地来源的 `hideCompanions` 默认关闭。开启后在完成原始资源安全检查后、解析正文链接和发布资源前剔除同目录配对中文稿。Git 来源用 `sourceCommit` 跟踪提交，`revision` 始终标识执行内容，未改变执行文件的提交不触发目录失效。
+- `hideCompanions: true` 在原始资源安全检查后、解析正文链接和发布资源前剔除同目录配对中文稿。Git 来源用 `sourceCommit` 跟踪提交，`revision` 标识执行内容。新增被排除的译稿可改变配对统计而不改变执行文件。
 
 `library.sources[]` 用登记 ID 标识来源，显示名称来自登记或直接绑定设置，不以目录名为唯一键。磁盘和 Git 都在选定的根（含可选子目录）查找 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`。两处都匹配时报错，不合并、不递归查找；外层 `workflow.yaml` 不参与解析。
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -115,6 +115,38 @@ test('new sessions follow at safe boundaries; pin, rollback and unpin affect onl
   assert.equal(await body(), 'plan three')
   await save(bind(null))
   assert.equal(await body(), undefined)
+})
+
+test('companion policy waits for all running owners, then updates resources without changing the pinned release', async t => {
+  const { host, scope, agent, child, manager, signal, save, add, request, change, session, ctx } = await fixture(t)
+  await add('two', 'v2.0.0')
+  const sourceDir = join(scope.root, 'engineering', 'v1.0.0', 'skills', 'plan')
+  await writeFile(join(sourceDir, 'SKILL.zh-CN.md'), 'Translation')
+  await writeFile(join(sourceDir, 'notes.zh-CN.md'), 'Standalone')
+  await save(bind('two'))
+  await host.bind(agent.id, bind('one'), scope.workspaceId)
+  const resource = async owner => (await ctx.skills.get('plan', { scope: owner, cwd: scope.root })).resourceBase.path
+  scope.running = true
+  await manager.begin(host, agent, signal)
+  await manager.begin(host, child, signal)
+  const before = await resource(agent)
+  assert.equal(await readFile(join(before, 'SKILL.zh-CN.md'), 'utf8'), 'Translation')
+  const view = await request('companions', { sourceId: 'two', revision: (await request()).revision, hideCompanions: true })
+  assert.ok(view.library.sources.every(item => item.hideCompanions === true))
+  assert.equal(await resource(agent), before)
+  manager.idle(agent.id)
+  assert.equal(await resource(child), before)
+  manager.idle(child.id)
+  scope.running = false
+  const after = await resource(agent)
+  assert.notEqual(after, before)
+  assert.deepEqual(await session(), bind('one'))
+  assert.equal(await readFile(join(after, 'SKILL.md'), 'utf8'), 'plan one')
+  assert.equal(await readFile(join(after, 'notes.zh-CN.md'), 'utf8'), 'Standalone')
+  await assert.rejects(readFile(join(after, 'SKILL.zh-CN.md')), { code: 'ENOENT' })
+  assert.equal(await readFile(join(sourceDir, 'SKILL.zh-CN.md'), 'utf8'), 'Translation')
+  await change({ mode: 'follow' })
+  assert.equal((await session()).primary, 'two')
 })
 
 test('historical records without a policy stay fixed until explicitly unlocked', async t => {

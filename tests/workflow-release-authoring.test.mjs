@@ -60,3 +60,13 @@ test('Git publication uses a single scoped tree addition, not a product release 
     assert.match(body, /latest stable release.*pin|最新稳定版或固定/)
   }
 })
+
+test('release guidance separates the package inventory from the runtime companion policy', async () => {
+  for (const lang of ['', '.zh-CN']) {
+    const body = await text(`${reference}${lang}.md`)
+    assert.match(body, /Keep agreed companion drafts in the package|约定交付的伴生稿.*保留在包中/)
+    assert.match(body, /`X\.zh-CN\.md`.*`X\.md`/)
+    assert.match(body, /`pairedCount`.*not exclusions|`pairedCount`.*不是排除数/)
+    assert.match(body, /ask the user to unify the family policy|请用户先统一家族策略/)
+  }
+})

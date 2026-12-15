@@ -13,6 +13,8 @@ Compare the changes with the last release. Propose a version with reasons, compa
 3. Run `validate` on staging. Check the expected Skill list, routes, handoffs and relative resources with only that package available. Compare normal and boundary cases with the agreed behavior. On failure, stop before delivery.
 4. After approval for local package creation, place the complete collection at `list-lab/releases/v1.2.0/` with a no-replace operation. Never overwrite, merge into or delete an existing target, even if empty or identical. If exclusive delivery cannot be guaranteed or a collision occurs, stop and ask. Run `validate` on the actual version directory, not its parent. Verify the file inventory and resources again. If verification fails, report it, withhold adoption and propose a new version rather than patching in place.
 
+Keep agreed companion drafts in the package even if the runtime excludes them. New custom sources exclude `X.zh-CN.md` by default only when `X.md` exists in the same directory with matching case. Existing choices persist. The `pairedCount` from `validate` counts pairs, not exclusions. Check the preview for actual exclusions; never infer them from the Skill count. If releases disagree, ask the user to unify the family policy before importing more versions. Do not edit released files or change settings to resolve this.
+
 ## Publish one Git release (skip for local directories without Git)
 
 Agree on the repository, local release branch and repository-relative release parent. Creative work may span any number of commits under project rules. Only the release step is atomic. Before committing, confirm authorization: reaching the selected branch can update existing subscribers without a push.

@@ -25,6 +25,10 @@ export declare class SourceCache {
         id: string;
         name: string;
         skills: import("./types.js").LoadedSkill[];
+        companions?: {
+            paired: number;
+            excluded: number;
+        };
         sourceCommit?: string;
         revision: string;
     }>;
@@ -35,6 +39,10 @@ export declare class SourceCache {
         id: string;
         name: string;
         skills: import("./types.js").LoadedSkill[];
+        companions?: {
+            paired: number;
+            excluded: number;
+        };
         sourceCommit?: string;
         revision: string;
     } | undefined>;

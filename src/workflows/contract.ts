@@ -79,8 +79,15 @@ function inspection(value: unknown): Inspection {
 }
 
 export function parseWorkflowRequest(value: unknown): WorkflowRequest {
-  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope', 'operation', 'sourceId', 'editId', 'takeoverToken', 'enabled', 'inspection', 'mode', 'versionId'])
+  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope', 'operation', 'sourceId', 'editId', 'takeoverToken', 'enabled', 'inspection', 'mode', 'versionId', 'hideCompanions'])
   const { action, scope } = row
+  if (action === 'companions') {
+    record(row, 'companion policy', ['action', 'workspaceId', 'sessionId', 'sourceId', 'revision', 'hideCompanions'])
+    return { action, workspaceId: id(row.workspaceId, 'workspaceId'), sourceId: id(row.sourceId, 'sourceId'),
+      revision: revision(row.revision, 'revision'), hideCompanions: boolean(row.hideCompanions, 'hideCompanions'),
+      ...(row.sessionId === undefined ? {} : { sessionId: id(row.sessionId, 'sessionId') }) }
+  }
+  if (row.hideCompanions !== undefined) invalid('unexpected companion policy')
   if (action === 'inspect' || action === 'subscribe') {
     record(row, action, ['action', 'workspaceId', 'sessionId', 'source', ...(action === 'subscribe' ? ['inspection', 'revision'] : [])])
     const parent = source(record(row.source, 'release parent', ['id', 'name', 'path', 'branch', 'hideCompanions']))

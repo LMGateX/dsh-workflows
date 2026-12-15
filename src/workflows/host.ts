@@ -4,7 +4,7 @@ import { ControlsError, boolean, freeze, id, increment, invalid, record, revisio
 import { immutableDocumentParser, type VersionedStorage } from '../controls/versioned-storage.js'
 import { parseBinding, parseLibrary, parseSettings } from './contract.js'
 import { SUPERPOWERS_ID } from './types.js'
-import type { Binding, Library, Stored, WorkflowRequest, WorkflowSettings, WorkflowView } from './types.js'
+import type { Binding, Library, Source, Stored, WorkflowRequest, WorkflowSettings, WorkflowView } from './types.js'
 
 export interface WorkflowScope {
   workspaceId: string
@@ -48,13 +48,15 @@ export const parsePublication = immutableDocumentParser((value: unknown): Guard 
   return freeze(guard)
 })
 
+interface CompanionPolicy { sourceId: string; hideCompanions: boolean }
+
 export interface WorkflowHost {
   guard(key: string): Promise<Guard>
   protect(guard: Guard, expectedSettings?: number): Promise<Guard>
   scope(scope: object | undefined, signal?: AbortSignal): Promise<WorkflowScope | undefined>
   read(workspaceId: string): Promise<Stored>
   setAuthoring(workspaceId: string, enabled: boolean, revision: number): Promise<void>
-  save(workspaceId: string, settings: WorkflowSettings, revision: number): Promise<Stored>
+  save(workspaceId: string, settings: WorkflowSettings, revision: number, policy?: CompanionPolicy): Promise<Stored>
   usage(): Promise<Record<string, string[]>>
   impact(): Promise<Pick<WorkflowView, 'usage' | 'inheritingWorkspaceIds'>>
   session(sessionId: string, workspaceId: string): Promise<Binding | undefined>
@@ -126,26 +128,59 @@ function checkPolicies(doc: WorkflowDocument) {
   for (const item of Object.values(doc.sessions)) check(item.binding, true)
 }
 
+function family(source: Source) { return JSON.stringify([source.path, source.git?.branch]) }
+
+// Derive the only permissible document from the latest CAS read. Even an explicit
+// resource change is not permission to alter a release, binding or sibling family.
+function changeCompanions(doc: WorkflowDocument, key: string, proposed: WorkflowSettings, policy: CompanionPolicy) {
+  const selected = doc.library.sources.find(item => item.id === policy.sourceId)
+  if (!selected?.versioned) invalid('select a registered workflow release')
+  const target = family(selected)
+  const sources = doc.library.sources.map(item => item.versioned && family(item) === target
+    ? { ...item, hideCompanions: policy.hideCompanions } : item)
+  const library = { ...doc.library, sources }
+  if (!isDeepStrictEqual(proposed, { library, binding: settings(doc, key).binding }))
+    invalid('only the entire selected release family companion policy may change')
+  return { ...doc, library, settingsRevision: increment(doc.settingsRevision) }
+}
+
 // A settings save must not retarget an existing pin. Check the current document
 // on every CAS attempt: a new session does not advance settingsRevision.
 function checkReleaseChanges(doc: WorkflowDocument, library: Library) {
   const next = new Map(library.sources.map(source => [source.id, source]))
-  const families = new Set(library.sources.map(item => JSON.stringify([item.path, item.git?.branch])))
+  const families = new Set(library.sources.filter(item => item.versioned).map(family))
+  const existing = new Set<string>()
+  const policies = new Map<string, Set<boolean>>()
+  function remember(item: Source) {
+    const key = family(item)
+    const modes = policies.get(key) ?? new Set<boolean>()
+    modes.add(!!item.hideCompanions)
+    policies.set(key, modes)
+    return modes.size
+  }
   let occupied: Record<string, string[]> | undefined
   for (const source of doc.library.sources) {
+    existing.add(source.id)
+    if (source.versioned) remember(source)
     const replacement = next.get(source.id)
     if (replacement) {
       if (replacement.versioned !== source.versioned || (source.versioned &&
         (replacement.path !== source.path || replacement.subdir !== source.subdir ||
-          !isDeepStrictEqual(replacement.git, source.git) || !!replacement.hideCompanions !== !!source.hideCompanions))) {
+          !isDeepStrictEqual(replacement.git, source.git) || replacement.hideCompanions !== source.hideCompanions))) {
         invalid('register a new source ID to change workflow release: ' + source.id)
       }
     } else if (source.versioned) {
-      if (source.git && families.has(JSON.stringify([source.path, source.git.branch])))
+      if (source.git && families.has(family(source)))
         invalid('remove the entire Git workflow subscription, not an individual release')
       occupied ??= usage(doc)
       if (Object.hasOwn(occupied, source.id)) invalid('workflow release is still referenced: ' + source.id)
     }
+  }
+  // Old mixed families remain readable and removable, but cannot gain versions
+  // until explicitly unified. A simultaneous removal cannot bypass this check.
+  for (const source of library.sources) {
+    if (source.versioned && !existing.has(source.id) && remember(source) > 1)
+      invalid('unify companion policy before adding workflow releases')
   }
 }
 
@@ -255,11 +290,14 @@ export function createWorkflowHost(open: () => Promise<VersionedStorage<Workflow
         return { ...doc, authoring, settingsRevision: increment(expected) }
       })
     },
-    async save(key, value, expected) {
+    async save(key, value, expected, policy) {
       id(key, 'workspaceId')
       const { library, binding } = parseSettings(value)
+      const change = policy === undefined ? undefined : { sourceId: id(policy.sourceId, 'sourceId'),
+        hideCompanions: boolean(policy.hideCompanions, 'hideCompanions') }
       const saved = await update(doc => {
         if (expected !== doc.settingsRevision) throw new ControlsError('revision-conflict', 'workflow settings changed; reload before saving')
+        if (change) return changeCompanions(doc, key, { library, binding }, change)
         const workspaces = { ...doc.workspaces }
         if (binding === null) delete workspaces[key]
         else Object.defineProperty(workspaces, key, { value: binding, enumerable: true })
