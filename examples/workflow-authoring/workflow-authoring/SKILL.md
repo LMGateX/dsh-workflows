@@ -1,11 +1,18 @@
 ---
 name: workflow-authoring
-description: Draft, revise, test or review workflow Skills, pair English instructions with Chinese companions, or check whether both versions require the same behavior.
+description: Draft, revise, test or release workflow Skills, pair English instructions with Chinese companions, or review both for equivalent behavior.
 ---
 
 Start from one request. Define the trigger, inputs, output and acceptance check. Do not carry out the workflow you are writing.
 
 Author, inspect, test or maintain a collection whether never bound, currently bound or unbound again. No future use or stage declaration is needed. Agree on readiness with the user. Guidance grants no permissions.
+
+## Choose a release preset
+
+Read the project’s release agreement before changing a maintained collection. Reuse it across sessions. For a first release or a missing, conflicting or changing agreement, ask the user which preset fits. With permission, record the decision in persistent project documentation outside the Skills: source, destination, included files, checks and approval point. It is guidance, not plugin configuration or standing authorization. Drafts can stay undecided.
+
+- **In-place**: edit the same collection. After approved local publication, consumers of that source follow updates at safe boundaries. Use the editing cycle below.
+- **Versioned**: edit a separate working collection and deliver independent, side-by-side packages. Before planning paths or writing, read the [versioned release procedure](references/versioned-release.md). Never edit a released version.
 
 ## Before writing
 

@@ -52,9 +52,9 @@ function validMembers() {
   ]
 }
 
-test('0.8.0 package policy admits exactly two metadata locale files and exports', () => {
-  const candidate = { ...packageJson, version: '0.8.0' }
-  assert.equal(validatePackagePolicy(candidate).version, '0.8.0')
+test('0.9.0 package policy admits exactly two metadata locale files and exports', () => {
+  const candidate = { ...packageJson, version: '0.9.0' }
+  assert.equal(validatePackagePolicy(candidate).version, '0.9.0')
   assert.deepEqual(PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('locale/')), ['locale/en.json', 'locale/zh.json'])
 })
 
@@ -62,7 +62,7 @@ test('package policy accepts the current private source-only manifest', () => {
   const result = validatePackagePolicy(packageJson)
   assert.deepEqual(result, {
     name: '@lmgatex/dsh-workflows',
-    version: '0.8.0',
+    version: '0.9.0',
     private: true,
     files: PACKAGE_FILES_ALLOWLIST.length,
     peerDependencies: Object.keys(EXPECTED_PEERS).sort(),
@@ -116,14 +116,14 @@ test('locale metadata verification rejects unknown structure and changed public 
   ]) assert.throws(() => validatePackageLocale('locale/en.json', candidate), /locale|metadata/i)
 })
 
-test('exact package inventory contains 449 fixed files, 85 vendor files and 102 JS/DTS outputs', async () => {
-  assert.equal(FIXED_PACKED_FILES.length, 449)
-  assert.equal(EXPECTED_PACKED_FILES, 534)
-  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 102)
+test('exact package inventory contains 454 fixed files, 85 vendor files and 104 JS/DTS outputs', async () => {
+  assert.equal(FIXED_PACKED_FILES.length, 454)
+  assert.equal(EXPECTED_PACKED_FILES, 539)
+  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 104)
   const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
   assert.equal(inventory.fileCount, 85)
   const members = await expectedTarMembers(root, inventory)
-  assert.equal(members.size, 534)
+  assert.equal(members.size, 539)
   for (const path of ['locale/en.json', 'locale/zh.json', 'assets/icon.svg', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg']) {
     assert.equal(members.get('package/' + path)?.type, 'file')
   }
@@ -172,7 +172,7 @@ test('authoring package includes all four collections and only their reviewed te
   for (const inventory of [packageJson.files, PACKAGE_FILES_ALLOWLIST, FIXED_PACKED_FILES]) {
     for (const guide of guides) assert(inventory.includes(guide), guide)
     const examples = inventory.filter(path => path.startsWith('examples/'))
-    assert.equal(examples.length, 38)
+    assert.equal(examples.length, 40)
     assert(examples.every(path => path.endsWith('.md')))
     for (const [name, count] of Object.entries({ notes: 1, notice: 2, 'workflow-authoring': 1, 'engineering-workflow': 10 })) {
       const skills = examples.filter(path => path.startsWith('examples/' + name + '/') && path.endsWith('/SKILL.md'))

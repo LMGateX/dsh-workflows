@@ -11,6 +11,7 @@ interface SkillChecks {
     paired: Set<string>;
     report(code: 'missing-resource' | 'companion-reference' | 'invalid-skill' | 'duplicate-name', path: string): void;
 }
+export declare function discoverReleases(parent: string, signal: AbortSignal): Promise<string[]>;
 export declare class AmbiguousCollection extends Error {
 }
 export declare const companionSuffix = ".zh-CN.md";

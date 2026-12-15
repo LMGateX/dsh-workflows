@@ -1,6 +1,6 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.8.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.8.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.8.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.9.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.9.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.9.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。主工作流和附加包都只提供 Skills 和资源，不额外注入流程提示。任务、待你裁决、Team、子代理和 Worktree 管理不要求使用某套工作方法。
 
@@ -9,12 +9,16 @@
 仅支持 [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)。以下示例面向 Linux Web 配置，需 GitHub CLI。先备份目标配置；如已安装原插件，先禁用以避免重名。请下载发行附件，不是 GitHub 自动生成的源码压缩包。
 
 ```sh
-gh release download v0.8.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.8.0.tgz' -p 'SHA256SUMS'
+gh release download v0.9.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.9.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.8.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.9.0.tgz"
 ```
 
 按插件管理器提示决定是否重启，刷新 Web 后进入插件设置。目录位于 **DSH Host 所在机器**。只选择可信内容，模型可以读取其中的指令。
+
+## 版本化工作流
+
+用 `/workflow-authoring` 选择原地维护或[版本化发布](docs/versioned-releases.md)。在工作流库添加发行父目录，发现、预览并登记具体版本。另行选择工作区使用的版本；已绑定会话保留原版，空闲时才可手动切换。不自动升级。
 
 ## 使用内置 Skills
 
@@ -48,6 +52,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.8.0.tgz"
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.8.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.8.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.8.0/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.9.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.9.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.9.0/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

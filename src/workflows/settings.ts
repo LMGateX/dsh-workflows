@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SUPERPOWERS_ID } from './types.js'
 import type { Binding, Info, Loaded, Source, WorkflowSettings } from './types.js'
@@ -21,12 +22,18 @@ export function selection(settings: WorkflowSettings, binding: Binding) {
   if (primary === null) return []
   const ids = [primary, ...extras]
   if (new Set(ids).size !== ids.length) throw new Error('Duplicate workflow selection')
+  const families = new Set<string>()
   return ids.map((id): Source | 'matt' => {
     if (id === 'matt') return id
     const source = id === 'local' ? local : settings.library.sources.find(item => item.id === id)
     // A pre-existing user source keeps its identity across upgrade.
     if (!source && id === SUPERPOWERS_ID) return superpowers
     if (!source) throw new Error(`Missing workflow source: ${id}`)
+    if (source.versioned) {
+      const family = resolve(source.path)
+      if (families.has(family)) throw new Error('Select only one release per workflow family')
+      families.add(family)
+    }
     return id === 'local' ? { ...source, id } : source
   })
 }

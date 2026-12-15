@@ -1,6 +1,6 @@
 {
   "name": "@lmgatex/dsh-workflows",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "publishConfig": {
     "executableFiles": [
@@ -428,6 +428,7 @@
     "docs/workflow-author-guide.md",
     "docs/bilingual-authoring.md",
     "docs/workflow-guide.md",
+    "docs/versioned-releases.md",
     "examples/engineering-workflow/README.md",
     "examples/engineering-workflow/skills/bug-diagnosis/SKILL.md",
     "examples/engineering-workflow/skills/bug-diagnosis/SKILL.zh-CN.md",
@@ -466,6 +467,8 @@
     "examples/workflow-authoring/workflow-authoring/references/collaboration-tools.zh-CN.md",
     "examples/workflow-authoring/workflow-authoring/references/terminology.md",
     "examples/workflow-authoring/workflow-authoring/references/terminology.zh-CN.md",
+    "examples/workflow-authoring/workflow-authoring/references/versioned-release.md",
+    "examples/workflow-authoring/workflow-authoring/references/versioned-release.zh-CN.md",
     "assets/notification-sounds/CC0-1.0.txt",
     "assets/notification-sounds/SOURCE.json",
     "assets/notification-sounds/bubble.mp3",

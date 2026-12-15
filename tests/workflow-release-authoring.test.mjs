@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { loadSource } from '../lib/workflows/loader.js'
+import { authoringSource } from '../lib/workflows/settings.js'
+import { validateCollection } from '../lib/workflows/validate.js'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const reference = 'references/versioned-release'
+const text = file => readFile(join(authoringSource.path, 'workflow-authoring', file), 'utf8')
+
+test('built-in authoring keeps the release procedure reachable without exposing the companion', async t => {
+  assert.deepEqual(await validateCollection(root, authoringSource.path), {
+    valid: true, skillCount: 1, pairedCount: 4, diagnostics: [], truncated: false,
+  })
+  const cache = await mkdtemp(join(tmpdir(), 'release-authoring-'))
+  t.after(() => rm(cache, { recursive: true, force: true }))
+  const { skills: [skill] } = await loadSource(authoringSource, root, cache)
+  assert.ok(skill.content.includes(`](${reference}.md)`))
+  assert.equal(await readFile(join(skill.resourcePath, `${reference}.md`), 'utf8'), await text(`${reference}.md`))
+  await assert.rejects(readFile(join(skill.resourcePath, `${reference}.zh-CN.md`)), { code: 'ENOENT' })
+})
+
+test('both presets preserve the project agreement and require confirmation before a new release', async () => {
+  const english = await text('SKILL.md')
+  const chinese = await text('SKILL.zh-CN.md')
+  assert.match(english, /across sessions.*ask the user.*persistent project documentation/)
+  assert.match(chinese, /跨会话.*请用户.*持久记录/)
+  assert.match(english, /In-place.*Versioned/s)
+  assert.match(chinese, /原地更新.*版本化发版/s)
+  assert.ok(chinese.includes(`](${reference}.zh-CN.md)`))
+
+  const en = await text(`${reference}.md`)
+  const zh = await text(`${reference}.zh-CN.md`)
+  assert.deepEqual(zh.match(/`[^`]+`/g), en.match(/`[^`]+`/g))
+  for (const body of [en, zh]) {
+    for (const token of ['`v1.2.0-rc.1`', '`v1.2.0`', '`+build`']) assert.ok(body.includes(token), token)
+    assert.match(body, /explicit user confirmation.*before creating|制包前.*用户明确确认/)
+    assert.match(body, /real copies.*hard links|真实副本.*硬链接/)
+    assert.match(body, /Never overwrite.*existing target|不得覆盖.*已有目标/)
+    assert.match(body, /`finish`.*Git.*(?:separate authorization|分别授权)/)
+    assert.match(body, /manually switched while idle|空闲时才能手动切换/)
+  }
+})

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
+import { discoverReleases } from './loader.js'
 import { editOwner, SourceCache } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
 import type { WorkflowHost, WorkflowScope } from './host.js'
@@ -214,6 +215,14 @@ export class WorkflowManager {
       return this.request(host, scope, { workspaceId, action: 'read' }, signal)
     }
     let stored = await host.read(workspaceId)
+    if (action === 'discover') {
+      // Do not resolve the active workflow, observe sources, or write a session pin.
+      if (!isAbsolute(request.source!.path)) throw new Error('Expected an absolute release directory')
+      const releases = await discoverReleases(request.source!.path, signal)
+      signal.throwIfAborted()
+      return { ...stored, releases, effective: stored.binding ?? stored.library.fallback,
+        sources: [], skills: [], errors: [], conflicts: {}, refreshedAt: Date.now() }
+    }
     const settings = (action === 'save' || action === 'preview') && request.settings ? request.settings : stored
     if (action === 'save' && request.scope) {
       if (request.revision !== stored.revision) throw new Error('Workflow settings changed; reload before saving')
@@ -265,7 +274,7 @@ export class WorkflowManager {
       if (settings.library.sources.some(source => !isAbsolute(source.path)) || settings.library.fallback.local) {
         throw new Error('Global sources require absolute paths. Use a workspace binding for relative paths.')
       }
-      if (request.scope === 'library') {
+      if (request.scope === 'library' || settings.library.sources.some(item => item.versioned)) {
         const original = new Map(stored.library.sources.map(source => [source.id, source]))
         for (const source of settings.library.sources) {
           if (!isDeepStrictEqual(original.get(source.id), source)) await this.cache.preview(source, root)

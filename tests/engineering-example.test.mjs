@@ -48,7 +48,7 @@ test('engineering example: both modes load ten Skills and isolation retains only
   }
 })
 
-test('optional authoring pack exposes only the English entry and its two references when paired drafts are hidden', async t => {
+test('optional authoring pack exposes only the English entry and its three references when paired drafts are hidden', async t => {
   const cache = await mkdtemp(join(tmpdir(), 'workflow-authoring-'))
   t.after(() => rm(cache, { recursive: true, force: true }))
   const loaded = await loadSource({ ...source, path: 'examples/workflow-authoring', hideCompanions: true }, root, cache)
@@ -66,5 +66,5 @@ test('optional authoring pack exposes only the English entry and its two referen
   for (const text of [skill.content, companion]) assert.doesNotMatch(text, /workflow\.yaml|skillsDir/)
   assert.deepEqual(skill.content.match(/workflows_[a-z]+/g), ['workflows_edit', 'workflows_record', 'workflows_decision', 'workflows_assign', 'workflows_worktree', 'workflows_history'])
   assert.deepEqual((await readdir(skill.resourcePath)).sort(), ['SKILL.md', 'references'])
-  assert.deepEqual((await readdir(join(skill.resourcePath, 'references'))).sort(), ['collaboration-tools.md', 'terminology.md'])
+  assert.deepEqual((await readdir(join(skill.resourcePath, 'references'))).sort(), ['collaboration-tools.md', 'terminology.md', 'versioned-release.md'])
 })

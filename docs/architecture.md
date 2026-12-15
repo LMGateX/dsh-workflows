@@ -1,4 +1,6 @@
-# DSH Workflows 0.8.0 实现说明
+# DSH Workflows 0.9.0 实现说明
+
+版本化来源复用库、绑定和快照。`discover` 只列本地版本候选；`versioned: true` 的来源以 `path` 定位发行父目录，`subdir` 固定具体版本，只有版本条目进入库，绑定不解析浮动别名。存储写入时在同一次 CAS 校验身份与历史引用。见[发布契约](versioned-releases.md)。
 
 `prepare` 是主会话的集合级写前准备，复用现有来源发布键和存储，不建立每文件或每轮锁。跨来源是多个受版本保护的操作，不提供全局原子提交。见[编辑周期](editing-cycle.md)。
 

@@ -1,5 +1,6 @@
 export declare const SUPERPOWERS_ID = "@dsh/superpowers";
 export interface Source {
+    versioned?: true;
     id: string;
     name: string;
     path: string;
@@ -65,12 +66,13 @@ export interface WorkflowRequest {
     scope?: 'library' | 'global' | 'workspace';
     workspaceId: string;
     sessionId?: string;
-    action: 'authoring' | 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication';
+    action: 'discover' | 'authoring' | 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication';
     source?: Source;
     settings?: WorkflowSettings;
     revision?: number;
 }
 export interface WorkflowView extends Stored {
+    releases?: string[];
     authoringConflicts?: string[];
     publications?: Record<string, Publication>;
     inheritingWorkspaceIds?: string[];

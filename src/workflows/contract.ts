@@ -1,6 +1,10 @@
 import { boolean, boundedArray, id, invalid, record, revision } from '../controls/validation.js'
+import { isVersion } from './versions.js'
 import { operations, type Operation } from './types.js'
 import type { Binding, Library, Source, WorkflowRequest, WorkflowSettings } from './types.js'
+
+// Shared with the browser codec; the host rechecks paths for its own platform.
+function absolute(path: string) { return /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path) }
 
 function path(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 4096 || value.includes('\0')) invalid('invalid ' + field)
@@ -8,8 +12,11 @@ function path(value: unknown, field: string): string {
 }
 
 function source(value: unknown): Source {
-  const row = record(value, 'source', ['id', 'name', 'path', 'branch', 'subdir', 'hideCompanions'])
+  const row = record(value, 'source', ['id', 'name', 'path', 'branch', 'subdir', 'hideCompanions', 'versioned'])
+  if (row.versioned !== undefined && (row.versioned !== true || row.branch !== undefined ||
+    !isVersion(row.subdir) || !absolute(path(row.path, 'source.path')))) invalid('invalid versioned workflow source')
   return { id: id(row.id, 'source.id'), name: id(row.name, 'source.name'), path: path(row.path, 'source.path'),
+    ...(row.versioned ? { versioned: true as const } : {}),
     ...(row.hideCompanions === undefined ? {} : { hideCompanions: boolean(row.hideCompanions, 'source.hideCompanions') }),
     ...(row.branch === undefined ? {} : { branch: path(row.branch, 'source.branch') }),
     ...(row.subdir === undefined ? {} : { subdir: path(row.subdir, 'source.subdir') }) }
@@ -22,17 +29,25 @@ export function parseBinding(value: unknown): Binding {
   if (primary === null && extras.length) invalid('disabled workflow cannot have extras')
   if (new Set(extras).size !== extras.length || primary !== null && extras.includes(primary)) invalid('duplicate workflow selection')
   if (primary === 'local' && row.local === undefined) invalid('missing local source')
+  const local = row.local === undefined ? undefined : source(row.local)
+  if (local?.versioned) invalid('versioned sources belong in the library')
   const winners = Object.fromEntries(Object.entries(record(row.winners, 'winners')).map(([key, winner]) => [id(key, 'skill'), id(winner, 'winner')]))
-  return { primary, extras, winners, ...(row.local === undefined ? {} : { local: source(row.local) }) }
+  return { primary, extras, winners, ...(local ? { local } : {}) }
 }
 
 export function parseLibrary(value: unknown): Library {
   const row = record(value, 'library', ['sources', 'fallback'])
   const sources = boundedArray(row.sources, 'sources', 1024).map(source)
   const ids = new Set(['matt', 'local', '@host', '__proto__', 'constructor', 'prototype'])
+  const releases = new Set<string>()
   for (const item of sources) {
     if (ids.has(item.id)) invalid('reserved or duplicate source id: ' + item.id)
     ids.add(item.id)
+    if (item.versioned) {
+      const key = JSON.stringify([item.path, item.subdir])
+      if (releases.has(key)) invalid('duplicate workflow release')
+      releases.add(key)
+    }
   }
   return { sources, fallback: parseBinding(row.fallback) }
 }
@@ -45,6 +60,13 @@ export function parseSettings(value: unknown): WorkflowSettings {
 export function parseWorkflowRequest(value: unknown): WorkflowRequest {
   const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope', 'operation', 'sourceId', 'editId', 'takeoverToken', 'enabled'])
   const { action, scope } = row
+  if (action === 'discover') {
+    record(row, 'discover request', ['action', 'workspaceId', 'sessionId', 'source'])
+    const parent = source(record(row.source, 'release parent', ['id', 'name', 'path']))
+    if (!absolute(parent.path)) invalid('expected an absolute release directory')
+    return { action, source: parent, workspaceId: id(row.workspaceId, 'workspaceId'),
+      ...(row.sessionId === undefined ? {} : { sessionId: id(row.sessionId, 'sessionId') }) }
+  }
   if (action === 'authoring') {
     record(row, 'authoring request', ['action', 'workspaceId', 'sessionId', 'revision', 'enabled'])
     return { action, workspaceId: id(row.workspaceId, 'workspaceId'), revision: revision(row.revision, 'revision'),

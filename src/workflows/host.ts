@@ -111,6 +111,26 @@ function checkReferences(doc: WorkflowDocument, sessions = true, redact = false,
   if (missing.length) invalid('missing workflow source: ' + missing.map(([key, labels]) => key + ' (' + labels.join(', ') + ')').join('; '))
 }
 
+// A settings save must not retarget an existing pin. Check the current document
+// on every CAS attempt: a new session does not advance settingsRevision.
+function checkReleaseChanges(doc: WorkflowDocument, library: Library) {
+  const next = new Map(library.sources.map(source => [source.id, source]))
+  let occupied: Record<string, string[]> | undefined
+  for (const source of doc.library.sources) {
+    const replacement = next.get(source.id)
+    if (replacement) {
+      if (replacement.versioned !== source.versioned || (source.versioned &&
+        (replacement.path !== source.path || replacement.subdir !== source.subdir ||
+          !!replacement.hideCompanions !== !!source.hideCompanions))) {
+        invalid('register a new source ID to change workflow release: ' + source.id)
+      }
+    } else if (source.versioned) {
+      occupied ??= usage(doc)
+      if (Object.hasOwn(occupied, source.id)) invalid('workflow release is still referenced: ' + source.id)
+    }
+  }
+}
+
 export const parseWorkflowDocument = immutableDocumentParser((value: unknown): WorkflowDocument => {
   const row = record(value, 'workflow state', ['revision', 'settingsRevision', 'library', 'workspaces', 'sessions', 'guards', 'authoring'])
   const authoring = row.authoring === undefined ? undefined : bindings(row.authoring, item => boolean(item, 'authoring'))
@@ -219,6 +239,7 @@ export function createWorkflowHost(open: () => Promise<VersionedStorage<Workflow
         if (binding === null) delete workspaces[key]
         else Object.defineProperty(workspaces, key, { value: binding, enumerable: true })
         const next = { ...doc, library, workspaces, settingsRevision: increment(expected) }
+        checkReleaseChanges(doc, library)
         const ids = available(library)
         // Removing a legacy collision must revoke pins, never silently switch them to the built-in.
         const hadCustom = doc.library.sources.some(source => source.id === SUPERPOWERS_ID)
