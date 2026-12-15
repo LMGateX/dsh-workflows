@@ -1,7 +1,9 @@
 ---
 name: workflow-authoring
-description: Draft, revise, test or release workflow Skills, pair English instructions with Chinese companions, or review both for equivalent behavior.
+description: Design, revise, test or release workflow collections and their member Skills, not standalone Skills. Use for cross-Skill handoffs, Guide design, routing, bilingual pairing and checks for equivalent behavior.
 ---
+
+Even one member is in scope when working on a collection. For standalone Skills, prefer a general-purpose authoring guide when available. Such guidance is optional for members; preserve their agreed roles and handoffs.
 
 Start from one request. Define the trigger, inputs, output and acceptance check. Do not carry out the workflow you are writing.
 
@@ -28,7 +30,9 @@ Within scope, do not repeat preparation per file or per turn, including addition
 
 Write a plain Skills collection, not a workflow manifest. Use `<name>/SKILL.md` directly under the collection root or under `skills/`, never both. Match the frontmatter `name` to the directory and put triggers in `description`.
 
-Start with one Skill. Split independently useful tasks. When paths diverge, use an ordinary router Skill to explain which Skill fits each case. Put handoffs in the calling Skill: when to stop, what to pass, and which Skill to use next. Check every target exists; directory order does not run steps.
+Start with one Skill. Split independently useful tasks. Put handoffs in the calling Skill: when to stop, what to pass, and which Skill to use next. Check every target exists; directory order does not run steps.
+
+Use zero, one or several ordinary Guide Skills where users need help choosing a route. Start each Guide’s `description` with the workflow name and its navigation role, then give triggers and scope. Example: “Entry guide for software-engineering-workflow. Use for workflow questions or to choose a Skill. Go directly to the specialist for clear tasks.” Include no member list or release details in the description. Explain routing in the body; the plugin reports membership, not entry points.
 
 For bilingual work, identify the authoritative language. Pair `SKILL.md` with `SKILL.zh-CN.md` and supporting Markdown likewise. Translate changed passages only. If both sides changed or authority is unclear, show the conflict instead of overwriting.
 
@@ -45,5 +49,7 @@ Keep edits open until the agreed milestone (e.g. a coordinated release). Waiting
 - Run `preview` with the source ID. It does not publish. If checks fail or approval is pending, keep the edit open and report what remains.
 - Only at the agreed milestone with local approval, call `finish` with `sourceId` and `editId`. This publishes locally; Git pushes and external releases need separate permission. Only on explicit abandonment call `cancel` with both IDs. This holds publication without reverting files.
 - Recheck `status` for that source. After finishing, confirm `active` and the previewed revision; after cancellation, confirm `held`. Report the actual state and revisions. If they differ from expectations, stop and report the discrepancy rather than claiming success.
+
+Test discovery from the visible catalog. Ask whether a named workflow’s Skills can load: identify the collection instead of assuming a same-named Skill. Check actual loading separately. Try a clear specialist task without a mandatory Guide detour.
 
 Return proposed edits and glossary additions. Explain behavior changes in the author’s language. Compare one normal case and one boundary case; distinguish expected from observed results.

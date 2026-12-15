@@ -1,6 +1,6 @@
 ---
 name: engineering-guide
-description: 工程任务的范围、风险或下一步不明确时，选择合适的处理路径。
+description: engineering-workflow 的导航指南。工程任务的范围、风险或下一步不明确时，选择合适的处理路径。
 ---
 
 明确目标、影响边界和授权范围。简述路径及选择依据。若仅需建议，给出建议后停止。用用户的语言答复。

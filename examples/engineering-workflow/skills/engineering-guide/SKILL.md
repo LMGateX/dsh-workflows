@@ -1,6 +1,6 @@
 ---
 name: engineering-guide
-description: Choose a route for an engineering task when its scope, risk or next step is unclear.
+description: Navigation guide for engineering-workflow. Choose a route for an engineering task when its scope, risk or next step is unclear.
 ---
 
 Identify the requested outcome, affected boundaries and what the user authorized. Give a short route and explain the risk that justifies it. For advice only, stop at the recommendation. Respond in the user’s language.

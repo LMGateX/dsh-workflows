@@ -4,6 +4,12 @@
 
 [升级指南](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/docs/upgrade-guide/v0.3.0-rc.1/cua-bundle-retired/guide.zh.md)涉及的旧 CUA 组合包不是本插件依赖。插件管理页新增的 `plugins.item.control` 用于内置项；本插件无需改用该槽位。Agent Loop 对废弃 `agents` 启动配置改为忽略，本插件不依赖该配置。测试与发行包校验见[验收记录](release-validation.md)。
 
+## 工作流归属能从宿主得到什么（Workflows 0.10.0）
+
+rc.2 的 `dsh-tool-skill/src/index.ts:46–64,245–283,440–443` 将模型目录条目投影为名称和说明。说明先合并空白，再按 `catalogDescriptionMaxLength` 截断（默认 500 个 UTF-16 代码单元，超长以 `...` 收尾）。因此 Guide 应在说明开头写归属和导航职责，不能靠把完整成员表塞入说明来建立集合关系。
+
+宿主目录不提供主项、附加包或集合身份。归属须同时核对会话组合、当前模型可见条目和原生胜出提供方；不能从用户斜杠菜单、同名描述或其他会话的目录倒推。即使原生目录文本不变，切换同名来源仍可能改变归属。反之，归属文本相同也不能替代原生的正文授权检查。下文的胜出规则与冷会话限制同样适用。
+
 # DSH 0.3.0-rc.1 的 Skill 隔离与刷新边界
 
 对应 [R04–R07](requirements.md) 和 [V03–V07](release-validation.md)。依据是 Web 运行环境 `DSH_INSTALL_DIR` 下 `@deepseek-ai/dsh` 及其依赖的 `package.json`、随包 TypeScript 源码；下文 `dsh-X/文件` 指 `@deepseek-ai/dsh-X` 包内路径，核对版本均为 `0.3.0-rc.1`。这是**源码核对**，不是两工作区实测、浏览器验收或其他版本的兼容承诺。

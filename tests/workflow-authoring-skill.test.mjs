@@ -4,6 +4,22 @@ import test from 'node:test'
 
 const collection = new URL('../examples/workflow-authoring/workflow-authoring/', import.meta.url)
 for (const file of ['SKILL.md', 'SKILL.zh-CN.md']) {
+  test(`${file}: scope and optional Guide discovery stay visible in both languages`, async () => {
+    const text = await readFile(new URL(file, collection), 'utf8')
+    const description = text.match(/^description: (.+)$/m)?.[1] ?? ''
+    assert.ok(description.length <= 500, 'keep the scope visible under the default catalog limit')
+    assert.match(description, /workflow collections|工作流集合/)
+    assert.match(description, /member Skill|成员 Skill/)
+    assert.match(description, /not standalone Skills|不用于独立 Skill/)
+    assert.match(text, /general-purpose.*optional|通用.*非必需/)
+    assert.match(text, /zero, one or several|零个、一个或多个/)
+    assert.match(text, /`description`.*workflow name.*role|`description`.*工作流名称.*角色/)
+    assert.match(text, /no member list|不列成员清单/)
+    assert.match(text, /software-engineering-workflow/)
+    assert.match(text, /directly.*specialist|直接.*专业 Skill/)
+    assert.match(text, /same-named Skill|同名 Skill/)
+  })
+
   test(`${file}: prepare once per editing cycle and validate at milestones`, async () => {
     const text = await readFile(new URL(file, collection), 'utf8')
     const calls = Array.from(text.matchAll(/`(\{[^`]+\})`/g), match => JSON.parse(match[1]))

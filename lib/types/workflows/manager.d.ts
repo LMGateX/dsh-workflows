@@ -1,6 +1,15 @@
-import type { SkillProvider } from '@deepseek-ai/dsh-skill';
+import type { SkillCandidate, SkillProvider } from '@deepseek-ai/dsh-skill';
 import type { WorkflowHost, WorkflowScope } from './host.js';
-import { type WorkflowRequest, type WorkflowView } from './types.js';
+import { type Info, type WorkflowRequest, type WorkflowView } from './types.js';
+interface Snapshot {
+    primary: string | null;
+    sources: Info[];
+    candidates: SkillCandidate[];
+    bodies: Map<SkillCandidate, string>;
+    errors: string[];
+    conflicts: Record<string, string[]>;
+    skills: WorkflowView['skills'];
+}
 export declare class WorkflowManager {
     private readonly channel;
     private readonly changed;
@@ -18,6 +27,7 @@ export declare class WorkflowManager {
     constructor(channel: string, changed: () => void, warn: (error: string) => void, nativeNames?: ((scope: WorkflowScope, signal: AbortSignal) => Promise<Set<string>>) | undefined);
     close(): Promise<void>;
     idle(id: string): void;
+    membership(agentId: string, owner: string): Snapshot | undefined;
     begin(host: WorkflowHost, agent: {
         id: string;
     }, signal: AbortSignal): Promise<void>;
@@ -28,3 +38,4 @@ export declare class WorkflowManager {
     provider(getHost: (signal?: AbortSignal) => Promise<WorkflowHost | undefined>): SkillProvider;
     request(host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal): Promise<WorkflowView>;
 }
+export {};

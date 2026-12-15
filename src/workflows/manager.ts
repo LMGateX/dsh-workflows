@@ -9,6 +9,7 @@ import type { WorkflowHost, WorkflowScope } from './host.js'
 import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type WorkflowRequest, type WorkflowSettings, type WorkflowView } from './types.js'
 
 interface Snapshot {
+  primary: string | null
   sources: Info[]
   candidates: SkillCandidate[]
   bodies: Map<SkillCandidate, string>
@@ -59,6 +60,12 @@ export class WorkflowManager {
     if (pin?.snapshot.sources.some(row => row.id !== 'matt')) this.changed()
   }
 
+  // Only the pin shared with the live provider can attest to membership.
+  membership(agentId: string, owner: string) {
+    if (this.runningOwners.get(agentId) !== owner) return
+    return this.pinned.get(owner)?.snapshot
+  }
+
   // The native registry can satisfy a list from cache without calling us. Pin before
   // the first step so a change between listing and tool execution cannot mix revisions.
   async begin(host: WorkflowHost, agent: { id: string }, signal: AbortSignal) {
@@ -101,7 +108,7 @@ export class WorkflowManager {
     const { skills, conflicts, errors } = compose(sources, binding)
     const winners = new Map(skills.map(row => [row.name, row.source]))
     const candidates = [...available].flatMap(([id, rows]) => rows.filter(row => winners.get(row.name) === id))
-    return { sources, candidates, bodies, conflicts, skills, errors: failures.concat(errors) }
+    return { primary: binding.primary, sources, candidates, bodies, conflicts, skills, errors: failures.concat(errors) }
   }
 
   // Coalesce first lookup so concurrent parent and child discovery commit the same binding.

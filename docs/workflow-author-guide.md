@@ -8,7 +8,7 @@
 
 在 **工作区配置 → 工作流创作助手** 可单独启用 `workflow-authoring`（默认关闭），无需主工作流。助手只提供指导，不改变权限。无论集合从未绑定、正在使用还是已解绑，都可以继续写、查、测、改。无需先声明未来用途。
 
-围绕同一交付约定的连续改写是一个[编辑周期](https://github.com/LMGateX/dsh-workflows/blob/v0.9.0/docs/editing-cycle.md)。与用户约定完成标志。首次写入前，主会话用 `workflows_edit` 传集合或最小共同目录的工作区相对路径：`{"operation":"prepare","path":"list-lab"}`。不用列出文件。工具归并重叠来源并按发布身份去重。
+围绕同一交付约定的连续改写是一个[编辑周期](https://github.com/LMGateX/dsh-workflows/blob/v0.10.0/docs/editing-cycle.md)。与用户约定完成标志。首次写入前，主会话用 `workflows_edit` 传集合或最小共同目录的工作区相对路径：`{"operation":"prepare","path":"list-lab"}`。不用列出文件。工具归并重叠来源并按发布身份去重。
 
 | 结果 | 写入前怎么做 |
 | --- | --- |
@@ -94,7 +94,7 @@ list-lab/
 ```markdown
 ---
 name: list-guide
-description: 为分页显示修复或跨列表和导出的筛选需求选择下一步。
+description: list-lab 的导航指南。为分页显示修复或跨列表和导出的筛选需求选择下一步。
 ---
 
 只涉及分页显示时，整理样本，建议下一步使用 /check-range。

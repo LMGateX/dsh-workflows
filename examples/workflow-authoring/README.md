@@ -1,6 +1,8 @@
 # 工作流创作 Skill
 
-独立的可选作者工具包，帮助起草、修改和核对工作流，不负责运行工程任务、自动同步或发布。它不依赖特定主工作流。
+可选的工作流创作助手，用于设计、维护、测试和发布工作流集合，也适用于只改其中一个成员。它不依赖特定主工作流，不负责执行工程任务或自动发布。创作独立 Skill 时优先使用通用创作指南。
+
+导航 Skill（Guide）按需设置，可以没有，也可以有多个。插件说明会话中的成员归属，不猜入口。Guide 在 `description` 开头自述工作流名称、导航职责和触发条件，正文讲解如何选路；描述不重复成员清单。
 
 ## 在工作区启用
 
@@ -24,6 +26,10 @@
 | 选择版本化发版、制作独立包或回退 | [版本化发版](workflow-authoring/references/versioned-release.md) | [版本化发版](workflow-authoring/references/versioned-release.zh-CN.md) |
 
 ## 试用
+
+> /workflow-authoring 为软件工程工作流设计导航入口，验证“检查一下 software-engineering-workflow 的 Skill 能否被加载”和“直接使用 implement”两种说法。
+
+预期：入口描述明确提及 `software-engineering-workflow`，第一种说法识别为集合检查而非调用同名 Skill，第二种可直接使用 `implement`。设计预期不等于实测加载成功。
 
 > /workflow-authoring 设计一个通知工作流：新通知需要起草并检查，已有草稿只需检查。信息不足时先提问。只写双语草稿。
 

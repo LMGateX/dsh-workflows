@@ -56,13 +56,13 @@ test('optional authoring pack exposes only the English entry and its three refer
   const [skill] = loaded.skills
   const companion = await readFile(join(root, 'examples/workflow-authoring', skill.name, 'SKILL.zh-CN.md'), 'utf8')
   assert.deepEqual(companion.match(/`[^`]+`/g), skill.content.match(/`[^`]+`/g))
-  assert.match(skill.content, /router Skill/)
+  assert.match(skill.content, /ordinary Guide Skills/)
   for (const text of [skill.content, companion]) {
     assert.doesNotMatch(text, /\blease\b|\brenew\b|expiry|续租|租约|到期/i)
     assert.match(text, /"prepare"[\s\S]*`edits`.*`sourceId`.*`editId`.*`baseRevision`/)
     assert.match(text, /`preview`[\s\S]*`finish`[\s\S]*`cancel`[\s\S]*`status`.*`active`.*`held`/)
   }
-  assert.match(companion, /路由 Skill/)
+  assert.match(companion, /导航 Skill/)
   for (const text of [skill.content, companion]) assert.doesNotMatch(text, /workflow\.yaml|skillsDir/)
   assert.deepEqual(skill.content.match(/workflows_[a-z]+/g), ['workflows_edit', 'workflows_record', 'workflows_decision', 'workflows_assign', 'workflows_worktree', 'workflows_history'])
   assert.deepEqual((await readdir(skill.resourcePath)).sort(), ['SKILL.md', 'references'])

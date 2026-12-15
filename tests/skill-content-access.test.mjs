@@ -282,6 +282,44 @@ if (hostRoot) {
     } finally { remove(); await f.dispose() }
   })
 
+  test('native catalog and pinned source publish membership on the first step, not the next turn', async () => {
+    const { WorkflowManager } = await import('../lib/workflows/manager.js')
+    const { withWorkflowIdentity } = await import('../lib/workflows/identity.js')
+    const f = await nativeMount('stable', { scopeAllowed: async () => false })
+    const agent = f.child, events = []
+    agent.session = { seq: 0, surface: { nodes: [] }, eventAt: i => events[i] }
+    const manager = new WorkflowManager('stable', () => {}, assert.fail)
+    const binding = { primary: 'matt', extras: [], winners: {} }
+    const host = { scope: async () => ({ sessionId: agent.id, workspaceId: 'W', root: agent.cwd, running: true }),
+      read: async () => ({ library: { sources: [], fallback: binding }, authoringEnabled: true }), session: async () => binding }
+    f.ctx.skills.registerProvider(() => manager.provider(async () => host))
+    f.ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+      await manager.begin(host, agent, signal)
+      return withWorkflowIdentity(f.ctx, manager, host, agent, signal, await next())
+    }, { prepend: true })
+    const propose = async () => {
+      const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '检查一下 Matt Pocock 的skill 能否被加载' }] })]
+      return f.ctx.waterfall(agentCarrier(agent), 'agent/pre-step', { agent, messages, signal: new AbortController().signal },
+        async () => ({ kind: 'enter', messages }))
+    }
+    try {
+      const first = await propose()
+      const identity = decision => decision.messages.find(m => m.source.kind === 'workflows-identity')?.content[0].text
+      assert.match(identity(first), /Primary: "Matt Pocock"/)
+      assert.match(identity(first), /\btdd\b/)
+      assert.doesNotMatch(identity(first), /workflow-authoring|Additional|Release:|Entry:/)
+      for (const data of first.messages) {
+        const seq = events.length
+        events.push({ seq, type: 'user/message', data })
+        agent.session.surface.nodes.push(seq)
+      }
+      agent.session.seq = events.length
+      assert.equal(identity(await propose()), undefined)
+      agent.session.surface.nodes = []
+      assert.equal(identity(await propose()), identity(first))
+    } finally { await manager.close(); await f.dispose() }
+  })
+
   test('native loader observes delivery closure and re-opening in both inherited scopes', async () => {
     let enabled = true
     const f = await nativeMount('stable', { scopeAllowed: async () => enabled })

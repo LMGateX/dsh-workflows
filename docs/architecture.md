@@ -1,4 +1,12 @@
-# DSH Workflows 0.9.0 实现说明
+# DSH Workflows 0.10.0 实现说明
+
+## 模型可见的工作流归属
+
+归属索引是当前会话组合的只读视图，不是第二套 Skill 注册表。取已授权的主项与附加包在解决同名后的成员，与当前 Agent 原生模型目录取交集，并核对 Registry 胜出的 Provider。仅名称相等不能证明来源；无法确认时不声称归属。独立创作助手即使共用 Provider，也不是绑定成员。目录中有名字不保证 `get` 此后一定成功。
+
+分组只表达主项或附加包、显示名与成员名。成员稳定排序，比较模型可见内容而非修订号或快照哈希；仅版本变化不应重发相同关系。恢复与压缩后以仍可见的有效上下文为准，成员变化或停用须使旧关系失效，不改写历史。超限标明部分索引，不截断名称冒充完整成员。去重目标是减少重复上下文，不承诺模型供应商的缓存命中率。
+
+## 发布与创作
 
 版本化来源复用库、绑定和快照。`discover` 只列本地版本候选；`versioned: true` 的来源以 `path` 定位发行父目录，`subdir` 固定具体版本，只有版本条目进入库，绑定不解析浮动别名。存储写入时在同一次 CAS 校验身份与历史引用。见[发布契约](versioned-releases.md)。
 
@@ -17,7 +25,7 @@
 | 协议 | `src/workflows/types.ts`、`contract.ts`、`src/controls/remote-contract.ts` | `workflowsControls.workflows` 的 read、preview、save、refresh、switch；严格校验字段。界面只拿清单和元数据，不下发正文或缓存目录。 |
 | 存储 | `src/workflows/host.ts` | `workflows_source_bindings` 域。一个 CAS 文档保存库、工作区覆盖和按 owner 绑定的会话。全局设置修订独立于首次绑定产生的存储修订，拒绝陈旧设置。 |
 | 内容 | `src/workflows/source-tree.ts`、`loader.ts`、`cache.ts` | 磁盘和 Git 均先构造树视图，再识别集合目录、校验、读取普通资源及发布内容寻址快照。Matt 仍由 `src/provider.ts` 校验原版哈希。 |
-| 组合 | `src/workflows/settings.ts`、`manager.ts` | 主项与附加包都只贡献 Skills 和资源，不注入流程提示。先解决同名，再生成原生候选。`get` 再查当前授权和版本，不能仅凭已知名称加载。 |
+| 组合 | `src/workflows/settings.ts`、`manager.ts` | 主项与附加包贡献 Skills 和资源，另列归属而不注入业务流程。先解决同名，再生成原生候选。`get` 再查当前授权和版本，不能仅凭已知名称加载。 |
 | 界面 | `src/client-workflows.ts`、`src/client.ts` | 使用原生插件设置入口、主题变量和可选语言服务。配置草稿、来源预览、组合预览与会话切换分开；过期请求不得覆盖新选择。 |
 
 ## 内置来源（0.3.0）
