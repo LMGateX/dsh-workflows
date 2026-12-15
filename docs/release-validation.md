@@ -22,6 +22,15 @@
 - 原生安装：`scripts/verify-isolated-dsh.mjs` 对检出和只读归档分别创建新的 headless 配置，核对配置、渠道和原生 Registry；`tests/plugin-manager-compatibility.test.mjs` 另测 Web 组成下的真实 PluginManager 与 Typert 调用，不启动 Web 监听。
 - 归档绑定：按原版复核设置 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE`，另传只读 `DSH_CONTROLS_TARBALL` 和 `DSH_CONTROLS_TARBALL_SHA256` 重跑。绑定入口使用解包代码；源码专用测试仍检查检出，不能把两轮数量相加当作不同用例。
 
+## 2026-12-15 · 0.11.0
+
+受测候选 `eeba9c4f01318619875c5b39a1a9579d18794812`，独立检出、HOME、DSH_HOME、TMPDIR、上游镜像与 DSH 0.3.0-rc.2 副本。仅在候选后补本记录，正式归档要求与受测字节一致。
+
+- 源码和只读归档绑定各 2,024/2,024，零失败、零跳过，不累加。归档绑定使用上列四个包路径及校验变量；另解包复测工作流及 Git 相关 73/73，原生宿主夹具仍需要检出中的 TypeScript 依赖。
+- Node 24.22.3、pnpm 11.8.0。复用独立复制的依赖，pnpm run 尝试重装，改直接运行与 build 相同的仓库 tsc 与客户端生成器；客户端类型、vendor、上游再生成、预打包和逐文件归档校验通过。547 个文件，1311071 字节，SHA-256 `55b8642ae95c0d97b16903bdcef5957f0417faf99a174e861207b607ac9715ac`。
+- 在隔离宿主安装检出和归档，stable、beta 两份原生 Registry 报告分别逐字节一致。真实 PluginManager 与 Typert 组合验证新会话默认跟随、固定与解除；React DOM 夹具覆盖统一导入、直接保存、主项和附加包版本策略、旧会话固定、回退及恢复跟随。未实测图形浏览器布局或模型语义选路。
+- 业务仓库夹具覆盖同号软件发行、尾注不符、拆分提交、普通合并与 squash、历史改写、脏工作树、失效的预览、运行冻结、并发固定、冲突回退与持久快照恢复。另将两套实际工程工作流发行目录复制到隔离仓库并构造历史基线，使用解包代码识别 v0.1.1、v0.1.2，分别加载 23 个含正文及描述的成员。不改使用方仓库及已有绑定。
+
 ## 2026-12-15 · 0.10.0
 
 候选 `66c30668cbf8fcc61ffea2d56f99d89c1d909ac8`。独立工作树、HOME / DSH_HOME / TMPDIR 和 DSH 0.3.0-rc.2 副本；未使用真实用户会话运行测试。
