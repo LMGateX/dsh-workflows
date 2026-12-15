@@ -22,6 +22,16 @@
 - 原生安装：`scripts/verify-isolated-dsh.mjs` 对检出和只读归档分别创建新的 headless 配置，核对配置、渠道和原生 Registry；`tests/plugin-manager-compatibility.test.mjs` 另测 Web 组成下的真实 PluginManager 与 Typert 调用，不启动 Web 监听。
 - 归档绑定：按原版复核设置 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE`，另传只读 `DSH_CONTROLS_TARBALL` 和 `DSH_CONTROLS_TARBALL_SHA256` 重跑。绑定入口使用解包代码；源码专用测试仍检查检出，不能把两轮数量相加当作不同用例。
 
+## 2026-12-15 · 0.10.0
+
+候选 `66c30668cbf8fcc61ffea2d56f99d89c1d909ac8`。独立工作树、HOME / DSH_HOME / TMPDIR 和 DSH 0.3.0-rc.2 副本；未使用真实用户会话运行测试。
+
+- 源码全量 1,996 通过、0 失败、3 项来源测试因缺本地镜像跳过；补齐固定发行对象和上游 v1.3.2 后，来源套件 12/12（含三项）通过。两个仓库的同名标签指向不同对象；仅在临时镜像取上游标签，核对指向锁定提交，未修改来源锁。
+- 客户端类型、构建复核、vendor 与再生成、预打包和只读归档验证通过。默认 pack 移除 packageManager 的包被拒绝；按上文保留清单打包，541 个文件、无符号链接，1,297,147 字节，SHA-256 `acb6c2fc72fb7073219d4291d68e8c5062d5962f66bebe6029070048ca688da9`。隔离 headless 安装双渠道 Registry 报告逐字节一致。
+- 解包后以测试夹具指定归档编译模块与客户端，工作流和工程样例 97/97。原生目录与预步骤夹具覆盖首轮、去重、压缩后恢复；另测同名来源、撤销、不完整目录、索引长度和标签转义。双语创作范围和 Guide 描述规则有独立断言。
+- 额外演练：隔离复制 gateway 的 `software-engineering-workflow` v0.1.1，将原始问题作为本轮输入。以归档的 Manager、归属处理器及原生目录/加载器验证首轮索引与 23 个成员逐项加载。外部提供方用完全相同的名称和描述覆盖 verification，原生目录不重发，归属仍剔除该项。未调用模型，不能据此承诺模型选路、缓存命中率或 Web 视觉效果。
+- 最终归档绑定全量（含固定上游镜像、归档 Host / Client、正式只读包及 SHA-256）1,999/1,999，0 失败、0 跳过。
+
 ## 2026-12-15 · 0.9.0
 
 候选 `7b0763bfc4a686f7b2b776f2f827c484a9fcf466`；`e995e1e` 只修正了版本拒绝测试（避免把正式版本当作负例）。独立工作树、独立 HOME / DSH_HOME / TMPDIR，使用隔离 DSH 0.3.0-rc.2 与锁定 SDK。
