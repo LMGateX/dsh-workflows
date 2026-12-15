@@ -69,7 +69,17 @@
 
 **核对策略和数量。** 在工作流卡片查看策略，在 **管理版本 → 预览版本** 核对具体内容。例如 23 个 Skill 的入口及各自一份参考资料都有配对译稿，可以检测到 46 个配对稿：启用排除时排除 46 个，关闭时保留 46 个，入口始终是 23 个。计数只反映实际预览或载入的内容；未提供计数不等于没有配对稿。
 
-**更改已登记来源。** 普通来源用 **预览 / 编辑**，直接绑定在工作区修改。版本化来源用卡片上的 **调整伴生稿策略**；历史版本设置不一致时，先 **统一伴生稿策略** 才能新增版本。核对范围后 **确认应用到整个工作流**，所有使用该家族的工作区和会话都会受影响，但不更改固定版本，在途任务沿用原快照。
+**更改已登记来源。** 普通来源用 **预览 / 编辑**，直接绑定在工作区修改。版本化来源用卡片上的 **调整伴生稿策略**；历史版本设置不一致时，先 **统一伴生稿策略** 才能新增版本。
+
+勾选或取消后核对逐版清单。例如统一为排除时，v0.1.2 原为保留，显示「将修改」；v0.1.1 已经排除，显示「无需修改」。共 2 个版本，实际修改 1 个。即使 v0.1.1 是手动模式，也不用为了这次操作解除它的保护。
+
+点 **确认应用到整个工作流** 后，实际修改的版本对引用它们的工作区和会话生效，包括固定版本的会话。不改变版本选择，在途任务沿用原快照。
+
+**未能确认时**，先看提示中的版本和原因。失败会保留草稿；若提示设置已过期，取消后点 **重新读取**，核对版本再重试。
+
+- 需要修改的版本仍在编辑或已暂停：按[发布流程](#持续改写已生效的工作流)协调处理，不要为消除提示强行取消别人的编辑。
+- 手动模式下有未发布修改：先核对并单独处理发布。切换策略不会替你发布工作副本。
+- 手动发布的版本从保留改为排除时，完整发布快照须与现场一致，过滤后仍是手动模式。恢复配对稿时，须有与现场一致、再次过滤后也与当前发布相符的手动保留快照。若快照不可用、不能证明匹配或与目标记录冲突，请先核对并处理对应版本的发布；不会直接从磁盘补回译稿或覆盖不相容的发布记录。
 
 普通 Git 分支来源仅改已排除的伴生稿可以改变提交，不改变执行摘要。隔离只影响本插件提供的快照，不限制宿主直接读文件，也不负责翻译。若采用独立语言目录，直接绑定构建好的执行树。详见[双语约定](bilingual-authoring.md)、[作者设计指南](workflow-author-guide.md)、[十项工程示例](../examples/engineering-workflow/README.md)。
 
@@ -176,4 +186,4 @@ description: 根据用户给出的活动名称和主题拟三条中文标题。
 | 保存未确认或提示 `reload before saving` | 记录草稿改动，重新读取已保存值后再合并修改。放弃草稿会丢失未保存内容；不要直接用过期修订覆盖他人更改。 |
 | 会话与工作区不同、斜杠菜单没更新 | 核对目标工作区和会话 ID、插件总开关、已保存的组合、排除项及来源错误。等待空闲后显式切换；菜单仍旧时刷新 Web 页面，再用新会话对照。 |
 
-实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.12.0/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.12.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.12.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.12.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.12.0/src/workflows/host.ts)。
+实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.12.1/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.12.1/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.12.1/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.12.1/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.12.1/src/workflows/host.ts)。

@@ -136,7 +136,7 @@ function changeCompanions(doc: WorkflowDocument, key: string, proposed: Workflow
   const selected = doc.library.sources.find(item => item.id === policy.sourceId)
   if (!selected?.versioned) invalid('select a registered workflow release')
   const target = family(selected)
-  const sources = doc.library.sources.map(item => item.versioned && family(item) === target
+  const sources = doc.library.sources.map(item => item.versioned && family(item) === target && !!item.hideCompanions !== policy.hideCompanions
     ? { ...item, hideCompanions: policy.hideCompanions } : item)
   const library = { ...doc.library, sources }
   if (!isDeepStrictEqual(proposed, { library, binding: settings(doc, key).binding }))

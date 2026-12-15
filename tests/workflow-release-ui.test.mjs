@@ -61,7 +61,7 @@ const versions = ['v2.0.0-rc.1', 'v1.10.0', 'v1.9.0']
 const family = { name: 'Tools', path: '/tools' }
 const release = (subdir, index) => ({ ...family, versioned: true, hideCompanions: true, id: 'git-' + index, subdir, git: { branch: 'main', commit: 'a'.repeat(40), tree: 'b'.repeat(40) } })
 const inspection = { ...family, branch: 'main', head: 'c'.repeat(40), releases: versions.map(release), warnings: ['Verify manually'] }
-async function open(t, sources = [], inspect = () => inspection, initial = {}, rejectPolicy = false) {
+async function open(t, sources = [], inspect = () => inspection, initial = {}, rejectPolicy = false, language = 'en') {
   const calls = []
   let state = { library: { fallback, sources }, binding: null, revision: 3, ...initial }
   let session = fallback
@@ -74,6 +74,7 @@ async function open(t, sources = [], inspect = () => inspection, initial = {}, r
       if (input.action === 'save') state = { ...input.settings, revision: state.revision + 1 }
       if (input.action === 'subscribe') state = { ...state, revision: state.revision + 1, library: { fallback, sources: input.inspection.releases } }
       if (input.action === 'companions') {
+        if (typeof rejectPolicy === 'function') return rejectPolicy()
         if (rejectPolicy) throw new Error('Workflow settings changed')
         const target = state.library.sources.find(item => item.id === input.sourceId)
         const updated = state.library.sources.map(item => item.path === target.path && item.git?.branch === target.git?.branch
@@ -92,12 +93,12 @@ async function open(t, sources = [], inspect = () => inspection, initial = {}, r
       return ok(copy(result))
     },
   }
-  const workflowLocale = { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: ({ en }) => en }
+  const workflowLocale = { getSnapshot: () => ({ active: language }), subscribe: () => () => {}, resolveText: messages => messages[language] }
   const { container, window } = await mount(t, client.SettingsPage, { view: 'page', remote, workflowLocale, refreshAll() {} })
-  const panel = named(container, 'Workflows & Skills')
+  const panel = named(container, language === 'zh' ? '工作流与 Skills' : 'Workflows & Skills')
   await click(panel.querySelector('summary'))
   const press = label => click(button(panel, label))
-  await press('Workflow library')
+  await press(language === 'zh' ? '工作流库' : 'Workflow library')
   return { panel, calls, press, pick: (label, value) => select(named(panel, label), value),
     fill: (label, value) => typeText(window, named(panel, label), value) }
 }
@@ -253,7 +254,15 @@ test('mixed releases require explicit family-wide confirmation and keep local an
   assert.equal(button(card, 'Check for updates').disabled, true)
   assert.equal(button(card, 'Add Git subscription').disabled, false)
   await press('Unify companion policy')
-  assert.match(card.textContent, /all 2 registered releases.*including pinned sessions/)
+  assert.match(card.textContent, /1 of 2 registered releases will change/)
+  assert.match(card.textContent, /including pinned sessions/)
+  const changes = named(card, 'Companion policy changes')
+  assert.match(changes.textContent, /v1.10.0.*Exclude paired drafts.*No change/)
+  assert.match(changes.textContent, /v1.9.0.*Keep paired drafts → Exclude paired drafts.*Will change/)
+  await click(card.querySelector('input[type=checkbox]'))
+  assert.match(changes.textContent, /v1.10.0.*Exclude paired drafts → Keep paired drafts.*Will change/)
+  assert.match(changes.textContent, /v1.9.0.*Keep paired drafts.*No change/)
+  assert.equal(calls.at(-1).action, 'read')
   await press('Cancel')
   assert.equal(calls.at(-1).action, 'read')
   await press('Unify companion policy')
@@ -263,7 +272,9 @@ test('mixed releases require explicit family-wide confirmation and keep local an
   assert.equal(button(card, 'Check for updates').disabled, false)
   await click(button(card, 'Change companion policy'))
   assert.equal(button(card, 'Apply to entire workflow').disabled, true)
+  assert.match(card.textContent, /0 of 2 registered releases will change/)
   await click(card.querySelector('input[type=checkbox]'))
+  assert.match(card.textContent, /2 of 2 registered releases will change/)
   await press('Apply to entire workflow')
   assert.equal(calls.at(-1).revision, 4)
   assert.equal(calls.at(-1).hideCompanions, false)
@@ -307,4 +318,43 @@ test('policy conflict retains the confirmed draft and never relabels an active r
   assert.match(panel.textContent, /exclude paired drafts/)
   assert.doesNotMatch(panel.textContent, /keep paired drafts/)
   assert.equal(button(panel, 'Reload').disabled, false)
+})
+
+test('policy preview and wrapped host failures in Chinese identify the release and clear on retargeting', async t => {
+  const old = { ...family, versioned: true, id: 'old', subdir: 'v0.1.1', hideCompanions: true }
+  const current = { ...family, versioned: true, id: 'current', subdir: 'v0.1.2' }
+  let message
+  const { panel, calls, press } = await open(t, [old, current], undefined, {}, () => ({ ok: false, error: { message } }), 'zh')
+  await press('统一伴生稿策略')
+  assert.match(panel.textContent, /共 2 个版本，实际修改 1 个/)
+  const list = named(panel, '伴生稿策略变更清单')
+  assert.match(list.textContent, /v0.1.2.*保留配对稿 → 排除配对稿.*将修改/)
+  assert.match(list.textContent, /v0.1.1.*排除配对稿.*无需修改/)
+  for (const [code, expected] of Object.entries({ edit: '正在编辑', hold: '已暂停', pending: '未发布', manual: '手动发布',
+    restore: '保留配对稿', conflict: '发布状态', invalid: '校验', stale: '重新读取' })) {
+    message = 'Typert: CompanionPolicy:' + code + ':' + (code === 'stale' ? '' : 'v0.1.2')
+    await press('确认应用到整个工作流')
+    const feedback = panel.querySelector('[role=status]').textContent
+    assert(feedback.includes(expected), feedback)
+    if (code !== 'stale') assert.match(feedback, /v0.1.2/)
+    assert.doesNotMatch(feedback, /CompanionPolicy|object Object|Typert/)
+    assert.equal(calls.at(-1).revision, 3)
+  }
+  message = 'Tools v0.1.2: resolve active edits, holds or manual publication before changing companion policy'
+  await press('确认应用到整个工作流')
+  assert.match(panel.textContent, /v0.1.2.*发布保护/)
+  assert.doesNotMatch(panel.textContent, /resolve active edits/)
+  await click(panel.querySelector('input[type=checkbox]'))
+  assert.doesNotMatch(panel.textContent, /发布保护/)
+  assert.match(list.textContent, /v0.1.1.*排除配对稿 → 保留配对稿.*将修改/)
+  assert.equal(calls.filter(row => row.action !== 'read' && row.action !== 'companions').length, 0)
+})
+
+test('English policy rejection shows specific version and action instead of raw host diagnostics', async t => {
+  const { panel, press } = await open(t, inspection.releases, undefined, {}, () => { throw new Error('rpc: CompanionPolicy:edit:v2.0.0-rc.1') })
+  await press('Change companion policy')
+  await click(panel.querySelector('input[type=checkbox]'))
+  await press('Apply to entire workflow')
+  assert.match(panel.textContent, /v2.0.0-rc.1.*being edited.*retry/)
+  assert.doesNotMatch(panel.textContent, /CompanionPolicy/)
 })

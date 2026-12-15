@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useRef, useState, useSyncExternalStore }
 import type { ChangeEvent, ReactElement, ReactNode } from 'react'
 import type { ControlsRemote, WorkflowLocale, WorkspaceChoice } from './client.js'
 import { SUPERPOWERS_ID } from './workflows/types.js'
-import { compareVersions } from './workflows/versions.js'
+import { compareVersions, isVersion } from './workflows/versions.js'
 import type { Binding, Info, Operation, Source, WorkflowRequest, WorkflowSettings, WorkflowView } from './workflows/types.js'
 
 const border = '1px solid var(--dsw-alias-border-l2)'
@@ -26,6 +26,49 @@ const empty = (): Binding => ({ primary: null, extras: [], winners: {} })
 const location = (source: Source, t: Text) => [source.path, source.git ? 'Git: ' + source.git.branch : source.branch ? 'Git: ' + source.branch : t('工作目录', 'Working tree'), source.subdir, companionPolicy(!!source.hideCompanions, t)].filter(Boolean).join(' · ')
 function companionPolicy(hide: boolean, t: Text) {
   return hide ? t('中文伴生稿：排除配对稿', 'Chinese companions: exclude paired drafts') : t('中文伴生稿：保留配对稿', 'Chinese companions: keep paired drafts')
+}
+function companionChanges(versions: Source[], target: boolean, t: Text) {
+  const label = (hide: boolean) => hide ? t('排除配对稿', 'Exclude paired drafts') : t('保留配对稿', 'Keep paired drafts')
+  const count = versions.filter(item => !!item.hideCompanions !== target).length
+  return h('div', { style: stack },
+    h('strong', { 'aria-live': 'polite' }, t(`共 ${versions.length} 个版本，实际修改 ${count} 个`, `${count} of ${versions.length} registered releases will change`)),
+    h('ul', { 'aria-label': t('伴生稿策略变更清单', 'Companion policy changes'),
+      style: { ...stack, maxHeight: '30vh', overflowY: 'auto', listStyle: 'none', padding: 0, margin: 0 } },
+      versions.map(item => {
+        const current = !!item.hideCompanions
+        const changed = current !== target
+        return h('li', { key: item.id, style: { ...row, overflowWrap: 'anywhere', ...(changed ? {} : muted) } },
+          h('strong', null, item.subdir), h('span', null, changed ? `${label(current)} → ${label(target)}` : label(current)),
+          h('span', null, changed ? t('将修改', 'Will change') : t('无需修改', 'No change')))
+      })),
+    hint(t('仅修改标为「将修改」的版本。引用这些版本的工作区和会话（包括固定版本的会话）将使用新策略，运行中的任务不会中途切换。后续版本继承此策略。',
+      'Only releases marked “Will change” are updated. Linked workspaces and sessions, including pinned sessions, use the new policy. Running tasks keep their snapshot. Future releases inherit this policy.')))
+}
+
+// Remote failures can arrive as wrapped strings or serialized { message } objects.
+function companionFailure(message: string, t: Text) {
+  const match = /CompanionPolicy:([a-z]+):([A-Za-z0-9.-]*)/.exec(message)
+  const legacy = /(v[0-9A-Za-z.-]+): (resolve active edits, holds or manual publication|pending changes)/.exec(message)
+  const version = match?.[2] ?? legacy?.[1]
+  const prefix = isVersion(version) ? version + t('：', ': ') : ''
+  const legacyCode = legacy?.[2] === 'pending changes' ? 'pending' : legacy && 'protected'
+  const code = match?.[1] ?? legacyCode
+  switch (code) {
+    case 'edit': return prefix + t('正在编辑。请先与编辑者确认，完成编辑并应用后再重试。', 'This release is being edited. Coordinate with the editor to finish and apply the edit, then retry.')
+    case 'hold': return prefix + t('更新已暂停。请先核对暂停原因，确认可以发布并应用后再重试。', 'Updates are on hold. Review the hold and apply only when publication is approved, then retry.')
+    case 'manual': return prefix + t('当前手动发布状态下无法安全调整策略。请先核对发布方式和已发布快照，再重试。', 'Manual publication prevents a safe change. Check the publication mode and published snapshot before retrying.')
+    case 'pending': return prefix + t('存在未发布的变更。请先核对并处理这些变更，再重试。', 'There are unpublished changes. Review and resolve them before retrying.')
+    case 'restore': return prefix + t('无法核对含译稿的已发布完整快照。请先确认该版本的已发布资源完整，再重试保留配对稿。', 'Cannot verify a complete published snapshot with translations. Check the published resources before retrying this change.')
+    case 'invalid': return prefix
+      ? prefix + t('执行资源校验失败。请取消后预览该版本，核对资源及正文引用。', 'Execution resources failed validation. Cancel and preview the release to check its resources and links.')
+      : t('无法校验工作流。请取消后重新读取，核对所选版本。', 'Cannot validate this workflow. Cancel, reload and check the selected release.')
+    case 'conflict': return prefix + t('发布状态已变更或目标策略存在不同的发布记录。请取消后重新读取，核对发布状态再重试。', 'Publication state changed or the target policy has a different publication record. Cancel, reload and check publication status before retrying.')
+    case 'protected': return prefix + t('发布保护阻止了变更。请检查是否正在编辑、已暂停更新或使用手动发布。', 'Publication protection blocked this change. Check for an active edit, hold or manual publication.')
+  }
+  if (code === 'stale' || /Workflow settings changed|reload workflow settings/i.test(message)) {
+    return prefix + t('工作流设置已变更。请取消后点「重新读取」，核对版本后再重试。', 'Workflow settings changed. Cancel and select Reload, then review the releases before retrying.')
+  }
+  return t('请取消后重新读取，核对策略是否已保存。', 'Cancel and reload to verify whether the policy was saved.')
 }
 function companionStats(info: Info, t: Text) {
   if (!info.companions) return hint(t('中文伴生稿：暂无统计，请重新预览来源。', 'Chinese companion counts unavailable. Preview the source again.'))
@@ -301,10 +344,12 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
         if (options.next) move(options.next)
       }
     } catch (reason) {
-      const prefix = action === 'companions' ? t('未确认伴生稿策略变更，请重新读取核对。', 'Policy change not confirmed. Reload to verify. ') :
+      const message = reason && typeof reason === 'object' && 'message' in reason && typeof reason.message === 'string'
+        ? reason.message : String(reason)
+      const prefix = action === 'companions' ? t('未确认伴生稿策略变更。', 'Policy change not confirmed. ') :
         action === 'subscribe' ? t('未确认导入，请重新识别并核对。', 'Import not confirmed. Inspect again. ') : action === 'save' ? t('未确认保存，草稿已保留。', 'Save not confirmed. Draft retained. ') :
         action === 'authoring' ? t('未确认保存创作助手设置，请重新读取核对。', 'Authoring setting not confirmed. Reload to verify. ') : ''
-      if (generation === serial.current) setError(prefix + (reason instanceof Error ? reason.message : String(reason)))
+      if (generation === serial.current) setError(prefix + (action === 'companions' ? companionFailure(message, t) : message))
     } finally { if (generation === serial.current) setPending(false) }
   }
   useEffect(() => { edit(); void request('read'); return () => { serial.current++ } }, [remote, workspaceId])
@@ -495,9 +540,8 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       mixed ? problem(t('各版本的中文伴生稿策略不一致，已暂停新增版本。请先统一策略。',
         'Chinese companion policies differ across releases. Unify them before adding releases.')) : hint(companionPolicy(!!first.hideCompanions, t)),
       changing && policyDraft && h('div', { style: box },
-        companionFields(policyDraft, setPolicyDraft, t),
-        hint(t(`应用到全部 ${versions.length} 个已登记版本及后续版本，影响引用它们的所有工作区和会话（包括固定版本的会话）。在运行的任务不会中途切换。`,
-          `Applies to all ${versions.length} registered releases and future releases in this family, affecting all linked workspaces and sessions, including pinned sessions. Running tasks will not switch mid-run.`)),
+        companionFields(policyDraft, next => { setPolicyDraft(next); setError('') }, t),
+        companionChanges(versions, !!policyDraft.hideCompanions, t),
         h('div', { style: row },
           action(t('确认应用到整个工作流', 'Apply to entire workflow'), () => request('companions'), !mixed && !!first.hideCompanions === policyDraft.hideCompanions, true),
           action(t('取消', 'Cancel'), () => edit())), feedback()),

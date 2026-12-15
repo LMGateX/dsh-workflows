@@ -29,5 +29,9 @@ export declare function decodeSnapshot(source: Source, revision: string, payload
     commit: string;
     paired: number | undefined;
 }>;
+export declare function filteredPublication(source: Source, revision: string, payload: string, signal: AbortSignal): Promise<{
+    revision: string;
+    payload: string;
+}>;
 export declare function restoreSnapshot(source: Source, revision: string, payload: string, cacheDir: string, signal?: AbortSignal): Promise<Loaded>;
 export {};

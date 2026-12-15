@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { SourceCache } from './cache.js'
-import type { WorkflowHost, WorkflowScope } from './host.js'
+import { ControlsError } from '../controls/validation.js'
+import type { Guard, WorkflowHost, WorkflowScope } from './host.js'
 import type { Inspection, Source, Stored, WorkflowRequest, WorkflowSettings, WorkflowView } from './types.js'
-import { publicationIdentity } from './loader.js'
+import { decodeSnapshot, filteredPublication, publicationIdentity } from './loader.js'
 import { inspectReleases, updates } from './git-releases.js'
 
 function family(source: Source) {
@@ -51,43 +52,115 @@ async function unprotected(host: WorkflowHost, root: string, item: Source) {
   return guard
 }
 
+type Reason = 'edit' | 'hold' | 'manual' | 'pending' | 'restore' | 'conflict' | 'invalid' | 'stale'
+function blocked(reason: Reason, item?: Source): never {
+  throw new Error(`CompanionPolicy:${reason}:${item?.subdir ?? ''}`)
+}
+
+async function checkGuard(host: WorkflowHost, root: string, item: Source) {
+  const guard = await host.guard(publicationIdentity(item, root).key)
+  if (guard.edit) blocked('edit', item)
+  if (guard.held) blocked('hold', item)
+  return guard
+}
+
+// Manual mode is a publication preference, not a hold. Disk can disprove
+// freshness, but must never supply bytes to a manual publication.
+async function manualTarget(item: Source, replacement: Source, current: Guard, target: Guard,
+  desired: string, signal: AbortSignal): Promise<Guard | undefined> {
+  if (!current.active || !current.payload || !current.stamp || item.git) blocked('manual', item)
+  if (target.active && !target.manual) blocked('conflict', item)
+  if (!replacement.hideCompanions) {
+    // Removing the filter cannot reconstruct unpublished translations. Require
+    // the complete, previously published variant and prove both directions.
+    if (!target.manual || !target.payload || target.active !== desired) blocked('restore', item)
+    await decodeSnapshot(item, current.active, current.payload, signal)
+    const proof = await filteredPublication(replacement, target.active, target.payload, signal)
+    if (proof.revision !== current.active) blocked('restore', item)
+    return
+  }
+  const filtered = await filteredPublication(item, current.active, current.payload, signal)
+  if (filtered.revision !== desired) blocked('pending', item)
+  if (target.active) {
+    if (target.active !== desired || !target.payload) blocked('conflict', item)
+    await decodeSnapshot(replacement, target.active, target.payload, signal)
+    return
+  }
+  return { ...target, manual: true, active: filtered.revision, stamp: current.stamp, payload: filtered.payload }
+}
+
 export async function applyCompanionPolicy(host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest,
   signal: AbortSignal, cache: SourceCache) {
   const { workspaceId, root } = scope
   const stored = await host.read(workspaceId)
-  if (stored.revision !== request.revision) throw new Error('Workflow settings changed; reload before changing companion policy')
+  if (stored.revision !== request.revision) blocked('stale')
   const parent = stored.library.sources.find(item => item.id === request.sourceId)
   const { hideCompanions } = request
-  if (!parent?.versioned || typeof hideCompanions !== 'boolean') throw new Error('Select a versioned workflow and a companion policy')
-  const known = stored.library.sources.filter(item => item.versioned && family(item) === family(parent))
-  const next = new Map(known.map(item => [item.id, { ...item, hideCompanions }]))
+  if (!parent?.versioned || typeof hideCompanions !== 'boolean') blocked('invalid')
+  // Missing in historical settings means retain. Do not normalize a no-op,
+  // touch its guard, or require an unrelated historical checkout to exist.
+  const changes = stored.library.sources.filter(item => item.versioned && family(item) === family(parent) &&
+    !!item.hideCompanions !== hideCompanions)
+  if (!changes.length) return stored
+  const next = new Map(changes.map(item => [item.id, { ...item, hideCompanions }]))
   const guards = new Map<Source, number>()
-  for (const item of known) {
+  const prepared = new Map<Source, Guard>()
+  for (const item of changes) {
     signal.throwIfAborted()
     const replacement = next.get(item.id)!
-    const current = await unprotected(host, root, item)
+    const current = await checkGuard(host, root, item)
+    const target = await checkGuard(host, root, replacement)
     guards.set(item, current.revision)
-    if (!!item.hideCompanions !== hideCompanions) {
-      const target = await unprotected(host, root, replacement)
-      guards.set(replacement, target.revision)
-      if (!item.git && current.active && (await cache.preview(item, root)).revision !== current.active) {
-        throw new Error(`${item.subdir}: pending changes; refresh the release before changing companion policy`)
+    guards.set(replacement, target.revision)
+    if (!current.manual && target.manual) blocked('manual', item)
+    try {
+      if (item.git) {
+        if (current.manual) blocked('manual', item)
+        await cache.read(replacement, root, false, true, host)
+        const saved = await checkGuard(host, root, replacement)
+        if (saved.manual) blocked('conflict', item)
+        guards.set(replacement, saved.revision)
+        continue
       }
+      if (current.active && (await cache.preview(item, root)).revision !== current.active) blocked('pending', item)
+      const desired = await cache.preview(replacement, root)
+      if (current.manual) {
+        const result = await manualTarget(item, replacement, current, target, desired.revision, signal)
+        if (result) prepared.set(replacement, result)
+      }
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof Error && error.message.startsWith('CompanionPolicy:')) throw error
+      blocked('invalid', item)
     }
-    // A broken reference in even one version must reject the entire change.
-    if (item.git) {
-      await cache.read(replacement, root, false, true, host)
-      guards.delete(replacement) // Immutable Git snapshots may be persisted by this read.
-      if (!!item.hideCompanions === hideCompanions) guards.delete(item)
-    } else await cache.preview(replacement, root)
   }
-  for (const [item, revision] of guards) {
-    if ((await unprotected(host, root, item)).revision !== revision) throw new Error('Publication changed; retry companion policy')
+  const recheck = async () => {
+    for (const [item, revision] of guards) {
+      signal.throwIfAborted()
+      if ((await checkGuard(host, root, item)).revision !== revision) blocked('conflict', item)
+    }
   }
+  await recheck()
+  // Stage only derived snapshots under unused destination keys. The family
+  // remains on its old keys until the single settings CAS below succeeds.
+  for (const [item, guard] of prepared) {
+    signal.throwIfAborted()
+    try { guards.set(item, (await host.protect(guard, stored.revision)).revision) }
+    catch (error) {
+      if (error instanceof ControlsError && error.code === 'revision-conflict') blocked('conflict', item)
+      throw error
+    }
+  }
+  if (prepared.size) await recheck()
   signal.throwIfAborted()
   const sources = stored.library.sources.map(item => next.get(item.id) ?? item)
-  return host.save(workspaceId, { library: { ...stored.library, sources }, binding: stored.binding }, stored.revision,
-    { sourceId: parent.id, hideCompanions })
+  try {
+    return await host.save(workspaceId, { library: { ...stored.library, sources }, binding: stored.binding }, stored.revision,
+      { sourceId: parent.id, hideCompanions })
+  } catch (error) {
+    if (error instanceof ControlsError && error.code === 'revision-conflict') blocked('stale')
+    throw error
+  }
 }
 
 // A generic library edit may remove a subscription, but must not bypass

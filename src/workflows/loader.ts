@@ -350,8 +350,11 @@ export async function encodeSnapshot(value: Loaded, signal?: AbortSignal): Promi
   const files = await tree.read(paths, maxBytes)
   await tree.verify(signal)
   if (digest(files) !== value.revision) throw new Error('Workflow snapshot digest changed')
-  const commit = value.sourceCommit ?? ''
-  const parts: Buffer[] = [Buffer.from(target.excluded === undefined ? `WFS1:${commit}\n` : `WFS2:${commit}:${target.excluded}\n`)]
+  return packFiles(files, value.sourceCommit ?? '', target.excluded, signal)
+}
+
+async function packFiles(files: FileData[], commit: string, excluded: number | undefined, signal?: AbortSignal) {
+  const parts: Buffer[] = [Buffer.from(excluded === undefined ? `WFS1:${commit}\n` : `WFS2:${commit}:${excluded}\n`)]
   for (const file of files) {
     const line = Buffer.from(header(file) + '\n')
     if (line.length > maxHeader + 1) throw new Error('Workflow snapshot path too long')
@@ -431,6 +434,18 @@ export async function decodeSnapshot(source: Source, revision: string, payload: 
   const paired = source.hideCompanions ? excluded : retained
   const skills = parseSkills(restoredDirs(files), files)
   return { skills, files, commit, paired }
+}
+
+// Manual publication: derive the smaller snapshot solely from the approved bytes.
+// Never load the checkout or reconstruct missing translations from a filtered snapshot.
+export async function filteredPublication(source: Source, revision: string, payload: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (source.hideCompanions) invalid()
+  const { files, commit } = await decodeSnapshot(source, revision, payload, signal)
+  const filtered = executionFiles(files)
+  // A link valid before filtering can now point at a removed companion.
+  parseSkills(restoredDirs(filtered), filtered)
+  return { revision: digest(filtered), payload: await packFiles(filtered, commit, files.length - filtered.length, signal) }
 }
 
 export async function restoreSnapshot(source: Source, revision: string, payload: string, cacheDir: string, signal?: AbortSignal): Promise<Loaded> {

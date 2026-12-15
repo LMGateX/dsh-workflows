@@ -30,7 +30,7 @@ test('explicit policy updates the whole release family only and preserves refere
   const before = await host.usage()
   const disk = [hidden(one), two, plain, other]
   await host.save('W', settings([...disk, ...main], workspace, select('mainone')), 2, hide('two'))
-  const expected = settings([...disk, ...main.map(shown)], workspace, select('mainone'))
+  const expected = settings([...disk, main[0], shown(main[1])], workspace, select('mainone'))
   const saved = await host.save('W', expected, 3, { sourceId: 'mainone', hideCompanions: false })
   assert.equal(saved.revision, 4)
   const restored = connect(new MemoryVersionedStorage(parseWorkflowDocument, structuredClone(await store.read())))
@@ -38,7 +38,7 @@ test('explicit policy updates the whole release family only and preserves refere
   assert.deepEqual((await restored.read('W')).binding, workspace)
   assert.deepEqual(await restored.session('S', 'W'), pinned)
   assert.deepEqual(await restored.usage(), before)
-  await assert.rejects(restored.save('W', settings([two, plain, other, ...main.map(shown)], workspace, select('mainone')), 4), /still referenced/)
+  await assert.rejects(restored.save('W', settings([two, plain, other, main[0], shown(main[1])], workspace, select('mainone')), 4), /still referenced/)
 })
 
 test('policy saves cannot piggyback partial changes, removals, retargeting or bindings', async () => {
