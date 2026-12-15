@@ -22,6 +22,14 @@
 - 原生安装：`scripts/verify-isolated-dsh.mjs` 对检出和只读归档分别创建新的 headless 配置，核对配置、渠道和原生 Registry；`tests/plugin-manager-compatibility.test.mjs` 另测 Web 组成下的真实 PluginManager 与 Typert 调用，不启动 Web 监听。
 - 归档绑定：按原版复核设置 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE`，另传只读 `DSH_CONTROLS_TARBALL` 和 `DSH_CONTROLS_TARBALL_SHA256` 重跑。绑定入口使用解包代码；源码专用测试仍检查检出，不能把两轮数量相加当作不同用例。
 
+## 2026-12-15 · 0.12.0
+
+候选 `f16a256ed1a10ca83a07ca12d7201809a85cad50`。独立检出、HOME、DSH_HOME、TMPDIR、依赖、上游镜像和 DSH 0.3.0-rc.2 副本；正式提交仅追加本记录，以归档逐字节一致为交付条件。
+
+- 源码与只读归档绑定分别 2,040/2,040 通过，零失败、零跳过。另以解包模块运行 Git、策略、加载与运行专项 87/87，夹具仍依赖源码宿主。覆盖旧配置保留、混合家族阻止新增、统一策略与并发修订保护、发布保护、无效引用整组拒绝、父子在途快照、固定版本、WFS1 兼容、WFS2 重开统计和未配对文件保留。
+- 客户端类型、生成物、vendor、上游再生成、预打包与归档检查通过；547 个文件，1316661 字节，SHA-256 `c322046e0589b023ae6722fa2aaa7d46f8c22229575405daa2515dbbacb432e0`。独立 headless 安装的检出与归档在 stable、beta 上分别产生字节一致的 Registry 报告。React DOM 交互覆盖默认勾选、关闭、旧配置冲突、统计、确认与过期拒绝；未实测图形浏览器布局。
+- 在隔离 Git 仓库复制工程工作流两个发行目录，使用解包的 Manager、Provider、存储与加载器，分别对 v0.1.1 和 v0.1.2 执行排除 → 保留 → 排除。每步重建 Manager，逐个读取 23 个 Skill 并枚举实际资源；两版各有 46 对，快照内中文伴生稿依次为 0、46、0。样本原件无变动，未迁移用户配置。
+
 ## 2026-12-15 · 0.11.0
 
 受测候选 `eeba9c4f01318619875c5b39a1a9579d18794812`，独立检出、HOME、DSH_HOME、TMPDIR、上游镜像与 DSH 0.3.0-rc.2 副本。仅在候选后补本记录，正式归档要求与受测字节一致。
