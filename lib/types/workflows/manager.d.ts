@@ -21,7 +21,9 @@ export declare class WorkflowManager {
     private readonly bundled;
     private readonly pinned;
     private readonly previous;
+    private readonly upgrades;
     private readonly bindings;
+    private readonly nativeProbe;
     private readonly runningOwners;
     private generation;
     constructor(channel: string, changed: () => void, warn: (error: string) => void, nativeNames?: ((scope: WorkflowScope, signal: AbortSignal) => Promise<Set<string>>) | undefined);
@@ -32,6 +34,8 @@ export declare class WorkflowManager {
         id: string;
     }, signal: AbortSignal): Promise<void>;
     private resolve;
+    private native;
+    private automatic;
     private binding;
     private current;
     private boundSnapshot;

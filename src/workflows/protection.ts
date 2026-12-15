@@ -68,7 +68,8 @@ export function eligibleSources(current: Binding, pinned: Binding, library: Libr
   const selected = new Set([current.primary, ...current.extras])
   return [pinned.primary, ...pinned.extras].filter((key): key is string =>
     key !== null && key !== 'matt' && key !== SUPERPOWERS_ID && selected.has(key) &&
-    (key === 'local' ? isDeepStrictEqual(current.local, pinned.local) : library.sources.some(row => row.id === key)))
+    (key === 'local' ? !current.local?.git && isDeepStrictEqual(current.local, pinned.local)
+      : library.sources.some(row => row.id === key && !row.git)))
 }
 
 interface Target { key: string; source: Source; physical: string }

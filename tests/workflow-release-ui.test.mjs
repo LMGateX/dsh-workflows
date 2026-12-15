@@ -59,9 +59,12 @@ async function typeText(window, node, value) {
 const fallback = { primary: 'matt', extras: [], winners: {} }
 const versions = ['v2.0.0-rc.1', 'v1.10.0', 'v1.9.0']
 const family = { name: 'Tools', path: '/tools' }
-async function open(t, sources = [], discover = () => versions) {
+const release = (subdir, index) => ({ ...family, versioned: true, id: 'git-' + index, subdir, git: { branch: 'main', commit: 'a'.repeat(40), tree: 'b'.repeat(40) } })
+const inspection = { ...family, branch: 'main', head: 'c'.repeat(40), releases: versions.map(release), warnings: ['Verify manually'] }
+async function open(t, sources = [], inspect = () => inspection, initial = {}) {
   const calls = []
-  let state = { library: { fallback, sources }, binding: null, revision: 3 }
+  let state = { library: { fallback, sources }, binding: null, revision: 3, ...initial }
+  let session = fallback
   const remote = {
     readPolicy: async () => ok({ revision: 42, extensionEnabled: false, defaults: {}, workspaceOverrides: {} }),
     readSupervisionConfig: async () => ok({ schemaVersion: 1, revision: 0, defaults: {}, workspaceOverrides: {} }),
@@ -69,10 +72,12 @@ async function open(t, sources = [], discover = () => versions) {
     workflows: async input => {
       calls.push(copy(input))
       if (input.action === 'save') state = { ...input.settings, revision: state.revision + 1 }
-      const effective = state.binding ?? fallback
-      const result = { ...state, effective, session: input.action === 'switch' ? effective : fallback, canSwitch: true,
+      if (input.action === 'subscribe') state = { ...state, revision: state.revision + 1, library: { fallback, sources: input.inspection.releases } }
+      const effective = state.effective ?? state.binding ?? fallback
+      if (input.action === 'switch') session = input.mode === 'follow' ? { ...effective, sessionMode: 'follow' } : { ...session, primary: input.versionId ?? session.primary, sessionMode: 'pin' }
+      const result = { ...state, effective, session, canSwitch: true,
         sources: [], usage: { old: ['session:anonymous'] }, skills: [], conflicts: {}, errors: [], refreshedAt: 1 }
-      if (input.action === 'discover') result.releases = await discover()
+      if (input.action === 'inspect') result.inspection = await inspect(input.source)
       if (input.action === 'read' && sources.length) result.sources = [{ ...sources[0], revision: 'active',
         skills: [{ name: 'before', description: 'old' }, { name: 'same', description: 'old' }] }]
       if (input.action === 'preview' && input.source) result.preview = { ...input.source, revision: 'checked',
@@ -90,87 +95,120 @@ async function open(t, sources = [], discover = () => versions) {
     fill: (label, value) => typeText(window, named(panel, label), value) }
 }
 
-test('release discovery previews explicit versions before library save; primary and extra rollback use distinct IDs', async t => {
+test('inspect a workflow root, confirm the full baseline, follow stable and pin a rollback', async t => {
   const { panel, calls, press, pick, fill } = await open(t)
-  await press('Add release directory')
-  await fill('Family name', family.name)
-  await fill('Release parent directory', family.path)
-  await press('Discover releases')
-  assert.deepEqual(calls.at(-1), { action: 'discover', workspaceId: 'alpha', source: { id: 'discover', ...family } })
-  assert.match(panel.textContent, /Latest stable release: v1.10.0/)
-  assert.equal(named(panel, 'Release version').value, '')
-  assert.equal(button(panel, 'Preview source').disabled, true)
-  await pick('Release version', versions[0])
-  await press('Preview source')
-  await pick('Release version', versions[2])
-  assert.equal(button(panel, 'Add to draft').disabled, true)
-  await press('Preview source')
-  const old = calls.at(-1).source
-  assert.deepEqual(old, { ...family, id: old.id, subdir: versions[2], versioned: true })
-  await press('Add to draft')
-  await press('Rediscover releases')
-  assert.equal(named(panel, 'Release version').value, '')
-  await pick('Release version', versions[2])
-  assert.equal(button(panel, 'Preview source').disabled, true)
-  await pick('Release version', versions[1])
-  await press('Preview source')
-  const current = calls.at(-1).source
-  assert.notEqual(current.id, old.id)
-  await press('Add to draft')
+  await press('Add workflow')
+  assert.equal(named(panel, 'Import type').value, 'releases')
+  await fill('Workflow directory', '/Tools')
+  await press('Inspect workflow')
+  const source = calls.at(-1).source
+  assert.deepEqual(calls.at(-1), { action: 'inspect', workspaceId: 'alpha', source: { ...family, path: '/Tools', id: source.id } })
+  assert.match(panel.textContent, /Verify manually.*Latest stable release: v1.10.0/)
+  assert.match(panel.textContent, /Register together: v2.0.0-rc.1, v1.10.0, v1.9.0.*Workflow-Release/)
+  const [, current, old] = inspection.releases
+  assert.equal(named(panel, 'Release version').value, current.id)
+  await pick('Release version', old.id)
+  await press('Preview release')
+  assert.deepEqual(calls.at(-1).source, old)
+  assert.match(panel.textContent, /checked/)
+  await pick('Release version', current.id)
+  assert.doesNotMatch(panel.textContent, /after · new/)
+  await press('Confirm import')
+  assert.deepEqual(calls.at(-1), { action: 'subscribe', workspaceId: 'alpha', source: { ...family, id: source.id, branch: 'main' }, revision: 3, inspection })
   assert.equal(calls.some(c => c.action === 'save'), false)
-  await press('Save library')
-  assert.deepEqual(calls.at(-1).settings, { library: { sources: [old, current], fallback }, binding: null })
-  assert.match(named(panel, 'Tools · /tools').textContent, /Latest listed stable release: v1.10.0/)
+  assert.match(named(panel, 'Tools · Git · main · /tools').textContent, /Manage releases · 3/)
+  assert.doesNotMatch(panel.textContent, /Save library|Not loaded|Add to draft/)
   await press('Workspace settings')
   await pick('Binding mode', 'override')
-  const pack = 'Additional pack version: Tools · /tools'
-  await pick(pack, current.id)
+  const pack = 'Additional pack version: Tools · Git · main'
+  await pick(pack, 'follow')
   await press('Save workspace settings')
-  assert.deepEqual(calls.at(-1).settings.binding.extras, [current.id])
-  await pick(pack, old.id)
+  assert.deepEqual(calls.at(-1).settings.binding, { ...fallback, extras: [current.id], follow: [current.id] })
+  await pick(pack, 'pin:' + old.id)
   await press('Save workspace settings')
-  assert.deepEqual(calls.at(-1).settings.binding.extras, [old.id])
+  assert.deepEqual(calls.at(-1).settings.binding, { ...fallback, extras: [old.id] })
   await pick('Primary workflow', current.id)
+  assert.equal(named(panel, 'Version policy').value, 'follow')
   await press('Save workspace settings')
-  assert.deepEqual(calls.at(-1).settings.binding, { primary: current.id, extras: [], winners: {} })
-  await pick('Primary workflow', old.id)
+  assert.deepEqual(calls.at(-1).settings.binding, { primary: current.id, extras: [], winners: {}, follow: [current.id] })
+  await pick('Version policy', 'pin')
+  await pick('Pinned release', old.id)
   await press('Save workspace settings')
-  assert.equal(calls.at(-1).settings.binding.primary, old.id)
+  assert.deepEqual(calls.at(-1).settings.binding, { primary: old.id, extras: [], winners: {} })
   await pick('Target session', 'A')
   assert.equal(calls.some(c => c.action === 'switch'), false)
-  await press('Adopt workspace settings')
-  assert.equal(calls.at(-1).action, 'switch')
+  await press('Unpin and follow workspace')
+  assert.equal(calls.at(-1).mode, 'follow')
+  assert.match(panel.textContent, /Following workspace.*Matches workspace/)
+  await press('Pin current release')
+  assert.equal(calls.at(-1).mode, 'pin')
+  assert.equal(calls.at(-1).versionId, undefined)
+  await pick('Choose primary release', current.id)
+  await press('Switch and pin release')
+  assert.deepEqual(calls.at(-1), { action: 'switch', mode: 'pin', versionId: current.id, workspaceId: 'alpha', revision: 8, sessionId: 'A' })
 })
 
-test('rediscovery clears old candidates on empty/error and protects session references', async t => {
+test('rediscovery invalidates stale results and preserves references without leaking session IDs', async t => {
   let count = 0
-  const { panel, press, pick, fill } = await open(t, [{ ...family, versioned: true, id: 'old', subdir: versions[2] }], () => {
-    if (++count === 1) return versions
-    if (count === 2) return []
+  const old = { ...inspection.releases[2], id: 'old' }
+  const { panel, calls, press, fill } = await open(t, [old], () => {
+    if (++count === 1) return inspection
+    if (count === 2) return { ...inspection, releases: [] }
     throw new Error('Unavailable release directory')
   })
   await press('Preview release')
   assert.match(panel.textContent, /checked/)
   assert.equal(panel.querySelector('input[type=checkbox]'), null)
-  assert.doesNotMatch(panel.textContent, /Update draft/)
   await press('Close preview')
-  await press('Remove')
+  await press('Remove subscription')
   assert.equal(button(panel, 'Confirm removal').disabled, true)
   assert.doesNotMatch(panel.textContent, /anonymous/)
   await press('Cancel')
-  await press('Rediscover releases')
-  await pick('Release version', versions[0])
-  await press('Preview source')
+  await press('Check for updates')
+  assert.equal(calls.at(-1).source.branch, 'main')
+  assert.match(panel.textContent, /Register together: v2.0.0-rc.1, v1.10.0Not just the preview/)
+  await press('Preview release')
   assert.match(panel.textContent, /Added: after/)
   assert.match(panel.textContent, /Removed: before/)
   assert.match(panel.textContent, /Changed descriptions: same/)
-  await fill('Release parent directory', '/another')
-  assert.equal(button(panel, 'Add to draft').disabled, true)
+  await fill('Workflow directory', '/another')
   assert.equal(panel.querySelector('[aria-label="Release version"]'), null)
-  await press('Discover releases')
+  await press('Inspect workflow')
   assert.match(panel.textContent, /No releases found/)
-  await press('Discover releases')
+  await press('Inspect workflow')
   assert.match(panel.textContent, /Unavailable release directory/)
-  assert.equal(button(panel, 'Preview source').disabled, true)
-  assert.equal(button(panel, 'Add to draft').disabled, true)
+  assert.doesNotMatch(panel.textContent, /Confirm import/)
+})
+
+test('Git and local sources can coexist without selecting the same directory twice', async t => {
+  const local = { ...family, id: 'local-1', versioned: true, subdir: versions[2] }
+  const { panel, calls, press, pick } = await open(t, [local, ...inspection.releases])
+  assert.ok(named(panel, 'Tools · Local directory · /tools'))
+  assert.ok(named(panel, 'Tools · Git · main · /tools'))
+  await press('Check for updates')
+  assert.equal(calls.at(-1).source.branch, '-')
+  await press('Cancel')
+  await press('Workspace settings')
+  await pick('Binding mode', 'override')
+  await pick('Additional pack version: Tools · Local directory', 'pin:' + local.id)
+  assert.equal(named(panel, 'Additional pack version: Tools · Git · main').disabled, true)
+  await pick('Primary workflow', inspection.releases[1].id)
+  await press('Save workspace settings')
+  assert.deepEqual(calls.at(-1).settings.binding.extras, [])
+})
+
+test('workspace distinguishes the saved baseline from the adopted release and pins the latter', async t => {
+  const [, latest, baseline] = inspection.releases
+  const { panel, calls, press, pick } = await open(t, inspection.releases, undefined, {
+    binding: { ...fallback, primary: baseline.id, follow: [baseline.id] },
+    effective: { ...fallback, primary: latest.id, follow: [latest.id] },
+    warnings: ['Skipped ambiguous release']
+  })
+  assert.match(panel.textContent, /Skipped ambiguous release/)
+  await press('Workspace settings')
+  assert.match(panel.textContent, /Following from: v1.9.0 · Currently using: v1.10.0/)
+  await pick('Version policy', 'pin')
+  assert.equal(named(panel, 'Pinned release').value, latest.id)
+  await press('Save workspace settings')
+  assert.deepEqual(calls.at(-1).settings.binding, { ...fallback, primary: latest.id })
 })

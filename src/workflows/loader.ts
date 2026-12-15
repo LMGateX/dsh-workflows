@@ -6,7 +6,8 @@ import { dirname, join, posix, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip, gunzip } from 'node:zlib'
 import { parse } from 'yaml'
-import { branchTip, diskTree, gitTree, relativeDir, type FileData, type Tree } from './source-tree.js'
+import { verifyReleaseRoot } from './git-releases.js'
+import { branchTip, diskTree, gitTree, objectTree, relativeDir, type FileData, type Tree } from './source-tree.js'
 import type { Loaded, LoadedSkill, Source } from './types.js'
 
 const maxFiles = 8192
@@ -33,7 +34,12 @@ function sourceDirectory(source: Source, root: string) {
 }
 
 export function sourceLocation(source: Source, root: string): string {
-  return JSON.stringify([sourceDirectory(source, root), source.branch ?? null])
+  const location = sourceDirectory(source, root)
+  if (source.git) {
+    const { branch, commit, tree } = source.git
+    return JSON.stringify([location, branch, commit, tree])
+  }
+  return JSON.stringify([location, source.branch ?? null])
 }
 
 // Keep the 0.6 storage key byte-for-byte stable for both editing and discovery.
@@ -48,6 +54,8 @@ export async function sourceStamp(source: Source, root: string, signal?: AbortSi
   signal?.throwIfAborted()
   const base = directory(source.path, root)
   const subdir = relativeDir(source.subdir ?? '.', 'subdir')
+  // Branch movement discovers new releases; this registered version never moves.
+  if (source.git) return source.git.commit
   if (source.branch !== undefined) return branchTip(base, source.branch, signal)
   const tree = await diskTree(base, subdir, signal)
   const dirs = await discover(tree)
@@ -62,6 +70,7 @@ export async function sourceChanged(source: Source, root: string, previous: Load
   signal?.throwIfAborted()
   const watch = watches.get(previous)
   if (!watch || watch.key !== JSON.stringify([source, root])) return true
+  if (source.git) return previous.sourceCommit !== source.git.commit
   try {
     if (source.branch !== undefined) {
       const tip = await branchTip(directory(source.path, root), source.branch, signal)
@@ -261,7 +270,13 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   signal?.throwIfAborted()
   const base = directory(source.path, root)
   const subdir = relativeDir(source.subdir ?? '.', 'subdir')
-  const tree = source.branch === undefined ? await diskTree(base, subdir, signal) : await gitTree(base, source.branch, subdir, signal)
+  let tree: Tree
+  if (source.git) {
+    const repo = await verifyReleaseRoot(source, signal ?? new AbortController().signal)
+    tree = await objectTree(repo, source.git.commit, source.git.tree, signal)
+  } else {
+    tree = source.branch === undefined ? await diskTree(base, subdir, signal) : await gitTree(base, source.branch, subdir, signal)
+  }
   const { dirs, collected } = await readCollection(tree, signal)
   if (!dirs.length) throw new Error(`${base}/${subdir}: no Skill directories containing SKILL.md`)
   const resources = source.hideCompanions ? executionFiles(collected) : collected
@@ -377,7 +392,8 @@ export async function decodeSnapshot(source: Source, revision: string, payload: 
   const first = line(69)
   if (!first.startsWith('WFS1:')) invalid()
   const commit = first.slice(5)
-  if (source.branch === undefined ? commit !== '' : !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) invalid()
+  if (source.git && commit !== source.git.commit) invalid()
+  if (source.git || source.branch !== undefined ? !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) : commit !== '') invalid()
   const files: FileData[] = []
   const seen = new Set<string>()
   let remaining = maxBytes

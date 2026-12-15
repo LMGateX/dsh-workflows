@@ -1,6 +1,6 @@
 # DSH Workflows
 
-[中文](README.zh-CN.md) · [Download v0.10.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.10.0) · [Workflow authoring guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.10.0/docs/workflow-guide.md)
+[中文](README.zh-CN.md) · [Download v0.11.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.11.0) · [Workflow authoring guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/docs/workflow-guide.md)
 
 Use different Skills in different DeepSeek Harness workspaces. Keep the bundled Matt Pocock set in one project, use a local team library in another, or read a workflow from `main` while coding on a feature branch. Collaboration controls are independent.
 
@@ -11,12 +11,12 @@ Use different Skills in different DeepSeek Harness workspaces. Keep the bundled 
 Back up the target profile first. Disable the original Matt Pocock adapter to avoid duplicate skill names. The following example targets the Web profile and requires GitHub CLI and `sha256sum`:
 
 ```sh
-gh release download v0.10.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.10.0.tgz' -p 'SHA256SUMS'
+gh release download v0.11.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.11.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.10.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.11.0.tgz"
 ```
 
-Follow any restart notice from the plugin manager, then reload Web. In the plugin settings expand **Workflows & Skills**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. Existing sessions keep their selection; explicitly switch an idle session to adopt the workspace settings.
+Follow any restart notice from the plugin manager, then reload Web. In the plugin settings expand **Workflows & Skills**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
 
 ## Ask about a workflow
 
@@ -24,7 +24,9 @@ Ask “Which Skills belong to my primary workflow?” The plugin groups confirme
 
 ## Versioned workflows
 
-Choose in-place editing or [versioned releases](docs/versioned-releases.md) in `/workflow-authoring`. In the library, discover versions under an absolute release directory, preview a specific version and save it. Select it for a workspace separately. Existing sessions keep their version until switched while idle. No automatic upgrades.
+In the library, choose **Add workflow**, inspect a trusted workflow directory on the DSH Host, check the release branch and versions, then confirm the import once. Select the workflow separately in workspace settings. Follow stable releases or pin a version. To roll back just one idle session, select an earlier primary version and pin that session.
+
+For [Git releases](docs/versioned-releases.md), development may span any number of commits. Only the release itself must add the complete version in one commit. Name the workflow in the subject and include a `Workflow-Release: software-engineering-workflow/releases/v0.1.3` trailer with the repository-relative version path. Automatic discovery checks the designated local branch and committed tree, not just the message. It runs on use and settings checks, without fetching. Non-Git release folders support manual discovery.
 
 ## Built-in Skills
 
@@ -32,7 +34,7 @@ Matt Pocock remains the initial default. To try **Superpowers** in just one work
 
 Read the Simplified Chinese drafts alongside the English originals: [Matt Pocock](bilingual/mattpocock/README.md) · [Superpowers](bilingual/superpowers/README.md). No activation or directory binding is needed to read them. Matt still uses the original channel, not a second provider. Built-in Superpowers always excludes paired Chinese files from execution snapshots.
 
-## Updating a bound local workflow
+## Editing a bound local workflow in place
 
 Use **Workspace → Source updates**. After first load, automatic updates wait for 15 quiet seconds after the last detected change. Manual sources require **Validate and apply**. The same normalized location, branch and resource filter share publication state. Running tasks and their children retain their snapshot.
 
@@ -72,6 +74,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.10.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.10.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.10.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.10.0/CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/CHANGELOG.md).
 
 Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek, Matt Pocock or Jesse Vincent.

@@ -1,7 +1,7 @@
 import { boolean, boundedArray, id, invalid, record, revision } from '../controls/validation.js'
 import { isVersion } from './versions.js'
 import { operations, type Operation } from './types.js'
-import type { Binding, Library, Source, WorkflowRequest, WorkflowSettings } from './types.js'
+import type { Binding, Inspection, Library, Source, WorkflowRequest, WorkflowSettings } from './types.js'
 
 // Shared with the browser codec; the host rechecks paths for its own platform.
 function absolute(path: string) { return /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path) }
@@ -11,11 +11,19 @@ function path(value: unknown, field: string): string {
   return value
 }
 
+function oid(value: unknown): string {
+  if (typeof value !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)) invalid('invalid Git object id')
+  return value
+}
+
 function source(value: unknown): Source {
-  const row = record(value, 'source', ['id', 'name', 'path', 'branch', 'subdir', 'hideCompanions', 'versioned'])
+  const row = record(value, 'source', ['id', 'name', 'path', 'branch', 'subdir', 'hideCompanions', 'versioned', 'git'])
+  const git = row.git === undefined ? undefined : record(row.git, 'release git', ['branch', 'commit', 'tree'])
+  if (git && !row.versioned) invalid('only versioned sources may pin Git trees')
   if (row.versioned !== undefined && (row.versioned !== true || row.branch !== undefined ||
     !isVersion(row.subdir) || !absolute(path(row.path, 'source.path')))) invalid('invalid versioned workflow source')
   return { id: id(row.id, 'source.id'), name: id(row.name, 'source.name'), path: path(row.path, 'source.path'),
+    ...(git ? { git: { branch: path(git.branch, 'branch'), commit: oid(git.commit), tree: oid(git.tree) } } : {}),
     ...(row.versioned ? { versioned: true as const } : {}),
     ...(row.hideCompanions === undefined ? {} : { hideCompanions: boolean(row.hideCompanions, 'source.hideCompanions') }),
     ...(row.branch === undefined ? {} : { branch: path(row.branch, 'source.branch') }),
@@ -23,7 +31,7 @@ function source(value: unknown): Source {
 }
 
 export function parseBinding(value: unknown): Binding {
-  const row = record(value, 'binding', ['primary', 'local', 'extras', 'winners'])
+  const row = record(value, 'binding', ['primary', 'local', 'extras', 'winners', 'follow', 'sessionMode'])
   const primary = row.primary === null ? null : id(row.primary, 'primary')
   const extras = boundedArray(row.extras, 'extras', 256).map(item => id(item, 'extra'))
   if (primary === null && extras.length) invalid('disabled workflow cannot have extras')
@@ -32,7 +40,11 @@ export function parseBinding(value: unknown): Binding {
   const local = row.local === undefined ? undefined : source(row.local)
   if (local?.versioned) invalid('versioned sources belong in the library')
   const winners = Object.fromEntries(Object.entries(record(row.winners, 'winners')).map(([key, winner]) => [id(key, 'skill'), id(winner, 'winner')]))
-  return { primary, extras, winners, ...(local ? { local } : {}) }
+  const follow = row.follow === undefined ? undefined : boundedArray(row.follow, 'follow', 257).map(item => id(item, 'follow id'))
+  if (follow && (new Set(follow).size !== follow.length || follow.some(key => key !== primary && !extras.includes(key)))) invalid('invalid workflow follow selection')
+  const { sessionMode } = row
+  if (sessionMode !== undefined && sessionMode !== 'follow' && sessionMode !== 'pin') invalid('invalid session mode')
+  return { primary, extras, winners, ...(follow ? { follow } : {}), ...(sessionMode ? { sessionMode } : {}), ...(local ? { local } : {}) }
 }
 
 export function parseLibrary(value: unknown): Library {
@@ -44,7 +56,7 @@ export function parseLibrary(value: unknown): Library {
     if (ids.has(item.id)) invalid('reserved or duplicate source id: ' + item.id)
     ids.add(item.id)
     if (item.versioned) {
-      const key = JSON.stringify([item.path, item.subdir])
+      const key = JSON.stringify([item.path, item.git?.branch, item.subdir])
       if (releases.has(key)) invalid('duplicate workflow release')
       releases.add(key)
     }
@@ -57,9 +69,32 @@ export function parseSettings(value: unknown): WorkflowSettings {
   return { library: parseLibrary(row.library), binding: row.binding === null ? null : parseBinding(row.binding) }
 }
 
+function inspection(value: unknown): Inspection {
+  const row = record(value, 'inspection', ['name', 'path', 'branch', 'head', 'releases', 'warnings'])
+  return { name: id(row.name, 'name'), path: path(row.path, 'path'),
+    ...(row.branch === undefined ? {} : { branch: path(row.branch, 'branch') }),
+    ...(row.head === undefined ? {} : { head: oid(row.head) }),
+    releases: boundedArray(row.releases, 'releases', 1024).map(source),
+    warnings: boundedArray(row.warnings, 'warnings', 1024).map(item => path(item, 'warning')) }
+}
+
 export function parseWorkflowRequest(value: unknown): WorkflowRequest {
-  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope', 'operation', 'sourceId', 'editId', 'takeoverToken', 'enabled'])
+  const row = record(value, 'workflow request', ['workspaceId', 'sessionId', 'action', 'source', 'settings', 'revision', 'scope', 'operation', 'sourceId', 'editId', 'takeoverToken', 'enabled', 'inspection', 'mode', 'versionId'])
   const { action, scope } = row
+  if (action === 'inspect' || action === 'subscribe') {
+    record(row, action, ['action', 'workspaceId', 'sessionId', 'source', ...(action === 'subscribe' ? ['inspection', 'revision'] : [])])
+    const parent = source(record(row.source, 'release parent', ['id', 'name', 'path', 'branch', 'hideCompanions']))
+    if (!absolute(parent.path)) invalid('expected an absolute workflow directory')
+    return { action, source: parent, workspaceId: id(row.workspaceId, 'workspaceId'),
+      ...(row.sessionId === undefined ? {} : { sessionId: id(row.sessionId, 'sessionId') }),
+      ...(action === 'subscribe' ? { inspection: inspection(row.inspection), revision: revision(row.revision, 'revision') } : {}) }
+  }
+  if (row.inspection !== undefined) invalid('unexpected inspection')
+  const { mode, versionId } = row
+  if (mode !== undefined || versionId !== undefined) {
+    if (action !== 'switch' || (mode !== 'follow' && mode !== 'pin') || (versionId !== undefined && mode !== 'pin')) invalid('invalid session switch')
+    revision(row.revision, 'revision')
+  }
   if (action === 'discover') {
     record(row, 'discover request', ['action', 'workspaceId', 'sessionId', 'source'])
     const parent = source(record(row.source, 'release parent', ['id', 'name', 'path']))
@@ -90,7 +125,9 @@ export function parseWorkflowRequest(value: unknown): WorkflowRequest {
   if (action === 'switch' && row.sessionId === undefined) invalid('switch requires sessionId')
   if (action === 'save' && (row.settings === undefined || row.revision === undefined)) invalid('save requires settings and revision')
   if (action === 'preview' && row.source === undefined && row.settings === undefined) invalid('preview requires source or settings')
-  return { action, ...(scope === undefined ? {} : { scope }), workspaceId: id(row.workspaceId, 'workspaceId'),
+  return { action, ...(mode === 'follow' || mode === 'pin' ? { mode } : {}),
+    ...(versionId === undefined ? {} : { versionId: id(versionId, 'versionId') }),
+    ...(scope === undefined ? {} : { scope }), workspaceId: id(row.workspaceId, 'workspaceId'),
     ...(row.sessionId === undefined ? {} : { sessionId: id(row.sessionId, 'sessionId') }),
     ...(row.source === undefined ? {} : { source: source(row.source) }),
     ...(row.settings === undefined ? {} : { settings: parseSettings(row.settings) }),

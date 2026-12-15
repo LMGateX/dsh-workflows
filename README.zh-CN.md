@@ -1,6 +1,6 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.10.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.10.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.10.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.11.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.11.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。模型可见主工作流和附加包的有效成员归属，不注入流程指令，也不自动加载入口。任务、待你裁决、Team、子代理和 Worktree 管理不要求使用某套工作方法。
 
@@ -9,16 +9,18 @@
 仅支持 [DSH 0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)。以下示例面向 Linux Web 配置，需 GitHub CLI。先备份目标配置；如已安装原插件，先禁用以避免重名。请下载发行附件，不是 GitHub 自动生成的源码压缩包。
 
 ```sh
-gh release download v0.10.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.10.0.tgz' -p 'SHA256SUMS'
+gh release download v0.11.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.11.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.10.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.11.0.tgz"
 ```
 
 按插件管理器提示决定是否重启，刷新 Web 后进入插件设置。目录位于 **DSH Host 所在机器**。只选择可信内容，模型可以读取其中的指令。
 
 ## 版本化工作流
 
-用 `/workflow-authoring` 选择原地维护或[版本化发布](docs/versioned-releases.md)。在工作流库添加发行父目录，发现、预览并登记具体版本。另行选择工作区使用的版本；已绑定会话保留原版，空闲时才可手动切换。不自动升级。
+在 **工作流库 → 添加工作流** 选择 **版本化工作流（推荐）**，输入可信目录，识别后核对发行分支和版本，确认导入一次即可。到工作区选择 **跟随最新稳定版** 或 **固定指定版本**。登记不等于启用。新会话默认跟随工作区；旧版已存绑定保持固定，可在空闲时解除固定或单独指定主版本。
+
+使用 `/workflow-authoring` 做 [Git 版本化发布](docs/versioned-releases.md) 时，创作可自由提交，只有发行步骤要求在一个提交内完整新增版本目录。标题写明工作流和版本，尾注如 `Workflow-Release: software-engineering-workflow/releases/v0.1.3`。插件在使用和读取或刷新设置时核对指定本地分支、声明和实际提交树，不拉取远端。非 Git 版本目录手动检查更新。
 
 ## 使用内置 Skills
 
@@ -32,7 +34,7 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.10.0.tgz"
 
 中文对照索引：[Matt Pocock](bilingual/mattpocock/README.md) · [Superpowers](bilingual/superpowers/README.md)。阅读无需启用或绑定目录。中文译稿仅供参考，执行以英文原文为准。Matt 沿用原渠道，不新增入口；内置 Superpowers 始终隔离配对中文稿。
 
-## 更新已绑定的本地工作流
+## 原地更新已绑定的本地工作流
 
 在「工作区配置 → 来源更新」选择更新方式。默认自动：首次加载后，连续保存合并到最后一次检测到变化的 15 秒后再校验。手动模式只提示变化，点「校验并应用」才生效。指向同一位置、分支及过滤策略的来源共享更新状态。运行中的任务及子代理继续使用原快照。
 
@@ -46,12 +48,12 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.10.0.tgz"
 
 1. 展开「工作流与 Skills」，确认工作区。只希望改变当前项目时，选「本工作区自定义」，不要改全局默认。
 2. 将主工作流设为「直接绑定目录」。若工作区为本源码仓库，可填写 `examples/notice`；或填任意 Host 可读目录。填写来源显示名称。
-3. 预览并保存。新会话可用 `/draft-notice`、`/check-notice`。已绑定会话需空闲后显式切换。原生菜单可能缓存旧结果，Agent 激活后可重载页面。
+3. 预览并保存。新会话可用 `/draft-notice`、`/check-notice`。固定会话需空闲后显式切换。原生菜单可能缓存旧结果，Agent 激活后可重载页面。
 4. 跨分支共享时设置仓库根路径、本地分支 `main`、子目录 `engineering/process`。只读提交，不会切换分支或拉取远程。调试未提交的内容时切回工作目录模式。
 5. 从全局库选附加包，按来源解决重名。只想保留协作时，关闭主工作流，不要关闭插件总开关。
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.10.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.10.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.10.0/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.11.0/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

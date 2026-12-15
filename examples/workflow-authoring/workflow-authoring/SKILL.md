@@ -13,8 +13,8 @@ Author, inspect, test or maintain a collection whether never bound, currently bo
 
 Read the project’s release agreement before changing a maintained collection. Reuse it across sessions. For a first release or a missing, conflicting or changing agreement, ask the user which preset fits. With permission, record the decision in persistent project documentation outside the Skills: source, destination, included files, checks and approval point. It is guidance, not plugin configuration or standing authorization. Drafts can stay undecided.
 
+- **Versioned (default recommendation)**: separate authoring from delivery. Prefer Git versioning in Git projects: commit creative work freely; only the release step requires one commit with a `Workflow-Release` trailer. Without Git, use local version directories. Before planning paths, writing or merging a release, read the [versioned release procedure](references/versioned-release.md). Never edit a released version.
 - **In-place**: edit the same collection. After approved local publication, consumers of that source follow updates at safe boundaries. Use the editing cycle below.
-- **Versioned**: edit a separate working collection and deliver independent, side-by-side packages. Before planning paths or writing, read the [versioned release procedure](references/versioned-release.md). Never edit a released version.
 
 ## Before writing
 

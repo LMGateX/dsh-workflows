@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { ControlsError, boolean, freeze, id, increment, invalid, record, revision } from '../controls/validation.js'
 import { immutableDocumentParser, type VersionedStorage } from '../controls/versioned-storage.js'
@@ -57,7 +58,7 @@ export interface WorkflowHost {
   usage(): Promise<Record<string, string[]>>
   impact(): Promise<Pick<WorkflowView, 'usage' | 'inheritingWorkspaceIds'>>
   session(sessionId: string, workspaceId: string): Promise<Binding | undefined>
-  bind(sessionId: string, binding: Binding, workspaceId: string): Promise<void>
+  bind(sessionId: string, binding: Binding, workspaceId: string, expected?: { session: Binding | undefined; revision: number }): Promise<void>
 }
 
 export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>
@@ -111,20 +112,37 @@ function checkReferences(doc: WorkflowDocument, sessions = true, redact = false,
   if (missing.length) invalid('missing workflow source: ' + missing.map(([key, labels]) => key + ' (' + labels.join(', ') + ')').join('; '))
 }
 
+function checkPolicies(doc: WorkflowDocument) {
+  const versions = new Set(doc.library.sources.filter(item => item.versioned).map(item => item.id))
+  function check(binding: Binding, session: boolean) {
+    if (!session && binding.sessionMode !== undefined) invalid('session mode is only valid for a session')
+    // parseBinding already ensures each ID is selected; only storage sees the full library.
+    for (const id of binding.follow ?? []) {
+      if (!versions.has(id)) invalid('follow requires a selected workflow release: ' + id)
+    }
+  }
+  check(doc.library.fallback, false)
+  for (const binding of Object.values(doc.workspaces)) check(binding, false)
+  for (const item of Object.values(doc.sessions)) check(item.binding, true)
+}
+
 // A settings save must not retarget an existing pin. Check the current document
 // on every CAS attempt: a new session does not advance settingsRevision.
 function checkReleaseChanges(doc: WorkflowDocument, library: Library) {
   const next = new Map(library.sources.map(source => [source.id, source]))
+  const families = new Set(library.sources.map(item => JSON.stringify([item.path, item.git?.branch])))
   let occupied: Record<string, string[]> | undefined
   for (const source of doc.library.sources) {
     const replacement = next.get(source.id)
     if (replacement) {
       if (replacement.versioned !== source.versioned || (source.versioned &&
         (replacement.path !== source.path || replacement.subdir !== source.subdir ||
-          !!replacement.hideCompanions !== !!source.hideCompanions))) {
+          !isDeepStrictEqual(replacement.git, source.git) || !!replacement.hideCompanions !== !!source.hideCompanions))) {
         invalid('register a new source ID to change workflow release: ' + source.id)
       }
     } else if (source.versioned) {
+      if (source.git && families.has(JSON.stringify([source.path, source.git.branch])))
+        invalid('remove the entire Git workflow subscription, not an individual release')
       occupied ??= usage(doc)
       if (Object.hasOwn(occupied, source.id)) invalid('workflow release is still referenced: ' + source.id)
     }
@@ -146,6 +164,7 @@ export const parseWorkflowDocument = immutableDocumentParser((value: unknown): W
     }) }
   if (doc.settingsRevision > doc.revision) invalid('inconsistent settings revision')
   checkReferences(doc)
+  checkPolicies(doc)
   return freeze(doc)
 })
 
@@ -213,11 +232,17 @@ export function createWorkflowHost(open: () => Promise<VersionedStorage<Workflow
     async session(key, workspaceId) {
       return pin(await read(), id(key, 'sessionId'), workspaceId)
     },
-    async bind(key, value, workspaceId) {
+    async bind(key, value, workspaceId, expected) {
       id(key, 'sessionId')
       const binding = parseBinding(value)
-      await update(doc => JSON.stringify(pin(doc, key, workspaceId)) === JSON.stringify(binding)
-        ? doc : { ...doc, sessions: { ...doc.sessions, [key]: { workspaceId, binding } } })
+      await update(doc => {
+        const current = pin(doc, key, workspaceId)
+        // Recheck on every CAS retry: a concurrent pin does not advance settingsRevision.
+        if (expected && (expected.revision !== doc.settingsRevision || !isDeepStrictEqual(current, expected.session)))
+          throw new ControlsError('revision-conflict', 'workflow binding changed; reload before switching')
+        return isDeepStrictEqual(current, binding) ? doc
+          : { ...doc, sessions: { ...doc.sessions, [key]: { workspaceId, binding } } }
+      })
     },
     async setAuthoring(key, enabled, expected) {
       id(key, 'workspaceId')

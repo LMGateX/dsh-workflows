@@ -232,6 +232,9 @@ async function worker(scenario, tarball) {
       const defaults = await workflows('read')
       assert.equal(defaults.session.primary, 'matt')
       assert.equal(defaults.canSwitch, true)
+      assert.equal(defaults.session.sessionMode, 'follow')
+      const pinned = await workflows('switch', { revision: defaults.revision, mode: 'pin' })
+      assert.equal(pinned.session.sessionMode, 'pin')
       assert(defaults.inheritingWorkspaceIds.includes(workspace.id))
       const source = { id: 'proof', name: 'Proof', path: join(workspaceDir, 'playbooks'), hideCompanions: true }
       const skillDir = join(source.path, 'local-proof')
@@ -272,6 +275,8 @@ async function worker(scenario, tarball) {
       assert.equal(await skillMounted(), true)
       assert.equal(await ctx.skills.get('local-proof', lookup), undefined)
 
+      const resumed = await workflows('switch', { revision: (await workflows('read')).revision, mode: 'follow' })
+      assert.equal(resumed.session.sessionMode, 'follow')
       assert.equal(entry('webserver')?.disabled, true, 'manager recomposition must retain the no-listen overlay')
       assert.equal(token(ctx.subagents), initial, 'manager install must not replace the stock provider')
       assert.equal(entry('subagent').fiber.uid, uid)

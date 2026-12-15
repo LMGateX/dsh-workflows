@@ -12,7 +12,7 @@ const box = { ...stack, padding: '14px 16px', border, borderRadius: 12, margin: 
 const control = { fontFamily: 'inherit', fontSize: 'inherit', lineHeight: 'inherit', color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-base)', borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--dsw-alias-border-l2)', borderRadius: 8, minHeight: 36, padding: '6px 10px', maxWidth: '100%', minWidth: 0, boxSizing: 'border-box' as const }
 const muted = { color: 'var(--dsw-alias-label-secondary)', fontSize: 13, margin: 0 }
 const summary = { cursor: 'pointer', fontWeight: 600, padding: '6px 0' }
-const action = (label: string, onClick: () => void, disabled = false, primary = false) => h('button', { type: 'button', disabled, style: { ...control, ...(primary ? { fontWeight: 600, borderColor: 'var(--dsw-alias-state-business-primary)' } : {}), cursor: disabled ? 'default' : 'pointer', opacity: disabled ? .55 : 1 }, onClick }, label)
+const action = (label: string, onClick: () => void, disabled = false, primary = false) => h('button', { type: 'button', disabled, style: { ...control, ...(primary ? { fontWeight: 600, borderColor: 'var(--dsw-alias-state-business-primary)', background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, var(--dsw-alias-bg-base))' } : {}), cursor: disabled ? 'default' : 'pointer', opacity: disabled ? .55 : 1 }, onClick }, label)
 const hint = (text: string) => h('p', { style: muted }, text)
 const problem = (text: string) => h('div', { role: 'alert', style: { borderLeft: '3px solid var(--dsw-alias-state-warn-label)', paddingLeft: 10, whiteSpace: 'pre-wrap' } }, text)
 const group = (title: string, ...children: ReactNode[]) => h('section', { 'aria-label': title, style: box }, h('strong', null, title), ...children)
@@ -23,7 +23,7 @@ const choose = (label: string, value: string, items: [string, string][], change:
 type Text = (zh: string, en: string) => string
 type PanelProps = { remote: ControlsRemote; workspaces: readonly WorkspaceChoice[]; locale: WorkflowLocale | undefined }
 const empty = (): Binding => ({ primary: null, extras: [], winners: {} })
-const location = (source: Source, t: Text) => [source.path, source.branch ? 'Git: ' + source.branch : t('工作目录', 'Working tree'), source.subdir, source.hideCompanions && t('隐藏中文伴生稿', 'Chinese companions hidden')].filter(Boolean).join(' · ')
+const location = (source: Source, t: Text) => [source.path, source.git ? 'Git: ' + source.git.branch : source.branch ? 'Git: ' + source.branch : t('工作目录', 'Working tree'), source.subdir, source.hideCompanions && t('隐藏中文伴生稿', 'Chinese companions hidden')].filter(Boolean).join(' · ')
 function infoDetails(info: Info) {
   return h('details', null, h('summary', { style: summary }, info.name, ' · ', info.skills.length, ' Skills'),
     info.sourceCommit && hint('Git: ' + info.sourceCommit), hint(info.revision),
@@ -32,7 +32,7 @@ function infoDetails(info: Info) {
 
 function releaseComparison(saved: WorkflowView, source: Source, preview: Info, t: Text) {
   const active = saved.sources.find(item => saved.library.sources.some(row =>
-    row.id === item.id && row.versioned && row.path === source.path && row.subdir !== source.subdir))
+    row.id === item.id && row.versioned && familyKey(row) === familyKey(source) && row.subdir !== source.subdir))
   if (!active) return null
   const old = new Map(active.skills.map(skill => [skill.name, skill.description]))
   const next = new Map(preview.skills.map(skill => [skill.name, skill.description]))
@@ -56,7 +56,7 @@ function publicationControls(saved: WorkflowView, target: string, t: Text, send:
     editing: t('编辑中，已暂停更新', 'Editing · updates paused'), held: t('已暂停，等待确认', 'Held for confirmation'), failed: t('校验失败', 'Validation failed') }
   return group(t('来源更新', 'Source updates'),
     hint(t('自动模式等待变更稳定；手动刷新会立即检查并应用未暂停的自动来源。手动模式需单独应用。运行中的任务保留原快照。', 'Automatic updates wait for changes to settle. Refresh sources can apply unpaused automatic sources immediately. Apply manual sources individually. Running tasks keep their snapshot.')),
-    !target && hint(t('如要开始或接管编辑，请先在下方「已有会话的工作流」选择目标会话。', 'To begin or take over an edit, select a target session under Existing session workflows below.')),
+    !target && hint(t('如要开始或接管编辑，请先在「已有会话的工作流」选择目标会话。', 'To begin or take over an edit, select a target session under Existing session workflows.')),
     ...entries.map(([sourceId, publication]) => {
       const source = sourceId === 'local' ? saved.effective.local : saved.library.sources.find(item => item.id === sourceId)
       const { state, mode, revision, error, editId, takeoverToken, startedAt, baseRevision } = publication
@@ -128,32 +128,42 @@ function sourceFields(source: Source, set: (value: Source) => void, t: Text) {
     companionFields(source, set, t))
 }
 
-function releaseDraft(name = '', path = ''): Source {
-  const id = 'source-' + crypto.getRandomValues(new Uint32Array(4)).join('-')
-  return { id, name, path, versioned: true }
+type Inspection = NonNullable<WorkflowView['inspection']>
+const familyKey = (source: Source) => JSON.stringify([source.path, source.git?.branch])
+const newestStable = (versions: Source[]) => versions.find(item => !item.subdir!.includes('-'))
+const byRelease = (a: Source, b: Source) => compareVersions(b.subdir!, a.subdir!)
+const draftSource = (): Source => ({ id: 'source-' + crypto.getRandomValues(new Uint32Array(4)).join('-'), name: '', path: '', versioned: true })
+const branchLabel = (source: Source, t: Text) => source.git ? 'Git · ' + source.git.branch : t('本地目录', 'Local directory')
+
+function releaseFields(source: Source, edit: (value: Source) => void, t: Text) {
+  const input = (label: string, key: 'name' | 'path' | 'branch') => h('label', { style: stack }, label,
+    h('input', { style: control, 'aria-label': label, value: source[key] ?? '', onChange: (event: ChangeEvent<HTMLInputElement>) => edit({ ...source, [key]: event.target.value }) }))
+  const mode = source.branch === undefined ? 'auto' : source.branch === '-' ? 'disk' : 'git'
+  return h('div', { style: stack },
+    hint(t('输入工作流根目录、发行父目录或某个版本目录。只在本机读取，不拉取远端。', 'Enter the workflow root, release parent or a version directory. Local reads only; no remote fetch.')),
+    input(t('工作流目录', 'Workflow directory'), 'path'), input(t('显示名称（可选）', 'Display name (optional)'), 'name'),
+    choose(t('版本来源', 'Release source'), mode, [['auto', t('自动识别 Git', 'Detect Git')], ['git', t('指定本地分支', 'Local branch')], ['disk', t('仅本地目录', 'Local directory only')]], value => {
+      const next = { ...source }
+      if (value === 'auto') delete next.branch; else next.branch = value === 'disk' ? '-' : ''
+      edit(next)
+    }), mode === 'git' && input(t('发行分支', 'Release branch'), 'branch'))
 }
 
-function releaseFields(source: Source, releases: string[] | undefined, registered: Source[],
-    edit: (source: Source, releases?: string[]) => void, discover: () => void, t: Text) {
-  const input = (label: string, key: 'name' | 'path') => h('label', { style: stack }, label,
-    h('input', { style: control, 'aria-label': label, value: source[key], onChange: (event: ChangeEvent<HTMLInputElement>) => {
-      const next = { ...source, [key]: event.target.value }
-      delete next.subdir
-      edit(next)
-    } }))
-  const stable = releases?.find(version => !version.includes('-'))
-  const known = new Set(registered.map(item => item.subdir))
-  return h('div', { style: stack }, input(t('家族名称', 'Family name'), 'name'), input(t('发行父目录', 'Release parent directory'), 'path'),
-    hint(t('仅查找直属版本目录，例如 v1.2.0 或 v2.0.0-rc.1。不会自动登记或升级。', 'Only direct release directories such as v1.2.0 or v2.0.0-rc.1 are listed. Nothing is registered or upgraded automatically.')),
-    action(t('发现版本', 'Discover releases'), discover, !source.name.trim() || !source.path.trim()),
-    releases && hint(stable ? t('最新稳定版：', 'Latest stable release: ') + stable : t('未发现稳定版。', 'No stable release found.')),
-    releases && choose(t('发行版本', 'Release version'), source.subdir ?? '', [[ '', t('请选择版本', 'Choose a version') ],
-      ...releases.map((version): [string, string] => [version, version + (known.has(version) ? t(' · 已在库或草稿中', ' · Already listed') : '')])], version => {
-        const next = { ...source }
-        if (version) next.subdir = version; else delete next.subdir
-        edit(next, releases)
-      }),
-    companionFields(source, next => edit(next, releases), t))
+// Following is attached to selected IDs, never to a detached version or another family.
+function selectRelease(value: Binding, previous: string, id: string, follow: boolean): Binding {
+  const next = { ...value }
+  if (previous !== id) {
+    next.winners = {}
+    if (previous && previous === value.primary) next.primary = id
+    else {
+      next.extras = value.extras.filter(item => item !== previous)
+      if (id) next.extras.splice(previous ? value.extras.indexOf(previous) : next.extras.length, 0, id)
+    }
+  }
+  const ids = value.follow?.filter(item => item !== previous) ?? []
+  if (follow) ids.push(id)
+  if (ids.length) next.follow = ids; else delete next.follow
+  return next
 }
 
 type Scope = 'library' | 'global' | 'workspace'
@@ -189,7 +199,7 @@ export function WorkflowSettingsPanel({ workspaces, remote, locale }: PanelProps
   const workspace = workspaces.find(item => item.workspaceId === id) ?? workspaces.find(item => item.verified) ?? workspaces[0]
   return h('details', { style: box, 'aria-label': t('工作流与 Skills', 'Workflows & Skills') },
     h('summary', { style: { ...summary, fontSize: 18 } }, t('工作流与 Skills', 'Workflows & Skills'),
-      workspace && h('span', { style: muted }, ' · ', workspace.label, workspace.verified ? '' : t('（未核验）', ' (unverified)'), unsaved ? t(' · 未保存', ' · Unsaved') : t(' · 单独保存', ' · Separate save'))),
+      workspace && h('span', { style: muted }, ' · ', workspace.label, workspace.verified ? '' : t('（未核验）', ' (unverified)'), unsaved ? t(' · 未保存', ' · Unsaved') : '')),
     workspace ? h(Editor, { key: workspace.workspaceId, workspace, workspaces, select, remote, mark, t }) : hint(t('需要可用的工作区。', 'A workspace is required.')))
 }
 
@@ -202,7 +212,9 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const [choosing, setChoosing] = useState(false)
   const [session, setSession] = useState('')
   const [editing, setEditing] = useState<Source>()
-  const [releases, setReleases] = useState<string[]>()
+  const [inspection, setInspection] = useState<Inspection>()
+  const [candidate, setCandidate] = useState('')
+  const [sessionVersion, setSessionVersion] = useState('')
   const [sample, setSample] = useState<Info>()
   const [confirming, confirm] = useState<PublicationConfirmation>()
   const [remove, setRemove] = useState<string>()
@@ -213,27 +225,35 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const { workspaceId } = workspace
   const target = workspace.sessionIds?.includes(session) ? session : ''
   const update = (value: WorkflowSettings) => { confirm(undefined); setDraft(value); setPreview(undefined); setChoosing(false); setError(''); setNotice(''); setRemove(undefined) }
-  const edit = (source?: Source, candidates?: string[]) => {
-    serial.current++; setPending(false); setReleases(candidates)
+  const edit = (source?: Source) => {
+    serial.current++; setPending(false); setInspection(undefined); setCandidate('')
     setEditing(source); setSample(undefined); setError(''); setNotice(''); setRemove(undefined)
   }
   // Opening revisions belong to the saved draft. Neither preview nor a failed CAS advances them.
-  async function request(action: WorkflowRequest['action'], options: { source?: Source; target?: string; next?: Destination; publication?: PublicationCommand } = {}) {
+  async function request(action: WorkflowRequest['action'], options: { source?: Source; target?: string; next?: Destination; publication?: PublicationCommand; sources?: Source[]; mode?: 'pin' | 'follow'; versionId?: string } = {}) {
     const generation = ++serial.current
     const sessionId = options.target ?? target
     const { source } = options
     const input: WorkflowRequest = { workspaceId, action, ...(sessionId ? { sessionId } : {}) }
-    if (action === 'discover' && source) input.source = { id: 'discover', name: source.name, path: source.path }
+    if ((action === 'inspect' || action === 'subscribe') && source) {
+      input.source = source
+      if (action === 'inspect') { setInspection(undefined); setSample(undefined); setCandidate('') }
+      else if (inspection && saved) { input.inspection = inspection; input.revision = saved.revision }
+    }
     if (action === 'preview' || action === 'save') {
       input.scope = scope
       if (source) input.source = source
-      else if (draft && saved) input.settings = scopedSettings(scope, saved, draft)
+      else if (draft && saved) input.settings = scopedSettings(scope, saved, options.sources ? { ...draft, library: { ...draft.library, sources: options.sources } } : draft)
     }
     if (action === 'publication' && saved) Object.assign(input, options.publication, { revision: saved.revision })
     if (action === 'authoring' && saved) { input.revision = saved.revision; input.enabled = !saved.authoringEnabled }
     confirm(undefined)
     if (action === 'save' && saved) input.revision = saved.revision
-    if (action === 'switch' && saved) input.revision = saved.revision
+    if (action === 'switch' && saved) {
+      input.revision = saved.revision
+      if (options.mode) input.mode = options.mode
+      if (options.versionId) input.versionId = options.versionId
+    }
     if (saved?.preview) { const { preview: _, ...withoutCandidate } = saved; setSaved(withoutCandidate) }
     setPending(true); setError(''); setNotice(''); setRemove(undefined)
     if (action === 'preview') { if (source) setSample(undefined); else { setPreview(undefined); setChoosing(false) } }
@@ -242,9 +262,10 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       if (generation !== serial.current) return
       if (!result.ok) throw result.error
       const view = result.value
-      if (action === 'discover') {
-        if (view.errors.length || !view.releases?.length) throw new Error(view.errors.join(' · ') || t('未发现版本，请核对父目录。', 'No releases found. Check the parent directory.'))
-        setReleases(view.releases)
+      if (action === 'inspect') {
+        if (!view.inspection) throw new Error(view.errors.join(' · ') || t('未识别发行目录。', 'No release directory identified.'))
+        setInspection(view.inspection)
+        setCandidate((newestStable([...view.inspection.releases].sort(byRelease)) ?? view.inspection.releases[0])?.id ?? '')
         return
       }
       if (action === 'preview') {
@@ -255,13 +276,16 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
         } else setPreview(view)
       } else {
         setSaved(view); update({ library: view.library, binding: view.binding }); setSession(sessionId)
+        setSessionVersion('')
+        if (action === 'subscribe' || options.sources) edit()
         if (action === 'publication' && options.publication?.operation === 'preview' && !view.preview && !view.errors.length) setError(t('无法预览来源', 'Source preview unavailable'))
         if (action === 'authoring') setNotice(t('已保存本工作区的创作助手设置。', 'Authoring assistant setting saved for this workspace.'))
+        else if (action === 'subscribe') setNotice(t('工作流已登记。请在工作区配置或全局默认中选择。', 'Workflow registered. Choose it in Workspace settings or Global default.'))
         else if (action === 'save' || (action !== 'publication' && action !== 'read' && !view.errors.length)) setNotice(action === 'save' ? t('工作流设置已保存。', 'Workflow settings saved.') : action === 'switch' ? t('已更新会话绑定。', 'Session binding updated.') : t('已刷新。', 'Refreshed.'))
         if (options.next) move(options.next)
       }
     } catch (reason) {
-      const prefix = action === 'save' ? t('未确认保存，草稿已保留。', 'Save not confirmed. Draft retained. ') :
+      const prefix = action === 'subscribe' ? t('未确认导入，请重新识别并核对。', 'Import not confirmed. Inspect again. ') : action === 'save' ? t('未确认保存，草稿已保留。', 'Save not confirmed. Draft retained. ') :
         action === 'authoring' ? t('未确认保存创作助手设置，请重新读取核对。', 'Authoring setting not confirmed. Reload to verify. ') : ''
       if (generation === serial.current) setError(prefix + (reason instanceof Error ? reason.message : String(reason)))
     } finally { if (generation === serial.current) setPending(false) }
@@ -285,7 +309,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const heading = h('div', { style: stack },
     h('div', { role: 'group', 'aria-label': t('配置范围', 'Configuration scope'), style: row },
       h('strong', null, t('配置范围', 'Configuration scope')),
-      (['library', 'global', 'workspace'] as const).map(key => h('button', { key, type: 'button', 'aria-pressed': key === scope,
+      (['workspace', 'library', 'global'] as const).map(key => h('button', { key, type: 'button', 'aria-pressed': key === scope,
         disabled: !saved || pending || !!destination, onClick: () => { if (scope !== key) navigate({ scope: key }) },
         style: { ...control, cursor: 'pointer', ...(key === scope ? { fontWeight: 600, borderColor: 'var(--dsw-alias-state-business-primary)', boxShadow: 'inset 0 -2px var(--dsw-alias-state-business-primary)' } : {}) } }, scopes[key]))),
     scope === 'workspace' && choose(t('目标工作区', 'Workspace'), workspaceId, workspaces.map(item => [item.workspaceId, labels.get(item.workspaceId)! + (item.verified ? '' : t('（未核验）', ' (unverified)'))]), id => navigate({ scope, id }), !!destination),
@@ -298,51 +322,87 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const options: [string, string][] = [['matt', 'Matt Pocock · ' + builtIn]]
   if (!library.sources.some(source => source.id === SUPERPOWERS_ID)) options.push([SUPERPOWERS_ID, 'Superpowers · ' + builtIn])
   const families = new Map<string, Source[]>()
+  const sources = new Map(library.sources.map(source => [source.id, source]))
   for (const source of library.sources) {
     if (!source.versioned) { options.push([source.id, source.name + ' · ' + source.id]); continue }
-    const versions = families.get(source.path) ?? []
-    versions.push(source); families.set(source.path, versions)
+    const key = familyKey(source)
+    const versions = families.get(key) ?? []
+    versions.push(source); families.set(key, versions)
   }
   const ordinary = options.slice()
-  for (const versions of families.values()) {
-    versions.sort((a, b) => compareVersions(b.subdir!, a.subdir!))
-    for (const source of versions) options.push([source.id, source.name + ' · ' + source.subdir + ' · ' + source.path])
+  const modeName = (source: Source) => source.name + ' · ' + branchLabel(source, t)
+  const titleCounts = new Map<string, number>()
+  for (const group of families.values()) {
+    const title = modeName(group[0]!)
+    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1)
   }
-  const name = (id: string) => options.find(([key]) => key === id)?.[1] ?? id
+  const familyTitle = (source: Source) => modeName(source) + ((titleCounts.get(modeName(source)) ?? 0) > 1 ? ' · ' + source.path : '')
+  for (const versions of families.values()) {
+    versions.sort(byRelease)
+    const preferred = newestStable(versions) ?? versions[0]!
+    options.push([preferred.id, familyTitle(preferred)])
+  }
+  const familyOf = (id: string | null) => {
+    const source = id ? sources.get(id) : undefined
+    return source?.versioned ? families.get(familyKey(source)) : undefined
+  }
+  const name = (id: string) => {
+    const source = sources.get(id)
+    return source?.versioned ? familyTitle(source) + ' · ' + source.subdir : ordinary.find(([key]) => key === id)?.[1] ?? id
+  }
   const describe = (value: Binding) => !value.primary ? t('关闭', 'Off') : [value.primary === 'local' && value.local ? location(value.local, t) : name(value.primary), ...value.extras.map(name)].join(' + ')
   const setBinding = (global: boolean, value: Binding) => update(global ? { ...draft, library: { ...library, fallback: value } } : { ...draft, binding: value })
-  const changeSources = (sources: Source[]) => update({ ...draft, library: { ...library, sources } })
+  const changeSources = (sources: Source[]) => request('save', { sources })
   const existing = library.sources.some(source => source.id === editing?.id)
   const accept = (source: Source) => {
-    changeSources(existing ? library.sources.map(item => item.id === source.id ? source : item) : [...library.sources, source]); edit()
+    changeSources(existing ? library.sources.map(item => item.id === source.id ? source : item) : [...library.sources, source])
   }
   function bindingFields(global: boolean, value: Binding) {
     const label = global ? t('全局默认', 'Global default') : t('主工作流', 'Primary workflow')
     const choices: [string, string][] = [['', t('关闭', 'Off')], ...options]
     if (!global) choices.push(['local', t('直接绑定目录', 'Bind a directory')])
     const change = (next: Binding) => setBinding(global, next)
-    return h('div', { style: stack }, choose(label, value.primary ?? '', choices, id => {
+    const active = familyOf(value.primary)
+    const stable = active && newestStable(active)
+    const following = !!value.primary && !!value.follow?.includes(value.primary)
+    const followLabel = t('跟随最新稳定版', 'Follow latest stable')
+    const pinLabel = t('固定指定版本', 'Pin a release')
+    const selected = (stable ?? active?.[0])?.id ?? value.primary ?? ''
+    const adopted = following && !global && !dirty && familyOf(saved?.effective.primary ?? null) === active
+      ? saved?.effective.primary : undefined
+    return h('div', { style: stack }, choose(label, selected, choices, id => {
       if (!id) return change(empty())
-      const family = [...families.values()].find(versions => versions.some(source => source.id === id))
-      change({ primary: id, extras: value.extras.filter(item => item !== id && !family?.some(source => source.id === item)), winners: {},
+      const family = familyOf(id)
+      const extras = value.extras.filter(item => item !== id && (!family || familyOf(item)?.[0]?.path !== family[0]!.path))
+      const follow = value.follow?.filter(item => extras.includes(item)) ?? []
+      if (family && newestStable(family)) follow.push(id)
+      change({ primary: id, extras, winners: {}, ...(follow.length ? { follow } : {}),
         ...(id === 'local' ? { local: { id, name: workspace.label, path: '' } } : {}) })
     }),
+    active && value.primary && h('div', { style: box },
+      hint((following ? t('跟随基线：', 'Following from: ') : t('已选版本：', 'Selected release: ')) + sources.get(value.primary)?.subdir + (adopted ? t(' · 当前采用：', ' · Currently using: ') + sources.get(adopted)?.subdir : '') + (stable ? t(' · 最新稳定版：', ' · Latest stable release: ') + stable.subdir : t(' · 仅预发布版', ' · Prereleases only'))),
+      stable && choose(t('版本策略', 'Version policy'), following ? 'follow' : 'pin', [['follow', followLabel], ['pin', pinLabel]], mode =>
+        change(selectRelease(value, value.primary!, mode === 'follow' ? stable.id : adopted ?? value.primary!, mode === 'follow'))),
+      !following && choose(t('固定版本', 'Pinned release'), value.primary, active.map(source => [source.id, source.subdir!]), id => change(selectRelease(value, value.primary!, id, false))),
+      !following && stable && stable.id !== value.primary && action(t('选择最新稳定版', 'Select latest stable'), () => change(selectRelease(value, value.primary!, stable.id, false)))),
     value.local && value.primary === 'local' ? h('div', { style: stack }, hint(t('使用 Host 绝对路径或相对于本工作区的路径。不会登记到全局库。', 'Use a Host absolute path or a path relative to this workspace. Not added to the library.')),
       sourceFields(value.local, local => change({ ...value, local }), t)) : null,
     value.primary && options.some(([id]) => id !== value.primary) ? h('fieldset', { style: box }, h('legend', null, t('附加包 · 仅补充 Skills', 'Additional packs · Skills only')),
       ordinary.filter(([id]) => id !== value.primary).map(([id, title]) => h('label', { key: id, style: row },
         h('input', { type: 'checkbox', checked: value.extras.includes(id), onChange: (event: ChangeEvent<HTMLInputElement>) => change({ ...value, winners: {},
           extras: event.target.checked ? [...value.extras, id] : value.extras.filter(item => item !== id) }) }), title)),
-      [...families].map(([path, versions]) => {
-        if (versions.some(source => source.id === value.primary)) return null
-        const selected = versions.find(source => value.extras.includes(source.id))?.id ?? ''
-        const label = t('附加包版本：', 'Additional pack version: ') + versions[0]!.name + ' · ' + path
-        return h('div', { key: 'release:' + path }, choose(label, selected, [['', t('不启用', 'Off')],
-          ...versions.map((source): [string, string] => [source.id, name(source.id)])], id => {
-          const extras = value.extras.filter(item => item !== selected)
-          if (id) extras.splice(selected ? value.extras.indexOf(selected) : extras.length, 0, id)
-          change({ ...value, extras, winners: {} })
-        }))
+      [...families].map(([key, versions]) => {
+        const first = versions[0]!
+        if (active?.[0]?.path === first.path) return null
+        const pack = versions.find(source => value.extras.includes(source.id))?.id ?? ''
+        const latest = newestStable(versions)
+        const policy = latest && pack && value.follow?.includes(pack) ? 'follow' : pack && 'pin:' + pack
+        const options: [string, string][] = [['', t('不启用', 'Off')]]
+        if (latest) options.push(['follow', followLabel + ' · ' + latest.subdir])
+        for (const item of versions) options.push(['pin:' + item.id, t('固定 ', 'Pin ') + item.subdir])
+        return h('div', { key }, choose(t('附加包版本：', 'Additional pack version: ') + familyTitle(first), policy, options, id => {
+          change(selectRelease(value, pack, id === 'follow' ? latest!.id : id.slice(4), id === 'follow'))
+        }, !pack && value.extras.some(id => familyOf(id)?.[0]?.path === first.path)))
       })) : null)
   }
   const visible = new Set(workspaces.filter(item => item.verified).map(item => item.workspaceId))
@@ -354,68 +414,105 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
     const title = item.sessionTitles && Object.hasOwn(item.sessionTitles, id) ? item.sessionTitles[id]?.trim() : ''
     sessionNames.set(id, labels.get(item.workspaceId) + ' / ' + (title || id))
   }
-  const discover = (source: Source) => {
-    const parent = { ...source }
-    delete parent.subdir
-    edit(parent)
-    void request('discover', { source: parent })
+  const inspect = (source: Source) => {
+    edit(source)
+    const parts = source.path.trim().split(/[\\/]/).filter(Boolean)
+    if (/^v\d+\./.test(parts.at(-1) ?? '')) parts.pop()
+    if (parts.at(-1) === 'releases') parts.pop()
+    const { versioned: _, ...input } = source
+    void request('inspect', { source: { ...input, name: source.name.trim() || parts.at(-1) || 'Workflow', path: source.path.trim() } })
   }
+  const removeControls = (items: Source[], key: string, blocked: boolean) => {
+    const ids = new Set(items.map(item => item.id))
+    return remove === key ? h('div', { style: stack },
+      problem(blocked || !saved.usage ? t('仍有绑定引用或无法核验。请先检查默认、工作区和已有会话绑定。', 'Still in use or unverified. Check default, workspace and session bindings first.') :
+        items[0]?.versioned ? t('仅从库移除，不删除发行目录。', 'Remove from the library only. Release files are kept.') :
+        t('将停用引用它的会话绑定，不删除用户目录。', 'Affected session bindings will be disabled. Files are kept.')),
+      h('div', { style: row }, action(t('确认移除', 'Confirm removal'), () => changeSources(library.sources.filter(source => !ids.has(source.id))), blocked || !saved.usage), action(t('取消', 'Cancel'), () => setRemove(undefined)))) :
+      h('details', null, h('summary', { style: { ...summary, ...muted } }, t('更多操作', 'More actions')),
+        action(items[0]?.git ? t('移除整个订阅', 'Remove subscription') : t('移除', 'Remove'), () => setRemove(key), lock))
+  }
+  const used = (id: string) => saved.usage && Object.hasOwn(saved.usage, id) ? saved.usage[id] ?? [] : []
+  const inBinding = (id: string, value: Binding | null) => value?.primary === id || !!value?.extras.includes(id)
   const libraryRow = ([id, title]: [string, string]) => {
     const item = library.sources.find(source => source.id === id)
     const info = saved.sources.find(source => source.id === id)
-    const usage = saved.usage && Object.hasOwn(saved.usage, id) ? saved.usage[id] ?? [] : []
+    const usage = used(id)
     const direct = usage.filter(key => key.startsWith('workspace:')).map(key => key.slice(10))
     const owners = usage.filter(key => key.startsWith('session:')).map(key => key.slice(8))
     const viaDefault = library.fallback.primary === id || library.fallback.extras.includes(id)
     const sessionReference = item?.versioned && !!owners.length
     const referenced = viaDefault || binding?.primary === id || binding?.extras.includes(id) || !!direct.length || sessionReference
     const impact = h('div', { style: stack },
-      hint(viaDefault ? t('用于全局默认 · ', 'Global default · ') + inheritedText : t('未用于全局默认', 'Not in global default')),
-      hint(t('工作区直接引用：', 'Direct workspace references: ') + showNames(direct.filter(id => visible.has(id)))),
-      hint(t('已有会话引用：', 'Existing session references: ') + (owners.map(id => sessionNames.get(id)).filter(Boolean).join(' · ') || '—')),
+      viaDefault && hint(t('用于全局默认 · ', 'Global default · ') + inheritedText),
+      direct.some(id => visible.has(id)) && hint(t('工作区直接引用：', 'Direct workspace references: ') + showNames(direct.filter(id => visible.has(id)))),
+      owners.some(id => sessionNames.has(id)) && hint(t('已有会话引用：', 'Existing session references: ') + owners.map(id => sessionNames.get(id)).filter(Boolean).join(' · ')),
       (!saved.usage || direct.some(id => !visible.has(id)) || owners.some(id => !sessionNames.has(id))) && hint(t('部分关联无法核验，未显示标识。', 'Some bindings could not be verified. Identifiers are hidden.')))
     return h('div', { key: id, style: { ...stack, borderTop: border, paddingTop: 10 } }, h('div', { style: row }, h('strong', null, title),
       item?.versioned ? action(t('预览版本', 'Preview release'), () => { edit(item); void request('preview', { source: item }) }, !!editing || !!remove) :
-        item && action(t('预览 / 编辑', 'Preview / edit'), () => edit(item), !!editing || !!remove),
-      item && action(t('移除', 'Remove'), () => setRemove(id), !!editing || !!remove)),
-      item && hint(t('本地 · ', 'Local · ') + location(item, t)),
+        item && action(t('预览 / 编辑', 'Preview / edit'), () => edit(item), lock)),
+      item && !item.versioned && hint(t('本地 · ', 'Local · ') + location(item, t)),
       !item && hint(t('双语资料（相对插件目录）：', 'Bilingual reference (relative to the plugin directory): ')
         + (id === SUPERPOWERS_ID ? 'bilingual/superpowers/' : 'bilingual/mattpocock/')
         + t('。中文译稿不进入执行快照。', '. Chinese translations are excluded from execution snapshots.')),
-      info && (!item || saved.library.sources.includes(item)) ? infoDetails(info) : hint(t('未载入此来源', 'Not loaded')),
-      impact,
-      remove === id ? h('div', { style: stack },
-        problem(sessionReference ? t('已有会话仍引用该版本，不能移除。', 'This release is still bound to an existing session and cannot be removed.') :
-          referenced ? t('请先更改引用它的默认或工作区绑定。', 'Change the default or workspace bindings that reference this source first.') :
-          item?.versioned ? t('仅从库移除，不删除发行目录。', 'Remove from the library only. Release files are kept.') :
-          t('保存后将停用引用它的会话绑定，不删除用户目录。', 'Saving disables affected session bindings without deleting files.')),
-        h('div', { style: row }, action(t('确认移除', 'Confirm removal'), () => changeSources(library.sources.filter(source => source.id !== id)), referenced || !saved.usage), action(t('取消', 'Cancel'), () => setRemove(undefined)))) : null)
+      info && infoDetails(info), impact,
+      item && !item.git && removeControls([item], id, !!referenced))
   }
-  const libraryRows: ReactElement[] = ordinary.map(libraryRow)
-  for (const [path, versions] of families) {
+  const libraryRows: ReactElement[] = []
+  for (const [key, versions] of families) {
     const first = versions[0]!
-    const stable = versions.find(source => !source.subdir!.includes('-'))
-    libraryRows.push(h('section', { key: 'family:' + path, style: box, 'aria-label': first.name + ' · ' + path },
-      h('strong', null, first.name + ' · ' + path),
-      hint(stable ? t('已列出的最新稳定版：', 'Latest listed stable release: ') + stable.subdir : t('仅列出预发布版。', 'Only prereleases listed.')),
-      action(t('重新发现版本', 'Rediscover releases'), () => discover(releaseDraft(first.name, path)), !!editing || !!remove),
-      versions.map(source => libraryRow([source.id, name(source.id)]))))
+    const stable = newestStable(versions)
+    const direct = [...new Set(versions.flatMap(item => used(item.id)).filter(key => key.startsWith('workspace:')).map(key => key.slice(10)).filter(id => visible.has(id)))]
+    const blocked = versions.some(item => inBinding(item.id, binding) || inBinding(item.id, library.fallback) || used(item.id).length)
+    const check = (branch?: string) => inspect({ ...draftSource(), name: first.name, path: first.path, ...(branch ? { branch } : {}), ...(first.hideCompanions ? { hideCompanions: true } : {}) })
+    libraryRows.push(h('section', { key, style: box, 'aria-label': first.name + ' · ' + branchLabel(first, t) + ' · ' + first.path },
+      h('div', { style: row }, h('strong', null, first.name), hint(branchLabel(first, t))),
+      hint(stable ? t('最新稳定版：', 'Latest stable release: ') + stable.subdir : t('仅预发布版', 'Prereleases only')),
+      !!direct.length && hint(t('工作区直接引用：', 'Direct workspace references: ') + showNames(direct)),
+      hint(first.path),
+      h('div', { style: row }, action(t('检查更新', 'Check for updates'), () => check(first.git?.branch ?? '-'), lock),
+        !first.git && action(t('另加 Git 订阅', 'Add Git subscription'), () => check(), lock)),
+      h('details', { key: 'versions' }, h('summary', { style: summary }, t('管理版本', 'Manage releases') + ' · ' + versions.length),
+        versions.map(source => libraryRow([source.id, source.subdir! + (source.git ? ' · ' + source.git.commit.slice(0, 10) : '')]))),
+      first.git && removeControls(versions, key, blocked)))
   }
-  const registered = editing?.versioned ? families.get(editing.path) ?? [] : []
-  const duplicate = !existing && registered.some(source => source.subdir === editing?.subdir)
-  const details = sample && editing && h('div', { style: stack }, infoDetails(sample),
-    editing.versioned && releaseComparison(saved, editing, sample, t))
+  const candidates = [...inspection?.releases ?? []].sort(byRelease)
+  const stable = newestStable(candidates)
+  const known = new Set(candidates.length ? families.get(familyKey(candidates[0]!))?.map(source => source.subdir) : [])
+  const additions = candidates.filter(item => !known.has(item.subdir))
+  const selected = candidates.find(item => item.id === candidate)
+  const details = (source: Source) => sample && h('div', { style: stack }, infoDetails(sample),
+    source.versioned && releaseComparison(saved, source, sample, t))
   const editor = editing?.versioned && existing ? h('div', { style: box },
-    h('strong', null, name(editing.id)), hint(location(editing, t)), details, feedback(),
+    h('strong', null, name(editing.id)), hint(location(editing, t)), details(editing), feedback(),
     action(t('关闭预览', 'Close preview'), () => edit())) : editing ? h('div', { style: box },
+    !existing && choose(t('导入方式', 'Import type'), editing.versioned ? 'releases' : 'ordinary', [
+      ['releases', t('版本化工作流（推荐）', 'Versioned workflow (recommended)')], ['ordinary', t('普通 Skills 目录', 'Ordinary Skills directory')]], mode => {
+      const next = { id: editing.id, name: editing.name, path: editing.path }
+      edit(mode === 'ordinary' ? next : { ...next, versioned: true })
+    }),
     hint(t('仅限 Host 绝对路径。若其他加载器也在加载该路径，Skills 可能重复。', 'Use an absolute Host path. Other loaders may already expose the same Skills.')),
-    existing && problem(t('修改来源会影响上方列出的工作区和已绑定会话。', 'Changing this source affects workspaces and bound sessions listed above.')),
-    !editing.versioned ? sourceFields(editing, edit, t) :
-      releaseFields(editing, releases, registered, edit, () => discover(editing), t),
-    duplicate && hint(t('此版本已列出，请从库中预览。', 'This release is already listed. Preview it from the library.')),
-    details,
-    h('div', { style: row }, action(t('预览来源', 'Preview source'), () => request('preview', { source: editing }), !editing.path.trim() || !editing.name.trim() || !!editing.versioned && (!editing.subdir || duplicate)),
-      action(existing ? t('更新草稿', 'Update draft') : t('添加到草稿', 'Add to draft'), () => accept(editing), !sample), action(t('取消', 'Cancel'), () => edit())), feedback()) : null
+    existing && problem(t('修改来源会影响已引用的工作区和会话。', 'Changes affect workspaces and sessions using this source.')),
+    editing.versioned ? h('div', { style: stack }, releaseFields(editing, edit, t), companionFields(editing, edit, t),
+      h('div', { style: row }, action(t('识别工作流', 'Inspect workflow'), () => inspect(editing), !editing.path.trim() || editing.branch?.trim() === '', !inspection)),
+      inspection && h('div', { style: box },
+        h('strong', null, inspection.name, ' · ', inspection.branch ? 'Git · ' + inspection.branch : t('本地目录', 'Local directory')),
+        hint(inspection.path), inspection.head && hint('Git: ' + inspection.head),
+        !!inspection.warnings.length && problem(inspection.warnings.join('\n')),
+        !candidates.length ? problem(t('未发现可导入版本。', 'No releases found.')) : h('div', { style: stack },
+          hint(stable ? t('最新稳定版：', 'Latest stable release: ') + stable.subdir : t('仅预发布版', 'Prereleases only')),
+          choose(t('发行版本', 'Release version'), candidate, candidates.map(item => [item.id, item.subdir!]), id => { setCandidate(id); setSample(undefined); setError('') }),
+          selected && h('div', { style: row }, action(t('预览版本', 'Preview release'), () => request('preview', { source: selected }))),
+          selected && details(selected),
+          hint(additions.length ? t('将一并登记：', 'Register together: ') + additions.map(item => item.subdir).join(', ') : t('没有待登记的新版本。', 'No new releases to register.')),
+          !!additions.length && hint(t('不只登记预览版本。请核对所有待登记版本，跟随稳定版的绑定可能更新。', 'Not just the preview. Review all new releases; bindings following stable may update.')),
+          !!additions.length && inspection.branch && problem(t('手动确认会将以上版本作为受信历史导入，即使缺少合规的 Workflow-Release 声明。', 'Manual confirmation trusts all releases listed above, even without a valid Workflow-Release declaration.')),
+          inspection.branch && hint(t('后续自动检查本地分支的发行提交。', 'Future releases are checked automatically on this local branch.')),
+          !!additions.length && action(t('确认导入', 'Confirm import'), () => request('subscribe', { source: { id: editing.id, name: inspection.name, path: inspection.path, branch: inspection.branch ?? '-', ...(editing.hideCompanions ? { hideCompanions: true } : {}) } }), false, true)))) :
+    h('div', { style: stack }, sourceFields(editing, edit, t), details(editing),
+      h('div', { style: row }, action(t('预览来源', 'Preview source'), () => request('preview', { source: editing }), !editing.path.trim() || !editing.name.trim()),
+        action(existing ? t('保存修改', 'Save changes') : t('确认添加', 'Confirm addition'), () => accept(editing), !sample, true))),
+    feedback(), h('div', { style: row }, action(t('取消', 'Cancel'), () => edit()))) : null
   const shown = preview ?? saved
   const resolving = global ? library.fallback : primary
   const conflicts = Object.entries(shown.conflicts)
@@ -455,7 +552,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       choosing && action(t('重新校验组合', 'Recheck selection'), () => request('preview'), !!editing),
       Object.entries(resolving.winners).filter(([skill]) => !Object.hasOwn(shown.conflicts, skill)).map(([skill, winner]) => h('div', { key: skill, style: row }, skill, ' → ', winner === '@host' ? t('排除此 Skill', 'Exclude this Skill') : name(winner), action(t('重置选择', 'Reset choice'), () => resolve(skill, ''))))))
   const canSave = dirty && !editing && !remove && !choosing && !preview?.errors.length && !(preview && unresolved)
-  const saveLabel = global ? t('保存全局默认', 'Save global default') : scope === 'library' ? t('保存工作流库', 'Save library') : t('保存工作区配置', 'Save workspace settings')
+  const saveLabel = global ? t('保存全局默认', 'Save global default') : t('保存工作区配置', 'Save workspace settings')
   const authoring = group(t('工作流创作助手', 'Workflow authoring assistant'),
     hint(t('内置 workflow-authoring 提供编写、检查和更新工作流的指导。无需启用主工作流，也无需绑定目录。', 'The built-in workflow-authoring Skill guides writing, checking and updating workflows. No primary workflow or directory binding is required.')),
     hint(t('开关仅在本工作区单独保存，不写入项目文件，也不授予写入、应用、推送或发版权限。', 'Saved separately for this workspace. This does not write project files or grant permission to write, apply, push or release.')),
@@ -467,51 +564,59 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
     choose(t('绑定方式', 'Binding mode'), binding ? 'override' : 'inherit', [['inherit', t('继承全局', 'Inherit global default')], ['override', t('本工作区自定义', 'Customize workspace')]], mode => update({ library, binding: mode === 'inherit' ? null : library.fallback })),
     h('div', { style: row }, action(t('查看全局默认', 'View global default'), () => navigate({ scope: 'global' })),
       binding ? action(t('恢复继承', 'Restore inheritance'), () => update({ library, binding: null })) : action(t('改为独立配置', 'Customize workspace'), () => update({ library, binding: library.fallback }))),
-      binding ? bindingFields(false, binding) : hint(describe(primary)),
+      binding ? bindingFields(false, binding) : hint(t('继承基线：', 'Inherited baseline: ') + describe(primary)),
       hint(t('关闭主工作流会移除附加包，不关闭创作助手或协作。启用仍受插件总开关控制。', 'Turning off the primary workflow clears extra packs, not the assistant or collaboration. The plugin master switch still applies.')),
       h('div', { style: row }, action(t('预览组合', 'Preview selection'), () => request('preview'), !!editing), action(t('手动刷新', 'Refresh sources'), () => request('refresh'), lock)))
-  const librarySection = group(t('全局工作流库', 'Global library') + ' · ' + options.length,
-    hint(t('登记不等于启用。请先保存来源，再到全局默认或工作区配置选择。仅展示可核验的关联。', 'Registration does not enable a source. Save it first, then choose it in Global default or Workspace settings. Only verified references are shown.')),
-    ...libraryRows, editor ?? h('div', { style: row },
-      action(t('添加本地来源', 'Add local source'), () => edit({ id: 'source-' + Date.now(), name: '', path: '' }), !!remove),
-      action(t('添加版本目录', 'Add release directory'), () => edit(releaseDraft()), !!remove)))
+  const librarySection = group(t('全局工作流库', 'Global library') + ' · ' + (families.size + ordinary.length),
+    hint(t('按工作流登记。添加和移除直接保存；登记后请到工作区配置或全局默认选择。引用按保存的基线统计，只列可核验的关联。当前采用的版本请看工作区配置。', 'Register each workflow once. Changes save immediately. Assign it in Workspace settings or Global default. Verified references refer to saved baselines. See Workspace settings for the version in use.')),
+    editor ?? h('div', { style: row }, action(t('添加工作流', 'Add workflow'), () => edit(draftSource()), !!remove, true)),
+    ...libraryRows, ...ordinary.map(libraryRow))
   const globalSection = group(t('全局默认组合', 'Global selection'), hint(inheritedText),
-    hint(t('保存后，继承全局的工作区将对新会话使用此组合；已有绑定不自动切换。', 'Inheriting workspaces use this selection for new sessions. Existing bindings stay unchanged.')),
+    hint(t('保存后，继承全局的工作区将对新会话和跟随工作区的会话使用此组合，固定会话不变。', 'Inheriting workspaces apply this to new and following sessions. Pinned sessions do not change.')),
     bindingFields(true, library.fallback), h('div', { style: row }, action(t('预览全局默认', 'Preview global default'), () => request('preview'))))
   const savedSession = target ? saved.session : undefined
-  const sessionBlock = h('details', { style: box },
-    h('summary', { style: summary }, t('已有会话的工作流', 'Existing session workflows'), target && ' · ' + sessions.get(target)),
-    hint(t('已有会话保留原绑定，可在下方切换到工作区已保存的配置。', 'Existing sessions keep their binding. You can switch to the saved workspace settings below.')),
+  const sessionBinding = savedSession ?? saved.effective
+  const sessionFamily = familyOf(sessionBinding.primary)
+  const follows = !savedSession || savedSession.sessionMode === 'follow'
+  const switchLocked = lock || saved.canSwitch !== true
+  const sameSelection = sessionBinding.primary === saved.effective.primary && JSON.stringify([sessionBinding.local, sessionBinding.extras, sessionBinding.winners]) === JSON.stringify([saved.effective.local, saved.effective.extras, saved.effective.winners])
+  const sessionBlock = group(t('已有会话的工作流', 'Existing session workflows'),
+    hint(t('新会话默认跟随工作区，历史绑定保持固定。切换仅影响目标主会话及共享绑定的子代理，不修改工作区。', 'New sessions follow the workspace. Legacy bindings remain pinned. Changes affect only the owning session and agents sharing its binding.')),
     choose(t('目标会话', 'Target session'), target, [['', t('选择会话', 'Choose session')], ...sessions], id => request('read', { target: id }), lock || !sessions.size),
       workspace.sessionIds === null ? hint(t('会话列表不完整，请重新打开设置。', 'Session list unavailable. Reopen settings to retry.')) : !workspace.sessionIds.length && hint(t('该工作区暂无会话。', 'No sessions in this workspace.')),
-    target && hint(target), target && hint(t('工作区已保存：', 'Saved workspace: ') + describe(saved.effective)),
-      target && (savedSession ? hint(describe(savedSession) + (JSON.stringify(savedSession) === JSON.stringify(saved.effective) ? t(' · 与工作区一致', ' · Matches workspace') : t(' · 与工作区不同', ' · Differs from workspace'))) : hint(t('尚无会话绑定', 'No session binding yet'))),
-      hint(t('仅空闲时可切换，会影响所属主会话及共享绑定的子代理。斜杠菜单可能需要刷新页面。', 'Switch only when idle. This affects the owning session and agents sharing its binding. Reload the page if the slash menu is stale.')),
-    target && saved.canSwitch === false && hint(t('暂时不可切换，请在空闲后重新读取。', 'Cannot switch yet. Reload when idle.')),
-    target && action(t('切换到工作区配置', 'Adopt workspace settings'), () => request('switch'), lock || saved.canSwitch !== true))
+    target && hint(t('工作区当前采用：', 'Current workspace selection: ') + describe(saved.effective)),
+    target && h('strong', null, follows ? t('跟随工作区', 'Following workspace') : t('已固定', 'Pinned'), ' · ', describe(sessionBinding)),
+    target && hint(savedSession ? (sameSelection ? t('与工作区一致', 'Matches workspace') : follows ? t('等待更新', 'Update pending') : t('与工作区不同', 'Differs from workspace')) : t('尚无会话绑定', 'No session binding yet')),
+    target && switchLocked && hint(t('请先处理草稿，待会话空闲后重新读取。', 'Resolve drafts and reload when idle.')),
+    target && h('div', { style: row }, follows ? action(t('固定当前版本', 'Pin current release'), () => request('switch', { mode: 'pin' }), switchLocked) :
+      action(t('解除固定，跟随工作区', 'Unpin and follow workspace'), () => request('switch', { mode: 'follow' }), switchLocked, true)),
+    target && sessionFamily && h('div', { style: row },
+      choose(t('指定主版本', 'Choose primary release'), sessionVersion, [['', t('选择版本', 'Choose release')], ...sessionFamily.map((item): [string, string] => [item.id, item.subdir!])], setSessionVersion, switchLocked),
+      action(t('切换并固定此版本', 'Switch and pin release'), () => request('switch', { mode: 'pin', versionId: sessionVersion }), switchLocked || !sessionFamily.some(item => item.id === sessionVersion))))
   const scopeHint = global ? '' : saved.binding ? t('本工作区自定义 · ', 'Workspace override · ') : t('继承全局 · ', 'Inherited · ')
   const next = destination
   return h('fieldset', { disabled: pending, style: { ...stack, padding: '12px 0', border: 0, margin: 0 } },
     heading,
     next && group(t('有未保存的更改', 'Unsaved changes'),
       hint(t('即将前往：', 'Switching to: ') + (next.id ? labels.get(next.id) : scopes[next.scope])),
-      scope === 'library' && hint(t('请先保存工作流库，再在组合中选择新来源。若仍在编辑，请取消切换后先预览并加入草稿。', 'Save the library before using a new source. If still editing, cancel navigation and preview the source before adding it to the draft.')),
+      scope === 'library' && hint(t('要保留修改，请取消切换并在编辑区完成确认。', 'Cancel navigation and confirm the operation to keep your changes.')),
       h('div', { style: row },
-        action(t('保存并继续', 'Save and continue'), () => { setDestination(undefined); void request('save', { next }) }, !canSave, true),
+        scope !== 'library' && action(t('保存并继续', 'Save and continue'), () => { setDestination(undefined); void request('save', { next }) }, !canSave, true),
         action(t('放弃并继续', 'Discard and continue'), () => { edit(); update({ library: saved.library, binding: saved.binding }); move(next) }),
         action(t('取消', 'Cancel'), () => setDestination(undefined)))),
     h('fieldset', { disabled: !!next, style: { ...stack, border: 0, padding: 0, margin: 0 } },
     hint(t('仅绑定可信目录。工作流可能向模型提供指令及文件；只有宿主可访问所选会话的代理时，才能检查宿主同名项。', 'Bind only trusted directories. Workflows may supply instructions and files to the model. Host name conflicts can only be checked when the selected session’s agent is available.')),
       scope !== 'library' && hint(t('首次绑定前，请先预览并核对内容。首次绑定会建立生效快照，之后仍可继续创作；解除绑定不会删除文件。', 'Check the preview before binding. The first binding creates the active snapshot. You can keep editing, and unbinding does not delete files.')),
-      scope !== 'library' && hint(t('已保存：', 'Saved: ') + scopeHint + describe(savedBinding)),
+      scope !== 'library' && hint((global ? t('已保存基线：', 'Saved baseline: ') : t('当前采用：', 'Currently using: ')) + scopeHint + describe(savedBinding)),
       dirty && scope !== 'library' && hint(t('未保存的草稿：', 'Unsaved draft: ') + describe(resolving)),
-      scope === 'workspace' && authoring,
+      !!saved.warnings?.length && problem(saved.warnings.join('\n')),
       scope === 'library' ? librarySection : global ? globalSection : workspaceSection,
+      dirty && scope !== 'library' && h('div', { style: row }, action(saveLabel, () => request('save'), !canSave, true),
+        action(t('放弃草稿并重读', 'Discard and reload'), () => request('read'))),
+      !editing && feedback(),
+      scope === 'workspace' && sessionBlock,
+      scope === 'workspace' && authoring,
       scope === 'workspace' && !lock && publicationControls(saved, target, t, publication => request('publication', { publication }), confirming, confirm),
       (scope === 'workspace' || (global && !!preview)) && effective,
-      h('div', { style: row }, action(saveLabel, () => request('save'), !canSave, true),
-        action(dirty ? t('放弃草稿并重读', 'Discard and reload') : t('重新读取', 'Reload'), () => request('read'), !!editing || !!remove),
-        hint(t('修订 ', 'Revision ') + saved.revision + (dirty ? t(' · 未保存', ' · Unsaved') : ''))),
-      !editing && feedback(),
-      scope === 'workspace' && sessionBlock))
+      !dirty && !editing && h('div', { style: row }, action(t('重新读取', 'Reload'), () => request('read'), !!remove))))
 }

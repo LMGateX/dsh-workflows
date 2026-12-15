@@ -1,12 +1,15 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
 import { discoverReleases } from './loader.js'
+import { previousStable, sessionBinding, stableBinding, switchBinding } from './session-policy.js'
+import { checkSubscriptionSave, subscriptionRequest, syncSubscriptions } from './subscriptions.js'
 import { editOwner, SourceCache } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
 import type { WorkflowHost, WorkflowScope } from './host.js'
-import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type WorkflowRequest, type WorkflowSettings, type WorkflowView } from './types.js'
+import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type WorkflowRequest, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
 
 interface Snapshot {
   primary: string | null
@@ -19,6 +22,11 @@ interface Snapshot {
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+function snapshotKey(workspaceId: string, root: string, binding: Binding, settings: WorkflowSettings) {
+  const { follow: _policy, sessionMode: _mode, ...concrete } = binding
+  return JSON.stringify([workspaceId, root, concrete, selection(settings, binding)])
+}
 
 function customCandidate(skill: Loaded['skills'][number], revision: string): SkillCandidate {
   return Object.freeze({
@@ -37,7 +45,9 @@ export class WorkflowManager {
   private readonly bundled: Promise<readonly SkillCandidate[]>
   private readonly pinned = new Map<string, { key: string; snapshot: Snapshot }>()
   private readonly previous = new Map<string, Snapshot>()
-  private readonly bindings = new Map<string, Promise<Binding>>()
+  private readonly upgrades = new Map<string, Binding>()
+  private readonly bindings = new Map<string, Promise<{ settings: Stored; binding: Binding }>>()
+  private readonly nativeProbe = new AsyncLocalStorage<boolean>()
   private readonly runningOwners = new Map<string, string>()
   private generation = 0
 
@@ -74,7 +84,7 @@ export class WorkflowManager {
       const scope = await host.scope(agent, signal)
       if (!scope?.sessionId || !scope.running) return
       this.runningOwners.set(agent.id, scope.sessionId)
-      await this.current(host, scope)
+      await this.current(host, scope, signal, true)
     } catch (error) {
       this.runningOwners.delete(agent.id)
       signal.throwIfAborted()
@@ -111,25 +121,80 @@ export class WorkflowManager {
     return { primary: binding.primary, sources, candidates, bodies, conflicts, skills, errors: failures.concat(errors) }
   }
 
-  // Coalesce first lookup so concurrent parent and child discovery commit the same binding.
-  private async binding(host: WorkflowHost, id: string, effective: Binding, workspaceId: string) {
-    const key = JSON.stringify([workspaceId, id])
+  private native(scope: WorkflowScope, signal: AbortSignal) {
+    // Registry.snapshot calls this provider too. The inner probe must neither
+    // claim a session nor populate the registry cache with a partial catalog.
+    if (scope.agent && this.nativeNames) return this.nativeProbe.run(true, () => this.nativeNames!(scope, signal))
+    return undefined
+  }
+
+  private async automatic(host: WorkflowHost, scope: WorkflowScope, settings: WorkflowSettings, baseline: Binding,
+    session: Binding | undefined, signal: AbortSignal, warnings: string[], preview = false): Promise<Binding> {
+    const latest = stableBinding(settings.library, baseline)
+    if (latest === baseline) return baseline
+    const key = JSON.stringify([scope.workspaceId, scope.root, baseline])
+    const names = await this.native(scope, signal)
+    const validate = async (choice: Binding) => {
+      const probe = await this.resolve(host, settings, choice, scope.root, false, false, preview)
+      for (const skill of probe.skills) if (names?.has(skill.name)) probe.errors.push(`DSH owns ${skill.name}`)
+      return probe.errors
+    }
+    const errors = await validate(latest)
+    if (!errors.length) {
+      if (!this.upgrades.has(key) && this.upgrades.size >= 128) this.upgrades.delete(this.upgrades.keys().next().value!)
+      this.upgrades.set(key, sessionBinding(latest, 'follow'))
+      return latest
+    }
+    warnings.push(`Workflow upgrade blocked: ${errors.join('; ')}`)
+    // Persisted concrete session bindings survive restart; other sessions can
+    // share a recent good workspace choice only after validating it for this Agent.
+    for (const previous of [session?.sessionMode === 'follow' ? session : undefined, this.upgrades.get(key)]) {
+      const prior = previousStable(settings.library, baseline, previous)
+      if (prior !== baseline && !isDeepStrictEqual(prior, latest) && !(await validate(prior)).length) return prior
+    }
+    return baseline
+  }
+
+  // Coalesce owner and child discovery. The expected session fences late automatic
+  // updates against explicit pins and against workspace edits during validation.
+  private async binding(host: WorkflowHost, scope: WorkflowScope, signal: AbortSignal, sync: boolean) {
+    const { workspaceId, sessionId, root } = scope
+    const key = JSON.stringify([workspaceId, sessionId])
     const pending = this.bindings.get(key)
     if (pending) return pending
-    const read = host.session(id, workspaceId).then(async existing => {
-      if (existing) return existing
-      await host.bind(id, effective, workspaceId)
-      return effective
-    })
+    const read = (async () => {
+      for (let attempt = 0; ; attempt++) {
+        const pinned = scope.running && !!sessionId && this.pinned.has(sessionId)
+        const settings = !pinned && sync && !attempt
+          ? (await syncSubscriptions(host, workspaceId, root, signal, this.cache)).stored
+          : await host.read(workspaceId)
+        const existing = sessionId ? await host.session(sessionId, workspaceId) : undefined
+        if (existing && (pinned || existing.sessionMode !== 'follow')) return { settings, binding: existing }
+        const baseline = settings.binding ?? settings.library.fallback
+        const warnings: string[] = []
+        const effective = await this.automatic(host, scope, settings, baseline, existing, signal, warnings)
+        for (const warning of warnings) this.warn(warning)
+        const binding = sessionBinding(effective, 'follow')
+        if (sessionId && !isDeepStrictEqual(existing, binding)) {
+          signal.throwIfAborted()
+          try {
+            await host.bind(sessionId, binding, workspaceId, { session: existing, revision: settings.revision })
+          } catch (error) {
+            if (attempt < 2 && error instanceof Error && 'code' in error && error.code === 'revision-conflict') continue
+            throw error
+          }
+          if (existing) this.changed()
+        }
+        return { settings, binding }
+      }
+    })()
     this.bindings.set(key, read)
     try { return await read } finally { this.bindings.delete(key) }
   }
 
-  private async current(host: WorkflowHost, scope: WorkflowScope) {
-    const { workspaceId, root, sessionId } = scope
-    const settings = await host.read(workspaceId)
-    const effective = settings.binding ?? settings.library.fallback
-    const binding = sessionId ? await this.binding(host, sessionId, effective, workspaceId) : effective
+  private async current(host: WorkflowHost, scope: WorkflowScope, signal: AbortSignal, sync: boolean) {
+    const { root } = scope
+    const { settings, binding } = await this.binding(host, scope, signal, sync)
     const snapshot = await this.boundSnapshot(host, scope, settings, binding)
     // Keep guidance outside session pins and last-good snapshots. Turning it off must
     // revoke even a cached candidate, without replacing an in-flight workflow.
@@ -151,7 +216,7 @@ export class WorkflowManager {
 
   private async boundSnapshot(host: WorkflowHost, scope: WorkflowScope, settings: WorkflowSettings, binding: Binding) {
     const { workspaceId, root, sessionId } = scope
-    const key = JSON.stringify([workspaceId, root, binding, selection(settings, binding)])
+    const key = snapshotKey(workspaceId, root, binding, settings)
     const pin = sessionId && this.pinned.get(sessionId)
     if (pin && scope.running && pin.key === key) return pin.snapshot
     const next = await this.resolve(host, settings, binding, root, true)
@@ -175,7 +240,7 @@ export class WorkflowManager {
   }
 
   provider(getHost: (signal?: AbortSignal) => Promise<WorkflowHost | undefined>): SkillProvider {
-    const lookup = async ({ scope, signal }: SkillViewOptions) => {
+    const lookup = async ({ scope, signal }: SkillViewOptions, sync = false) => {
       if (!scope) return
       signal?.throwIfAborted()
       const generation = this.generation
@@ -183,7 +248,7 @@ export class WorkflowManager {
         const host = await getHost(signal)
         const who = await host?.scope(scope, signal)
         if (!host || !who) return
-        const value = await this.current(host, who)
+        const value = await this.current(host, who, signal ?? new AbortController().signal, sync)
         signal?.throwIfAborted()
         const current = await host.scope(scope, signal)
         if (current?.sessionId === who.sessionId && current?.workspaceId === who.workspaceId && host === await getHost(signal) && generation === this.generation) return value
@@ -192,7 +257,8 @@ export class WorkflowManager {
     }
     return {
       name: PROVIDER_NAME,
-      list: async options => (await lookup(options))?.candidates ?? [],
+      list: async options => this.nativeProbe.getStore() ? { candidates: [], complete: false }
+        : (await lookup(options, true))?.candidates ?? [],
       get: async (candidate, options): Promise<SkillDefinition | undefined> => {
         const snapshot = await lookup(options)
         const row = snapshot?.candidates.find(item => item.name === candidate.name)
@@ -221,7 +287,18 @@ export class WorkflowManager {
       this.changed()
       return this.request(host, scope, { workspaceId, action: 'read' }, signal)
     }
-    let stored = await host.read(workspaceId)
+    if (action === 'inspect' || action === 'subscribe') {
+      const response = await subscriptionRequest(host, scope, request, signal, this.cache)
+      if (action === 'inspect' || response.errors.length) return response
+      this.generation++
+      this.changed()
+      return this.request(host, scope, { workspaceId, action: 'read' }, signal)
+    }
+    const state = action === 'read' || action === 'refresh'
+      ? await syncSubscriptions(host, workspaceId, root, signal, this.cache)
+      : { stored: await host.read(workspaceId), warnings: [] as string[] }
+    let stored = state.stored
+    const warnings = [...state.warnings]
     if (action === 'discover') {
       // Do not resolve the active workflow, observe sources, or write a session pin.
       if (!isAbsolute(request.source!.path)) throw new Error('Expected an absolute release directory')
@@ -242,8 +319,18 @@ export class WorkflowManager {
       }
     }
     const global = request.scope === 'global' && (action === 'preview' || action === 'save')
-    const effective = global ? settings.library.fallback : settings.binding ?? settings.library.fallback
-    const editable = selection(settings, effective).filter(source => source !== 'matt' &&
+    if (action === 'save') await checkSubscriptionSave(stored, settings, signal)
+    if (action === 'switch') {
+      if (request.revision !== undefined && request.revision !== stored.revision) throw new Error('Reload workflow settings before switching')
+      if (!sessionId || scope.running) throw new Error('Switch requires an idle session')
+    }
+    const session = sessionId ? await host.session(sessionId, workspaceId) : undefined
+    const baseline = global ? settings.library.fallback : settings.binding ?? settings.library.fallback
+    const target = action === 'preview' || (action === 'save' && request.scope !== 'library')
+      ? stableBinding(settings.library, baseline)
+      : await this.automatic(host, scope, settings, baseline, session, signal, warnings, action === 'save')
+    const effective = action === 'switch' ? switchBinding(settings.library, target, session, request) : target
+    const editable = selection(settings, effective).filter(source => source !== 'matt' && !source.git &&
       (source.id === 'local' || settings.library.sources.some(item => item.id === source.id)))
     const owner = sessionId && editOwner(workspaceId, sessionId)
     let preview: Info | undefined
@@ -268,7 +355,7 @@ export class WorkflowManager {
     }
     let nativeAuthoring = false
     if (this.nativeNames && scope.agent && !request.source) {
-      const names = await this.nativeNames(scope, signal)
+      const names = await this.native(scope, signal)!
       nativeAuthoring = names.has(AUTHORING)
       for (const skill of skills) {
         if (!names.has(skill.name)) continue
@@ -294,24 +381,19 @@ export class WorkflowManager {
       stored = await host.save(workspaceId, settings, request.revision!)
       this.cache.resetObservers()
     }
-    if (action === 'switch') {
-      if (request.revision !== undefined && request.revision !== stored.revision) throw new Error('Reload workflow settings before switching')
-      if (!sessionId || scope.running) throw new Error('Switch requires an idle session')
+    if (action === 'switch' && sessionId) {
       if (errors.length) throw new Error(errors.join('; '))
-      await host.bind(sessionId, effective, workspaceId)
+      await host.bind(sessionId, effective, workspaceId, { session, revision: stored.revision })
       this.pinned.delete(sessionId)
     }
     if (action === 'switch' || action === 'save') {
       this.generation++
       this.changed()
-    }
-    if (action === 'save') {
       return this.request(host, scope, { workspaceId, action: 'read' }, signal)
     }
-    const session = sessionId && await host.session(sessionId, workspaceId)
     let lastGood: Info[] | undefined
     if (errors.length && !preview && action !== 'preview') {
-      const key = JSON.stringify([workspaceId, root, effective, selection(settings, effective)])
+      const key = snapshotKey(workspaceId, root, effective, settings)
       const last = this.previous.get(key)
       if (failedLoad && last) lastGood = last.sources
       if (last) errors.push(`Last valid snapshot: ${last.sources.map(row => row.revision).join(', ')}`)
@@ -326,12 +408,12 @@ export class WorkflowManager {
     // Discovery can still be serving an earlier session binding. Inspect only its
     // already verified snapshot; never open an old source to populate a warning.
     if (session && sessionId && action !== 'preview') {
-      const key = JSON.stringify([workspaceId, root, session, selection(stored, session)])
+      const key = snapshotKey(workspaceId, root, session, stored)
       const pin = this.pinned.get(sessionId)
       const active = scope.running && pin?.key === key ? pin.snapshot : this.previous.get(key)
       for (const id of authoringConflicts(active?.sources ?? [], session)) collisions.add(id)
     }
-    return { ...stored, authoringConflicts: [...collisions],
+    return { ...stored, ...(warnings.length ? { warnings } : {}), authoringConflicts: [...collisions],
       publications, library: settings.library, binding: settings.binding, effective, sources, skills, errors, conflicts, refreshedAt: Date.now(),
       ...await host.impact(), ...(lastGood ? { lastGood } : {}),
       ...(sessionId ? { canSwitch: !scope.running } : {}),

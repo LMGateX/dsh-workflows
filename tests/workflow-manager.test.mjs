@@ -242,6 +242,7 @@ test('bundled Superpowers loads independently or alongside Matt, without exposin
   assert.ok(files.includes('SKILL.md'))
   assert.ok(!files.some(file => file.endsWith('.zh-CN.md')))
   assert.equal((await host.read('a')).library.fallback.primary, 'matt')
+  await request(a, 'switch', { mode: 'pin' })
   await select(a, bind('matt'))
   assert.equal((await ctx.skills.list({scope:a})).length, 15)
   await request(a,'switch')
@@ -252,6 +253,7 @@ test('registry isolates same-name bodies at identical cwd and preserves an old s
   const {select, request, a, b, get, ctx, scopes} = await fixture(t)
   await select(a,bind('a')); await select(b,bind('b'))
   assert.deepEqual(await Promise.all([get(a),get(b),get({...a})]), ['Plan a','Plan b',undefined])
+  await request(a, 'switch', { mode: 'pin' })
   await select(a,bind(null))
   assert.equal(await get(a),'Plan a')
   await request(a,'switch')
@@ -372,6 +374,7 @@ test('scoped saves reject sibling changes; global preview bypasses overrides wit
   await host.save('off', { library, binding: bind(null) }, 1)
   assert.equal(await get(a), 'Plan a')
   assert.equal(await get(b), undefined)
+  await request(b, 'switch', { mode: 'pin' })
   const settings = { library: { ...library, fallback: bind('c') }, binding: bind('a') }
   for (const scope of ['library', 'workspace']) {
     await assert.rejects(request(a,'save',{scope,settings,revision:2}), /outside the selected workflow scope/)

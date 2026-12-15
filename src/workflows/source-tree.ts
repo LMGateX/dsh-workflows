@@ -100,7 +100,7 @@ export async function diskTree(base: string, subdir: string, signal?: AbortSigna
 }
 
 const execute = promisify(execFile)
-function gitReader(cwd: string, signal?: AbortSignal) {
+export function gitReader(cwd: string, signal?: AbortSignal) {
   // No inherited repository override, lazy object download or checkout filters.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
   Object.assign(env, { GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0' })
@@ -126,6 +126,11 @@ export async function gitTree(base: string, branch: string, subdir: string, sign
   const prefix = (await git(['rev-parse', '--show-prefix'])).toString().replace(/\n$/, '')
   const object = posix.join(prefix, subdir)
   const tree = object === '.' ? commit : `${commit}:${object}`
+  return objectTree(base, commit, tree, signal, false)
+}
+
+export async function objectTree(base: string, commit: string, tree: string, signal?: AbortSignal, release = true): Promise<Tree> {
+  const git = gitReader(base, signal)
   // ls-tree never applies export-ignore/export-subst or materializes symlinks.
   const raw = await git(['ls-tree', '--full-tree', '-rtz', tree])
   const entries = new Map<string, { mode: string; oid: string }>()
@@ -135,6 +140,11 @@ export async function gitTree(base: string, branch: string, subdir: string, sign
     const [header, path] = record.split(/\t(.*)/s)
     const [mode, , oid] = header!.split(' ')
     if (!path || !mode || !oid || entries.has(path)) throw new Error('Unexpected Git tree entry')
+    // A release is a complete package. Reject links and submodules even at
+    // its root, where ordinary Skill discovery would silently skip them.
+    if (release && (!['040000', '100644', '100755'].includes(mode) || relativeDir(path, 'release entry') !== path)) {
+      throw new Error(`${path}: expected a regular release entry`)
+    }
     entries.set(path, { mode, oid })
     const parent = posix.dirname(path)
     if (!children.has(parent)) children.set(parent, [])

@@ -85,7 +85,7 @@ test('legacy off, CAS persistence, live workspace isolation and cached candidate
   assert.deepEqual(await ctx.skills.list({ scope: a, cwd: root }), [])
   assert.equal(await get(a), undefined)
   assert.equal(await provider.get(candidate, { scope: a }), undefined)
-  assert.deepEqual(await host.session('A', 'A'), off)
+  assert.deepEqual(await host.session('A', 'A'), { ...off, sessionMode: 'follow' })
   assert.equal(guards.size, 0)
   assert.deepEqual(await readdir(root), [])
 })

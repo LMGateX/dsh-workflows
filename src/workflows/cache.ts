@@ -143,6 +143,9 @@ export class SourceCache {
   }
 
   private async observe(row: Entry, force: boolean, host?: WorkflowHost, defer = false) {
+    // Re-discovery belongs to the subscription, not the immutable snapshot.
+    // Even an explicit refresh must work after branch deletion or local GC.
+    if (row.source.git && row.value) return row.value
     const protectedSource = row.guard?.held || row.guard?.manual
     try {
       const stamp = await this.stamp(row).catch(error => { delete row.stamp; throw error })
@@ -227,6 +230,9 @@ export class SourceCache {
 
   async operate(source: Source, root: string, host: WorkflowHost, revision: number, operation: Operation,
     owner?: string, editId?: string, takeoverToken?: string) {
+    if (source.git && operation !== 'status' && operation !== 'preview') {
+      throw new Error('Git workflow releases are immutable; publish a new version instead')
+    }
     const row = this.entry(source, root)
     return this.run(row, async () => {
       await this.init(row, host)

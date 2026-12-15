@@ -1,5 +1,10 @@
 export declare const SUPERPOWERS_ID = "@dsh/superpowers";
 export interface Source {
+    git?: {
+        branch: string;
+        commit: string;
+        tree: string;
+    };
     versioned?: true;
     id: string;
     name: string;
@@ -27,6 +32,8 @@ export interface Loaded extends Info {
     skills: LoadedSkill[];
 }
 export interface Binding {
+    follow?: string[];
+    sessionMode?: 'follow' | 'pin';
     primary: string | null;
     local?: Source;
     extras: string[];
@@ -56,7 +63,18 @@ export interface Publication {
     baseRevision?: string;
     takeoverToken?: string;
 }
+export interface Inspection {
+    path: string;
+    name: string;
+    branch?: string;
+    head?: string;
+    releases: Source[];
+    warnings: string[];
+}
 export interface WorkflowRequest {
+    inspection?: Inspection;
+    mode?: 'follow' | 'pin';
+    versionId?: string;
     enabled?: boolean;
     operation?: Operation;
     sourceId?: string;
@@ -66,12 +84,14 @@ export interface WorkflowRequest {
     scope?: 'library' | 'global' | 'workspace';
     workspaceId: string;
     sessionId?: string;
-    action: 'discover' | 'authoring' | 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication';
+    action: 'inspect' | 'subscribe' | 'discover' | 'authoring' | 'read' | 'preview' | 'save' | 'refresh' | 'switch' | 'publication';
     source?: Source;
     settings?: WorkflowSettings;
     revision?: number;
 }
 export interface WorkflowView extends Stored {
+    inspection?: Inspection;
+    warnings?: string[];
     releases?: string[];
     authoringConflicts?: string[];
     publications?: Record<string, Publication>;

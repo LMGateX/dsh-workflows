@@ -96,6 +96,7 @@ test('discover and register releases without adoption; upgrade and roll back onl
   await request(root, 'refresh')
   assert.equal(await body(session('after-registration')), 'Original plan')
 
+  await request(root, 'switch', { mode: 'pin', revision: (await host.read('W')).revision })
   await select(root, next.id)
   const fresh = session('after-upgrade')
   assert.equal(await body(fresh), 'Updated plan')
@@ -109,6 +110,7 @@ test('discover and register releases without adoption; upgrade and roll back onl
   await request(root, 'switch')
   assert.equal(await body(root), 'Updated plan')
 
+  await request(fresh, 'switch', { mode: 'pin', revision: (await host.read('W')).revision })
   await select(root, old.id)
   assert.equal(await body(session('after-rollback')), 'Original plan')
   assert.equal(await body(root), 'Updated plan')

@@ -38,7 +38,10 @@ export interface WorkflowHost {
     usage(): Promise<Record<string, string[]>>;
     impact(): Promise<Pick<WorkflowView, 'usage' | 'inheritingWorkspaceIds'>>;
     session(sessionId: string, workspaceId: string): Promise<Binding | undefined>;
-    bind(sessionId: string, binding: Binding, workspaceId: string): Promise<void>;
+    bind(sessionId: string, binding: Binding, workspaceId: string, expected?: {
+        session: Binding | undefined;
+        revision: number;
+    }): Promise<void>;
 }
 export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>;
 interface WorkflowDocument {

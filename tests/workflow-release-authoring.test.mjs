@@ -29,13 +29,14 @@ test('both presets preserve the project agreement and require confirmation befor
   const chinese = await text('SKILL.zh-CN.md')
   assert.match(english, /across sessions.*ask the user.*persistent project documentation/)
   assert.match(chinese, /跨会话.*请用户.*持久记录/)
-  assert.match(english, /In-place.*Versioned/s)
-  assert.match(chinese, /原地更新.*版本化发版/s)
+  assert.match(english, /Versioned .*default recommendation.*Workflow-Release.*In-place/s)
+  assert.match(chinese, /版本化发版.*默认推荐.*Workflow-Release.*原地更新/s)
   assert.ok(chinese.includes(`](${reference}.zh-CN.md)`))
 
   const en = await text(`${reference}.md`)
   const zh = await text(`${reference}.zh-CN.md`)
-  assert.deepEqual(zh.match(/`[^`]+`/g), en.match(/`[^`]+`/g))
+  const tokens = body => body.match(/```[\s\S]*?```|`[^`\n]+`/g)
+  assert.deepEqual(tokens(zh), tokens(en))
   for (const body of [en, zh]) {
     for (const token of ['`v1.2.0-rc.1`', '`v1.2.0`', '`+build`']) assert.ok(body.includes(token), token)
     assert.match(body, /explicit user confirmation.*before creating|制包前.*用户明确确认/)
@@ -43,5 +44,19 @@ test('both presets preserve the project agreement and require confirmation befor
     assert.match(body, /Never overwrite.*existing target|不得覆盖.*已有目标/)
     assert.match(body, /`finish`.*Git.*(?:separate authorization|分别授权)/)
     assert.match(body, /manually switched while idle|空闲时才能手动切换/)
+  }
+})
+
+test('Git publication uses a single scoped tree addition, not a product release title', async () => {
+  for (const lang of ['', '.zh-CN']) {
+    const body = await text(`${reference}${lang}.md`)
+    const example = body.match(/^```text\n([^`]+)\n```$/m)?.[1]
+    assert.equal(example, 'release(workflow): list-lab v1.2.0\n\nWorkflow-Release: list-lab/releases/v1.2.0')
+    assert.match(body, /Creative work.*any number of commits|创作.*不限次数/)
+    assert.match(body, /one commit introduce one complete new version|一个提交中首次引入一个完整的新版本/)
+    assert.match(body, /exactly one `Workflow-Release`|恰好有一条 `Workflow-Release`/)
+    assert.match(body, /committed tree.*trailer.*squash|已提交的文件树和尾注.*squash/)
+    assert.match(body, /historical versions.*baseline|历史版本作为基线/)
+    assert.match(body, /latest stable release.*pin|最新稳定版或固定/)
   }
 })
