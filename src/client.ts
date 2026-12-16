@@ -1855,7 +1855,7 @@ function TeamMembers({ team }: { readonly team: NonNullable<Extract<ClientSessio
             + (row.ownerId === null ? '' : ' · ' + (team.members?.find(member => member.ownerId === row.ownerId)?.name ?? row.ownerId)),
           report === undefined ? null : h('p', null, '负责人报告：' + (report.state === 'waiting'
             ? '等待 ' + report.condition + '；通知人 ' + report.notifier + '；恢复 ' + report.resume
-            : report.state === 'candidate' ? '待集成 · ' + report.evidence : report.summary)))
+            : report.state === 'candidate' ? '候选报告 · ' + report.evidence : report.summary)))
       })), delivery.omitted ? diagnostic('另有 ' + delivery.omitted + ' 张票。') : null),
     diagnostic(teamMemberCountText(team) + ' · 按进行中任务的非 Lead 负责人去重，不是在线人数或配额。'),
     team.members === undefined ? diagnostic('成员详情未知。') :
@@ -2489,7 +2489,7 @@ const TOOL_LABELS = {
   history: ['历史记录', '查询或按权限清理协作历史。'],
   controls: ['协作配置', '按已有权限读取或保存协作设置。'],
   audit: ['监督记录', '读取监督结果，需另外开启交付监督。'],
-  team: ['团队协作', '查询整票分工、关联任务或报告进展。需启用原生 Team，仍受角色权限限制。'],
+  team: ['团队协作', '查询关联任务、建立关联或报告进展。需启用原生 Team，仍受角色权限限制。'],
 } satisfies Record<ToolName, [string, string]>
 const TOOL_GROUPS = [
   { title: '记录与查阅', names: ['record', 'history', 'resource'] },

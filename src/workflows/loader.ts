@@ -121,7 +121,14 @@ function skill(file: FileData): LoadedSkill {
   const name = header ? field(header.name, `${path}.name`) : posix.basename(resourcePath)
   if (name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new Error(`${path}: invalid Skill name ${name}`)
   const description = header ? field(header.description, `${path}.description`) : content.trim().split('\n')[0]!.trim().slice(0, 256)
-  return { name, description, resourcePath, content }
+  const metadata = header?.metadata
+  const key = 'dsh-workflows-role-context'
+  if (!metadata || typeof metadata !== 'object' || !Object.hasOwn(metadata, key)) {
+    return { name, description, resourcePath, content }
+  }
+  const roleContext = field((metadata as Record<string, unknown>)[key], `${path}.metadata.${key}`)
+  if (roleContext.length > 512 || roleContext.includes('\0')) throw new Error(`${path}.metadata.${key}: expected at most 512 characters, no NUL`)
+  return { name, description, resourcePath, content, roleContext }
 }
 
 interface SkillChecks {

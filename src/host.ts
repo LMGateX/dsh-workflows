@@ -1,5 +1,9 @@
 import { createWorkflowHost, parsePublication, parseWorkflowDocument, type WorkflowHandler, type WorkflowHost, type WorkflowScope } from './workflows/host.js'
 import { parseWorkflowRequest } from './workflows/contract.js'
+import { withWorkflowIdentity } from './workflows/identity.js'
+import type { WorkflowManager } from './workflows/manager.js'
+import { mountRoles } from './workflows/role.js'
+import { hasDisabledSkills, parseRoleDocument, restoresSkills, RoleStore } from './workflows/role-storage.js'
 import { EditNotices, observeCommits } from './workflows/edit-notices.js'
 import { eligibleSources, resolveProtection } from './workflows/protection.js'
 import { prepareEdits } from './workflows/prepare.js'
@@ -1579,6 +1583,7 @@ export interface HostPorts {
 }
 export interface HostOptions {
   readonly onWorkflows?: WorkflowHandler
+  readonly workflowManager?: WorkflowManager
   createRuntime(ports: HostPorts): Promise<RuntimeFacade>
   /** Opt in to the binding-first delegate creation tool; omitted means disabled. */
   readonly delegate?: boolean
@@ -2222,6 +2227,17 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         // All mounted policy writers share this commit acknowledgment (including direct
         // Runtime saves). Association writes keep the same policy revision and do not revoke.
         const policy = parsePolicySnapshot(next.policy)
+        // OFF is durable before sidecar cleanup. If that cleanup was interrupted,
+        // no subsequent ON may reopen the old reference, even after a restart.
+        if (options.workflowManager && policy.revision > 0) {
+          const raw = await storedControls.read()
+          const previous = raw === undefined ? undefined : memoized(raw, parseControlsDocument)
+          if ((previous?.revision ?? 0) !== expectedRevision) return false
+          if (previous && previous.policy.revision !== policy.revision && restoresSkills(previous.policy, policy)) {
+            try { await revokeSelections(previous.policy) }
+            catch { throw new ControlsError('storage-uncertain', 'Skills remain disabled: previous personal selection cleanup is unconfirmed.') }
+          }
+        }
         let wrote: boolean
         try { wrote = await storedControls.compareAndSwap(expectedRevision, next) }
         catch (error) {
@@ -2261,6 +2277,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         return pendingOpen = generation
       }
     }
+    const roleStore = retryableDomain('role_context', parseRoleDocument, table => new RoleStore(table))
+    const revokeSelections = async (policy: PolicySnapshot) => (await roleStore()).revoke(
+      workspace => !resolvePolicy(policy, workspace, true).skillsEnabled)
     let proveInstruments: ((key: string) => number | null | undefined) | undefined
     let proveWindows: typeof proveInstruments
     let proveResources: (() => number | null | undefined) | undefined
@@ -2588,6 +2607,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const collaborationTools = new AgentToolRegistry()
     const toolNames = new Set<string>()
     const toolOwner = new WeakMap<Agent, string>()
+    const skillScopes = new WeakMap<Agent, string>()
     type ToolSurface = { readonly workspace?: string; readonly key: string; readonly names: readonly string[]; readonly standard: boolean }
     const noTools: ToolSurface = { key: 'off', names: [], standard: false }
     const surfaces = new WeakMap<Agent, ToolSurface>()
@@ -2632,6 +2652,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const cut = read === undefined ? await readSessionPolicyCut(agent.id, signal) : await read(agent, signal)
       if (toolPolicyEpoch !== epoch || refreshTokens.get(agent) !== token || liveScope(agent) === undefined || signal?.aborted) return false
       if (cut === undefined) toolOwner.delete(agent); else toolOwner.set(agent, cut.ownerSessionId)
+      if (cut?.policy.skillsEnabled) skillScopes.set(agent, cut.policy.controlWorkspaceId)
+      else skillScopes.delete(agent)
       const surface = surfaceFor(agent, cut?.policy)
       applyToolVisibility(agent, surface)
       return surface !== noTools && cut !== undefined && mayUseInstruments(agent, cut.ownerSessionId)
@@ -2639,7 +2661,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     withdrawToolPolicy = () => {
       toolPolicyEpoch += 1
       toolPolicyRevision = undefined
-      for (const agent of ctx.agents.list()) applyToolVisibility(agent, noTools)
+      for (const agent of ctx.agents.list()) { skillScopes.delete(agent); applyToolVisibility(agent, noTools) }
     }
     publishToolPolicy = async policy => {
       if (closing || (toolPolicyRevision !== undefined && policy.revision <= toolPolicyRevision)) return
@@ -2650,10 +2672,16 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       // asynchronous workspace reads below can yield. Different workspaces keep
       // their independent permission; an unverified binding never grants one.
       for (const agent of agents) {
+        const workspace = skillScopes.get(agent)
+        if (workspace && !resolvePolicy(policy, workspace, true).skillsEnabled) skillScopes.delete(agent)
         const current = surfaces.get(agent)
         if (!current?.workspace || current.key !== surfaceFor(agent, resolvePolicy(policy, current.workspace, true)).key) {
           applyToolVisibility(agent, noTools)
         }
+      }
+      if (options.workflowManager && hasDisabledSkills(policy)) {
+        try { await revokeSelections(policy) }
+        catch { ctx.logger('workflows-role').warn('Could not confirm revocation of persisted Skill selections.') }
       }
       await Promise.all(agents.map(agent => refreshToolVisibility(agent)))
     }
@@ -3249,14 +3277,14 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const saved = await active.savePolicy(caller, intent, expected, exec.signal)
       onPolicyChanged(); return saved
     })
-    tool('workflows_record', "Read the session instrument; write authored task references, lightweight task progress markers, or genuine user decisions. Full business records stay in the agreed tracker/document, not duplicate tickets. local-current certifies only local state; references are unverified author reports, with no source fetch. Require capabilities.taskReferences=true (absent means unsupported); prefer references for T/assignment/decision links, never fake tickets. Legacy tickets remain readable. New decisions: genuine unresolved user questions only, pending=true and addressee.kind=user; implementation/research/completion belong in existing spec/ADR/task records, not self-question/answer entries. Record a real reply and source on the same decisionId; authenticated author stays agent. Partial/skipped/cancelled/silent replies are not approval; pending=false requires explicit real resolution. Preserve existing awaitingImplementation=true on answers; never default new await=true. Await counts are raw compatibility markers, not unfinished-task totals: review task evidence, append notes to context, preserve answer/task/source pointers; handoff is not completion, never auto-clear flags. Legacy agent/unspecified/missing-addressee updates remain legal; OFF allows old-record closeout, no new records. Recommendation support requires capabilities.decisionRecommendationAdoption=true and current active owner authorization. First put a genuine pending user question with recommendation exactly equal to a unique options.key. Candidate is not adopted: explicitly adopt on the SAME decisionId using exact returned candidate fields and current businessRevision (not decisionRevision) as expectedRevision. Only successful adopted receipt records selection; do not reconfirm the same authorized path. Path selection grants no operation permissions or external inputs: a maintainer-provided read-only runtime still requires qualified input, not installation/download/SDK changes. Higher-priority personal-confirmation requirements prevail. If support is missing, unknown or not eligible, use the ordinary user-question flow. On conflict, expiry, withdrawal or an earlier human answer, reread current state; never blindly replay authorization. Prior authorization is not a fresh user reply or completion proof; preserve result, references, await flags and task constraints. Never self-enable or renew the owner policy.", async (raw, caller, exec, who) => {
+    tool('workflows_record', "Read the session instrument; write authored task references, lightweight task progress markers, or genuine user decisions. Full business records stay in the agreed tracker/document, not duplicate tickets. local-current certifies only local state; references are unverified author reports, with no source fetch. Require capabilities.taskReferences=true (absent means unsupported); prefer references for T/assignment/decision links, never fake tickets. Legacy tickets remain readable. New decisions: genuine unresolved user questions only, pending=true and addressee.kind=user; authored work updates are not user decisions. Record a real reply and source on the same decisionId; authenticated author stays agent. Partial/skipped/cancelled/silent replies are not approval; pending=false requires explicit real resolution. Preserve existing awaitingImplementation=true on answers; never default new await=true. Await counts are raw compatibility markers, not unfinished-task totals; preserve answer/task/source pointers; handoff is not completion, never auto-clear flags. Legacy agent/unspecified/missing-addressee updates remain legal; OFF allows old-record closeout, no new records. Recommendation support requires capabilities.decisionRecommendationAdoption=true and current active owner authorization. First put a genuine pending user question with recommendation exactly equal to a unique options.key. Candidate is not adopted: explicitly adopt on the SAME decisionId using exact returned candidate fields and current businessRevision (not decisionRevision) as expectedRevision. Only successful adopted receipt records selection; do not reconfirm the same authorized path. Path selection grants no operation permissions or external inputs. Higher-priority personal-confirmation requirements prevail. If support is missing, unknown or not eligible, use the ordinary user-question flow. On conflict, expiry, withdrawal or an earlier human answer, reread current state; never blindly replay authorization. Prior authorization is not a fresh user reply or completion proof; preserve result, references, await flags and task constraints. Never self-enable or renew the owner policy.", async (raw, caller, exec, who) => {
       await ports.authorizeCaller(caller, caller.sessionId!)
       const action = recordAction(raw)
       if (action === 'read') return model.current(caller, raw.query, exec.signal, who)
       if (action === 'detail') return model.detail(caller, raw, exec.signal)
       return active.applyInstrument(caller, caller.sessionId!, recordCommand(raw), exec.signal)
     })
-    tool('workflows_window', "Explicitly reserve/release/reacquire local taskReferences or legacy ticket handles in one workflow, not duplicate business lifecycles (empty workflow axes allowed). Reserve/reacquire fail closed on unreadable handles. Release explicitly when leaving the advancement set under task agreements; it is not source completion and needs no source/local-ticket read. OFF permits authorized existing release only. Never auto-release on child end, source closure or hiding; legacy terminal pending-release is an authored hint.", async (raw, caller, exec) => {
+    tool('workflows_window', "Explicitly reserve/release/reacquire local taskReferences or legacy ticket handles in one workflow, not duplicate business lifecycles (empty workflow axes allowed). Reserve/reacquire fail closed on unreadable handles. Explicit release ends occupancy, not the source task; it needs no source/local-ticket read. OFF permits authorized existing release only. Never auto-release on child end, source closure or hiding; legacy terminal pending-release is an authored hint.", async (raw, caller, exec) => {
       await ports.authorizeCaller(caller, caller.sessionId!); return active.applyTicketWindow(caller, caller.sessionId!, toolInput(() => parseTicketWindowCommand(raw), 'request must contain action (reserve, release, or reacquire), operationId, workflowId and localTicketId. For release/reacquire, also supply the returned positive integer generation; omit it for reserve.'), exec.signal)
     })
     if (active.historyAction) tool('workflows_history', "Read retained instrument history separately from current context. Paging summaries are not full detail. Explicit source cleanup preserving current state differs from derived-copy cleanup; neither deletes Git worktrees or native conversation history.", async (raw, caller, exec) => {
@@ -3288,7 +3316,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (parsed.action !== 'read') throw new ControlsError('feature-disabled', 'this tool only reads recorded resources; pass {action:"read", resourceId}. Creating, borrowing and retiring trees is Git work you do with the host tools.')
       return active.resourceAction(caller, caller.sessionId!, parsed, exec.signal)
     })
-    if (options.delegate === true && active.delegate) tool('workflows_delegate', 'Opt-in creation of a continuable spawn/fork child with durable intent, idempotency and a pre-creation scope check. Ordinary lanes should use native subagent/subagent_fork and workflows_assign (if enabled) instead. On DSH 0.2.3 the explicit worktree argument is unsupported: the header records the original project, not the effective checkout. Use native enter_worktree (when available), subagent/subagent_fork and workflows_assign (if enabled); no strong binding is inferred. Native acceptance of the creation is not a completed binding or assignment; report those effects separately. Omitting worktree records only the inherited intent, not a claim that the lane owns a dedicated tree. Retrying the same operationId never creates a second child; use a new operationId when you want another one. When workflowId is given, ticketIds must name at least one ticket already recorded in this instrument; omit workflowId entirely for a ticketless research lane. If creation was accepted or its metadata is uncertain, use that existing child and verify the binding; never create it again. If assignment was not granted, grant it explicitly to the same child with workflows_assign if available. If recording is reported unknown or failed, read the binding with workflows_worktree if available before retrying.', async (raw, caller, exec) => {
+    if (options.delegate === true && active.delegate) tool('workflows_delegate', 'Opt-in creation of a continuable spawn/fork child with durable intent, idempotency and a pre-creation scope check. Separate capabilities: native subagent/subagent_fork and workflows_assign (if enabled). With nativeInitialChildCwd unsupported the explicit worktree argument is unsupported: the header records the original project, not the effective checkout. Native enter_worktree (when available) does not imply a strong binding. Native acceptance of the creation is not a completed binding or assignment; report those effects separately. Omitting worktree records only the inherited intent, not a claim that the lane owns a dedicated tree. Retrying the same operationId never creates a second child; use a new operationId when you want another one. When workflowId is given, ticketIds must name at least one ticket already recorded in this instrument; omit workflowId entirely for a ticketless research lane. If creation was accepted or its metadata is uncertain, use that existing child and verify the binding; never create it again. A missing assignment is separate: only if authorized, grant it explicitly to the same child with workflows_assign if available. If recording is reported unknown or failed, read the binding with workflows_worktree if available before retrying.', async (raw, caller, exec) => {
       toolRecord(raw, 'delegation request', ['description', 'prompt', 'provider', 'worktree', 'operationId', 'workflowId', 'ticketIds'])
       await ports.authorizeCaller(caller, caller.sessionId!); return active.delegate!(caller, parseHostJson(raw), exec)
     })
@@ -3511,9 +3539,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (!closing && String(request.purpose) === 'compaction' && request.sessionId !== undefined && !Object.isFrozen(request)) {
         const agent = liveScope(ctx.agents.get(SessionId(request.sessionId)))
         const cut = agent === undefined ? undefined : await readSessionPolicyCut(agent.id, request.signal)
-        if (agent !== undefined && !closing && (!cut || !surfaceFor(agent, cut.policy).standard || !mayUseInstruments(agent, cut.ownerSessionId))) {
+        if (agent !== undefined && !closing) {
           request.signal?.throwIfAborted()
-          const projection = projectSilentCompactionInput(request)
+          const full = !!cut && surfaceFor(agent, cut.policy).standard && mayUseInstruments(agent, cut.ownerSessionId)
+          const projection = projectSilentCompactionInput(request, full)
           if (projection !== null) Object.assign(request, projection)
         }
       }
@@ -3593,23 +3622,16 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       teamRoleProofs.set(agent, { signal, cut, needsRegistration, ...(member === undefined ? {} : { member }) })
     }
     const replayModes = new WeakMap<Session, string>()
-    const helperRule = 'Before ending your subtask, use send_message to return results, evidence and gaps to your direct delegator. A board update does not notify them. Do not close the whole ticket.'
-    const directMemberRule = [
-      'Team direct member: if explicitly entrusted with a whole ticket, verify ownership. Claim it at the current revision if ready and unowned; if already yours, start now. Check worktree, baseline and write scope. Flag conflicting limits to the Lead; never exceed them.',
-      'As verified owner, within budget, use subagent now for the first independent implementation, test or review. Give helpers disjoint scopes and require send_message back to you. Continue other work. If unable to delegate, state why and do permitted work yourself.',
-      'On each result, integrate, review, fix, retest and delegate remaining checks without waiting for the Lead. Ask peers directly for inputs. Escalate only authority or budget gaps, unresolved conflicts, user choices or whole-ticket blockers. Wait only when nothing independent remains; name trigger, notifier and next action.',
-      'Use send_message to lead for the complete candidate with baseline, commits, evidence per requirement and risks. Keep ownership for rework until Lead acceptance.',
-      'If assigned only a helper task instead: ' + helperRule,
-    ].join(' ')
+    const teamMemberFacts = 'The parent link does not establish task ownership or grant instrument access. A board update does not notify or wake members. Native message delivery and execution are distinct.'
     const teamRoleText = (agent: Agent, signal?: AbortSignal): string => {
       const proof = teamRoleProofs.get(agent)
       if (proof === undefined || proof.signal !== signal || !proof.cut.proofCurrent()
         || teamState(agent.id, proof.cut.ownerSessionId)?.summary.role !== 'member') return ''
       const { header } = agent.session
       if (header.origin !== 'subagent' || header.parentSession === undefined) return ''
-      if (header.parentSession !== proof.cut.ownerSessionId) return 'Team helper: work only on the assigned subtask. ' + helperRule
+      if (header.parentSession !== proof.cut.ownerSessionId) return 'Team nested member: your direct parent is not the Lead. ' + teamMemberFacts
       const member = proof.member?.current() === true ? '\n' + proof.member.text : ''
-      return directMemberRule + member
+      return 'Team direct member: your direct parent is the Lead. ' + teamMemberFacts + member
     }
     // SessionStore forbids reentrant append. In the pinned AgentLoop this microtask
     // runs after publication but before the awaited prepareRequest continuation,
@@ -3889,6 +3911,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       editNotices.forget(agent)
       nativeCounter.disposed(agent)
       teamBoards.delete(agent.session)
+      skillScopes.delete(agent)
       toolOwner.delete(agent)
       applyToolVisibility(agent, noTools)
       for (const [key, attempt] of noticeAttempts) if (attempt.actualAgent === agent) noticeAttempts.delete(key)
@@ -3908,6 +3931,41 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       // registry loss). The runtime records it from durable owner facts or reports an explicit gap.
       observe({ kind: 'subagent-end', sessionId: info.id, runId: info.runId, provider: info.provider, local: info.local, stopReason: info.stopReason, ...(agent ? { actualAgent: agent } : {}) })
     }))
+    const manager = options.workflowManager
+    if (manager) {
+      const roles = mountRoles(ctx, { manager, store: roleStore, track, lifetime: lifetime.signal,
+        workspace(scope) {
+          const agent = liveScope(scope)
+          const workspace = agent && skillScopes.get(agent)
+          return workspace && ctx.workspaceRegistry.get(WorkspaceId(workspace)) ? workspace : undefined
+        },
+        async authorize(agent, signal) {
+          const cut = await readPreStepPolicy(agent, signal)
+          if (!cut?.policy.skillsEnabled || !cut.proofCurrent()) return
+          return { workspace: cut.policy.controlWorkspaceId, current: cut.proofCurrent }
+        },
+      }, disposers)
+      disposers.push(ctx.on('agent/pre-step', async ({ agent, signal, turn, step }, next) => {
+        const session = agent.session
+        await manager.begin(workflows, agent, signal)
+        const decision = await next()
+        if (closing || decision.kind === 'reject') return decision
+        const accepted = await withWorkflowIdentity(ctx, manager, workflows, agent, signal, decision)
+        if (accepted.kind === 'reject') return accepted
+        await roles.prepare(agent, signal, accepted.messages)
+        if (session instanceof NativeSession && session === agent.session) {
+          const collaboration = pendingReplay.get(session)
+          pendingReplay.set(session, { turn, step, run() {
+            if (signal.aborted || agent.session !== session || liveScope(agent) !== agent) return
+            if (collaboration?.turn === turn && collaboration.step === step) collaboration.run()
+            roles.reconcile(agent, signal, turn, step)
+          } })
+        }
+        return accepted
+      }, { prepend: true }))
+      disposers.push(ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') manager.idle(agent.id) }))
+      disposers.push(ctx.on('agent/disposed', ({ agent }) => manager.idle(agent.id)))
+    }
     ctx.effect(() => dispose)
     await Promise.all(ctx.agents.list().map(agent => refreshToolVisibility(agent)))
     resolveNotificationObserverReady()

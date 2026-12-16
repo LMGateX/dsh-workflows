@@ -24,6 +24,20 @@
 
 只有持有事务时才逐来源 `preview`，检查失败或等待确认时保持编辑；事务没有时限。达到约定节点且获准本地应用后用 `sourceId` 和 `editId` 调用 `finish`，明确放弃才用两者 `cancel`（暂停发布，不回滚文件）。逐个 `status` 核对完成后为 `active` 且版本符合预览，取消后为 `held`；有差异如实报告。应用不授权 Git 推送或外部发版。
 
+### 可选：为主入口声明短指导（0.13.0）
+
+在明确受托后需要跨轮提醒的入口，可在 `SKILL.md` 头部增加一项：
+
+```yaml
+metadata:
+  dsh-workflows-role-context: >-
+    Check only the assigned material. Return the evidence and gaps to the requester.
+```
+
+只用此键，值为非空字符串，去掉首尾空白后最多 512 个 UTF-16 单元，不含 NUL。错误值、重复键或超限会拒绝问题候选而非截断。普通元数据不改；配对稿不自动叠加。短指导按字面显示，不支持模板或脚本。正文、描述、目录和普通 `skill` 结果不自动附加这段文字。修改它会改变执行内容版本。
+
+工作流规定何时明确[选用或清除](workflow-guide.md#personal-role)。只写一般方法；本次对象、范围或批准留在原委派中。不要把主职责写死在业务工具、协作模式、文件名或成员层级上。
+
 ## 1. 先确定任务边界
 
 | 判断 | 空列表显示修复 | 状态筛选与 CSV 导出 |

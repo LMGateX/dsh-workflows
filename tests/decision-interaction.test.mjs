@@ -11,7 +11,7 @@ const textFrom = messages => {
 }
 const modePolicy = mode => policy(undefined, { pendingDecisions: { enabled: true, interactionMode: mode } })
 
-test('Team v2 preserves native messages, self-claim and original ownership through acceptance',
+test('Team v2 preserves delivery order and native ownership without directing the Lead or changing T',
   { skip: !process.env.DSH_CONTROLS_HOST_ROOT }, async t => {
   const { TeamService } = await loadSDK('@deepseek-ai/dsh-agent-team')
   const f = await mountedFixture(t, { async configureBeforeMount(input) {
@@ -49,10 +49,10 @@ test('Team v2 preserves native messages, self-claim and original ownership throu
   const assembly = await ctx.systemPrompt.assemble(admission)
   await assert.rejects(runtime.teamMemberContext(caller(child.id), signal()), { code: 'unknown-session' })
   await ctx.waterfall('agent/pre-step', { ...admission, turn: 1, step: 1 }, async () => ({ kind: 'enter', messages: [] }))
-  assert.match(JSON.stringify(ctx.systemPrompt.refreshContext(assembly, admission)), /Current verified linked delivery tasks/)
+  assert.match(JSON.stringify(ctx.systemPrompt.refreshContext(assembly, admission)), /Current verified linked Team tasks/)
   const status = await runtime.teamAction(caller(child.id), { action: 'status', taskId: a.id }, signal())
   assert.equal(status.linkId, link.linkId)
-  assert.match((await runtime.teamMemberContext(caller(child.id), signal())).text, /Current verified linked delivery tasks/)
+  assert.match((await runtime.teamMemberContext(caller(child.id), signal())).text, /Current verified linked Team tasks/)
   const question = createUserMessage({ source: { kind: 'subagent-settled', form: 'notice', senderSessionId: child.id, stopReason: 'completed', summary: 'Question' }, content: [{ type: 'text', text: 'A is waiting for an A1/A2 decision.' }] })
   await update(f.agents.get('independent'), c, 'claim')
   // Simulate one ticket-local feedback cycle. No Lead message or board write starts the next action.
@@ -66,30 +66,27 @@ test('Team v2 preserves native messages, self-claim and original ownership throu
   const pendingBefore = await runtime.readInputProgress(operator, root.id, signal())
   a = await update(root, a, 'reassign', { owner: 'replacement' })
   const user = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Use A1.' }] })
-  const relays = []
-  // Simulate Lead following the guidance. The plugin does not send on its own.
-  relays.push([team.getTask(root, a.id).ownerId, user.content[0].text])
-  assert.deepEqual(relays, [['replacement', 'Use A1.']])
+  await assert.rejects(update(child, a, 'reassign', { owner: child.id }), { code: 'TEAM_LEAD_REQUIRED' })
   const candidate = createUserMessage({ source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'replacement', stopReason: 'completed', summary: 'Candidate' }, content: [{ type: 'text', text: 'Candidate abc, baseline def, tests passed, no open issues.' }] })
   const messages = [question, user, candidate]
   const decision = await ctx.waterfall('agent/pre-step', { agent: root, messages, turn: 1, step: 1, signal: signal() }, async () => ({ kind: 'enter', messages }))
   assert.deepEqual(decision.messages.slice(0, 3), messages)
   const text = textFrom(decision.messages.slice(3))
-  // A ticket label cannot undo a one-shot assignment which forbids the owner from delegating.
-  assert.match(text, /both the shared task and the first message.*whole ticket/i)
-  assert.match(text, /helper slots.*owner.*subagent/i)
-  assert.match(text, /correct.*send_message.*same owner/i)
-  assert.match(text, /Keep the original member responsible for follow-up/)
-  assert.doesNotMatch(text, /transfer the shared task to yourself/)
-  assert.match(text, /verify the current responsible member and explicitly relay the answer/)
-  assert.match(text, /Only after integration .* and acceptance checks/)
+  const view = factsFrom(text)
+  assert.equal(view.team.role, 'lead')
+  assert.equal(view.team.delivery.rows.find(row => row.taskId === a.id).ownerId, 'replacement')
+  assert.equal(view.ticketCloseout.rows[0].generation, 1)
+  assert.match(text, /only the Lead can reassign native tasks/)
+  assert.match(text, /Only the Lead uses the decision instrument in Team mode/)
+  assert.match(text, /Board edits do not wake agents/)
+  assert.doesNotMatch(text, /delegate the whole ticket|helper slots|send_message to resume|Keep the original member|explicitly relay the answer|Only after integration|transfer the shared task to yourself/i)
   const pendingAfter = await runtime.readInputProgress(operator, root.id, signal())
   assert.equal(pendingAfter.windows.T.used, pendingBefore.windows.T.used)
   assert.equal(pendingAfter.records.summary.pendingUserDecisionCount, 1, 'guidance does not write an answer or close a record')
   assert.equal(team.getTask(root, a.id).ownerId, 'replacement', 'notices do not auto-transfer the task')
   assert.equal(a.status, 'in_progress')
   await assert.rejects(update(child, b, 'claim'), { code: 'TEAM_TASK_BLOCKED' })
-  // Stand in for a Lead that has verified the actual integration and acceptance.
+  // Native completion changes board readiness; it is not a plugin acceptance or T operation.
   await update(root, a, 'complete')
   assert.equal(team.getTask(root, b.id).ready, true)
   assert.equal((await update(child, b, 'claim')).ownerId, child.id)
@@ -105,7 +102,7 @@ test('saved interaction mode enters the next real model-consumption request', as
   assert.equal(messages.length, 1)
   const text = messages[0].content[0].text
   assert.ok(text.includes('Decision interaction preference: async-decision (active)'))
-  assert.match(text, /continue independent work/)
+  assert.match(text, /non-blocking.*without calling a blocking question tool/)
   const facts = factsFrom(text)
   assert.equal(facts.policy.pendingDecisions.interactionMode, 'async-decision')
   assert.equal((await f.read()).policy.sources['pendingDecisions.interactionMode'], 'global')
@@ -120,8 +117,8 @@ test('mounted model request limits new decisions to genuine unresolved user ques
   const text = textFrom(request.messages.slice(1))
   assert.match(text, /New decisions: genuine unresolved user questions only/)
   assert.match(text, /pending=true[/]addressee.kind=user/)
-  assert.match(text, /Implementation[/]research[/]completion: existing spec[/]ADR[/]tasks/)
   assert.match(text, /no self-question[/]answer ledger/)
+  assert.doesNotMatch(text, /spec[/]ADR|Block only actions|end the current turn|continue independent work/i)
   assert.equal(factsFrom(text).records.summary.pendingDecisionCount, 0, 'guidance never manufactures a question')
 })
 
@@ -168,7 +165,9 @@ test('legacy marker review remains when only pending decisions are OFF, without 
   for (const row of rows) await f.apply('put-decision', row)
   await f.save(policy(undefined, { pendingDecisions: { enabled: false } }))
   const text = textFrom(await f.runtime.preStep(caller('root'), signal()))
-  assert.match(text, /awaitingImplementationCount: raw compatibility markers, not unfinished tasks; review task evidence/)
+  assert.match(text, /awaitingImplementationCount: raw compatibility markers, not unfinished tasks/)
+  assert.match(text, /Clearing a marker requires an explicit change/)
+  assert.doesNotMatch(text, /review task evidence|Block only actions|end the current turn/)
   assert.match(text, /Handoff is not completion/)
   assert.match(text, /Never infer clearance from status[/]count[/]hidden[/]links/)
   assert.match(text, /Old agent[/]unspecified[/]no-addressee updates legal/)
@@ -295,14 +294,14 @@ test('hot native-to-async preference reaches the admitted Host request without r
   const commonTail = text => {
     const start = text.indexOf('Skip/cancel/silence is not approval')
     assert.ok(start >= 0, 'shared non-approval guidance is present')
-    const end = text.indexOf('Use native enter_worktree', start)
-    assert.ok(end > start, 'the shared worktree protocol follows decision guidance')
+    const end = text.indexOf('Current runtime notices:', start)
+    assert.ok(end > start, 'decision guidance ends before runtime notices')
     return text.slice(start, end)
   }
   assert.equal(commonTail(nativeText), commonTail(asyncText), 'only mode-specific channel/wait fragments differ')
-  assert.match(asyncText, /Block only actions that actually depend on the decision/)
-  assert.match(asyncText, /end the current turn normally/)
-  assert.match(asyncText, /do not claim overall completion/)
+  assert.match(asyncText, /non-blocking/)
+  assert.doesNotMatch(nativeText, /non-blocking/)
+  assert.doesNotMatch(asyncText, /Block only actions|end the current turn|claim overall completion|continue independent work|spec[/]ADR/i)
   assert.match(asyncText, /Never claim registration after a failed write/)
 })
 
@@ -322,7 +321,7 @@ test('decision-feature OFF retains guidance; global and workspace OFF are silent
   const text = textFrom(inactive.messages.slice(1))
   assert.match(text, /Decision interaction preference: async-decision \(inactive\)/)
   assert.match(text, /Preserve existing records, unresolved obligations and necessary closeout/)
-  assert.doesNotMatch(text, /New decisions:|prefer an available native user-question tool|continue independent work/)
+  assert.doesNotMatch(text, /New decisions:|prefer an available native user-question tool|non-blocking/)
   assert.match(text, /Keep unresolved obligation/)
   assert.equal(factsFrom(text).records.summary.pendingUserDecisionCount, 1)
   for (const [revision, intent] of [

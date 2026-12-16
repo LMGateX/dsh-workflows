@@ -1,8 +1,10 @@
-# Team v2 实施单：一票一位负责人，票内自行交付
+# Team v2 实施单：一票一位负责人，票内自行交付（历史）
+
+> **适用范围更新（2026-12-16）**：下文保存 alpha.17–19 的设计、走查和发布记录，不是当前施工、安装或派工授权。插件投递以[协作事实与权限](<CONSUMPTION.md#team-v2-delivery>)和[逐票观察](<TICKET_CLOSEOUT.md>)为准。旧版的职责分配、首单模板、强制下派、回传、审查、合入及放位顺序由具体工作流按委托决定；原生 Team 权限、关联代次、报告围栏、待核观察和异常去重继续有效。
 
 <a id="start"></a>
 
-## 从这里开始
+## 旧版实施起点（不代表当前授权）
 
 **状态：2026-12-12，P0/P1 已发 alpha.17；[整票派单修订](<#team-v2-dispatch-review>)获准发 alpha.18 预发布及原包本机安装；P2 未实施。** [决策](<DESIGN.md#team-v2>) · [总清单](<IMPLEMENTATION_PLAN.md#team-v2-plan>) · [角色投递约束](<CONSUMPTION.md#team-v2-delivery>)。本文不要求上一次会话的上下文。
 
@@ -21,7 +23,7 @@
 
 <a id="p0"></a>
 
-## P0 · 改协作方式，不加新工具、存储或 UI
+## P0 · 旧版协作方式（通用职责提示已撤下）
 
 ### 1. 给成员职责提示，保留工具隔离
 
@@ -40,7 +42,7 @@
 
 ### 2. 让 Lead 只处理计划及例外
 
-改 [consumption.ts](<../src/controls/consumption.ts>) 的 `protocol` 中 `team && managementOn` 分支，核对 `decisionGuidance` 与结束提示。保留非 Team 的 `Root closeout`，去掉 Team 的 `transfer the shared task to yourself` 和任何要求 Lead 日常补派切片的说法。
+**以下是当时的工程流程，不再注入。** 旧计划仅在 Team 分支撤下 Lead 接管或补派切片的要求，保留了非 Team 的 `Root closeout`。现在两个分支均不指定整票或分片派发、强制并行、亲自接手或派后继。下表仅供回溯旧行为；原任务、提交、报告和结算历史不会被改写。
 
 | 时点 | 行动 |
 |---|---|

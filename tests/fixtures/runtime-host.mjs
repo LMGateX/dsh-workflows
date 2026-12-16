@@ -246,7 +246,7 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
 }
 
 // Installed SDK registries + actual mountHost/RuntimeFacade composition. No GUI/profile boot.
-export async function mountedFixture(t, { workspacePath = '/fixture', futureNativeActivityKnown = false, delegate = false, seedUnits = new Map(), sessionLogs = new Map(), configureBeforeMount, onWorkflows, runtimeCreated, enabledNativeCounter = false } = {}) {
+export async function mountedFixture(t, { workspacePath = '/fixture', futureNativeActivityKnown = false, delegate = false, seedUnits = new Map(), sessionLogs = new Map(), configureBeforeMount, onWorkflows, workflowManager, runtimeCreated, enabledNativeCounter = false } = {}) {
   const ctx = new sdk.Context(), agents = new Map(), nativeLive = new Set()
   const root = actualAgent('root', { cwd: workspacePath }), child = actualAgent('child', { cwd: workspacePath, parent: 'root', managed: true })
   agents.set(root.id, root); agents.set(child.id, child)
@@ -287,7 +287,7 @@ export async function mountedFixture(t, { workspacePath = '/fixture', futureNati
       return [...nativeLive].map(id => ({ kind: 'child', id, mode: 'continuable', label: 'fixture-live', activity: 'running', hasChildren: false }))
     } })
   }
-  const mounted = await host.mountHost(ctx, { delegate, onWorkflows, async createRuntime(ports) {
+  const mounted = await host.mountHost(ctx, { delegate, onWorkflows, workflowManager, async createRuntime(ports) {
     const openRuntime = ports.openRuntimeStorage.bind(ports)
     ports.openRuntimeStorage = async parse => { runtimeStorage = await openRuntime(parse); return runtimeStorage }
     // Only nativeActivity is simulated here; nativeSubagentActivity stays the host counter

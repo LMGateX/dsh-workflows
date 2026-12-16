@@ -79,19 +79,10 @@ export function apply(ctx: Context, config: Config = { channel: DEFAULT_CHANNEL 
       const [{ mountHost }, { createRuntime }] = await Promise.all([import('./host.js'), import('./runtime.js')])
       if (!active) return
       const host = await mountHost(scope, { createRuntime, onPolicyChanged: () => invalidate(),
-        onWorkflows: manager.request.bind(manager), delegate: config.delegate === true })
+        onWorkflows: manager.request.bind(manager), workflowManager: manager, delegate: config.delegate === true })
       if (!active) return
       workflows = host.workflows
-      const { withWorkflowIdentity } = await import('./workflows/identity.js')
-      if (!active) return
-      scope.on('agent/pre-step', async ({ agent, signal }, next) => {
-        await manager.begin(host.workflows, agent, signal)
-        const decision = await next()
-        if (!active || decision.kind === 'reject') return decision
-        return withWorkflowIdentity(scope, manager, host.workflows, agent, signal, decision)
-      }, { prepend: true })
-      scope.on('agent/status', ({ agent, status }) => { if (status === 'idle') manager.idle(agent.id) })
-      scope.on('agent/disposed', ({ agent }) => manager.idle(agent.id))
+
       invalidate()
     } catch (error) {
       if (active) logger.warn('Workspace controls unavailable; Skills require verified workspace policy: %s', error)

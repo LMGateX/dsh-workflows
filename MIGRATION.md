@@ -1,5 +1,11 @@
 # 迁移、升级与回退 / Migration
 
+## 0.12.1 → 0.13.0
+
+宿主仍为 DSH 0.3.0-rc.2。升级前备份 Profile 和插件存储。普通与 Team 模式都不再规定派工步骤，原有版本绑定保持不变。仅明确选用时新增本会话的工作方法引用，清除后保留防陈旧修订。要回退，请先清除已选提示，保留新工作成果并恢复配套版本与升级前备份；旧版不会处理新指导的历史回放。
+
+Stay on DSH 0.3.0-rc.2. Back up the profile and plugin storage. Dispatch rules now belong to the workflow, not the collaboration instrument. Existing workflow bindings stay intact. Personal guidance is opt-in; clearing it retains a revision to reject stale requests. Before downgrading, clear active reminders, preserve newer work and restore matching backups. Older plugins cannot reconcile the new reminders in history.
+
 ## 0.7.0 → 0.8.0
 
 仍使用 DSH 0.3.0-rc.2。若自维护的创作说明要求每轮逐文件查询，请改为首次写入前对整个编辑范围调用 `prepare`。`resolve` 仍可用于只读诊断。回退到 0.7 时请同步恢复旧版创作说明，旧版不支持 `prepare`。

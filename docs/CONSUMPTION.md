@@ -2,19 +2,19 @@
 
 <a id="team-v2-delivery"></a>
 
-## Team v2 角色投递（P0/P1 本地实现）
+## 协作事实按接收权限投递
 
-仅在工作区协作与原生 Team 均确认生效时，按[整票自治设计](<DESIGN.md#team-v2>)区分三个接收者。下文普通 child 的规则保留；Team 的例外是**职责指导**，不是把 child 提升为仪器 coordinator。
+**当前边界（2026-12-16）**：身份决定可见范围，不决定业务职责。以下取代 [Team v2 原计划](<TEAM_MODE_V2_PLAN.md#p0>)的派单、首个助手、回传和验收步骤，以及 alpha.14 要求普通 root 当轮派片或接手的规则。实际分工、交件和停止条件由委托与工作流决定。
 
-- **Lead**：在共享任务和首单都委派整票，写清助手与验证预算；纠正误限后用消息续接原负责人。阶段进展、助手结束不要求 Lead 接管。原生输入保序；不抑制真实异常、未决问题与既有收尾义务。
-- **整票负责人**：核实归属，能下派时主动委派首个独立任务，每次收回结果继续推进，交回整票候选后留任补验。**助手**：向直接委派者显式回传子任务结果、证据与缺口，必要时通知同伴接力。尚未核实整票责任时只给条件式指导，不断言已经取得票或写权限。
-- **P0 给成员只投静态短规则**，不带插件工具指针、窗口、其他票或裁决正文。**P1 动态事实**仅限当前核验范围，遵循下文已准入步骤、可见性去重、撤权与发布前复核；关联不等于授予既有票据读取权。模式、归属或授权不明不复用旧指导和事实。
+- **普通模式**：按[逐票观察](<TICKET_CLOSEOUT.md>)向有权的主会话提供 T、S 与逐票 `runningCoverage`。`none` 需要覆盖证据；`unknown` 不能当作无人执行。`pendingDispatches` 仅计可核验的托管待运行项，原生收件箱覆盖未知。普通 child 仍按[受派范围](<#snapshot-delivery>)投递。
+- **已核实的 Team Lead**：T 仍计持有的任务句柄。M 是原生板上进行中任务的非 Lead 持有人去重数，可能含助手；`runningDiagnostic` 是实际运行计数，缺覆盖时仅为下界。两者都不证明某票在跑或还有派发容量。原生改派限 Lead，改板不唤醒成员，消息入箱也不是执行回执。
+- **Team 成员**：仅在当前策略和身份均可核验时提供父链与原生消息机制说明。直属关系不等于整票责任，不授予全局仪器权限。仅本人持有的有效关联任务可附任务 ID 和当前报告状态（最多三项）；按真实成员、T 代次、原生任务版本与模式重核。更深的成员不继承直属成员的报告或权限。
 
-沿用[静默规则](<WORKSPACE_SILENT_MODE.md>)；不得通过全局放开 `mayUseInstruments`、伪装用户输入或修改原生消息实现成员指导。提示不唤醒空闲会话。
+`team.delivery` 分开表示关联、活动与作者报告。未关联、归属待核、运行覆盖未知和无可见运行是不同事实。部分运行清单不能据空闲判无运行；已证正向观察仍在。确无可见运行且没有当前等待或候选报告时可提示待核；未启用报告工具时不宣称缺报告。报告不会自动完成任务、发送消息或释放 T。
 
-## Root 逐票派发与收口（alpha.14）
+同一已关联任务的负责人和助手接力、仅进度摘要变动不单独触发 Lead 快照；未关联票的覆盖变化、异常结局、待归还、决策及权限变化仍独立比较。原生输入保序，保留[可见性与授权复核](<#snapshot-delivery>)和[静默规则](<WORKSPACE_SILENT_MODE.md>)。协作提示本身不唤醒空闲会话。
 
-依[逐票收口合同](<TICKET_CLOSEOUT.md>)在原有 owner 准入快照内报告会改变行动的逐票运行覆盖；未知与无运行关联分开。先派或亲自接续在办票的独立动作，只有符合项目约定的整票停点才可考虑释放 T。沿用本页原生消息保序、去重、授权、故障与发布约束，不把计数差或切片结束当整票交付。
+用户裁决保留所选的原生或非阻塞交互。登记、推荐和明确采纳是不同事实；原 ID、真实答复、来源与未决标记依既有契约保留。取消、沉默和通知都不构成授权。是否影响其他工作由实际委托决定。
 
 <a id="actionable-model-delivery"></a>
 
@@ -83,7 +83,7 @@ alpha.9 的 `instrument step timing` 另计宿主授权、Runtime、最后发布
 [精简契约](<CONTEXT_COMPACTION_CONTRACT.md>)取代下文历史表示细节；投递边界、接收者和故障正文以后续[步骤投递契约](<#snapshot-delivery>)为准。
 
 - 已知空类别用`[]`，等价于`shown=total=0,more=false`；缺失可选观察、restricted／unknown为独立coverage对象，null仍未知。该文本投影不是模型工具schema-2／representation-2 envelope的变更。非空类别保留rows／shown／total／more、完整集合签名与受权当前query。
-- notices仅列动作，pendingRelease与nativeStops事实只在JSON出现一次；新增pendingRelease有界类别保留精确handle／generation。ON及OFF旧义务仍遵守原答复／await／结果适用排除条件、T/S、待处置树和来源限制。
+- notices 仅说明当前待核事实与工具前提，pendingRelease与nativeStops事实只在JSON出现一次；新增pendingRelease有界类别保留精确handle／generation。ON及OFF旧义务仍遵守原答复／await／结果适用排除条件、T/S、待处置树和来源限制。
 - 普通明确completed、非live且义务源已知／无关联事项的native当前行可只归总；nativeExecutions含ordinaryEnded／detailsCoverage／全量签名和current query。live、异常、未知结局与关联未结义务优先显示。它是latest当前行摘要，不是完整event log或任务完成证明。
 - policy.sources改由policy.query指向record概览／policy.detail；有效开关／原因／修订保留，detailsSignature覆盖下沉来源。worktree observation check保留state／coverage／detailsSignature，Git材料经当前query／真实detail恢复。native来源live-current-only无伪造detail；仅协调者额外historyQuery指向独立recorded version，不当当前live详情；resource physical facts保留原有有界投影。
 - 所有省略／下沉尾部变化仍进入指纹；viewer-only 和无语义读取时间戳仍去重。保留固定 durability frontier、当前权限／鲜读、同 step 去重、实际 baseline 可见性、compaction／冷恢复与取消；不是 delta-only 或永久仅注入一次。
@@ -221,7 +221,7 @@ Host.makeSnapshotMessage 必须创建独立且由 host/plugin 归属的真正 Us
 1. business records 是作者报告，不是程序 S 回执或物理资源证明；保留当前作者与引用，业务状态名称/定义不折算。
 2. Skills、用户约定与任务文档决定交付、完成、暂停、取消、reopen 和提问；模型认为必要时登记待裁决，没有统一审批 gate。
 3. windows **显式 configured** 时才注入 T reserve/release/reacquire 引导。T 与程序 S 独立；S 的 used 是宿主的实时运行状态（live `Agent.status`，idle 常驻不计；成员资格只在成员变更节点刷新），宿主枚举不完整时明示为下界；被计为 running 的 run 无 end 消失时，只读该 child 自身日志按公开词表产生 `nativeStops` item（`error` 附已发布 diagnostic、`aborted` 附取消原因、无 `turn/end` 时明示 `unobservable`）并唤醒主代理，执行释放只更新审计行；不等待整批；无票 assignment 不造票/不造 T。
-4. 执行事实来自原生生命周期观察（native-observed，0.7.1 已实施；0.9.0 收窄）：owner coordinator 的当前视图有 `nativeExecutions` 类别（最多 64 行，最新在前），只描述宿主发布的 state/outcome 与读取时 activity；0.9.0 起字段是 `headerCwd`（header 来源值，不证明实际初始目录），不再由 header 路径相等生成 initial-cwd/worktree 关联。lane 从 assignment/binding 读取并标 `inferred`，两者都不是强 binding，也不写成任务完成。行存在时协议正文追加一行原生执行事实说明（含 header 来源值与 inferred 标签、history 查询指针）；没有行时不追加。ticket↔worktree 强绑定仍由 opt-in 的 mattpocock_delegate 创建（0.9.0 仍默认不注册）、mattpocock_worktree 读/更新/重核对，child↔ticket assignment 由 mattpocock_assign/delegate 写；mattpocock_execute 已在 0.7.0 移除。列出真实 capabilities，包括 unsupported 与原因；configured 不伪装所有 native 路径均可强制。
+4. 执行事实来自原生生命周期观察。`nativeExecutions` 仅说明宿主发布的状态、结局和读取时的活动；`headerCwd` 是来源值，不证明实际初始或当前目录。读取时从 assignment/binding 推断的 lane 与建树观察均不构成强绑定。`workflows_delegate` 须实际注册且可用；显式工作树参数要求 `nativeInitialChildCwd` 受支持且通过宿主授权。受理、绑定核实和仪器授权分别看回执；既有或不确定的创建不能通过重复创建来恢复。
 5. binding/lifecycle configured 时提醒退休须依实际身份、引用/租约和授权操作；业务“完成”不能当删除授权。`worktreeObservations[].nativeChildren` 是读取时 observed 关联（0.9.0 仅 `created-tree`），空数组表示没有可观测的创建者关联，不是“无人使用”。
 6. 协作启用时，关闭独立子功能不清除它的已有义务或停止已接受执行。工作区协作总闸 OFF 的新准入步骤按[静默契约](<WORKSPACE_SILENT_MODE.md>)处理；display OFF 只改显示，不改仪器消费。
 

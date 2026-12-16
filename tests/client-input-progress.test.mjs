@@ -136,7 +136,7 @@ test('decision-only compact and full projections hide task, Team and legacy cont
     await React.act(async () => f.initial.pendingSummaries.at(-1).resolve(ok({ rows: [{ sessionId: view.sessionId, status: 'current', version: token.repeat(64), summary: value }] })))
   }
   const noManagement = () => {
-    assert.doesNotMatch(f.container.textContent, /任务引用|旧票|Fixture flow|待落实|记录核对|团队成员|整票负责人|在跑/)
+    assert.doesNotMatch(f.container.textContent, /任务引用|旧票|Fixture flow|待落实|记录核对|团队成员|关联负责人|在跑/)
     assert.equal(f.container.querySelector('[data-input-entrance="T"], [data-input-entrance="S"], [data-input-entrance="M"], [aria-label="工作流进度"], [aria-label="协作详情导航"]'), null)
   }
   await authorize('a', true)
@@ -174,10 +174,11 @@ test('Team v2 compact and expanded views agree, then return to S without stale d
   const member = () => section().querySelector('[data-input-entrance="M"]')
   const detail = () => section().querySelector('[aria-label="团队成员详情"]')
   const count = () => [section().querySelector('[data-input-entrance="T"]').textContent, member().textContent]
-  assert.deepEqual(count(), ['T 2/3', '整票负责人 1 · 待核 1 · 等待 1 · 待集成 0'])
+  assert.deepEqual(count(), ['T 2/3', '关联负责人 1 · 待核 1 · 等待 1 · 候选报告 0'])
   assert.equal(section().querySelector('[data-input-entrance="S"]'), null)
   await React.act(async () => member().click())
-  assert.deepEqual(count(), ['T 2/3', '整票负责人 1 · 待核 1 · 等待 1 · 待集成 0'])
+  assert.deepEqual(count(), ['T 2/3', '关联负责人 1 · 待核 1 · 等待 1 · 候选报告 0'])
+  assert.doesNotMatch(section().textContent, /整票负责人|待集成/)
   assert.match(detail()?.textContent ?? '', /甲：task-1、task-2/)
   assert.match(detail().textContent, /flow \/ A.*助手在跑.*负责人报告：等待 独立输入/)
   assert.match(detail().textContent, /flow \/ B.*未关联/)
@@ -188,7 +189,7 @@ test('Team v2 compact and expanded views agree, then return to S without stale d
   assert.equal(detail(), null)
   assert.equal(member(), null)
   assert.equal(section().querySelector('[data-input-entrance="S"]')?.textContent, 'S 1/3')
-  assert.doesNotMatch(section().textContent, /甲|task-1|逐票交付状态|待集成/)
+  assert.doesNotMatch(section().textContent, /甲|task-1|逐票交付状态|候选报告/)
   assert.equal(composer.value, '未发送草稿')
   assert.strictEqual(composer.ownerDocument.activeElement, composer)
 })

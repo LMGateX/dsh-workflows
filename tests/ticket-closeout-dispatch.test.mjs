@@ -125,8 +125,12 @@ test('Team v2 fences linked reports by role, task revision, mode and held T gene
   const saved = await ok(child, report)
   assert.deepEqual(await ok(child, report), saved)
   const prompt = agent => ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: sdk.ToolStep.capture(ctx.tools, agent), signal: signal(), modelSelection: { provider: 'test', model: 'test' } }).then(value => JSON.stringify(value))
-  assert.match(await prompt(child), /Current verified linked delivery tasks.*task-a/)
-  assert.doesNotMatch(await prompt(helper), /Current verified linked delivery tasks/)
+  const memberPrompt = await prompt(child)
+  assert.match(memberPrompt, /Current verified linked Team tasks.*task-a.*waiting/)
+  assert.doesNotMatch(memberPrompt, /report only significant progress|keep sending essential handoffs/)
+  assert.match(memberPrompt, /workflows_team status.*reportRevision/)
+  assert.doesNotMatch(memberPrompt, /fixture input|review and retest|task-helper/)
+  assert.doesNotMatch(await prompt(helper), /Current verified linked Team tasks/)
   const show = async () => (await runtime.readSession(operator, root.id, signal())).team.delivery
   let delivery = await show()
   assert.equal(delivery.owners, 1); assert.equal(delivery.waiting, 1); assert.equal(delivery.review, 1)
@@ -140,7 +144,7 @@ test('Team v2 fences linked reports by role, task revision, mode and held T gene
   assert.equal((await cmd(child, report)).isError, true)
   assert.equal((await executeRegistryTool(ctx, { name: 'workflows_team', arguments: { request: report }, callId: 'stale-Team', agent: child, signal: signal(), toolStep: captured }, loadSDK)).isError, true)
   assert.equal((await ok(agents.get('sibling'), status)).report, null)
-  assert.doesNotMatch(await prompt(child), /Current verified linked delivery tasks/)
+  assert.doesNotMatch(await prompt(child), /Current verified linked Team tasks/)
   const [moved] = owned(await propose(f, 3)); assert.ok(moved); confirm(f, moved)
   assert.equal(facts(moved).team.delivery.rows.find(row => row.taskId === task.id).ownerId, 'sibling')
   board.setTasks([{ ...task, revision: 4 }, helperTask])
@@ -172,6 +176,56 @@ test('Team v2 fences linked reports by role, task revision, mode and held T gene
   assert.equal((await cmd(child, status)).isError, true)
 })
 
+test('Team keeps unlinked and incomplete run coverage visible without declaring an idle owner stopped', async t => {
+  const task = { id: 'reading-list', status: 'in_progress', ownerId: 'child', revision: 1 }
+  const f = await ready(t, null, host => {
+    teamFixture(host, { tasks: [task] })
+    host.child.status = 'idle'
+    host.ctx.get('subagents').listChildren = async () => { throw new Error('incomplete roster') }
+  })
+  await f.runtime.teamAction(caller('root'), { action: 'link', workflowId: 'flow', localTicketId: 'A', generation: 1, taskId: task.id, taskRevision: task.revision }, signal())
+  const [message] = owned(await propose(f, 1))
+  const { team, windows } = facts(message)
+  assert.equal(windows.runningDiagnostic.countKnown, false)
+  assert.deepEqual(team.delivery.rows.map(row => [row.localTicketId, row.ownerId, row.activity]),
+    [['A', 'child', 'unknown'], ['B', null, 'unlinked']])
+  assert.equal(team.delivery.review, 2)
+  assert.match(body(message), /Team review:.*unknown/i)
+  assert.doesNotMatch(body(message), /no visible run|no current waiting|before resuming/i)
+})
+
+test('running engineering and bibliography tasks do not turn a status question into dispatch in either mode', async t => {
+  let board
+  const f = await ready(t, null, host => {
+    host.agents.get('sibling').status = 'running'
+    board = teamFixture(host, { enabled: false })
+  })
+  const titles = ['Engineering: verify a build', 'Bibliography: check citations']
+  for (const [i, localTicketId] of ['A', 'B'].entries()) {
+    await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-ticket', workflowId: 'flow', localTicketId,
+      operationId: 'title-' + localTicketId, expectedRevision: 3 + i, value: { ...ticket(), title: titles[i] } }, signal())
+  }
+  const question = sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Status only. Do not resume or delegate the whole ticket.' }] })
+  for (const step of [1, 2]) {
+    if (step === 2) {
+      board.setMode(true)
+      // Mode changes refresh tool visibility asynchronously. Observe the effective role before admission.
+      assert.equal((await f.runtime.readInputProgress(operator, 'root', signal())).team.role, 'lead')
+    }
+    const decision = await propose(f, step, [question])
+    assert.equal(decision.messages[0], question)
+    const [message] = owned(decision)
+    assert.ok(message, 'expected a current snapshot at step ' + step)
+    const view = facts(message)
+    assert.equal(view.team?.role, step === 1 ? undefined : 'lead')
+    assert.equal(view.windows.T.used, 2)
+    assert.deepEqual(view.records.tickets.rows.map(row => row.value.title), titles)
+    assert.deepEqual(dispatchRows(message), [['flow', 'A', 1, 'running'], ['flow', 'B', 1, 'running']])
+    assert.doesNotMatch(body(message).split(factsMarker)[0], /Root closeout|take it yourself|dispatch one|delegate the whole ticket|helper slots|require commit|after integration|ready successors/i)
+    confirm(f, message)
+  }
+})
+
 test('the admitted native settlement prioritizes a same-count change in per-ticket running coverage', async t => {
   const f = await ready(t)
   const first = owned(await propose(f, 1))
@@ -192,7 +246,12 @@ test('the admitted native settlement prioritizes a same-count change in per-tick
   assert.equal(changed.length, 1)
   assert.equal(facts(changed[0]).windows.S.used, 1)
   assert.deepEqual(dispatchRows(changed[0]), [['flow', 'A', 1, 'none'], ['flow', 'B', 1, 'running']])
-  assert.match(body(changed[0]), /Root closeout:.*independent.*do not release T to open a new ticket/i)
+  assert.equal(facts(changed[0]).ticketCloseout.nativePendingCoverage, 'unknown')
+  assert.deepEqual(facts(changed[0]).ticketCloseout.rows.map(row => row.pendingDispatches), [0, 0])
+  const guidance = body(changed[0]).split(factsMarker)[0]
+  assert.doesNotMatch(guidance, /Root closeout:|dispatch[/]resume|take it yourself|finish held tickets before|Whole-ticket stop|delegate the whole ticket/i)
+  assert.match(guidance, /runningCoverage.*none.*unknown/)
+  assert.match(guidance, /pendingDispatches.*managed.*native inbox.*unknown/i)
   confirm(f, changed[0])
   assert.equal(owned(await propose(f, 3)).length, 0, 'the equivalent effective snapshot is visible')
 })
@@ -337,4 +396,25 @@ test('a regrant cannot relabel the same exact running managed dispatch', async t
   assert.equal(facts(snapshot).windows.S.used, 1)
   assert.equal(facts(snapshot).windows.S.byState.running, 1)
   assert.deepEqual(dispatchRows(snapshot), [['flow', 'A', 1, 'unknown'], ['flow', 'B', 1, 'unknown']])
+})
+test('a complete roster with an unattributed running helper does not prove no run for its direct owner', async t => {
+  const task = { id: 'research', status: 'in_progress', ownerId: 'child', revision: 1 }
+  const f = await ready(t, null, host => {
+    host.child.status = 'idle'
+    const helper = actualAgent('unassigned', { parent: host.child.id, managed: true })
+    helper.status = 'running'
+    host.agents.set(helper.id, helper)
+    teamFixture(host, { tasks: [task] })
+    host.ctx.get('subagents').listChildren = async () => []
+  })
+  await f.runtime.teamAction(caller('root'), { action: 'link', workflowId: 'flow', localTicketId: 'A', generation: 1, taskId: task.id, taskRevision: 1 }, signal())
+  const [message] = owned(await propose(f, 1))
+  assert.equal(facts(message).windows.runningDiagnostic.countKnown, true)
+  const linked = view => facts(view).team.delivery.rows.find(row => row.localTicketId === 'A')
+  assert.equal(linked(message).activity, 'unknown')
+  assert.equal(linked(message).ownerId, 'child')
+  assert.doesNotMatch(body(message), /no visible run|no current waiting/i)
+  confirm(f, message)
+  await f.runtime.assign(caller('child'), { sessionId: 'unassigned', workflowId: 'flow', ticketIds: ['A'] }, signal())
+  assert.equal(linked(owned(await propose(f, 2))[0]).activity, 'helper-running')
 })

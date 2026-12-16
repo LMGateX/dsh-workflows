@@ -20,6 +20,7 @@ export interface SkillInfo {
 export interface LoadedSkill extends SkillInfo {
     content: string;
     resourcePath: string;
+    roleContext?: string;
 }
 export interface Info {
     companions?: {

@@ -51,15 +51,13 @@ test('Team v2 admits role guidance without global instruments and restores ordin
     assert.ok(step.declarations.some(tool => tool.name === 'test_native_team'))
     const prompt = await promptFor(agent, step)
     assert.doesNotMatch(prompt, /workflows_record|Collaboration instruments/)
-    assert.match(prompt, /direct delegator/)
-    if (agent === child) {
-      assert.match(prompt, /if explicitly entrusted with a whole ticket/)
-      assert.match(prompt, /use subagent.*first independent/i)
-      assert.match(prompt, /each result.*without waiting for the Lead/i)
-      assert.match(prompt, /send_message.*lead.*complete candidate/i)
-    } else {
-      assert.match(prompt, /Team helper:.*send_message.*direct delegator/)
-      assert.doesNotMatch(prompt, /Team direct member|complete candidate/)
+    assert.match(prompt, /board update does not notify/i)
+    assert.match(prompt, /does not establish task ownership/i)
+    assert.doesNotMatch(prompt, /whole ticket|use subagent|send_message.*lead|first independent|complete candidate|integrate, review|start now/i)
+    if (agent === child) assert.match(prompt, /Team direct member:/)
+    else {
+      assert.match(prompt, /Team nested member:/)
+      assert.doesNotMatch(prompt, /Team direct member|workflows_team/)
     }
     assert.deepEqual((await pre(agent, 2, [peer])).messages, [peer])
   }

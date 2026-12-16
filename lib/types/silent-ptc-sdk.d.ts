@@ -4,6 +4,8 @@ export type ReplayScope = 'silent' | 'direct' | 'former' | {
     readonly names: readonly string[];
     readonly prior: ReadonlySet<number>;
 };
+/** Exact, emitted SDK section only. Never use untrusted chat or a name substring. */
+export declare function declaredBindings(text: string): ReadonlySet<string> | undefined;
 export interface SilentPtcSdkProjection {
     readonly status: 'unchanged' | 'stripped' | 'unsupported';
     readonly text: string;

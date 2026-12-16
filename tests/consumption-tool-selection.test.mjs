@@ -29,17 +29,70 @@ function fixture() {
   return { current, read: tools => { current.policy = policy(tools); return feed.readForConsumption(identity) } }
 }
 
+test('model contracts distinguish progress markers, window effects and worktree capabilities from authority', async () => {
+  const { modelToolDescription } = await import('../src/model-tool-contract.ts')
+  const record = modelToolDescription('workflows_record', 'Records')
+  assert.match(record, /blocked.*entire referenced task.*delivered.*acceptance/)
+  assert.match(record, /blocker.*1[.][.]256/)
+  assert.match(record, /not proof of acceptance, source status or T release/)
+  assert.doesNotMatch(record, /Mark real transitions only/)
+  const window = modelToolDescription('workflows_window', 'Window')
+  assert.match(window, /stale generation is ignored/)
+  assert.match(window, /window effect.*not.*authorization/)
+  assert.doesNotMatch(window, /park a partially completed ticket/)
+  const delegate = modelToolDescription('workflows_delegate', 'Delegate')
+  assert.match(delegate, /worktree.*nativeInitialChildCwd.*supported/)
+  assert.match(delegate, /binding verification and assignment are independent outcomes/)
+  assert.doesNotMatch(delegate, /DSH [0-9]/)
+})
+
+test('linked reports stay separate from program outcomes; summary-only changes do not hide a new interruption', async () => {
+  const { current, read } = fixture()
+  const row = { workflowId: 'flow', localTicketId: 'A', generation: 4, taskId: 'index', ownerId: 'worker',
+    activity: 'no-visible-run', report: { authorSessionId: 'worker', value: { state: 'progress', summary: 'Indexing' } } }
+  const delivery = { owners: 1, review: 1, waiting: 0, candidates: 0, rows: [row], omitted: 0 }
+  current.team = { role: 'lead', used: 1, delivery }
+  current.nativeExecutions = []
+  current.windows.S = { used: 0, countKnown: true, byState: {} }
+  const progress = await read({})
+  assert.match(progress.text, /Team review:.*no visible run.*No current waiting or candidate report/)
+  row.report.value.summary = 'Checking citations'
+  assert.equal((await read({})).actionKey, progress.actionKey)
+  current.nativeStops = [{ itemId: 'worker:2', sessionId: 'worker', turn: 2, outcome: 'interrupted', diagnostic: null }]
+  const interrupted = await read({})
+  assert.notEqual(interrupted.actionKey, progress.actionKey)
+  assert.equal(facts(interrupted.text).nativeStops.rows[0].outcome, 'interrupted')
+  delivery.review = 0
+  for (const value of [{ state: 'waiting', condition: 'source', notifier: 'peer', resume: 'check index' }, { state: 'candidate', evidence: 'index:2' }]) {
+    row.report.value = value
+    delivery.waiting = Number(value.state === 'waiting')
+    delivery.candidates = Number(value.state === 'candidate')
+    const state = await read({})
+    assert.doesNotMatch(state.text, /Team review:|verify integration|resume the same owner/)
+    assert.deepEqual(facts(state.text).team.delivery.rows[0].report, row.report)
+    assert.equal(facts(state.text).nativeStops.rows[0].itemId, 'worker:2')
+  }
+})
+
 test('Team tool selection changes link guidance, not native leadership, closeout or linked-action semantics', async () => {
   const { current, read } = fixture()
   const row = { workflowId: 'flow', localTicketId: 'A', generation: 4, taskId: 'task-a', ownerId: 'worker',
     activity: 'owner-running', report: null }
-  current.team = { role: 'lead', used: 1, delivery: { owners: 1, review: 0, waiting: 0, candidates: 0, rows: [row], omitted: 0 } }
-  current.ticketCloseout = [{ workflowId: 'flow', localTicketId: 'A', generation: 4, runningCoverage: 'running', pendingDispatches: 0 }]
+  const other = { workflowId: 'flow', localTicketId: 'B', generation: 1, taskId: null, ownerId: null, activity: 'unlinked', report: null }
+  current.team = { role: 'lead', used: 1, delivery: { owners: 1, review: 1, waiting: 0, candidates: 0, rows: [other, row], omitted: 0 } }
+  current.windows.tickets.push({ workflowId: 'flow', localTicketId: 'B', generation: 1, held: true })
+  current.windows.T.used = 2
+  current.ticketCloseout = [
+    { workflowId: 'flow', localTicketId: 'A', generation: 4, runningCoverage: 'running', pendingDispatches: 0 },
+    { workflowId: 'flow', localTicketId: 'B', generation: 1, runningCoverage: 'unknown', pendingDispatches: 0 },
+  ]
   current.records.capabilities.taskReferenceProgress = true
   const lead = await read({})
   assert.match(lead.text, /workflows_team link/)
-  assert.match(lead.text, /both the shared task and the first message.*whole ticket/i)
-  assert.doesNotMatch(lead.text, /Root closeout:|workflows_delegate|workflows_assign/)
+  assert.match(lead.text, /Team Lead:.*Board edits do not wake agents/)
+  assert.match(lead.text, /M.*distinct non-Lead owners.*not S/)
+  assert.match(lead.text, /reports are authored.*run evidence/)
+  assert.doesNotMatch(lead.text, /Root closeout:|workflows_delegate|workflows_assign|delegate the whole ticket|first message|dispatch one direct owner|Budget helper slots|Then dispatch|verify integration and acceptance|send_message to resume/i)
   const noLink = await read({ team: false })
   assert.notEqual(noLink.actionKey, lead.actionKey)
   assert.doesNotMatch(noLink.text, /workflows_team/)
@@ -49,23 +102,32 @@ test('Team tool selection changes link guidance, not native leadership, closeout
   const records = await read(off)
   assert.doesNotMatch(records.text, /workflows_(?!record)|explicitly release T/)
   assert.match(records.text, /workflows_record set-task-progress/)
-  assert.match(records.text, /verify integration and acceptance first/)
+  assert.doesNotMatch(records.text, /verify integration|acceptance first|ready successors|dispatch one direct owner|require commit/i)
   const view = facts(records.text)
-  assert.equal(view.team.delivery.rows[0].taskId, 'task-a')
-  assert.equal(view.ticketCloseout.rows[0].generation, 4)
+  assert.deepEqual(view.team.delivery.rows.map(item => item.taskId), [null, 'task-a'])
+  assert.match(records.text, /Team review:.*unlinked/)
+  assert.equal(view.ticketCloseout.rows.find(item => item.localTicketId === 'A').generation, 4)
   assert.equal(view.windows.runningDiagnostic.count, 1)
   row.activity = 'helper-running'
   current.team.used++
   current.ticketCloseout[0].runningCoverage = 'unknown'
   assert.equal((await read(off)).actionKey, records.actionKey, 'routine linked helper changes need no new Lead message')
+  current.ticketCloseout[1].runningCoverage = 'running'
+  const otherChanged = await read(off)
+  assert.notEqual(otherChanged.actionKey, records.actionKey, 'an unlinked task still needs its own coverage updates')
+  assert.equal(facts(otherChanged.text).ticketCloseout.rows.find(item => item.localTicketId === 'B').runningCoverage, 'running')
   row.activity = 'no-visible-run'
+  current.team.delivery.review = 2
   const review = await read(off)
   assert.notEqual(review.actionKey, records.actionKey)
-  assert.match(review.text, /Team review:/)
+  assert.match(review.text, /Team review:.*no visible run/)
+  assert.doesNotMatch(review.text, /no current wait|no .*report is recorded|before resuming/i)
+  assert.equal(facts(review.text).team.delivery.rows.find(item => item.taskId === 'task-a').activity, 'no-visible-run')
   delete current.team
   const ordinary = await read({})
-  assert.match(ordinary.text, /Root closeout:/)
-  assert.doesNotMatch(ordinary.text, /workflows_team/)
+  assert.match(ordinary.text, /pendingDispatches.*native inbox coverage is unknown/)
+  assert.equal(facts(ordinary.text).ticketCloseout.rows[0].runningCoverage, 'unknown')
+  assert.doesNotMatch(ordinary.text, /workflows_team|Team Lead:|Root closeout:|dispatch one direct owner|delegate the whole ticket|take it yourself/)
   assert.equal((await read({ team: false })).actionKey, ordinary.actionKey)
 })
 
@@ -75,7 +137,7 @@ test('record remains a valid current lookup when all other guidance tools are of
   const { text, freshness } = await read(off)
   assert.equal(freshness, 'current')
   assert.doesNotMatch(text, /workflows_(?!record)|update-observation|T reserve\/reacquire/)
-  assert.match(text, /T pending release: review pendingRelease/)
+  assert.match(text, /T pending release: pendingRelease reflects authored terminal markers/)
   const data = facts(text)
   assert.equal(data.pendingRelease.rows[0].generation, 4)
   assert.equal(data.windows.tickets.rows[0].held, true)

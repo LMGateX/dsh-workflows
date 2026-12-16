@@ -102,7 +102,7 @@ function keepMembers(body: string, members: Member[]): string {
 
 export type ReplayScope = 'silent' | 'direct' | 'former' | { readonly names: readonly string[]; readonly prior: ReadonlySet<number> }
 
-function canonicalProjection(text: string, scope: ReplayScope): string | undefined {
+function sdkMaps(text: string) {
   if (!text.startsWith(heading) || !text.endsWith(suffix)) return undefined
   const before = text.indexOf(prelude)
   if (before < 0) return undefined
@@ -114,6 +114,19 @@ function canonicalProjection(text: string, scope: ReplayScope): string | undefin
   const argsBody = text.slice(argsStart, argsEnd), outputBody = text.slice(outputStart, outputEnd)
   const args = parseMap(argsBody, true), output = parseMap(outputBody, false)
   if (!args || !output || args.length !== output.length || args.some((member, i) => member.key !== output[i]!.key)) return undefined
+  return { args, output, argsBody, outputBody, argsStart }
+}
+
+/** Exact, emitted SDK section only. Never use untrusted chat or a name substring. */
+export function declaredBindings(text: string): ReadonlySet<string> | undefined {
+  const maps = sdkMaps(text)
+  return maps && new Set(maps.args.map(member => member.key))
+}
+
+function canonicalProjection(text: string, scope: ReplayScope): string | undefined {
+  const maps = sdkMaps(text)
+  if (!maps) return undefined
+  const { args, output, argsBody, outputBody, argsStart } = maps
   const owned = args.filter(member => collaborationTools.has(member.key))
   // A direct member retains its dedicated binding across unchanged steps.
   // Never partially shadow a mixed SDK: the no-op system replacement loses

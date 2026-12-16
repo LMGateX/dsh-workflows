@@ -1,4 +1,5 @@
 import { type WorkflowHandler, type WorkflowHost } from './workflows/host.js';
+import type { WorkflowManager } from './workflows/manager.js';
 import type { WorkflowRequest, WorkflowView } from './workflows/types.js';
 import type { Context } from '@deepseek-ai/cordis';
 import type { ConsumptionTiming } from './controls/consumption.js';
@@ -376,6 +377,7 @@ export interface HostPorts {
 }
 export interface HostOptions {
     readonly onWorkflows?: WorkflowHandler;
+    readonly workflowManager?: WorkflowManager;
     createRuntime(ports: HostPorts): Promise<RuntimeFacade>;
     /** Opt in to the binding-first delegate creation tool; omitted means disabled. */
     readonly delegate?: boolean;

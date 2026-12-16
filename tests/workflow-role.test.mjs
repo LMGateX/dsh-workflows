@@ -1,0 +1,515 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
+import { operatorPeer } from './fixtures/peer.mjs'
+import { createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
+import { createTestSession } from './fixtures/session-sdk.mjs'
+const { WorkflowManager } = await import('../src/workflows/manager.ts')
+
+const installed = { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed DSH tool-skill' }
+const role = 'workflows_role'
+const current = { action: 'current' }
+const select = (skill, expectedRevision) => ({ action: 'select', skill, ...(expectedRevision === undefined ? {} : { expectedRevision }) })
+const clear = expectedRevision => ({ action: 'clear', expectedRevision })
+
+async function skills(t) {
+  const root = await mkdtemp(join(tmpdir(), 'roles-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, 'source')
+  for (const [name, reminder] of [['review', 'REVIEW_R1'], ['plan', 'PLAN_R1'], ['notes']]) {
+    await mkdir(join(path, name), { recursive: true })
+    const meta = reminder ? `metadata:\n  dsh-workflows-role-context: ${reminder}\n` : ''
+    await writeFile(join(path, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}\n${meta}---\n${name} body`)
+  }
+  return { root, path }
+}
+
+async function mount(t, { root, path }, seedUnits, storage) {
+  let invalidate = () => {}, board
+  const manager = new WorkflowManager('stable', () => invalidate(), assert.fail)
+  t.after(() => manager.close())
+  const f = await mountedFixture(t, { workspacePath: root, seedUnits, workflowManager: manager, async configureBeforeMount(input) {
+    const { ctx } = input
+    if (storage) {
+      const { kv } = ctx.storage.backend.get('fixture')
+      const open = kv.open.bind(kv)
+      kv.open = async descriptor => {
+        const unit = await open(descriptor)
+        if (descriptor.name === 'workflows_role_context') storage(unit)
+        return unit
+      }
+    }
+    board = teamFixture(input, { enabled: false })
+    for (const a of [input.root, input.child]) {
+      a.status = 'running'
+      const events = a.session.ownEvents()
+      a.session = createTestSession(a.id, [], a.session.header)
+      for (const e of events) a.session.append(e.type, e.data)
+    }
+    ctx.provide('workingDirectory', { ensure: async () => root, host: () => undefined })
+    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-skill')).default)
+    await ctx.plugin(await loadSDK('@deepseek-ai/dsh-tool-skill'))
+  } })
+  f.ctx.skills.registerProvider(control => {
+    invalidate = control.invalidate
+    return manager.provider(async () => f.mounted.workflows)
+  })
+  const binding = { primary: 'local', local: { id: 'inline', name: 'Reference', path }, extras: [], winners: {} }
+  if (!seedUnits) await f.mounted.workflows.save('W', { library: { sources: [], fallback: { primary: null, extras: [], winners: {} } }, binding }, 0)
+  let step = 0
+  const prepare = async (agent = f.root) => {
+    const control = signal()
+    const position = { turn: 1, step: ++step }
+    const decision = await f.ctx.waterfall('agent/pre-step', { agent, signal: control, ...position, messages: [] }, async () => ({ kind: 'enter', messages: [] }))
+    for (const message of decision.messages) agent.session.append('user/message', message, { surfaceOp: 'append' })
+    const prompt = await f.ctx.systemPrompt.assemble({ agent, scope: agent, signal: control })
+    return prompt.contexts.map(ctx => ctx.text).join('\n')
+  }
+  const execute = (request, agent) => f.execute(role, { request }, agent)
+  const call = async (request, agent) => {
+    const result = await execute(request, agent)
+    assert.notEqual(result.isError, true, JSON.stringify(result.content))
+    return result.value
+  }
+  return { ...f, board, prepare, call, executeRole: execute }
+}
+
+test('only the caller explicitly selects; temporary Skill reads have no effect and old writes cannot revive', installed, async t => {
+  const f = await mount(t, await skills(t))
+  assert.doesNotMatch(await f.prepare(), /REVIEW_R1|PLAN_R1/)
+  const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
+  const step = sdk.ToolStep.capture(f.ctx.tools, f.root)
+  const schemas = (await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep: step })).tools
+  const schema = schemas.find(tool => tool.name === role)
+  const { estimateToolsTokens, estimateSystemMessage } = await loadSDK('@deepseek-ai/dsh-token-meter/estimate')
+  const estimate = tools => estimateSystemMessage({ content: [{ type: 'text', text: renderToolsSdk(tools) }] })
+  const before = schemas.filter(tool => tool !== schema)
+  const cost = Buffer.byteLength(renderToolsSdk(schemas)) - Buffer.byteLength(renderToolsSdk(before))
+  t.diagnostic(`Personal tool: ${Buffer.byteLength(JSON.stringify(schema))} native schema bytes, +${cost} PTC SDK bytes; `
+    + `first-step DSH tool estimate: native ${estimateToolsTokens({ tools: before })} → ${estimateToolsTokens({ tools: schemas })}, `
+    + `PTC ${estimate(before)} → ${estimate(schemas)} tokens`)
+  assert.match(schema.description, /undeclared.*clears/)
+  await assert.rejects(f.ctx.tools.get(role).execute({ request: current }, { signal: signal() }), /not currently available/)
+  assert.ok(cost > 0 && cost < 512, 'do not expand discovery into a role catalog or mission description')
+  assert.doesNotMatch(await f.prepare(f.child), /REVIEW_R1|PLAN_R1/)
+  const read = await f.execute('skill', { name: 'review' }, f.child)
+  assert.equal(read.value.content, 'review body')
+  assert.deepEqual(await f.call(current, f.child), { status: 'none', revision: 0 })
+  assert.equal((await f.call(select('notes'))).status, 'undeclared')
+  assert.equal(f.snapshotUnits().get('workflows_role_context')?.size ?? 0, 0)
+  const invalid = await f.executeRole({ action: 'clear', privateField: 'never echo' })
+  assert.match(invalid.error.message, /request.*clear.*expectedRevision/)
+  assert.doesNotMatch(invalid.error.message, /privateField|never echo/)
+  const denied = await f.executeRole(select('outside'))
+  assert.match(denied.error.message, /not currently available/)
+  const selected = await f.call(select('review'), f.child)
+  assert.equal(selected.revision, 1)
+  assert.equal(selected.status, 'selected')
+  assert.match(await f.prepare(f.child), /REVIEW_R1/)
+  assert.equal((await f.execute('skill', { name: 'plan' }, f.child)).value.content, 'plan body')
+  assert.deepEqual(await f.call(current, f.child), selected)
+  assert.deepEqual(await f.call(select('review', 1), f.child), selected)
+  assert.doesNotMatch(await f.prepare(), /REVIEW_R1/)
+  assert.equal((await f.call(current)).status, 'none')
+  for (const extra of [{ sessionId: f.child.id }, { context: 'injected' }, { ticket: 'A' }]) {
+    assert.equal((await f.executeRole({ ...current, ...extra })).isError, true)
+  }
+  const plan = await f.call(select('plan', 1), f.child)
+  assert.equal(plan.revision, 2)
+  assert.match(await f.prepare(f.child), /PLAN_R1/)
+  assert.equal((await f.executeRole(clear(1), f.child)).isError, true)
+  assert.deepEqual(await f.call(clear(2), f.child), { status: 'none', revision: 3 })
+  for (const n of [0, 1, 2, undefined]) assert.equal((await f.executeRole(select('review', n), f.child)).isError, true)
+  assert.deepEqual(await f.call(current, f.child), { status: 'none', revision: 3 })
+  assert.equal((await f.call(select('review', 3), f.child)).revision, 4)
+  const rows = [...f.snapshotUnits().get('workflows_role_context').values()]
+  assert.equal(rows.length, 1)
+  assert.doesNotMatch(JSON.stringify(rows), /REVIEW_R1|PLAN_R1|review body|plan|fixture/)
+  assert.deepEqual(await f.call(select('notes', 4), f.child), { status: 'undeclared', revision: 5 })
+  assert.deepEqual(await f.call(current, f.child), { status: 'none', revision: 5 })
+  assert.doesNotMatch(await f.prepare(f.child), /REVIEW_R1/)
+})
+test('a restored role rechecks provider, execution version and policy independently of Team or controls', installed, async t => {
+  const source = await skills(t)
+  const first = await mount(t, source)
+  await first.prepare(first.child)
+  const picked = await first.call(select('review'), first.child)
+  const units = first.snapshotUnits()
+  const second = await mount(t, source, units)
+  const { child, board } = second
+  const reminder = () => second.prepare(child)
+  assert.match(await reminder(), /REVIEW_R1/)
+  assert.deepEqual(await second.call(current, child), picked)
+  const full = policy()
+  const decisions = policy(undefined, { workspace: { enabled: true, decisionOnly: true } })
+  await second.saveEnabledFixturePolicy(full)
+  board.setMode(true)
+  assert.match(await reminder(), /REVIEW_R1/)
+  assert.equal(second.ctx.tools.get('workflows_controls', child), undefined)
+  await second.runtime.savePolicy(operator, decisions, 1, signal())
+  assert.match(await reminder(), /REVIEW_R1/)
+  assert.equal(second.ctx.tools.get('workflows_decision', child), undefined)
+  await second.runtime.savePolicy(operator, { ...full, extensionEnabled: false }, 2, signal())
+  assert.match(await reminder(), /REVIEW_R1/)
+  assert.deepEqual(await second.call(current, child), picked)
+  const remove = second.ctx.skills.register({ name: 'review', source: 'runtime', description: 'Other', content: 'Not our source' })
+  assert.doesNotMatch(await reminder(), /REVIEW_R1/)
+  assert.equal((await second.executeRole(select('review', 2), child)).isError, true)
+  remove()
+  assert.doesNotMatch(await reminder(), /REVIEW_R1/)
+  const stale = await second.call(current, child)
+  assert.equal(stale.status, 'invalidated')
+  await second.call(select('review', stale.revision), child)
+  const off = policy(undefined, { skills: { enabled: false } })
+  const captured = second.ctx.tools.get(role, child)
+  await second.runtime.savePolicy(operator, off, 3, signal())
+  assert.equal(second.ctx.tools.get(role, child), undefined)
+  await assert.rejects(captured.execute({ request: current }, { agent: child, signal: signal() }))
+  assert.doesNotMatch(await reminder(), /REVIEW_R1/)
+  await second.runtime.savePolicy(operator, full, 4, signal())
+  assert.doesNotMatch(await reminder(), /REVIEW_R1/)
+  assert.equal((await second.call(current, child)).status, 'invalidated')
+  assert.equal(second.ctx.tools.get(role, { ...child }), undefined)
+  const revised = first.snapshotUnits()
+  // Changed publication; a same-name Skill on a different release is not a renewal.
+  for (const key of revised.keys()) if (key.includes('publication_')) revised.delete(key)
+  await writeFile(join(source.path, 'review', 'SKILL.md'), '---\nname: review\ndescription: Review\nmetadata:\n  dsh-workflows-role-context: REVIEW_R2\n---\nReview body')
+  const changed = await mount(t, source, revised)
+  assert.doesNotMatch(await changed.prepare(changed.child), /REVIEW_R[12]/)
+  assert.equal((await changed.call(current, changed.child)).status, 'invalidated')
+})
+// Actual AgentLoop, native tool pipeline, session JSONL and JSON domain. Only
+// the workspace, interaction script and application work are local fixtures.
+
+async function loop(t, { root, path }, { resume = false, ptc = false } = {}) {
+  const childId = 'child-reader', childCalls = []
+  const ctx = new sdk.Context(), requests = [], calls = [], actions = [], compactions = []
+  const jsonl = await loadSDK('@deepseek-ai/dsh-session-persistence-jsonl')
+  await ctx.plugin(typeof jsonl.apply === 'function' ? jsonl : jsonl.default, { root: join(root, 'sessions') })
+  await ctx.plugin(sdk.TypertRegistry)
+  for (const service of ['session-data-persisted', 'session-store']) await ctx.plugin((await loadSDK('@deepseek-ai/dsh-' + service)).default)
+  await ctx.plugin(sdk.SessionProjectionRegistry)
+  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-agent')).AgentRegistry)
+  await ctx.plugin(sdk.SystemPrompt, {})
+  await ctx.plugin(sdk.ToolRuntime, {})
+  ctx.provide('workingDirectory', { ensure: async () => root, host: () => undefined,
+    set: async (_agent, path) => assert.equal(path, root) })
+  let invoke
+  if (ptc) ctx.provide('ptcRuntime', {
+    language: 'typescript', programFormat: 'function-body', retainsState: false,
+    resolve: request => ({ ...request, timeoutMs: 60000 }),
+    async run({ bindings }) { await invoke(bindings[0].functions); return { output: [] } },
+    async release() {},
+  })
+  await ctx.plugin(await loadSDK('@deepseek-ai/dsh-tool-registry-' + (ptc ? 'ptc' : 'native')))
+  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-skill')).default)
+  await ctx.plugin(await loadSDK('@deepseek-ai/dsh-tool-skill'))
+  ctx.tools.register(sdk.defineTool({ name: 'fixture_action', description: 'Perform local fixture work.', parameters: {},
+    output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
+    execute() { actions.push(requests.length); return 'Fixture result' },
+  }))
+  ctx.tools.register(sdk.defineTool({ name: 'fixture_return', description: 'Return local findings.', parameters: {},
+    output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
+    execute(_, { agent, signal }) {
+      return ctx.subagents.sendMessage(agent, agent.session.header.parentSession, [{ type: 'text', text: 'Verified bibliography item.' }], { signal })
+    },
+  }))
+  await ctx.plugin(sdk.LlmRuntime)
+  ctx.llm.registerAdapter(['fixture'], new class extends sdk.LlmAdapter {
+    async resolveModel(provider, id) { return { provider, id, name: id, toolUpdate: 'in-history' } }
+    async *stream(request) {
+      if (request.purpose === 'compaction') {
+        compactions.push(request)
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Conversation summary without a role' } }
+        yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 5 } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
+      requests.push(request)
+      const script = request.sessionId === childId ? childCalls : calls
+      if (!script.length) { yield { type: 'finish', reason: { kind: 'stop' } }; return }
+      const [operation, input] = script.shift()
+      invoke = functions => functions[operation](input)
+      const [name, args] = ptc ? ['run_code', { code: '/* fixture */', description: 'Exercise one scripted binding' }] : [operation, input]
+      yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: `probe-${resume}-${requests.length}`, name, arguments: JSON.stringify(args) } }
+      yield { type: 'finish', reason: { kind: 'tool-calls' } }
+    }
+  }())
+  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-agent-loop')).AgentLoop, { maxParallelToolCalls: 1 })
+  ctx.provide('connection', { operator: operatorPeer(ctx), rpc: { intercept() { return async () => {} } } })
+  const workspace = { id: 'W', path: root, status: async () => 'ok' }
+  ctx.provide('workspaceRegistry', { get: id => id === 'W' ? workspace : undefined, list: () => [workspace], resolveByPath: async path => path === root ? workspace : undefined })
+  ctx.provide('sessionQuery', { async observeSession() { throw new Error('no other sessions') } })
+  const { DomainFacility, JsonStorageBackend } = await loadStorageSdk(process.env.DSH_CONTROLS_HOST_ROOT)
+  const backend = new JsonStorageBackend(join(root, 'state'))
+  ctx.provide('storage', { backend: { get: () => backend } })
+  const domain = new DomainFacility(ctx, { backend: 'json' })
+  ctx.provide('storageDomain', domain)
+  await ctx.fiber.await()
+  let invalidate = () => {}, runtime, mounted
+  const manager = new WorkflowManager('stable', () => invalidate(), assert.fail)
+  const handles = []
+  let closed = false
+  const close = async () => {
+    if (closed) return
+    closed = true
+    for (const handle of handles.reverse()) await handle.dispose()
+    await mounted?.dispose(); await manager.close(); await domain.closeAll(); await backend.close(); await ctx.fiber.dispose()
+  }
+  t.after(close)
+  mounted = await host.mountHost(ctx, { workflowManager: manager, async createRuntime(ports) { return runtime = await createRuntime(ports) } })
+  ctx.skills.registerProvider(control => { invalidate = control.invalidate; return manager.provider(async () => mounted.workflows) })
+  const binding = { primary: 'local', local: { id: 'inline', name: 'Articles', path }, extras: [], winners: {} }
+  if (!resume) await mounted.workflows.save('W', { library: { sources: [], fallback: { primary: null, extras: [], winners: {} } }, binding }, 0)
+  ctx.provide('tokenMeter', {
+    measure(session) { return { nodes: session.surface.nodes.map(seq => ({ seq, tokens: 10000, heuristicTokens: 10000 })) } },
+    estimateMessage() { return 100 },
+  })
+  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-basic')).BasicCompactionEngine, { auto: false })
+  const agentOptions = { provider: 'fixture', model: 'fixture' }
+  const sessionId = 'reviewer'
+  const parent = resume ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions }) : await ctx.agents.create({ sessionId, meta: { cwd: root }, agentOptions })
+  handles.push(parent)
+  ctx.systemPrompt.context({ name: 'peer-context', order: 100, text: 'Retain unrelated context.' })
+  async function follow(text, script = [], handle = parent) {
+    calls.push(...script)
+    const before = requests.length
+    handle.agent.followup(sdk.createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+    await handle.agent.whenIdle()
+    assert.equal(requests.length - before, script.length + 1)
+    return requests.at(-1).messages
+  }
+  const session = parent.agent.session
+  const delegate = async () => {
+    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-subagent')).default, { maxDepth: 2, maxActiveSubagents: 2 })
+    ctx.subagents.registerProvider({ name: 'controlled', continuable: true, inheritsParentContext: false,
+      capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: true } })
+    childCalls.push(['skill', { name: 'review' }], [role, { request: select('review') }], ['fixture_return', {}])
+    calls.push(['fixture_action', {}])
+    const child = await ctx.subagents.startActivation({ provider: 'controlled', label: 'Read one item', childId,
+      parent: parent.agent, prompt: [{ type: 'text', text: 'Review the one item using review and return findings here.' }],
+      maxDepth: 2, signal: signal(), delivery: 'caller' })
+    try {
+      const result = await child.result
+      assert.equal(result.stopReason, 'completed', JSON.stringify(result))
+      await parent.agent.whenIdle()
+      return requests.filter(request => request.sessionId === childId)
+    } finally { await child.dispose() }
+  }
+  const fork = async () => {
+    const seed = await session.readEvents()
+    const child = await ctx.agents.create({ agentOptions, sessionId: `fork-reader-${handles.length}`, meta: { cwd: root, isSeeded: true },
+      seed, inheritedEventCount: seed.length, parentSource: { sessionId, endSeq: seed.length } })
+    handles.push(child)
+    return child
+  }
+  const changeSiblingToolsAtAdmission = async () => {
+    const sibling = await fork()
+    const remove = ctx.on('agent/pre-step', async ({ agent }, next) => {
+      if (agent === parent.agent) {
+        remove()
+        sibling.agent.ctx.tools.restrict({ deny: ['fixture_action'] })
+      }
+      return next()
+    }, { prepend: true })
+  }
+  const deny = tool => parent.agent.ctx.tools.restrict({ deny: [tool] })
+  const allow = () => parent.agent.ctx.tools.restrict({ allow: ['skill', role] })
+  return { session, actions, follow, fork, close, requests, runtime, compactions, delegate, deny, allow, changeSiblingToolsAtAdmission, compact: () => ctx.compaction.compactNow(parent.agent, signal()) }
+}
+
+test('AgentLoop delivers before scripted work; restores, withdraws and isolates the full request without erasing history', installed, async t => {
+  const source = await skills(t)
+  const run = await loop(t, source)
+  const pick = skill => [role, { request: select(skill) }]
+  const serialized = messages => JSON.stringify(messages.map(message => message.content))
+  const script = [['skill', { name: 'review' }], pick('review'), ['fixture_action', {}]]
+  const after = await run.follow('Review this bibliography; return the findings here.', script)
+  assert.doesNotMatch(serialized(run.requests[1].messages), /REVIEW_R1/)
+  const firstWork = serialized(run.requests[2].messages)
+  assert.match(firstWork, /review body/)
+  assert.match(firstWork, /REVIEW_R1/)
+  assert.deepEqual(run.actions, [3])
+  assert.equal(serialized(after).split('REVIEW_R1').length, 2)
+  const returned = await run.follow('Assistant findings received.', [['fixture_action', {}]])
+  assert.deepEqual(run.actions, [3, 5])
+  assert.equal(serialized(returned).split('REVIEW_R1').length, 2)
+  const marker = run.session.ownEvents().find(e => e.type === 'user/message' && JSON.stringify(e.data.content).includes('REVIEW_R1'))
+  const seq = marker.seq
+  const summary = sdk.createUserMessage({ content: [{ type: 'text', text: 'Compact summary without reminder.' }], source: { kind: 'user' } })
+  run.session.append('user/message', summary, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] })
+  assert.match(serialized(await run.follow('Continue the original review.')), /REVIEW_R1/)
+  await run.close()
+  const cold = await loop(t, source, { resume: true })
+  assert.match(serialized(await cold.follow('Cold resume.')), /REVIEW_R1/)
+  const child = await cold.fork()
+  const fork = serialized(await cold.follow('Read history as a new member.', [], child))
+  assert.match(fork, /Retain unrelated context/)
+  assert.doesNotMatch(fork, /REVIEW_R1/)
+  const next = serialized(await cold.follow('Switch method.', [[role, { request: select('plan', 1) }]]))
+  assert.match(next, /PLAN_R1/)
+  assert.doesNotMatch(next, /REVIEW_R1/)
+  const end = serialized(await cold.follow('Clear method.', [[role, { request: clear(2) }]]))
+  assert.doesNotMatch(end, /REVIEW_R1|PLAN_R1/)
+  assert.match(end, /Retain unrelated context/)
+  assert.match(end, /Review this bibliography/)
+  assert.match(end, /Fixture result/)
+  assert.deepEqual(cold.session.ownEvents()[seq], marker)
+  await cold.close()
+})
+test('real compaction omits personal text, then AgentLoop restores the reference; disabled Skills cannot revive it', installed, async t => {
+  const run = await loop(t, await skills(t))
+  try {
+    const script = [[role, { request: select('review') }]]
+    const before = await run.follow('Use review for this assignment.', script)
+    assert.match(JSON.stringify(before), /REVIEW_R1/)
+    await run.follow('Ordinary input to retain.')
+    assert.ok(await run.compact())
+    assert.equal(run.compactions.length, 1)
+    assert.doesNotMatch(JSON.stringify(run.compactions[0].messages), /REVIEW_R1/)
+    const restored = await run.follow('After compaction.')
+    assert.match(JSON.stringify(restored), /REVIEW_R1/)
+    await run.runtime.savePolicy(operator, policy(undefined, { skills: { enabled: false } }), 0, signal())
+    assert.doesNotMatch(JSON.stringify(await run.follow('Disabled.')), /REVIEW_R1/)
+    await run.runtime.savePolicy(operator, policy(), 1, signal())
+    assert.doesNotMatch(JSON.stringify(await run.follow('Re-enabled.')), /REVIEW_R1/)
+  } finally { await run.close() }
+})
+test('one native assignment, child selection and direct return resume the original caller before another instruction', { ...installed, timeout: 15000 }, async t => {
+  const run = await loop(t, await skills(t))
+  try {
+    await run.follow('Organize the bibliography.', [['skill', { name: 'plan' }], [role, { request: select('plan') }]])
+    const child = await run.delegate()
+    assert.equal(child.length, 4)
+    assert.ok(child[0].messages.some(m => m.source?.kind === 'agent-message'))
+    assert.doesNotMatch(JSON.stringify(child[0].messages), /PLAN_R1|REVIEW_R1/)
+    assert.match(JSON.stringify(child[2].messages), /review body/)
+    assert.match(JSON.stringify(child[2].messages), /REVIEW_R1/)
+    assert.doesNotMatch(JSON.stringify(child[2].messages), /PLAN_R1/)
+    assert.equal(run.actions.length, 1)
+    const received = run.requests[run.actions[0] - 1].messages
+    assert.ok(received.some(m => m.source?.kind === 'agent-message' && JSON.stringify(m.content).includes('Verified bibliography item.')))
+    assert.match(JSON.stringify(received), /PLAN_R1/)
+    assert.doesNotMatch(JSON.stringify(received), /REVIEW_R1/)
+  } finally { await run.close() }
+})
+test('conflicting selections, late durable commit and uncertain clear do not create competing or revived choices', installed, async t => {
+  const source = await skills(t)
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let fail = false
+  const f = await mount(t, source, undefined, unit => {
+    const write = unit.putRecord.bind(unit)
+    unit.putRecord = async (...args) => {
+      entered.resolve()
+      await release.promise
+      await write(...args)
+      if (fail) throw new Error('Simulated loss of commit acknowledgement')
+    }
+  })
+  await f.prepare()
+  const first = f.executeRole(select('review'))
+  await entered.promise
+  const off = f.runtime.savePolicy(operator, policy(undefined, { skills: { enabled: false } }), 0, signal())
+  release.resolve()
+  await Promise.all([first, off])
+  await f.runtime.savePolicy(operator, policy(), 1, signal())
+  assert.doesNotMatch(await f.prepare(), /REVIEW_R1/)
+  const disabled = await f.call(current)
+  assert.equal(disabled.status, 'invalidated')
+  const competing = await Promise.all(['review', 'plan'].map(skill => f.executeRole(select(skill, disabled.revision))))
+  assert.equal(competing.filter(result => !result.isError).length, 1)
+  const active = await f.call(current)
+  assert.equal(active.revision, disabled.revision + 1)
+  fail = true
+  const lost = await f.executeRole(clear(active.revision))
+  assert.equal(lost.isError, true)
+  assert.match(lost.error.message, /storage-uncertain.*current/)
+  assert.doesNotMatch(lost.error.message, /Simulated loss/)
+  const uncertain = await f.executeRole(current)
+  assert.equal(uncertain.isError, true, 'an uncertain writer must not certify the stale in-memory reference')
+  assert.match(uncertain.error.message, /storage-uncertain/)
+  assert.doesNotMatch(await f.prepare(), /REVIEW_R1|PLAN_R1/)
+  const restored = await mount(t, source, f.snapshotUnits())
+  await restored.prepare()
+  assert.deepEqual(await restored.call(current), { status: 'none', revision: active.revision + 1 })
+  assert.equal((await restored.executeRole(select('review', 0))).isError, true)
+})
+test('PTC lookup carries only a receipt and clears reminder text independently of controls', installed, async t => {
+  const run = await loop(t, await skills(t), { ptc: true })
+  try {
+    const pick = [[role, { request: select('review') }]]
+    const unmask = run.allow()
+    const entered = await run.follow('Use review.', pick)
+    unmask()
+    assert.match(JSON.stringify(entered), /REVIEW_R1/)
+    await run.changeSiblingToolsAtAdmission()
+    const uncertain = await run.follow('Another session changes a tool after this step was assembled.')
+    assert.doesNotMatch(JSON.stringify(uncertain), /REVIEW_R1/)
+    const recovered = await run.follow('Continue without choosing a second time.')
+    assert.match(JSON.stringify(recovered), /REVIEW_R1/)
+    await run.runtime.savePolicy(operator, policy(), 0, signal())
+    const full = JSON.stringify(await run.follow('Full collaboration.'))
+    assert.match(full, /REVIEW_R1/)
+    assert.match(full, /workflows_record:/)
+    await run.runtime.savePolicy(operator, { ...policy(), extensionEnabled: false }, 1, signal())
+    const silent = JSON.stringify(await run.follow('Skills only.'))
+    assert.match(silent, /REVIEW_R1/)
+    assert.doesNotMatch(silent, /workflows_record:|workflows-controls/)
+    const cleared = await run.follow('Clear.', [[role, { request: clear(1) }]])
+    assert.doesNotMatch(JSON.stringify(cleared), /REVIEW_R1/)
+    assert.match(JSON.stringify(cleared), /Retain unrelated context/)
+    const chosen = await run.follow('Select again.', [[role, { request: select('review', 2) }]])
+    assert.match(JSON.stringify(chosen), /REVIEW_R1/)
+    const restore = run.deny('skill')
+    await run.changeSiblingToolsAtAdmission()
+    try { assert.doesNotMatch(JSON.stringify(await run.follow('Skill tool restricted.')), /REVIEW_R1/) }
+    finally { restore() }
+    assert.doesNotMatch(JSON.stringify(await run.follow('Restriction lifted.')), /REVIEW_R1/)
+    const again = await run.follow('Select after confirmation.', [[role, { request: select('review', 4) }]])
+    assert.match(JSON.stringify(again), /REVIEW_R1/)
+    const permitRole = run.deny(role)
+    await run.changeSiblingToolsAtAdmission()
+    try { assert.doesNotMatch(JSON.stringify(await run.follow('Role access withdrawn.')), /REVIEW_R1/) }
+    finally { permitRole() }
+    assert.doesNotMatch(JSON.stringify(await run.follow('Role access returned.')), /REVIEW_R1/)
+  } finally { await run.close() }
+})
+test('an interrupted Skills shutdown cannot silently restore an old selection on re-enable', installed, async t => {
+  const source = await skills(t)
+  const live = await mount(t, source)
+  await live.prepare()
+  await live.call(select('review'))
+  const off = await mount(t, source, live.snapshotUnits(), unit => {
+    unit.putRecord = async () => { throw new Error('injected sidecar persistence failure') }
+  })
+  const disabled = policy(undefined, { skills: { enabled: false } })
+  await off.runtime.savePolicy(operator, disabled, 0, signal())
+  assert.equal(off.ctx.tools.get(role, off.root), undefined)
+  await assert.rejects(off.runtime.savePolicy(operator, policy(), 1, signal()), /cleanup is unconfirmed/)
+  assert.equal((await off.mounted.ports.readSessionPolicy('root', signal())).skillsEnabled, false)
+  const resumed = await mount(t, source, off.snapshotUnits())
+  await resumed.runtime.savePolicy(operator, policy(), 1, signal())
+  assert.doesNotMatch(await resumed.prepare(), /REVIEW_R1/)
+  assert.deepEqual(await resumed.call(current), { status: 'invalidated', revision: 2 })
+  assert.equal((await resumed.executeRole(select('review', 1))).isError, true)
+  assert.equal((await resumed.call(select('review', 2))).status, 'selected')
+})
+test('missing initial write acknowledgement cannot hide a durable old choice from shutdown cleanup', installed, async t => {
+  const source = await skills(t)
+  const first = await mount(t, source, undefined, unit => {
+    const write = unit.putRecord.bind(unit)
+    unit.putRecord = async (...args) => { await write(...args); throw new Error('after first durable write') }
+  })
+  await first.prepare()
+  assert.match((await first.executeRole(select('plan'))).error.message, /storage-uncertain/)
+  await first.runtime.savePolicy(operator, policy(undefined, { skills: { enabled: false } }), 0, signal())
+  await assert.rejects(first.runtime.savePolicy(operator, policy(), 1, signal()), /cleanup is unconfirmed/)
+  const resumed = await mount(t, source, first.snapshotUnits())
+  await resumed.runtime.savePolicy(operator, policy(), 1, signal())
+  assert.doesNotMatch(await resumed.prepare(), /PLAN_R1/)
+  assert.deepEqual(await resumed.call(current), { status: 'invalidated', revision: 2 })
+})

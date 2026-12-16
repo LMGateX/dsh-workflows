@@ -35,6 +35,7 @@ function sourceFields(source: Message['source']): { readonly kind: string; reado
 
 const RUNTIME_CONTEXT_SECTION = 'workflows-controls'
 export const TEAM_ROLE_SECTION = 'workflows-team-role'
+export const PERSONAL_ROLE_SECTION = 'workflows-personal-role'
 const RUNTIME_CONTEXT_INTROS = [
   'The following information describes your current session:',
   'The following information describes your current session. It replaces earlier versions of this context, including any retained in conversation summaries.',
@@ -51,12 +52,20 @@ function runtimeContextText(intro: string, sections: readonly ContextSnapshotSec
   return `<system-reminder>\n${intro}\n\n${body}\n</system-reminder>`
 }
 
-export function stripRuntimeContext(message: UserMessage, teamRole = '', roleOnly = false): UserMessage | null | 'unsupported' | undefined {
+export function stripRuntimeContext(message: UserMessage, teamRole = '', roleOnly = false) {
+  return filterRuntimeContext(message, section => section.name === TEAM_ROLE_SECTION ? teamRole !== '' && section.text === teamRole
+    : roleOnly || section.name !== RUNTIME_CONTEXT_SECTION)
+}
+
+export function stripPersonalContext(message: UserMessage, current = '') {
+  return filterRuntimeContext(message, section => section.name !== PERSONAL_ROLE_SECTION || current !== '' && section.text === current)
+}
+
+function filterRuntimeContext(message: UserMessage, keep: (section: ContextSnapshotSection) => boolean): UserMessage | null | 'unsupported' | undefined {
   const { kind, form, sections } = sourceFields(message.source)
   if (kind !== 'runtime-context') return undefined
   if (form !== 'snapshot' || !Array.isArray(sections) || !sections.every(isContextSection)) return 'unsupported'
-  const kept = sections.filter(section => section.name === TEAM_ROLE_SECTION ? teamRole !== '' && section.text === teamRole
-    : roleOnly || section.name !== RUNTIME_CONTEXT_SECTION)
+  const kept = sections.filter(keep)
   if (kept.length === sections.length) return undefined
   const [content] = message.content
   if (message.content.length !== 1 || content?.type !== 'text') return 'unsupported'
@@ -122,7 +131,15 @@ function shadow(seq: SessionSeq) {
 export function stripOwnedCollaborationReplay(
   session: Session, position: Position, teamRole = '', scope: ReplayScope = 'silent',
 ): CollaborationReplayResult {
-  const roleOnly = scope === 'former'
+  return reconcileReplay(session, position, scope, teamRole)
+}
+
+export function stripPersonalReplay(session: Session, position: Position, current: string) {
+  return reconcileReplay(session, position, undefined, current)
+}
+
+function reconcileReplay(session: Session, position: Position, scope: ReplayScope | undefined, role: string): CollaborationReplayResult {
+  const roleOnly = scope === 'former' || scope === undefined
   const writes: SessionEventInput[] = []
   const unsupported = new Set<CollaborationReplayGap>()
   let systemHead = false
@@ -140,6 +157,7 @@ export function stripOwnedCollaborationReplay(
     // resurrect raw text just because an older event still stores it.
     const message = session.deriveEventMessage(event)
     if (event.type === 'system/message' && message?.role === 'system') {
+      if (scope === undefined) continue
       const replacement = stripPtcSystemMessage(message, scope)
       if (replacement === 'unsupported') unsupported.add('ptc-sdk-format')
       else if (replacement !== undefined) writes.push(['system/message', { ...position, message: replacement }, shadow(seq)])
@@ -151,7 +169,8 @@ export function stripOwnedCollaborationReplay(
       unsupported.add('standalone-format')
       continue
     }
-    const replacement = standalone ? null : stripRuntimeContext(message, teamRole, roleOnly)
+    const replacement = scope === undefined ? stripPersonalContext(message, role)
+      : standalone ? null : stripRuntimeContext(message, role, roleOnly)
     if (replacement === 'unsupported') {
       unsupported.add('runtime-context-format')
     } else if (replacement === null && !systemHead) {
@@ -166,5 +185,5 @@ export function stripOwnedCollaborationReplay(
     }
   }
   if (writes.length > 0) session.append(writes)
-  return { startsRequestSeries: writes.length > 0 || hasCollaborationToolHistory(session, scope), unsupported: [...unsupported] }
+  return { startsRequestSeries: writes.length > 0 || scope !== undefined && hasCollaborationToolHistory(session, scope), unsupported: [...unsupported] }
 }

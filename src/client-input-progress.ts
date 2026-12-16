@@ -9,8 +9,8 @@ export type InputProgressChoice = 'T' | 'S' | 'M' | 'pending' | 'awaiting'
 export const teamMemberCountText = (team: Extract<TeamSummary, { role: 'lead' }>): string => '成员 ' + (team.used ?? '未知')
 export function teamDeliveryText(team: Extract<TeamSummary, { role: 'lead' }>): string {
   const delivery = team.delivery
-  return delivery === undefined ? teamMemberCountText(team) : '整票负责人 ' + (delivery.owners ?? '未知')
-    + ' · 待核 ' + (delivery.review ?? '未知') + ' · 等待 ' + (delivery.waiting ?? '未知') + ' · 待集成 ' + (delivery.candidates ?? '未知')
+  return delivery === undefined ? teamMemberCountText(team) : '关联负责人 ' + (delivery.owners ?? '未知')
+    + ' · 待核 ' + (delivery.review ?? '未知') + ' · 等待 ' + (delivery.waiting ?? '未知') + ' · 候选报告 ' + (delivery.candidates ?? '未知')
 }
 export function teamInputHint(team: TeamSummary | undefined, decisionOnly = false): string | null {
   if (decisionOnly && (team?.role === 'member' || team?.role === 'unknown')) return '当前会话无法查看裁决。'

@@ -28,7 +28,7 @@ export interface ConsumptionSnapshot {
     readonly team?: import('./remote-contract.js').TeamSummary;
     /** Semantic task/owner proof for delivery equality only. Never rendered. */
     readonly teamToken?: string;
-    /** Held T slots whose ticket already sits in a terminal status; the agent releases them. */
+    /** Held T slots whose tickets have authored terminal markers, not automatic releases. */
     readonly pendingRelease?: readonly {
         readonly workflowId: string;
         readonly localTicketId: string;
@@ -54,7 +54,7 @@ export interface ConsumptionSnapshot {
         readonly runtimeId: string;
         readonly previousRuntimeId: string | null;
     } | null;
-    /** Open terminal-outcome items the main agent must handle; never a count source. */
+    /** Open terminal-outcome items observed for the main agent; never a count source. */
     readonly nativeStops?: readonly NativeStopRow[];
     /** Trusted Host configuration fact; only true makes the opt-in delegate a current entry. Never inferred. */
     readonly delegateRegistered?: boolean;

@@ -21,7 +21,7 @@ async function pathExists(path) {
 
 test('declares one private installable DSH bundle', async () => {
   assert.equal(packageJson.name, '@lmgatex/dsh-workflows')
-  assert.equal(packageJson.version, '0.12.1')
+  assert.equal(packageJson.version, '0.13.0')
   assert.equal(packageJson.private, true)
   assert.equal(packageJson.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.deepEqual(packageJson.dsh?.client, EXPECTED_CLIENT)
@@ -49,11 +49,12 @@ test('declares one private installable DSH bundle', async () => {
   ])
 })
 
-test('Team v2 ships the copyable project instructions verbatim', async () => {
-  const rules = await readFile(join(root, 'docs/TEAM_MODE_V2_PROJECT_RULES.md'), 'utf8')
+test('the shipped guide separates Team observations from historical project instructions', async () => {
   const guide = await readFile(join(root, 'CONTROLS.md'), 'utf8')
-  const section = guide.split('<a id="team-project-rules"></a>')[1]
-  assert.equal(section?.split('```markdown\n')[1]?.split('\n```')[0], rules.trimEnd())
+  const section = guide.split('<a id="team-project-rules"></a>')[1].split('## 0.24.0-alpha.11')[0]
+  assert.match(section, /改板.*不.*唤醒/)
+  assert.match(section, /workflows_role/)
+  assert.doesNotMatch(section, /整票首单模板|本轮就用|派自己的下级|AGENTS[.]md/)
 })
 
 test('exports the closed channel set declared by the vendored distribution', async () => {
@@ -102,13 +103,13 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
     'lib/types/' + path.replace(/\.ts$/, '.d.ts'),
   ]).sort()
   const actual = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/')).flatMap(path => path.endsWith('/') ? expected.filter(item => item.startsWith(path)) : [path]).sort()
-  assert.equal(actual.length, 112)
+  assert.equal(actual.length, 116)
   assert.deepEqual(actual, expected)
   assert.deepEqual(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).sort(), expected)
   const inventory = JSON.parse(await readFile(join(root, 'vendor-files.json'), 'utf8'))
   assert.deepEqual(FIXED_PACKED_FILES.filter(path => path.startsWith('locale/')).sort(), ['locale/en.json', 'locale/zh.json'])
-  assert.equal(FIXED_PACKED_FILES.length, 462)
+  assert.equal(FIXED_PACKED_FILES.length, 466)
   assert.equal(inventory.entries.length, 85)
   assert.equal(EXPECTED_PACKED_FILES, FIXED_PACKED_FILES.length + inventory.entries.length)
-  assert.equal(EXPECTED_PACKED_FILES, 547)
+  assert.equal(EXPECTED_PACKED_FILES, 551)
 })

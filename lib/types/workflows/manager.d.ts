@@ -1,6 +1,11 @@
-import type { SkillCandidate, SkillProvider } from '@deepseek-ai/dsh-skill';
+import type { SkillCandidate, SkillDefinition, SkillProvider } from '@deepseek-ai/dsh-skill';
 import type { WorkflowHost, WorkflowScope } from './host.js';
 import { type Info, type WorkflowRequest, type WorkflowView } from './types.js';
+export interface SkillRole {
+    readonly source: string;
+    readonly version: string;
+    readonly text: string;
+}
 interface Snapshot {
     primary: string | null;
     sources: Info[];
@@ -26,6 +31,8 @@ export declare class WorkflowManager {
     private readonly nativeProbe;
     private readonly runningOwners;
     private generation;
+    private readonly roles;
+    roleOf(definition: SkillDefinition): SkillRole | undefined;
     constructor(channel: string, changed: () => void, warn: (error: string) => void, nativeNames?: ((scope: WorkflowScope, signal: AbortSignal) => Promise<Set<string>>) | undefined);
     close(): Promise<void>;
     idle(id: string): void;

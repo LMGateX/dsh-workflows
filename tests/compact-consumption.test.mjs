@@ -179,7 +179,8 @@ test('OFF retains old result constraints, pending release and trees; missing cov
   assert.equal(facts.nativeStops.rows[0].outcome, 'unobservable')
   const notices = text.split('Current runtime notices:')[1].split(marker)[0]
   assert.doesNotMatch(notices, /stopped|交付报告/)
-  assert.match(notices, /review nativeStops/)
+  assert.match(notices, /nativeStops.*unknown[/]unobservable is not a cause/)
+  assert.doesNotMatch(notices, /outcomes to handle|review nativeStops/)
   delete snapshot.nativeExecutions
   delete snapshot.worktreeObservations
   const missing = parse((await feedFor(snapshot).readForConsumption(identity)).text)
@@ -322,7 +323,9 @@ test('lightweight task markers reflect authorized groups, exact evidence and not
       ['G', { unmarked: 0, 'not-started': 0, 'in-progress': 0, blocked: 0, delivered: 1 }]])
   assert.deepEqual(records.taskReferences.rows.find(row => row.localTicketId === 'A').value.progress, { status: 'blocked', blocker, author, recordedAt: 42 })
   assert.equal(records.tickets.length, 0)
-  assert.match(first.text, /set-task-progress.*only.*key transitions/i)
+  const fieldMeaning = /set-task-progress.*blocked.*delivered.*entire referenced task.*not proof/i
+  assert.match(first.text, fieldMeaning)
+  assert.doesNotMatch(first.text, /only at key transitions|whole-ticket block[/]unblock/)
   snapshot.records.taskReferences[0].value.progress.recordedAt = 44
   assert.equal((await feed.readForConsumption(identity)).actionKey, first.actionKey, 'no action changed when only the report time did')
 
@@ -333,6 +336,7 @@ test('lightweight task markers reflect authorized groups, exact evidence and not
   const workerFacts = JSON.parse(worker.split('\n')[1])
   assert.deepEqual(workerFacts.records.taskReferenceProgress.counts, { unmarked: 0, 'not-started': 0, 'in-progress': 0, blocked: 1, delivered: 0 })
   assert.equal(workerFacts.records.taskReferences.rows[0].progress.status, 'blocked')
-  assert.doesNotMatch(worker, /not-assigned|Root closeout/)
+  assert.match(worker, fieldMeaning)
+  assert.doesNotMatch(worker, /not-assigned|Root closeout|only at key transitions/)
   assert.ok(Buffer.byteLength(worker) <= 4096)
 })

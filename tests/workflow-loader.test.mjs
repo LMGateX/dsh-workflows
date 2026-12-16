@@ -26,6 +26,25 @@ async function fixture(t) {
   return { root, folder, cache, put, load: (args = source) => loadSource(args, root, cache) }
 }
 
+test('role context is a bounded optional string, not a description, body or client field', async t => {
+  const { put, load } = await fixture(t)
+  const path = 'plan/SKILL.md'
+  const write = metadata => put(path, ['---', 'name: plan', 'description: Scope', metadata, '---', 'Body'].join('\n'))
+  await write('metadata: legacy')
+  const legacy = await load()
+  assert.equal('roleContext' in legacy.skills[0], false)
+  await write('metadata:\n  author: [Ada]\n  dsh-workflows-role-context: >-\n    Review only\n    the assigned material.')
+  const current = await load()
+  assert.equal(current.skills[0].roleContext, 'Review only the assigned material.')
+  assert.notEqual(current.revision, legacy.revision)
+  assert.equal(current.skills[0].content, 'Body')
+  assert.deepEqual(describe(current).skills, [{ name: 'plan', description: 'Scope' }])
+  for (const value of ['[]', 'false', 'null', '"  "', 'x'.repeat(513), 'A\n  dsh-workflows-role-context: B']) {
+    await write(`metadata:\n  dsh-workflows-role-context: ${value}`)
+    await assert.rejects(load(), /plan[/]SKILL.md/)
+  }
+})
+
 test('direct and repository paths; concurrent loads, binary resources and dirty updates', async t => {
   const { root, folder, load, put } = await fixture(t)
   await assert.rejects(load(), /no Skill/)

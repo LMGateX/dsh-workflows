@@ -3,13 +3,19 @@ import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
-import { discoverReleases } from './loader.js'
+import { discoverReleases, publicationIdentity } from './loader.js'
 import { previousStable, sessionBinding, stableBinding, switchBinding } from './session-policy.js'
 import { applyCompanionPolicy, checkSubscriptionSave, normalizeNewSources, subscriptionRequest, syncSubscriptions } from './subscriptions.js'
-import { editOwner, SourceCache } from './cache.js'
+import { editOwner, ownerToken, SourceCache } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
 import type { WorkflowHost, WorkflowScope } from './host.js'
 import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type WorkflowRequest, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
+
+export interface SkillRole {
+  readonly source: string
+  readonly version: string
+  readonly text: string
+}
 
 interface Snapshot {
   primary: string | null
@@ -58,6 +64,11 @@ export class WorkflowManager {
   private readonly nativeProbe = new AsyncLocalStorage<boolean>()
   private readonly runningOwners = new Map<string, string>()
   private generation = 0
+  // Bind metadata privately to this Provider’s exact winning lookup. Never add it
+  // to native summaries, tool results, settings previews or the shared catalog.
+  private readonly roles = new WeakMap<SkillCandidate | SkillDefinition, SkillRole>()
+
+  roleOf(definition: SkillDefinition) { return this.roles.get(definition) }
 
   constructor(private readonly channel: string, private readonly changed: () => void,
     private readonly warn: (error: string) => void,
@@ -119,6 +130,10 @@ export class WorkflowManager {
       sources.push(describe(loaded))
       available.set(source.id, loaded.skills.map(skill => {
         const candidate = customCandidate(skill, loaded.revision)
+        if (skill.roleContext) this.roles.set(candidate, {
+          source: ownerToken(JSON.stringify([source.id, publicationIdentity(source, root).key])),
+          version: loaded.revision, text: skill.roleContext,
+        })
         bodies.set(candidate, skill.content)
         return candidate
       }))
@@ -281,7 +296,10 @@ export class WorkflowManager {
         const content = snapshot.bodies.get(row)
         if (content === undefined) return
         const { rank: _rank, locator: _locator, ...summary } = row
-        return { ...summary, content }
+        const definition = { ...summary, content }
+        const role = this.roles.get(row)
+        if (role) this.roles.set(definition, role)
+        return definition
       },
     }
   }

@@ -3,7 +3,7 @@ export const SUPERPOWERS_ID = '@dsh/superpowers'
 export interface Source { git?: { branch: string; commit: string; tree: string }; versioned?: true; id: string; name: string; path: string; branch?: string; subdir?: string; hideCompanions?: boolean }
 // path = directory or repository root (absolute or workspace-relative); subdir relative to path.
 export interface SkillInfo { name: string; description: string }
-export interface LoadedSkill extends SkillInfo { content: string; resourcePath: string }
+export interface LoadedSkill extends SkillInfo { content: string; resourcePath: string; roleContext?: string }
 export interface Info { companions?: { paired: number; excluded: number }; sourceCommit?: string; id: string; name: string; revision: string; skills: SkillInfo[] }
 export interface Loaded extends Info { skills: LoadedSkill[] }
 // primary: 'matt' or SUPERPOWERS_ID = built-in, null = disabled, 'local' = inline, otherwise library id.

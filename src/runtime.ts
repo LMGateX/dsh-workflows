@@ -400,14 +400,25 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(board)for(const task of board.tasks.values())if(task.status==='in_progress'&&task.ownerId!==null&&task.ownerId!==root)owned.set(task.ownerId,(owned.get(task.ownerId)??0)+1)
     const nativeFacts=new Map(doc?.nativeExecutions.filter(row=>row.instrumentInstanceId===instance.instrumentInstanceId).map(row=>[row.sessionId,row])??[])
     const assignments=new Map((doc?.assignments??[]).map(row=>[row.sessionId,row]))
-    const helpers=new Map<string,Set<string>>()
+    const helpers=new Map<string,Set<string>>(),unattributed=new Set<string>()
+    let complete=cut.countKnown&&cut.runningSessionIds!==undefined
     if(known&&links.size>0)for(const sid of cut.runningSessionIds??[]){
-      if(cut.rows.get(sid)?.status!=='running'||ports.teamRole(sid,root)!=='helper')continue
+      const role=ports.teamRole(sid,root)
+      if(role==='direct')continue
+      if(cut.rows.get(sid)?.status!=='running'||role!=='helper'){complete=false;continue}
+      const ancestors=new Set<string>()
+      let cursor=cut.rows.get(sid)?.parent
+      while(cursor!==undefined&&cursor!==root&&!ancestors.has(cursor)){
+        ancestors.add(cursor);cursor=cut.rows.get(cursor)?.parent
+      }
+      if(cursor!==root){complete=false;continue}
+      // A complete roster need not carry a unique assignment for every running helper.
       const lane=effectiveLiveTicket(root,instance.instrumentInstanceId,assignments,cut,sid)
-      if(lane?.workflowId==null||lane.ticketIds.size!==1)continue
-      const localTicketId=[...lane.ticketIds][0]!, ancestors=new Set<string>()
-      for(let cursor=cut.rows.get(sid)?.parent;cursor!==undefined&&cursor!==root&&!ancestors.has(cursor);cursor=cut.rows.get(cursor)?.parent)ancestors.add(cursor)
-      const key=teamTicketKey({workflowId:lane.workflowId,localTicketId})
+      if(lane?.workflowId==null||lane.ticketIds.size!==1){
+        for(const id of ancestors)unattributed.add(id)
+        continue
+      }
+      const key=teamTicketKey({workflowId:lane.workflowId,localTicketId:[...lane.ticketIds][0]!})
       const prior=helpers.get(key)??new Set<string>();for(const id of ancestors)prior.add(id);helpers.set(key,prior)
     }
     let ownerCoverage=known
@@ -427,9 +438,12 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const proven=actual==='direct'||live===undefined&&(observed?.parentSessionId===root||report!==undefined)
       if(!proven){ownerCoverage=false;return {...row,activity:'assigned-unconfirmed'}}
       owners.add(ownerId)
+      // Positive observations survive a partial roster; an idle assignee alone cannot rule out a running helper.
+      const inactive=live?.status==='idle'||live===undefined&&(observed?.state==='ended'||observed?.state==='disposed')
       const activity=live?.status==='running'&&owned.get(ownerId)===1?'owner-running'
         :helpers.get(key)?.has(ownerId)?'helper-running'
-        :live?.status==='idle'||live===undefined&&(observed?.state==='ended'||observed?.state==='disposed')?'no-visible-run':'assigned-unconfirmed'
+        :!inactive?'assigned-unconfirmed'
+        :complete&&!unattributed.has(ownerId)?'no-visible-run':'unknown'
       return {...row,ownerId,activity,report:report===undefined?null:{authorSessionId:report.authorSessionId,value:report.value}}
     })
     const needsReview=(row:TeamDeliveryRow)=>row.activity==='unknown'||row.activity==='unlinked'||row.activity==='assigned-unconfirmed'&&row.report===null
@@ -1304,7 +1318,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(rows.length===0)return undefined
     const current=()=>actor.board()?.proof===board.proof&&storageProof===versionedStorageProof(storage)
       &&sameSources(windowProof,ports.consumptionStorageProof?.(instance.instrumentInstanceId,true,instance.controlWorkspaceId)??[])
-    return current()?{current,text:'Current verified linked delivery tasks (your tasks only): '+JSON.stringify(rows)+'. Use workflows_team status then report only significant progress, waiting or a ready candidate; keep sending essential handoffs via native messages.'}:undefined
+    return current()?{current,text:'Current verified linked Team tasks (yours only, up to 3): '+JSON.stringify(rows)
+      +'. workflows_team status returns the current link, generation, mode token, task revision and reportRevision for a report. Reports are authored states, not run receipts or native messages.'}:undefined
   })
 
   const inputProgress=(caller:HostCaller,sessionId:string,signal:AbortSignal):Promise<InputProgress>=>queue.read(signal,async()=>{

@@ -27,7 +27,7 @@ test('pending release alone is delivered on addition and clearing through the co
   f.current = { ...f.current, pendingRelease: [{ workflowId: 'flow', localTicketId: 'A', generation: 1, label: 'Delivered' }] }
   const added = await f.read()
   assert.equal(typeof added.text, 'string', 'facts-only equality must not consume a new release obligation')
-  assert.match(added.text, /T pending release: review pendingRelease/)
+  assert.match(added.text, /T pending release: pendingRelease reflects authored terminal markers/)
   assert.equal(JSON.parse(added.text.split(factsMarker)[1]).pendingRelease.rows[0].localTicketId, 'A')
   assert.equal((await f.read()).text, null)
   f.current = { ...f.current, pendingRelease: [] }
@@ -50,7 +50,7 @@ test('ordinary native changes retain the complete policy guidance prefix before 
   assert.ok(first.text.includes(noticesMarker), 'the policy guidance and current notices have a discoverable partition')
   const prefix = first.text.split(noticesMarker)[0]
   assert.match(prefix, /Windows explicitly enabled/)
-  assert.match(prefix, /Work-in-progress discipline/)
+  assert.match(prefix, /T counts selected local task handles/)
   for (const row of [nativeExecution('child-A', 'completed'), nativeExecution('child-B', 'error')]) {
     f.current = { ...f.current, nativeExecutions: [row], pendingRelease: [{ workflowId: 'flow', localTicketId: row.sessionId, generation: 1, label: null }] }
     const result = await f.read()

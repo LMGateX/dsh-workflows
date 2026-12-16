@@ -5,7 +5,9 @@ export declare function hasCollaborationToolHistory(session: Session, scope?: Re
 /** True only for a standalone generated collaboration message, never an ordinary chat mention. */
 export declare function isOwnedCollaborationReplayMessage(message: Message): boolean;
 export declare const TEAM_ROLE_SECTION = "workflows-team-role";
-export declare function stripRuntimeContext(message: UserMessage, teamRole?: string, roleOnly?: boolean): UserMessage | null | 'unsupported' | undefined;
+export declare const PERSONAL_ROLE_SECTION = "workflows-personal-role";
+export declare function stripRuntimeContext(message: UserMessage, teamRole?: string, roleOnly?: boolean): "unsupported" | UserMessage | null | undefined;
+export declare function stripPersonalContext(message: UserMessage, current?: string): "unsupported" | UserMessage | null | undefined;
 export declare function stripPtcSystemMessage(message: SystemMessage, scope?: ReplayScope): SystemMessage | 'unsupported' | undefined;
 interface Position {
     readonly turn: number;
@@ -22,4 +24,5 @@ export interface CollaborationReplayResult {
  * one historical node and contributes no model message, text, or tool change.
  */
 export declare function stripOwnedCollaborationReplay(session: Session, position: Position, teamRole?: string, scope?: ReplayScope): CollaborationReplayResult;
+export declare function stripPersonalReplay(session: Session, position: Position, current: string): CollaborationReplayResult;
 export {};

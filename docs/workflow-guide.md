@@ -53,6 +53,26 @@
 
 索引列的是可确认归属的模型目录成员，不是磁盘文件清单或正文加载报告。遇到同名只认生效来源；超长时会标明部分索引。查版本或排查遗漏时核对目标会话的绑定、同名选择和原生目录，不要只看工作区新设置。
 
+<a id="personal-role"></a>
+
+## 选择本会话的工作方法（0.13.0）
+
+例如受托只核资料出处，而不是重写文稿。委派说清工作范围、交回对象和入口 `review`；本人用 `skill` 加载方法，确认本次委派后用 `workflows_role` 选用。若入口声明了短指导，下一次模型请求显示该指导。首次实质行动之前应确认正文和提醒已经到达；这不要求委派者再发开工命令。工具不拦截其他动作，也不负责认证委派。
+
+可在本会话请 Agent 查看或清除当前选择。只接受下列 `request`，不传会话 ID、票或额外指令。
+
+```jsonl
+{"request":{"action":"current"}}
+{"request":{"action":"select","skill":"review"}}
+{"request":{"action":"select","skill":"plan","expectedRevision":1}}
+{"request":{"action":"clear","expectedRevision":2}}
+```
+
+- 示例假设首次选用成功，随后替换、清除。实际以 `current` 返回的 `revision` 为准；首次 `select` 省略 `expectedRevision` 表示 0。清除后不是 0，迟到请求不会重选；冲突或结果不明先重读。按当前修订重选同一项不重写。
+- `selected` 是本会话选择，`none` 是未选，`invalidated` 是旧引用失效，需要重新核实。选用可见但未声明指导的入口返回 `undeclared`，不新增指导；按当前修订这样替换也会撤下旧项。单纯阅读、直接点名或使用其他 Skill 不改选择。
+- 只在启用 Skills 并可核本人身份和实际胜出来源时可用。普通与 Team、仅 Skills、仅裁决或完整协作采用相同规则。分叉不继承，切换协作不清除此项。重启或压缩后复核同一会话、来源和内容版本；撤权、同名替换、换版等使旧选择失效。明确关闭 Skills 后停止提供。重开前若以前的关闭清理尚不能确认，先恢复存储并重核；已失效的选择不会因重开而生效。遇 `storage-uncertain` 不能断言是否已写入，恢复存储后先查 `current`。
+- 每个会话最多一条当前入口引用，不建协作记录。清除只留下防陈旧修订；不会解除委派、关闭任务、删除用户消息或已保存在原生日志、摘要和备份的文字。宿主的归档、离线和卸载不是会话删除。遗留的自然语言转述不能用来证明当前选择或授权。
+
 ## 识别中文伴生文件
 
 **Skill 数量和配对稿数量是两件事。** 只有 `SKILL.md` 是入口。即使保留 `SKILL.zh-CN.md`，它也只是可读取的资源，不会注册第二个 Skill 或自动拼入正文。
@@ -186,4 +206,4 @@ description: 根据用户给出的活动名称和主题拟三条中文标题。
 | 保存未确认或提示 `reload before saving` | 记录草稿改动，重新读取已保存值后再合并修改。放弃草稿会丢失未保存内容；不要直接用过期修订覆盖他人更改。 |
 | 会话与工作区不同、斜杠菜单没更新 | 核对目标工作区和会话 ID、插件总开关、已保存的组合、排除项及来源错误。等待空闲后显式切换；菜单仍旧时刷新 Web 页面，再用新会话对照。 |
 
-实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.12.1/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.12.1/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.12.1/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.12.1/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.12.1/src/workflows/host.ts)。
+实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/src/workflows/host.ts)。

@@ -72,7 +72,7 @@ test('mounted guidance adopts the same path explicitly without re-confirmation o
   assert.match(description, /current businessRevision \(not decisionRevision\) as expectedRevision/)
   assert.match(description, /Only successful adopted receipt records selection/)
   assert.match(description, /Path selection grants no operation permissions or external inputs/)
-  assert.match(description, /still requires qualified input, not installation\/download\/SDK changes/)
+  assert.doesNotMatch(description, /maintainer-provided read-only runtime/, 'the plugin does not prescribe this fixture as business policy')
   assert.match(description, /Higher-priority personal-confirmation requirements prevail/)
 
   // A native permission boundary, not a plugin business-risk classifier. The simulator's

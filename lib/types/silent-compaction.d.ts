@@ -6,5 +6,5 @@ type InputProjection = Partial<Pick<GenerateOptions<string>, 'tools' | 'toolHist
  * apply replacements to the mutable one-shot envelope before calling next().
  * Ordinary loop requests and borrowed Session data are never changed.
  */
-export declare function projectSilentCompactionInput(options: Readonly<GenerateOptions<string>>): InputProjection | null;
+export declare function projectSilentCompactionInput(options: Readonly<GenerateOptions<string>>, personalOnly?: boolean): InputProjection | null;
 export {};

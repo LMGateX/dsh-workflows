@@ -56,7 +56,7 @@ export function renderMembership(pin: Pin, registry: readonly SkillSummary[], vi
 
 // The SDK owns filtering (including per-preset exclusions). Its catalog source
 // records exactly the names rendered; do not infer availability from disk.
-function visibleState(agent: Agent, pending: readonly UserMessage[]) {
+export function visibleState(agent: Agent, pending: readonly UserMessage[]) {
   let visible: Set<string> | undefined, previous: string | undefined
   function observe(source: unknown, content: UserMessage['content']) {
     const meta = source as { kind?: string; entries?: unknown; incomplete?: boolean }

@@ -1,5 +1,20 @@
 # DSH Workflows 验收计划与结果记录
 
+## 2026-12-16 · 本地源码候选增量（未发版或安装）
+
+在 `6afd4f72` 基线上用 Node 24.22.3、TypeScript 5.9.3、DSH 0.3.0-rc.2 的隔离副本验证。`DSH_CONTROLS_HOST_ROOT` 指向本机 CLI 安装根，`TMPDIR` 及输出在专用目录；宿主和客户端编译到副本。既有已发版记录见下文，不适用于本候选。
+
+| 入口 | 已观察的边界 |
+| --- | --- |
+| `tests/workflow-loader.test.mjs`、`tests/workflow-role.test.mjs` | 元数据格式、旧头部、按实际胜者与版本选用、本人隔离、同名遮蔽、并发 CAS、跨轮重开、关闭再开、写回确认丢失。未选不写，重复有效选择不换修订，旧修订不能跨过清除。 |
+| 同一角色套件的真实宿主路径 | 真实 SkillRegistry、工具、AgentLoop、JSON 域与 JSONL 会话；记录完整请求。压缩前后、分叉、替换和清除；原生 `startActivation` 单次首派、下级选用并以 `sendMessage` 直接交回，原人收到后在没有第二条用户指令时调用下一项夹具工具。`compactNow` 使用真实压缩器和可控计量。PTC 使用真实注册和调度、无状态解释夹具；选择结果不复制短文。按 DSH 固定启发式，在仅有方法工具的夹具中，首步工具声明开销：原生 88 → 201、PTC SDK 586 → 697 估算 token；并非模型账单。 |
+| `tests/consumption-tool-selection.test.mjs`、`tests/ticket-closeout-dispatch.test.mjs`、`tests/decision-interaction.test.mjs`、`tests/workspace-silent-host.test.mjs` | 普通与 Team 的工程、资料任务观察；同总数换票、部分覆盖未知、关联和未关联混合、原生收件未知、原生消息顺序、工具隔离与决定交互；不按业务类型发命令。 |
+| `tests/client-input-progress.test.mjs`、`tests/scaffold.test.mjs`、`tests/package-artifact.test.mjs` 的清单断言 | 原生客户端夹具中区分关联负责人、候选报告和验收。构建清单含两个私有模块及声明，共 116 项 JS / DTS。不是运行中 GUI 的更新。 |
+
+**边界**：模型适配器离线按脚本出调用，工作、用例目录、团队图和计量数据为夹具；不是模型自行调度的遵循率、实项目交付或生产会话试验。没有修改当前 Profile、运行开关、发布包或宿主。未测宿主永久删除（该版本无此公开能力）、历史摘要抹除、跨域原子清理或未挂载插件的回放。侧表保留和清除见[实现说明](architecture.md)。未制作交付包，未安装或发布。早期隔离核包中一次 `development.tgz` 临时清单检查通过，用例随即清理临时文件；另一归档验证在源码副本没有 Git HEAD 时停在前置检查，未验证交付归档。后续显式排除这两项。
+
+## 既有基线与验收记录
+
 下表区分自动验证、组合测试与未覆盖范围，证据和复现步骤见下文。
 
 | 编号 | 操作与判据 | 状态 |

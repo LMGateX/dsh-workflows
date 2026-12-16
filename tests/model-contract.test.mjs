@@ -57,6 +57,7 @@ test('delegate documents explicit binding refusal and ordinary native dispatch',
   const f = await mountedFixture(t, { delegate: true })
   const description = f.ctx.tools.get('workflows_delegate').description
   assert.match(description, /Opt-in creation/)
+  assert.doesNotMatch(description, /Ordinary lanes should|DSH 0[.]2[.]3/)
   assert.match(description, /explicit worktree argument is unsupported/)
   assert.match(description, /native subagent\/subagent_fork and workflows_assign/)
   assert.match(description, /enter_worktree/)
