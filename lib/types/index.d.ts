@@ -19,6 +19,8 @@ export interface Config {
     channel: Channel;
     /** Opt in to the binding-first delegate creation tool. Default false. */
     delegate?: boolean;
+    /** Show selected Skill guidance for new native child messages and settlements. */
+    eventReminders?: boolean;
 }
 export declare const Config: Schema<Config>;
 /** Mount one provider; use only the verified Host scope to choose its contents. */

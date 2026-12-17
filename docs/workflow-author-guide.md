@@ -34,9 +34,23 @@ metadata:
     Check only the assigned material. Return the evidence and gaps to the requester.
 ```
 
-只用此键，值为非空字符串，去掉首尾空白后最多 512 个 UTF-16 单元，不含 NUL。错误值、重复键或超限会拒绝问题候选而非截断。普通元数据不改；配对稿不自动叠加。短指导按字面显示，不支持模板或脚本。正文、描述、目录和普通 `skill` 结果不自动附加这段文字。修改它会改变执行内容版本。
+主指导值为非空字符串，去掉首尾空白后最多 512 个 UTF-16 单元，不含 NUL。错误值、重复键或超限会拒绝问题候选而非截断。普通元数据不改；配对稿不自动叠加。短指导按字面显示，不支持模板或脚本。正文、描述、目录和普通 `skill` 结果不自动附加这段文字。修改它会改变执行内容版本。
 
 工作流规定何时明确[选用或清除](workflow-guide.md#personal-role)。只写一般方法；本次对象、范围或批准留在原委派中。不要把主职责写死在业务工具、协作模式、文件名或成员层级上。
+
+<a id="event-reminders"></a>
+### 可选：收到直属消息或结束通知时指路（0.14.0）
+
+只在负责处理回件的入口声明。以下是头部片段，不是全局配置。两个事件键均可省略，但不能脱离 `dsh-workflows-role-context`。各为非空纯文本，去首尾空白后最多 256 个 UTF-16 单元，不能含 NUL。
+
+```yaml
+metadata:
+  dsh-workflows-role-context: Check the current assignment before acting.
+  dsh-workflows-on-message: Check the workflow’s return procedure for the new message.
+  dsh-workflows-on-settled: Check the workflow’s procedure for unfinished assignments.
+```
+
+使用者另行启用 Host 配置 `eventReminders`，并按工作流明确选用该主入口。只在支持的协调范围、实际收到相应事件时生效；正文写明没有插件或提示时照常如何做。不要把凭据、项目数据、审批结果或具体调度命令塞进提示。修改声明后按新版本重新核选。
 
 ## 1. 先确定任务边界
 

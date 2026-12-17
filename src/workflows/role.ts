@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
-import { PERSONAL_ROLE_SECTION, stripPersonalReplay } from '../silent-replay.js'
+import { hasRoleEvent, PERSONAL_ROLE_SECTION, ROLE_EVENT_SECTION, stripPersonalReplay } from '../silent-replay.js'
 import { declaredBindings } from '../silent-ptc-sdk.js'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ControlsError, invalid, record, revision } from '../controls/validation.js'
@@ -44,7 +44,7 @@ interface RolePorts {
   readonly store: () => Promise<RoleStore>
   readonly lifetime: AbortSignal
   workspace(scope: object): string | undefined
-  authorize(agent: Agent, signal: AbortSignal): Promise<{ workspace: string; current(): boolean } | undefined>
+  authorize(agent: Agent, signal: AbortSignal): Promise<{ workspace: string; current(): boolean; events(): boolean } | undefined>
   track<T>(work: () => Promise<T>): Promise<T>
 }
 
@@ -86,13 +86,15 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
     const direct = ctx.tools.get(key, agent)
     return key === name ? direct === tool : direct !== undefined
   }
-  const prepared = new WeakMap<Agent, { signal: AbortSignal; render(): string }>()
+  const prepared = new WeakMap<Agent, { signal: AbortSignal; entered?: true; render(event: boolean): string }>()
+  const reconciled = new WeakMap<Session, { generation: number; current: string }>()
   // DSH checks unscoped declarations when a preset names inherited tools in an
   // allowlist. That view has no execution authority (see exec.agent below).
   const visible = (scope?: object) => scope === undefined || ports.workspace(scope) !== undefined
-  const text = (agent?: Agent, signal?: AbortSignal) => {
+  const text = (agent?: Agent, signal?: AbortSignal, event = false) => {
     const proof = agent && prepared.get(agent)
-    try { return proof && proof.signal === signal && !signal?.aborted ? proof.render() : '' }
+    if (!proof || proof.signal !== signal || signal?.aborted || event && !proof.entered) return ''
+    try { return proof.render(event) }
     catch { return '' }
   }
 
@@ -100,12 +102,25 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
   // a second, unwithdrawable copy of the author's text in a tool result.
   disposers.push(ctx.systemPrompt.context({ name: PERSONAL_ROLE_SECTION, order: 132, interpolate: false,
     text: ({ agent, signal }) => text(agent, signal) }))
+  // A retry can render a different peer section, which would republish the
+  // entire snapshot. Only the actual context append consumes this step’s hint.
+  const delivered = new WeakSet<Session>()
+  disposers.push(ctx.on('session/event', (session, event) => {
+    if (event.type === 'step/start') delivered.delete(session)
+    if (event.type === 'user/message' && event.surfaceOp === 'append' && hasRoleEvent(event.data)) {
+      delivered.add(session)
+      reconciled.delete(session) // ordinary appends need not change contentGeneration
+    }
+  }))
+  disposers.push(ctx.systemPrompt.context({ name: ROLE_EVENT_SECTION, order: 133, interpolate: false,
+    text: ({ agent, signal, toolStep }) => !agent || toolStep || delivered.has(agent.session) ? '' : text(agent, signal, true) }))
 
   // The Host calls this only after the matching step/start. Each fresh Session
   // (including a fork or a cold restore) needs its own surface proof.
-  const reconciled = new WeakMap<Session, { generation: number; current: string }>()
   function reconcile(agent: Agent, signal: AbortSignal, turn: number, step: number) {
     const { session } = agent
+    const proof = prepared.get(agent)
+    if (proof?.signal === signal) proof.entered = true
     try {
       const current = text(agent, signal)
       const previous = reconciled.get(session)
@@ -134,7 +149,8 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
     return { role: ports.manager.roleOf(definition) }
   }
 
-  async function access(agent: Agent, signal: AbortSignal, request: Request, pending: readonly UserMessage[] = [], admit = false) {
+  async function access(agent: Agent, signal: AbortSignal, request: Request, pending: readonly UserMessage[] = [], claimed?: readonly UserMessage[]) {
+    const admit = claimed !== undefined
     const session = agent.session
     if (!visible(agent)) throw unavailable()
     const eligible = () => offered(agent, name, admit ? signal : undefined)
@@ -184,7 +200,17 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
       const proof = state === value ? saved : await store.read(key)
       if (proof.value.revision !== state.revision) conflict()
       const context = state.selected && role ? guidance(state.selected.skill, role) : stale
-      prepared.set(agent, { signal, render: () => allowed() && proof.current() ? context : '' })
+      const coordinator = () => permit.events() && offered(agent, 'workflows_record', signal)
+      let hint: string | undefined
+      if (state.selected && claimed.length && role && (role.onMessage || role.onSettled)) {
+        try { if (coordinator()) hint = await eventHint(session, claimed, pending, role) }
+        catch { signal.throwIfAborted() } // Missing catalog evidence cannot revoke personal guidance.
+      }
+      prepared.set(agent, { signal, render(event) {
+        if (!allowed() || !proof.current()) return ''
+        if (!event) return context
+        return hint && coordinator() ? hint : ''
+      } })
     }
     return receipt(state)
   }
@@ -218,14 +244,16 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
   })
   disposers.push(ctx.tools.include({ get: (key, scope) => key === name && visible(scope) ? tool : undefined,
     getAll: scope => visible(scope) ? [tool] : [] }))
-  return { reconcile, async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[]) {
+  const needsReplay = (session: Session) => session.surface.nodes.length > 0
+    && reconciled.get(session)?.generation !== session.surface.contentGeneration
+  return { reconcile, needsReplay, async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]) {
     prepared.delete(agent)
     try {
       const workspace = ports.workspace(agent)
       if (!workspace) return
       // This lookup can only skip work. A positive hit still needs fresh authority.
       if (!(await ports.store()).hasContext(selectionKey(agent, workspace))) return
-      await ports.track(() => access(agent, signal, { action: 'current' }, pending, true))
+      await ports.track(() => access(agent, signal, { action: 'current' }, pending, claimed))
     } catch {
       signal.throwIfAborted()
       ctx.logger('workflows-role').warn('Personal Skill context could not be verified; no guidance supplied.')
@@ -235,4 +263,33 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
 
 function guidance(skill: string, role: SkillRole) {
   return `Personal Skill reminder (${skill}); not an assignment, resumption or permission. The current request and authorization govern.\n${role.text}`
+}
+
+// rc.2 releases the child before notifying its parent, and emits subagent/end
+// later. Index only direct catalog facts and committed message IDs from this
+// Session’s own log. A claim or rejected proposal does not consume an ID.
+const eventFacts = new WeakMap<Session, { seq: Session['seq']; direct: Map<string, string>; committed: Set<string> }>()
+async function eventHint(session: Session, claimed: readonly UserMessage[], pending: readonly UserMessage[], role: SkillRole) {
+  const inputs = claimed.filter(message => {
+    const { source } = message
+    return (source.kind === 'agent-message' && source.form === 'relay' && role.onMessage
+      || source.kind === 'subagent-settled' && source.form === 'notice' && role.onSettled) && pending.includes(message)
+  })
+  if (!inputs.length) return
+  const facts = eventFacts.get(session) ?? { seq: session.inheritedEventCount, direct: new Map<string, string>(), committed: new Set<string>() }
+  const end = session.seq
+  for (const { type, data } of await session.readEvents(facts.seq, end)) {
+    if (type === 'subagent/catalog') facts.direct.set(data.childId, data.mode)
+    if (type === 'user/message' && (data.source.kind === 'agent-message' || data.source.kind === 'subagent-settled')) facts.committed.add(data.id)
+  }
+  facts.seq = end
+  eventFacts.set(session, facts)
+  let reply: string | undefined
+  for (const { id, source } of inputs) {
+    if (facts.committed.has(id) || source.kind !== 'agent-message' && source.kind !== 'subagent-settled') continue
+    const mode = facts.direct.get(source.senderSessionId)
+    if (source.kind === 'subagent-settled' && (mode === 'continuable' || mode === 'external')) return role.onSettled
+    if (mode === 'continuable') reply = role.onMessage
+  }
+  return reply
 }

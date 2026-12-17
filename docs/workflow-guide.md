@@ -59,6 +59,8 @@
 
 例如受托只核资料出处，而不是重写文稿。委派说清工作范围、交回对象和入口 `review`；本人用 `skill` 加载方法，确认本次委派后用 `workflows_role` 选用。若入口声明了短指导，下一次模型请求显示该指导。首次实质行动之前应确认正文和提醒已经到达；这不要求委派者再发开工命令。工具不拦截其他动作，也不负责认证委派。
 
+**只想在收到回件时获得指路？** Host 的 Workflows 插件配置 `eventReminders` 需显式开启（默认关闭），具体见[配置示例](../README.zh-CN.md#本会话工作方法)。需完整协作、完整记录权限、本步可用 `workflows_record` 及当前协调端权限。选用的入口还须[声明事件提示](workflow-author-guide.md#event-reminders)。一批新消息至多附一条，适用的结束提示优先；未选、无声明、无法证实来源或无权时无提示。不会唤醒离线会话、代发消息、判断交付或操作票位。关闭该选项不影响正常消息和个人指导。
+
 可在本会话请 Agent 查看或清除当前选择。只接受下列 `request`，不传会话 ID、票或额外指令。
 
 ```jsonl
@@ -206,4 +208,4 @@ description: 根据用户给出的活动名称和主题拟三条中文标题。
 | 保存未确认或提示 `reload before saving` | 记录草稿改动，重新读取已保存值后再合并修改。放弃草稿会丢失未保存内容；不要直接用过期修订覆盖他人更改。 |
 | 会话与工作区不同、斜杠菜单没更新 | 核对目标工作区和会话 ID、插件总开关、已保存的组合、排除项及来源错误。等待空闲后显式切换；菜单仍旧时刷新 Web 页面，再用新会话对照。 |
 
-实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/src/workflows/host.ts)。
+实现对照：[设置界面](https://github.com/LMGateX/dsh-workflows/blob/v0.14.0/src/client-workflows.ts) · [集合加载](https://github.com/LMGateX/dsh-workflows/blob/v0.14.0/src/workflows/loader.ts) · [文件与 Git 读取](https://github.com/LMGateX/dsh-workflows/blob/v0.14.0/src/workflows/source-tree.ts) · [会话与组合](https://github.com/LMGateX/dsh-workflows/blob/v0.14.0/src/workflows/manager.ts) · [绑定持久化](https://github.com/LMGateX/dsh-workflows/blob/v0.14.0/src/workflows/host.ts)。

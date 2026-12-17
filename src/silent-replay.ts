@@ -36,6 +36,7 @@ function sourceFields(source: Message['source']): { readonly kind: string; reado
 const RUNTIME_CONTEXT_SECTION = 'workflows-controls'
 export const TEAM_ROLE_SECTION = 'workflows-team-role'
 export const PERSONAL_ROLE_SECTION = 'workflows-personal-role'
+export const ROLE_EVENT_SECTION = 'workflows-role-event'
 const RUNTIME_CONTEXT_INTROS = [
   'The following information describes your current session:',
   'The following information describes your current session. It replaces earlier versions of this context, including any retained in conversation summaries.',
@@ -57,8 +58,16 @@ export function stripRuntimeContext(message: UserMessage, teamRole = '', roleOnl
     : roleOnly || section.name !== RUNTIME_CONTEXT_SECTION)
 }
 
+export function hasRoleEvent(message: UserMessage): boolean {
+  const { kind, form, sections } = sourceFields(message.source)
+  return kind === 'runtime-context' && form === 'snapshot' && Array.isArray(sections)
+    && sections.some(section => isContextSection(section) && section.name === ROLE_EVENT_SECTION)
+}
+
 export function stripPersonalContext(message: UserMessage, current = '') {
-  return filterRuntimeContext(message, section => section.name !== PERSONAL_ROLE_SECTION || current !== '' && section.text === current)
+  // Event guidance belongs to one admitted batch, never a later step or summary.
+  return filterRuntimeContext(message, section => section.name !== ROLE_EVENT_SECTION
+    && (section.name !== PERSONAL_ROLE_SECTION || current !== '' && section.text === current))
 }
 
 function filterRuntimeContext(message: UserMessage, keep: (section: ContextSnapshotSection) => boolean): UserMessage | null | 'unsupported' | undefined {

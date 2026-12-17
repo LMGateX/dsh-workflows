@@ -1,6 +1,6 @@
 # DSH Workflows
 
-[中文](README.zh-CN.md) · [Download v0.13.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.13.0) · [Workflow authoring guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/docs/workflow-guide.md)
+[中文](README.zh-CN.md) · [Download v0.14.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.14.0) · [Workflow authoring guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.14.0/docs/workflow-guide.md)
 
 Use different Skills in different DeepSeek Harness workspaces. Keep the bundled Matt Pocock set in one project, use a local team library in another, or read a workflow from `main` while coding on a feature branch. Collaboration controls are independent.
 
@@ -11,9 +11,9 @@ Use different Skills in different DeepSeek Harness workspaces. Keep the bundled 
 Back up the target profile first. Disable the original Matt Pocock adapter to avoid duplicate skill names. The following example targets the Web profile and requires GitHub CLI and `sha256sum`:
 
 ```sh
-gh release download v0.13.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.13.0.tgz' -p 'SHA256SUMS'
+gh release download v0.14.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.14.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.13.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.14.0.tgz"
 ```
 
 Follow any restart notice from the plugin manager, then reload Web. In the plugin settings expand **Workflows & Skills**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
@@ -21,6 +21,18 @@ Follow any restart notice from the plugin manager, then reload Web. In the plugi
 ## Ask about a workflow
 
 An assigned agent can select one [personal Skill reminder](docs/workflow-guide.md#personal-role) with `workflows_role` if the author supplied one. Reading a Skill does not select it. The current assignment and permissions still govern; ordinary and Team status reports do not prescribe dispatch.
+
+**Optional model hints (off by default).** Enable `eventReminders` in the target profile’s `dsh-workflows` Host row. This is not a browser notification or a workspace checkbox. Pass a `--patch <path>` configuration overlay when starting the Host; a row override replaces its entire config. Preserve your existing channel, delegate and other options. Example for an otherwise default profile:
+
+```yaml
+- id: dsh-workflows
+  config:
+    channel: stable
+    delegate: false
+    eventReminders: true
+```
+
+Use full collaboration with full records (`workflows_record` available). An authorized coordinator must explicitly select a Skill with [event guidance](docs/workflow-author-guide.md#event-reminders). Direct-child messages and end notices can then add a single short prompt in the same model step. They do not create wakes or actions. Turning the option off leaves original notifications intact.
 
 Ask “Which Skills belong to my primary workflow?” The plugin groups confirmed model-visible Skill names by the current session’s primary workflow and additional packs. A workflow name identifies a collection. Invoke a member by its native Skill name; membership does not load the body. Oversized indexes are marked as partial.
 
@@ -76,6 +88,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.13.0/CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.14.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.14.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.14.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.14.0/CHANGELOG.md).
 
 Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek, Matt Pocock or Jesse Vincent.

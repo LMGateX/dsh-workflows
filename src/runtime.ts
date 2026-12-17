@@ -2489,7 +2489,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   let stepSerial=0
   interface CandidateProof { readonly cut:CurrentProof; readonly instance:InstrumentInstance; readonly permission:InstrumentScope; readonly ownerPolicy:OwnerDecisionPolicyPublic }
   interface SnapshotStep { readonly key:string; readonly session:Agent['session']; published:boolean;
-    pointer?:{readonly instanceId:string; readonly epoch:number; readonly signal:AbortSignal};
+    pointer?:{readonly instanceId:string; readonly epoch:number; readonly signal:AbortSignal; readonly coordinator:boolean};
     approved?:{ readonly message:UserMessage; readonly instanceId?:string; readonly epoch:number; readonly freshness?:CandidateProof } }
   const snapshotSteps=new WeakMap<Agent,SnapshotStep>()
   const sameSnapshot=(a:UserMessage,b:UserMessage):boolean=>a===b||a.id===b.id&&canonical({source:a.source,content:a.content})===canonical({source:b.source,content:b.content})
@@ -2642,7 +2642,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         ||current.view.policy.configurationRevision!==view.policy.configurationRevision
         ||canonical(current.view.instance)!==canonical(view.instance)||sourceVersion(current.identity.scope)!==key.scopeFingerprint)return []
       if(!failed&&currentProjectionKey(current.view,current.identity.scope,ownerDecisionPolicy,teamVersion(team))!==projectionKey)return []
-      if(assigned)step.pointer={instanceId,epoch,signal}
+      if(assigned||owner&&!decisionOnly)step.pointer={instanceId,epoch,signal,coordinator:owner}
       const latestLive=captureModelLiveCut(view.instance.ownerSessionId,decisionOnly),latestEpoch=modelEpoch.epoch(instanceId)
       const latestSources=sourceProof(view.instance,permission,decisionOnly),latestHistory=decisionOnly?undefined:historyProof(instanceId)
       if(cut!==undefined&&(cut.key!==projectionKey||cut.liveToken!==latestLive.token(cut.dependencies)||stateWriting(instanceId)||!decisionOnly&&cut.eventDriven&&historyFailures.has(instanceId)
@@ -2983,6 +2983,11 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       }finally{lifecycle?.finish()}
     },
     async preStep(caller,signal,acceptedMessages,stepKey){return prepare(caller,stepKey??('serial:'+(++stepSerial)),signal,acceptedMessages)},
+    coordinatorAdmissible(agent,stepKey,signal){
+      const step=snapshotSteps.get(agent),proof=step?.pointer
+      return !closing&&!signal.aborted&&step?.session===agent.session&&step.key===stepKey&&proof?.coordinator===true
+        &&proof.signal===signal&&!authorityWriting(proof.instanceId)&&proof.epoch===snapshotAuthority.epoch(proof.instanceId)
+    },
     snapshotAdmissible(agent,stepKey,message){
       const step=snapshotSteps.get(agent),approved=step?.approved
       if(closing||step?.session!==agent.session||step.key!==stepKey||ports.liveAgent(agent.id)!==agent
@@ -3020,7 +3025,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         return 'Collaboration instruments are point-in-time observations. When an action requires current facts, use '+options+'. Native validation still applies.'
       }
       const step=snapshotSteps.get(agent),proof=step?.pointer
-      return step?.session===agent.session&&proof!==undefined&&proof.instanceId===instanceId
+      return step?.session===agent.session&&proof?.coordinator===false&&proof.instanceId===instanceId
         &&proof.epoch===snapshotAuthority.epoch(instanceId)&&!proof.signal.aborted
         ?'Assigned collaboration instruments are point-in-time observations. Use workflows_record for authorized task details only when the next action requires current facts. Native validation still applies.':''
     },

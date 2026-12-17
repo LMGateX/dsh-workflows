@@ -6,7 +6,9 @@ export declare function hasCollaborationToolHistory(session: Session, scope?: Re
 export declare function isOwnedCollaborationReplayMessage(message: Message): boolean;
 export declare const TEAM_ROLE_SECTION = "workflows-team-role";
 export declare const PERSONAL_ROLE_SECTION = "workflows-personal-role";
+export declare const ROLE_EVENT_SECTION = "workflows-role-event";
 export declare function stripRuntimeContext(message: UserMessage, teamRole?: string, roleOnly?: boolean): "unsupported" | UserMessage | null | undefined;
+export declare function hasRoleEvent(message: UserMessage): boolean;
 export declare function stripPersonalContext(message: UserMessage, current?: string): "unsupported" | UserMessage | null | undefined;
 export declare function stripPtcSystemMessage(message: SystemMessage, scope?: ReplayScope): SystemMessage | 'unsupported' | undefined;
 interface Position {

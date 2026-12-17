@@ -122,13 +122,23 @@ function skill(file: FileData): LoadedSkill {
   if (name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new Error(`${path}: invalid Skill name ${name}`)
   const description = header ? field(header.description, `${path}.description`) : content.trim().split('\n')[0]!.trim().slice(0, 256)
   const metadata = header?.metadata
-  const key = 'dsh-workflows-role-context'
-  if (!metadata || typeof metadata !== 'object' || !Object.hasOwn(metadata, key)) {
-    return { name, description, resourcePath, content }
+  const result: LoadedSkill = { name, description, resourcePath, content }
+  if (!metadata || typeof metadata !== 'object') return result
+  const guidance = (key: string, limit: number) => {
+    if (!Object.hasOwn(metadata, key)) return
+    const label = `${path}.metadata.${key}`
+    const value = field((metadata as Record<string, unknown>)[key], label)
+    if (value.length > limit || value.includes('\0')) throw new Error(`${label}: expected at most ${limit} characters, no NUL`)
+    return value
   }
-  const roleContext = field((metadata as Record<string, unknown>)[key], `${path}.metadata.${key}`)
-  if (roleContext.length > 512 || roleContext.includes('\0')) throw new Error(`${path}.metadata.${key}: expected at most 512 characters, no NUL`)
-  return { name, description, resourcePath, content, roleContext }
+  const roleContext = guidance('dsh-workflows-role-context', 512)
+  const onMessage = guidance('dsh-workflows-on-message', 256)
+  const onSettled = guidance('dsh-workflows-on-settled', 256)
+  if (!roleContext && (onMessage || onSettled)) throw new Error(`${path}: event reminders require metadata.dsh-workflows-role-context`)
+  if (roleContext) result.roleContext = roleContext
+  if (onMessage) result.onMessage = onMessage
+  if (onSettled) result.onSettled = onSettled
+  return result
 }
 
 interface SkillChecks {

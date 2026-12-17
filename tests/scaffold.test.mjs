@@ -21,7 +21,7 @@ async function pathExists(path) {
 
 test('declares one private installable DSH bundle', async () => {
   assert.equal(packageJson.name, '@lmgatex/dsh-workflows')
-  assert.equal(packageJson.version, '0.13.0')
+  assert.equal(packageJson.version, '0.14.0')
   assert.equal(packageJson.private, true)
   assert.equal(packageJson.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.deepEqual(packageJson.dsh?.client, EXPECTED_CLIENT)
@@ -65,10 +65,13 @@ test('exports the closed channel set declared by the vendored distribution', asy
   assert.deepEqual(plugin.CHANNELS, ['beta', 'stable'])
   assert.deepEqual(plugin.CHANNELS, Object.keys(plugin.CATALOG.channels).sort())
   assert.equal(plugin.DEFAULT_CHANNEL, 'stable')
-  assert.deepEqual(plugin.Config({}), { channel: 'stable', delegate: false })
-  assert.deepEqual(plugin.Config({ channel: 'stable' }), { channel: 'stable', delegate: false })
-  assert.deepEqual(plugin.Config({ channel: 'beta' }), { channel: 'beta', delegate: false })
-  assert.deepEqual(plugin.Config({ channel: 'stable', delegate: true }), { channel: 'stable', delegate: true })
+  const defaults = { channel: 'stable', delegate: false, eventReminders: false }
+  assert.deepEqual(plugin.Config({}), defaults)
+  assert.deepEqual(plugin.Config({ channel: 'stable' }), defaults)
+  assert.deepEqual(plugin.Config({ channel: 'beta' }), { ...defaults, channel: 'beta' })
+  assert.deepEqual(plugin.Config({ delegate: true }), { ...defaults, delegate: true })
+  assert.deepEqual(plugin.Config({ eventReminders: true }), { ...defaults, eventReminders: true })
+  assert.throws(() => plugin.Config({ eventReminders: 'yes' }))
   assert.throws(() => plugin.Config({ channel: 'nightly' }))
 })
 

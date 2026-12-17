@@ -1,3 +1,8 @@
+# DSH Workflows 0.14.0
+
+- 可选 `eventReminders`：当前协调端处理直属子代理的消息和结束通知时，可显示由已选职责 Skill 声明的一条短提示，默认关闭。未新增唤醒、自动调度、任务状态或执行权限。
+- Added opt-in event hints for direct-child messages and settlement notices. Workflow authors supply the text. Existing messages, bindings and default behavior are preserved.
+
 # DSH Workflows 0.13.0
 
 - 普通与 Team 模式均不再下达固定派工、分片、评审与集成指令。保留运行、交接、待核和权限信息；无法确定助手归属时不把未知当空闲。

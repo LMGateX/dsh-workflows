@@ -258,6 +258,8 @@ export interface RuntimeFacade {
     preStep(caller: HostCaller, signal: AbortSignal, acceptedMessages?: readonly UserMessage[], stepKey?: string): Promise<readonly UserMessage[]>;
     /** Synchronous final publication fence, checked after the Host’s last asynchronous admission check. */
     snapshotAdmissible?(agent: Agent, stepKey: string, message: UserMessage): boolean;
+    /** An authority proof for this step, independent of whether a new snapshot was needed. */
+    coordinatorAdmissible?(agent: Agent, stepKey: string, signal: AbortSignal): boolean;
     postExecute?(caller: HostCaller, exec: ToolExecution, result: Readonly<ToolExecutionResult>, stepKey?: string): Promise<void>;
     assign?(caller: HostCaller, request: HostJson, signal: AbortSignal): Promise<unknown>;
     /** Explicit-write callers validate and reread inside the FIFO before issuing a real write. */
@@ -381,6 +383,7 @@ export interface HostOptions {
     createRuntime(ports: HostPorts): Promise<RuntimeFacade>;
     /** Opt in to the binding-first delegate creation tool; omitted means disabled. */
     readonly delegate?: boolean;
+    readonly eventReminders?: boolean;
     /** Notified after a saved policy change so derived caches can be refreshed. */
     readonly onPolicyChanged?: () => void;
 }

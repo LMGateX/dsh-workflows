@@ -1,7 +1,7 @@
 import type { SkillCandidate, SkillDefinition, SkillProvider } from '@deepseek-ai/dsh-skill';
 import type { WorkflowHost, WorkflowScope } from './host.js';
-import { type Info, type WorkflowRequest, type WorkflowView } from './types.js';
-export interface SkillRole {
+import { type EventReminders, type Info, type WorkflowRequest, type WorkflowView } from './types.js';
+export interface SkillRole extends Readonly<EventReminders> {
     readonly source: string;
     readonly version: string;
     readonly text: string;

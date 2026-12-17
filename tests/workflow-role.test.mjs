@@ -22,7 +22,8 @@ async function skills(t) {
   for (const [name, reminder] of [['review', 'REVIEW_R1'], ['plan', 'PLAN_R1'], ['notes']]) {
     await mkdir(join(path, name), { recursive: true })
     const meta = reminder ? `metadata:\n  dsh-workflows-role-context: ${reminder}\n` : ''
-    await writeFile(join(path, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}\n${meta}---\n${name} body`)
+    const events = name === 'plan' ? '  dsh-workflows-on-message: PLAN_REPLY\n  dsh-workflows-on-settled: PLAN_STOP\n' : ''
+    await writeFile(join(path, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}\n${meta}${events}---\n${name} body`)
   }
   return { root, path }
 }
@@ -184,9 +185,10 @@ test('a restored role rechecks provider, execution version and policy independen
 // Actual AgentLoop, native tool pipeline, session JSONL and JSON domain. Only
 // the workspace, interaction script and application work are local fixtures.
 
-async function loop(t, { root, path }, { resume = false, ptc = false } = {}) {
+async function loop(t, { root, path }, { resume = false, ptc = false, eventReminders } = {}) {
   const childId = 'child-reader', childCalls = []
   const ctx = new sdk.Context(), requests = [], calls = [], actions = [], compactions = []
+  let failOnce = false, retry = false
   const jsonl = await loadSDK('@deepseek-ai/dsh-session-persistence-jsonl')
   await ctx.plugin(typeof jsonl.apply === 'function' ? jsonl : jsonl.default, { root: join(root, 'sessions') })
   await ctx.plugin(sdk.TypertRegistry)
@@ -229,6 +231,11 @@ async function loop(t, { root, path }, { resume = false, ptc = false } = {}) {
         return
       }
       requests.push(request)
+      if (failOnce) {
+        failOnce = false
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UNKNOWN', message: 'retry fixture' } } }
+        return
+      }
       const script = request.sessionId === childId ? childCalls : calls
       if (!script.length) { yield { type: 'finish', reason: { kind: 'stop' } }; return }
       const [operation, input] = script.shift()
@@ -261,10 +268,12 @@ async function loop(t, { root, path }, { resume = false, ptc = false } = {}) {
     await mounted?.dispose(); await manager.close(); await domain.closeAll(); await backend.close(); await ctx.fiber.dispose()
   }
   t.after(close)
-  mounted = await host.mountHost(ctx, { workflowManager: manager, async createRuntime(ports) { return runtime = await createRuntime(ports) } })
+  mounted = await host.mountHost(ctx, { workflowManager: manager, eventReminders, async createRuntime(ports) { return runtime = await createRuntime(ports) } })
   ctx.skills.registerProvider(control => { invalidate = control.invalidate; return manager.provider(async () => mounted.workflows) })
   const binding = { primary: 'local', local: { id: 'inline', name: 'Articles', path }, extras: [], winners: {} }
-  if (!resume) await mounted.workflows.save('W', { library: { sources: [], fallback: { primary: null, extras: [], winners: {} } }, binding }, 0)
+  const rebind = (path, version) => mounted.workflows.save('W', { library: { sources: [], fallback: { primary: null, extras: [], winners: {} } },
+    binding: { ...binding, local: { ...binding.local, path } } }, version)
+  if (!resume) await rebind(path, 0)
   ctx.provide('tokenMeter', {
     measure(session) { return { nodes: session.surface.nodes.map(seq => ({ seq, tokens: 10000, heuristicTokens: 10000 })) } },
     estimateMessage() { return 100 },
@@ -274,25 +283,33 @@ async function loop(t, { root, path }, { resume = false, ptc = false } = {}) {
   const sessionId = 'reviewer'
   const parent = resume ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions }) : await ctx.agents.create({ sessionId, meta: { cwd: root }, agentOptions })
   handles.push(parent)
-  ctx.systemPrompt.context({ name: 'peer-context', order: 100, text: 'Retain unrelated context.' })
+  ctx.systemPrompt.context({ name: 'peer-context', order: 100, text: () => retry ? 'Changed on retry.' : 'Retain unrelated context.' })
+  const retryNext = () => {
+    failOnce = true
+    ctx.once('agent/request-error', async () => { retry = true; return { kind: 'retry' } })
+  }
   async function follow(text, script = [], handle = parent) {
     calls.push(...script)
     const before = requests.length
+    const attempts = failOnce ? 2 : 1
     handle.agent.followup(sdk.createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
     await handle.agent.whenIdle()
-    assert.equal(requests.length - before, script.length + 1)
+    assert.equal(requests.length - before, script.length + attempts)
     return requests.at(-1).messages
   }
   const session = parent.agent.session
-  const delegate = async () => {
+  const delegate = async (delivery = 'caller') => {
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-subagent')).default, { maxDepth: 2, maxActiveSubagents: 2 })
     ctx.subagents.registerProvider({ name: 'controlled', continuable: true, inheritsParentContext: false,
       capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: true } })
-    childCalls.push(['skill', { name: 'review' }], [role, { request: select('review') }], ['fixture_return', {}])
-    calls.push(['fixture_action', {}])
+    childCalls.push(['skill', { name: 'review' }], [role, { request: select('review') }])
+    if (delivery === 'caller') {
+      childCalls.push(['fixture_return', {}])
+      calls.push(['fixture_action', {}])
+    }
     const child = await ctx.subagents.startActivation({ provider: 'controlled', label: 'Read one item', childId,
       parent: parent.agent, prompt: [{ type: 'text', text: 'Review the one item using review and return findings here.' }],
-      maxDepth: 2, signal: signal(), delivery: 'caller' })
+      maxDepth: 2, signal: signal(), delivery })
     try {
       const result = await child.result
       assert.equal(result.stopReason, 'completed', JSON.stringify(result))
@@ -319,7 +336,34 @@ async function loop(t, { root, path }, { resume = false, ptc = false } = {}) {
   }
   const deny = tool => parent.agent.ctx.tools.restrict({ deny: [tool] })
   const allow = () => parent.agent.ctx.tools.restrict({ allow: ['skill', role] })
-  return { session, actions, follow, fork, close, requests, runtime, compactions, delegate, deny, allow, changeSiblingToolsAtAdmission, compact: () => ctx.compaction.compactNow(parent.agent, signal()) }
+  const inject = (message, handle = parent) => handle.agent.inject(message)
+  const bypass = (target = 1) => {
+    const remove = ctx.on('agent/pre-step', async ({ agent, step, messages }, next) => {
+      if (agent !== parent.agent || step !== target) return next()
+      remove()
+      return { kind: 'enter', messages }
+    }, { prepend: true })
+  }
+  const beforeCommit = work => {
+    const remove = ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+      const decision = await next()
+      if (agent === parent.agent) {
+        remove()
+        const inspect = async () => (await ctx.systemPrompt.assemble({ agent, scope: agent, signal })).contexts.map(c => c.text)
+        return await work(inspect, decision) ?? decision
+      }
+      return decision
+    }, { prepend: true })
+  }
+  return { session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission,
+    async reject(message) {
+      beforeCommit(() => ({ kind: 'reject' }))
+      const before = requests.length
+      parent.agent.followup(message)
+      await parent.agent.whenIdle()
+      assert.equal(requests.length, before)
+    },
+    compact: () => ctx.compaction.compactNow(parent.agent, signal()) }
 }
 
 test('AgentLoop delivers before scripted work; restores, withdraws and isolates the full request without erasing history', installed, async t => {
@@ -395,6 +439,230 @@ test('one native assignment, child selection and direct return resume the origin
     assert.ok(received.some(m => m.source?.kind === 'agent-message' && JSON.stringify(m.content).includes('Verified bibliography item.')))
     assert.match(JSON.stringify(received), /PLAN_R1/)
     assert.doesNotMatch(JSON.stringify(received), /REVIEW_R1/)
+  } finally { await run.close() }
+})
+const eventHints = messages => JSON.stringify(messages.map(m => m.content)).match(/PLAN_REPLY|PLAN_STOP/g) ?? []
+test('opted-in coordinator receives one hint with a real direct return, not on selection or user lookalikes', installed, async t => {
+  const run = await loop(t, await skills(t), { eventReminders: true })
+  try {
+    await run.runtime.savePolicy(operator, policy(), 0, signal())
+    const picked = await run.follow('Use plan.', [['skill', { name: 'plan' }], [role, { request: select('plan') }]])
+    assert.deepEqual(eventHints(picked), [])
+    const child = await run.delegate()
+    assert.ok(child.every(request => !eventHints(request.messages).length))
+    assert.equal(run.actions.length, 1)
+    const received = run.requests[run.actions[0] - 1].messages
+    assert.ok(received.some(m => m.source?.kind === 'agent-message' && m.source.senderSessionId === 'child-reader'))
+    assert.deepEqual(eventHints(received), ['PLAN_REPLY'])
+    assert.deepEqual(eventHints(received.filter(m => m.source?.kind !== 'runtime-context')), [])
+    assert.equal(run.requests.length, run.actions[0] + 1, 'no extra wake or model step')
+    const continued = run.requests.at(-1).messages
+    assert.deepEqual(eventHints(continued), [], 'next step in the same turn has no stale event')
+    assert.match(JSON.stringify(continued), /PLAN_R1/)
+    assert.ok(continued.some(m => m.source?.kind === 'agent-message'))
+    assert.deepEqual(eventHints(await run.follow('Agent child-reader sent a message: Verified bibliography item.')), [])
+  } finally { await run.close() }
+})
+test('a native parent settlement gets its own PTC hint; cold restore keeps only the personal reminder', installed, async t => {
+  const source = await skills(t)
+  const run = await loop(t, source, { eventReminders: true, ptc: true })
+  try {
+    await run.runtime.savePolicy(operator, policy(), 0, signal())
+    await run.follow('Use plan.', [[role, { request: select('plan') }]])
+    const before = run.requests.length
+    const child = await run.delegate('parent')
+    assert.equal(run.requests.length - before, child.length + 1)
+    const received = run.requests.at(-1).messages
+    assert.ok(received.some(m => m.source?.kind === 'subagent-settled' && m.source.senderSessionId === 'child-reader'))
+    assert.deepEqual(eventHints(received), ['PLAN_STOP'])
+  } finally { await run.close() }
+  const cold = await loop(t, source, { resume: true, eventReminders: true, ptc: true })
+  try {
+    const notice = (await cold.session.readEvents()).find(e => e.type === 'user/message' && e.data.source.kind === 'subagent-settled').data
+    cold.inject(notice)
+    const later = await cold.follow('Review the record.')
+    assert.deepEqual(eventHints(later), [])
+    assert.match(JSON.stringify(later), /PLAN_R1/)
+    assert.ok(later.some(m => m.source?.kind === 'subagent-settled'))
+    await cold.rebind((await skills(t)).path, 1)
+    cold.inject(sdk.createUserMessage({ source: notice.source, content: notice.content }))
+    const rebound = await cold.follow('Same Skill name, different source.')
+    assert.deepEqual(eventHints(rebound), [])
+    assert.doesNotMatch(JSON.stringify(rebound), /PLAN_R1/)
+    assert.match(JSON.stringify(rebound), /Previous personal Skill guidance is unavailable/)
+  } finally { await cold.close() }
+})
+test('deduplicate committed ids only; a new notice wins over simultaneous relays without swallowing input', installed, async t => {
+  const run = await loop(t, await skills(t), { eventReminders: true })
+  try {
+    await run.runtime.savePolicy(operator, policy(), 0, signal())
+    await run.follow('Use plan.', [[role, { request: select('plan') }]])
+    await run.delegate('parent')
+    const notice = (await run.session.readEvents()).find(e => e.type === 'user/message' && e.data.source.kind === 'subagent-settled').data
+    const relay = (senderSessionId = notice.source.senderSessionId) => sdk.createUserMessage({
+      source: { kind: 'agent-message', form: 'relay', senderSessionId }, content: [{ type: 'text', text: 'Identical body.' }],
+    })
+    run.inject(notice)
+    assert.deepEqual(eventHints(await run.follow('Replay the committed id.')), [])
+    run.inject(relay('unrelated-child'))
+    assert.deepEqual(eventHints(await run.follow('Unknown sender.')), [])
+    const uncommitted = relay()
+    await run.reject(uncommitted)
+    let proposal
+    run.beforeCommit(async inspect => { proposal = await inspect() })
+    run.inject(uncommitted)
+    assert.deepEqual(eventHints(await run.follow('First admission of the rejected message.')), ['PLAN_REPLY'])
+    assert.doesNotMatch(JSON.stringify(proposal), /PLAN_REPLY|PLAN_STOP/)
+    run.inject(relay())
+    run.inject(relay())
+    assert.deepEqual(eventHints(await run.follow('Two replies.')), ['PLAN_REPLY'])
+    run.inject(relay())
+    assert.deepEqual(eventHints(await run.follow('Same text, new id.')), ['PLAN_REPLY'])
+    run.inject(sdk.createUserMessage({ source: { ...notice.source, stopReason: 'error' }, content: notice.content }))
+    run.inject(relay())
+    const mixed = await run.follow('A separate failure and another new reply.')
+    assert.deepEqual(eventHints(mixed), ['PLAN_STOP'])
+    assert.ok(mixed.some(m => m.source?.kind === 'subagent-settled' && m.source.stopReason === 'error'))
+    assert.equal(mixed.filter(m => m.source?.kind === 'agent-message').length, 6)
+    assert.ok(await run.compact())
+    assert.deepEqual(eventHints(run.compactions.at(-1).messages), [])
+    run.inject(notice)
+    assert.deepEqual(eventHints(await run.follow('Old id after compaction.')), [])
+  } finally { await run.close() }
+})
+test('an outer pre-step rewrite leaves hints only for the final native inputs', installed, async t => {
+  const run = await loop(t, await skills(t), { eventReminders: true })
+  try {
+    await run.runtime.savePolicy(operator, policy(), 0, signal())
+    await run.follow('Use plan.', [[role, { request: select('plan') }]])
+    await run.delegate('parent')
+    const notice = (await run.session.readEvents()).find(e => e.type === 'user/message' && e.data.source.kind === 'subagent-settled').data
+    const rewrite = async keep => {
+      const message = sdk.createUserMessage({ source: { kind: 'agent-message', form: 'relay', senderSessionId: notice.source.senderSessionId },
+        content: [{ type: 'text', text: 'The new relay.' }] })
+      const settled = sdk.createUserMessage({ source: notice.source, content: notice.content })
+      run.inject(message)
+      run.inject(settled)
+      run.beforeCommit((_, decision) => ({ ...decision, messages: decision.messages.filter(m => keep(m.source.kind)) }))
+      const received = await run.follow('Keep this user input.')
+      assert.ok(!received.some(m => m.id === settled.id))
+      assert.equal(received.some(m => m.id === message.id), keep('agent-message'))
+      assert.match(JSON.stringify(received), /Keep this user input/)
+      return eventHints(received)
+    }
+    assert.deepEqual([
+      await rewrite(kind => kind === 'user'),
+      await rewrite(kind => kind !== 'subagent-settled'),
+    ], [[], ['PLAN_REPLY']])
+  } finally { await run.close() }
+})
+test('an outer direct enter cannot replay a prior hint when it bypasses the inner middleware', installed, async t => {
+  const run = await loop(t, await skills(t), { eventReminders: true })
+  try {
+    await run.runtime.savePolicy(operator, policy(), 0, signal())
+    await run.follow('Use plan.', [[role, { request: select('plan') }]])
+    await run.delegate('parent')
+    assert.deepEqual(eventHints(run.requests.at(-1).messages), ['PLAN_STOP'])
+    run.bypass()
+    const received = await run.follow('Direct enter without next.')
+    assert.deepEqual(eventHints(received), [])
+    assert.ok(received.some(m => m.source?.kind === 'subagent-settled'))
+    run.bypass(2)
+    run.inject(sdk.createUserMessage({ source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child-reader' },
+      content: [{ type: 'text', text: 'Another return.' }] }))
+    const continued = await run.follow('Direct second step in this turn.', [['fixture_action', {}]])
+    assert.deepEqual(eventHints(run.requests.at(-2).messages), ['PLAN_REPLY'])
+    assert.deepEqual(eventHints(continued), [])
+  } finally { await run.close() }
+})
+test('an opted-out cold host withdraws the old event even on a direct enter', installed, async t => {
+  const source = await skills(t)
+  const run = await loop(t, source, { eventReminders: true })
+  try {
+    await run.runtime.savePolicy(operator, policy(), 0, signal())
+    await run.follow('Use plan.', [[role, { request: select('plan') }]])
+    await run.delegate('parent')
+    assert.deepEqual(eventHints(run.requests.at(-1).messages), ['PLAN_STOP'])
+  } finally { await run.close() }
+  const cold = await loop(t, source, { resume: true })
+  try {
+    cold.bypass()
+    const later = await cold.follow('Resume without event reminders.')
+    assert.deepEqual(eventHints(later), [])
+    assert.ok(later.some(m => m.source?.kind === 'subagent-settled'))
+  } finally { await cold.close() }
+})
+test('an AgentLoop retry with changed peer context does not duplicate the event hint', installed, async t => {
+  const run = await loop(t, await skills(t), { eventReminders: true })
+  try {
+    await run.runtime.savePolicy(operator, policy(), 0, signal())
+    await run.follow('Use plan.', [[role, { request: select('plan') }]])
+    await run.delegate('parent')
+    run.inject(sdk.createUserMessage({ source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child-reader' },
+      content: [{ type: 'text', text: 'New relay.' }] }))
+    run.retryNext()
+    const retried = await run.follow('Retry this once.')
+    assert.deepEqual(eventHints(run.requests.at(-2).messages), ['PLAN_REPLY'])
+    assert.match(JSON.stringify(retried), /Changed on retry/)
+    assert.deepEqual(eventHints(retried), ['PLAN_REPLY'])
+    assert.deepEqual(eventHints(await run.follow('Next step.')), [])
+  } finally { await run.close() }
+})
+test('event guidance is off by default and never triggered by reading without selecting', installed, async t => {
+  for (const enabled of [false, true]) {
+    const run = await loop(t, await skills(t), enabled ? { eventReminders: true } : {})
+    try {
+      await run.runtime.savePolicy(operator, policy(), 0, signal())
+      await run.follow('Read plan.', enabled ? [['skill', { name: 'plan' }]] : [[role, { request: select('plan') }]])
+      await run.delegate('parent')
+      const received = run.requests.at(-1).messages
+      assert.ok(received.some(m => m.source?.kind === 'subagent-settled'))
+      assert.deepEqual(eventHints(received), [])
+      assert.equal(JSON.stringify(received).includes('PLAN_R1'), !enabled)
+    } finally { await run.close() }
+  }
+})
+test('event guidance requires current collaboration rights; Skills-only, decision-only and forks keep independent roles', installed, async t => {
+  const run = await loop(t, await skills(t), { eventReminders: true })
+  try {
+    let revision = 0
+    const save = intent => run.runtime.savePolicy(operator, intent, revision++, signal())
+    await save(policy())
+    await run.follow('Use plan.', [[role, { request: select('plan') }]])
+    await run.delegate('parent')
+    assert.deepEqual(eventHints(run.requests.at(-1).messages), ['PLAN_STOP'])
+    const check = async (expected, handle) => {
+      run.inject(sdk.createUserMessage({ source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child-reader' },
+        content: [{ type: 'text', text: 'An update.' }] }), handle)
+      const received = await run.follow('Continue.', [], handle)
+      assert.deepEqual(eventHints(received), expected)
+      assert.match(JSON.stringify(received), /PLAN_R1/)
+    }
+    await save({ ...policy(), extensionEnabled: false })
+    await check([])
+    await save(policy(undefined, { workspace: { enabled: true, decisionOnly: true } }))
+    await check([])
+    await save(policy(undefined, { tools: { record: false } }))
+    await check([])
+    await save(policy())
+    await check(['PLAN_REPLY'])
+    // An outer listener can wait after the proposal. An in-flight permission
+    // write suspends coordination, not the independently selected guidance.
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    let writing
+    run.beforeCommit(() => {
+      writing = run.runtime.serializePolicyPermission(issue => issue(async () => {
+        entered.resolve(); await release.promise
+      }), { explicitWrite: true })
+      return entered.promise
+    })
+    try { await check([]) } finally { release.resolve(); await writing }
+    await check(['PLAN_REPLY'])
+    const restore = run.deny('workflows_record')
+    try { await check([]) } finally { restore() }
+    const fork = await run.fork()
+    await run.follow('Independent selection.', [[role, { request: select('plan') }]], fork)
+    await check([], fork)
   } finally { await run.close() }
 })
 test('conflicting selections, late durable commit and uncertain clear do not create competing or revived choices', installed, async t => {

@@ -17,7 +17,11 @@ export interface SkillInfo {
     name: string;
     description: string;
 }
-export interface LoadedSkill extends SkillInfo {
+export interface EventReminders {
+    onMessage?: string;
+    onSettled?: string;
+}
+export interface LoadedSkill extends SkillInfo, EventReminders {
     content: string;
     resourcePath: string;
     roleContext?: string;

@@ -1490,6 +1490,8 @@ export interface RuntimeFacade {
   preStep(caller: HostCaller, signal: AbortSignal, acceptedMessages?: readonly UserMessage[], stepKey?: string): Promise<readonly UserMessage[]>
   /** Synchronous final publication fence, checked after the Host’s last asynchronous admission check. */
   snapshotAdmissible?(agent: Agent, stepKey: string, message: UserMessage): boolean
+  /** An authority proof for this step, independent of whether a new snapshot was needed. */
+  coordinatorAdmissible?(agent: Agent, stepKey: string, signal: AbortSignal): boolean
   postExecute?(caller: HostCaller, exec: ToolExecution, result: Readonly<ToolExecutionResult>, stepKey?: string): Promise<void>
   assign?(caller: HostCaller, request: HostJson, signal: AbortSignal): Promise<unknown>
   /** Explicit-write callers validate and reread inside the FIFO before issuing a real write. */
@@ -1587,6 +1589,7 @@ export interface HostOptions {
   createRuntime(ports: HostPorts): Promise<RuntimeFacade>
   /** Opt in to the binding-first delegate creation tool; omitted means disabled. */
   readonly delegate?: boolean
+  readonly eventReminders?: boolean
   /** Notified after a saved policy change so derived caches can be refreshed. */
   readonly onPolicyChanged?: () => void
 }
@@ -3940,19 +3943,20 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           return workspace && ctx.workspaceRegistry.get(WorkspaceId(workspace)) ? workspace : undefined
         },
         async authorize(agent, signal) {
+          const stepKey = admittedSteps.get(agent)
           const cut = await readPreStepPolicy(agent, signal)
           if (!cut?.policy.skillsEnabled || !cut.proofCurrent()) return
-          return { workspace: cut.policy.controlWorkspaceId, current: cut.proofCurrent }
+          return { workspace: cut.policy.controlWorkspaceId, current: cut.proofCurrent,
+            events: () => options.eventReminders === true && cut.ownerSessionId === agent.id
+              && agent.session.header.origin !== 'subagent' && fullCollaboration(cut.policy) && cut.policy.tools.record === true
+              && pointerAdmission.get(agent) === signal && mayUseInstruments(agent, agent.id)
+              && stepKey !== undefined && active.coordinatorAdmissible?.(agent, stepKey, signal) === true }
         },
       }, disposers)
-      disposers.push(ctx.on('agent/pre-step', async ({ agent, signal, turn, step }, next) => {
+      type RoleStep = { agent: Agent; signal: AbortSignal; turn: number; step: number }
+      const finish = async ({ agent, signal, turn, step }: RoleStep, messages: UserMessage[], claimed: UserMessage[]) => {
         const session = agent.session
-        await manager.begin(workflows, agent, signal)
-        const decision = await next()
-        if (closing || decision.kind === 'reject') return decision
-        const accepted = await withWorkflowIdentity(ctx, manager, workflows, agent, signal, decision)
-        if (accepted.kind === 'reject') return accepted
-        await roles.prepare(agent, signal, accepted.messages)
+        await roles.prepare(agent, signal, messages, claimed)
         if (session instanceof NativeSession && session === agent.session) {
           const collaboration = pendingReplay.get(session)
           pendingReplay.set(session, { turn, step, run() {
@@ -3961,10 +3965,57 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             roles.reconcile(agent, signal, turn, step)
           } })
         }
+      }
+      // In rc.2 a permanent prepend listener can itself be wrapped. Install a
+      // single-use observer at actual ToolStep assembly, outside all pre-registered
+      // middleware. Neither step/start nor the inner enter proves the final batch.
+      const finalizing = new WeakMap<RoleStep, Set<UserMessage>>()
+      const waiting = new Map<Agent, () => void>()
+      disposers.push(() => { for (const clear of waiting.values()) clear() })
+      disposers.push(ctx.on('system-prompt/assemble', async (_, { agent, signal, toolStep, modelSelection }, next) => {
+        const assembly = await next()
+        if (!agent || !modelSelection || !signal || signal.aborted || toolStep?.agent !== agent || agent.status !== 'running'
+          || liveScope(agent) !== agent) return assembly
+        const session = agent.session
+        // A cold or remounted Session can retain an event from an earlier opt-in.
+        if (!(session instanceof NativeSession) || !options.eventReminders && !roles.needsReplay(session)) return assembly
+        waiting.get(agent)?.()
+        const remove = ctx.on('agent/pre-step', async (position, next) => {
+          if (position.agent !== agent || position.signal !== signal || agent.session !== session) return next()
+          clear()
+          const claimed = options.eventReminders === true ? position.messages.slice() : []
+          const verified = new Set<UserMessage>()
+          finalizing.set(position, verified)
+          try {
+            const decision = await next()
+            // A direct enter without next still needs replay withdrawal, but has
+            // no verified inner batch from which to issue a new reminder.
+            if (decision.kind === 'enter' && !signal.aborted && liveScope(agent) === agent && agent.session === session) {
+              await finish(position, decision.messages, claimed.filter(message => verified.has(message)))
+            }
+            return decision
+          } finally { finalizing.delete(position) }
+        }, { prepend: true })
+        const clear = () => { remove(); waiting.delete(agent); signal.removeEventListener('abort', clear) }
+        waiting.set(agent, clear)
+        signal.addEventListener('abort', clear, { once: true })
+        return assembly
+      }, { prepend: true }))
+      disposers.push(ctx.on('agent/pre-step', async (position, next) => {
+        const { agent, signal } = position
+        await manager.begin(workflows, agent, signal)
+        const decision = await next()
+        if (closing || decision.kind === 'reject') return decision
+        const accepted = await withWorkflowIdentity(ctx, manager, workflows, agent, signal, decision)
+        if (accepted.kind === 'reject') return accepted
+        const verified = finalizing.get(position)
+        if (verified) for (const message of accepted.messages) verified.add(message)
+        else await finish(position, accepted.messages, [])
         return accepted
       }, { prepend: true }))
-      disposers.push(ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') manager.idle(agent.id) }))
-      disposers.push(ctx.on('agent/disposed', ({ agent }) => manager.idle(agent.id)))
+      const idle = (agent: Agent) => { waiting.get(agent)?.(); manager.idle(agent.id) }
+      disposers.push(ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') idle(agent) }))
+      disposers.push(ctx.on('agent/disposed', ({ agent }) => idle(agent)))
     }
     ctx.effect(() => dispose)
     await Promise.all(ctx.agents.list().map(agent => refreshToolVisibility(agent)))

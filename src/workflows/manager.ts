@@ -9,9 +9,9 @@ import { applyCompanionPolicy, checkSubscriptionSave, normalizeNewSources, subsc
 import { editOwner, ownerToken, SourceCache } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
 import type { WorkflowHost, WorkflowScope } from './host.js'
-import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type WorkflowRequest, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
+import { SUPERPOWERS_ID, type Binding, type EventReminders, type Info, type Loaded, type WorkflowRequest, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
 
-export interface SkillRole {
+export interface SkillRole extends Readonly<EventReminders> {
   readonly source: string
   readonly version: string
   readonly text: string
@@ -133,6 +133,8 @@ export class WorkflowManager {
         if (skill.roleContext) this.roles.set(candidate, {
           source: ownerToken(JSON.stringify([source.id, publicationIdentity(source, root).key])),
           version: loaded.revision, text: skill.roleContext,
+          ...(skill.onMessage && { onMessage: skill.onMessage }),
+          ...(skill.onSettled && { onSettled: skill.onSettled }),
         })
         bodies.set(candidate, skill.content)
         return candidate

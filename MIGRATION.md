@@ -1,5 +1,11 @@
 # 迁移、升级与回退 / Migration
 
+## 0.13.0 → 0.14.0
+
+仍使用 DSH 0.3.0-rc.2。默认不增加提示，沿用原绑定与已选方法。确需事件提示才开启 `eventReminders` 并使用声明了提示的入口。回退前关闭该选项；选回受支持的工作流版本。旧版不会生成新提示，不保证清除旧会话里已记录的事件提示。
+
+Stay on DSH 0.3.0-rc.2. Existing bindings and personal selections remain subject to their usual validity checks. Event hints are opt-in. Before downgrading disable `eventReminders` and use a compatible workflow; the older plugin generates no new hints and may retain previously logged hints in session history.
+
 ## 0.12.1 → 0.13.0
 
 宿主仍为 DSH 0.3.0-rc.2。升级前备份 Profile 和插件存储。普通与 Team 模式都不再规定派工步骤，原有版本绑定保持不变。仅明确选用时新增本会话的工作方法引用，清除后保留防陈旧修订。要回退，请先清除已选提示，保留新工作成果并恢复配套版本与升级前备份；旧版不会处理新指导的历史回放。

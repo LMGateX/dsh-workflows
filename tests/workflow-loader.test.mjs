@@ -45,6 +45,30 @@ test('role context is a bounded optional string, not a description, body or clie
   }
 })
 
+test('event reminders require a role, validate each 256-unit string, and stay out of descriptions and bodies', async t => {
+  const { put, load } = await fixture(t)
+  const write = fields => put('plan/SKILL.md', ['---', 'name: plan', 'description: Scope', 'metadata:',
+    ...fields.map(line => '  ' + line), '---', 'Body'].join('\n'))
+  const role = 'dsh-workflows-role-context: Selected method'
+  const full = '📝'.repeat(128)
+  await write([role, `dsh-workflows-on-message: ${full}`, 'dsh-workflows-on-settled: "  Check status  "'])
+  const loaded = await load()
+  assert.equal(loaded.skills[0].onMessage, full)
+  assert.equal(loaded.skills[0].onSettled, 'Check status')
+  assert.equal(loaded.skills[0].content, 'Body')
+  assert.deepEqual(describe(loaded).skills, [{ name: 'plan', description: 'Scope' }])
+  for (const key of ['dsh-workflows-on-message', 'dsh-workflows-on-settled']) {
+    await write([role, `${key}: Reminder`])
+    assert.notEqual((await load()).revision, loaded.revision)
+    await write([`${key}: Reminder`])
+    await assert.rejects(load(), /role-context/)
+    for (const value of ['[]', 'true', 'null', '"  "', '"a\\0b"', full + 'x', `A\n  ${key}: B`]) {
+      await write([role, `${key}: ${value}`])
+      await assert.rejects(load(), /plan[/]SKILL.md/)
+    }
+  }
+})
+
 test('direct and repository paths; concurrent loads, binary resources and dirty updates', async t => {
   const { root, folder, load, put } = await fixture(t)
   await assert.rejects(load(), /no Skill/)
