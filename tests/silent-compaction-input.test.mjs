@@ -12,9 +12,9 @@ if (root) {
   assert(isAbsolute(root))
   const require = createRequire(join(root, 'package.json'))
   load = name => import(pathToFileURL(require.resolve(name)).href)
-  assert.equal(require('./package.json').version, '0.3.0-rc.2')
+  assert.equal(require('./package.json').version, '0.3.0-rc.4')
   for (const name of ['dsh-compaction-basic', 'dsh-session', 'dsh-session-store', 'dsh-session-data', 'dsh-session-projection', 'dsh-llm', 'dsh-tool-registry-ptc']) {
-    assert.equal(require(`@deepseek-ai/${name}/package.json`).version, '0.3.0-rc.2')
+    assert.equal(require(`@deepseek-ai/${name}/package.json`).version, '0.3.0-rc.4')
   }
   const source = new URL('../src/', import.meta.url).href
   const hook = registerHooks({ resolve(specifier, context, next) {

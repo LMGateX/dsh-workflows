@@ -1,3 +1,9 @@
+# DSH Workflows 0.14.1
+
+- 适配并锁定 DSH `0.3.0-rc.4`。仍在 `rc.2` 的用户请保留 Workflows `0.14.0`。
+- 保留原有工作流、分发权限和存储格式；不绕过宿主 `chat` 预设的模型工具限制。
+- Re-targeted to DSH `0.3.0-rc.4`. Existing workflow behavior, tool authorization and storage formats are unchanged.
+
 # DSH Workflows 0.14.0
 
 - 可选 `eventReminders`：当前协调端处理直属子代理的消息和结束通知时，可显示由已选职责 Skill 声明的一条短提示，默认关闭。未新增唤醒、自动调度、任务状态或执行权限。

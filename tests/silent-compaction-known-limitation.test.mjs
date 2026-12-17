@@ -11,13 +11,13 @@ const options = { skip: !root && 'set DSH_CONTROLS_HOST_ROOT for the exact-host 
 // This records a host limitation, not silent-mode acceptance. The actual native
 // compactor runs on a disposable, in-memory Session. A fake LLM captures the
 // request and stops at the LLM boundary; no Profile, external service or network is used.
-test('DSH 0.3.0-rc.2 diagnostic: observe native compactRegion declarations after shadowing the owned body', options, async t => {
+test('DSH 0.3.0-rc.4 diagnostic: observe native compactRegion declarations after shadowing the owned body', options, async t => {
   assert(isAbsolute(root))
   const require = createRequire(join(root, 'package.json'))
   const load = name => import(pathToFileURL(require.resolve(name)).href)
-  assert.equal(require('./package.json').version, '0.3.0-rc.2')
+  assert.equal(require('./package.json').version, '0.3.0-rc.4')
   for (const name of ['@deepseek-ai/dsh-compaction-basic', '@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session-data', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-llm']) {
-    assert.equal(require(name + '/package.json').version, '0.3.0-rc.2')
+    assert.equal(require(name + '/package.json').version, '0.3.0-rc.4')
   }
   const source = new URL('../src/', import.meta.url).href
   const hook = registerHooks({ resolve(specifier, context, next) {

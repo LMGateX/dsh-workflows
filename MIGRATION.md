@@ -1,4 +1,10 @@
-# 迁移、升级与回退 / Migration
+# Migration · 迁移与回退
+
+## 0.14.0 → 0.14.1
+
+先结束在途任务并备份 Profile 和插件存储。Workflows `0.14.1` 仅支持 DSH `0.3.0-rc.4`，不需要插件数据迁移，不要使用版本豁免。仍使用 `rc.2` 或需要回退时，保留或恢复配套的 Workflows `0.14.0` 与升级前备份。
+
+Finish in-flight tasks and back up the profile and plugin storage. Workflows `0.14.1` requires DSH `0.3.0-rc.4` and does not require a plugin data migration. Do not use compatibility exemptions. For `rc.2` or a rollback to `rc.2`, use Workflows `0.14.0` and the matching pre-upgrade backup.
 
 ## 0.13.0 → 0.14.0
 
