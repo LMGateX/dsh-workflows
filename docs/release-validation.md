@@ -1,5 +1,15 @@
 # DSH Workflows 验收计划与结果记录
 
+## 2026-12-18 · 0.14.1
+
+候选 `56040d9fb1af2bf4adba4761118a5f4c4fe4834f`。宿主源码取 [DSH `dsh-v0.3.0-rc.4`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)，校验到 `22a53e17f6b4c38096bfa655da76c46f2f9887b3`。Linux、Node 24.22.3、pnpm 11.8.0、TypeScript 5.9.3；独立克隆和临时 Profile 使用 npm 发布的精确宿主，不安装到当前 DSH。不依赖宿主版本豁免。
+
+- 按[宿主接口复核](host-capabilities.md)锁定 DSH、对应 Cordis SDK 和依赖。冻结锁安装、Host 与 Client 构建、Client 类型检查、签入产物逐字节复建及 85 个 vendored 文件校验通过。使用 distribution `v0.3.1` 的锁定 tag、提交以及原作者 `v1.3.2` tag 复核上游，再生成结果无变化。未改变插件运行代码、Skill 正文、渠道或 Provider 优先级。
+- `pnpm pack --json --skip-manifest-obfuscation` 产物通过预检与只读归档校验：551 文件、无软链接。`lmgatex-dsh-workflows-0.14.1.tgz` 为 1332046 字节，SHA-256 `02b519358356633aa72bc3838381b30dd749313d4fb90fa6dde0f141cb043f6e`。正式交付只增补本记录；按最终提交重建须与候选包逐字节相同。
+- 在独立干净检出上指定精确宿主、导航、恢复和锁定上游。源码回归 **2,072 / 2,072**；绑定解包的 Host 和 Client、实际 `.tgz` 及其摘要后，同一套回归 **2,072 / 2,072**。两轮均无失败、取消或跳过，不累计。
+- 从源码和 `.tgz` 分别安装到一次性 headless Profile，stable 和 beta 的原生 Skill Registry 报告逐字节一致。另一一次性 Web Profile 从归档安装后只检查组合配置：标准与 PTC 的 `tool-skill` 保留，内置聊天预设完全未被改写；原生工具根在该配置下只暴露两个网页工具的测试注册，拒绝 `skill`、Workflows 工具与 `subagent` 的测试注册。未启动 Web 服务。
+- 未测试浏览器视觉、真实在线模型或 macOS/Windows 的 `computer-use` 同名胜者。
+
 ## 2026-12-17 · 0.14.0
 
 候选 `187b3f29f40fbf9a08e9257f75ecb4ffd7bc892e`，DSH 0.3.0-rc.2、Node 24.22.3、pnpm 11.8.0、TypeScript 5.9.3。两个全新检出按锁安装。正式提交仅补本记录；交付须重建并与已测归档逐字节相同。
