@@ -1,5 +1,11 @@
 # Migration · 迁移与回退
 
+## 0.14.1 → 0.14.2
+
+继续使用 DSH `0.3.0-rc.4`，无需数据迁移。只调整模型看到的推荐回执和恢复提示。用户设置、真实人工答复和持久采纳记录保持原样；旧会话已经记录的工具结果或摘要不追溯改写。安装和回退均先结束在途操作并备份目标 Profile。
+
+Stay on DSH `0.3.0-rc.4`; no data migration is needed. The update changes the model-facing recommendation receipts and recovery hints, not stored choices or settings. Existing tool results and summaries in conversation history are not rewritten.
+
 ## 0.14.0 → 0.14.1
 
 先结束在途任务并备份 Profile 和插件存储。Workflows `0.14.1` 仅支持 DSH `0.3.0-rc.4`，不需要插件数据迁移，不要使用版本豁免。仍使用 `rc.2` 或需要回退时，保留或恢复配套的 Workflows `0.14.0` 与升级前备份。

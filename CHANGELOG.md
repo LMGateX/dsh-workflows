@@ -1,3 +1,9 @@
+# DSH Workflows 0.14.2
+
+- 推荐回执与恢复提示只说明当前事项的推荐能否采纳，不显示会话授权期限。PTC 只打印摘要后，下一次合法步骤仍能从具体裁决恢复这条提示。
+- 不自动采纳，不新增阻塞或执行权限。用户设置、账本、授权判定与 DSH `0.3.0-rc.4` 兼容范围不变。
+- Decision-scoped recommendation receipts and recovery hints keep policy duration private. The agent still records adoption explicitly; execution permissions are unchanged.
+
 # DSH Workflows 0.14.1
 
 - 适配并锁定 DSH `0.3.0-rc.4`。仍在 `rc.2` 的用户请保留 Workflows `0.14.0`。
