@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { mountTestSession, TestSessionDataService } from './fixtures/session-sdk.mjs'
+import './fixtures/instrument-source.mjs'
 
 const root = process.env.DSH_CONTROLS_HOST_ROOT
 const options = { skip: !root && 'set DSH_CONTROLS_HOST_ROOT for exact-host compaction tests' }

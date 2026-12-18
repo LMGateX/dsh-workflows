@@ -245,7 +245,7 @@ test('a human answer committed before explicit adoption wins under both business
 test('policy read failure preserves ordinary question writes but never lends cached active authorization or permits adoption', async t => {
   const f = await enabledRuntime(t), command = await candidateQuestion(f)
   const first = await f.runtime.preStep(caller('root'), signal(), [], '1:1')
-  assert.match(first[0].content[0].text, /Recommendation support: active/)
+  assert.match(first[0].content[0].text, /preauthorized this recommended option for this decision/)
   const policyModule = await import('../src/controls/owner-decision-policy.ts')
   const store = await f.ports.openUnitStorage(policyModule.ownerDecisionPolicyTableName(f.instance.instrumentInstanceId), policyModule.parseOwnerDecisionPolicyDocument)
   const read = store.read.bind(store)
@@ -256,7 +256,7 @@ test('policy read failure preserves ordinary question writes but never lends cac
   assert.equal(ordinary.recommendation.status, 'unknown')
   await assert.rejects(f.runtime.applyInstrument(caller('root'), 'root', { ...command, expectedRevision: 3 }, signal()), e => e.code === 'invalid-state')
   const failed = await f.runtime.preStep(caller('root'), signal(), first, '1:2')
-  assert.doesNotMatch(JSON.stringify(failed), /Recommendation support: active/)
+  assert.doesNotMatch(JSON.stringify(failed), /preauthorized this recommended option for this decision|ownerDecisionPolicy|expiresAt/)
   assert.equal((await f.read()).ownerDecisionPolicy.status, 'unknown')
   store.read = read
   const recovered = await f.read()

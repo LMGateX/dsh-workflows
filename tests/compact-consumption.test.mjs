@@ -1,31 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readFileSync } from 'node:fs'
-import { registerHooks } from 'node:module'
-import ts from 'typescript'
+import './fixtures/instrument-source.mjs'
 
 // Accepted public seam: complete owned InstrumentConsumption text, not private caches.
 // The source-only loader emits no artifacts or shared dependency changes.
-const load = source => import('data:text/javascript;base64,' + Buffer.from(ts.transpileModule(source, {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, verbatimModuleSyntax: true },
-}).outputText).toString('base64'))
-const sourceRoot = new URL('../src/controls/', import.meta.url)
-registerHooks({
-  resolve(specifier, context, next) {
-    if (context.parentURL?.startsWith(sourceRoot.href) && specifier.startsWith('.') && specifier.endsWith('.js'))
-      return { url: new URL(specifier.slice(0, -3) + '.ts', context.parentURL).href, shortCircuit: true }
-    return next(specifier, context)
-  },
-  load(url, context, next) {
-    if (url.startsWith(sourceRoot.href) && url.endsWith('.ts')) return { format: 'module', shortCircuit: true,
-      source: ts.transpileModule(readFileSync(new URL(url), 'utf8'), {
-        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, verbatimModuleSyntax: true },
-      }).outputText }
-    return next(url, context)
-  },
-})
-const { parseInstrumentCommand } = await import(new URL('instrument-state.ts', sourceRoot).href)
-const { InstrumentConsumption } = await load(readFileSync(new URL('consumption.ts', sourceRoot), 'utf8'))
+const { parseInstrumentCommand } = await import('../src/controls/instrument-state.ts')
+const { InstrumentConsumption } = await import('../src/controls/consumption.ts')
 const identity = { principalId: 'agent:root', sessionId: 'root', instrumentInstanceId: 'I', ownerSessionId: 'root' }
 const instance = { instrumentInstanceId: 'I', ownerSessionId: 'root', controlWorkspaceId: 'W' }
 const marker = 'Current runtime facts (null means unavailable/unknown, not zero):\n'
