@@ -875,16 +875,6 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             fingerprint?: never;
         };
     } & {
-        read: {
-            tool: "workflows_record" | "workflows_decision";
-            action: string;
-            query: {
-                kind: string;
-                target: {
-                    [k: string]: unknown;
-                };
-            };
-        };
         historyCapture: {
             status: "failed" | "recorded";
             diagnostic: string | null;
@@ -905,16 +895,6 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             fingerprint?: never;
         };
     } & {
-        read: {
-            tool: "workflows_record" | "workflows_decision";
-            action: string;
-            query: {
-                kind: string;
-                target: {
-                    [k: string]: unknown;
-                };
-            };
-        };
         historyCapture?: never;
         action: string;
         operationId: unknown;
@@ -934,16 +914,6 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             fingerprint: string;
         };
     } & {
-        read: {
-            tool: "workflows_record" | "workflows_decision";
-            action: string;
-            query: {
-                kind: string;
-                target: {
-                    [k: string]: unknown;
-                };
-            };
-        };
         historyCapture: {
             status: "failed" | "recorded";
             diagnostic: string | null;
@@ -966,16 +936,6 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             fingerprint: string;
         };
     } & {
-        read: {
-            tool: "workflows_record" | "workflows_decision";
-            action: string;
-            query: {
-                kind: string;
-                target: {
-                    [k: string]: unknown;
-                };
-            };
-        };
         historyCapture?: never;
         action: string;
         operationId: unknown;
