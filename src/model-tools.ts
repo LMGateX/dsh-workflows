@@ -452,12 +452,13 @@ export function createModelTools(runtime: RuntimeFacade) {
     const target = pick(command, ['workflowId', 'decisionId'])
     const facts = { action: 'apply', operationId: command.operationId, ...target,
       ...pick(data, ['appliedRevision', 'replayed']), ...pick(object(data.snapshot), ['revision', 'businessRevision', 'viewerRevision']),
-      ...recommendationFacts(data, command, proof, failure !== undefined), ...mutationOutcome(data), read: decisionReceiptRead(decisionTool, command) }
+      ...recommendationFacts(data, command, proof, failure !== undefined), ...mutationOutcome(data) }
     const identity = identityFields(who, true)
+    const navigation = { read: decisionReceiptRead(decisionTool, command) }
     checkReceiptDiagnostics(data, failure)
     if (failure) return modelReceipt(identity, { ...facts, projection: 'failed', effect: 'action-returned',
-      commit: data.appliedRevision === undefined ? 'not-reported' : 'confirmed', diagnostic: failure })
-    return modelReceipt(identity, facts)
+      commit: data.appliedRevision === undefined ? 'not-reported' : 'confirmed', diagnostic: failure }, navigation)
+    return modelReceipt(identity, facts, navigation)
   }
   // Reject unexpected diagnostic shapes without serializing their arbitrary payload.
   const checkReceiptDiagnostics = (data: Record<string, unknown>, failure?: string) => {
@@ -473,7 +474,7 @@ export function createModelTools(runtime: RuntimeFacade) {
     for(const key of ['revision','businessRevision','viewerRevision'])if(snapshot[key]!==undefined)facts[key]=snapshot[key]
     Object.assign(facts,recommendationFacts(data,command,proof))
     if(data.scope!==undefined)facts.sourceScope=data.scope
-    if(name==='workflows_record')facts.read={tool:'workflows_record',action:'read',query:{kind:command.action==='put-workflow'?'workflow':command.action==='put-ticket'?'ticket':command.action==='put-task-reference'||command.action==='set-task-progress'?'task-reference':'decision',workflowId:command.workflowId,recordId:command.action==='put-workflow'?command.workflowId:JSON.stringify([command.workflowId,command.localTicketId??command.decisionId])}}
+    if(name===recordTool)facts.read=typeof command.decisionId==='string'?decisionReceiptRead(recordTool,command):{tool:recordTool,action:'read',query:{kind:command.action==='put-workflow'?'workflow':command.action==='put-ticket'?'ticket':'task-reference',workflowId:command.workflowId,recordId:command.action==='put-workflow'?command.workflowId:JSON.stringify([command.workflowId,command.localTicketId])}}
     if(name==='workflows_window'&&hasRecord())facts.read={tool:'workflows_record',action:'read',query:{kind:'window-ticket',workflowId:raw.workflowId,recordId:JSON.stringify([raw.workflowId,raw.localTicketId])}}
     if(name==='workflows_history')facts.read={tool:'workflows_history',action:'query',query:{limit:20}}
     if(name==='workflows_delegate'&&selection.getStore()?.worktree!==false)facts.read={tool:'workflows_worktree',action:'read',query:{kind:'binding',limit:20}}
@@ -561,13 +562,13 @@ export function createModelTools(runtime: RuntimeFacade) {
     for(const key of ['appliedRevision','replayed','ignored','generation','revision','businessRevision','viewerRevision','phase','domain','derivedHistoryDeleted','derivedOutcome','derivedPurgedRows','acknowledgedSuppressionRows','sourceRecordsDeleted','sourceOutcome','sourceRemovedVersions','nativeConversationDeleted','checkpointAppliedRevision','receiptRecording','notificationRecording','recording','persistence','accepted','creation','binding','assignment','childId','messageId'])if(data[key]!==undefined)facts[key]=data[key]
     for(const key of ['revision','businessRevision','viewerRevision'])if(snapshot[key]!==undefined)facts[key]=snapshot[key]
     Object.assign(facts,recommendationFacts(data,command,undefined,true),mutationOutcome(data))
-    if(name===recordTool&&typeof command.decisionId==='string')facts.read=decisionReceiptRead(recordTool,command)
+    const navigation=name===recordTool&&typeof command.decisionId==='string'?{read:decisionReceiptRead(recordTool,command)}:{}
     if(name==='workflows_worktree'&&data.value!==undefined)Object.assign(facts,{commit:'not-reported',businessRevision:data.revision,businessState:object(object(data.value).business).state,appliedRevision:null,appliedRevisionCoverage:'source-does-not-report-original-commit',replayed:null,replayCoverage:'source-does-not-report-replay'})
     if(data.recovery!==undefined)facts.recovery=previewFields(object(data.recovery),128)
     const operationId=command.operationId??raw.operationId??(name==='workflows_history'?data.operationId:undefined);if(operationId!==undefined)facts.operationId=operationId
     for(const key of ['workflowId','localTicketId','decisionId','bindingId','observationId'])if(command[key]!==undefined)facts[key]=command[key]
     if(name==='workflows_assign'){delete facts.revision;const target=list(data.assignments).map(object).find(row=>row.sessionId===raw.sessionId&&row.parentSessionId===who.sessionId&&row.instrumentInstanceId===who.instance.instrumentInstanceId);facts.sessionId=raw.sessionId;facts.assignment=target===undefined?'unknown':'granted';if(target)Object.assign(facts,{parentSessionId:target.parentSessionId,workflowId:target.workflowId,ticketCount:list(target.ticketIds).length})}
-    return modelReceipt(identityFields(who),facts)
+    return modelReceipt(identityFields(who),facts,navigation)
   }
   return {withTools,content,identity,current,decisions,detail,worktrees,readPolicy,history,project,audit,finish,projectionFailure,setAuditReader(reader:typeof auditReader){auditReader=reader}}
 }

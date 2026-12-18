@@ -158,6 +158,54 @@ test('a committed registration with unavailable or changed current projection ne
   assert.deepEqual(raced.currentRecommendationSupport, { status: 'not-eligible' })
   assert.doesNotMatch(JSON.stringify(raced), /"candidate":|preauthorized|expiresAt|not-pending-user|decision-changed/)
   assert.equal((await read(raced.read)).rows[0].pending, false)
+
+  f.runtime.applyInstrument = realApply
+  const realCurrent = f.runtime.readModelCurrent.bind(f.runtime)
+  f.runtime.readModelCurrent = async () => { throw new Error('SYNTHETIC_PRIVATE_POLICY_READ_FAILURE') }
+  const unavailable = await execute({ ...ask, operationId: 'unavailable', decisionId: 'unavailable', expectedRevision: 4 })
+  assert.equal(unavailable.projection, 'failed'); assert.equal(unavailable.commit, 'confirmed'); assert.equal(unavailable.appliedRevision, 5)
+  assert.deepEqual(unavailable.recommendation, { status: 'candidate', historical: true })
+  assert.doesNotMatch(JSON.stringify(unavailable), /"candidate":|preauthorized|expiresAt|SYNTHETIC_PRIVATE_POLICY_READ_FAILURE/)
+  f.runtime.readModelCurrent = realCurrent
+  const projected = (await read(unavailable.read)).rows[0]
+  assert.equal(projected.recommendationSupport.candidate.optionKey, 'A')
+  await f.runtime.saveOwnerDecisionPolicy(operator, 'root', { operationId: 'withdraw', expectedRevision: 1, expectedScope: initial.instance, action: 'disable' }, signal())
+  const withdrawn = (await read(unavailable.read)).rows[0]
+  assert.deepEqual(withdrawn.recommendationSupport, { status: 'not-eligible' })
+  const revokedBody = await content(f, withdrawn.detail.locator)
+  assert.deepEqual(revokedBody.recommendationSupport, { status: 'not-eligible' })
+  assert.doesNotMatch(JSON.stringify([withdrawn, revokedBody]), /ownerDecisionPolicy|policyBinding|policy-disabled|expiresAt|authorizedBy|preauthorized/)
+  const stale = await f.execute('workflows_record', { request: { action: 'detail', locator: projected.detail.locator } })
+  assert.equal(stale.isError, true)
+  assert.doesNotMatch(JSON.stringify(stale), /policy-disabled|expiresAt|preauthorized/)
+})
+
+test('decision-only adoption keeps a bounded committed receipt with maximum escaped IDs', async t => {
+  const f = await mountedFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  const initial = await f.runtime.readOwnerDecisionPolicy(operator, 'root', signal())
+  await f.runtime.saveOwnerDecisionPolicy(operator, 'root', { operationId: 'enable-long', expectedRevision: 0, expectedScope: initial.instance, action: 'enable', durationMs: null }, signal())
+  const id = prefix => prefix + '\ud800'.repeat(256 - prefix.length)
+  const target = { workflowId: id('W'), decisionId: id('D') }, optionKey = id('A')
+  const apply = f.runtime.applyInstrument.bind(f.runtime)
+  await apply(caller('root'), 'root', { workflowId: target.workflowId, operationId: 'flow', expectedRevision: 0, action: 'put-workflow', value: workflow }, signal())
+  const pending = await apply(caller('root'), 'root', { ...target, operationId: 'open', expectedRevision: 1, action: 'put-decision', value: { question: 'Which route?', pending: true, status: 'open', addressee: { kind: 'user' }, options: [{ key: optionKey, label: 'Direct' }], recommendation: optionKey } }, signal())
+  await f.runtime.savePolicy(operator, { ...policy(), workspaceOverrides: { W: { workspace: { decisionOnly: true } } } }, 1, signal())
+  const { expiresAt: _, ...candidate } = pending.recommendation.candidate
+  const adopt = { ...target, operationId: id('adopt'), expectedRevision: pending.snapshot.businessRevision, action: 'adopt-decision-recommendation', value: candidate }
+  const invoke = async request => value(await f.execute('workflows_decision', { request }))
+  const receipt = await invoke({ action: 'apply', command: adopt })
+  assert.equal(receipt.appliedRevision, 3); assert.equal(receipt.replayed, false)
+  assert.equal(receipt.omittedOptional, true); assert.equal(receipt.read, undefined)
+  assert.equal(receipt.recommendation.selection.selectedOptionKey, optionKey)
+  assert.equal(receipt.workflowId, target.workflowId); assert.equal(receipt.decisionId, target.decisionId)
+  f.runtime.applyInstrument = async (...args) => ({ ...await apply(...args), diagnostic: { invalid: 1n } })
+  const replay = await invoke({ action: 'apply', command: adopt })
+  assert.equal(replay.projection, 'failed'); assert.equal(replay.commit, 'confirmed')
+  assert.equal(replay.appliedRevision, 3); assert.equal(replay.replayed, true)
+  assert.deepEqual(replay.recommendation, receipt.recommendation)
+  const current = await invoke({ action: 'read', query: { target: { workflowId: receipt.workflowId, decisionId: receipt.decisionId } } })
+  assert.equal(current.rows[0].policySelection.selectedOptionKey, optionKey)
 })
 
 test('model execute returns a current-only schema2 value and a small committed receipt', async t => {
