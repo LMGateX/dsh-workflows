@@ -1,5 +1,14 @@
 # DSH Workflows 验收计划与结果记录
 
+## 2026-12-19 · 0.14.2
+
+候选 `d6cdde457e51595b9724edcf9a0d831bc34b4dce`。使用独立隔离安装的 DSH `0.3.0-rc.4`、Linux、Node 24.22.3、pnpm 11.8.0 和 TypeScript 5.9.3；未使用版本豁免。
+
+- [事项级回执契约](DECISION_RECOMMENDATION_RECEIPTS.md)：真实 Node PTC 和 AgentLoop（脚本模型）验证 `inspect` 只打印摘要，下一合法请求仍能恢复具体事项的短句和精确字段。撤权后的真实压缩保留问题而不带旧候选。普通、仅裁决、读/详情、回执重放、并发答复、投影失败及 8 KiB 边界均有回归。
+- 显式配置原生宿主、导航、恢复及锁定上游。源码全量 **2,077 / 2,077**；绑定解包 Host/Client 与原 `.tgz` 重跑 **2,077 / 2,077**。两轮均无失败、取消或跳过，不累计。客户端类型检查、Host/Client 复建、85 个 vendored 文件和上游分发 `v0.3.1`／原作者 `v1.3.2` 验证通过。
+- `pnpm pack --json --skip-manifest-obfuscation` 与严格只读验包通过：551 个文件，无软链接。`lmgatex-dsh-workflows-0.14.2.tgz`：1334110 字节，SHA-256 `723fdb3e81cb1c29e8383c2cff0bfd30dba2196fafb6c11677bd6f0bac388160`。正式提交只追加本记录，重包须与已验收制品逐字节相同。
+- 一次性 headless Profile 分别安装源码与同一归档，两者 stable/beta 原生注册表逐字节一致。另用默认 Web 层的无监听夹具验证归档安装、挂载 Skills 和保留原生子代理。未启动替代服务，未做浏览器视觉或在线模型遵循率测试。
+
 ## 2026-12-18 · 0.14.1
 
 候选 `56040d9fb1af2bf4adba4761118a5f4c4fe4834f`。宿主源码取 [DSH `dsh-v0.3.0-rc.4`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)，校验到 `22a53e17f6b4c38096bfa655da76c46f2f9887b3`。Linux、Node 24.22.3、pnpm 11.8.0、TypeScript 5.9.3；独立克隆和临时 Profile 使用 npm 发布的精确宿主，不安装到当前 DSH。不依赖宿主版本豁免。
