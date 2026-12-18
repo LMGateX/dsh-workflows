@@ -173,7 +173,7 @@ test('persistent policy keeps a null candidate expiry and supports V4 adoption a
   assert.equal((await f.read()).ownerDecisionPolicy.status, 'active')
 })
 
-test('decision model source and collection tokens include policy revision and expiry bucket, not the moving clock', async t => {
+test('decision model version tokens track visible support, not the session setting or moving clock', async t => {
   let clock = 1000
   const f = await fixture(t, { initialPolicy: policy(), now: () => clock })
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Delivery', axes: [] } }, signal())
@@ -181,21 +181,24 @@ test('decision model source and collection tokens include policy revision and ex
   const read = () => f.runtime.readModelCurrent(caller('root'), 'root', signal())
   const disabled = await read(), initial = await f.runtime.readOwnerDecisionPolicy(operator, 'root', signal())
   await f.runtime.saveOwnerDecisionPolicy(operator, 'root', { operationId: 'enable', expectedRevision: 0, expectedScope: initial.instance, action: 'enable', durationMs: 10 }, signal())
+  const token = (view, id) => view.collections.decision.rows.find(row => row.preview.decisionId === id).sourceVersion
+  const older = await read()
+  assert.equal(older.collections.decision.version, disabled.collections.decision.version)
+  assert.equal(token(older, 'D'), token(disabled, 'D'))
+  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'new', expectedRevision: 2, workflowId: 'flow', decisionId: 'D-live', action: 'put-decision', value: question }, signal())
   const active = await read()
-  assert.notEqual(active.collections.decision.version, disabled.collections.decision.version)
-  assert.notEqual(active.collections.decision.rows[0].sourceVersion, disabled.collections.decision.rows[0].sourceVersion)
   clock = 1001
   const stable = await read()
   assert.equal(stable.collections.decision.version, active.collections.decision.version)
-  assert.equal(stable.collections.decision.rows[0].sourceVersion, active.collections.decision.rows[0].sourceVersion)
+  assert.equal(token(stable, 'D-live'), token(active, 'D-live'))
   clock = 1010
   const expired = await read()
   assert.notEqual(expired.collections.decision.version, active.collections.decision.version)
-  assert.notEqual(expired.collections.decision.rows[0].sourceVersion, active.collections.decision.rows[0].sourceVersion)
-  assert.equal(expired.collections.decision.rows[0].preview.revision, 2)
+  assert.notEqual(token(expired, 'D-live'), token(active, 'D-live'))
+  assert.equal(token(expired, 'D'), token(active, 'D'))
 })
 
-test('expiry crossing during awaited model projection cannot return an expired policy with a still-adoptable candidate', async t => {
+test('expiry crossing during awaited model projection cannot return a still-adoptable candidate', async t => {
   let clock = 1000, ticking = false
   const f = await fixture(t, { initialPolicy: policy(), now: () => ticking ? (clock += 6) : clock })
   const initial = await f.runtime.readOwnerDecisionPolicy(operator, 'root', signal())
@@ -206,8 +209,8 @@ test('expiry crossing during awaited model projection cannot return an expired p
   await assert.rejects(f.runtime.readModelCurrent(caller('root'), 'root', signal()), e => e.code === 'revision-conflict')
   ticking = false
   const expired = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  assert.equal(expired.ownerDecisionPolicy.status, 'expired')
-  assert.equal(expired.collections.decision.rows[0].preview.recommendationSupport.status, 'not-eligible')
+  assert.equal(expired.ownerDecisionPolicy, undefined)
+  assert.equal(expired.collections.decision.rows[0].value.recommendationSupport.status, 'not-eligible')
 })
 
 async function candidateQuestion(f, decisionId = 'D', value = question, expectedRevision = 1) {
@@ -219,14 +222,14 @@ async function candidateQuestion(f, decisionId = 'D', value = question, expected
 test('a human answer committed before explicit adoption wins under both business CAS and source revision fences', async t => {
   const f = await enabledRuntime(t), command = await candidateQuestion(f)
   const candidate = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  assert.equal(candidate.collections.decision.rows[0].preview.recommendationSupport.status, 'candidate')
+  assert.equal(candidate.collections.decision.rows[0].value.recommendationSupport.status, 'candidate')
   const answered = await f.runtime.applyInstrument(operator, 'root', {
     operationId: 'human-answer', expectedRevision: command.expectedRevision, workflowId: 'flow', decisionId: 'D', action: 'put-decision',
     references: ['human:answer-source'], value: { ...question, pending: false, result: 'Choose A; wait for maintainer input, do not install or modify the SDK.' },
   }, signal())
   await assert.rejects(f.runtime.applyInstrument(caller('root'), 'root', command, signal()), e => e.code === 'revision-conflict')
   const current = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  assert.equal(current.collections.decision.rows[0].preview.recommendationSupport.status, 'not-eligible')
+  assert.equal(current.collections.decision.rows[0].value.recommendationSupport.status, 'not-eligible')
   // Refreshing the global CAS is not permission to overwrite a changed source decision.
   await assert.rejects(f.runtime.applyInstrument(caller('root'), 'root', { ...command, operationId: 'fresh-cas-old-candidate', expectedRevision: current.revisions.business }, signal()), e => e.code === 'revision-conflict')
   const after = await f.read(), row = after.records.decisions[0]

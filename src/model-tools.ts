@@ -13,6 +13,8 @@ import type { HostCaller } from './controls/remote-contract.js'
 import { historyReferenceCoverage } from './controls/history.js'
 import type { HistoryRow } from './controls/history.js'
 import type { ToolSelection } from './controls/policy.js'
+import { modelRecommendationOutcome, modelRecommendationSelection } from './controls/recommendation-contract.js'
+import type { DecisionPolicySelection, RecommendationOutcome } from './controls/recommendation-contract.js'
 import { parseDecisionReadQuery, parseRecordReadQuery } from './model-tool-contract.js'
 
 const decisionTool = 'workflows_decision'
@@ -113,7 +115,6 @@ export interface ModelCollection {
   readonly reason?: string
 }
 export interface ModelCurrent extends ModelIdentity {
-  readonly ownerDecisionPolicy?: import('./controls/recommendation-contract.js').OwnerDecisionPolicyPublic
   readonly policy: unknown
   readonly revisions: Readonly<Record<string, number | null>>
   readonly records: Readonly<Record<string, unknown>> | null
@@ -166,16 +167,27 @@ function previewFields(fields: Readonly<Record<string, unknown>>, byteLimit=256)
 const pick = (row: Readonly<Record<string, unknown>>, keys: readonly string[]) =>
   Object.fromEntries(keys.filter(key => row[key] !== undefined).map(key => [key, row[key]]))
 
-// Decisions and other current objects share the records domain. Both locator issuance
-// and every authorized chunk must select the same decision-only representation.
-function decisionSource(source: ModelSource): ContentSource {
+function isDecisionSource(source: ModelSource): boolean {
   const row = object(source.value)
-  if (source.domain !== 'records' || typeof row.workflowId !== 'string' || typeof row.decisionId !== 'string'
-    || source.key !== sourceKey('records', 'decision', row.workflowId, row.decisionId))
+  return source.domain === 'records' && typeof row.workflowId === 'string' && typeof row.decisionId === 'string'
+    && source.key === sourceKey('records', 'decision', row.workflowId, row.decisionId)
+}
+function decisionRecommendationFields(row: Readonly<Record<string, unknown>>) {
+  return {
+    recommendationSupport: modelRecommendationOutcome(row.recommendationSupport as RecommendationOutcome | undefined),
+    policySelection: modelRecommendationSelection(row.policySelection as DecisionPolicySelection | undefined),
+  }
+}
+
+// Both locator issuance and authorized chunk reads hash the same redacted body.
+function decisionSource(source: ModelSource, decisionOnly: boolean): ContentSource {
+  if (!isDecisionSource(source))
     throw new ModelOutputError('unavailable', 'Selected decision unavailable')
-  const value = pick(object(row.value), ['question', 'status', 'pending', 'context', 'options', 'recommendation', 'impact', 'addressee', 'result'])
-  const fields = pick(row, ['workflowId', 'decisionId', 'revision', 'creator', 'provenance', 'view', 'registration', 'updatedAt', 'recommendationSupport', 'policyBinding', 'policySelection'])
-  return { domain: 'records', key: source.key, sourceVersion: source.sourceVersion, value: { ...fields, value } }
+  const row = object(source.value)
+  const { policyBinding: _binding, ...regularFields } = row
+  const fields = decisionOnly ? pick(row, ['workflowId', 'decisionId', 'revision', 'creator', 'provenance', 'view', 'registration', 'updatedAt']) : regularFields
+  const value = decisionOnly ? pick(object(row.value), ['question', 'status', 'pending', 'context', 'options', 'recommendation', 'impact', 'addressee', 'result']) : row.value
+  return { domain: 'records', key: source.key, sourceVersion: source.sourceVersion, value: { ...fields, ...decisionRecommendationFields(row), value } }
 }
 
 const queryFields=['kind','workflowId','recordId','limit','cursor'] as const
@@ -204,6 +216,7 @@ export function createModelTools(runtime: RuntimeFacade) {
   const projectedHistory=new WeakMap<object, object>()
   // All locator issuers and the authorized detail resolver must hash the same safe body.
   const contentSource=(source:ModelSource):ContentSource=>{
+    if(isDecisionSource(source))return decisionSource(source,false)
     const row=object(source.value)
     let value=source.value
     if(source.domain==='resource') {
@@ -231,15 +244,16 @@ export function createModelTools(runtime: RuntimeFacade) {
   let auditReader: ((caller:HostCaller,signal:AbortSignal)=>Promise<unknown>)|undefined
   const requireReads=()=>{if(!runtime.readModelIdentity||!runtime.readModelCurrent||!runtime.readModelSource)throw new ControlsError('feature-disabled','current-only model read capability unavailable; full snapshot fallback is not supported')}
   const identity=async(caller:HostCaller,signal:AbortSignal)=>{requireReads();return runtime.readModelIdentity!(caller,caller.sessionId!,signal)}
-  const recommendationFields = ['recommendationSupport', 'policyBinding', 'policySelection']
   const rowValue = (who: ModelIdentity, row: ModelRow, tool: string) => {
     const decisionOnly = tool === decisionTool
+    const { recommendationSupport: _support, policyBinding: _binding, policySelection: _selection, ...ordinaryPreview } = row.preview
     const preview = decisionOnly
-      ? pick(row.preview, ['decisionId', 'revision', 'question', 'status', 'pending', 'view'])
-      : Object.fromEntries(Object.entries(row.preview).filter(([key]) => !recommendationFields.includes(key)))
+      ? pick(ordinaryPreview, ['decisionId', 'revision', 'question', 'status', 'pending', 'view'])
+      : ordinaryPreview
+    const recommendation = isDecisionSource(row) ? decisionRecommendationFields(object(row.value)) : {}
     return { recordId: row.recordId, ...(row.workflowId === undefined ? {} : { workflowId: row.workflowId }), sourceVersion: row.sourceVersion,
-      ...previewFields(preview), ...pick(row.preview, recommendationFields),
-      ...(row.durable ? { detail: bodyLink(who, tool, decisionOnly ? decisionSource(row) : contentSource(row)) }
+      ...previewFields(preview), ...recommendation,
+      ...(row.durable ? { detail: bodyLink(who, tool, decisionOnly ? decisionSource(row, true) : contentSource(row)) }
         : { observation: { recordId: row.recordId, coverage: 'live-current-only; reopen query after a change' } }) }
   }
   const pageFilter=(query:ReturnType<typeof parseQuery>,kind:string)=>({kind,...(query.workflowId===undefined?{}:{workflowId:query.workflowId}),...(query.recordId===undefined?{}:{recordId:query.recordId})})
@@ -270,7 +284,6 @@ export function createModelTools(runtime: RuntimeFacade) {
     return page(view, selected, query, decisionTool, 'decision', prepared, {
       revisions: pick(view.revisions, ['records', 'business', 'viewer']),
       capabilities: pick(object(view.records?.capabilities), ['structuredDecisionResults', 'decisionRecommendationAdoption']),
-      ownerDecisionPolicy: view.ownerDecisionPolicy ?? null,
     })
   }
   const current=async(caller:HostCaller,rawQuery:unknown,signal:AbortSignal,admitted?:ModelIdentity)=>{
@@ -288,7 +301,7 @@ export function createModelTools(runtime: RuntimeFacade) {
     const effective=modelSource('policy',['effective',view.instance.controlWorkspaceId],view.revisions.configuration??0,view.policy)
     const ownAssignment=view.scope.kind==='assigned'?await runtime.readModelSource!(caller,caller.sessionId!,{domain:'assignment',key:sourceKey('assignment',view.sessionId)},signal):null
     const scopeDetail=ownAssignment?.source===null||ownAssignment===null?{}:{scopeDetail:{tool:'workflows_record',action:'detail',locator:output.locator(binding(view),contentSource(ownAssignment.source))}}
-    return modelEnvelope('current',identityFields(view),{...scopeDetail,revisions:view.revisions,ownerDecisionPolicy:view.ownerDecisionPolicy??null,policy:{configurationRevision:policy.configurationRevision,workspaceVerified:policy.workspaceVerified,extensionEnabled:policy.extensionEnabled,workspaceEnabled:policy.workspaceEnabled,features:policy.features,windows:policy.windows,pendingDecisions:policy.pendingDecisions,sources:policy.sources,detail:{tool:'workflows_record',action:'detail',locator:output.locator(binding(view),contentSource(effective))}},records:view.records,windows:view.windows,nativeCount:view.nativeCount,collections})
+    return modelEnvelope('current',identityFields(view),{...scopeDetail,revisions:view.revisions,policy:{configurationRevision:policy.configurationRevision,workspaceVerified:policy.workspaceVerified,extensionEnabled:policy.extensionEnabled,workspaceEnabled:policy.workspaceEnabled,features:policy.features,windows:policy.windows,pendingDecisions:policy.pendingDecisions,sources:policy.sources,detail:{tool:'workflows_record',action:'detail',locator:output.locator(binding(view),contentSource(effective))}},records:view.records,windows:view.windows,nativeCount:view.nativeCount,collections})
   }
   const auditSources=(data:unknown):ModelRow[]=>list(object(data).episodes).map((entry,index)=>{const row=object(entry),id=String(row.episodeId??index);return {...modelSource('audit',[id],sourceVersion([object(data).episodeRevision??null,id,row.at]),row),recordId:id,durable:true,preview:{episodeId:id,observed:row.observed,possibleIssue:row.possibleIssue,severity:row.severity,verdict:row.verdict}}})
   const readBody = async (tool: BodyTool, caller: HostCaller, request: Record<string, unknown>, signal: AbortSignal) => {
@@ -310,7 +323,7 @@ export function createModelTools(runtime: RuntimeFacade) {
           const current = await runtime.readModelCurrent!(caller, caller.sessionId!, signal, 'decision')
           verify(current)
           const row = current.collections.decision?.rows.find(row => row.key === selector.key)
-          return row ? decisionSource(row) : null
+          return row ? decisionSource(row, true) : null
         }
         if (selector.domain === 'audit') {
           if (!auditReader) throw new ModelOutputError('unavailable', 'Audit observation is unavailable')
@@ -392,31 +405,73 @@ export function createModelTools(runtime: RuntimeFacade) {
     })}
   }
   const mutationOutcome=(result:unknown)=>{const outcome=runtime.modelMutationOutcome?.(result);return outcome?{historyCapture:{status:outcome.historyCapture.status,diagnostic:outcome.historyCapture.status==='failed'?'history-capture-unavailable':null}}:{}}
-  const recommendationFacts=(data:Record<string,unknown>,command:Record<string,unknown>):Record<string,unknown>=>{
-    if(data.recommendation===undefined)return {}
-    const row=list(object(data.snapshot).decisions).map(object).find(row=>row.workflowId===command.workflowId&&row.decisionId===command.decisionId)
-    const current=row?.recommendationSupport
-    return {recommendation:data.recommendation,...(current===undefined?{}:canonicalJson(current)===canonicalJson(data.recommendation)?{recommendationSupportMatchesOperation:true}:{currentRecommendationSupport:current})}
+  type RecommendationProof = { readonly matched: boolean; readonly current?: RecommendationOutcome | undefined }
+  const appliedDecision = (data: Record<string, unknown>, command: Record<string, unknown>) =>
+    list(object(data.snapshot).decisions).map(object).find(row => row.workflowId === command.workflowId && row.decisionId === command.decisionId)
+  const recommendationStatus = (support: RecommendationOutcome | undefined) =>
+    modelRecommendationOutcome(support, support?.status === 'candidate' ? 'status-only' : 'current')
+  const sameOutcome = (a: RecommendationOutcome | undefined, b: RecommendationOutcome) =>
+    a !== undefined && canonicalJson(a) === canonicalJson(b)
+  const recommendationProof = async (who: ModelIdentity, data: Record<string, unknown>, command: Record<string, unknown>, signal: AbortSignal): Promise<RecommendationProof | undefined> => {
+    const outcome = data.recommendation as RecommendationOutcome | undefined
+    if (data.replayed !== false || outcome?.status !== 'candidate') return undefined
+    const row = appliedDecision(data, command), snapshot = object(data.snapshot)
+    if (!row || row.revision !== data.appliedRevision || row.revision !== outcome.candidate.decisionRevision
+      || !sameOutcome(row.recommendationSupport as RecommendationOutcome | undefined, outcome)
+      || sourceVersion([snapshot.instance, snapshot.scope]) !== sourceVersion([who.instance, who.scope])) return { matched: false }
+    // A returned CAS and history capture do not prove that its opening candidate is
+    // still current. Reauthorize the decision cut without performing another write.
+    const view = await runtime.readModelCurrent?.(who.caller, who.sessionId, signal, 'decision')
+    signal.throwIfAborted()
+    if (!view || view.collections.decision?.coverage !== 'current' || canonicalJson(binding(view)) !== canonicalJson(binding(who))) return { matched: false }
+    const key = sourceKey('records', 'decision', command.workflowId, command.decisionId)
+    const latest = object(view.collections.decision.rows.find(row => row.key === key)?.value)
+    const current = latest.recommendationSupport as RecommendationOutcome | undefined
+    return { matched: view.revisions.business === snapshot.businessRevision && latest.revision === row.revision && sameOutcome(current, outcome), current }
   }
-  function decisionReceipt(who: ModelIdentity, raw: Record<string, unknown>, data: Record<string, unknown>, failure?: string) {
+  const recommendationFacts=(data:Record<string,unknown>,command:Record<string,unknown>,proof?:RecommendationProof,failure=false):Record<string,unknown>=>{
+    if(data.recommendation===undefined)return {}
+    const outcome = data.recommendation as RecommendationOutcome
+    const applyCurrent = appliedDecision(data, command)?.recommendationSupport as RecommendationOutcome | undefined
+    const current = failure ? undefined : proof === undefined ? applyCurrent : proof.current
+    // A put replay reports the latest row, not the recommendation at the original write.
+    // By contrast, an adopt replay includes the persisted selection of that operation.
+    const recommendation = data.replayed === true && command.action === 'put-decision' ? undefined
+      : modelRecommendationOutcome(outcome, outcome.status === 'candidate' && proof?.matched !== true ? 'historical' : 'current')
+    const matches = !failure && recommendation !== undefined && (outcome.status === 'candidate' ? proof?.matched === true : sameOutcome(current, outcome))
+    const projectedCurrent = matches ? undefined : recommendationStatus(current)
+    return { ...(recommendation === undefined ? {} : { recommendation }),
+      ...(matches ? { recommendationSupportMatchesOperation: true } : {}),
+      ...(projectedCurrent === undefined ? {} : { currentRecommendationSupport: projectedCurrent }) }
+  }
+  const decisionReceiptRead = (tool: typeof recordTool | typeof decisionTool, command: Record<string, unknown>) => ({
+    tool, action: 'read', query: { kind: 'decision', target: pick(command, ['workflowId', 'decisionId']) },
+  })
+  function decisionReceipt(who: ModelIdentity, raw: Record<string, unknown>, data: Record<string, unknown>, proof?: RecommendationProof, failure?: string) {
     const command = object(raw.command)
     const target = pick(command, ['workflowId', 'decisionId'])
     const facts = { action: 'apply', operationId: command.operationId, ...target,
       ...pick(data, ['appliedRevision', 'replayed']), ...pick(object(data.snapshot), ['revision', 'businessRevision', 'viewerRevision']),
-      ...recommendationFacts(data, command), ...mutationOutcome(data) }
+      ...recommendationFacts(data, command, proof, failure !== undefined), ...mutationOutcome(data), read: decisionReceiptRead(decisionTool, command) }
     const identity = identityFields(who, true)
+    checkReceiptDiagnostics(data, failure)
     if (failure) return modelReceipt(identity, { ...facts, projection: 'failed', effect: 'action-returned',
       commit: data.appliedRevision === undefined ? 'not-reported' : 'confirmed', diagnostic: failure })
-    return modelReceipt(identity, facts, { read: { tool: decisionTool, action: 'read', query: { kind: 'decision', target } } })
+    return modelReceipt(identity, facts)
   }
-  function receipt(name:string,who:ModelIdentity,raw:Record<string,unknown>,data:Record<string,unknown>) {
+  // Reject unexpected diagnostic shapes without serializing their arbitrary payload.
+  const checkReceiptDiagnostics = (data: Record<string, unknown>, failure?: string) => {
+    if (failure === undefined && [data.diagnostic, data.error].some(value => value !== undefined && value !== null && typeof value !== 'string'))
+      throw new ModelOutputError('invalid-content', 'Unexpected diagnostic shape')
+  }
+  function receipt(name:string,who:ModelIdentity,raw:Record<string,unknown>,data:Record<string,unknown>,proof?:RecommendationProof) {
     const command=object(raw.command),snapshot=object(data.snapshot),action=raw.action??name.replace('workflows_','')
     const operationId=command.operationId??raw.operationId??(name==='workflows_history'?data.operationId:undefined)
     const target={workflowId:command.workflowId??raw.workflowId,localTicketId:command.localTicketId??raw.localTicketId,decisionId:command.decisionId,bindingId:command.bindingId??data.bindingId,observationId:command.observationId??data.observationId}
     const facts:Record<string,unknown>={action,...(operationId===undefined?{}:{operationId}),...Object.fromEntries(Object.entries(target).filter(([,value])=>value!==undefined)),...mutationOutcome(data)}
     for(const key of ['appliedRevision','replayed','ignored','generation','revision','businessRevision','viewerRevision','phase','domain','derivedHistoryDeleted','derivedOutcome','derivedPurgedRows','acknowledgedSuppressionRows','sourceRecordsDeleted','sourceOutcome','sourceRemovedVersions','nativeConversationDeleted','checkpointAppliedRevision','receiptRecording','removedVersions','checkpointRev','checkpointRevision','compactedThroughRevision','notificationRecording','recording','persistence','accepted','creation','binding','assignment','childId','messageId','recovery'])if(data[key]!==undefined)facts[key]=data[key]
     for(const key of ['revision','businessRevision','viewerRevision'])if(snapshot[key]!==undefined)facts[key]=snapshot[key]
-    Object.assign(facts,recommendationFacts(data,command))
+    Object.assign(facts,recommendationFacts(data,command,proof))
     if(data.scope!==undefined)facts.sourceScope=data.scope
     if(name==='workflows_record')facts.read={tool:'workflows_record',action:'read',query:{kind:command.action==='put-workflow'?'workflow':command.action==='put-ticket'?'ticket':command.action==='put-task-reference'||command.action==='set-task-progress'?'task-reference':'decision',workflowId:command.workflowId,recordId:command.action==='put-workflow'?command.workflowId:JSON.stringify([command.workflowId,command.localTicketId??command.decisionId])}}
     if(name==='workflows_window'&&hasRecord())facts.read={tool:'workflows_record',action:'read',query:{kind:'window-ticket',workflowId:raw.workflowId,recordId:JSON.stringify([raw.workflowId,raw.localTicketId])}}
@@ -444,9 +499,7 @@ export function createModelTools(runtime: RuntimeFacade) {
         facts.detail = bodyLink(who, name, contentSource(modelSource(isObservation ? 'observation' : 'worktree-binding', [data.bindingId ?? data.observationId], String(data.revision), body)))
       }
     }
-    // Reject unexpected diagnostic shapes without serializing their arbitrary payload.
-    if ([data.diagnostic,data.error].some(value=>value!==undefined&&value!==null&&typeof value!=='string'))
-      throw new ModelOutputError('invalid-content','Unexpected diagnostic shape')
+    checkReceiptDiagnostics(data)
     const diagnostics=previewFields({
       ...Object.fromEntries(['sourceCoverage','coverage','operation'].filter(key=>data[key]!==undefined).map(key=>[key,data[key]])),
       ...(data.diagnostic==null?{}:{diagnostic:'operation-diagnostic-unavailable'}),
@@ -458,7 +511,9 @@ export function createModelTools(runtime: RuntimeFacade) {
   }
   const project=async(name:string,who:ModelIdentity,raw:Record<string,unknown>,result:unknown,signal:AbortSignal):Promise<unknown>=>{
     const data=object(result)
-    if (name === decisionTool && raw.action === 'apply') return decisionReceipt(who, raw, data)
+    const proof = (name === decisionTool || name === recordTool) && raw.action === 'apply'
+      ? await recommendationProof(who, data, object(raw.command), signal) : undefined
+    if (name === decisionTool && raw.action === 'apply') return decisionReceipt(who, raw, data, proof)
     if(data.schemaVersion===2)return result
     if(name==='workflows_controls')return modelReceipt(identityFields(who),{action:'save',revision:data.revision,configurationRevision:data.revision,...mutationOutcome(result)})
     if(name==='workflows_history')return raw.action==='query'||raw.action==='detail'?history(who,raw,result,[],signal):receipt(name,who,raw,data)
@@ -468,7 +523,7 @@ export function createModelTools(runtime: RuntimeFacade) {
       return modelEnvelope('current',identityFields(who),{resourceId:data.resourceId,status:data.status,ledgerRevision:actual.ledgerRevision,checkedAt:actual.checkedAt,actualCanRetire:{allowed:actual.allowed,...previewFields({reasons:actual.reasons??[]},512),observation:{coverage:'live-current-only',read:{tool:'workflows_resource',request:{action:'read',resourceId:data.resourceId}}},facts:actual.facts===null?null:{identityVerified:facts.identityVerified,exists:facts.exists,headOid:facts.headOid,branchOid:facts.branchOid,digest:facts.digest,tracked:{total:list(facts.tracked).length,shown:0,coverage:'live-inspection-not-frozen'},untracked:{total:list(facts.untracked).length,shown:0,coverage:'live-inspection-not-frozen'},ignored:{total:list(facts.ignored).length,shown:0,coverage:'live-inspection-not-frozen'}}},
         detail: bodyLink(who, name, contentSource(modelSource('resource', [data.resourceId], String(actual.ledgerRevision), durable))) })
     }
-    return receipt(name,who,raw,data)
+    return receipt(name,who,raw,data,proof)
   }
   const audit=async(admitted:ModelIdentity,rawQuery:unknown,signal:AbortSignal,read:()=>Promise<unknown>)=>{
     signal.throwIfAborted()
@@ -500,12 +555,13 @@ export function createModelTools(runtime: RuntimeFacade) {
   /** Action has already returned. This path never retries it or encodes another body. */
   const projectionFailure=(name:string,who:ModelIdentity,raw:Record<string,unknown>,result:unknown,error:unknown)=>{
     if(!isMutation(name,raw))throw error
-    if (name === decisionTool) return decisionReceipt(who, raw, object(result), modelDiagnosticCode(error, 'model-projection-unavailable'))
+    if (name === decisionTool) return decisionReceipt(who, raw, object(result), undefined, modelDiagnosticCode(error, 'model-projection-unavailable'))
     const data=object(result),snapshot=object(data.snapshot),command=object(raw.command)
     const facts:Record<string,unknown>={action:raw.action??name.replace('workflows_',''),projection:'failed',effect:'action-returned',commit:data.accepted===null||data.phase==='partial'||data.sourceOutcome==='failed-or-uncertain'||data.persistence==='failed'?'unknown':data.appliedRevision!==undefined||data.revision!==undefined?'confirmed':'not-reported',diagnostic:modelDiagnosticCode(error,'model-projection-unavailable')}
     for(const key of ['appliedRevision','replayed','ignored','generation','revision','businessRevision','viewerRevision','phase','domain','derivedHistoryDeleted','derivedOutcome','derivedPurgedRows','acknowledgedSuppressionRows','sourceRecordsDeleted','sourceOutcome','sourceRemovedVersions','nativeConversationDeleted','checkpointAppliedRevision','receiptRecording','notificationRecording','recording','persistence','accepted','creation','binding','assignment','childId','messageId'])if(data[key]!==undefined)facts[key]=data[key]
     for(const key of ['revision','businessRevision','viewerRevision'])if(snapshot[key]!==undefined)facts[key]=snapshot[key]
-    Object.assign(facts,recommendationFacts(data,command),mutationOutcome(data))
+    Object.assign(facts,recommendationFacts(data,command,undefined,true),mutationOutcome(data))
+    if(name===recordTool&&typeof command.decisionId==='string')facts.read=decisionReceiptRead(recordTool,command)
     if(name==='workflows_worktree'&&data.value!==undefined)Object.assign(facts,{commit:'not-reported',businessRevision:data.revision,businessState:object(object(data.value).business).state,appliedRevision:null,appliedRevisionCoverage:'source-does-not-report-original-commit',replayed:null,replayCoverage:'source-does-not-report-replay'})
     if(data.recovery!==undefined)facts.recovery=previewFields(object(data.recovery),128)
     const operationId=command.operationId??raw.operationId??(name==='workflows_history'?data.operationId:undefined);if(operationId!==undefined)facts.operationId=operationId

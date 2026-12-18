@@ -284,8 +284,10 @@ const recordApplyContracts: Record<RecordCommandAction, Omit<ActionContract, 'sh
     rules: 'To mark a recommended option, see the recommendation field guidance. put-decision value.result: string | DecisionResult | null. Check capabilities.structuredDecisionResults=true before sending an object; absent or unknown capability means use supported nonempty string text, not arbitrary JSON. ' + result + '. Text is nonempty and NUL-free, arrays have at most 64 entries, the whole JSON result at most 65536 UTF-16 characters (including JSON escapes); unknown keys are rejected. Optional result/source members, when supplied, cannot be null. selectedOptionKey and source sessionId/messageId use opaque IDs (1..256 characters, no leading/trailing whitespace or control characters); source.kind is nonempty free text, not an enum.',
     example: { action: 'apply', command: { operationId: 'record-real-reply', expectedRevision: 3, workflowId: 'flow', action: 'put-decision', decisionId: 'question-1', references: ['user-message:reply-1'], value: { question: 'Which path?', status: 'resolved', pending: false, result: { answer: 'Use read-only input', source: { kind: 'user-message', messageId: 'reply-1' }, included: ['read-only runtime'], excluded: ['installation'] } } } } },
   'set-decision-view': { valueShape: '{read: boolean, hidden: boolean}', rules: 'Both booleans are required. This changes only the authenticated principal view; it does not resolve a question or clear obligations.' },
-  'adopt-decision-recommendation': { valueShape: '{optionKey: string, decisionRevision: number, policyEpochId: string, policyRevision: number}', rules: 'Use exact returned candidate fields and current businessRevision as expectedRevision; never send caller/author/time or policySelection.' },
+  'adopt-decision-recommendation': { valueShape: '{optionKey: string, decisionRevision: number, policyEpochId: string, policyRevision: number}', rules: 'With a current candidate for the same decisionId and workflowId, copy its four fields exactly and use the current business revision (receipt businessRevision or read revisions.business) as expectedRevision, not decisionRevision. Never send caller, author, time or policySelection.' },
 }
+
+const recommendationGuidance = 'A current candidate with exact fields marks one option as preauthorized for this decision, not adopted. To record that choice, explicitly adopt it rather than reconfirm the same authorized path. An explicit requirement for personal confirmation takes precedence. Only a successful adopted receipt records selection; it is not a new user reply and grants no execution permission or external inputs. Preserve existing results, references, follow-up obligations and task constraints. After replay, conflict or a non-current receipt, reread the same decision. For an unresolved question without a current candidate, use the ordinary user-question flow.'
 
 function recordApplyContract(action: RecordCommandAction): ActionContract {
   const { valueShape, ...guidance } = recordApplyContracts[action], target = commandTarget(action)
@@ -319,7 +321,7 @@ const contracts: Readonly<Record<string, ToolContract>> = {
     ],
     rules: [
       'Omitted optional decision fields are preserved. A supplied result replaces the whole prior result; null clears it. Preserve real answers, sources and conditions. A reported selection is not authorization. Supply all intended references on put; adoption adds to existing references.',
-      'Adoption requires capabilities.decisionRecommendationAdoption=true and active ownerDecisionPolicy. On creation, recommendation must equal a unique options.key for support. A candidate is not adoption; only an adopted receipt records selection on that same decision.',
+      recommendationGuidance,
     ],
   },
   workflows_record: {
@@ -334,6 +336,7 @@ const contracts: Readonly<Record<string, ToolContract>> = {
       'references defaults to []; put-* declares this operation’s references without merging history. adopt-decision-recommendation retains originals and adds new declarations.',
       'Omitting result preserves it; a supplied result replaces it as a whole; null clears it. Other omitted fields persist; arrays replace ([] clears). Preserve relevant answer, sources and conditions. included/excluded belong inside result only.',
       'Result source is authored, not an authenticated user event or permission. selectedOptionKey does not adopt a recommendation or clear pending/awaitingImplementation. Never author policySelection. Resolve only for real resolution.',
+      recommendationGuidance,
     ],
   },
   workflows_window: {

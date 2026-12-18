@@ -67,13 +67,13 @@ test('mounted guidance adopts the same path explicitly without re-confirmation o
   // This is the G regression: the mounted model-facing instruction must positively direct
   // adoption, rather than let missing follow-through inputs imply another human choice.
   const description = f.ctx.tools.get('workflows_record').description
-  assert.match(description, /do not reconfirm the same authorized path/)
-  assert.match(description, /SAME decisionId/)
-  assert.match(description, /current businessRevision \(not decisionRevision\) as expectedRevision/)
-  assert.match(description, /Only successful adopted receipt records selection/)
-  assert.match(description, /Path selection grants no operation permissions or external inputs/)
+  assert.match(description, /explicitly adopt it rather than reconfirm the same authorized path/)
+  assert.match(description, /same decisionId/)
+  assert.match(description, /current business revision .* as expectedRevision, not decisionRevision/)
+  assert.match(description, /Only a successful adopted receipt records selection/)
+  assert.match(description, /grants no execution permission or external inputs/)
   assert.doesNotMatch(description, /maintainer-provided read-only runtime/, 'the plugin does not prescribe this fixture as business policy')
-  assert.match(description, /Higher-priority personal-confirmation requirements prevail/)
+  assert.match(description, /explicit requirement for personal confirmation takes precedence/)
 
   // A native permission boundary, not a plugin business-risk classifier. The simulator's
   // bodies would only count dispatches; they never install, download or change any files.

@@ -154,7 +154,7 @@ test('one action contract owns request mechanics while legacy authority and reco
     assert.doesNotMatch(purpose, /Requests are|Request: \{|Request keys:|Value shapes:|Each sparse PolicyPatch accepts|The request is one of these shapes/u, suffix)
   }
   const record = f.ctx.tools.get('workflows_record').description
-  for (const safety of ['Source identity is immutable', 'No statuses/summary/disposition/claim/body/author/time', 'never send caller/author/time or policySelection', 'Never self-enable or renew the owner policy', 'preserve result, references, await flags and task constraints']) {
+  for (const safety of ['Source identity is immutable', 'No statuses/summary/disposition/claim/body/author/time', 'Never send caller, author, time or policySelection', 'Never self-enable or renew recommendation authorization', 'Preserve existing results, references, follow-up obligations and task constraints']) {
     assert.ok(record.includes(safety), safety)
   }
   assert.match(f.ctx.tools.get('workflows_controls').description, /explicitly delegated policy change/u)
