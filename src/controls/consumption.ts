@@ -1,6 +1,7 @@
 import type { InstrumentInstance } from './state.js'
 import type { DecisionResultValue } from './decision-result.js'
-import type { OwnerDecisionPolicyPublic, DecisionPolicySelection, RecommendationOutcome } from './recommendation-contract.js'
+import { modelRecommendationOutcome, modelRecommendationSelection as selectionReference } from './recommendation-contract.js'
+import type { OwnerDecisionPolicyPublic } from './recommendation-contract.js'
 import type { EffectivePolicy } from './policy.js'
 import type { InstrumentSnapshot, InstrumentCurrentSnapshot, InstrumentCurrentProvenance, InstrumentScope } from './instruments.js'
 import type { InstrumentAuthor } from './instrument-state.js'
@@ -223,16 +224,10 @@ function currentSignature(rows: readonly unknown[]): string {
   }
   return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0')
 }
-/** Historical source references, not the complete authorization epoch or a new permission. */
-function selectionReference(selection: DecisionPolicySelection | undefined): unknown {
-  return selection === undefined ? undefined : { kind: selection.kind, selectedOptionKey: selection.selectedOptionKey,
-    decisionSourceRevision: selection.decisionSourceRevision, authorizedAt: selection.authorizedAt,
-    policy: { epochId: selection.policy.epochId, policyRevision: selection.policy.policyRevision } }
-}
 /** Decision recovery never abbreviates opaque identifiers or adoptable option/epoch keys. */
 function decisionRow(raw: Record<string, unknown>, query: QueryLocator | undefined, compact: false | 'body' | 'minimal' = false, supportStatusOnly = false): unknown {
   const value = raw.value as Record<string, unknown> | undefined
-  const support = raw.recommendationSupport as RecommendationOutcome | undefined
+  const support = raw.recommendationSupport as ReturnType<typeof modelRecommendationOutcome>
   const { options, recommendation, addressee, ...body } = value ?? {}
   return { workflowId: raw.workflowId, decisionId: raw.decisionId, sourceRevision: raw.sourceRevision,
     ...(value === undefined ? {} : { value: compact ? {
@@ -241,9 +236,8 @@ function decisionRow(raw: Record<string, unknown>, query: QueryLocator | undefin
         status: brief(value.status, query, 0, 96), result: brief(value.result, query, 0, 96) } : {}),
     } : { ...brief(body, query) as object, addressee, recommendation,
       ...(Array.isArray(options) ? { options: options.map(option => ({ key: option.key, label: brief(option.label, query) })) } : {}) } }),
-    recommendationSupport: supportStatusOnly && support !== undefined ? { status: support.status }
-      : support?.status === 'adopted' ? { status: support.status, selection: selectionReference(support.selection) } : support,
-    ...(supportStatusOnly ? {} : { policySelection: selectionReference(raw.policySelection as DecisionPolicySelection | undefined) }),
+    recommendationSupport: supportStatusOnly && support !== undefined ? { status: support.status } : support,
+    ...(supportStatusOnly ? {} : { policySelection: raw.policySelection }),
     ...(compact ? { truncated: true, ...(compact === 'body' && raw.result !== undefined ? { result: brief(raw.result, query, 0, 96) } : {}) } : { source: brief(raw.source, query),
       ...(raw.references === undefined ? {} : { references: brief(raw.references, query) }),
       ...(raw.result === undefined ? {} : { result: brief(raw.result, query) }) }),
@@ -382,13 +376,17 @@ function facts(snapshot: ConsumptionSnapshot, important: readonly NativeExecutio
     ...(snapshot.team?.role === 'lead' ? { team: { role: 'lead', used: snapshot.team.used, delivery: snapshot.team.delivery } } : {}),
     ...(closeout === undefined ? {} : { ticketCloseout: { ...category(closeout, { kind: 'ticket-closeout' }) as object, nativePendingCoverage: 'unknown' } }),
     instance: snapshot.instance, delegateRegistered: tools.delegate,
-    ownerDecisionPolicy: snapshot.ownerDecisionPolicy ?? null,
     policy: brief({ configRevision: snapshot.policy.configurationRevision, extensionEnabled: snapshot.policy.extensionEnabled, workspaceEnabled: snapshot.policy.workspaceEnabled,
       workspaceVerified: snapshot.policy.workspaceVerified, features: snapshot.policy.features,
       windows: snapshot.team?.role === 'lead' ? { ticketWindowSize: snapshot.policy.windows.ticketWindowSize } : snapshot.policy.windows,
       pendingDecisions: snapshot.policy.pendingDecisions, query: recordOverview,
       detailsSignature: currentSignature([snapshot.policy.sources]) }, recordOverview),
-    records: records === null ? null : { scope: brief(records.scope, recordOverview),
+    records: records === null ? null : {
+      decisions: category(sorted(records.decisions.filter(row => row.value.pending === true || row.value.awaitingImplementation === true), row => canonical([
+        row.value.pending === true ? row.value.addressee?.kind === 'user' ? row.recommendationSupport?.status === 'candidate' ? 0 : 1 : 2 : 3,
+        row.workflowId, row.decisionId])).map(row => ({ workflowId: row.workflowId, decisionId: row.decisionId, sourceRevision: row.revision, value: row.value,
+          recommendationSupport: modelRecommendationOutcome(row.recommendationSupport), policySelection: selectionReference(row.policySelection), source: provenance(row) })), { kind: 'decisions' }),
+      scope: brief(records.scope, recordOverview),
       capabilities: records.capabilities ?? null,
       ...(progress === undefined ? {} : { taskReferenceProgress: progress }),
       summary: { ...summary, totalTaskReferences: taskReferencesAvailable ? records.summary.totalTaskReferences ?? null : null,
@@ -397,11 +395,7 @@ function facts(snapshot: ConsumptionSnapshot, important: readonly NativeExecutio
       tickets: category(tickets, { kind: 'tickets' }),
       taskReferences: taskReferencesAvailable ? category(sorted<InstrumentSnapshot['taskReferences'][number] | InstrumentCurrentSnapshot['taskReferences'][number]>(records.taskReferences, row => canonical([row.workflowId, row.localTicketId]))
         .map(row => ({ workflowId: row.workflowId, localTicketId: row.localTicketId, sourceRevision: row.revision, value: row.value,
-          source: provenance(row), sourceEvidence: 'authored', sourceState: 'unknown' })), { kind: 'taskReferences' }) : null,
-      decisions: category(sorted(records.decisions.filter(row => row.value.pending === true || row.value.awaitingImplementation === true), row => canonical([
-        row.value.pending === true ? row.value.addressee?.kind === 'user' ? row.recommendationSupport?.status === 'candidate' ? 0 : 1 : 2 : 3,
-        row.workflowId, row.decisionId])).map(row => ({ workflowId: row.workflowId, decisionId: row.decisionId, sourceRevision: row.revision, value: row.value,
-          recommendationSupport: row.recommendationSupport, policySelection: row.policySelection, source: provenance(row) })), { kind: 'decisions' }) },
+          source: provenance(row), sourceEvidence: 'authored', sourceState: 'unknown' })), { kind: 'taskReferences' }) : null },
     windows: windows === null ? null : { configRevision: windows.configurationRevision,
       status: windows.status, reason: brief(windows.reason, recordOverview), scope: brief(windows.scope, recordOverview),
       runtimeKnowledge: brief(windows.runtimeKnowledge, recordOverview), T: windows.T,
@@ -414,7 +408,8 @@ function facts(snapshot: ConsumptionSnapshot, important: readonly NativeExecutio
       business: resource.business, businessAuthorId: resource.businessAuthorId,
       references: sorted(resource.references, row => row.bindingId), diagnostic: resource.diagnostic,
       observation: { factsDigest: resource.actualCanRetire.facts?.digest ?? null, facts: resource.actualCanRetire.facts } })), { kind: 'resources' }, undefined, coverage(snapshot, 'resources')),
-    contextConclusions: category(sorted(snapshot.contextConclusions ?? [], row => canonical([row.workflowId, row.decisionId])), { kind: 'decisions' }, undefined, coverage(snapshot, 'context-conclusions', snapshot.contextConclusions !== undefined)),
+    contextConclusions: category(sorted(snapshot.contextConclusions ?? [], decisionKey).map(modelConclusion),
+      { kind: 'decisions' }, undefined, coverage(snapshot, 'context-conclusions', snapshot.contextConclusions !== undefined)),
     worktreeRelations: category(sorted(snapshot.worktreeBindings ?? [], row => row.bindingId).map(row => ({
       bindingId: row.bindingId, sourceRevision: row.revision, value: row.value,
       source: { kind: row.source, author: row.author, recordedAt: row.recordedAt },
@@ -509,14 +504,18 @@ function recordActions(records: ActionRecords, inScope: (row: ActionRecords['tic
     // not reuse an out-of-date version. The general ticket/report CAS is not this signal.
     decisions: sorted(records.decisions.filter(row => pendingDecision(row) && relevant(row)), decisionKey).map(row => ({
       workflowId: row.workflowId, decisionId: row.decisionId, revision: row.revision, creator: row.creator,
-      claim: claim(row), recommendationSupport: row.recommendationSupport, policySelection: row.policySelection,
+      claim: claim(row), recommendationSupport: modelRecommendationOutcome(row.recommendationSupport), policySelection: selectionReference(row.policySelection),
     })),
   }
 }
 type ContextConclusion = NonNullable<ConsumptionSnapshot['contextConclusions']>[number]
+function modelConclusion({ policySelection, ...row }: ContextConclusion) {
+  return { ...row, policySelection: selectionReference(policySelection) }
+}
 function conclusionActions(rows: readonly ContextConclusion[] | undefined, relevant: (row: ContextConclusion) => boolean) {
   return rows === undefined ? null : sorted(rows.filter(relevant), decisionKey).map(row => {
-    const { sourceRevision: _, source, ...conclusion } = row
+    const { sourceRevision: _, source, policySelection, ...rest } = row
+    const conclusion = { ...rest, policySelection: selectionReference(policySelection) }
     if (source === null || typeof source !== 'object') return { ...conclusion, source }
     const { recordedAt: _time, ...evidence } = source as Record<string, unknown>
     return { ...conclusion, source: evidence }
@@ -528,7 +527,6 @@ function ownerActionKey(snapshot: ConsumptionSnapshot, resources: unknown, impor
   closeout: readonly TicketCloseoutRow[] | undefined, tools: GuidanceTools): string {
   const { records, windows } = snapshot
   const { extensionEnabled, workspaceEnabled, workspaceVerified, features, pendingDecisions, windows: effectiveLimits } = snapshot.policy
-  const decisionPolicy = snapshot.ownerDecisionPolicy
   const isLead = snapshot.team?.role === 'lead'
   const delivery = snapshot.team?.role === 'lead' ? snapshot.team.delivery : undefined
   const linkedGenerations = new Map(delivery?.rows?.filter(row => row.taskId !== null).map(row => [ticketKey(row), row.generation]))
@@ -543,7 +541,6 @@ function ownerActionKey(snapshot: ConsumptionSnapshot, resources: unknown, impor
         row.report?.value.state === 'progress' ? 'progress' : row.report]), omitted: delivery.omitted },
     policy: { extensionEnabled, workspaceEnabled, workspaceVerified, features, pendingDecisions,
       limits: !features.windows.requested ? null : isLead ? effectiveLimits.ticketWindowSize : effectiveLimits },
-    decisionPolicy: decisionPolicy?.status === 'active' ? decisionPolicy : decisionPolicy?.status,
     tools,
     records: records === null ? null : { capabilities: records.capabilities,
       workflows: sorted<ActionRecords['workflows'][number]>(records.workflows, row => row.workflowId).map(row => [row.workflowId, claim(row)]),
@@ -601,18 +598,17 @@ function decisionGuidance(snapshot: ConsumptionSnapshot): string {
     : 'receive the answer through the native question flow'
   return 'Decision interaction preference: ' + mode + ' (active). New decisions: genuine unresolved user questions only, pending=true/addressee.kind=user. '
     + (p.decisionOnly ? '' : 'User decisions are not task logs; no self-question/answer ledger. ')
-    + (snapshot.ownerDecisionPolicy?.status === 'active' ? 'Without an adoptable exact-key candidate, ordinary flow applies: ' : '') + channel + '; ' + waiting + '. '
+    + 'Without a recommendation you can currently adopt, ordinary flow applies: ' + channel + '; ' + waiting + '. '
     + 'Skip/cancel/silence is not approval. Native failure/cancel: keep unresolved, explain fallback; no retry loop. '
-    + (p.decisionOnly ? '' : team ? 'Only the Lead uses the decision instrument in Team mode. ' : snapshot.ownerDecisionPolicy?.status === 'active' ? 'Owned children hand questions with neither an adoptable candidate nor an adopted selection to the main agent. ' : 'Owned children hand questions to the main agent. ')
+    + (p.decisionOnly ? '' : team ? 'Only the Lead uses the decision instrument in Team mode. ' : 'Owned children hand questions without a currently adoptable recommendation or recorded selection to the main agent. ')
     + 'Never claim registration after a failed write or silently enable a feature. Higher-priority/confirmation/host/task restrictions prevail.'
 }
 
 function recommendationGuidance(snapshot: ConsumptionSnapshot): string {
-  const p = snapshot.policy, ownerPolicy = snapshot.ownerDecisionPolicy
-  if (ownerPolicy === undefined) return 'Recommendation support: unsupported. Missing owner policy capability is not active authorization; continue the ordinary user-question flow.'
-  if (ownerPolicy.status !== 'active' || !p.extensionEnabled || p.workspaceEnabled === false || p.features.pendingDecisions.status !== 'configured') return 'Recommendation support: ' + (ownerPolicy.status === 'active' ? 'feature-disabled' : ownerPolicy.status) + '. No new adoption authorization; continue the ordinary user-question flow. Historical adoption remains an agent-authored source, not a new permission.'
-  if (p.decisionOnly) return 'Recommendation support: active for new decisions only. Give a recommendation exactly equal to one unique options key. A candidate is not adoption. Explicitly adopt a valid candidate with action=adopt-decision-recommendation on the SAME decisionId; value contains only the returned optionKey, decisionRevision, policyEpochId and policyRevision. Only an adopted receipt records a selection, not a fresh user reply. Do not ask again for the same preauthorized choice. Required personal confirmation, other permissions and missing external input still apply. On recovery, conflict, expiry, revocation or a user reply, reread before acting; never replay stale authorization.'
-  return 'Recommendation support: active for this owner instance' + (snapshot.team?.role === 'lead' ? ' (Lead only)' : ' and currently authorized descendants') + ', new decisions only. First put-decision must state a genuine pending user question with recommendation exactly equal to one unique options key. A candidate is not adoption: use workflows_record apply action=adopt-decision-recommendation on the SAME decisionId with the returned exact optionKey/decisionRevision/policyEpochId/policyRevision and current business CAS. Only an adopted receipt records selection; preserve result, references, awaitingImplementation and task constraints. Do not request repeated human confirmation for the same preauthorized path choice: explicitly adopt a valid candidate. Path selection does not supply missing external input, expand execution permissions or prove task completion. Higher-priority or task requirements for personal item-by-item confirmation still prevail. On recovery, read the current decision via workflows_record read before adoption to obtain current support and businessRevision CAS; sourceRevision is not business CAS. Conflict, expiry, revocation or a prior human reply: reread current state; no retry loop or stale authorization replay. It is prior operator authorization, not a fresh human reply or additional operation permission; do not self-enable, extend or replay it as new authorization.'
+  const p = snapshot.policy
+  if (!p.extensionEnabled || p.workspaceEnabled === false || p.features.pendingDecisions.status !== 'configured') return 'A recorded selection is historical evidence, not a new permission or a fresh user reply.'
+  const tool = p.decisionOnly ? 'workflows_decision' : 'workflows_record'
+  return 'To recommend an option, use its exact unique key. Preauthorization is not a recorded choice; no repeat confirmation is needed for the same preauthorized choice unless explicitly required. Use ' + tool + ' to read the SAME decisionId on recovery and get the current business revision (not the decision source revision). Adopt with action=adopt-decision-recommendation and the exact fields returned for that option. Only an adopted receipt records the choice, not a fresh user reply or operation permission. When eligibility changes or a real user replies, reread; do not replay stale authorization.'
 }
 
 function decisionOnlyProtocol(snapshot: ConsumptionSnapshot): string {
@@ -843,7 +839,7 @@ function decisionOnlyProjection(snapshot: ConsumptionSnapshot) {
     const { question, status, pending, addressee, options, recommendation, context, impact, result } = row.value
     return { workflowId: row.workflowId, decisionId: row.decisionId, sourceRevision: row.revision,
       value: { question, status, pending, addressee, options, recommendation, context, impact, result },
-      recommendationSupport: row.recommendationSupport, policySelection: row.policySelection, source: provenance(row) }
+      recommendationSupport: modelRecommendationOutcome(row.recommendationSupport), policySelection: selectionReference(row.policySelection), source: provenance(row) }
   })
   // A reply or an adopted selection remains meaningful in its own right. Never turn a
   // follow-through flag into an answer, or let an old answer crowd out a new question.
@@ -863,11 +859,10 @@ function decisionOnlyProjection(snapshot: ConsumptionSnapshot) {
   }
   const answers = sorted([...replies.values()], decisionKey).sort((a, b) => b.sourceRevision - a.sourceRevision)
   const summary = records === null ? null : { pendingUserDecisionCount: records.summary.pendingUserDecisionCount }
-  const facts = { policy, ownerDecisionPolicy: ownerDecisionPolicy ?? null, records: records === null ? null : { summary,
-    decisions: category(decisions, { kind: 'decision-only' }), answers: category(answers, { kind: 'decision-only' }) } }
+  const facts = { policy, records: records === null ? null : { summary,
+    decisions: category(decisions, { kind: 'decision-only' }), answers: category(answers.map(modelConclusion), { kind: 'decision-only' }) } }
   const actionKey = canonical({ policy, summary, decisions,
-    answers: records === null ? null : conclusionActions(answers, () => true),
-    decisionPolicy: ownerDecisionPolicy?.status === 'active' ? ownerDecisionPolicy : ownerDecisionPolicy?.status })
+    answers: records === null ? null : conclusionActions(answers, () => true) })
   const unhealthy = records === null || ownerDecisionPolicy?.status === 'unknown'
   return { text: decisionOnlyProtocol(snapshot) + factsHeader + JSON.stringify(facts), actionKey, unhealthy }
 }

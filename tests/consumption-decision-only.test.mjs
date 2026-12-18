@@ -76,7 +76,11 @@ test('decision-only owner receives questions, scoped answers, preference and exa
   assert.equal(records.summary.pendingUserDecisionCount, 1)
   assert.deepEqual(records.decisions.query, { tool: 'workflows_decision', request: { action: 'read' } })
   const [row] = records.decisions.rows
-  assert.deepEqual(row.recommendationSupport, candidate.recommendationSupport)
+  assert.equal(row.recommendationSupport.status, 'candidate')
+  const { expiresAt: _, ...fields } = candidate.recommendationSupport.candidate
+  assert.deepEqual(row.recommendationSupport.candidate, fields)
+  assert.match(row.recommendationSupport.notice, /preauthorized this recommended option for this decision.*Not yet adopted/)
+  assert.doesNotMatch(text, /ownerDecisionPolicy|expiresAt/)
   assert.deepEqual(row.query, { tool: 'workflows_decision', request: { action: 'read', query: { kind: 'decision',
     target: { workflowId: 'decisions', decisionId: 'new' } } } })
   assert.equal(row.source.author.kind, 'agent')
@@ -118,7 +122,7 @@ test('only decision facts affect deduplication; an omitted change and a genuine 
   current.ownerDecisionPolicy.status = 'expired'
   const changed = await read()
   assert.match(changed.text, /native-question.*prefer an available native user-question tool/s)
-  assert.match(changed.text, /Recommendation support: expired/)
+  assert.doesNotMatch(changed.text, /Recommendation support:|ownerDecisionPolicy|expiresAt|preauthorized this recommended option/)
   assert.doesNotMatch(changed.text, forbidden)
 })
 

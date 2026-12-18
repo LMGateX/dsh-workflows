@@ -1,18 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { registerHooks } from 'node:module'
-import { readFileSync } from 'node:fs'
-import ts from 'typescript'
+import './fixtures/instrument-source.mjs'
 
 // Public consumption seam, source-only mechanical tests; no live model/host claims.
-const sourceURL = new URL('../src/controls/consumption.ts', import.meta.url)
-const output = ts.transpileModule(readFileSync(sourceURL, 'utf8'), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, verbatimModuleSyntax: true },
-}).outputText
-registerHooks({ load(url, context, nextLoad) {
-  return url === sourceURL.href ? { format: 'module', source: output, shortCircuit: true } : nextLoad(url, context)
-} })
-const { InstrumentConsumption } = await import(sourceURL.href)
+const { InstrumentConsumption } = await import('../src/controls/consumption.ts')
 const identity = { principalId: 'parent', sessionId: 'parent', instrumentInstanceId: 'instrument', ownerSessionId: 'parent' }
 const instance = { instrumentInstanceId: 'instrument', ownerSessionId: 'parent', controlWorkspaceId: 'workspace' }
 function snapshot() {

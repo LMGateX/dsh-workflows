@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
 import { operatorPeer } from './fixtures/peer.mjs'
-import { createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
+import { caller, createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 const { WorkflowManager } = await import('../src/workflows/manager.ts')
 
@@ -185,7 +185,7 @@ test('a restored role rechecks provider, execution version and policy independen
 // Actual AgentLoop, native tool pipeline, session JSONL and JSON domain. Only
 // the workspace, interaction script and application work are local fixtures.
 
-async function loop(t, { root, path }, { resume = false, ptc = false, eventReminders } = {}) {
+async function loop(t, { root, path }, { resume = false, ptc = false, realPtc = false, eventReminders } = {}) {
   const childId = 'child-reader', childCalls = []
   const ctx = new sdk.Context(), requests = [], calls = [], actions = [], compactions = []
   let failOnce = false, retry = false
@@ -197,16 +197,20 @@ async function loop(t, { root, path }, { resume = false, ptc = false, eventRemin
   await ctx.plugin((await loadSDK('@deepseek-ai/dsh-agent')).AgentRegistry)
   await ctx.plugin(sdk.SystemPrompt, {})
   await ctx.plugin(sdk.ToolRuntime, {})
-  ctx.provide('workingDirectory', { ensure: async () => root, host: () => undefined,
+  ctx.provide('workingDirectory', { get: () => root, ensure: async () => root, host: () => undefined,
     set: async (_agent, path) => assert.equal(path, root) })
   let invoke
-  if (ptc) ctx.provide('ptcRuntime', {
+  if (realPtc) {
+    for (const name of ['fs-local', 'subprocess-local', 'sandbox-local']) await ctx.plugin((await loadSDK('@deepseek-ai/dsh-' + name)).default, {})
+    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-sandbox-policy')).default, { mode: 'danger-full-access', workspaceRoot: root })
+    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-ptc-runtime-node')).default, { executionMode: 'per-call', timeoutMs: 5000 })
+  } else if (ptc) ctx.provide('ptcRuntime', {
     language: 'typescript', programFormat: 'function-body', retainsState: false,
     resolve: request => ({ ...request, timeoutMs: 60000 }),
     async run({ bindings }) { await invoke(bindings[0].functions); return { output: [] } },
     async release() {},
   })
-  await ctx.plugin(await loadSDK('@deepseek-ai/dsh-tool-registry-' + (ptc ? 'ptc' : 'native')))
+  await ctx.plugin(await loadSDK('@deepseek-ai/dsh-tool-registry-' + (ptc || realPtc ? 'ptc' : 'native')))
   await ctx.plugin((await loadSDK('@deepseek-ai/dsh-skill')).default)
   await ctx.plugin(await loadSDK('@deepseek-ai/dsh-tool-skill'))
   ctx.tools.register(sdk.defineTool({ name: 'fixture_action', description: 'Perform local fixture work.', parameters: {},
@@ -294,7 +298,7 @@ async function loop(t, { root, path }, { resume = false, ptc = false, eventRemin
     const attempts = failOnce ? 2 : 1
     handle.agent.followup(sdk.createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
     await handle.agent.whenIdle()
-    assert.equal(requests.length - before, script.length + attempts)
+    assert.equal(requests.length - before, script.length + attempts, JSON.stringify(handle.agent.session.ownEvents().slice(-6)))
     return requests.at(-1).messages
   }
   const session = parent.agent.session
@@ -365,6 +369,46 @@ async function loop(t, { root, path }, { resume = false, ptc = false, eventRemin
     },
     compact: () => ctx.compaction.compactNow(parent.agent, signal()) }
 }
+
+test('real PTC can print only a receipt summary while the next admitted request recovers decision-scoped support', installed, async t => {
+  const run = await loop(t, await skills(t), { realPtc: true })
+  const sessionId = run.session.id
+  await run.runtime.savePolicy(operator, policy(), 0, signal())
+  await run.follow('Start this fixture session.')
+  const { instance, revision } = await run.runtime.readOwnerDecisionPolicy(operator, sessionId, signal())
+  await run.runtime.saveOwnerDecisionPolicy(operator, sessionId, { operationId: 'fixture-enable', expectedRevision: revision,
+    expectedScope: instance, action: 'enable', durationMs: null }, signal())
+  await run.runtime.applyInstrument(caller(sessionId), sessionId, { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
+    action: 'put-workflow', value: { title: 'Choose a format', axes: [] } }, signal())
+  const command = { operationId: 'format-choice', expectedRevision: 1, workflowId: 'flow', decisionId: 'format', action: 'put-decision',
+    value: { question: 'Which format?', status: 'open', pending: true, addressee: { kind: 'user' },
+      options: [{ key: 'md', label: 'Markdown' }, { key: 'text', label: 'Plain text' }], recommendation: 'md' } }
+  const code = ['const value = await tools.workflows_record(' + JSON.stringify({ request: { action: 'apply', command } }) + ');',
+    'inspect({ kind: value.kind, decisionId: value.decisionId, revision: value.appliedRevision });'].join('\n')
+  const messages = await run.follow('Register a real format question.', [['run_code', { code, description: 'Register and print only identifiers' }]])
+  const events = run.session.ownEvents()
+  const dispatch = events.find(row => row.type === 'tool/ptc-dispatch' && row.data.name === 'workflows_record')
+  assert.ok(dispatch && !dispatch.data.isError, JSON.stringify(dispatch?.data.content))
+  const inner = JSON.parse(dispatch.data.content.find(part => part.type === 'text').text)
+  assert.equal(inner.recommendation.candidate.optionKey, 'md')
+  assert.match(inner.recommendation.notice, /preauthorized this recommended option for this decision.*Not yet adopted/)
+  assert.doesNotMatch(JSON.stringify(inner), /ownerDecisionPolicy|expiresAt/)
+  const outer = events.find(row => row.type === 'tool/result')?.data.message
+  assert.ok(outer && !outer.isError, JSON.stringify(outer))
+  const output = JSON.stringify(outer.content)
+  assert.match(output, /format/)
+  assert.doesNotMatch(output, /candidate|preauthorized|policyEpochId/)
+  const marker = 'Current runtime facts (null means unavailable/unknown, not zero):\n'
+  const texts = messages.flatMap(message => message.content ?? []).flatMap(part => part.type === 'text' ? [part.text] : [])
+  const recovery = texts.findLast(text => text.includes(marker) && text.includes('"decisionId":"format"'))
+  assert.ok(recovery, 'recovers on the next model request without requiring inspect to carry the candidate')
+  const { records } = JSON.parse(recovery.split(marker)[1])
+  const decision = records.decisions.rows.find(row => row.decisionId === 'format')
+  assert.equal(decision.value.pending, true)
+  assert.match(decision.recommendationSupport.notice, /preauthorized this recommended option for this decision.*Not yet adopted/)
+  assert.deepEqual(decision.recommendationSupport.candidate, inner.recommendation.candidate)
+  assert.doesNotMatch(recovery, /ownerDecisionPolicy|expiresAt|Recommendation support: active/)
+})
 
 test('AgentLoop delivers before scripted work; restores, withdraws and isolates the full request without erasing history', installed, async t => {
   const source = await skills(t)

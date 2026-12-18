@@ -71,7 +71,10 @@ test('assigned consumption recovers a real candidate ahead of old awaits through
   const request = { action: query.action, query: { ...query.query, target: { workflowId: current.assignment.workflowId, decisionId: row.decisionId } } }
   const recovered = value(await f.execute(query.tool, { request }, f.child))
   assert.equal(recovered.rows.length, 1)
-  assert.deepEqual(recovered.rows[0].recommendationSupport, put.recommendation)
+  const { expiresAt: _, ...currentFields } = put.recommendation.candidate
+  assert.equal(recovered.rows[0].recommendationSupport.status, 'candidate')
+  assert.deepEqual(recovered.rows[0].recommendationSupport.candidate, currentFields)
+  assert.match(recovered.rows[0].recommendationSupport.notice, /preauthorized this recommended option for this decision/)
   assert.equal(recovered.revisions.business, 7)
   await assert.rejects(f.runtime.historyAction(caller('child'), 'child', { action: 'query', query: { kind: 'decision' } }, signal()), error => error.code === 'access-denied')
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())

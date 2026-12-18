@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fixture, caller, operator, signal, policy, actualAgent } from './fixtures/runtime-host.mjs'
 
-test('owner policy expiry changes full model and admitted consumption before the ordinary TTL, without clock-prefix churn', async t => {
+test('expiry updates the affected decision before the ordinary TTL, without exposing policy or clock-prefix churn', async t => {
   let clock = 1000
   const f = await fixture(t, { initialPolicy: policy(), now: () => clock })
   await f.runtime.created(caller('root'), signal(), f.agents.get('root'))
@@ -12,19 +12,22 @@ test('owner policy expiry changes full model and admitted consumption before the
   assert.equal(enabled.snapshot.effective.status, 'active')
   const full = await f.read()
   assert.equal(full.ownerDecisionPolicy.status, 'active')
+  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Delivery', axes: [] } }, signal())
+  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'route', expectedRevision: 1, workflowId: 'flow', decisionId: 'route', action: 'put-decision', value: question }, signal())
   const model = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  assert.equal(model.ownerDecisionPolicy.status, 'active')
+  assert.equal(model.ownerDecisionPolicy, undefined)
   const first = await f.runtime.preStep(caller('root'), signal(), [], '1:1')
-  assert.match(JSON.stringify(first), /Recommendation support: active/)
+  assert.match(JSON.stringify(first), /preauthorized this recommended option for this decision/)
+  assert.doesNotMatch(JSON.stringify(first), /ownerDecisionPolicy|expiresAt/)
   clock = 1001
   const stable = await f.runtime.preStep(caller('root'), signal(), first, '1:2')
   assert.equal(stable.length, 0)
   clock = 1010
   assert.equal((await f.read()).ownerDecisionPolicy.status, 'expired')
-  assert.equal((await f.runtime.readModelCurrent(caller('root'), 'root', signal())).ownerDecisionPolicy.status, 'expired')
+  assert.equal((await f.runtime.readModelCurrent(caller('root'), 'root', signal())).ownerDecisionPolicy, undefined)
   const expired = await f.runtime.preStep(caller('root'), signal(), first, '1:3')
-  assert.match(JSON.stringify(expired), /Recommendation support: expired/)
-  assert.doesNotMatch(JSON.stringify(expired), /Recommendation support: active/)
+  assert.match(JSON.stringify(expired), /not-eligible/)
+  assert.doesNotMatch(JSON.stringify(expired), /preauthorized this recommended option|policy-expired|expiresAt/)
   const replay = await f.runtime.saveOwnerDecisionPolicy(operator, 'root', { operationId: 'open', expectedRevision: 0, expectedScope: initial.instance, action: 'enable', durationMs: 10 }, signal())
   assert.equal(replay.replayed, true)
   assert.equal(replay.operation.expiresAt, 1010)

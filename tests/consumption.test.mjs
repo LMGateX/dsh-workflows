@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { registerHooks } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import './fixtures/instrument-source.mjs'
 
 // Mechanical source-only probe, NOT a real-model behavior or live host integration test.
 // Node 24 + repository TypeScript; in-memory transpilation emits no lib artifacts.
@@ -13,12 +13,6 @@ const output = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, verbatimModuleSyntax: true },
   fileName: fileURLToPath(sourceURL),
 }).outputText
-registerHooks({
-  load(url, context, nextLoad) {
-    if (url === sourceURL.href) return { format: 'module', source: output, shortCircuit: true }
-    return nextLoad(url, context)
-  },
-})
 const { InstrumentConsumption } = await import(sourceURL.href)
 const identity = Object.freeze({ principalId: 'parent-agent', sessionId: 'parent', instrumentInstanceId: 'instance-A', ownerSessionId: 'parent' })
 const instance = { instrumentInstanceId: identity.instrumentInstanceId, ownerSessionId: identity.ownerSessionId, controlWorkspaceId: 'workspace' }
@@ -141,36 +135,30 @@ async function consume(feed, nativeMessages, signal) {
   return { result, messages }
 }
 
-test('legacy consumption without owner policy explicitly reports recommendation unsupported, never active', async () => {
+test('legacy consumption without owner policy retains ordinary decision flow without reporting authorization', async () => {
   const f = fixture()
   const { result } = await consume(f.feed, [])
-  assert.match(result.text, /Recommendation support: unsupported/)
-  assert.doesNotMatch(result.text, /Recommendation support: active/)
+  assert.match(result.text, /ordinary flow applies/)
+  assert.doesNotMatch(result.text, /Recommendation support:|ownerDecisionPolicy|preauthorized this recommended option/)
 })
 
-test('active owner recommendation authorization instructs exact-key creation then explicit same-ID adoption, expiry returns ordinary flow', async () => {
+test('static guidance explains adoption without advertising or pulsing on changes to an empty policy', async () => {
   const f = fixture()
   f.current = { ...f.current, ownerDecisionPolicy: { revision: 2, status: 'active', epochId: 'epoch-2', expiresAt: 5000, scope: 'new-decisions', reason: null } }
   let { result } = await consume(f.feed, [])
-  assert.match(result.text, /Recommendation support: active/)
-  assert.match(result.text, /Without an adoptable exact-key candidate, ordinary flow applies:/)
-  assert.match(result.text, /recommendation exactly equal to one unique options key/)
+  assert.match(result.text, /ordinary flow applies:/)
+  assert.match(result.text, /To recommend an option, use its exact unique key/)
   assert.match(result.text, /adopt-decision-recommendation/)
   assert.match(result.text, /SAME decisionId/)
-  assert.match(result.text, /candidate is not adoption/)
-  assert.match(result.text, /not a fresh human reply or additional operation permission/)
-  assert.match(result.text, /Do not request repeated human confirmation for the same preauthorized path choice/)
-  assert.match(result.text, /Path selection does not supply missing external input, expand execution permissions or prove task completion/)
-  assert.match(result.text, /Higher-priority or task requirements for personal item-by-item confirmation still prevail/)
-  assert.match(result.text, /read the current decision via workflows_record read before adoption to obtain current support and businessRevision CAS/)
-  assert.match(result.text, /sourceRevision is not business CAS/)
-  assert.match(result.text, /Conflict, expiry, revocation or a prior human reply: reread current state; no retry loop or stale authorization replay/)
-  const facts = JSON.parse(result.text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
-  assert.equal(facts.ownerDecisionPolicy.epochId, 'epoch-2')
+  assert.match(result.text, /Preauthorization is not a recorded choice/)
+  assert.match(result.text, /not a fresh user reply or operation permission/)
+  assert.match(result.text, /no repeat confirmation is needed for the same preauthorized choice unless explicitly required/)
+  assert.match(result.text, /current business revision \(not the decision source revision\)/)
+  assert.match(result.text, /When eligibility changes or a real user replies, reread; do not replay stale authorization/)
+  assert.doesNotMatch(result.text, /Recommendation support:|ownerDecisionPolicy|epoch-2|expiresAt/)
   f.current = { ...f.current, ownerDecisionPolicy: { ...f.current.ownerDecisionPolicy, status: 'expired' } }
   ;({ result } = await consume(f.feed, []))
-  assert.match(result.text, /Recommendation support: expired/)
-  assert.doesNotMatch(result.text, /Recommendation support: active/)
+  assert.equal(result.text, null)
 })
 
 function consumptionFacts(result) {
@@ -284,6 +272,37 @@ test('a worker with missing ledgers uses only verified assignment and never fall
 
 const candidateSupport = () => ({ status: 'candidate', candidate: { optionKey: 'read-only', decisionRevision: 7,
   policyEpochId: 'epoch-current', policyRevision: 2, expiresAt: null } })
+function assertCurrentSupport(projected, expected) {
+  assert.equal(projected.status, expected.status)
+  if (expected.status !== 'candidate') return assert.deepEqual(projected, { status: expected.status })
+  const { expiresAt: _, ...candidate } = expected.candidate
+  assert.deepEqual(projected.candidate, candidate)
+  assert.match(projected.notice, /preauthorized this recommended option for this decision.*Not yet adopted/)
+}
+
+test('recovery describes authorization on the current decision, not the owner policy or its duration', async () => {
+  async function project(expiresAt, status = 'candidate') {
+    const f = fixture()
+    f.current.ownerDecisionPolicy = { revision: 2, status: status === 'candidate' ? 'active' : 'expired',
+      epochId: 'epoch-current', expiresAt, scope: 'new-decisions', reason: null }
+    const support = status === 'candidate' ? candidateSupport() : { status, reason: 'policy-expired' }
+    if (support.candidate) support.candidate.expiresAt = expiresAt
+    f.current.records.decisions = [currentDecision('current-question', {}, support)]
+    return f.feed.readForConsumption(identity)
+  }
+  const persistent = await project(null)
+  const timed = await project(5000)
+  for (const { text } of [persistent, timed]) {
+    const row = consumptionFacts({ freshness: 'current', text }).records.decisions.rows[0]
+    assert.match(row.recommendationSupport.notice, /preauthorized this recommended option for this decision.*Not yet adopted/)
+    assert.equal(row.recommendationSupport.candidate.optionKey, 'read-only')
+    assert.doesNotMatch(text, /ownerDecisionPolicy|expiresAt|Recommendation support: active/)
+  }
+  assert.equal(persistent.text, timed.text, 'the duration must not affect the rendered snapshot')
+  const expired = await project(5000, 'not-eligible')
+  assert.doesNotMatch(expired.text, /preauthorized this recommended option|policy-expired|expiresAt/)
+  assert.deepEqual(consumptionFacts(expired).records.decisions.rows[0].recommendationSupport, { status: 'not-eligible' })
+})
 
 test('pending-user candidate survives four older awaiting obligations within the existing decision budget', async () => {
   const f = fixture()
@@ -297,7 +316,7 @@ test('pending-user candidate survives four older awaiting obligations within the
   const facts = consumptionFacts(await f.feed.readForConsumption(identity))
   const category = facts.records.decisions
   assert.equal(category.rows[0].decisionId, 'z-new-question')
-  assert.deepEqual(category.rows[0].recommendationSupport, candidateSupport())
+  assertCurrentSupport(category.rows[0].recommendationSupport, candidateSupport())
   assert.deepEqual(category.rows[0].query, { tool: 'workflows_record', action: 'read', query: { kind: 'decision', recordId: '["flow","z-new-question"]', limit: 20 } })
   assert.equal(category.query.tool, 'workflows_record')
   assert.equal(category.total, 5)
@@ -322,7 +341,7 @@ test('long decision bodies retain exact candidate and pending addressee with cur
   const row = category.rows[0]
   assert.equal(row.value.pending, true)
   assert.deepEqual(row.value.addressee, { kind: 'user' })
-  assert.deepEqual(row.recommendationSupport, support)
+  assertCurrentSupport(row.recommendationSupport, support)
   assert.equal(row.sourceRevision, 7)
   assert.equal(row.query.tool, 'workflows_record')
   assert.equal(row.query.query.recordId, '["flow","long-body"]')
@@ -426,7 +445,7 @@ test('complete decision signature sees omitted bodies and support changes and re
   for (const support of [{ status: 'not-eligible', reason: 'feature-disabled' }, { status: 'unknown', reason: 'policy-unavailable' }, candidateSupport()]) {
     first.recommendationSupport = support
     category = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions
-    assert.deepEqual(category.rows.find(row => row.decisionId === 'first').recommendationSupport, support)
+    assertCurrentSupport(category.rows.find(row => row.decisionId === 'first').recommendationSupport, support)
   }
   f.current.records.decisions = []
   Object.assign(f.current.records.summary, { pendingDecisionCount: 0, pendingUserDecisionCount: 0, awaitingImplementationCount: 0 })
@@ -467,8 +486,10 @@ test('a held window slot whose ticket sits in a terminal status is reported for 
   assert.equal(release.generation, 2)
 })
 
-test('pure emitted module has no Node, SDK or runtime dependency imports', () => {
-  assert.doesNotMatch(output, /(?:import\s|from\s|require\()[^\n]*(?:node:|@deepseek|\.js)/)
+test('pure emitted module only shares the browser-pure recommendation projection', () => {
+  const imports = output.split('\n').filter(line => /^import .+ from /.test(line))
+  assert.equal(imports.length, 1)
+  assert.ok(imports[0].includes("from './recommendation-contract.js'"))
   assert.match(output, /export class InstrumentConsumption/)
   assert.doesNotMatch(output, /job_output|lastAssistantMessage|step-reject|monkeypatch/)
 })
