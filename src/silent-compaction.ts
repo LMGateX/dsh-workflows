@@ -2,6 +2,7 @@ import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, RequestMessage, ToolHistory, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { isCollaborationToolName } from './silent-ptc-sdk.js'
 import { isOwnedCollaborationReplayMessage, stripPersonalContext, stripPtcSystemMessage, stripRuntimeContext } from './silent-replay.js'
+import { projectDecisionSnapshotForCompaction } from './controls/consumption.js'
 
 type InputProjection = Partial<Pick<GenerateOptions<string>, 'tools' | 'toolHistory' | 'messages'>>
 
@@ -32,7 +33,18 @@ function projectMessage(message: RequestMessage, personalOnly: boolean): Request
     if (kept === null) return null
     if (kept !== undefined && kept !== 'unsupported') message = { ...message, source: kept.source, content: kept.content }
   }
-  if (personalOnly) return message
+  if (personalOnly) {
+    // Full mode keeps decision history and other business facts, but transient
+    // candidate authorization is re-projected from its source after compaction.
+    if (message.role !== 'user' || message.source?.kind !== 'workflows-controls' || message.source.form !== 'snapshot'
+      || message.content.length !== 1 || !Array.isArray(message.source.sections) || message.source.sections.length !== 1) return message
+    const part = message.content[0], section = message.source.sections[0]
+    if (part?.type !== 'text' || section?.text !== part.text
+      || (section.name !== 'collaboration-instrument' && section.name !== 'decision-instrument')) return message
+    const text = projectDecisionSnapshotForCompaction(part.text)
+    return text === undefined ? message : { ...message, content: [{ ...part, text }],
+      source: { ...message.source, sections: [{ ...section, text }] } }
+  }
   if (message.role === 'system' && message.source.kind === 'system-prompt') {
     const stripped = stripPtcSystemMessage(message)
     return stripped === undefined || stripped === 'unsupported' ? message : { ...message, content: stripped.content }

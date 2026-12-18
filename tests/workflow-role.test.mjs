@@ -15,9 +15,9 @@ const current = { action: 'current' }
 const select = (skill, expectedRevision) => ({ action: 'select', skill, ...(expectedRevision === undefined ? {} : { expectedRevision }) })
 const clear = expectedRevision => ({ action: 'clear', expectedRevision })
 
-async function skills(t) {
+async function skills(t, { cleanup = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'roles-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  if (cleanup) t.after(() => rm(root, { recursive: true, force: true }))
   const path = join(root, 'source')
   for (const [name, reminder] of [['review', 'REVIEW_R1'], ['plan', 'PLAN_R1'], ['notes']]) {
     await mkdir(join(path, name), { recursive: true })
@@ -371,7 +371,13 @@ async function loop(t, { root, path }, { resume = false, ptc = false, realPtc = 
 }
 
 test('real PTC can print only a receipt summary while the next admitted request recovers decision-scoped support', installed, async t => {
-  const run = await loop(t, await skills(t), { realPtc: true })
+  const source = await skills(t, { cleanup: false })
+  let run
+  t.after(async () => {
+    // Flush the native session and process results before removing their temporary root.
+    try { await run?.close() } finally { await rm(source.root, { recursive: true, force: true }) }
+  })
+  run = await loop(t, source, { realPtc: true })
   const sessionId = run.session.id
   await run.runtime.savePolicy(operator, policy(), 0, signal())
   await run.follow('Start this fixture session.')
@@ -408,6 +414,21 @@ test('real PTC can print only a receipt summary while the next admitted request 
   assert.match(decision.recommendationSupport.notice, /preauthorized this recommended option for this decision.*Not yet adopted/)
   assert.deepEqual(decision.recommendationSupport.candidate, inner.recommendation.candidate)
   assert.doesNotMatch(recovery, /ownerDecisionPolicy|expiresAt|Recommendation support: active/)
+
+  await run.runtime.saveOwnerDecisionPolicy(operator, sessionId, { operationId: 'fixture-disable', expectedRevision: revision + 1,
+    expectedScope: instance, action: 'disable' }, signal())
+  await run.follow('Keep the question pending, without choosing a format.')
+  assert.ok(await run.compact())
+  assert.equal(run.compactions.length, 1)
+  const compactorInput = JSON.stringify(run.compactions[0].messages)
+  assert.match(compactorInput, /Which format/)
+  assert.ok(!compactorInput.includes('preauthorized this recommended option'), 'old actionable text must not be summarized')
+  const compactedSnapshots = run.compactions[0].messages.filter(message => message.role === 'user' && message.source?.kind === 'workflows-controls')
+  assert.ok(compactedSnapshots.some(message => JSON.stringify(message.content).includes('Which format?')))
+  assert.ok(!JSON.stringify(compactedSnapshots).includes('policyEpochId'), 'opaque adoption inputs are not summary data')
+  const historical = run.session.ownEvents().find(row => row.type === 'user/message'
+    && row.data.source.kind === 'workflows-controls' && JSON.stringify(row.data.content).includes('preauthorized this recommended option'))
+  assert.ok(historical, 'transient compaction projection must not change the durable original')
 })
 
 test('AgentLoop delivers before scripted work; restores, withdraws and isolates the full request without erasing history', installed, async t => {

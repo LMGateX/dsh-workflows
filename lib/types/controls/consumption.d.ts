@@ -139,6 +139,9 @@ export interface ConsumptionResult {
     readonly freshness: 'current' | 'stale' | 'unavailable';
     readonly reason?: string;
 }
+/** Auxiliary summary input must not turn a point-in-time candidate into durable permission.
+ * Only call for an exact owned snapshot; original messages and authored choices are preserved. */
+export declare function projectDecisionSnapshotForCompaction(text: string): string | undefined;
 /** A parent consumption seam; it owns neither native admission nor message delivery. */
 export declare class InstrumentConsumption {
     #private;
