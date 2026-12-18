@@ -104,6 +104,57 @@ export interface OwnerDecisionPolicyPublic {
     readonly scope: 'new-decisions';
     readonly reason: string | null;
 }
+/** Model-facing selection evidence: no author identity, control state or policy timeframe. */
+export declare function modelRecommendationSelection(selection: DecisionPolicySelection | undefined): {
+    kind: "owner-policy";
+    selectedOptionKey: string;
+    decisionSourceRevision: number;
+    authorizedAt: number;
+    policy: {
+        epochId: string;
+        policyRevision: number;
+    };
+} | undefined;
+/** Project a previously authorized outcome, not an authorization check. Callers must distinguish current, historical and status-only evidence. */
+export declare function modelRecommendationOutcome(outcome: RecommendationOutcome | undefined, mode?: 'current' | 'historical' | 'status-only'): {
+    status: "unknown" | "adopted" | "candidate" | "not-eligible";
+    selection?: never;
+    historical?: never;
+    notice?: never;
+    candidate?: never;
+} | {
+    status: "adopted";
+    selection: {
+        kind: "owner-policy";
+        selectedOptionKey: string;
+        decisionSourceRevision: number;
+        authorizedAt: number;
+        policy: {
+            epochId: string;
+            policyRevision: number;
+        };
+    } | undefined;
+    historical?: never;
+    notice?: never;
+    candidate?: never;
+} | {
+    status: "candidate";
+    historical: boolean;
+    selection?: never;
+    notice?: never;
+    candidate?: never;
+} | {
+    status: "candidate";
+    notice: string;
+    candidate: {
+        optionKey: string;
+        decisionRevision: number;
+        policyEpochId: string;
+        policyRevision: number;
+    };
+    selection?: never;
+    historical?: never;
+} | undefined;
 export declare const RECOMMENDATION_REMOTE_NAMESPACE: "workflowsRecommendationSupport";
 export declare const RECOMMENDATION_REMOTE_METHODS: readonly ["readOwnerDecisionPolicy", "saveOwnerDecisionPolicy"];
 export interface RecommendationRemote {
