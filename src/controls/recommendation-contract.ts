@@ -33,6 +33,28 @@ export interface RecommendationCandidate {readonly optionKey:string;readonly dec
 export type RecommendationReason='policy-disabled'|'policy-expired'|'feature-disabled'|'no-creation-binding'|'decision-changed'|'not-pending-user'|'no-exact-recommendation'|'policy-epoch-changed'|'different-addressee'
 export type RecommendationOutcome={readonly status:'candidate';readonly candidate:RecommendationCandidate}|{readonly status:'adopted';readonly selection:DecisionPolicySelection}|{readonly status:'not-eligible';readonly reason:RecommendationReason}|{readonly status:'unknown';readonly reason:'policy-unavailable'|'projection-unavailable'}
 export interface OwnerDecisionPolicyPublic {readonly revision:number|null;readonly status:OwnerDecisionPolicyStatus;readonly epochId:string|null;readonly expiresAt:number|null;readonly scope:'new-decisions';readonly reason:string|null}
+
+/** Model-facing selection evidence: no author identity, control state or policy timeframe. */
+export function modelRecommendationSelection(selection: DecisionPolicySelection | undefined) {
+  return selection === undefined ? undefined : {
+    kind: selection.kind, selectedOptionKey: selection.selectedOptionKey, decisionSourceRevision: selection.decisionSourceRevision,
+    authorizedAt: selection.authorizedAt, policy: { epochId: selection.policy.epochId, policyRevision: selection.policy.policyRevision },
+  }
+}
+
+/** Project a previously authorized outcome, not an authorization check. Callers must distinguish current, historical and status-only evidence. */
+export function modelRecommendationOutcome(outcome: RecommendationOutcome | undefined, mode: 'current' | 'historical' | 'status-only' = 'current') {
+  if (outcome === undefined) return undefined
+  const { status } = outcome
+  if (mode === 'status-only') return { status }
+  if (status === 'adopted') return { status, selection: modelRecommendationSelection(outcome.selection) }
+  if (status !== 'candidate') return { status }
+  if (mode === 'historical') return { status, historical: true }
+  const { optionKey, decisionRevision, policyEpochId, policyRevision } = outcome.candidate
+  return { status, notice: 'The user has preauthorized this recommended option for this decision. Not yet adopted. Recording the choice grants no execution permission.',
+    candidate: { optionKey, decisionRevision, policyEpochId, policyRevision } }
+}
+
 export const RECOMMENDATION_REMOTE_NAMESPACE='workflowsRecommendationSupport' as const
 export const RECOMMENDATION_REMOTE_METHODS=['readOwnerDecisionPolicy','saveOwnerDecisionPolicy'] as const
 export interface RecommendationRemote {
