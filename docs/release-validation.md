@@ -1,5 +1,37 @@
 # DSH Workflows 验收计划与结果记录
 
+## 0.16.0 · P6 整包验收（2026-12-21）
+
+原版 DSH `0.3.0-rc.4`，Linux，Node 24.22.3，pnpm 11.8.0。全版比较 `2958c6e4d9dcdfd4c67411caf135bc9b5e941a4a` → `24ed63586b648c9a643345ae9f849321a096f8bb`；主线合入点 `046b8eeaa9a32b548b33643ce179729da3bc5839`。非作者 `loader-p6/final-spec` 与 `loader-p6/final-standards` 分别复审 141 个文件，规格与规范通过。低风险建议：SDK 可见段的解析可共用，展示和执行核权须保持独立。
+
+归档 `lmgatex-dsh-workflows-0.16.0.tgz` · 1,390,191 B · SHA-256 `8a3981ebb369384355789672f0734da044ea671c34f380f5f6f1d2a8bd040987`。严格校验 571 个文件，其中 136 个 JS / 声明生成物，无软链。独立 Git 导出重包逐字节一致。验收记录不打入归档。
+
+按[重建命令](skill-loading-plan.md#tests)与[实页入口](../tests/fixtures/skill-loader-web/README.md)，分别从该候选独立干净检出、按锁安装，使用独立临时磁盘目录。两列都绑定同一只读归档、摘要与完整旧版根；源码列用默认路径，解包列再设 `DSH_MATTPOCOCK_BUNDLE_ROOT`、`DSH_CONTROLS_CLIENT_BUNDLE`。`node --test --test-concurrency=4 tests/*.test.mjs` 两列各 210 个文件、**2,196/2,196 通过**，无跳过、失败或取消。不支持路径变量的仓库单测仍按源码对照，不累计。
+
+`MATTPOCOCK_SKILLS_SOURCE` 指向独立输入仓：使用 `git fetch --no-tags` 分别从 `source-lock.json` 的 `repository` 取 `refs/tags/v0.3.1:refs/tags/v0.3.1`，从 `upstreamRepository` 取 `refs/tags/v1.3.2:refs/tags/v1.3.2`，检出前者。后者须是上游原始对象 `85cbec972d7a79c278c793d272f7fc715850fad4`，不能使用分发仓同名标签。核实两个目标提交与校验器摘要后重跑了原断言。
+
+实页 2/2，另验 390px 中文浅色和英文深色详情、图片与加载器卡片无横溢（1/1，不代表完整移动流程）。先前候选误拒在读取正文时才补资源或可选字段的提供方，本版已与原生对照修正。测试不使用外部模型，不评估在线遵循率或纯文字离场。归档安装可能访问依赖仓。
+
+- **V01** skill-loader-switch: clean / installed，同一 rc.4 实际 Standard/PTC/Creator 原生模块、首目录、普通声明和用户直调相等；Creator 原排除，Chat/Minimal 无 skill。
+- **V02** skill-loader-settings + policy + switch：实页保存、撤销、重挂、冷启两次再退，退回先列可见用途；压缩后的两模式同会话双向恢复；卸载看冷启模块和普通读。 实页卸载 restart-required/unmanaged-plugin，冷启无 Workflows，Standard 仍真读。
+- **V03** skill-loader-switch：高层改动/相同覆盖、删除、主行关闭、缺 selector 和失败后释放，核当前归属、原因、无双读。
+- **V04** skill-loader-policy + settings：协作关，A 继承、B 显式开；全局关只撤 A，提醒和普通读仍在，重开不复活，B 删覆盖后继承。
+- **V05** skill-loader-settings + workflow-role + controls-persistence + model-tool-selection：陈旧草稿、未核工作区、旧写法与无权保存不覆盖；存储注入清退异常，重开前拒绝，恢复后清退已证。
+- **V06** skill-loader-consumption + catalog：标记误用拒绝无正文修订 0；普通/正文示例仍普通读，slash 过滤去重，外来文本非用户指令，目录短裁剪不丢要求。 同胜者补 URL、whenToUse 或 path 时，持久化开、关普通调用与原生值及渲染相同；已声明矛盾、固定执行主机越界、读权撤回仍拒；真实 Web Standard 与 Creator 可普通读，不建持续引用。
+- **V07** skill-loader-consumption lifecycle：Standard 工作流、PTC 本地方法不打印回执，选用/复用/add/两次 end 全文 1→1→1→1→0；旧普通历史与其他正文保留。
+- **V08** skill-loader-access + consumption + policy：双入口、受限子会话、审批拒绝/撤权、同形工具与来源遮蔽、退回同名副本均不能借权；原版本机正例。
+- **V09** workflow-role + workflow-use-storage：丢回执后冷重查自动操作号，同参同引用、异参冲突；CAS 竞余量一胜，旧 end 不影响新引用；PTC 7 个长声明 7 页、17 份审计回执各 ≤8192 B。
+- **V10** skill-loader-check tail/contract：业务 read 输出单独展示；未查已有缺项提示，尾查 not-selected，同程序补载 not-provided，下步 complete；空集、intent、未知、普通历史、声明结束均核。
+- **V11** skill-loader-check shadow/pressure/withdraw：完整后同程序遮蔽拒 add，无关读取保留；压缩、撤回重开与换小窗不沿用旧通过，仍能核因、结束或补选。
+- **V12** workflow-use-{budget,pressure,storage} + consumption：8400 安全边界再多 1 拒绝，8 引用同一 68 KB 篇，32 KiB 保守路径；Web 110k 拒 / 512k 供同篇，PTC 160k 同步两次准一项。
+- **V13** workflow-role、workflow-use-storage、controls-persistence、skill-loader-upgrade：旧包复现挤出与登记无文；跨工作区、冷恢复、原号、撤权、分叉、新行旧包拒载和隔离旧备份读回；旧包真实用途升级仍可查退。 新旧独立 tgz 不同路径，v0.15.0 标签重包 SHA-256 c291e11a510bb4195faec867db9b2e9e37ccdad47b7d7ec64f484f836e51532b。rc.4 直装 changed=true application=applied，未禁用卸载。
+- **V14** skill-loader-check authoring + workflow-authoring-{skill,provider}：实装助手单独可见；四对中英示例、成员仅 4；PTC 双组合送达，旧约每次调用/新约复用时 11–19 和 11–20 均 complete，前者补正复测，后者仍核送审。
+- **V15** verify-package + verify-isolated-dsh + 同包双矩阵、实页与升级：预检、Git 导出独立重包字节一致，136 个生成物、571 文件、0 软链；headless 两个隔离 Profile stable/beta 语料各 27 与源码一致，工作区未核则不放行。
+
+**实际合入点**：与受审候选 Git 树相同，锁装、编译、预验包、严格验包通过，归档逐字节一致。原作者重跑 `skill-loader-catalog` 11/11，解包 `skill-loader-{catalog,consumption}` 20/20。主线独立重建、`pnpm exec tsc -p tsconfig.client.json --noEmit`、绑定合点包 `node --test --test-concurrency=2 tests/{skill-loader-upgrade,skill-loader-check,workflow-role,workflow-use-storage,workflow-authoring-provider,plugin-locale-metadata,client-settings-dom,source-ingestion}.test.mjs` 133/133，无跳过。实页及完整两轮取同树同包结果，不重复计数。
+
+已复核 P4 专树、缓存及本地临时分支正常清退。
+
 ## 0.16.0 · 可选 Skill 加载器｜分项证据
 
 [验收矩阵](skill-loading-verification.md)中的分项检查，**不等同于发行归档通过**。各行列出交付候选 → 实际合入点。相同用例的复验不累计。Linux，Node 24.22.3、pnpm 11.8.0；以原版 DSH 0.3.0-rc.4 的安装目录作 `DSH_CONTROLS_HOST_ROOT`，独立磁盘 `TMPDIR`、`TMP` 和 `TEMP`；`pnpm install --frozen-lockfile && pnpm run build`。涉及 Web 的装配测试只用隔离 Profile。
