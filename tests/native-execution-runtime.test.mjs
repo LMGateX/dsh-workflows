@@ -508,6 +508,20 @@ test('management off leaves a late end unwritten and does not report a false obs
   assert.deepEqual(snap.nativeExecutions, [])
 })
 
+test('loader settings are operator-only Remote calls and accept a strict boolean, never model input', async t => {
+  const f = await mountedFixture(t)
+  for (const method of ['readLoader', 'saveLoader']) {
+    const endpoint = core.REMOTE_CONTRIBUTION.descriptors.find(row => row.method === method)
+    assert.ok(endpoint)
+    if (method === 'saveLoader') {
+      const codec = endpoint.parameters[0].codec.create()
+      assert.equal(codec.parse(false), false)
+      assert.throws(() => codec.parse('false'))
+    }
+    assert.throws(() => f.mounted.service[method](true), /operator|invocation/)
+  }
+})
+
 test('C adds no model tool and no Remote method', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
@@ -516,6 +530,7 @@ test('C adds no model tool and no Remote method', async t => {
     'workflows_record', 'workflows_resource', 'workflows_window', 'workflows_worktree'])
   assert.equal(visible.length, 7)
   assert.equal(f.ctx.tools.get('workflows_delegate'), undefined, 'delegate is opt-in, not part of the default C surface')
-  assert.equal(core.REMOTE_METHODS.filter(method => method !== 'readObservedSession' && method !== 'readInputProgress' && method !== 'workflows').length, 14)
+  assert.equal(core.REMOTE_METHODS.filter(method => method !== 'readObservedSession' && method !== 'readInputProgress' && method !== 'workflows'
+    && method !== 'readLoader' && method !== 'saveLoader').length, 14)
   assert.equal(core.REMOTE_METHODS.includes('readNativeExecutions'), false)
 })

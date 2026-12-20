@@ -52,9 +52,9 @@ function validMembers() {
   ]
 }
 
-test('0.15.0 package policy admits exactly two metadata locale files and exports', () => {
-  const candidate = { ...packageJson, version: '0.15.0' }
-  assert.equal(validatePackagePolicy(candidate).version, '0.15.0')
+test('0.16.0 package policy admits exactly two metadata locale files and exports', () => {
+  const candidate = { ...packageJson, version: '0.16.0' }
+  assert.equal(validatePackagePolicy(candidate).version, '0.16.0')
   assert.deepEqual(PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('locale/')), ['locale/en.json', 'locale/zh.json'])
 })
 
@@ -62,7 +62,7 @@ test('package policy accepts the current private source-only manifest', () => {
   const result = validatePackagePolicy(packageJson)
   assert.deepEqual(result, {
     name: '@lmgatex/dsh-workflows',
-    version: '0.15.0',
+    version: '0.16.0',
     private: true,
     files: PACKAGE_FILES_ALLOWLIST.length,
     peerDependencies: Object.keys(EXPECTED_PEERS).sort(),
@@ -82,6 +82,7 @@ test('package policy rejects release, lifecycle, publication, client graph, and 
     [{ ...packageJson, dependencies: { yaml: '^2.9.0' } }, /dependencies/],
     [{ ...packageJson, dependencies: { ...packageJson.dependencies, extra: '1.0.0' } }, /dependencies/],
     [{ ...packageJson, exports: { ...packageJson.exports, './icon': './docs/preview.svg' } }, /exports/],
+    ...['./bridge', './skill'].map(key => [{ ...packageJson, exports: { ...packageJson.exports, [key]: packageJson.exports['.'] } }, /exports/]),
     [{ ...packageJson, dsh: { ...packageJson.dsh, client: './client.js' } }, /client/],
     [{ ...packageJson, files: [...packageJson.files, 'scripts/'] }, /allowlist/],
     [{ ...packageJson, files: [...packageJson.files, 'docs/'] }, /allowlist/],
@@ -116,14 +117,14 @@ test('locale metadata verification rejects unknown structure and changed public 
   ]) assert.throws(() => validatePackageLocale('locale/en.json', candidate), /locale|metadata/i)
 })
 
-test('exact package inventory contains 470 fixed files, 85 vendor files and 120 JS/DTS outputs', async () => {
-  assert.equal(FIXED_PACKED_FILES.length, 470)
-  assert.equal(EXPECTED_PACKED_FILES, 555)
-  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 120)
+test('exact package inventory contains 486 fixed files, 85 vendor files and 136 JS/DTS outputs', async () => {
+  assert.equal(FIXED_PACKED_FILES.length, 486)
+  assert.equal(EXPECTED_PACKED_FILES, 571)
+  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 136)
   const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
   assert.equal(inventory.fileCount, 85)
   const members = await expectedTarMembers(root, inventory)
-  assert.equal(members.size, 555)
+  assert.equal(members.size, 571)
   for (const path of ['locale/en.json', 'locale/zh.json', 'assets/icon.svg', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg']) {
     assert.equal(members.get('package/' + path)?.type, 'file')
   }

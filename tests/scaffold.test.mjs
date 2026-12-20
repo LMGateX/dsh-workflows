@@ -21,7 +21,7 @@ async function pathExists(path) {
 
 test('declares one private installable DSH bundle', async () => {
   assert.equal(packageJson.name, '@lmgatex/dsh-workflows')
-  assert.equal(packageJson.version, '0.15.0')
+  assert.equal(packageJson.version, '0.16.0')
   assert.equal(packageJson.private, true)
   assert.equal(packageJson.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.deepEqual(packageJson.dsh?.client, EXPECTED_CLIENT)
@@ -35,10 +35,14 @@ test('declares one private installable DSH bundle', async () => {
   assert.equal(await pathExists(join(root, 'dsh.plugin.json')), false)
 
   const patch = parse(await readFile(join(root, 'cordis.patch.yml'), 'utf8'), { customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: value => ({ __jsExpr: value }) }] })
-  assert.equal(patch.length, 1, 'only the Skills provider is inserted; no stock subagent row is disabled or replaced')
+  assert.equal(patch.length, 1, 'only our loader bridge and Skills provider are inserted')
   assert.deepEqual(patch, [
     {
       insert: [
+        {
+          id: 'workflows-loader',
+          name: '@lmgatex/dsh-workflows/bridge',
+        },
         {
           id: 'dsh-workflows',
           name: '@lmgatex/dsh-workflows',
@@ -91,7 +95,7 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
     .map(entry => join(entry.parentPath, entry.name).slice(join(root, 'src').length + 1).split('\\').join('/')).sort()
   const privateBrowserSources = ['client-workflows.ts', 'client-notifications.ts', 'client-notification-sounds.ts', 'client-notification-sound-data.ts', 'client-subagents.ts', 'client-recommendation-policy.ts', 'client-input-progress.ts', 'client-task-progress.ts']
   assert.deepEqual(sources.filter(path => path.startsWith('client-')), [...privateBrowserSources].sort())
-  assert.equal(sources.filter(path => !path.includes('/')).length, 11 + privateBrowserSources.length)
+  assert.equal(sources.filter(path => !path.includes('/')).length, 17 + privateBrowserSources.length)
   assert.equal(sources.filter(path => path.startsWith('controls/')).length, 28)
   for (const file of ['recommendation-contract', 'owner-decision-policy', 'read-wait']) {
     for (const path of ['lib/controls/' + file + '.js', 'lib/types/controls/' + file + '.d.ts']) {
@@ -106,13 +110,13 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
     'lib/types/' + path.replace(/\.ts$/, '.d.ts'),
   ]).sort()
   const actual = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/')).flatMap(path => path.endsWith('/') ? expected.filter(item => item.startsWith(path)) : [path]).sort()
-  assert.equal(actual.length, 120)
+  assert.equal(actual.length, 136)
   assert.deepEqual(actual, expected)
   assert.deepEqual(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).sort(), expected)
   const inventory = JSON.parse(await readFile(join(root, 'vendor-files.json'), 'utf8'))
   assert.deepEqual(FIXED_PACKED_FILES.filter(path => path.startsWith('locale/')).sort(), ['locale/en.json', 'locale/zh.json'])
-  assert.equal(FIXED_PACKED_FILES.length, 470)
+  assert.equal(FIXED_PACKED_FILES.length, 486)
   assert.equal(inventory.entries.length, 85)
   assert.equal(EXPECTED_PACKED_FILES, FIXED_PACKED_FILES.length + inventory.entries.length)
-  assert.equal(EXPECTED_PACKED_FILES, 555)
+  assert.equal(EXPECTED_PACKED_FILES, 571)
 })

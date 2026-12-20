@@ -1,0 +1,209 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { Context } from '@deepseek-ai/cordis'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { Session } from '@deepseek-ai/dsh-session'
+import { projectToolSchema, type ToolDefinition, type ToolRunContext, type ToolStep } from '@deepseek-ai/dsh-tools'
+import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { freeze } from './controls/validation.js'
+import { declaredBindings } from './silent-ptc-sdk.js'
+
+class PublicError extends Error {}
+export function publicError(message: string): Error { return new PublicError(message) }
+
+interface Program {
+  step: ToolStep
+  open: boolean
+  batch?: Set<ToolDefinition>
+  projected?: Set<ToolDefinition>
+}
+const projecting = new AsyncLocalStorage<Program>()
+
+// rc.4 PTC roots expose only run_code via tools.get. Creating the program’s
+// bindings projects all pinned schemas synchronously, after resolving cwd
+// and before any nested call. Require both exact plugin definitions in the
+// same batch. A same-name copy or isolated schema read is not a grant.
+export function loaderBinding(tool: ToolDefinition): ToolDefinition {
+  return { ...tool,
+    get parameters() {
+      const program = projecting.getStore()
+      if (program?.open) {
+        if (!program.batch) {
+          const batch = program.batch = new Set<ToolDefinition>()
+          queueMicrotask(() => { delete program.batch })
+          program.projected = batch
+        }
+        program.batch.add(this)
+      }
+      return tool.parameters
+    },
+    async execute(args, exec) {
+      try { return await tool.execute(args, exec) }
+      catch (error) {
+        const issued = requests.get(exec)
+        if (issued && error instanceof PublicError) issued.message = error.message
+        throw error
+      }
+    },
+  }
+}
+
+const loaders = new WeakMap<ToolDefinition, Context>()
+const name = 'workflows_skill_use'
+interface Position { turn: number; step: number; name: string }
+const access = new WeakMap<Context, {
+  tool: ToolDefinition; allowed(scope: object): boolean
+  calls: WeakMap<Session, Map<string, Position>>
+  admits(exec: ToolRunContext): boolean
+}>()
+
+export function registerLoader(ctx: Context, tool: ToolDefinition) {
+  loaders.set(tool, ctx[Context.root])
+  return () => { loaders.delete(tool) }
+}
+
+export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (scope: object) => boolean) {
+  const root = ctx[Context.root]
+  // BatchSettlement publishes the model call before prepare. Retain only the
+  // open root coordinates, never its arguments or a moving Session offset.
+  const calls = new WeakMap<Session, Map<string, Position>>()
+  const unsubscribe = ctx.on('session/event', (session, event) => {
+    if (event.type === 'tool/call') {
+      const { callId, name, turn, step } = event.data
+      if (name !== 'skill' && name !== 'run_code') return
+      const active = calls.get(session) ?? new Map()
+      active.set(callId, { name, turn, step })
+      calls.set(session, active)
+    } else if (event.type === 'tool/result') calls.get(session)?.delete(event.data.message.toolCallId)
+    else if (event.type === 'step/end' || event.type === 'turn/end') calls.delete(session)
+  })
+  let epoch = 0
+  // rc.4 pins bindings on the first SDK render. Reassembling that same
+  // ToolStep cannot reauthorize old bindings after a tools/change.
+  const pinned = new WeakMap<ToolStep, number>()
+  const declarations = new WeakMap<object, { step: ToolStep; issued: number }>()
+  const running = new Map<symbol, Program>()
+  const change = ctx.on('tools/change', () => { epoch++ })
+  const assemble = ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
+    const issued = (toolStep && pinned.get(toolStep)) ?? epoch
+    if (toolStep) pinned.set(toolStep, issued)
+    const prompt = await next()
+    if (agent && toolStep?.agent === agent) {
+      declarations.delete(agent)
+      if (toolStep.declarations.some(tool => tool.name === 'run_code')) {
+        const sdk = prompt.sections.find(section => section.name === 'tools:sdk' && !section.retire)
+        const names = sdk && declaredBindings(sdk.text)
+        if (names?.has('skill') && names.has(name)) declarations.set(agent, { step: toolStep, issued })
+      }
+    }
+    return prompt
+  }, { prepend: true })
+  const declared = (step: ToolStep) => {
+    const proof = declarations.get(step.agent)
+    return proof?.step === step && proof.issued === epoch
+  }
+  const observe = ctx.on('tools/execute', async (exec, next) => {
+    const { agent, toolStep, token } = exec
+    if (exec.name !== 'run_code' || exec.parent || !agent || !toolStep || !declared(toolStep)) return next()
+    const program: Program = { step: toolStep, open: false }
+    running.set(token, program)
+    try {
+      const dispatched = projecting.run(program, () => next())
+      program.open = true
+      return await dispatched
+    }
+    finally {
+      program.open = false
+      delete program.projected
+      running.delete(token)
+    }
+  })
+  const seal = ctx.on('tools/pre-execute', (exec, next) => {
+    const parent = exec.parent && running.get(exec.parent.token)
+    if (parent) parent.open = false
+    return next()
+  }, { prepend: true })
+  const entry = { tool, allowed, calls, admits(exec: ToolRunContext) {
+    const { agent, toolStep, parent } = exec
+    if (!agent || !toolStep || !parent || !exec.schema) return false
+    const program = running.get(parent.token)
+    const root = ctx.tools.get('run_code', agent)
+    return !!root && toolStep.declares(root) && program?.step === toolStep && declared(toolStep)
+      && !!exec.definition && !!program.projected?.has(exec.definition) && program.projected.has(tool)
+  } }
+  access.set(root, entry)
+  return () => {
+    unsubscribe()
+    change()
+    assemble()
+    observe()
+    seal()
+    running.clear()
+    if (access.get(root) === entry) access.delete(root)
+  }
+}
+
+// Called inside tools.include: querying the registry here would recurse.
+export function persistentAllowed(ctx: Context, scope?: object) {
+  try { return scope !== undefined && access.get(ctx[Context.root])?.allowed(scope) === true }
+  catch { return false }
+}
+
+const unavailable = () => new Error('Persistent loading unavailable. Check current tool permissions and session.')
+// A serialized request alone cannot carry this one-dispatch authorization.
+interface RequestProof { args: unknown; current(): boolean; entered: boolean; message?: string }
+const requests = new WeakMap<ToolRunContext, RequestProof>()
+export function loaderRequest(exec: ToolRunContext, args: unknown) {
+  const issued = requests.get(exec)
+  if (!issued) return false
+  if (exec.signal.aborted || exec.arguments !== args || !isDeepStrictEqual(issued.args, args) || !issued.current()) throw unavailable()
+  issued.entered = true
+  return true
+}
+
+export async function persist(ctx: Context, exec: ToolRunContext, skill: string, required: unknown): Promise<unknown> {
+  const root = ctx[Context.root], entry = access.get(root)
+  const { agent, toolStep, definition, rootCallId, callId, signal } = exec
+  signal.throwIfAborted()
+  if (!entry || !agent || !toolStep || toolStep.agent !== agent || !definition || exec.name !== 'skill'
+    || !rootCallId || !callId || !exec.token || exec.host) throw unavailable()
+  const session = agent.session
+  const position = entry.calls.get(session)?.get(rootCallId)
+  if (!position || (exec.parent ? position.name !== 'run_code' : position.name !== 'skill' || callId !== rootCallId))
+    throw unavailable()
+  const current = () => !signal.aborted && session === agent.session && access.get(root) === entry
+    && entry.calls.get(session)?.get(rootCallId) === position && loaders.get(definition) === root
+    && persistentAllowed(ctx, agent) && (exec.parent ? entry.admits(exec)
+      : toolStep.declares(definition) && toolStep.declares(entry.tool)
+        && ctx.tools.get('skill', agent) === definition && ctx.tools.get(name, agent) === entry.tool)
+  if (!current()) throw unavailable()
+  const operationId = 'load-' + createHash('sha256')
+    .update(JSON.stringify([position.turn, position.step, rootCallId, callId])).digest('base64url')
+  const args = { request: { action: 'select', operationId, skill, reason: 'Persistent Skill load',
+    ...(required !== undefined && { required }) } }
+  const proof: RequestProof = { args: freeze(structuredClone(args)), current, entered: false }
+  const pipeline = new ToolExecutionPipeline(ctx, { get: (key, scope, step) =>
+    key === name && scope === agent && step === toolStep && current() ? entry.tool : undefined })
+  const prepared = await pipeline.prepare({ agent, toolStep, name, rootCallId, callId: ToolCallId(operationId),
+    ...(exec.parent && { schema: freeze(projectToolSchema(entry.tool, true)) }),
+    arguments: args, signal, parent: { token: exec.token, host: exec.host } })
+  const inner = prepared.exec
+  let outcome
+  if (prepared.kind === 'dispatch') {
+    requests.set(inner, proof)
+    try { outcome = await pipeline.dispatch(inner) }
+    finally { requests.delete(inner) }
+  } else outcome = prepared
+  const result = await pipeline.complete(inner, outcome)
+  signal.throwIfAborted()
+  if (!proof.entered) throw unavailable()
+  if (result.isError) {
+    const message = proof.message === result.error.message ? proof.message
+      : 'Outcome unknown. Check the original operation before submitting again.'
+    throw new Error(`${message} Operation: ${operationId}.`)
+  }
+  for (const context of result.additionalContexts ?? []) exec.deferContext(context)
+  if (result.concludesTurn) exec.concludeTurn()
+  return result.value
+}

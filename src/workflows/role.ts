@@ -47,7 +47,8 @@ export interface RolePorts {
   readonly store: () => Promise<RoleStore>
   readonly lifetime: AbortSignal
   workspace(scope: object): string | undefined
-  authorize(agent: Agent, signal: AbortSignal): Promise<{ workspace: string; current(): boolean; events(): boolean } | undefined>
+  persistent(scope: object): boolean
+  authorize(agent: Agent, signal: AbortSignal): Promise<{ workspace: string; current(): boolean; persistent: boolean; events(): boolean } | undefined>
   track<T>(work: () => Promise<T>): Promise<T>
 }
 
@@ -251,7 +252,7 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
     getAll: scope => visible(scope) ? [tool] : [] }))
   const needsReplay = (session: Session) => session.surface.nodes.length > 0
     && (uses.needsReplay(session) || reconciled.get(session)?.generation !== session.surface.contentGeneration)
-  return { reconcile, needsReplay, async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]) {
+  return { reconcile, needsReplay, delivery: uses.delivery, async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]) {
     prepared.delete(agent)
     await uses.prepare(agent, signal, pending)
     try {

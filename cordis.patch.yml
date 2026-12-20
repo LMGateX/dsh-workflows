@@ -1,6 +1,8 @@
 # Independent immutable Skills provider; stable remains the default.
 # This is the only patch: no stock subagent row is disabled or replaced.
 - insert:
+    - id: workflows-loader
+      name: "@lmgatex/dsh-workflows/bridge"
     - id: dsh-workflows
       name: "@lmgatex/dsh-workflows"
       config:

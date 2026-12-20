@@ -1,6 +1,6 @@
 {
   "name": "@lmgatex/dsh-workflows",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "private": true,
   "publishConfig": {
     "executableFiles": [
@@ -42,7 +42,15 @@
     },
     "./locale/en.json": "./locale/en.json",
     "./locale/zh.json": "./locale/zh.json",
-    "./icon": "./assets/icon.svg"
+    "./icon": "./assets/icon.svg",
+    "./bridge": {
+      "types": "./lib/types/bridge.d.ts",
+      "default": "./lib/bridge.js"
+    },
+    "./skill": {
+      "types": "./lib/types/skill.d.ts",
+      "default": "./lib/skill.js"
+    }
   },
   "files": [
     "lib/index.js",
@@ -123,6 +131,18 @@
     "lib/types/controls/owner-decision-policy.d.ts",
     "lib/types/controls/runtime-state.d.ts",
     "lib/types/controls/native-executions.d.ts",
+    "lib/bridge.js",
+    "lib/types/bridge.d.ts",
+    "lib/skill.js",
+    "lib/types/skill.d.ts",
+    "lib/loader.js",
+    "lib/types/loader.d.ts",
+    "lib/loader-catalog.js",
+    "lib/types/loader-catalog.d.ts",
+    "lib/loader-state.js",
+    "lib/types/loader-state.d.ts",
+    "lib/loader-access.js",
+    "lib/types/loader-access.d.ts",
     "lib/workflows/",
     "lib/types/workflows/",
     "cordis.patch.yml",
@@ -541,7 +561,9 @@
     "@deepseek-ai/dsh-util-values": "0.3.0-rc.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "zod": "^4.6.5"
+    "zod": "^4.6.5",
+    "@deepseek-ai/dsh-app-boot": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-scope": "0.3.0-rc.4"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.1",
@@ -587,7 +609,9 @@
     "happy-dom": "20.14.5",
     "react-dom": "19.3.1",
     "@deepseek-ai/cordis-plugin-loader": "1.2.1",
-    "@deepseek-ai/dsh-client-ui-session-status": "0.3.0-rc.4"
+    "@deepseek-ai/dsh-client-ui-session-status": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-app-boot": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-scope": "0.3.0-rc.4"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-session": {
@@ -645,6 +669,12 @@
       "optional": true
     },
     "zod": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-app-boot": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-scope": {
       "optional": true
     }
   },

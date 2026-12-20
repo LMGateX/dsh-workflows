@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import { sdk } from './consumption-policy.mjs'
+import { body, calls, persist, section, skill, sources, text, use } from './consumption-agent.mjs'
+
+const legacy = use({ action: 'select', skill: 'local-note', reason: 'Take notes', operationId: 'load', expectedRevision: 0 })
+const list = use({ action: 'list' })
+
+async function empty(call) {
+  const step = await call(list)
+  assert.equal(section(step.after), '')
+  const state = JSON.parse(step.output)
+  assert.equal(state.revision, 0)
+  assert.deepEqual(state.uses, [])
+}
+
+export async function direct(ctx, run) {
+  const register = (name, modelInvocable = true, userInvocable = true) => ctx.skills.register({
+    name, source: 'runtime', description: 'Read ' + name, content: body(name), invocation: { modelInvocable, userInvocable },
+  })
+  register('private-note', false)
+  register('model-note', true, false)
+  register('official-plugins')
+  const command = '/private-note /editor /private-note /model-note /official-plugins'
+  for (const preset of ['standard', 'cordis']) {
+    await run(preset, undefined, async (turn, agent) => {
+      const call = calls(turn, agent)
+      const external = (await turn(undefined, command, 'external')).before
+      assert.deepEqual(sources(external, 'skill-invocation'), [])
+      assert.ok(sources(external, 'external').some(m => text(m) === command))
+      const { before } = await turn(undefined, command)
+      const entries = sources(before, 'skill-catalog').at(-1).source.entries.map(row => row.name)
+      assert.equal(entries.includes('private-note'), false)
+      assert.equal(entries.includes('model-note'), true)
+      assert.equal(entries.includes('official-plugins'), preset === 'standard')
+      const invocations = sources(before, 'skill-invocation')
+      const names = ['private-note', 'editor']
+      if (preset === 'standard') names.push('official-plugins')
+      assert.deepEqual(invocations.map(m => m.source.name), names)
+      for (const m of invocations) assert.ok(text(m).includes(body(m.source.name)))
+      for (const name of ['private-note', ...(preset === 'cordis' ? ['official-plugins'] : [])]) {
+        for (const attempt of [skill(name), persist(name)]) {
+          const failed = await call(attempt, undefined, true)
+          assert.doesNotMatch(failed.output, /BEGIN-/)
+        }
+      }
+      await empty(call)
+      const role = await call({ name: 'workflows_role', args: { request: { action: 'current' } } })
+      assert.equal(JSON.parse(role.output).status, 'none')
+    })
+  }
+}
+
+export async function restricted(ctx, run) {
+  for (const preset of ['standard', 'ptc']) {
+    await run(preset, undefined, async (turn, agent) => {
+      const call = calls(turn, agent)
+      const blocked = []
+      const remove = ctx.tools.guard(exec => {
+        if (exec.name !== 'workflows_skill_use') return
+        blocked.push(exec.arguments.request.skill)
+        return 'Persistence denied here'
+      })
+      try {
+        assert.ok((await call(skill('local-note'))).output.includes(body('local-note')))
+        for (const action of [persist('local-note'), legacy]) {
+          const refused = await call(action, undefined, true)
+          assert.deepEqual(blocked.splice(0), ['local-note'])
+          if (action === legacy) assert.match(refused.output, /Persistence denied here/)
+          else assert.doesNotMatch(refused.output, /Persistence denied here/)
+          assert.doesNotMatch(refused.output, /BEGIN-/)
+        }
+      } finally { remove() }
+      await empty(call)
+      // Remove the binding itself. A guard denial does not exercise SDK filtering.
+      const unmask = agent.ctx.tools.restrict({ deny: ['workflows_skill_use'] })
+      try {
+        const refused = await call(persist('local-note'), undefined, true)
+        assert.doesNotMatch(refused.output, /BEGIN-/)
+        if (preset === 'ptc') {
+          assert.doesNotMatch(sdk(refused.before), /  workflows_skill_use: /)
+        } else {
+          const changes = sources(refused.before, 'tool-registry').flatMap(m => m.content)
+          assert.equal(changes.findLast(change => change.toolName === 'workflows_skill_use')?.type, 'tool-removal')
+          assert.equal(ctx.tools.get('workflows_skill_use', agent), undefined)
+        }
+      } finally { unmask() }
+      await empty(call)
+      const opened = await call(persist('local-note'))
+      assert.ok(section(opened.after).includes(body('local-note')))
+      await run(preset, undefined, async (next, child) => {
+        const own = calls(next, child)
+        const failed = await own(persist('local-note'), undefined, true)
+        assert.equal(section(failed.after), '')
+        assert.ok((await own(skill('local-note'))).output.includes(body('local-note')))
+      }, { parentSession: agent.id, deny: ['workflows_skill_use'] })
+      assert.equal(JSON.parse((await call(list)).output).revision, 1)
+    })
+  }
+}
+
+export async function shadow(run) {
+  await run('standard', undefined, async (turn, agent) => {
+    const call = calls(turn, agent)
+    const first = await call(persist('local-note'))
+    assert.ok(section(first.after).includes(body('local-note')))
+    const hide = agent.ctx.get('skills').register({ name: 'local-note', source: 'runtime', provider: 'filesystem',
+      description: 'Virtual note', content: body('virtual'), invocation: { modelInvocable: true, userInvocable: true },
+      resourceBase: { kind: 'directory', path: process.cwd() }, path: process.cwd() + '/SKILL.md' })
+    try {
+      const read = await call(skill('local-note'))
+      assert.ok(read.output.includes(body('virtual')))
+      assert.doesNotMatch(section(read.after), /BEGIN-/)
+      for (const action of [persist('local-note'), use({ ...legacy.args.request, expectedRevision: 2 })]) {
+        assert.doesNotMatch((await call(action, undefined, true)).output, /BEGIN-/)
+      }
+    } finally { hide() }
+    const restored = await call(list)
+    assert.deepEqual(JSON.parse(restored.output).uses, [])
+    assert.equal(JSON.parse(restored.output).revision, 2)
+    assert.doesNotMatch(section(restored.after), /BEGIN-/)
+  })
+}

@@ -433,6 +433,8 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     });
     private run;
     workflows(request: WorkflowRequest): Promise<WorkflowView>;
+    readLoader(): Promise<import("./loader-state.js").LoaderState>;
+    saveLoader(next: boolean): Promise<import("./loader-state.js").LoaderState>;
     readPolicy(): Promise<PolicySnapshot>;
     readSupervisionConfig(): Promise<SupervisionConfigSnapshot>;
     saveSupervisionConfig(intent: unknown, expectedRevision: unknown): Promise<SupervisionConfigSnapshot>;

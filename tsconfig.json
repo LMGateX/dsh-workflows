@@ -20,6 +20,7 @@
       "node"
     ],
     "paths": {
+      "@deepseek-ai/dsh-tools/pipeline": ["./node_modules/@deepseek-ai/dsh-tools/lib/types/pipeline.d.ts"],
       "@deepseek-ai/*": [
         "./node_modules/@deepseek-ai/*/lib/types/index.d.ts"
       ],
