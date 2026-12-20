@@ -56,28 +56,36 @@ export function renderMembership(pin: Pin, registry: readonly SkillSummary[], vi
 
 // The SDK owns filtering (including per-preset exclusions). Its catalog source
 // records exactly the names rendered; do not infer availability from disk.
+type Visibility = { visible: Set<string> | undefined; previous: string | undefined }
+// Cache only committed catalog and membership evidence. A pending proposal
+// can mask them for one lookup but cannot become the next step’s authority.
+const committed = new WeakMap<Agent['session'], Visibility & { length: number; generation: number }>()
 export function visibleState(agent: Agent, pending: readonly UserMessage[]) {
-  let visible: Set<string> | undefined, previous: string | undefined
-  function observe(source: unknown, content: UserMessage['content']) {
-    const meta = source as { kind?: string; entries?: unknown; incomplete?: boolean }
-    if (!visible && meta?.kind === 'skill-catalog') {
-      visible = new Set()
-      if (!meta.incomplete && Array.isArray(meta.entries)) {
-        for (const entry of meta.entries) if (typeof entry?.name === 'string') visible.add(entry.name)
-      }
-    }
-    if (previous === undefined && meta?.kind === 'workflows-identity') {
-      previous = content[0]?.type === 'text' ? content[0].text : ''
-    }
-  }
-  for (let i = pending.length - 1; i >= 0; i--) observe(pending[i]!.source, pending[i]!.content)
   const { session } = agent
-  const nodes = session.surface.nodes
-  for (let i = nodes.length - 1; i >= 0 && (!visible || previous === undefined); i--) {
-    const event = session.eventAt(nodes[i]!)
-    if (event?.type === 'user/message') observe(event.data.source, event.data.content)
+  const { nodes, contentGeneration: generation } = session.surface
+  const cached = committed.get(session)
+  const prior = cached && cached.generation === generation && cached.length <= nodes.length ? cached : undefined
+  const view: Visibility = { visible: prior?.visible, previous: prior?.previous }
+  function observe(message: UserMessage) {
+    const meta = message.source as { kind?: string; entries?: unknown; incomplete?: boolean }
+    if (meta?.kind === 'skill-catalog') {
+      view.visible = new Set()
+      if (!meta.incomplete && Array.isArray(meta.entries)) {
+        for (const entry of meta.entries) if (typeof entry?.name === 'string') view.visible.add(entry.name)
+      }
+    } else if (meta?.kind === 'workflows-identity') {
+      view.previous = message.content[0]?.type === 'text' ? message.content[0].text : ''
+    }
   }
-  return { visible, previous }
+  for (let i = prior?.length ?? 0; i < nodes.length; i++) {
+    const event = session.eventAt(nodes[i]!)
+    if (event?.type === 'user/message') observe(event.data)
+  }
+  if (Number.isSafeInteger(generation) && prior?.length !== nodes.length) {
+    committed.set(session, { ...view, length: nodes.length, generation })
+  }
+  for (const message of pending) observe(message)
+  return { visible: view.visible && new Set(view.visible), previous: view.previous }
 }
 
 async function membership(ctx: Context, manager: WorkflowManager, host: WorkflowHost, agent: Agent, signal: AbortSignal, visible: Set<string>) {

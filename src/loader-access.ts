@@ -24,9 +24,10 @@ const projecting = new AsyncLocalStorage<Program>()
 // bindings projects all pinned schemas synchronously, after resolving cwd
 // and before any nested call. Require both exact plugin definitions in the
 // same batch. A same-name copy or isolated schema read is not a grant.
-export function loaderBinding(tool: ToolDefinition): ToolDefinition {
+export function loaderBinding(tool: ToolDefinition, projected?: () => void): ToolDefinition {
   return { ...tool,
     get parameters() {
+      projected?.()
       const program = projecting.getStore()
       if (program?.open) {
         if (!program.batch) {
@@ -53,7 +54,7 @@ const loaders = new WeakMap<ToolDefinition, Context>()
 const name = 'workflows_skill_use'
 interface Position { turn: number; step: number; name: string }
 const access = new WeakMap<Context, {
-  tool: ToolDefinition; allowed(scope: object): boolean
+  tool: ToolDefinition; allowed(scope: object): boolean; refresh(scope: object): void
   calls: WeakMap<Session, Map<string, Position>>
   admits(exec: ToolRunContext): boolean
 }>()
@@ -84,7 +85,20 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
   const pinned = new WeakMap<ToolStep, number>()
   const declarations = new WeakMap<object, { step: ToolStep; issued: number }>()
   const running = new Map<symbol, Program>()
-  const change = ctx.on('tools/change', () => { epoch++ })
+  // A tools.include resolver cannot re-enter ctx.tools. Record native
+  // restrictions outside the registry read; dispatch still checks both winners.
+  const nativeBlocked = new WeakSet<object>()
+  function refresh(scope: object) {
+    try {
+      if (!allowed(scope)) { nativeBlocked.delete(scope); return }
+      if (!ctx.tools.get('run_code', scope) && ctx.tools.get(name, scope) !== tool) nativeBlocked.add(scope)
+      else nativeBlocked.delete(scope)
+    } catch { nativeBlocked.add(scope) }
+  }
+  const change = ctx.on('tools/change', () => {
+    epoch++
+    for (const agent of ctx.get('agents')?.list() ?? []) refresh(agent)
+  })
   const assemble = ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
     const issued = (toolStep && pinned.get(toolStep)) ?? epoch
     if (toolStep) pinned.set(toolStep, issued)
@@ -124,7 +138,7 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
     if (parent) parent.open = false
     return next()
   }, { prepend: true })
-  const entry = { tool, allowed, calls, admits(exec: ToolRunContext) {
+  const entry = { tool, calls, refresh, allowed: (scope: object) => allowed(scope) && !nativeBlocked.has(scope), admits(exec: ToolRunContext) {
     const { agent, toolStep, parent } = exec
     if (!agent || !toolStep || !parent || !exec.schema) return false
     const program = running.get(parent.token)
@@ -142,6 +156,10 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
     running.clear()
     if (access.get(root) === entry) access.delete(root)
   }
+}
+
+export function refreshLoaderAccess(ctx: Context, scope: object) {
+  access.get(ctx[Context.root])?.refresh(scope)
 }
 
 // Called inside tools.include: querying the registry here would recurse.

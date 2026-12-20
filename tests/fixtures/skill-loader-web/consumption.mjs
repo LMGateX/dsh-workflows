@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { ready, saveNext } from './switch.mjs'
+import { installArchive, operatorGateway, ready, saveNext } from './switch.mjs'
 import { capacity, lifecycle } from './consumption-uses.mjs'
 import { capabilities, policy } from './consumption-policy.mjs'
 import { direct, restricted, shadow } from './consumption-access.mjs'
@@ -95,16 +95,11 @@ async function adoption(run, ids) {
 }
 
 export async function exercise(ctx, { install, ids, retained, phase }, load) {
-  if (install) {
-    const result = await ctx.pluginManager.installBundle(install)
-    assert.equal(result.application, 'applied', JSON.stringify(result))
-    assert.equal(result.bundle, '@lmgatex/dsh-workflows')
-  }
+  if (install) await installArchive(ctx, install)
   // Only an operator request before the first Agent needs the provider ready.
   // Cold Agents must get correct declarations on step one, without a warmup.
   if (install) await ready(ctx)
-  const rpc = (method, args) => ctx.typertGateway.invoke({ namespace: 'workflowsControls', method, args,
-    peer: ctx.connection.browserPeer, signal: new AbortController().signal })
+  const rpc = operatorGateway(ctx)
   const run = await driver(ctx, load)
   if (install) {
     await configure(ctx, rpc)

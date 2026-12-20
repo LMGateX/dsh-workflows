@@ -15,11 +15,11 @@ export function sdk(request) {
   return current
 }
 
-export function capabilities(request, preset, enabled) {
+export function capabilities(request, preset, enabled, management = true) {
   if (preset === 'ptc') {
     const prompt = sdk(request)
     assert.match(prompt, /  skill: [{]/)
-    assert.match(prompt, /  workflows_skill_use: [{]/)
+    assert.equal(/  workflows_skill_use: [{]/.test(prompt), management)
     assert.equal(prompt.includes('Load a Skill by its exact catalog name.'), enabled)
     assert.equal(prompt.includes('Load the full instructions for a skill.'), !enabled)
     const parameters = prompt.match(/  skill: [{]([\s\S]*?)\n  [}]/)?.[1]

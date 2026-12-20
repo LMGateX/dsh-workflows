@@ -123,6 +123,23 @@ export function declaredBindings(text: string): ReadonlySet<string> | undefined 
   return maps && new Set(maps.args.map(member => member.key))
 }
 
+// rc.4 fixes PTC bindings before the presentation waterfall. Project only a
+// proven pair rendered from our two actual definitions, never a namesake,
+// prose mention, partial map or unsupported SDK. This cannot authorize calls.
+export function ordinarySkillSdk(text: string, enhanced: string, reader: string): string {
+  const live = sdkMaps(text), from = sdkMaps(enhanced), to = sdkMaps(reader)
+  if (!live || !from || !to || live.args.some(m => m.key === 'workflows_skill_use')) return text
+  const index = live.args.findIndex(m => m.key === 'skill')
+  if (index < 0 || [from, to].some(map => map.args.length !== 1 || map.args[0]?.key !== 'skill')) return text
+  function narrow(body: string, member: Member, expected: string, replacement: string) {
+    if (body.slice(member.start, member.end) !== expected.slice(0, -1)) return
+    return body.slice(0, member.start) + replacement.slice(0, -1) + body.slice(member.end)
+  }
+  const args = narrow(live.argsBody, live.args[index]!, from.argsBody, to.argsBody)
+  const output = narrow(live.outputBody, live.output[index]!, from.outputBody, to.outputBody)
+  return args && output ? text.slice(0, live.argsStart) + args + separator + output + suffix : text
+}
+
 function canonicalProjection(text: string, scope: ReplayScope): string | undefined {
   const maps = sdkMaps(text)
   if (!maps) return undefined

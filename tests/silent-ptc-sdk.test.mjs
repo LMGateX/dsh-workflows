@@ -63,6 +63,20 @@ test('exact 0.3.0-rc.4 renderer: paired projection is identical to rendering wit
     tool('read_image'),
     tool('工具'),
   ]
+  const { ordinarySkillSdk } = await import('../src/silent-ptc-sdk.ts')
+  const enhanced = tool('skill', { type: 'object', properties: { name: { type: 'string' }, mode: { type: 'string' } }, required: ['name'] }, {}, 'Our loader')
+  const reader = tool('skill', { type: 'object', properties: { name: { type: 'string' } } }, { type: 'string' }, 'Our reader')
+  const narrow = text => ordinarySkillSdk(text, renderToolsSdk([enhanced]), renderToolsSdk([reader]))
+  for (const format of ['repl', 'function-body']) {
+    const current = renderToolsSdk([...other, enhanced], format)
+    assert.equal(narrow(current), renderToolsSdk([...other, reader], format))
+    for (const untouched of [renderToolsSdk([...other, tool('workflows_skill_use'), enhanced], format),
+      current.replace('Our loader', 'Their loader'), current.replace('\ninterface ToolOutputMap {', '\ninterface Other {'),
+      renderToolsSdk([...other, { ...enhanced, output: { type: 'string' } }], format)]) {
+      assert.equal(narrow(untouched), untouched)
+    }
+  }
+
   const collaboration = owned.map(name => tool(name)).reverse()
   for (const format of ['function-body', 'repl', 'script', 'scoped-repl']) {
     for (const remaining of [other, other.filter(({ name }) => name !== 'bash'), []]) {

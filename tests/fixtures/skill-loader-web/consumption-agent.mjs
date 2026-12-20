@@ -47,6 +47,12 @@ export async function driver(ctx, load) {
   ctx.llm.registerAdapter([provider], new class extends LlmAdapter {
     async resolveModel(provider, id) { return { provider, id, name: id, toolUpdate: 'in-history', context: { contextWindow: windows[id] } } }
     async *stream(request) {
+      if (request.purpose === 'compaction') {
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Summary of earlier turns.' } }
+        yield { type: 'usage', usage: { inputTokens: 50000, outputTokens: 10 } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
       requests.push(request)
       if (pending) {
         const { name, args } = pending

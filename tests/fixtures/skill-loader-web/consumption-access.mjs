@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { sdk } from './consumption-policy.mjs'
+import { capabilities, sdk } from './consumption-policy.mjs'
 import { body, calls, persist, section, skill, sources, text, use } from './consumption-agent.mjs'
 
 const legacy = use({ action: 'select', skill: 'local-note', reason: 'Take notes', operationId: 'load', expectedRevision: 0 })
@@ -51,9 +51,11 @@ export async function direct(ctx, run) {
 }
 
 export async function restricted(ctx, run) {
+  let sameShape
   for (const preset of ['standard', 'ptc']) {
     await run(preset, undefined, async (turn, agent) => {
       const call = calls(turn, agent)
+      if (preset === 'standard') sameShape = { ...ctx.tools.get('skill', agent) }
       const blocked = []
       const remove = ctx.tools.guard(exec => {
         if (exec.name !== 'workflows_skill_use') return
@@ -76,11 +78,18 @@ export async function restricted(ctx, run) {
       try {
         const refused = await call(persist('local-note'), undefined, true)
         assert.doesNotMatch(refused.output, /BEGIN-/)
+        const ordinary = await call(skill('editor'))
+        assert.ok(ordinary.output.includes(body('editor')))
+        capabilities(refused.before, preset, false, false)
+        assert.doesNotMatch(text(sources(ordinary.before, 'skill-catalog').at(-1)), /MUST load|mode=persistent/)
         if (preset === 'ptc') {
           assert.doesNotMatch(sdk(refused.before), /  workflows_skill_use: /)
         } else {
           const changes = sources(refused.before, 'tool-registry').flatMap(m => m.content)
-          assert.equal(changes.findLast(change => change.toolName === 'workflows_skill_use')?.type, 'tool-removal')
+          // Changing skill's own schema can reset the entire native registry.
+          const latest = changes.findLast(change => change.toolName === 'workflows_skill_use')
+          if (latest) assert.equal(latest.type, 'tool-removal')
+          else assert.ok(!refused.before.tools.some(tool => tool.name === 'workflows_skill_use'))
           assert.equal(ctx.tools.get('workflows_skill_use', agent), undefined)
         }
       } finally { unmask() }
@@ -92,8 +101,18 @@ export async function restricted(ctx, run) {
         const failed = await own(persist('local-note'), undefined, true)
         assert.equal(section(failed.after), '')
         assert.ok((await own(skill('local-note'))).output.includes(body('local-note')))
+        assert.ok((await own(skill('editor'))).output.includes(body('editor')))
+        capabilities(failed.before, preset, false, false)
       }, { parentSession: agent.id, deny: ['workflows_skill_use'] })
       assert.equal(JSON.parse((await call(list)).output).revision, 1)
+      if (preset === 'ptc') {
+        // Even a byte-identical nearer declaration is not ours to rewrite.
+        assert.equal(sameShape.name, 'skill')
+        const restore = agent.ctx.tools.register(sameShape)
+        const allow = agent.ctx.tools.restrict({ deny: ['workflows_skill_use'] })
+        try { capabilities((await turn()).before, preset, true, false) }
+        finally { allow(); restore() }
+      }
     })
   }
 }

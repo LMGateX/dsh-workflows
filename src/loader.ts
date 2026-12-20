@@ -3,10 +3,12 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
-import { defineTool, ToolArgsError, validateJsonSchemaValue, valueSchemaSpecToJsonSchema,
-  type InferValue, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { defineTool, projectToolSchema, ToolArgsError, validateJsonSchemaValue, valueSchemaSpecToJsonSchema,
+  type InferValue, type ToolDefinition, type ToolRunContext, type ToolStep } from '@deepseek-ai/dsh-tools'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
+import { declaredBindings, ordinarySkillSdk } from './silent-ptc-sdk.js'
+import { isWorkflowLoader } from './loader-state.js'
 import { loaderBinding, persist, persistentAllowed, registerLoader } from './loader-access.js'
 import { requiredMethods } from './workflows/use-storage.js'
 import { invokedSkillNames, requiresPersistent, withCatalog } from './loader-catalog.js'
@@ -130,7 +132,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   // Registry.get can finish after a different provider has won the name.
   let generation = 0
   ctx.on('skills/change', () => { generation++ })
-  const ordinary = async (args: { name: string }, exec: ToolRunContext) => {
+  const ordinary = async (args: { name: string }, exec: ToolRunContext, enforce = false) => {
     if (!isSkillName(args.name)) throw new ToolArgsError([`invalid skill name "${args.name}"`])
     const lookup = exec.agent === undefined ? { signal: exec.signal } : await lookupFor(exec.agent, exec.signal)
     const summary = (await ctx.skills.list(lookup)).find(skill => skill.name === args.name && usable(lookup, skill))
@@ -140,7 +142,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (!isModelInvocable(summary)) {
       throw new SkillError(`skill "${args.name}" is not available for model invocation`, 'SKILL_NOT_MODEL_INVOCABLE')
     }
-    if (requiresPersistent(summary.description) && persistentAllowed(ctx, exec.agent)) {
+    if (requiresPersistent(summary.description) && enforce) {
       throw new ToolArgsError(['Requires mode="persistent"'])
     }
     const observed = generation
@@ -177,6 +179,12 @@ export function apply(ctx: Context, config: Config = {}): void {
       return { card: 'generic', title: `Load skill ${args.name}`, kind: 'read', rawInput: args.name }
     },
   })
+  // In rc.4 the PTC root pins bindings before it renders its SDK. The normal
+  // registry cannot inspect those children. Observe our own exact definition
+  // in that synchronous projection; a same-shaped shadow must be left alone.
+  let viewer: object | undefined
+  const projected = new WeakSet<object>()
+  const restricted = new WeakMap<Agent, ToolStep>()
   const enhanced = loaderBinding(defineTool({
     name: 'skill', host: 'independent',
     description: 'Load a Skill by its exact catalog name. [mode=persistent] requires mode="persistent". Otherwise choose mode="normal" for one read or mode="persistent" for continued use. A persistent receipt is not the body. Confirm the complete method in the next Workflows section.',
@@ -195,9 +203,13 @@ export function apply(ctx: Context, config: Config = {}): void {
         throw new ToolArgsError(['expected an exact Skill name, optional mode and optional required set'])
       }
       if (!persistentAllowed(ctx, exec.agent)) throw new Error('Skill permissions changed. Check the current catalog.')
+      if (exec.agent && exec.toolStep && restricted.get(exec.agent) === exec.toolStep) {
+        if (args.mode !== undefined || args.required !== undefined) throw new ToolArgsError(['expected only name'])
+        return ordinary(args, exec)
+      }
       if (args.mode !== 'persistent') {
         if (args.required !== undefined) throw new ToolArgsError(['required is only for persistent loads'])
-        return ordinary(args, exec)
+        return ordinary(args, exec, true)
       }
       if (excludedSkills.has(args.name)) throw new SkillError(`skill "${args.name}" is unknown or no longer available`, 'SKILL_NOT_FOUND')
       if (args.required !== undefined) {
@@ -217,12 +229,36 @@ export function apply(ctx: Context, config: Config = {}): void {
         ? { card: 'generic', title: `Keep skill ${args.name}`, kind: 'edit', rawInput: args.name }
         : { card: 'generic', title: `Load skill ${args.name}`, kind: 'read', rawInput: args.name }
     },
-  }))
+  }), () => { if (viewer) projected.add(viewer) })
   // ToolStep admission compares definition identity. Keep each definition stable
   // across lookups and let a policy transition invalidate the old declaration.
   ctx.effect(() => registerLoader(ctx, enhanced))
   const select = (scope?: object) => persistentAllowed(ctx, scope) ? enhanced : reader
-  ctx.tools.include({ get: (name, scope) => name === 'skill' ? select(scope) : undefined, getAll: scope => [select(scope)] })
+  ctx.tools.include({ get: (name, scope) => name === 'skill' ? select(scope) : undefined, getAll(scope) {
+    if (scope) {
+      viewer = scope
+      projected.delete(scope)
+      queueMicrotask(() => { if (viewer === scope) viewer = undefined })
+    }
+    return [select(scope)]
+  } })
+
+  ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
+    const ours = agent && projected.has(agent)
+    const prompt = await next()
+    if (!agent || toolStep?.agent !== agent || !toolStep.declarations.some(t => t.name === 'run_code')) return prompt
+    if (!ours || !isWorkflowLoader(agent.ctx)) return prompt
+    restricted.delete(agent)
+    const sdk = prompt.sections.find(s => s.name === 'tools:sdk' && !s.retire)
+    const names = sdk && declaredBindings(sdk.text)
+    if (!sdk || !names?.has('skill') || names.has('workflows_skill_use')) return prompt
+    const { renderToolsSdk } = await import('@deepseek-ai/dsh-tool-registry-ptc')
+    const render = (tool: ToolDefinition) => renderToolsSdk([{ ...projectToolSchema(tool, false), output: tool.output.schema }])
+    const text = ordinarySkillSdk(sdk.text, render(enhanced), render(reader))
+    if (text === sdk.text) return prompt
+    restricted.set(agent, toolStep)
+    return { ...prompt, sections: prompt.sections.map(s => s === sdk ? { ...s, text } : s) }
+  }, { prepend: true })
 
   // Register the direct invocation outside the catalog listener so the body is last.
   ctx.on('agent/pre-step', async (
@@ -265,7 +301,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     const snapshot = await ctx.skills.snapshot(lookup)
     signal.throwIfAborted()
     const skills = snapshot.skills.filter(skill => isModelInvocable(skill) && !excludedSkills.has(skill.name) && usable(lookup, skill))
-    return withCatalog(agent, decision, skills, !snapshot.complete, catalogDescriptionMaxLength, persistentAllowed(ctx, agent))
+    return withCatalog(agent, decision, skills, !snapshot.complete, catalogDescriptionMaxLength, persistentAllowed(ctx, agent) && !restricted.has(agent))
   })
 }
 

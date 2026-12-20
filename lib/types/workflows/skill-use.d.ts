@@ -26,6 +26,7 @@ export declare function mountSkillUses(ctx: Context, ports: RolePorts, disposers
         unverified: string[];
         provided: Use[];
     } | undefined;
+    beforeRouteChange(session: Session, turn: number, step: number): void;
     needsReplay: (session: Session) => boolean;
     prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[]): Promise<void>;
     reconcile(agent: Agent, signal: AbortSignal, turn: number, step: number): void;

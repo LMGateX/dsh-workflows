@@ -269,6 +269,48 @@ test('temporary dependencies last only through their declaring use, even when a 
   assert.match(section(after), /review body/)
 })
 
+test('a lost compact loader receipt can be queried and replayed after reopening without changing the reference', installed, async t => {
+  const source = await skills(t)
+  const start = await loop(t, source, { managed: true })
+  const args = { name: 'plan', mode: 'persistent', required: ['plan', 'review'] }
+  const lose = start.ctx.on('tools/post-execute', async (exec, result, next) => {
+    if (exec.name === useTool && !result.isError) throw new Error('lost acknowledgement fixture')
+    return next()
+  })
+  const after = await start.follow('Keep the method.', [['skill', args]])
+  lose()
+  const events = start.session.ownEvents()
+  const call = events.findLast(e => e.type === 'tool/call' && e.data.name === 'skill').data
+  const message = events.findLast(e => e.type === 'tool/result').data.message
+  assert.equal(message.isError, true)
+  const failure = message.content[0].text
+  assert.match(failure, /Outcome unknown/)
+  assert.doesNotMatch(failure, /lost acknowledgement fixture|plan body/)
+  const operationId = failure.match(/Operation: (load-[a-zA-Z0-9_-]{43})/)[1]
+  assert.match(section(after), /plan body/)
+  await start.close()
+  const cold = await loop(t, source, { managed: true, resume: true })
+  await cold.follow('Verify.', [useCall({ action: 'operation', operationId })])
+  const receipt = lastReceipt(cold)
+  assert.equal(receipt.status, 'selected')
+  assert.equal(receipt.revision, 1)
+  assert.deepEqual(receipt.use.required, ['plan', 'review'])
+  // Replay the original model call identity via the official native pipeline.
+  const { agent, ctx } = cold
+  const repeat = async input => (await ctx.tools.execute({ agent, signal: signal(), toolStep: sdk.ToolStep.capture(ctx.tools, agent),
+    log: { turn: call.turn, step: call.step },
+    calls: [{ type: 'tool-call', name: 'skill', id: call.callId, arguments: JSON.stringify(input) }],
+  })).results[0].result
+  const same = await repeat(args)
+  assert.equal(same.value?.operationId, operationId, same.error?.message)
+  assert.equal(same.value.use.useId, receipt.use.useId)
+  const conflict = await repeat({ ...args, name: 'review' })
+  assert.match(conflict.error.message, /Operation ID already used/)
+  await cold.follow('Check references.', [useCall({ action: 'list' })])
+  assert.equal(lastReceipt(cold).revision, 1)
+  assert.deepEqual(lastReceipt(cold).uses.map(u => u.useId), [receipt.use.useId])
+})
+
 const previousRoot = process.env.DSH_WORKFLOWS_PREVIOUS_ROOT
 test('the 0.15 loader can displace an active body and register an invisible one; current admission preserves the row', {
   skip: installed.skip || (!previousRoot && 'set DSH_WORKFLOWS_PREVIOUS_ROOT to the exact 0.15.0 package'),
@@ -907,7 +949,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
     return remove
   }
   const refuseUse = () => ctx.tools.guard(exec => exec.name === useTool ? 'Refused temporary use' : undefined)
-  return { session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission, shadow, shadowFile, refuseUse,
+  return { ctx, agent: parent.agent, session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission, shadow, shadowFile, refuseUse,
     async reject(message) {
       beforeCommit(() => ({ kind: 'reject' }))
       const before = requests.length

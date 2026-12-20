@@ -2,6 +2,7 @@ import { createWorkflowHost, parsePublication, parseWorkflowDocument, type Workf
 import { parseWorkflowRequest } from './workflows/contract.js'
 import { withWorkflowIdentity } from './workflows/identity.js'
 import type { WorkflowManager } from './workflows/manager.js'
+import { refreshLoaderAccess } from './loader-access.js'
 import { readLoaderState, saveLoaderState } from './loader-state.js'
 import { mountRoles } from './workflows/role.js'
 import { parseUseDocument, UseStore } from './workflows/use-storage.js'
@@ -2673,6 +2674,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       else skillScopes.delete(agent)
       if (cut?.policy.persistentUse.allowed) persistentScopes.add(agent)
       else persistentScopes.delete(agent)
+      refreshLoaderAccess(ctx, agent)
       const surface = surfaceFor(agent, cut?.policy)
       applyToolVisibility(agent, surface)
       return surface !== noTools && cut !== undefined && mayUseInstruments(agent, cut.ownerSessionId)
@@ -4005,6 +4007,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         const remove = ctx.on('agent/pre-step', async (position, next) => {
           if (position.agent !== agent || position.signal !== signal || agent.session !== session) return next()
           clear()
+          const previous = session.requestHeader()?.config
+          if (previous && (previous.model !== modelSelection.model || previous.provider !== modelSelection.provider)) {
+            roles.beforeRouteChange(session, position.turn, position.step)
+          }
           const claimed = options.eventReminders === true ? position.messages.slice() : []
           const verified = new Set<UserMessage>()
           finalizing.set(position, verified)

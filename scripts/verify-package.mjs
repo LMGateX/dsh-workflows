@@ -492,6 +492,7 @@ export const EXPECTED_PEERS = Object.freeze({
   'zod': '^4.6.5',
   '@deepseek-ai/dsh-app-boot': '0.3.0-rc.4',
   '@deepseek-ai/dsh-scope': '0.3.0-rc.4',
+  '@deepseek-ai/dsh-tool-registry-ptc': '0.3.0-rc.4',
 })
 
 // Host capabilities are optional extension seams, not unconditional core support.

@@ -86,7 +86,7 @@ export async function capacity(ctx, run) {
     const wide = await call(attempt)
     assert.equal(wide.before.model, 'wide')
     assert.equal(agent.session.requestContext().contextWindow, 512_000)
-    receipt(wide, 'selected', 2)
+    const large = receipt(wide, 'selected', 2)
     delivered(wide.after, 'review')
     delivered(wide.after, 'appendix')
     assert.ok(Buffer.byteLength(body('appendix')) > 65536)
@@ -94,6 +94,20 @@ export async function capacity(ctx, run) {
     assert.equal(snapshots.length, 1)
     const price = ctx.tokenMeter.estimateMessage(snapshots[0])
     assert.ok(price > 110_000 - headroomTokens && price < 110_000)
+    agent.model.select({ provider: 'offline', model: 'tight' })
+    const shrunk = await call(use({ action: 'operation', operationId: large.operationId }))
+    assert.equal(shrunk.before.model, 'tight')
+    const retained = receipt(shrunk, 'selected', 2)
+    assert.equal(retained.current, 'active')
+    assert.equal(retained.use.useId, large.use.useId)
+    for (const step of [shrunk.before, shrunk.after]) {
+      assert.match(section(step), /No Skill bodies supplied/)
+      assert.doesNotMatch(section(step), /BEGIN-|END-/)
+    }
+    const end = await call(use({ action: 'end', operationId: 'release-large', expectedRevision: 2, useId: large.use.useId }))
+    receipt(end, 'ended', 3)
+    delivered(end.after, 'review')
+    delivered(end.after, 'appendix', 0)
   })
   // Both fit individually. Dispatch the second while the first is still
   // unobserved by the model; it must not evict the accepted chapter.

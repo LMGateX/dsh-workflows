@@ -9,6 +9,23 @@ import { prepare as presetOverrides } from './exercise.mjs'
 const bundle = '@lmgatex/dsh-workflows'
 const target = 'include:workflows-loader'
 
+// Ordinary source-only runs have no archive. Once either identity field is
+// supplied (or this surface is required), incomplete input must fail, not skip.
+export const archiveOptions = { skip: process.env.DSH_SKILL_LOADER_REQUIRED !== '1'
+  && !process.env.DSH_CONTROLS_TARBALL && !process.env.DSH_CONTROLS_TARBALL_SHA256
+  && 'requires Web CLI and a pinned Workflows archive' }
+
+export async function installArchive(ctx, install) {
+  const result = await ctx.pluginManager.installBundle(install)
+  assert.equal(result.application, 'applied', JSON.stringify(result))
+  assert.equal(result.bundle, bundle)
+}
+
+export function operatorGateway(ctx) {
+  return (method, args) => ctx.typertGateway.invoke({ namespace: 'workflowsControls', method, args,
+    peer: ctx.connection.browserPeer, signal: new AbortController().signal })
+}
+
 export function prepare(input, load, sdk) {
   if (input.overrides === 'provider-disabled') return [{ id: 'dsh-workflows', disabled: true }]
   return presetOverrides(input, load, sdk)
@@ -19,8 +36,8 @@ export function prepare(input, load, sdk) {
 export async function archive(t, home, omit) {
   const path = process.env.DSH_CONTROLS_TARBALL
   const checksum = process.env.DSH_CONTROLS_TARBALL_SHA256
-  assert(path && isAbsolute(path))
-  assert.match(checksum, /^[0-9a-f]{64}$/i)
+  assert(path && isAbsolute(path), 'set DSH_CONTROLS_TARBALL to a read-only archive')
+  assert.match(checksum, /^[0-9a-f]{64}$/i, 'set DSH_CONTROLS_TARBALL_SHA256 to its full digest')
   function verify(bytes) {
     assert.equal(createHash('sha256').update(bytes).digest('hex'), checksum.toLowerCase())
   }
@@ -131,19 +148,14 @@ async function consume(ctx, load, plugin) {
 }
 
 export async function exercise(ctx, { install, save, cancel, reattach, remove, operator }, load) {
-  if (install) {
-    const result = await ctx.pluginManager.installBundle(install)
-    assert.equal(result.application, 'applied', JSON.stringify(result))
-    assert.equal(result.bundle, bundle)
-  }
+  if (install) await installArchive(ctx, install)
   const rows = await ctx.pluginManager.listPlugins()
   const row = rows.find(row => row.moduleName === bundle + '/bridge')
   const plugin = row && await bridge(ctx)
   const before = await modules(ctx)
   if (operator) await ready(ctx)
   const state = plugin ? await plugin.readLoaderState(ctx) : null
-  const rpc = (method, args) => ctx.typertGateway.invoke({ namespace: 'workflowsControls', method, args,
-    peer: ctx.connection.browserPeer, signal: new AbortController().signal })
+  const rpc = operatorGateway(ctx)
   if (operator) assert.deepEqual(await rpc('readLoader', {}), state)
   const persist = next => operator ? rpc('saveLoader', { next }) : saveNext(ctx, next)
   if (save !== undefined) {

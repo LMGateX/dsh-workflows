@@ -3,10 +3,10 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { isolatedWeb } from '../scripts/skill-loader-web.mjs'
-import { archive } from './fixtures/skill-loader-web/switch.mjs'
+import { archive, archiveOptions as options } from './fixtures/skill-loader-web/switch.mjs'
 
 const worker = new URL('./fixtures/skill-loader-web/switch.mjs', import.meta.url)
-const options = { skip: !process.env.DSH_CONTROLS_HOST_ROOT || !process.env.DSH_CONTROLS_TARBALL ? 'requires Web CLI and a pinned Workflows archive' : false }
+
 const modes = ['standard', 'ptc', 'cordis']
 
 const stock = '@deepseek-ai/dsh-tool-skill'

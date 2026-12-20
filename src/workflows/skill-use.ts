@@ -81,7 +81,7 @@ type Plan = ReturnType<typeof projectUses>
 type Prepared = { signal: AbortSignal; plan: Plan; uses: readonly Use[]; current(): boolean }
 
 // One standalone snapshot, independent of every peer runtime-context update.
-// Commit only after step/start; never wake the Agent or edit the original log.
+// Supply new text only after step/start; never wake the Agent or edit the original log.
 function replace(session: Session, turn: number, step: number, text: string, revision: number) {
   const writes: SessionEventInput[] = []
   let kept = false, unsupported = false
@@ -334,6 +334,15 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       if (matches !== 1) return
       return { revision: plan.revision, budget: plan.budget, missing: plan.missing, unverified: plan.unverified,
         provided: uses.filter(use => plan.provided.includes(use.skill)) }
+    },
+    // rc.4 prices a model switch before allowing step/start. A large snapshot
+    // in the retained suffix can otherwise make even list/end unreachable.
+    // Withdraw only recognized prior copies; the ledger and old events remain.
+    beforeRouteChange(session: Session, turn: number, step: number) {
+      projected.delete(session)
+      try { if (replace(session, turn, step, '', 0)) return }
+      catch { /* Do not block a native model change on an unknown surface. */ }
+      gaps.add(session)
     },
     needsReplay: (session: Session) => gaps.has(session) || !!projected.get(session)?.text,
     async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[]) {

@@ -252,20 +252,22 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
     getAll: scope => visible(scope) ? [tool] : [] }))
   const needsReplay = (session: Session) => session.surface.nodes.length > 0
     && (uses.needsReplay(session) || reconciled.get(session)?.generation !== session.surface.contentGeneration)
-  return { reconcile, needsReplay, delivery: uses.delivery, async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]) {
-    prepared.delete(agent)
-    await uses.prepare(agent, signal, pending)
-    try {
-      const workspace = ports.workspace(agent)
-      if (!workspace) return
-      // This lookup can only skip work. A positive hit still needs fresh authority.
-      if (!(await ports.store()).hasContext(selectionKey(agent, workspace))) return
-      await ports.track(() => access(agent, signal, { action: 'current' }, pending, claimed))
-    } catch {
-      signal.throwIfAborted()
-      ctx.logger('workflows-role').warn('Personal Skill context could not be verified; no guidance supplied.')
-    }
-  } }
+  return { reconcile, needsReplay, delivery: uses.delivery, beforeRouteChange: uses.beforeRouteChange,
+    async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]) {
+      prepared.delete(agent)
+      await uses.prepare(agent, signal, pending)
+      try {
+        const workspace = ports.workspace(agent)
+        if (!workspace) return
+        // This lookup can only skip work. A positive hit still needs fresh authority.
+        if (!(await ports.store()).hasContext(selectionKey(agent, workspace))) return
+        await ports.track(() => access(agent, signal, { action: 'current' }, pending, claimed))
+      } catch {
+        signal.throwIfAborted()
+        ctx.logger('workflows-role').warn('Personal Skill context could not be verified; no guidance supplied.')
+      }
+    },
+  }
 }
 
 function guidance(skill: string, role: SkillRole) {

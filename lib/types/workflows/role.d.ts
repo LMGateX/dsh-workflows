@@ -44,5 +44,6 @@ export declare function mountRoles(ctx: Context, ports: RolePorts, disposers: ((
         unverified: string[];
         provided: import("./use-storage.js").Use[];
     } | undefined;
+    beforeRouteChange: (session: Session, turn: number, step: number) => void;
     prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]): Promise<void>;
 };

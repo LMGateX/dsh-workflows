@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { isolatedWeb } from '../scripts/skill-loader-web.mjs'
-import { archive } from './fixtures/skill-loader-web/switch.mjs'
+import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
 
 const worker = new URL('./fixtures/skill-loader-web/consumption.mjs', import.meta.url)
-const skip = !process.env.DSH_CONTROLS_TARBALL && !process.env.DSH_CONTROLS_TARBALL_SHA256 && 'requires pinned Workflows archive'
 
-test('installed Web loader delivers methods to actual Standard and PTC requests', { skip }, async t => {
+
+test('installed Web loader delivers methods to actual Standard and PTC requests', archiveOptions, async t => {
   const { home, cold } = await isolatedWeb(t)
   const ids = await cold(worker, { install: await archive(t, home) })
   const verify = (name, phase) => t.test(name, async () => {
