@@ -20,14 +20,15 @@ export async function direct(ctx, run) {
   register('private-note', false)
   register('model-note', true, false)
   register('official-plugins')
-  // Ordinary use may discover a resource base at load time. It is not a
+  // Ordinary use may discover optional metadata at load time. It is not a
   // verified local source for a persistent reference.
   const url = 'https://example.invalid/guide/'
   ctx.skills.registerProvider(() => ({
     name: 'on-demand',
     list: async () => [{ name: 'lazy-guide', provider: 'on-demand', source: 'custom', description: 'Read once',
       rank: 1, locator: 'guide', invocation: { modelInvocable: true, userInvocable: true } }],
-    get: async candidate => ({ ...candidate, resourceBase: { kind: 'url', url }, content: body('lazy-guide') }),
+    get: async candidate => ({ ...candidate, whenToUse: 'Read once', path: '/fixture/lazy-guide/SKILL.md',
+      resourceBase: { kind: 'url', url }, content: body('lazy-guide') }),
   }))
   const command = '/private-note /editor /private-note /model-note /official-plugins'
   for (const preset of ['standard', 'cordis']) {
