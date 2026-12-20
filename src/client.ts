@@ -2885,11 +2885,15 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
   const globalScope = workspace === null
   const inheritLabel = globalScope ? '使用默认' : '继承全局'
   const scopeWord = globalScope ? '所有工作区默认' : '本工作区'
+  const selectBoolean = (field: PolicyField) => (event: ChangeEvent<HTMLSelectElement>) => {
+    const value = event.target.value
+    change(field, value === 'inherit' ? undefined : value === 'on')
+  }
   const booleanField = (field: PolicyField, label: string, effective: string): ReactElement => {
     const explicit = ownLeaf(draft, workspace, field)
     return h('label', { key: field, style: { ...settingsField, justifyContent: 'space-between' } }, h('span', { style: { flex: '1 1 170px', fontWeight: 550 } }, label),
       h('select', { style: settingsSelect, 'aria-label': label, value: explicit === undefined ? 'inherit' : explicit ? 'on' : 'off', disabled: busy,
-        onChange: (event: ChangeEvent<HTMLSelectElement>) => change(field, event.target.value === 'inherit' ? undefined : event.target.value === 'on') },
+        onChange: selectBoolean(field) },
         h('option', { value: 'inherit' }, inheritLabel), h('option', { value: 'on' }, '启用'), h('option', { value: 'off' }, '禁用')),
       h('small', { style: { ...settingsCaption, flexBasis: '100%' } }, effective + ' · ' + SOURCE_LABELS[preview.sources[field]]))
   }
@@ -2898,7 +2902,7 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
     return h('div', { key: field, style: { ...settingsField, padding: '8px 0', borderBottom: 0 } },
       h('span', { style: { fontWeight: 600, flex: '1 1 134px' } }, label),
       h('select', { style: settingsSelect, 'aria-label': label, value: explicit === undefined ? 'inherit' : explicit ? 'on' : 'off', disabled: busy || disabled,
-        onChange: (event: ChangeEvent<HTMLSelectElement>) => change(field, event.target.value === 'inherit' ? undefined : event.target.value === 'on') },
+        onChange: selectBoolean(field) },
         h('option', { value: 'inherit' }, inheritLabel), h('option', { value: 'on' }, field === 'workspace.decisionOnly' ? '仅待你裁决' : '启用'), h('option', { value: 'off' }, field === 'workspace.decisionOnly' ? '完整协作' : '禁用')),
       h('small', { style: { ...settingsCaption, flexBasis: '100%' } }, settingsState(effectiveText, open ? 'accent' : 'muted'), ' · ' + SOURCE_LABELS[preview.sources[field]]))
   }
@@ -2921,7 +2925,7 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
     h('label', { style: { ...settingsField, justifyContent: 'space-between' } }, h('strong', null, persistentLabel),
       h('select', { style: settingsSelect, 'aria-label': persistentLabel, disabled: busy || !verified,
         value: explicitUse === undefined ? 'inherit' : explicitUse ? 'on' : 'off',
-        onChange: (event: ChangeEvent<HTMLSelectElement>) => change(persistentField, event.target.value === 'inherit' ? undefined : event.target.value === 'on') },
+        onChange: selectBoolean(persistentField) },
         h('option', { value: 'inherit' }, text(inheritLabel, globalScope ? 'Use default' : 'Inherit')),
         h('option', { value: 'on' }, useOn), h('option', { value: 'off' }, useOff))),
     h('p', { style: settingsCaption }, text('已保存策略：', 'Saved policy: '), savedUse,
