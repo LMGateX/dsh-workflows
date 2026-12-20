@@ -7,6 +7,11 @@
 - **P5** `ea98438eaf625efd4391581f01bce62b651459e6` → `139a3b552eeefeaddb7b647fcf9b064b9929d6cd`。V14 的文字与发现：`node --test --test-concurrency=2 tests/{workflow-authoring-skill,workflow-authoring-provider,workflow-release-authoring,workflow-identity,workflow-edit-tool}.test.mjs` 候选和合入后均为 24/24。助手一项、四对文件；独立示例四项、四对。原生 Registry 同时发现五项，成员仅四项；11–19 补正，11–20 仍核送审。未据此推断归档实际投递。 非作者独审：loader-p5/spec + standards，同版规格和规范均通过。
 - **P1** `49c7076cbd57f47e667cb7070097b0675d957994` → `630de8dede34f65aafa50d86fdb73adef5fa8016`。V04/05，原生宿主下策略、稀疏继承、旧版本拒写、新客户端草稿和冲突。DSH_CONTROLS_PREVIOUS_ROOT 取 v0.15.0 的 lib 和 package.json；303/303，编译变体 9/9。 合入后 `node --test --test-concurrency=2 tests/{controls,controls-persistence,policy-gates,client-settings-dom,client,model-tool-selection,model-interface-contract-guidance,model-contract}.test.mjs` 165/165，编译变体新增用例 9/9；不作为实页或真实清退结论。 非作者独审：p1-spec 与 p1-standards，同版规格和规范均通过。
 
+- **P2** `2b8b49bd4304cddb2deea5f352865cb26339fe4d` → `0d39c7b71d4bd5c812058dd008a355046066069b`。V09、V12、V13 存储层。`DSH_WORKFLOWS_PREVIOUS_ROOT` 同样取 v0.15.0，冷构建后用 `DSH_MATTPOCOCK_BUNDLE_ROOT` 指向该构建。`node --test --test-concurrency=2 tests/workflow-use-*.test.mjs tests/{workflow-role,workflow-identity,workflow-session-policy,silent-compaction-input,silent-replay,silent-ptc-sdk}.test.mjs` 73/73。真实 JSON 域验证 CAS 竞争、丢回执后重开和原号查询、8,001 条历史的索引与分页隔离、旧记录升级及旧包拒新账。原版 TokenMeter 与可控压力下，8 个引用同一篇 68 KB 方法只算一份正文；窄窗不挤旧项。 合入后源码用 `workflow-use-*`、`workflow-role` 加 P1 上述八套 213/213；冷重建用途、角色 48/48。独立串接撤回谓词重开后，A 因持久化关闭失效、B 覆盖允许且仍活动、C 总闸关闭失效。此处不是 Host 自动接线证明。 非作者独审：loader-p2/spec 与 standards，同版规格和规范均通过。
+- **P0** `aea8db63abae7946698da937a75298620ccc3d5b` → `5a82a4f32f3552416442702307cd161d305f3861`。V01、V03 与 V02 的装配部分，`node --test tests/skill-loader-web.test.mjs` 5/5，隔离 Web 的 19 个真实启动进程。独立最小替换体实证三种预设冷启切换；比较首请求声明、目录和调用。保存并热重挂不提前切换，覆盖、自定义和移除不被抢占；缺件或挂载失败保留或恢复原生。未启 HTTP，不能替代生产加载器、实页或同归档复验。 合入后单独从 Git 导出九个夹具文件，不依赖本仓产物，原版 Web 复跑 5/5。 非作者独审：web-spec 与 web-standards，同版规格和规范均通过。
+
+P1、P5 验收后已复核其专树及本地临时分支正常移除，两个实际合入点均保留在主线历史中。
+
 ## 2026-12-20 · 0.15.0 本会话临时 Skill
 
 **权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。
