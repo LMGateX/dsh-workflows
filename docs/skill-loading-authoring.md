@@ -1,6 +1,6 @@
-# 作者指导与加载文案｜定稿候选
+# 作者指导与加载文案｜0.16.0
 
-本页随[加载规格](skill-loading-spec.md)交接，尚未装入工具或内置 Skill。标记、参数和检查结果的拼写在中英文中相同。通用规则不依赖工程工作流。
+本页是[加载规格](skill-loading-spec.md)的文案约定。实际参数与分支见[使用指南](workflow-guide.md#temporary-uses)。标记、参数和检查结果的拼写在中英文中相同。通用规则不依赖工程工作流。
 
 <a id="chapter"></a>
 ## 内置 `workflow-authoring` 双语短节
@@ -61,7 +61,7 @@ description: "[mode=persistent] 仅受托编辑使用。每次交接前都要执
 > Check required Skill bodies, inspect current uses or end by `useId`. `check` is read-only: name the required methods, not the business intent. `complete` describes this check only, not the next step or a business verdict. Add a use only when it must end independently.
 
 ```ts
-// Proposed PTC example: this is the end of the existing program, not another turn.
+// PTC example: this is the end of the existing program, not another turn.
 const state = await tools.workflows_skill_use({
   request: { action: "check", required: ["editor", "publication-check"] }
 })

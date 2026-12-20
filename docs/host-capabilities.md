@@ -1,5 +1,7 @@
 # DSH 0.3.0-rc.4 宿主兼容复核
 
+**Workflows 0.16.0** 仍限本版宿主；可选加载器只对 Web 出厂预设生效，不改 SDK。见[运行路径](architecture.md)、[实测入口](../tests/fixtures/skill-loader-web/README.md)和[验证范围](release-validation.md)。以下是原升级对照。
+
 **结论：** 在已核对的宿主接口中，未发现 Workflows 必须改写 Provider、步骤中间件、子代理事件适配或 Web 槽位。旧发行包精确声明 `engines.dsh: 0.3.0-rc.2`，不能原样在 rc.4 上启用；版本声明、DSH 依赖与锁文件需随目标一起核验。内置 `chat` 的工具范围和 CUA 平台默认值确实改变，不能将这些差异当成插件故障，也不能靠改写插件绕过宿主策略。
 
 依据：对比 [rc.2 → rc.3](https://github.com/deepseek-ai/deepseek-harness/compare/3c8592f5417a5cb74e52832ac656260f3a3b58ee...181d6850adc0aee018af2e4d66def7f42f23e3be) 和 [rc.3 → rc.4](https://github.com/deepseek-ai/deepseek-harness/compare/181d6850adc0aee018af2e4d66def7f42f23e3be...22a53e17f6b4c38096bfa655da76c46f2f9887b3)；目标版本见 [rc.4 CLI 清单](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/apps/cli/package.json#L1-L5)。按离开的版本查升级指南：rc.2 目录有下列三项，rc.3 目录无指南。以下是源码核对，不是安装、真实模型会话、浏览器验收或向其他版本的兼容承诺。

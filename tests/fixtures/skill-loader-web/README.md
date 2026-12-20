@@ -38,7 +38,9 @@ and online model adapters. No real model, GUI or other running profile is used.
   本例用重启后的真实模块和消费验证恢复原生，不保证自动重启。
 - 这是隔离装配能力，不证明生产包、实页、历史恢复、业务策略或在线遵循率。
 
-## 实包、冷启动、实页与尾查（V02、V04–05、V10–11）
+## 实包、冷启动、实页与尾查（V02、V04–05、V10–11、V14）
+
+`skill-loader-check` 包含 `authoring`：直装归档后从安装目录中的指南生成双语示例，单独开启作者助手。两条 PTC 会话各保留本人组合。对同一分页任务分别读正常页 11–19 和 11–20，保留业务输出、另查当步正文，比较每次调用与允许复用。脚本模型不替使用者决定补正或送审。完整归档与回归命令见[实施计划](../../../docs/skill-loading-plan.md#tests)。
 
 保持同一已核定提交与归档。按前述版本安装，设定 CLI 根、私有磁盘临时目录（不在 `/tmp` 或 tmpfs），以及只读归档 `DSH_CONTROLS_TARBALL` 和完整散列 `DSH_CONTROLS_TARBALL_SHA256`。强制模式不允许缺件跳过。
 

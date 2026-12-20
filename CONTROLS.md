@@ -2,6 +2,10 @@
 
 ## 先选工作区，再决定要启用什么
 
+0.16.0 的「Skill 加载器」按 Web 配置档单独保存，重启后核对当前实现；「协作与提醒 → 允许持久化加载」按全局或工作区保存，缺省允许，不要求开启协作。只关闭持久化使受影响用途失效，不清个人提醒。原生与接管模式都应对 `skill` 和 `workflows_skill_use` 同时配置权限。见[加载器与退出](docs/workflow-guide.md#temporary-uses)。
+
+`workflows_controls` 修改策略须先取同一修订的完整意图，在 `intent` 内传 `policyVersion:2`、`extensionEnabled`、`defaults`、`workspaceOverrides`。`skills.persistentUse` 可省略以继承，不能以 `null` 代替；保存是完整替换，不是局部补丁。已有或新增这一叶时拒绝无版本旧写入。遇 `revision-conflict` 重读并重建草稿；`unknown-workspace` 先核实目标；`access-denied` 不自授权。策略允许不代表本步已授权。
+
 在「协作与提醒」中选择配置编辑范围。「本工作区插件总开关」同时控制本插件的 Skills 分发和协作。保持总开关开启时，两者可独立使用：
 
 - **只用协作**：在「工作流与 Skills」的「工作区绑定」中自定义并关闭工作流，保存工作流设置。关闭会同时移除附加包，不关闭协作。再打开「协作管理总闸（全局）」和「本工作区协作管理」。

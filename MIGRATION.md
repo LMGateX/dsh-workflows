@@ -1,5 +1,19 @@
 # Migration · 迁移与回退
 
+## 0.15.0 → 0.16.0｜先分清退回加载器和降级包
+
+**升级前**：原版 DSH `0.3.0-rc.4`。核准停写时点，保留旧包、摘要和同一时点的完整 Profile（设置、存储、会话及相关资料），核对能在独立目录读回。存储只允许单宿主写入。检查 `skill` 和 `workflows_skill_use` 的权限与审批均覆盖；不支持只限制其一就认定已限制持续选用。按[安装说明](README.zh-CN.md#安装)更换整包，刷新旧客户端。不要改动宿主或手填预设。
+
+**首次使用**：默认原生，持久化策略未写入时允许。原工作流、个人提醒和显式用途不因安装自动改选；在原会话查 `list` 和 `operation`，下一步按当前来源、版本、权限和预算复核。策略新增 `skills.persistentUse`，旧稀疏配置仍可读；当前保存完整意图用 `policyVersion:2`（不写入策略快照）。用途仍在原域，旧行只读时不转写；首次实际追加（含结束或失效）保留原历史前缀，写 `schemaVersion:2` 和 `legacyRevision`。损坏或来源未知不视为空库。
+
+**只退回原生**：保留新版插件和原资料，按[加载器指南](docs/workflow-guide.md#temporary-uses)取消接管、确认影响、保存，获准重启后逐项核实。原生 `skill` 不传 `mode`。旧用途不因此结束；需要停止持续供应时逐项 `end`，或按工作区禁止持久化并复核清退与下步撤文。卸载或禁用插件不等于结束用途，也不能撤销已发送内容。
+
+**必须降级**：0.15.0 不能解析新策略叶或新版用途行，即使已删覆盖或活动数降到六项以内也不要据此判断可回读。不要直接装旧包、删域或改版本号。先保存升级后工作，另行获准后只在隔离副本用匹配的旧包和升级前完整备份预演；核实设置、工作区、会话、操作号、用途及撤权，不能将备份里的旧引用当成新授权。备份之后的操作会缺失，过期或已结束的用途可能仍在旧副本中；先隔离、逐项核准处置，不能覆盖现用资料或自动恢复权限。没有匹配备份就保留新版、退回原生。
+
+**English.** Keep DSH `0.3.0-rc.4`. Stop writes at an agreed point and verify an isolated restore of the complete old profile, settings, storage and sessions with the matching bundle and digest. Keep one writer. Cover both tools in access and approval rules. Upgrade the whole package and reload old clients. Native remains the default. Persistence is allowed by default; existing uses are rechecked, not grants. Submit complete policy intent with `policyVersion:2`. The first append upgrades that session’s use row in place, preserving its old prefix.
+
+To revert the loader, keep 0.16.0, clear and save the option after reviewing its impact, then restart when authorized and verify native per preset. End uses by ID or revoke persistence separately. **Do not install 0.15.0 over new data.** It rejects new policy fields and versioned use rows. Preserve later work; only rehearse an authorized downgrade in isolation with a matched complete pre-upgrade backup. Later changes may be missing and obsolete references may appear active. Recheck permissions and closures before use. Never overwrite live data or restore grants automatically.
+
 ## 0.14.2 → 0.15.0
 
 **权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。

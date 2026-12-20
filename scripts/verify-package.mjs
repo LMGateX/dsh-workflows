@@ -579,12 +579,12 @@ export function matchesPackedFileBytes(path, sourceBytes, packedBytes) {
 const EXPECTED_LOCALE_META = Object.freeze(Object.fromEntries(Object.entries({
   "locale/en.json": {
     "title": "DSH Workflows",
-    "description": "In Workflows & Skills, choose a primary workflow and optional Skill packs for each workspace. Matt Pocock is the default. Only bind trusted folders: the model can read their instructions. Branch mode reads local commits, not uncommitted changes. You can turn off workflow Skills and keep collaboration on.",
+    "description": "Choose a primary workflow and optional Skill packs per workspace. Matt Pocock is the default. Bind only trusted folders: the model reads their instructions. Branch mode reads local commits only. Web uses the native Skill loader unless you opt in and restart. Collaboration is independent.",
     "detail": "docs/DETAIL.md"
   },
   "locale/zh.json": {
     "title": "DSH Workflows 工作流",
-    "description": "在「工作流与 Skills」中为每个工作区选择主工作流和附加 Skills 包，默认使用 Matt Pocock。模型可读取所选目录中的指令，请只绑定可信目录。指定分支时只读取本地提交，不含未提交修改。关闭工作流后，仍可单独启用协作。",
+    "description": "按工作区选择主工作流和附加 Skills 包，默认使用 Matt Pocock。模型可读取指令，请只绑定可信目录。分支模式只读本地提交。Web 默认使用原生 Skill 加载器，可选由 Workflows 接管，重启生效。协作可单独启用。",
     "detail": "docs/DETAIL.zh.md"
   }
 }).map(([path, meta]) => [path, Object.freeze(meta)])))

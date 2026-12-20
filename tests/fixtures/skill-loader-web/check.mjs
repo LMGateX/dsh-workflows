@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { installArchive, verifyInstalledArchive, operatorGateway, ready, saveNext } from './switch.mjs'
 import { body, calls, configure, driver, persist, program, section, skill, sources, text, use } from './consumption-agent.mjs'
 import { capabilities, sdk } from './consumption-policy.mjs'
+import { authoring } from './authoring.mjs'
 
 const pair = ['editor', 'local-note']
 const check = required => use({ action: 'check', required })
@@ -318,6 +319,7 @@ export async function exercise(ctx, { install, phase }, load) {
   else if (phase === 'pressure') await pressure(ctx, run)
   else if (phase === 'withdraw') await withdrawal(run, operatorGateway(ctx))
   else if (phase === 'shadow') await shadow(ctx, run)
+  else if (phase === 'authoring') await authoring(ctx, operatorGateway(ctx), run)
   else assert.fail('Unknown phase: ' + phase)
   return phase
 }
