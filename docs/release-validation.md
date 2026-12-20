@@ -1,5 +1,12 @@
 # DSH Workflows 验收计划与结果记录
 
+## 0.16.0 · 可选 Skill 加载器｜分项证据
+
+[验收矩阵](skill-loading-verification.md)中的分项检查，**不等同于发行归档通过**。各行列出交付候选 → 实际合入点。相同用例的复验不累计。Linux，Node 24.22.3、pnpm 11.8.0；以原版 DSH 0.3.0-rc.4 的安装目录作 `DSH_CONTROLS_HOST_ROOT`，独立磁盘 `TMPDIR`、`TMP` 和 `TEMP`；`pnpm install --frozen-lockfile && pnpm run build`。涉及 Web 的装配测试只用隔离 Profile。
+
+- **P5** `ea98438eaf625efd4391581f01bce62b651459e6` → `139a3b552eeefeaddb7b647fcf9b064b9929d6cd`。V14 的文字与发现：`node --test --test-concurrency=2 tests/{workflow-authoring-skill,workflow-authoring-provider,workflow-release-authoring,workflow-identity,workflow-edit-tool}.test.mjs` 候选和合入后均为 24/24。助手一项、四对文件；独立示例四项、四对。原生 Registry 同时发现五项，成员仅四项；11–19 补正，11–20 仍核送审。未据此推断归档实际投递。 非作者独审：loader-p5/spec + standards，同版规格和规范均通过。
+- **P1** `49c7076cbd57f47e667cb7070097b0675d957994` → `630de8dede34f65aafa50d86fdb73adef5fa8016`。V04/05，原生宿主下策略、稀疏继承、旧版本拒写、新客户端草稿和冲突。DSH_CONTROLS_PREVIOUS_ROOT 取 v0.15.0 的 lib 和 package.json；303/303，编译变体 9/9。 合入后 `node --test --test-concurrency=2 tests/{controls,controls-persistence,policy-gates,client-settings-dom,client,model-tool-selection,model-interface-contract-guidance,model-contract}.test.mjs` 165/165，编译变体新增用例 9/9；不作为实页或真实清退结论。 非作者独审：p1-spec 与 p1-standards，同版规格和规范均通过。
+
 ## 2026-12-20 · 0.15.0 本会话临时 Skill
 
 **权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。
