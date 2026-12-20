@@ -1,4 +1,14 @@
-# DSH Workflows 0.14.0 实现说明
+# DSH Workflows 0.16.0 实现说明
+
+## 可选 Web 加载器与用途检查（0.16.0）
+
+- [操作与退回](workflow-guide.md#temporary-uses)。`bridge.ts` 是独立根行，冻结本次 Web 启动选择，`Config.next` 只指下次。原版 rc.4 启动装配时按声明与来源核对三个预设，只在副本替换唯一 `tool-skill`。`skill.ts` 在原作用域挂载；失败先释放再挂原模块。未选择则不走该选择器。`loader-state.ts` 对照实际预设租约与子模块，旧 Agent 以自己所绑定的修订为准。
+- `loader.ts` 与 `loader-catalog.ts` 保留原生过滤及直接调用语义。接管时按权限选本步定义，目录仍为 `skill-catalog`，增强提示参与目录差异，退回后原生模块可更新旧会话。`loader-access.ts` 对照真实工具胜者、步骤声明和 PTC 内层调用；合并入口经独立 `ToolExecutionPipeline` 授权管理动作。普通读取不授持续权限，历史摘要不授见证。
+- `skills.persistentUse` 和 `skills.enabled` 分开。单独撤回用途不清个人提醒；先禁用，再清退，重开前仍须清退成功。`use-storage.ts` 保留单一权威，按行版本 2 与 `legacyRevision` 校验旧前缀，按操作号查重在修订冲突之前。见[迁移](../MIGRATION.md)。
+- `use-pressure.ts` 取当前路由及请求头，按 `TokenMeter` 估当前压力，只抵扣已证实将替换的独立区，计入待加入内容。`use-budget.ts` 比较完整候选与窗口减回答（未指定时 4096）、工具（2048）、误差（上取整 5%）后的上限，有压缩阈值时严格低于首次触压值。缺信息时最多 32 KiB 且不扩大已确认可抵扣量。此为本版保护参数，不是精确计费。
+- 计划中的正文不证明已发。`skill-use.ts` 的 `check` 在调用时重新核对本步唯一匹配区、用途号、来源、版本与授权。它不替业务闸门做决定，也不锁住无关工具。无外部模型、最终网络载荷或第三方改写后的保证。
+
+以下为沿用机制的版本记录；加载器、策略与使用期以本节为准。
 
 ## 临时 Skill 使用期（0.15.0）
 

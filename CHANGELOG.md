@@ -1,3 +1,9 @@
+# DSH Workflows 0.16.0
+
+- 原版 DSH `0.3.0-rc.4` Web 可选接管 Skill 加载器，默认原生，保存后重启切换。工作区可单独关闭持久化。新增按本步完整正文检查、独立组合声明和按请求余量准入。内置作者助手与双语示例区分复用正文和重新判断。
+- Web can switch Skill loaders on restart. Persistent use is independently configurable. Check the actual bodies supplied this step, not just active references. New uses must fit alongside existing ones.
+- **权限 / Access**：限制 `skill` 时也要覆盖 `workflows_skill_use`。Cover both tools. Keep this version to restore native; do not downgrade in place. [迁移与回退 / Migration](MIGRATION.md)
+
 # DSH Workflows 0.15.0
 
 **权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。

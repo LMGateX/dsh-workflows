@@ -1,8 +1,13 @@
 # 可选 Skill 加载器｜实施与接续计划
 
-**2026-12-21 · 只交计划，尚未开工。** 维护者切换推理强度并明确启动后再实施。工程工作流 v0.9.0 是并行交付的消费样例，采用与否不是前驱。不要将它当作插件已经支持 `mode`、`check` 或动态预算的证据。本页不是操作当前 DSH、提交、推送或发版的授权。
+**2026-12-21 · 0.16.0 实施对照。** P0–P5 已合入，P6 对照同一候选交付指南和整包实测入口。测试结果、独立复核与最后发行状态只认[验证记录](release-validation.md)及对应发行物，不以本计划代替。工程工作流 v0.9.0 只是消费样例，不自动绑定或切换。本文不授予外发、安装或重启权限。
 
-[交付规格 S1–S6](skill-loading-spec.md) · [验收表 V01–V15](skill-loading-verification.md) · [工具和创作助手双语成稿](skill-loading-authoring.md) · [旧版运行路径](architecture.md#L3-L34)
+- P0/P3：原版 Web 根桥 `Config.next` 与受支持预设内选择器；未选择不换原模块。真实流程见[加载器与退出](workflow-guide.md#temporary-uses)。
+- P1/P2：`skills.persistentUse`、完整意图 `policyVersion:2`、原域用途行版本 2，旧历史按原前缀验证。[预算与证据](architecture.md) · [迁移与回退](../MIGRATION.md)。
+- P3/P4：简式加载自动关联操作号，独立工具仍按原号与修订操作。实际调用步骤核验 `required`，不使用业务 `intent`。P5 的[作者示例](workflow-author-guide.md#handoff-lab)随包提供。
+- 下文「接手先读」至「操作一致性」保留开工时的问题、建议和停止条件，非当前待办。重建用[当前命令](#tests)。
+
+[交付规格 S1–S6](skill-loading-spec.md) · [验收表 V01–V15](skill-loading-verification.md) · [工具和创作助手双语成稿](skill-loading-authoring.md) · [旧版运行路径](https://github.com/LMGateX/dsh-workflows/blob/v0.15.0/docs/architecture.md)
 
 ## 接手先读
 
@@ -74,16 +79,44 @@
 <a id="tests"></a>
 ## 怎么跑，怎样收尾
 
-当前仓库入口（**这里列命令，不表示已经运行**）。在隔离工作区设置 `DSH_CONTROLS_HOST_ROOT` 指向原版安装、`TMPDIR` 和测试输出指向独立磁盘目录，确认工具链和依赖锁。按影响选择，不以大范围重复运行代替缺失反例。
+在干净的完整候选提交运行。前置：Linux，Node 24.22.3、pnpm 11.8.0，`dsh` 命令与 `DSH_CONTROLS_HOST_ROOT` 对应原版 npm CLI 0.3.0-rc.4；`RUN` 为私有磁盘上的空目录绝对路径。按[实页夹具](../tests/fixtures/skill-loader-web/README.md)准备固定的 Playwright 运行时与 `PLAYWRIGHT_BROWSERS_PATH`，不复用用户 Profile。以下 Bash 命令不发布、不重启在用服务。
 
-```sh
+```bash
+set -euo pipefail
+umask 022  # RUN 已独立设为 0700；保留 Git / tar 文件模式
+mkdir "$RUN/tmp" "$RUN/old" "$RUN/extract"
+export TMPDIR="$RUN/tmp" TMP="$RUN/tmp" TEMP="$RUN/tmp"
+export DSH_RECOVERY_HOST_ROOT="$DSH_CONTROLS_HOST_ROOT" DSH_NAVIGATION_HOST_ROOT="$DSH_CONTROLS_HOST_ROOT"
+export DSH_RECOVERY_NATIVE_REQUIRED=1 DSH_NAVIGATION_NATIVE_REQUIRED=1 DSH_SKILL_LOADER_REQUIRED=1
+test "$(git rev-parse v0.15.0^{commit})" = 2958c6e4d9dcdfd4c67411caf135bc9b5e941a4a
+git archive v0.15.0 | tar -x -C "$RUN/old"
+pnpm --dir "$RUN/old" install --frozen-lockfile
+export DSH_CONTROLS_PREVIOUS_ROOT="$RUN/old" DSH_WORKFLOWS_PREVIOUS_ROOT="$RUN/old"
 pnpm install --frozen-lockfile
 pnpm run build
-node --test --test-concurrency=2 tests/{workflow-role,workflow-identity,workflow-session-policy,silent-compaction-input,silent-replay,silent-ptc-sdk}.test.mjs
-node --test --test-concurrency=2 tests/{controls,controls-persistence,policy-gates,client-settings-dom,workflow-authoring-skill,workflow-authoring-provider}.test.mjs
 node scripts/verify-package.mjs --prepack
+git rev-parse HEAD > "$RUN/source-commit"
+pnpm --version > "$RUN/pnpm-version"
+pnpm pack --json --skip-manifest-obfuscation --pack-destination "$RUN" > "$RUN/pack.json"
+tgz="$RUN/lmgatex-dsh-workflows-0.16.0.tgz"
+sha256sum "$tgz" > "$RUN/sha256"
+stat -c %s "$tgz" > "$RUN/size"
+chmod 444 "$tgz" "$RUN"/{source-commit,pnpm-version,sha256,size,pack.json}
+proof=(--tarball "$tgz" --sha256-file "$RUN/sha256" --size-file "$RUN/size"
+       --source-commit-file "$RUN/source-commit" --pnpm-version-file "$RUN/pnpm-version")
+node scripts/verify-package.mjs "${proof[@]}"
+tar -xzf "$tgz" -C "$RUN/extract"
+export DSH_CONTROLS_TARBALL="$tgz" DSH_CONTROLS_TARBALL_SHA256="$(cut -d" " -f1 "$RUN/sha256")"
+unset DSH_MATTPOCOCK_BUNDLE_ROOT DSH_CONTROLS_CLIENT_BUNDLE
+node --test --test-concurrency=2 tests/*.test.mjs
+node scripts/verify-isolated-dsh.mjs --source "$PWD" "${proof[@]}" --evidence-dir "$RUN/isolated"
+node scripts/skill-loader-browser.mjs
+export DSH_MATTPOCOCK_BUNDLE_ROOT="$RUN/extract/package" DSH_CONTROLS_CLIENT_BUNDLE="$RUN/extract/package/lib/client.js"
+node --test --test-concurrency=2 tests/*.test.mjs
+sha256sum -c "$RUN/sha256"
+git diff --exit-code
 ```
 
-- 上述是现有套件；P0 必须补真实 Web 启动切换夹具，P2 补预算/迁移反例，P3/P4 扩真实调用和跨步撤回，不以既有同名测试代替新验收。客户端、配置和声明变化另做真实隔离 Web 实页，先核仓库既有 DOM / 浏览器设施。不启动替换用户 GUI 的服务。
-- P6 按[既有验证记录](release-validation.md#L7-L13)和 [验包入口](../scripts/verify-package.mjs#L1268-L1295)保留候选源提交、pnpm 版本、单一归档的散列和大小，运行 `--tarball` 严格检查及[隔离安装脚本](../scripts/verify-isolated-dsh.mjs#L20-L39)；解包后的测试用 `DSH_MATTPOCOCK_BUNDLE_ROOT` 指向同一工件。Headless 验证不能代替 Web 预设切换。
+- 源码模式仍传归档双参数，供安装和 Web 验证；第二轮用同一包的 Host、客户端和样例覆盖支持这些变量的入口。固定引用仓库的单测仍是仓库校验，不按两份独立产品证据累计。旧版需完整目录（含 catalog、vendor），不能只取 lib。外部上游源等可选输入按实际缺项报告。
+- [实包尾查](../tests/skill-loader-check.test.mjs)也覆盖 V14。`authoring` 子项在真实安装目录中取指南生成四对示例，分别启用作者助手和绑定，检查两组真实 PTC 请求。两种业务样本分别保留输出，再与技术 `complete` 对照；[文字试读](workflow-author-guide.md#handoff-lab)不是模型采纳率。Headless 不替代 Web，重包后不复用原散列。
 - 固定同一最终比较做规格与规范独立复核；补记真实测试、限制、未跑项及回退结果，不修改旧版验收数字。按授权交回候选和缺口。不得自动发布、安装到在用 Profile、修改 SDK、启动或重启真实 DSH。

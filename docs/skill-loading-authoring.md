@@ -1,29 +1,29 @@
-# 作者指导与加载文案｜定稿候选
+# 作者指导与加载文案｜0.16.0
 
-本页随[加载规格](skill-loading-spec.md)交接，尚未装入工具或内置 Skill。标记、参数和检查结果的拼写在中英文中相同。通用规则不依赖工程工作流。
+本页是[加载规格](skill-loading-spec.md)的文案约定。实际参数与分支见[使用指南](workflow-guide.md#temporary-uses)。标记、参数和检查结果的拼写在中英文中相同。通用规则不依赖工程工作流。
 
 <a id="chapter"></a>
 ## 内置 `workflow-authoring` 双语短节
 
-落点：[English](../examples/workflow-authoring/workflow-authoring/SKILL.md) 的 **Compose** 与[简中](../examples/workflow-authoring/workflow-authoring/SKILL.zh-CN.md) 的**编写**。合并现有触发与拆分两句，不重复追加。保留原有目录规则、导航说明、术语核对、发布保护和版本化约定。下面两段是可直接合入的正文，不把本页变成执行时必读的附件。
+下列四段对照[English](../examples/workflow-authoring/workflow-authoring/SKILL.md) 的 **Compose** 与[简中](../examples/workflow-authoring/workflow-authoring/SKILL.zh-CN.md) 的**编写**。生效正文以包内上述文件为准。
 
 ### Keep each method short and complete
 
-Write for the next decision. In `description`, distinguish the caller, trigger and result from the nearest alternative. Do not outline the procedure. For required persistence use the loader’s exact marker in both languages.
+Write for the next decision. In `description`, distinguish the caller, trigger and result from the nearest alternative. Do not outline the procedure. For required persistence use the loader’s exact marker (`[mode=persistent]` where supported) in both languages.
 
 Place each action with its observable result, limits and exceptions. Shorten wording, not obligations. Cut redundant examples; keep the smallest contrast that prevents a mistake. Never hide a required rule in an optional resource. Split only an independently useful outcome with its own exit. The caller names the trigger, inputs, recipient and return check.
 
-Distinguish **load** from **apply**. For continued use specify the purpose, how to restore missing instructions, the fallback and when to release. Reuse complete current text where allowed; apply each required check to fresh facts. A receipt is not the method.
+Distinguish **load** from **apply**. For continued use specify the purpose, how to restore missing instructions, the fallback and when to release. Reuse complete current text where both loader and workflow allow it; apply each required check to fresh facts. Honor mandatory calls. A receipt is not the method.
 
 Compare routing, actions and exits before and after on a real request, a near miss and a must-stop case. Include extra reads when judging savings.
 
 ### 让每个方法短而完整
 
-围绕下一项决定写。`description` 写调用者、触发条件和结果，区分最易误选的相邻入口，不复述步骤。要求持续使用时，两种语言用加载器规定的同一标记。
+围绕下一项决定写。`description` 写调用者、触发条件和结果，区分最易误选的相邻入口，不复述步骤。要求持续使用时，两种语言用加载器规定的同一标记（支持时为 `[mode=persistent]`）。
 
 把动作、可观察结果、限制和例外放在一起。精炼表达，不削减义务。删重复例子，留下能防止误判的最短对照。不得把必守规则藏在可选资源里。能独立产出、有自己的退出点才拆。调用方写触发、输入、接收方和回验。
 
-区分**加载**和**应用**。持续使用时，说明用途、缺文恢复、不可用时的处理及释放时机。允许时复用完整有效的正文；每次用新事实执行必要检查。回执不是方法。
+区分**加载**和**应用**。持续使用时，说明用途、缺文恢复、不可用时的处理及释放时机。仅在加载器与生效工作流都允许时复用完整有效的正文；每次用新事实执行必要检查。有强制调用要求仍须照做。回执不是方法。
 
 用真实请求、易误选的近邻和必须停止的情形，对比改写前后的选路、动作和退出。评估节省时计入额外重读。
 
@@ -61,7 +61,7 @@ description: "[mode=persistent] 仅受托编辑使用。每次交接前都要执
 > Check required Skill bodies, inspect current uses or end by `useId`. `check` is read-only: name the required methods, not the business intent. `complete` describes this check only, not the next step or a business verdict. Add a use only when it must end independently.
 
 ```ts
-// Proposed PTC example: this is the end of the existing program, not another turn.
+// PTC example: this is the end of the existing program, not another turn.
 const state = await tools.workflows_skill_use({
   request: { action: "check", required: ["editor", "publication-check"] }
 })

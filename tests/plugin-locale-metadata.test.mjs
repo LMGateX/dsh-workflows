@@ -35,6 +35,8 @@ test('actual SDK resolves package-root localized Skill and optional management m
   assert.equal(meta?.title?.zh, 'DSH Workflows 工作流')
   assert.match(meta?.description?.en ?? '', /primary workflow/)
   assert.match(meta?.description?.zh ?? '', /主工作流/)
+  assert.match(meta?.description?.en ?? '', /native.*Skill loader.*restart/i)
+  assert.match(meta?.description?.zh ?? '', /原生.*Skill 加载器.*重启/)
 })
 
 test('actual disabled Loader rows retain localized metadata without evaluating provider modules', options, async () => {

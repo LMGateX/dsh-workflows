@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "DSH Workflows",
-    "description": "In Workflows & Skills, choose a primary workflow and optional Skill packs for each workspace. Matt Pocock is the default. Only bind trusted folders: the model can read their instructions. Branch mode reads local commits, not uncommitted changes. You can turn off workflow Skills and keep collaboration on.",
+    "description": "Choose a primary workflow and optional Skill packs per workspace. Matt Pocock is the default. Bind only trusted folders: the model reads their instructions. Branch mode reads local commits only. Web uses the native Skill loader unless you opt in and restart. Collaboration is independent.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -3,9 +3,9 @@
 现行[创作与条件发布保护契约](authoring-protection.md)取代早期需手工添加创作包的说明。
 按[工作流编辑周期](editing-cycle.md)准备整个目标范围，交付条件由用户与 Agent 约定。
 
-## 可选 Skill 加载器与持续使用（设计，未实施）
+## 可选 Skill 加载器与持续使用（0.16.0）
 
-基于 v0.15.0，下一轮先核可切换、可退回的原版预设装配。[交付规格](skill-loading-spec.md) · [实施与接续计划](skill-loading-plan.md) · [验收设计](skill-loading-verification.md) · [作者助手双语章节与工具文案](skill-loading-authoring.md)。当前已交付的行为仍见[使用指南](workflow-guide.md#temporary-uses)。
+原版 Web 默认使用原生加载器，可选择在重启时切换。工作区允许持久化与否独立控制。见[使用指南](workflow-guide.md#temporary-uses) · [交付规格](skill-loading-spec.md) · [实施与接续计划](skill-loading-plan.md) · [验收设计](skill-loading-verification.md) · [作者助手双语章节与工具文案](skill-loading-authoring.md)。
 
 > 首版后的已确认方向见[工作流配置与作者支持](workflow-next.md)。下文保留首版设计与验收记录。
 

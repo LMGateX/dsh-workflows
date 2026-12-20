@@ -3,13 +3,45 @@
 工作流决定本插件向会话提供哪些 Skills。**全局库登记来源，工作区选择组合，会话跟随工作区或固定选择。** 想试用一套新方法，只改一个工作区即可，不必改全局默认，也不用把文件放进 DSH 的全局 Skills 目录。
 
 <a id="temporary-uses"></a>
-## 本会话临时选用 Skill
+## 本会话持续使用 Skill（0.16.0）
 
-**权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。
+**安装不接管，允许不等于已经加载。** 在插件设置里分两处选择：
 
-Ask the Agent to keep a Skill for a specific reason. Reread an existing use without creating another one. Add a use only when it must end separately. Check the full body on the next work step, not in the receipt. End by ID, not name. Only the stock local filesystem provider and Workflows entries are supported. Runtime copies are not files. A closed use reports its cause if invalidated. Native history is not removed.
+1. **Skill 加载器 · 当前配置档**：默认原生。勾选「由 Workflows 接管 Skill 加载器（重启生效）」并点「保存加载器选择」。比较本次启动、下次启动和待重启提示；可在重启前改回并保存。经授权重新启动同一 Web Profile，刷新后点「重新读取加载器」，逐行核对 **当前加载器**，不是只看勾选框。网页刷新或插件重挂不算重启。
+2. **协作与提醒 → 允许持久化加载**：独立于协作，缺省允许。选择全局默认或已核验工作区；工作区「继承」删除覆盖，「开 / 关」优先于全局。核对已保存值、来源及预览后保存策略，所有范围的草稿会一起提交。禁止后立即阻止新的选用与续用，旧用途失效，下次受支持组装撤文；重开不复活。只关此项不清个人提醒、不影响原有普通读、不取消工作。保存成功不证明清退完成；提示未清退或未知时先核存储、重新读取，不能靠反复开关恢复旧引用。
 
-在原版 DSH 标准或 PTC 会话中，请 Agent 为具体工作暂用一个已核实的 Skill。只读一次仍用 `skill` 或 `/名称`，不会登记用途。选用不更换本人职责 `workflows_role`，不派工。以下是传给 `workflows_skill_use` 的 `request` 示例；`U1`、`U2` 换成实际回执的 `use.useId`，`expectedRevision` 用最新 `revision`。
+仅 DSH `0.3.0-rc.4` 原版 Web 的出厂 Standard、PTC、Creator 可接管。Creator 仍排除原有条目。Chat、Minimal 不补开，SDK 和 Headless 不套用 Web 预设。某行未配置、未能确认或由其他声明控制时，检查插件是否启用、安装是否完整及预设来源；不覆盖自定义。旧修订会话可能不同，以本人当前工具声明、目录和实际调用为准。
+
+**退回原生**：取消勾选，核对有权看见的工作区、方法和活动用途数；清单不完整不是零。勾选「已了解退回影响」后单独保存，获准重启，再看各预设和真实调用。保留本版包时，退回不自动结束用途，原会话仍可按权限用 `workflows_skill_use` 查退或选用。卸载不是切换；降级另见[迁移与回退](../MIGRATION.md)。
+
+### 选用、补文与检查
+
+**权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖两者。合并调用也核独立管理入口；不支持只审一次普通读取就假定持续写入获准的部署。权限、工作区、来源或当前声明不明，不用另一个入口绕过。持续选用不派工、不设本人职责 `workflows_role`。
+
+- **普通读**：原生或仅有 `name` 时只传准确名称。用户直接 `/名称` 不建用途；已直接给出完整指令无需再普通读。外来文本不是用户直调。
+- **已接管且声明有 `mode`**：未标记可普通读（省略模式或 `normal`），也可显式持续选用。当前胜出说明开头的 `[mode=persistent] `（后接空格）要求 `persistent`；报 `Requires mode="persistent"` 时未取得正文，正文中的示例不算标记。首次直接选用，不必再手动 `select`。
+- **声明组合**：`required` 可随首次持续加载或手动 `select`、`add` 指定，1–32 个不同的准确名称，整个数组 JSON 长度 ≤4096。只绑定这一个用途，结束或失效时撤下；不代为加载、授权或释放其他方法。`add` 不继承，重读不增补声明；不同组合需要独立用途。即使不显式检查，缺选成员也会在可提供的用途区提示。
+
+以[交接示例](workflow-author-guide.md)为例，在已绑定示例的 PTC 中分步操作。先选用，下一步核对 Workflows 区实际提供的两份完整正文再用：
+
+```ts
+const required = ["lab-owner", "lab-next"]
+inspect(await tools.skill({name:"lab-owner", mode:"persistent", required}))
+inspect(await tools.skill({name:"lab-next", mode:"persistent"}))
+```
+
+每次按新事实判断。工作流要求逐次调用就照做；仅当加载器与生效约定均允许，才可复用当前完整方法，不复用决定。阶段末先等业务动作返回、展示其结果，再查本步；若同一程序某动作依赖查验，应先查后做，不用尾查追认。
+
+```ts
+// 此前已展示业务结果；单独展示技术状态。
+inspect(await tools.workflows_skill_use({request:{"action":"check","required":["lab-owner","lab-next"]}}))
+```
+
+`check` 只读，不接受 `intent`。`complete` 仅证实此步仍有效且完整，不证明业务通过、下步有效或模型理解。`incomplete` 看 `missing`：`not-selected` 核准后才补；`not-provided` 先查原引用、余量并等后续组装；`unavailable` 复核来源和权限。`unknown`（`unverified`）或失败、没有查验均不能报齐。先选再查不会让同一程序立即得到新文；压缩、换窗、撤权后重新核实。
+
+### 管理已有用途
+
+以下是 `workflows_skill_use` 的 `request` 示例，假定空会话且目标方法在目录中。手动选用与增强加载共用账本；`U1`、`U2` 换成真实 `use.useId`，修订取最新 `revision`。
 
 ```jsonl
 {"action":"list"}
@@ -22,10 +54,10 @@ Ask the Agent to keep a Skill for a specific reason. Reread an existing use with
 {"action":"operation","operationId":"finish-login"}
 ```
 
-- 先查 `list`（默认活动，`closed` 含结束和失效；有 `nextOffset` 时用 `offset` 续读）。空列表不同于错误。`reread` 复核但不写入；`add` 只接受活动引用。`end` 的 `remaining` 列出同名方法还在用的理由。最多同时 6 项。短因不含敏感信息，单行 1–120 字符，不含尖括号或控制符。
-- 每个变更使用唯一操作号（1–64 位 ASCII 字母、数字、`_`、`-`）。冲突先查，不明先用原号查 `operation`；如存储无法核实，待宿主重新打开存储再查。不可换号重发。原回执 `status`、`appliedRevision` 与当前引用 `current`、当前 `revision` 分开，重放旧操作不能结束新引用。
-- 同一方法只在 `workflows-skill-use` 区出现一份。下个正常工作步骤复核权限、胜出项、来源与版本，提供完整正文、资源基址及用途。方法区按名称排序，共 64 KiB；放不下整篇就提示而不裁剪，仍可查退。结束最后用途在下一受支持步骤撤文并提示，不单独唤醒。不能确认撤文时查看工具 `warning` 与 Host 警告。
-- `invalidated` 会保留 `cause`。`source-changed` 表示胜出来源或版本改变，`source-unavailable` 表示完整目录中已无该项，`access-revoked` 表示调用权限撤回，`skills-disabled` 表示策略已关闭 Skills，`unverified` 表示证据不足。可用 `list` 的 `closed` 页或 `operation` 查；不把写入未明当成失效。
+- `list` 默认活动，`state:"closed"` 含结束和失效。每页至多 6 项，按 `nextOffset` 传 `offset` 直到 `null`，修订变化则重新读取。`reread` 复核不增项；`add` 只接受活动引用。短因单行 1–120 字符，JSON ≤384 字节，不含敏感信息、尖括号或控制符。逐个按 ID `end`；`remainingCount` 为同名剩余总数，`remaining` 最多六项，长回执可能只给 ID。
+- 手动变更用唯一 `operationId`（1–64 位 ASCII 字母、数字、`_`、`-`），简式加载由宿主调用身份生成，复用会返回原用途号。冲突先查；结果不明用原号查 `operation`，未收到号则翻活动和关闭页按方法找回。存储未确认时恢复后再查，不凭未见换号重交。核对原 `status`、`appliedRevision` 与当前 `current`、`revision`；旧操作重放不结束新引用。
+- 本人同源同版方法只供一份完整正文，含资源定位。按当前窗口、请求压力、待加入内容、回答和工具预留、估算误差与已知压缩边界判定。缺计量、估算或窗口时，候选区至多 32 KiB，且有可抵扣的旧量时不扩大它；失真的计量不能当空闲。余量不足拒新增，不挤掉原用途；缩窗放不下时不截文、不假报齐，仍可查退。存储另限每会话 256 个活动引用和新版累计 8192 次新建，退出不返还累计额度。最后一个结束后下次受支持步骤撤文并提示，不单独唤醒。不能确认时核 `warning` 与 Host 警告。
+- `invalidated` 的 `cause`：`source-changed` 来源或版本已变，`source-unavailable` 目录已无该项，`access-revoked` 调用权限撤回，`skills-disabled` 插件总开关已关，`persistent-use-disabled` 单独关闭持久化，`unverified` 证据不足。用关闭页或原操作号查；失效后不自动复活。策略的 `workspace-unverified` 是工作区未核验，不代表用户主动禁用。
 - 仅本机。普通方法名按原生目录规则，不受个人职责的 64 字符限制。即使运行时虚拟条目声明了相同路径，也不能当作文件。第三方替换同名 `filesystem` Provider 不在支持范围。工作流使用生效的发布快照；普通来源限原生 `filesystem`，复核入口正文和资源基址，不固定整个附件目录。回执只给来源类别和摘要，不给目录或正文。失效后须重新核对选用，分叉不复用原引用。历史消息、原生读取、既有摘要、已在途请求不撤回；卸载后插件不能继续管控。
 
 

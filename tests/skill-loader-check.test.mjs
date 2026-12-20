@@ -18,4 +18,5 @@ test('installed Web checks the bodies supplied to the current step', archiveOpti
   await verify('compaction restores the same references but a tighter route cannot claim delivery', 'pressure')
   await verify('a completed tail cannot survive withdrawal and reopening does not resume old uses', 'withdraw')
   await verify('a source shadow between PTC calls blocks only the dependent change', 'shadow')
+  await verify('the installed guide supplies four methods; the same complete pair serves different outcomes', 'authoring')
 })

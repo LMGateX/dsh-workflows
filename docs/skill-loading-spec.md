@@ -1,14 +1,14 @@
 # Workflows 可选 Skill 加载器与持续使用｜交付规格
 
-2026-12-21 · 设计基线，**尚未实施**。适用 `@lmgatex/dsh-workflows` 下一次获准的改动，未指定插件版号。工程工作流 v0.9.0 是使用者，不是插件版号。
+2026-12-21 · `@lmgatex/dsh-workflows` 0.16.0 交付契约，运行说明见[使用指南](workflow-guide.md#temporary-uses)。工程工作流 v0.9.0 是消费样例，不是插件版号。
 
-[实施与接续](skill-loading-plan.md) · [验收设计](skill-loading-verification.md) · [双语创作规则及界面文案](skill-loading-authoring.md) · [0.15.0 现状](architecture.md#L3-L10)
+[实施与接续](skill-loading-plan.md) · [验收设计](skill-loading-verification.md) · [双语创作规则及界面文案](skill-loading-authoring.md) · [实现说明](architecture.md)
 
 ## 问题与边界
 
 一个协调者刚收到进展，又收到运行结束通知。所需方法可能仍在，也可能只剩一条选用记录。反复加载不能证明协调者按新事实核对过；只查活动列表也不能证明方法还在。需要一个清晰的加载入口，能保持关键方法、提前发现缺项，用完撤下；判断工作能否继续仍是使用者的责任。
 
-- 基线：[v0.15.0](https://github.com/LMGateX/dsh-workflows/tree/2958c6e4d9dcdfd4c67411caf135bc9b5e941a4a)，原版 DSH `0.3.0-rc.4`。当前仅有独立的 [workflows_skill_use](workflow-guide.md#temporary-uses)。现版 `skill` 只接收名称，没有 `mode`、`check` 或接管设置。旧交付记录只证明旧版。
+- 基线：[v0.15.0](https://github.com/LMGateX/dsh-workflows/tree/2958c6e4d9dcdfd4c67411caf135bc9b5e941a4a)，原版 DSH `0.3.0-rc.4`。该基线只有独立的 `workflows_skill_use`；原生 `skill` 只接收名称，没有 `mode`、`check` 或接管设置。旧交付记录只证明旧版。
 - 本次目标是同一个 Workflows 包提供可选加载器、两级策略、可核对的持续使用和作者指导。不改 DSH 源码、安装目录、SDK、启动命令、用户预设文件、原生注册表及发现顺序。不要求新宿主或第二个用户安装包。不改 vendored 上游方法、团队协作、票据或业务规则。
 - 适用本机 Web 出厂 Standard、PTC、Creator；只覆盖实证的版本与装配。Chat、Minimal、用户删掉工具的预设不补开。SDK、Headless、其他版本或自定义预设不得因安装而被套用 Web 声明。原有能用的普通读取不因不能持续使用而消失。
 - 维护者 12 月 20–21 日的取舍：默认允许显式选用而非自动加载；接管和退回均需重启；保留角色与独立检查两对入口；缺文才补、每个决定照检；取消业务意图参数；按真实压力扩容。后来的取舍取代“固定 96 KiB / 六项”“逐次重载”“每次声明业务意图”等讨论稿。文中示例均是拟交付行为，不是安装或发版指令。

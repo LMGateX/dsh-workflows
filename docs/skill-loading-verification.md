@@ -1,6 +1,6 @@
 # 验收设计｜Skill 加载、常驻与退出
 
-对应[交付规格 S1–S6](skill-loading-spec.md)及[实施计划](skill-loading-plan.md)。**以下是待执行用例，不是测试结果。** 旧版证据见 [0.15.0](release-validation.md#L3-L13)；不能将旧的 49 / 31 个定向测试计入新版。
+对应[交付规格 S1–S6](skill-loading-spec.md)及[实施计划](skill-loading-plan.md)。这是 0.16.0 的验收标准，不是测试结果。分项和整包实测见[验收记录](release-validation.md)，不能将旧的 49 / 31 个定向测试计入新版。
 
 ## 证据等级与试验环境
 

@@ -30,7 +30,10 @@ export async function verifyInstalledArchive(ctx) {
   const yaml = project.match(/\n  yaml@2\.9\.0:\n    resolution: [{]integrity: (sha512-[^}]+)[}]/)
   assert(yaml && lock.includes(yaml[1]), 'Profile must use the locked yaml archive')
   for (const file of ['lib/client.js', 'lib/host.js', 'lib/bridge.js', 'lib/skill.js',
-    'lib/loader-state.js', 'lib/loader-access.js', 'lib/workflows/skill-use.js', 'lib/workflows/use-storage.js']) {
+    'lib/loader-state.js', 'lib/loader-access.js', 'lib/loader.js', 'lib/loader-catalog.js',
+    'lib/workflows/skill-use.js', 'lib/workflows/use-storage.js', 'lib/workflows/use-budget.js', 'lib/workflows/use-pressure.js',
+    'locale/en.json', 'locale/zh.json', 'docs/workflow-guide.md', 'docs/workflow-author-guide.md',
+    'examples/workflow-authoring/workflow-authoring/SKILL.md', 'examples/workflow-authoring/workflow-authoring/SKILL.zh-CN.md']) {
     const bytes = await readFile(join('package', file))
     assert(bytes.equals(await readFile(join(dir, file))), `Installed ${file} differs from the archive`)
   }
