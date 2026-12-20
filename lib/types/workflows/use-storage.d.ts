@@ -53,19 +53,29 @@ export declare function methodName(value: unknown): string;
 export declare function requiredMethods(value: unknown): string[];
 export declare function reference(value: unknown): string;
 export declare function reason(value: unknown): string;
+export type Opening = Extract<Change, {
+    use: Use;
+}>;
+type Closure = {
+    state: 'ended';
+    closedRevision: number;
+    endOperationId: string;
+} | {
+    state: 'invalidated';
+    closedRevision: number;
+    cause: Loss;
+};
+/** Validate only the proposed opening. Full serialization and replay are reserved for a real durable write. */
+export declare function prepareOpening(row: UseDocument, change: Opening): Opening;
 export declare const parseUseDocument: (value: unknown) => UseDocument;
-export declare function project(row: UseDocument): {
+export declare function project(row: UseDocument, seen?: number, upcoming?: Opening): {
     active: Map<string, Use>;
-    closed: Map<string, {
-        state: "ended";
-        closedRevision: number;
-        endOperationId: string;
-    } | {
-        state: "invalidated";
-        closedRevision: number;
-        cause: Loss;
-    }>;
+    closed: {
+        size: number;
+        get: (id: string) => Closure | undefined;
+    };
     required: string[];
+    exits: Map<string, Closure>;
 };
 export type UseWrite = {
     operationId: string;
@@ -108,8 +118,8 @@ export declare function usePage(row: UseDocument, state: 'active' | 'closed', of
         state: "ended";
         closedRevision: number;
         endOperationId: string;
-        openedRevision: number;
         operationId: string;
+        openedRevision: number;
         source: string;
         version: string;
         kind: "workflow" | "ordinary";
@@ -121,8 +131,8 @@ export declare function usePage(row: UseDocument, state: 'active' | 'closed', of
         state: "invalidated";
         closedRevision: number;
         cause: Loss;
-        openedRevision: number;
         operationId: string;
+        openedRevision: number;
         source: string;
         version: string;
         kind: "workflow" | "ordinary";
@@ -132,8 +142,8 @@ export declare function usePage(row: UseDocument, state: 'active' | 'closed', of
         required?: string[];
     } | {
         state: "active";
-        openedRevision: number;
         operationId: string;
+        openedRevision: number;
         source: string;
         version: string;
         kind: "workflow" | "ordinary";

@@ -1,4 +1,4 @@
-import { type Change, type Origin, type UseDocument, type UseStore } from './use-storage.js';
+import { type Opening, type Origin, type UseDocument, type UseStore } from './use-storage.js';
 export type UseMethod = Origin & {
     content: string;
     resources: string;
@@ -51,9 +51,7 @@ export declare function projectUses(row: UseDocument, methods: ReadonlyMap<strin
 };
 /** Authorize and resolve every active method first. No await between planning and the CAS fence.
  * End and invalidate always use saved.write directly; lack of space must never block release. */
-export declare function admitUse(saved: Awaited<ReturnType<UseStore['read']>>, workspace: string, change: Extract<Change, {
-    use: unknown;
-}>, methods: ReadonlyMap<string, UseMethod>, seen: number, pressure: UsePressure): Promise<{
+export declare function admitUse(saved: Awaited<ReturnType<UseStore['read']>>, workspace: string, change: Opening, methods: ReadonlyMap<string, UseMethod>, seen: number, pressure: UsePressure): Promise<{
     status: "unverified";
     budget?: never;
     value?: never;
