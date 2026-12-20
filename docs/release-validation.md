@@ -1,5 +1,16 @@
 # DSH Workflows 验收计划与结果记录
 
+## 2026-12-20 · 0.15.0 本会话临时 Skill
+
+**权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。
+
+候选 `31bf30abcdc297e4533c810a1dd64cabf21def2f`，Linux、Node 24.22.3、pnpm 11.8.0、TypeScript 5.9.3。全新专树按锁安装，`DSH_CONTROLS_HOST_ROOT` 指向原版 DSH `0.3.0-rc.4`，未改宿主、预设或正在使用的 Profile。
+
+- `node --test --test-concurrency=2 tests/{workflow-role,workflow-identity,workflow-manager,silent-compaction-input,engine-gate,scaffold,package-artifact}.test.mjs` 源码 **89/89**。再用 `DSH_MATTPOCOCK_BUNDLE_ROOT` 指向同一归档解出的 `package`，`node --test tests/workflow-role.test.mjs` **28/28**。均无失败、取消或跳过，不累计，不是全仓回归。
+- `temporary use` 系列用真实 AgentLoop 和脚本模型观察工作请求：标准工作流选用、重读、新增、部分结束、末次结束的插件正文份数 `1 → 1 → 1 → 1 → 0`。原生工具、斜杠及个人职责独立。真实 Node PTC 不打印回执仍有本地 filesystem 完整正文；同批退出后选其他方法保留一次退出提示。另核遮蔽、版本变化、注册撤回、guard 拒绝、超限、压缩、冷恢复、分叉、禁用与不可识别格式。竞争与丢回执在挂载工具与存储端口注入故障，重开后查原操作。
+- 通过客户端类型检查、`scripts/verify-package.mjs` 预检及严格只读验包：独立复建 Host/Client，85 个 vendored 文件，许可与发布清单测试。`pnpm pack --json --skip-manifest-obfuscation` 产生 `lmgatex-dsh-workflows-0.15.0.tgz`，555 个文件，无软链接，1343964 字节，SHA-256 `c8bfe56adea415ea552df36b1c97e34fe60c3fd013ed7fd145e687e2e0bde761`。仅增补本记录时重包须逐字节相同。
+- `scripts/verify-isolated-dsh.mjs` 在两个全新 headless Profile 用原生插件管理器分别安装源码与同一归档，未核工作区不提供运行时 Skills；已装工厂在另一个同版原生注册表的 stable、beta 报告与源码逐字节一致。仅检验挂载及语料，功能依据上面的真实请求。未启 Web、未调用外部模型、未测试网络最终载荷。
+
 ## 2026-12-19 · 0.14.2
 
 候选 `d6cdde457e51595b9724edcf9a0d831bc34b4dce`。使用独立隔离安装的 DSH `0.3.0-rc.4`、Linux、Node 24.22.3、pnpm 11.8.0 和 TypeScript 5.9.3；未使用版本豁免。
