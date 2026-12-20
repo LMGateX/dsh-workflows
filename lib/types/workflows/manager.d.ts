@@ -32,6 +32,11 @@ export declare class WorkflowManager {
     private readonly runningOwners;
     private generation;
     private readonly roles;
+    private readonly origins;
+    originOf(definition: SkillDefinition): {
+        source: string;
+        version: string;
+    } | undefined;
     roleOf(definition: SkillDefinition): SkillRole | undefined;
     constructor(channel: string, changed: () => void, warn: (error: string) => void, nativeNames?: ((scope: WorkflowScope, signal: AbortSignal) => Promise<Set<string>>) | undefined);
     close(): Promise<void>;

@@ -7,6 +7,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ControlsError, invalid, record, revision } from '../controls/validation.js'
 import { PROVIDER_NAME } from '../provider.js'
 import { visibleState } from './identity.js'
+import { mountSkillUses } from './skill-use.js'
+import type { UseStore } from './use-storage.js'
 import type { SkillRole, WorkflowManager } from './manager.js'
 import { conflict, selectionKey, skillName, type RoleDocument, type RoleStore } from './role-storage.js'
 
@@ -39,7 +41,8 @@ function receipt({ revision, selected, invalidated }: RoleDocument) {
     : { status: invalidated ? 'invalidated' : 'none', revision }
 }
 
-interface RolePorts {
+export interface RolePorts {
+  readonly useStore: () => Promise<UseStore>
   readonly manager: WorkflowManager
   readonly store: () => Promise<RoleStore>
   readonly lifetime: AbortSignal
@@ -86,6 +89,7 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
     const direct = ctx.tools.get(key, agent)
     return key === name ? direct === tool : direct !== undefined
   }
+  const uses = mountSkillUses(ctx, ports, disposers, offered, () => epoch)
   const prepared = new WeakMap<Agent, { signal: AbortSignal; entered?: true; render(event: boolean): string }>()
   const reconciled = new WeakMap<Session, { generation: number; current: string }>()
   // DSH checks unscoped declarations when a preset names inherited tools in an
@@ -120,6 +124,7 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
   function reconcile(agent: Agent, signal: AbortSignal, turn: number, step: number) {
     const { session } = agent
     const proof = prepared.get(agent)
+    uses.reconcile(agent, signal, turn, step)
     if (proof?.signal === signal) proof.entered = true
     try {
       const current = text(agent, signal)
@@ -245,9 +250,10 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
   disposers.push(ctx.tools.include({ get: (key, scope) => key === name && visible(scope) ? tool : undefined,
     getAll: scope => visible(scope) ? [tool] : [] }))
   const needsReplay = (session: Session) => session.surface.nodes.length > 0
-    && reconciled.get(session)?.generation !== session.surface.contentGeneration
+    && (uses.needsReplay(session) || reconciled.get(session)?.generation !== session.surface.contentGeneration)
   return { reconcile, needsReplay, async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]) {
     prepared.delete(agent)
+    await uses.prepare(agent, signal, pending)
     try {
       const workspace = ports.workspace(agent)
       if (!workspace) return

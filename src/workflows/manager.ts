@@ -68,6 +68,8 @@ export class WorkflowManager {
   // to native summaries, tool results, settings previews or the shared catalog.
   private readonly roles = new WeakMap<SkillCandidate | SkillDefinition, SkillRole>()
 
+  private readonly origins = new WeakMap<SkillCandidate | SkillDefinition, { source: string; version: string }>()
+  originOf(definition: SkillDefinition) { return this.origins.get(definition) }
   roleOf(definition: SkillDefinition) { return this.roles.get(definition) }
 
   constructor(private readonly channel: string, private readonly changed: () => void,
@@ -130,9 +132,10 @@ export class WorkflowManager {
       sources.push(describe(loaded))
       available.set(source.id, loaded.skills.map(skill => {
         const candidate = customCandidate(skill, loaded.revision)
+        const origin = { source: ownerToken(JSON.stringify([source.id, publicationIdentity(source, root).key])), version: loaded.revision }
+        this.origins.set(candidate, origin)
         if (skill.roleContext) this.roles.set(candidate, {
-          source: ownerToken(JSON.stringify([source.id, publicationIdentity(source, root).key])),
-          version: loaded.revision, text: skill.roleContext,
+          ...origin, text: skill.roleContext,
           ...(skill.onMessage && { onMessage: skill.onMessage }),
           ...(skill.onSettled && { onSettled: skill.onSettled }),
         })
@@ -230,6 +233,7 @@ export class WorkflowManager {
       const skill = loaded.skills.find(row => row.name === AUTHORING)
       if (!skill) throw new Error('Missing built-in ' + AUTHORING)
       const candidate = customCandidate(skill, loaded.revision)
+      this.origins.set(candidate, { source: ownerToken(AUTHORING), version: loaded.revision })
       return { ...snapshot, candidates: [...snapshot.candidates, candidate],
         bodies: new Map(snapshot.bodies).set(candidate, skill.content) }
     } catch (error) {
@@ -292,13 +296,18 @@ export class WorkflowManager {
         if (row.source === 'bundled') {
           if (candidate !== row) return
           const definition = await this.matt.get(candidate, options)
-          return (await lookup(options))?.candidates.includes(candidate) ? definition : undefined
+          if (!definition || !(await lookup(options))?.candidates.includes(candidate)) return
+          this.origins.set(definition, { source: ownerToken(JSON.stringify(['matt', this.channel, candidate.path])),
+            version: ownerToken(definition.content) })
+          return definition
         }
         if (row.locator !== candidate.locator || row.path !== candidate.path || row.description !== candidate.description) return
         const content = snapshot.bodies.get(row)
         if (content === undefined) return
         const { rank: _rank, locator: _locator, ...summary } = row
         const definition = { ...summary, content }
+        const origin = this.origins.get(row)
+        if (origin) this.origins.set(definition, origin)
         const role = this.roles.get(row)
         if (role) this.roles.set(definition, role)
         return definition

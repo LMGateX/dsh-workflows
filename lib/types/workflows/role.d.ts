@@ -1,9 +1,11 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session';
+import type { UseStore } from './use-storage.js';
 import type { WorkflowManager } from './manager.js';
 import { type RoleStore } from './role-storage.js';
-interface RolePorts {
+export interface RolePorts {
+    readonly useStore: () => Promise<UseStore>;
     readonly manager: WorkflowManager;
     readonly store: () => Promise<RoleStore>;
     readonly lifetime: AbortSignal;
@@ -20,4 +22,3 @@ export declare function mountRoles(ctx: Context, ports: RolePorts, disposers: ((
     needsReplay: (session: Session) => boolean;
     prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]): Promise<void>;
 };
-export {};

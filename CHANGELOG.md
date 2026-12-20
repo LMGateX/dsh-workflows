@@ -1,3 +1,13 @@
+# DSH Workflows 0.15.0
+
+**权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。
+
+**Access policy: `workflows_skill_use` is a separate tool.** If you restrict `skill` by name, cover both tools. Third-party dynamic approval policies that do not cover the new entry are unsupported. Visibility is not execution permission.
+
+- 新增本人临时用途。标准与 PTC 可在下一工作请求的独立区段查看完整方法和理由，按确切引用退出。已保留的使用记录在同一会话中复核，分叉不继承使用权。
+- Workflows rechecks temporary Skill references after resume. Each active method contributes at most one body. Ending the last use withdraws that section on the next supported step, not native tool results or historical copies.
+- 仍仅支持 DSH `0.3.0-rc.4`，不更换预设、订阅或用户配置。升级与回退见 [Migration](MIGRATION.md)。
+
 # DSH Workflows 0.14.2
 
 - 推荐回执与恢复提示只说明当前事项的推荐能否采纳，不显示会话授权期限。PTC 只打印摘要后，下一次合法步骤仍能从具体裁决恢复这条提示。

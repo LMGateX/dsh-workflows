@@ -1,5 +1,15 @@
 # Migration · 迁移与回退
 
+## 0.14.2 → 0.15.0
+
+**权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。
+
+**Access policy: `workflows_skill_use` is a separate tool.** If you restrict `skill` by name, cover both tools. Third-party dynamic approval policies that do not cover the new entry are unsupported. Visibility is not execution permission.
+
+宿主仍为 DSH `0.3.0-rc.4`。先保留原兼容包、摘要及目标 Profile 设置与存储备份。新域 `workflows_skill_uses` 只记录显式用途及变更，不迁移既有会话或覆盖本人职责。回退前逐项结束，确认后续插件区已撤文，保存新增工作并等任务空闲。用插件管理器恢复核准的旧整包和配套备份，不能混装或清库。旧版不会管理新域或撤回已有正文，再升级时须核对保留记录。
+
+Stay on DSH `0.3.0-rc.4`. Keep the compatible old archive, digest, settings and storage backup. The new private domain requires no migration. End all temporary uses, verify withdrawal on the next work step, preserve new work and wait for idle before rolling back the whole bundle with its matching backup. The old version cannot manage new references or remove their history. Recheck retained uses on re-upgrade.
+
 ## 0.14.1 → 0.14.2
 
 继续使用 DSH `0.3.0-rc.4`，无需数据迁移。只调整模型看到的推荐回执和恢复提示。用户设置、真实人工答复和持久采纳记录保持原样；旧会话已经记录的工具结果或摘要不追溯改写。安装和回退均先结束在途操作并备份目标 Profile。

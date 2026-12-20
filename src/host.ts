@@ -3,6 +3,7 @@ import { parseWorkflowRequest } from './workflows/contract.js'
 import { withWorkflowIdentity } from './workflows/identity.js'
 import type { WorkflowManager } from './workflows/manager.js'
 import { mountRoles } from './workflows/role.js'
+import { parseUseDocument, UseStore } from './workflows/use-storage.js'
 import { hasDisabledSkills, parseRoleDocument, restoresSkills, RoleStore } from './workflows/role-storage.js'
 import { EditNotices, observeCommits } from './workflows/edit-notices.js'
 import { eligibleSources, resolveProtection } from './workflows/protection.js'
@@ -2281,8 +2282,11 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       }
     }
     const roleStore = retryableDomain('role_context', parseRoleDocument, table => new RoleStore(table))
-    const revokeSelections = async (policy: PolicySnapshot) => (await roleStore()).revoke(
-      workspace => !resolvePolicy(policy, workspace, true).skillsEnabled)
+    const useStore = retryableDomain('skill_uses', parseUseDocument, table => new UseStore(table))
+    const revokeSelections = async (policy: PolicySnapshot) => {
+      const disabled = (workspace: string) => !resolvePolicy(policy, workspace, true).skillsEnabled
+      await Promise.all([roleStore().then(store => store.revoke(disabled)), useStore().then(store => store.revoke(disabled))])
+    }
     let proveInstruments: ((key: string) => number | null | undefined) | undefined
     let proveWindows: typeof proveInstruments
     let proveResources: (() => number | null | undefined) | undefined
@@ -3936,7 +3940,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     }))
     const manager = options.workflowManager
     if (manager) {
-      const roles = mountRoles(ctx, { manager, store: roleStore, track, lifetime: lifetime.signal,
+      const roles = mountRoles(ctx, { manager, store: roleStore, useStore, track, lifetime: lifetime.signal,
         workspace(scope) {
           const agent = liveScope(scope)
           const workspace = agent && skillScopes.get(agent)

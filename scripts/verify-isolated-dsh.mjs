@@ -151,7 +151,8 @@ async function verifyInstallation({ kind, specification, home, source, verifier,
       // issued, and a successful run means a model may have executed.
       const scrubHome = join(work, kind + '-' + channel + '-scrub-home')
       await mkdir(scrubHome, { mode: 0o700, recursive: true })
-      const scrubEnv = { PATH: process.env.PATH || '', HOME: scrubHome, DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1' }
+      const scrubEnv = { PATH: process.env.PATH || '', HOME: scrubHome, DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1',
+        TMPDIR: work, NODE_DISABLE_COMPILE_CACHE: '1' }
       const mount = run('dsh', ['--profile', 'headless', ...patches, MOUNT_TASK], {
         cwd: source, env: scrubEnv, label: kind + ' ' + channel + ' headless mount', allowFailure: true,
       })

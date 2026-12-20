@@ -29,6 +29,8 @@ function projectHistory(history: ToolHistory): ToolHistory | undefined {
 function projectMessage(message: RequestMessage, personalOnly: boolean): RequestMessage | null {
   // Guidance is reconstructible from the current reference, never from a summary.
   if (message.role === 'user' && message.source !== undefined) {
+    if (message.source.kind === 'workflows-skill-use' && message.source.form === 'snapshot'
+      && Number.isSafeInteger(message.source.revision) && message.content.length === 1 && message.content[0]?.type === 'text') return null
     const kept = stripPersonalContext(message)
     if (kept === null) return null
     if (kept !== undefined && kept !== 'unsupported') message = { ...message, source: kept.source, content: kept.content }

@@ -50,7 +50,7 @@ export function restoresSkills(before: PolicySnapshot, after: PolicySnapshot) {
   return false
 }
 
-type RoleTable = VersionedTable<RoleDocument> & { entries(): IterableIterator<[string, RoleDocument]> }
+export type PersonalTable<T extends { readonly revision: number }> = VersionedTable<T> & { entries(): IterableIterator<[string, T]> }
 
 export function selectionKey(agent: Agent, workspace: string) {
   // The workflow owner may be shared; a session (including a fork) never is.
@@ -59,26 +59,22 @@ export function selectionKey(agent: Agent, workspace: string) {
 
 export function conflict(): never { throw new ControlsError('revision-conflict', 'Selection changed; read current before writing.') }
 
-export class RoleStore {
+export abstract class PersonalStore<T extends { readonly revision: number }> {
   private readonly writing = new Set<Promise<boolean>>()
-  constructor(private readonly table: RoleTable) {}
-
-  hasContext(key: string) {
-    const row = this.table.get(key) as RoleDocument | undefined
-    return !!row?.selected || !!row?.invalidated
-  }
+  constructor(protected readonly table: PersonalTable<T>, private readonly parse: (raw: unknown) => T, private readonly initial: T) {}
 
   async read(key: string) {
-    const storage = createDomainVersionedStorage(this.table, key, parseRoleDocument)
+    const storage = createDomainVersionedStorage<T>(this.table, key, this.parse)
     const proof = versionedStorageProof(storage)
     const raw = await storage.read()
-    const value: RoleDocument = raw === undefined ? { revision: 0 } : parseRoleDocument(raw)
+    const value = raw === undefined ? this.initial : this.parse(raw)
     const current = () => typeof proof === 'number' && versionedStorageProof(storage) === proof
     if (!current()) conflict()
     const writing = this.writing
-    return { value, current, async write(change: Omit<RoleDocument, 'revision'>) {
+    const parse = this.parse
+    return { value, current, async write(change: Omit<T, 'revision'>) {
       if (!current()) conflict()
-      const next = { revision: increment(value.revision), ...change }
+      const next = parse({ ...change, revision: increment(value.revision) })
       const commit = storage.compareAndSwap(value.revision, next)
       writing.add(commit)
       let wrote: boolean
@@ -103,9 +99,26 @@ export class RoleStore {
       throw new ControlsError('storage-uncertain', 'Cannot certify selection cleanup until storage reopens.')
     }
     for (const [key, row] of this.table.entries()) {
-      if (!row.selected || !disabled(row.selected.workspace)) continue
+      if (!this.retire(row, disabled)) continue
       const saved = await this.read(key)
-      if (saved.value.selected && disabled(saved.value.selected.workspace)) await saved.write({ invalidated: true })
+      const change = this.retire(saved.value, disabled)
+      if (change) await saved.write(change)
     }
+  }
+
+  protected abstract retire(row: T, disabled: (workspace: string) => boolean): Omit<T, 'revision'> | undefined
+}
+
+export class RoleStore extends PersonalStore<RoleDocument> {
+  constructor(table: PersonalTable<RoleDocument>) { super(table, parseRoleDocument, { revision: 0 }) }
+
+  hasContext(key: string) {
+    const row = this.table.get(key) as RoleDocument | undefined
+    return !!row?.selected || !!row?.invalidated
+  }
+
+  protected retire(row: RoleDocument, disabled: (workspace: string) => boolean) {
+    if (row.selected && disabled(row.selected.workspace)) return { invalidated: true as const }
+    return undefined
   }
 }
