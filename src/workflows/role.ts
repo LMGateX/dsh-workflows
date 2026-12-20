@@ -3,7 +3,9 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
 import { hasRoleEvent, PERSONAL_ROLE_SECTION, ROLE_EVENT_SECTION, stripPersonalReplay } from '../silent-replay.js'
 import { declaredBindings } from '../silent-ptc-sdk.js'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, type ToolStep } from '@deepseek-ai/dsh-tools'
+import { projectedLoader, projectedManagement } from '../loader-access.js'
+import { isWorkflowScope } from '../loader-state.js'
 import { ControlsError, invalid, record, revision } from '../controls/validation.js'
 import { PROVIDER_NAME } from '../provider.js'
 import { visibleState } from './identity.js'
@@ -47,7 +49,8 @@ export interface RolePorts {
   readonly store: () => Promise<RoleStore>
   readonly lifetime: AbortSignal
   workspace(scope: object): string | undefined
-  authorize(agent: Agent, signal: AbortSignal): Promise<{ workspace: string; current(): boolean; events(): boolean } | undefined>
+  persistent(scope: object): boolean
+  authorize(agent: Agent, signal: AbortSignal): Promise<{ workspace: string; current(): boolean; persistent: boolean; events(): boolean } | undefined>
   track<T>(work: () => Promise<T>): Promise<T>
 }
 
@@ -57,22 +60,25 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
   // A PTC root exposes only run_code via tools.get. Its current, scoped SDK
   // supplies an additional restriction, never the Skill or workspace grant.
   let toolsEpoch = 0
-  const programs = new WeakMap<Agent, { sdk: string; names?: ReadonlySet<string>; issued: number; signal: AbortSignal | undefined }>()
+  // A retry of the same ToolStep still uses the first pinned PTC bindings.
+  const issuedAt = new WeakMap<ToolStep, number>()
+  const programs = new WeakMap<Agent, { step: ToolStep; sdk: string; names?: ReadonlySet<string>; issued: number; signal: AbortSignal | undefined }>()
   disposers.push(ctx.on('system-prompt/assemble', async (_proposal, { agent, signal, toolStep }, next) => {
-    const issued = toolsEpoch
+    const issued = (toolStep && issuedAt.get(toolStep)) ?? toolsEpoch
+    if (toolStep) issuedAt.set(toolStep, issued)
     const accepted = await next()
     if (agent && toolStep?.agent === agent) {
       const sdk = accepted.sections.find(section => section.name === 'tools:sdk' && !section.retire)?.text
       if (!sdk || !toolStep.declarations.some(entry => entry.name === 'run_code')) programs.delete(agent)
       else {
         const prior = programs.get(agent)
-        programs.set(agent, { ...(prior?.sdk === sdk ? prior : { sdk }), issued, signal })
+        programs.set(agent, { ...(prior?.sdk === sdk ? prior : { sdk }), step: toolStep, issued, signal })
       }
     }
     return accepted
   }, { prepend: true }))
   disposers.push(ctx.on('tools/change', () => { toolsEpoch++; epoch++ }))
-  const offered = (agent: Agent, key: string, admission?: AbortSignal) => {
+  const offered = (agent: Agent, key: string, admission?: AbortSignal, loading = false) => {
     if (ctx.tools.get('run_code', agent)) {
       // tools/change is global, including other Agents. A missing or unreadable
       // step proof suspends display; it is NOT evidence that a binding was removed.
@@ -84,7 +90,13 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
       // Never reuse a stale grant. Explicit omissions from THIS step still
       // hold even if another Agent changed its own tools after assembly.
       if (!names.has(key) || admission && !names.has('skill')) return false
-      return program.issued === toolsEpoch ? true : undefined
+      if (program.issued !== toolsEpoch) return undefined
+      if (key === 'workflows_skill_use') {
+        const manager = projectedManagement(ctx, program.step)
+        if (!manager || !loading || !isWorkflowScope(agent)) return manager
+        return projectedLoader(ctx, program.step)
+      }
+      return true
     }
     const direct = ctx.tools.get(key, agent)
     return key === name ? direct === tool : direct !== undefined
@@ -251,20 +263,22 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
     getAll: scope => visible(scope) ? [tool] : [] }))
   const needsReplay = (session: Session) => session.surface.nodes.length > 0
     && (uses.needsReplay(session) || reconciled.get(session)?.generation !== session.surface.contentGeneration)
-  return { reconcile, needsReplay, async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]) {
-    prepared.delete(agent)
-    await uses.prepare(agent, signal, pending)
-    try {
-      const workspace = ports.workspace(agent)
-      if (!workspace) return
-      // This lookup can only skip work. A positive hit still needs fresh authority.
-      if (!(await ports.store()).hasContext(selectionKey(agent, workspace))) return
-      await ports.track(() => access(agent, signal, { action: 'current' }, pending, claimed))
-    } catch {
-      signal.throwIfAborted()
-      ctx.logger('workflows-role').warn('Personal Skill context could not be verified; no guidance supplied.')
-    }
-  } }
+  return { reconcile, needsReplay, delivery: uses.delivery, beforeRouteChange: uses.beforeRouteChange,
+    async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]) {
+      prepared.delete(agent)
+      await uses.prepare(agent, signal, pending)
+      try {
+        const workspace = ports.workspace(agent)
+        if (!workspace) return
+        // This lookup can only skip work. A positive hit still needs fresh authority.
+        if (!(await ports.store()).hasContext(selectionKey(agent, workspace))) return
+        await ports.track(() => access(agent, signal, { action: 'current' }, pending, claimed))
+      } catch {
+        signal.throwIfAborted()
+        ctx.logger('workflows-role').warn('Personal Skill context could not be verified; no guidance supplied.')
+      }
+    },
+  }
 }
 
 function guidance(skill: string, role: SkillRole) {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { createRequire, registerHooks } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import test from 'node:test'
 import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
@@ -208,6 +210,221 @@ function lastReceipt(run) {
   return JSON.parse(result.content[0].text)
 }
 
+const persistence = persistentUse => ({ ...policy(undefined, { skills: { persistentUse } }), policyVersion: 2 })
+
+test('persistence off withdraws uses, not the reminder or history, and a quick reopen cannot revive them', installed, async t => {
+  const run = await loop(t, await skills(t))
+  await run.follow('Select.', [[role, { request: select('review') }], useCall(pickUse('notes', 'first'))])
+  const { use: { useId } } = lastReceipt(run)
+  await run.runtime.savePolicy(operator, persistence(false), 0, signal())
+  const off = await run.follow('Verify.', [useCall({ action: 'operation', operationId: 'first' })])
+  assert.match(JSON.stringify(off), /REVIEW_R1/)
+  assert.doesNotMatch(section(off), /notes body/)
+  assert.equal(lastReceipt(run).cause, 'persistent-use-disabled')
+  for (const request of [pickUse('notes', 'again', 'new', 2), { action: 'reread', useId }]) {
+    await run.follow('No renewal.', [useCall(request)])
+    assert.equal(run.session.ownEvents().findLast(e => e.type === 'tool/result').data.message.isError, true)
+  }
+  await run.follow('Close.', [useCall({ action: 'end', useId, operationId: 'close', expectedRevision: 2 })])
+  assert.equal(lastReceipt(run).status, 'invalidated')
+  await run.runtime.savePolicy(operator, persistence(true), 1, signal())
+  const on = await run.follow('Verify again.', [useCall({ action: 'list' })])
+  assert.deepEqual(lastReceipt(run).uses, [])
+  assert.doesNotMatch(section(on), /notes body/)
+  assert.match(JSON.stringify(on), /REVIEW_R1/)
+})
+
+test('unconfirmed use revocation prevents reopening even without a change to the role gate', installed, async t => {
+  const source = await skills(t)
+  const live = await mount(t, source)
+  await live.prepare()
+  await live.call(select('review'))
+  assert.equal((await live.execute(useTool, { request: pickUse('notes', 'first') })).value.status, 'selected')
+  const off = await mount(t, source, live.snapshotUnits(), unit => {
+    unit.putRecord = async () => { throw new Error('injected revoke failure') }
+  }, 'workflows_skill_uses')
+  await off.runtime.savePolicy(operator, persistence(false), 0, signal())
+  await assert.rejects(off.runtime.savePolicy(operator, persistence(true), 1, signal()), /cleanup is unconfirmed/)
+  const reopened = await mount(t, source, off.snapshotUnits())
+  await reopened.runtime.savePolicy(operator, persistence(true), 1, signal())
+  assert.match(await reopened.prepare(), /REVIEW_R1/)
+  const previous = await reopened.execute(useTool, { request: { action: 'operation', operationId: 'first' } })
+  assert.equal(previous.value.cause, 'persistent-use-disabled')
+})
+
+test('temporary dependencies last only through their declaring use, even when a second use remains', installed, async t => {
+  const run = await loop(t, await skills(t))
+  const first = { ...pickUse('review', 'Check'), required: ['review', 'notes'] }
+  const before = await run.follow('Choose.', [useCall(first)])
+  const { use: { useId } } = lastReceipt(run)
+  assert.match(section(before), /notes: not selected/)
+  await run.follow('Retry.', [useCall(first)])
+  assert.equal(lastReceipt(run).revision, 1)
+  await run.follow('Wrong retry.', [useCall({ ...first, required: ['plan'] })])
+  assert.ok(run.session.ownEvents().findLast(e => e.type === 'tool/result').data.message.isError)
+  await run.follow('Keep independently.', [useCall({ action: 'add', useId, reason: 'second', expectedRevision: 1, operationId: 'extra' })])
+  assert.equal(lastReceipt(run).use.required, undefined)
+  const after = await run.follow('Release pair.', [useCall({ action: 'end', useId, expectedRevision: 2, operationId: 'end' })])
+  assert.doesNotMatch(section(after), /not selected/)
+  assert.match(section(after), /review body/)
+})
+
+test('a lost compact loader receipt can be queried and replayed after reopening without changing the reference', installed, async t => {
+  const source = await skills(t)
+  const start = await loop(t, source, { managed: true })
+  const args = { name: 'plan', mode: 'persistent', required: ['plan', 'review'] }
+  const lose = start.ctx.on('tools/post-execute', async (exec, result, next) => {
+    if (exec.name === useTool && !result.isError) throw new Error('lost acknowledgement fixture')
+    return next()
+  })
+  const after = await start.follow('Keep the method.', [['skill', args]])
+  lose()
+  const events = start.session.ownEvents()
+  const call = events.findLast(e => e.type === 'tool/call' && e.data.name === 'skill').data
+  const message = events.findLast(e => e.type === 'tool/result').data.message
+  assert.equal(message.isError, true)
+  const failure = message.content[0].text
+  assert.match(failure, /Outcome unknown/)
+  assert.doesNotMatch(failure, /lost acknowledgement fixture|plan body/)
+  const operationId = failure.match(/Operation: (load-[a-zA-Z0-9_-]{43})/)[1]
+  assert.match(section(after), /plan body/)
+  await start.close()
+  const cold = await loop(t, source, { managed: true, resume: true })
+  await cold.follow('Verify.', [useCall({ action: 'operation', operationId })])
+  const receipt = lastReceipt(cold)
+  assert.equal(receipt.status, 'selected')
+  assert.equal(receipt.revision, 1)
+  assert.deepEqual(receipt.use.required, ['plan', 'review'])
+  // Replay the original model call identity via the official native pipeline.
+  const { agent, ctx } = cold
+  const repeat = async input => (await ctx.tools.execute({ agent, signal: signal(), toolStep: sdk.ToolStep.capture(ctx.tools, agent),
+    log: { turn: call.turn, step: call.step },
+    calls: [{ type: 'tool-call', name: 'skill', id: call.callId, arguments: JSON.stringify(input) }],
+  })).results[0].result
+  const same = await repeat(args)
+  assert.equal(same.value?.operationId, operationId, same.error?.message)
+  assert.equal(same.value.use.useId, receipt.use.useId)
+  const conflict = await repeat({ ...args, name: 'review' })
+  assert.match(conflict.error.message, /Operation ID already used/)
+  await cold.follow('Check references.', [useCall({ action: 'list' })])
+  assert.equal(lastReceipt(cold).revision, 1)
+  assert.deepEqual(lastReceipt(cold).uses.map(u => u.useId), [receipt.use.useId])
+})
+
+const previousRoot = process.env.DSH_WORKFLOWS_PREVIOUS_ROOT
+test('the 0.15 loader can displace an active body and register an invisible one; current admission preserves the row', {
+  skip: installed.skip || (!previousRoot && 'set DSH_WORKFLOWS_PREVIOUS_ROOT to the exact 0.15.0 package'),
+}, async t => {
+  // As for runtime-host.mjs, resolve the old bundle against this same unmodified CLI.
+  const old = pathToFileURL(join(previousRoot, 'lib') + '/')
+  const sdk = createRequire(join(process.env.DSH_CONTROLS_HOST_ROOT, 'package.json'))
+  assert.equal(createRequire(import.meta.url)(join(previousRoot, 'package.json')).version, '0.15.0')
+  const hook = registerHooks({ resolve(name, context, next) {
+    if (context.parentURL?.startsWith(old.href) && (name.startsWith('@deepseek-ai/') || name === 'zod')) {
+      return { url: pathToFileURL(sdk.resolve(name)).href, shortCircuit: true }
+    }
+    return next(name, context)
+  } })
+  t.after(() => hook.deregister())
+  const version = { host: await import(new URL('host.js', old)), ...await import(new URL('runtime.js', old)),
+    ...await import(new URL('workflows/manager.js', old)) }
+  const source = await skills(t)
+  for (const [name, length] of [['notes', 65537], ['plan', 31000], ['review', 36000]]) {
+    await writeFile(join(source.path, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Read.\n---\nBEGIN-${name}${'x'.repeat(length)}END-${name}`)
+  }
+  const legacy = await loop(t, source, { version })
+  const initial = await legacy.follow('Start.', [useCall(pickUse('review', 'First'))])
+  const { use: { useId } } = lastReceipt(legacy)
+  assert.match(section(initial), /END-review/)
+  const displaced = await legacy.follow('Add.', [useCall(pickUse('plan', 'Second', 'second', 1))])
+  assert.match(section(displaced), /END-plan/)
+  assert.doesNotMatch(section(displaced), /BEGIN-review/)
+  const oversized = await legacy.follow('Again.', [useCall(pickUse('notes', 'Third', 'third', 2))])
+  assert.equal(lastReceipt(legacy).status, 'selected')
+  assert.doesNotMatch(section(oversized), /BEGIN-notes/)
+  await legacy.close()
+  const upgraded = await loop(t, source, { resume: true })
+  const after = await upgraded.follow('Audit.', [useCall({ action: 'list' })])
+  assert.deepEqual(lastReceipt(upgraded).uses.map(r => r.operationId), ['first', 'second', 'third'])
+  assert.equal(lastReceipt(upgraded).revision, 3)
+  assert.match(section(after), /No Skill bodies supplied/)
+  assert.doesNotMatch(section(after), /BEGIN-/)
+  await upgraded.follow('Release.', [useCall({ action: 'end', operationId: 'close', expectedRevision: 3, useId })])
+  assert.equal(lastReceipt(upgraded).status, 'ended')
+  await upgraded.close()
+  const cold = await loop(t, source, { resume: true })
+  await cold.follow('Query.', [useCall({ action: 'operation', operationId: 'first' })])
+  assert.equal(lastReceipt(cold).current, 'ended')
+  assert.equal(lastReceipt(cold).revision, 4)
+  assert.equal(lastReceipt(cold).use.useId, useId)
+})
+
+test('PTC list advances by complete long declarations; operations, exits and errors stay bounded', installed, async t => {
+  const run = await loop(t, await skills(t), { realPtc: true })
+  const code = [
+    "const uses = request => tools.workflows_skill_use({ request })",
+    "const required = Array.from({length: 32}, (_, i) => 'item-' + i + '-' + 'x'.repeat(115))",
+    "const seed = await uses({action:'select', skill:'plan', reason:'first', required, operationId:'seed', expectedRevision:0})",
+    "const useId = seed.use.useId",
+    "for (let i = 1; i < 7; i++) await uses({action:'add', useId, required, operationId:'op'+i, reason:'keep', expectedRevision:i})",
+    "let offset = 0",
+    "while (offset !== null) { const page = await uses({action:'list', offset}); offset = page.nextOffset }",
+    "await uses({action:'operation', operationId:'seed'})",
+    "await uses({action:'end', operationId:'exit', expectedRevision:7, useId})",
+    "try { await uses({action:'select', operationId:'bad', skill:'private', reason:'x'.repeat(121), expectedRevision:8}) } catch {}",
+  ].join('\n')
+  await run.follow('Large declarations.', [['run_code', { code, description: 'List complete declarations' }]])
+  const events = run.session.ownEvents().filter(e => e.type === 'tool/ptc-dispatch' && e.data.name === useTool)
+  assert.equal(events.length, 17)
+  for (const event of events) assert.ok(Buffer.byteLength(JSON.stringify(event.data.content)) <= 8192)
+  const error = events.pop().data
+  assert.equal(error.isError, true)
+  assert.doesNotMatch(JSON.stringify(error.content), /private|item-0/)
+  const receipts = events.map(e => JSON.parse(e.data.content[0].text))
+  const pages = receipts.filter(r => r.status === 'ok')
+  assert.deepEqual(pages.map(r => r.nextOffset), [1, 2, 3, 4, 5, 6, null])
+  assert.deepEqual(pages.flatMap(p => p.uses.map(u => u.operationId)), ['seed', 'op1', 'op2', 'op3', 'op4', 'op5', 'op6'])
+  for (const page of pages) assert.equal(page.uses[0].required.length, 32)
+  assert.deepEqual(receipts.at(-2).use, receipts[0].use)
+  assert.equal(receipts.at(-1).remainingCount, 6)
+})
+
+test('compacted histories cross both loader modes without changing the active reference or replaying stale directions', installed, async t => {
+  for (const realPtc of [false, true]) {
+    const source = await skills(t)
+    const start = await loop(t, source, { realPtc, managed: true })
+    const args = { name: 'plan', mode: 'persistent' }
+    const first = await start.follow('Keep the method.', [realPtc
+      ? ['run_code', { description: 'Keep the method across resumes', code: `await tools.skill(${JSON.stringify(args)})` }]
+      : ['skill', args]])
+    assert.match(section(first), /plan body/)
+    const receipt = realPtc ? JSON.parse(start.session.ownEvents().findLast(e => e.type === 'tool/ptc-dispatch').data.content[0].text)
+      : lastReceipt(start)
+    const catalog = messages => messages.findLast(m => m.source?.kind === 'skill-catalog')?.content[0].text
+    assert.match(catalog(first), /MUST load with/)
+    let prior = start
+    for (const managed of [false, true]) {
+      await prior.follow('Retain this turn.')
+      assert.ok(await prior.compact())
+      assert.equal(section(prior.compactions.at(-1).messages), '')
+      await prior.close()
+      const cold = await loop(t, source, { resume: true, realPtc, managed })
+      prior = cold
+      const args = { request: { action: 'operation', operationId: receipt.operationId } }
+      const messages = await cold.follow('Verify.', [realPtc
+        ? ['run_code', { description: 'Check the reference', code: `await tools.workflows_skill_use(${JSON.stringify(args)})` }]
+        : [useTool, args]])
+      const now = realPtc ? JSON.parse(cold.session.ownEvents().findLast(e => e.type === 'tool/ptc-dispatch').data.content[0].text)
+        : lastReceipt(cold)
+      assert.equal(now.use.useId, receipt.use.useId)
+      assert.equal(now.revision, 1)
+      assert.equal(now.current, 'active')
+      assert.equal(section(messages).split('plan body').length, 2)
+      assert.equal(catalog(messages).includes('MUST load with'), managed)
+    }
+  }
+})
+
 test('temporary use puts one workflow body in the next request and withdraws only that section', installed, async t => {
   const run = await loop(t, await skills(t))
   const messages = await run.follow('Keep the review.', [[role, { request: select('review') }],
@@ -407,18 +624,21 @@ test('temporary use exits are per method, current and shown once even when PTC c
   assert.equal(section(later).split('plan body').length, 2)
 })
 
-test('temporary use reports over-budget without clipping or preventing exact end', installed, async t => {
+test('unmetered oversized selection is refused before commit without clipping or displacing a prior use', installed, async t => {
   const source = await skills(t)
   await writeFile(join(source.path, 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nLONG_BEGIN' + 'x'.repeat(65536) + 'LONG_END')
   const run = await loop(t, source)
-  const after = await run.follow('Use notes.', [useCall(pickUse('notes', 'Review'))])
-  const receipt = lastReceipt(run)
-  assert.ok(!section(after).includes('LONG_BEGIN'))
-  assert.match(section(after), /too large/)
-  assert.ok(section(after).includes(receipt.use.useId))
+  await run.follow('Prior.', [useCall(pickUse('review', 'First'))])
+  const { use: { useId } } = lastReceipt(run)
+  const after = await run.follow('Use notes.', [useCall(pickUse('notes', 'Review', 'second', 1))])
+  const result = run.session.ownEvents().findLast(e => e.type === 'tool/result').data.message
+  assert.equal(result.isError, true)
+  assert.match(JSON.stringify(result.content), /insufficient headroom/i)
+  assert.doesNotMatch(section(after), /LONG_BEGIN/)
+  assert.match(section(after), /review body/)
   await run.follow('Status.', [useCall({ action: 'list' })])
-  assert.equal(lastReceipt(run).uses.length, 1)
-  await run.follow('End.', [useCall({ action: 'end', useId: receipt.use.useId, operationId: 'end', expectedRevision: 1 })])
+  assert.equal(lastReceipt(run).revision, 1)
+  await run.follow('End.', [useCall({ action: 'end', useId, operationId: 'end', expectedRevision: 1 })])
   assert.equal(lastReceipt(run).status, 'ended')
 })
 
@@ -518,23 +738,27 @@ test('temporary use accepts a native 65-character filesystem name through cold r
   assert.ok(section(ended).includes(name))
 })
 
-test('temporary use capacity is not a revision conflict and still permits reread and exact end', installed, async t => {
+test('seven simultaneous uses remain available for paging, reread and exact end', installed, async t => {
   const f = await mount(t, await skills(t))
   await f.prepare()
   const call = request => f.execute(useTool, { request })
   const { useId } = (await call(pickUse('review', 'First'))).value.use
   const add = expectedRevision => call({ action: 'add', operationId: `extra-${expectedRevision}`, useId, expectedRevision, reason: 'Review' })
   for (let revision = 1; revision < 6; revision++) assert.equal((await add(revision)).value.revision, revision + 1)
-  assert.match((await add(6)).error.message, /Use limit reached/)
-  assert.equal((await call({ action: 'reread', useId })).value.revision, 6)
-  const end = await call({ action: 'end', operationId: 'stop', useId, expectedRevision: 6 })
-  assert.equal(end.value.remaining.length, 5)
+  assert.equal((await add(6)).value.revision, 7)
+  assert.equal((await call({ action: 'reread', useId })).value.revision, 7)
+  const { uses, nextOffset } = (await call({ action: 'list' })).value
+  assert.equal(uses.length, 6)
+  assert.equal((await call({ action: 'list', offset: nextOffset })).value.uses[0].operationId, 'extra-6')
+  const end = await call({ action: 'end', operationId: 'stop', useId, expectedRevision: 7 })
+  assert.equal(end.value.remaining.length, 6)
 })
 
 // Actual AgentLoop, native tool pipeline, session JSONL and JSON domain. Only
 // the workspace, interaction script and application work are local fixtures.
 
-async function loop(t, { root, path, sessions }, { resume = false, ptc = false, realPtc = false, eventReminders, ordinary } = {}) {
+async function loop(t, { root, path, sessions }, { resume = false, ptc = false, realPtc = false, eventReminders, ordinary, managed = false,
+  version = { WorkflowManager, host, createRuntime } } = {}) {
   const childId = 'child-reader', childCalls = []
   const ctx = new sdk.Context(), requests = [], calls = [], actions = [], compactions = []
   let failOnce = false, retry = false
@@ -561,7 +785,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
   })
   await ctx.plugin(await loadSDK('@deepseek-ai/dsh-tool-registry-' + (ptc || realPtc ? 'ptc' : 'native')))
   await ctx.plugin((await loadSDK('@deepseek-ai/dsh-skill')).default)
-  await ctx.plugin(await loadSDK('@deepseek-ai/dsh-tool-skill'))
+  await ctx.plugin(managed ? await import('../src/loader.ts') : await loadSDK('@deepseek-ai/dsh-tool-skill'))
   if (ordinary) await ctx.plugin(await loadSDK('@deepseek-ai/dsh-skill-filesystem'), {
     includeDefaultRoots: false, customSkillDirs: [ordinary], watch: false, dshHome: root, agentsHome: root,
   })
@@ -614,7 +838,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
   ctx.provide('storageDomain', domain)
   await ctx.fiber.await()
   let invalidate = () => {}, runtime, mounted
-  const manager = new WorkflowManager('stable', () => invalidate(), assert.fail)
+  const manager = new version.WorkflowManager('stable', () => invalidate(), assert.fail)
   const handles = []
   let closed = false
   const close = async () => {
@@ -625,14 +849,15 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
   }
   sessions.push(close)
   t.after(close)
-  mounted = await host.mountHost(ctx, { workflowManager: manager, eventReminders, async createRuntime(ports) { return runtime = await createRuntime(ports) } })
+  mounted = await version.host.mountHost(ctx, { workflowManager: manager, eventReminders, async createRuntime(ports) { return runtime = await version.createRuntime(ports) } })
   ctx.skills.registerProvider(control => { invalidate = control.invalidate; return manager.provider(async () => mounted.workflows) })
   const binding = { primary: 'local', local: { id: 'inline', name: 'Articles', path }, extras: [], winners: {} }
   const rebind = (path, version) => mounted.workflows.save('W', { library: { sources: [], fallback: { primary: null, extras: [], winners: {} } },
     binding: { ...binding, local: { ...binding.local, path } } }, version)
   if (!resume) await rebind(path, 0)
   ctx.provide('tokenMeter', {
-    measure(session) { return { nodes: session.surface.nodes.map(seq => ({ seq, tokens: 10000, heuristicTokens: 10000 })) } },
+    measure(session) { return { logRevision: session.seq, totalTokens: session.surface.nodes.length * 10000,
+      nodes: session.surface.nodes.map(seq => ({ seq, tokens: 10000, heuristicTokens: 10000 })) } },
     estimateMessage() { return 100 },
   })
   await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-basic')).BasicCompactionEngine, { auto: false })
@@ -724,7 +949,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
     return remove
   }
   const refuseUse = () => ctx.tools.guard(exec => exec.name === useTool ? 'Refused temporary use' : undefined)
-  return { session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission, shadow, shadowFile, refuseUse,
+  return { ctx, agent: parent.agent, session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission, shadow, shadowFile, refuseUse,
     async reject(message) {
       beforeCommit(() => ({ kind: 'reject' }))
       const before = requests.length

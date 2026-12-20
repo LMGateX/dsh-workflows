@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { renderMembership, withWorkflowIdentity } from '../lib/workflows/identity.js'
+import { renderMembership, visibleState, withWorkflowIdentity } from '../lib/workflows/identity.js'
 import { compose } from '../lib/workflows/settings.js'
 
 function fixture() {
@@ -15,6 +15,27 @@ function fixture() {
   const visible = new Set(skills.map(s => s.name).filter(name => name !== 'hidden'))
   return { pin, registry, visible }
 }
+
+test('repeated nested visibility lookups do not rescan a long catalog-only session or trust a superseded list', () => {
+  const catalog = name => ({ source: { kind: 'skill-catalog', entries: [{ name }] } })
+  const messages = [catalog('first'), ...Array.from({ length: 1000 }, () => ({ source: { kind: 'user' } }))]
+  const surface = { nodes: messages.map((_, i) => i), contentGeneration: 0 }
+  let reads = 0
+  const agent = { session: { surface, eventAt(seq) { reads++; return { type: 'user/message', data: messages[seq] } } } }
+  const names = (pending = []) => [...visibleState(agent, pending).visible]
+  assert.deepEqual(names(), ['first'])
+  reads = 0
+  for (let i = 0; i < 12; i++) assert.deepEqual(names(), ['first'])
+  assert.equal(reads, 0)
+  assert.deepEqual(names([catalog('proposal')]), ['proposal'])
+  assert.deepEqual(names(), ['first'])
+  surface.nodes.push(messages.push(catalog('next')) - 1)
+  assert.deepEqual(names(), ['next'])
+  assert.equal(reads, 1)
+  surface.nodes[1001] = messages.push(catalog('replacement')) - 1
+  surface.contentGeneration++
+  assert.deepEqual(names(), ['replacement'])
+})
 
 test('only model-visible members with proven winners; never guess an entry', () => {
   const { pin, registry, visible } = fixture()

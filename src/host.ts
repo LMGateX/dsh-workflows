@@ -2,6 +2,8 @@ import { createWorkflowHost, parsePublication, parseWorkflowDocument, type Workf
 import { parseWorkflowRequest } from './workflows/contract.js'
 import { withWorkflowIdentity } from './workflows/identity.js'
 import type { WorkflowManager } from './workflows/manager.js'
+import { refreshLoaderAccess } from './loader-access.js'
+import { readLoaderState, saveLoaderState } from './loader-state.js'
 import { mountRoles } from './workflows/role.js'
 import { parseUseDocument, UseStore } from './workflows/use-storage.js'
 import { hasDisabledSkills, parseRoleDocument, restoresSkills, RoleStore } from './workflows/role-storage.js'
@@ -60,7 +62,7 @@ import { createDomainInstrumentStorage } from './controls/instrument-storage.js'
 import type { InstrumentStorage } from './controls/instrument-storage.js'
 import { parseInstrumentCommand, parseInstrumentDocument } from './controls/instrument-state.js'
 import type { InstrumentCommand } from './controls/instrument-state.js'
-import { fullCollaboration, INITIAL_POLICY, parsePolicyIntent, parsePolicySnapshot, resolvePolicy, selectedTools } from './controls/policy.js'
+import { fullCollaboration, hasDisabledSkillUses, restoresSkillUses, skillUseBlock, INITIAL_POLICY, parsePolicyIntent, parsePolicySnapshot, resolvePolicy, selectedTools } from './controls/policy.js'
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './controls/policy.js'
 import { INITIAL_SUPERVISION_CONFIG, parseSupervisionConfigDocument, parseSupervisionConfigIntent, parseSupervisionConfigSnapshot, resolveSupervisionSettings } from './controls/supervision-config.js'
 import type { SupervisionConfigIntent, SupervisionConfigSnapshot } from './controls/supervision-config.js'
@@ -1913,6 +1915,10 @@ export class MattPocockControlsService extends TypertRemoteService {
       return this.lifecycle.workflows(parseWorkflowRequest(request), signal)
     })
   }
+  readLoader() { return this.run(() => readLoaderState(this.ctx)) }
+  saveLoader(next: boolean) {
+    return this.run(() => saveLoaderState(this.ctx, boolean(next, 'next')))
+  }
   readPolicy(): Promise<PolicySnapshot> { return this.run(async (caller, signal) => parsePolicySnapshot(await this.runtime.readPolicy(caller, signal))) }
   readSupervisionConfig(): Promise<SupervisionConfigSnapshot> {
     return this.run(async () => {
@@ -2237,9 +2243,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           const raw = await storedControls.read()
           const previous = raw === undefined ? undefined : memoized(raw, parseControlsDocument)
           if ((previous?.revision ?? 0) !== expectedRevision) return false
-          if (previous && previous.policy.revision !== policy.revision && restoresSkills(previous.policy, policy)) {
-            try { await revokeSelections(previous.policy) }
-            catch { throw new ControlsError('storage-uncertain', 'Skills remain disabled: previous personal selection cleanup is unconfirmed.') }
+          if (previous && previous.policy.revision !== policy.revision && (restoresSkills(previous.policy, policy) || restoresSkillUses(previous.policy, policy))) {
+            try { await revokeSelections(previous.policy, policy) }
+            catch { throw new ControlsError('storage-uncertain', 'Cannot restore access: previous selection cleanup is unconfirmed.') }
           }
         }
         let wrote: boolean
@@ -2283,9 +2289,13 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     }
     const roleStore = retryableDomain('role_context', parseRoleDocument, table => new RoleStore(table))
     const useStore = retryableDomain('skill_uses', parseUseDocument, table => new UseStore(table))
-    const revokeSelections = async (policy: PolicySnapshot) => {
-      const disabled = (workspace: string) => !resolvePolicy(policy, workspace, true).skillsEnabled
-      await Promise.all([roleStore().then(store => store.revoke(disabled)), useStore().then(store => store.revoke(disabled))])
+    const revokeSelections = async (policy: PolicySnapshot, reopening?: PolicySnapshot) => {
+      const roles = reopening ? restoresSkills(policy, reopening) : hasDisabledSkills(policy)
+      const uses = reopening ? restoresSkillUses(policy, reopening) : hasDisabledSkillUses(policy)
+      await Promise.all([
+        roles && roleStore().then(store => store.revoke(workspace => !resolvePolicy(policy, workspace, true).skillsEnabled)),
+        uses && useStore().then(store => store.revoke(workspace => skillUseBlock(policy, workspace))),
+      ])
     }
     let proveInstruments: ((key: string) => number | null | undefined) | undefined
     let proveWindows: typeof proveInstruments
@@ -2615,6 +2625,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const toolNames = new Set<string>()
     const toolOwner = new WeakMap<Agent, string>()
     const skillScopes = new WeakMap<Agent, string>()
+    const persistentScopes = new WeakSet<Agent>()
     type ToolSurface = { readonly workspace?: string; readonly key: string; readonly names: readonly string[]; readonly standard: boolean }
     const noTools: ToolSurface = { key: 'off', names: [], standard: false }
     const surfaces = new WeakMap<Agent, ToolSurface>()
@@ -2661,6 +2672,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (cut === undefined) toolOwner.delete(agent); else toolOwner.set(agent, cut.ownerSessionId)
       if (cut?.policy.skillsEnabled) skillScopes.set(agent, cut.policy.controlWorkspaceId)
       else skillScopes.delete(agent)
+      if (cut?.policy.persistentUse.allowed) persistentScopes.add(agent)
+      else persistentScopes.delete(agent)
+      refreshLoaderAccess(ctx, agent)
       const surface = surfaceFor(agent, cut?.policy)
       applyToolVisibility(agent, surface)
       return surface !== noTools && cut !== undefined && mayUseInstruments(agent, cut.ownerSessionId)
@@ -2668,7 +2682,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     withdrawToolPolicy = () => {
       toolPolicyEpoch += 1
       toolPolicyRevision = undefined
-      for (const agent of ctx.agents.list()) { skillScopes.delete(agent); applyToolVisibility(agent, noTools) }
+      for (const agent of ctx.agents.list()) { skillScopes.delete(agent); persistentScopes.delete(agent); applyToolVisibility(agent, noTools) }
     }
     publishToolPolicy = async policy => {
       if (closing || (toolPolicyRevision !== undefined && policy.revision <= toolPolicyRevision)) return
@@ -2681,12 +2695,13 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       for (const agent of agents) {
         const workspace = skillScopes.get(agent)
         if (workspace && !resolvePolicy(policy, workspace, true).skillsEnabled) skillScopes.delete(agent)
+        if (!workspace || skillUseBlock(policy, workspace)) persistentScopes.delete(agent)
         const current = surfaces.get(agent)
         if (!current?.workspace || current.key !== surfaceFor(agent, resolvePolicy(policy, current.workspace, true)).key) {
           applyToolVisibility(agent, noTools)
         }
       }
-      if (options.workflowManager && hasDisabledSkills(policy)) {
+      if (options.workflowManager && (hasDisabledSkills(policy) || hasDisabledSkillUses(policy))) {
         try { await revokeSelections(policy) }
         catch { ctx.logger('workflows-role').warn('Could not confirm revocation of persisted Skill selections.') }
       }
@@ -3919,6 +3934,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       nativeCounter.disposed(agent)
       teamBoards.delete(agent.session)
       skillScopes.delete(agent)
+      persistentScopes.delete(agent)
       toolOwner.delete(agent)
       applyToolVisibility(agent, noTools)
       for (const [key, attempt] of noticeAttempts) if (attempt.actualAgent === agent) noticeAttempts.delete(key)
@@ -3941,6 +3957,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const manager = options.workflowManager
     if (manager) {
       const roles = mountRoles(ctx, { manager, store: roleStore, useStore, track, lifetime: lifetime.signal,
+        persistent(scope) {
+          const agent = liveScope(scope)
+          return !!agent && persistentScopes.has(agent) && !!this.workspace(scope)
+        },
         workspace(scope) {
           const agent = liveScope(scope)
           const workspace = agent && skillScopes.get(agent)
@@ -3950,7 +3970,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           const stepKey = admittedSteps.get(agent)
           const cut = await readPreStepPolicy(agent, signal)
           if (!cut?.policy.skillsEnabled || !cut.proofCurrent()) return
-          return { workspace: cut.policy.controlWorkspaceId, current: cut.proofCurrent,
+          return { workspace: cut.policy.controlWorkspaceId, current: cut.proofCurrent, persistent: cut.policy.persistentUse.allowed,
             events: () => options.eventReminders === true && cut.ownerSessionId === agent.id
               && agent.session.header.origin !== 'subagent' && fullCollaboration(cut.policy) && cut.policy.tools.record === true
               && pointerAdmission.get(agent) === signal && mayUseInstruments(agent, agent.id)
@@ -3987,6 +4007,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         const remove = ctx.on('agent/pre-step', async (position, next) => {
           if (position.agent !== agent || position.signal !== signal || agent.session !== session) return next()
           clear()
+          const previous = session.requestHeader()?.config
+          if (previous && (previous.model !== modelSelection.model || previous.provider !== modelSelection.provider)) {
+            roles.beforeRouteChange(session, position.turn, position.step)
+          }
           const claimed = options.eventReminders === true ? position.messages.slice() : []
           const verified = new Set<UserMessage>()
           finalizing.set(position, verified)

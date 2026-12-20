@@ -11,8 +11,6 @@ export type Use = Origin & {
     reason: string;
     required?: string[];
 };
-/** @deprecated Only the 0.15 caller still uses this admission rule. */
-export declare const maxActive = 6;
 export declare class UseStorageLimit extends ControlsError {
     constructor();
 }
@@ -65,6 +63,11 @@ type Closure = {
     closedRevision: number;
     cause: Loss;
 };
+type Entry = {
+    use: Use;
+    operationId: string;
+    openedRevision: number;
+};
 /** Validate only the proposed opening. Full serialization and replay are reserved for a real durable write. */
 export declare function prepareOpening(row: UseDocument, change: Opening): Opening;
 export declare const parseUseDocument: (value: unknown) => UseDocument;
@@ -76,6 +79,7 @@ export declare function project(row: UseDocument, seen?: number, upcoming?: Open
     };
     required: string[];
     exits: Map<string, Closure>;
+    opening: (id: string) => Entry | undefined;
 };
 export type UseWrite = {
     operationId: string;

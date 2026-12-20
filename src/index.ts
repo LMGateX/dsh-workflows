@@ -71,7 +71,17 @@ export function apply(ctx: Context, config: Config = { channel: DEFAULT_CHANNEL 
       return workflows
     })
   })
-  if (typeof ctx.inject === 'function') hostMount = ctx.inject(['storageDomain', 'tools', 'agents', 'workspaceRegistry', 'sessionQuery', 'systemPrompt', 'typert', 'connection'], async (scope) => {
+  // On a cold Web start the first Agent may be announced while the lazy
+  // Host import is still running. The Agent is already registered here:
+  // mountHost refreshes that scope before this listener releases ToolStep.capture.
+  if (typeof ctx.inject !== 'function') return
+  ctx.on('agent/created', async ({ signal }) => {
+    if (!workflows && hostMount) {
+      try { await settleHostMount(hostMount, signal) }
+      catch { signal?.throwIfAborted() } // Optional Host failure must not prevent ordinary reads.
+    }
+  })
+  hostMount = ctx.inject(['storageDomain', 'tools', 'agents', 'workspaceRegistry', 'sessionQuery', 'systemPrompt', 'typert', 'connection'], async (scope) => {
     let active = true
     scope.effect(() => () => {
       active = false

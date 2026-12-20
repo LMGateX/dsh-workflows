@@ -1,0 +1,302 @@
+// Adapted from @deepseek-ai/dsh-tool-skill 0.3.0-rc.4 (MIT). See THIRD_PARTY_NOTICES.md.
+import { isDeepStrictEqual } from 'node:util'
+import type { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { defineTool, projectToolSchema, ToolArgsError, validateJsonSchemaValue, valueSchemaSpecToJsonSchema,
+  type InferValue, type ToolDefinition, type ToolRunContext, type ToolStep } from '@deepseek-ai/dsh-tools'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { UserMessage } from '@deepseek-ai/dsh-session'
+import { declaredBindings, ordinarySkillSdk } from './silent-ptc-sdk.js'
+import { isWorkflowScope } from './loader-state.js'
+import { loaderBinding, persist, persistentAllowed, projectedBinding, projectedManagement, registerLoader } from './loader-access.js'
+import { requiredMethods } from './workflows/use-storage.js'
+import { invokedSkillNames, requiresPersistent, withCatalog } from './loader-catalog.js'
+import { isUserInvocable, type SkillInvocationSource, isSkillName, isModelInvocable, renderSkillContent, SkillError,
+  type SkillViewOptions, type SkillSummary, type SkillResourceBase } from '@deepseek-ai/dsh-skill'
+
+export const name = 'workflows-skill-loader'
+export const inject = ['agents', 'tools', 'skills', 'workingDirectory']
+
+const DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH = 500
+
+/** Model-facing skill catalog configuration. */
+export interface Config {
+  /** Maximum normalized description length rendered in the session catalog; minimum 3. */
+  catalogDescriptionMaxLength?: number
+  /** Exact skill names omitted from this tool's catalog, named loads and user invocations. */
+  excludedSkills?: string[]
+}
+
+/** Validate and default the model-facing skill catalog configuration. */
+export const Config: z<Config> = z.object({
+  catalogDescriptionMaxLength: z.number().default(DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH),
+  excludedSkills: z.array(z.string()).default([]),
+})
+
+const ordinarySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    name: { type: 'string', required: true },
+    provider: { type: 'string', required: true },
+    resourceBase: {
+      oneOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            kind: { type: 'string', required: true, const: 'directory' },
+            path: { type: 'string', required: true },
+            host: { type: 'string' },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            kind: { type: 'string', required: true, const: 'url' },
+            url: { type: 'string', required: true },
+          },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            kind: { type: 'string', required: true, const: 'opaque' },
+            description: { type: 'string', required: true },
+          },
+        },
+      ],
+    },
+    content: { type: 'string', required: true },
+  },
+} as const
+
+const receiptSchema = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    status: { type: 'string', enum: ['selected', 'reused'], required: true },
+    operationId: { type: 'string', required: true },
+    appliedRevision: { type: 'integer', required: true },
+    revision: { type: 'integer', required: true },
+    current: { type: 'string', enum: ['active', 'ended', 'invalidated'], required: true },
+    use: { type: 'object', additionalProperties: false, required: true, properties: {
+      skill: { type: 'string', required: true },
+      useId: { type: 'string', required: true },
+      version: { type: 'string', required: true },
+    } },
+    cause: { type: 'string' },
+    warning: { type: 'string' },
+  },
+} as const
+const receipt = valueSchemaSpecToJsonSchema(receiptSchema)
+const skillName = { type: 'string', required: true, description: 'The exact Skill name from the current catalog.' } as const
+
+export function apply(ctx: Context, config: Config = {}): void {
+  const catalogDescriptionMaxLength = config.catalogDescriptionMaxLength ?? DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH
+  assertPositiveInteger('catalogDescriptionMaxLength', catalogDescriptionMaxLength, 3)
+
+  const excludedSkills = new Set(config.excludedSkills)
+  for (const name of excludedSkills) {
+    if (!isSkillName(name)) throw new RangeError(`invalid excluded skill name "${name}"`)
+  }
+
+  // Project skills come from the checkout the agent's tool calls target. The agent is its own scope
+  // key, so the lookup resolves the layered registry exactly as this agent's composition sees it.
+  const lookupFor = async (agent: Agent, signal: AbortSignal): Promise<SkillViewOptions> => {
+    const directories = ctx.get('workingDirectory')
+    const host = directories.host(agent.session)
+    return host === undefined
+      ? { cwd: await directories.ensure(agent, signal), signal, scope: agent }
+      : { cwd: host.cwd, host: host.id, signal, scope: agent }
+  }
+
+  // While the model cannot switch hosts, the execution host a lookup names is the agent's only machine: a skill
+  // qualifies when its resources are in a directory on that host or at a URL, or when it has no resource base.
+  const usable = (lookup: SkillViewOptions, skill: SkillSummary): boolean => {
+    if (lookup.host === undefined || ctx.get('toolExecHosts')?.allowHostSwitch !== false) return true
+    const base = skill.resourceBase
+    return base === undefined || base.kind === 'url' || (base.kind === 'directory' && base.host === lookup.host)
+  }
+
+  // A base directory names its host only while the model can switch hosts; one without a host is on this machine.
+  const located = (base: SkillResourceBase | undefined): { resourceBase?: SkillResourceBase } => {
+    if (base === undefined) return {}
+    if (base.kind !== 'directory') return { resourceBase: { ...base } }
+    const toolExecHosts = ctx.get('toolExecHosts')
+    if (toolExecHosts?.allowHostSwitch !== true) return { resourceBase: { kind: 'directory', path: base.path } }
+    return { resourceBase: { kind: 'directory', path: base.path, host: base.host ?? toolExecHosts.localAlias } }
+  }
+
+  // Registry.get can finish after a different provider has won the name.
+  let generation = 0
+  ctx.on('skills/change', () => { generation++ })
+  const ordinary = async (args: { name: string }, exec: ToolRunContext, enforce = false) => {
+    if (!isSkillName(args.name)) throw new ToolArgsError([`invalid skill name "${args.name}"`])
+    const lookup = exec.agent === undefined ? { signal: exec.signal } : await lookupFor(exec.agent, exec.signal)
+    const summary = (await ctx.skills.list(lookup)).find(skill => skill.name === args.name && usable(lookup, skill))
+    if (!summary || excludedSkills.has(args.name)) {
+      throw new SkillError(`skill "${args.name}" is unknown or no longer available`, 'SKILL_NOT_FOUND')
+    }
+    if (!isModelInvocable(summary)) {
+      throw new SkillError(`skill "${args.name}" is not available for model invocation`, 'SKILL_NOT_MODEL_INVOCABLE')
+    }
+    if (requiresPersistent(summary.description) && enforce) {
+      throw new ToolArgsError(['Requires mode="persistent"'])
+    }
+    const observed = generation
+    const skill = await ctx.skills.get(args.name, lookup)
+    if (observed !== generation) throw new Error('The Skill catalog changed during loading. Check the current catalog.')
+    if (!skill || !usable(lookup, skill) || skill.name !== summary.name || skill.provider !== summary.provider
+      || skill.source !== summary.source || skill.path !== summary.path || skill.description !== summary.description
+      || skill.whenToUse !== summary.whenToUse
+      || !isDeepStrictEqual(skill.resourceBase, summary.resourceBase) || !isDeepStrictEqual(skill.invocation, summary.invocation)) {
+      throw new SkillError(`skill "${args.name}" is unknown or no longer available`, 'SKILL_NOT_FOUND')
+    }
+    if (!isModelInvocable(skill)) {
+      throw new SkillError(`skill "${args.name}" is not available for model invocation`, 'SKILL_NOT_MODEL_INVOCABLE')
+    }
+    return {
+      name: skill.name,
+      provider: skill.provider,
+      ...located(skill.resourceBase),
+      content: skill.content,
+    }
+  }
+
+  const reader = defineTool({
+    name: 'skill',
+    host: 'independent',
+    description: 'Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.',
+    parameters: { name: skillName },
+    output: { schema: ordinarySchema, render: (_, value) => [{ type: 'text', text: renderSkillContent(value) }] },
+    async execute(args, exec) {
+      if (Object.keys(args).some(field => field !== 'name')) throw new ToolArgsError(['expected only name'])
+      return ordinary(args, exec)
+    },
+    presentCall(args) {
+      return { card: 'generic', title: `Load skill ${args.name}`, kind: 'read', rawInput: args.name }
+    },
+  })
+  // Keep an ordinary-only projection attached to its exact PTC step.
+  const restricted = new WeakMap<Agent, ToolStep>()
+  const enhanced = loaderBinding(defineTool({
+    name: 'skill', host: 'independent',
+    description: 'Load a Skill by its exact catalog name. [mode=persistent] requires mode="persistent". Otherwise choose mode="normal" for one read or mode="persistent" for continued use. A persistent receipt is not the body. Confirm the complete method in the next Workflows section.',
+    parameters: {
+      name: skillName,
+      mode: { type: 'string', enum: ['normal', 'persistent'], description: 'Defaults to normal for unmarked Skills.' },
+      required: { type: 'array', items: { type: 'string' },
+        description: 'Persistent only. Declare 1–32 distinct Skill names needed for this use. Does not load or authorize them.' },
+    },
+    output: {
+      schema: { oneOf: [ordinarySchema, receiptSchema] },
+      render: (_, value) => [{ type: 'text', text: 'content' in value ? renderSkillContent(value) : JSON.stringify(value) }],
+    },
+    async execute(args, exec) {
+      if (Object.keys(args).some(key => !['name', 'mode', 'required'].includes(key)) || !isSkillName(args.name)) {
+        throw new ToolArgsError(['expected an exact Skill name, optional mode and optional required set'])
+      }
+      if (!persistentAllowed(ctx, exec.agent)) throw new Error('Skill permissions changed. Check the current catalog.')
+      if (exec.agent && exec.toolStep && restricted.get(exec.agent) === exec.toolStep) {
+        if (args.mode !== undefined || args.required !== undefined) throw new ToolArgsError(['expected only name'])
+        return ordinary(args, exec)
+      }
+      if (args.mode !== 'persistent') {
+        if (args.required !== undefined) throw new ToolArgsError(['required is only for persistent loads'])
+        return ordinary(args, exec, true)
+      }
+      if (excludedSkills.has(args.name)) throw new SkillError(`skill "${args.name}" is unknown or no longer available`, 'SKILL_NOT_FOUND')
+      if (args.required !== undefined) {
+        try { requiredMethods(args.required) }
+        catch { throw new ToolArgsError(['required must contain 1–32 distinct valid Skill names (4096 characters total)']) }
+      }
+      // The management tool owns lookup, authorization and the write. Its result must
+      // match the receipt branch specifically, never the ordinary body branch.
+      const value = await persist(ctx, exec, args.name, args.required)
+      if (validateJsonSchemaValue(receipt, value, 'value').length) {
+        throw new Error('Receipt unavailable. List current uses before retrying.')
+      }
+      return value as InferValue<typeof receiptSchema>
+    },
+    presentCall(args) {
+      return args.mode === 'persistent'
+        ? { card: 'generic', title: `Keep skill ${args.name}`, kind: 'edit', rawInput: args.name }
+        : { card: 'generic', title: `Load skill ${args.name}`, kind: 'read', rawInput: args.name }
+    },
+  }))
+  // ToolStep admission compares definition identity. Keep each definition stable
+  // across lookups and let a policy transition invalidate the old declaration.
+  ctx.effect(() => registerLoader(ctx, enhanced))
+  const select = (scope?: object) => persistentAllowed(ctx, scope) ? enhanced : reader
+  ctx.tools.include({ get: (name, scope) => name === 'skill' ? select(scope) : undefined, getAll: scope => [select(scope)] })
+
+  ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
+    const prompt = await next()
+    if (!agent || toolStep?.agent !== agent || !toolStep.declarations.some(t => t.name === 'run_code')) return prompt
+    if (!projectedBinding(toolStep, enhanced) || !isWorkflowScope(agent)) return prompt
+    restricted.delete(agent)
+    const sdk = prompt.sections.find(s => s.name === 'tools:sdk' && !s.retire)
+    const names = sdk && declaredBindings(sdk.text)
+    if (!sdk || !names?.has('skill')) return prompt
+    const shadowed = names.has('workflows_skill_use') && projectedManagement(ctx, toolStep) === false
+    if (names.has('workflows_skill_use') && !shadowed) return prompt
+    const { renderToolsSdk } = await import('@deepseek-ai/dsh-tool-registry-ptc')
+    const render = (tool: ToolDefinition) => renderToolsSdk([{ ...projectToolSchema(tool, false), output: tool.output.schema }])
+    const text = ordinarySkillSdk(sdk.text, render(enhanced), render(reader), shadowed)
+    if (text === sdk.text) return prompt
+    restricted.set(agent, toolStep)
+    return { ...prompt, sections: prompt.sections.map(s => s === sdk ? { ...s, text } : s) }
+  }, { prepend: true })
+
+  // Register the direct invocation outside the catalog listener so the body is last.
+  ctx.on('agent/pre-step', async (
+    { agent, messages, signal },
+    next,
+  ): Promise<PreStepDecision> => {
+    const decision = await next()
+    if (decision.kind === 'reject') return decision
+    const names = invokedSkillNames(messages).filter(name => !excludedSkills.has(name))
+    if (names.length === 0) return decision
+    signal.throwIfAborted()
+    const lookup = await lookupFor(agent, signal)
+    const injections: UserMessage[] = []
+    for (const name of names) {
+      const skill = await ctx.skills.get(name, lookup)
+      signal.throwIfAborted()
+      // Unknown names and user-disabled skills stay plain prose: the
+      // gesture was never a claim this boundary recognizes. The check sits
+      // on the loaded definition — the single lookup that produces what is
+      // actually injected.
+      if (skill === undefined || !isUserInvocable(skill) || !usable(lookup, skill)) continue
+      const source: SkillInvocationSource = { kind: 'skill-invocation', name, form: 'instructions' }
+      injections.push(createUserMessage({
+        content: [{ type: 'text', text: renderSkillContent({ ...skill, ...located(skill.resourceBase) }) }],
+        source,
+      }))
+    }
+    if (injections.length === 0) return decision
+    return { ...decision, messages: [...decision.messages, ...injections] }
+  })
+
+  ctx.on('agent/pre-step', async (
+    { agent, signal },
+    next,
+  ): Promise<PreStepDecision> => {
+    const decision = await next()
+    if (decision.kind === 'reject') return decision
+    signal.throwIfAborted()
+    const lookup = await lookupFor(agent, signal)
+    const snapshot = await ctx.skills.snapshot(lookup)
+    signal.throwIfAborted()
+    const skills = snapshot.skills.filter(skill => isModelInvocable(skill) && !excludedSkills.has(skill.name) && usable(lookup, skill))
+    return withCatalog(agent, decision, skills, !snapshot.complete, catalogDescriptionMaxLength, persistentAllowed(ctx, agent) && !restricted.has(agent))
+  })
+}
+
+function assertPositiveInteger(name: string, value: number, minimum = 1): void {
+  if (!Number.isInteger(value) || value < minimum) {
+    throw new Error(`tool-skill: ${name} must be an integer greater than or equal to ${minimum}`)
+  }
+}

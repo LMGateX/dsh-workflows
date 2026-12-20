@@ -1,4 +1,5 @@
 import { parseWorkflowRequest } from '../workflows/contract.js'
+import type { LoaderState } from '../loader-state.js'
 import type { WorkflowRequest, WorkflowView } from '../workflows/types.js'
 import { parsePolicyIntent, parsePolicySnapshot, DISPLAY_NAMES } from './policy.js'
 import { parseSupervisionConfigIntent, parseSupervisionConfigSnapshot } from './supervision-config.js'
@@ -18,7 +19,7 @@ import { array, boundedArray, boolean, freeze, id, invalid, record, revision } f
 
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export const REMOTE_NAMESPACE = 'workflowsControls' as const
-export const REMOTE_METHODS = ['workflows', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession'] as const
+export const REMOTE_METHODS = ['workflows', 'readLoader', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession'] as const
 export type RemoteMethod = typeof REMOTE_METHODS[number]
 export type HostJson = null | boolean | number | string | HostJson[] | { [key: string]: HostJson }
 export interface HostCaller { readonly kind: 'user' | 'agent'; readonly principalId: string; readonly sessionId: string | null }
@@ -387,6 +388,8 @@ export type ResourceAction =
 
 export interface ControlsRemote {
   workflows(request: WorkflowRequest): Promise<WorkflowView>
+  readLoader(): Promise<LoaderState>
+  saveLoader(next: boolean): Promise<LoaderState>
   readPolicy(): Promise<PolicySnapshot>
   savePolicy(intent: PolicyIntent, expectedRevision: number): Promise<PolicySnapshot>
   readSupervisionConfig(): Promise<SupervisionConfigSnapshot>
@@ -541,6 +544,8 @@ export const REMOTE_CONTRIBUTION: TypertRemoteContribution = Object.freeze({
   package: '@lmgatex/dsh-workflows',
   descriptors: Object.freeze([
     descriptor('workflows', [['request', strict('WorkflowRequest', parseWorkflowRequest)]], jsonCodec),
+    descriptor('readLoader', [], jsonCodec),
+    descriptor('saveLoader', [['next', strict('Boolean', value => boolean(value, 'next'))]], jsonCodec),
     descriptor('readPolicy', [], strict('PolicySnapshot', parsePolicySnapshot)),
     descriptor('savePolicy', [['intent', strict('PolicyIntent', parsePolicyIntent)], ['expectedRevision', revisionCodec]], strict('PolicySnapshot', parsePolicySnapshot)),
     descriptor('readSupervisionConfig', [], strict('SupervisionConfigSnapshot', parseSupervisionConfigSnapshot)),

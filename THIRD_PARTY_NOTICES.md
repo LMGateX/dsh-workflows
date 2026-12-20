@@ -42,6 +42,34 @@ The plugin-owned compatible implementation in [native-subagent-0.2.1-alpha.1.js]
 
 This component was licensed under the MIT License. Its complete upstream permission, notice and disclaimer text was embedded at the beginning of the distributed implementation. The plugin does not claim DeepSeek endorsement, modify the installed SDK, or replace native permission and continuation ownership.
 
+## DeepSeek Harness Skill loader
+
+The optional Workflows Skill loader and catalog adapt the [upstream loader](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/skill/tool-skill/src/index.ts) from `@deepseek-ai/dsh-tool-skill` 0.3.0-rc.4. The modifications add a policy-aware tool definition, loading modes and catalog transitions.
+
+```text
+MIT License
+
+Copyright (c) 2026 DeepSeek
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Base adapter and runtime parser
 
 Based on [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22), MIT, Copyright (c) 2026 LMGateX. See [LICENSE](LICENSE). No local user workflow is included in the release.

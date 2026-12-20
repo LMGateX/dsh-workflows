@@ -6,8 +6,7 @@ import { PersonalStore, type PersonalTable } from './role-storage.js'
 
 export type Origin = { source: string; version: string; kind: 'workflow' | 'ordinary' }
 export type Use = Origin & { useId: string; skill: string; reason: string; required?: string[] }
-/** @deprecated Only the 0.15 caller still uses this admission rule. */
-export const maxActive = 6
+const legacyMaxActive = 6
 const pageSize = 6
 // Metadata abuse bounds, never context budgets. Count v2 openings, not changes:
 // every accepted use retains space for an end or invalidation, including old rows.
@@ -92,7 +91,7 @@ function opening(entry: unknown, index: Index, v2: boolean): Opening {
   const use = record(item.use, 'use', fields)
   const useId = reference(use.useId), kind = use.kind
   if (index.entries.has(useId) || kind !== 'workflow' && kind !== 'ordinary') invalid('invalid use')
-  if (!v2 && index.active.size >= maxActive) invalid('invalid legacy use')
+  if (!v2 && index.active.size >= legacyMaxActive) invalid('invalid legacy use')
   if (v2 && (index.active.size >= maxStoredActive || index.openings >= maxNewOpenings)) throw new UseStorageLimit()
   const next = { useId, kind, skill: methodName(use.skill), reason: reason(use.reason),
     ...(use.required !== undefined && { required: requiredMethods(use.required) }),
@@ -120,7 +119,7 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
   const boundary = legacy ? revision : parseRevision(row.legacyRevision, 'legacy boundary')
   if (!legacy && boundary >= revision) invalid('invalid legacy boundary')
   if (!Array.isArray(row.changes) || row.changes.length !== revision) invalid('invalid use revision')
-  if (revision - boundary > maxNewOpenings * 2 + maxActive) throw new UseStorageLimit()
+  if (revision - boundary > maxNewOpenings * 2 + legacyMaxActive) throw new UseStorageLimit()
   const state = emptyIndex()
   const latest = new Map<string, Closure>()
   function close(value: unknown, end: Closure) {
@@ -162,7 +161,7 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
     if (v2) state.openings++
     state.active.set(use.useId, use)
     state.operations.set(operationId, index)
-    state.entries.set(use.useId, { use, operationId, openedRevision: index + 1 })
+    state.entries.set(use.useId, Object.freeze({ use, operationId, openedRevision: index + 1 }))
     return change
   })
   for (const entry of state.entries.values()) {
@@ -189,7 +188,7 @@ export function project(row: UseDocument, seen = row.revision, upcoming?: Openin
     exits.set(skill, end)
   }
   const closed = { size: state.closed.size, get: (id: string) => state.closed.get(id) }
-  return { active, closed, required, exits }
+  return { active, closed, required, exits, opening: (id: string) => state.entries.get(id) }
 }
 
 export type UseWrite = { operationId: string; expectedRevision: number } & (
