@@ -1,12 +1,23 @@
+import { isDeepStrictEqual } from 'node:util'
 import { isSkillName } from '@deepseek-ai/dsh-skill'
 import { immutableDocumentParser } from '../controls/versioned-storage.js'
-import { array, capacity, freeze, id, invalid, record } from '../controls/validation.js'
+import { array, capacity, ControlsError, freeze, id, invalid, record, revision as parseRevision } from '../controls/validation.js'
 import { PersonalStore, type PersonalTable } from './role-storage.js'
 
 export type Origin = { source: string; version: string; kind: 'workflow' | 'ordinary' }
-export type Use = Origin & { useId: string; skill: string; reason: string }
+export type Use = Origin & { useId: string; skill: string; reason: string; required?: string[] }
+/** @deprecated Only the 0.15 caller still uses this admission rule. */
 export const maxActive = 6
-export type Loss = 'source-changed' | 'source-unavailable' | 'access-revoked' | 'skills-disabled' | 'unverified'
+const pageSize = 6
+// Metadata abuse bounds, never context budgets. Count v2 openings, not changes:
+// every accepted use retains space for an end or invalidation, including old rows.
+const maxStoredActive = 256, maxNewOpenings = 8192
+export class UseStorageLimit extends ControlsError {
+  constructor() { super('invalid-input', 'use storage limit reached') }
+}
+type PolicyLoss = 'skills-disabled' | 'persistent-use-disabled'
+type Disabled = (workspace: string) => boolean | PolicyLoss | null
+export type Loss = 'source-changed' | 'source-unavailable' | 'access-revoked' | PolicyLoss | 'unverified'
 export type Invalidation = { useId: string; cause: Loss }
 
 export function sameOrigin(a: Origin, b: Origin) {
@@ -17,11 +28,23 @@ export type Change = { action: 'select'; operationId: string; use: Use }
   | { action: 'add'; operationId: string; useId: string; use: Use }
   | { action: 'end'; operationId: string; useId: string }
   | { action: 'invalidate'; losses: Invalidation[] }
-export interface UseDocument { revision: number; workspace: string; changes: readonly Change[] }
+export interface UseDocument {
+  revision: number; workspace: string; changes: readonly Change[]
+  // The physical domain stays v1. A v2 row has a frozen, strictly v1 prefix.
+  schemaVersion?: 2; legacyRevision?: number
+}
 
 export function methodName(value: unknown): string {
   if (typeof value !== 'string' || !isSkillName(value)) invalid('invalid Skill name')
   return value
+}
+
+/** A declaration belongs to exactly one use. It neither grants access nor opens the named uses. */
+export function requiredMethods(value: unknown): string[] {
+  const names = array(value, 'required').map(methodName)
+  if (!names.length || names.length > 32 || new Set(names).size !== names.length
+    || JSON.stringify(names).length > 4096) invalid('invalid required set')
+  return names.sort()
 }
 
 export function reference(value: unknown): string {
@@ -38,17 +61,82 @@ function digest(value: unknown) {
   return value
 }
 
+export type Opening = Extract<Change, { use: Use }>
+type Closure = { state: 'ended'; closedRevision: number; endOperationId: string }
+  | { state: 'invalidated'; closedRevision: number; cause: Loss }
+type Entry = { use: Use; operationId: string; openedRevision: number }
+
+// Index only the detached immutable parser output. Never index session permissions,
+// bodies, meter snapshots, or a caller-owned object (even if superficially frozen).
+function emptyIndex() {
+  return { active: new Map<string, Use>(), closed: new Map<string, Closure>(), operations: new Map<string, number>(),
+    entries: new Map<string, Entry>(), openings: 0, pages: { active: [] as Entry[], closed: [] as Entry[] },
+    exits: [] as [string, Closure][] }
+}
+type Index = ReturnType<typeof emptyIndex>
+const indexes = new WeakMap<UseDocument, Index>()
+
+function indexOf(row: UseDocument): Index {
+  if (row.revision === 0 && !row.changes.length) return emptyIndex()
+  return indexes.get(parseUseDocument(row))!
+}
+
+function opening(entry: unknown, index: Index, v2: boolean): Opening {
+  const { action } = record(entry, 'opening')
+  if (action !== 'select' && action !== 'add') invalid('invalid opening')
+  const item = record(entry, 'operation', ['action', 'operationId', 'use', ...(action === 'add' ? ['useId'] : [])])
+  const operationId = reference(item.operationId)
+  if (index.operations.has(operationId)) invalid('duplicate operation')
+  const fields = ['useId', 'skill', 'reason', 'source', 'version', 'kind']
+  if (v2) fields.push('required')
+  const use = record(item.use, 'use', fields)
+  const useId = reference(use.useId), kind = use.kind
+  if (index.entries.has(useId) || kind !== 'workflow' && kind !== 'ordinary') invalid('invalid use')
+  if (!v2 && index.active.size >= maxActive) invalid('invalid legacy use')
+  if (v2 && (index.active.size >= maxStoredActive || index.openings >= maxNewOpenings)) throw new UseStorageLimit()
+  const next = { useId, kind, skill: methodName(use.skill), reason: reason(use.reason),
+    ...(use.required !== undefined && { required: requiredMethods(use.required) }),
+    source: digest(use.source), version: digest(use.version) } satisfies Use
+  if (v2 && next.skill.length > 1024) invalid('Skill name too large for storage')
+  if (action === 'add') {
+    const prior = index.active.get(reference(item.useId))
+    if (!prior || prior.skill !== next.skill || !sameOrigin(prior, next)) invalid('not the same method')
+    return { action, operationId, useId: prior.useId, use: next }
+  }
+  if ([...index.active.values()].some(row => row.skill === next.skill)) invalid('duplicate selection')
+  return { action, operationId, use: next }
+}
+
+/** Validate only the proposed opening. Full serialization and replay are reserved for a real durable write. */
+export function prepareOpening(row: UseDocument, change: Opening) {
+  return freeze(opening(change, indexOf(row), true))
+}
+
 export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocument => {
-  const row = record(raw, 'uses', ['revision', 'workspace', 'changes'])
+  const row = record(raw, 'uses', ['revision', 'workspace', 'changes', 'schemaVersion', 'legacyRevision'])
   const revision = capacity(row.revision, 'revision')
-  const active = new Map<string, Use>(), ids = new Set<string>(), operations = new Set<string>()
-  function close(value: unknown) {
+  const legacy = row.schemaVersion === undefined
+  if (legacy ? row.legacyRevision !== undefined : row.schemaVersion !== 2) invalid('invalid use schema')
+  const boundary = legacy ? revision : parseRevision(row.legacyRevision, 'legacy boundary')
+  if (!legacy && boundary >= revision) invalid('invalid legacy boundary')
+  if (!Array.isArray(row.changes) || row.changes.length !== revision) invalid('invalid use revision')
+  if (revision - boundary > maxNewOpenings * 2 + maxActive) throw new UseStorageLimit()
+  const state = emptyIndex()
+  const latest = new Map<string, Closure>()
+  function close(value: unknown, end: Closure) {
     const key = reference(value)
-    if (!active.delete(key)) invalid('not active')
+    const use = state.active.get(key)
+    if (!use) invalid('not active')
+    state.active.delete(key)
+    state.closed.set(key, freeze(end))
+    latest.delete(use.skill)
+    latest.set(use.skill, end)
     return key
   }
-  const changes = array(row.changes, 'changes').map((entry): Change => {
+  const changes = array(row.changes, 'changes').map((entry, index): Change => {
+    const v2 = index >= boundary
     const { action } = record(entry, 'change')
+    const closedRevision = index + 1
     if (action === 'invalidate') {
       const { losses } = record(entry, 'invalidation', ['action', 'losses'])
       const rows = array(losses, 'losses')
@@ -56,48 +144,93 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
       return { action, losses: rows.map((raw): Invalidation => {
         const { useId, cause } = record(raw, 'loss', ['useId', 'cause'])
         if (cause !== 'source-changed' && cause !== 'source-unavailable' && cause !== 'access-revoked'
-          && cause !== 'skills-disabled' && cause !== 'unverified') invalid('invalid loss')
-        return { useId: close(useId), cause }
+          && cause !== 'skills-disabled' && cause !== 'unverified'
+          && !(v2 && cause === 'persistent-use-disabled')) invalid('invalid loss')
+        return { useId: close(useId, { state: 'invalidated', closedRevision, cause }), cause }
       }) }
     }
-    const fields = action === 'end' ? ['useId'] : action === 'add' ? ['useId', 'use'] : ['use']
-    const item = record(entry, 'operation', ['action', 'operationId', ...fields])
-    const operationId = reference(item.operationId)
-    if (operations.has(operationId)) invalid('duplicate operation')
-    operations.add(operationId)
-    if (action === 'end') return { action, operationId, useId: close(item.useId) }
-    const use = record(item.use, 'use', ['useId', 'skill', 'reason', 'source', 'version', 'kind'])
-    const useId = reference(use.useId), kind = use.kind
-    if (ids.has(useId) || kind !== 'workflow' && kind !== 'ordinary' || active.size >= maxActive) invalid('invalid use')
-    const next = { useId, kind, skill: methodName(use.skill), reason: reason(use.reason),
-      source: digest(use.source), version: digest(use.version) } satisfies Use
-    if (action === 'add') {
-      const prior = active.get(reference(item.useId))
-      if (!prior || prior.skill !== next.skill || !sameOrigin(prior, next))
-        invalid('not the same method')
-    } else if (action !== 'select' || [...active.values()].some(row => row.skill === next.skill)) invalid('duplicate selection')
-    ids.add(useId); active.set(useId, next)
-    return action === 'add' ? { action, operationId, useId: reference(item.useId), use: next } : { action, operationId, use: next }
+    if (action === 'end') {
+      const item = record(entry, 'end', ['action', 'operationId', 'useId'])
+      const operationId = reference(item.operationId)
+      if (state.operations.has(operationId)) invalid('duplicate operation')
+      state.operations.set(operationId, index)
+      const useId = close(item.useId, { state: 'ended', closedRevision, endOperationId: operationId })
+      return { action, operationId, useId }
+    }
+    const change = opening(entry, state, v2)
+    const { use, operationId } = change
+    if (v2) state.openings++
+    state.active.set(use.useId, use)
+    state.operations.set(operationId, index)
+    state.entries.set(use.useId, { use, operationId, openedRevision: index + 1 })
+    return change
   })
-  if (changes.length !== revision) invalid('invalid use revision')
-  return freeze({ revision, workspace: id(row.workspace, 'workspace'), changes })
+  for (const entry of state.entries.values()) {
+    const page = state.closed.has(entry.use.useId) ? state.pages.closed : state.pages.active
+    page.push(entry)
+  }
+  state.exits = [...latest]
+  const document = freeze({ revision, workspace: id(row.workspace, 'workspace'), changes,
+    ...(!legacy && { schemaVersion: 2 as const, legacyRevision: boundary }) })
+  indexes.set(document, state)
+  return document
 })
 
-export function project(row: UseDocument) {
-  const active = new Map<string, Use>()
-  const closed = new Map<string, { state: 'ended'; closedRevision: number; endOperationId: string }
-    | { state: 'invalidated'; closedRevision: number; cause: Loss }>()
-  for (const [i, change] of row.changes.entries()) {
-    if ('use' in change) { active.set(change.use.useId, change.use); continue }
-    if (change.action === 'end') {
-      active.delete(change.useId)
-      closed.set(change.useId, { state: 'ended', closedRevision: i + 1, endOperationId: change.operationId })
-    } else for (const { useId, cause } of change.losses) {
-      active.delete(useId)
-      closed.set(useId, { state: 'invalidated', closedRevision: i + 1, cause })
-    }
+export function project(row: UseDocument, seen = row.revision, upcoming?: Opening) {
+  const state = indexOf(row)
+  const active = new Map(state.active)
+  if (upcoming) active.set(upcoming.use.useId, upcoming.use)
+  const required = [...new Set([...active.values()].flatMap(use => use.required ?? []))].sort()
+  // Last exits are ordered by close revision. Stop at the watermark, not the start of history.
+  const exits = new Map<string, Closure>()
+  for (let i = state.exits.length - 1; i >= 0; i--) {
+    const [skill, end] = state.exits[i]!
+    if (end.closedRevision <= seen) break
+    exits.set(skill, end)
   }
-  return { active, closed }
+  const closed = { size: state.closed.size, get: (id: string) => state.closed.get(id) }
+  return { active, closed, required, exits }
+}
+
+export type UseWrite = { operationId: string; expectedRevision: number } & (
+  { action: 'select'; skill: string; reason: string; required?: string[] }
+  | { action: 'add'; useId: string; reason: string; required?: string[] }
+  | { action: 'end'; useId: string })
+
+/** Lookup first, then apply the current revision fence only to a missing operation. */
+export function useOperation(row: UseDocument, operationId: string, replay?: UseWrite) {
+  const { operations, entries, active, closed } = indexOf(row)
+  const index = operations.get(operationId) ?? -1
+  const change = row.changes[index]
+  if (!change || change.action === 'invalidate') return { status: 'not-found' as const, revision: row.revision }
+  if (replay && (replay.operationId !== operationId || replay.expectedRevision !== index || replay.action !== change.action
+    || 'useId' in replay && (!('useId' in change) || replay.useId !== change.useId)
+    || 'skill' in replay && (!('use' in change) || replay.skill !== change.use.skill)
+    || 'reason' in replay && (!('use' in change) || replay.reason !== change.use.reason
+      || !isDeepStrictEqual(change.use.required, replay.required === undefined ? undefined : requiredMethods(replay.required))))) {
+    throw new ControlsError('operation-conflict', 'operation mismatch')
+  }
+  const use = 'use' in change ? change.use : entries.get(change.useId)?.use
+  if (!use) invalid('missing use')
+  const end = closed.get(use.useId)
+  const status = change.action === 'select' ? 'selected' : change.action === 'add' ? 'added' : 'ended'
+  const remaining = [...active.values()].filter(item => item.skill === use.skill)
+  const sample = remaining.slice(0, pageSize)
+  const compact = Buffer.byteLength(JSON.stringify([use, ...sample])) > 7 * 1024
+  return { status, operationId, appliedRevision: index + 1, revision: row.revision, use,
+    current: end?.state ?? 'active', ...(end?.state === 'invalidated' && { cause: end.cause }),
+    ...(change.action === 'end' && { remaining: compact ? sample.map(({ useId }) => ({ useId })) : sample,
+      remainingCount: remaining.length }) } as const
+}
+
+export function usePage(row: UseDocument, state: 'active' | 'closed', offset = 0) {
+  parseRevision(offset, 'offset')
+  const { pages, closed } = indexOf(row)
+  const entries = pages[state]
+  const uses = entries.slice(offset, offset + pageSize).map(({ use, operationId, openedRevision }) => ({
+    ...use, operationId, openedRevision, ...(closed.get(use.useId) ?? { state: 'active' as const }),
+  }))
+  return { status: 'ok', revision: row.revision, uses, nextOffset: offset + uses.length < entries.length ? offset + uses.length : null }
 }
 
 export class UseStore extends PersonalStore<UseDocument> {
@@ -106,9 +239,26 @@ export class UseStore extends PersonalStore<UseDocument> {
   }
   hasContext(key: string) { return this.table.get(key) !== undefined }
 
-  protected retire(row: UseDocument, disabled: (workspace: string) => boolean) {
-    if (!disabled(row.workspace)) return
-    const losses = [...project(row).active.keys()].map((useId): Invalidation => ({ useId, cause: 'skills-disabled' }))
+  override async read(key: string) {
+    const proof = await super.read(key)
+    const prior = proof.value
+    return { ...proof, async write({ workspace, changes }: Omit<UseDocument, 'revision'>) {
+      if (prior.revision && prior.workspace !== workspace || changes.length !== prior.revision + 1
+        || !isDeepStrictEqual(changes.slice(0, -1), prior.changes)) invalid('expected one append to the current history')
+      return proof.write({ workspace, changes, schemaVersion: 2, legacyRevision: prior.legacyRevision ?? prior.revision })
+    } }
+  }
+
+  override revoke(disabled: Disabled) {
+    // Carry the reason through the shared PersonalStore revocation fence, per invocation.
+    return super.revoke(Object.assign((workspace: string) => !!disabled(workspace), { policy: disabled }))
+  }
+
+  protected retire(row: UseDocument, disabled: ((workspace: string) => boolean) & { policy?: Disabled }) {
+    const loss = (disabled.policy ?? disabled)(row.workspace)
+    if (!loss) return
+    const cause = loss === true ? 'skills-disabled' : loss
+    const losses = [...project(row).active.keys()].map((useId): Invalidation => ({ useId, cause }))
     if (losses.length) return { workspace: row.workspace, changes: [...row.changes, { action: 'invalidate' as const, losses }] }
     return undefined
   }
