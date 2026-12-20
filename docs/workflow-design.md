@@ -3,6 +3,10 @@
 现行[创作与条件发布保护契约](authoring-protection.md)取代早期需手工添加创作包的说明。
 按[工作流编辑周期](editing-cycle.md)准备整个目标范围，交付条件由用户与 Agent 约定。
 
+## 可选 Skill 加载器与持续使用（设计，未实施）
+
+基于 v0.15.0，下一轮先核可切换、可退回的原版预设装配。[交付规格](skill-loading-spec.md) · [实施与接续计划](skill-loading-plan.md) · [验收设计](skill-loading-verification.md) · [作者助手双语章节与工具文案](skill-loading-authoring.md)。当前已交付的行为仍见[使用指南](workflow-guide.md#temporary-uses)。
+
 > 首版后的已确认方向见[工作流配置与作者支持](workflow-next.md)。下文保留首版设计与验收记录。
 
 **开发约定：** 仅不采用 Matt Pocock 的复杂 TDD 工作流。不限制需求、设计、任务拆分、测试、评审、记录和发布文档的深度；测试不强制先于代码，但不能省略必要验证。
