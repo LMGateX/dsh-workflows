@@ -1,7 +1,7 @@
 import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, RequestMessage, ToolHistory, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { isCollaborationToolName } from './silent-ptc-sdk.js'
-import { isOwnedCollaborationReplayMessage, stripPersonalContext, stripPtcSystemMessage, stripRuntimeContext } from './silent-replay.js'
+import { isOwnedCollaborationReplayMessage, skillUseSnapshot, stripPersonalContext, stripPtcSystemMessage, stripRuntimeContext } from './silent-replay.js'
 import { projectDecisionSnapshotForCompaction } from './controls/consumption.js'
 
 type InputProjection = Partial<Pick<GenerateOptions<string>, 'tools' | 'toolHistory' | 'messages'>>
@@ -29,8 +29,7 @@ function projectHistory(history: ToolHistory): ToolHistory | undefined {
 function projectMessage(message: RequestMessage, personalOnly: boolean): RequestMessage | null {
   // Guidance is reconstructible from the current reference, never from a summary.
   if (message.role === 'user' && message.source !== undefined) {
-    if (message.source.kind === 'workflows-skill-use' && message.source.form === 'snapshot'
-      && Number.isSafeInteger(message.source.revision) && message.content.length === 1 && message.content[0]?.type === 'text') return null
+    if (skillUseSnapshot(message)) return null
     const kept = stripPersonalContext(message)
     if (kept === null) return null
     if (kept !== undefined && kept !== 'unsupported') message = { ...message, source: kept.source, content: kept.content }

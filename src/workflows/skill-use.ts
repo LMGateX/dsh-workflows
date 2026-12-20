@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { ownerToken } from './cache.js'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -9,16 +8,15 @@ import { SessionLogOffset, type Session, type SessionEventInput, type UserMessag
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ControlsError, invalid, record, revision } from '../controls/validation.js'
 import { PROVIDER_NAME } from '../provider.js'
+import { SKILL_USE_SECTION as section, skillUseSnapshot } from '../silent-replay.js'
+import { ownerToken } from './cache.js'
 import { visibleState } from './identity.js'
 import type { RolePorts } from './role.js'
-import { conflict, selectionKey, skillName } from './role-storage.js'
-import { maxActive, project, reason, reference, type Change, type Origin, type UseDocument } from './use-storage.js'
+import { conflict, selectionKey } from './role-storage.js'
+import { maxActive, methodName, project, reason, reference, sameOrigin, type Change, type Invalidation, type Loss, type Origin, type UseDocument } from './use-storage.js'
 
+class UseLimitError extends Error {}
 const name = 'workflows_skill_use'
-const section = 'workflows-skill-use'
-declare module '@deepseek-ai/dsh-llm' {
-  interface MessageSourceMap { 'workflows-skill-use': { kind: typeof section; form: 'snapshot'; revision: number } }
-}
 
 function parse(args: unknown) {
   const { request } = record(args, 'arguments', ['request'])
@@ -33,7 +31,7 @@ function parse(args: unknown) {
   const fields = action === 'end' ? ['useId'] : action === 'add' ? ['useId', 'reason'] : ['skill', 'reason']
   const row = record(request, 'write', ['action', 'operationId', 'expectedRevision', ...fields])
   const common = { operationId: reference(row.operationId), expectedRevision: revision(row.expectedRevision, 'expectedRevision') }
-  if (action === 'select') return { ...common, action: 'select' as const, skill: skillName(row.skill), reason: reason(row.reason) }
+  if (action === 'select') return { ...common, action: 'select' as const, skill: methodName(row.skill), reason: reason(row.reason) }
   if (action === 'add') return { ...common, action: 'add' as const, useId: reference(row.useId), reason: reason(row.reason) }
   if (action === 'end') return { ...common, action: 'end' as const, useId: reference(row.useId) }
   invalid('invalid action')
@@ -54,9 +52,10 @@ function operation(row: UseDocument, index: number, replay?: Write) {
   if (!original || !('use' in original)) invalid('missing use')
   const { use } = original
   const { active, closed } = project(row)
+  const end = closed.get(use.useId)
   const status = change.action === 'select' ? 'selected' : change.action === 'add' ? 'added' : 'ended'
   return { status, operationId: change.operationId, appliedRevision: index + 1, revision: row.revision, use,
-    current: closed.get(use.useId)?.state ?? 'active',
+    current: end?.state ?? 'active', ...(end?.state === 'invalidated' && { cause: end.cause }),
     ...(change.action === 'end' ? { remaining: [...active.values()].filter(item => item.skill === use.skill) } : {}) }
 }
 
@@ -82,8 +81,8 @@ async function lastSnapshot(session: Session) {
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i]!
       if (event.type !== 'user/message' || event.surfaceOp !== 'append') continue
-      const { source } = event.data
-      if (source.kind === section && source.form === 'snapshot' && Number.isSafeInteger(source.revision)) return source.revision
+      const snapshot = skillUseSnapshot(event.data)
+      if (snapshot) return snapshot.revision
     }
     end = start
   }
@@ -100,7 +99,7 @@ function render(row: UseDocument, methods: Map<string, Method>, seen: number) {
     const end = closed.get(useId)
     if (!end || end.closedRevision <= seen || methods.has(skill)) continue
     exits.set(skill, end.state === 'ended' ? `${skill}: last use ended. No longer supplied here.`
-      : `${skill}: previous use invalidated. Check available Skills.`)
+      : `${skill}: previous use invalidated (${end.cause}). Check available Skills.`)
   }
   lines.push(...exits.values())
   if (!lines.length) return ''
@@ -125,12 +124,9 @@ function replace(session: Session, turn: number, step: number, text: string, rev
     const event = session.eventAt(seq)
     if (event?.type !== 'user/message' || event.data.source.kind !== section) continue
     const message = session.deriveEventMessage(event)
-    if (message?.role !== 'user' || message.source.kind !== section || message.source.form !== 'snapshot'
-      || !Number.isSafeInteger(message.source.revision) || message.content.length !== 1 || message.content[0]?.type !== 'text') {
-      unsupported = true
-      continue
-    }
-    if (!kept && text && message.content[0].text === text) { kept = true; continue }
+    const snapshot = message?.role === 'user' && skillUseSnapshot(message)
+    if (!snapshot) { unsupported = true; continue }
+    if (!kept && text && snapshot.text === text) { kept = true; continue }
     writes.push(['system/message', { turn, step, message: createMessage({ role: 'system', content: [],
       source: { kind: 'system-prompt', sections: [] } }) }, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] }])
   }
@@ -152,26 +148,35 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   }))
   const visible = (scope?: object) => scope === undefined || !!ports.workspace(scope)
   const unavailable = () => new ControlsError('access-denied', 'Cannot verify this Skill, source or session.')
-  async function resolve(agent: Agent, skill: string, signal: AbortSignal, pending: readonly UserMessage[]): Promise<Method | undefined> {
-    if (!offered(agent, 'skill') || !visibleState(agent, pending).visible?.has(skill)) return
+  async function resolve(agent: Agent, skill: string, signal: AbortSignal, pending: readonly UserMessage[], prior?: Origin): Promise<Method | Loss> {
+    const declared = offered(agent, 'skill')
+    if (!declared) return declared === false ? 'access-revoked' : 'unverified'
     const directory = ctx.get('workingDirectory')
-    if (!directory || directory.host(agent.session)) return
+    if (!directory || directory.host(agent.session)) return 'unverified'
     const lookup = { scope: agent, cwd: await directory.ensure(agent, signal), signal }
     const snapshot = await ctx.skills.snapshot(lookup)
+    if (!snapshot.complete) return 'unverified'
     const winner = snapshot.skills.find(item => item.name === skill)
-    if (!snapshot.complete || !winner?.invocation.modelInvocable) return
+    if (!winner) return 'source-unavailable'
+    if (!winner.invocation.modelInvocable) return 'access-revoked'
+    if (!visibleState(agent, pending).visible?.has(skill)) return 'unverified'
+    if (prior && winner.provider !== (prior.kind === 'workflow' ? PROVIDER_NAME : 'filesystem')) return 'source-changed'
     const def = await ctx.skills.get(skill, lookup)
-    if (!def?.invocation.modelInvocable || def.provider !== winner.provider || def.path !== winner.path
-      || def.source !== winner.source || def.name !== skill || def.description !== winner.description) return
-    if (!def.content.trim() || !isDeepStrictEqual(def.resourceBase, winner.resourceBase)) return
+    if (!def || def.provider !== winner.provider || def.path !== winner.path || def.source !== winner.source
+      || def.name !== skill || def.description !== winner.description || !def.content.trim()
+      || !isDeepStrictEqual(def.resourceBase, winner.resourceBase)) return 'unverified'
+    if (!def.invocation.modelInvocable) return 'access-revoked'
     const base = def.resourceBase
-    if (base?.kind !== 'directory' || base.host !== undefined || !isAbsolute(base.path)) return
+    if (base?.kind !== 'directory' || base.host !== undefined || !isAbsolute(base.path)) return 'unverified'
     const resources = `\nResource base: ${JSON.stringify(base)}`
     const origin = ports.manager.originOf(def)
-    if (def.provider === PROVIDER_NAME) return origin && { ...origin, kind: 'workflow', content: def.content, resources }
-    // rc.4 filesystem get reparses the exact winning locator. No scan of
-    // unrelated files, virtual-provider guess or fallback to another source.
-    if (def.provider !== 'filesystem' || !def.path || !isAbsolute(def.path)) return
+    if (def.provider === PROVIDER_NAME) return origin ? { ...origin, kind: 'workflow', content: def.content, resources } : 'unverified'
+    // Stock rc.4 toSummary borrows the candidate’s objects. A runtime registration
+    // can label itself filesystem, but get returns those very objects. The native
+    // filesystem provider reparses the winner and creates a new directoryBase and
+    // invocation. Never open a path from a summary or guess third-party provenance.
+    if (def.provider !== 'filesystem' || !def.path || !isAbsolute(def.path) || base === winner.resourceBase
+      || def.invocation === winner.invocation || !isDeepStrictEqual(def.invocation, winner.invocation)) return 'unverified'
     return { kind: 'ordinary', source: ownerToken(JSON.stringify([def.provider, def.source, def.path, base.path])),
       version: ownerToken(JSON.stringify([def.description, def.whenToUse, def.content, def.invocation])), resources, content: def.content }
   }
@@ -206,17 +211,19 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     const { active, closed } = project(value)
     if (!request) {
       if (!value.revision || !active.size && watermark.get(session) === value.revision) return
-      const invalidIds: string[] = []
+      const losses: Invalidation[] = []
+      const checked = new Map<string, Method | Loss>()
       for (const use of active.values()) {
-        if (methods.has(use.skill)) continue
-        const method = entitled && await resolve(agent, use.skill, signal, pending)
-        if (!method || method.source !== use.source || method.version !== use.version || method.kind !== use.kind) invalidIds.push(use.useId)
-        else methods.set(use.skill, method)
+        const method = checked.get(use.skill) ?? (entitled ? await resolve(agent, use.skill, signal, pending, use) : 'access-revoked')
+        checked.set(use.skill, method)
+        if (typeof method === 'string' || !sameOrigin(method, use)) {
+          losses.push({ useId: use.useId, cause: typeof method === 'string' ? method : 'source-changed' })
+        } else methods.set(use.skill, method)
       }
       check()
       let proof = saved
-      if (invalidIds.length) {
-        const next = await saved.write({ workspace: permit.workspace, changes: [...value.changes, { action: 'invalidate', useIds: invalidIds }] })
+      if (losses.length) {
+        const next = await saved.write({ workspace: permit.workspace, changes: [...value.changes, { action: 'invalidate', losses }] })
         proof = await store.read(key)
         if (proof.value.revision !== next.revision) conflict()
       }
@@ -228,26 +235,27 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       return
     }
     if (request.action !== 'end' && request.action !== 'reread' && active.size >= maxActive)
-      throw new ControlsError('concurrent-update', 'capacity')
+      throw new UseLimitError()
     let change: Change
     if (request.action === 'select') {
       const { skill, reason, operationId } = request
       if ([...active.values()].some(use => use.skill === skill)) throw new ControlsError('association-conflict', 'already selected')
       const method = await resolve(agent, skill, signal, pending)
-      if (!method) throw unavailable()
+      if (typeof method === 'string') throw unavailable()
       const { source, version, kind } = method
       change = { action: 'select', operationId, use: { skill, reason, source, version, kind, useId: randomUUID() } }
     } else {
       const prior = active.get(request.useId)
       if (!prior) {
         const ended = closed.get(request.useId)
-        if (ended) return { status: ended.state, revision: value.revision, useId: request.useId, changed: false }
+        if (ended) return { status: ended.state, revision: value.revision, useId: request.useId, changed: false,
+          ...(ended.state === 'invalidated' && { cause: ended.cause }) }
         throw unavailable()
       }
       if (request.action === 'end') change = { action: 'end', operationId: request.operationId, useId: request.useId }
       else {
-        const method = await resolve(agent, prior.skill, signal, pending)
-        if (!method || method.source !== prior.source || method.version !== prior.version) throw unavailable()
+        const method = await resolve(agent, prior.skill, signal, pending, prior)
+        if (typeof method === 'string' || !sameOrigin(method, prior)) throw unavailable()
         check()
         if (!saved.current()) conflict()
         if (request.action === 'reread') return { status: 'reused', revision: value.revision, use: prior }
@@ -262,11 +270,12 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   }
 
   const tool = defineTool({ name, host: 'independent',
-    description: 'Temporary Skill uses in this session, not a role or permission. Check the next Workflows section for the body. '
-      + 'request: {action:list,state?:active|closed,offset?}, {action:reread,useId}, {action:operation,operationId}. '
-      + 'Writes: select(skill,reason), add(useId,reason) for a separate use, end(useId); put action, fields, operationId and expectedRevision together in request. '
-      + 'Use a unique ID (1-64 letters, digits, _ or -) per change, a short non-sensitive reason (≤120), and revision from list. If unsure check operation; never retry with a new ID.',
-    parameters: { request: { type: 'json', required: true } },
+    description: 'Select, reread, list or end temporary Skill uses in this session. Not a role or permission. Check the next Workflows section for the body.',
+    parameters: { request: { type: 'json', required: true,
+      description: '{action:list,state?:active|closed,offset?}, {action:reread,useId}, {action:operation,operationId}. '
+        + 'Writes: select(skill,reason), add(useId,reason) for a separate use, end(useId); put action, fields, operationId and expectedRevision together. '
+        + 'Use a unique ID (1-64 ASCII letters, digits, _ or -) per change, a short non-sensitive reason (≤120), and revision from list. If unsure check operation; never retry with a new ID.',
+    } },
     output: { schema: { type: 'json' }, render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, exec) {
       const { agent, toolStep } = exec
@@ -282,13 +291,13 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
         return gaps.has(agent.session) ? { ...result, warning } : result
       } catch (error) {
         signal.throwIfAborted()
+        if (error instanceof UseLimitError) throw new Error('Use limit reached. End a use before adding another.')
         if (error instanceof ControlsError) switch (error.code) {
           case 'access-denied': throw unavailable()
           case 'revision-conflict': throw new Error('State changed. List current uses again.')
           case 'association-conflict': throw new Error('Already selected. List uses and reread or add by useId.')
           case 'operation-conflict': throw new Error('Operation ID already used for a different request.')
           case 'invalid-input': throw new Error('Invalid Skill use request. Check fields and lengths.')
-          case 'concurrent-update': throw new Error('Use limit reached. End a use before adding another.')
         }
         throw new Error('Outcome unknown. Check the original operation before submitting again.')
       }

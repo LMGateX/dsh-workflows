@@ -33,6 +33,18 @@ function sourceFields(source: Message['source']): { readonly kind: string; reado
   return source
 }
 
+export const SKILL_USE_SECTION = 'workflows-skill-use'
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap { 'workflows-skill-use': { kind: typeof SKILL_USE_SECTION; form: 'snapshot'; revision: number } }
+}
+
+// Only this exact standalone form may be withdrawn or omitted from compaction.
+export function skillUseSnapshot({ source, content }: UserMessage) {
+  if (source.kind !== SKILL_USE_SECTION || source.form !== 'snapshot' || !Number.isSafeInteger(source.revision)
+    || source.revision < 1 || content.length !== 1 || content[0]?.type !== 'text') return
+  return { revision: source.revision, text: content[0].text }
+}
+
 const RUNTIME_CONTEXT_SECTION = 'workflows-controls'
 export const TEAM_ROLE_SECTION = 'workflows-team-role'
 export const PERSONAL_ROLE_SECTION = 'workflows-personal-role'

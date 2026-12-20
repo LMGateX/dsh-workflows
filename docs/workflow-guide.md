@@ -7,7 +7,7 @@
 
 **权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。
 
-Ask the Agent to keep a Skill for a specific reason. Reread an existing use without creating another one. Add a use only when it must end separately. Check the full body on the next work step, not in the receipt. End by ID, not name. Only local filesystem Skills with verifiable origins and Workflows entries are supported. Native history is not removed.
+Ask the Agent to keep a Skill for a specific reason. Reread an existing use without creating another one. Add a use only when it must end separately. Check the full body on the next work step, not in the receipt. End by ID, not name. Only the stock local filesystem provider and Workflows entries are supported. Runtime copies are not files. A closed use reports its cause if invalidated. Native history is not removed.
 
 在原版 DSH 标准或 PTC 会话中，请 Agent 为具体工作暂用一个已核实的 Skill。只读一次仍用 `skill` 或 `/名称`，不会登记用途。选用不更换本人职责 `workflows_role`，不派工。以下是传给 `workflows_skill_use` 的 `request` 示例；`U1`、`U2` 换成实际回执的 `use.useId`，`expectedRevision` 用最新 `revision`。
 
@@ -25,7 +25,8 @@ Ask the Agent to keep a Skill for a specific reason. Reread an existing use with
 - 先查 `list`（默认活动，`closed` 含结束和失效；有 `nextOffset` 时用 `offset` 续读）。空列表不同于错误。`reread` 复核但不写入；`add` 只接受活动引用。`end` 的 `remaining` 列出同名方法还在用的理由。最多同时 6 项。短因不含敏感信息，单行 1–120 字符，不含尖括号或控制符。
 - 每个变更使用唯一操作号（1–64 位 ASCII 字母、数字、`_`、`-`）。冲突先查，不明先用原号查 `operation`；如存储无法核实，待宿主重新打开存储再查。不可换号重发。原回执 `status`、`appliedRevision` 与当前引用 `current`、当前 `revision` 分开，重放旧操作不能结束新引用。
 - 同一方法只在 `workflows-skill-use` 区出现一份。下个正常工作步骤复核权限、胜出项、来源与版本，提供完整正文、资源基址及用途。方法区按名称排序，共 64 KiB；放不下整篇就提示而不裁剪，仍可查退。结束最后用途在下一受支持步骤撤文并提示，不单独唤醒。不能确认撤文时查看工具 `warning` 与 Host 警告。
-- 仅本机。工作流使用生效的发布快照；普通来源限原生 `filesystem`，复核入口正文和资源基址，不固定整个附件目录。回执只给来源类别和摘要，不给目录或正文。失效后须重新核对选用，分叉不复用原引用。历史消息、原生读取、既有摘要、已在途请求不撤回；卸载后插件不能继续管控。
+- `invalidated` 会保留 `cause`。`source-changed` 表示胜出来源或版本改变，`source-unavailable` 表示完整目录中已无该项，`access-revoked` 表示调用权限撤回，`skills-disabled` 表示策略已关闭 Skills，`unverified` 表示证据不足。可用 `list` 的 `closed` 页或 `operation` 查；不把写入未明当成失效。
+- 仅本机。普通方法名按原生目录规则，不受个人职责的 64 字符限制。即使运行时虚拟条目声明了相同路径，也不能当作文件。第三方替换同名 `filesystem` Provider 不在支持范围。工作流使用生效的发布快照；普通来源限原生 `filesystem`，复核入口正文和资源基址，不固定整个附件目录。回执只给来源类别和摘要，不给目录或正文。失效后须重新核对选用，分叉不复用原引用。历史消息、原生读取、既有摘要、已在途请求不撤回；卸载后插件不能继续管控。
 
 
 ## 不绑定目录，直接试用内置包

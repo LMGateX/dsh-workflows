@@ -4,7 +4,7 @@
 
 **Access policy: `workflows_skill_use` is a separate tool.** If you restrict `skill` by name, cover both tools. Third-party dynamic approval policies that do not cover the new entry are unsupported. Visibility is not execution permission.
 
-- 新增本人临时用途。标准与 PTC 可在下一工作请求的独立区段查看完整方法和理由，按确切引用退出。已保留的使用记录在同一会话中复核，分叉不继承使用权。
+- 新增本人临时用途。标准与 PTC 可在下一工作请求的独立区段查看完整方法和理由，按确切引用退出。已保留的使用记录在同一会话中复核，分叉不继承使用权。普通方法按原生命名规则，仅支持原版本机文件提供方，不接受运行时虚拟副本；失效原因可按引用查看。
 - Workflows rechecks temporary Skill references after resume. Each active method contributes at most one body. Ending the last use withdraws that section on the next supported step, not native tool results or historical copies.
 - 仍仅支持 DSH `0.3.0-rc.4`，不更换预设、订阅或用户配置。升级与回退见 [Migration](MIGRATION.md)。
 

@@ -98,7 +98,12 @@ test('only the caller explicitly selects; temporary Skill reads have no effect a
     + `first-step DSH tool estimate: native ${estimateToolsTokens({ tools: before })} → ${estimateToolsTokens({ tools: schemas })}, `
     + `PTC ${estimate(before)} → ${estimate(schemas)} tokens`)
   const use = schemas.find(tool => tool.name === useTool)
-  for (const action of ['list', 'select', 'reread', 'add', 'end', 'operation']) assert.ok(use.description.includes(action))
+  const rules = use.parameters.properties.request.description
+  assert.doesNotMatch(use.description, /expectedRevision|operationId/)
+  for (const action of ['list', 'select', 'reread', 'add', 'end', 'operation', 'expectedRevision', 'operationId']) {
+    assert.ok(rules.includes(action))
+    assert.ok(renderToolsSdk([use]).includes(action))
+  }
   const withoutUse = schemas.filter(tool => tool !== use)
   t.diagnostic(`Temporary use: first-step DSH estimate native ${estimateToolsTokens({ tools: withoutUse })} → ${estimateToolsTokens({ tools: schemas })}; `
     + `PTC ${estimate(withoutUse)} → ${estimate(schemas)} tokens`)
@@ -284,10 +289,17 @@ test('temporary use from ordinary filesystem through real PTC works without insp
   assert.ok(section(after).includes(directory))
   await write('Changed method.')
   const changed = await run.follow('Continue.')
-  assert.match(section(changed), /invalidated/)
+  assert.match(section(changed), /invalidated.*source-changed/)
   assert.doesNotMatch(section(changed), /ledger audit|Changed method/)
   await write(body)
   assert.doesNotMatch(section(await run.follow('Check again.')), /ledger audit/)
+  await run.close()
+  const cold = await loop(t, source, { resume: true, ordinary, realPtc: true })
+  const check = `await tools.workflows_skill_use({request: {action: 'operation', operationId: 'first'}})`
+  const result = await cold.follow('Check the original use.', [['run_code', { code: check, description: 'Look up original selection after reopen' }]])
+  const query = cold.session.ownEvents().findLast(e => e.type === 'tool/ptc-dispatch' && e.data.name === useTool).data
+  assert.equal(JSON.parse(query.content[0].text).cause, 'source-changed')
+  assert.equal(section(result), '', 'an old invalidation notice is not presented again after reopen')
 })
 
 test('temporary use survives real compaction and cold resume, never a fork or revocation', installed, async t => {
@@ -315,13 +327,22 @@ test('temporary use survives real compaction and cold resume, never a fork or re
   restore()
   assert.doesNotMatch(section(await cold.follow('Restore permission.', [useCall({ action: 'list', state: 'closed' })])), /plan body/)
   assert.equal(lastReceipt(cold).uses[0].state, 'invalidated')
+  assert.equal(lastReceipt(cold).uses[0].cause, 'access-revoked')
   await cold.follow('New work.', [useCall(pickUse('plan', 'Review methods', 'pick2', 2))])
   assert.equal(lastReceipt(cold).status, 'selected')
   await cold.runtime.savePolicy(operator, policy(undefined, { skills: { enabled: false } }), 0, signal())
   assert.equal(section(await cold.follow('Skills disabled.')), '')
   await cold.runtime.savePolicy(operator, policy(), 1, signal())
-  assert.doesNotMatch(section(await cold.follow('Skills restored.')), /plan body/)
+  const on = section(await cold.follow('Skills restored.'))
+  assert.doesNotMatch(on, /plan body/)
+  assert.match(on, /invalidated.*skills-disabled/)
   await cold.close()
+  const reopened = await loop(t, source, { resume: true })
+  await reopened.follow('Read closed uses.', [useCall({ action: 'list', state: 'closed' })])
+  assert.deepEqual(lastReceipt(reopened).uses.map(use => use.cause), ['access-revoked', 'skills-disabled'])
+  await reopened.follow('Check the original operation.', [useCall({ action: 'operation', operationId: 'pick2' })])
+  assert.equal(lastReceipt(reopened).cause, 'skills-disabled')
+  assert.equal(lastReceipt(reopened).current, 'invalidated')
 })
 
 test('temporary use isolates CAS writers and resolves lost acknowledgements by operation ID after reopen', installed, async t => {
@@ -418,6 +439,7 @@ test('temporary uses invalidate shadowed winners independently and require both 
   const empty = await run.follow('Check closed uses.', [useCall({ action: 'list', state: 'closed' })])
   assert.doesNotMatch(section(empty), /notes body|review body/)
   assert.deepEqual(lastReceipt(run).uses.map(u => u.state), ['invalidated', 'invalidated'])
+  assert.deepEqual(lastReceipt(run).uses.map(u => u.cause), ['source-changed', 'access-revoked'])
   const unmaskSkill = run.deny('skill')
   await run.follow('Skill restricted.', [useCall(pickUse('notes', 'No read access', 'denied', 4))])
   assert.ok(last().isError)
@@ -443,6 +465,70 @@ test('temporary use withdraws a known snapshot but reports unverifiable projecti
   assert.doesNotMatch(section(end), /notes body/)
   await run.follow('Read status.', [useCall({ action: 'list' })])
   assert.match(lastReceipt(run).warning, /Could not verify removal/)
+})
+
+async function localSkill(source, name) {
+  const ordinary = join(source.root, 'ordinary')
+  const dir = join(ordinary, name)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Check an invoice\n---\nInvoice checklist.`)
+  return ordinary
+}
+
+test('temporary use refuses a runtime registration copying the exact filesystem fields and path', installed, async t => {
+  const source = await skills(t)
+  const run = await loop(t, source, { ordinary: await localSkill(source, 'invoice') })
+  const remove = await run.shadowFile('invoice')
+  const refused = await run.follow('Check.', [useCall(pickUse('invoice', 'Read invoice'))])
+  assert.equal(section(refused), '')
+  assert.ok(run.session.ownEvents().findLast(e => e.type === 'tool/result').data.message.isError)
+  remove()
+  const actual = await run.follow('Check the file.', [useCall(pickUse('invoice', 'Read invoice', 'real'))])
+  assert.equal(lastReceipt(run).revision, 1)
+  assert.match(section(actual), /Invoice checklist/)
+  const unmask = await run.shadowFile('invoice')
+  const changed = section(await run.follow('Read again.'))
+  assert.doesNotMatch(changed, /Invoice checklist/)
+  assert.match(changed, /invalidated.*unverified/)
+  unmask()
+  assert.doesNotMatch(section(await run.follow('No renewal.')), /Invoice checklist/)
+})
+
+test('temporary use accepts a native 65-character filesystem name through cold reopen and end without relaxing role names', installed, async t => {
+  const source = await skills(t)
+  const name = 'a'.repeat(65)
+  const ordinary = await localSkill(source, name)
+  const run = await loop(t, source, { ordinary })
+  const active = await run.follow('Read.', [useCall(pickUse(name, 'Long Skill name'))])
+  const { use } = lastReceipt(run)
+  assert.equal(use.skill, name)
+  assert.match(section(active), /Invoice checklist/)
+  await run.follow('Role still has its own contract.', [[role, { request: select(name) }]])
+  const denied = run.session.ownEvents().findLast(e => e.type === 'tool/result').data.message
+  assert.ok(denied.isError)
+  assert.match(JSON.stringify(denied.content), /Invalid request/)
+  await run.close()
+  const cold = await loop(t, source, { resume: true, ordinary })
+  const restored = await cold.follow('Reopen.', [useCall({ action: 'list' })])
+  assert.match(section(restored), /Invoice checklist/)
+  assert.equal(lastReceipt(cold).uses[0].skill, name)
+  const ended = await cold.follow('End.', [useCall({ action: 'end', operationId: 'end', useId: use.useId, expectedRevision: 1 })])
+  assert.equal(lastReceipt(cold).status, 'ended')
+  assert.doesNotMatch(section(ended), /Invoice checklist/)
+  assert.ok(section(ended).includes(name))
+})
+
+test('temporary use capacity is not a revision conflict and still permits reread and exact end', installed, async t => {
+  const f = await mount(t, await skills(t))
+  await f.prepare()
+  const call = request => f.execute(useTool, { request })
+  const { useId } = (await call(pickUse('review', 'First'))).value.use
+  const add = expectedRevision => call({ action: 'add', operationId: `extra-${expectedRevision}`, useId, expectedRevision, reason: 'Review' })
+  for (let revision = 1; revision < 6; revision++) assert.equal((await add(revision)).value.revision, revision + 1)
+  assert.match((await add(6)).error.message, /Use limit reached/)
+  assert.equal((await call({ action: 'reread', useId })).value.revision, 6)
+  const end = await call({ action: 'end', operationId: 'stop', useId, expectedRevision: 6 })
+  assert.equal(end.value.remaining.length, 5)
 })
 
 // Actual AgentLoop, native tool pipeline, session JSONL and JSON domain. Only
@@ -627,8 +713,18 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
     }, { prepend: true })
   }
   const shadow = skill => ctx.skills.register({ name: skill, source: 'runtime', description: 'Other', content: 'Another provider' })
+  const shadowFile = async name => {
+    const lookup = { scope: parent.agent, cwd: root }
+    const file = await ctx.skills.get(name, lookup)
+    assert.equal(file.provider, 'filesystem')
+    const remove = ctx.skills.register({ ...file })
+    const runtime = await ctx.skills.get(name, lookup)
+    assert.deepEqual(runtime, file, 'the winning fields including the real path and body are identical')
+    assert.equal(runtime, await ctx.skills.get(name, lookup), 'actual registration dispatch, not filesystem')
+    return remove
+  }
   const refuseUse = () => ctx.tools.guard(exec => exec.name === useTool ? 'Refused temporary use' : undefined)
-  return { session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission, shadow, refuseUse,
+  return { session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission, shadow, shadowFile, refuseUse,
     async reject(message) {
       beforeCommit(() => ({ kind: 'reject' }))
       const before = requests.length
