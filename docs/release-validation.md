@@ -16,6 +16,10 @@ P1、P5 验收后已复核其专树及本地临时分支正常移除，两个实
 
 P0、P2 的隔离构建、专树及本地临时分支已正常清退，合入的夹具及回归均随仓库保留。
 
+- **P4** `88bdb928f9b43882c0ccb1c3a39fbb0344a98366` → `7913d9ca4757f55153bca999e482b909ea6fbe66`。V02、V04–05、V10–11。阶段包 SHA-256 `3ae042544fbbc182329a7e4d5a89aa401192c44cd91d878d70f0ee7b798688dd`，1,384,084 B，571 个文件。定向源码与同包解包各 343/343，包策略 34/34。按[真实 Web 输入](../tests/fixtures/skill-loader-web/README.md)运行 `node --test --test-concurrency=2 tests/skill-loader-{check,policy,consumption,switch}.test.mjs` 25/25，`node scripts/skill-loader-browser.mjs` 2/2（Playwright Test 1.66.1、沙箱 Chromium 161.0.8219.4）。真实 HTTP 下直装归档，核保存、撤销、重挂不切、两次冷启、退回前可见用途和再启原生；卸载报 `restart-required/unmanaged-plugin`，重启后确认已移除且原生真读。继承与覆盖跨工作区隔离，旧草稿冲突，清退失败拒绝重开（隔离存储注入，不是实页故障）。真实 PTC 保留工作结果，缺项、同程序补载和下步依次为 `not-selected`、`not-provided`、`complete`；回退后 Standard/PTC 同名副本不可续供。 合入后重建逐字节一致，直装 `check`、`policy` 11/11、解包边界 5/5，实页按同树同包复用。 非作者独审：loader-p4/spec 与 standards；ux 另核发现性和反馈，修复保存失败时旧清退提示未消失的问题。两项复审通过。
+
+已复核 P3 专树、缓存和本地临时分支正常清退。
+
 ## 2026-12-20 · 0.15.0 本会话临时 Skill
 
 **权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。
