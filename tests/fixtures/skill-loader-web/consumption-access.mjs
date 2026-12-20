@@ -20,6 +20,15 @@ export async function direct(ctx, run) {
   register('private-note', false)
   register('model-note', true, false)
   register('official-plugins')
+  // Ordinary use may discover a resource base at load time. It is not a
+  // verified local source for a persistent reference.
+  const url = 'https://example.invalid/guide/'
+  ctx.skills.registerProvider(() => ({
+    name: 'on-demand',
+    list: async () => [{ name: 'lazy-guide', provider: 'on-demand', source: 'custom', description: 'Read once',
+      rank: 1, locator: 'guide', invocation: { modelInvocable: true, userInvocable: true } }],
+    get: async candidate => ({ ...candidate, resourceBase: { kind: 'url', url }, content: body('lazy-guide') }),
+  }))
   const command = '/private-note /editor /private-note /model-note /official-plugins'
   for (const preset of ['standard', 'cordis']) {
     await run(preset, undefined, async (turn, agent) => {
@@ -37,6 +46,10 @@ export async function direct(ctx, run) {
       if (preset === 'standard') names.push('official-plugins')
       assert.deepEqual(invocations.map(m => m.source.name), names)
       for (const m of invocations) assert.ok(text(m).includes(body(m.source.name)))
+      const ordinary = await call(skill('lazy-guide'))
+      assert.ok(ordinary.output.includes(body('lazy-guide')) && ordinary.output.includes(url))
+      const refused = await call(persist('lazy-guide'), undefined, true)
+      assert.doesNotMatch(refused.output, /BEGIN-lazy-guide|example\.invalid/)
       for (const name of ['private-note', ...(preset === 'cordis' ? ['official-plugins'] : [])]) {
         for (const attempt of [skill(name), persist(name)]) {
           const failed = await call(attempt, undefined, true)

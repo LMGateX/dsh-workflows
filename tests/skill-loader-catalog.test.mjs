@@ -92,6 +92,57 @@ test('the catalog tracks exclusions, discovery and removals; only direct user ge
   assert.deepEqual(await f.prepare(), [])
 })
 
+test('ordinary reads preserve resource locations supplied only when a provider loads the Skill', installed, async t => {
+  const f = await mount(t, {}, { managed: true })
+  const resourceBase = { kind: 'url', url: 'https://example.invalid/reader/' }
+  let late = { resourceBase }
+  f.ctx.skills.registerProvider(() => ({
+    name: 'lazy',
+    list: async () => [{ name: 'reader', provider: 'lazy', source: 'custom', description: 'Read once',
+      rank: 1, locator: 'first', invocation: { modelInvocable: true, userInvocable: true } }],
+    get: async candidate => ({ ...candidate, ...late, content: 'LAZY BODY' }),
+  }))
+  await f.switchLoader(true)
+  const native = await f.call({ name: 'reader' })
+  assert.deepEqual(native.value, { name: 'reader', provider: 'lazy', resourceBase, content: 'LAZY BODY' })
+  await f.switchLoader(false)
+  for (const persistentUse of [true, false]) {
+    if (!persistentUse) await f.runtime.savePolicy(operator, { policyVersion: 2, extensionEnabled: false,
+      defaults: { skills: { persistentUse } }, workspaceOverrides: {} }, 0, signal())
+    await f.prepare()
+    assert.equal(Object.hasOwn(f.ctx.tools.get('skill', f.root).parameters.properties, 'mode'), persistentUse)
+    const loaded = await f.call({ name: 'reader' })
+    assert.equal(loaded.isError, false, loaded.error?.message)
+    assert.deepEqual(loaded.value, native.value)
+    assert.deepEqual(loaded.content, native.content)
+    assert.equal(f.snapshotUnits().get('workflows_skill_uses')?.size ?? 0, 0)
+  }
+  late = { resourceBase, invocation: { modelInvocable: false, userInvocable: true } }
+  const denied = await f.call({ name: 'reader' })
+  assert.equal(denied.isError, true)
+  assert.doesNotMatch(JSON.stringify(denied), /LAZY BODY/)
+})
+
+test('late resource locations still obey the fixed execution host and previously declared base', installed, async t => {
+  const remote = { location: { id: 'work', cwd: '/work' }, allowHostSwitch: false, localAlias: 'here' }
+  const f = await mount(t, {}, { remote })
+  const base = { kind: 'directory', path: '/work/reader', host: 'work' }
+  f.ctx.skills.registerProvider(() => ({
+    name: 'late',
+    list: async () => ['wrong-host', 'changed-base'].map(name => ({
+      name, provider: 'late', source: 'custom', description: 'Read once', rank: 1, locator: name,
+      invocation: { modelInvocable: true, userInvocable: true }, ...(name === 'changed-base' && { resourceBase: base }),
+    })),
+    get: async candidate => ({ ...candidate, content: 'HIDDEN BODY', resourceBase: candidate.name === 'wrong-host'
+      ? { kind: 'directory', path: '/private' } : { ...base, path: '/work/other' } }),
+  }))
+  for (const name of ['wrong-host', 'changed-base']) {
+    const denied = await f.call({ name })
+    assert.equal(denied.isError, true)
+    assert.doesNotMatch(JSON.stringify(denied), /HIDDEN BODY|private|work\/other/)
+  }
+})
+
 test('ordinary reads never deliver a changed winner under the earlier catalog summary', installed, async t => {
   const f = await mount(t)
   f.ctx.skills.registerProvider(() => ({
