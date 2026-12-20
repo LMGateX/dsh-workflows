@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-const cwd = join(process.cwd(), 'project')
+const project = join(process.cwd(), 'project')
 const provider = 'offline'
 const windows = { wide: 512_000, tight: 110_000, pair: 160_000 }
 const sample = {
@@ -16,16 +16,16 @@ export const text = m => m.content.map(b => b.text).join('')
 export const sources = (request, kind) => request.messages.filter(m => m.source?.kind === kind)
 export const section = request => sources(request, 'workflows-skill-use').map(text).join('\n')
 
-async function fixture(root, name, description, content = body(name)) {
+async function fixture(root, name, description, content = body(name), metadata = '') {
   const dir = join(root, name)
   await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n${content}`)
+  await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n${metadata}---\n${content}`)
 }
 
-export async function configure(ctx, rpc) {
+export async function configure(ctx, rpc, { cwd = project, reminder = false } = {}) {
   const path = join(cwd, 'methods')
   await fixture(path, 'editor', '[mode=persistent] Assigned editor only. ' + 'Check this. '.repeat(60))
-  await fixture(path, 'review', 'Review the changes.')
+  await fixture(path, 'review', 'Review the changes.', body('review'), reminder ? 'metadata:\n  dsh-workflows-role-context: REVIEW_REMINDER\n' : '')
   await fixture(path, 'example', 'An ordinary method.')
   await fixture(path, 'appendix', 'A large appendix.')
   await fixture(path, 'chapter', 'A large chapter.')
@@ -37,6 +37,7 @@ export async function configure(ctx, rpc) {
   const result = await workflows({ action: 'save', scope: 'workspace', revision, settings: { library, binding } })
   assert.deepEqual(result.errors, [])
   assert.equal(result.effective.primary, 'local')
+  return workspace.id
 }
 
 // Only the model peer is scripted. Each observed request went through the real
@@ -67,7 +68,7 @@ export async function driver(ctx, load) {
     }
   }())
 
-  return async function run(preset, resume, exercise, { deny, parentSession } = {}) {
+  return async function run(preset, resume, exercise, { deny, parentSession, cwd = project } = {}) {
     const options = { agentOptions: { provider, model: 'wide' },
       setup: async (scope, agent) => {
         if (parentSession) {

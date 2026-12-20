@@ -212,6 +212,21 @@ function lastReceipt(run) {
 
 const persistence = persistentUse => ({ ...policy(undefined, { skills: { persistentUse } }), policyVersion: 2 })
 
+test('only current delivery can confirm a required set; checks do not change references', installed, async t => {
+  const run = await loop(t, await skills(t))
+  const check = required => useCall({ action: 'check', required })
+  await run.follow('Choose.', [useCall(pickUse('notes', 'first'))])
+  const { use } = lastReceipt(run)
+  await run.follow('Mixed.', [check(['notes', 'review', 'missing'])])
+  assert.deepEqual(lastReceipt(run), { status: 'unknown', reason: 'unverified', missing: [{ skill: 'review', reason: 'not-selected' }] })
+  await run.follow('Current.', [check(['notes'])])
+  assert.deepEqual(lastReceipt(run), { status: 'complete' })
+  await run.follow('End.', [useCall({ action: 'end', operationId: 'done', expectedRevision: 1, useId: use.useId })])
+  assert.equal(lastReceipt(run).revision, 2)
+  await run.follow('No historical proof.', [check(['notes'])])
+  assert.deepEqual(lastReceipt(run), { status: 'incomplete', missing: [{ skill: 'notes', reason: 'not-selected' }] })
+})
+
 test('persistence off withdraws uses, not the reminder or history, and a quick reopen cannot revive them', installed, async t => {
   const run = await loop(t, await skills(t))
   await run.follow('Select.', [[role, { request: select('review') }], useCall(pickUse('notes', 'first'))])
@@ -243,10 +258,28 @@ test('unconfirmed use revocation prevents reopening even without a change to the
   const off = await mount(t, source, live.snapshotUnits(), unit => {
     unit.putRecord = async () => { throw new Error('injected revoke failure') }
   }, 'workflows_skill_uses')
+  const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
+  const impactOf = f => {
+    const gateway = new TypertGatewayService(f.ctx, {})
+    return () => gateway.invoke({ namespace: 'workflowsControls', method: 'readLoaderImpact', args: {}, peer: f.peer, signal: signal() })
+  }
+  const impact = impactOf(off)
+  assert.deepEqual(await impact(), { revision: 0, cleanup: 'none', incomplete: false, uses: [{ workspaceId: 'W', skill: 'notes', count: 1 }] })
+  const workspace = off.ctx.workspaceRegistry.get('W')
+  const valid = workspace.status
+  workspace.status = async () => 'missing-dir'
+  try { assert.deepEqual(await impact(), { revision: 0, cleanup: 'none', incomplete: true, uses: [] }) }
+  finally { workspace.status = valid }
   await off.runtime.savePolicy(operator, persistence(false), 0, signal())
+  assert.deepEqual(await impact(), { revision: 1, cleanup: 'unknown', incomplete: true, uses: [] })
   await assert.rejects(off.runtime.savePolicy(operator, persistence(true), 1, signal()), /cleanup is unconfirmed/)
-  const reopened = await mount(t, source, off.snapshotUnits())
+  const state = off.snapshotUnits()
+  assert.deepEqual([...state.get('workflows_skill_uses').values()].map(row => row.changes.map(r => r.action)), [['select']])
+  const reopened = await mount(t, source, state)
+  const again = impactOf(reopened)
+  assert.deepEqual(await again(), { revision: 1, cleanup: 'confirmed', incomplete: false, uses: [] })
   await reopened.runtime.savePolicy(operator, persistence(true), 1, signal())
+  assert.deepEqual(await again(), { revision: 2, cleanup: 'none', incomplete: false, uses: [] })
   assert.match(await reopened.prepare(), /REVIEW_R1/)
   const previous = await reopened.execute(useTool, { request: { action: 'operation', operationId: 'first' } })
   assert.equal(previous.value.cause, 'persistent-use-disabled')
@@ -680,6 +713,8 @@ test('temporary use withdraws a known snapshot but reports unverifiable projecti
   const { useId } = lastReceipt(run).use
   run.session.append('user/message', sdk.createUserMessage({ source: { kind: 'workflows-skill-use', form: 'unknown' },
     content: [{ type: 'text', text: 'Unsupported representation.' }] }), { surfaceOp: 'append' })
+  await run.follow('Proof unavailable.', [useCall({ action: 'check', required: ['notes'] })])
+  assert.deepEqual(lastReceipt(run), { status: 'unknown', reason: 'unverified', warning: 'Could not verify removal from the Workflows section.' })
   const end = await run.follow('End.', [useCall({ action: 'end', useId, expectedRevision: 1, operationId: 'remove' })])
   assert.match(section(end), /Unsupported representation/)
   assert.doesNotMatch(section(end), /notes body/)

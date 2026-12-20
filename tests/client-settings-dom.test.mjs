@@ -1214,6 +1214,62 @@ test('settings DOM separates Chinese configuration groups and collapsed technica
   assert.deepEqual(f.calls.observe, [])
 })
 
+test('loader preview distinguishes preset evidence, retained revisions and partial rollback impact', async t => {
+  const presets = { standard: { current: 'workflows', retained: ['native'] }, ptc: { current: 'native', reason: 'modified' },
+    cordis: { current: 'unknown', reason: 'unverified' } }
+  const initial = { next: true, startup: true, pending: false, presets }
+  const saves = []
+  const f = fixture({ readLoader: async () => ok(initial),
+    readLoaderImpact: async () => ok({ revision: 42, cleanup: 'none', incomplete: true, uses: [{ workspaceId: 'work-one', skill: 'audit', count: 2 }] }),
+    saveLoader: async next => { saves.push(next); return ok({ ...initial, next, pending: true }) } })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  const card = named(container, 'Skill 加载器')
+  assert.match(card.textContent, /Standard · Workflows.*旧修订.*原生.*PTC · 原生.*其他声明.*Creator · 未能确认/)
+  await click(named(card, '由 Workflows 接管 Skill 加载器（重启生效）'))
+  assert.match(card.textContent, /活动用途.*审计工作区.*audit.*2.*其他范围未知/)
+  assert.equal(button(card, '保存加载器选择').disabled, true)
+  await click(named(card, '已了解退回影响'))
+  await click(button(card, '保存加载器选择'))
+  assert.deepEqual(saves, [false])
+  assert.match(card.textContent, /本次启动：Workflows.*下次启动：原生.*待重启/)
+  assert.match(card.textContent, /已保存加载器选择/)
+  assert.deepEqual(f.calls.policy, [])
+})
+
+test('an older cleanup confirmation is never appended to a failed save for another scope', async t => {
+  const f = fixture({
+    readPolicy: async () => ok({ revision: 3, extensionEnabled: false, defaults: { skills: { persistentUse: false } },
+      workspaceOverrides: { 'work-one': { skills: { persistentUse: true } } } }),
+    readLoaderImpact: async () => ok({ revision: 3, cleanup: 'confirmed', incomplete: false, uses: [] }),
+    savePolicy: async () => ({ ok: false, error: new Error('conflict') }),
+  })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  assert.match(normalText(container), /已确认禁用范围内的用途清退/)
+  await select(named(container, '允许持久化加载'), 'off')
+  await click(button(container, '保存并应用配置'))
+  const preview = named(container, '保存前预览')
+  assert.match(preview.textContent, /保存结果未确认.*草稿已保留/)
+  assert.doesNotMatch(preview.textContent, /已确认禁用范围内的用途清退/)
+  assert.match(normalText(container), /已保存修订 3：已确认禁用范围内的用途清退/)
+})
+
+test('unverified coverage and a conflicting loader save never imply no active uses or success', async t => {
+  const initial = { next: true, startup: true, pending: false, presets: { standard: { current: 'native', reason: 'fallback' },
+    ptc: { current: 'unknown' }, cordis: { current: 'absent', reason: 'modified' } } }
+  const f = fixture({ readLoader: async () => ok(initial), readLoaderImpact: async () => ({ ok: false }),
+    saveLoader: async () => ({ ok: false }) })
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: { resolveText: ({ en }) => en } })
+  const card = named(container, 'Skill loader')
+  assert.match(card.textContent, /Native restored.*PTC · Unverified.*Creator · Not configured/)
+  await click(named(card, 'Use the Workflows Skill loader after restart'))
+  assert.match(card.textContent, /Partial list; other scopes unknown/)
+  await click(named(card, 'I understand the effect of reverting'))
+  await click(button(card, 'Save loader choice'))
+  assert.match(card.textContent, /Loader choice unconfirmed/)
+  assert.doesNotMatch(card.textContent, /Loader choice saved|None found/)
+  assert.ok(button(card, 'Save loader choice').disabled)
+})
+
 test('persistent loading shows the saved source separately from a blocking master switch', async t => {
   const f = fixture({ readPolicy: async () => ok({ revision: 1, extensionEnabled: false, defaults: { skills: { enabled: false } },
     workspaceOverrides: { 'work-one': { skills: { persistentUse: true } } } }) })

@@ -166,6 +166,23 @@ export declare class UseStore extends PersonalStore<UseDocument> {
         value: UseDocument;
         current: () => boolean;
     }>;
+    impact(visible: ReadonlySet<string>, disabled: Disabled): {
+        uses: {
+            workspaceId: string;
+            skill: string;
+            count: number;
+        }[];
+        incomplete: boolean;
+        cleanup: "unknown";
+    } | {
+        uses: {
+            workspaceId: string;
+            skill: string;
+            count: number;
+        }[];
+        incomplete: boolean;
+        cleanup: "pending" | "confirmed";
+    };
     revoke(disabled: Disabled): Promise<void>;
     protected retire(row: UseDocument, disabled: ((workspace: string) => boolean) & {
         policy?: Disabled;

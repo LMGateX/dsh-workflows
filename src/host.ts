@@ -79,7 +79,7 @@ import type { VersionedStorage } from './controls/versioned-storage.js'
 import { RECOMMENDATION_REMOTE_NAMESPACE, RECOMMENDATION_REMOTE_CONTRIBUTION, parseOwnerDecisionPolicySaveRequest, parseOwnerDecisionPolicySnapshot, parseOwnerDecisionPolicySaveResult } from './controls/recommendation-contract.js'
 import type { OwnerDecisionPolicySaveRequest, OwnerDecisionPolicySnapshot, OwnerDecisionPolicySaveResult } from './controls/recommendation-contract.js'
 import { REMOTE_NAMESPACE, REMOTE_CONTRIBUTION, parseHostJson, createHostJsonRepresentation, parsePolicyGrants, parseResourceAction, parseSessionSummaryRequest, parseSessionSummaryBatch, parseInputProgress, parseObservedSessionRequest } from './controls/remote-contract.js'
-import type { HostCaller, HostJson, PolicyGrants, ResourceAction, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js'
+import type { HostCaller, HostJson, LoaderImpact, PolicyGrants, ResourceAction, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js'
 import { boolean, ControlsError, freeze, id, increment, memoized, record, revision } from './controls/validation.js'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -1902,7 +1902,7 @@ export class MattPocockControlsService extends TypertRemoteService {
   private readonly observationTokens = new WeakMap<object, string>()
   constructor(ctx: Context, private readonly runtime: RuntimeFacade, private readonly ports: HostPorts,
     private readonly grants: VersionedStorage<PolicyGrants>, private readonly supervision: VersionedStorage<SupervisionConfigSnapshot>,
-    private readonly lifecycle: { readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>; readonly signal: AbortSignal; track<T>(work: () => Promise<T>): Promise<T>; readonly onPolicyChanged?: () => void; readonly onSupervisionChanged?: (snapshot: SupervisionConfigSnapshot) => void }) { super(ctx, REMOTE_NAMESPACE) }
+    private readonly lifecycle: { readonly loaderImpact: (caller: HostCaller, signal: AbortSignal) => Promise<LoaderImpact>; readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>; readonly signal: AbortSignal; track<T>(work: () => Promise<T>): Promise<T>; readonly onPolicyChanged?: () => void; readonly onSupervisionChanged?: (snapshot: SupervisionConfigSnapshot) => void }) { super(ctx, REMOTE_NAMESPACE) }
   private run<T>(operation: (caller: HostCaller, signal: AbortSignal) => Promise<T>, suppliedSignal?: AbortSignal): Promise<T> {
     const caller = operatorCaller(this.ctx)
     this.lifecycle.signal.throwIfAborted()
@@ -1916,6 +1916,7 @@ export class MattPocockControlsService extends TypertRemoteService {
     })
   }
   readLoader() { return this.run(() => readLoaderState(this.ctx)) }
+  readLoaderImpact() { return this.run(this.lifecycle.loaderImpact) }
   saveLoader(next: boolean) {
     return this.run(() => saveLoaderState(this.ctx, boolean(next, 'next')))
   }
@@ -3046,7 +3047,20 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       }, openPublication)
       return options.onWorkflows(checked, scope, request, signal)
     }
-    const service = new MattPocockControlsService(ctx, active, ports, grants, supervisionStorage, { workflows: requestWorkflows, signal: lifetime.signal, track, onPolicyChanged, onSupervisionChanged: snapshot => syncAuditTool(snapshot) })
+    const loaderImpact = async (caller: HostCaller, signal: AbortSignal): Promise<LoaderImpact> => {
+      const proofs = await Promise.all(ctx.workspaceRegistry.list().map(async row => ({
+        row, current: await provePolicyWorkspace(row.id, signal).catch(() => undefined),
+      })))
+      const store = options.workflowManager && await useStore()
+      const policy = await active.readPolicy(caller, signal)
+      signal.throwIfAborted()
+      const visible = new Set(proofs.filter(({ current }) => current?.()).map(({ row }) => row.id))
+      if (!store) return { revision: policy.revision, cleanup: 'unknown', incomplete: true, uses: [] }
+      const impact = store.impact(visible, ws => skillUseBlock(policy, ws))
+      return { ...impact, revision: policy.revision, incomplete: impact.incomplete || visible.size !== proofs.length,
+        cleanup: hasDisabledSkillUses(policy) ? impact.cleanup : 'none' }
+    }
+    const service = new MattPocockControlsService(ctx, active, ports, grants, supervisionStorage, { loaderImpact, workflows: requestWorkflows, signal: lifetime.signal, track, onPolicyChanged, onSupervisionChanged: snapshot => syncAuditTool(snapshot) })
     disposers.push(ctx.typert.register(hostRemoteContribution()))
     // Optional enhancement failure never removes the established base namespace or tools.
     try {

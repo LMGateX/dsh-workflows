@@ -103,7 +103,7 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
   const unsubscribe = ctx.on('session/event', (session, event) => {
     if (event.type === 'tool/call') {
       const { callId, name, turn, step } = event.data
-      if (name !== 'skill' && name !== 'run_code') return
+      if (name !== 'skill' && name !== 'run_code' && name !== 'workflows_skill_use') return
       const active = calls.get(session) ?? new Map()
       active.set(callId, { name, turn, step })
       calls.set(session, active)
@@ -190,6 +190,18 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
     running.clear()
     if (access.get(root) === entry) access.delete(root)
   }
+}
+
+// Identify the model step that actually dispatched this management call.
+// A name in history or an independently captured declaration is not a call.
+export function managementPosition(ctx: Context, exec: ToolRunContext) {
+  const entry = access.get(ctx[Context.root])
+  const { agent, toolStep, parent, callId, rootCallId } = exec
+  if (!entry || !agent || toolStep?.agent !== agent || exec.definition !== entry.tool) return
+  const position = entry.calls.get(agent.session)?.get(rootCallId)
+  if (!position || (parent ? position.name !== 'run_code' || !entry.admits(exec)
+    : position.name !== name || callId !== rootCallId || !toolStep.declares(entry.tool))) return
+  return position
 }
 
 export function refreshLoaderAccess(ctx: Context, scope: object) {

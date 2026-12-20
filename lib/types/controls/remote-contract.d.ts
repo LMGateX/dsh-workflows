@@ -13,7 +13,7 @@ import type { TicketWindowCommand } from './windows.js';
 import type { CreateWorktree, ResourceBusiness, RetireDisposition } from './resources.js';
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export declare const REMOTE_NAMESPACE: "workflowsControls";
-export declare const REMOTE_METHODS: readonly ["workflows", "readLoader", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession"];
+export declare const REMOTE_METHODS: readonly ["workflows", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession"];
 export type RemoteMethod = typeof REMOTE_METHODS[number];
 export type HostJson = null | boolean | number | string | HostJson[] | {
     [key: string]: HostJson;
@@ -283,9 +283,20 @@ export type ResourceAction = {
     readonly resourceId: string;
     readonly disposition: RetireDisposition;
 };
+export interface LoaderImpact {
+    revision: number;
+    cleanup: 'none' | 'confirmed' | 'pending' | 'unknown';
+    incomplete: boolean;
+    uses: {
+        workspaceId: string;
+        skill: string;
+        count: number;
+    }[];
+}
 export interface ControlsRemote {
     workflows(request: WorkflowRequest): Promise<WorkflowView>;
     readLoader(): Promise<LoaderState>;
+    readLoaderImpact(): Promise<LoaderImpact>;
     saveLoader(next: boolean): Promise<LoaderState>;
     readPolicy(): Promise<PolicySnapshot>;
     savePolicy(intent: PolicyIntent, expectedRevision: number): Promise<PolicySnapshot>;

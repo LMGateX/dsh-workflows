@@ -37,3 +37,26 @@ and online model adapters. No real model, GUI or other running profile is used.
   产品的普通读不能依赖已经被卸下的 Host，持续写入必须另核 Host 和授权。
   本例用重启后的真实模块和消费验证恢复原生，不保证自动重启。
 - 这是隔离装配能力，不证明生产包、实页、历史恢复、业务策略或在线遵循率。
+
+## 实包、冷启动、实页与尾查（V02、V04–05、V10–11）
+
+保持同一已核定提交与归档。按前述版本安装，设定 CLI 根、私有磁盘临时目录（不在 `/tmp` 或 tmpfs），以及只读归档 `DSH_CONTROLS_TARBALL` 和完整散列 `DSH_CONTROLS_TARBALL_SHA256`。强制模式不允许缺件跳过。
+
+```sh
+export TMP="$TMPDIR" TEMP="$TMPDIR" DSH_SKILL_LOADER_REQUIRED=1
+node --test --test-concurrency=2 tests/skill-loader-{check,policy,consumption,switch}.test.mjs
+```
+
+浏览器运行时单独安装，不进入插件依赖或归档。可复用下列固定版本；没有时在私有盘准备 `PW`（空目录的绝对路径，非共享 Profile）：
+
+```sh
+cp tests/fixtures/skill-loader-web/web-runtime/package{,-lock}.json "$PW/"
+export PLAYWRIGHT_BROWSERS_PATH="$PW/browsers"
+npm ci --prefix "$PW" --cache "$PW/npm-cache"
+node "$PW/node_modules/@playwright/test/cli.js" install chromium --only-shell
+node scripts/skill-loader-browser.mjs
+```
+
+实页由 Playwright Test 1.66.1 与匹配的无头 Chromium 161.0.8219.4（开启浏览器沙箱）执行 `tests/skill-loader-settings.spec.mjs`。保留原版 Web 的 HTTP、客户端模块、登录交接和插件管理器；每次启动仅监听独立回环端口。业务操作走实页，独立读取走原生注册表、配置与 Host 网关。不同编辑器使用各自浏览器上下文。隔离进程退出后收回临时资料，默认无截图、录像或追踪。
+
+实页、`policy` 和 `check` 将已核散列的私有 tgz 直接交给原生管理器，校验安装文件及项目锁中的 YAML 依赖完整性。管理器可能需要从官方源解析依赖；隔离的是 Profile 和模型，不承诺整个安装过程离线。`switch` 及 `consumption` 保留从同一包解包目录安装的对照（含有意缺件试验）。`settings.mjs` 核继承、保留的预设修订及压缩后跨进程恢复；`check.mjs` 查真实 Standard/PTC 首步、更新声明、业务结果与尾查、压缩换窗、原引用退出、同名来源和工具遮蔽。仅替换模型端为确定性的本地响应，不证明外部模型遵循或纯文字离场时主动查询。

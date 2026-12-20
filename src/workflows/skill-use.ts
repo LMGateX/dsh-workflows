@@ -5,12 +5,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, type Session, type SessionEventInput, type UserMessage } from '@deepseek-ai/dsh-session'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { ControlsError, invalid, record, revision } from '../controls/validation.js'
 import { PROVIDER_NAME } from '../provider.js'
 import { SKILL_USE_SECTION as section, skillUseSnapshot } from '../silent-replay.js'
 import { isWorkflowScope } from '../loader-state.js'
-import { loaderBinding, loaderRequest, ownsLoader, publicError, registerAccess } from '../loader-access.js'
+import { loaderBinding, loaderRequest, managementPosition, ownsLoader, publicError, registerAccess } from '../loader-access.js'
 import { ownerToken } from './cache.js'
 import { visibleState } from './identity.js'
 import type { RolePorts } from './role.js'
@@ -26,6 +26,10 @@ const name = 'workflows_skill_use'
 function parse(args: unknown, automatic: boolean) {
   const { request } = record(args, 'arguments', ['request'])
   const { action } = record(request, 'request')
+  if (action === 'check') {
+    const { required } = record(request, 'check', ['action', 'required'])
+    return { action: 'check' as const, required: requiredMethods(required) }
+  }
   if (action === 'list') {
     const { state = 'active', offset = 0 } = record(request, 'list', ['action', 'state', 'offset'])
     if (state !== 'active' && state !== 'closed') invalid('invalid state')
@@ -106,7 +110,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean) => boolean | undefined, epoch: () => number) {
   const pressure = mountUsePressure(ctx, disposers)
   const prepared = new WeakMap<Agent, Prepared>()
-  const delivered = new WeakMap<Agent, { session: Session; turn: number; step: number; proof: Prepared }>()
+  const delivered = new WeakMap<Agent, { session: Session; turn: number; step: number; proof: Prepared; verified?: { generation: number; length: number } }>()
   const projected = new WeakMap<Session, { generation: number; text: string }>()
   const watermark = new WeakMap<Session, number>()
   const gaps = new WeakSet<Session>()
@@ -120,14 +124,21 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   }))
   const visible = (scope?: object) => scope === undefined || !!ports.workspace(scope)
   const unavailable = () => new ControlsError('access-denied', 'Cannot verify this Skill, source or session.')
-  async function resolve(agent: Agent, skill: string, signal: AbortSignal, pending: readonly UserMessage[], prior?: Origin): Promise<Method | Loss> {
-    const declared = offered(agent, 'skill')
-    if (!declared) return declared === false ? 'access-revoked' : 'unverified'
+  async function directoryFor(agent: Agent, signal: AbortSignal) {
     const directory = ctx.get('workingDirectory')
-    if (!directory || directory.host(agent.session)) return 'unverified'
+    if (!directory || directory.host(agent.session)) return
     const lookup = { scope: agent, cwd: await directory.ensure(agent, signal), signal }
     const snapshot = await ctx.skills.snapshot(lookup)
-    if (!snapshot.complete) return 'unverified'
+    return snapshot.complete ? { snapshot, lookup } : undefined
+  }
+
+  async function resolve(agent: Agent, skill: string, signal: AbortSignal, pending: readonly UserMessage[], prior?: Origin,
+    observed?: Awaited<ReturnType<typeof directoryFor>>): Promise<Method | Loss> {
+    const declared = offered(agent, 'skill')
+    if (!declared) return declared === false ? 'access-revoked' : 'unverified'
+    const directory = observed ?? await directoryFor(agent, signal)
+    if (!directory) return 'unverified'
+    const { snapshot, lookup } = directory
     const winner = snapshot.skills.find(item => item.name === skill)
     if (!winner) return 'source-unavailable'
     if (!winner.invocation.modelInvocable) return 'access-revoked'
@@ -153,7 +164,34 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       version: ownerToken(JSON.stringify([def.description, def.whenToUse, def.content, def.invocation])), resources, content: def.content }
   }
 
-  async function access(agent: Agent, signal: AbortSignal, request?: ReturnType<typeof parse>, pending: readonly UserMessage[] = [], automatic?: () => boolean) {
+  // Evidence of one successful reconciliation, not a grant. A subsequent
+  // operation can change the row without erasing which use IDs were here.
+  // Consumers still reauthorize and match the live origin and reference.
+  function delivery(agent: Agent, turn: number, step: number) {
+    const event = delivered.get(agent)
+    if (!event || event.turn !== turn || event.step !== step || event.session !== agent.session
+      || event.proof.signal.aborted || gaps.has(event.session)) return
+    const { plan, uses } = event.proof
+    // A content rewrite invalidates the proof. For append-only PTC activity
+    // inspect just the suffix since the last successful full surface check.
+    const { nodes, contentGeneration } = event.session.surface
+    const length = event.verified?.generation === contentGeneration ? event.verified.length : 0
+    const start = length <= nodes.length ? length : 0
+    let matches = start > 0 ? 1 : 0
+    for (let i = start; i < nodes.length; i++) {
+      const row = event.session.eventAt(nodes[i]!)
+      if (row?.type !== 'user/message' || row.data.source.kind !== section) continue
+      const message = event.session.deriveEventMessage(row)
+      if (message?.role !== 'user' || skillUseSnapshot(message)?.text !== plan.text) return
+      matches++
+    }
+    if (matches !== 1) return
+    event.verified = { generation: contentGeneration, length: nodes.length }
+    return { revision: plan.revision, budget: plan.budget, missing: plan.missing, unverified: plan.unverified,
+      provided: uses.filter(use => plan.provided.includes(use.skill)) }
+  }
+
+  async function access(agent: Agent, signal: AbortSignal, request?: ReturnType<typeof parse>, pending: readonly UserMessage[] = [], automatic?: () => boolean, exec?: ToolRunContext) {
     const session = agent.session
     const permit = await ports.authorize(agent, signal)
     if (!permit || !visible(agent)) throw unavailable()
@@ -168,8 +206,9 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     const { value } = saved
     if (value.revision && value.workspace !== permit.workspace) throw unavailable()
     const start = epoch()
-    const eligible = () => ctx.tools.get('run_code', agent) ? offered(agent, name, request ? undefined : signal, loading)
-      : ctx.tools.get(name, agent) === tool && (!loading || !isWorkflowScope(agent) || ownsLoader(ctx, ctx.tools.get('skill', agent)))
+    const needsLoader = loading || request?.action === 'check' && permit.persistent && ports.persistent(agent)
+    const eligible = () => ctx.tools.get('run_code', agent) ? offered(agent, name, request ? undefined : signal, needsLoader)
+      : ctx.tools.get(name, agent) === tool && (!needsLoader || !isWorkflowScope(agent) || ownsLoader(ctx, ctx.tools.get('skill', agent)))
     const entitled = eligible()
     if (entitled === undefined || !entitled && request) throw unavailable()
     const allowed = () => !signal.aborted && !ports.lifetime.aborted && session === agent.session && permit.current()
@@ -178,6 +217,49 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     check()
     if (!saved.current()) conflict()
     if (request?.action === 'list') return page(value, request.state, request.offset)
+    if (request?.action === 'check') {
+      const position = exec && managementPosition(ctx, exec)
+      const unknown = { status: 'unknown', reason: 'unverified' }
+      if (!exec || !position || !offered(agent, 'skill')) return unknown
+      const directory = await directoryFor(agent, signal).catch(() => undefined)
+      if (!directory) { check(); return unknown }
+      const catalog = visibleState(agent, pending).visible
+      const uses = [...project(value).active.values()]
+      const matches = new Map<string, Use[]>()
+      const missing: { skill: string; reason: string }[] = []
+      let uncertain = false
+      for (const skill of request.required) {
+        const winner = directory.snapshot.skills.find(item => item.name === skill)
+        if (!catalog?.has(skill) || !winner?.invocation.modelInvocable) { uncertain = true; continue }
+        const active = uses.filter(use => use.skill === skill)
+        if (!permit.persistent || !ports.persistent(agent)) {
+          missing.push({ skill, reason: 'unavailable' })
+        } else if (!active.length) {
+          // Never load the body of a missing method on a read-only check.
+          if (winner.provider === PROVIDER_NAME || winner.provider === 'filesystem') missing.push({ skill, reason: 'not-selected' })
+          else uncertain = true
+        } else {
+          const method = await resolve(agent, skill, signal, pending, active[0], directory).catch(() => 'unverified' as const)
+          if (typeof method !== 'string') matches.set(skill, active.filter(use => sameOrigin(method, use)))
+          else if (method === 'source-changed') missing.push({ skill, reason: 'unavailable' })
+          else uncertain = true
+        }
+      }
+      // Delivery is a single surface check for the set. A later use of the same
+      // version cannot inherit an ended use's evidence, even within one program.
+      check()
+      if (!saved.current() || managementPosition(ctx, exec) !== position) return unknown
+      const proof = delivery(agent, position.turn, position.step)
+      for (const [skill, uses] of matches) {
+        if (!uses.length) missing.push({ skill, reason: 'unavailable' })
+        else if (gaps.has(session) || !proof && delivered.has(agent)) uncertain = true
+        else if (!proof?.provided.some(item => uses.some(use => use.useId === item.useId && sameOrigin(item, use)))) {
+          missing.push({ skill, reason: 'not-provided' })
+        }
+      }
+      if (uncertain) return missing.length ? { ...unknown, missing } : unknown
+      return missing.length ? { status: 'incomplete', missing } : { status: 'complete' }
+    }
     if (request && request.action !== 'reread') {
       if (request.action === 'operation') return useOperation(value, request.operationId)
       const found = automatic ? useOperation(value, request.operationId) : undefined
@@ -276,11 +358,12 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   }
 
   const tool = loaderBinding(defineTool({ name, host: 'independent',
-    description: 'Select, reread, list or end temporary Skill uses in this session. Not a role or permission. Check the next Workflows section for the body.',
+    description: 'Check required Skill bodies, inspect current uses or end by useId. check is read-only: name the required methods, not the business intent. '
+      + 'complete describes this check only, not the next step or a business verdict. Add a use only when it must end independently.',
     parameters: { request: { type: 'json', required: true,
-      description: '{action:list,state?:active|closed,offset?}, {action:reread,useId}, {action:operation,operationId}. '
+      description: '{action:check,required}, {action:list,state?:active|closed,offset?}, {action:reread,useId}, {action:operation,operationId}. '
         + 'Writes: select(skill,reason,required?), add(useId,reason,required?) for a separate use, end(useId); put action, fields, operationId and expectedRevision together. '
-        + 'Optional required: 1–32 distinct Skill names for this use only; does not load them. List pages: follow nextOffset until null. '
+        + 'required: 1–32 distinct Skill names (JSON ≤4096 chars). On select/add optional, for that use only; does not load them. List: follow nextOffset until null. '
         + 'Use a unique ID (1-64 ASCII letters, digits, _ or -) per change, a short non-sensitive reason (≤120), and revision from list. If unsure check operation; never retry with a new ID.',
     } },
     output: { schema: { type: 'json' }, render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },
@@ -294,7 +377,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       const signal = AbortSignal.any([exec.signal, ports.lifetime])
       try {
         const automatic = loaderRequest(exec, args)
-        const result = await ports.track(() => access(agent, signal, parse(args, automatic), [], automatic ? () => loaderRequest(exec, args) : undefined))
+        const result = await ports.track(() => access(agent, signal, parse(args, automatic), [], automatic ? () => loaderRequest(exec, args) : undefined, exec))
         if (!result) throw unavailable()
         return gaps.has(agent.session) ? { ...result, warning } : result
       } catch (error) {
@@ -316,26 +399,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   disposers.push(ctx.tools.include({ get: (key, scope) => key === name && visible(scope) ? tool : undefined,
     getAll: scope => visible(scope) ? [tool] : [] }))
   return {
-    // Evidence of one successful reconciliation, not a grant. A subsequent
-    // operation can change the row without erasing which use IDs were here.
-    // Consumers still reauthorize and match the live origin and reference.
-    delivery(agent: Agent, turn: number, step: number) {
-      const event = delivered.get(agent)
-      if (!event || event.turn !== turn || event.step !== step || event.session !== agent.session
-        || event.proof.signal.aborted || gaps.has(event.session)) return
-      const { plan, uses } = event.proof
-      let matches = 0
-      for (const seq of event.session.surface.nodes) {
-        const row = event.session.eventAt(seq)
-        if (row?.type !== 'user/message' || row.data.source.kind !== section) continue
-        const message = event.session.deriveEventMessage(row)
-        if (message?.role !== 'user' || skillUseSnapshot(message)?.text !== plan.text) return
-        matches++
-      }
-      if (matches !== 1) return
-      return { revision: plan.revision, budget: plan.budget, missing: plan.missing, unverified: plan.unverified,
-        provided: uses.filter(use => plan.provided.includes(use.skill)) }
-    },
+    delivery,
     // rc.4 prices a model switch before allowing step/start. A large snapshot
     // in the retained suffix can otherwise make even list/end unreachable.
     // Withdraw only recognized prior copies; the ledger and old events remain.

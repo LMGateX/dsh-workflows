@@ -1,0 +1,80 @@
+import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { isolatedWeb } from '../../../scripts/skill-loader-web.mjs'
+import { archive } from './switch.mjs'
+
+const runtime = createRequire(join(process.env.PLAYWRIGHT_BROWSERS_PATH, '../package.json'))
+const { test: base, expect } = runtime('@playwright/test')
+export { expect }
+const worker = new URL('./browser-host.mjs', import.meta.url)
+const title = 'DSH Workflows 工作流'
+const button = (page, name) => page.getByRole('button', { name, exact: true })
+
+// One private profile per case, one process per start, one browser context per editor.
+export const test = base.extend({
+  boot: async ({ browser }, use) => {
+    expect(browser.version()).toBe('161.0.8219.4')
+    const finalizers = []
+    const scope = { after: f => finalizers.unshift(f) }
+    try {
+      const profile = await isolatedWeb(scope)
+      await archive(scope, profile.home)
+      const client = (await readFile(join(profile.home, 'package/lib/client.js'), 'utf8'))
+        .replace(/^\/\/# source(?:Mapping)?URL=.*$/gm, '').trim()
+      let install = join(profile.home, 'workflows.tgz')
+      await use(async (options, visit) => {
+        await profile.http(worker, { install, ...options }, async ({ url, current }, command) => {
+          install = undefined
+          const contexts = [], errors = []
+          async function open(colorScheme = 'light') {
+            const context = await browser.newContext({ colorScheme })
+            contexts.push(context)
+            const page = await context.newPage()
+            page.on('pageerror', error => errors.push(error.name))
+            page.on('console', message => {
+              if (message.type() === 'error' && /slot|workflows|uncaught/i.test(message.text())) errors.push('client error')
+            })
+            const scripts = []
+            page.on('response', response => {
+              const { pathname, search } = new URL(response.url())
+              if (pathname === '/plugins/' && search.includes('@lmgatex/dsh-workflows/client.js')) scripts.push(response)
+            })
+            await page.goto(url).catch(() => { throw new Error('Web browser handoff failed') })
+            await page.addLocatorHandler(page.getByText('预览版说明', { exact: true }), () => button(page, '继续').click())
+            await button(page, '插件').click()
+            if (options.removed) {
+              // With no third-party bundles the Host omits the Installed section.
+              await expect(page.getByText('内置插件配置', { exact: true })).toBeVisible()
+              await expect(page.getByText(title, { exact: true })).toHaveCount(0)
+              expect(scripts).toHaveLength(0)
+              return page
+            }
+            await expect(page.getByText('已安装插件', { exact: true })).toBeVisible()
+            await page.getByText(title, { exact: true }).click()
+            await expect(page.getByLabel('允许持久化加载')).toBeVisible()
+            await expect(page.locator('[data-client-sync-failure]')).toHaveCount(0)
+            expect(scripts.length).toBeGreaterThan(0)
+            expect((await scripts[0].text()).includes(client), 'served client matches the archive').toBe(true)
+            await expect.poll(() => page.locator('body').evaluate(body => body.hasAttribute('data-ds-dark-theme')))
+              .toBe(colorScheme === 'dark')
+            // Both the plugin card and the native select must follow the active Host palette.
+            for (const control of [page.getByRole('region', { name: 'Skill 加载器' }), page.getByLabel('允许持久化加载')]) {
+              const palette = await control.evaluate(node => {
+                const { color, backgroundColor } = getComputedStyle(node)
+                const sum = rgb => rgb.match(/\d+/g).slice(0, 3).reduce((n, v) => n + Number(v), 0)
+                return { lightText: sum(color) > sum(backgroundColor), overflow: node.scrollWidth > node.clientWidth }
+              })
+              expect(palette).toEqual({ lightText: colorScheme === 'dark', overflow: false })
+            }
+            return page
+          }
+          try {
+            await visit({ open, current, command })
+            expect(errors).toEqual([])
+          } finally { await Promise.all(contexts.map(context => context.close())) }
+        })
+      })
+    } finally { for (const cleanup of finalizers) await cleanup() }
+  },
+})
