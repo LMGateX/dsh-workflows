@@ -26,7 +26,7 @@ export interface WorkspacePolicyPatch {
   /** Per-workspace master gate; the safe initial is closed. */
   readonly workspace?: FeaturePatch & { readonly decisionOnly?: boolean }
   /** Per-workspace Skill distribution; the safe initial is open. */
-  readonly skills?: FeaturePatch
+  readonly skills?: FeaturePatch & { readonly persistentUse?: boolean }
   readonly binding?: FeaturePatch
   readonly lifecycle?: FeaturePatch
   readonly windows?: WindowPatch
@@ -35,11 +35,13 @@ export interface WorkspacePolicyPatch {
   readonly display?: DisplayPatch
 }
 export interface PolicyIntent {
+  /** Save protocol only. Legacy writers cannot replace policies with new leaves. */
+  readonly policyVersion?: 2
   readonly extensionEnabled: boolean
   readonly defaults: WorkspacePolicyPatch
   readonly workspaceOverrides: Readonly<Record<string, WorkspacePolicyPatch>>
 }
-export interface PolicySnapshot extends PolicyIntent { readonly revision: number }
+export interface PolicySnapshot extends Omit<PolicyIntent, 'policyVersion'> { readonly revision: number }
 
 export const FEATURE_NAMES = ['binding', 'lifecycle', 'windows', 'ticketProgress', 'pendingDecisions'] as const
 export const DISPLAY_NAMES = ['header', 'inputSummary', 'rightPanel', 'sessionList', 'timeline'] as const
@@ -47,7 +49,7 @@ export type FeatureName = typeof FEATURE_NAMES[number]
 export type PolicySource = 'workspace' | 'global' | 'safe-initial'
 export type PolicyField =
   | `tools.${ToolName}`
-  | 'workspace.enabled' | 'workspace.decisionOnly' | 'skills.enabled'
+  | 'workspace.enabled' | 'workspace.decisionOnly' | 'skills.enabled' | 'skills.persistentUse'
   | 'binding.enabled' | 'lifecycle.enabled' | 'windows.enabled'
   | 'ticketProgress.enabled' | 'pendingDecisions.enabled' | 'pendingDecisions.interactionMode'
   | 'windows.ticketWindowSize' | 'windows.runningSubagentLimit'
@@ -64,6 +66,12 @@ export interface EffectivePolicy {
   readonly tools: ToolSelection
   /** Skill distribution preference for this workspace, resolved; the safe initial is open. */
   readonly skillsEnabled: boolean
+  /** Policy eligibility only; actual use also needs current session, tool and source checks. */
+  readonly persistentUse: {
+    readonly requested: boolean
+    readonly allowed: boolean
+    readonly reason: SkillUseBlock | 'workspace-unverified' | null
+  }
   /** Positive, verified eligibility for collaboration; raw gate preferences are not sufficient. */
   readonly collaborationEnabled: boolean
   readonly features: Readonly<Record<FeatureName, {
@@ -130,7 +138,7 @@ function parsePatch(value: unknown, where: string): WorkspacePolicyPatch {
   }
   for (const gate of ['workspace', 'skills'] as const) {
     if (!Object.hasOwn(raw, gate)) continue
-    const keys = gate === 'workspace' ? ['enabled', 'decisionOnly'] : ['enabled']
+    const keys = gate === 'workspace' ? ['enabled', 'decisionOnly'] : ['enabled', 'persistentUse']
     const group = record(raw[gate], where + '.' + gate, keys)
     const parsed: Record<string, boolean> = {}
     for (const key of keys) if (Object.hasOwn(group, key)) parsed[key] = boolean(group[key], where + '.' + gate + '.' + key)
@@ -156,12 +164,14 @@ function parsePatch(value: unknown, where: string): WorkspacePolicyPatch {
 
 /** A save replaces a complete sparse intent; removing a field restores inheritance. */
 export function parsePolicyIntent(value: unknown): PolicyIntent {
-  const raw = record(value, 'policy', ['extensionEnabled', 'defaults', 'workspaceOverrides'])
+  const raw = record(value, 'policy', ['policyVersion', 'extensionEnabled', 'defaults', 'workspaceOverrides'])
+  if (raw.policyVersion !== undefined && raw.policyVersion !== 2) invalid('unsupported policyVersion; use 2')
   const overrides = record(raw.workspaceOverrides, 'policy.workspaceOverrides')
   const entries = Object.entries(overrides).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([key, patch]) => [id(key, 'workspace id'), parsePatch(patch, 'workspaceOverrides.' + key)] as const)
     .filter(([, patch]) => Object.keys(patch).length > 0)
   return freeze({
+    ...(raw.policyVersion === 2 ? { policyVersion: 2 as const } : {}),
     extensionEnabled: boolean(raw.extensionEnabled, 'policy.extensionEnabled'),
     defaults: parsePatch(raw.defaults, 'policy.defaults'),
     workspaceOverrides: Object.fromEntries(entries),
@@ -174,6 +184,12 @@ export function parsePolicySnapshot(value: unknown): PolicySnapshot {
     workspaceOverrides: raw.workspaceOverrides }), revision: revision(raw.revision, 'policy revision') })
 }
 
+/** The exact sparse patch (not effective values); workspace IDs are opaque. */
+export function policyPatch(intent: PolicyIntent, workspace: string | null): WorkspacePolicyPatch {
+  if (workspace === null) return intent.defaults
+  return Object.hasOwn(intent.workspaceOverrides, workspace) ? intent.workspaceOverrides[workspace]! : {}
+}
+
 /** Apply the save-time master-gate transition to complete, parsed sparse intents.
  * Keep the other leaves untouched, including inactive feature and display settings.
  */
@@ -184,9 +200,8 @@ export function protectSkillsTransition(previous: PolicyIntent, draft: PolicyInt
   const resetDefaults = toggleDefaults && workspace({}, draft.defaults)
   const defaults = resetDefaults ? { ...draft.defaults, workspace: { ...draft.defaults.workspace, enabled: false } } : draft.defaults
   const overrides = new Map(Object.entries(draft.workspaceOverrides))
-  const find = (intent: PolicyIntent, key: string) => Object.hasOwn(intent.workspaceOverrides, key) ? intent.workspaceOverrides[key]! : {}
   for (const key of new Set([...Object.keys(previous.workspaceOverrides), ...overrides.keys()])) {
-    const oldSkills = skills(find(previous, key), previous.defaults)
+    const oldSkills = skills(policyPatch(previous, key), previous.defaults)
     const patch = overrides.get(key) ?? {}
     const newSkills = skills(patch, draft.defaults)
     if (oldSkills !== newSkills && workspace(patch, defaults)) {
@@ -200,12 +215,45 @@ export function protectSkillsTransition(previous: PolicyIntent, draft: PolicyInt
   return parsePolicyIntent({ ...draft, defaults, workspaceOverrides: Object.fromEntries(overrides) })
 }
 
+export function hasPersistentUseSettings(intent: PolicyIntent): boolean {
+  return intent.defaults.skills?.persistentUse !== undefined
+    || Object.values(intent.workspaceOverrides).some(patch => patch.skills?.persistentUse !== undefined)
+}
+
+export type SkillUseBlock = 'skills-disabled' | 'persistent-use-disabled'
+
+function useBlock(skillsEnabled: boolean, persistentUse: boolean): SkillUseBlock | null {
+  return !skillsEnabled ? 'skills-disabled' : !persistentUse ? 'persistent-use-disabled' : null
+}
+
+/** For administrative cleanup of saved references only, never for admission.
+ * null selects the defaults for workspaces not mentioned in either snapshot.
+ * Only skills-disabled also withdraws a personal role. */
+export function skillUseBlock(policy: PolicyIntent, workspace: string | null): SkillUseBlock | null {
+  const local = policyPatch(policy, workspace).skills
+  const defaults = policy.defaults.skills
+  return useBlock(local?.enabled ?? defaults?.enabled ?? true, local?.persistentUse ?? defaults?.persistentUse ?? true)
+}
+
+/** After durable OFF, publish denial synchronously, then revoke affected uses.
+ * Failed cleanup does not undo OFF and must not be reported as confirmed. */
+export function hasDisabledSkillUses(policy: PolicyIntent): boolean {
+  return skillUseBlock(policy, null) !== null || Object.keys(policy.workspaceOverrides).some(key => skillUseBlock(policy, key) !== null)
+}
+
+/** Before committing ON, retry cleanup using the durable predecessor (even
+ * after restart). An unconfirmed cleanup must abort that commit. */
+export function restoresSkillUses(before: PolicyIntent, after: PolicyIntent): boolean {
+  const restores = (key: string | null) => skillUseBlock(before, key) !== null && skillUseBlock(after, key) === null
+  return restores(null) || Object.keys(before.workspaceOverrides).some(restores) || Object.keys(after.workspaceOverrides).some(restores)
+}
+
 /** Pure server-side resolution; display preferences never control functional eligibility. */
 export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string, workspaceVerified: boolean): EffectivePolicy {
   const parsed = parsePolicySnapshot(policy)
   const workspaceId = id(controlWorkspaceId, 'controlWorkspaceId')
   boolean(workspaceVerified, 'workspaceVerified')
-  const override = Object.hasOwn(parsed.workspaceOverrides, workspaceId) ? parsed.workspaceOverrides[workspaceId]! : {}
+  const override = policyPatch(parsed, workspaceId)
   const sources = {} as Record<PolicyField, PolicySource>
   type Leaf = boolean | number | DecisionInteractionMode | 'decisions' | null
   const choose = (group: keyof WorkspacePolicyPatch, key: string, initial: Leaf): Leaf => {
@@ -226,6 +274,9 @@ export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string
   const pendingDecisions = { interactionMode: choose('pendingDecisions', 'interactionMode', decisionOnly ? 'async-decision' : 'native-question') as DecisionInteractionMode }
   const workspaceEnabled = choose('workspace', 'enabled', false) as boolean
   const skillsEnabled = choose('skills', 'enabled', true) as boolean
+  const requestedUse = choose('skills', 'persistentUse', true) as boolean
+  const useReason = workspaceVerified ? useBlock(skillsEnabled, requestedUse) : 'workspace-unverified'
+  const persistentUse: EffectivePolicy['persistentUse'] = { requested: requestedUse, allowed: useReason === null, reason: useReason }
   const collaborationEnabled = parsed.extensionEnabled && workspaceEnabled && skillsEnabled && workspaceVerified
   const features = {} as Record<FeatureName, EffectivePolicy['features'][FeatureName]>
   for (const feature of FEATURE_NAMES) {
@@ -239,5 +290,5 @@ export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string
   }
   const display = Object.fromEntries(DISPLAY_NAMES.map(key => [key, choose('display', key, decisionOnly && key === 'inputSummary' || DISPLAY_INITIAL[key])])) as Required<DisplayPatch>
   return freeze({ configurationRevision: parsed.revision, controlWorkspaceId: workspaceId, workspaceVerified,
-    extensionEnabled: parsed.extensionEnabled, workspaceEnabled, decisionOnly, tools, skillsEnabled, collaborationEnabled, features, windows, pendingDecisions, display, sources })
+    extensionEnabled: parsed.extensionEnabled, workspaceEnabled, decisionOnly, tools, skillsEnabled, persistentUse, collaborationEnabled, features, windows, pendingDecisions, display, sources })
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
-import { actualAgent, caller, core, mountedFixture, operator, policy, sdk, signal, teamFixture, ticket, workflow } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, core, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture, ticket, workflow } from './fixtures/runtime-host.mjs'
 
 const selected = tools => ({ ...policy(), workspaceOverrides: { W: { tools } } })
 const sha = text => createHash('sha256').update(text).digest('hex')
@@ -35,6 +35,40 @@ async function body(f, tool, detail, multiple = false) {
   }
   assert.fail('content did not terminate')
 }
+
+test('delegated controls save persistent-use overrides, expose exact policy and refuse legacy replacement', async t => {
+  const f = await mountedFixture(t)
+  const old = policy()
+  await f.saveEnabledFixturePolicy(old)
+  const name = 'workflows_controls'
+  const intent = { ...old, policyVersion: 2, workspaceOverrides: { W: { skills: { persistentUse: false } } } }
+  const request = { action: 'save', intent, expectedRevision: 1 }
+  assert.equal((await f.execute(name, { request })).isError, true)
+  assert.deepEqual(await f.runtime.readPolicy(operator, signal()), { ...old, revision: 1 })
+  const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
+  const gateway = new TypertGatewayService(f.ctx, {})
+  const invoke = (method, args) => gateway.invoke({ namespace: 'workflowsControls', method, args, peer: f.peer, signal: signal() })
+  const grant = await f.mounted.ports.readPolicyGrants()
+  await invoke('grantPolicy', { sessionId: 'root', enabled: true, expectedRevision: grant.revision })
+  assert.equal((await run(f, name, request)).configurationRevision, 2)
+  const page = await run(f, name, { action: 'read', query: { kind: 'workspace' } })
+  assert.equal(page.completeIntent, false)
+  const detail = async locator => JSON.parse((await run(f, 'workflows_record', { action: 'detail', locator })).data)
+  assert.deepEqual(await detail(page.rows[0].detail.locator), intent.workspaceOverrides.W)
+  const current = await run(f, 'workflows_record', { action: 'read' })
+  assert.equal(current.policy.sources['skills.persistentUse'], 'workspace')
+  assert.equal((await detail(current.policy.detail.locator)).persistentUse.reason, 'persistent-use-disabled')
+  const legacy = { action: 'save', intent: old, expectedRevision: 2 }
+  assert.equal((await f.execute(name, { request: legacy })).isError, true)
+  await assert.rejects(invoke('savePolicy', { intent: old, expectedRevision: 2 }), { code: 'invalid-input' })
+  assert.equal((await f.mounted.ports.readSessionPolicy('root', signal())).persistentUse.allowed, false)
+  const restored = await invoke('savePolicy', { intent: { ...old, policyVersion: 2 }, expectedRevision: 2 })
+  assert.equal(restored.revision, 3)
+  assert.equal((await f.mounted.ports.readSessionPolicy('root', signal())).persistentUse.allowed, true)
+  const description = f.ctx.tools.get(name, f.root).description
+  assert.match(description, /policyVersion: 2/)
+  assert.match(description, /persistentUse\?: boolean/)
+})
 
 test('controls and history independently recover bounded bodies; old and cross-tool locators fail', async t => {
   const f = await mountedFixture(t)

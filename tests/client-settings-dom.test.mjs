@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import * as React from 'react'
 import { Window } from 'happy-dom'
 import { buildClient } from '../scripts/build-client.mjs'
+import { MemoryControlsStorage, WorkspaceControls } from '../lib/controls/index.js'
 import { parseInstrumentCommand } from '../lib/controls/instrument-state.js'
 import { PRIMITIVES_ID, clientPrimitives } from './fixtures/client-primitives.mjs'
 
@@ -24,7 +25,13 @@ function fixture(extra = {}) {
   const remote = {
     readPolicy: async () => ok(copy(policy)),
     listWorkspaces: async () => ok([{ id: 'work-one', title: '审计工作区', status: 'ok', sessionIds: [] }]),
-    savePolicy: async (intent, revision) => { calls.policy.push({ intent: copy(intent), revision }); policy = { ...copy(intent), revision: revision + 1 }; return ok(copy(policy)) },
+    savePolicy: async (intent, revision) => {
+      calls.policy.push({ intent: copy(intent), revision })
+      const { policyVersion, ...saved } = copy(intent)
+      assert.equal(policyVersion, 2)
+      policy = { ...saved, revision: revision + 1 }
+      return ok(copy(policy))
+    },
     readSupervisionConfig: async () => ok(copy(supervision)),
     saveSupervisionConfig: async (intent, revision) => { calls.supervision.push({ intent: copy(intent), revision }); supervision = { schemaVersion: 1, revision: revision + 1, ...copy(intent) }; return ok(copy(supervision)) },
     readSupervision: async () => ok(null),
@@ -663,7 +670,7 @@ test('DOM saves management policy under revision forty-two and preserves the sav
   assert.equal(f.calls.policy[0].revision, 42)
   assert.equal(f.calls.policy[0].intent.extensionEnabled, true)
   assert.equal(f.calls.refresh, 1)
-  assert.match(named(container, '保存前预览').textContent, /已保存并应用配置/)
+  assert.match(named(container, '保存前预览').textContent, /已保存配置（修订/)
   await click(named(container, '协作管理总闸（全局）'))
   await click(button(container, '保存并关闭协作管理'))
   assert.equal(f.calls.policy[1].revision, 43)
@@ -815,7 +822,7 @@ test('model tool overrides select record scope independently of display, feature
   assert.equal(named(container, '会话标题栏').value, 'on')
   assert.equal(f.calls.policy.length, 0)
   await click(button(container, '保存并应用配置'))
-  assert.deepEqual(f.calls.policy[0], { revision: 42, intent: { extensionEnabled: true, defaults: policy.defaults, workspaceOverrides: {
+  assert.deepEqual(f.calls.policy[0], { revision: 42, intent: { policyVersion: 2, extensionEnabled: true, defaults: policy.defaults, workspaceOverrides: {
     'work-one': { ...policy.workspaceOverrides['work-one'], tools: { record: 'decisions', window: true, audit: false } } } } })
   assert.equal(f.calls.refresh, 1); assert.deepEqual(f.calls.supervision, [])
 })
@@ -844,7 +851,7 @@ test('bulk tool edits are scoped, preserve sparse inheritance and do not become 
   assert.equal(container.querySelector('[aria-label="模型工具"]'), null)
   assert.match(named(container, '保存前预览').textContent, /隐藏的完整协作设置/)
   await save()
-  assert.deepEqual(f.calls.policy[3], { revision: 45, intent: { extensionEnabled: true, defaults: { workspace: { enabled: true } },
+  assert.deepEqual(f.calls.policy[3], { revision: 45, intent: { policyVersion: 2, extensionEnabled: true, defaults: { workspace: { enabled: true } },
     workspaceOverrides: { ...policy.workspaceOverrides, 'work-one': { windows: { ticketWindowSize: 3 }, tools: { record: false }, workspace: { decisionOnly: true } } } } })
   await select(named(container, '协作管理模式'), 'inherit')
   assert.equal(named(panel(), '模型工具：协作记录').value, 'off')
@@ -871,7 +878,7 @@ test('workspace decision-only mode saves one inherited override and preserves fu
   await select(mode(), 'inherit'); await select(named(container, '工作树绑定'), 'on'); await select(mode(), 'on')
   named(container, '会话推荐支持预授权'); named(container, '本浏览器提醒')
   await click(button(container, '保存并应用配置'))
-  assert.deepEqual(f.calls.policy, [{ revision: 42, intent: { extensionEnabled: true, defaults: policy.defaults, workspaceOverrides: { 'work-one': { ...policy.workspaceOverrides['work-one'], workspace: { decisionOnly: true } } } } }])
+  assert.deepEqual(f.calls.policy, [{ revision: 42, intent: { policyVersion: 2, extensionEnabled: true, defaults: policy.defaults, workspaceOverrides: { 'work-one': { ...policy.workspaceOverrides['work-one'], workspace: { decisionOnly: true } } } } }])
   assert.equal(f.calls.refresh, 1); assert.deepEqual(f.calls.supervision, [])
   await select(mode(), 'inherit')
   assert.equal(named(container, '工作树绑定').value, 'on')
@@ -894,7 +901,7 @@ test('settings wait for a confirmed scope and never silently save global after a
   await click(button(container, '只编辑全局默认'))
   assert.equal(named(container, '配置编辑范围').value, '')
   await click(button(container, '全部清空')); await click(button(container, '保存并应用配置'))
-  assert.deepEqual(f.calls.policy[0].intent, { extensionEnabled: false, defaults: { tools: allTools(false) }, workspaceOverrides: {} })
+  assert.deepEqual(f.calls.policy[0].intent, { policyVersion: 2, extensionEnabled: false, defaults: { tools: allTools(false) }, workspaceOverrides: {} })
 })
 
 test('a delayed workspace list must not start supervision for a decision-only workspace', async t => {
@@ -976,7 +983,7 @@ test('Chinese field controls preserve raw wire names, explicit false and sparse 
   assert.equal(capacity.value, '3')
   await click(button(container, '保存并应用配置'))
   assert.equal(f.calls.policy[0].revision, 42)
-  assert.deepEqual(f.calls.policy[0].intent, { extensionEnabled: true, defaults: { workspace: { enabled: true }, binding: { enabled: true } }, workspaceOverrides: {
+  assert.deepEqual(f.calls.policy[0].intent, { policyVersion: 2, extensionEnabled: true, defaults: { workspace: { enabled: true }, binding: { enabled: true } }, workspaceOverrides: {
     'work-one': { lifecycle: { enabled: false }, windows: { ticketWindowSize: 3 }, display: { inputSummary: true } },
   } })
 })
@@ -1025,7 +1032,7 @@ test('management rejected save retains DOM draft without claiming it is applied'
   const preview = named(container, '保存前预览')
   assert.match(preview.textContent, /保存结果未确认/)
   assert.match(preview.textContent, /有未保存更改/)
-  assert.doesNotMatch(preview.textContent, /已保存并应用配置/)
+  assert.doesNotMatch(preview.textContent, /已保存配置（修订/)
   assert.equal(f.calls.refresh, 0)
   await click(button(container, '放弃未保存更改'))
   assert.equal(named(container, '协作管理总闸（全局）').checked, false)
@@ -1205,6 +1212,60 @@ test('settings DOM separates Chinese configuration groups and collapsed technica
   assert(raw.length > 0, 'technical originals remain accessible')
   for (const node of raw) { const details = node.closest('details'); assert(details, 'technical data must be in details'); assert.equal(details.open, false) }
   assert.deepEqual(f.calls.observe, [])
+})
+
+test('persistent loading shows the saved source separately from a blocking master switch', async t => {
+  const f = fixture({ readPolicy: async () => ok({ revision: 1, extensionEnabled: false, defaults: { skills: { enabled: false } },
+    workspaceOverrides: { 'work-one': { skills: { persistentUse: true } } } }) })
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: { resolveText: ({ en }) => en } })
+  assert.equal(named(container, 'Allow persistent loading').value, 'on')
+  assert.match(normalText(container), /Saved policy: On · workspace · Plugin disabled/)
+  assert.match(normalText(container), /Ordinary reads and personal reminders are unchanged/)
+})
+
+test('persistent loading drafts survive scope changes, preview source-only changes and save with collaboration off', async t => {
+  const core = new WorkspaceControls(new MemoryControlsStorage(), {
+    async authorizePolicy(actor) { assert.equal(actor, 'operator') },
+    async verifyWorkspace(id) { return id === 'B' || id === 'A' },
+  })
+  const read = () => core.readPolicy('operator')
+  const f = fixture({
+    readPolicy: async () => ok(await read()),
+    savePolicy: async (draft, revision) => ok(await core.savePolicy('operator', draft, revision)),
+    listWorkspaces: async () => ok(['A', 'B', 'missing'].map(id => ({ id, title: id, status: id === 'missing' ? 'missing' : 'ok', sessionIds: [] }))),
+  })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  const scope = id => select(named(container, '配置编辑范围'), id)
+  const field = () => named(container, '允许持久化加载')
+  const preview = () => named(container, '保存前预览').textContent
+  const save = () => click(button(container, '保存并应用配置'))
+  await scope('B')
+  await select(field(), 'on')
+  assert.match(preview(), /允许持久化加载：启用（安全初始值） → 启用（工作区覆盖）/)
+  await scope('')
+  await select(field(), 'off')
+  await scope('A')
+  assert.equal(field().value, 'inherit')
+  assert.match(preview(), /允许持久化加载：启用（安全初始值） → 禁用（全局默认）/)
+  assert.equal((await read()).revision, 0)
+  await save()
+  assert.deepEqual(await read(), { revision: 1, extensionEnabled: false, defaults: { skills: { persistentUse: false } },
+    workspaceOverrides: { B: { skills: { persistentUse: true } } } })
+  assert.match(preview(), /已保存配置.*未确认用途清退/)
+  await scope('missing')
+  assert.equal(field().disabled, true)
+  await scope('B')
+  assert.equal(field().value, 'on')
+  await select(field(), 'inherit')
+  await save()
+  assert.deepEqual((await read()).workspaceOverrides, {})
+  await scope('')
+  await select(field(), 'on')
+  await core.savePolicy('operator', { policyVersion: 2, extensionEnabled: true, defaults: { skills: { persistentUse: false } }, workspaceOverrides: {} }, 2)
+  await save()
+  assert.match(preview(), /保存结果未确认/)
+  assert.equal(field().value, 'on')
+  assert.equal((await read()).defaults.skills.persistentUse, false)
 })
 
 test('real DOM exposes the workspace gate and skill switch as explicit per-workspace leaves', async t => {

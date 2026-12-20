@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import { test } from 'node:test'
 import { WorkspaceControls, createDomainControlsStorage, parseControlsDocument } from '../lib/controls/index.js'
 import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
+import { clientRegistration } from './fixtures/client-sdk.mjs'
+import { PRIMITIVES_ID, clientPrimitives } from './fixtures/client-primitives.mjs'
 
 // Opt-in, source-only host probe. No machine-specific path in the shipped runtime.
 // Missing host does NOT silently substitute a mock or count as integration success.
@@ -57,6 +59,57 @@ async function fixture(t) {
 }
 const intent = { extensionEnabled: true, defaults: { workspace: { enabled: true }, windows: { enabled: true, ticketWindowSize: 3, runningSubagentLimit: 2 } },
   workspaceOverrides: { W: { display: { header: false } } } }
+
+test('reopened controls preserve sparse legacy intent and reject stale or unversioned removal of persistent-use overrides', options, async t => {
+  const f = await fixture(t)
+  let state = await f.open()
+  // For the upgrade probe, extract lib and package.json from v0.15.0 into
+  // DSH_CONTROLS_PREVIOUS_ROOT with the locked dependencies available.
+  const previous = process.env.DSH_CONTROLS_PREVIOUS_ROOT
+  if (previous) {
+    assert(isAbsolute(previous))
+    const manifest = JSON.parse(await readFile(join(previous, 'package.json'), 'utf8'))
+    assert.equal(manifest.name, '@lmgatex/dsh-workflows')
+    assert.equal(manifest.version, '0.15.0')
+  }
+  const legacy = previous && await import(pathToFileURL(join(previous, 'lib/controls/index.js')))
+  const producer = legacy ? new legacy.WorkspaceControls(legacy.createDomainControlsStorage(state.table), f.authority) : state.core
+  const oldDraft = legacy ? legacy.parsePolicyIntent(intent) : intent
+  await producer.savePolicy('host', oldDraft, 0)
+  const session = await producer.ensureSession('host', 'A')
+  state = await f.open()
+  assert.deepEqual(await state.core.readPolicy('host'), { ...intent, revision: 1 })
+  const draft = { ...intent, policyVersion: 2, defaults: { ...intent.defaults, skills: { persistentUse: false } },
+    workspaceOverrides: { W: { ...intent.workspaceOverrides.W, skills: { persistentUse: true } } } }
+  await state.core.savePolicy('host', draft, 1)
+  state = await f.open()
+  const before = await state.storage.read()
+  assert.equal(before.policy.defaults.skills.persistentUse, false)
+  assert.deepEqual(before.policy.workspaceOverrides, draft.workspaceOverrides)
+  assert.deepEqual((await state.core.readSession('host', 'A')).instance, session.instance)
+  assert.equal((await state.core.readSession('host', 'A')).policy.persistentUse.allowed, true)
+  if (legacy) {
+    assert.throws(() => legacy.parseControlsDocument(before), /unknown key/)
+    const entry = join(previous, 'lib/client.js')
+    const react = await import('react')
+    const modules = new Map([['react', react], [PRIMITIVES_ID, clientPrimitives(react)]])
+    const client = clientRegistration(await readFile(entry, 'utf8'), entry).factory(name => modules.get(name))
+    const remote = { savePolicy: async (draft, revision) => ({ ok: true, value: await state.core.savePolicy('host', draft, revision) }) }
+    await assert.rejects(client.savePolicyDraft(remote, oldDraft, 2), /policyVersion: 2/)
+    t.diagnostic('0.15.0 saved legacy data; its client cannot replace persistent-use settings at the current revision')
+  }
+  const reset = { ...intent, policyVersion: 2 }
+  await assert.rejects(state.core.savePolicy('host', reset, 1), { code: 'revision-conflict' })
+  await assert.rejects(state.core.savePolicy('host', oldDraft, 2), { code: 'invalid-input' })
+  await assert.rejects(state.core.savePolicy('host', { ...reset, policyVersion: 3 }, 2), { code: 'invalid-input' })
+  state = await f.open()
+  assert.deepEqual(await state.storage.read(), before)
+  await state.core.savePolicy('host', { ...draft, workspaceOverrides: intent.workspaceOverrides }, 2)
+  state = await f.open()
+  assert.equal((await state.core.readSession('host', 'A')).policy.persistentUse.allowed, false)
+  await state.core.savePolicy('host', reset, 3)
+  assert.deepEqual(await (await f.open()).core.readPolicy('host'), { ...intent, revision: 4 })
+})
 
 test('actual DSH domain/JSON storage restores stable owners, nested children and policy after reopen', options, async t => {
   const f = await fixture(t)

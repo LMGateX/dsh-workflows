@@ -29,7 +29,9 @@ export interface WorkspacePolicyPatch {
         readonly decisionOnly?: boolean;
     };
     /** Per-workspace Skill distribution; the safe initial is open. */
-    readonly skills?: FeaturePatch;
+    readonly skills?: FeaturePatch & {
+        readonly persistentUse?: boolean;
+    };
     readonly binding?: FeaturePatch;
     readonly lifecycle?: FeaturePatch;
     readonly windows?: WindowPatch;
@@ -38,18 +40,20 @@ export interface WorkspacePolicyPatch {
     readonly display?: DisplayPatch;
 }
 export interface PolicyIntent {
+    /** Save protocol only. Legacy writers cannot replace policies with new leaves. */
+    readonly policyVersion?: 2;
     readonly extensionEnabled: boolean;
     readonly defaults: WorkspacePolicyPatch;
     readonly workspaceOverrides: Readonly<Record<string, WorkspacePolicyPatch>>;
 }
-export interface PolicySnapshot extends PolicyIntent {
+export interface PolicySnapshot extends Omit<PolicyIntent, 'policyVersion'> {
     readonly revision: number;
 }
 export declare const FEATURE_NAMES: readonly ["binding", "lifecycle", "windows", "ticketProgress", "pendingDecisions"];
 export declare const DISPLAY_NAMES: readonly ["header", "inputSummary", "rightPanel", "sessionList", "timeline"];
 export type FeatureName = typeof FEATURE_NAMES[number];
 export type PolicySource = 'workspace' | 'global' | 'safe-initial';
-export type PolicyField = `tools.${ToolName}` | 'workspace.enabled' | 'workspace.decisionOnly' | 'skills.enabled' | 'binding.enabled' | 'lifecycle.enabled' | 'windows.enabled' | 'ticketProgress.enabled' | 'pendingDecisions.enabled' | 'pendingDecisions.interactionMode' | 'windows.ticketWindowSize' | 'windows.runningSubagentLimit' | 'display.header' | 'display.inputSummary' | 'display.rightPanel' | 'display.sessionList' | 'display.timeline';
+export type PolicyField = `tools.${ToolName}` | 'workspace.enabled' | 'workspace.decisionOnly' | 'skills.enabled' | 'skills.persistentUse' | 'binding.enabled' | 'lifecycle.enabled' | 'windows.enabled' | 'ticketProgress.enabled' | 'pendingDecisions.enabled' | 'pendingDecisions.interactionMode' | 'windows.ticketWindowSize' | 'windows.runningSubagentLimit' | 'display.header' | 'display.inputSummary' | 'display.rightPanel' | 'display.sessionList' | 'display.timeline';
 export interface EffectivePolicy {
     readonly configurationRevision: number;
     readonly controlWorkspaceId: string;
@@ -61,6 +65,12 @@ export interface EffectivePolicy {
     readonly tools: ToolSelection;
     /** Skill distribution preference for this workspace, resolved; the safe initial is open. */
     readonly skillsEnabled: boolean;
+    /** Policy eligibility only; actual use also needs current session, tool and source checks. */
+    readonly persistentUse: {
+        readonly requested: boolean;
+        readonly allowed: boolean;
+        readonly reason: SkillUseBlock | 'workspace-unverified' | null;
+    };
     /** Positive, verified eligibility for collaboration; raw gate preferences are not sufficient. */
     readonly collaborationEnabled: boolean;
     readonly features: Readonly<Record<FeatureName, {
@@ -90,9 +100,23 @@ export declare const INITIAL_POLICY: PolicySnapshot;
 /** A save replaces a complete sparse intent; removing a field restores inheritance. */
 export declare function parsePolicyIntent(value: unknown): PolicyIntent;
 export declare function parsePolicySnapshot(value: unknown): PolicySnapshot;
+/** The exact sparse patch (not effective values); workspace IDs are opaque. */
+export declare function policyPatch(intent: PolicyIntent, workspace: string | null): WorkspacePolicyPatch;
 /** Apply the save-time master-gate transition to complete, parsed sparse intents.
  * Keep the other leaves untouched, including inactive feature and display settings.
  */
 export declare function protectSkillsTransition(previous: PolicyIntent, draft: PolicyIntent): PolicyIntent;
+export declare function hasPersistentUseSettings(intent: PolicyIntent): boolean;
+export type SkillUseBlock = 'skills-disabled' | 'persistent-use-disabled';
+/** For administrative cleanup of saved references only, never for admission.
+ * null selects the defaults for workspaces not mentioned in either snapshot.
+ * Only skills-disabled also withdraws a personal role. */
+export declare function skillUseBlock(policy: PolicyIntent, workspace: string | null): SkillUseBlock | null;
+/** After durable OFF, publish denial synchronously, then revoke affected uses.
+ * Failed cleanup does not undo OFF and must not be reported as confirmed. */
+export declare function hasDisabledSkillUses(policy: PolicyIntent): boolean;
+/** Before committing ON, retry cleanup using the durable predecessor (even
+ * after restart). An unconfirmed cleanup must abort that commit. */
+export declare function restoresSkillUses(before: PolicyIntent, after: PolicyIntent): boolean;
 /** Pure server-side resolution; display preferences never control functional eligibility. */
 export declare function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string, workspaceVerified: boolean): EffectivePolicy;

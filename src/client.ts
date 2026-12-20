@@ -20,7 +20,7 @@ import { countTaskMarkers, readTaskMarker, taskMarkerLabel, workflowReferenceSum
 import { OwnerDecisionPolicyPanel, installRecommendationPolicy, DecisionRecommendationProvenance } from './client-recommendation-policy.js'
 import type { RecommendationRemote } from './controls/recommendation-contract.js'
 import { BrowserNotificationPreferencesPanel, DecisionNotifications, notificationScope } from './client-notifications.js'
-import { parsePolicyIntent, parsePolicySnapshot, protectSkillsTransition, resolvePolicy, FEATURE_NAMES, DISPLAY_NAMES, TOOL_NAMES } from './controls/policy.js'
+import { hasDisabledSkillUses, parsePolicyIntent, parsePolicySnapshot, policyPatch, protectSkillsTransition, resolvePolicy, FEATURE_NAMES, DISPLAY_NAMES, TOOL_NAMES } from './controls/policy.js'
 import type { EffectivePolicy, PolicyField, PolicyIntent, PolicySnapshot, ToolName } from './controls/policy.js'
 import { ownSupervisionLeaf, parseSupervisionConfigSnapshot, resolveSupervisionSettings, setSupervisionLeaf, supervisionIntentOf } from './controls/supervision-config.js'
 import type { SupervisionConfigIntent, SupervisionConfigSnapshot, SupervisionField, SupervisionSettings } from './controls/supervision-config.js'
@@ -757,8 +757,7 @@ export function setPolicyLeaf(intent: PolicyIntent, workspaceId: string | null, 
 type PolicyChange = readonly [PolicyField, PolicyLeafValue]
 /** Apply a shortcut to one scope atomically, without rebuilding unrelated overrides per tool. */
 function setPolicyLeaves(intent: PolicyIntent, workspaceId: string | null, changes: readonly PolicyChange[]): PolicyIntent {
-  const current = workspaceId === null ? intent.defaults : intent.workspaceOverrides[workspaceId] ?? {}
-  const patch = object(structuredClone(current))
+  const patch = object(structuredClone(policyPatch(intent, workspaceId)))
   for (const [field, value] of changes) {
     const [group, key] = field.split('.')
     if (group === undefined || key === undefined) throw new Error('Invalid policy field')
@@ -772,24 +771,27 @@ function setPolicyLeaves(intent: PolicyIntent, workspaceId: string | null, chang
 }
 function ownLeaf(intent: PolicyIntent, workspaceId: string | null, field: PolicyField): PolicyLeafValue {
   const [group, key] = field.split('.')
-  const patch = workspaceId === null ? intent.defaults : intent.workspaceOverrides[workspaceId] ?? {}
+  const patch = policyPatch(intent, workspaceId)
   if (group === undefined || key === undefined) return undefined
   const row = object(patch)[group]
   return row === undefined ? undefined : object(row)[key] as PolicyLeafValue
 }
 export async function savePolicyDraft(remote: Pick<ControlsRemote, 'savePolicy'>, draft: PolicyIntent, expectedRevision: number): Promise<PolicySnapshot> {
-  return parsePolicySnapshot(remoteValue(await remote.savePolicy(parsePolicyIntent(draft), expectedRevision)))
+  const intent = { ...parsePolicyIntent(draft), policyVersion: 2 as const }
+  return parsePolicySnapshot(remoteValue(await remote.savePolicy(intent, expectedRevision)))
 }
 /** Policy-only impact snapshot: never an invented execution or convergence receipt. */
 export function policyDraftImpact(saved: PolicySnapshot, draft: PolicyIntent, workspaceId: string | null, verified: boolean): { readonly readRevision: number; readonly scope: string; readonly changes: readonly { readonly field: string; readonly before: unknown; readonly after: unknown }[]; readonly executionEffects: string } {
   const scope = workspaceId ?? 'global-preview'
   const old = resolvePolicy({ ...saved, workspaceOverrides: workspaceId === null ? {} : saved.workspaceOverrides }, scope, verified)
-  const protectedDraft = protectSkillsTransition(saved, draft)
+  const { policyVersion: _wire, ...protectedDraft } = protectSkillsTransition(saved, draft)
   const next = resolvePolicy({ ...protectedDraft, revision: saved.revision, workspaceOverrides: workspaceId === null ? {} : protectedDraft.workspaceOverrides }, scope, verified)
   const changes: { field: string; before: unknown; after: unknown }[] = []
   const add = (field: string, before: unknown, after: unknown): void => { if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ field, before, after }) }
   add('extensionEnabled', old.extensionEnabled, next.extensionEnabled)
   add('skills.enabled', { value: old.skillsEnabled, source: old.sources['skills.enabled'] }, { value: next.skillsEnabled, source: next.sources['skills.enabled'] })
+  add('skills.persistentUse', { value: old.persistentUse.requested, source: old.sources['skills.persistentUse'] },
+    { value: next.persistentUse.requested, source: next.sources['skills.persistentUse'] })
   add('workspace.enabled', { value: old.workspaceEnabled, source: old.sources['workspace.enabled'] }, { value: next.workspaceEnabled, source: next.sources['workspace.enabled'] })
   add('workspace.decisionOnly', { value: old.decisionOnly, source: old.sources['workspace.decisionOnly'] }, { value: next.decisionOnly, source: next.sources['workspace.decisionOnly'] })
   add('collaborationEnabled', old.collaborationEnabled, next.collaborationEnabled)
@@ -2503,6 +2505,7 @@ const CAPACITY_LABELS = { ticketWindowSize: '任务票参考上限（T）', runn
 const SOURCE_LABELS = { workspace: '工作区覆盖', global: '全局默认', 'safe-initial': '安全初始值' } satisfies Record<EffectivePolicy['sources'][PolicyField], string>
 const POLICY_FIELD_LABELS: Readonly<Record<PolicyField | 'extensionEnabled' | 'collaborationEnabled', string>> = {
   ...Object.fromEntries(TOOL_NAMES.map(name => [toolField(name), '模型工具 · ' + TOOL_LABELS[name][0]])) as Record<`tools.${ToolName}`, string>,
+  'skills.persistentUse': '允许持久化加载',
   extensionEnabled: '协作管理总闸（全局）', collaborationEnabled: '实际生效的协作管理', 'workspace.enabled': '本工作区协作管理', 'workspace.decisionOnly': '协作管理模式', 'skills.enabled': '本工作区插件总开关', 'binding.enabled': FEATURE_LABELS.binding, 'lifecycle.enabled': FEATURE_LABELS.lifecycle,
   'windows.enabled': FEATURE_LABELS.windows, 'ticketProgress.enabled': FEATURE_LABELS.ticketProgress, 'pendingDecisions.enabled': FEATURE_LABELS.pendingDecisions, 'pendingDecisions.interactionMode': '裁决交互偏好',
   'windows.ticketWindowSize': CAPACITY_LABELS.ticketWindowSize, 'windows.runningSubagentLimit': CAPACITY_LABELS.runningSubagentLimit,
@@ -2869,12 +2872,14 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
     try { setDraft(setPolicyLeaves(draft, workspace, changes)); setMessage(null) } catch (error) { setMessage('配置值无效：' + errorText(error)) }
   }
   const change = (field: PolicyField, value: PolicyLeafValue): void => update([[field, value]])
+  const text = (zh: string, en: string) => props.workflowLocale?.resolveText({ zh, en }) ?? zh
   const save = async (): Promise<void> => {
     setBusy(true); setMessage(null)
     try {
       const snapshot = await savePolicyDraft(props.remote, protectedDraft, saved.revision)
       setSaved(snapshot); setDraft(intentOf(snapshot)); props.refreshAll()
-      setMessage('已保存并应用配置（修订 ' + snapshot.revision + '）。')
+      const receipt = text('已保存配置（修订 ' + snapshot.revision + '）。', 'Policy saved (revision ' + snapshot.revision + ').')
+      setMessage(hasDisabledSkillUses(snapshot) ? receipt + text('此回执未确认用途清退。', ' This receipt does not confirm cleanup.') : receipt)
     } catch (error) { setMessage('保存结果未确认：' + errorText(error) + '。草稿已保留，请核对已保存配置。') } finally { setBusy(false) }
   }
   const globalScope = workspace === null
@@ -2897,6 +2902,32 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
         h('option', { value: 'inherit' }, inheritLabel), h('option', { value: 'on' }, field === 'workspace.decisionOnly' ? '仅待你裁决' : '启用'), h('option', { value: 'off' }, field === 'workspace.decisionOnly' ? '完整协作' : '禁用')),
       h('small', { style: { ...settingsCaption, flexBasis: '100%' } }, settingsState(effectiveText, open ? 'accent' : 'muted'), ' · ' + SOURCE_LABELS[preview.sources[field]]))
   }
+  const persistentField = 'skills.persistentUse' as const
+  const persistentLabel = text('允许持久化加载', 'Allow persistent loading')
+  const useOn = text('开', 'On'), useOff = text('关', 'Off')
+  const explicitUse = ownLeaf(draft, workspace, persistentField)
+  const useStatus = (policy: EffectivePolicy) => {
+    const source = policy.sources[persistentField]
+    const origin = text(SOURCE_LABELS[source], { workspace: 'workspace', global: 'global', 'safe-initial': 'initial' }[source])
+    const block = policy.persistentUse.reason
+    const status = block === 'workspace-unverified' ? text('工作区未核验', 'Unverified workspace')
+      : block === 'skills-disabled' ? text('插件已停用', 'Plugin disabled')
+      : block === 'persistent-use-disabled' ? text('禁止持久化', 'Persistence disabled')
+      : text('策略允许，仍需核权', 'Allowed by policy; authorization required')
+    return [policy.persistentUse.requested ? useOn : useOff, origin, status].join(' · ')
+  }
+  const savedUse = useStatus(committed), previewUse = useStatus(preview)
+  const persistentSetting = h('section', { style: settingsGroup },
+    h('label', { style: { ...settingsField, justifyContent: 'space-between' } }, h('strong', null, persistentLabel),
+      h('select', { style: settingsSelect, 'aria-label': persistentLabel, disabled: busy || !verified,
+        value: explicitUse === undefined ? 'inherit' : explicitUse ? 'on' : 'off',
+        onChange: (event: ChangeEvent<HTMLSelectElement>) => change(persistentField, event.target.value === 'inherit' ? undefined : event.target.value === 'on') },
+        h('option', { value: 'inherit' }, text(inheritLabel, globalScope ? 'Use default' : 'Inherit')),
+        h('option', { value: 'on' }, useOn), h('option', { value: 'off' }, useOff))),
+    h('p', { style: settingsCaption }, text('已保存策略：', 'Saved policy: '), savedUse,
+      savedUse !== previewUse ? text('；保存后：', '; after saving: ') + previewUse : null),
+    h('p', { style: settingsHint }, text('禁止后停止提供持续正文，原用途失效；普通读取与个人提醒不受此项影响。',
+      'Turning this off invalidates uses and withdraws persistent bodies. Ordinary reads and personal reminders are unchanged.')))
   const gatePanel = h('section', { 'aria-label': '范围与总闸', style: { ...settingsGroup, background: 'var(--dsw-alias-bg-module-platform, Canvas)' } },
     h('div', { style: { ...settingsField, paddingTop: 0, justifyContent: 'space-between' } },
       h('label', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px 12px', alignItems: 'center', fontWeight: 600, minWidth: 0 } }, '配置编辑范围',
@@ -2939,6 +2970,7 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
         navigation === 'failed' ? h(Button, { type: 'button', onClick: () => setNavigation('global-only') }, '只编辑全局默认') : null)) :
     h('section', { 'aria-label': '工作区协作管理', style: settingsStack },
       gatePanel,
+      persistentSetting,
       preview.decisionOnly ? null : h(ModelToolsSettings, { preview, draft, workspace, busy, update }),
       h('details', { key: 'features', 'aria-label': preview.decisionOnly ? '裁决偏好' : '功能与上限', style: settingsPane },
         settingsSummary(preview.decisionOnly ? '裁决偏好' : '功能与上限', preview.decisionOnly ? policyImpactText(interactionMode) : '已选 ' + featureCount + ' / ' + FEATURE_NAMES.length + ' 项功能'),
