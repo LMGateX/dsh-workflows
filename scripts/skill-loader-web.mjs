@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, fork } from 'node:child_process'
+import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { mkdtemp, readFile, realpath, rm, statfs, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
@@ -26,14 +27,33 @@ export async function isolatedWeb(t) {
     await rm(home, { recursive: true })
   })
   let sequence = 0
+  const env = { PATH: process.env.PATH, HOME: home, DSH_HOME: join(home, '.dsh'),
+    TMPDIR: home, TMP: home, TEMP: home, DSH_CONTROLS_HOST_ROOT: host,
+    DSH_TELEMETRY_DISABLED: '1', NO_UPDATE_NOTIFIER: '1', CI: 'true' }
   return { home, async cold(worker, input = {}) {
     const output = join(home, `observation-${++sequence}.json`)
-    const env = { PATH: process.env.PATH, HOME: home, DSH_HOME: join(home, '.dsh'),
-      TMPDIR: home, TMP: home, TEMP: home, DSH_CONTROLS_HOST_ROOT: host,
-      DSH_TELEMETRY_DISABLED: '1', NO_UPDATE_NOTIFIER: '1', CI: 'true' }
     await run(process.execPath, [fileURLToPath(import.meta.url), worker.href, JSON.stringify(input), output],
       { cwd: home, env, timeout: 90000 })
     return JSON.parse(await readFile(output, 'utf8'))
+  }, async http(worker, input, visit) {
+    const child = fork(fileURLToPath(import.meta.url), [worker.href, JSON.stringify(input)], {
+      cwd: home, env, timeout: 90000, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    })
+    const exited = once(child, 'exit')
+    async function receive(action) {
+      const next = once(child, 'message', { signal: AbortSignal.timeout(45000) })
+      if (action) child.send(action)
+      const [response] = await Promise.race([next, exited.then(([code]) => {
+        throw new Error(`Web profile stopped before ${action ?? 'ready'} (${code})`)
+      })])
+      return response
+    }
+    try { return await visit(await receive(), receive) }
+    finally {
+      if (child.connected) child.disconnect()
+      const [code] = await exited
+      assert.equal(code, 0)
+    }
   } }
 }
 
@@ -49,21 +69,24 @@ async function main(worker, json, output) {
   const { createLaunchEnvironmentSnapshot } = await load('launch-environment')
   const input = JSON.parse(json)
   // Preserve both official layers, the registry, all presets, HMR and manager.
-  // No HTTP listener, title request, model fallback or external model adapters.
-  const disabled = ['webserver', 'web-runtime', 'modules', 'client-hmr', 'session-title-llm',
-    'llm-pi-ai', 'llm-deepseek', 'llm-deepseek-account', 'llm-retry', 'agent-default-model']
+  // HTTP is opt-in for the IPC browser worker only. No external model adapters.
+  const http = !!process.send
+  const args = http ? ['--host', '127.0.0.1', '--port', '0', '--no-open'] : []
+  const disabled = ['session-title-llm',
+    'llm-pi-ai', 'llm-deepseek', 'llm-deepseek-account', 'llm-retry']
+  if (!http) disabled.push('webserver', 'web-runtime', 'modules', 'client-hmr', 'agent-default-model')
   const overlay = join(home, 'offline.patch.yml')
   const patches = disabled.map(id => ({ id, disabled: true }))
   const { prepare, exercise } = await import(worker)
   const extra = await prepare?.(input, load, sdk) ?? []
   await writeFile(overlay, JSON.stringify([...extra, ...patches]))
-  const { ctx } = await runProfile({ profile: 'web', args: [], patchFiles: [overlay],
+  const { ctx } = await runProfile({ profile: 'web', args, patchFiles: [overlay],
     environment: createLaunchEnvironmentSnapshot([{ source: 'process', values: process.env }]) })
   try {
-    assert.equal(ctx.get('webServer'), undefined)
+    if (!http) assert.equal(ctx.get('webServer'), undefined)
     assert.deepEqual(ctx.profileContext.startedBundles.slice(0, 2), ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'])
     const observation = await exercise(ctx, input, load)
-    await writeFile(output, JSON.stringify(observation), { flag: 'wx' })
+    if (!http) await writeFile(output, JSON.stringify(observation), { flag: 'wx' })
   } finally { await ctx.fiber.dispose() }
 }
 

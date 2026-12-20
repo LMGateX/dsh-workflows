@@ -13,6 +13,8 @@ import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { WorkflowSettingsPanel } from './client-workflows.js'
+import { LoaderSettings, impactOf } from './client-loader.js'
+import type { LoaderImpact } from './controls/remote-contract.js'
 import { NativeSubagentTree, createSubagentNavigationSource } from './client-subagents.js'
 import { CompactInputProgress, teamDeliveryText, teamInputHint, teamMemberCountText, useInputProgress } from './client-input-progress.js'
 import type { InputProgressChoice } from './client-input-progress.js'
@@ -2815,10 +2817,11 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
   const [workspaces, setWorkspaces] = useState<readonly WorkspaceChoice[]>([])
   const [navigation, setNavigation] = useState<'loading' | 'ready' | 'failed' | 'global-only'>('loading')
   const [readingPolicy, setReadingPolicy] = useState(true)
+  const [cleanup, setCleanup] = useState<LoaderImpact | null>(null)
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [inspection, setInspection] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
+  const [message, setMessage] = useState<string | { receipt: string } | null>(null)
   const [reload, setReload] = useState(0)
   useEffect(() => {
     if (props.view === 'summary') return
@@ -2846,12 +2849,21 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
       .finally(() => { if (active) setReadingPolicy(false) })
     return () => { active = false }
   }, [props.remote, props.view, reload])
+  useEffect(() => {
+    setCleanup(null)
+    if (!saved || !hasDisabledSkillUses(saved)) return
+    let active = true
+    void impactOf(props.remote).then(value => { if (active) setCleanup(value) })
+    return () => { active = false }
+  }, [saved, props.remote])
   if (props.view === 'summary') return h('span', null, props.workflowLocale?.resolveText({ zh: '工作流、Skills、模型工具、协作与提醒。', en: 'Workflows, Skills, model tools, collaboration and alerts.' }) ?? '工作流、Skills、模型工具、协作与提醒。')
   const workflowSettings = typeof props.remote.workflows === 'function' ? h(WorkflowSettingsPanel, { key: 'workflows', remote: props.remote, workspaces, locale: props.workflowLocale }) : null
+  const loaderSettings = h(LoaderSettings, { key: 'loader-settings', remote: props.remote, locale: props.workflowLocale, workspaces,
+    ui: { Button, Checkbox, group: settingsGroup, hint: settingsHint, actions: settingsActions } })
   const pageStyle = { display: 'grid', gap: '12px', minWidth: 0, width: '100%', maxWidth: '1040px', margin: '0 auto', color: 'var(--dsw-alias-label-primary, CanvasText)', fontSize: '14px', lineHeight: 1.6, overflowWrap: 'anywhere' as const }
   const recommendationSettings = h(RecommendationSettings, { key: 'recommendation-settings', workspaces, unknown: navigation !== 'ready', observe: props.observe, recommendationPolicy: props.recommendationPolicy })
-  if (saved === null || draft === null) return h('section', { 'aria-label': '插件配置', style: pageStyle }, workflowSettings, recommendationSettings,
-    h('section', { 'aria-label': '工作区协作管理', style: settingsCard }, h('h3', null, '协作管理'), diagnostic(message ?? '读取已保存的协作配置…'), h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取协作配置')))
+  if (saved === null || draft === null) return h('section', { 'aria-label': '插件配置', style: pageStyle }, workflowSettings, loaderSettings, recommendationSettings,
+    h('section', { 'aria-label': '工作区协作管理', style: settingsCard }, h('h3', null, '协作管理'), diagnostic(typeof message === 'string' ? message : '读取已保存的协作配置…'), h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取协作配置')))
   const selected = workspaces.find(row => row.workspaceId === workspace)
   const sessionChoices = settingsSessionChoices(workspaces, workspace)
   const selectedInspection = inspection !== null && sessionChoices.ids.includes(inspection) ? inspection : null
@@ -2879,9 +2891,14 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
       const snapshot = await savePolicyDraft(props.remote, protectedDraft, saved.revision)
       setSaved(snapshot); setDraft(intentOf(snapshot)); props.refreshAll()
       const receipt = text('已保存配置（修订 ' + snapshot.revision + '）。', 'Policy saved (revision ' + snapshot.revision + ').')
-      setMessage(hasDisabledSkillUses(snapshot) ? receipt + text('此回执未确认用途清退。', ' This receipt does not confirm cleanup.') : receipt)
+      setMessage({ receipt })
     } catch (error) { setMessage('保存结果未确认：' + errorText(error) + '。草稿已保留，请核对已保存配置。') } finally { setBusy(false) }
   }
+  const cleanupStatus = !hasDisabledSkillUses(saved) ? null
+    : cleanup?.revision !== saved.revision ? text('未确认用途清退。请重新读取配置。', 'Cleanup unverified. Reload settings.')
+    : cleanup.cleanup === 'confirmed' ? text('已确认禁用范围内的用途清退。下次组装撤文。', 'Uses in disabled scopes cleared. Bodies will be withdrawn at next assembly.')
+    : cleanup.cleanup === 'pending' ? text('禁用范围内仍有未清退的用途，未确认前不能重开。', 'Outstanding uses in disabled scopes. Cannot reopen until cleared.')
+    : text('未确认用途清退。重开前将复核，请检查存储状态。', 'Cleanup unverified. Check storage before reopening.')
   const globalScope = workspace === null
   const inheritLabel = globalScope ? '使用默认' : '继承全局'
   const scopeWord = globalScope ? '所有工作区默认' : '本工作区'
@@ -2930,6 +2947,7 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
         h('option', { value: 'on' }, useOn), h('option', { value: 'off' }, useOff))),
     h('p', { style: settingsCaption }, text('已保存策略：', 'Saved policy: '), savedUse,
       savedUse !== previewUse ? text('；保存后：', '; after saving: ') + previewUse : null),
+    cleanupStatus ? h('p', { style: settingsCaption }, text(`已保存修订 ${saved.revision}：`, `Saved revision ${saved.revision}: `), cleanupStatus) : null,
     h('p', { style: settingsHint }, text('禁止后停止提供持续正文，原用途失效；普通读取与个人提醒不受此项影响。',
       'Turning this off invalidates uses and withdraws persistent bodies. Ordinary reads and personal reminders are unchanged.')))
   const gatePanel = h('section', { 'aria-label': '范围与总闸', style: { ...settingsGroup, background: 'var(--dsw-alias-bg-module-platform, Canvas)' } },
@@ -2965,7 +2983,7 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
     ? JSON.stringify(savedIntent.defaults) !== JSON.stringify(protectedDraft.defaults)
     : JSON.stringify(savedIntent.workspaceOverrides[id]) !== JSON.stringify(protectedDraft.workspaceOverrides[id])))
   return h('section', { 'aria-label': '插件配置', style: pageStyle },
-    workflowSettings,
+    workflowSettings, loaderSettings,
     h('header', null, h('h2', { style: { margin: 0, fontSize: '22px', lineHeight: 1.4, fontWeight: 650 } }, '协作与提醒'),
       h('p', { style: { ...settingsHint, margin: '4px 0' } }, '切换范围保留草稿，保存会提交全部策略更改。下方独立设置分别保存。')),
     !scopeReady ? h('section', { 'aria-label': '工作区协作管理', style: settingsGroup },
@@ -3007,7 +3025,8 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
         h('div', { style: settingsActions }, h(Button, { type: 'button', variant: 'primary', disabled: busy || !dirty, onClick: () => { void save() } }, saveLabel),
           h(Button, { type: 'button', disabled: busy || !dirty, onClick: () => { setDraft(savedIntent); setMessage(null) } }, '放弃未保存更改'),
           h(Button, { type: 'button', disabled: busy, onClick: () => setReload(value => value + 1) }, '重新读取协作配置（丢弃草稿）')),
-        message === null ? null : diagnostic(message),
+        message === null ? null : diagnostic(typeof message === 'string' ? message
+          : message.receipt + (cleanupStatus ? text('', ' ') + cleanupStatus : '')),
         preview.decisionOnly ? null : h('details', { style: { ...settingsHint, marginBottom: 0 } }, h('summary', { style: { cursor: 'pointer' } }, '技术详情'), pretty(preview), pretty(impact)))),
     h('h3', { style: { fontSize: '16px', margin: '12px 0 0', fontWeight: 650 } }, '独立设置与查看'),
     recommendationSettings,

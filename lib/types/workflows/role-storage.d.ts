@@ -36,6 +36,7 @@ export declare abstract class PersonalStore<T extends {
         current: () => boolean;
         write(change: Omit<T, "revision">): Promise<T>;
     }>;
+    protected settled(): boolean;
     revoke(disabled: (workspace: string) => boolean): Promise<void>;
     protected abstract retire(row: T, disabled: (workspace: string) => boolean): Omit<T, 'revision'> | undefined;
 }

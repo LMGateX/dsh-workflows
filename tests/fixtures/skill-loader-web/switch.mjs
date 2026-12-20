@@ -21,6 +21,21 @@ export async function installArchive(ctx, install) {
   assert.equal(result.bundle, bundle)
 }
 
+export async function verifyInstalledArchive(ctx) {
+  const owner = ctx.pluginPackages.packageOf(bundle, ctx.baseUrl)
+  const dir = await realpath(owner.dir)
+  assert(dir.startsWith(process.cwd() + '/'))
+  const lock = await readFile(join(ctx.profileContext.dir, 'pnpm-lock.yaml'), 'utf8')
+  const project = await readFile(new URL('../../../pnpm-lock.yaml', import.meta.url), 'utf8')
+  const yaml = project.match(/\n  yaml@2\.9\.0:\n    resolution: [{]integrity: (sha512-[^}]+)[}]/)
+  assert(yaml && lock.includes(yaml[1]), 'Profile must use the locked yaml archive')
+  for (const file of ['lib/client.js', 'lib/host.js', 'lib/bridge.js', 'lib/skill.js',
+    'lib/loader-state.js', 'lib/loader-access.js', 'lib/workflows/skill-use.js', 'lib/workflows/use-storage.js']) {
+    const bytes = await readFile(join('package', file))
+    assert(bytes.equals(await readFile(join(dir, file))), `Installed ${file} differs from the archive`)
+  }
+}
+
 export function operatorGateway(ctx) {
   return (method, args) => ctx.typertGateway.invoke({ namespace: 'workflowsControls', method, args,
     peer: ctx.connection.browserPeer, signal: new AbortController().signal })
@@ -53,7 +68,7 @@ export async function archive(t, home, omit) {
   }
   const { bytes, identity } = await read()
   const install = join(home, 'workflows.tgz')
-  await writeFile(install, bytes, { mode: 0o400, flag: 'wx' })
+  await writeFile(install, bytes, { mode: 0o444, flag: 'wx' })
   verify(await readFile(install))
   const exclude = omit ? ['--exclude=package/lib/' + omit] : []
   await promisify(execFile)('tar', [...exclude, '-xzf', install, '-C', home])

@@ -2,10 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createScope, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { projectToolSchema, type ToolDefinition, type ToolRunContext, type ToolStep } from '@deepseek-ai/dsh-tools'
-import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { NativeToolRegistry, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { nativeReaderIn } from './loader-state.js'
 import { freeze } from './controls/validation.js'
 import { declaredBindings } from './silent-ptc-sdk.js'
 
@@ -103,7 +106,7 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
   const unsubscribe = ctx.on('session/event', (session, event) => {
     if (event.type === 'tool/call') {
       const { callId, name, turn, step } = event.data
-      if (name !== 'skill' && name !== 'run_code') return
+      if (name !== 'skill' && name !== 'run_code' && name !== 'workflows_skill_use') return
       const active = calls.get(session) ?? new Map()
       active.set(callId, { name, turn, step })
       calls.set(session, active)
@@ -190,6 +193,41 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
     running.clear()
     if (access.get(root) === entry) access.delete(root)
   }
+}
+
+// The root chosen by a PTC Agent exposes only run_code. rc.4 setRoot gives
+// its registry the live, restriction-filtered registrations. Observe those
+// through ONE private scope per Web Host. No Agent joins it and no call is
+// dispatched there. Mounting per check would itself invalidate pinned SDKs.
+export function observeNativeReader(ctx: Context, disposers: (() => unknown)[]) {
+  if (ctx.get('profileContext')?.name !== 'web') return () => true
+  let view: NativeToolRegistry | undefined
+  try {
+    const scope = createScope(ctx, {})
+    disposers.push(() => { view = undefined; return scope.dispose() })
+    const registry = new NativeToolRegistry('Workflows registration observer')
+    scope.ctx.tools.setRoot(registry)
+    view = registry
+  } catch { /* Missing evidence suspends use, never ordinary reading. */ }
+  return (agent: Agent) => {
+    const parent = scopeParentOf(agent)
+    if (!view || !parent || !nativeReaderIn(agent.ctx, parent)) return undefined
+    const stock = view.get('skill', parent)
+    if (!stock) return undefined
+    return view.get('skill', agent) === stock && (!!ctx.tools.get('run_code', agent) || ctx.tools.get('skill', agent) === stock)
+  }
+}
+
+// Identify the model step that actually dispatched this management call.
+// A name in history or an independently captured declaration is not a call.
+export function managementPosition(ctx: Context, exec: ToolRunContext) {
+  const entry = access.get(ctx[Context.root])
+  const { agent, toolStep, parent, callId, rootCallId } = exec
+  if (!entry || !agent || toolStep?.agent !== agent || exec.definition !== entry.tool) return
+  const position = entry.calls.get(agent.session)?.get(rootCallId)
+  if (!position || (parent ? position.name !== 'run_code' || !entry.admits(exec)
+    : position.name !== name || callId !== rootCallId || !toolStep.declares(entry.tool))) return
+  return position
 }
 
 export function refreshLoaderAccess(ctx: Context, scope: object) {

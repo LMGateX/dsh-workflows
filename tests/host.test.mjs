@@ -232,6 +232,10 @@ test('actual Cordis/Typert gateway dispatches strict bound Remote and rejects fo
   assert.equal((await f.invoke('readPolicy')).revision, 0)
   assert.equal(f.calls[0].principalId, 'user:operator')
   await assert.rejects(f.invoke('readPolicy', {}, operatorPeer(f.ctx, { id: 'stranger' })), { code: 'access-denied' })
+  const viewer = operatorPeer(f.ctx, { id: 'non-operator' })
+  for (const method of ['readLoader', 'readLoaderImpact', 'saveLoader']) {
+    await assert.rejects(f.invoke(method, method === 'saveLoader' ? { next: true } : {}, viewer), { code: 'access-denied' })
+  }
   await assert.rejects(f.invoke('readPolicy', { principal: 'user:operator' }))
   await assert.rejects(f.invoke('savePolicy', { intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {}, principal: 'fake' }, expectedRevision: 0 }))
   assert.equal((await f.invoke('readSession', { sessionId: 'owner' })).sessionId, 'owner')

@@ -21,7 +21,7 @@ import type { NativeSubagentActivity, WindowStorage, TicketWindowCommand } from 
 import type { ResourceLifecycle, ResourceStorage } from './controls/resources.js';
 import type { VersionedStorage } from './controls/versioned-storage.js';
 import type { OwnerDecisionPolicySaveRequest, OwnerDecisionPolicySnapshot, OwnerDecisionPolicySaveResult } from './controls/recommendation-contract.js';
-import type { HostCaller, HostJson, PolicyGrants, ResourceAction, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js';
+import type { HostCaller, HostJson, LoaderImpact, PolicyGrants, ResourceAction, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js';
 declare module '@deepseek-ai/dsh-llm' {
     interface MessageSourceMap {
         'workflows-edit-change': {
@@ -425,6 +425,7 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     private readonly sessionRepresentation;
     private readonly observationTokens;
     constructor(ctx: Context, runtime: RuntimeFacade, ports: HostPorts, grants: VersionedStorage<PolicyGrants>, supervision: VersionedStorage<SupervisionConfigSnapshot>, lifecycle: {
+        readonly loaderImpact: (caller: HostCaller, signal: AbortSignal) => Promise<LoaderImpact>;
         readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>;
         readonly signal: AbortSignal;
         track<T>(work: () => Promise<T>): Promise<T>;
@@ -434,6 +435,7 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     private run;
     workflows(request: WorkflowRequest): Promise<WorkflowView>;
     readLoader(): Promise<import("./loader-state.js").LoaderState>;
+    readLoaderImpact(): Promise<LoaderImpact>;
     saveLoader(next: boolean): Promise<import("./loader-state.js").LoaderState>;
     readPolicy(): Promise<PolicySnapshot>;
     readSupervisionConfig(): Promise<SupervisionConfigSnapshot>;

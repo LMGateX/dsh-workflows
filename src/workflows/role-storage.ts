@@ -86,6 +86,10 @@ export abstract class PersonalStore<T extends { readonly revision: number }> {
     } }
   }
 
+  protected settled(): boolean {
+    return !this.writing.size && versionedTableProof(this.table, '', true) !== null
+  }
+
   // Administrative revocation touches sidecar references only, not sessions,
   // delegated state, Skill files, or any cross-session query exposed as a tool.
   async revoke(disabled: (workspace: string) => boolean) {

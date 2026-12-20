@@ -17,6 +17,11 @@ export interface SkillInfo {
     name: string;
     description: string;
 }
+export interface ActiveUseCount {
+    workspaceId: string;
+    skill: string;
+    count: number;
+}
 export interface EventReminders {
     onMessage?: string;
     onSettled?: string;

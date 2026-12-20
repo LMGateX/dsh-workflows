@@ -3,6 +3,7 @@ import { isSkillName } from '@deepseek-ai/dsh-skill'
 import { immutableDocumentParser } from '../controls/versioned-storage.js'
 import { array, capacity, ControlsError, freeze, id, invalid, record, revision as parseRevision } from '../controls/validation.js'
 import { PersonalStore, type PersonalTable } from './role-storage.js'
+import type { ActiveUseCount } from './types.js'
 
 export type Origin = { source: string; version: string; kind: 'workflow' | 'ordinary' }
 export type Use = Origin & { useId: string; skill: string; reason: string; required?: string[] }
@@ -246,6 +247,32 @@ export class UseStore extends PersonalStore<UseDocument> {
         || !isDeepStrictEqual(changes.slice(0, -1), prior.changes)) invalid('expected one append to the current history')
       return proof.write({ workspace, changes, schemaVersion: 2, legacyRevision: prior.legacyRevision ?? prior.revision })
     } }
+  }
+
+  // Operator-only rollback preview. Never expose use IDs, paths, reasons,
+  // session identities, closed history or an unverified workspace.
+  impact(visible: ReadonlySet<string>, disabled: Disabled) {
+    const uses: ActiveUseCount[] = []
+    let incomplete = false, pending = false
+    if (!this.settled()) return { uses, incomplete: true, cleanup: 'unknown' as const }
+    const groups = new Map<string, Map<string, typeof uses[number]>>()
+    for (const [, row] of this.table.entries()) {
+      const active = indexOf(row).active
+      if (!active.size) continue
+      if (disabled(row.workspace)) pending = true
+      if (!visible.has(row.workspace)) { incomplete = true; continue }
+      let group = groups.get(row.workspace)
+      if (!group) groups.set(row.workspace, group = new Map())
+      for (const { skill } of active.values()) {
+        const prior = group.get(skill)
+        if (prior) { prior.count++; continue }
+        if (uses.length >= 256) { incomplete = true; continue }
+        const item = { workspaceId: row.workspace, skill, count: 1 }
+        uses.push(item)
+        group.set(skill, item)
+      }
+    }
+    return { uses, incomplete, cleanup: pending ? 'pending' as const : 'confirmed' as const }
   }
 
   override revoke(disabled: Disabled) {

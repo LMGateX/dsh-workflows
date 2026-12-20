@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { actualAgent, loadSDK, sdk, signal } from './fixtures/runtime-host.mjs'
 import { createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
-const { loaderBinding, loaderRequest, registerAccess, registerLoader, persistentAllowed, persist, publicError } = await import('../src/loader-access.ts')
+const { loaderBinding, observeNativeReader, loaderRequest, registerAccess, registerLoader, persistentAllowed, persist, publicError } = await import('../src/loader-access.ts')
 const { createScope } = await loadSDK('@deepseek-ai/dsh-scope')
 const use = 'workflows_skill_use'
 
@@ -81,6 +81,36 @@ async function setup(t, ptc = false) {
   return { ctx, agent, run, capture, received, remove, policy, endpoint }
 }
 
+const installed = { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed DSH PTC registry' }
+test('the private registration view keeps both Agent roots intact and refuses unknown preset identity', installed, async t => {
+  for (const ptc of [false, true]) {
+    const { ctx, agent } = await setup(t, ptc)
+    ctx.provide('profileContext', { name: 'web' })
+    const key = ptc ? 'run_code' : 'skill'
+    const prior = ctx.tools.get(key, agent)
+    assert.ok(prior)
+    const disposers = []
+    let changes = 0
+    const stop = ctx.on('tools/change', () => { changes++ })
+    try {
+      const proof = observeNativeReader(ctx, disposers)
+      const mounted = changes
+      assert.equal(mounted, 1)
+      for (let i = 0; i < 5; i++) {
+        // This standalone test Agent never joined a verified preset.
+        assert.equal(proof(agent), undefined)
+        assert.equal(ctx.tools.get(key, agent), prior)
+      }
+      assert.equal(changes, mounted)
+    } finally {
+      for (const dispose of disposers.reverse()) await dispose()
+      stop()
+    }
+    assert.equal(changes, 2)
+    assert.equal(ctx.tools.get(key, agent), prior)
+  }
+})
+
 test('a nested select uses the real policy chain, root call and a stable per-step operation', async t => {
   const { ctx, run, received } = await setup(t)
   const chain = []
@@ -142,7 +172,6 @@ test('a policy failure after dispatch returns the original operation ID but neve
   assert.doesNotMatch(failure.error.message, /private diagnostic/)
 })
 
-const installed = { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed DSH PTC registry' }
 async function program(f, prepare = true, step = f.capture()) {
   if (prepare) await f.ctx.systemPrompt.assemble({ scope: f.agent, agent: f.agent, toolStep: step, signal: signal() })
   return () => f.run({ step, name: 'run_code', args: { code: '/* scripted */', description: 'Select a method' } })
