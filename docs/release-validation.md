@@ -32,6 +32,8 @@
 
 已复核 P4 专树、缓存及本地临时分支正常清退。
 
+P6 验收后，已确认专树、私有测试目录及本地临时分支正常移除。全部合入点和重建依据保留在主线；未改上游方法、通道或用户工作流。
+
 ## 0.16.0 · 可选 Skill 加载器｜分项证据
 
 [验收矩阵](skill-loading-verification.md)中的分项检查，**不等同于发行归档通过**。各行列出交付候选 → 实际合入点。相同用例的复验不累计。Linux，Node 24.22.3、pnpm 11.8.0；以原版 DSH 0.3.0-rc.4 的安装目录作 `DSH_CONTROLS_HOST_ROOT`，独立磁盘 `TMPDIR`、`TMP` 和 `TEMP`；`pnpm install --frozen-lockfile && pnpm run build`。涉及 Web 的装配测试只用隔离 Profile。
