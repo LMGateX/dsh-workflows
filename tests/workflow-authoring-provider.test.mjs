@@ -7,7 +7,10 @@ import { Context } from '@deepseek-ai/cordis'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import { parseWorkflowRequest } from '../lib/workflows/contract.js'
 import { createWorkflowHost, parseWorkflowDocument } from '../lib/workflows/host.js'
+import { renderMembership } from '../lib/workflows/identity.js'
 import { WorkflowManager } from '../lib/workflows/manager.js'
+import { validateCollection } from '../lib/workflows/validate.js'
+import { writeAuthoringExample } from './fixtures/workflow-authoring-example.mjs'
 
 const name = 'workflow-authoring'
 const off = { primary: null, extras: [], winners: {} }
@@ -53,8 +56,44 @@ async function fixture(t) {
   t.after(async () => { await ctx.fiber.dispose(); await manager.close(); await rm(root, { recursive: true, force: true }) })
   const request = fields => manager.request(host, scopes.get(a), parseWorkflowRequest({ workspaceId: 'A', ...fields }), signal)
   const get = scope => ctx.skills.get(name, { scope, cwd: root })
-  return { a, b, scopes, host, reopen, root, request, get, ctx, provider, guards, library, state: () => doc }
+  return { a, b, scopes, host, reopen, root, request, get, ctx, provider, manager, guards, library, state: () => doc }
 }
+
+test('the guide’s four marked methods are members, the discoverable authoring helper is not', async t => {
+  const { a, scopes, host, root, request, get, ctx, manager, library } = await fixture(t)
+  const path = await writeAuthoringExample(root)
+  assert.deepEqual(await validateCollection(root, path), {
+    valid: true, skillCount: 4, pairedCount: 4, diagnostics: [], truncated: false,
+  })
+  const local = { id: 'local', name: 'handoff-lab', path, hideCompanions: true }
+  const settings = { library, binding: { ...off, primary: 'local', local } }
+  await request({ action: 'save', revision: 0, settings })
+  await request({ ...toggle, revision: 1 })
+  scopes.get(a).running = true
+  await manager.begin(host, a, new AbortController().signal)
+  const { complete, skills } = await ctx.skills.snapshot({ scope: a, cwd: root })
+  assert.equal(complete, true)
+  const visible = new Set(skills.filter(row => row.invocation.modelInvocable).map(row => row.name))
+  assert.deepEqual(visible, new Set([name, 'lab-lead', 'lab-next', 'lab-owner', 'lab-reconcile']))
+  assert.match(skills.find(row => row.name === name).description, /workflow collections and their member Skills/)
+  assert.match((await get(a)).content, /apply each required check to fresh facts/)
+  for (const row of skills.filter(row => row.name !== name)) {
+    assert.match(row.description, /^\[mode=persistent\] /)
+    const companion = await readFile(join(path, row.name, 'SKILL.zh-CN.md'), 'utf8')
+    assert.equal(companion.match(/^name: (.+)$/m)?.[1], row.name)
+    assert.match(companion, /^description: "\[mode=persistent\] /m)
+    const skill = await ctx.skills.get(row.name, { scope: a, cwd: root })
+    assert.match(skill.content, /Stop immediately/)
+    assert.match(companion, /立即停止/)
+    if (row.name === 'lab-next') {
+      assert.match(skill.content, /Correct failures.*retest both.*Even on success.*fixed complete candidate.*independent review/)
+      assert.match(companion, /补正失败.*复测两例.*即使通过.*完整固定的候选.*独立评审/)
+    }
+  }
+  const identity = renderMembership(manager.membership(a.id, a.id), skills, visible)
+  assert.match(identity, /Primary: "handoff-lab"\nSkills: lab-lead, lab-next, lab-owner, lab-reconcile\n/)
+  assert.doesNotMatch(identity, /workflow-authoring/)
+})
 
 test('legacy off, CAS persistence, live workspace isolation and cached candidate revocation without a primary', async t => {
   const { a, b, scopes, host, reopen, root, request, get, ctx, provider, guards, state } = await fixture(t)

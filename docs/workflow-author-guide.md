@@ -80,6 +80,22 @@ description: 核对分页显示修改是否修复空结果且没有改变正常�
 
 `name` 是调用名，`description` 写触发情境，正文写判断过程、交付物和停止条件。一个 Skill 就能组成集合。不要把单个 Skill 目录或文件当作集合根。文件格式、容量与路径限制以[使用与编写指南](workflow-guide.md)为准。
 
+### 让方法短而完整：加载和应用分开写
+
+围绕下一项决定写 `description`：谁在什么情况下使用、得到什么结果、与相邻入口有什么区别。正文把动作、可观察结果、限制和例外放在一起。删赘述，不删义务，也不要把必守规则藏在可选附件里。只拆有独立结果和退出点的方法；调用方说明何时停、给谁什么输入、怎样回验。用原请求、易误选的近邻和必须停止的情形对照改写前后的选路、动作与退出。比较开销时计入额外重读，不把某个集合的长度目标当作通用上限。
+
+若工作流要求持续使用，且加载器支持该约定，把字面前缀 `[mode=persistent]` 放在两种语言的 `description` 开头，大小写固定，空一格再写说明。YAML 要给整个值加引号。Guide 除去前缀后仍先写集合名和导航角色。
+
+```yaml
+description: "[mode=persistent] Assigned editor only. Apply the publication checks before each handoff, even after a preview."
+```
+
+```yaml
+description: "[mode=persistent] 仅受托编辑使用。每次交接前都要执行发布检查，即使已经预览。"
+```
+
+标记只说明加载要求，不自动选用、不授予职责或发布权，也不改变用户和模型各自的调用权限。支持持续使用时，未标记的方法也可按需持续。只用当前工具实际提供的参数；原生 `skill` 没有 `mode` 时，不传它，也不把普通读取说成持久化。正文写清用途、缺文恢复、不可用时的处理、每次重判和释放条件。见[四个方法的双语练习](#handoff-lab)。
+
 ### 可选：在一个工作区试用
 
 先用上面的 `validate` 检查 `list-lab`，预期识别一个 Skill。只做创作时可直接用下面的样本对照指令，不必临时绑定，不把推演当作实测。若要作为工作流使用，用户检查预览后再决定是否首次绑定并建立生效快照。
@@ -186,3 +202,113 @@ description: list-lab 的导航指南。为分页显示修复或跨列表和导�
 3. **用普通 Git 分支来源（非版本化）。** 在独立分支审阅草稿，先验证 Skill 列表、模板、引用及行为用例。发布后使用宿主仓库根路径、本地分支名和集合子目录分别绑定。未提交修改不会进入分支读取；插件不拉远端、不切换业务分支。手动刷新后核对目标提交。双语发布见[创作约定](bilingual-authoring.md)。
 4. **记录发布检查。** 分开列出加载结果（来源、版本、数量、冲突、资源）、模型行为（输入、实际回答、预期差异）、工程证据（测试及未覆盖项）。检查通过不是发布授权。
 5. **恢复原状。** 若试用过绑定，恢复步骤 2 记下的工作区选择并保存，若原来继承全局就恢复继承。用新会话确认；已绑定的试用会话需要时等主会话和共享子代理空闲，再切换到已保存的工作区配置。解绑不删除文件，可以继续创作。不要直接删除仍被引用的目录。
+
+<a id="handoff-lab"></a>
+## 选练：四个方法，两份检查，一项分页修复
+
+这是独立练习，不改工程集合。只问“哪里查分页显示”时可直接指向前面 `list-lab` 的 `check-range`，不进入协调或承办职责。若要试用，按文首规则另为 `handoff-lab` 准备，在其下按标注的路径保存四对文件。中文为准，英文作执行稿。`validate` 预期四个入口、四对伴生稿。是否绑定由用户预览后决定。启用独立创作助手后应能在目录发现 `workflow-authoring`，但它不是第五个成员。目录可见与实际加载分开核对。
+
+若支持声明组合，在受托开始时分别明确本人所需的两个方法名和使用期；声明不代替加载、授权或逐项释放。工程工作流的版本由维护者另行选择，安装插件不代为绑定、切换或改计划。
+
+### 协调者：收件后核对当前候选
+
+`lab-lead/SKILL.md`
+
+```markdown
+---
+name: lab-lead
+description: "[mode=persistent] Assigned coordinator only. Track a range fix from assignment through verified acceptance."
+---
+
+Stop immediately when directed. From assignment, keep lab-lead and lab-reconcile in your own session until your role ends, then release both uses. Declare the pair and its term at the start if supported. Restore missing text with permission; if unavailable, pause only dependent actions. For every new report or decision, apply lab-reconcile to the current candidate and evidence. Return gaps to the owner and verify the correction before acceptance.
+```
+
+`lab-lead/SKILL.zh-CN.md`
+
+```markdown
+---
+name: lab-lead
+description: "[mode=persistent] 仅受托协调者使用。从委派开始跟进分页修复，直至核实签收。"
+---
+
+明确叫停时立即停止。受托即在本人会话保留 lab-lead 和 lab-reconcile，支持时同时声明组合和期限，职责结束时释放两项用途。获准才补缺文；无法取得时只暂停依赖动作。每有新回件或新决定，都用 lab-reconcile 核当前候选和证据。缺口退给承办人，核实补正后才能签收。
+```
+
+`lab-reconcile/SKILL.md`
+
+```markdown
+---
+name: lab-reconcile
+description: "[mode=persistent] Assigned coordinator only. Decide whether each range-fix report supports acceptance."
+---
+
+Stop immediately when directed. Use with lab-lead for its term. Recheck the candidate, empty and normal pages, and independent review on each decision. Return mismatches or missing evidence for correction. Accept only with authority and all checks passed.
+```
+
+`lab-reconcile/SKILL.zh-CN.md`
+
+```markdown
+---
+name: lab-reconcile
+description: "[mode=persistent] 仅受托协调者使用。逐次判断分页修复的回件能否支持签收。"
+---
+
+明确叫停时立即停止。与 lab-lead 一起用到职责结束。每次决定重核候选、空页、正常页和独立评审。结果不符或缺证据就退回补正。仅在有权且检查全过时签收。
+```
+
+### 承办人：核对能否送审
+
+`lab-owner/SKILL.md`
+
+```markdown
+---
+name: lab-owner
+description: "[mode=persistent] Assigned owner only. Deliver one range fix with evidence to the coordinator."
+---
+
+Stop immediately when directed. From assignment, keep lab-owner and lab-next in your own session until your role ends, then release both uses. Declare the pair and its term at the start if supported. Restore missing text with permission; if unavailable, pause only dependent actions. Apply lab-next to each new result or proposed action. Verify that the same candidate passed independent review before returning it with evidence to the coordinator.
+```
+
+`lab-owner/SKILL.zh-CN.md`
+
+```markdown
+---
+name: lab-owner
+description: "[mode=persistent] 仅受托承办人使用。向协调者交付一项分页修复及证据。"
+---
+
+明确叫停时立即停止。受托即在本人会话保留 lab-owner 和 lab-next，支持时同时声明组合和期限，职责结束时释放两项用途。获准才补缺文；无法取得时只暂停依赖动作。每有新结果或打算采取新动作，都用 lab-next 核对。核实同一候选已通过独立评审后，连同证据交回协调者。
+```
+
+`lab-next/SKILL.md`
+
+```markdown
+---
+name: lab-next
+description: "[mode=persistent] Assigned owner only. Decide whether to correct the range fix or seek review."
+---
+
+Stop immediately when directed. Use with lab-owner for its term. Check fresh results every time: an empty list must show 0–0 and a normal page must stay unchanged. Correct failures within scope and retest both. Even on success, verify scope, a fixed complete candidate and both results before requesting independent review. Report missing evidence, not a pass.
+```
+
+`lab-next/SKILL.zh-CN.md`
+
+```markdown
+---
+name: lab-next
+description: "[mode=persistent] 仅受托承办人使用。判断分页修复应补正还是可送审。"
+---
+
+明确叫停时立即停止。与 lab-owner 一起用到职责结束。每次核新结果：空列表必须显示 0–0，正常页必须不变。在范围内补正失败并复测两例。即使通过，也要核对范围、完整固定的候选和两例结果后才可送独立评审。缺证据就报告缺口，不报通过。
+```
+
+### 同一任务，换一项事实
+
+以下是试读预期，不是插件的业务判定。若当前工具支持对所需组合做完整性检查，承办人两次检查 `lab-owner` 和 `lab-next` 都可能得到 `complete`。它只说明本步所需正文完整，不代表下一步仍齐全，更不是送审或签收许可。
+
+| 空列表 | 正常页（原为 11–20） | 承办人下一步 |
+| --- | --- | --- |
+| 0–0 | 11–19 | 正常页被改坏，补正并复测两例。 |
+| 0–0 | 11–20 | 两例通过，仍核范围、候选和证据；候选未固定就不送审。 |
+
+比较两种约定：0.8.0 式要求每次调用检查入口，即使正文齐全也照做；0.9.0 式只在实际加载器和生效工作流都允许时复用完整有效的正文。两者都逐次用新事实判断，不复用上次决定。缺文时先核已有用途，获准才补缺项，确认正文实际到达再做依赖它的动作。回执和个人提醒都不能代替正文；无法持续时按约定的获准替代路径处理，否则只停依赖动作。明确叫停立即生效。

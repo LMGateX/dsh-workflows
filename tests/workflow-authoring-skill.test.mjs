@@ -20,6 +20,21 @@ for (const file of ['SKILL.md', 'SKILL.zh-CN.md']) {
     assert.match(text, /same-named Skill|同名 Skill/)
   })
 
+  test(`${file}: composing a short method keeps stops and requires a fresh decision`, async () => {
+    const text = await readFile(new URL(file, collection), 'utf8')
+    const section = text.split(/^## (?:Compose|编写)$/m)[1]?.split(/^## /m)[0] ?? ''
+    assert.match(section, /caller, trigger and result|调用者、触发条件和结果/)
+    assert.match(section, /`\[mode=persistent\]`/)
+    assert.match(section, /observable result, limits and exceptions|可观察结果、限制和例外/)
+    assert.match(section, /Never hide a required rule|不得把必守规则藏/)
+    assert.match(section, /inputs, recipient and return check|输入、接收方和回验/)
+    assert.match(section, /restore missing instructions.*fallback.*release|缺文恢复.*不可用.*释放时机/)
+    assert.match(section, /complete current text.*loader and workflow.*fresh facts|加载器与生效工作流都允许时复用完整有效的正文.*新事实/)
+    assert.match(section, /Honor mandatory calls|有强制调用要求仍须照做/)
+    assert.match(section, /receipt is not the method|回执不是方法/)
+    assert.match(section, /near miss and a must-stop case.*extra reads|易误选.*必须停止.*额外重读/)
+  })
+
   test(`${file}: prepare once per editing cycle and validate at milestones`, async () => {
     const text = await readFile(new URL(file, collection), 'utf8')
     const calls = Array.from(text.matchAll(/`(\{[^`]+\})`/g), match => JSON.parse(match[1]))
@@ -40,3 +55,11 @@ for (const file of ['SKILL.md', 'SKILL.zh-CN.md']) {
     assert.doesNotMatch(text, /outside (?:the )?live sources?|生效来源之外|operation: status/)
   })
 }
+
+test('the same complete methods still lead to different decisions and do not waive required calls', async () => {
+  const guide = await readFile(new URL('../docs/workflow-author-guide.md', import.meta.url), 'utf8')
+  assert.match(guide, /两次检查.*`complete`.*只说明本步.*不是送审或签收许可/)
+  assert.match(guide, /11–19 .*补正并复测两例/)
+  assert.match(guide, /11–20 .*仍核范围、候选和证据.*未固定就不送审/)
+  assert.match(guide, /0\.8\.0 .*每次调用.*0\.9\.0 .*加载器和生效工作流都允许.*不复用上次决定/)
+})
