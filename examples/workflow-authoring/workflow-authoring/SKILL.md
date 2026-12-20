@@ -28,11 +28,19 @@ Within scope, do not repeat preparation per file or per turn, including addition
 
 ## Compose
 
-Write a plain Skills collection, not a workflow manifest. Use `<name>/SKILL.md` directly under the collection root or under `skills/`, never both. Match the frontmatter `name` to the directory and put triggers in `description`.
+Write a plain Skills collection, not a workflow manifest. Use `<name>/SKILL.md` directly under the collection root or under `skills/`, never both. Match the frontmatter `name` to the directory. Start with one Skill.
 
-Start with one Skill. Split independently useful tasks. Put handoffs in the calling Skill: when to stop, what to pass, and which Skill to use next. Check every target exists; directory order does not run steps.
+### Keep each method short and complete
 
-Use zero, one or several ordinary Guide Skills where users need help choosing a route. Start each Guide’s `description` with the workflow name and its navigation role, then give triggers and scope. Example: “Entry guide for software-engineering-workflow. Use for workflow questions or to choose a Skill. Go directly to the specialist for clear tasks.” Include no member list or release details in the description. Explain routing in the body; the plugin reports membership, not entry points.
+Write for the next decision. In `description`, distinguish the caller, trigger and result from the nearest alternative. Do not outline the procedure. For required persistence use the loader’s exact marker (`[mode=persistent]` where supported) in both languages.
+
+Place each action with its observable result, limits and exceptions. Shorten wording, not obligations. Cut redundant examples; keep the smallest contrast that prevents a mistake. Never hide a required rule in an optional resource. Split only an independently useful outcome with its own exit. The caller names the trigger, inputs, recipient and return check. Say when to stop and which Skill comes next. Verify every target exists; directory order does not run steps.
+
+Distinguish **load** from **apply**. For continued use specify the purpose, how to restore missing instructions, the fallback and when to release. Reuse complete current text where both loader and workflow allow it; apply each required check to fresh facts. Honor mandatory calls. A receipt is not the method.
+
+Compare routing, actions and exits before and after on a real request, a near miss and a must-stop case. Include extra reads when judging savings.
+
+Use zero, one or several ordinary Guide Skills where users need help choosing a route. Start each Guide’s `description` (after any mode marker) with the workflow name and its navigation role, then give triggers and scope. Example: “Entry guide for software-engineering-workflow. Use for workflow questions or to choose a Skill. Go directly to the specialist for clear tasks.” Include no member list or release details in the description. Explain routing in the body; the plugin reports membership, not entry points.
 
 For bilingual work, identify the authoritative language. Pair `SKILL.md` with `SKILL.zh-CN.md` and supporting Markdown likewise. Translate changed passages only. If both sides changed or authority is unclear, show the conflict instead of overwriting.
 
