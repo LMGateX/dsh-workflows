@@ -89,7 +89,12 @@ async function consume(ctx, load) {
       const text = m => m.content.map(block => block.text).join('')
       observations[id] = {
         definition: tools.filter(t => t.name === 'skill'),
-        sdk: text(messages[0]).split('\n').filter(line => line.trimStart().startsWith('skill: ')),
+        sdk: text(messages[0]).split('\n').flatMap((line, index, lines) => {
+          if (!line.startsWith('  skill: ')) return []
+          const previous = lines[index - 1]?.trim()
+          return [{ field: line.trim(), description: previous?.startsWith('/**') ? previous : null }]
+        }),
+        catalogText: sources('skill-catalog').map(text),
         catalogs: sources('skill-catalog').map(m => m.source.entries),
         invocations: sources('skill-invocation').map(m => m.source.name),
         direct: sources('skill-invocation').filter(m => m.source.name === 'probe').map(text),
@@ -110,13 +115,13 @@ export async function exercise(ctx, { install, save, toggle, remove, cancel, ove
   }
   if (save !== undefined) {
     const entry = ctx.loader.resolve(target)
-    await ctx.configEditor.edit(entry, current => ({ ...current, next: save }))
-    assert.equal(entry.fiber.effectiveConfig.next.get(), save)
-    assert.deepEqual(await composition(ctx), before)
-    if (cancel) {
-      await ctx.configEditor.edit(entry, current => ({ ...current, next: !save }))
-      assert.equal(entry.fiber.effectiveConfig.next.get(), !save)
+    const persist = async next => {
+      await ctx.configEditor.edit(entry, current => ({ ...current, next }))
+      assert.equal(entry.fiber.effectiveConfig.next.get(), next)
     }
+    await persist(save)
+    assert.deepEqual(await composition(ctx), before)
+    if (cancel) await persist(!save)
     // A real manager-driven HMR cycle. Then force fresh preset resolution,
     // not just a read of an Agent retained from before the setting changed.
     const plugin = (await ctx.pluginManager.listPlugins()).find(row => row.moduleName === bundle)
