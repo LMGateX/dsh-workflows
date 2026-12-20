@@ -19,6 +19,52 @@ test('policy intent carries explicit workspace and skills gates without inventin
   assert.throws(() => parsePolicyIntent({ extensionEnabled: true, defaults: { nope: { enabled: true } }, workspaceOverrides: {} }), code('invalid-input'))
 })
 
+test('persistent use inherits independently of collaboration and requires a verified, enabled workspace', () => {
+  const legacy = snapshot({ extensionEnabled: false, defaults: {}, workspaceOverrides: {} })
+  const inherited = resolvePolicy(legacy, 'A', true)
+  assert.deepEqual(inherited.persistentUse, { requested: true, allowed: true, reason: null })
+  assert.equal(inherited.sources['skills.persistentUse'], 'safe-initial')
+  const saved = { ...legacy, defaults: { skills: { persistentUse: false } }, workspaceOverrides: {
+    B: { skills: { persistentUse: true } }, C: { skills: { enabled: false, persistentUse: true } },
+  } }
+  const closed = resolvePolicy(saved, 'A', true)
+  assert.equal(closed.skillsEnabled, true)
+  assert.deepEqual(closed.persistentUse, { requested: false, allowed: false, reason: 'persistent-use-disabled' })
+  assert.equal(closed.sources['skills.persistentUse'], 'global')
+  const open = resolvePolicy(saved, 'B', true)
+  assert.equal(open.sources['skills.persistentUse'], 'workspace')
+  assert.equal(open.persistentUse.allowed, true)
+  assert.equal(open.collaborationEnabled, false)
+  assert.deepEqual(resolvePolicy(saved, 'B', false).persistentUse, { requested: true, allowed: false, reason: 'workspace-unverified' })
+  assert.deepEqual(resolvePolicy(saved, 'C', true).persistentUse, { requested: true, allowed: false, reason: 'skills-disabled' })
+  for (const persistentUse of [null, 'false', 0, undefined]) {
+    assert.throws(() => parsePolicyIntent({ extensionEnabled: false, defaults: { skills: { persistentUse } }, workspaceOverrides: {} }), code('invalid-input'))
+  }
+})
+
+test('persistent-use cleanup covers disabled scopes and rechecks effective reopen, not source-only changes', async () => {
+  const { skillUseBlock, hasDisabledSkillUses, restoresSkillUses } = await import('../lib/controls/policy.js')
+  const closed = snapshot({ extensionEnabled: false, defaults: { skills: { persistentUse: false } }, workspaceOverrides: {
+    B: { skills: { persistentUse: true } }, C: { skills: { enabled: false } },
+  } })
+  assert.equal(hasDisabledSkillUses(closed), true)
+  assert.equal(skillUseBlock(closed, null), 'persistent-use-disabled')
+  assert.equal(skillUseBlock(closed, 'A'), 'persistent-use-disabled')
+  assert.equal(skillUseBlock(closed, 'B'), null)
+  assert.equal(skillUseBlock(closed, 'C'), 'skills-disabled')
+  const open = snapshot({ extensionEnabled: false, defaults: {}, workspaceOverrides: {} })
+  const pinned = { ...open, workspaceOverrides: { B: { skills: { persistentUse: true } } } }
+  const local = { ...open, workspaceOverrides: { B: { skills: { persistentUse: false } } } }
+  assert.equal(hasDisabledSkillUses(open), false)
+  assert.equal(hasDisabledSkillUses(local), true)
+  assert.equal(restoresSkillUses(open, closed), false)
+  assert.equal(restoresSkillUses(closed, open), true, 'unlisted inheriting workspaces')
+  assert.equal(restoresSkillUses(local, open), true, 'removed last denial')
+  assert.equal(restoresSkillUses(pinned, open), false)
+  assert.equal(restoresSkillUses({ ...closed, workspaceOverrides: {} }, closed), true, 'new local exception')
+  assert.equal(restoresSkillUses(closed, { ...closed, workspaceOverrides: {} }), false, 'master reopened under a closed usage gate')
+})
+
 test('a workspace gate left unset stays closed while skills stay delivered', () => {
   const effective = resolvePolicy(snapshot({ extensionEnabled: true, defaults: { ticketProgress: { enabled: true } }, workspaceOverrides: {} }), 'work-one', true)
   assert.equal(effective.workspaceEnabled, false)

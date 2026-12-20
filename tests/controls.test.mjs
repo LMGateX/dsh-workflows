@@ -63,6 +63,22 @@ test('unknown workspace cannot activate controls and missing capacities are not 
   assert.equal(unset.windows.ticketWindowSize, null)
 })
 
+test('unverified workspace and unauthorized writers cannot enable persistent use or remove its denial', async () => {
+  const f = fixture()
+  const saved = { ...enabled({ W: { skills: { persistentUse: false } } }), policyVersion: 2 }
+  await f.core.savePolicy('host', saved, 0)
+  const before = await f.storage.read()
+  const enable = { ...enabled({ W: { skills: { persistentUse: true } } }), policyVersion: 2 }
+  await assert.rejects(f.core.savePolicy('A', enable, 1), error => error === denied)
+  await assert.rejects(f.core.savePolicy('host', enabled(), 1), code('invalid-input'))
+  f.workspaces.delete('W')
+  await assert.rejects(f.core.savePolicy('host', enable, 1), code('unknown-workspace'))
+  await assert.rejects(f.core.savePolicy('host', { ...saved, workspaceOverrides: {} }, 1), code('unknown-workspace'))
+  assert.deepEqual(await f.storage.read(), before)
+  const changed = await f.core.savePolicy('host', { ...saved, extensionEnabled: false }, 1)
+  assert.deepEqual(changed.workspaceOverrides, saved.workspaceOverrides, 'unrelated changes keep orphaned restrictions')
+})
+
 test('legacy conflicting leaves resolve to three effective states without rewriting intent', async () => {
   const policy = { ...enabled({ W: { skills: { enabled: false } }, 'skills-only': { workspace: { enabled: false } } }), revision: 7 }
   const f = fixture(new MemoryControlsStorage({ ...INITIAL_DOCUMENT, revision: 7, policy }))

@@ -453,6 +453,14 @@ test('independent strict declaration emission produces only the client entry tex
   assert.equal(checked.code, built.code)
 })
 
+test('versioned policy drafts preview the same persistent-use source as unversioned drafts', () => {
+  const draft = { extensionEnabled: false, defaults: { skills: { persistentUse: false } }, workspaceOverrides: {} }
+  const saved = { ...draft, revision: 2, workspaceOverrides: { constructor: { skills: { persistentUse: false } } } }
+  const impact = client.policyDraftImpact(saved, { ...draft, policyVersion: 2 }, 'constructor', true)
+  assert.deepEqual(impact.changes, [{ field: 'skills.persistentUse', before: { value: false, source: 'workspace' }, after: { value: false, source: 'global' } }])
+  assert.deepEqual(client.setPolicyLeaf(draft, 'constructor', 'skills.persistentUse', false).workspaceOverrides, saved.workspaceOverrides)
+})
+
 test('draft impact reports source changes and unset capacities without invented execution receipts', () => {
   const draft = { extensionEnabled: true, defaults: { workspace: { enabled: true }, display: { header: true } }, workspaceOverrides: { w: { display: { header: false } } } }
   const saved = { ...draft, revision: 7, workspaceOverrides: {} }
