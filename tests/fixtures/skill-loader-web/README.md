@@ -1,0 +1,39 @@
+# Web Skill loader — pinned composition probe
+
+Run `pnpm install --frozen-lockfile`, then `node --test tests/skill-loader-web.test.mjs`
+with `DSH_CONTROLS_HOST_ROOT` set to the original npm CLI 0.3.0-rc.4 and
+`TMPDIR` set to a private disk directory (Node 24.22.3, pnpm 11.8.0).
+This is a disposable test package, not an install target for a user.
+
+`isolatedWeb(t)` allocates a new HOME. Each `cold(workerURL, jsonInput)` starts a
+new process with that HOME, the shipped `lib/profile-boot.js` `runProfile` and
+both default Web layers. A worker can return extra overlay patches from
+`prepare(input, load, sdk)` before boot; `exercise(ctx, input, load)` runs after
+readiness and returns JSON observations. `load('tools')` resolves through the
+CLI installation anchor. Install a local package or an accepted archive with
+`ctx.pluginManager.installBundle(absolutePath)`. The last overlay disables HTTP
+and online model adapters. No real model, GUI or other running profile is used.
+
+## 接入边界（V01、V03、V02 装配）
+
+- `bundle/bridge.mjs` 是独立、轻量的根行，自身配置用 `Config.next`。保存用
+  `ctx.configEditor.edit(entry, current => ({ ...current, next }))`，读回
+  `entry.fiber.effectiveConfig.next.get()`；不要写用户补丁、持久化投影或改 SDK。
+- `runProfile` 装配顺序是 bundle → Profile → Home → 调用层 → 遥测开关。
+  静态补丁会整块覆盖 config（包括更早的自定义，且 SDK 有同 ID）。这里只插
+  自己一行，在 Cordis 4.2.1 声明的 `internal/config` 同步 waterfall 中调用
+  `next()`，只给确认的出厂声明返回改一个名称的新副本。Registry 创建的
+  预设树仍经 `prepareProfileEntries`，没有重注册，也不改源行或全局解析。
+- 单独的同包 `./skill` 必须随包导出。`selector.mjs` 示例先在同一 scope
+  挂载替换体；挂载失败先释放，再用该树自己的 import 获取原模块。关闭时
+  根本不经过 selector。`consumer.mjs` 只识别专用探针输入，不是业务加载器。
+- 只在此版验证。Loader 并发加载，没有插件导入顺序承诺。不要等待主 Host
+  再装桥；错过启动、版本不符、声明被改、装配不可证实都应显示未接管或未知。
+  `compositionInventory()` 和 `inspectCompositions(agent.ctx)` 分别查当前与
+  已加入的修订。已绑定 Agent 可能保留旧树，不能用配置值推断生效状态。
+  `scopeOf(ctx)` ↔ `await agentPresets.acquireScope(id)` 返回的 key 可对照
+  当前实际挂载的子插件，读完请释放 lease；Agent 用自己绑定的修订。
+- 停用/移除包会卸下桥；已装配的 selector 属于既有预设修订，可继续存活。
+  产品的普通读不能依赖已经被卸下的 Host，持续写入必须另核 Host 和授权。
+  本例用重启后的真实模块和消费验证恢复原生，不保证自动重启。
+- 这是隔离装配能力，不证明生产包、实页、历史恢复、业务策略或在线遵循率。
