@@ -47,6 +47,23 @@ interface Inventory {
     moduleName: string, enabled: boolean | string, fiberState?: number
   }[] }[]>
 }
+
+function implementationOf(modules: readonly { moduleName: string }[], key: object): Implementation {
+  const rows = modules.filter(row => row.moduleName === native || row.moduleName === selector)
+  if (rows.length !== 1) return 'unknown'
+  if (rows[0]!.moduleName === native) return 'native'
+  const reader = mounted.get(key)
+  return reader?.fiber.state === active ? reader.current : 'unknown'
+}
+
+// A module alone cannot prove the Agent inherited its actual definition.
+// This is only the preset half of the native-reader identity check.
+export function nativeReaderIn(ctx: Context, key: object): boolean {
+  const registry = (ctx as Context & { agentPresets: Inventory }).get('agentPresets')
+  const revisions = registry?.inspectCompositions(ctx)
+  return revisions?.length === 1 && implementationOf(revisions[0]!.modules, key) === 'native'
+}
+
 interface Editor {
   edit(entry: Entry, change: (value: Record<string, unknown>) => Record<string, unknown>): Promise<unknown>
 }
@@ -67,10 +84,7 @@ function retainedReaders(ctx: Context, registry: Inventory, id: Preset, key: obj
     if (!parent || parent === key) continue
     const preset = registry.inspectCompositions(agent.ctx).find(row => row.id === id)
     if (!preset) continue
-    const modules = preset.modules.filter(row => [native, selector].includes(row.moduleName))
-    const reader = mounted.get(parent)
-    retained.add(modules.length !== 1 ? 'unknown' : modules[0]?.moduleName === native ? 'native'
-      : reader?.fiber.state === active ? reader.current : 'unknown')
+    retained.add(implementationOf(preset.modules, parent))
   }
   return retained.size ? { retained: [...retained] } : {}
 }

@@ -3,6 +3,7 @@ import { isSkillName } from '@deepseek-ai/dsh-skill'
 import { immutableDocumentParser } from '../controls/versioned-storage.js'
 import { array, capacity, ControlsError, freeze, id, invalid, record, revision as parseRevision } from '../controls/validation.js'
 import { PersonalStore, type PersonalTable } from './role-storage.js'
+import type { ActiveUseCount } from './types.js'
 
 export type Origin = { source: string; version: string; kind: 'workflow' | 'ordinary' }
 export type Use = Origin & { useId: string; skill: string; reason: string; required?: string[] }
@@ -251,7 +252,7 @@ export class UseStore extends PersonalStore<UseDocument> {
   // Operator-only rollback preview. Never expose use IDs, paths, reasons,
   // session identities, closed history or an unverified workspace.
   impact(visible: ReadonlySet<string>, disabled: Disabled) {
-    const uses: { workspaceId: string; skill: string; count: number }[] = []
+    const uses: ActiveUseCount[] = []
     let incomplete = false, pending = false
     if (!this.settled()) return { uses, incomplete: true, cleanup: 'unknown' as const }
     const groups = new Map<string, Map<string, typeof uses[number]>>()

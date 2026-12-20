@@ -1,5 +1,5 @@
 import type { LoaderState } from '../loader-state.js';
-import type { WorkflowRequest, WorkflowView } from '../workflows/types.js';
+import type { ActiveUseCount, WorkflowRequest, WorkflowView } from '../workflows/types.js';
 import type { SupervisionConfigIntent, SupervisionConfigSnapshot } from './supervision-config.js';
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './policy.js';
 import type { InstrumentScope, InstrumentSnapshot } from './instruments.js';
@@ -287,11 +287,7 @@ export interface LoaderImpact {
     revision: number;
     cleanup: 'none' | 'confirmed' | 'pending' | 'unknown';
     incomplete: boolean;
-    uses: {
-        workspaceId: string;
-        skill: string;
-        count: number;
-    }[];
+    uses: ActiveUseCount[];
 }
 export interface ControlsRemote {
     workflows(request: WorkflowRequest): Promise<WorkflowView>;

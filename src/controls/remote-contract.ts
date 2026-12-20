@@ -1,6 +1,6 @@
 import { parseWorkflowRequest } from '../workflows/contract.js'
 import type { LoaderState } from '../loader-state.js'
-import type { WorkflowRequest, WorkflowView } from '../workflows/types.js'
+import type { ActiveUseCount, WorkflowRequest, WorkflowView } from '../workflows/types.js'
 import { parsePolicyIntent, parsePolicySnapshot, DISPLAY_NAMES } from './policy.js'
 import { parseSupervisionConfigIntent, parseSupervisionConfigSnapshot } from './supervision-config.js'
 import type { SupervisionConfigIntent, SupervisionConfigSnapshot } from './supervision-config.js'
@@ -390,7 +390,7 @@ export interface LoaderImpact {
   revision: number
   cleanup: 'none' | 'confirmed' | 'pending' | 'unknown'
   incomplete: boolean
-  uses: { workspaceId: string; skill: string; count: number }[]
+  uses: ActiveUseCount[]
 }
 export interface ControlsRemote {
   workflows(request: WorkflowRequest): Promise<WorkflowView>

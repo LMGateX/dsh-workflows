@@ -1,5 +1,6 @@
 import { ControlsError } from '../controls/validation.js';
 import { PersonalStore, type PersonalTable } from './role-storage.js';
+import type { ActiveUseCount } from './types.js';
 export type Origin = {
     source: string;
     version: string;
@@ -167,19 +168,11 @@ export declare class UseStore extends PersonalStore<UseDocument> {
         current: () => boolean;
     }>;
     impact(visible: ReadonlySet<string>, disabled: Disabled): {
-        uses: {
-            workspaceId: string;
-            skill: string;
-            count: number;
-        }[];
+        uses: ActiveUseCount[];
         incomplete: boolean;
         cleanup: "unknown";
     } | {
-        uses: {
-            workspaceId: string;
-            skill: string;
-            count: number;
-        }[];
+        uses: ActiveUseCount[];
         incomplete: boolean;
         cleanup: "pending" | "confirmed";
     };

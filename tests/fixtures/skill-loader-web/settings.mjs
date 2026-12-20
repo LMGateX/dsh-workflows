@@ -116,6 +116,37 @@ async function compacted(ctx, run, rpc, saved, managed) {
   return result
 }
 
+// Rollback must keep an authorized use, never hand it to a nearer skill
+// definition. Reuse the full native shape; the SDK text is identical.
+async function nativeShadow(ctx, run, saved) {
+  let copy
+  for (const preset of ['standard', 'ptc']) {
+    const prior = saved[preset]
+    await run(preset, prior.id, async (turn, agent) => {
+      const call = calls(turn, agent), name = preset === 'ptc' ? 'local-note' : 'review'
+      const check = use({ action: 'check', required: [name] })
+      const current = await call(check)
+      assert.deepEqual(JSON.parse(current.output), { status: 'complete' })
+      assert.equal(section(current.before).split(body(name)).length, 2)
+      if (!copy) copy = { ...ctx.tools.get('skill', agent) }
+      const restore = agent.ctx.tools.register(copy)
+      try {
+        const denied = await call(check, undefined, true)
+        assert.doesNotMatch(denied.output, /complete|BEGIN-/)
+        assert.ok(!section(denied.before).includes(body(name)))
+        await call(use({ action: 'select', skill: name, operationId: 'blocked', expectedRevision: 2, reason: 'test' }), undefined, true)
+      } finally { restore() }
+      const closed = JSON.parse((await call(use({ action: 'list', state: 'closed' }))).output)
+      assert.deepEqual(closed.uses.map(row => [row.useId, row.cause]), [[prior.useId, 'access-revoked']])
+      assert.equal(closed.revision, 2)
+      const renewed = await call(use({ action: 'select', skill: name, operationId: 'new', expectedRevision: 2, reason: 'Resume' }))
+      assert.notEqual(JSON.parse(renewed.output).use.useId, prior.useId)
+      assert.equal(section(renewed.after).split(body(name)).length, 2)
+      assert.deepEqual(JSON.parse((await call(check)).output), { status: 'complete' })
+    })
+  }
+}
+
 export async function exercise(ctx, { phase, install, scopes, saved, managed }, load) {
   if (install) await installArchive(ctx, install)
   await ready(ctx)
@@ -131,7 +162,8 @@ export async function exercise(ctx, { phase, install, scopes, saved, managed }, 
   }
   const run = await driver(ctx, load)
   if (phase === 'resume') return compacted(ctx, run, rpc, saved, managed)
-  if (phase === 'inherit') await inheritance(run, rpc, scopes)
+  if (phase === 'shadow') await nativeShadow(ctx, run, saved)
+  else if (phase === 'inherit') await inheritance(run, rpc, scopes)
   else if (phase === 'revisions') await revisions(ctx, run, rpc)
   else assert.fail('unexpected phase')
   return phase

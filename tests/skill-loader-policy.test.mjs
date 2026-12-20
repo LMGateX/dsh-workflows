@@ -20,4 +20,8 @@ test('installed Web isolates policy withdrawals, retained preset revisions and s
     const saved = await cold(worker, { phase: 'resume', managed: true })
     for (const managed of [false, true]) assert.deepEqual(await cold(worker, { phase: 'resume', saved, managed }), saved)
   })
+  await t.test('native rollback rejects a nearer copy of skill on both roots', async () => {
+    const saved = await cold(worker, { phase: 'resume', managed: true })
+    assert.equal(await cold(worker, { phase: 'shadow', saved }), 'shadow')
+  })
 })
