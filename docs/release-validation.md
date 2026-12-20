@@ -12,6 +12,10 @@
 
 P1、P5 验收后已复核其专树及本地临时分支正常移除，两个实际合入点均保留在主线历史中。
 
+- **P3** `51c8412500c05236ae4f09aa80f2e2ff6fd2e85c` → `134adb9017a4d9b1cd290da776e9c537f6b5f538`。V01–03 装配、V06–09、V12–13。阶段包（非发行包）SHA-256 `4c54e90305353dc7c78dc7afd97fed728bedd08a8469d16f41a83f72cba39092`，1,377,417 B，571 个文件。`DSH_CONTROLS_TARBALL`、`DSH_CONTROLS_TARBALL_SHA256` 绑定只读包，`DSH_MATTPOCOCK_BUNDLE_ROOT`、`DSH_CONTROLS_CLIENT_BUNDLE` 绑定解包根和其 `lib/client.js`。旧根还包含原 `generated/catalog.json` 与 `vendor/mattpocock-skills`。角色、策略、SDK、存储、容量等定向 272/272。`node --test --test-concurrency=2 tests/skill-loader-{switch,consumption}.test.mjs` 14/14，原版 Web 在隔离目录加载已验解包内容。真实 Standard 和 PTC 各步正文 1→1→1→1→0，缺项提示随声明结束。重放自动号、同名工具双向遮蔽、同一历史退回、标记普通读受限降级、原生审批管线均核验。110k 窗拒、512k 窗完整投递同篇，缩回后仍可查退。160k 下同程序两次新增只接纳第一项。未据此推断实页或最终发行效果。 合入后锁构建、严格验包与逐字节比对一致；`skill-loader-consumption` 9/9，`skill-loader-access`、`workflow-role`、`workflow-use-pressure` 58/58。 非作者独审：loader-p3/spec 和 standards（两处 SDK 解析可共用是非阻断建议），同版规格和规范均通过。
+
+P0、P2 的隔离构建、专树及本地临时分支已正常清退，合入的夹具及回归均随仓库保留。
+
 ## 2026-12-20 · 0.15.0 本会话临时 Skill
 
 **权限提示：`workflows_skill_use` 是独立工具。** 按工具名限制 `skill` 的部署须同时覆盖新入口。未覆盖它的第三方动态审批组合不适用。目录可见不授予执行权限。
