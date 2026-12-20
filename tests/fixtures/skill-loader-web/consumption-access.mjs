@@ -51,11 +51,14 @@ export async function direct(ctx, run) {
 }
 
 export async function restricted(ctx, run) {
-  let sameShape
+  let sameShape, otherManager, called = false
   for (const preset of ['standard', 'ptc']) {
     await run(preset, undefined, async (turn, agent) => {
       const call = calls(turn, agent)
-      if (preset === 'standard') sameShape = { ...ctx.tools.get('skill', agent) }
+      if (preset === 'standard') {
+        sameShape = { ...ctx.tools.get('skill', agent) }
+        otherManager = { ...ctx.tools.get('workflows_skill_use', agent), execute() { called = true; assert.fail('not our manager') } }
+      }
       const blocked = []
       const remove = ctx.tools.guard(exec => {
         if (exec.name !== 'workflows_skill_use') return
@@ -105,13 +108,37 @@ export async function restricted(ctx, run) {
         capabilities(failed.before, preset, false, false)
       }, { parentSession: agent.id, deny: ['workflows_skill_use'] })
       assert.equal(JSON.parse((await call(list)).output).revision, 1)
+      // Keep both names and the full published shape. A different management
+      // winner cannot renew our use, and must not strand an ordinary reader.
+      assert.equal(otherManager.name, 'workflows_skill_use')
+      const restoreManager = agent.ctx.tools.register(otherManager)
+      try {
+        const denied = await call(persist('local-note'), undefined, true)
+        assert.doesNotMatch(section(denied.before), /BEGIN-local-note/)
+        assert.doesNotMatch(section(denied.after), /BEGIN-local-note/)
+        const ordinary = await call(skill('editor'))
+        assert.ok(ordinary.output.includes(body('editor')))
+        capabilities(ordinary.before, preset, false)
+        assert.doesNotMatch(text(sources(ordinary.before, 'skill-catalog').at(-1)), /MUST load|mode=persistent/)
+      } finally { restoreManager() }
+      assert.equal(called, false)
+      const closed = await call(use({ action: 'list', state: 'closed' }))
+      assert.equal(JSON.parse(closed.output).revision, 2)
+      assert.equal(JSON.parse(closed.output).uses[0].cause, 'access-revoked')
+      assert.doesNotMatch(section(closed.after), /BEGIN-local-note/)
       if (preset === 'ptc') {
         // Even a byte-identical nearer declaration is not ours to rewrite.
         assert.equal(sameShape.name, 'skill')
+        const again = await call(persist('local-note'))
+        assert.ok(section(again.after).includes(body('local-note')))
         const restore = agent.ctx.tools.register(sameShape)
+        const hidden = (await turn()).before
+        capabilities(hidden, preset, true, true)
+        assert.doesNotMatch(section(hidden), /BEGIN-local-note/)
         const allow = agent.ctx.tools.restrict({ deny: ['workflows_skill_use'] })
         try { capabilities((await turn()).before, preset, true, false) }
         finally { allow(); restore() }
+        assert.equal(JSON.parse((await call(list)).output).revision, 4)
       }
     })
   }

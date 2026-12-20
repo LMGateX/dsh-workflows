@@ -30,7 +30,10 @@ export const mounted = new WeakMap<object, { current: Reader, fiber: Fiber }>()
 
 // The Agent may have joined an earlier revision than the standing preset.
 export function isWorkflowLoader(ctx: Context): boolean {
-  const key = scopeOf(ctx)
+  return isWorkflowScope(scopeOf(ctx))
+}
+
+export function isWorkflowScope(key?: object): boolean {
   const parent = key && scopeParentOf(key)
   const reader = parent && mounted.get(parent)
   return reader?.current === 'workflows' && reader.fiber.state === active

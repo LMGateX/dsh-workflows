@@ -24,10 +24,11 @@ const projecting = new AsyncLocalStorage<Program>()
 // bindings projects all pinned schemas synchronously, after resolving cwd
 // and before any nested call. Require both exact plugin definitions in the
 // same batch. A same-name copy or isolated schema read is not a grant.
-export function loaderBinding(tool: ToolDefinition, projected?: () => void): ToolDefinition {
+export function loaderBinding(tool: ToolDefinition): ToolDefinition {
   return { ...tool,
     get parameters() {
-      projected?.()
+      const root = owners.get(this)
+      if (root) collecting.get(root)?.add(this)
       const program = projecting.getStore()
       if (program?.open) {
         if (!program.batch) {
@@ -50,7 +51,26 @@ export function loaderBinding(tool: ToolDefinition, projected?: () => void): Too
   }
 }
 
-const loaders = new WeakMap<ToolDefinition, Context>()
+// rc.4 evaluates tool providers, projects this ToolStep's pinned PTC bindings,
+// then enters the presentation waterfall synchronously. Capture only our own
+// getters during that interval. A name or byte-identical copy is not evidence.
+const owners = new WeakMap<ToolDefinition, Context>()
+const collecting = new WeakMap<Context, Set<ToolDefinition>>()
+const presented = new WeakMap<ToolStep, Set<ToolDefinition>>()
+export function projectedBinding(step: ToolStep, tool: ToolDefinition) {
+  return presented.get(step)?.has(tool)
+}
+export function projectedManagement(ctx: Context, step: ToolStep) {
+  const entry = access.get(ctx[Context.root])
+  return entry && projectedBinding(step, entry.tool)
+}
+export function projectedLoader(ctx: Context, step: ToolStep) {
+  const definitions = presented.get(step)
+  return definitions && [...definitions].some(tool => ownsLoader(ctx, tool))
+}
+export function ownsLoader(ctx: Context, tool?: ToolDefinition) {
+  return !!tool && tool.name === 'skill' && owners.get(tool) === ctx[Context.root]
+}
 const name = 'workflows_skill_use'
 interface Position { turn: number; step: number; name: string }
 const access = new WeakMap<Context, {
@@ -60,12 +80,23 @@ const access = new WeakMap<Context, {
 }>()
 
 export function registerLoader(ctx: Context, tool: ToolDefinition) {
-  loaders.set(tool, ctx[Context.root])
-  return () => { loaders.delete(tool) }
+  owners.set(tool, ctx[Context.root])
+  return () => { owners.delete(tool) }
 }
 
 export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (scope: object) => boolean) {
   const root = ctx[Context.root]
+  owners.set(tool, root)
+  const stopProjection = ctx.get('systemPrompt')?.tools(({ agent, toolStep }) => {
+    if (agent && toolStep?.agent === agent && !presented.has(toolStep)
+      && toolStep.declarations.some(t => t.name === 'run_code')) {
+      const definitions = new Set<ToolDefinition>()
+      collecting.set(root, definitions)
+      presented.set(toolStep, definitions)
+      queueMicrotask(() => { if (collecting.get(root) === definitions) collecting.delete(root) })
+    }
+    return { schemas: [] } // No added tool; the registry owns the actual declaration.
+  })
   // BatchSettlement publishes the model call before prepare. Retain only the
   // open root coordinates, never its arguments or a moving Session offset.
   const calls = new WeakMap<Session, Map<string, Position>>()
@@ -100,6 +131,7 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
     for (const agent of ctx.get('agents')?.list() ?? []) refresh(agent)
   })
   const assemble = ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
+    collecting.delete(root)
     const issued = (toolStep && pinned.get(toolStep)) ?? epoch
     if (toolStep) pinned.set(toolStep, issued)
     const prompt = await next()
@@ -108,7 +140,7 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
       if (toolStep.declarations.some(tool => tool.name === 'run_code')) {
         const sdk = prompt.sections.find(section => section.name === 'tools:sdk' && !section.retire)
         const names = sdk && declaredBindings(sdk.text)
-        if (names?.has('skill') && names.has(name)) declarations.set(agent, { step: toolStep, issued })
+        if (names?.has('skill') && names.has(name) && projectedBinding(toolStep, tool)) declarations.set(agent, { step: toolStep, issued })
       }
     }
     return prompt
@@ -148,6 +180,8 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
   } }
   access.set(root, entry)
   return () => {
+    stopProjection?.()
+    owners.delete(tool)
     unsubscribe()
     change()
     assemble()
@@ -191,7 +225,7 @@ export async function persist(ctx: Context, exec: ToolRunContext, skill: string,
   if (!position || (exec.parent ? position.name !== 'run_code' : position.name !== 'skill' || callId !== rootCallId))
     throw unavailable()
   const current = () => !signal.aborted && session === agent.session && access.get(root) === entry
-    && entry.calls.get(session)?.get(rootCallId) === position && loaders.get(definition) === root
+    && entry.calls.get(session)?.get(rootCallId) === position && ownsLoader(ctx, definition)
     && persistentAllowed(ctx, agent) && (exec.parent ? entry.admits(exec)
       : toolStep.declares(definition) && toolStep.declares(entry.tool)
         && ctx.tools.get('skill', agent) === definition && ctx.tools.get(name, agent) === entry.tool)

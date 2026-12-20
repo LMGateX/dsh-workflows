@@ -28,6 +28,7 @@ export declare const mounted: WeakMap<object, {
     fiber: Fiber;
 }>;
 export declare function isWorkflowLoader(ctx: Context): boolean;
+export declare function isWorkflowScope(key?: object): boolean;
 export declare function readLoaderState(ctx: Context): Promise<LoaderState>;
 export declare function saveLoaderState(ctx: Context, next: boolean): Promise<LoaderState>;
 export {};

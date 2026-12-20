@@ -126,9 +126,9 @@ export function declaredBindings(text: string): ReadonlySet<string> | undefined 
 // rc.4 fixes PTC bindings before the presentation waterfall. Project only a
 // proven pair rendered from our two actual definitions, never a namesake,
 // prose mention, partial map or unsupported SDK. This cannot authorize calls.
-export function ordinarySkillSdk(text: string, enhanced: string, reader: string): string {
+export function ordinarySkillSdk(text: string, enhanced: string, reader: string, shadowedManager = false): string {
   const live = sdkMaps(text), from = sdkMaps(enhanced), to = sdkMaps(reader)
-  if (!live || !from || !to || live.args.some(m => m.key === 'workflows_skill_use')) return text
+  if (!live || !from || !to || !shadowedManager && live.args.some(m => m.key === 'workflows_skill_use')) return text
   const index = live.args.findIndex(m => m.key === 'skill')
   if (index < 0 || [from, to].some(map => map.args.length !== 1 || map.args[0]?.key !== 'skill')) return text
   function narrow(body: string, member: Member, expected: string, replacement: string) {

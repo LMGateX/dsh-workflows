@@ -8,8 +8,8 @@ import { defineTool, projectToolSchema, ToolArgsError, validateJsonSchemaValue, 
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { declaredBindings, ordinarySkillSdk } from './silent-ptc-sdk.js'
-import { isWorkflowLoader } from './loader-state.js'
-import { loaderBinding, persist, persistentAllowed, registerLoader } from './loader-access.js'
+import { isWorkflowScope } from './loader-state.js'
+import { loaderBinding, persist, persistentAllowed, projectedBinding, projectedManagement, registerLoader } from './loader-access.js'
 import { requiredMethods } from './workflows/use-storage.js'
 import { invokedSkillNames, requiresPersistent, withCatalog } from './loader-catalog.js'
 import { isUserInvocable, type SkillInvocationSource, isSkillName, isModelInvocable, renderSkillContent, SkillError,
@@ -179,11 +179,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       return { card: 'generic', title: `Load skill ${args.name}`, kind: 'read', rawInput: args.name }
     },
   })
-  // In rc.4 the PTC root pins bindings before it renders its SDK. The normal
-  // registry cannot inspect those children. Observe our own exact definition
-  // in that synchronous projection; a same-shaped shadow must be left alone.
-  let viewer: object | undefined
-  const projected = new WeakSet<object>()
+  // Keep an ordinary-only projection attached to its exact PTC step.
   const restricted = new WeakMap<Agent, ToolStep>()
   const enhanced = loaderBinding(defineTool({
     name: 'skill', host: 'independent',
@@ -229,32 +225,26 @@ export function apply(ctx: Context, config: Config = {}): void {
         ? { card: 'generic', title: `Keep skill ${args.name}`, kind: 'edit', rawInput: args.name }
         : { card: 'generic', title: `Load skill ${args.name}`, kind: 'read', rawInput: args.name }
     },
-  }), () => { if (viewer) projected.add(viewer) })
+  }))
   // ToolStep admission compares definition identity. Keep each definition stable
   // across lookups and let a policy transition invalidate the old declaration.
   ctx.effect(() => registerLoader(ctx, enhanced))
   const select = (scope?: object) => persistentAllowed(ctx, scope) ? enhanced : reader
-  ctx.tools.include({ get: (name, scope) => name === 'skill' ? select(scope) : undefined, getAll(scope) {
-    if (scope) {
-      viewer = scope
-      projected.delete(scope)
-      queueMicrotask(() => { if (viewer === scope) viewer = undefined })
-    }
-    return [select(scope)]
-  } })
+  ctx.tools.include({ get: (name, scope) => name === 'skill' ? select(scope) : undefined, getAll: scope => [select(scope)] })
 
   ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
-    const ours = agent && projected.has(agent)
     const prompt = await next()
     if (!agent || toolStep?.agent !== agent || !toolStep.declarations.some(t => t.name === 'run_code')) return prompt
-    if (!ours || !isWorkflowLoader(agent.ctx)) return prompt
+    if (!projectedBinding(toolStep, enhanced) || !isWorkflowScope(agent)) return prompt
     restricted.delete(agent)
     const sdk = prompt.sections.find(s => s.name === 'tools:sdk' && !s.retire)
     const names = sdk && declaredBindings(sdk.text)
-    if (!sdk || !names?.has('skill') || names.has('workflows_skill_use')) return prompt
+    if (!sdk || !names?.has('skill')) return prompt
+    const shadowed = names.has('workflows_skill_use') && projectedManagement(ctx, toolStep) === false
+    if (names.has('workflows_skill_use') && !shadowed) return prompt
     const { renderToolsSdk } = await import('@deepseek-ai/dsh-tool-registry-ptc')
     const render = (tool: ToolDefinition) => renderToolsSdk([{ ...projectToolSchema(tool, false), output: tool.output.schema }])
-    const text = ordinarySkillSdk(sdk.text, render(enhanced), render(reader))
+    const text = ordinarySkillSdk(sdk.text, render(enhanced), render(reader), shadowed)
     if (text === sdk.text) return prompt
     restricted.set(agent, toolStep)
     return { ...prompt, sections: prompt.sections.map(s => s === sdk ? { ...s, text } : s) }

@@ -6,7 +6,7 @@ export type ReplayScope = 'silent' | 'direct' | 'former' | {
 };
 /** Exact, emitted SDK section only. Never use untrusted chat or a name substring. */
 export declare function declaredBindings(text: string): ReadonlySet<string> | undefined;
-export declare function ordinarySkillSdk(text: string, enhanced: string, reader: string): string;
+export declare function ordinarySkillSdk(text: string, enhanced: string, reader: string, shadowedManager?: boolean): string;
 export interface SilentPtcSdkProjection {
     readonly status: 'unchanged' | 'stripped' | 'unsupported';
     readonly text: string;

@@ -9,7 +9,8 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { ControlsError, invalid, record, revision } from '../controls/validation.js'
 import { PROVIDER_NAME } from '../provider.js'
 import { SKILL_USE_SECTION as section, skillUseSnapshot } from '../silent-replay.js'
-import { loaderBinding, loaderRequest, publicError, registerAccess } from '../loader-access.js'
+import { isWorkflowScope } from '../loader-state.js'
+import { loaderBinding, loaderRequest, ownsLoader, publicError, registerAccess } from '../loader-access.js'
 import { ownerToken } from './cache.js'
 import { visibleState } from './identity.js'
 import type { RolePorts } from './role.js'
@@ -102,7 +103,7 @@ function replace(session: Session, turn: number, step: number, text: string, rev
 }
 
 export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() => unknown)[],
-  offered: (agent: Agent, key: string, admission?: AbortSignal) => boolean | undefined, epoch: () => number) {
+  offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean) => boolean | undefined, epoch: () => number) {
   const pressure = mountUsePressure(ctx, disposers)
   const prepared = new WeakMap<Agent, Prepared>()
   const delivered = new WeakMap<Agent, { session: Session; turn: number; step: number; proof: Prepared }>()
@@ -167,8 +168,8 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     const { value } = saved
     if (value.revision && value.workspace !== permit.workspace) throw unavailable()
     const start = epoch()
-    const eligible = () => ctx.tools.get('run_code', agent) ? offered(agent, name, request ? undefined : signal)
-      : ctx.tools.get(name, agent) === tool
+    const eligible = () => ctx.tools.get('run_code', agent) ? offered(agent, name, request ? undefined : signal, loading)
+      : ctx.tools.get(name, agent) === tool && (!loading || !isWorkflowScope(agent) || ownsLoader(ctx, ctx.tools.get('skill', agent)))
     const entitled = eligible()
     if (entitled === undefined || !entitled && request) throw unavailable()
     const allowed = () => !signal.aborted && !ports.lifetime.aborted && session === agent.session && permit.current()
