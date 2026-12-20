@@ -88,6 +88,7 @@ mkdir "$RUN/tmp" "$RUN/old" "$RUN/extract"
 export TMPDIR="$RUN/tmp" TMP="$RUN/tmp" TEMP="$RUN/tmp"
 export DSH_RECOVERY_HOST_ROOT="$DSH_CONTROLS_HOST_ROOT" DSH_NAVIGATION_HOST_ROOT="$DSH_CONTROLS_HOST_ROOT"
 export DSH_RECOVERY_NATIVE_REQUIRED=1 DSH_NAVIGATION_NATIVE_REQUIRED=1 DSH_SKILL_LOADER_REQUIRED=1
+test "$(git rev-parse v0.15.0^{commit})" = 2958c6e4d9dcdfd4c67411caf135bc9b5e941a4a
 git archive v0.15.0 | tar -x -C "$RUN/old"
 pnpm --dir "$RUN/old" install --frozen-lockfile
 export DSH_CONTROLS_PREVIOUS_ROOT="$RUN/old" DSH_WORKFLOWS_PREVIOUS_ROOT="$RUN/old"

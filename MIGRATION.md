@@ -2,7 +2,11 @@
 
 ## 0.15.0 → 0.16.0｜先分清退回加载器和降级包
 
-**升级前**：原版 DSH `0.3.0-rc.4`。核准停写时点，保留旧包、摘要和同一时点的完整 Profile（设置、存储、会话及相关资料），核对能在独立目录读回。存储只允许单宿主写入。检查 `skill` 和 `workflows_skill_use` 的权限与审批均覆盖；不支持只限制其一就认定已限制持续选用。按[安装说明](README.zh-CN.md#安装)更换整包，刷新旧客户端。不要改动宿主或手填预设。
+**安装和升级**：原版 DSH `0.3.0-rc.4`，按[安装说明](README.zh-CN.md#安装)核对目标 Web Profile、当前包名及归档散列。只从旧 Matt Pocock 适配器迁移时才先停用 `@lmgatex/dsh-mattpocock-skills`，避免两套来源重名。`@lmgatex/dsh-workflows` 同包升级不以停用或卸载为前置。检查 `skill` 和 `workflows_skill_use` 的权限与审批均覆盖；不支持只限制其一就认定已限制持续选用。
+
+**默认向前升级**：正常退回只需切回原生加载器，不依赖降级。经授权按目标 Profile 的升级与备份约定处理，不自动停服、复制在用资料或重启。**若必须保留降级可能**，先另获停写及完整备份授权，保留同一停写点的旧包、摘要和完整 Profile（配置、存储、会话及相关资料），并用独立副本验证可读；条件不齐先停该升级。存储只允许单宿主写入。
+
+**已选中的本地归档**：保留版本化文件，不要覆盖原路径。rc.4 Web 可在插件管理器直接安装不同路径的新 `.tgz`，也可按 README 走 `dsh plugin --profile web add`。不要同时执行两条路径。相同路径、普通目录或注册表规格可能被识别为已安装；遇 `already-installed` 应先核对包名、版本和来源，不要擅自移除。按实际回执区分已应用、需重启和失败；失败不要假定旧版仍生效。核对安装版本、启用状态和实际加载器，按需获准重启并刷新旧客户端。不要改动宿主或手填预设。
 
 **首次使用**：默认原生，持久化策略未写入时允许。原工作流、个人提醒和显式用途不因安装自动改选；在原会话查 `list` 和 `operation`，下一步按当前来源、版本、权限和预算复核。策略新增 `skills.persistentUse`，旧稀疏配置仍可读；当前保存完整意图用 `policyVersion:2`（不写入策略快照）。用途仍在原域，旧行只读时不转写；首次实际追加（含结束或失效）保留原历史前缀，写 `schemaVersion:2` 和 `legacyRevision`。损坏或来源未知不视为空库。
 
@@ -10,7 +14,7 @@
 
 **必须降级**：0.15.0 不能解析新策略叶或新版用途行，即使已删覆盖或活动数降到六项以内也不要据此判断可回读。不要直接装旧包、删域或改版本号。先保存升级后工作，另行获准后只在隔离副本用匹配的旧包和升级前完整备份预演；核实设置、工作区、会话、操作号、用途及撤权，不能将备份里的旧引用当成新授权。备份之后的操作会缺失，过期或已结束的用途可能仍在旧副本中；先隔离、逐项核准处置，不能覆盖现用资料或自动恢复权限。没有匹配备份就保留新版、退回原生。
 
-**English.** Keep DSH `0.3.0-rc.4`. Stop writes at an agreed point and verify an isolated restore of the complete old profile, settings, storage and sessions with the matching bundle and digest. Keep one writer. Cover both tools in access and approval rules. Upgrade the whole package and reload old clients. Native remains the default. Persistence is allowed by default; existing uses are rechecked, not grants. Submit complete policy intent with `policyVersion:2`. The first append upgrades that session’s use row in place, preserving its old prefix.
+**English.** On DSH `0.3.0-rc.4`, the normal path is a forward-only upgrade. It needs no automatic service stop, live profile copy or restart. If a downgrade path is required, first obtain separate permission to pause writes and back up the complete old profile, settings, storage and sessions at that point with the matching bundle and digest. Verify an isolated restore before proceeding. Keep one writer. Cover both tools in access and approval rules. For a local tarball, keep the old file and install the new version from a different path, once. Check the actual result, active bundle and preset status. Do not assume a failed update leaves the old package running. Reload clients. Native remains the default. Persistence is allowed by default; existing uses are rechecked, not grants. Submit complete policy intent with `policyVersion:2`. The first append upgrades that session’s use row in place, preserving its old prefix.
 
 To revert the loader, keep 0.16.0, clear and save the option after reviewing its impact, then restart when authorized and verify native per preset. End uses by ID or revoke persistence separately. **Do not install 0.15.0 over new data.** It rejects new policy fields and versioned use rows. Preserve later work; only rehearse an authorized downgrade in isolation with a matched complete pre-upgrade backup. Later changes may be missing and obsolete references may appear active. Recheck permissions and closures before use. Never overwrite live data or restore grants automatically.
 
@@ -81,6 +85,8 @@ The loader ignores the outer `workflow.yaml`. For a custom folder such as `playb
 4. 更新指向仓库样例的路径：短笺绑定 `examples/notes`，通知绑定 `examples/notice`（Skills 在 `skills/` 下）。预览名称、数量、重名处理及资源，保存后新建会话试用。已绑定的会话需要改选时，等相关任务空闲后显式切换。
 
 ## 从原插件迁移
+
+以下为前身适配器向早期 Workflows 迁移的历史说明；0.16.0 的宿主和同包升级请看本页首节。
 
 1. 核对 DSH 版本严格为 `0.3.0-rc.1`，保存原插件版本、配置、持久数据与原发行包。先完成在途任务，不要直接复用正在等待旧工具调用的会话。
 2. 在插件管理器禁用 `@lmgatex/dsh-mattpocock-skills`。无需删除其数据。按[安装说明](README.zh-CN.md)安装 `@lmgatex/dsh-workflows`。

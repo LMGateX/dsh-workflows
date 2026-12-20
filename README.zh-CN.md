@@ -10,7 +10,7 @@
 
 ## 安装
 
-仅支持 [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)。以下示例面向 Linux Web 配置，需 GitHub CLI。先备份目标配置；如已安装原插件，先禁用以避免重名。请下载发行附件，不是 GitHub 自动生成的源码压缩包。
+仅支持 [DSH 0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)。以下示例面向 Linux Web 配置，需 GitHub CLI。按授权备份目标配置。**只有从旧 Matt Pocock 适配器迁移时**才先停用 `@lmgatex/dsh-mattpocock-skills` 以避免重名；同包升级不需要先禁用或卸载 `@lmgatex/dsh-workflows`。如必须保留降级可能，升级前先看[迁移与回退](MIGRATION.md)。请下载发行附件，不是 GitHub 自动生成的源码压缩包。
 
 要让模型调用 Skill 或协作工具，请新建**标准模式**会话。内置**聊天模式**只向模型提供可用的网页工具；出现斜杠菜单候选不代表聊天模式能加载 Skill。
 

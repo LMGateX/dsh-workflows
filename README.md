@@ -14,7 +14,7 @@ For model calls to Skills or collaboration tools, start a **Standard** session. 
 
 ## Install into the intended profile
 
-Back up the target profile first. Disable the original Matt Pocock adapter to avoid duplicate skill names. The following example targets the Web profile and requires GitHub CLI and `sha256sum`:
+Back up settings as authorized. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The example targets Web and requires GitHub CLI and `sha256sum`:
 
 ```sh
 gh release download v0.16.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.16.0.tgz' -p 'SHA256SUMS'
