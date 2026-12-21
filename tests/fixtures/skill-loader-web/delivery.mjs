@@ -153,7 +153,8 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   const final = await inbox()
   verifyOriginals(final.items, remaining)
   assert.deepEqual(final.items.map(i => i.state), remaining.map((_, i) => i ? 'pending' : 'current'))
-  assert.equal(requests.length - boundary, 17) // in-flight + 8 native inputs + four two-step tool calls
+  const expectedRequests = 1 + 8 + 4 * 2 // in-flight + native inputs + four two-step tool calls
+  assert.equal(requests.length - boundary, expectedRequests)
   assert.equal(summaries.length, 0)
   const compaction = ctx.agentPresets.serviceFor(agent, 'compaction')
   assert(await compaction.compactNow(agent, new AbortController().signal))
@@ -161,7 +162,7 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   assert.equal(summaries.length, 1)
   return { states: final.items.map(({ itemId, version, stateRevision, state }) => ({ itemId, version, stateRevision, state })), done,
     measurement: { responseMs, originals: events.length + b.length + later.length, taskActions: 1,
-      extraRequests: requests.length - boundary - 17, summaries: summaries.length, uncachedInput: null } }
+      extraRequests: requests.length - boundary - expectedRequests, summaries: summaries.length, uncachedInput: null } }
 }
 
 export async function exercise(ctx, { phase, install, sessions, level }, load) {

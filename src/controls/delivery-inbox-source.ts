@@ -136,7 +136,12 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
     index.inFlight.clear()
   }
   if (type === 'turn/end') {
-    index.interrupted = record(data) && record(data.reason) && data.reason.kind === 'interrupted' ? index.claims : new Set()
+    // Only an interrupted turn retains its unopened batch. A clear during pre-step can
+    // discard a claim without a cancellation splice; a failed return looks the same.
+    const interrupted = record(data) && record(data.reason) && data.reason.kind === 'interrupted'
+    for (const id of index.interrupted) if (index.inFlight.delete(id)) index.gap = true
+    if (!interrupted) for (const id of index.claims) if (index.inFlight.delete(id)) index.gap = true
+    index.interrupted = interrupted ? index.claims : new Set()
     index.claims = new Set()
   }
   if (type === 'step/start') {

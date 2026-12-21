@@ -428,6 +428,22 @@ test('phase evidence distinguishes in-flight, returned, canceled, entered and re
   assert.deepEqual(await f.list({ cache: undefined }), final)
 })
 
+test('an unopened claim lost on abort or rejection leaves a coverage gap, not pending mail or a proven cancellation', async () => {
+  for (const kind of ['aborted', 'blocked']) {
+    const f = setup()
+    f.catalog()
+    const msg = mail('discarded before step')
+    spliceQueue(f, [msg])
+    spliceQueue(f, [], 1)
+    assert.deepEqual((await f.list()).coverage.phases, { ...none, uncommitted: 1 })
+    f.session.append('turn/end', { reason: { kind } })
+    const page = await f.list()
+    assert.deepEqual([page.coverage.phases, page.coverage.gap, page.total], [none, true, 0])
+    assert.ok(!JSON.stringify(page).includes(msg.id) && !JSON.stringify(page).includes('discarded before step'))
+    assert.deepEqual(await f.list({ cache: undefined }), page)
+  }
+})
+
 test('only an actual requeue after interruption counts as returned; same-id edits are not cancellations', async () => {
   const f = setup()
   f.catalog()

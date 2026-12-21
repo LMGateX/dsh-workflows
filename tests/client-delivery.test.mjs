@@ -359,5 +359,7 @@ test('the inbox distinguishes a returned or cancelled claim from an empty histor
     inbox: async () => ok(page([], { coverage: { ...page([]).coverage, phases } })),
   } })
   assert.match(f.get('panel').textContent, /未提交 2.*已入步 1.*退回 3.*取消 4.*重复 5/)
+  assert.match(f.get('panel').textContent, /本次启用区间.*接回的旧件可能早于起点/)
+  assert.match(f.get('panel').textContent, /未提交为当前值，其他阶段跨启用区间累计/)
   assert.equal(f.all('select').length, 0)
 })
