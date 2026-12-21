@@ -8,6 +8,7 @@ import { createDomainVersionedStorage, type VersionedTable, versionedStorageProo
 import { configureDelivery, deliveryKey, mutateDelivery, parseDeliveryDocument, readDelivery, readDeliveryGrant, recordDelivery,
   type DeliveryDocument, type DeliveryIdentity } from './delivery-store.js'
 import type { DeliveryRuntimeCut } from './delivery-runtime.js'
+import { project as inboxIndex } from './delivery-inbox-source.js'
 import { assertReportScope, changeResponsibility, observeResponsibilityRuns, readResponsibilities, responsibilityFacts } from './delivery-responsibility.js'
 import { carryInbox, currentInbox, listInbox, refreshInbox, updateInbox, type InboxItem, type InboxUpdate } from './delivery-inbox.js'
 import { openDeliverySource, type DeliveryLease } from './delivery-source.js'
@@ -17,10 +18,26 @@ export type DeliveryAction = 'deliverySettings' | 'configureDelivery' | 'respons
 export interface DeliveryProposal {
   current: readonly InboxItem[]
   missing: boolean
+  pending: number | null
   reminder?: ReminderPlan
   valid(): boolean
   witnessed(): Promise<void>
 }
+type OriginalTime = { itemId: string; version: string; receivedAt?: number }
+/** First explicit disposition is observable. Reading, delivery and business activity are not dispositions. */
+export function firstDisposition(rows: readonly OriginalTime[], results: InboxUpdate['results'], now: number) {
+  const indexed = new Map(rows.map(row => [row.itemId, row]))
+  let applied = 0, known = 0, totalMs = 0, maxMs: number | null = null
+  for (const item of results) {
+    if (item.status !== 'applied' || item.stateRevision !== 1) continue
+    applied++
+    const source = indexed.get(item.itemId), at = source?.receivedAt
+    if (source?.version !== item.version || at === undefined || !Number.isSafeInteger(at) || at < 0 || at > now) continue
+    known++; totalMs += now - at; maxMs = Math.max(maxMs ?? 0, now - at)
+  }
+  return { applied, known, unknown: applied - known, totalMs, maxMs }
+}
+
 type Table = VersionedTable<DeliveryDocument>
 type Grants = DeliveryDocument['grant']['grants']
 function deny(): never {
@@ -160,6 +177,16 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
         return { inbox, receipt }
       }, () => { b.guard(); if (!lease.valid()) changed() })
       const receipt = { ...saved.receipt as InboxUpdate, appliedRevision: saved.appliedRevision, replayed: saved.replayed }
+      if (!saved.replayed) {
+        const committedAt = Date.now()
+        try {
+          const { rows } = await inboxIndex(source)
+          if (lease.valid()) {
+            const sample = firstDisposition(rows, receipt.results, committedAt)
+            ctx.logger('workflows-controls').info('delivery first disposition: %s', JSON.stringify(sample))
+          }
+        } catch { /* A missing diagnostic cannot invalidate a committed receipt. */ }
+      }
       if (raw.refresh !== true) return receipt
       // A refresh sees arrivals during disposition. A failed read must never resend the write.
       try {
@@ -224,10 +251,12 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
         } catch { b.guard(); current = []; missing = true }
       }
       let reminder: ReminderPlan | undefined
-      if (hints && grant.level === 'L1' && grant.grants.lead.some(p => p === 'facts')) {
+      let pending: number | null = null
+      if (hints && grant.grants.lead.some(p => p === 'facts')) {
         const { context } = await cut.facts()
         const facts = responsibilityFacts(b.doc.responsibility, context)
-        reminder = planReminder(b.doc.reminders, { facts, turn: String(turn), recipient: cut.leadRef, role: 'lead', level: 'L1', eligible: true })
+        pending = facts.counts.pending
+        reminder = planReminder(b.doc.reminders, { facts, turn: String(turn), recipient: cut.leadRef, role: 'lead', level: grant.level, eligible: true })
       }
       await cut.verify()
       if (!valid()) return
@@ -245,7 +274,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
           }, next.guard)
         })
       }
-      return { current, missing, valid, witnessed, ...(reminder && { reminder }) }
+      return { current, missing, pending, valid, witnessed, ...(reminder && { reminder }) }
     })
   }
 

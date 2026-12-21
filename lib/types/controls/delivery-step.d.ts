@@ -29,6 +29,19 @@ export declare function deliveryMetrics(proof: ReturnType<Roles['delivery']>): {
     unwitnessed: number | null;
     omitted: number | null;
 };
+/** Compare the immutable rc.4 message objects, not their contents or provider cache
+ * keys. Tokens are local ordinals: no prompt, native id or body is retained. */
+export declare function requestMeter(): (messages: readonly RequestMessage[], restored: readonly UserMessage[], retry: boolean) => {
+    firstChanged: number | null;
+    oldLength: number | null;
+    attempts: number;
+    retries: number;
+    recovered: number;
+    recoveredBytes: number;
+    uncachedInput: null;
+    usageUnknown: number;
+    extraRequests: null;
+};
 /** No message is queued by this component. The plan is applied only after a real
  * step/start or the native loop’s explicit decision to retry that exact step. */
 export declare function deliverySteps(roles: Roles, offer: (position: Position, hints: boolean) => Promise<DeliveryProposal | undefined>, optional: (message: UserMessage) => boolean, warn: () => void, roleEvents: boolean, report: (value: unknown) => void): {

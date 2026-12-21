@@ -180,6 +180,24 @@ test('a current-item recovery notice wins over an optional method and an L1 hint
   assert.deepEqual(plan.omitted, ['ordinary'])
 })
 
+test('partial current recovery reserves its notice even when the first original alone would fit', () => {
+  const plan = (currentTokens, missing = false) => projectUses({ workspace: '', revision: 0, changes: [] }, new Map(), 0,
+    { ...pressure, currentTokens, missing, gapTokens: 30 })
+  // 160 available. The first item fits alone but would hide the missing second item.
+  for (const partial of [plan([150, 200]), plan([150], true)]) {
+    assert.equal(partial.gap, true)
+    assert.deepEqual(partial.current, [])
+    assert.equal(partial.actual.totalTokens, 8270)
+  }
+  const exact = plan([130, 200])
+  assert.equal(exact.gap, true)
+  assert.deepEqual(exact.current, [0])
+  assert.equal(exact.actual.totalTokens, 8400)
+  const complete = plan([150, 10])
+  assert.deepEqual(complete.current, [0, 1])
+  assert.equal(complete.gap, false)
+})
+
 test('a very long use list cannot prevent a short, precise capacity notice and fitting body', () => {
   const active = row('small', 'large')
   const methods = new Map([['small', method('small')], ['large', method('X'.repeat(500))]])

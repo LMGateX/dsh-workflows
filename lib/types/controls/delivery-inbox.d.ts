@@ -1,4 +1,4 @@
-import { type Original, type InboxSource } from './delivery-inbox-source.js';
+import { type Original, type InboxSource, type InboxPhases } from './delivery-inbox-source.js';
 export { InboxCache, type InboxSource, carryInbox } from './delivery-inbox-source.js';
 interface Key {
     itemId: string;
@@ -46,6 +46,7 @@ export interface InboxList {
         newer: boolean;
         from: number;
         through: number;
+        phases: InboxPhases;
     };
 }
 export interface InboxUpdate {

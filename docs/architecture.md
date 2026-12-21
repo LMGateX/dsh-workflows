@@ -2,6 +2,8 @@
 
 ## 普通模式的交付与接续
 
+**如何读代价。** Host 的 `delivery request change` 仅在受管尝试的变化、补供或重试时发脱敏数字。`firstChanged` 是同一在内存会话相邻采样工作请求中首个不同的不可变消息对象位置（从 0 开始），不是模型缓存命中率；`oldLength` 为空表示无比较基线。`recoveryMs` 包含本步补供准备到写入，`recoveredBytes` 为已见证补供消息的 JSON 字节。`unexplained` 是当前全表待核项数，未读全表时为未知。`delivery first disposition` 只计首次真正改变该版状态的已提交动作；收到到处置用宿主原件时刻和提交回执时刻，时钟未知或倒退单列。它不是业务首动：仅在配对验收中从独立任务动作和读回核业务响应。额外请求需要对照，无对照不报零。未开启外部用量采集，未缓存输入等没有 usage 时为未知，不从字节、对象复用或估价换算费用。
+
 [操作说明](../CONTROLS.md#session-delivery) · [接口设计](delivery-architecture.md) · [验收记录](release-validation.md)。Host 的四个 Remote 入口和两个模型工具复用 `delivery-service`，运行时按主会话创建身份、工作区、实例、普通模式和实际父链核权。`delivery-store` 在独立单表域按实例 CAS，保存授权区间、责任/例外、最小运行观察、处置和提示去重，不复制原信。只在真实 CAS 登记提交。操作号绑定实际调用者；16 MiB 行限拒绝扩大但保留关闭授权的路径。
 
 `delivery-source` 按接收者原版日志取固定上界，`delivery-inbox-source` 只保留可重建索引。旧件以本会话原生消息 ID 核验后保存不透明版本对；显式确认前核持久性。`delivery-step` 在原生工作请求内核准恢复完整的选中项和可选 L1，不创建消息队列动作。`llm/stream` 只见证已标记的 AgentLoop 请求，不推断模型理解。原生重试明确返回 retry 后才重算。无接管 I2、无主动纠偏 L2。

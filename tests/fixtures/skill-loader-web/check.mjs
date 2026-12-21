@@ -5,6 +5,7 @@ import { installArchive, verifyInstalledArchive, operatorGateway, ready, saveNex
 import { body, calls, configure, driver, persist, program, section, skill, sources, text, use } from './consumption-agent.mjs'
 import { capabilities, sdk } from './consumption-policy.mjs'
 import { authoring } from './authoring.mjs'
+import { leadSession, offline } from './delivery-agent.mjs'
 
 const pair = ['editor', 'local-note']
 const check = required => use({ action: 'check', required })
@@ -315,8 +316,8 @@ export async function exercise(ctx, { install, phase, ids }, load) {
     await saveNext(ctx, true)
     return 'installed'
   }
+  if (phase === 'engineering' || phase === 'resume-engineering') return engineering(ctx, await offline(ctx, load), ids)
   const run = await driver(ctx, load)
-  if (phase === 'engineering' || phase === 'resume-engineering') return engineering(ctx, run, ids)
   if (phase === 'tail') await run('ptc', undefined, tail)
   else if (phase === 'contract') await contract(ctx, run)
   else if (phase === 'pressure') await pressure(ctx, run)
@@ -327,11 +328,14 @@ export async function exercise(ctx, { install, phase, ids }, load) {
   return phase
 }
 
-async function engineering(ctx, run, ids) {
-  const cwd = join(process.cwd(), 'engineering')
-  const path = join(cwd, 'release')
+async function engineering(ctx, peer, ids) {
+  const rpc = operatorGateway(ctx)
+  const path = join(process.cwd(), 'engineering', 'release')
   if (!ids) {
-    const { id: workspaceId } = await ctx.workspaceRegistry.create(cwd, 'Engineering')
+    const { id: workspaceId } = await ctx.workspaceRegistry.resolveByPath(join(process.cwd(), 'project'))
+    const policy = await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: true,
+      defaults: { workspace: { enabled: true } }, workspaceOverrides: {} } })
+    assert.equal(policy.revision, 1)
     const workflows = request => operatorGateway(ctx)('workflows', { request: { workspaceId, ...request } })
     const { library, revision } = await workflows({ action: 'read' })
     const binding = { primary: 'local', local: { id: 'release', name: 'Engineering', path, hideCompanions: true }, extras: [], winners: {} }
@@ -342,39 +346,67 @@ async function engineering(ctx, run, ids) {
   for (const [preset, primary, next] of [['standard', 'lead-delivery', 'lead-reconcile'], ['ptc', 'owner-delivery', 'owner-next']]) {
     const required = [primary, next, 'tdd', 'verification']
     const expected = new Map()
-    for (const skill of required) {
+    for (const skill of [...required, 'verification-suites']) {
       const source = await readFile(join(path, 'skills', skill, 'SKILL.md'), 'utf8')
       expected.set(skill, source.slice(source.indexOf('\n---\n') + 5))
     }
     const prior = ids?.[sessions.length]
     const result = {}
-    result.id = await run(preset, prior?.id, async (turn, agent) => {
-      const call = calls(turn, agent)
+    result.id = await leadSession(ctx, peer, preset, prior?.id, async ({ agent, turn, child, call, requests }) => {
+      const api = (method, request = {}) => rpc(method, { input: { sessionId: agent.id, request } })
       if (!prior) {
-        for (const skill of required) {
-          const selection = await call(persist(skill, skill === primary ? required : undefined))
-          assert.equal(JSON.parse(selection.output).status, 'selected')
+        await turn()
+        const { leadRef } = await api('deliverySettings')
+        await api('configureDelivery', { operationId: 'engineering-start', expectedGrantRevision: 0, enabled: true,
+          leadRef, level: 'L0', grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'], member: [], operator: ['facts', 'inboxBody'] } })
+        const [entry] = await child('proof', `Original for ${preset}\nFinal line.`, false)
+        const page = await api('inbox', { action: 'list' })
+        const original = page.items.find(item => item.messageId === entry.data.id)
+        assert.deepEqual(original.blocks, entry.data.content)
+        const { itemId, version, stateRevision: expectedStateRevision } = original
+        const choice = await call('workflows_inbox', { action: 'update', operationId: 'select-proof',
+          changes: [{ itemId, version, expectedStateRevision, to: 'current' }] })
+        assert.equal(choice.results[0].status, 'applied')
+        result.original = { itemId, version, blocks: entry.data.content, id: entry.data.id }
+        for (const skill of expected.keys()) {
+          const selection = persist(skill, skill === primary ? required : undefined)
+          const [, after] = await turn(preset === 'ptc' ? program(report(selection)) : selection)
+          const response = after.messages.findLast(m => m.role === 'tool')
+          assert.equal(response.isError, false)
+          assert.equal(JSON.parse(text(response)).status, 'selected')
         }
       }
-      const verify = async () => {
-        const step = await call(check(required))
-        const blocks = sources(step.before, 'workflows-skill-use').filter(m => m.source.form === 'method')
-        assert.equal(blocks.length, expected.size)
+      const original = prior?.original ?? result.original
+      const verify = async restored => {
+        const outcome = await call('workflows_skill_use', { action: 'check', required })
+        const request = requests.at(-2)
+        const blocks = sources(request, 'workflows-skill-use').filter(m => m.source.form === 'method')
+        assert.equal(blocks.length, 5, 'role pair, required specialties and one unrelated active method')
+        const supplied = sources(request, 'workflows-delivery').filter(m => m.source.form === 'current')
+        assert.equal(supplied.length, restored ? 1 : 0)
+        if (restored) {
+          assert.equal(supplied[0].source.itemId, original.itemId)
+          assert.equal(supplied[0].source.version, original.version)
+          assert.deepEqual(supplied[0].content.slice(1), original.blocks)
+          assert.ok(!request.messages.some(m => m.id === original.id))
+        } else assert.deepEqual(request.messages.find(m => m.id === original.id).content, original.blocks)
         for (const [name, content] of expected) {
           assert.equal(blocks.filter(m => text(m).endsWith(content)).length, 1, name)
         }
-        assert.deepEqual(JSON.parse(step.output), complete)
+        assert.deepEqual(outcome, complete)
       }
-      await verify()
-      result.uses = JSON.parse((await call(list)).output).uses.map(u => [u.skill, u.useId, u.version])
+      await verify(!!prior)
+      const state = await call('workflows_skill_use', { action: 'list' })
+      assert.equal(state.uses.length, expected.size)
+      result.uses = state.uses.map(u => [u.skill, u.useId, u.version])
       if (prior) assert.deepEqual(result.uses, prior.uses)
       else {
         const engine = ctx.agentPresets.serviceFor(agent, 'compaction')
         assert.ok(await engine.compactNow(agent, new AbortController().signal))
         assert.ok(agent.session.ownEvents().some(e => e.type === 'compaction/summary'))
-        await verify()
+        await verify(true)
       }
-    }, { cwd })
+    })
     sessions.push(result)
   }
   return ids ? 'resumed' : sessions

@@ -25,8 +25,10 @@ test('installed Web checks the bodies supplied to the current step', archiveOpti
 
 // Only an explicitly supplied and verified release, never a user workspace or current binding.
 const engineering = process.env.DSH_WORKFLOWS_ENGINEERING_ROOT
-if (engineering) test('both engineering role pairs and specialties survive cold Web reassembly', async t => {
-  assert(isAbsolute(engineering))
+test('both engineering role pairs and specialties survive cold Web reassembly', {
+  skip: !engineering && process.env.DSH_SKILL_LOADER_REQUIRED !== '1' && 'requires the pinned engineering workflow release',
+}, async t => {
+  assert(engineering && isAbsolute(engineering), 'set DSH_WORKFLOWS_ENGINEERING_ROOT to the verified v0.11.0 release directory')
   const manifest = await readFile(join(engineering, 'SHA256SUMS'))
   const digest = bytes => createHash('sha256').update(bytes).digest('hex')
   assert.equal(digest(manifest), '6bf0e52f394fa1b4f2c7f322225e82fa29cf8904648772bfb94208e115ad29e6')

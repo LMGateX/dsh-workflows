@@ -92,3 +92,31 @@ test('request diagnostics expose prices and coverage but never author text or id
   assert.doesNotMatch(JSON.stringify(sample), /private/)
   assert.equal(deliveryMetrics(undefined).price, null)
 })
+
+test('aggregate only first committed inbox actions; count unavailable clocks and separate untouched mail', async () => {
+  const { firstDisposition } = await import('../src/controls/delivery-service.ts')
+  const rows = [100, 200, null, 301, 150, 20].map((receivedAt, i) => ({ receivedAt, itemId: 'secret-' + i, version: 'private' }))
+  const results = rows.slice(0, 5).map((row, i) => ({ ...row, stateRevision: i === 4 ? 2 : 1, status: i === 1 ? 'conflict' : 'applied' }))
+  assert.deepEqual(firstDisposition(rows, results, 300), { applied: 3, known: 1, unknown: 2, totalMs: 200, maxMs: 200 })
+  assert.deepEqual(firstDisposition(rows, [], 300), { applied: 0, known: 0, unknown: 0, totalMs: 0, maxMs: null })
+})
+
+test('work request measurements distinguish changed prefixes, retries, restored bytes and unreported usage', async () => {
+  const { requestMeter } = await import('../src/controls/delivery-step.ts')
+  const meter = requestMeter()
+  const peer = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'private' }] }
+  const recovered = { role: 'user', id: 'recover', source: { kind: 'workflows-delivery', form: 'current' }, content: [{ type: 'text', text: 'secret' }] }
+  const first = meter([peer], [], false)
+  assert.equal(first.firstChanged, null)
+  const next = meter([peer, recovered], [recovered], false)
+  assert.equal(next.firstChanged, 1)
+  assert.equal(next.recoveredBytes, Buffer.byteLength(JSON.stringify(recovered)))
+  const retry = meter([recovered], [], true)
+  assert.equal(retry.firstChanged, 0)
+  assert.equal(retry.recoveredBytes, 0)
+  assert.equal(retry.attempts, 3)
+  assert.equal(retry.retries, 1)
+  assert.equal(retry.uncachedInput, null)
+  assert.equal(retry.usageUnknown, 3)
+  assert.doesNotMatch(JSON.stringify([first, next, retry]), /private|secret/)
+})

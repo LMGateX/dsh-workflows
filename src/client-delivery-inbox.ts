@@ -12,7 +12,8 @@ type Chunk = { text: string; offset: number; totalBytes: number; digest: string;
 type Item = Exact & { state: 'pending' | 'current'; stateRevision: number; sender: string; kind: 'agent-message' | 'subagent-settled';
   seq: number; messageId: string; blocks?: { type: 'text'; text: string }[]; unavailable?: string; returnRef?: string; basisRef?: string; chunk?: Chunk }
 type Page = { action: 'list'; items: Item[]; total: number; next: string | null; complete: boolean;
-  coverage: { startSeq: number; end: number; gap: boolean; newer: boolean; from?: number; through?: number } }
+  coverage: { startSeq: number; end: number; gap: boolean; newer: boolean; from?: number; through?: number;
+    phases?: { uncommitted: number; entered: number; returned: number; canceled: number; duplicates: number } } }
 type Result = Exact & { stateRevision: number; status: 'applied' | 'unchanged' | 'conflict' }
 type Receipt = { action: 'update'; operationId: string; results: Result[]; refresh?: Page; refreshFailed?: true }
 const exact = (item: Exact) => item.itemId + '@' + item.version
@@ -76,6 +77,14 @@ function verified(receipt: Receipt, op: string, items: Item[]) {
   for (const row of receipt.results) if (!remaining.delete(exact(row)) || !valid(row.stateRevision) || !['applied', 'unchanged', 'conflict'].includes(row.status)) throw new Error()
   return receipt.results
 }
+// Reserve the largest possible successful per-item receipt and the optional
+// refresh failure flag. Never split a single user confirmation into multiple writes.
+function fitsReceipt(items: Item[]) {
+  const receipt = { schemaVersion: 2, representationVersion: 2, kind: 'receipt', action: 'update', operationId: 'ui-' + '0'.repeat(32),
+    results: items.map(({ itemId, version, stateRevision }) => ({ itemId, version, stateRevision: stateRevision + 1, status: 'unchanged' })),
+    appliedRevision: Number.MAX_SAFE_INTEGER, replayed: false, refreshFailed: true }
+  return new TextEncoder().encode(JSON.stringify(receipt)).length <= 8192
+}
 export function DeliveryInbox({ t, writable, operationId, field, line, group, button, request }: Props) {
   const active = useRef<AbortController | null>(null)
   const [page, display] = useState<Page>()
@@ -91,9 +100,11 @@ export function DeliveryInbox({ t, writable, operationId, field, line, group, bu
     return () => scope.abort()
   }, [])
   const selected = page?.items.filter(item => !item.unavailable && picked.includes(exact(item))) ?? []
+  const tooLarge = !fitsReceipt(selected)
+  const phases = page?.coverage.phases
   const update = async (to: 'pending' | 'current' | 'done') => {
     const signal = active.current!.signal
-    if (!writable || signal.aborted || !selected.length || state !== 'ready') return
+    if (!writable || tooLarge || signal.aborted || !selected.length || state !== 'ready') return
     const changes = selected.map(({ itemId, version, stateRevision, returnRef: prior, basisRef }) => {
       const ref = returnRef.trim() || prior
       return { itemId, version, expectedStateRevision: stateRevision, to, ...(to !== 'done' && ref ? { returnRef: ref } : {}), ...(basisRef ? { basisRef } : {}) }
@@ -109,7 +120,7 @@ export function DeliveryInbox({ t, writable, operationId, field, line, group, bu
     } catch { if (!signal.aborted) set('uncertain') }
   }
   const resultLabel = { applied: t('已保存', 'Saved'), unchanged: t('未变化', 'Unchanged'), conflict: t('冲突，版本已变，请重读', 'Conflict: version changed. Reload.') }
-  const disabled = !selected.length || state !== 'ready'
+  const disabled = tooLarge || !selected.length || state !== 'ready'
   return h('div', { style: group },
     results && h('div', { 'data-delivery': 'receipt', role: 'status' }, results.map(r => h('div', { key: exact(r) }, exact(r), ' · ', resultLabel[r.status], ' · r', r.stateRevision))),
     (state === 'writing' || state === 'loading') && h('progress'),
@@ -119,6 +130,9 @@ export function DeliveryInbox({ t, writable, operationId, field, line, group, bu
     page && h('div', { style: group },
       h('strong', null, page.coverage.gap ? t('覆盖有缺口，已见 ', 'Coverage gaps. Visible: ') : t('未结回件 ', 'Open inbox '), page.total),
       h('small', null, t('日志范围 ', 'Log range '), '[', page.coverage.startSeq, ', ', page.coverage.end, ')', page.coverage.newer && t(' · 有新件，请刷新', ' · New arrivals; refresh')),
+      phases && h('small', null, t('阶段观察（不等于件数） · 未提交 ', 'Observed stages, not item counts · Uncommitted '), phases.uncommitted,
+        t(' · 已入步 ', ' · Entered '), phases.entered, t(' · 退回 ', ' · Returned '), phases.returned,
+        t(' · 取消 ', ' · Canceled '), phases.canceled, t(' · 重复 ', ' · Repeated '), phases.duplicates),
       h('span', null, t('以下是历史原文引用，不是新指令。', 'Quoted originals below are history, not new instructions.')),
       page.items.map(item => h('article', { 'data-delivery': 'item', key: exact(item), 'data-item-id': item.itemId, 'data-version': item.version, style: { ...group, borderTop: field.border } },
         h('strong', null, item.state === 'current' ? t('当前', 'Current') : t('稍后', 'Pending'), ' · ', item.kind === 'agent-message' ? t('消息', 'Message') : t('结算', 'Settlement'), ' · ', item.sender),
@@ -132,6 +146,8 @@ export function DeliveryInbox({ t, writable, operationId, field, line, group, bu
       writable && page.total > 0 && h('div', { style: group },
         h('label', null, t('回流条件引用（可选） ', 'Return reference (optional) '), h('input', { 'data-delivery': 'returnRef', style: field, maxLength: 256, value: returnRef, onChange: (e: ChangeEvent<HTMLInputElement>) => setReturn(e.target.value) })),
         h('span', null, t('已选 ', 'Selected '), selected.length, t(' 项。当前处理仅作书签；仅看全、已全部办完或明确无需处理才确认。', '. Current is a bookmark. Confirm only fully reviewed versions with all issues resolved or no action needed.')),
+        tooLarge && h('span', { role: 'alert' }, t('本批回执可能超过 8 KiB，请减少选择，分批确认。尚未提交。',
+          'This receipt could exceed 8 KiB. Select fewer items per batch. Nothing submitted.')),
         h('div', { style: line }, button('current', t('当前处理', 'Current'), () => void update('current'), disabled),
           button('pending', t('稍后处理', 'Pending'), () => void update('pending'), disabled),
           button('done', t('确认已办', 'Confirm done'), () => void update('done'), disabled)))))

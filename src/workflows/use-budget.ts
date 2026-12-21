@@ -145,14 +145,19 @@ export function projectUses(row: UseDocument, methods: ReadonlyMap<string, UseMe
       if (group.every(member => all.has(member))) include(group)
     }
     for (const member of all) if (obligated.has(member)) include([member])
-    for (const i of incoming) {
-      if (!count(currentTokens[i])) continue
-      const candidate = proposal(chosen, [...choice.current, i], shed, false)
-      if (candidate.budget.fits) choice = candidate
-    }
-    if ((knownGap || choice.current.length < incoming.length) && count(pressure.gapTokens)) {
-      const notice = proposal(chosen, choice.current, shed, false, true)
-      if (notice.budget.fits) choice = notice
+    // First try every original without the lower-priority methods. If that
+    // fails, reserve the recovery notice before accepting a partial batch.
+    const complete = proposal(chosen, incoming, shed, false, knownGap)
+    if (complete.budget.fits) choice = complete
+    else if (count(pressure.gapTokens)) {
+      const notice = proposal(chosen, [], shed, false, true)
+      if (notice.budget.fits) {
+        choice = notice
+        for (const i of incoming) {
+          const candidate = proposal(chosen, [...choice.current, i], shed, false, true)
+          if (candidate.budget.fits) choice = candidate
+        }
+      }
     }
     for (const member of all) if (!obligated.has(member)) include([member])
   }

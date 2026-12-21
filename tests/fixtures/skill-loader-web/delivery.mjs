@@ -55,6 +55,7 @@ function verifyOriginals(items, events) {
     const item = items[index]
     assert.equal(item.messageId, event.data.id)
     assert.equal(item.seq, event.seq)
+    assert.equal(item.receivedAt, event.time)
     assert.equal(item.kind, event.data.source.kind)
     assert.equal(item.sender, event.data.source.senderSessionId)
     assert.deepEqual(item.blocks, event.data.content)
@@ -133,6 +134,10 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
       delegationVersion: '1', delegationRef: 'proposal-7', scopeRef: 'whole-chapter' } }
   const linked = await call('workflows_responsibility', link)
   assert.equal(linked.revision, 1)
+  // Scripted consumer: the verified owner link, not an earlier bookmark,
+  // is the task action responding to alpha. Do not infer actions for other mail.
+  const responseMs = Date.now() - firstA.receivedAt
+  assert(Number.isSafeInteger(responseMs) && responseMs >= 0)
   const observed = await api('responsibility', { action: 'get', handle: seventh.handle })
   assert.equal(observed.rows[0].links[0].memberRef, author.memberRef)
   const later = await child('delta', 'A2 / new evidence', true)
@@ -154,7 +159,9 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   assert(await compaction.compactNow(agent, new AbortController().signal))
   assert(agent.session.ownEvents().some(e => e.type === 'compaction/summary'))
   assert.equal(summaries.length, 1)
-  return { states: final.items.map(({ itemId, version, stateRevision, state }) => ({ itemId, version, stateRevision, state })), done }
+  return { states: final.items.map(({ itemId, version, stateRevision, state }) => ({ itemId, version, stateRevision, state })), done,
+    measurement: { responseMs, originals: events.length + b.length + later.length, taskActions: 1,
+      extraRequests: requests.length - boundary - 17, summaries: summaries.length, uncachedInput: null } }
 }
 
 export async function exercise(ctx, { phase, install, sessions, level }, load) {
@@ -173,6 +180,7 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
       const hints = steps.flatMap(delivery).filter(m => m.source.form === 'reminder')
       const page = await call('workflows_inbox', list)
       verifyOriginals(page.items, entries)
+      assert.deepEqual(page.coverage.phases, { uncommitted: 0, entered: 22, returned: 0, canceled: 0, duplicates: 0 })
       assert(page.complete && page.next === null)
       result = { originals: entries.length, attempts: steps.length, summaries: summaries.length, hints: hints.length }
     })

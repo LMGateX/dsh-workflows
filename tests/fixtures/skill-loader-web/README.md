@@ -52,7 +52,9 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 ```sh
 export TMP="$TMPDIR" TEMP="$TMPDIR" DSH_SKILL_LOADER_REQUIRED=1
-node --test --test-concurrency=2 tests/skill-loader-{upgrade,check,policy,consumption,switch}.test.mjs
+# Independent input: absolute release directory containing SHA256SUMS, never an active profile.
+export DSH_WORKFLOWS_ENGINEERING_ROOT="${ENGINEERING_RELEASES:?}/v0.11.0"
+node --test --test-concurrency=2 tests/skill-loader-{upgrade,check,policy,consumption,switch}.test.mjs tests/delivery-web.test.mjs
 ```
 
 浏览器运行时单独安装，不进入插件依赖或归档。可复用下列固定版本；没有时在私有盘准备 `PW`（空目录的绝对路径，非共享 Profile）：

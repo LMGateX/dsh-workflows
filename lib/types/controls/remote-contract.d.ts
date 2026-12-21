@@ -289,6 +289,7 @@ export interface LoaderImpact {
     incomplete: boolean;
     uses: ActiveUseCount[];
 }
+export declare const DELIVERY_RIGHTS: readonly ["facts", "link", "report", "inboxBody", "inboxUpdate"];
 /** Session and payload only. Domain actions are validated after authenticating the real operator. */
 export interface DeliveryInput {
     readonly sessionId: string;

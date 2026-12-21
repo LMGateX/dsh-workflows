@@ -10,6 +10,8 @@ export interface InboxSource {
   inheritedEventCount: number
   startSeq: number
   members: ReadonlySet<string>
+  memberCreations?: ReadonlyMap<string, number>
+  memberModes?: ReadonlyMap<string, 'continuable' | 'external'>
   readEvents(from: number, end: number): readonly unknown[] | Promise<readonly unknown[]>
   intervals?: readonly { from: number; end: number }[]
   carryRefs?: readonly string[]
@@ -25,6 +27,7 @@ export interface Original {
   seq: number
   kind: 'agent-message' | 'subagent-settled'
   messageId: string
+  receivedAt?: number
   unavailable?: string
 }
 
@@ -48,13 +51,23 @@ function senderOf(message: unknown) {
     return { sender, kind, messageId: message.id } as const
 }
 
-function original(identity: string, seq: number, message: Record<string, unknown>) {
+function original(source: InboxSource, seq: number, message: Record<string, unknown>) {
   const who = senderOf(message)
   if (!who) return
-  const itemId = digest([identity, who.messageId])
-  const fingerprint = digest([message.source, message.content ?? null])
+  const itemId = digest([source.identity, who.messageId])
+  const fingerprint = digest([source.memberCreations?.get(who.sender), source.memberModes?.get(who.sender),
+    message.source, message.content ?? null])
   const version = digest([itemId, seq, fingerprint])
   return { ...who, itemId, version, seq }
+}
+
+/** In-flight distinct IDs at the cut; the other counters count observed transitions, not letters. */
+export interface InboxPhases {
+  uncommitted: number
+  entered: number
+  returned: number
+  canceled: number
+  duplicates: number
 }
 
 interface Index {
@@ -64,6 +77,9 @@ interface Index {
   rows: Map<string, Original>
   queues: Record<'next-step' | 'next-turn', (string | null)[]>
   claims: Set<string>
+  interrupted: Set<string>
+  inFlight: Set<string>
+  transitions: Omit<InboxPhases, 'uncommitted'>
   missing: Set<string>
   carry: Map<string, string>
   excluded: Set<string>
@@ -86,28 +102,62 @@ function eligible(index: Index, source: InboxSource, message: unknown) {
 }
 
 // Replay splice coordinates, not the proposal payload. Keep positions even for unrelated inputs.
-function splice(index: Index, source: InboxSource, data: Record<string, unknown>) {
+function splice(index: Index, source: InboxSource, data: Record<string, unknown>, open: boolean) {
   const { target, inserted, start, removedCount = 0 } = data
   if ((target !== 'next-step' && target !== 'next-turn') || !Array.isArray(inserted) || !natural(start)
     || !natural(removedCount) || start + removedCount > index.queues[target].length) { index.gap = true; return }
   const keys = inserted.map(m => eligible(index, source, m)?.messageId ?? null)
   const removed = index.queues[target].splice(start, removedCount, ...keys)
+  const queued = new Set(keys)
   for (const id of removed) if (id !== null) {
-    if (data.outcome === 'canceled') index.claims.delete(id)
-    else index.claims.add(id)
+    if (data.outcome === 'canceled') {
+      if (queued.has(id)) continue // native edit, not a canceled identity
+      index.claims.delete(id)
+      index.interrupted.delete(id)
+      if (open) { index.transitions.canceled++; index.inFlight.delete(id) }
+    } else {
+      index.claims.add(id)
+      if (open) index.inFlight.add(id)
+    }
+  }
+  for (const id of queued) if (id !== null) {
+    const restored = index.interrupted.delete(id)
+    if ((index.claims.delete(id) || restored) && open) index.transitions.returned++
+    if (open) index.inFlight.add(id)
   }
 }
 
 function fold(index: Index, source: InboxSource, event: Record<string, unknown>, seq: number) {
   const { data, type } = event
-  if (type === 'turn/end') index.claims.clear()
+  // A blind interval ends our in-flight observation. Keep native queue positions for
+  // later verified transitions, but never report a closed interval's outcome or stale balance.
+  if (index.inFlight.size && !covered(source, seq)) {
+    index.gap = true
+    index.inFlight.clear()
+  }
+  if (type === 'turn/end') {
+    index.interrupted = record(data) && record(data.reason) && data.reason.kind === 'interrupted' ? index.claims : new Set()
+    index.claims = new Set()
+  }
   if (type === 'step/start') {
-    if (covered(source, seq)) for (const id of index.claims) index.missing.add(id)
+    if (covered(source, seq)) for (const id of index.claims) {
+      index.transitions.entered++
+      index.inFlight.add(id)
+      index.missing.add(id)
+    }
     index.claims.clear()
   }
-  if (type === 'agent/inbox/spliced' && record(data)) splice(index, source, data)
+  if (type === 'agent/inbox/spliced' && record(data)) splice(index, source, data, covered(source, seq))
   if (!record(data)) return
-  if (type === 'subagent/catalog' && typeof data.childId === 'string') index.direct.set(data.childId, data.mode)
+  if (type === 'subagent/catalog' && typeof data.childId === 'string' && source.members.has(data.childId)) {
+    const { childId, childCreatedAt, mode } = data
+    if (!natural(childCreatedAt) || (mode !== 'continuable' && mode !== 'external')
+      || source.memberCreations && source.memberCreations.get(childId) !== childCreatedAt
+      || source.memberModes && source.memberModes.get(childId) !== mode) {
+      index.direct.delete(childId)
+      index.gap = true
+    } else index.direct.set(childId, mode)
+  }
   if (type !== 'user/message' || event.surfaceOp !== 'append') return
   const who = eligible(index, source, data)
   if (!who) return
@@ -120,18 +170,20 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
   }
   if (index.excluded.has(key)) { index.gap = true; return }
   index.missing.delete(who.messageId)
-  const row = original(source.identity, seq, data)!
+  index.inFlight.delete(who.messageId)
+  const row = original(source, seq, data)!
   const seen = index.rows.get(row.itemId)
-  if (!seen) index.rows.set(row.itemId, row)
-  else if (seen.version !== original(source.identity, seen.seq, data)?.version) {
+  if (!seen) index.rows.set(row.itemId, natural(event.time) ? { ...row, receivedAt: event.time } : row)
+  else if (seen.version !== original(source, seen.seq, data)?.version) {
     index.gap = true
     index.rows.set(row.itemId, { ...seen, unavailable: 'source-conflict' })
-  }
+  } else if (covered(source, seq)) index.transitions.duplicates++
 }
 
 export function scope(source: InboxSource) {
   return digest([source.identity, source.stamp, source.inheritedEventCount, source.startSeq,
-    source.intervals ?? [], source.carryRefs ?? [], [...source.members].sort()])
+    source.intervals ?? [], source.carryRefs ?? [], !!source.memberCreations, !!source.memberModes,
+    [...source.members].sort().map(id => [id, source.memberCreations?.get(id), source.memberModes?.get(id)])])
 }
 
 async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) {
@@ -144,6 +196,8 @@ async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) 
   if (prior?.end === end) return prior
   // Publish only after the full tail succeeds. Concurrent projections never mutate each other's cut.
   const index: Index = { bound, end, direct: new Map(prior?.direct), rows: new Map(prior?.rows), gap: prior?.gap ?? false,
+    inFlight: new Set(prior?.inFlight), interrupted: new Set(prior?.interrupted),
+    transitions: prior ? { ...prior.transitions } : { entered: 0, returned: 0, canceled: 0, duplicates: 0 },
     queues: { 'next-step': prior?.queues['next-step'].slice() ?? [], 'next-turn': prior?.queues['next-turn'].slice() ?? [] },
     claims: new Set(prior?.claims), missing: new Set(prior?.missing), carry: new Map(), excluded: new Set(prior?.excluded) }
   if (requested) for (const id of requested) index.carry.set(id, '')
@@ -171,6 +225,7 @@ export async function project(source: InboxSource, end = source.end) {
     // Tool calls and ordinary user appends advance the log too. Only new originals count.
     const latest = end === source.end ? fixed : await scan(source, undefined, fixed)
     return { rows: [...rows.values()].filter(row => !mismatch.has(row.itemId) || covered(source, row.seq)),
+      phases: { uncommitted: fixed.inFlight.size, ...fixed.transitions },
       gap: gap || missing.size > 0 || mismatch.size > 0, newer: latest.rows.size > rows.size }
   } catch { throw new Error('source-unavailable') }
 }
@@ -181,7 +236,7 @@ export async function resolve(source: InboxSource, row: Original) {
   try {
     const [event] = await source.readEvents(row.seq, row.seq + 1)
     if (record(event) && event.seq === row.seq && event.type === 'user/message' && event.surfaceOp === 'append'
-      && record(event.data) && original(source.identity, row.seq, event.data)?.version === row.version) {
+      && record(event.data) && original(source, row.seq, event.data)?.version === row.version) {
       const blocks = event.data.content
       if (Array.isArray(blocks) && blocks.length && blocks.every(b => record(b) && b.type === 'text' && typeof b.text === 'string')) {
         const copy: unknown[] = JSON.parse(JSON.stringify(blocks))

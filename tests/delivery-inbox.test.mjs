@@ -391,3 +391,136 @@ test('75 direct reports plus 11 omitted and 8 additional closings survive a long
   t.diagnostic(JSON.stringify({ cold: stats(cold), warm: stats(warm), threeBatches: stats(actions), afterReopen: stats(reopened),
     readBytes, receiptBytes, savedBytes }))
 })
+
+const none = { uncommitted: 0, entered: 0, returned: 0, canceled: 0, duplicates: 0 }
+function spliceQueue(f, inserted, removedCount = 0, outcome, target = 'next-step') {
+  f.session.append('agent/inbox/spliced', { target, start: 0, inserted, removedCount, ...(outcome && { outcome }) })
+}
+
+test('phase evidence distinguishes in-flight, returned, canceled, entered and repeated without publishing proposals', async () => {
+  const f = setup()
+  f.catalog()
+  const msg = mail('private proposal')
+  const check = async expected => {
+    const page = await f.list()
+    assert.deepEqual(page.coverage.phases, { ...none, ...expected })
+    assert.equal(page.total, 0)
+    assert.ok(!JSON.stringify(page).includes(msg.id) && !JSON.stringify(page).includes('private proposal'))
+  }
+  await check({})
+  spliceQueue(f, [msg, mail('removed')])
+  await check({ uncommitted: 2 })
+  spliceQueue(f, [], 1)
+  await check({ uncommitted: 2 })
+  spliceQueue(f, [msg], 0, undefined, 'next-turn')
+  f.session.append('turn/end', { reason: { kind: 'aborted' } })
+  await check({ uncommitted: 2, returned: 1 })
+  spliceQueue(f, [], 1, 'canceled')
+  await check({ uncommitted: 1, returned: 1, canceled: 1 })
+  spliceQueue(f, [], 1, undefined, 'next-turn')
+  f.session.append('step/start', { step: 1 })
+  await check({ uncommitted: 1, returned: 1, canceled: 1, entered: 1 })
+  f.deliver(msg)
+  f.deliver(msg)
+  const final = await f.list()
+  assert.deepEqual(final.coverage.phases, { ...none, returned: 1, canceled: 1, entered: 1, duplicates: 1 })
+  assert.equal(final.total, 1)
+  assert.deepEqual(await f.list({ cache: undefined }), final)
+})
+
+test('only an actual requeue after interruption counts as returned; same-id edits are not cancellations', async () => {
+  const f = setup()
+  f.catalog()
+  const msg = mail('interrupted')
+  spliceQueue(f, [msg])
+  spliceQueue(f, [msg], 1, 'canceled')
+  spliceQueue(f, [], 1)
+  f.session.append('turn/end', { reason: { kind: 'interrupted' } })
+  assert.deepEqual((await f.list()).coverage.phases, { ...none, uncommitted: 1 })
+  spliceQueue(f, [msg], 0, undefined, 'next-turn')
+  assert.deepEqual((await f.list()).coverage.phases, { ...none, returned: 1, uncommitted: 1 })
+})
+
+test('historical catalog creation and mode must agree with the current member, including warm phases and carry', async () => {
+  const f = setup()
+  f.catalog()
+  spliceQueue(f, [mail('queued')])
+  const msg = mail('a'.repeat(70000))
+  f.deliver(msg)
+  const known = { memberCreations: new Map([['child', 1]]), memberModes: new Map([['child', 'continuable']]) }
+  const good = await f.list(known)
+  assert.ok(good.next && good.total === 1 && good.coverage.phases.uncommitted === 1)
+  for (const mismatch of [{ memberCreations: new Map([['child', 2]]) }, { memberCreations: new Map() },
+    { memberModes: new Map([['child', 'external']]) }, { memberModes: new Map() }]) {
+    const bad = { ...known, ...mismatch }
+    const hidden = await f.list(bad)
+    assert.deepEqual([hidden.total, hidden.coverage.gap, hidden.coverage.phases], [0, true, none])
+    await assert.rejects(f.list(bad, { cursor: good.next }), /invalid-cursor/)
+    await assert.rejects(inbox.carryInbox(f.source({ ...bad, startSeq: f.session.seq }), [msg.id]), /invalid-reference/)
+  }
+})
+
+test('receivedAt comes only from the first committed original event, never from replay or read time', async () => {
+  const f = setup()
+  f.catalog()
+  const msg = mail('first commit')
+  const original = f.deliver(msg)
+  f.deliver(msg)
+  const [item] = (await f.list()).items
+  assert.equal(item.receivedAt, original.time)
+  await update(f, [set(item, 'current')])
+  assert.equal((await inbox.currentInbox(f.state, f.source()))[0].receivedAt, original.time)
+  const old = (await f.session.readEvents()).map(e => e.seq === original.seq ? { ...e, time: undefined } : e)
+  const missing = await f.list({ cache: undefined, readEvents: (from, end) => old.slice(from, end) })
+  assert.ok(!('receivedAt' in missing.items[0]))
+})
+
+test('phase counts respect cutover, closed intervals, sender authority and a frozen continuation', async () => {
+  const f = setup()
+  f.catalog()
+  f.catalog('other')
+  const prior = mail('prior'), old = mail('closed'), incoming = mail('across cut')
+  f.deliver(prior)
+  const from = f.session.seq
+  spliceQueue(f, [mail('previously canceled')])
+  spliceQueue(f, [], 1, 'canceled')
+  const end = f.session.seq
+  f.deliver(old)
+  f.deliver(old)
+  spliceQueue(f, [mail('canceled while closed')])
+  spliceQueue(f, [], 1, 'canceled')
+  spliceQueue(f, [incoming])
+  spliceQueue(f, [], 1)
+  const startSeq = f.session.seq
+  const cut = { startSeq, intervals: [{ from, end }] }
+  cut.carryRefs = await inbox.carryInbox(f.source(cut), [prior.id])
+  assert.deepEqual((await f.list(cut)).coverage.phases, { ...none, canceled: 1 })
+  f.session.append('step/start', { step: 1 })
+  f.deliver(incoming)
+  spliceQueue(f, [mail('foreign', 'other')])
+  spliceQueue(f, [], 1, 'canceled')
+  f.deliver(mail('x'.repeat(70000)))
+  const first = await f.list(cut)
+  assert.ok(first.next)
+  assert.deepEqual(first.coverage.phases, { ...none, canceled: 1, entered: 1 })
+  spliceQueue(f, [mail('later')])
+  f.deliver(incoming)
+  const rest = await f.list(cut, { cursor: first.next })
+  assert.deepEqual(rest.coverage.phases, first.coverage.phases)
+  assert.deepEqual((await f.list(cut)).coverage.phases, { ...none, uncommitted: 1, canceled: 1, entered: 1, duplicates: 1 })
+  const hidden = await f.list({ ...cut, members: new Set() })
+  assert.deepEqual(hidden.coverage.phases, none)
+  assert.equal(hidden.total, 0)
+})
+
+test('a previous interval’s uncommitted balance is not carried as live across an observation gap', async () => {
+  const f = setup()
+  f.catalog()
+  spliceQueue(f, [mail('old')])
+  const end = f.session.seq
+  spliceQueue(f, [], 1, 'canceled')
+  const cut = { startSeq: f.session.seq, intervals: [{ from: 0, end }] }
+  const view = await f.list(cut)
+  assert.deepEqual(view.coverage.phases, none)
+  assert.equal(view.coverage.gap, true)
+})

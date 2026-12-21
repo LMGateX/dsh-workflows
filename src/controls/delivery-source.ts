@@ -219,6 +219,8 @@ export async function openDeliverySource(ctx: Context, receiver: Receiver): Prom
         if (!valid() || !natural(range.startSeq) || range.startSeq < inheritedEventCount || range.startSeq > end) unavailable()
         return { ...range, identity: JSON.stringify([workspaceId, sessionId, createdAt]), end, inheritedEventCount,
           readEvents, members: new Set(members.map(row => row.id)), gap: !known,
+          memberCreations: new Map(members.map(row => [row.id, row.createdAt])),
+          memberModes: new Map(members.map(row => [row.id, row.mode])),
           ...(live instanceof NativeSession ? { cache: liveIndex(live) } : {}) }
       },
     }

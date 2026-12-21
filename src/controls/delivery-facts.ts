@@ -4,16 +4,25 @@ import { epoch, fail, parseHandle, same, strict } from './delivery-responsibilit
 import type { DeliveryContext, Handle, Link, Member, Report, ResponsibilityState, Run } from './delivery-responsibility.js'
 
 const attention = ['review-wait', 'review-receipt', 'no-return', 'unverified', 'waiting']
+// A member may report mid-run without access to the supplier's live identity. Only
+// an authorized reader joins the paired edges. Arrival/observation time is not end time.
+function endedDuringGap(r: Report, runId: string | undefined, start: number, end: number): boolean {
+  if (end < start || end < r.at) return false
+  if (start >= r.at) return true
+  return r.activeRunId !== undefined ? runId === r.activeRunId : end > r.at
+}
+
 function status(r: Report, producer: Member | undefined, runs: readonly Run[]) {
   // These two outcomes are always labelled author reports, never program attestations.
   if (r.observation === 'rechecked' && r.result === 'passed') return 'rechecked'
   if (r.observation !== 'gap') return 'review-receipt'
   if (!r.producerRef || !r.returnWhen) return 'no-return'
-  if (runs.some(run => !run.conflict && run.start && run.end && (run.start.at >= r.at || run.runId === r.activeRunId))) return 'review-wait'
+  if (runs.some(run => !run.conflict && run.start && run.end
+    && endedDuringGap(r, run.runId, run.start.at, run.end.at))) return 'review-wait'
   if (!producer) return 'unverified'
   if (runs.some(run => run.conflict && run.runId === producer.runId)) return 'unverified'
   if (producer.endedAt !== undefined && producer.startedAt !== undefined
-    && (producer.startedAt >= r.at || (r.activeRunId && producer.runId === r.activeRunId))) return 'review-wait'
+    && endedDuringGap(r, producer.runId, producer.startedAt, producer.endedAt)) return 'review-wait'
   return producer.running ? 'waiting' : 'unverified'
 }
 

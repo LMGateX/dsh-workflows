@@ -19,11 +19,49 @@ export function deliveryMetrics(proof: ReturnType<Roles['delivery']>) {
     omitted: proof?.omitted?.length ?? null }
 }
 
+/** Compare the immutable rc.4 message objects, not their contents or provider cache
+ * keys. Tokens are local ordinals: no prompt, native id or body is retained. */
+export function requestMeter() {
+  const ids = new WeakMap<object, number>()
+  let next = 0, attempts = 0, retries = 0, prior: number[] | undefined
+  return (messages: readonly RequestMessage[], restored: readonly UserMessage[], retry: boolean) => {
+    const order = messages.map(message => {
+      let token = ids.get(message)
+      if (token === undefined) { token = ++next; ids.set(message, token) }
+      return token
+    })
+    let firstChanged: number | null = null
+    if (prior) {
+      let i = 0
+      while (i < prior.length && prior[i] === order[i]) i++
+      if (i !== prior.length || i !== order.length) firstChanged = i
+    }
+    const oldLength = prior?.length ?? null
+    prior = order
+    attempts++; if (retry) retries++
+    const candidates = new Map(restored.map(m => [m.id, m]))
+    let recoveredBytes = 0, recovered = 0
+    if (candidates.size) for (const m of messages) if (m.role === 'user' && m.id) {
+      const original = candidates.get(m.id)
+      if (original && isDeepStrictEqual(original.source, m.source) && isDeepStrictEqual(original.content, m.content)) {
+        recoveredBytes += Buffer.byteLength(JSON.stringify(m)); recovered++
+      }
+    }
+    // Comparing extra requests requires an independent baseline. No provider usage
+    // collection is enabled; missing usage is never a zero-cost observation.
+    return { firstChanged, oldLength, attempts, retries, recovered, recoveredBytes,
+      uncachedInput: null, usageUnknown: attempts, extraRequests: null }
+  }
+}
+
 interface Witness extends Position {
   session: Session
   retry: boolean
   shed: boolean
   reason?: string
+  restored?: readonly UserMessage[]
+  pending?: number | null
+  recoveryMs?: number
   originals?: DeliveryProposal['current']
   reminder?: { message: UserMessage; seen(): Promise<void> }
 }
@@ -35,11 +73,13 @@ export function deliverySteps(roles: Roles,
   optional: (message: UserMessage) => boolean,
   warn: () => void, roleEvents: boolean, report: (value: unknown) => void) {
   const previous = new WeakMap<Agent, string>()
+  const meters = new WeakMap<Session, ReturnType<typeof requestMeter>>()
   const active = new WeakMap<Agent, Witness>()
   async function prepare(position: Position, messages: UserMessage[], claimed: UserMessage[], retry = false) {
     const { agent, signal, turn, step } = position
     const { session } = agent
     active.delete(agent)
+    const began = performance.now()
     let plan: DeliverySurfacePlan | undefined, proposal: DeliveryProposal | undefined
     try {
       // Only direct native returns make a step eligible for an unsolicited L1 fact.
@@ -72,6 +112,11 @@ export function deliverySteps(roles: Roles,
         if (plan && (!proposal || proposal.valid())) {
           plan.append = [...budget.current, ...(budget.hint ? [budget.hint] : []), ...(budget.gap ? [budget.gap] : [])]
           ok = applyDeliverySurface(session, plan, turn, step)
+          if (ok && proposal) {
+            witness.pending = proposal.pending
+            witness.restored = budget.current
+            if (budget.current.length) witness.recoveryMs = Math.round(performance.now() - began)
+          }
           if (ok && proposal?.current.length) witness.originals = proposal.current
           if (ok && proposal?.reminder) witness.reason = hint && !budget.hint ? budget.roleHint ? 'existing' : 'capacity' : proposal.reminder.reason
           if (ok && budget.hint && proposal) witness.reminder = { message: budget.hint, seen: proposal.witnessed }
@@ -107,11 +152,16 @@ export function deliverySteps(roles: Roles,
         const present = expected ? deliverySurfaceWitness(messages, expected, w.session).length : 0
         const metrics = deliveryMetrics(roles.delivery(agent, w.turn, w.step))
         const selected = expected?.length ?? 0
+        const meter = meters.get(w.session) ?? requestMeter()
+        if (!metrics.uses && !w.restored && !previous.has(agent) && !w.retry) return
+        meters.set(w.session, meter)
+        const counts = meter(messages, w.restored ?? [], w.retry)
         const reminder = candidate ? shown ? 'witnessed' : 'not-visible' : w.reason
         const signature = JSON.stringify([metrics.uses, metrics.unwitnessed, metrics.omitted, !!metrics.price, selected, present, reminder, w.shed])
-        if (w.retry || shown || signature !== previous.get(agent) && (selected || reminder || metrics.uses || previous.has(agent))) {
+        if (w.retry || shown || counts.recovered || counts.firstChanged !== null && counts.firstChanged < (counts.oldLength ?? 0) || signature !== previous.get(agent) && (selected || reminder || metrics.uses || previous.has(agent))) {
           previous.set(agent, signature)
-          report({ ...metrics, selected, present, reminder, shed: w.shed, retry: w.retry })
+          report({ ...metrics, ...counts, selected, present, reminder, shed: w.shed, retry: w.retry,
+            recoveryMs: w.recoveryMs ?? null, unexplained: w.pending ?? null })
         }
         if (present !== selected) warn()
       } catch { warn() }

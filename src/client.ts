@@ -2877,6 +2877,11 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
   const recommendationSettings = h(RecommendationSettings, { key: 'recommendation-settings', workspaces, unknown: navigation !== 'ready', observe: props.observe, recommendationPolicy: props.recommendationPolicy })
   const deliverySettings = saved === null || !hasDelivery(props.remote) ? null : h(DeliverySelector, {
     key: 'delivery', ids: settingsSessionChoices(workspaces.filter(row => row.verified), null).ids, locale: props.workflowLocale,
+    label: id => {
+      const row = workspaces.find(w => w.verified && w.sessionIds?.includes(id))
+      const title = row?.sessionTitles && Object.hasOwn(row.sessionTitles, id) ? row.sessionTitles[id] : undefined
+      return [row?.label, title, id].filter(Boolean).join(' · ')
+    },
     render: id => h(DeliveryTarget, { key: id, deliveryGeneration: props.deliveryGeneration, sessionId: id, observer: props.observe(id), remote: props.remote, locale: props.workflowLocale }), style: settingsPane })
   if (saved === null || draft === null) return h('section', { 'aria-label': '插件配置', style: pageStyle }, workflowSettings, loaderSettings, recommendationSettings,
     h('section', { 'aria-label': '工作区协作管理', style: settingsCard }, h('h3', null, '协作管理'), diagnostic(typeof message === 'string' ? message : '读取已保存的协作配置…'), h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取协作配置')))

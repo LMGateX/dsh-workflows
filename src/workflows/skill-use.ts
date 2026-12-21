@@ -223,7 +223,12 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     return { budget: plan?.budget, actual: plan?.actual, omitted: plan?.omitted, uses, provided: uses.filter(use => provided.has(use.skill)) }
   }
 
-  async function access(agent: Agent, signal: AbortSignal, request?: ReturnType<typeof parse>, pending: readonly UserMessage[] = [], automatic?: () => boolean, exec?: ToolRunContext, extras?: UseExtras, retryCatalog?: ReadonlySet<string>) {
+  type AccessOptions =
+    | { request: ReturnType<typeof parse>; exec: ToolRunContext; automatic?: () => boolean }
+    | { pending: readonly UserMessage[]; extras: UseExtras; retryCatalog?: ReadonlySet<string> }
+  async function access(agent: Agent, signal: AbortSignal, options: AccessOptions) {
+    const { request, exec, automatic } = 'request' in options ? options : {}
+    const { pending = [], extras, retryCatalog } = 'pending' in options ? options : {}
     const session = agent.session
     const permit = await ports.authorize(agent, signal)
     if (!permit || !visible(agent)) throw unavailable()
@@ -424,7 +429,8 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       const signal = AbortSignal.any([exec.signal, ports.lifetime])
       try {
         const automatic = loaderRequest(exec, args)
-        const result = await ports.track(() => access(agent, signal, parse(args, automatic), [], automatic ? () => loaderRequest(exec, args) : undefined, exec))
+        const result = await ports.track(() => access(agent, signal, { request: parse(args, automatic), exec,
+          ...(automatic && { automatic: () => loaderRequest(exec, args) }) }))
         if (!result) throw unavailable()
         return gaps.has(agent.session) ? { ...result, warning } : result
       } catch (error) {
@@ -471,7 +477,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
           && retry.turn === prior.turn && retry.step === prior.step && prior.proof?.current()
           ? new Set(prior.proof.uses.map(use => use.skill).filter(skill => !prior.proof!.plan.unverified.includes(skill))) : undefined
         if (workspace && (await ports.useStore()).hasContext(selectionKey(agent, workspace)))
-          await ports.track(() => access(agent, signal, undefined, pending, undefined, undefined, extras, retained))
+          await ports.track(() => access(agent, signal, { pending, extras, ...(retained && { retryCatalog: retained }) }))
       } catch {
         signal.throwIfAborted()
         ctx.logger('workflows-skill-use').warn('Could not verify current uses.')

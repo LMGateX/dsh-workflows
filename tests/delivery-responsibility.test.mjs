@@ -272,6 +272,72 @@ test('one very large slot list can be reassembled without losing the last curren
 })
 
 
+test('a member gap during a supplier run remains due for review after its end, reopen and restart', () => {
+  const ctx = context()
+  let state = emptyResponsibilities()
+  change(state, ctx, link)
+  const producer = ctx.members[2]
+  Object.assign(producer, { runId: 'in-flight', startedAt: 105 })
+  ctx.now = 106; observe(state, ctx)
+  const child = { ...ctx, actorRef: 'worker', coordinator: false, now: 110, known: false, running: 0, members: [ctx.members[1]] }
+  change(state, child, { ...report, producerRef: 'supplier', returnWhen: { kind: 'supply', ref: 'a1' } })
+  const status = () => read(state, ctx, list).rows[0].exceptions[0].status
+  ctx.now = 111; assert.equal(status(), 'waiting')
+  const limited = read(state, child, list)
+  assert.equal(limited.rows[0].exceptions[0].status, 'unverified')
+  Object.assign(producer, { running: false, endedAt: 120, stopReason: 'completed' })
+  ctx.now = 121; observe(state, ctx)
+  const ended = status()
+  state = JSON.parse(JSON.stringify(state))
+  assert.equal(valid(state), true)
+  ctx.members[2] = { memberRef: 'supplier', name: 'supplier', running: true, runId: 'new', startedAt: 130 }
+  ctx.now = 131; observe(state, ctx)
+  assert.deepEqual([ended, status()], ['review-wait', 'review-wait'])
+  assert.deepEqual(read(state, child, list), limited)
+  assert.doesNotMatch(JSON.stringify(limited), /supplier|in-flight/)
+})
+
+test('late observations require paired, consistent supplier edges overlapping the member gap', () => {
+  const ctx = context(), state = emptyResponsibilities()
+  change(state, ctx, link)
+  const child = { ...ctx, actorRef: 'worker', coordinator: false, known: false, running: 0, members: [ctx.members[1]] }
+  change(state, child, { ...report, producerRef: 'supplier', returnWhen: { kind: 'supply', ref: 'a1' } })
+  const producer = ctx.members[2]
+  const status = () => facts(state, ctx).rows[0].exceptions[0].status
+  ctx.now = 120
+  Object.assign(producer, { running: false, runId: 'old', startedAt: 70, endedAt: 90 })
+  observe(state, ctx)
+  assert.equal(status(), 'unverified', 'ending before report is not a return, even if observed later')
+  Object.assign(ctx.members[3], { runId: 'other', startedAt: 95, endedAt: 105 })
+  observe(state, ctx)
+  assert.equal(status(), 'unverified', 'an unrelated member cannot invalidate this wait')
+  delete producer.startedAt
+  Object.assign(producer, { runId: 'unpaired', endedAt: 110 })
+  observe(state, ctx)
+  assert.equal(status(), 'unverified')
+  Object.assign(producer, { runId: 'bad', startedAt: 112, endedAt: 109 })
+  assert.equal(status(), 'unverified', 'reversed live edges are not evidence')
+  observe(state, ctx)
+  assert.equal(status(), 'unverified')
+  Object.assign(producer, { runId: 'matching', startedAt: 99, endedAt: 107 })
+  assert.equal(status(), 'review-wait', 'live pair before persistence')
+  observe(state, ctx)
+  ctx.members = [ctx.members[0]]; ctx.known = false
+  assert.equal(status(), 'review-wait', 'stored pair after the supplier left the live directory')
+})
+
+test('a contradictory old end cannot invalidate the coordinator’s witnessed in-flight activation', () => {
+  const ctx = context(), state = emptyResponsibilities()
+  change(state, ctx, link)
+  Object.assign(ctx.members[2], { runId: 'witnessed', startedAt: 80 })
+  observe(state, ctx)
+  change(state, ctx, { ...report, producerRef: 'supplier', returnWhen: { kind: 'supply', ref: 'a1' } })
+  ctx.now = 110
+  Object.assign(ctx.members[2], { running: false, endedAt: 90 })
+  observe(state, ctx)
+  assert.equal(facts(state, ctx).rows[0].exceptions[0].status, 'unverified')
+})
+
 test('a confirmed in-flight producer can end after the gap; a stale run or unrelated claim cannot resolve it', () => {
   const ctx = context(), state = emptyResponsibilities()
   change(state, ctx, link)

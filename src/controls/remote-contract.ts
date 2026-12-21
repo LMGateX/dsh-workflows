@@ -393,6 +393,7 @@ export interface LoaderImpact {
   incomplete: boolean
   uses: ActiveUseCount[]
 }
+export const DELIVERY_RIGHTS = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'] as const
 /** Session and payload only. Domain actions are validated after authenticating the real operator. */
 export interface DeliveryInput { readonly sessionId: string; readonly request: unknown }
 export function parseDeliveryInput(value: unknown): DeliveryInput {

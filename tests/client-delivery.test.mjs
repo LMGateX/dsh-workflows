@@ -308,3 +308,56 @@ test('an unchanged grant does not save twice; only newly entered carry IDs are s
   assert.equal(f.get('carryRefs').value, '')
   assert.equal(f.get('save').disabled, true)
 })
+
+test('a repeated observation is not a newly saved responsibility or a reopened gap', async t => {
+  const data = facts('more'), row = data.rows[0]
+  row.links = [{ slot: 'owner', role: 'owner', revision: 9, delegationVersion: 'v1', memberRef: 'team7' }]
+  row.exceptions[0].observation = 'received'
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['facts', 'report'] } }, remote: {
+    responsibility: async ({ request }) => request.action === 'list' ? ok(data) : ok({ revision: 9, exceptionRevision: 2, changed: false }),
+  } })
+  await f.select('action', 'report'); await f.select('slot', 'owner')
+  await f.select('existing', 'e7'); await f.select('observation', 'gap')
+  await React.act(async () => {
+    const node = f.get('evidenceRef')
+    Object.getOwnPropertyDescriptor(f.window.HTMLInputElement.prototype, 'value').set.call(node, 'initial')
+    node.dispatchEvent(new f.window.Event('input', { bubbles: true }))
+  })
+  await f.click('submit')
+  assert.match(f.get('panel').textContent, /未变化，例外修订 2/)
+  assert.doesNotMatch(f.get('panel').textContent, /已保存，责任修订/)
+})
+
+test('an oversized receipt leaves every selected original intact and asks for a smaller batch', async t => {
+  const originals = Array.from({ length: 60 }, (_, i) => original(String(i).padStart(43, 'a'), 'v'.repeat(43)))
+  let writes = 0
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
+    remote: { inbox: async ({ request }) => { if (request.action !== 'list') writes++; return ok(page(originals)) } } })
+  for (let i = 0; i < originals.length; i++) await f.click('select', i)
+  assert.equal(f.get('done').disabled, true)
+  assert.match(f.get('panel').textContent, /减少选择/)
+  assert.equal(f.all('select').filter(x => x.checked).length, 60)
+  assert.equal(writes, 0)
+  for (let i = 0; i < 20; i++) await f.click('select', i)
+  assert.equal(f.get('done').disabled, false)
+})
+
+test('session selection names the workspace and warns when the lead lacks facts for L1', async t => {
+  const f = await mount(t, { settings: true, access: { level: 'L1' } })
+  assert.match(f.get('session').options[1].textContent, /Workspace.*a/)
+  await f.select('session', 'a')
+  assert.match(f.get('settings').textContent, /L1 未生效/)
+  assert.equal(f.get('lead-facts').checked, false)
+  await f.click('lead-facts')
+  assert.doesNotMatch(f.get('settings').textContent, /L1 未生效/)
+  assert.equal(f.writes.length, 0)
+})
+
+test('the inbox distinguishes a returned or cancelled claim from an empty history', async t => {
+  const phases = { uncommitted: 2, entered: 1, returned: 3, canceled: 4, duplicates: 5 }
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } }, remote: {
+    inbox: async () => ok(page([], { coverage: { ...page([]).coverage, phases } })),
+  } })
+  assert.match(f.get('panel').textContent, /未提交 2.*已入步 1.*退回 3.*取消 4.*重复 5/)
+  assert.equal(f.all('select').length, 0)
+})

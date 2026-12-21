@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createModelOutput, jsonBytes, MODEL_READ_LIMIT, MODEL_RECEIPT_LIMIT } from './model-output.js'
-import { digest, natural, project, record, resolve, scope, type Original, type InboxSource } from './delivery-inbox-source.js'
+import { digest, natural, project, record, resolve, scope, type Original, type InboxSource, type InboxPhases } from './delivery-inbox-source.js'
 export { InboxCache, type InboxSource, carryInbox } from './delivery-inbox-source.js'
 
 interface Key { itemId: string; version: string }
@@ -20,7 +20,7 @@ export interface InboxList {
   total: number
   next: string | null
   complete: boolean
-  coverage: { startSeq: number; end: number; gap: boolean; newer: boolean; from: number; through: number }
+  coverage: { startSeq: number; end: number; gap: boolean; newer: boolean; from: number; through: number; phases: InboxPhases }
 }
 export interface InboxUpdate {
   schemaVersion: 2; representationVersion: 2; kind: 'receipt'; action: 'update'
@@ -66,7 +66,7 @@ function validKeys(value: unknown, changing: boolean): value is Key[] {
 }
 
 async function view(state: InboxState, source: InboxSource, end = source.end) {
-  const { rows, gap, newer } = await project(source, end)
+  const { rows, gap, newer, phases } = await project(source, end)
   const saved = new Map(state.entries.map(e => [exactKey(e), e]))
   const items = rows.map((row): InboxItem => {
     const key = exactKey(row)
@@ -74,7 +74,7 @@ async function view(state: InboxState, source: InboxSource, end = source.end) {
     saved.delete(key)
     return entry ? { ...row, ...entry } : { ...row, state: 'pending', stateRevision: 0 }
   })
-  return { items, newer, gap: !!source.gap || gap || saved.size > 0, missingCurrent: [...saved.values()].some(e => e.state === 'current') }
+  return { items, newer, phases, gap: !!source.gap || gap || saved.size > 0, missingCurrent: [...saved.values()].some(e => e.state === 'current') }
 }
 
 async function body(source: InboxSource, item: InboxItem): Promise<InboxItem> {
@@ -118,18 +118,18 @@ export async function listInbox(state: InboxState, source: InboxSource, request:
   const versions = request.versions as Key[] | undefined
   const page = pagination(state, source, versions, request.cursor)
   const { end, from } = page
-  const { items, gap, newer } = await view(state, source, end)
+  const { items, gap, newer, phases } = await view(state, source, end)
   const chosen = versions && new Set(versions.map(exactKey))
   const selected = items.filter(i => chosen ? chosen.has(exactKey(i)) : i.state !== 'done')
   if (chosen && chosen.size !== selected.length) throw new Error('invalid-reference')
   selected.sort((a, b) => Number(b.state === 'current') - Number(a.state === 'current'))
   const total = selected.length
   let snapshot: string | undefined
-  const cut = () => snapshot ??= digest([gap, selected])
+  const cut = () => snapshot ??= digest([gap, phases, selected])
   if (page.expected && ((!page.offset && cut() !== page.expected) || from >= total)) throw new Error('invalid-cursor')
   const pack = (rows: InboxItem[], next: string | null): InboxList => ({
     schemaVersion: 2, representationVersion: 2, kind: 'page', action: 'list', items: rows, total, next, complete: !next,
-    coverage: { startSeq: source.startSeq, end, gap: gap || rows.some(i => i.unavailable), newer,
+    coverage: { startSeq: source.startSeq, end, gap: gap || rows.some(i => i.unavailable), newer, phases,
       from, through: from + rows.length } })
   const fits = (v: InboxList) => jsonBytes(source.envelope ? source.envelope(v) : v) <= MODEL_READ_LIMIT
   const rows: InboxItem[] = []

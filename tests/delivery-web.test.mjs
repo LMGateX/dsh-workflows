@@ -15,6 +15,13 @@ test('a bound lead receives only committed direct mail after the grant boundary'
   const install = await archive(t, home)
   const sessions = await cold(worker, { phase: 'delivery', install })
   assert.deepEqual(Object.keys(sessions), ['standard', 'ptc'])
+  for (const [preset, { measurement }] of Object.entries(sessions)) {
+    assert.equal(measurement.taskActions, 1)
+    assert.equal(measurement.originals, 9)
+    assert.equal(measurement.extraRequests, 0)
+    assert.equal(measurement.uncachedInput, null)
+    t.diagnostic(`${preset}: ${JSON.stringify(measurement)}`)
+  }
   for (const phase of ['restore', 'revoke']) {
     assert.equal(await cold(worker, { phase, sessions }), phase)
   }

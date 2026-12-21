@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { DELIVERY_RIGHTS as rights } from './remote-contract.js'
 import { isDeepStrictEqual } from 'node:util'
 import { canonicalJson, MODEL_RECEIPT_LIMIT } from './model-output.js'
 import { emptyResponsibilities, validateResponsibilities, type ResponsibilityState } from './delivery-responsibility.js'
@@ -25,7 +26,6 @@ export function deliveryKey(owner: DeliveryOwner): string {
   return digest([id(owner.workspaceId, 'workspaceId'), id(owner.ownerSessionId, 'ownerSessionId'), revision(owner.ownerCreatedAt, 'ownerCreatedAt')])
 }
 
-const rights = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'] as const
 export type DeliveryRight = typeof rights[number]
 export type DeliverySubject = 'lead' | 'operator' | 'member'
 export type DeliveryGrants = Readonly<Record<DeliverySubject, readonly DeliveryRight[]>>

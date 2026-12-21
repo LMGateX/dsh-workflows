@@ -2,6 +2,7 @@ import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalS
 import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
 import type { ClientSessionSnapshot, ControlsRemote, DeliveryConnection, WorkflowLocale } from './client.js'
 import { waitForAbort } from './controls/read-wait.js'
+import { DELIVERY_RIGHTS as capabilities } from './controls/remote-contract.js'
 import { DeliveryInbox } from './client-delivery-inbox.js'
 
 type Props = DeliveryConnection & { sessionId: string; remote: ControlsRemote; locale: WorkflowLocale | undefined }
@@ -9,7 +10,6 @@ type Method = 'deliverySettings' | 'configureDelivery' | 'responsibility' | 'inb
 type Text = (zh: string, en: string) => string
 const actors = ['lead', 'operator', 'member'] as const
 type Actor = typeof actors[number]
-const capabilities = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'] as const
 type Grant = typeof capabilities[number]
 type Access = { enabled: boolean; leadRef: string; grants: Record<Actor, Grant[]>; level: 'L0' | 'L1'; grantRevision: number; startSeq: number | null; eligible?: boolean }
 const field: CSSProperties = { color: 'inherit', font: 'inherit', background: 'var(--dsw-alias-bg-base, Canvas)', border: '1px solid var(--dsw-alias-border-primary, ButtonBorder)', borderRadius: 6, padding: '5px 8px', maxWidth: '100%', boxSizing: 'border-box' }
@@ -67,14 +67,14 @@ function useLifetime() {
   }, [])
   return current
 }
-export function DeliverySelector({ ids, locale, render, style }: { ids: readonly string[]; locale: Props['locale']; render: (id: string) => ReactElement; style: CSSProperties }) {
+export function DeliverySelector({ ids, label, locale, render, style }: { ids: readonly string[]; label: (id: string) => string; locale: Props['locale']; render: (id: string) => ReactElement; style: CSSProperties }) {
   const t = useText(locale)
   const [id, choose] = useState('')
   const selected = ids.includes(id) ? id : ''
   return h('details', { ...tag('settings'), style },
     h('summary', { style: { cursor: 'pointer', paddingBlock: 14, fontWeight: 600 } }, t('交付跟踪与收件 · 按会话单独保存', 'Delivery & inbox · Save separately per session')),
     h('div', { style: group }, h('label', null, t('主会话 ', 'Main session '), h('select', { ...tag('session'), style: field, value: selected, onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },
-      h('option', { value: '' }, t('请选择…', 'Select…')), ids.map(key => h('option', { key, value: key }, key)))), selected && render(selected)))
+      h('option', { value: '' }, t('请选择…', 'Select…')), ids.map(key => h('option', { key, value: key }, label(key))))), selected && render(selected)))
 }
 export function DeliverySettings(props: Props) {
   const t = useText(props.locale)
@@ -125,6 +125,8 @@ function DeliveryDraft(props: Props & { saved: Access; onSave: (value: Access) =
       t('确认本会话已受托，开启交付跟踪', 'Confirm this session is entrusted and enable delivery')),
     h('label', null, t('提示级别 ', 'Reminder level '), h('select', { ...tag('level'), style: field, value: draft.level, onChange: (e: ChangeEvent<HTMLSelectElement>) => set({ ...draft, level: e.target.value === 'L1' ? 'L1' : 'L0' }) },
       h('option', { value: 'L0' }, t('L0 仅观察', 'L0 Observe only')), h('option', { value: 'L1' }, t('L1 仅随已有工作请求', 'L1 Existing work requests only')))),
+    draft.enabled && draft.level === 'L1' && !draft.grants.lead.includes('facts')
+      && note(t('L1 未生效：协调者未获查看事实权。', 'L1 inactive: the lead cannot read facts.')),
     actors.map(role => h('div', { key: role, style: line }, h('strong', null, roles[role]), capabilities.map(k => {
       if (role === 'member' && k !== 'facts' && k !== 'report') return null
       const prerequisite = dependency[k]
@@ -239,10 +241,11 @@ const when = (stamp: number | undefined) => valid(stamp) ? new Date(stamp).toLoc
 const evidence = (t: Text, data: unknown) => h('details', null, h('summary', null, t('来源与修订', 'Source & revision')),
   h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' } }, JSON.stringify(data, null, 2)))
 type FactsProps = Props & { t: Text; access: Access }
+type FactReceipt = { revision: number; exceptionRevision?: number; changed: boolean }
 function DeliveryFacts(props: FactsProps) {
   const { t } = props
   const [reload, refresh] = useState(0)
-  const [receipt, saveReceipt] = useState<number>()
+  const [receipt, saveReceipt] = useState<FactReceipt>()
   const [facts, set] = useState<Facts | null>()
   useLayoutEffect(() => {
     const scope = new AbortController()
@@ -250,7 +253,7 @@ function DeliveryFacts(props: FactsProps) {
     return () => scope.abort()
   }, [props.remote, props.sessionId, reload])
   if (!facts) return facts === null ? note(receipt === undefined ? t('截面已变或取数失败，请刷新。', 'View changed or unavailable. Refresh.')
-    : t('已保存，刷新失败。请只刷新，不重做。', 'Saved but refresh failed. Refresh only.')) : h('progress')
+    : t('已收到回执，刷新失败。请只刷新，不重做。', 'Receipt received, refresh failed. Refresh only.')) : h('progress')
   const { counts, rows, coverage, members } = facts
   const labels: Record<string, string> = { 'review-wait': t('原等待需复核', 'Review prior wait'), 'review-receipt': t('到件待复验或未通过', 'Received; recheck needed or failed'),
     waiting: t('已见启动及回流条件', 'Started with return path'), 'no-return': t('无回流', 'No return path'), unverified: t('启动待核', 'Start unverified'),
@@ -265,7 +268,9 @@ function DeliveryFacts(props: FactsProps) {
     ids.push(row.handle.workflowId + '/' + row.handle.localTicketId); causes.set(key, ids)
   }
   return h('div', { style: group },
-    receipt !== undefined && note(t('已保存，责任修订 ', 'Saved, responsibility revision ') + receipt),
+    receipt && note((receipt.changed ? t('已保存，', 'Saved, ') : t('未变化，', 'Unchanged, '))
+      + (receipt.exceptionRevision === undefined ? t('责任修订 ', 'responsibility revision ') + receipt.revision
+        : t('例外修订 ', 'exception revision ') + receipt.exceptionRevision)),
     h('strong', null, ['T ' + count(counts.held), 'S ' + count(counts.running), t('运行中整票负责人 ', 'Running owners ') + count(counts.runningOwners),
       t('未关联 ', 'Unlinked ') + count(counts.unlinked), t('无回流 ', 'No return ') + count(counts.noReturn), t('待核 ', 'Review ') + count(counts.pending)].join(' · ')),
     h('small', null, coverage === 'complete' ? t('完整覆盖', 'Complete') : t('部分覆盖，仅列所见', 'Partial; visible only'), t(' · 取数 ', ' · Read at '), when(facts.asOf),
@@ -280,7 +285,7 @@ function DeliveryFacts(props: FactsProps) {
         h('div', null, t('来源报告：', 'Reported: '), row.progress?.status ?? '—', ' · ', when(row.progress?.recordedAt), row.progress?.blocker && evidence(t, row.progress.blocker)),
         h('div', null, t('观察对象：', 'Observation target: '), name(row.l0.targetRef)),
         (props.access.grants.operator.includes('link') || props.access.grants.operator.includes('report') && row.links.length > 0)
-          && h(ResponsibilityEdit, { ...props, row, members, onSave: revision => { saveReceipt(revision); set(undefined); refresh(n => n + 1) } }),
+          && h(ResponsibilityEdit, { ...props, row, members, onSave: result => { saveReceipt(result); set(undefined); refresh(n => n + 1) } }),
         row.links.map(link => h('div', { key: link.slot }, link.role, ' · ', name(link.memberRef), ' · ', running(link.running), ' · v', link.delegationVersion, ' / r', link.revision,
           h('div', null, link.runConflict ? t('运行证据冲突', 'Run conflict') : [link.runId ?? '—', when(link.startedAt), when(link.endedAt), link.stopReason ?? '—'].join(' · ')),
           h('small', null, t('观察于 ', 'Observed '), when(link.observedAt)), evidence(t, link))),
@@ -292,7 +297,7 @@ function DeliveryFacts(props: FactsProps) {
         row.history.length > 0 && h('details', null, h('summary', null, t('旧代关联与运行', 'Previous links & runs')), row.history.map((link, i) => h('div', { key: i }, link.role, ' · ', name(link.memberRef), evidence(t, link))))))))
 }
 
-type EditorProps = FactsProps & { row: Fact; members: Facts['members']; onSave(revision: number): void }
+type EditorProps = FactsProps & { row: Fact; members: Facts['members']; onSave(receipt: FactReceipt): void }
 function ResponsibilityEdit(props: EditorProps) {
   const { t, row, members, access } = props, grants = access.grants.operator
   const canLink = grants.includes('link'), canReport = grants.includes('report')
@@ -352,9 +357,9 @@ function ResponsibilityEdit(props: EditorProps) {
       ...(action === 'report' ? report : { ...(action === 'link' ? {} : { expectedDelegationVersion }), ...(action === 'end' ? {} : { value }) }) }
     change('busy')
     try {
-      const result = await call<{ revision: number }>(props, 'responsibility', command, signal)
-      if (!valid(result.revision)) throw new Error()
-      if (!signal.aborted) props.onSave(result.revision)
+      const result = await call<FactReceipt>(props, 'responsibility', command, signal)
+      if (!valid(result.revision) || typeof result.changed !== 'boolean' || action === 'report' && !valid(result.exceptionRevision)) throw new Error()
+      if (!signal.aborted) props.onSave(result)
     } catch { if (!signal.aborted) change('unknown') }
   }
   return h('details', null, h('summary', null, t('记录责任与例外', 'Record responsibility & exceptions')),

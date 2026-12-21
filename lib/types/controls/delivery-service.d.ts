@@ -4,16 +4,30 @@ import type { RuntimeFacade } from '../host.js';
 import { type HostCaller, type HostJson } from './remote-contract.js';
 import { type VersionedTable } from './versioned-storage.js';
 import { type DeliveryDocument } from './delivery-store.js';
-import { type InboxItem } from './delivery-inbox.js';
+import { type InboxItem, type InboxUpdate } from './delivery-inbox.js';
 import { type ReminderPlan } from './delivery-reminders.js';
 export type DeliveryAction = 'deliverySettings' | 'configureDelivery' | 'responsibility' | 'inbox';
 export interface DeliveryProposal {
     current: readonly InboxItem[];
     missing: boolean;
+    pending: number | null;
     reminder?: ReminderPlan;
     valid(): boolean;
     witnessed(): Promise<void>;
 }
+type OriginalTime = {
+    itemId: string;
+    version: string;
+    receivedAt?: number;
+};
+/** First explicit disposition is observable. Reading, delivery and business activity are not dispositions. */
+export declare function firstDisposition(rows: readonly OriginalTime[], results: InboxUpdate['results'], now: number): {
+    applied: number;
+    known: number;
+    unknown: number;
+    totalMs: number;
+    maxMs: number | null;
+};
 type Table = VersionedTable<DeliveryDocument>;
 /** Shared by operator RPC, the two model tools and on-request restoration. Registry
  * visibility is a hint only: each operation enters the runtime permission queue,

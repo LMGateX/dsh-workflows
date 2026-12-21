@@ -1,3 +1,4 @@
+import { DELIVERY_RIGHTS as rights } from './remote-contract.js';
 import { type ResponsibilityState } from './delivery-responsibility.js';
 import { type InboxState } from './delivery-inbox.js';
 import { type ReminderState } from './delivery-reminders.js';
@@ -12,7 +13,6 @@ export interface DeliveryIdentity extends DeliveryOwner {
     readonly leadRef: string;
 }
 export declare function deliveryKey(owner: DeliveryOwner): string;
-declare const rights: readonly ["facts", "link", "report", "inboxBody", "inboxUpdate"];
 export type DeliveryRight = typeof rights[number];
 export type DeliverySubject = 'lead' | 'operator' | 'member';
 export type DeliveryGrants = Readonly<Record<DeliverySubject, readonly DeliveryRight[]>>;
