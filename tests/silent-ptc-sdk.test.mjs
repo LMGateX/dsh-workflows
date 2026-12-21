@@ -7,7 +7,7 @@ import { stripSilentPtcSdk } from '../src/silent-ptc-sdk.ts'
 
 const owned = [
   'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_delegate',
-  'workflows_history', 'workflows_record', 'workflows_resource', 'workflows_window', 'workflows_worktree',
+  'workflows_history', 'workflows_inbox', 'workflows_record', 'workflows_resource', 'workflows_responsibility', 'workflows_window', 'workflows_worktree',
 ]
 
 test('unknown SDK layouts retain definite old declarations and report unsupported', () => {

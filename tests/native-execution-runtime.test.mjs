@@ -530,7 +530,9 @@ test('C adds no model tool and no Remote method', async t => {
     'workflows_record', 'workflows_resource', 'workflows_window', 'workflows_worktree'])
   assert.equal(visible.length, 7)
   assert.equal(f.ctx.tools.get('workflows_delegate'), undefined, 'delegate is opt-in, not part of the default C surface')
-  assert.equal(core.REMOTE_METHODS.filter(method => method !== 'readObservedSession' && method !== 'readInputProgress' && method !== 'workflows'
+  const delivery = ['deliverySettings', 'configureDelivery', 'responsibility', 'inbox']
+  assert.deepEqual(core.REMOTE_METHODS.filter(method => delivery.includes(method)), delivery)
+  assert.equal(core.REMOTE_METHODS.filter(method => !delivery.includes(method) && method !== 'readObservedSession' && method !== 'readInputProgress' && method !== 'workflows'
     && method !== 'readLoader' && method !== 'saveLoader' && method !== 'readLoaderImpact').length, 14)
   assert.equal(core.REMOTE_METHODS.includes('readNativeExecutions'), false)
 })

@@ -5,6 +5,16 @@ import { projectToolSchema } from '@deepseek-ai/dsh-tools'
 import type { EpochHeader, Session, UserMessage } from '@deepseek-ai/dsh-session'
 import { SKILL_USE_SECTION, skillUseSnapshot } from '../silent-replay.js'
 import type { UsePressure } from './use-budget.js'
+import { isDeliverySurfaceMessage } from '../controls/delivery-surface.js'
+
+export interface UseExtras {
+  current?: readonly UserMessage[]
+  hint?: UserMessage
+  optional?: readonly UserMessage[]
+  remove?: readonly number[]
+  gap?: UserMessage
+  missing?: boolean
+}
 
 // These services are optional in rc.4. Read the live registration, never a private copy.
 interface Meter {
@@ -86,21 +96,46 @@ function proposedHeader(agent: Agent, step: Step, prior: EpochHeader | undefined
   } }
 }
 
-function measure(session: Session, meter: Meter, header: EpochHeader) {
+function measure(session: Session, meter: Meter, header: EpochHeader, remove?: readonly number[]) {
+  const peers = new Set(remove)
   const logRevision = session.seq
   const measurement = meter.measure(session, header)
   const replaced = new Set<number>()
+  const prior = new Map<string, { seq: number; text: string }>()
   const nodes = session.surface.nodes
   if (session.seq !== logRevision || measurement.logRevision !== logRevision || nodes.length !== measurement.nodes.length)
     return { pendingTokens: NaN }
   for (const [index, seq] of nodes.entries()) {
     if (measurement.nodes[index]?.seq !== seq) return { pendingTokens: NaN }
     const event = session.eventAt(seq)
-    if (event?.type !== 'user/message' || event.data.source.kind !== SKILL_USE_SECTION) continue
+    if (event?.type !== 'user/message') continue
+    if (peers.has(seq)) {
+      const peer = session.deriveEventMessage(event)
+      if (peer && isDeliverySurfaceMessage(peer)) replaced.add(seq)
+      continue
+    }
+    if (event.data.source.kind !== SKILL_USE_SECTION) continue
     const message = session.deriveEventMessage(event)
-    if (message?.role === 'user' && skillUseSnapshot(message)) replaced.add(seq)
+    const snapshot = message?.role === 'user' && skillUseSnapshot(message)
+    if (!snapshot) continue
+    replaced.add(seq)
+    if (!prior.has(snapshot.key)) prior.set(snapshot.key, { seq, text: snapshot.text })
   }
-  return { logRevision, measurement, replaced }
+  return { logRevision, measurement, replaced, prior }
+}
+
+// A failed meter is not evidence that the surface disappeared. This read
+// can only preserve an existing exact block; it never supplies credit.
+function unpriced(session: Session, result: UsePressure) {
+  if (result.sameRoute && session.deriveMessages) {
+    const prior = new Map<string, { seq: number; text: string }>()
+    for (const message of session.deriveMessages()) {
+      const block = message.role === 'user' && skillUseSnapshot(message)
+      if (block) prior.set(block.key, { seq: -1, text: block.text })
+    }
+    result.prior = prior
+  }
+  return result
 }
 
 export function mountUsePressure(ctx: Context, disposers: (() => unknown)[]) {
@@ -112,7 +147,7 @@ export function mountUsePressure(ctx: Context, disposers: (() => unknown)[]) {
   // surface untouched. Roll forward a compact price projection on a contiguous
   // feed; any gap, change of header or surface operation forces a fresh sample.
   const readings = new WeakMap<Session, { header: EpochHeader; generation: number;
-    value: Pick<UsePressure, 'logRevision' | 'measurement' | 'replaced'> }>()
+    value: Pick<UsePressure, 'logRevision' | 'measurement' | 'replaced' | 'prior'> }>()
   disposers.push(ctx.on('session/event', (session, event) => {
     if (event.type === 'request/header') logged.add(session)
     const cached = readings.get(session)
@@ -154,7 +189,7 @@ export function mountUsePressure(ctx: Context, disposers: (() => unknown)[]) {
       if (info?.provider === provider && info.id === model && !signal.aborted) step.info = info
     } catch { signal.throwIfAborted() }
   }
-  function sample(agent: Agent, pending?: readonly UserMessage[]): UsePressure {
+  function sample(agent: Agent, pending?: readonly UserMessage[], extras?: UseExtras): UsePressure {
     const { session } = agent
     const step = pending && steps.get(agent)
     if (step && (step.session !== session || step.signal.aborted || step.generation !== generation)) return { pendingTokens: NaN }
@@ -174,11 +209,23 @@ export function mountUsePressure(ctx: Context, disposers: (() => unknown)[]) {
     }
     const meter = ctx.get('tokenMeter') as Meter | undefined
     result.pendingTokens = pendingPrice(ctx, route, meter, pending ?? [])
-    if (!meter) return result
+    result.sameRoute = context?.provider === route.provider && context.model === route.model
+    if (!meter) return unpriced(session, result)
+    if (extras) {
+      const optional = new Set(extras.optional)
+      const price = (message: UserMessage) => pendingPrice(ctx, route, meter, [message])
+      result.optionalTokens = pendingPrice(ctx, route, meter, pending?.filter(m => optional.has(m)) ?? [])
+      result.currentTokens = extras.current?.map(price) ?? []
+      if (extras.hint) result.hintTokens = price(extras.hint)
+      if (extras.gap) result.gapTokens = price(extras.gap)
+      result.missing = !!extras.missing
+    }
     const cached = !step && readings.get(session)
-    const value = cached && cached.header === header
+    let value
+    try { value = cached && cached.header === header
       && cached.generation === generation && cached.value.logRevision === session.seq
-      ? cached.value : measure(session, meter, header)
+      ? cached.value : measure(session, meter, header, extras?.remove) }
+    catch { return unpriced(session, result) }
     if (!step && value.measurement) readings.set(session, { header, generation, value })
     Object.assign(result, value)
     result.estimate = text => meter.estimateMessage(createUserMessage({
@@ -187,13 +234,9 @@ export function mountUsePressure(ctx: Context, disposers: (() => unknown)[]) {
     return result
   }
 
-  function pressure(agent: Agent, pending?: readonly UserMessage[]): UsePressure {
-    try { return sample(agent, pending) }
-    catch {
-      // An unavailable service allows the bounded fallback. A failed price is
-      // not absence: use-budget rejects a non-count instead of assuming zero.
-      return { pendingTokens: NaN }
-    }
+  function pressure(agent: Agent, pending?: readonly UserMessage[], extras?: UseExtras): UsePressure {
+    try { return sample(agent, pending, extras) }
+    catch { return { pendingTokens: NaN } }
   }
   return Object.assign(pressure, { prepare })
 }

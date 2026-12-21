@@ -7,8 +7,69 @@ import { operatorGateway, ready, verifyInstalledArchive } from './switch.mjs'
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
-const oldVersion = '0.15.0'
-const version = '0.16.0'
+const oldVersion = '0.16.0'
+const version = '0.17.0'
+
+const workflowId = 'upgrade'
+const localTicketId = 'review-item'
+const grant = { workflowId, ticketIds: [localTicketId] }
+const reference = { locator: 'board:review-item', source: { kind: 'unverified' }, label: 'Review the change' }
+const decision = { ticketIds: grant.ticketIds, question: 'Use the revised sample?', status: 'open', pending: true,
+  addressee: { kind: 'user', label: null, principalId: null } }
+
+const windowAction = (action, operationId, generation) => ({ name: 'workflows_window',
+  args: { request: { action, operationId, workflowId, localTicketId, generation } } })
+
+// Seed through the previous release and the stock subagent service, with only the model peer scripted.
+async function seed(ctx, agent, call) {
+  const apply = (expectedRevision, command) => call({ name: 'workflows_record', args: { request: { action: 'apply',
+    command: { workflowId, expectedRevision, operationId: command.action, ...command } } } })
+  await apply(0, { action: 'put-workflow', value: { title: 'Upgrade', axes: [] } })
+  await apply(1, { action: 'put-task-reference', localTicketId, value: reference })
+  await apply(2, { action: 'put-decision', decisionId: 'choice', value: decision })
+  await call(windowAction('reserve', 'hold'))
+  await call(windowAction('release', 'release', 1))
+  await call(windowAction('reacquire', 'next', 1))
+  const activation = await ctx.subagents.startActivation({ parent: agent, provider: 'spawn', label: 'Review the sample',
+    prompt: [{ type: 'text', text: 'Review this sample.' }], delivery: 'parent', signal: new AbortController().signal })
+  try {
+    assert.equal((await activation.result).stopReason, 'completed')
+    await agent.whenIdle()
+  } finally { await activation.dispose() }
+  await call({ name: 'workflows_assign', args: { request: { sessionId: activation.childId, ...grant } } })
+  return activation.childId
+}
+
+// Independent operator reads must succeed before installation and on cold restart.
+async function observe(rpc, agent, child) {
+  const sessionId = agent.id
+  const { records, windows, instance } = await rpc('readSession', { sessionId })
+  assert.equal(records.businessRevision, 3)
+  assert.equal(records.tickets.length, 0)
+  assert.equal(records.taskReferences.length, 1)
+  assert.equal(records.taskReferences[0].localTicketId, localTicketId)
+  assert.deepEqual(records.taskReferences[0].value, reference)
+  assert.equal(records.decisions.length, 1)
+  assert.equal(records.decisions[0].decisionId, 'choice')
+  assert.deepEqual(records.decisions[0].value, decision)
+  assert.equal(windows.T.used, 1)
+  assert.equal(windows.tickets.length, 1)
+  const [ticket] = windows.tickets
+  assert.equal(ticket.workflowId, workflowId)
+  assert.equal(ticket.localTicketId, localTicketId)
+  assert.equal(ticket.held, true)
+  assert.equal(ticket.generation, 2)
+  const view = await rpc('readSession', { sessionId: child })
+  assert.deepEqual(view.instance, instance)
+  assert.deepEqual(view.assignment, grant)
+  const notices = agent.session.ownEvents().filter(({ type, data }) => type === 'user/message'
+    && data.source.kind === 'subagent-settled' && data.source.senderSessionId === child)
+  assert.equal(notices.length, 1)
+  const { id, source, content } = notices[0].data
+  assert.equal(source.stopReason, 'completed')
+  assert.equal(content.at(-1).text, 'done')
+  return { instance, task: records.taskReferences[0], decision: records.decisions[0], ticket, noticeId: id }
+}
 
 async function install(ctx, file, expected) {
   const result = await ctx.pluginManager.installBundle(join(process.cwd(), file))
@@ -40,31 +101,49 @@ export async function exercise(ctx, { phase, saved }, load) {
   const rpc = operatorGateway(ctx)
   let result
   if (phase === 'install') {
-    result = await install(ctx, 'lmgatex-dsh-workflows-0.15.0.tgz', oldVersion)
+    result = await install(ctx, 'lmgatex-dsh-workflows-0.16.0.tgz', oldVersion)
   } else if (phase === 'upgrade') {
     await ready(ctx)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, oldVersion)
-    await configure(ctx, rpc)
+    const workspace = await configure(ctx, rpc)
+    await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: true, defaults: {},
+      workspaceOverrides: { [workspace]: { workspace: { enabled: true }, ticketProgress: { enabled: true },
+        pendingDecisions: { enabled: true }, windows: { enabled: true, ticketWindowSize: 2, runningSubagentLimit: 2 } } } } })
     const run = await driver(ctx, load)
-    let useId
+    let selected, child, state
     const session = await run('standard', undefined, async (turn, agent) => {
       const selection = await calls(turn, agent)(use({ action: 'select', skill: 'review', reason: 'Read back',
         expectedRevision: 0, operationId: 'before' }))
       assert.ok(section(selection.after).includes(body('review')))
-      useId = JSON.parse(selection.output).use.useId
+      selected = JSON.parse(selection.output).use
+      assert.equal(selected.skill, 'review')
+      child = await seed(ctx, agent, calls(turn, agent))
+      state = await observe(rpc, agent, child)
     })
-    result = { ...await install(ctx, 'workflows.tgz', version), saved: { session, useId } }
-    if (result.application === 'applied') await verifyNative(ctx, rpc)
+    result = { ...await install(ctx, 'workflows.tgz', version), saved: { session, selected, child, state } }
+    if (result.application === 'applied') {
+      await verifyNative(ctx, rpc)
+      // rc.4 can still report the previous package in this process after an applied receipt.
+      result.sameProcessVersion = ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version
+    }
   } else {
-    assert.equal(phase, 'cold')
+    assert.ok(phase === 'cold' || phase === 'reopen')
     await verifyNative(ctx, rpc)
+    assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, version)
     const run = await driver(ctx, load)
     await run('standard', saved.session, async (turn, agent) => {
+      assert.deepEqual(await observe(rpc, agent, saved.child), saved.state)
       const call = calls(turn, agent)
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
-      assert.equal(JSON.parse(prior.output).use.useId, saved.useId)
+      assert.deepEqual(JSON.parse(prior.output).use, saved.selected)
       assert.ok(section(prior.before).includes(body('review')))
-      const ended = await call(use({ action: 'end', useId: saved.useId, expectedRevision: 1, operationId: 'after' }))
+      if (phase === 'cold') {
+        const stale = await call(windowAction('release', 'late', 1))
+        assert.equal(JSON.parse(stale.output).ignored, true)
+        assert.deepEqual(await observe(rpc, agent, saved.child), saved.state)
+        return
+      }
+      const ended = await call(use({ action: 'end', useId: saved.selected.useId, expectedRevision: 1, operationId: 'after' }))
       assert.equal(JSON.parse(ended.output).status, 'ended')
       assert.ok(!section(ended.after).includes(body('review')))
     })

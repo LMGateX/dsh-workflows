@@ -971,6 +971,52 @@ export declare function createModelTools(runtime: RuntimeFacade): {
         schemaVersion: 2;
         representationVersion: number;
         kind: import("./controls/model-output.js").ModelKind;
+    }) | ({
+        instance: InstrumentInstance;
+        sessionId: string;
+        scope: {
+            kind: "coordinator" | "assigned";
+            workflowId?: never;
+            ticketCount?: never;
+            fingerprint?: never;
+        };
+    } & {
+        diagnostic: string;
+        replayed?: boolean;
+        appliedRevision?: number;
+        action: unknown;
+        operationId: unknown;
+        projection: string;
+        effect: string;
+        commit: string;
+    } & {
+        schemaVersion: 2;
+        representationVersion: number;
+        kind: import("./controls/model-output.js").ModelKind;
+    }) | ({
+        instance: InstrumentInstance;
+        sessionId: string;
+        scope: {
+            readonly kind: "coordinator";
+        } | {
+            kind: "assigned";
+            workflowId: string | null;
+            ticketCount: number;
+            fingerprint: string;
+        };
+    } & {
+        diagnostic: string;
+        replayed?: boolean;
+        appliedRevision?: number;
+        action: unknown;
+        operationId: unknown;
+        projection: string;
+        effect: string;
+        commit: string;
+    } & {
+        schemaVersion: 2;
+        representationVersion: number;
+        kind: import("./controls/model-output.js").ModelKind;
     });
     setAuditReader(reader: ((caller: HostCaller, signal: AbortSignal) => Promise<unknown>) | undefined): void;
 };

@@ -40,6 +40,12 @@ type RemoteProjection<T> = {
     [K in keyof T]: NonNullable<T[K]> extends (...args: infer A) => Promise<infer R> ? (...args: A) => Promise<RemoteResult<R>> : never;
 };
 export type ControlsRemote = RemoteProjection<HostControlsRemote>;
+export type DeliveryConnection = {
+    deliveryGeneration?: {
+        getSnapshot(): unknown;
+        subscribe(fn: () => void): () => void;
+    } | undefined;
+};
 /** Additional UI boundary check: an arriving result must belong to the requested Session. */
 export declare function decodeSession(value: unknown, sessionId: string): ClientSessionSnapshot;
 export type Observation<T> = {
@@ -340,8 +346,9 @@ export declare function ObservedInputSummary(props: PropsRuntime<'conversation.i
 }): ReactElement | null;
 /** Explicit user answer; the Host RPC derives the real author, never the command. */
 export declare function decisionAnswerCommand(records: InstrumentSnapshot, decision: DecisionRecord, answer: string, status: string, pending: boolean, awaitingImplementation: boolean | undefined, operationId: string): InstrumentCommand;
-type DetailsProps = PropsRuntime<'sidebar.right.pane.tab'> & SessionFace & {
+type DetailsProps = PropsRuntime<'sidebar.right.pane.tab'> & SessionFace & DeliveryConnection & {
     readonly remote: ControlsRemote;
+    readonly workflowLocale?: WorkflowLocale | undefined;
 };
 export declare function Details(props: DetailsProps & {
     readonly summaryIdentity?: string;
@@ -440,7 +447,7 @@ export interface WorkflowLocale {
     };
     subscribe(fn: () => void): () => void;
 }
-export declare function SettingsPage(props: PluginConfigViewProps & {
+export declare function SettingsPage(props: PluginConfigViewProps & DeliveryConnection & {
     readonly workflowTitles?: () => Readonly<Record<string, {
         title?: string;
         displayTitle?: string;

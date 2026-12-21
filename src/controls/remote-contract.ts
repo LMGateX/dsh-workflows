@@ -19,7 +19,8 @@ import { array, boundedArray, boolean, freeze, id, invalid, record, revision } f
 
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export const REMOTE_NAMESPACE = 'workflowsControls' as const
-export const REMOTE_METHODS = ['workflows', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession'] as const
+const deliveryMethods = ['deliverySettings', 'configureDelivery', 'responsibility', 'inbox'] as const
+export const REMOTE_METHODS = ['workflows', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession', ...deliveryMethods] as const
 export type RemoteMethod = typeof REMOTE_METHODS[number]
 export type HostJson = null | boolean | number | string | HostJson[] | { [key: string]: HostJson }
 export interface HostCaller { readonly kind: 'user' | 'agent'; readonly principalId: string; readonly sessionId: string | null }
@@ -392,7 +393,18 @@ export interface LoaderImpact {
   incomplete: boolean
   uses: ActiveUseCount[]
 }
+/** Session and payload only. Domain actions are validated after authenticating the real operator. */
+export interface DeliveryInput { readonly sessionId: string; readonly request: unknown }
+export function parseDeliveryInput(value: unknown): DeliveryInput {
+  const input = record(value, 'delivery input', ['sessionId', 'request'])
+  return Object.freeze({ sessionId: id(input.sessionId, 'sessionId'), request: parseHostJson(input.request) })
+}
+
 export interface ControlsRemote {
+  deliverySettings(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
+  configureDelivery(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
+  responsibility(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
+  inbox(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
   workflows(request: WorkflowRequest): Promise<WorkflowView>
   readLoader(): Promise<LoaderState>
   readLoaderImpact(): Promise<LoaderImpact>
@@ -544,13 +556,14 @@ const revisionCodec = strict('Revision', value => revision(value, 'expectedRevis
 function descriptor(method: RemoteMethod, parameters: readonly [string, TypertCodec][], result: TypertCodec): InvocationDescriptor {
   return { id: '@lmgatex/dsh-workflows#' + REMOTE_NAMESPACE + '/' + method, service: REMOTE_NAMESPACE, namespace: REMOTE_NAMESPACE, method,
     invocation: { kind: 'direct' }, parameters: parameters.map(([name, codec]) => ({ name, wire: name, source: 'json', codec })), result,
-    ...((method === 'readSession' || method === 'readObservedSession' || method === 'readSummaries' || method === 'readInputProgress' || method === 'readSupervision' || method === 'historyAction') ? { cancellation: { parameter: 'signal' as const } } : {}) }
+    ...((deliveryMethods.some(name => name === method) || method === 'readSession' || method === 'readObservedSession' || method === 'readSummaries' || method === 'readInputProgress' || method === 'readSupervision' || method === 'historyAction') ? { cancellation: { parameter: 'signal' as const } } : {}) }
 }
 /** The same strict contract is registered on Host and selected by Client $mount. */
 export const REMOTE_CONTRIBUTION: TypertRemoteContribution = Object.freeze({
   package: '@lmgatex/dsh-workflows',
   descriptors: Object.freeze([
     descriptor('workflows', [['request', strict('WorkflowRequest', parseWorkflowRequest)]], jsonCodec),
+    ...deliveryMethods.map(method => descriptor(method, [['input', strict('DeliveryInput', parseDeliveryInput)]], jsonCodec)),
     descriptor('readLoader', [], jsonCodec),
     descriptor('readLoaderImpact', [], jsonCodec),
     descriptor('saveLoader', [['next', strict('Boolean', value => boolean(value, 'next'))]], jsonCodec),

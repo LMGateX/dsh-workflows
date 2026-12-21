@@ -170,6 +170,112 @@ test('mounted audit preserves unknown and not-recorded episode coverage without 
   }
 })
 
+test('delivery adapter keeps responsibility pages distinct from small revision receipts', async t => {
+  const f = await setup(t)
+  const { createModelTools } = await import('../src/model-tools.ts')
+  const model = createModelTools(f.runtime)
+  const who = await model.identity(caller('root'), signal())
+  const tool = 'workflows_responsibility'
+  const project = async (raw, dto) => model.finish(await model.project(tool, who, raw, dto, signal()), tool, raw)
+  const handle = { workflowId: 'flow', localTicketId: 'T' }
+  const page = { asOf: 7, coverage: 'partial', counts: { held: 1 }, members: [], rows: [{ handle, held: true }], next: 'cursor' }
+  for (const request of [{ action: 'list' }, { action: 'get', handle }]) {
+    const view = await project(request, { ...page, snapshot: 'not-a-page' })
+    assert.equal(view.kind, 'page')
+    assert.equal(view.schemaVersion, 2)
+    assert.equal(view.representationVersion, 2)
+    for (const key of Object.keys(page)) assert.deepEqual(view[key], page[key])
+    assert.ok(!Object.hasOwn(view, 'snapshot'))
+  }
+  const saved = { revision: 4, exceptionRevision: 1, changed: true, appliedRevision: 7, replayed: true }
+  for (const action of ['link', 'supersede', 'end', 'report']) {
+    const raw = { action, operationId: 'operation', handle, slot: 'owner', generation: 3 }
+    const receipt = await project(raw, { ...saved, diagnostic: 'private error' })
+    assert.equal(receipt.kind, 'receipt')
+    assert.equal(receipt.action, action)
+    for (const key of Object.keys(saved)) assert.equal(receipt[key], saved[key])
+    assert.doesNotMatch(JSON.stringify(receipt), /private error/u)
+    assert.throws(() => model.finish({ ...receipt, extra: '文'.repeat(3000) }, tool, raw), /budget/u)
+  }
+})
+
+const inboxPage = text => ({ schemaVersion: 2, representationVersion: 2, kind: 'page', action: 'list',
+  items: [{ itemId: 'A', version: 'v2', stateRevision: 0, state: 'pending', sender: 'child', kind: 'agent-message',
+    seq: 1, messageId: 'm', blocks: [{ type: 'text', text }] }], total: 1, next: null, complete: true,
+  coverage: { startSeq: 0, end: 2, gap: false, newer: false } })
+const inboxReceipt = { schemaVersion: 2, representationVersion: 2, kind: 'receipt', action: 'update',
+  operationId: 'o', appliedRevision: 9, replayed: false, results: [{ itemId: 'A', version: 'v2', stateRevision: 1, status: 'applied' }] }
+
+test('inbox adapter counts the final UTF-8 representation and separates batched receipts from refresh pages', async t => {
+  const f = await setup(t)
+  const { createModelTools } = await import('../src/model-tools.ts')
+  const model = createModelTools(f.runtime)
+  const who = await model.identity(caller('root'), signal())
+  const tool = 'workflows_inbox'
+  const list = { action: 'list' }
+  const update = { action: 'update', operationId: 'o', changes: [{ itemId: 'A', version: 'v2', expectedStateRevision: 0, to: 'current' }] }
+  const combined = { ...update, refresh: true }
+  const size = value => Buffer.byteLength(JSON.stringify(value))
+  const body = '文\n😀"'.repeat(1000)
+  for (const [raw, build] of [[list, inboxPage], [combined, text => ({ ...inboxReceipt, refresh: inboxPage(text) })]]) {
+    const text = body + 'x'.repeat(65536 - size(build(body)))
+    const dto = build(text)
+    assert.equal(size(dto), 65536)
+    assert.deepEqual(model.finish(await model.project(tool, who, raw, dto, signal()), tool, raw), dto)
+    assert.throws(() => model.finish(build(text + 'x'), tool, raw), /budget/u)
+  }
+  const receipt = { ...inboxReceipt, results: [] }
+  const repeated = { ...inboxReceipt.results[0], itemId: '' }
+  receipt.results = Array.from({ length: 100 }, (_, i) => ({ ...repeated, itemId: String(i) }))
+  receipt.results[0].itemId += 'x'.repeat(8192 - size(receipt))
+  assert.equal(size(receipt), 8192)
+  assert.deepEqual(model.finish(receipt, tool, update), receipt)
+  receipt.results[0].itemId += 'x'
+  assert.throws(() => model.finish(receipt, tool, update), /budget/u)
+  assert.throws(() => model.finish({ ...receipt, refresh: inboxPage(body) }, tool, combined), /budget/u)
+  assert.throws(() => model.finish({ ...inboxReceipt, refresh: inboxPage(body) }, tool, update))
+})
+
+test('inbox adapter rejects old output paths and unrequested refresh without disclosing private blocks', async t => {
+  const f = await setup(t)
+  const { createModelTools } = await import('../src/model-tools.ts')
+  const model = createModelTools(f.runtime)
+  const who = await model.identity(caller('root'), signal())
+  const page = inboxPage('private return')
+  const update = { action: 'update', operationId: 'o' }
+  const receipt = { ...inboxReceipt, refresh: page }
+  for (const [tool, raw, dto] of [['workflows_record', { action: 'read' }, page],
+    ['workflows_history', { action: 'detail' }, receipt], ['workflows_inbox', update, receipt],
+    ['workflows_inbox', { action: 'list' }, { ...page, representationVersion: 1 }]]) {
+    await assert.rejects(model.project(tool, who, raw, dto, signal()), error => {
+      assert.doesNotMatch(error.message, /private return/u)
+      return error.code === 'invalid-content'
+    })
+  }
+})
+
+test('delivery receipt failure preserves the commit watermark but not private response metadata', async t => {
+  const f = await setup(t)
+  const { createModelTools } = await import('../src/model-tools.ts')
+  const model = createModelTools(f.runtime)
+  const who = await model.identity(caller('root'), signal())
+  for (const [tool, action] of [['workflows_inbox', 'update'], ['workflows_responsibility', 'report']]) {
+    const raw = { action, operationId: 'o' }
+    const privatePage = inboxPage('private return')
+    const result = { ...inboxReceipt, recovery: privatePage, refresh: privatePage, diagnostic: 'private return' }
+    const failure = model.projectionFailure(tool, who, raw, result, new Error('private return'))
+    const dto = model.finish(failure, tool, raw)
+    assert.equal(dto.kind, 'receipt')
+    assert.equal(dto.projection, 'failed')
+    assert.equal(dto.commit, 'confirmed')
+    assert.equal(dto.appliedRevision, 9)
+    assert.equal(dto.replayed, false)
+    assert.equal(dto.operationId, 'o')
+    assert.ok(Buffer.byteLength(JSON.stringify(dto)) <= 8192)
+    assert.doesNotMatch(JSON.stringify(dto), /private return|recovery|refresh/u)
+  }
+})
+
 test('resource facts retain structured reasons but raw receipt diagnostics are not forwarded as previews', async t => {
   const f = await setup(t)
   const { createModelTools } = await import('../src/model-tools.ts')

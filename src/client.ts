@@ -13,6 +13,7 @@ import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { WorkflowSettingsPanel } from './client-workflows.js'
+import { DeliveryPanel, DeliverySettings, DeliverySelector, deliveryEligible, hasDelivery } from './client-delivery.js'
 import { LoaderSettings, impactOf } from './client-loader.js'
 import type { LoaderImpact } from './controls/remote-contract.js'
 import { NativeSubagentTree, createSubagentNavigationSource } from './client-subagents.js'
@@ -55,6 +56,7 @@ export interface WorkspaceChoice { readonly workspaceId: string; readonly label:
 export type ClientSessionSnapshot = RuntimeSnapshot
 type RemoteProjection<T> = { [K in keyof T]: NonNullable<T[K]> extends (...args: infer A) => Promise<infer R> ? (...args: A) => Promise<RemoteResult<R>> : never }
 export type ControlsRemote = RemoteProjection<HostControlsRemote>
+export type DeliveryConnection = { deliveryGeneration?: { getSnapshot(): unknown; subscribe(fn: () => void): () => void } | undefined }
 
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a record from the Host')
@@ -1975,7 +1977,7 @@ function DecisionEditor(props: { readonly decision: DecisionRecord; readonly dec
     props.decisionOnly ? null : h(DecisionTechnicalDetails, { label: '来源历史（不是当前状态）', value: props.decision.history }))
 }
 
-type DetailsProps = PropsRuntime<'sidebar.right.pane.tab'> & SessionFace & { readonly remote: ControlsRemote }
+type DetailsProps = PropsRuntime<'sidebar.right.pane.tab'> & SessionFace & DeliveryConnection & { readonly remote: ControlsRemote; readonly workflowLocale?: WorkflowLocale | undefined }
 function SummaryGatedDetails(props: DetailsProps & { readonly summary: SummaryObserver }): ReactElement | null {
   const observation = useSummaryObservation(props.summary)
   if (observation.status !== 'ready' || !permitsCollaboration(observation, props.sessionId) || !observation.value.policy.display.rightPanel) return null
@@ -2015,6 +2017,8 @@ export function Details(props: DetailsProps & { readonly summaryIdentity?: strin
     queue, reader, h(OwnerDecisionPolicyPanel, { view, observer, source: props.recommendationPolicy, display: 'rightPanel' }))
   return h('section', { key: readIdentity, style: panelStyle, 'aria-label': '协作详情' },
     h('h3', null, '协作 · ' + view.instance.ownerSessionId),
+    tab.tab.visible && deliveryEligible(view, props.sessionId) && hasDelivery(props.remote)
+      ? h(DeliveryPanel, { key: view.policy.configurationRevision, sessionId: props.sessionId, remote: props.remote, locale: props.workflowLocale, deliveryGeneration: props.deliveryGeneration }) : null,
     h(OwnerDecisionPolicyPanel, { view, observer, source: props.recommendationPolicy, display: 'rightPanel' }),
     diagnostic('实例 ' + view.instance.instrumentInstanceId + ' · Session ' + props.sessionId + (tab.tab.visible ? '' : ' · 非前台')),
     h('button', { type: 'button', onClick: () => { void observer.refresh() } }, '刷新已提交投影'),
@@ -2806,12 +2810,21 @@ function RecommendationSettingsTarget(props: { readonly sessionId: string; reado
   if (observation.status !== 'ready' || props.sessionId !== observer.sessionId || observation.value.sessionId !== props.sessionId) return diagnostic('目标会话归属/授权状态未知，暂不可配置。')
   return h(OwnerDecisionPolicyPanel, { key, view: observation.value, observer, source: props.source })
 }
+function DeliveryTarget(props: DeliveryConnection & { sessionId: string; observer: SessionObservation; remote: ControlsRemote; locale: WorkflowLocale | undefined }) {
+  const { observer, key } = useStableObservation(props.observer)
+  const { value } = useObservation(observer)
+  if (!value || observer.sessionId !== props.sessionId || !deliveryEligible(value, props.sessionId)) {
+    const message = { zh: '请选择已核实且开启完整协作的普通主会话。', en: 'Select a verified main session with full collaboration outside Team mode.' }
+    return diagnostic(props.locale?.resolveText(message) ?? message.zh)
+  }
+  return h(DeliverySettings, { ...props, key: JSON.stringify([key, summaryReadingIdentity(value), value.policy.configurationRevision, value.policyGrants.revision]) })
+}
 export interface WorkflowLocale {
   resolveText(text: { zh: string; en: string }): string
   getSnapshot(): { active: string }
   subscribe(fn: () => void): () => void
 }
-export function SettingsPage(props: PluginConfigViewProps & { readonly workflowTitles?: () => Readonly<Record<string, { title?: string; displayTitle?: string }>> | undefined; readonly workflowLocale?: WorkflowLocale | undefined } & RecommendationPolicyFace & { readonly remote: ControlsRemote; readonly refreshAll: () => void; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
+export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection & { readonly workflowTitles?: () => Readonly<Record<string, { title?: string; displayTitle?: string }>> | undefined; readonly workflowLocale?: WorkflowLocale | undefined } & RecommendationPolicyFace & { readonly remote: ControlsRemote; readonly refreshAll: () => void; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
   const [saved, setSaved] = useState<PolicySnapshot | null>(null)
   const [draft, setDraft] = useState<PolicyIntent | null>(null)
   const [workspaces, setWorkspaces] = useState<readonly WorkspaceChoice[]>([])
@@ -2862,6 +2875,9 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
     ui: { Button, Checkbox, group: settingsGroup, hint: settingsHint, actions: settingsActions } })
   const pageStyle = { display: 'grid', gap: '12px', minWidth: 0, width: '100%', maxWidth: '1040px', margin: '0 auto', color: 'var(--dsw-alias-label-primary, CanvasText)', fontSize: '14px', lineHeight: 1.6, overflowWrap: 'anywhere' as const }
   const recommendationSettings = h(RecommendationSettings, { key: 'recommendation-settings', workspaces, unknown: navigation !== 'ready', observe: props.observe, recommendationPolicy: props.recommendationPolicy })
+  const deliverySettings = saved === null || !hasDelivery(props.remote) ? null : h(DeliverySelector, {
+    key: 'delivery', ids: settingsSessionChoices(workspaces.filter(row => row.verified), null).ids, locale: props.workflowLocale,
+    render: id => h(DeliveryTarget, { key: id, deliveryGeneration: props.deliveryGeneration, sessionId: id, observer: props.observe(id), remote: props.remote, locale: props.workflowLocale }), style: settingsPane })
   if (saved === null || draft === null) return h('section', { 'aria-label': '插件配置', style: pageStyle }, workflowSettings, loaderSettings, recommendationSettings,
     h('section', { 'aria-label': '工作区协作管理', style: settingsCard }, h('h3', null, '协作管理'), diagnostic(typeof message === 'string' ? message : '读取已保存的协作配置…'), h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取协作配置')))
   const selected = workspaces.find(row => row.workspaceId === workspace)
@@ -3030,6 +3046,7 @@ export function SettingsPage(props: PluginConfigViewProps & { readonly workflowT
         preview.decisionOnly ? null : h('details', { style: { ...settingsHint, marginBottom: 0 } }, h('summary', { style: { cursor: 'pointer' } }, '技术详情'), pretty(preview), pretty(impact)))),
     h('h3', { style: { fontSize: '16px', margin: '12px 0 0', fontWeight: 650 } }, '独立设置与查看'),
     recommendationSettings,
+    deliverySettings,
     h('details', { 'aria-label': '个人提醒', style: settingsPane }, settingsSummary('个人提醒', '仅本浏览器 · 单独保存'), h(BrowserNotificationPreferencesPanel)),
     h('details', { key: 'supervision-settings', hidden: hideSupervision, 'aria-label': hideSupervision ? undefined : '进阶交付监督', style: settingsPane },
       hideSupervision ? null : settingsSummary('交付监督', (selected?.label ?? '全局默认') + ' · 单独保存'),
@@ -3296,13 +3313,14 @@ export async function apply(ctx: Context): Promise<void> {
     const definition: SidebarRightTabDefinition = { id: TAB_ID, kind: TAB_KIND, title: () => '协作', keepMounted: false }
     ctx.effect(() => ctx.sidebarRightTabs.register(definition), 'collaboration: tab type')
     const workflowLocale: WorkflowLocale | undefined = ctx.get?.('locale', false)
+    const deliveryGeneration = ctx.get?.('connection', false)?.generation
     const workflowTitles = () => {
       try { return ctx.get?.('sessions', false)?.list.getSnapshot().byId } catch { return undefined }
     }
     ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key: PACKAGE_NAME,
-      inject: () => ({ remote, refreshAll, observe, recommendationPolicy, workflowLocale, workflowTitles }) }, SettingsPage))
+      inject: () => ({ remote, refreshAll, observe, recommendationPolicy, deliveryGeneration, workflowLocale, workflowTitles }) }, SettingsPage))
     ctx.slots.inject('plugins.row.config', () => ctx.slots.register({ name: 'plugins.row.config', key: ROW_KEY,
-      inject: () => ({ remote, refreshAll, observe, recommendationPolicy, workflowLocale, workflowTitles }) }, SettingsPage))
+      inject: () => ({ remote, refreshAll, observe, recommendationPolicy, deliveryGeneration, workflowLocale, workflowTitles }) }, SettingsPage))
     ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({ name: 'conversation.session.header.utilities',
       id: TAB_ID + ':header', order: 100, inject: face }, HeaderEntry))
     ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({ name: 'conversation.session.header.utilities',
@@ -3312,7 +3330,7 @@ export async function apply(ctx: Context): Promise<void> {
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock',
       id: TAB_ID + ':input', order: 100, inject: face }, InputSummary))
     ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID,
-      inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), openDetails: face(sessionId).openDetails, remote, recommendationPolicy }) }, SummaryGatedDetails))
+      inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), openDetails: face(sessionId).openDetails, remote, recommendationPolicy, deliveryGeneration, workflowLocale }) }, SummaryGatedDetails))
     ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: TAB_ID,
       inject: (sessionId) => ({ summary: observeSummary(sessionId) }) }, CollaborationTabTitle))
     ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({ name: 'sidebar.session.row.leading',

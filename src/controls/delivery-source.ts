@@ -1,0 +1,226 @@
+import { symbols, type Context } from '@deepseek-ai/cordis'
+import { SessionId, SessionLogOffset, type SessionHeader } from '@deepseek-ai/dsh-session'
+import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
+import type {} from '@deepseek-ai/dsh-agent'
+import { InboxCache, type InboxSource } from './delivery-inbox-source.js'
+import { Session as NativeSession } from '@deepseek-ai/dsh-session-store'
+
+interface Receiver {
+  readonly sessionId: string
+  readonly createdAt: number
+  readonly workspaceId: string
+  readonly signal?: AbortSignal
+  readonly valid: () => boolean
+}
+
+interface Member {
+  readonly id: string
+  readonly name: string
+  readonly createdAt: number
+  readonly mode: 'continuable' | 'external'
+}
+
+function unavailable(): never { throw new Error('delivery source unavailable') }
+function natural(n: unknown): n is number { return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 }
+function provider(service: object | undefined) { return service && (Reflect.get(service, symbols.original) ?? service) }
+
+function registered(ctx: Context, id: SessionId) {
+  const agent = ctx.get('agents')?.get(id), session = ctx.get('sessions')?.get(id)
+  if (agent && (agent.id !== id || session && agent.session !== session)) unavailable()
+  return session ?? agent?.session
+}
+
+function direct(header: SessionHeader | undefined, owner: string, member: Member) {
+  return header?.origin === 'subagent' && header.id === member.id && header.parentSession === owner && header.createdAt === member.createdAt
+}
+
+/** The parent projection excludes inherited facts. Confirm local children with
+ * headers only: reading the child conversation (or restoring it) is never necessary. */
+async function directory(ctx: Context, cut: SessionObservation, signal?: AbortSignal) {
+  const raw = cut.projections?.values.subagentCatalog
+  if (!Array.isArray(raw)) unavailable()
+  const entries = new Map<string, Member>(), seen = new Set<string>()
+  let known = true
+  for (const row of raw) {
+    if (!row || typeof row.id !== 'string' || !row.id || row.id === cut.header.id || !natural(row.createdAt)
+      || 'name' in row && row.name !== undefined && (typeof row.name !== 'string' || !row.name)) unavailable()
+    if (seen.has(row.id)) { entries.delete(row.id); known = false; continue }
+    seen.add(row.id)
+    if (row.mode === 'one-shot') continue
+    if (row.mode !== 'continuable' && row.mode !== 'external') { known = false; continue }
+    entries.set(row.id, { id: row.id, name: row.name ?? row.id, createdAt: row.createdAt, mode: row.mode })
+  }
+  const persistence = ctx.get('sessionPersistence')
+  const rows = [...entries.values()]
+  const checks: (() => boolean)[] = []
+  const members: Member[] = []
+  for (let i = 0; i < rows.length; i += 8) {
+    signal?.throwIfAborted()
+    const batch = await Promise.all(rows.slice(i, i + 8).map(async row => {
+      if (row.mode === 'external') return row
+      const id = SessionId(row.id)
+      const live = registered(ctx, id)
+      const header = live?.header ?? (await persistence?.stat(id, signal ? { signal } : {}).catch(() => undefined))?.header
+      if (!direct(header, cut.header.id, row)) return
+      checks.push(() => {
+        const latest = registered(ctx, id)
+        return latest ? direct(latest.header, cut.header.id, row) : !live
+      })
+      return row
+    }))
+    for (const row of batch) { if (row) members.push(row); else known = false }
+  }
+  signal?.throwIfAborted()
+  return { members, known, current: () => checks.every(check => check()) }
+}
+
+export async function deliveryDirectory(ctx: Context, owner: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const id = SessionId(owner), session = registered(ctx, id)
+  const cut = await ctx.sessionQuery.observeSession(id, { signal })
+  try {
+    signal.throwIfAborted()
+    if (cut.header.id !== owner || cut.header.origin === 'subagent' || !natural(cut.header.createdAt)) unavailable()
+    if (session ? cut.source !== 'live' || session.header !== cut.header : cut.source !== 'prepared' || !ordinary(cut.projections)) unavailable()
+    const { members, known, current } = await directory(ctx, cut, signal)
+    if (!session && !await stored(ctx, cut, signal)) unavailable()
+    if (!current() || session !== registered(ctx, id)) unavailable()
+    const locals = members.filter(row => row.mode === 'continuable').map(({ id, name, createdAt }) => ({ id, name, createdAt }))
+    return Object.assign(locals, { known })
+  } finally { cut[Symbol.dispose]() }
+}
+
+function ordinary(projections: SessionObservation['projections']) {
+  const team = (projections && Reflect.get(projections.values, 'agentTeam')) as { enabled: unknown; failure?: unknown } | undefined
+  return !!projections && !('error' in projections) && team?.enabled === false && team.failure === undefined
+}
+
+async function stored(ctx: Context, cut: SessionObservation, signal?: AbortSignal) {
+  const persistence = ctx.get('sessionPersistence')
+  const { id, createdAt } = cut.header
+  if (cut.source !== 'prepared' || !persistence || registered(ctx, id) || !cut.revision) return false
+  const snapshot = await persistence.stat(id, signal ? { signal } : {})
+  return !signal?.aborted && !registered(ctx, id) && ctx.get('sessionPersistence')?.identity === persistence.identity
+    && snapshot?.header.id === id && snapshot.header.createdAt === createdAt && snapshot.header.origin === cut.header.origin
+    && snapshot.revision === cut.revision && (snapshot.eventCount === undefined || snapshot.eventCount === cut.persistedEventCount)
+}
+
+/** A missing Team service or missing live root is not evidence of ordinary mode. */
+export async function deliveryOrdinary(ctx: Context, owner: string, signal: AbortSignal, createdAt: number) {
+  const id = SessionId(owner)
+  try {
+    if (signal.aborted || registered(ctx, id)) return false
+    const cut = await ctx.sessionQuery.observeSession(id, { signal })
+    try {
+      return !signal.aborted && cut.header.id === id && cut.header.createdAt === createdAt && cut.header.origin !== 'subagent'
+        && ordinary(cut.projections) && await stored(ctx, cut, signal)
+    } finally { cut[Symbol.dispose]() }
+  } catch { return false }
+}
+
+type Range = Pick<InboxSource, 'stamp' | 'startSeq' | 'intervals' | 'carryRefs' | 'envelope'>
+
+export interface DeliveryLease {
+  readonly members: readonly Member[]
+  readonly inheritedEventCount: number
+  readonly end: number
+  valid(): boolean
+  flush(): Promise<boolean>
+  source(range: Range): InboxSource
+  close(): void
+}
+
+// Cache only the derived, body-free index for the exact native append-only Session.
+const indexes = new WeakMap<NativeSession, InboxCache>()
+function liveIndex(session: NativeSession) {
+  let index = indexes.get(session)
+  if (!index) indexes.set(session, index = new InboxCache())
+  return index
+}
+
+/** Call only inside the authenticated receiver operation. Neither the lease nor
+ * its raw read port may cross the private Host -> inbox boundary. */
+export async function openDeliverySource(ctx: Context, receiver: Receiver): Promise<DeliveryLease> {
+  const { signal, createdAt, sessionId, workspaceId } = receiver
+  if (signal?.aborted || !receiver.valid() || !natural(createdAt) || !workspaceId || !sessionId) unavailable()
+  const id = SessionId(sessionId), live = registered(ctx, id)
+  const query = ctx.get('sessionQuery') ?? unavailable()
+  const persistence = ctx.get('sessionPersistence')
+  const projections = ctx.get('sessionProjections')
+  const teams = ctx.get('agentTeams' as never)
+  const cut = await query.observeSession(id, signal ? { signal } : {}).catch(unavailable)
+  let closed = false
+  const close = () => {
+    if (!closed) { closed = true; cut[Symbol.dispose]() }
+  }
+  try {
+    if (signal?.aborted || !receiver.valid() || cut.header.id !== id || cut.header.createdAt !== createdAt
+      || cut.header.origin === 'subagent') unavailable()
+    if (live ? cut.source !== 'live' || live.header !== cut.header : !ordinary(cut.projections) || !await stored(ctx, cut, signal)) unavailable()
+    if (live && teams && !ordinary(cut.projections)) unavailable()
+    // Repair events on a prepared Session are not persisted native deliveries.
+    const end = live ? cut.cursor + 1 : cut.persistedEventCount ?? unavailable()
+    const inheritedEventCount = cut.inheritedEventCount
+    if (!natural(cut.cursor + 1) || !natural(end) || !natural(inheritedEventCount) || inheritedEventCount > end || end > cut.cursor + 1
+      || live && live.inheritedEventCount !== inheritedEventCount) unavailable()
+    const ownerCurrent = () => {
+      try {
+        return !closed && !signal?.aborted && receiver.valid() && registered(ctx, id) === live
+          && (!live || live.header === cut.header && live.seq >= end) && provider(ctx.get('sessionQuery')) === provider(query)
+          && ctx.get('sessionPersistence')?.identity === persistence?.identity
+          && provider(ctx.get('agentTeams' as never)) === provider(teams)
+          && (!live || !teams || !!projections && provider(ctx.get('sessionProjections')) === provider(projections)
+            && ordinary(projections.getProjections(live, ['agentTeam' as never])))
+      } catch { return false }
+    }
+    if (!ownerCurrent()) unavailable()
+    const { members, known, current } = await directory(ctx, cut, signal)
+    const valid = () => {
+      try { return ownerCurrent() && current() } catch { return false }
+    }
+    if (!valid()) unavailable()
+    async function checkpoint() {
+      try {
+        if (!valid() || !persistence) return false
+        if (!live) return await stored(ctx, cut, signal) && valid()
+        const store = ctx.get('sessions')
+        if (store?.get(id) !== live || await store.flush(live) !== true || !valid()) return false
+        // SQLite exposes an exact event count. JSONL exposes a file size instead;
+        // pending (not yet materialized) creations have neither in rc.4.
+        const state = await persistence.stat(id, signal ? { signal } : {})
+        if (!valid() || !state?.revision || state.header.id !== id || state.header.createdAt !== createdAt
+          || state.header.origin !== cut.header.origin || state.formatStatus === 'migration-required') return false
+        if (state.eventCount !== undefined) return natural(state.eventCount) && state.eventCount >= end
+        if (!natural(state.sizeBytes) || !state.sizeBytes) return false
+        if (end === inheritedEventCount) return true
+        // A file size alone cannot confirm an append. Check exactly one offset,
+        // outside the event callback and only for a requested durable effect.
+        const options = signal ? { signal } : {}
+        const handle = await persistence.open(id, 'read', options)
+        try {
+          if (!valid() || handle.header.id !== id || handle.header.createdAt !== createdAt
+            || handle.inheritedEventCount !== inheritedEventCount) return false
+          const { events } = await handle.read(end - 1, 1, options)
+          if (events.length !== 1 || events[0]?.seq !== end - 1) return false
+        } finally { await handle.close() }
+        return valid()
+      } catch { return false }
+    }
+    async function readEvents(from: number, to: number) {
+      if (!natural(from) || !natural(to) || from < inheritedEventCount || from > to || to > end || !valid()) unavailable()
+      const events = await (live ?? cut.data).readEvents(SessionLogOffset(from), SessionLogOffset(to)).catch(unavailable)
+      if (!(live ? valid() : await checkpoint()) || events.length !== to - from || events.some((e, i) => e.seq !== from + i)) unavailable()
+      return events
+    }
+    return {
+      end, inheritedEventCount, members, valid, close,
+      flush: checkpoint,
+      source(range) {
+        if (!valid() || !natural(range.startSeq) || range.startSeq < inheritedEventCount || range.startSeq > end) unavailable()
+        return { ...range, identity: JSON.stringify([workspaceId, sessionId, createdAt]), end, inheritedEventCount,
+          readEvents, members: new Set(members.map(row => row.id)), gap: !known,
+          ...(live instanceof NativeSession ? { cache: liveIndex(live) } : {}) }
+      },
+    }
+  } catch { close(); unavailable() }
+}

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { isAbsolute, normalize } from 'node:path'
+import { deliveryHandles, deliveryMemberRef, deliveryRoster, type DeliveryRuntimeCut, type DeliveryStart } from './controls/delivery-runtime.js'
 import type { VersionedStorage } from './controls/versioned-storage.js'
 import { versionedStorageProof } from './controls/versioned-storage.js'
 import { createHash, randomUUID } from 'node:crypto'
@@ -2047,7 +2048,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   // Durable owner index for a session whose retained view is gone (for example after disposal).
   // It is not policy evidence; it only attributes a coverage gap to the right coordinator.
   const nativeExecutionOwners=new Map<string,string>()
-  interface IngressStart {readonly agent:Agent;readonly parentSessionId:string;readonly runId:string;readonly provider:string;readonly observedAt:number}
+  const deliveryStarts = new Map<string, DeliveryStart>()
+  interface IngressStart {readonly agent:Agent;readonly parentSessionId:string;readonly runId:string;readonly provider:string;readonly observedAt:number;readonly delivery?:DeliveryStart}
   interface LifecycleFlight {pending:number;start?:IngressStart;readonly disposed:WeakSet<Agent>}
   const lifecycleFlights=new Map<string,LifecycleFlight>()
   /** DSH publishes one start for each unique runId before its end. Capture that order
@@ -2064,7 +2066,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(event.kind==='subagent-start'&&actualAgent!==undefined&&ports.liveAgent(sessionId)===actualAgent
       &&header?.id===sessionId&&header.origin==='subagent'&&typeof header.parentSession==='string'
       &&typeof event.runId==='string'&&event.runId.length>0&&state.start?.runId!==event.runId){
-      state.start={agent:actualAgent,parentSessionId:header.parentSession,runId:event.runId,provider:event.provider,observedAt:Date.now()}
+      const observedAt = Date.now(), ownerCreatedAt = ports.liveAgent(header.parentSession)?.session.header.createdAt
+      state.start={agent:actualAgent,parentSessionId:header.parentSession,runId:event.runId,provider:event.provider,observedAt,
+        ...(ownerCreatedAt === undefined ? {} : { delivery: { createdAt: header.createdAt, ownerCreatedAt, observedAt, runId: event.runId } })}
     }
     if(event.kind==='agent-disposed'&&actualAgent!==undefined)state.disposed.add(actualAgent)
     const start=state.start
@@ -2144,6 +2148,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     return {...base,kind}
   }
   const recordNativeExecution=async(view:SessionControlsView,event:NativeExecutionEvent,current=()=>true):Promise<void>=>{
+    const ingress = lifecycleFlights.get(event.sessionId)?.start
+    const proof = (event.kind === 'start' || event.kind === 'end' && event.pairedStart === ingress)
+      && ingress?.runId === event.runId ? ingress?.delivery : undefined
     // C writes follow the same optional-extension gate as worktree observations. Existing rows
     // remain readable; management-off adds or updates nothing and is not an observation failure.
     if(ports.readSessionPolicy===undefined&&!view.policy.extensionEnabled)return
@@ -2153,13 +2160,15 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     try{
       await track(view.instance.instrumentInstanceId,async()=>{
         if(!await eligible())return
-        await update(old=>{
+        const saved = await update(old=>{
           if(!current())return old
           const row=old.nativeExecutions.find(row=>row.executionId===event.sessionId)
           const next=applyNativeExecutionEvent(row,event,Date.now())
           if(next===null)return old
           return {...old,nativeExecutions:row===undefined?[...old.nativeExecutions,next]:old.nativeExecutions.map(row=>row.executionId===next.executionId?next:row)}
         },eligible)
+        if (proof && saved.nativeExecutions.some(row => row.sessionId === event.sessionId && row.runId === proof.runId)
+          && deliveryStarts.get(event.sessionId)?.runId !== proof.runId) deliveryStarts.set(event.sessionId, proof)
         if(await eligible())clearNativeExecutionFailure(event.sessionId)
       })
     }catch(error){if(current())markNativeExecutionFailure(event.sessionId,error,view.instance.instrumentInstanceId)}
@@ -2672,7 +2681,110 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     try{return await publish()}
     catch(error){signal.throwIfAborted();return owner?deliverOwnerFailure(error):[]}
   }
+  // No registration, history capture or instrument projection on the grant lookup path.
+  const withDeliveryContext = <T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean,
+    effect: (cut: DeliveryRuntimeCut) => Promise<T>): Promise<T> => {
+    const execute = async () => {
+      const conflict = (): never => { throw new ControlsError('revision-conflict', 'delivery view changed') }
+      const readAuthority = async () => {
+        const agent = ports.liveAgent(sessionId), session = agent?.session
+        if (caller.kind === 'agent' && !agent) denied('live delivery reader required')
+        await check(caller, sessionId, signal, false)
+        const view = policyView(await controls.readSession(caller.principalId, sessionId, signal))
+        const { instance, policy, association } = view
+        const { ownerSessionId: owner, instrumentInstanceId: key } = instance
+        const epoch = snapshotAuthority.epoch(key), modeEpoch = ports.deliveryModeEpoch?.(owner)
+        const coordinator = decisionOwner(view, sessionId)
+        if (!fullCollaboration(policy) || !policy.workspaceVerified || caller.kind === 'agent' && policy.tools.record !== true
+          || !coordinator && (caller.kind === 'user' || association.parentSessionId !== owner)) denied('delivery unavailable')
+        if (ports.readSessionPolicy) {
+          const current = await readSessionPolicy(sessionId, signal)
+          if (!fullCollaboration(current) || current.controlWorkspaceId !== instance.controlWorkspaceId
+            || current.configurationRevision !== policy.configurationRevision || caller.kind === 'agent' && current.tools.record !== true) conflict()
+        }
+        const root = ports.liveAgent(owner), rootSession = root?.session
+        const header = rootSession?.header ?? (await ports.sessionFacts(owner, signal)).header
+        if (header.id !== owner || header.origin === 'subagent') denied('delivery owner unavailable')
+        const ownerCreatedAt = header.createdAt, actorCreatedAt = session?.header.createdAt ?? ownerCreatedAt
+        const leadRef = deliveryMemberRef(key, owner, ownerCreatedAt)
+        const actorRef = coordinator ? leadRef : deliveryMemberRef(key, sessionId, actorCreatedAt)
+        const permission: InstrumentScope = coordinator ? { kind: 'coordinator' } : await scope(caller.principalId, sessionId, view, signal)
+        if (!coordinator && (!session || permission.kind !== 'assigned' || !permission.ticketIds.length)) denied('delivery assignment required')
+        if (!root && !await ports.deliveryOrdinary?.(owner, signal, ownerCreatedAt)) denied('ordinary session required')
+        const proof = sourceVersion([caller, instance, association, policy.configurationRevision, leadRef, actorRef, permission, epoch, modeEpoch])
+        const current = () => {
+          signal.throwIfAborted()
+          if (closing || authorityWriting(key) || snapshotAuthority.epoch(key) !== epoch || ports.deliveryModeEpoch?.(owner) !== modeEpoch
+            || ports.liveAgent(sessionId) !== agent || agent?.session !== session || ports.liveAgent(owner) !== root || root?.session !== rootSession
+            || rootSession && (rootSession.header.id !== owner || rootSession.header.createdAt !== ownerCreatedAt)
+            || session && (session.id !== sessionId || session.header.id !== sessionId || session.header.createdAt !== actorCreatedAt
+              || !coordinator && (session.header.origin !== 'subagent' || session.header.parentSession !== owner))) conflict()
+          const mode = readTeamAt(view, sessionId)
+          if (mode && (root || mode.summary.role !== 'unknown')) denied('ordinary session required')
+        }
+        current()
+        return { view, permission, coordinator, leadRef, actorRef, ownerCreatedAt, proof, current }
+      }
+      const before = await readAuthority()
+      let open = true
+      let checkFacts: (() => boolean) | undefined, recheckDirectory: (() => Promise<boolean>) | undefined
+      const current = () => {
+        try { before.current(); return checkFacts?.() ?? true } catch { return false }
+      }
+      const verify = async () => {
+        signal.throwIfAborted()
+        if (!open || (await readAuthority()).proof !== before.proof) conflict()
+        if (recheckDirectory && !await recheckDirectory()) conflict()
+        before.current()
+        if (checkFacts && !checkFacts()) conflict()
+      }
+      try {
+        const { view, coordinator, leadRef, actorRef, ownerCreatedAt, proof } = before
+        const result = await effect({ instance: view.instance, coordinator, leadRef, actorRef, ownerCreatedAt, proof, verify, current,
+          async facts() {
+            await verify()
+            const records = await instruments.readCurrent(caller.principalId, sessionId, signal)
+            assertProjectionScope({ records, windows: null }, before.permission)
+            const leases = await windowsProgram.readTicketLeasesAtCut(view, signal)
+            const handles = deliveryHandles(records, leases)
+            const executions = coordinator ? (await load(signal)).nativeExecutions : []
+            const roster = await deliveryRoster({ ...before, instance: view.instance }, ports, sessionId, signal, executions, deliveryStarts)
+            // The FIFO holds local writers; externally observed identity, native status and
+            // provider health can still change. A delivery-table CAS is not an input here.
+            const { ownerSessionId, controlWorkspaceId, instrumentInstanceId } = view.instance
+            const sources = () => ports.consumptionStorageProof?.(instrumentInstanceId, false, controlWorkspaceId) ?? []
+            const live = () => coordinator ? captureLiveCut(ownerSessionId).token([]) : ports.liveAgent(sessionId)?.status
+            const token = live(), storage = sources(), epoch = modelEpoch.epoch(instrumentInstanceId)
+            // Unlike CAS-time checks, a staged publication no longer owns the FIFO.
+            checkFacts = () => (open || !stateWriting(instrumentInstanceId) && epoch === modelEpoch.epoch(instrumentInstanceId))
+              && token === live() && sameSources(storage, sources())
+            recheckDirectory = roster.recheck
+            before.current()
+            return { context: { coordinator, leadRef, actorRef, scopeToken: proof, handles,
+              members: roster.rows, known: roster.known, running: roster.running, now: now() }, members: roster.members }
+          },
+          async commit(issue) {
+            if (!write) denied('read-only delivery scope')
+            await verify()
+            before.current()
+            return committing(view.instance.instrumentInstanceId, issue)
+          },
+        })
+        await verify()
+        return result
+      } finally { open = false }
+    }
+    return write ? queue.run(execute) : modelReadOrder(signal, execute)
+  }
+
   const facade:RuntimeFacade={
+    // Declaration hint only. Policy publication may already own the FIFO; the
+    // actual call still needs the full current lineage and grant check above.
+    async deliveryAssigned(sessionId, ownerSessionId, signal) {
+      const doc = await load(signal)
+      return doc.assignments.some(row => row.sessionId === sessionId && row.parentSessionId === ownerSessionId && row.ticketIds.length > 0)
+    },
+    withDeliveryContext,
     async serializePolicyPermission(effect,options){
       if(options?.explicitWrite===true){
         // A queued permission command may write until its recheck proves otherwise.

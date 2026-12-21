@@ -1,0 +1,310 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { readFile } from 'node:fs/promises'
+import { Window } from 'happy-dom'
+import * as React from 'react'
+import { buildClient } from '../scripts/build-client.mjs'
+import { clientRegistration } from './fixtures/client-sdk.mjs'
+import { clientPrimitives, PRIMITIVES_ID } from './fixtures/client-primitives.mjs'
+
+// Exercise the shipped React surfaces against controlled Remote protocol inputs.
+const bundle = process.env.DSH_CONTROLS_CLIENT_BUNDLE
+const code = bundle ? await readFile(bundle, 'utf8') : (await buildClient()).code
+const ok = value => ({ ok: true, value: structuredClone(value) })
+function snapshot(id) {
+  return { sessionId: id, instance: { instrumentInstanceId: 'instance-' + id, ownerSessionId: id, controlWorkspaceId: 'w' },
+    caller: { kind: 'user', principalId: 'operator', sessionId: null }, policyGrants: { schemaVersion: 1, revision: 0, grants: [] },
+    policy: { controlWorkspaceId: 'w', workspaceVerified: true, extensionEnabled: true, workspaceEnabled: true, configurationRevision: 1, collaborationEnabled: true,
+      decisionOnly: false, features: {}, windows: { ticketWindowSize: null, runningSubagentLimit: null },
+      display: { header: true, inputSummary: true, rightPanel: true, sessionList: false, timeline: false } },
+    records: null, windows: null, resources: [], capabilities: [], health: [] }
+}
+async function mount(t, options = {}) {
+  const window = new Window({ url: 'http://localhost/' })
+  const { document } = window
+  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true }
+  const old = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+  Object.assign(globalThis, globals)
+  const client = clientRegistration(code, 'delivery.js').factory(name => {
+    if (name === 'react') return React
+    if (name === PRIMITIVES_ID) return clientPrimitives(React)
+    throw new Error(name)
+  })
+  const { createRoot } = await import('react-dom/client')
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  const access = { enabled: true, level: 'L0', grantRevision: 3, leadRef: 'verified', startSeq: 12, eligible: true,
+    grants: { lead: [], operator: ['facts', 'inboxBody', 'inboxUpdate'], member: [] }, ...options.access }
+  const reads = [], writes = [], views = { a: snapshot('a'), b: snapshot('b'), child: snapshot('child') }
+  views.child.instance = views.a.instance
+  const remote = { readPolicy: async () => ok({ revision: 1, extensionEnabled: true, defaults: {}, workspaceOverrides: {} }),
+    listWorkspaces: async () => ok([{ id: 'w', title: 'Workspace', status: 'ok', sessionIds: Object.keys(views) }]),
+    readSupervision: async () => ok(null), readSupervisionConfig: async () => ok({ revision: 1, schemaVersion: 1, defaults: {}, workspaceOverrides: {} }),
+    deliverySettings: async arg => { reads.push(arg); return ok(access) },
+    configureDelivery: async arg => { writes.push(arg); Object.assign(access, arg.request, { grantRevision: 4 }); return ok(access) }, ...options.remote }
+  const observers = new client.SessionObserverCache(async id => ok(views[id]), 0)
+  const observe = id => observers.observe(id)
+  t.after(async () => {
+    await React.act(async () => root.unmount()); observers.dispose(); await window.happyDOM.close()
+    for (const [key, descriptor] of old) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key] }
+  })
+  const props = { remote, deliveryGeneration: options.generation, workflowLocale: { resolveText: pair => pair[options.lang ?? 'zh'], getSnapshot: () => ({ active: options.lang ?? 'zh' }), subscribe: () => () => {} } }
+  const render = id => React.act(async () => root.render(options.settings
+    ? React.createElement(client.SettingsPage, { ...props, view: 'page', observe, refreshAll() {} })
+    : React.createElement(client.Details, { ...props, sessionId: id, observer: observe(id), useTabInfo: () => ({ tab: { visible: true } }) })))
+  await render('a')
+  const all = name => [...document.querySelectorAll('[data-delivery="' + name + '"]')]
+  const get = name => all(name)[0]
+  const click = (name, index = 0) => React.act(async () => all(name)[index].click())
+  const select = (name, value) => React.act(async () => { const node = get(name); node.value = value; node.dispatchEvent(new window.Event('change', { bubbles: true })) })
+  return { get, all, reads, writes, access, views, render, click, select, window, observe }
+}
+
+test('delivery settings target only the selected main session and submit explicit grants at the saved revision', async t => {
+  const f = await mount(t, { settings: true, lang: 'en', access: { enabled: false, grants: { lead: [], operator: [], member: [] } } })
+  assert.ok(f.get('settings'), 'missing independent delivery settings')
+  assert.equal(f.get('session').value, '')
+  await f.select('session', 'child')
+  assert.equal(f.get('save'), undefined)
+  assert.deepEqual(f.reads, [])
+  await f.select('session', 'a')
+  assert.deepEqual(f.reads, [{ sessionId: 'a', request: {} }])
+  assert.equal(f.get('enabled').checked, false)
+  assert.equal(f.get('member-inboxBody'), undefined)
+  assert.equal(f.get('member-link'), undefined)
+  assert.equal(f.get('operator-inboxUpdate').disabled, true)
+  await f.click('enabled'); await f.click('lead-facts'); await f.click('lead-link')
+  await f.click('operator-inboxBody'); await f.click('operator-inboxUpdate'); await f.select('level', 'L1')
+  assert.equal(f.writes.length, 0)
+  await f.click('save')
+  const [{ sessionId, request }] = f.writes
+  assert.equal(sessionId, 'a')
+  assert.equal(request.expectedGrantRevision, 3)
+  assert.ok(request.operationId)
+  assert.equal(request.leadRef, 'verified')
+  assert.equal(request.enabled, true)
+  assert.equal(request.level, 'L1')
+  assert.deepEqual(request.grants, { lead: ['facts', 'link'], operator: ['inboxBody', 'inboxUpdate'], member: [] })
+  assert.match(f.get('settings').textContent, /Saved/)
+})
+
+function facts(cursor) {
+  return { asOf: 1000, coverage: 'partial', counts: { held: 7, running: 2, runningOwners: 1, unlinked: 1, noReturn: 1, pending: 2 },
+    members: cursor ? [] : [{ name: 'Provider', memberRef: 'p', running: false }], next: cursor ? null : 'more',
+    rows: (cursor ? [7] : [1, 2, 3, 4, 5, 6]).map(n => ({ handle: { workflowId: 'release', localTicketId: 'task-' + n }, generation: 2, held: true,
+      links: [], history: [], l0: { targetRef: 'lead', reason: 'review-wait' }, pending: true, exceptions: n !== 7 ? [] : [
+        { slot: 'owner', exceptionId: 'e7', revision: 2, actionRef: 'gate-7', causeRef: 'shared', producerRef: 'p', consumerRef: 'team7',
+          evidenceRef: 'artifact7', assertionRef: 'expect7', observation: 'gap', firstAt: 300, updatedAt: 870, status: 'review-wait', nextRef: 'lead' },
+      ] })) }
+}
+test('authorized facts include the last exception beyond page one without reading inbox bodies', async t => {
+  const pages = [], inbox = []
+  const f = await mount(t, { remote: { responsibility: async ({ request }) => { pages.push(request); return ok(facts(request.cursor)) },
+    inbox: async () => { inbox.push(true); throw new Error() } } })
+  assert.equal(f.all('row').length, 7)
+  assert.deepEqual(pages, [{ action: 'list' }, { action: 'list', cursor: 'more' }])
+  assert.match(f.get('panel').textContent, /部分/)
+  assert.match(f.get('panel').textContent, /原等待需复核/)
+  assert.match(f.all('row')[6].textContent, /expect7/)
+  assert.deepEqual(inbox, [])
+})
+
+function original(itemId, version, stateRevision = 0) {
+  return { itemId, version, stateRevision, sender: 'agent-' + itemId, messageId: 'message-' + version, seq: 15, kind: 'agent-message',
+    state: 'pending', blocks: [{ type: 'text', text: '原件 ' + itemId + String.fromCharCode(10) + '末行' }, { type: 'text', text: '<b>not markup</b>' }] }
+}
+function page(items, extra = {}) {
+  return { schemaVersion: 2, representationVersion: 2, kind: 'page', action: 'list', items, total: items.length, next: null, complete: true,
+    coverage: { startSeq: 12, end: 19, gap: false, newer: false }, ...extra }
+}
+test('an explicit mixed disposition changes only the selected exact versions, names conflicts and preserves new arrivals', async t => {
+  const writes = []
+  const A = original('A', '2', 1), B = original('B', '1'), C = original('C', '4', 7)
+  const f = await mount(t, { remote: { responsibility: async () => ok(facts('more')), inbox: async ({ request }) => {
+    if (request.action === 'list') return ok(page([A, B, C]))
+    writes.push(request)
+    return ok({ schemaVersion: 2, representationVersion: 2, kind: 'receipt', action: 'update', operationId: request.operationId,
+      results: [{ itemId: 'A', version: '2', status: 'conflict', stateRevision: 2 }, { itemId: 'C', version: '4', status: 'applied', stateRevision: 8 }],
+      refresh: page([original('A', '3'), B, original('D', '1')]) })
+  } } })
+  await f.click('inbox')
+  assert.equal(f.all('item').length, 3)
+  assert.equal(f.get('done').disabled, true)
+  assert.deepEqual(f.all('block').map(b => b.textContent), [A, B, C].flatMap(m => m.blocks.map(b => b.text)))
+  await f.click('select', 0); await f.click('select', 2)
+  assert.equal(writes.length, 0)
+  await f.click('done')
+  assert.deepEqual(writes[0].changes, [
+    { itemId: 'A', version: '2', expectedStateRevision: 1, to: 'done' },
+    { itemId: 'C', version: '4', expectedStateRevision: 7, to: 'done' },
+  ])
+  assert.equal(writes[0].refresh, true)
+  assert.match(f.get('receipt').textContent, /A@2.*冲突/)
+  assert.deepEqual(f.all('item').map(el => el.dataset.itemId + '@' + el.dataset.version), ['A@3', 'B@1', 'D@1'])
+  assert.ok(f.all('select').every(el => !el.checked))
+})
+
+test('inbox continues exact UTF-8 fragments and discards a broken sequence instead of offering completion', async t => {
+  const { createHash } = await import('node:crypto')
+  const { blocks, ...item } = original('A', '2')
+  const text = JSON.stringify(blocks), first = text.slice(0, text.indexOf('件'))
+  const chunk = { digest: createHash('sha256').update(text).digest('hex'), totalBytes: Buffer.byteLength(text) }
+  let broken = false
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
+    remote: { inbox: async ({ request }) => request.cursor === 'part-2'
+      ? ok(page([{ ...item, chunk: { ...chunk, text: text.slice(first.length), offset: Buffer.byteLength(first) + Number(broken), complete: true } }]))
+      : ok(page([{ ...item, chunk: { ...chunk, text: first, offset: 0, complete: false } }], { next: 'part-2', complete: false })) } })
+  // WebCrypto's digest finishes on a worker after the list RPC has resolved.
+  await t.waitFor(async () => {
+    await React.act(async () => new Promise(resolve => setImmediate(resolve)))
+    return !f.get('panel').querySelector('progress')
+  })
+  assert.deepEqual(f.all('block').map(b => b.textContent), blocks.map(b => b.text))
+  broken = true; await f.click('refresh')
+  assert.equal(f.get('select'), undefined)
+  assert.equal(f.get('block'), undefined)
+  assert.match(f.get('panel').textContent, /未取得完整/)
+})
+
+test('a split responsibility row preserves the earlier roster, both live fragments and one merged historical link', async t => {
+  const link = { slot: 'owner', revision: 3, role: 'owner', memberRef: 'p', delegationVersion: '2', running: true }
+  const base = facts('more'), [task] = base.rows
+  const f = await mount(t, { remote: { responsibility: async ({ request }) => {
+    const late = !!request.cursor
+    const prior = { ...link, epoch: 1, partialLink: true, exceptions: [{ evidenceRef: late ? 'olderB' : 'olderA' }] }
+    return ok({ ...base, next: late ? null : 'continue', members: late ? [] : facts().members, rows: [
+      { ...task, partialRow: true, links: late ? [link] : [], exceptions: late ? [] : task.exceptions, history: [prior] },
+    ] })
+  } } })
+  assert.equal(f.all('row').length, 1)
+  const body = f.get('row').textContent
+  assert.match(body, /Provider/); assert.match(body, /expect7/); assert.match(body, /olderA/); assert.match(body, /olderB/)
+  assert.equal(body.split('partialLink').length - 1, 1)
+})
+
+test('operator transfer and ending use the original delegation and release generation, never a guessed owner', async t => {
+  const requests = []
+  const data = facts('more'), row = data.rows[0]
+  Object.assign(row, { held: false, generation: null, lastGeneration: 7, links: [
+    { slot: 'owner', role: 'owner', revision: 9, delegationVersion: 'approved-v1', memberRef: 'old' },
+  ] })
+  data.members = [{ name: 'Supply', memberRef: 'p', running: false }]
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['facts', 'link'] } }, remote: {
+    responsibility: async ({ request }) => {
+      if (request.action === 'list') return ok(data)
+      requests.push(request); return ok({ revision: 10, changed: true })
+    },
+  } })
+  assert.ok(f.get('action'))
+  assert.equal(f.get('submit').disabled, true)
+  assert.deepEqual([...f.get('action').options].map(o => o.value), ['', 'link', 'supersede', 'end'])
+  await f.select('action', 'end'); await f.select('slot', 'owner')
+  assert.equal(requests.length, 0)
+  await f.click('submit')
+  assert.deepEqual(requests, [{ action: 'end', operationId: requests[0].operationId, handle: row.handle, slot: 'owner', generation: null,
+    lastGeneration: 7, expectedRevision: 9, expectedDelegationVersion: 'approved-v1' }])
+})
+
+test('a recheck report carries the exception revision, original assertion and new reference without linking', async t => {
+  const requests = []
+  const data = facts('more'), row = data.rows[0]
+  row.links = [{ slot: 'owner', role: 'owner', revision: 9, delegationVersion: 'v1', memberRef: 'team7' }]
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['facts', 'report'] } }, remote: {
+    responsibility: async ({ request }) => {
+      if (request.action === 'list') return ok(data)
+      requests.push(request); return ok({ revision: 9, exceptionRevision: 3, changed: true })
+    },
+  } })
+  assert.deepEqual([...f.get('action').options].map(o => o.value), ['', 'report'])
+  await f.select('action', 'report'); await f.select('slot', 'owner')
+  assert.ok(f.get('existing'))
+  await f.select('existing', 'e7'); await f.select('observation', 'rechecked'); await f.select('result', 'failed')
+  assert.equal(f.get('submit').disabled, true)
+  for (const [key, value] of [['versionRef', 'build-8'], ['evidenceRef', 'artifact8']]) {
+    await React.act(async () => {
+      const node = f.get(key)
+      Object.getOwnPropertyDescriptor(f.window.HTMLInputElement.prototype, 'value').set.call(node, value)
+      node.dispatchEvent(new f.window.Event('input', { bubbles: true }))
+    })
+  }
+  await f.click('submit')
+  assert.deepEqual(requests, [{ action: 'report', operationId: requests[0].operationId, handle: row.handle, slot: 'owner', generation: 2,
+    expectedRevision: 9, expectedExceptionRevision: 2, exceptionId: 'e7', observation: 'rechecked', actionRef: 'gate-7', causeRef: 'shared',
+    producerRef: 'p', consumerRef: 'team7', assertionRef: 'expect7', evidenceRef: 'artifact8', result: 'failed', versionRef: 'build-8' }])
+})
+
+test('a disconnected settings form discards the old grant draft and reauthenticates before enabling Save', async t => {
+  const f = await mount(t, { settings: true })
+  await f.select('session', 'a'); await f.click('lead-facts')
+  assert.equal(f.get('lead-facts').checked, true)
+  await React.act(async () => f.window.dispatchEvent(new f.window.Event('offline')))
+  assert.equal(!!f.get('save'), false)
+  f.access.grantRevision++; f.access.leadRef = 'replacement'
+  await React.act(async () => f.window.dispatchEvent(new f.window.Event('online')))
+  assert.equal(f.get('lead-facts').checked, false)
+  assert.match(f.get('leadRef').textContent, /replacement/)
+  assert.equal(f.writes.length, 0)
+})
+
+test('switching sessions or losing native connection cancels a pending list and never reuses the old payload or selection', async t => {
+  let notify, generation = {}
+  const begun = []
+  const f = await mount(t, { generation: { getSnapshot: () => generation, subscribe(fn) { notify = fn; return () => { notify = null } } },
+    access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } }, remote: {
+      inbox: ({ sessionId }, signal) => new Promise(resolve => begun.push({ sessionId, resolve, signal })),
+    } })
+  await f.render('b')
+  assert.deepEqual(begun.map(x => x.sessionId), ['a', 'b'])
+  assert.equal(begun[0].signal.aborted, true)
+  await React.act(async () => { begun[0].resolve(ok(page([original('A', '1')]))); begun[1].resolve(ok(page([original('B', '2')]))) })
+  assert.deepEqual(f.all('item').map(el => el.dataset.itemId), ['B'])
+  await f.click('select')
+  await React.act(async () => { generation = undefined; notify() })
+  assert.equal(!!f.get('item'), false)
+  f.access.grantRevision++; f.access.grants.operator = ['inboxBody']
+  await React.act(async () => { generation = {}; notify() })
+  await React.act(async () => begun[2].resolve(ok(page([original('B', '2')]))))
+  assert.ok(f.get('item'))
+  assert.equal(f.get('select'), undefined)
+  assert.equal(f.get('done'), undefined)
+  f.views.b.policy.decisionOnly = true
+  await React.act(async () => f.observe('b').refresh())
+  assert.equal(f.get('panel'), undefined)
+  await f.render('child')
+  assert.equal(begun.length, 3)
+})
+
+test('the inbox preserves a verified receipt when refresh fails and never resends the update', async t => {
+  const calls = []
+  const unavailable = { ...original('B', '3'), unavailable: 'source-conflict' }; delete unavailable.blocks
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } }, remote: {
+    inbox: async ({ request }) => {
+      calls.push(request)
+      return request.action === 'list' ? ok(page([original('A', '1'), unavailable])) : ok({
+        action: 'update', operationId: request.operationId, results: [{ itemId: 'A', version: '1', status: 'applied', stateRevision: 1 }], refreshFailed: true,
+      })
+    },
+  } })
+  assert.equal(f.all('select').length, 1)
+  assert.match(f.all('item')[1].textContent, /source-conflict/)
+  await f.click('select'); await f.click('current')
+  assert.match(f.get('panel').textContent, /已保存.*刷新失败/)
+  assert.equal(f.get('current'), undefined)
+  await f.click('refresh')
+  assert.deepEqual(calls.map(x => x.action), ['list', 'update', 'list'])
+  assert.equal(calls[1].changes[0].to, 'current')
+})
+
+test('an unchanged grant does not save twice; only newly entered carry IDs are submitted after authorization', async t => {
+  const f = await mount(t, { settings: true })
+  await f.select('session', 'a')
+  assert.equal(f.get('save').disabled, true)
+  const input = f.get('carryRefs')
+  await React.act(async () => {
+    Object.getOwnPropertyDescriptor(f.window.HTMLTextAreaElement.prototype, 'value').set.call(input, 'native-1' + String.fromCharCode(10) + 'native-2')
+    input.dispatchEvent(new f.window.Event('input', { bubbles: true }))
+  })
+  await f.click('save')
+  assert.deepEqual(f.writes[0].request.carryRefs, ['native-1', 'native-2'])
+  assert.equal(f.get('carryRefs').value, '')
+  assert.equal(f.get('save').disabled, true)
+})

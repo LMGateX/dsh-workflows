@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { installArchive, verifyInstalledArchive, operatorGateway, ready, saveNext } from './switch.mjs'
 import { body, calls, configure, driver, persist, program, section, skill, sources, text, use } from './consumption-agent.mjs'
 import { capabilities, sdk } from './consumption-policy.mjs'
@@ -177,9 +178,9 @@ async function contract(ctx, run) {
 async function pressure(ctx, run) {
   await run('ptc', undefined, async (turn, agent) => {
     const call = calls(turn, agent)
-    const required = ['review', 'appendix']
+    const required = ['review', 'chapter']
     const first = JSON.parse((await call(persist('review'))).output)
-    const large = JSON.parse((await call(persist('appendix'))).output)
+    const large = JSON.parse((await call(persist('chapter'))).output)
     const prior = await call(check(required))
     assert.deepEqual(JSON.parse(prior.output), complete)
     bodies(prior.before, required)
@@ -191,17 +192,18 @@ async function pressure(ctx, run) {
     assert.deepEqual(JSON.parse(restored.output), complete)
 
     agent.model.select({ provider: 'offline', model: 'tight' })
-    const tight = await call(check(['appendix']))
+    const tight = await call(check(['chapter']))
     assert.equal(tight.before.model, 'tight')
-    assert.match(section(tight.before), /No Skill bodies supplied/)
-    bodies(tight.before, [], required)
-    assert.deepEqual(JSON.parse(tight.output), incomplete('appendix', 'not-provided'))
+    assert.match(section(tight.before), /chapter: not supplied/)
+    bodies(tight.before, ['review'], ['chapter'])
+    assert.deepEqual(JSON.parse(tight.output), incomplete('chapter', 'capacity'))
+    assert.deepEqual(JSON.parse((await call(check(['review']))).output), complete)
     const state = JSON.parse((await call(list)).output)
     assert.equal(state.revision, 2)
     assert.deepEqual(state.uses.map(u => u.useId).sort(), [first.use.useId, large.use.useId].sort())
     const released = await call(end(large.use.useId, 2))
     assert.equal(JSON.parse(released.output).status, 'ended')
-    bodies(released.after, ['review'], ['appendix'])
+    bodies(released.after, ['review'], ['chapter'])
     assert.deepEqual(JSON.parse((await call(check(['review']))).output), complete)
   })
 }
@@ -303,7 +305,7 @@ async function shadow(ctx, run) {
   })
 }
 
-export async function exercise(ctx, { install, phase }, load) {
+export async function exercise(ctx, { install, phase, ids }, load) {
   if (install) await installArchive(ctx, install)
   await verifyInstalledArchive(ctx)
   if (install) {
@@ -314,6 +316,7 @@ export async function exercise(ctx, { install, phase }, load) {
     return 'installed'
   }
   const run = await driver(ctx, load)
+  if (phase === 'engineering' || phase === 'resume-engineering') return engineering(ctx, run, ids)
   if (phase === 'tail') await run('ptc', undefined, tail)
   else if (phase === 'contract') await contract(ctx, run)
   else if (phase === 'pressure') await pressure(ctx, run)
@@ -322,4 +325,57 @@ export async function exercise(ctx, { install, phase }, load) {
   else if (phase === 'authoring') await authoring(ctx, operatorGateway(ctx), run)
   else assert.fail('Unknown phase: ' + phase)
   return phase
+}
+
+async function engineering(ctx, run, ids) {
+  const cwd = join(process.cwd(), 'engineering')
+  const path = join(cwd, 'release')
+  if (!ids) {
+    const { id: workspaceId } = await ctx.workspaceRegistry.create(cwd, 'Engineering')
+    const workflows = request => operatorGateway(ctx)('workflows', { request: { workspaceId, ...request } })
+    const { library, revision } = await workflows({ action: 'read' })
+    const binding = { primary: 'local', local: { id: 'release', name: 'Engineering', path, hideCompanions: true }, extras: [], winners: {} }
+    const saved = await workflows({ action: 'save', scope: 'workspace', revision, settings: { library, binding } })
+    assert.deepEqual(saved.errors, [])
+  }
+  const sessions = []
+  for (const [preset, primary, next] of [['standard', 'lead-delivery', 'lead-reconcile'], ['ptc', 'owner-delivery', 'owner-next']]) {
+    const required = [primary, next, 'tdd', 'verification']
+    const expected = new Map()
+    for (const skill of required) {
+      const source = await readFile(join(path, 'skills', skill, 'SKILL.md'), 'utf8')
+      expected.set(skill, source.slice(source.indexOf('\n---\n') + 5))
+    }
+    const prior = ids?.[sessions.length]
+    const result = {}
+    result.id = await run(preset, prior?.id, async (turn, agent) => {
+      const call = calls(turn, agent)
+      if (!prior) {
+        for (const skill of required) {
+          const selection = await call(persist(skill, skill === primary ? required : undefined))
+          assert.equal(JSON.parse(selection.output).status, 'selected')
+        }
+      }
+      const verify = async () => {
+        const step = await call(check(required))
+        const blocks = sources(step.before, 'workflows-skill-use').filter(m => m.source.form === 'method')
+        assert.equal(blocks.length, expected.size)
+        for (const [name, content] of expected) {
+          assert.equal(blocks.filter(m => text(m).endsWith(content)).length, 1, name)
+        }
+        assert.deepEqual(JSON.parse(step.output), complete)
+      }
+      await verify()
+      result.uses = JSON.parse((await call(list)).output).uses.map(u => [u.skill, u.useId, u.version])
+      if (prior) assert.deepEqual(result.uses, prior.uses)
+      else {
+        const engine = ctx.agentPresets.serviceFor(agent, 'compaction')
+        assert.ok(await engine.compactNow(agent, new AbortController().signal))
+        assert.ok(agent.session.ownEvents().some(e => e.type === 'compaction/summary'))
+        await verify()
+      }
+    }, { cwd })
+    sessions.push(result)
+  }
+  return ids ? 'resumed' : sessions
 }

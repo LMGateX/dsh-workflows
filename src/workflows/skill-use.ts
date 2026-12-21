@@ -3,7 +3,7 @@ import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createMessage, createUserMessage, type RequestMessage } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, type Session, type SessionEventInput, type UserMessage } from '@deepseek-ai/dsh-session'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { ControlsError, invalid, record, revision } from '../controls/validation.js'
@@ -16,7 +16,7 @@ import { visibleState } from './identity.js'
 import type { RolePorts } from './role.js'
 import { conflict, selectionKey } from './role-storage.js'
 import { admitUse, projectUses, type UseMethod as Method } from './use-budget.js'
-import { mountUsePressure } from './use-pressure.js'
+import { mountUsePressure, type UseExtras } from './use-pressure.js'
 import { methodName, project, reason, reference, requiredMethods, sameOrigin, useOperation, usePage, UseStorageLimit,
   type Invalidation, type Loss, type Opening, type Origin, type Use, type UseDocument } from './use-storage.js'
 
@@ -75,7 +75,7 @@ async function lastSnapshot(session: Session) {
       const event = events[i]!
       if (event.type !== 'user/message' || event.surfaceOp !== 'append') continue
       const snapshot = skillUseSnapshot(event.data)
-      if (snapshot) return snapshot.revision
+      if (snapshot?.revision) return snapshot.revision
     }
     end = start
   }
@@ -83,25 +83,31 @@ async function lastSnapshot(session: Session) {
 }
 
 type Plan = ReturnType<typeof projectUses>
-type Prepared = { signal: AbortSignal; plan: Plan; uses: readonly Use[]; current(): boolean }
+type Prepared = { signal: AbortSignal; plan: Plan; uses: readonly Use[]; retryCatalog?: ReadonlySet<string>; current(): boolean }
 
-// One standalone snapshot, independent of every peer runtime-context update.
-// Supply new text only after step/start; never wake the Agent or edit the original log.
-function replace(session: Session, turn: number, step: number, text: string, revision: number) {
+// Reconcile each standalone envelope independently. Never rewrite one body
+// to change another method or a use ID. A legacy snapshot only qualifies for removal.
+function replace(session: Session, turn: number, step: number, plan?: Plan) {
   const writes: SessionEventInput[] = []
-  let kept = false, unsupported = false
+  const pending = new Map(plan?.blocks.map(block => [block.key, block]))
+  let unsupported = false
   for (const seq of session.surface.nodes) {
     const event = session.eventAt(seq)
     if (event?.type !== 'user/message' || event.data.source.kind !== section) continue
     const message = session.deriveEventMessage(event)
     const snapshot = message?.role === 'user' && skillUseSnapshot(message)
     if (!snapshot) { unsupported = true; continue }
-    if (!kept && text && snapshot.text === text) { kept = true; continue }
+    if (pending.get(snapshot.key)?.text === snapshot.text) { pending.delete(snapshot.key); continue }
     writes.push(['system/message', { turn, step, message: createMessage({ role: 'system', content: [],
       source: { kind: 'system-prompt', sections: [] } }) }, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] }])
   }
-  if (!unsupported && text && !kept) writes.push(['user/message', createUserMessage({ source: { kind: section, form: 'snapshot', revision },
+  if (plan?.budget.mode === 'unknown' && pending.size) unsupported = true
+  if (!unsupported && plan) for (const { key, text } of pending.values()) {
+    writes.push(['user/message', createUserMessage({ source: key === 'uses'
+      ? { kind: section, form: 'uses', formatVersion: 1, revision: plan.revision }
+      : { kind: section, form: 'method', formatVersion: 1, methodKey: key },
     content: [{ type: 'text', text }] }), { surfaceOp: 'append' }])
+  }
   if (writes.length) session.append(writes)
   return !unsupported
 }
@@ -111,7 +117,9 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   const pressure = mountUsePressure(ctx, disposers)
   const nativeReader = observeNativeReader(ctx, disposers)
   const prepared = new WeakMap<Agent, Prepared>()
-  const delivered = new WeakMap<Agent, { session: Session; turn: number; step: number; proof: Prepared; verified?: { generation: number; length: number } }>()
+  type Attempt = { session: Session; signal: AbortSignal; turn: number; step: number; proof?: Prepared
+    witnessed?: Map<string, string>; verified?: { generation: number; length: number; present: Set<string> } }
+  const delivered = new WeakMap<Agent, Attempt>()
   const projected = new WeakMap<Session, { generation: number; text: string }>()
   const watermark = new WeakMap<Session, number>()
   const gaps = new WeakSet<Session>()
@@ -134,7 +142,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   }
 
   async function resolve(agent: Agent, skill: string, signal: AbortSignal, pending: readonly UserMessage[], prior?: Origin,
-    observed?: Awaited<ReturnType<typeof directoryFor>>): Promise<Method | Loss> {
+    observed?: Awaited<ReturnType<typeof directoryFor>>, retryCatalog?: ReadonlySet<string>): Promise<Method | Loss> {
     const declared = offered(agent, 'skill')
     if (!declared) return declared === false ? 'access-revoked' : 'unverified'
     const directory = observed ?? await directoryFor(agent, signal)
@@ -143,7 +151,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     const winner = snapshot.skills.find(item => item.name === skill)
     if (!winner) return 'source-unavailable'
     if (!winner.invocation.modelInvocable) return 'access-revoked'
-    if (!visibleState(agent, pending).visible?.has(skill)) return 'unverified'
+    if (!(visibleState(agent, pending).visible ?? retryCatalog)?.has(skill)) return 'unverified'
     if (prior && winner.provider !== (prior.kind === 'workflow' ? PROVIDER_NAME : 'filesystem')) return 'source-changed'
     const def = await ctx.skills.get(skill, lookup)
     if (!def || def.provider !== winner.provider || def.path !== winner.path || def.source !== winner.source
@@ -159,40 +167,63 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     // can label itself filesystem, but get returns those very objects. The native
     // filesystem provider reparses the winner and creates a new directoryBase and
     // invocation. Never open a path from a summary or guess third-party provenance.
-    if (def.provider !== 'filesystem' || !def.path || !isAbsolute(def.path) || base === winner.resourceBase
-      || def.invocation === winner.invocation || !isDeepStrictEqual(def.invocation, winner.invocation)) return 'unverified'
+    if (base === winner.resourceBase || def.invocation === winner.invocation) return 'source-changed'
+    if (def.provider !== 'filesystem' || !def.path || !isAbsolute(def.path)
+      || !isDeepStrictEqual(def.invocation, winner.invocation)) return 'unverified'
     return { kind: 'ordinary', source: ownerToken(JSON.stringify([def.provider, def.source, def.path, base.path])),
       version: ownerToken(JSON.stringify([def.description, def.whenToUse, def.content, def.invocation])), resources, content: def.content }
   }
 
-  // Evidence of one successful reconciliation, not a grant. A subsequent
-  // operation can change the row without erasing which use IDs were here.
-  // Consumers still reauthorize and match the live origin and reference.
+  // Called only for the exact frozen AgentLoop request by the live Host hook.
+  // Replace (never merge) the previous attempt. An append alone proves nothing.
+  function witness(agent: Agent, signal: AbortSignal, turn: number, step: number, messages: readonly RequestMessage[]) {
+    const attempt = delivered.get(agent)
+    if (!attempt) return
+    delete attempt.witnessed
+    delete attempt.verified
+    if (signal.aborted || attempt.signal !== signal || attempt.turn !== turn || attempt.step !== step
+      || attempt.session !== agent.session || gaps.has(agent.session)) return
+    const { proof } = attempt
+    const expected = new Map(proof?.plan.blocks.map(block => [block.key, block]))
+    const found = new Map<string, string>()
+    for (const message of messages) {
+      if (message.role !== 'user' || message.source?.kind !== section) continue
+      if (message.id === undefined) return
+      const snapshot = skillUseSnapshot(message)
+      if (!snapshot || expected.get(snapshot.key)?.text !== snapshot.text || found.has(snapshot.key)) return
+      found.set(snapshot.key, message.id)
+    }
+    attempt.witnessed = found
+    if (proof && found.has('uses')) watermark.set(attempt.session, proof.plan.revision)
+  }
+
   function delivery(agent: Agent, turn: number, step: number) {
     const event = delivered.get(agent)
-    if (!event || event.turn !== turn || event.step !== step || event.session !== agent.session
-      || event.proof.signal.aborted || gaps.has(event.session)) return
-    const { plan, uses } = event.proof
-    // A content rewrite invalidates the proof. For append-only PTC activity
-    // inspect just the suffix since the last successful full surface check.
+    if (!event?.witnessed || event.turn !== turn || event.step !== step || event.session !== agent.session
+      || event.signal.aborted || gaps.has(event.session)) return
     const { nodes, contentGeneration } = event.session.surface
-    const length = event.verified?.generation === contentGeneration ? event.verified.length : 0
-    const start = length <= nodes.length ? length : 0
-    let matches = start > 0 ? 1 : 0
+    const prior = event.verified?.generation === contentGeneration ? event.verified : undefined
+    const start = prior && prior.length <= nodes.length ? prior.length : 0
+    const present = start && prior ? new Set(prior.present) : new Set<string>()
+    const { plan, uses = [] } = event.proof ?? {}
+    const expected = new Map(plan?.blocks.map(block => [block.key, block]))
+    // A rewrite invalidates the surface proof, not the historical request. On
+    // append-only PTC activity check only new nodes since the last observation.
     for (let i = start; i < nodes.length; i++) {
       const row = event.session.eventAt(nodes[i]!)
       if (row?.type !== 'user/message' || row.data.source.kind !== section) continue
       const message = event.session.deriveEventMessage(row)
-      if (message?.role !== 'user' || skillUseSnapshot(message)?.text !== plan.text) return
-      matches++
+      if (message?.role !== 'user') return
+      const snapshot = skillUseSnapshot(message)
+      if (!snapshot || expected.get(snapshot.key)?.text !== snapshot.text || present.has(snapshot.key)) return
+      if (event.witnessed.get(snapshot.key) === message.id) present.add(snapshot.key)
     }
-    if (matches !== 1) return
-    event.verified = { generation: contentGeneration, length: nodes.length }
-    return { revision: plan.revision, budget: plan.budget, missing: plan.missing, unverified: plan.unverified,
-      provided: uses.filter(use => plan.provided.includes(use.skill)) }
+    event.verified = { generation: contentGeneration, length: nodes.length, present }
+    const provided = new Set(plan?.blocks.filter(block => present.has(block.key)).map(block => block.skill))
+    return { budget: plan?.budget, actual: plan?.actual, omitted: plan?.omitted, uses, provided: uses.filter(use => provided.has(use.skill)) }
   }
 
-  async function access(agent: Agent, signal: AbortSignal, request?: ReturnType<typeof parse>, pending: readonly UserMessage[] = [], automatic?: () => boolean, exec?: ToolRunContext) {
+  async function access(agent: Agent, signal: AbortSignal, request?: ReturnType<typeof parse>, pending: readonly UserMessage[] = [], automatic?: () => boolean, exec?: ToolRunContext, extras?: UseExtras, retryCatalog?: ReadonlySet<string>) {
     const session = agent.session
     const permit = await ports.authorize(agent, signal)
     if (!permit || !visible(agent)) throw unavailable()
@@ -229,7 +260,10 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       if (!exec || !position || !offered(agent, 'skill')) return unknown
       const directory = await directoryFor(agent, signal).catch(() => undefined)
       if (!directory) { check(); return unknown }
-      const catalog = visibleState(agent, pending).visible
+      const attempt = delivered.get(agent)
+      const retained = attempt?.witnessed && attempt.session === session && attempt.turn === position.turn && attempt.step === position.step
+        ? attempt.proof?.retryCatalog : undefined
+      const catalog = visibleState(agent, pending).visible ?? retained
       const uses = [...project(value).active.values()]
       const matches = new Map<string, Use[]>()
       const missing: { skill: string; reason: string }[] = []
@@ -245,7 +279,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
           if (winner.provider === PROVIDER_NAME || winner.provider === 'filesystem') missing.push({ skill, reason: 'not-selected' })
           else uncertain = true
         } else {
-          const method = await resolve(agent, skill, signal, pending, active[0], directory).catch(() => 'unverified' as const)
+          const method = await resolve(agent, skill, signal, pending, active[0], directory, retained).catch(() => 'unverified' as const)
           if (typeof method !== 'string') matches.set(skill, active.filter(use => sameOrigin(method, use)))
           else if (method === 'source-changed') missing.push({ skill, reason: 'unavailable' })
           else uncertain = true
@@ -258,9 +292,13 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       const proof = delivery(agent, position.turn, position.step)
       for (const [skill, uses] of matches) {
         if (!uses.length) missing.push({ skill, reason: 'unavailable' })
-        else if (gaps.has(session) || !proof && delivered.has(agent)) uncertain = true
-        else if (!proof?.provided.some(item => uses.some(use => use.useId === item.useId && sameOrigin(item, use)))) {
-          missing.push({ skill, reason: 'not-provided' })
+        else if (!proof) uncertain = true
+        else {
+          const same = (item: Use) => uses.some(use => use.useId === item.useId && sameOrigin(item, use))
+          if (proof.provided.some(same)) continue
+          if (!proof.uses.some(same)) missing.push({ skill, reason: 'not-provided' })
+          else if (proof.budget?.mode === 'unknown') uncertain = true
+          else missing.push({ skill, reason: proof.omitted?.includes(skill) ? 'capacity' : 'not-visible' })
         }
       }
       if (uncertain) return missing.length ? { ...unknown, missing } : unknown
@@ -281,8 +319,11 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       const losses: Invalidation[] = []
       const checked = new Map<string, Method | Loss>()
       for (const use of active.values()) {
-        const method = checked.get(use.skill) ?? (entitled ? await resolve(agent, use.skill, signal, pending, use) : 'access-revoked')
+        const method = checked.get(use.skill) ?? (entitled ? await resolve(agent, use.skill, signal, pending, use, undefined, retryCatalog) : 'access-revoked')
         checked.set(use.skill, method)
+        // A partial catalog or failed lookup suspends only this step. Revocation
+        // and a confirmed replacement still retire the original reference.
+        if (method === 'unverified') continue
         if (typeof method === 'string' || !sameOrigin(method, use)) {
           losses.push({ useId: use.useId, cause: typeof method === 'string' ? method : 'source-changed' })
         } else methods.set(use.skill, method)
@@ -299,8 +340,8 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       watermark.set(session, seen)
       await pressure.prepare(agent, signal)
       check()
-      const plan = projectUses(proof.value, methods, seen, pressure(agent, pending))
-      prepared.set(agent, { signal, plan, uses: [...project(proof.value).active.values()], current: () => allowed() && proof.current() })
+      const plan = projectUses(proof.value, methods, seen, pressure(agent, pending, extras))
+      prepared.set(agent, { signal, plan, ...(retryCatalog && { retryCatalog }), uses: [...project(proof.value).active.values()], current: () => allowed() && proof.current() })
       return
     }
     if (request.action === 'end') {
@@ -405,47 +446,60 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   disposers.push(ctx.tools.include({ get: (key, scope) => key === name && visible(scope) ? tool : undefined,
     getAll: scope => visible(scope) ? [tool] : [] }))
   return {
-    delivery,
+    delivery, witness,
     // rc.4 prices a model switch before allowing step/start. A large snapshot
     // in the retained suffix can otherwise make even list/end unreachable.
     // Withdraw only recognized prior copies; the ledger and old events remain.
     beforeRouteChange(session: Session, turn: number, step: number) {
       projected.delete(session)
-      try { if (replace(session, turn, step, '', 0)) return }
+      try { if (replace(session, turn, step)) return }
       catch { /* Do not block a native model change on an unknown surface. */ }
       gaps.add(session)
     },
     needsReplay: (session: Session) => gaps.has(session) || !!projected.get(session)?.text,
-    async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[]) {
+    async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], extras: UseExtras = {},
+      retry?: { turn: number; step: number }) {
+      const prior = delivered.get(agent)
       prepared.delete(agent)
       delivered.delete(agent)
       const workspace = ports.workspace(agent)
-      if (!workspace) return
       try {
-        if (!(await ports.useStore()).hasContext(selectionKey(agent, workspace))) return
-        await ports.track(() => access(agent, signal, undefined, pending))
-      }
-      catch {
+        // Overflow can summarize away the catalog without a new ToolStep.
+        // Only this exact step may reuse its own still-authorized eligibility.
+        // Never use that evidence for select/add or to override a new catalog.
+        const retained = retry && prior?.witnessed && prior.session === agent.session && prior.signal === signal
+          && retry.turn === prior.turn && retry.step === prior.step && prior.proof?.current()
+          ? new Set(prior.proof.uses.map(use => use.skill).filter(skill => !prior.proof!.plan.unverified.includes(skill))) : undefined
+        if (workspace && (await ports.useStore()).hasContext(selectionKey(agent, workspace)))
+          await ports.track(() => access(agent, signal, undefined, pending, undefined, undefined, extras, retained))
+      } catch {
         signal.throwIfAborted()
         ctx.logger('workflows-skill-use').warn('Could not verify current uses.')
       }
+      // Inbox delivery and Skill permissions are independent. Even with no use row
+      // the Host needs a price for the exact earlier batch it proposes to append.
+      let plan = prepared.get(agent)?.plan
+      if (!plan && (extras.current?.length || extras.hint || extras.missing)) {
+        await pressure.prepare(agent, signal)
+        plan = projectUses({ revision: 0, workspace: '', changes: [] }, new Map(), 0, pressure(agent, pending, extras))
+      }
+      return { current: plan?.current.map(i => extras.current![i]!) ?? [], shed: plan?.shed === true,
+        ...(plan?.hint && extras.hint && { hint: extras.hint }), ...(plan?.gap && extras.gap && { gap: extras.gap }) }
     },
-    reconcile(agent: Agent, signal: AbortSignal, turn: number, step: number) {
+    reconcile(agent: Agent, signal: AbortSignal, turn: number, step: number, ok = true) {
       delivered.delete(agent)
       const proof = prepared.get(agent)
       const { session } = agent
-      let text = ''
-      try { if (proof?.signal === signal && proof.current()) text = proof.plan.text } catch { /* withdraw even when a registry is unavailable */ }
+      let valid: Prepared | undefined
+      try { if (ok && proof?.signal === signal && proof.current()) valid = proof } catch { /* withdraw if unavailable */ }
+      const text = valid?.plan.text ?? ''
       try {
         const prior = projected.get(session)
         if (prior?.generation === session.surface.contentGeneration && prior.text === text
-          || replace(session, turn, step, text, proof?.plan.revision ?? 0)) {
+          || replace(session, turn, step, valid?.plan)) {
           const generation = session.surface.contentGeneration
           projected.set(session, { generation, text })
-          if (proof && text) {
-            if (proof.plan.budget.fits) watermark.set(session, proof.plan.revision)
-            delivered.set(agent, { session, turn, step, proof })
-          }
+          if (ok && (!proof || valid)) delivered.set(agent, { session, signal, turn, step, ...(valid && { proof: valid }) })
           gaps.delete(session)
           return
         }

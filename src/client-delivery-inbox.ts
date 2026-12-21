@@ -1,0 +1,138 @@
+import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties, ChangeEvent, ReactElement } from 'react'
+
+type Props = {
+  t(zh: string, en: string): string; writable: boolean; operationId(): string
+  field: CSSProperties; line: CSSProperties; group: CSSProperties
+  button(name: string, label: string, click: () => void, disabled: boolean): ReactElement
+  request<T>(command: object, signal: AbortSignal): Promise<T>
+}
+type Exact = { itemId: string; version: string }
+type Chunk = { text: string; offset: number; totalBytes: number; digest: string; complete: boolean }
+type Item = Exact & { state: 'pending' | 'current'; stateRevision: number; sender: string; kind: 'agent-message' | 'subagent-settled';
+  seq: number; messageId: string; blocks?: { type: 'text'; text: string }[]; unavailable?: string; returnRef?: string; basisRef?: string; chunk?: Chunk }
+type Page = { action: 'list'; items: Item[]; total: number; next: string | null; complete: boolean;
+  coverage: { startSeq: number; end: number; gap: boolean; newer: boolean; from?: number; through?: number } }
+type Result = Exact & { stateRevision: number; status: 'applied' | 'unchanged' | 'conflict' }
+type Receipt = { action: 'update'; operationId: string; results: Result[]; refresh?: Page; refreshFailed?: true }
+const exact = (item: Exact) => item.itemId + '@' + item.version
+const valid = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0
+function check(page: Page) {
+  if (page.action !== 'list' || !page.complete || page.next !== null || !Array.isArray(page.items) || page.total !== page.items.length
+    || !valid(page.coverage.startSeq) || !valid(page.coverage.end) || typeof page.coverage.gap !== 'boolean'
+    || new Set(page.items.map(row => row.itemId)).size !== page.items.length) throw new Error()
+  for (const item of page.items) {
+    if (!item.itemId || !item.version || !item.sender || !item.messageId || !valid(item.seq) || !valid(item.stateRevision)
+      || !['current', 'pending'].includes(item.state) || !['agent-message', 'subagent-settled'].includes(item.kind)) throw new Error()
+    if (item.unavailable) continue
+    if (!Array.isArray(item.blocks) || !item.blocks.length || item.blocks.some(block => block.type !== 'text' || typeof block.text !== 'string')) throw new Error()
+  }
+  return page
+}
+
+// Keep the entire cut private until its last complete original. Never combine
+// a failed read with a new cut, or expose a prefix as an actionable item.
+async function assemble(first: Page, request: Props['request'], signal: AbortSignal) {
+  const items: Item[] = [], seen = new Set<string>(), encoder = new TextEncoder()
+  const coverage = { ...first.coverage }
+  let part: { key: string; bytes: number; text: string[] } | undefined, page = first
+  for (;;) {
+    signal.throwIfAborted()
+    const { startSeq, end, from, through } = page.coverage
+    if (page.action !== 'list' || page.total !== first.total || startSeq !== coverage.startSeq || end !== coverage.end
+      || page.complete !== (page.next === null) || !Array.isArray(page.items) || (page.next && !page.items.length)
+      || (from !== undefined && (from !== items.length || through !== from + page.items.length))) throw new Error()
+    coverage.gap ||= page.coverage.gap; coverage.newer ||= page.coverage.newer
+    for (const { chunk, ...item } of page.items) {
+      if (!chunk) { if (part) throw new Error(); items.push(item); continue }
+      if (item.unavailable || item.blocks || !valid(chunk.totalBytes) || !chunk.text || !/^[a-f0-9]{64}$/.test(chunk.digest)) throw new Error()
+      const key = JSON.stringify([item, chunk.totalBytes, chunk.digest])
+      part ??= { key, bytes: 0, text: [] }
+      if (part.key !== key || part.bytes !== chunk.offset) throw new Error()
+      part.text.push(chunk.text); part.bytes += encoder.encode(chunk.text).byteLength
+      if (part.bytes > chunk.totalBytes || chunk.complete !== (part.bytes === chunk.totalBytes)) throw new Error()
+      if (!chunk.complete) continue
+      const content = part.text.join('')
+      // HTTP may lack SubtleCrypto. The host rechecks the original hash on each cursor;
+      // in secure contexts verify the assembled encoding independently as well.
+      if (crypto.subtle) {
+        const hash = await crypto.subtle.digest('SHA-256', encoder.encode(content))
+        if (Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('') !== chunk.digest) throw new Error()
+      }
+      items.push({ ...item, blocks: JSON.parse(content) }); part = undefined
+    }
+    if (page.next === null) break
+    if (typeof page.next !== 'string' || !page.next || seen.has(page.next)) throw new Error()
+    seen.add(page.next)
+    page = await request<Page>({ action: 'list', cursor: page.next }, signal)
+  }
+  signal.throwIfAborted()
+  if (part) throw new Error()
+  return check({ ...first, coverage, items, next: null, complete: true })
+}
+function verified(receipt: Receipt, op: string, items: Item[]) {
+  if (receipt.action !== 'update' || op !== receipt.operationId || !Array.isArray(receipt.results) || receipt.results.length !== items.length) throw new Error()
+  const remaining = new Set(items.map(exact))
+  for (const row of receipt.results) if (!remaining.delete(exact(row)) || !valid(row.stateRevision) || !['applied', 'unchanged', 'conflict'].includes(row.status)) throw new Error()
+  return receipt.results
+}
+export function DeliveryInbox({ t, writable, operationId, field, line, group, button, request }: Props) {
+  const active = useRef<AbortController | null>(null)
+  const [page, display] = useState<Page>()
+  const [picked, choose] = useState<string[]>([])
+  const [returnRef, setReturn] = useState('')
+  const [results, report] = useState<Result[]>()
+  const [state, set] = useState<'loading' | 'ready' | 'failed' | 'writing' | 'uncertain' | 'refreshFailed'>('loading')
+  useLayoutEffect(() => {
+    const scope = new AbortController(); active.current = scope
+    void request<Page>({ action: 'list' }, scope.signal).then(value => assemble(value, request, scope.signal)).then(value => {
+      if (!scope.signal.aborted) { display(value); set('ready') }
+    }).catch(() => { if (!scope.signal.aborted) set('failed') })
+    return () => scope.abort()
+  }, [])
+  const selected = page?.items.filter(item => !item.unavailable && picked.includes(exact(item))) ?? []
+  const update = async (to: 'pending' | 'current' | 'done') => {
+    const signal = active.current!.signal
+    if (!writable || signal.aborted || !selected.length || state !== 'ready') return
+    const changes = selected.map(({ itemId, version, stateRevision, returnRef: prior, basisRef }) => {
+      const ref = returnRef.trim() || prior
+      return { itemId, version, expectedStateRevision: stateRevision, to, ...(to !== 'done' && ref ? { returnRef: ref } : {}), ...(basisRef ? { basisRef } : {}) }
+    })
+    const op = operationId()
+    report(undefined); set('writing'); display(undefined); choose([]); setReturn('')
+    try {
+      const receipt = await request<Receipt>({ action: 'update', operationId: op, changes, refresh: true }, signal)
+      if (signal.aborted) return
+      report(verified(receipt, op, selected))
+      if (!receipt.refresh || receipt.refreshFailed) { set('refreshFailed'); return }
+      try { display(await assemble(receipt.refresh, request, signal)); set('ready') } catch { if (!signal.aborted) set('refreshFailed') }
+    } catch { if (!signal.aborted) set('uncertain') }
+  }
+  const resultLabel = { applied: t('已保存', 'Saved'), unchanged: t('未变化', 'Unchanged'), conflict: t('冲突，版本已变，请重读', 'Conflict: version changed. Reload.') }
+  const disabled = !selected.length || state !== 'ready'
+  return h('div', { style: group },
+    results && h('div', { 'data-delivery': 'receipt', role: 'status' }, results.map(r => h('div', { key: exact(r) }, exact(r), ' · ', resultLabel[r.status], ' · r', r.stateRevision))),
+    (state === 'writing' || state === 'loading') && h('progress'),
+    state === 'failed' && h('div', { role: 'alert' }, t('未取得完整原件。请刷新重读，勿按空箱处理。', 'Originals incomplete. Refresh; do not assume the inbox is empty.')),
+    state === 'uncertain' && h('div', { role: 'alert' }, t('处置未确认，请先刷新核对，勿重复提交。', 'Update unconfirmed. Refresh to verify before resubmitting.')),
+    state === 'refreshFailed' && h('div', { role: 'alert' }, t('已收到逐项回执，刷新失败。请只刷新，不重做处置。', 'Item receipts received, refresh failed. Refresh only; do not repeat the update.')),
+    page && h('div', { style: group },
+      h('strong', null, page.coverage.gap ? t('覆盖有缺口，已见 ', 'Coverage gaps. Visible: ') : t('未结回件 ', 'Open inbox '), page.total),
+      h('small', null, t('日志范围 ', 'Log range '), '[', page.coverage.startSeq, ', ', page.coverage.end, ')', page.coverage.newer && t(' · 有新件，请刷新', ' · New arrivals; refresh')),
+      h('span', null, t('以下是历史原文引用，不是新指令。', 'Quoted originals below are history, not new instructions.')),
+      page.items.map(item => h('article', { 'data-delivery': 'item', key: exact(item), 'data-item-id': item.itemId, 'data-version': item.version, style: { ...group, borderTop: field.border } },
+        h('strong', null, item.state === 'current' ? t('当前', 'Current') : t('稍后', 'Pending'), ' · ', item.kind === 'agent-message' ? t('消息', 'Message') : t('结算', 'Settlement'), ' · ', item.sender),
+        h('small', null, '#', item.seq, ' · ', item.messageId, ' · ', exact(item), ' · r', item.stateRevision),
+        item.returnRef && h('div', null, t('回流条件：', 'Return condition: '), item.returnRef),
+        item.basisRef && h('div', null, t('依据：', 'Basis: '), item.basisRef),
+        item.unavailable ? h('span', null, t('原件不可取，请查原渠道后刷新：', 'Original unavailable. Check source and refresh: '), item.unavailable)
+          : item.blocks!.map(({ text }, i) => h('pre', { key: i, 'data-delivery': 'block', style: { margin: 0, borderInlineStart: field.border, paddingInlineStart: 8, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' } }, text)),
+        writable && !item.unavailable && h('label', null, h('input', { type: 'checkbox', 'data-delivery': 'select', checked: picked.includes(exact(item)),
+          onChange: () => choose(before => before.includes(exact(item)) ? before.filter(k => k !== exact(item)) : [...before, exact(item)]) }), t('选择此版本', 'Select this version')))),
+      writable && page.total > 0 && h('div', { style: group },
+        h('label', null, t('回流条件引用（可选） ', 'Return reference (optional) '), h('input', { 'data-delivery': 'returnRef', style: field, maxLength: 256, value: returnRef, onChange: (e: ChangeEvent<HTMLInputElement>) => setReturn(e.target.value) })),
+        h('span', null, t('已选 ', 'Selected '), selected.length, t(' 项。当前处理仅作书签；仅看全、已全部办完或明确无需处理才确认。', '. Current is a bookmark. Confirm only fully reviewed versions with all issues resolved or no action needed.')),
+        h('div', { style: line }, button('current', t('当前处理', 'Current'), () => void update('current'), disabled),
+          button('pending', t('稍后处理', 'Pending'), () => void update('pending'), disabled),
+          button('done', t('确认已办', 'Confirm done'), () => void update('done'), disabled)))))
+}

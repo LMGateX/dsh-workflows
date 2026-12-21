@@ -10,6 +10,7 @@ import { ControlsError, invalid, record, revision } from '../controls/validation
 import { PROVIDER_NAME } from '../provider.js'
 import { visibleState } from './identity.js'
 import { mountSkillUses } from './skill-use.js'
+import type { UseExtras } from './use-pressure.js'
 import type { UseStore } from './use-storage.js'
 import type { SkillRole, WorkflowManager } from './manager.js'
 import { conflict, selectionKey, skillName, type RoleDocument, type RoleStore } from './role-storage.js'
@@ -133,13 +134,16 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
 
   // The Host calls this only after the matching step/start. Each fresh Session
   // (including a fork or a cold restore) needs its own surface proof.
-  function reconcile(agent: Agent, signal: AbortSignal, turn: number, step: number) {
+  function reconcile(agent: Agent, signal: AbortSignal, turn: number, step: number, ok = true) {
     const { session } = agent
     const proof = prepared.get(agent)
-    uses.reconcile(agent, signal, turn, step)
+    uses.reconcile(agent, signal, turn, step, ok)
     if (proof?.signal === signal) proof.entered = true
     try {
       const current = text(agent, signal)
+      // A same-step retry still owns its original, authorized event hint.
+      // The next step has a fresh proof and will withdraw that old section.
+      if (delivered.has(session) && text(agent, signal, true)) return
       const previous = reconciled.get(session)
       if (previous?.generation === session.surface.contentGeneration && previous.current === current) return
       const result = stripPersonalReplay(session, { turn, step }, current)
@@ -263,20 +267,33 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
     getAll: scope => visible(scope) ? [tool] : [] }))
   const needsReplay = (session: Session) => session.surface.nodes.length > 0
     && (uses.needsReplay(session) || reconciled.get(session)?.generation !== session.surface.contentGeneration)
-  return { reconcile, needsReplay, delivery: uses.delivery, beforeRouteChange: uses.beforeRouteChange,
-    async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]) {
-      prepared.delete(agent)
-      await uses.prepare(agent, signal, pending)
-      try {
-        const workspace = ports.workspace(agent)
-        if (!workspace) return
-        // This lookup can only skip work. A positive hit still needs fresh authority.
-        if (!(await ports.store()).hasContext(selectionKey(agent, workspace))) return
-        await ports.track(() => access(agent, signal, { action: 'current' }, pending, claimed))
-      } catch {
-        signal.throwIfAborted()
-        ctx.logger('workflows-role').warn('Personal Skill context could not be verified; no guidance supplied.')
-      }
+  async function prepareRole(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[]) {
+    prepared.delete(agent)
+    try {
+      const workspace = ports.workspace(agent)
+      if (!workspace || !(await ports.store()).hasContext(selectionKey(agent, workspace))) return
+      await ports.track(() => access(agent, signal, { action: 'current' }, pending, claimed))
+    } catch {
+      signal.throwIfAborted()
+      ctx.logger('workflows-role').warn('Personal Skill context could not be verified; no guidance supplied.')
+    }
+  }
+  async function price(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], roleHint: boolean, extras?: UseExtras, retry?: { turn: number; step: number }) {
+    const { hint, ...other } = extras ?? {}
+    const accepted = await uses.prepare(agent, signal, pending, !hint || roleHint ? other : extras, retry)
+    return { ...accepted, roleHint }
+  }
+  return { reconcile, needsReplay, delivery: uses.delivery, witness: uses.witness, beforeRouteChange: uses.beforeRouteChange,
+    async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], claimed: readonly UserMessage[], extras?: UseExtras) {
+      await prepareRole(agent, signal, pending, claimed)
+      let roleHint = false
+      try { roleHint = !!prepared.get(agent)?.render(true) } catch { /* No confirmed reminder. */ }
+      return price(agent, signal, pending, roleHint, extras)
+    },
+    async retry(agent: Agent, signal: AbortSignal, turn: number, step: number, extras?: UseExtras) {
+      // The original native batch was already committed. Do not price or
+      // generate another event hint on the same step.
+      return price(agent, signal, [], delivered.has(agent.session), extras, { turn, step })
     },
   }
 }

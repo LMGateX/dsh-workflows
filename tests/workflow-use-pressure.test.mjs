@@ -235,3 +235,36 @@ test('Web prices on the Host but uses the active Agent preset’s automatic comp
   assert.equal(p.compressionTokens, 44464)
   assert.ok(p.estimate('x'.repeat(216019)) > p.compressionTokens)
 })
+
+test('only the proposed recoverable batch may yield; current and gap messages pay their complete envelopes', installed, async t => {
+  const { agent, ctx, pressure } = await fixture(t)
+  const stop = user('Stop now.')
+  const instruments = user('replaceable instrument')
+  const item = user('current original')
+  const gap = user('Use workflows_inbox list.')
+  const p = pressure(agent, [stop, instruments], { current: [item], optional: [instruments, user('unknown')], gap })
+  assert.equal(p.optionalTokens, ctx.tokenMeter.estimateMessage(instruments))
+  assert.deepEqual(p.currentTokens, [ctx.tokenMeter.estimateMessage(item)])
+  assert.equal(p.gapTokens, ctx.tokenMeter.estimateMessage(gap))
+  assert.equal(p.pendingTokens - p.optionalTokens, ctx.tokenMeter.estimateMessage(stop))
+})
+
+test('an interrupted meter preserves only exact retained blocks on the same route, never room for another', installed, async t => {
+  const { agent, session, ctx, pressure } = await fixture(t)
+  const { projectUses } = await import('../src/workflows/use-budget.ts')
+  const { parseUseDocument } = await import('../src/workflows/use-storage.ts')
+  const origin = { kind: 'workflow', source: 'a'.repeat(64), version: 'b'.repeat(64) }
+  const row = parseUseDocument({ schemaVersion: 2, legacyRevision: 0, revision: 1, workspace: 'W', changes: [
+    { action: 'select', operationId: 'first', use: { ...origin, skill: 'review', reason: 'check', useId: 'only' } },
+  ] })
+  const methods = new Map([['review', { ...origin, resources: '', content: 'review body' }]])
+  const plan = () => projectUses(row, methods, 0, pressure(agent, []))
+  const body = plan().blocks[0]
+  session.append('user/message', user(body.text, { kind: 'workflows-skill-use', form: 'method', formatVersion: 1, methodKey: body.key }), { surfaceOp: 'append' })
+  ctx.tokenMeter.measure = () => { throw new Error('uncertain') }
+  const retained = plan()
+  assert.equal(retained.budget.mode, 'unknown')
+  assert.deepEqual(retained.blocks, [body])
+  agent.model.current = () => ({ ...route, model: 'different' })
+  assert.deepEqual(plan().blocks, [])
+})

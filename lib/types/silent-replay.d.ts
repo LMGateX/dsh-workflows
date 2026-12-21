@@ -5,18 +5,29 @@ export declare function hasCollaborationToolHistory(session: Session, scope?: Re
 /** True only for a standalone generated collaboration message, never an ordinary chat mention. */
 export declare function isOwnedCollaborationReplayMessage(message: Message): boolean;
 export declare const SKILL_USE_SECTION = "workflows-skill-use";
+export type SkillSource = {
+    kind: typeof SKILL_USE_SECTION;
+} & ({
+    form: 'snapshot';
+    revision: number;
+} | {
+    form: 'uses';
+    formatVersion: 1;
+    revision: number;
+} | {
+    form: 'method';
+    formatVersion: 1;
+    methodKey: string;
+});
 declare module '@deepseek-ai/dsh-llm' {
     interface MessageSourceMap {
-        'workflows-skill-use': {
-            kind: typeof SKILL_USE_SECTION;
-            form: 'snapshot';
-            revision: number;
-        };
+        'workflows-skill-use': SkillSource;
     }
 }
 export declare function skillUseSnapshot({ source, content }: UserMessage): {
-    revision: number;
+    key: string;
     text: string;
+    revision: number;
 } | undefined;
 export declare const TEAM_ROLE_SECTION = "workflows-team-role";
 export declare const PERSONAL_ROLE_SECTION = "workflows-personal-role";

@@ -1,4 +1,5 @@
 import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { isDeliverySurfaceMessage } from './controls/delivery-surface.js'
 import type { GenerateOptions, RequestMessage, ToolHistory, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { isCollaborationToolName } from './silent-ptc-sdk.js'
 import { isOwnedCollaborationReplayMessage, skillUseSnapshot, stripPersonalContext, stripPtcSystemMessage, stripRuntimeContext } from './silent-replay.js'
@@ -29,7 +30,7 @@ function projectHistory(history: ToolHistory): ToolHistory | undefined {
 function projectMessage(message: RequestMessage, personalOnly: boolean): RequestMessage | null {
   // Guidance is reconstructible from the current reference, never from a summary.
   if (message.role === 'user' && message.source !== undefined) {
-    if (skillUseSnapshot(message)) return null
+    if (skillUseSnapshot(message) || isDeliverySurfaceMessage(message)) return null
     const kept = stripPersonalContext(message)
     if (kept === null) return null
     if (kept !== undefined && kept !== 'unsupported') message = { ...message, source: kept.source, content: kept.content }

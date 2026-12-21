@@ -34,15 +34,26 @@ function sourceFields(source: Message['source']): { readonly kind: string; reado
 }
 
 export const SKILL_USE_SECTION = 'workflows-skill-use'
+export type SkillSource = { kind: typeof SKILL_USE_SECTION } & (
+  { form: 'snapshot'; revision: number } | { form: 'uses'; formatVersion: 1; revision: number }
+  | { form: 'method'; formatVersion: 1; methodKey: string })
 declare module '@deepseek-ai/dsh-llm' {
-  interface MessageSourceMap { 'workflows-skill-use': { kind: typeof SKILL_USE_SECTION; form: 'snapshot'; revision: number } }
+  interface MessageSourceMap { 'workflows-skill-use': SkillSource }
 }
 
-// Only this exact standalone form may be withdrawn or omitted from compaction.
+// Recognize only complete, versioned standalone messages. Legacy snapshots
+// may be withdrawn, never reused as evidence of a current method.
 export function skillUseSnapshot({ source, content }: UserMessage) {
-  if (source.kind !== SKILL_USE_SECTION || source.form !== 'snapshot' || !Number.isSafeInteger(source.revision)
-    || source.revision < 1 || content.length !== 1 || content[0]?.type !== 'text') return
-  return { revision: source.revision, text: content[0].text }
+  if (source.kind !== SKILL_USE_SECTION || content.length !== 1 || content[0]?.type !== 'text') return
+  const text = content[0].text
+  if (source.form === 'method') {
+    if (source.formatVersion === 1 && typeof source.methodKey === 'string' && /^[a-f0-9]{64}$/.test(source.methodKey))
+      return { key: source.methodKey, text, revision: 0 }
+    return
+  }
+  if (source.form !== 'snapshot' && !(source.form === 'uses' && source.formatVersion === 1)) return
+  if (!Number.isSafeInteger(source.revision) || source.revision < 1) return
+  return { key: source.form === 'uses' ? 'uses' : 'legacy', revision: source.revision, text }
 }
 
 const RUNTIME_CONTEXT_SECTION = 'workflows-controls'

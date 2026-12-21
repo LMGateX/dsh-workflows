@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
-import { canonicalJson, createModelOutput, jsonBytes, modelEnvelope, modelReceipt, packModelRows, previewText, ModelOutputError } from './controls/model-output.js'
+import { MODEL_READ_LIMIT, MODEL_RECEIPT_LIMIT, canonicalJson, createModelOutput, jsonBytes, modelEnvelope, modelReceipt, packModelRows, previewText, ModelOutputError } from './controls/model-output.js'
 import type { ModelBinding, ModelSource as ContentSource, ModelSourceDomain } from './controls/model-output.js'
 import type { RuntimeFacade } from './host.js'
 import { ControlsError, record } from './controls/validation.js'
@@ -17,6 +17,7 @@ import { modelRecommendationOutcome, modelRecommendationSelection } from './cont
 import type { DecisionPolicySelection, RecommendationOutcome } from './controls/recommendation-contract.js'
 import { parseDecisionReadQuery, parseRecordReadQuery } from './model-tool-contract.js'
 
+const inboxTool = 'workflows_inbox'
 const decisionTool = 'workflows_decision'
 const recordTool = 'workflows_record'
 type BodyTool = NonNullable<ModelBinding['detailTool']> | typeof recordTool
@@ -166,6 +167,21 @@ function previewFields(fields: Readonly<Record<string, unknown>>, byteLimit=256)
 }
 const pick = (row: Readonly<Record<string, unknown>>, keys: readonly string[]) =>
   Object.fromEntries(keys.filter(key => row[key] !== undefined).map(key => [key, row[key]]))
+
+/** Only the inbox returns already packed original blocks. Never promote them through
+ * the generic schema-2 fast path used for older, independent tool projections. */
+function inboxPage(value: Record<string, unknown>) {
+  return value.schemaVersion === 2 && value.representationVersion === 2 && value.kind === 'page'
+    && value.action === 'list' && Array.isArray(value.items)
+}
+
+function inboxResult(raw: Record<string, unknown>, data: Record<string, unknown>) {
+  if (raw.action === 'list' && inboxPage(data)) return data
+  if (raw.action === 'update' && data.action === 'update' && data.kind === 'receipt'
+    && data.schemaVersion === 2 && data.representationVersion === 2 && data.operationId === raw.operationId
+    && Array.isArray(data.results) && (data.refresh === undefined || raw.refresh === true && inboxPage(object(data.refresh)))) return data
+  throw new ModelOutputError('invalid-content', 'Invalid inbox result')
+}
 
 function isDecisionSource(source: ModelSource): boolean {
   const row = object(source.value)
@@ -515,6 +531,18 @@ export function createModelTools(runtime: RuntimeFacade) {
     const proof = (name === decisionTool || name === recordTool) && raw.action === 'apply'
       ? await recommendationProof(who, data, object(raw.command), signal) : undefined
     if (name === decisionTool && raw.action === 'apply') return decisionReceipt(who, raw, data, proof)
+    if (name === inboxTool) return inboxResult(raw, data)
+    if (data.action === 'list' && Array.isArray(data.items) || data.action === 'update' && Array.isArray(data.results))
+      throw new ModelOutputError('invalid-content', 'Unexpected inbox result')
+    if (name === 'workflows_responsibility') {
+      if (raw.action === 'list' || raw.action === 'get') {
+        return modelEnvelope('page', identityFields(who), { action: raw.action,
+          ...pick(data, ['asOf', 'coverage', 'counts', 'members', 'rows', 'next']) })
+      }
+      return modelReceipt(identityFields(who), { action: raw.action, operationId: raw.operationId,
+        ...pick(data, ['revision', 'exceptionRevision', 'changed', 'appliedRevision', 'replayed']) },
+        pick(raw, ['handle', 'generation', 'slot']))
+    }
     if(data.schemaVersion===2)return result
     if(name==='workflows_controls')return modelReceipt(identityFields(who),{action:'save',revision:data.revision,configurationRevision:data.revision,...mutationOutcome(result)})
     if(name==='workflows_history')return raw.action==='query'||raw.action==='detail'?history(who,raw,result,[],signal):receipt(name,who,raw,data)
@@ -546,16 +574,37 @@ export function createModelTools(runtime: RuntimeFacade) {
     ['workflows_window', 'workflows_assign', 'workflows_delegate'].includes(name)
     || (name === recordTool || name === decisionTool) && raw.action === 'apply'
     || name === 'workflows_controls' && raw.action === 'save'
+    || name === inboxTool && raw.action === 'update'
+    || name === 'workflows_responsibility' && raw.action !== 'list' && raw.action !== 'get'
     || name === 'workflows_worktree' && !['read', 'content'].includes(String(raw.action))
     || name === 'workflows_history' && !['query', 'detail', 'content'].includes(String(raw.action))
-  const finish=(value:unknown,name:string,raw:Record<string,unknown>)=>{
-    const dto=JSON.parse(JSON.stringify(value)) as Record<string,unknown>,maximum=isMutation(name,raw)?8192:65536
-    if(dto.schemaVersion!==2||jsonBytes(dto)>maximum)throw new ModelOutputError('output-budget-exceeded','Projected model value exceeds its fixed envelope budget')
+  const finish = (value: unknown, name: string, raw: Record<string, unknown>) => {
+    const dto = JSON.parse(JSON.stringify(value)) as Record<string, unknown>
+    const mutation = isMutation(name, raw)
+    let maximum = mutation ? MODEL_RECEIPT_LIMIT : MODEL_READ_LIMIT
+    if (name === inboxTool && mutation && dto.refresh !== undefined) {
+      // Only the explicitly requested list may consume the read allowance. The
+      // independently recoverable, per-item write receipt must still fit by itself.
+      const { refresh, ...receipt } = dto
+      if (raw.refresh !== true || object(refresh).kind !== 'page' || jsonBytes(receipt) > MODEL_RECEIPT_LIMIT)
+        throw new ModelOutputError('output-budget-exceeded', 'Invalid inbox refresh or receipt budget')
+      maximum = MODEL_READ_LIMIT
+    }
+    if (dto.schemaVersion !== 2 || jsonBytes(dto) > maximum)
+      throw new ModelOutputError('output-budget-exceeded', 'Projected model value exceeds its fixed envelope budget')
     return dto
   }
   /** Action has already returned. This path never retries it or encodes another body. */
   const projectionFailure=(name:string,who:ModelIdentity,raw:Record<string,unknown>,result:unknown,error:unknown)=>{
     if(!isMutation(name,raw))throw error
+    if (name === inboxTool || name === 'workflows_responsibility') {
+      const { appliedRevision, replayed } = object(result)
+      const confirmed = typeof appliedRevision === 'number' && Number.isSafeInteger(appliedRevision) && appliedRevision >= 0
+      return modelReceipt(identityFields(who), { action: raw.action, operationId: raw.operationId,
+        projection: 'failed', effect: 'action-returned', commit: confirmed ? 'confirmed' : 'unknown',
+        ...(confirmed && { appliedRevision }), ...(typeof replayed === 'boolean' && { replayed }),
+        diagnostic: modelDiagnosticCode(error, 'model-projection-unavailable') })
+    }
     if (name === decisionTool) return decisionReceipt(who, raw, object(result), undefined, modelDiagnosticCode(error, 'model-projection-unavailable'))
     const data=object(result),snapshot=object(data.snapshot),command=object(raw.command)
     const facts:Record<string,unknown>={action:raw.action??name.replace('workflows_',''),projection:'failed',effect:'action-returned',commit:data.accepted===null||data.phase==='partial'||data.sourceOutcome==='failed-or-uncertain'||data.persistence==='failed'?'unknown':data.appliedRevision!==undefined||data.revision!==undefined?'confirmed':'not-reported',diagnostic:modelDiagnosticCode(error,'model-projection-unavailable')}

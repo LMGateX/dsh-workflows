@@ -21,6 +21,24 @@ test('summary batches have a strict bounded request and real cancellation channe
   ]) assert.throws(() => parse(invalid))
 })
 
+test('delivery methods take one strict session request and a separate cancellation channel', () => {
+  for (const method of ['deliverySettings', 'configureDelivery', 'responsibility', 'inbox']) {
+    const endpoint = contract.REMOTE_CONTRIBUTION.descriptors.find(row => row.method === method)
+    assert.ok(endpoint, method)
+    assert.deepEqual(endpoint.parameters.map(row => row.wire), ['input'])
+    assert.equal(endpoint.cancellation.parameter, 'signal')
+    const parse = endpoint.parameters[0].codec.create().parse
+    const input = { sessionId: 'root', request: { action: 'list' } }
+    assert.deepEqual(parse(input), input)
+    assert.ok(Object.isFrozen(parse(input).request))
+    for (const bad of [{ sessionId: 'root' }, { ...input, sessionId: '' }, { ...input, owner: true },
+      { ...input, signal: {} }, { ...input, request: { bad: NaN } }]) assert.throws(() => parse(bad))
+    const body = { version: 'V', blocks: ['😀\n中文'] }
+    assert.deepEqual(endpoint.result.create().parse(body), body)
+    assert.throws(() => endpoint.result.create().parse({ value: undefined }))
+  }
+})
+
 const summary = () => ({ sessionId: 'root', caller: { kind: 'user', principalId: 'user:operator', sessionId: null },
   instance: { instrumentInstanceId: 'I', ownerSessionId: 'root', controlWorkspaceId: 'W' },
   policy: { configurationRevision: 2, controlWorkspaceId: 'W', workspaceVerified: true, extensionEnabled: true, workspaceEnabled: true, collaborationEnabled: true,

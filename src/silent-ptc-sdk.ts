@@ -3,7 +3,7 @@
 const collaborationTools = new Set([
   'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_decision', 'workflows_delegate',
   'workflows_history', 'workflows_record', 'workflows_resource', 'workflows_window', 'workflows_worktree',
-  'workflows_team',
+  'workflows_team', 'workflows_responsibility', 'workflows_inbox',
 ])
 
 /** Match only names owned by this bundle's verified collaboration surface. */

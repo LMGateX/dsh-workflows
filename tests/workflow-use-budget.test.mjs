@@ -14,7 +14,7 @@ function row(...names) {
 const method = content => ({ ...origin, resources: '\nResource base: fixture', content })
 const pressure = { windowTokens: 10000, answerTokens: 1000, toolTokens: 500, errorTokens: 100, pendingTokens: 40,
   logRevision: 9, measurement: { totalTokens: 8500, logRevision: 9, nodes: [{ seq: 5, tokens: 300 }] },
-  replaced: new Set([5]), estimate: () => 160 }
+  replaced: new Set([5]), estimate: text => text.includes('Skill: ') ? 100 : 60 }
 
 test('a confirmed old block counts only once; exact safe edge admits, one unit over and stale credit do not', () => {
   const active = row('review')
@@ -25,14 +25,19 @@ test('a confirmed old block counts only once; exact safe edge admits, one unit o
   assert.equal(edge.budget.limitTokens, 8400)
   assert.match(edge.text, /BEGIN BODY END/)
   assert.deepEqual(edge.provided, ['review'])
-  for (const patch of [{ estimate: () => 161 }, { pendingTokens: 41 }, { replaced: new Set([7]) },
-    { windowTokens: 9999 }, { compressionTokens: 8400 }]) {
+  for (const patch of [{ estimate: text => text.includes('Skill: ') ? 101 : 60 }, { pendingTokens: 41 }, { replaced: new Set([7]) },
+    { windowTokens: 9999 }]) {
     const refused = render(patch)
     assert.equal(refused.budget.fits, false)
     assert.doesNotMatch(refused.text, /BEGIN BODY END/)
     assert.deepEqual(refused.provided, [])
   }
-  assert.equal(render({ compressionTokens: 8401 }).budget.fits, true)
+  for (const compressionTokens of [8401, 8400]) {
+    const allowed = render({ compressionTokens })
+    assert.equal(allowed.budget.fits, true)
+    assert.deepEqual(allowed.provided, ['review'])
+    assert.equal(render({ compressionTokens, pendingTokens: 41 }).budget.fits, false)
+  }
   assert.equal(render({ logRevision: 10 }).budget.replacedTokens, 0)
 })
 
@@ -54,13 +59,16 @@ test('real rc.4 estimates include wrapping, pending declaration notices and reas
   assert.ok(once.text.includes(body))
   assert.match(once.text, /editor: not selected/)
   assert.match(once.text, /Resource base: fixture/)
-  assert.equal(once.text, priced.at(-1))
+  assert.equal(once.blocks.length, 2)
+  assert.deepEqual(once.blocks.map(block => block.text), priced)
+  assert.ok(!once.blocks[0].text.includes('ref-0'))
   assert.deepEqual(once.missing, ['editor'])
   changes.push({ action: 'add', useId: 'ref-0', operationId: 'add',
     use: { ...origin, skill: 'review', useId: 'ref-1', reason: 'second use' } })
   const twice = projectUses(current(), methods, 0, wide)
   assert.equal(twice.text.split(body).length, 2)
   assert.match(twice.text, /ref-1: "second use"/)
+  assert.deepEqual(once.blocks[0], twice.blocks[0])
   assert.ok(twice.budget.candidateTokens > once.budget.candidateTokens)
   assert.ok(twice.budget.candidateTokens < once.budget.candidateTokens + 20)
   const changed = projectUses(current(), new Map([['review', { ...method('NEW VERSION'), version: 'd'.repeat(64) }]]), 0, wide)
@@ -101,28 +109,56 @@ test('rc.4 live measurement credits the exact replaced node, not other context n
   })
   const next = plan()
   assert.equal(next.budget.replacedTokens, ctx.tokenMeter.estimateMessage(prev))
-  assert.equal(next.budget.totalTokens, ctx.tokenMeter.estimateMessage(peer) + ctx.tokenMeter.estimateMessage(message(next.text)))
+  assert.equal(next.budget.totalTokens, ctx.tokenMeter.estimateMessage(peer) + next.blocks.reduce((sum, block) => sum + ctx.tokenMeter.estimateMessage(message(block.text)), 0))
   session.append('user/message', peer, { surfaceOp: 'append' })
   assert.equal(plan().budget.fits, false)
 })
 
-test('unmetered context has a bounded fallback, not invented headroom or an exception on failed estimates', () => {
-  const run = (content, p) => projectUses(row('editor'), new Map([['editor', method(content)]]), 0, p)
-  const conservative = run('示例'.repeat(5000), {})
-  assert.equal(conservative.budget.mode, 'fallback')
-  assert.equal(conservative.budget.totalTokens, null)
-  assert.equal(conservative.budget.limitTokens, null)
-  assert.equal(conservative.budget.fits, true)
-  assert.equal(run('示例'.repeat(6000), {}).budget.fits, false)
-  assert.equal(run('text', { windowTokens: 1000 }).budget.fits, false)
-  assert.equal(run('text', { ...pressure, estimate() { throw new Error('meter unavailable') } }).budget.fits, false)
+test('neither missing route nor missing meter proves room for a new method', () => {
+  const run = p => projectUses(row('editor'), new Map([['editor', method('tiny')]]), 0, p)
+  const { windowTokens, ...unrouted } = pressure
+  for (const p of [{}, { windowTokens }, unrouted, { ...pressure, estimate() { throw new Error() } }]) {
+    const plan = run(p)
+    assert.equal(plan.budget.mode, 'unknown')
+    assert.equal(plan.budget.fits, false)
+    assert.deepEqual(plan.provided, [])
+    assert.equal(plan.budget.totalTokens, null)
+  }
 })
 
-test('loss of route certainty does not grow confirmed occupancy', () => {
-  const { windowTokens, ...unrouted } = pressure
-  const render = estimate => projectUses(row('editor'), new Map([['editor', method('text')]]), 0, { ...unrouted, estimate })
-  assert.equal(render(() => 300).budget.fits, true)
-  assert.equal(render(() => 301).budget.fits, false)
+test('overlapping required bodies precede current originals, then smaller independent methods', () => {
+  const seed = structuredClone(row('large', 'other', 'first', 'second', 'tiny'))
+  seed.changes[2].use.required = ['second', 'first']
+  seed.changes[3].use.required = ['second', 'large']
+  const active = parseUseDocument(seed)
+  const methods = new Map(seed.changes.map(c => [c.use.skill, method('text')]))
+  const p = { ...pressure, pendingTokens: 0, currentTokens: [35], hintTokens: 10,
+    estimate: text => text.startsWith('Skill: large') ? 400 : text.startsWith('Skill: tiny') ? 5 : 50 }
+  const plan = projectUses(active, methods, 0, p)
+  assert.deepEqual(plan.provided, ['first', 'second', 'tiny'])
+  assert.deepEqual(plan.current, [0])
+  assert.equal(plan.hint, false)
+  assert.deepEqual(plan.omitted, ['large', 'other'])
+  assert.match(plan.text, /large: not supplied/)
+  assert.equal(plan.budget.totalTokens, 8390)
+})
+
+test('on the 450k route crossing the host trigger does not withdraw a complete set', () => {
+  const active = row('review')
+  const methods = new Map([['review', method('entire method')]])
+  const p = { ...pressure, windowTokens: 450000, answerTokens: 128000, toolTokens: 2048, errorTokens: 22500,
+    compressionTokens: 256464, measurement: { totalTokens: 255861, logRevision: 9, nodes: [{ seq: 5, tokens: 160 }] } }
+  const plan = (pendingTokens, optionalTokens = 0) => projectUses(active, methods, 0, { ...p, pendingTokens, optionalTokens })
+  for (const total of [256463, 256464, 260805, 297452]) {
+    const allowed = plan(total - 255861)
+    assert.equal(allowed.budget.limitTokens, 297452)
+    assert.equal(allowed.budget.totalTokens, total)
+    assert.deepEqual(allowed.provided, ['review'])
+  }
+  assert.deepEqual(plan(41592).provided, [])
+  const relieved = plan(41592, 1)
+  assert.equal(relieved.shed, true)
+  assert.deepEqual(relieved.provided, ['review'])
 })
 
 test('last close cause follows exit order even when the older use is retired last', () => {
@@ -132,4 +168,23 @@ test('last close cause follows exit order even when the older use is retired las
     { action: 'end', useId: 'ref-1', operationId: 'end' },
     { action: 'invalidate', losses: [{ useId: 'ref-0', cause: 'access-revoked' }] }] })
   assert.match(projectUses(history, new Map(), 0, pressure).text, /access-revoked/)
+})
+
+test('a current-item recovery notice wins over an optional method and an L1 hint', () => {
+  const active = row('ordinary')
+  const methods = new Map([['ordinary', method('small')]])
+  const plan = projectUses(active, methods, 0, { ...pressure, currentTokens: [200], gapTokens: 30, hintTokens: 1 })
+  assert.equal(plan.gap, true)
+  assert.equal(plan.hint, false)
+  assert.deepEqual(plan.current, [])
+  assert.deepEqual(plan.omitted, ['ordinary'])
+})
+
+test('a very long use list cannot prevent a short, precise capacity notice and fitting body', () => {
+  const active = row('small', 'large')
+  const methods = new Map([['small', method('small')], ['large', method('X'.repeat(500))]])
+  const plan = projectUses(active, methods, 0, { ...pressure, pendingTokens: 0,
+    estimate: text => text.startsWith('Skill: small') ? 80 : text.length })
+  assert.deepEqual(plan.provided, ['small'])
+  assert.match(plan.text, /large: not supplied/)
 })

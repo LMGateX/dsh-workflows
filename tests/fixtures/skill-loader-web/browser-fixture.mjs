@@ -24,11 +24,12 @@ export const test = base.extend({
         .replace(/^\/\/# source(?:Mapping)?URL=.*$/gm, '').trim()
       let install = join(profile.home, 'workflows.tgz')
       await use(async (options, visit) => {
-        await profile.http(worker, { install, ...options }, async ({ url, current }, command) => {
+        const { worker: entry = worker, ...input } = options
+        await profile.http(entry, { install, ...input }, async ({ url, current }, command) => {
           install = undefined
           const contexts = [], errors = []
-          async function open(colorScheme = 'light') {
-            const context = await browser.newContext({ colorScheme })
+          async function open(colorScheme = 'light', session) {
+            const context = await browser.newContext({ colorScheme, locale: session?.locale ?? 'zh-CN' })
             contexts.push(context)
             const page = await context.newPage()
             page.on('pageerror', error => errors.push(error.name))
@@ -42,6 +43,14 @@ export const test = base.extend({
             })
             await page.goto(url).catch(() => { throw new Error('Web browser handoff failed') })
             await page.addLocatorHandler(page.getByText('预览版说明', { exact: true }), () => button(page, '继续').click())
+            if (session) {
+              if (session.locale === 'en-US') {
+                await page.addLocatorHandler(page.getByRole('heading', { name: /preview/i }), () => button(page, 'Continue').click())
+              }
+              const row = page.getByText(session.title, { exact: true }).first()
+              await row.click()
+              return page
+            }
             await button(page, '插件').click()
             if (options.removed) {
               // With no third-party bundles the Host omits the Installed section.

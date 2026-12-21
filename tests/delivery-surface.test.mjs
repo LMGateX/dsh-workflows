@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { sdk } from './fixtures/runtime-host.mjs'
+import { createTestSession, loadSDK } from './fixtures/session-sdk.mjs'
+
+const { planDeliverySurface, applyDeliverySurface, isDeliverySurfaceMessage, hasDeliverySurface, clearDeliverySurface,
+  deliverySurfaceWitness } = await import('../src/controls/delivery-surface.ts')
+
+const text = text => ({ type: 'text', text })
+const append = { surfaceOp: 'append' }
+function open() {
+  const session = createTestSession('lead', [])
+  session.append('system/message', { turn: 1, step: 1, message: sdk.createSystemMessage('host') }, append)
+  return session
+}
+const blocks = [text('Agent 乙 sent a message: first\nsecond\n'), text('末尾\n')]
+const item = { itemId: 'item-a', version: 'a1', stateRevision: 1, state: 'current', sender: 'child', kind: 'agent-message',
+  seq: 1, messageId: 'm-a', blocks }
+
+test('only a missing, selected original is restored as ordered historical blocks without changing native input', async () => {
+  const session = open()
+  const input = sdk.createUserMessage({ content: blocks, source: { kind: 'user' } })
+  session.append('user/message', input, append)
+  const selected = [item, { ...item, state: 'pending', itemId: 'p' }, { ...item, state: 'done', itemId: 'd' },
+    { ...item, itemId: 'lost', blocks: undefined, unavailable: 'missing' }]
+  const plan = await planDeliverySurface(session, selected)
+  assert.deepEqual(plan.missing, ['lost'])
+  assert.equal(plan.append.length, 1)
+  assert.equal(applyDeliverySurface(session, plan, 1, 2), true)
+  const [, native, added] = session.deriveMessages()
+  assert.deepEqual(native, input)
+  assert.equal(added.source.kind, 'workflows-delivery')
+  assert.equal(added.source.form, 'current')
+  assert.match(added.content[0].text, /historical.*child.*item-a.*a1/i)
+  assert.deepEqual(added.content.slice(1), blocks)
+})
+
+test('native source, id and exact block boundaries or the same full supplement suppress another copy', async () => {
+  const session = open()
+  const source = { kind: 'agent-message', senderSessionId: 'child', form: 'relay' }
+  const native = sdk.createUserMessage({ source, content: blocks })
+  const { seq } = session.append('user/message', native, append)
+  const a = { ...item, messageId: native.id, seq }
+  const b = { ...item, itemId: 'item-b', messageId: 'new' }
+  const plan = await planDeliverySurface(session, [a, b])
+  assert.deepEqual(plan.present, ['item-a'])
+  assert.deepEqual(plan.append.map(m => m.source.itemId), ['item-b'])
+  assert.equal(applyDeliverySurface(session, plan), true)
+  const visible = session.deriveMessages()
+  assert.deepEqual(deliverySurfaceWitness(visible, [a, b]), ['item-a', 'item-b'])
+  const next = await planDeliverySurface(session, [a, b])
+  assert.deepEqual([next.append, next.remove], [[], []])
+  for (const change of [{ sender: 'other' }, { messageId: 'other' }, { blocks: [text(blocks.map(b => b.text).join(''))] }])
+    assert.deepEqual(deliverySurfaceWitness(visible, [{ ...a, ...change }]), [])
+  assert.deepEqual(deliverySurfaceWitness(visible, [{ ...b, version: 'b2' }]), [])
+  assert.deepEqual(deliverySurfaceWitness([native, { ...visible.at(-1), content: visible.at(-1).content.slice(0, -1) }], [b]), [])
+})
+
+test('withdrawal after a cold reopen masks only owned supplements and the step hint, leaving the original log intact', async () => {
+  const session = open()
+  const hint = 'Changed: 1. See workflows_inbox.'
+  const plan = await planDeliverySurface(session, [item], hint)
+  assert.equal(applyDeliverySurface(session, plan, 2, 1), true)
+  const [, selected, reminder] = session.deriveMessages()
+  assert.ok(isDeliverySurfaceMessage(selected))
+  assert.ok(reminder && isDeliverySurfaceMessage(reminder))
+  assert.deepEqual(reminder.content, [text(hint)])
+  const peer = sdk.createUserMessage({ content: selected.content, source: { kind: 'user' } })
+  const newer = sdk.createUserMessage({ content: selected.content, source: { ...selected.source, formatVersion: 2 } })
+  for (const message of [peer, newer]) session.append('user/message', message, append)
+  const log = await session.readEvents()
+  const cold = createTestSession(session.id, log, session.header)
+  assert.equal(hasDeliverySurface(cold), true)
+  const keep = await planDeliverySurface(cold, [item])
+  assert.deepEqual([keep.present, keep.remove, keep.append], [['item-a'], [2], []])
+  assert.equal(applyDeliverySurface(cold, keep, 3, 1), true)
+  assert.deepEqual(cold.deriveMessages().slice(1), [selected, peer, newer])
+  assert.equal(clearDeliverySurface(cold, 3, 2), true)
+  assert.equal(hasDeliverySurface(cold), false)
+  assert.deepEqual(cold.deriveMessages().slice(1), [peer, newer])
+  assert.deepEqual((await cold.readEvents()).slice(0, log.length), log)
+})
+
+test('publication is single-use, scoped to one Session and rechecked after a surface replacement', async () => {
+  const session = open()
+  const plan = await planDeliverySurface(session, [item], 'once')
+  assert.equal(applyDeliverySurface(open(), plan), false)
+  const filtered = await planDeliverySurface(session, [item], 'omit')
+  filtered.append = filtered.append.slice(0, 1)
+  session.append('user/message', sdk.createUserMessage({ source: { kind: 'user' }, content: [text('input')] }), append)
+  assert.equal(applyDeliverySurface(session, filtered), true)
+  assert.equal(applyDeliverySurface(session, filtered), false)
+  const stale = await planDeliverySurface(session, [item], 'stale')
+  const summary = sdk.createUserMessage({ source: { kind: 'user' }, content: [text('summary')] })
+  session.append('user/message', summary, { surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 }, sourceEventSeqs: [2] })
+  assert.equal(applyDeliverySurface(session, stale), false)
+  const again = await planDeliverySurface(session, [item])
+  assert.equal(again.append.length, 1)
+  assert.deepEqual(again.remove, [])
+  assert.equal(applyDeliverySurface(session, again), true)
+  const exit = await planDeliverySurface(session, [{ ...item, state: 'done' }])
+  assert.equal(applyDeliverySurface(session, exit), true)
+  assert.deepEqual(session.deriveMessages().slice(1).map(m => m.content[0].text), ['input', 'summary'])
+})
+
+const listed = (record = item) => JSON.stringify({ schemaVersion: 2, representationVersion: 2, kind: 'page',
+  action: 'list', items: [{ ...record, state: 'pending', stateRevision: 0 }], total: 1, complete: true, next: null })
+function result(session, name, body, inner) {
+  const callId = `c${session.seq}`
+  session.append('tool/call', { callId, name, arguments: '{}', turn: 1, step: 1 })
+  if (inner) session.append('tool/ptc-dispatch', { rootCallId: callId, parentCallId: callId, subCallId: `${callId}:ptc:1`,
+    name: 'workflows_inbox', arguments: {}, isError: false, content: [text(inner)] })
+  const message = sdk.createToolResultMessage({ callId, content: [text(body)], isError: false })
+  return session.append('tool/result', { turn: 1, step: 1, message }, append).seq
+}
+
+test('a bound standard list suppresses only the exact version while its complete item is visible', async () => {
+  const session = open()
+  result(session, 'read', listed())
+  result(session, 'workflows_inbox', listed({ ...item, version: 'a0' }))
+  result(session, 'workflows_inbox', listed({ ...item, blocks: blocks.slice(0, 1) }))
+  result(session, 'workflows_inbox', listed({ ...item, sender: 'wrong' }))
+  assert.equal((await planDeliverySurface(session, [item])).append.length, 1)
+  const seq = result(session, 'workflows_inbox', listed())
+  assert.equal((await planDeliverySurface(session, [item])).append.length, 0)
+  assert.deepEqual(deliverySurfaceWitness(session.deriveMessages(), [item], session), ['item-a'])
+  const message = { ...session.deriveMessages().at(-1), content: [text('truncated')] }
+  session.append('tool/result', { turn: 1, step: 1, message }, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] })
+  assert.equal((await planDeliverySurface(session, [item])).append.length, 1)
+})
+
+test('budget can replace a missing current with a disposable, body-free recovery hint', async () => {
+  const session = open()
+  const plan = await planDeliverySurface(session, [item])
+  assert.equal(plan.gap?.source.form, 'gap')
+  assert.match(plan.gap.content[0].text, /workflows_inbox/)
+  assert.doesNotMatch(plan.gap.content[0].text, /item-a|child|first/)
+  plan.append = [plan.gap]
+  assert.equal(applyDeliverySurface(session, plan), true)
+  assert.deepEqual(deliverySurfaceWitness(session.deriveMessages(), [item]), [])
+  assert.equal(clearDeliverySurface(session), true)
+  assert.equal(session.deriveMessages().length, 1)
+  assert.equal((await planDeliverySurface(session, [], undefined, true)).gap.source.form, 'gap')
+})
+
+test('PTC requires the same successful dispatch and its complete serialized item on the outer surface', async () => {
+  const session = open()
+  result(session, 'run_code', 'excerpt', listed())
+  result(session, 'run_code', listed())
+  result(session, 'run_code', listed(), listed({ ...item, version: 'stale' }))
+  assert.equal((await planDeliverySurface(session, [item])).append.length, 1)
+  const full = listed()
+  result(session, 'run_code', ['other output', full, 'more output'].join('\n'), full)
+  assert.deepEqual((await planDeliverySurface(session, [item])).present, ['item-a'])
+  const visible = session.deriveMessages()
+  assert.deepEqual(deliverySurfaceWitness(visible, [item], session), ['item-a'])
+  assert.deepEqual(deliverySurfaceWitness(visible.slice(0, -1), [item], session), [])
+  assert.deepEqual(deliverySurfaceWitness(visible, [item], open()), [])
+})
+
+test('request-only user input and fork-inherited nodes cannot prove a recipient original', async () => {
+  const session = open()
+  const native = sdk.createUserMessage({ source: { kind: 'agent-message', senderSessionId: 'child', form: 'relay' }, content: blocks })
+  const { seq } = session.append('user/message', native, append)
+  const selected = [{ ...item, messageId: native.id, seq }]
+  const seed = await session.readEvents()
+  const { buildSessionHeader } = await loadSDK('@deepseek-ai/dsh-session')
+  const header = buildSessionHeader('other', { isSeeded: true, parentSession: session.id })
+  const fork = createTestSession('other', seed, header, seed.length)
+  const inherited = await planDeliverySurface(fork, selected)
+  assert.deepEqual([inherited.present, inherited.append], [[], []])
+  assert.deepEqual(deliverySurfaceWitness([{ role: 'user', content: blocks }], selected, session), [])
+  assert.deepEqual((await planDeliverySurface(session, selected)).present, ['item-a'])
+  assert.deepEqual(deliverySurfaceWitness(session.deriveMessages(), selected, session), ['item-a'])
+})
+
+test('an ordered series of list chunks on one cut attests a large item only when every byte is visible', async () => {
+  const { createHash } = await import('node:crypto')
+  const body = JSON.stringify(blocks)
+  const digest = createHash('sha256').update(body).digest('hex')
+  const at = body.indexOf('末尾')
+  const page = (part, end, changed = false) => {
+    const value = JSON.parse(listed())
+    value.coverage = { startSeq: 0, end, from: 0 }
+    const [row] = value.items
+    delete row.blocks
+    row.chunk = { text: changed ? 'wrong' : part ? body.slice(at) : body.slice(0, at), offset: part ? Buffer.byteLength(body.slice(0, at)) : 0,
+      totalBytes: Buffer.byteLength(body), digest, complete: !!part }
+    return JSON.stringify(value)
+  }
+  const session = open()
+  result(session, 'workflows_inbox', page(0, 9))
+  result(session, 'workflows_inbox', page(1, 10))
+  result(session, 'workflows_inbox', page(1, 9, true))
+  assert.deepEqual((await planDeliverySurface(session, [item])).present, [])
+  result(session, 'workflows_inbox', page(0, 15))
+  result(session, 'workflows_inbox', page(1, 15))
+  assert.deepEqual((await planDeliverySurface(session, [item])).present, ['item-a'])
+  const messages = session.deriveMessages()
+  assert.deepEqual(deliverySurfaceWitness(messages.slice(0, -1), [item], session), [])
+})
+
+test('tool message identity cannot turn a different standard response into the selected item', async () => {
+  const session = open()
+  result(session, 'workflows_inbox', listed({ ...item, version: 'other' }))
+  await planDeliverySurface(session, [item])
+  const altered = { ...session.deriveMessages().at(-1), content: [text(listed())] }
+  assert.deepEqual(deliverySurfaceWitness([altered], [item], session), [])
+  const refresh = JSON.stringify({ schemaVersion: 2, representationVersion: 2, kind: 'receipt', action: 'update', refresh: JSON.parse(listed()) })
+  result(session, 'workflows_inbox', refresh)
+  assert.deepEqual((await planDeliverySurface(session, [item])).present, ['item-a'])
+})
+
+test('a real selected settlement is reused, restored after compaction and withdrawn when returned to pending', async () => {
+  const inbox = await import('../src/controls/delivery-inbox.ts')
+  const session = open()
+  session.append('subagent/catalog', { version: 3, childId: 'child', childCreatedAt: 1, mode: 'continuable', name: 'member', label: 'test' })
+  const notice = sdk.createUserMessage({ content: blocks, source: { kind: 'subagent-settled', form: 'notice',
+    senderSessionId: 'child', stopReason: 'completed', summary: 'Finished' } })
+  const { seq } = session.append('user/message', notice, append)
+  const source = () => ({ identity: 'lead:1', stamp: 'grant:1', inheritedEventCount: 0, startSeq: 0, end: session.seq,
+    members: new Set(['child']), readEvents: (from, end) => session.readEvents(from, end) })
+  const state = inbox.emptyInbox()
+  const [{ itemId, version }] = (await inbox.listInbox(state, source(), { action: 'list' })).items
+  const set = (to, expectedStateRevision) => inbox.updateInbox(state, source(), { action: 'update', operationId: to,
+    changes: [{ itemId, version, to, expectedStateRevision }] })
+  const plan = async () => planDeliverySurface(session, await inbox.currentInbox(state, source()))
+  await set('current', 0)
+  assert.deepEqual((await plan()).present, [itemId])
+  session.append('user/message', sdk.createUserMessage({ source: { kind: 'user' }, content: [text('summary')] }),
+    { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] })
+  assert.ok(applyDeliverySurface(session, await plan()))
+  assert.deepEqual(session.deriveMessages().at(-1).content.slice(1), blocks)
+  await set('pending', 1)
+  assert.ok(applyDeliverySurface(session, await plan()))
+  assert.equal(hasDeliverySurface(session), false)
+  assert.deepEqual((await inbox.listInbox(state, source(), { action: 'list' })).items[0].blocks, blocks)
+})

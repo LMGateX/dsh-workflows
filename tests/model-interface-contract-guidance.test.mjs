@@ -61,6 +61,20 @@ test('all mounted tools expose only their own action contract and share truthful
   assert.ok(description('workflows_assign').includes('ticketIds: string[]'))
 })
 
+test('delivery tool contracts use their own cursors and exact revisions, never old content locators', async () => {
+  const { modelToolDescription } = await import('../src/model-tool-contract.ts')
+  const facts = modelToolDescription('workflows_responsibility', 'Responsibilities')
+  const inbox = modelToolDescription('workflows_inbox', 'Returns')
+  for (const text of [facts, inbox]) {
+    assert.match(text, /representationVersion:2/u)
+    assert.match(text, /cursor.*next/u)
+    assert.doesNotMatch(text, /workflows_record|locator|configureDelivery/u)
+  }
+  for (const key of ['generation', 'link', 'supersede', 'expectedDelegationVersion', 'expectedExceptionRevision', 'rechecked', 'versionRef', 'partialRow', 'partialLink', 'lastGeneration']) assert.ok(facts.includes(key), key)
+  for (const key of ['versions', 'expectedStateRevision', 'current', 'pending', 'done', 'refreshFailed', 'UTF-8']) assert.ok(inbox.includes(key), key)
+  assert.match(inbox, /"action":"list"/u)
+})
+
 test('published read examples execute through typed and rendered mounted tools', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())

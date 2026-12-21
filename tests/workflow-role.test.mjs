@@ -51,11 +51,17 @@ async function mount(t, { root, path }, seedUnits, storage, domain = 'workflows_
       }
     }
     board = teamFixture(input, { enabled: false })
+    const route = { provider: 'fixture', model: 'fixture' }
+    ctx.provide('tokenMeter', { measure(session) { return { logRevision: session.seq, totalTokens: session.surface.nodes.length * 100,
+      nodes: session.surface.nodes.map(seq => ({ seq, tokens: 100 })) } }, estimateMessage: () => 100 })
     for (const a of [input.root, input.child]) {
       a.status = 'running'
       const events = a.session.ownEvents()
       a.session = createTestSession(a.id, [], a.session.header)
       for (const e of events) a.session.append(e.type, e.data)
+      a.model = { current: () => route }
+      a.session.append('request/header', { header: { config: route }, reason: 'initial' })
+      a.session.append('request/context', { ...route, contextWindow: 128000 })
     }
     ctx.provide('workingDirectory', { ensure: async () => root, host: () => undefined })
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-skill')).default)
@@ -380,8 +386,7 @@ test('the 0.15 loader can displace an active body and register an invisible one;
   const after = await upgraded.follow('Audit.', [useCall({ action: 'list' })])
   assert.deepEqual(lastReceipt(upgraded).uses.map(r => r.operationId), ['first', 'second', 'third'])
   assert.equal(lastReceipt(upgraded).revision, 3)
-  assert.match(section(after), /No Skill bodies supplied/)
-  assert.doesNotMatch(section(after), /BEGIN-/)
+  for (const name of ['review', 'plan', 'notes']) assert.match(section(after), new RegExp(`BEGIN-${name}x+END-${name}`))
   await upgraded.follow('Release.', [useCall({ action: 'end', operationId: 'close', expectedRevision: 3, useId })])
   assert.equal(lastReceipt(upgraded).status, 'ended')
   await upgraded.close()
@@ -483,7 +488,8 @@ test('temporary uses share one body, reread without debt and cannot close a late
     const messages = await run.follow('Next decision.', [useCall(request)])
     const receipt = lastReceipt(run)
     counts.push(section(messages).split('notes body').length - 1)
-    return { ...receipt, text: section(messages) }
+    const methods = messages.filter(m => m.source?.kind === 'workflows-skill-use' && m.source.form === 'method')
+    return { ...receipt, text: section(messages), methods }
   }
   const first = await step(pickUse('notes', 'First reason'))
   const useId = first.use.useId
@@ -493,10 +499,15 @@ test('temporary uses share one body, reread without debt and cannot close a late
   const add = { action: 'add', operationId: 'second', expectedRevision: 1, useId, reason: 'Second reason' }
   const second = await step(add)
   assert.notEqual(second.use.useId, useId)
+  assert.equal(first.methods.length, 1)
+  assert.equal(first.methods[0].source.formatVersion, 1)
+  assert.deepEqual(second.methods, first.methods)
+  assert.doesNotMatch(JSON.stringify(first.methods), /First reason|Second reason/)
   assert.match(second.text, /First reason[\s\S]*Second reason/)
   const end = (useId, expectedRevision) => ({ action: 'end', operationId: `end-${expectedRevision}`, expectedRevision, useId })
   const partial = await step(end(useId, 2))
   assert.deepEqual(partial.remaining, [second.use])
+  assert.deepEqual(partial.methods, first.methods)
   assert.doesNotMatch(partial.text, /First reason/)
   assert.match(partial.text, /Second reason/)
   const finish = end(second.use.useId, 3)
@@ -657,9 +668,9 @@ test('temporary use exits are per method, current and shown once even when PTC c
   assert.equal(section(later).split('plan body').length, 2)
 })
 
-test('unmetered oversized selection is refused before commit without clipping or displacing a prior use', installed, async t => {
+test('oversized selection is refused before commit without clipping or displacing a prior use', installed, async t => {
   const source = await skills(t)
-  await writeFile(join(source.path, 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nLONG_BEGIN' + 'x'.repeat(65536) + 'LONG_END')
+  await writeFile(join(source.path, 'notes', 'SKILL.md'), '---\nname: notes\ndescription: Notes\n---\nLONG_BEGIN' + 'x'.repeat(4_000_000) + 'LONG_END')
   const run = await loop(t, source)
   await run.follow('Prior.', [useCall(pickUse('review', 'First'))])
   const { use: { useId } } = lastReceipt(run)
@@ -678,7 +689,7 @@ test('unmetered oversized selection is refused before commit without clipping or
 test('temporary uses invalidate shadowed winners independently and require both scoped tools', installed, async t => {
   const run = await loop(t, await skills(t))
   const before = await run.follow('Read.', [useCall(pickUse('review', 'Review records')), useCall(pickUse('notes', 'Retain notes', 'next', 1))])
-  assert.match(section(before), /notes body[\s\S]*review body/)
+  assert.match(section(before), /review body[\s\S]*notes body/)
   const remove = run.shadow('review')
   const changed = await run.follow('Check changed winner.', [useCall(pickUse('review', 'Cannot select a virtual source', 'shadow', 3))])
   const last = () => run.session.ownEvents().findLast(e => e.type === 'tool/result').data.message
@@ -744,7 +755,7 @@ test('temporary use refuses a runtime registration copying the exact filesystem 
   const unmask = await run.shadowFile('invoice')
   const changed = section(await run.follow('Read again.'))
   assert.doesNotMatch(changed, /Invoice checklist/)
-  assert.match(changed, /invalidated.*unverified/)
+  assert.match(changed, /invalidated.*source-changed/)
   unmask()
   assert.doesNotMatch(section(await run.follow('No renewal.')), /Invoice checklist/)
 })
@@ -793,10 +804,10 @@ test('seven simultaneous uses remain available for paging, reread and exact end'
 // the workspace, interaction script and application work are local fixtures.
 
 async function loop(t, { root, path, sessions }, { resume = false, ptc = false, realPtc = false, eventReminders, ordinary, managed = false,
-  version = { WorkflowManager, host, createRuntime } } = {}) {
+  window = 4_000_000, nativePressure = false, outputs = [], version = { WorkflowManager, host, createRuntime } } = {}) {
   const childId = 'child-reader', childCalls = []
   const ctx = new sdk.Context(), requests = [], calls = [], actions = [], compactions = []
-  let failOnce = false, retry = false
+  let failOnce = false, retry = false, failure = 'UNKNOWN'
   const jsonl = await loadSDK('@deepseek-ai/dsh-session-persistence-jsonl')
   await ctx.plugin(typeof jsonl.apply === 'function' ? jsonl : jsonl.default, { root: join(root, 'sessions') })
   await ctx.plugin(sdk.TypertRegistry)
@@ -826,7 +837,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
   })
   ctx.tools.register(sdk.defineTool({ name: 'fixture_action', description: 'Perform local fixture work.', parameters: {},
     output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
-    execute() { actions.push(requests.length); return 'Fixture result' },
+    execute() { actions.push(requests.length); return outputs.shift() ?? 'Fixture result' },
   }))
   ctx.tools.register(sdk.defineTool({ name: 'fixture_return', description: 'Return local findings.', parameters: {},
     output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
@@ -836,7 +847,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
   }))
   await ctx.plugin(sdk.LlmRuntime)
   ctx.llm.registerAdapter(['fixture'], new class extends sdk.LlmAdapter {
-    async resolveModel(provider, id) { return { provider, id, name: id, toolUpdate: 'in-history' } }
+    async resolveModel(provider, id) { return { provider, id, name: id, toolUpdate: 'in-history', context: { contextWindow: window } } }
     async *stream(request) {
       if (request.purpose === 'compaction') {
         compactions.push(request)
@@ -848,7 +859,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
       requests.push(request)
       if (failOnce) {
         failOnce = false
-        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UNKNOWN', message: 'retry fixture' } } }
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: failure, message: 'retry fixture' } } }
         return
       }
       const script = request.sessionId === childId ? childCalls : calls
@@ -890,20 +901,23 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
   const rebind = (path, version) => mounted.workflows.save('W', { library: { sources: [], fallback: { primary: null, extras: [], winners: {} } },
     binding: { ...binding, local: { ...binding.local, path } } }, version)
   if (!resume) await rebind(path, 0)
-  ctx.provide('tokenMeter', {
+  if (nativePressure) {
+    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-token-meter')).TokenMeter)
+    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-tool-result-pruner')).ToolResultPruner)
+  } else ctx.provide('tokenMeter', {
     measure(session) { return { logRevision: session.seq, totalTokens: session.surface.nodes.length * 10000,
       nodes: session.surface.nodes.map(seq => ({ seq, tokens: 10000, heuristicTokens: 10000 })) } },
-    estimateMessage() { return 100 },
+    estimateMessage(message) { return 100 + message.content.reduce((sum, block) => sum + (block.text?.length ?? 0), 0) },
   })
-  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-basic')).BasicCompactionEngine, { auto: false })
+  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-basic')).BasicCompactionEngine, { auto: nativePressure })
   const agentOptions = { provider: 'fixture', model: 'fixture' }
   const sessionId = 'reviewer'
   const parent = resume ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions }) : await ctx.agents.create({ sessionId, meta: { cwd: root }, agentOptions })
   handles.push(parent)
   ctx.systemPrompt.context({ name: 'peer-context', order: 100, text: () => retry ? 'Changed on retry.' : 'Retain unrelated context.' })
-  const retryNext = () => {
+  const retryNext = work => {
     failOnce = true
-    ctx.once('agent/request-error', async () => { retry = true; return { kind: 'retry' } })
+    ctx.once('agent/request-error', async () => { await work?.(); retry = true; return { kind: 'retry' } })
   }
   async function follow(text, script = [], handle = parent) {
     calls.push(...script)
@@ -992,6 +1006,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
       await parent.agent.whenIdle()
       assert.equal(requests.length, before)
     },
+    overflow: () => { failOnce = true; failure = 'CONTEXT_WINDOW_EXCEEDED' },
     compact: () => ctx.compaction.compactNow(parent.agent, signal()) }
 }
 
@@ -1282,6 +1297,94 @@ test('an opted-out cold host withdraws the old event even on a direct enter', in
     assert.ok(later.some(m => m.source?.kind === 'subagent-settled'))
   } finally { await cold.close() }
 })
+test('transiently unavailable catalog withdraws but does not retire a validated use', installed, async t => {
+  const run = await loop(t, await skills(t))
+  const initial = await run.follow('Choose.', [useCall(pickUse('notes', 'review'))])
+  const ref = lastReceipt(run).use.useId
+  const catalog = initial.findLast(m => m.source.kind === 'skill-catalog')
+  run.beforeCommit((_, decision) => ({ ...decision, messages: [...decision.messages, sdk.createUserMessage({
+    content: [{ type: 'text', text: 'Catalog unavailable.' }], source: { ...catalog.source, incomplete: true, entries: [] },
+  })] }))
+  const unavailable = await run.follow('No current proof.')
+  assert.doesNotMatch(section(unavailable), /notes body/)
+  const restored = await run.follow('Verify.', [useCall({ action: 'list' })])
+  assert.deepEqual(lastReceipt(run).uses.map(u => u.useId), [ref])
+  assert.match(section(restored), /notes body/)
+})
+
+test('native automatic pressure prunes early and late 8193-point tools but not 8192 or a 10001-point method', installed, async t => {
+  const source = await skills(t)
+  const body = '原'.repeat(10001)
+  await writeFile(join(source.path, 'notes', 'SKILL.md'), `---\nname: notes\ndescription: Proof\n---\n${body}`)
+  const early = '🐈'.repeat(4096) + 'A'.repeat(3073) + 'a'.repeat(1024)
+  const late = 'b'.repeat(4096) + 'B'.repeat(3073) + '🐕'.repeat(1024)
+  const edge = 'E'.repeat(8192)
+  const run = await loop(t, source, { nativePressure: true, window: 110000, outputs: [early, edge, late] })
+  const action = ['fixture_action', {}]
+  const first = await run.follow('Methods and tools.', [action, useCall(pickUse('notes', 'audit')), action, action])
+  const tools = messages => messages.filter(m => m.role === 'tool').map(m => m.content[0]?.text)
+  for (const value of [early, edge, late]) assert.ok(tools(first).includes(value))
+  assert.equal(section(first).split(body).length, 2)
+  const { tokenMeter, compaction } = run.ctx
+  const trigger = 110000 - compaction.config.headroomTokens
+  const room = trigger - tokenMeter.measure(run.session).totalTokens
+  assert.ok(room > 8)
+  const padding = sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'P'.repeat(4 * (room - 8)) }] })
+  run.session.append('user/message', padding, { surfaceOp: 'append' })
+  assert.equal(tokenMeter.measure(run.session).totalTokens, trigger)
+  const next = await run.follow('After pruning.', [useCall({ action: 'check', required: ['notes'] })])
+  assert.equal(run.session.ownEvents().filter(e => e.type === 'compaction/prune').length, 2)
+  assert.equal(run.compactions.length, 0)
+  const marker = '\n\n[... tool result middle pruned ...]\n\n'
+  assert.ok(tools(next).includes('🐈'.repeat(4096) + marker + 'a'.repeat(1024)))
+  assert.ok(tools(next).includes('b'.repeat(4096) + marker + '🐕'.repeat(1024)))
+  assert.ok(tools(next).includes(edge))
+  assert.equal(section(next).split(body).length, 2)
+  assert.deepEqual(lastReceipt(run), { status: 'complete' })
+})
+
+test('native overflow recovery rechecks the method after a real summary and retries without replaying input', installed, async t => {
+  const run = await loop(t, await skills(t), { nativePressure: true })
+  await run.follow('Start.', [useCall(pickUse('notes', 'read'))])
+  await run.follow('Prior exchanges. '.repeat(3000))
+  const before = run.requests.length
+  run.overflow()
+  await run.follow('Try the check.', [useCall({ action: 'check', required: ['notes'] })])
+  assert.equal(run.compactions.length, 1)
+  assert.ok(run.session.ownEvents().some(e => e.type === 'compaction/summary'))
+  assert.equal(section(run.compactions[0].messages), '')
+  assert.ok(run.requests[before].messages.some(m => m.source.kind === 'skill-catalog'))
+  assert.ok(!run.requests[before + 1].messages.some(m => m.source.kind === 'skill-catalog'))
+  for (const attempt of run.requests.slice(before, before + 2)) {
+    assert.equal(section(attempt.messages).split('notes body').length, 2)
+    assert.equal(attempt.messages.filter(m => m.content[0]?.text === 'Try the check.').length, 1)
+  }
+  assert.deepEqual(lastReceipt(run), { status: 'complete' })
+})
+
+test('a retry after method removal reassembles one body before the real check, without replaying native input', installed, async t => {
+  const run = await loop(t, await skills(t))
+  await run.follow('Start.', [useCall(pickUse('notes', 'read'))])
+  const before = run.requests.length
+  let removed
+  run.retryNext(async () => {
+    const events = await run.session.readEvents()
+    const old = events.findLast(e => e.type === 'user/message' && e.data.source.form === 'method')
+    removed = old.data.id
+    run.session.append('system/message', { turn: 2, step: 1, message: sdk.createMessage({
+      role: 'system', content: [], source: { kind: 'system-prompt', sections: [] },
+    }) }, { surfaceOp: { op: 'replace', startSeq: old.seq, endSeq: old.seq }, sourceEventSeqs: [old.seq] })
+  })
+  await run.follow('Single input.', [useCall({ action: 'check', required: ['notes'] })])
+  assert.ok(removed)
+  for (const attempt of run.requests.slice(before, before + 2)) {
+    assert.equal(section(attempt.messages).split('notes body').length, 2)
+    assert.equal(attempt.messages.filter(m => m.content[0]?.text === 'Single input.').length, 1)
+  }
+  assert.ok(!run.requests[before + 1].messages.some(m => m.id === removed))
+  assert.deepEqual(lastReceipt(run), { status: 'complete' })
+})
+
 test('an AgentLoop retry with changed peer context does not duplicate the event hint', installed, async t => {
   const run = await loop(t, await skills(t), { eventReminders: true })
   try {

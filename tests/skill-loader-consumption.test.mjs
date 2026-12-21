@@ -14,7 +14,7 @@ test('installed Web loader delivers methods to actual Standard and PTC requests'
   })
   await verify('resumed stock history gets one updated catalog, mode enforcement and ordinary reads', 'adopt')
   await verify('short receipts, required warnings and one body until the last exit', 'lifecycle')
-  await verify('a tighter route refuses the same large method without displacing the active one', 'capacity')
+  await verify('crossing the compression trigger admits a fitting body; a real excess cannot evict it', 'capacity')
   await verify('only user gestures inject permitted methods; late URL resources allow ordinary reads, not persistence', 'direct')
   await verify('guard and scoped SDK denials cannot borrow ordinary access or a parent use', 'permissions')
   await verify('a virtual namesake remains readable but cannot replace a local source', 'shadow')

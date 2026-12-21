@@ -1,3 +1,9 @@
+# DSH Workflows 0.17.0
+
+- 普通主会话按实例授权，新增责任关联与例外、真实在办全表、可恢复的直属回件及精确批处置。保留首次原生投递；默认关闭，启用后默认 L0 观察，可选 L1 随步，不主动续跑。
+- 持续方法分块复用，按真实请求核查；正常触压不再额外否决，真正超容、未知或失权仍保护。
+- Session-scoped grants, responsibility and exception views, recoverable direct returns and optional in-request hints. Keep native delivery, existing records and workflow choices. Budget for the actual context window and verify each request attempt. [Upgrade / 升级](MIGRATION.md)
+
 # DSH Workflows 0.16.0
 
 - 原版 DSH `0.3.0-rc.4` Web 可选接管 Skill 加载器，默认原生，保存后重启切换。工作区可单独关闭持久化。新增按本步完整正文检查、独立组合声明和按请求余量准入。内置作者助手与双语示例区分复用正文和重新判断。

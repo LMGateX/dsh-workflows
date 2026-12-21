@@ -1,0 +1,43 @@
+import type { Agent } from '@deepseek-ai/dsh-agent';
+import type { RequestMessage } from '@deepseek-ai/dsh-llm';
+import type { UserMessage } from '@deepseek-ai/dsh-session';
+import type { mountRoles } from '../workflows/role.js';
+import type { DeliveryProposal } from './delivery-service.js';
+interface Position {
+    agent: Agent;
+    signal: AbortSignal;
+    turn: number;
+    step: number;
+}
+type Roles = ReturnType<typeof mountRoles>;
+/** Explicit allowlist: no source ids, paths, content, usage reasons or provider metadata. */
+export declare function deliveryMetrics(proof: ReturnType<Roles['delivery']>): {
+    price: {
+        measuredTokens: number;
+        replacedTokens: number;
+        candidateTokens: number;
+        pendingTokens: number;
+        totalTokens: number;
+        limitTokens: number;
+        answerTokens: number;
+        toolTokens: number;
+        errorTokens: number;
+        windowTokens: number;
+        compressionTokens: number | null;
+    } | null;
+    uses: number | null;
+    unwitnessed: number | null;
+    omitted: number | null;
+};
+/** No message is queued by this component. The plan is applied only after a real
+ * step/start or the native loop’s explicit decision to retry that exact step. */
+export declare function deliverySteps(roles: Roles, offer: (position: Position, hints: boolean) => Promise<DeliveryProposal | undefined>, optional: (message: UserMessage) => boolean, warn: () => void, roleEvents: boolean, report: (value: unknown) => void): {
+    prepare: (position: Position, messages: UserMessage[], claimed: UserMessage[], retry?: boolean) => Promise<{
+        publish: () => void;
+        shed: boolean;
+    }>;
+    retry(position: Position): Promise<void>;
+    witness(agent: Agent, signal: AbortSignal, messages: readonly RequestMessage[]): Promise<void>;
+    end(agent: Agent): void;
+};
+export {};

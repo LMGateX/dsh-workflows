@@ -13,6 +13,12 @@ export interface UsePressure {
     toolTokens?: number;
     errorTokens?: number;
     pendingTokens?: number;
+    optionalTokens?: number;
+    currentTokens?: readonly number[];
+    hintTokens?: number;
+    gapTokens?: number;
+    missing?: boolean;
+    sameRoute?: boolean;
     estimate?: (text: string) => number;
     logRevision?: number;
     measurement?: {
@@ -24,9 +30,18 @@ export interface UsePressure {
         }[];
     };
     replaced?: ReadonlySet<number>;
+    prior?: ReadonlyMap<string, {
+        seq: number;
+        text: string;
+    }>;
 }
-/** Plan only. The caller must still verify actual replacement before claiming delivery. */
-export declare function projectUses(row: UseDocument, methods: ReadonlyMap<string, UseMethod>, seen: number, pressure: UsePressure): {
+export interface MethodBlock {
+    key: string;
+    text: string;
+    skill?: string;
+}
+/** Plan only. The caller must verify both reconciliation and the live request. */
+export declare function projectUses(row: UseDocument, methods: ReadonlyMap<string, UseMethod>, seen: number, pressure: UsePressure, upcoming?: Opening): {
     budget: {
         mode: "unknown";
         bytes: number;
@@ -35,17 +50,53 @@ export declare function projectUses(row: UseDocument, methods: ReadonlyMap<strin
         limitTokens: null;
         fits: boolean;
     } | {
-        mode: "fallback" | "metered";
+        mode: "metered";
         bytes: number;
+        windowTokens: number;
+        compressionTokens: number | undefined;
+        answerTokens: number;
+        errorTokens: number;
+        toolTokens: number;
+        measuredTokens: number;
+        pendingTokens: number;
         replacedTokens: number;
         candidateTokens: number;
-        totalTokens: number | null;
-        limitTokens: number | null;
+        totalTokens: number;
+        limitTokens: number;
+        fits: boolean;
+    };
+    actual: {
+        mode: "unknown";
+        bytes: number;
+        replacedTokens: number;
+        totalTokens: null;
+        limitTokens: null;
+        fits: boolean;
+    } | {
+        mode: "metered";
+        bytes: number;
+        windowTokens: number;
+        compressionTokens: number | undefined;
+        answerTokens: number;
+        errorTokens: number;
+        toolTokens: number;
+        measuredTokens: number;
+        pendingTokens: number;
+        replacedTokens: number;
+        candidateTokens: number;
+        totalTokens: number;
+        limitTokens: number;
         fits: boolean;
     };
     missing: string[];
     unverified: string[];
     provided: string[];
+    blocks: MethodBlock[];
+    omitted: string[];
+    current: number[];
+    hint: boolean;
+    gap: boolean;
+    shed: boolean;
     text: string;
     revision: number;
 };
@@ -65,12 +116,19 @@ export declare function admitUse(saved: Awaited<ReturnType<UseStore['read']>>, w
         limitTokens: null;
         fits: boolean;
     } | {
-        mode: "fallback" | "metered";
+        mode: "metered";
         bytes: number;
+        windowTokens: number;
+        compressionTokens: number | undefined;
+        answerTokens: number;
+        errorTokens: number;
+        toolTokens: number;
+        measuredTokens: number;
+        pendingTokens: number;
         replacedTokens: number;
         candidateTokens: number;
-        totalTokens: number | null;
-        limitTokens: number | null;
+        totalTokens: number;
+        limitTokens: number;
         fits: boolean;
     };
     value?: never;
@@ -84,12 +142,19 @@ export declare function admitUse(saved: Awaited<ReturnType<UseStore['read']>>, w
         limitTokens: null;
         fits: boolean;
     } | {
-        mode: "fallback" | "metered";
+        mode: "metered";
         bytes: number;
+        windowTokens: number;
+        compressionTokens: number | undefined;
+        answerTokens: number;
+        errorTokens: number;
+        toolTokens: number;
+        measuredTokens: number;
+        pendingTokens: number;
         replacedTokens: number;
         candidateTokens: number;
-        totalTokens: number | null;
-        limitTokens: number | null;
+        totalTokens: number;
+        limitTokens: number;
         fits: boolean;
     };
     value: UseDocument;

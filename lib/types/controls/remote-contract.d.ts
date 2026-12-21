@@ -13,7 +13,7 @@ import type { TicketWindowCommand } from './windows.js';
 import type { CreateWorktree, ResourceBusiness, RetireDisposition } from './resources.js';
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export declare const REMOTE_NAMESPACE: "workflowsControls";
-export declare const REMOTE_METHODS: readonly ["workflows", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession"];
+export declare const REMOTE_METHODS: readonly ["workflows", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
 export type RemoteMethod = typeof REMOTE_METHODS[number];
 export type HostJson = null | boolean | number | string | HostJson[] | {
     [key: string]: HostJson;
@@ -289,7 +289,17 @@ export interface LoaderImpact {
     incomplete: boolean;
     uses: ActiveUseCount[];
 }
+/** Session and payload only. Domain actions are validated after authenticating the real operator. */
+export interface DeliveryInput {
+    readonly sessionId: string;
+    readonly request: unknown;
+}
+export declare function parseDeliveryInput(value: unknown): DeliveryInput;
 export interface ControlsRemote {
+    deliverySettings(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
+    configureDelivery(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
+    responsibility(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
+    inbox(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
     workflows(request: WorkflowRequest): Promise<WorkflowView>;
     readLoader(): Promise<LoaderState>;
     readLoaderImpact(): Promise<LoaderImpact>;
