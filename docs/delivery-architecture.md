@@ -1,0 +1,96 @@
+# DSH Workflows 下一版｜交付架构与接口
+
+[规格](delivery-spec.md) · [实施计划](delivery-plan.md) · [验证设计](delivery-verification.md)
+
+**待复核设计，不是实现、测试结果、发版决定或执行许可。** 从 [Workflows 0.16.0](../package.json) 规划下一版（暂称 0.17.0），面向原版 Web DSH `0.3.0-rc.4` 普通模式，分别核标准与 PTC。目标组合是新版插件就绪后再切工作流 `v0.11.0`；不为旧插件做双轨工具、回写或运行承诺。只向前接续有效资料。Team、原生工具和宿主剪枝不改。
+
+依据：GateWay 研究稿 `docs/research/workflow-delivery-retro-2026-12-21.md` §§7.1、8.2–4、11、12.6、12.11–12.12；§11 取代早期选批，§12 末次确认优先。现状来自本仓与同版安装包静读；`D/包:行` 指 `@deepseek-ai/dsh-包/lib/index.js`，另列文件相对包根；**拟** 均指设计。
+
+## 1. 模块与授权（F1–F3、F6）
+
+| 模块与现有接点 | 拟承担的接口与不变量 |
+|---|---|
+| [Host](../src/host.ts#L2186) `mountHost`、[Runtime](../src/runtime.ts#L959) `effectiveScope` | Host 取真实调用者、原生日志租约和运行边；Runtime 核权、串行化写入并固定读截面。扩展 `HostPorts/RuntimeFacade`，不把 Session、存储句柄或未过滤事件交给工具或浏览器。 |
+| 拟 `controls/delivery` | `readFacts(actor,query,signal)`、`inbox(actor,request,signal)`、`change(actor,command,signal)` 共用一个作用域和版本判定。事实只含引用，正文经私有 `resolveOriginal` 逐项复核。比把正文塞入现有大快照多一次按需源读，但不会让摘要、历史、缓存和派生工具继承原文权限。 |
+| [模型输出](../src/model-tools.ts#L545)、[Remote](../src/controls/remote-contract.ts#L395)、[GUI](../src/client.ts#L3302) | 新工具 `workflows_responsibility`、`workflows_inbox` 和拟 `workflowsControls.responsibility/inbox` 只适配同一请求和回执。右栏全表与收件详情，标题/输入区仅有权计数；沿用严格 Session、观察代次和 AbortSignal，切换即清空，迟到结果不跨读者、不进浏览器持久缓存。 |
+| [消费](../src/controls/consumption.ts#L526)、[用途](../src/workflows/skill-use.ts#L171) | 分别生成协作事实与有效方法。拟共用 `plan → reconcile → witness`，只共享位置、完整性和计量，不共享读取权、状态或退出动作。 |
+
+### 授权先于检索、计数和去重
+
+- 保留 [总闸及静默](WORKSPACE_SILENT_MODE.md)、[实际调用者](../src/host.ts#L1630) 和 [工具准入](../src/host.ts#L2622)。已认证 operator 按**主会话实例**确认接续起点及已受托 lead，拟在设置中增加用户专属 `configureDelivery(sessionId,expectedGrantRevision,operationId,{enabled,leadRef,grants,level,carryRefs?})`，`grants` 按已核主体列 `facts/link/report/inboxBody/inboxUpdate`，`level` 只允许 L0/L1。授权按主体分别核，`link` 含换手和终止，限所核协调者，`report` 限有关责任方，两者均须事实权；处置须有原文权；操作员身份本身不授正文。新权默认关闭，不能照搬[现有工具默认开启](../src/controls/policy.ts#L272)。模型还须已绑定、普通完整协作、对应工具实际可用，自动事实另须完整记录摘要权限。新工具同步纳入原生和 PTC 的声明、运行复核及静默回放清单。Skill 持久化仍按自己的策略。
+- 模型取实际 live Agent、Session、header 与工作区，GUI 取 operator 调用和所选 Session 真实归属；前端选择、角色提醒、`workflows_assign`、正文中的自称均不证明正式受托。事实按实例和当前真实父链 assignment 逐层求交；子级只见本人的受派事实，跨票共因逐边过滤。主会话是仪器归属，不等于整票 owner。
+- 收件原文限核准的普通 lead 本人接收日志；GUI 须在该接收会话拥有同一范围的明确原文许可，不能借选中 child 代读。无权者不见条目、计数、指针、差异、旧回执或存在性错误；不经 record/detail、history、工具卡摘要、通知或错误转发。每页、重放、补送、效果提交和返回前复核；策略/父链/主体/模式变更即弃旧证明。关闭或不确定时停新效果和重供、撤下可辨认的插件区；不追删原生记录、普通工具结果或已获准请求，不能承诺收回此前暴露的文字。
+
+## 2. 责任与例外不是业务状态（F1、F2）
+
+**现状。** [任务引用](TASK_REFERENCE_CONTRACT.md)是定位；[assignment](../src/controls/runtime-state.ts#L26) 只有父子和任务范围。[逐票覆盖](../src/runtime.ts#L458) 可含助手，不证明整票责任。`D/subagent` 的 `lib/types/types.d.ts:94–115` 给 `parentSessionId/id/runId/provider/local`，结束另给 `stopReason`；`runId` 是一次驻留激活，不是每个回合。插件[运行记录](../src/controls/native-executions.ts#L148) 只保留每个 child 的最新观察，不能从截短列表还原逐次历史。
+
+**拟协议。** 工具传 `{request:{action,...}}`，只接受声明字段。`H=(workflowId,localTicketId)` 在本实例内指现有引用或既有票；`generation` 为真实持位代次，无 T 明写 `null`，未知不能当无。读用 `get{handle:H}`、`list{cursor?}`；写共带 `operationId,handle,slot,expectedRevision,generation`。 只读 `get/list` 在该票和有效目录内同时给出待关联的直属候选定位，避免必须先有关联才能取得 `memberRef`。现有工具与新工具分别按当前政策核权。
+
+- `link/supersede/end` 仅限有权协调者。`link` 记录真实委派：`slot` 为整票 owner、协调者或一项具名交件，值为 `{role,memberRef,delegationRef,delegationVersion,scopeRef}`。`get/list` 返回可核的 `memberRef`，只取本协调端或实际直属成员，写时复核创建身份；委派依据是有出处的作者声明，不能验明则显式待核，不读私聊、不按名字自动绑。没有任务的普通调研不造票。
+- 每票至多一个当代整票 owner；协调、供方、审查、集成、助手可并存。`link` 只开空槽；`supersede` 同次 CAS 终止旧版并建立新关联，`end` 只结束准确关联；初始槽修订 0，变更递增，替换/结束须带 `expectedDelegationVersion` 核原委派。放位或再领后原槽只读留证，新代从空槽起。换人、目录冲突使旧观察与新代隔离；不释放 T、不撤正式委托、不改 assignment。可独立核实的同人后续激活自动并列，无须每轮补绑。
+- `report` 仅限有权责任方补无法推导的例外，另带 `{exceptionId,expectedExceptionRevision,actionRef,causeRef,producerRef?,consumerRef,returnWhen?,assertionRef,evidenceRef,observation}`；`expectedRevision` 仍比责任槽，例外单独递增。`observation` 为声明的 `gap | supply | received | rechecked`，是事件而非状态命令；同一次 `rechecked` 附消费结果及版本引用，未越过原停点仍列未解。`returnWhen` 指可对照的事件种类和对象，缺失或不可达时列无回流或未知，`evidenceRef` 可引原目标消费依据，写者不能自报程序见证。引用不抓取外部内容。重复同因不刷新首次时间。供方已起且有回交路径才显示“已见启动及回流条件”，是否可等由工作流判断；结束未见交件显示“原等待需复核”，交件后仍列消费者原断言。仅新证据更新解释，未知不代填 blocked。共因合显，消费逐票核。
+
+**拟全表。** 从[实时截面](../src/runtime.ts#L283)、窗口、全部获授权在办关联/未结例外与原生观察做并集，不从摘要反推。运行边键 `(实例,父,子创建身份,runId,start|end)`；按 [start/end 事件](../src/host.ts#L3957) 观察当时责任与代次；无唯一关联留未知。同键异值隔离，迟到或消失不关新代。返回 `rows,coverage,counts,asOf,next`，分列来源报告、T、S、责任版本、运行/结局、待回流与下一责任；发生、观察、读取时间分开，缺值不造。S 计成员中实时 running，缺目录给下界。已关联运行 owner 按人去重，另列未关联、缺回流、待核，口径可重叠；多票同人不冒称每票在做。仅覆盖完整才报无；托管待发非原生队列。
+
+[现有类别](../src/controls/consumption.ts#L246)按文字限额省行，不保证固定四条。拟按所有可见行语义含尾部、归零、代次与缺口比较；摘要优先变化和未解释项，注明总数/省略数与全表入口，旧漏项按上次实际展示序轮转，平局按源序。有同级积压且空间足够时，给最久未展示者留一行；仅容一行时在有新变化的合格步交替补见，紧急约束不排队。只在有变化的合格步骤推进，不为轮转造消息；读时刻、同值重报不触发。实时截面失效返回 `view-changed` 重读，不拼跨时“全量”。
+
+## 3. 原件、处置与恢复（F3、F6）
+
+### I1：不碰首次投递
+
+1. [接收侧](../src/host.ts#L3592)常规只收序号不早于起点、非继承、`surfaceOp:append` 的 `user/message`，用当时的直属 `subagent/catalog` 与当前可信归属复核 `source.senderSessionId`。跨起点按实际提交序号纳入，允许核实早于起点的目录依据。按[现有提示判据](../src/workflows/role.ts#L292)识别 `agent-message/relay`（continuable）和 `subagent-settled/notice`（另含 external）。直属已证、票关系未知可列未关联；不扩大到孙级。`agent/inbox/spliced`、claim、退回、取消、`step/start` 仅作阶段证据，未见原件提交不入未结；已结清申领却缺 append 时保留待核缺口，不以退回/重领增加件数；原生异常、用户输入、停令原路优先。
+2. `D/subagent` 的 `lib/types/continuation-messages.js:8–29,90–116` 没有主题、票号或 `runId`；结算有停止原因，末文可能省略。`lib/types/manager.js:485–501,1218–1254` 先尝试通知驻留直属父再发 end，离线不保证收到。保留信、结算、运行结束三种事实；同人只并排，不靠时间/文字合并核销，不用 end 的输出补私信。不另发确认或唤醒。
+3. 内部 `ref=(接收会话创建身份,seq,messageId,kind,sender)`，`itemId` 为不透明收件标识；同接收者同消息 ID 且来源和有序块相同只算一次，异值冲突显缺口，同文新 ID 独立。`version` 绑定有序原块指纹及首个提交序号，`stateRevision` 独立计处置；补件新版本默认 pending，不继承旧版 done。原文只从该接收者原事件重取，核完整块、来源、版本与读取权，保留换行、块序和边界，作为引用数据而非新指令；不能无损表示或确实缺源，向仍有权者标 `unavailable`、短因及复查入口，不冒充空正文。
+
+### 拟 `workflows_inbox`，只读和处置分开
+
+- `list{cursor?,versions?}` 默认一次返回所有可见 `current + pending` 原文、来源、`itemId/version/stateRevision`、可选回流条件、覆盖、总量及 `next`。current 在前，各组按原序；不用摘要、标题或任意页长替代全文，不自动选、不改状态。`versions` 只接受本箱已授权的精确版本定位，供原样补取。done 含明确无需动作，退出普通清单。
+- `update{operationId,changes:[{itemId,version,expectedStateRevision,to,returnRef?,basisRef?}],refresh?}` 一次明确选一/多件为 current、退回 pending、或确认亲见的精确版本 done。`pending/current` 可互转或转 `done`，初始修订 0；同状态同依据不递增，`done` 对该确版终结。状态不是派工或业务验收，等待只附条件；未选项不变。批内重复键、结构错误、无权或越界请求整批拒绝且零写入；不暴露越界对象存在性；逐项比对，匹配项同一 CAS 落盘，逐项回 `applied|unchanged|conflict`。A@2、C@4 的处置不碰 A@3、B 或新 D。`refresh:true` 可同时返回新截面的未结清单；刷新失败只重读，不重做。单件直接处理，书签与批量核销均非必调；有部分未办就不整封确认。
+- 沿用[有界输出](../src/controls/model-output.ts#L26)的版本 2 封装，按最终序列化 UTF-8 计：读 65,536 B、写回执与错误 8,192 B（插件限制，不是 DSH 触压线）。先扩展 [isMutation 与 finish](../src/model-tools.ts#L545-L559) 对新写动作和失败投影的识别，再为联合响应区分小回执和读页，整包仍不超读限；写前保证逐项回执装得下。另计已知实际载体与请求可用硬容量，不用剪枝线作页长。只有确实放不下才续：冻结 `(实例,读者,权限代次,接收日志上界,处置修订,表示版本,顺序)`，优先整件，单件超限按 UTF-8 边界带 `offset/totalBytes/digest/complete` 续同一 list。游标只传不透明续点，返回已交/遗漏范围；每片重验，丢片、源变、失权、游标过期不拼接；未见全不得核销。新到留给新截面，历史截面不可重建则显式重开。PTC 限制、只展示节选和后续剪枝仍可令结果不完整，允许同入口重取。
+
+### 存什么，何时可信
+
+- **派生索引。** `D/session-projection` README:54–66,102 的 `register/stateOf` 可做无 wire 的同步纯折叠，只留最小源序索引，`stateVersion` 随折叠语义变；它是全局注册，不能把授权或关闸期间的收件状态塞进去。优先按授权实例从 `Session.readEvents(from,end)` 增量扫自有尾段，缓存丢失从起点重放。冷读用 `sessionQuery.observeSession` 的固定 `events` 和 `inheritedEventCount`，prepared 只取 `< persistedEventCount`，live 不读继续前移的 `data`，在 `finally` 释放租约（`D/session-query:487–548`）。不恢复 Agent。
+- **不可重建的事实。** 拟按 [Host 单表模式](../src/host.ts#L2216) 经专属表句柄单独开 `workflows_delivery`，每实例一行 `schemaVersion:1`，核工作区、实例、主会话及创建时间。保存 `revision`、授权/接续区间、责任槽与例外版本、最小运行边、收件处置引用、提醒去重键、操作回执；按授权只存不可从原日志恢复的变化，同一运行边合并写；不另存消息、推理、方法正文。`list` 以源索引为准，合并对应处置，不为每次读取或每封 pending 写行。关闸冻结区间，重开明确新起点；断档标未知，未结和去重墓碑不自动过期。用大窗和长历史量出单行读改写上限，容量不足时拒绝新增写并保留已确认记录与查因能力；不可隐式截断或用旧已办状态覆盖待核。若此设计过不了性能与撤权检查，须先调整分区与排他提交方案。
+- **写序。** 同一 Runtime 权限队列内复核范围与代次，按 `(实例,operationId)` 查真实作者和规范命令：相同返回原 appliedRevision 与重算的当前可见结果，异载荷冲突；再比目标修订。用 [单宿主 CAS](../src/controls/versioned-storage.ts#L144) 一次写变更和回执，经 [track/committing](../src/runtime.ts#L1999) 先登记后提交。读固定本实例已登记的提交集合，完成再取数，返回前核实时截面与源版本；不等发送者结束，不把本次读取排入自己等待的队列。 写结果未知时，通过本人同入口携原号原参重放取已存回执；只在确认从未提交且权限与前置版本仍匹配时才允许首次生效。不能辨认则保持未知。
+- **故障。** 原生日志和插件域不跨域原子。实时 append 不是落盘；须持久认领时在同步事件回调外，核有效持久后端并等对应 `sessions.flush`（`D/session-store:1355–1372` 的 true 只说明有监听且均完成），否则标未确证，不销账。源缺失留孤立引用和缺口；崩溃漏边不猜补。未知 schema、错身份、修订断裂不置空；写结果未知锁整表，重开核原号，不换号重做。超时不发旧快照；取消/卸载终止新工作，已发 CAS 等结算。
+- **在办升级。** 启用时冻结 `startSeq=max(inheritedEventCount,会话当前日志长度)` 和覆盖范围，可由用户在本接收会话选择确切、已核而仍未办的旧原件（`carryRefs`，默认空）。仅接受受权原渠道提供的不透明引用，不允许自由指定会话或序号。逐项核来源和当前权限后仅并入这些未结件；宿主不能给出可靠定位时列缺口，留原渠道复核。逐票核正式委派、目标与当前代次，核实后 link；存量需接回的例外逐项引用原证。保留原引用、T、裁决、授权边界、有效用途和正式委派，不批量导入历史子树/旧信为 pending，不从空索引判已办。fork 独立实例，过滤继承段；只读不触发迁移。
+
+## 4. 工作请求中的位置与时序（F3–F5）
+
+| 原版步骤（`D/agent-loop`） | 插件拟接线 |
+|---|---|
+| `705–739,760–778`：claim → 固定路由与 ToolStep → assemble → `agent/pre-step` → 可能拒绝或空步退出 → `step/start` | 沿 [当前外层观察](../src/host.ts#L3995) 在 `next()` 后仅对 enter 提案。保留源顺序，等宿主压力处理后核已保留节点、待入消息和授权；候选按真实 Agent/Session、turn/step、signal 隔离。不得靠新增提示把本可退出的空步变成请求。 |
+| `849–882`：prepareCall → 刷新 runtime-context → 系统更新和首试用户批次 | 复用 [匹配 step/start 的微任务](../src/host.ts#L3672)，不重入 append；同步复核计划、表面代次与权限后，先处理旧插件区，再在首试用户批次写入前追加缺少的独立 `user/message`（插件来源、不得冒用原生来源）；不插改系统头和原生消息。易变短因与退出单列，不嵌进稳定正文；协作简讯合入本步至多一份受权快照。 |
+| `1029–1104,888,940–950`：派生当前全部消息、冻结、流请求，同一步内可重试 | `llm/stream` 只读检查 `isAgentLoopRequest` 的确切对象、会话/信号与在途步；逐次比对实际 messages，排除摘要等辅助调用（`D/llm:483–493,2308–2318,2455–2457`）。区分计划、append、当前可见、该次请求在场、响应，不声称最终网络内容、理解或执行。 |
+
+`D/session-store:1193–1208` 是增量派生**全部有效表面**，不是按步选最近结果。拟凭有序 `surface.nodes + deriveEventMessage`、来源、精确版本和完整块匹配，纯追加只查新尾，替换/投影变更重验。current 先核原件、插件补供块或可绑定同版的完整工具结果（PTC 须核外层；以有出处的版本边界和原块逐字比，不靠关键词），在场不复制；确认丢失后仅补仍获权、仍选中的缺件，标原发件人及历史引用。无法证明则报缺口并给 list；pending 不常驻，done 立即停止再供，安全旧文等自然压缩。撤权/跨会话例外，按[重放](../src/silent-replay.ts#L15) 和 [辅助压缩](../src/silent-compaction.ts#L76) 只移除精确识别的自有区，不改原生日志。
+
+**重试缺口。** 同一步内的重试不重走 pre-step 或 step/start，溢出压缩可能已移走正文。拟验证在外层 `agent/request-error` 委托 `next()` 后、仅宿主已决定 retry 时，按新表面重新核权计量并补缺，不请求重试、不重复首试批次。不能覆盖时使旧证明失效，显式列未供/未知，下一正常准入再核；不得宣称全尝试完整。`agent/request` 已弃用且不能改消息（`D/agent` 的 `lib/types/runtime-types.d.ts:341–355`），不能臆造最终入步钩子。
+
+## 5. 方法完整与容量（F5）
+
+**三条路径不变。** [显式调用](../src/loader.ts#L257) 是 `skill-invocation`，不开用途；普通调用是工具结果，PTC 子调用成功不等于完整 `inspect`（`D/tool-registry-ptc:334–356`）。持久调用仍经真实工具审批、[来源及胜者验证](../src/workflows/skill-use.ts#L136)，回执后才在后续合格步骤提供。不开自动选用，不把普通结果改造成用户指令。
+
+**用途、义务、正文分开。** 沿用[用途域及投影](../src/workflows/use-storage.ts#L179)：每个 `useId` 独立结束；按本人会话及 `(kind,source,version,skill)` 去重正文。每用途自身及明示 `required` 形成义务，交叠只共用正文；未选成员仍报缺，不自动授权。合并入口重复选用先核后复用，显式 add 只增独立用途；保留原生效声明，不从角色名猜组合。每次退出对应 useId 立刻失效，最后一个退出才在下一可控组装撤该篇；只变用途清单/退出不重写其余篇。用带 `{kind,form,formatVersion,methodKey}` 的独立方法块替代[整段替换](../src/workflows/skill-use.ts#L90)，旧区只认已知格式，当前重建不以旧文授信。
+
+`check(required)` 仍只读；逐项交集为当前授权和来源有效、同 useId 仍活动、确切工作步的完整版本见证、当前表面未被覆盖。区分未选、新选待入步、已裁/摘要、容量缺供、失效与不可核；明确集合逐项有证才回 `complete`；确定缺项为 `incomplete`，任何未知为 `unknown` 并附仍可见的确定缺项，同程序新开不继承已结束用途的证明。只停依赖动作，不封查询、退出、修复和无关工作。
+
+### 去掉二次否决，不去掉窗口
+
+1. **宿主管压力。** `W` 是实际路由窗口，`O` 取本次输出上限、否则适配器默认、再无则宿主取 0；`T=floor(min(W×r,W−O−H))` 是自动压力阈值（此处 T 非票位，r 为路由比例，H 为额外预留），非容量。先量已记录历史，达 T 才走普通剪枝、复量，必要时摘要；切路由、手动、溢出另算（`D/compaction-basic:155–165,788–790,880–940,971–1016`）。保留标准/PTC 的 `8192/4096/1024`，只在被调用时剪每条 text 合计 **>8192 码点**的表面工具结果，非每步、非只剪末条、非方法配额（`D/compaction-tool-result-pruner:75–176`）。
+2. **插件算净增。** [压力采样](../src/workflows/use-pressure.ts#L65) 取本步路由、拟生效请求头和工具声明；`M=tokenMeter.measure(session,header).totalTokens`，校验日志修订、节点顺序和路由代次。`P=M−R+A+Q`：R 仅抵扣同截面确定移除的节点一次，A 是实际新增完整块与包装，复用原位两项都记零；Q 是未入账的原生与插件待入量，计附件、未含在 A 的已准未送用途和可知的系统/工具差额，不重复计。上次输出已在历史，本次 O 只预留一次。
+3. **新增、续用都不比较 T。** 从 [assess](../src/workflows/use-budget.ts#L25) 去掉 `min(...,T−1)`。拟保留动态保护线 `L=W−O−B−E`，B 为未计入的工具余量（初值 2048），E 为估差（初值 `ceil(5%×W)`）；`P≤L` 且满足已知路由硬限才算预计可容。保护线不是宿主溢出证据。例：`W=450000,O=128000,H=65536,r=.6`，`T=256464,L=297452`；`P=260805` 可供，`P=297453` 则超保护线。
+4. **超量先减可恢复的仪表和重复提示，再重算。** 不动用户输入、停令、异常或必要原件。净新增仍装不下则不提交该新用途，保留已准集合；同一 PTC 内串行计入前次已准变更。续用遇换小窗/冷恢复，重取宿主实际释放后的表面，仅整篇供应；保留所有可容的有效方法；确实装不下整组时，先保 `required` 明示组合，再放已选 current 和其余用途，同级按首次有效声明序（同序按稳定键）。一组放不下仍试其他完整可容块，重叠块只计一次，逐项报缺并保留引用，不替用户结束用途。无法完整保全时明确受影响义务，不能把部分组报齐、用统一警示掩盖，或主动循环压缩。
+5. **估计不是真实分词。** `D/token-meter:856–893` 以同头用量锚或估值加表面差，中文、工具序列化、后置系统更新及适配器默认可偏离。无输出声明时插件单列 4096 回退保护；缺 W、计量、路由证明或价格不可信时标 `unknown`，旧 32 KiB 也不能证明有空间；拒不确定的净新增，同路由仍可核原位复用，换路由不借旧价。实际超窗交宿主恢复，失败报缺口。若原版无安全再组装机会、连缺项都无法可靠提示，保留可取证的失败，完整交付条件未过。
+
+## 6. 两道不能用现有事件冒充的闸（F3、F4、F6）
+
+**I2（另验，未过只用 I1）。** `D/agent-loop:36–140,176–221,705–778,857–877` 中 `agent/inbox/spliced` 的 `data.inserted` 含原输入，是候选取证点；claim 可退回、取消或随 step/start 结清，后者早于原件 append。只删 pre-step 原文可能连唯一输入和原件定位一起丢。须先证明原件持久可回读且撤权有效，再证明同一原生投递只提交指针通知或原文之一，保持发件人、回执、顺序、末文省略、退回、取消和唤醒。覆盖崩溃、停用、卸载、外层拒绝、断线与孤儿通知；无原件确认或未绑定走原生，提交不明先对账不双投。未找到保证这些条件的原子交接契约，不能以写插件侧表代替；确需宿主能力另议。
+
+**L0 → L1 → L2。** 观察默认 L0：只留候选对象、事实与跳过原因。L1 仅随已有适用工作请求合并一行变化与入口，按同一事实版本与现有事件提醒去重，拒绝、取消、未见请求不记送达；二者均不写消息队列，不影响 I1 显式取件与恢复。L2 默认关闭，首批另授权也仅普通 lead 本人。须证实仍受托、职责方法齐、当代新矛盾/交件且无可承载步骤，排除正常交付、真实等待、已有在途、咨询、停止、受限、限额、取消和抢先输入。对 `(责任版本,代次,事实版本)` 与 `(接收者,角色,宿主回合)` 同时原子占一次，任一已用即跳过，未知不重发。
+
+`D/agent-loop:599–623,804–812,967–984` 与 `D/agent` 的 `lib/types/runtime-types.d.ts:407–427`：`agent/turn-stopping` 只给 agent、turn、signal，不给完整停因；随后重读 next-step，`inject` 也可延轮，`steer` 在取消竞争可转下一轮。未证实可原子判正常拟停、让位新输入、只投本轮且取消绝不遗留，**保持 L2 关闭**。不以结束后唤醒、发信、改票、派工或放位替代。
+
+**可复核性。** 仅在变化、首次缺供或故障记脱敏阶段、原因、覆盖、延迟、计量模式、路由修订、`M/R/A/Q/W/O/B/E/T/L`、首变位置和实际在场数；区分候选、原生追加、请求尝试与用户可见结果。统计漏接/误挂/未知、到件至有证首动、额外工具与请求、恢复率、未缓存输入和缓存读写，缺 usage 记未知；不以内部命中推算节省。禁录原文、路径、会话标识与私有输出。具体对照和否决条件见[验证设计](delivery-verification.md)。
