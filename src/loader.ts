@@ -10,6 +10,7 @@ import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { declaredBindings, ordinarySkillSdk } from './silent-ptc-sdk.js'
 import { isWorkflowScope } from './loader-state.js'
 import { loaderBinding, persist, persistentAllowed, projectedBinding, projectedManagement, registerLoader } from './loader-access.js'
+import { filesystemOrigin, observeSkillRead } from './workflows/skill-results.js'
 import { requiredMethods } from './workflows/use-storage.js'
 import { invokedSkillNames, requiresPersistent, withCatalog } from './loader-catalog.js'
 import { isUserInvocable, type SkillInvocationSource, isSkillName, isModelInvocable, renderSkillContent, SkillError,
@@ -161,6 +162,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (!isModelInvocable(skill)) {
       throw new SkillError(`skill "${args.name}" is not available for model invocation`, 'SKILL_NOT_MODEL_INVOCABLE')
     }
+    if (skill.provider === 'filesystem') observeSkillRead(exec.agent, skill, filesystemOrigin(skill))
     return {
       name: skill.name,
       provider: skill.provider,

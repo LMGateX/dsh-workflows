@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { loadSDK } from './fixtures/runtime-host.mjs'
+
+const { renderSkillContent } = await loadSDK('@deepseek-ai/dsh-skill')
+const { mountSkillResults, observeSkillRead } = await import('../src/workflows/skill-results.ts')
+const { methodBlock } = await import('../src/workflows/use-budget.ts')
+const origin = { kind: 'workflow', source: 'a', version: 'b' }
+const resourceBase = { kind: 'directory', path: '/fixture' }
+const skill = { name: 'review', provider: 'workflows', resourceBase, content: 'First line.\n确认每个原件。\n' }
+const text = text => ({ type: 'text', text })
+const render = renderSkillContent(skill)
+
+function fixture() {
+  const hooks = {}, history = [], surface = new Map()
+  const ctx = { on(name, fn) { hooks[name] = fn }, get() {} }
+  const session = { surface: { get nodes() { return [...surface.keys()] } },
+    deriveMessages: () => [...surface.values()],
+    append(writes) {
+      return writes.map(([type, data, options]) => {
+        const event = { type, data, surfaceOp: options?.surfaceOp, seq: history.length }
+        history.push(event)
+        if (type === 'tool/result') {
+          if (event.surfaceOp !== 'append') surface.delete(event.surfaceOp.startSeq)
+          surface.set(event.seq, data.message)
+        }
+        hooks['session/event'](session, event)
+        return event
+      })
+    } }
+  const agent = { session }
+  const reconcile = mountSkillResults(ctx, [], () => true)
+  async function read({ logs, current = origin, error = false, dispatch = render, truncated = false } = {}) {
+    const callId = String(history.length), name = logs ? 'run_code' : 'skill'
+    const exec = { name: 'skill', agent, callId: logs ? callId + ':ptc:1' : callId, rootCallId: callId,
+      ...(logs && { parent: {} }), toolStep: { agent }, signal: new AbortController().signal, arguments: { name: skill.name } }
+    session.append([['tool/call', { name, callId, turn: 1, step: 1 }]])
+    const inner = { content: [text(render)], value: skill, isError: false }
+    assert.equal(await hooks['tools/execute'](exec, async () => { observeSkillRead(agent, skill, current); return inner }), inner)
+    hooks['tools/result'](exec, inner)
+    const content = logs ? [text(logs.join(''))] : inner.content
+    if (logs) {
+      session.append([['tool/ptc-dispatch', { rootCallId: callId, parentCallId: callId, subCallId: exec.callId,
+        name: 'skill', isError: false, content: [text(dispatch)] }]])
+      hooks['tools/result']({ agent, name, callId, rootCallId: callId }, { isError: error, value: { logs, outputTruncated: truncated }, content })
+    }
+    const message = { id: 'm' + callId, role: 'tool', source: { callId }, toolCallId: callId, content, isError: error }
+    session.append([['tool/result', { message, turn: 1, step: 1 }, { surfaceOp: 'append' }]])
+    return message
+  }
+  const visible = () => session.deriveMessages().flatMap(m => m.content.map(b => b.text)).join('')
+  return { history, surface, read, reconcile: blocks => reconcile(session, blocks), visible }
+}
+
+test('latest ordinary Skill wins across direct and PTC inspection records; unrelated text and immutable results survive', async () => {
+  const f = fixture()
+  const first = await f.read()
+  const raw = skill.content + '\n'
+  const side = 'other\n' + raw + 'not-an-inspection\n'
+  const second = await f.read({ logs: [raw, side, render + '\n', raw] })
+  f.reconcile()
+  assert.equal(first.content[0].text, render)
+  assert.equal(second.content[0].text, raw + side + render + '\n' + raw)
+  assert.equal(f.visible().split(skill.content).length - 1, 2)
+  assert.ok(f.visible().includes(side))
+  assert.ok([...f.surface.values()].find(m => m.id === second.id).content[0].text.endsWith(raw))
+  const before = f.history.length
+  f.reconcile()
+  assert.equal(f.history.length, before)
+  await f.read()
+  f.reconcile()
+  assert.equal(f.visible().split(skill.content).length - 1, 2)
+})
+
+test('only identical source and version match a complete present persistent block; no stale references after exit or compaction', async () => {
+  const f = fixture()
+  for (const current of [origin, { ...origin, source: 'other' }, { ...origin, version: 'v2' }]) await f.read({ current })
+  const block = methodBlock('review', { ...origin, content: skill.content, resources: '\nResource base: ' + JSON.stringify(resourceBase) })
+  f.reconcile([block])
+  assert.equal(f.visible().split(skill.content).length - 1, 3)
+  f.surface.set(99, { role: 'user', source: { kind: 'workflows-skill-use', form: 'method', methodKey: block.key, formatVersion: 1 }, content: [text(block.text)] })
+  f.reconcile([block])
+  f.surface.delete(99)
+  f.reconcile()
+  assert.equal(f.visible().split(skill.content).length - 1, 2)
+  f.surface.clear()
+  await f.read()
+  f.reconcile()
+  assert.equal(f.visible(), render)
+})
+
+test('hidden, failed, truncated, mismatched and unrelated results cannot displace the full ordinary body', async () => {
+  const f = fixture()
+  const first = await f.read()
+  const logs = [skill.content + '\n']
+  for (const item of [{ logs: [] }, { logs, error: true }, { logs, truncated: true }, { logs, dispatch: 'changed' }, { logs: ['prefix' + logs[0]] }]) await f.read(item)
+  const before = f.history.length
+  f.reconcile()
+  assert.equal(f.history.length, before)
+  assert.equal(f.visible().startsWith(first.content[0].text), true)
+})

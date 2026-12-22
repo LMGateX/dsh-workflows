@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { observeSkillRead } from './skill-results.js'
 import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
@@ -299,6 +300,8 @@ export class WorkflowManager {
           if (!definition || !(await lookup(options))?.candidates.includes(candidate)) return
           this.origins.set(definition, { source: ownerToken(JSON.stringify(['matt', this.channel, candidate.path])),
             version: ownerToken(definition.content) })
+          const origin = this.origins.get(definition)!
+          observeSkillRead((options as SkillViewOptions).scope, definition, { ...origin, kind: 'workflow' })
           return definition
         }
         if (row.locator !== candidate.locator || row.path !== candidate.path || row.description !== candidate.description) return
@@ -307,7 +310,10 @@ export class WorkflowManager {
         const { rank: _rank, locator: _locator, ...summary } = row
         const definition = { ...summary, content }
         const origin = this.origins.get(row)
-        if (origin) this.origins.set(definition, origin)
+        if (origin) {
+          this.origins.set(definition, origin)
+          observeSkillRead((options as SkillViewOptions).scope, definition, { ...origin, kind: 'workflow' })
+        }
         const role = this.roles.get(row)
         if (role) this.roles.set(definition, role)
         return definition

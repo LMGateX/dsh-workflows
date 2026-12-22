@@ -31,6 +31,12 @@ const count = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) 
 
 export interface MethodBlock { key: string; text: string; skill?: string }
 
+export function methodBlock(skill: string, method: UseMethod): MethodBlock {
+  const key = ownerToken(JSON.stringify([method.kind, method.source, method.version, skill]))
+  const text = `Skill: ${skill} (${method.kind}, ${method.version})${method.resources}\n${method.content}`
+  return { key, skill, text }
+}
+
 function assess(blocks: readonly MethodBlock[], p: UsePressure, prices: Map<MethodBlock, number>) {
   const bytes = blocks.reduce((n, block) => n + Buffer.byteLength(block.text), 0)
   const { measurement, windowTokens, compressionTokens, pendingTokens = 0, toolTokens = 2048, answerTokens = 4096 } = p
@@ -80,9 +86,7 @@ export function projectUses(row: UseDocument, methods: ReadonlyMap<string, UseMe
     lines.push(`${skill} ${useId}: ${JSON.stringify(reason)}`)
     const method = methods.get(skill)
     if (!method || !sameOrigin(use, method) || !method.content.trim() || bodies.has(skill)) continue
-    const key = ownerToken(JSON.stringify([method.kind, method.source, method.version, skill]))
-    const text = `Skill: ${skill} (${method.kind}, ${method.version})${method.resources}\n${method.content}`
-    bodies.set(skill, { key, skill, text })
+    bodies.set(skill, methodBlock(skill, method))
   }
   const unverified = [...selected].filter(name => !bodies.has(name)).sort()
   const missing = required.filter(name => !selected.has(name))

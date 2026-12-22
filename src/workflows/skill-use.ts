@@ -11,7 +11,7 @@ import { PROVIDER_NAME } from '../provider.js'
 import { SKILL_USE_SECTION as section, skillUseSnapshot } from '../silent-replay.js'
 import { isWorkflowScope } from '../loader-state.js'
 import { loaderBinding, loaderRequest, managementPosition, observeNativeReader, ownsLoader, publicError, registerAccess } from '../loader-access.js'
-import { ownerToken } from './cache.js'
+import { filesystemOrigin, mountSkillResults } from './skill-results.js'
 import { visibleState } from './identity.js'
 import type { RolePorts } from './role.js'
 import { conflict, selectionKey } from './role-storage.js'
@@ -116,6 +116,8 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean) => boolean | undefined, epoch: () => number) {
   const pressure = mountUsePressure(ctx, disposers)
   const nativeReader = observeNativeReader(ctx, disposers)
+  const reuse = mountSkillResults(ctx, disposers, exec => !!exec.agent && !!ports.workspace(exec.agent)
+    && (ownsLoader(ctx, exec.definition) || isWorkflowScope(exec.agent) || nativeReader(exec.agent) === true))
   const prepared = new WeakMap<Agent, Prepared>()
   type Attempt = { session: Session; signal: AbortSignal; turn: number; step: number; proof?: Prepared
     witnessed?: Map<string, string>; verified?: { generation: number; length: number; present: Set<string> } }
@@ -170,8 +172,8 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     if (base === winner.resourceBase || def.invocation === winner.invocation) return 'source-changed'
     if (def.provider !== 'filesystem' || !def.path || !isAbsolute(def.path)
       || !isDeepStrictEqual(def.invocation, winner.invocation)) return 'unverified'
-    return { kind: 'ordinary', source: ownerToken(JSON.stringify([def.provider, def.source, def.path, base.path])),
-      version: ownerToken(JSON.stringify([def.description, def.whenToUse, def.content, def.invocation])), resources, content: def.content }
+    const local = filesystemOrigin(def)
+    return local ? { ...local, resources, content: def.content } : 'unverified'
   }
 
   // Called only for the exact frozen AgentLoop request by the live Host hook.
@@ -503,6 +505,9 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
         const prior = projected.get(session)
         if (prior?.generation === session.surface.contentGeneration && prior.text === text
           || replace(session, turn, step, valid?.plan)) {
+          if (ok && !signal.aborted) {
+            try { reuse(session, valid?.plan.blocks) } catch { /* No evidence: leave the original results intact. */ }
+          }
           const generation = session.surface.contentGeneration
           projected.set(session, { generation, text })
           if (ok && (!proof || valid)) delivered.set(agent, { session, signal, turn, step, ...(valid && { proof: valid }) })
