@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { sdk, signal } from './fixtures/runtime-host.mjs'
+import { createTestSession } from './fixtures/session-sdk.mjs'
+const { createDeliveryService } = await import('../src/controls/delivery-service.ts')
+const { probeHandoff } = await import('../src/controls/delivery-probe.ts')
+
+const message = source => sdk.createUserMessage({ source, content: [{ type: 'text', text: 'private content' }] })
+const user = message({ kind: 'user' })
+const mail = () => message({ kind: 'agent-message', form: 'relay', senderSessionId: 'private-child' })
+
+async function fixture() {
+  const id = 'recipient', header = { version: 4, id, createdAt: 11, isSeeded: false }
+  const session = createTestSession(id, [], header), agent = { id, session }
+  const child = { id: 'private-child', mode: 'continuable', createdAt: 12, name: 'child' }
+  session.append('subagent/catalog', { version: 3, childId: child.id, childCreatedAt: 12, mode: child.mode, name: child.name, label: 'member' })
+  const state = { configured: true, valid: true, revision: 1, opens: 0, stats: 0, closes: 0, logs: [] }
+  const ctx = { get(key) { return this[key] }, logger: () => ({ info: (_, s) => state.logs.push(s) }),
+    agents: { get: key => key === id ? agent : undefined },
+    sessions: { get: key => key === id ? session : undefined, flush: async () => true },
+    sessionPersistence: { async stat(key) {
+      if (key === id) return { header, revision: 'ok', eventCount: session.seq }
+      state.stats++
+      if (!state.gap) return { header: { ...child, origin: 'subagent', parentSession: id } }
+    } },
+    sessionQuery: { async observeSession() {
+      state.opens++
+      return { source: 'live', cursor: session.seq - 1, header: session.header, inheritedEventCount: 0,
+        projections: { values: { subagentCatalog: [child] } }, [Symbol.dispose]() { state.closes++ } }
+    } } }
+  const cut = { instance: { ownerSessionId: id, instrumentInstanceId: 'I', controlWorkspaceId: 'W' },
+    coordinator: true, ownerCreatedAt: 11, leadRef: 'lead', actorRef: 'lead', proof: 'test',
+    current: () => state.valid, verify: async () => state.verify?.(), commit: async fn => fn() }
+  let row
+  const table = { get: () => row, put: async (_, v) => { row = v }, update: async (_, fn) => { row = fn(row) } }
+  const service = createDeliveryService(ctx, { withDeliveryContext: (c, id, s, w, fn) => fn(cut) }, async () => table,
+    async () => ({ forWorkspace: () => ({ revision: state.revision, configured: state.configured, epoch: 'test', valid: () => true }) }), async () => {})
+  const caller = { kind: 'agent', principalId: 'agent:' + id, sessionId: id }
+  const sync = () => service.synchronize(caller, 'W', signal())
+  const step = (...batch) => service.propose(caller, signal(), 1, true, false, batch)
+  const splice = (inserted, removedCount = 0, outcome) => session.append('agent/inbox/spliced', { target: 'next-step', start: 0,
+    inserted, removedCount, ...(outcome && { outcome }) })
+  const enter = () => session.append('step/start', { turn: 1, step: 1 })
+  const interrupt = () => session.append('turn/end', { turn: 1, reason: { kind: 'interrupted' } })
+  const commit = m => session.append('user/message', m, { surfaceOp: 'append' })
+  const invoke = raw => service.invoke('inbox', caller, id, raw, signal())
+  await service.ready(); await sync()
+  return { service, session, state, sync, step, splice, enter, interrupt, commit, invoke }
+}
+
+test('idle steps read only the tail; an ordinary cancellation costs at most one directory, even after closing', async () => {
+  const { service, state, sync, step, splice, enter, interrupt } = await fixture()
+  await step(user)
+  splice([user]); splice([], 1); enter(); interrupt()
+  await step(user); await step(user)
+  assert.equal(state.stats, 1)
+  assert.equal(service.metrics().empty, 2)
+  state.configured = false; state.revision++; await sync(); await step(user)
+  const before = service.metrics().events
+  enter(); await step(user); await step(user)
+  assert.equal(service.metrics().events, before + 1)
+  assert.equal(state.opens, 2) // route change revalidates the prior exception once
+  assert.equal(state.closes, state.opens)
+})
+
+test('cancelled, native and noticed inputs cannot make a later empty step permanently slow', async () => {
+  for (const mode of ['cancel', 'native', 'notice']) {
+    const { state, splice, enter, interrupt, step, commit } = await fixture()
+    const item = mail()
+    splice([item]); splice([], 1, mode === 'cancel' ? 'canceled' : undefined)
+    const admitted = mode === 'notice' ? (await step(item)).handoff.apply([item])[0] : item
+    enter(); if (mode !== 'cancel') commit(admitted)
+    interrupt()
+    const before = state.opens
+    for (let i = 0; i < 3; i++) assert.deepEqual((await step(user)).handoff.apply([user]), [user])
+    assert.equal(state.opens, before + 1, mode)
+  }
+})
+
+test('a review covering an earlier exception cannot mask another interrupted batch', async () => {
+  const { splice, enter, interrupt, step, commit } = await fixture()
+  splice([mail()]); splice([], 1); enter(); interrupt()
+  const earlier = (await step(user)).handoff.apply([user])[1]
+  splice([mail()]); splice([], 1); enter(); interrupt()
+  commit(earlier)
+  for (let i = 0; i < 2; i++) assert.equal((await step(user)).handoff.apply([user])[1].source.form, 'review')
+})
+
+test('a gap cannot dismiss interrupted mail; only a committed, bounded review covers it', async () => {
+  const { state, splice, enter, interrupt, step, commit } = await fixture()
+  splice([mail()]); splice([], 1); enter(); interrupt()
+  state.gap = true; assert.deepEqual((await step(user)).handoff.apply([user]), [user]); state.gap = false
+  const review = (await step(user)).handoff.apply([user])[1]
+  assert.equal(review.source.form, 'review')
+  commit(message({ ...review.source, through: 99999 }))
+  assert.equal((await step(user)).handoff.apply([user])[1].source.form, 'review')
+  commit(review)
+  assert.deepEqual((await step(user)).handoff.apply([user]), [user])
+  assert.equal(state.opens, 3)
+})
+
+test('one lease restores selected mail and routes a new claim while refresh always opens a fresh cut', async () => {
+  const { service, state, splice, step, enter, commit, invoke, sync } = await fixture()
+  const a = mail(), b = mail()
+  splice([a]); splice([], 1)
+  const [notice] = (await step(a)).handoff.apply([a])
+  assert.equal(notice.source.form, 'notice')
+  enter(); commit(notice); await step(user)
+  assert.equal(state.stats, 1)
+  const { itemId, version } = (await invoke({ action: 'list' })).items[0]
+  await invoke({ action: 'update', operationId: 'select', changes: [{ itemId, version, expectedStateRevision: 0, to: 'current' }], refresh: true })
+  assert.equal(service.metrics().refresh.opens, 1)
+  splice([b]); state.configured = false; state.revision++; await sync(); splice([], 1)
+  const before = state.opens, result = await step(b)
+  assert.equal(result.current[0].itemId, itemId)
+  assert.equal(result.handoff.apply([b])[0].source.messageId, b.id)
+  assert.equal(state.opens - before, 1)
+  assert.equal(state.closes, state.opens)
+  state.verify = () => { state.valid = false }
+  assert.equal(await step(b), undefined)
+  assert.equal(state.closes, state.opens)
+})
+
+test('incomplete and advancing reads publish no new cursor', async () => {
+  let fault = true
+  const reads = [], session = { header: { createdAt: 1 }, inheritedEventCount: 0, seq: 3, async readEvents(a, b) {
+    reads.push(a)
+    if (fault) return []
+    if (reads.length === 2) this.seq++
+    return Array.from({ length: b - a }, (_, n) => ({ type: 'step/end', seq: a + n }))
+  } }
+  const probe = () => probeHandoff(session, 1, { proof: 'route', ranges: [{ from: 1, end: null }] }, [], () => true, { events: 0 })
+  assert.equal(await probe(), 'unknown'); fault = false
+  assert.equal(await probe(), 'unknown'); assert.equal(await probe(), 'skip'); assert.equal(await probe(), 'skip')
+  assert.deepEqual(reads, [1, 1, 1])
+})
+
+test('service timing rolls over without logging identities, text or a per-step diagnostic', async () => {
+  const { state, service, step } = await fixture()
+  await step(mail())
+  for (let i = 1; i < 255; i++) await step(user)
+  assert.equal(state.logs.length, 0)
+  await step(user)
+  assert.equal(state.logs.length, 1)
+  assert.doesNotMatch(state.logs[0], /private|recipient/)
+  assert.equal(JSON.parse(state.logs[0]).empty, 255)
+  assert.equal(service.metrics().proposals, 0)
+})

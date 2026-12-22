@@ -1,6 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
+import { probeHandoff } from './delivery-probe.js'
+import { deliveryWindow } from './delivery-metrics.js'
 import { planHandoff, type HandoffPlan } from './delivery-handoff.js'
 import type { RuntimeFacade } from '../host.js'
 import { parseHostJson, type HostCaller, type HostJson } from './remote-contract.js'
@@ -89,6 +91,7 @@ function publicFailure(error: unknown): never {
  * binds the owner creation and instance, and checks the current grant afresh. */
 export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open: () => Promise<Table>,
   config: () => Promise<InboxConfiguration>, refresh: (owner?: string) => Promise<void>) {
+  const meter = deliveryWindow(ctx)
   let table: Table | undefined, settingsStore: InboxConfiguration | undefined
   async function ready() {
     try { table ??= await open(); settingsStore ??= await config() } catch { /* Explicit calls report storage failure. */ }
@@ -133,14 +136,22 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       && (caller.kind === 'user' || !!agent && agent.session === session && ctx.agents.get(agent.id) === agent)
     const guard = () => { signal.throwIfAborted(); if (!valid()) deny() }
     guard()
-    const source = () => openDeliverySource(ctx, { sessionId: ownerSessionId, createdAt: cut.ownerCreatedAt, workspaceId, signal, valid })
-    return { identity, storage, writer, group, doc, workspace, grant: effectiveGrant(doc), actor, stamp, source, guard, valid } as const
+    const source = (path: Parameters<typeof meter.open>[0], currentOnly = false) => meter.open(path, stats => {
+      const range = coverage(doc)
+      const receiver = { sessionId: ownerSessionId, createdAt: cut.ownerCreatedAt, workspaceId, signal, valid, stats,
+        ...(currentOnly && { current: { ...range, stamp, state: doc.inbox,
+          intervals: range.intervals.flatMap(i => i.end === null ? [] : [{ from: i.from, end: i.end }]),
+          carryRefs: doc.intervals.flatMap(i => i.carryRefs) } }) }
+      return openDeliverySource(ctx, receiver)
+    })
+    const receiver = session?.header.id === ownerSessionId && session.header.origin !== 'subagent' ? session : undefined
+    return { identity, storage, writer, group, doc, workspace, grant: effectiveGrant(doc), actor, stamp, receiver, source, guard, valid } as const
   }
   type Binding = Awaited<ReturnType<typeof bind>>
   async function authorizedSource(cut: DeliveryRuntimeCut, b: Binding, lease: DeliveryLease, doc = b.doc) {
     const source = sourceOf(doc, lease, b.stamp)
     if (b.grant.grants[b.group].includes('facts')) {
-      source.responsibility = { state: doc.responsibility, instanceId: cut.instance.instrumentInstanceId, ...await cut.facts('mail') }
+      source.responsibility = { state: doc.responsibility, instanceId: cut.instance.instrumentInstanceId, ...await meter.measure('factsMs', () => cut.facts('mail')) }
     }
     return source
   }
@@ -166,7 +177,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
   }
 
   async function configure(cut: DeliveryRuntimeCut, b: Binding, raw: Record<string, unknown>) {
-    const lease = await b.source()
+    const lease = await b.source('configure')
     try {
       const seq = Math.max(lease.inheritedEventCount, lease.end)
       const refs = raw.carryRefs ?? []
@@ -188,7 +199,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
   async function responsibility(cut: DeliveryRuntimeCut, b: Binding, raw: Record<string, unknown>, write: boolean) {
     requireGrant(b.doc.grant, b.group, 'facts')
     if (write) requireGrant(b.doc.grant, b.group, raw.action === 'report' ? 'report' : 'link')
-    const { context } = await cut.facts()
+    const { context } = await meter.measure('factsMs', () => cut.facts())
     const facts = { ...context, scopeToken: b.stamp }
     if (!write) return readResponsibilities(b.doc.responsibility, facts, raw)
     const target = record(raw.handle, 'handle', ['workflowId', 'localTicketId'])
@@ -210,7 +221,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     if (!cut.coordinator || b.group === 'member') return deny()
     requireGrant(b.grant, b.group, 'inboxBody')
     if (write) requireGrant(b.grant, b.group, 'inboxUpdate')
-    const lease = await b.source()
+    const lease = await b.source('tool')
     try {
       const source = await authorizedSource(cut, b, lease)
       if (!write) {
@@ -241,7 +252,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       if (raw.refresh !== true) return receipt
       // A refresh sees arrivals during disposition. A failed read must never resend the write.
       try {
-        const fresh = await b.source()
+        const fresh = await b.source('refresh')
         try {
           const result = await refreshInbox(saved.document.inbox, await authorizedSource(cut, b, fresh, saved.document), receipt)
           if (fresh.valid()) return result
@@ -284,66 +295,97 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     claimed: readonly UserMessage[] = []): Promise<DeliveryProposal | undefined> {
     const sessionId = caller.sessionId
     if (!runtime.withDeliveryContext || !sessionId || !(originals || hints)) return
+    const queued = performance.now()
     return runtime.withDeliveryContext(caller, sessionId, signal, false, async cut => {
+      const metrics = meter.counts
+      metrics.queueMs += performance.now() - queued // includes runtime admission before the callback
       if (!cut.coordinator) return
-      const b = await bind(cut, caller, signal)
+      const b = await meter.measure('authorizationMs', () => bind(cut, caller, signal))
       const { grant } = b
       const proof = versionedStorageProof(b.storage)
       if (!grant.enabled || typeof proof !== 'number') return
       const valid = () => b.valid() && versionedStorageProof(b.storage) === proof
-      let current: InboxItem[] = []
+      let current: readonly InboxItem[] = []
       let missing = false
-      if (originals && grant.grants.lead.some(p => p === 'inboxBody') && b.doc.inbox.entries.some(i => i.state === 'current')) {
-        try {
-          const lease = await b.source()
-          try {
-            current = await currentInbox(b.doc.inbox, await authorizedSource(cut, b, lease))
-            if (!lease.valid()) changed()
-          } finally { lease.close() }
-        } catch { b.guard(); current = []; missing = true }
-      }
-      const reuse = originals && !!b.doc.route && grant.grants.lead.includes('inboxBody')
+      const restore = originals && grant.grants.lead.includes('inboxBody') && b.doc.inbox.entries.some(i => i.state === 'current')
+      const route = b.doc.route
+      const reuse = originals && !!route && grant.grants.lead.includes('inboxBody')
       let handoff: HandoffPlan | undefined
-      if (reuse && permitsTakeover(grant) && (b.workspace.configured || b.doc.route?.ranges.at(-1)?.end !== null)) {
-        try {
-          const lease = await b.source()
+      let transfer = false
+      if (reuse && permitsTakeover(grant) && (b.workspace.configured || route.ranges.at(-1)?.end !== null)) {
+        const reason = await meter.measure('decisionMs', () => probeHandoff(b.receiver, cut.ownerCreatedAt, route, claimed, valid, metrics))
+        if (!valid()) return
+        if (reason === 'skip') {
+          metrics.skipped++; if (!restore) metrics.empty++
+          handoff = { apply: messages => messages }
+        } else { metrics[reason]++; transfer = true }
+      }
+      // One immutable log cut per proposal. A targeted read is never a directory
+      // for claims, and the facts-enriched view never feeds the handoff plan.
+      let lease: (DeliveryLease & { current?: readonly InboxItem[] }) | undefined
+      try {
+        if (restore || transfer) {
+          try { lease = await b.source('propose', restore && !transfer && !grant.grants.lead.includes('facts')) }
+          catch { b.guard() }
+        }
+        const fixed = lease
+        const check = () => { if (!valid() || !fixed?.valid()) changed() }
+        if (restore) {
+          metrics.restores++
           try {
-            handoff = await planHandoff(sourceOf(b.doc, lease, b.stamp), b.doc.inbox.entries, claimed, () => lease.flush())
-            if (!lease.valid()) changed()
-          } finally { lease.close() }
-        } catch { b.guard(); handoff = undefined }
-      }
-      const reload: NonNullable<DeliveryProposal['reload']> = async versions => {
-        if (!reuse || !valid()) return deny()
-        const page = await invoke('inbox', caller, sessionId, { action: 'list', versions }, signal)
-        if (!valid()) return changed()
-        return (page as unknown as Awaited<ReturnType<typeof listInbox>>).items
-      }
-      let reminder: ReminderPlan | undefined
-      let pending: number | null = null
-      if (hints && grant.grants.lead.some(p => p === 'facts')) {
-        const { context } = await cut.facts()
-        const facts = responsibilityFacts(b.doc.responsibility, context)
-        pending = facts.counts.pending
-        reminder = planReminder(b.doc.reminders, { facts, turn: String(turn), recipient: cut.leadRef, role: 'lead', level: grant.level, eligible: true })
-      }
-      await cut.verify()
-      if (!valid()) return
-      const witnessed = async () => {
-        if (!reminder?.text || !runtime.withDeliveryContext) return
-        const seen = reminder
-        await runtime.withDeliveryContext(caller, sessionId, signal, true, async fresh => {
-          if (fresh.proof !== cut.proof) return
-          const next = await bind(fresh, caller, signal)
-          requireGrant(next.doc.grant, 'lead', 'facts')
-          await fresh.verify()
-          await recordDelivery(next.writer(), next.identity, grant.grantRevision, doc => {
-            const reminders = witnessReminder(doc.reminders, seen)
-            return reminders === doc.reminders ? undefined : { reminders }
-          }, next.guard)
-        })
-      }
-      return { current, missing, pending, valid, witnessed, ...(reuse && { reuse, reload }), ...(handoff && { handoff }), ...(reminder && { reminder }) }
+            current = await meter.measure('restoreMs', async () => {
+              if (!fixed) return changed()
+              check()
+              if (fixed.current) { metrics.precise++; return fixed.current }
+              const source = await authorizedSource(cut, b, fixed)
+              check()
+              return currentInbox(b.doc.inbox, source)
+            })
+            check()
+          } catch { b.guard(); current = []; missing = true; metrics.restoreFailed++ }
+        }
+        if (transfer) {
+          try {
+            if (!fixed || fixed.current) changed()
+            check()
+            handoff = await meter.measure('handoffMs', () => planHandoff(sourceOf(b.doc, fixed, b.stamp),
+              b.doc.inbox.entries, claimed, () => fixed.flush()))
+            check()
+          } catch { b.guard(); handoff = undefined; metrics.handoffFailed++ }
+        }
+        const reload: NonNullable<DeliveryProposal['reload']> = async versions => {
+          if (!reuse || !valid()) return deny()
+          const page = await meter.track('invokes', () => invoke('inbox', caller, sessionId, { action: 'list', versions }, signal))
+          if (!valid()) return changed()
+          return (page as unknown as Awaited<ReturnType<typeof listInbox>>).items
+        }
+        let reminder: ReminderPlan | undefined
+        let pending: number | null = null
+        if (hints && grant.grants.lead.some(p => p === 'facts')) {
+          const { context } = await meter.measure('factsMs', () => cut.facts())
+          const facts = responsibilityFacts(b.doc.responsibility, context)
+          pending = facts.counts.pending
+          reminder = planReminder(b.doc.reminders, { facts, turn: String(turn), recipient: cut.leadRef, role: 'lead', level: grant.level, eligible: true })
+        }
+        await meter.measure('authorizationMs', () => cut.verify())
+        if (!valid()) return
+        if (lease && !lease.valid()) { current = []; missing = restore; handoff = undefined }
+        const witnessed = async () => {
+          if (!reminder?.text || !runtime.withDeliveryContext) return
+          const seen = reminder
+          await runtime.withDeliveryContext(caller, sessionId, signal, true, async fresh => {
+            if (fresh.proof !== cut.proof) return
+            const next = await bind(fresh, caller, signal)
+            requireGrant(next.doc.grant, 'lead', 'facts')
+            await fresh.verify()
+            await recordDelivery(next.writer(), next.identity, grant.grantRevision, doc => {
+              const reminders = witnessReminder(doc.reminders, seen)
+              return reminders === doc.reminders ? undefined : { reminders }
+            }, next.guard)
+          })
+        }
+        return { current, missing, pending, valid, witnessed, ...(reuse && { reuse, reload }), ...(handoff && { handoff }), ...(reminder && { reminder }) }
+      } finally { lease?.close() }
     })
   }
 
@@ -353,7 +395,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       if (!cut.coordinator) return
       const b = await bind(cut, caller, signal)
       requireGrant(b.doc.grant, b.group, 'facts')
-      const { context } = await cut.facts()
+      const { context } = await meter.measure('factsMs', () => cut.facts())
       await cut.verify()
       await recordDelivery(b.writer(), b.identity, b.doc.grant.grantRevision, doc => {
         const responsibility = structuredClone(doc.responsibility)
@@ -361,6 +403,8 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       }, b.guard)
     })
   }
-  return { ready, names, invoke, propose, observe, synchronize, refresh }
+  return { ready, names, observe, synchronize, refresh, metrics: meter.snapshot,
+    invoke: (...args: Parameters<typeof invoke>) => meter.track('invokes', () => invoke(...args)),
+    propose: (...args: Parameters<typeof propose>) => meter.track('proposals', () => propose(...args)) }
 }
 export type DeliveryService = ReturnType<typeof createDeliveryService>
