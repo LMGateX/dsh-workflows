@@ -1,9 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mountRecovery, recoveryObservation } from '../lib/workflows/recovery.js'
+import { loadSDK, sdk } from './fixtures/runtime-host.mjs'
+import { createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
+
+const { mountRecovery, recoveryObservation } = await import('../src/workflows/recovery.ts')
 
 // Feed the same committed event payloads as rc.4, not predictions from a dry run.
-function journey({ growth = 50, count = 16, initial = 5000, misses = growth } = {}) {
+function journey({ growth = 50, count = 16, initial = 5000, misses = growth, rewrites = 3 } = {}) {
   let emit
   const ledger = mountRecovery({ on(name, cb) { assert.equal(name, 'session/event'); emit = cb } }, [])
   const route = { provider: 'private', model: 'secret', contextWindow: 100000 }
@@ -20,7 +23,10 @@ function journey({ growth = 50, count = 16, initial = 5000, misses = growth } = 
     emit(session, { type: 'assistant/message', data: { usage, turn: 1, step: session.seq } })
     nodes.push({ seq: session.seq++, tokens: growth })
   }
-  for (let i = 0; i < count; i++) send()
+  for (let i = 0; i < count; i++) {
+    if (i > 0 && i <= rewrites) emit(session, { type: 'user/message', surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 } })
+    send()
+  }
   return { session, route, pressure, plan, send, nodes, ledger, emit }
 }
 const candidates = [{ seq: 2, tokens: 2000 }, { seq: 4, tokens: 2000 }]
@@ -55,7 +61,7 @@ test('unions old suffixes only, subtracting hard withdrawal and charging new ref
 })
 test('a cold rewrite incurs shared debt; stable usage pays it once and a refetch ends the saving', () => {
   const { plan, send, nodes, session, ledger } = journey()
-  const decision = plan({ candidates: [candidates[1]] })
+  const decision = plan({ candidates: [candidates[1]], remaining: 16 })
   assert.equal(decision.prune, true)
   nodes.splice(3, 1)
   send(decision, 3600)
@@ -102,9 +108,86 @@ test('near pressure both paths wait unless an observed same-route summary and co
   emit(session, { type: 'user/message', seq: session.seq++, surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 } })
   emit(session, { type: 'compaction/end', data: { compactionId: 8 } })
   ledger.reset(session)
-  for (let i = 0; i < 16; i++) send()
+  for (let i = 0; i < 16; i++) {
+    if (i > 0 && i <= 3) emit(session, { type: 'user/message', surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 } })
+    send()
+  }
   assert.equal(soon(8).prune, true)
   assert.equal(soon(8).steps, 2)
   assert.equal(plan({ candidates, remaining: 8, pressure: { ...pressure(), errorTokens: 0,
     compressionTokens: pressure().measurement.totalTokens + 100 }, refetchTokens: 10000 }).prune, false)
+})
+test('incomplete usage is observable as unknown; old proposed edits cannot cross a reset', () => {
+  const { plan, send, session, ledger, emit } = journey()
+  const stale = plan(batch)
+  ledger.witness(session, plan())
+  emit(session, { type: 'assistant/message', data: { usage: { inputTokens: 42 } } })
+  assert.equal(recoveryObservation(session)?.reason, 'unknown')
+  assert.equal(plan(batch).prune, false)
+  ledger.reset(session)
+  send(stale)
+  assert.notEqual(recoveryObservation(session)?.prune, true)
+  assert.equal(plan(batch).prune, false)
+})
+test('native session events and metered historical inputs activate balanced recovery without a price override', {
+  skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed DSH meter',
+}, async t => {
+  const ctx = new sdk.Context()
+  t.after(() => ctx.fiber.dispose())
+  const store = createTestSessionStore(ctx)
+  await ctx.plugin(sdk.SessionProjectionRegistry)
+  await ctx.plugin(sdk.LlmRuntime)
+  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-token-meter')).TokenMeter)
+  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-basic')).BasicCompactionEngine)
+  await ctx.fiber.await()
+  const session = await mountTestSession(ctx, store, 'recovery', { cwd: process.env.TMPDIR })
+  const route = { provider: 'local', model: 'wide' }
+  session.append('request/header', { header: { config: route }, reason: 'initial' })
+  session.append('request/context', { ...route, contextWindow: 128000 })
+  const agent = { session, model: { current: () => route }, options: {} }
+  const { mountUsePressure } = await import('../src/workflows/use-pressure.ts')
+  const ledger = mountRecovery(ctx, [])
+  const measure = mountUsePressure(ctx, [])
+  const source = { kind: 'workflows-skill-use', form: 'snapshot', revision: 1 }
+  const { seq } = session.append('user/message', sdk.createUserMessage({ source,
+    content: [{ type: 'text', text: 'body'.repeat(6000) }] }), { surfaceOp: 'append' })
+  const plan = () => {
+    const pressure = measure(agent)
+    assert.ok(pressure.compressionTokens, "native compaction service supplies T")
+    const tokens = pressure.measurement.nodes.find(n => n.seq === seq).tokens
+    return ledger.plan(session, { pressure, candidates: [{ seq, tokens }] })
+  }
+  for (let step = 1; step <= 8; step++) {
+    const pos = { step, turn: 1 }
+    session.append('step/start', pos)
+    const decision = plan()
+    assert.equal(decision.prune, false)
+    ledger.witness(session, decision)
+    const usage = { inputTokens: 20, cacheReadTokens: 6000 + step * 20, outputTokens: 10 }
+    const block = { type: 'text', text: 'Ok' }
+    const stream = new sdk.AssistantStreamAccumulator()
+    stream.push({ time: 1, chunk: { type: 'block-end', index: 0, block } })
+    stream.push({ time: 2, chunk: { type: 'usage', usage } })
+    stream.push({ time: 3, chunk: { type: 'finish', reason: { kind: 'stop' } } })
+    session.append('assistant/message', { ...pos, usage, stream: stream.snapshot(),
+      message: sdk.createAssistantMessage({ source: route, content: [block] }) }, { surfaceOp: 'append' })
+    session.append('step/end', pos)
+  }
+  assert.equal(plan().prune, true)
+  session.append('turn/end', { turn: 1, reason: 'completed' })
+  assert.equal(plan().prune, false)
+})
+test('an unmetered witnessed candidate reports fallback without recycling prior estimates', () => {
+  const { plan, send, session } = journey()
+  const unavailable = plan({ candidates, pressure: {} })
+  assert.equal(unavailable.prune, false)
+  send(unavailable)
+  assert.equal(recoveryObservation(session)?.reason, 'unknown')
+  assert.equal(plan(batch).prune, false)
+})
+test('append-only samples cannot put a small upper bound on the first rewrite of a large prefix', () => {
+  const { plan } = journey({ initial: 70000, rewrites: 0 })
+  const decision = plan({ candidates: [candidates[1]] })
+  assert.equal(decision.prune, false)
+  assert.ok(decision.risk >= 68000 * 19)
 })

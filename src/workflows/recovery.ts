@@ -34,7 +34,7 @@ interface Cycle {
   previous: number
   through: number
   growth: number[]
-  losses: number[]
+  losses: { fraction: number; rewritten: boolean; size: number }[]
   debt: number
   credit: number
   expires: number
@@ -79,7 +79,11 @@ function quote(input: Input, cycle: Cycle) {
   const suffix = Math.max(0, affected - mandatory)
   // Never assume a provider stops falling back at the edit boundary.
   // Scale the worst recent rollback to the current context, even after a forced edit.
-  const fallback = Math.ceil(Math.max(0, ...cycle.losses) * cycle.previous)
+  // Append hits alone say nothing about a first rewrite. Without comparable
+  // edits, stress a miss of the complete previously reusable input instead.
+  const comparable = cycle.losses.filter(row => row.rewritten && row.size >= cycle.previous / 2 && row.size <= cycle.previous * 2)
+  const fallback = comparable.length < 3 ? Math.max(0, cycle.previous - removed)
+    : Math.ceil(Math.max(0, ...cycle.losses.map(row => row.fraction)) * cycle.previous)
   const risk = Math.ceil((ratio - 1) * (Math.max(suffix, fallback) + added) + ratio * refetchTokens)
   if (count(risk)) return { saved: removed - added, risk }
 }
@@ -135,10 +139,11 @@ function summaryHistory() {
 export function mountRecovery(ctx: Context, disposers: (() => unknown)[]) {
   const summaries = summaryHistory()
   const cycles = new WeakMap<Session, Cycle>()
-  type Proposal = { session: Session; cycle: Cycle; decision: RecoveryDecision; ratio: number; forced: boolean; refetched: boolean }
+  type Proposal = { cycle?: Cycle; decision: RecoveryDecision; ratio: number; forced: boolean; refetched: boolean }
   const pending = new WeakMap<Session, Proposal>()
-  const proposals = new WeakMap<RecoveryDecision, Proposal>()
+  const proposals = new WeakMap<Session, Proposal>()
   function reset(session: Session) {
+    proposals.delete(session)
     observations.delete(session)
     cycles.delete(session)
     pending.delete(session)
@@ -151,6 +156,7 @@ export function mountRecovery(ctx: Context, disposers: (() => unknown)[]) {
       current.stable = 0
     }
     if (event.type === 'turn/end') {
+      proposals.delete(session)
       cycles.delete(session)
       pending.delete(session)
       return
@@ -158,7 +164,13 @@ export function mountRecovery(ctx: Context, disposers: (() => unknown)[]) {
     if (event.type !== 'assistant/message') return
     const request = pending.get(session)
     const u = event.data.usage
-    if (!request || event.data.interrupted || !priced(u) || request.cycle.route !== routeOf(session)) return reset(session)
+    proposals.delete(session)
+    if (!request || event.data.interrupted) return reset(session)
+    if (!request.cycle || request.cycle.route !== routeOf(session) || !priced(u)) {
+      reset(session)
+      observations.set(session, Object.freeze({ ...request.decision, reason: 'unknown' }))
+      return
+    }
     pending.delete(session)
     const { cycle, decision } = request
     const total = u.inputTokens + u.cacheReadTokens
@@ -168,7 +180,7 @@ export function mountRecovery(ctx: Context, disposers: (() => unknown)[]) {
     const changed = cycle.changed || request.forced || decision.prune || delta < 0
     cycle.changed = false
     if (cycle.previous) {
-      cycle.losses.push(lost / cycle.previous)
+      cycle.losses.push({ fraction: lost / cycle.previous, rewritten: changed, size: cycle.previous })
       if (cycle.losses.length > 32) cycle.losses.shift()
     }
     if (decision.prune) {
@@ -199,20 +211,22 @@ export function mountRecovery(ctx: Context, disposers: (() => unknown)[]) {
     const { pressure: p, candidates } = input
     const [cooldown, margin] = limits[input.recovery?.preference ?? 'balanced']
     const m = p.measurement
+    const proposal: Proposal = { decision, ratio: input.ratio ?? stressRatio, forced: !!input.forced?.length,
+      refetched: input.refetched === true }
+    proposals.set(session, proposal)
     if (!route || !m || !p.sameRoute || m.logRevision !== p.logRevision || p.logRevision !== session.seq
       || !count(m.totalTokens) || !count(p.compressionTokens) || !count(p.pendingTokens)
-      || p.windowTokens !== session.requestContext()?.contextWindow) return decision
-    proposals.set(decision, { session, decision, ratio: input.ratio ?? stressRatio, forced: !!input.forced?.length,
-      refetched: input.refetched === true, cycle: cycle ?? { route, previous: 0, stable: 0, through: 0, growth: [],
-        losses: [], debt: 0, credit: 0, expires: 0, changed: false } })
+      || !count(p.windowTokens) || p.windowTokens !== session.requestContext()?.contextWindow) return Object.freeze(decision)
+    proposal.cycle = cycle ?? { route, previous: 0, stable: 0, through: 0, growth: [],
+      losses: [], debt: 0, credit: 0, expires: 0, changed: false }
     decision.debt = cycle?.debt ?? 0
     if (!candidates.length) decision.reason = 'none'
     else if (input.recovery?.mode === 'compression') decision.reason = 'compression'
     else if (decision.debt) decision.reason = 'debt'
     else if (cycle && cycle.stable < cooldown) decision.reason = 'cooldown'
     else if (cycle && cycle.growth.length >= 3 && !input.refetched) {
-      const error = p.errorTokens ?? Math.ceil(p.windowTokens! * 0.05)
-      if (!count(error) || !count(input.remaining ?? 0) || p.compressionTokens > p.windowTokens!) return Object.freeze(decision)
+      const error = p.errorTokens ?? Math.ceil(p.windowTokens * 0.05)
+      if (!count(error) || !count(input.remaining ?? 0) || p.compressionTokens > p.windowTokens) return Object.freeze(decision)
       const rates = [...cycle.growth].sort((a, b) => a - b)
       const rate = Math.max(rates[Math.ceil(rates.length * .75) - 1]!, ...cycle.growth.slice(-3))
       // T is already net of output reservation. Never project more than one
@@ -244,10 +258,10 @@ export function mountRecovery(ctx: Context, disposers: (() => unknown)[]) {
     return Object.freeze(decision)
   }
   function witness(session: Session, decision: RecoveryDecision) {
-    const request = proposals.get(decision)
-    if (!request || session !== request.session || request.cycle.route !== routeOf(session)) return reset(session)
-    proposals.delete(decision)
-    request.cycle.through = session.seq
+    const request = proposals.get(session)
+    if (request?.decision !== decision) return
+    proposals.delete(session)
+    if (request.cycle) request.cycle.through = session.seq
     pending.set(session, request)
   }
   return { plan, witness, reset }
