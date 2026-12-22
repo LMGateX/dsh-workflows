@@ -20,6 +20,7 @@ import { openDeliverySource, type DeliveryLease } from './delivery-source.js'
 import { planReminder, witnessReminder, type ReminderPlan } from './delivery-reminders.js'
 
 export type DeliveryAction = 'deliverySettings' | 'configureDelivery' | 'responsibility' | 'inbox'
+type PublicationChecks = Array<() => boolean>
 export interface DeliveryProposal {
   current: readonly InboxItem[]
   missing: boolean
@@ -218,7 +219,8 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     return { ...record(saved.receipt, 'delivery receipt'), appliedRevision: saved.appliedRevision, replayed: saved.replayed }
   }
 
-  async function inbox(cut: DeliveryRuntimeCut, b: Binding, raw: Record<string, unknown>, write: boolean) {
+  async function inbox(cut: DeliveryRuntimeCut, b: Binding, raw: Record<string, unknown>, write: boolean,
+    publish?: PublicationChecks) {
     if (!cut.coordinator || b.group === 'member') return deny()
     requireGrant(b.grant, b.group, 'inboxBody')
     if (write) requireGrant(b.grant, b.group, 'inboxUpdate')
@@ -228,6 +230,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       if (!write) {
         const result = await listInbox(b.doc.inbox, source, raw)
         if (!lease.valid()) changed()
+        publish?.push(lease.publicationValid)
         return result
       }
       const command = { actor: b.actor, operationId: id(raw.operationId, 'operationId'), command: raw, grantRevision: b.doc.grant.grantRevision }
@@ -263,7 +266,8 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     } finally { lease.close() }
   }
 
-  async function invoke(action: DeliveryAction, caller: HostCaller, sessionId: string, request: unknown, signal: AbortSignal): Promise<HostJson> {
+  async function invoke(action: DeliveryAction, caller: HostCaller, sessionId: string, request: unknown, signal: AbortSignal,
+    publish?: PublicationChecks): Promise<HostJson> {
     if (!runtime.withDeliveryContext) return deny()
     try {
       const raw = record(parseHostJson(request), 'delivery')
@@ -274,7 +278,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
         const b = await bind(cut, caller, signal)
         let response: unknown
         if (action === 'responsibility') response = await responsibility(cut, b, raw, write)
-        else if (action === 'inbox') response = await inbox(cut, b, raw, write)
+        else if (action === 'inbox') response = await inbox(cut, b, raw, write, publish)
         else {
           if (b.group !== 'operator' || !cut.coordinator) return deny()
           if (action === 'deliverySettings') {
@@ -305,7 +309,10 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       const { grant } = b
       const proof = versionedStorageProof(b.storage)
       if (!grant.enabled || typeof proof !== 'number') return
-      const valid = () => b.valid() && versionedStorageProof(b.storage) === proof
+      // The reader closes before the host finishes pricing a batch. Check its
+      // identity again at both handoff and publication, including any later reload.
+      const publish: PublicationChecks = []
+      const valid = () => b.valid() && versionedStorageProof(b.storage) === proof && publish.every(check => check())
       let current: readonly InboxItem[] = []
       let missing = false
       const restore = originals && grant.grants.lead.includes('inboxBody') && b.doc.inbox.entries.some(i => i.state === 'current')
@@ -356,7 +363,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
         }
         const reload: NonNullable<DeliveryProposal['reload']> = async versions => {
           if (!reuse || !valid()) return deny()
-          const page = await meter.track('invokes', () => invoke('inbox', caller, sessionId, { action: 'list', versions }, signal))
+          const page = await meter.track('invokes', () => invoke('inbox', caller, sessionId, { action: 'list', versions }, signal, publish))
           if (!valid()) return changed()
           return (page as unknown as Awaited<ReturnType<typeof listInbox>>).items
         }
@@ -371,6 +378,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
         await meter.measure('authorizationMs', () => cut.verify())
         if (!valid()) return
         if (lease && !lease.valid()) { current = []; missing = restore; handoff = undefined }
+        else if (lease) publish.push(lease.publicationValid)
         const witnessed = async () => {
           if (!reminder?.text || !runtime.withDeliveryContext) return
           const seen = reminder
@@ -405,7 +413,8 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     })
   }
   return { ready, names, observe, synchronize, refresh, metrics: meter.snapshot,
-    invoke: (...args: Parameters<typeof invoke>) => meter.track('invokes', () => invoke(...args)),
+    invoke: (action: DeliveryAction, caller: HostCaller, sessionId: string, request: unknown, signal: AbortSignal) =>
+      meter.track('invokes', () => invoke(action, caller, sessionId, request, signal)),
     propose: (...args: Parameters<typeof propose>) => meter.track('proposals', () => propose(...args)) }
 }
 export type DeliveryService = ReturnType<typeof createDeliveryService>

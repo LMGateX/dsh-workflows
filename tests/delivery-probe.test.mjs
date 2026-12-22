@@ -45,8 +45,36 @@ async function fixture() {
   const commit = m => session.append('user/message', m, { surfaceOp: 'append' })
   const invoke = raw => service.invoke('inbox', caller, id, raw, signal())
   await service.ready(); await sync()
-  return { service, session, state, sync, step, splice, enter, interrupt, commit, invoke }
+  return { ctx, service, session, state, sync, step, splice, enter, interrupt, commit, invoke }
 }
+
+test('closed readers leave a live publication check through budgeting and last-minute exact reloads', async () => {
+  for (const mode of ['arrival', 'selected', 'reload']) {
+    const { ctx, step, state, splice, commit, enter, invoke } = await fixture()
+    const a = mail()
+    splice([a]); splice([], 1)
+    let proposal = await step(a)
+    if (mode !== 'arrival') {
+      enter(); commit(proposal.handoff.apply([a])[0])
+      const { itemId, version } = (await invoke({ action: 'list' })).items[0]
+      if (mode === 'selected') {
+        await invoke({ action: 'update', operationId: 'pick', changes: [{ itemId, version, expectedStateRevision: 0, to: 'current' }] })
+        proposal = await step(user)
+        assert.deepEqual(proposal.current[0].blocks, a.content)
+      } else {
+        proposal = await step(user)
+        const [restored] = await proposal.reload([{ itemId, version }])
+        assert.deepEqual(restored.blocks, a.content)
+      }
+    }
+    assert.equal(state.opens, state.closes)
+    assert.equal(proposal.valid(), true)
+    const before = state.stats
+    ctx.sessionPersistence = { ...ctx.sessionPersistence, identity: Symbol() }
+    assert.equal(proposal.valid(), false, mode)
+    assert.equal(state.stats, before)
+  }
+})
 
 test('idle steps read only the tail; an ordinary cancellation costs at most one directory, even after closing', async () => {
   const { service, state, sync, step, splice, enter, interrupt } = await fixture()

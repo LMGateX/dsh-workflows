@@ -43,6 +43,8 @@ export interface DeliveryLease {
     readonly inheritedEventCount: number;
     readonly end: number;
     valid(): boolean;
+    /** Detachable identity check for live publication only. No access to events or storage. */
+    publicationValid(): boolean;
     flush(): Promise<boolean>;
     source(range: Range): InboxSource;
     close(): void;

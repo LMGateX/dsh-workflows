@@ -9,8 +9,8 @@ import { operatorGateway } from './switch.mjs'
 
 // Real Web profile + AgentLoop, offline scripted adapter. Give each fresh lead
 // the same cold history, without executing child turns or scheduling mail.
-async function history(ctx, session) {
-  for (let i = 0; i < 8; i++) {
+async function history(ctx, session, members) {
+  for (let i = 0; i < members; i++) {
     const childId = randomUUID(), childCreatedAt = session.header.createdAt + i
     const file = await ctx.sessionPersistence.create({ version: 4, id: childId, createdAt: childCreatedAt,
       origin: 'subagent', parentSession: session.header.id, delegationDepth: 1, cwd: session.header.cwd, isSeeded: false })
@@ -20,10 +20,14 @@ async function history(ctx, session) {
   }
 }
 
-async function measure(ctx, model, { agent, requests, summaries }, offered) {
+async function measure(ctx, model, { agent, requests, summaries }, offered, wide) {
   const { session } = agent, samples = [], n = 30
   const { script } = model.peer(agent.id)
-  for (let i = 0; i < n; i++) script.push(() => ({ name: 'list_agents', args: {} }))
+  // At production-like size measure empty steps, not the cost of asking the
+  // host for a separate full child listing on every model tool invocation.
+  const call = wide ? { name: 'read', args: { file_path: join(session.header.cwd, 'methods/example/SKILL.md') } }
+    : { name: 'list_agents', args: {} }
+  for (let i = 0; i < n; i++) script.push(() => call)
   // Do not include startup, the first step or time between turns.
   const offset = requests.length
   let elapsed
@@ -48,7 +52,7 @@ async function measure(ctx, model, { agent, requests, summaries }, offered) {
     mainMs: summarize(samples.map(s => s.cpu)) }
 }
 
-export async function exercise(ctx, { install, projects, states }, load) {
+export async function exercise(ctx, { install, projects, states, members }, load) {
   const model = await offline(ctx, load)
   const invoke = await initialize(ctx, install)
   const { id: workspaceId } = await ctx.workspaceRegistry.resolveByPath(join(process.cwd(), 'project'))
@@ -62,7 +66,7 @@ export async function exercise(ctx, { install, projects, states }, load) {
   for (const state of states) {
     if (state !== 'never' && !report.open) await toggle(true)
     await leadSession(ctx, model, 'standard', undefined, async lead => {
-      await history(ctx, lead.agent.session)
+      await history(ctx, lead.agent.session, members)
       const root = await realpath(ctx.sessionPersistence.root)
       assert(root.startsWith(process.cwd() + '/'))
       const dirs = async () => (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()).length
@@ -73,7 +77,7 @@ export async function exercise(ctx, { install, projects, states }, load) {
         assert.equal((await invoke(lead.agent.id, 'deliverySettings')).takeover, true)
         await toggle(false)
       }
-      report[state] = await measure(ctx, model, lead, state !== 'never')
+      report[state] = await measure(ctx, model, lead, state !== 'never', members > 8)
       assert.equal((await invoke(lead.agent.id, 'deliverySettings')).takeover, state === 'open')
     })
   }
