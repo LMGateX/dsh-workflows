@@ -1,4 +1,5 @@
 import type { InboxResponsibility } from './delivery-responsibility.js';
+export declare const partialReviewLimit = 64;
 /** Host snapshots authority and an exclusive log bound before entering this module. */
 export interface InboxSource {
     identity: string;

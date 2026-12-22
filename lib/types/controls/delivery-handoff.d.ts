@@ -14,6 +14,12 @@ declare module '@deepseek-ai/dsh-llm' {
         } | {
             form: 'review';
             through: number;
+        } | {
+            form: 'partial-review';
+            keys: {
+                itemId: string;
+                version: string;
+            }[];
         });
     }
 }

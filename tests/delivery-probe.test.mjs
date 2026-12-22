@@ -187,6 +187,21 @@ test('incomplete and advancing reads publish no new cursor', async () => {
   assert.deepEqual(reads, [1, 1, 1])
 })
 
+test('a normally committed non-direct message cannot poison subsequent idle or closed steps', async () => {
+  const { session, splice, enter, interrupt, step, state, commit, sync } = await fixture()
+  const native = message({ kind: 'agent-message', form: 'relay', senderSessionId: 'grandchild' })
+  splice([native]); splice([], 1)
+  assert.deepEqual((await step(native)).handoff.apply([native]), [native])
+  enter(); commit(native); session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  enter(); interrupt()
+  for (const enabled of [true, false]) {
+    if (!enabled) { state.configured = false; state.revision++; await sync() }
+    const before = state.opens
+    for (let n = 0; n < 4; n++) assert.deepEqual((await step(user)).handoff.apply([user]), [user])
+    assert.equal(state.opens - before, 1)
+  }
+})
+
 test('closing before first enqueue cannot strand native or reinserted mail on the slow path', async () => {
   for (const kind of ['interrupted', 'error']) for (const replay of [false, true]) {
     const { service, session, state, sync, splice, enter, commit, step } = await fixture()

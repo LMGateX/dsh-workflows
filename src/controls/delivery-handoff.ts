@@ -1,13 +1,14 @@
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import type { InboxState } from './delivery-inbox.js'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { handoffCandidates, type InboxSource, type Original } from './delivery-inbox-source.js'
+import { handoffCandidates, partialReviewLimit, type InboxSource, type Original } from './delivery-inbox-source.js'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'workflows-inbox': { kind: 'workflows-inbox'; formatVersion: 1 } & (
       | { form: 'notice'; messageId: string; seq: number; senderSessionId: string }
       | { form: 'review'; through: number }
+      | { form: 'partial-review'; keys: { itemId: string; version: string }[] }
     )
   }
 }
@@ -48,9 +49,17 @@ export async function planHandoff(source: InboxSource, entries: InboxState['entr
     return plan
   }
   if (!await flush()) return { apply: messages => messages }
-  const review = unresolved.length ? createUserMessage({ source: { kind: 'workflows-inbox', form: 'review',
-    formatVersion: 1, through: source.end - 1 }, content: [{ type: 'text',
-    text: `Inbox: ${unresolved.length} interrupted handoff(s) need manual review. Use workflows_inbox list to check delivery=uncertain. Do not resend automatically.` }] }) : undefined
+  // A partial observation cannot acknowledge a whole interruption. Keep these
+  // coordinates bounded and omit sender names and bodies from the notification.
+  const keys = complete ? undefined : unresolved.slice(0, partialReviewLimit).map(({ itemId, version }) => ({ itemId, version }))
+  const review = unresolved.length ? createUserMessage({
+    source: keys
+      ? { kind: 'workflows-inbox', form: 'partial-review', formatVersion: 1, keys }
+      : { kind: 'workflows-inbox', form: 'review', formatVersion: 1, through: source.end - 1 },
+    content: [{ type: 'text', text: `Inbox: ${keys?.length ?? unresolved.length} interrupted handoff(s) need manual review. `
+      + (keys ? 'Coverage incomplete; more may need review. ' : '')
+      + 'Use workflows_inbox list to check delivery=uncertain. Do not resend automatically.' }],
+  }) : undefined
   const replacements = new Map<UserMessage, UserMessage>()
   for (const message of unique(claimed).values()) {
     if (!message) continue

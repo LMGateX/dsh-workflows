@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { canonicalJson } from './model-output.js'
 import type { InboxResponsibility } from './delivery-responsibility.js'
 
+export const partialReviewLimit = 64
+
 /** Host snapshots authority and an exclusive log bound before entering this module. */
 export interface InboxSource {
   identity: string
@@ -175,12 +177,14 @@ function splice(index: Index, source: InboxSource, data: Record<string, unknown>
   }
   const keys = inserted.map(m => {
     const who = eligible(index, source, m)
-    // An omitted directory row must not be mistaken for proof that the
-    // interruption contained no reviewable mail. Do not change queue eligibility.
+    // A grandchild may send a native message directly to the root. Without a
+    // prior direct catalog event it was never eligible for a handoff. A missing
+    // header for a declared child or a collision on an earlier route is different.
     if (!who) {
       const sender = senderOf(m)
-      if (sender && (takeoverAt(source, seq) || takeoverAt(source, index.routes.get(sender.messageId)?.seq ?? seq)))
-        index.unverifiedSender = true
+      const prior = sender && index.routes.get(sender.messageId)
+      if (sender && (index.direct.get(sender.sender) === 'unverified' || prior)
+        && (takeoverAt(source, seq) || prior && takeoverAt(source, prior.seq))) index.unverifiedSender = true
     }
     return who?.messageId ?? null
   })
@@ -267,8 +271,12 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
   }
   if (type === 'agent/inbox/spliced' && record(data)) splice(index, source, data, covered(source, seq), seq, event.time)
   if (!record(data)) return
-  if (type === 'subagent/catalog' && typeof data.childId === 'string' && source.members.has(data.childId)) {
+  if (type === 'subagent/catalog' && typeof data.childId === 'string') {
     const { childId, childCreatedAt, mode } = data
+    if (!source.members.has(childId)) {
+      if (mode === 'continuable' || mode === 'external') index.direct.set(childId, 'unverified')
+      return
+    }
     if (!natural(childCreatedAt) || (mode !== 'continuable' && mode !== 'external')
       || source.memberCreations && source.memberCreations.get(childId) !== childCreatedAt
       || source.memberModes && source.memberModes.get(childId) !== mode) {
@@ -278,6 +286,15 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
   }
   if (type !== 'user/message' || event.surfaceOp !== 'append') return
   const notice = data.source
+  if (record(notice) && notice.kind === 'workflows-inbox' && notice.form === 'partial-review' && notice.formatVersion === 1) {
+    // A temporary directory gap may hide other senders from the very same turn.
+    // Only these exact versions were included, never the entire log prefix.
+    if (Array.isArray(notice.keys) && notice.keys.length <= partialReviewLimit) for (const key of notice.keys) {
+      if (record(key) && typeof key.itemId === 'string' && typeof key.version === 'string'
+        && index.rows.get(key.itemId)?.version === key.version) index.review.delete(key.itemId)
+    }
+    return
+  }
   if (record(notice) && notice.kind === 'workflows-inbox' && notice.form === 'review' && notice.formatVersion === 1
     && natural(notice.through) && notice.through < seq) {
     for (const [key, at] of index.review) if (at <= notice.through) index.review.delete(key)

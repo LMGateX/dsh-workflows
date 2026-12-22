@@ -84,6 +84,57 @@ test('only a durable identical claim in the admitted batch becomes a short notic
   assert.deepEqual((await list()).items[0].blocks, mail.content)
 })
 
+test('a partially verified interrupted batch never clears an absent sender on warm or cold recovery', async () => {
+  const { session, source, mail, splice } = fixture()
+  session.append('subagent/catalog', { version: 3, childId: 'second', childCreatedAt: 2, mode: 'continuable', name: 'beta', label: 'Other' })
+  const other = sdk.createUserMessage({ source: { ...mail.source, senderSessionId: 'second' }, content: mail.content })
+  splice([mail, other]); splice([], 2)
+  session.append('step/start', { turn: 1, step: 1 })
+  session.append('turn/end', { turn: 1, reason: { kind: 'interrupted' } })
+  const input = sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'resume' }] })
+  const apply = async overrides => (await planHandoff(source(overrides), [], [], async () => true)).apply([input])[1]
+  const partial = await apply({ gap: true })
+  assert.equal(partial.source.form, 'partial-review')
+  assert.equal('through' in partial.source, false)
+  assert.match(partial.content[0].text, /incomplete/i)
+  session.append('user/message', partial, { surfaceOp: 'append' })
+  assert.equal(await apply({ gap: true }), undefined)
+  const full = { members: new Set(['child', 'second']), memberCreations: new Map([['child', 1], ['second', 2]]),
+    memberModes: new Map([['child', 'continuable'], ['second', 'continuable']]) }
+  const recovered = await apply(full)
+  assert.equal(recovered.source.form, 'review')
+  assert.match(recovered.content[0].text, /1 interrupted/)
+  const cold = createTestSession(session.id, await session.readEvents(), session.header)
+  const replay = await apply({ ...full, cache: undefined, readEvents: (a, b) => cold.readEvents(a, b) })
+  assert.deepEqual(replay.content, recovered.content)
+  assert.deepEqual(replay.source, recovered.source)
+  session.append('user/message', recovered, { surfaceOp: 'append' })
+  assert.equal(await apply(full), undefined)
+  const page = await listInbox({ entries: [] }, source(full), { action: 'list' })
+  assert.deepEqual(page.items.map(i => i.delivery), ['uncertain', 'uncertain'])
+})
+
+test('partial reminders are bounded and an incorrect version never clears a pending review', async () => {
+  const { session, source, mail, splice } = fixture()
+  const letters = Array.from({ length: 65 }, () => sdk.createUserMessage({ source: mail.source, content: mail.content }))
+  splice(letters); splice([], letters.length)
+  session.append('step/start', { turn: 1, step: 1 })
+  session.append('turn/end', { turn: 1, reason: { kind: 'error' } })
+  const notify = async () => (await planHandoff(source({ gap: true }), [], [], async () => true)).apply([mail])[1]
+  const commit = m => session.append('user/message', m, { surfaceOp: 'append' })
+  const first = await notify()
+  assert.equal(first.source.keys.length, 64)
+  const wrong = { ...first.source.keys[0], version: first.source.keys[1].version }
+  commit(sdk.createUserMessage({ source: { ...first.source, keys: [wrong] }, content: first.content }))
+  assert.deepEqual((await notify()).source.keys, first.source.keys)
+  commit(first)
+  const last = await notify()
+  assert.equal(last.source.keys.length, 1)
+  assert(!first.source.keys.some(key => key.itemId === last.source.keys[0].itemId))
+  commit(last)
+  assert.equal(await notify(), undefined)
+})
+
 test('only unresolved interrupted mail gets a review prompt on the next admitted request', async () => {
   const { mail, source, splice, session, state, list } = fixture()
   splice([mail])
