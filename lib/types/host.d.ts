@@ -264,6 +264,7 @@ export interface RuntimeFacade {
     preStep(caller: HostCaller, signal: AbortSignal, acceptedMessages?: readonly UserMessage[], stepKey?: string): Promise<readonly UserMessage[]>;
     /** Synchronous final publication fence, checked after the Host’s last asynchronous admission check. */
     snapshotAdmissible?(agent: Agent, stepKey: string, message: UserMessage): boolean;
+    snapshotForHandoff?(agent: Agent, stepKey: string, message: UserMessage): UserMessage;
     /** An authority proof for this step, independent of whether a new snapshot was needed. */
     coordinatorAdmissible?(agent: Agent, stepKey: string, signal: AbortSignal): boolean;
     postExecute?(caller: HostCaller, exec: ToolExecution, result: Readonly<ToolExecutionResult>, stepKey?: string): Promise<void>;

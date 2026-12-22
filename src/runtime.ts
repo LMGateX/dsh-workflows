@@ -2826,7 +2826,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     return write ? queue.run(execute) : modelReadOrder(signal, execute)
   }
 
-  const facade:RuntimeFacade & {snapshotForHandoff(agent:Agent,stepKey:string,message:UserMessage):UserMessage}={
+  const facade:RuntimeFacade={
     // Declaration hint only. Policy publication may already own the FIFO; the
     // actual call still needs the full current lineage and grant check above.
     async deliveryAssigned(sessionId, ownerSessionId, signal) {

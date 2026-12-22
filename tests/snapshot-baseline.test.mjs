@@ -98,11 +98,12 @@ test('handoff restores full current facts if the visible protocol disappears aft
   const original = f.root.session.append('user/message', first, { surfaceOp: 'append' })
   await f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision: 0, workflowId: 'flow',
     action: 'put-workflow', operationId: 'add-flow', value: workflow }, signal())
-  const [short] = snapshots(await propose(f, signal(), [], 2))
+  const prepared = (await propose(f, signal(), [], 2)).messages
+  const [short] = prepared
   assert.ok(body(short).startsWith('Current runtime notices:'))
   const summary = createUserMessage({ content: [{ type: 'text', text: 'compacted' }], source: { kind: 'user' } })
   f.root.session.append('user/message', summary, { surfaceOp: { op: 'replace', startSeq: original.seq, endSeq: original.seq }, sourceEventSeqs: [original.seq] })
-  const full = f.runtime.snapshotForHandoff?.(f.root, '1:2', short) ?? short
+  const [full] = [...prepared]
   assert.ok(body(full) === body(first).split('Current runtime notices:')[0] + body(short))
   assert.equal(f.runtime.snapshotAdmissible(f.root, '1:2', full), true)
   f.root.session.append('user/message', full, { surfaceOp: 'append' })

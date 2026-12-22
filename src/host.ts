@@ -1504,6 +1504,7 @@ export interface RuntimeFacade {
   preStep(caller: HostCaller, signal: AbortSignal, acceptedMessages?: readonly UserMessage[], stepKey?: string): Promise<readonly UserMessage[]>
   /** Synchronous final publication fence, checked after the Host’s last asynchronous admission check. */
   snapshotAdmissible?(agent: Agent, stepKey: string, message: UserMessage): boolean
+  snapshotForHandoff?(agent: Agent, stepKey: string, message: UserMessage): UserMessage
   /** An authority proof for this step, independent of whether a new snapshot was needed. */
   coordinatorAdmissible?(agent: Agent, stepKey: string, signal: AbortSignal): boolean
   postExecute?(caller: HostCaller, exec: ToolExecution, result: Readonly<ToolExecutionResult>, stepKey?: string): Promise<void>
@@ -3922,6 +3923,17 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           : { ...decision, messages: accepted, ...(startsSeries ? { startsRequestSeries: true as const } : {}) }
         const entries = [...accepted, ...additions]
         const owned = new Set(retained ? accepted.filter(isOwnedSnapshot) : additions)
+        // An outer listener can compact the baseline after assembling the short view.
+        // Revalidate at the last synchronous handoff, not just at the first access.
+        const handoff = (message: UserMessage) => {
+          if (!owned.has(message)) return message
+          const actual = active.snapshotForHandoff?.(agent, admittedStep, message) ?? message
+          if (actual !== message) {
+            owned.add(actual)
+            pendingSnapshotAppends.set(session, actual)
+          }
+          return actual
+        }
         const visible = (message: UserMessage) => {
           if (!owned.has(message)) return true
           const began = performance.now()
@@ -3937,7 +3949,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             [Symbol.iterator]: { value: function* () {
               for (let index = 0; index < prepared.length; index++) {
                 const message = prepared[index]!
-                if (visible(message)) yield message
+                if (visible(message)) yield handoff(message)
               }
             } },
             // Observers may slice the admitted message list without materializing its iterator.
@@ -3946,7 +3958,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           return prepared
         }
         return { ...decision, ...(startsSeries ? { startsRequestSeries: true as const } : {}), get messages() {
-          const prepared = entries.filter(visible)
+          const prepared = entries.filter(visible).map(handoff)
           // Observe an exact native append even when an outer, lawful listener
           // copies this array without using its iterator. This is not publication proof.
           for (const message of prepared) if (owned.has(message) && immutableSnapshots.has(message) && !countedSnapshots.has(message)) {
