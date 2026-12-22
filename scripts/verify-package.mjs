@@ -239,6 +239,10 @@ const BILINGUAL_FILES = Object.freeze([
 ].sort())
 
 // Host modules and declarations are shipped as pairs. Client modules stay in client.js.
+const COMPUTE_FILES = Object.freeze(['pool', 'worker', 'task', 'resources'].flatMap(name => [
+  `lib/compute/${name}.js`, `lib/types/compute/${name}.d.ts`,
+]))
+
 const DELIVERY_FILES = Object.freeze([
   'delivery-current',
   'delivery-metrics',
@@ -341,9 +345,7 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'lib/types/controls/runtime-state.d.ts',
   'lib/types/controls/native-executions.d.ts',
   ...DELIVERY_FILES,
-  ...['pool', 'worker', 'task', 'resources'].flatMap(name => [
-    `lib/compute/${name}.js`, `lib/types/compute/${name}.d.ts`,
-  ]),
+  ...COMPUTE_FILES,
   ...['bridge', 'skill', 'loader', 'loader-catalog', 'loader-state', 'loader-access'].flatMap(name => [
     `lib/${name}.js`, `lib/types/${name}.d.ts`,
   ]),
@@ -459,9 +461,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'lib/types/controls/runtime-state.d.ts',
   'lib/types/controls/native-executions.d.ts',
   ...DELIVERY_FILES,
-  ...['pool', 'worker', 'task', 'resources'].flatMap(name => [
-    `lib/compute/${name}.js`, `lib/types/compute/${name}.d.ts`,
-  ]),
+  ...COMPUTE_FILES,
   ...['bridge', 'skill', 'loader', 'loader-catalog', 'loader-state', 'loader-access'].flatMap(name => [
     `lib/${name}.js`, `lib/types/${name}.d.ts`,
   ]),
