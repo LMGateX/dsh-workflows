@@ -1,3 +1,10 @@
+# DSH Workflows 0.20.0
+
+- 持久 Skill 正常结束与历史回收分开；提供智能三档和仅随压缩两种方式。撤权仍立即阻断。
+- 复用旧正文和稳定仪表说明；保留显式确版重取，不为消除重复而回擦早先结果。
+- 弹性线程池仅计算插件的大批 Inbox 索引。按需求和资源扩缩，支持取消、故障回退及空闲退零。
+- Ended Skill uses stop immediately. Choose smart or compaction-only cleanup. Reuse verified history and offload large Inbox index batches without taking over DSH scheduling.
+
 # DSH Workflows 0.19.0
 
 - 普通步骤跳过无关的收件目录；同次交接和恢复共用核验，选中件按确版回读。增加匿名耗时、回退和读取计数。

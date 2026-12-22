@@ -3,7 +3,7 @@
 现行[创作与条件发布保护契约](authoring-protection.md)取代早期需手工添加创作包的说明。
 按[工作流编辑周期](editing-cycle.md)准备整个目标范围，交付条件由用户与 Agent 约定。
 
-## 持久 Skill 的上下文回收（已确认设计，尚未实施）
+## 持久 Skill 的上下文回收（0.20.0）
 
 [设置、回收条件与验收](context-pruning-spec.md) · [缓存回放与多核独立研究](context-pruning-research-2026-12-22.md)。使用已安装版本仍查下方指南。
 

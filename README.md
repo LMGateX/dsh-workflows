@@ -1,6 +1,6 @@
 # DSH Workflows
 
-[中文](README.zh-CN.md) · [Download v0.19.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.19.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.19.0/docs/workflow-guide.md)
+[中文](README.zh-CN.md) · [Download v0.20.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.20.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.20.0/docs/workflow-guide.md)
 
 Use different Skills in different DeepSeek Harness workspaces. Keep the bundled Matt Pocock set in one project, use a local team library in another, or read a workflow from `main` while coding on a feature branch. Collaboration controls are independent.
 
@@ -12,11 +12,15 @@ For model calls to Skills or collaboration tools, start a **Standard** session. 
 
 **Web keeps the native Skill loader by default.** Installing or upgrading does not switch it. To opt in, open **Skill loader**, select **Use the Workflows Skill loader after restart**, save the choice, then restart the same Web profile when authorized. Reload and check **Current loader** per preset, not just **Next startup**. Only stock Standard, PTC and Creator on this host qualify. Custom overrides are left alone.
 
-## Workspace inbox (0.19.0)
+## Keeping request history stable
+
+Ending a Skill use stops it immediately. Settings let you choose **Smart cleanup** (balanced by default) or **Only on compaction**, globally or per workspace. Historical text is not proof of an active use. Revocation takes precedence. A bounded elastic worker pool processes large plugin-owned Inbox index batches, never DSH session files or agent scheduling. Upgrading does not turn on the loader or Inbox.
+
+## Workspace inbox (0.20.0)
 
 **Long sessions.** Quiet steps no longer check every past child. A selected return is revalidated by its original version and sender when possible; actual handoffs and explicit reads still check coverage. Use `list` with `excludeVersions: [{itemId, version}]` to omit originals you already hold. Omit the filter to see all open items and current status, or use `versions` to reread. Never combine the filters.
 
-Repeated ordinary Skill calls keep the latest verified body, or the matching active persistent body. Programs still get the original result. Only complete, attributable displays are folded; excerpts and arbitrary edits are not proof. See [operation and limits](CONTROLS.md#reuse).
+Repeated ordinary Skill reads keep the earlier verified text in place and fold new duplicates. Activating a method after reading it may leave one historical copy alongside the active one. Program values and original logs stay intact. [Details](CONTROLS.md#reuse).
 
 **Current inbox** shows the saved workspace setting and its source. Changes apply without a restart. Use **Inspect main session** in the same card to check short notices or native delivery and the reason. With no session selected, only workspace status is shown. Unverified routes are labeled as such.
 
@@ -33,12 +37,12 @@ Persistent methods use the available window, not the automatic compaction thresh
 
 ## Install into the intended profile
 
-Back up settings as authorized. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.19.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
+Back up settings as authorized. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.20.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
 
 ```sh
-gh release download v0.19.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.19.0.tgz' -p 'SHA256SUMS'
+gh release download v0.20.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.20.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.19.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.20.0.tgz"
 ```
 
 Follow any restart notice from the plugin manager, then reload Web. In the plugin settings expand **Workflows & Skills**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
@@ -117,6 +121,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.19.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.19.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.19.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.19.0/CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.20.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.20.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.20.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.20.0/CHANGELOG.md).
 
 Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek, Matt Pocock or Jesse Vincent.
