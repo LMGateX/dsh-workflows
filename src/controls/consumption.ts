@@ -102,12 +102,14 @@ export interface ConsumptionResult {
   readonly text: string | null
   /** Program-only equality for recipient actions, never an authorization or delivery receipt. */
   readonly actionKey?: string
+  /** Exact optional prefix assembled by the formatter; never inferred from authored facts. */
+  readonly guidance?: string
   readonly snapshot?: ConsumptionSnapshot
   readonly freshness: 'current' | 'stale' | 'unavailable'
   readonly reason?: string
 }
 interface Commit { done: Promise<void>; failed: boolean }
-interface Cached { text: string; valid: boolean; failed: boolean; captured: boolean; decisionOnly: boolean; reason?: string; actionKey?: string }
+interface Cached { text: string; guidance?: string; valid: boolean; failed: boolean; captured: boolean; decisionOnly: boolean; reason?: string; actionKey?: string }
 class ConsumptionFailure extends Error {
   constructor(readonly reason: string) { super(reason) }
 }
@@ -763,10 +765,15 @@ function workerActionKey(snapshot: ConsumptionSnapshot, partition: WorkerPartiti
       row => relevant(row.workflowId, row.ticketIds) && (row.result !== null || row.policySelection !== undefined)),
   })
 }
-function workerText(snapshot: ConsumptionSnapshot, partition: WorkerPartition): string {
+function withGuidance(protocol: string, facts: string) {
+  const guidance = protocol + '\n'
+  return { guidance, text: guidance + facts }
+}
+
+function workerText(snapshot: ConsumptionSnapshot, partition: WorkerPartition) {
   const guidance = 'Assigned worker instrument state: current task scope only. Follow task sources, user agreements and Host permissions. References are authored navigation, not source status; summaries are not approval, task completion or cleanup proof. Hand user questions back to the main agent unless explicitly authorized. This snapshot is a point-in-time observation, not a substitute for native validation. '
   const readGuidance = 'Use workflows_record read only when your next action needs current authorized detail.'
-  if (partition === null) return guidance + readGuidance + '\n{"assignment":null,"records":null}'
+  if (partition === null) return withGuidance(guidance + readGuidance, '{"assignment":null,"records":null}')
   const { scope, ticketIds, inScope, relevant } = partition
   const records = snapshot.records
   const marked = records !== null && hasReferenceProgress(records)
@@ -813,7 +820,7 @@ function workerText(snapshot: ConsumptionSnapshot, partition: WorkerPartition): 
   const progressCoverage = coverage(snapshot, 'records')
   const progress = !marked ? undefined : progressCoverage !== 'current' ? { coverage: progressCoverage } :
     { coverage: snapshot.taskReferenceProgressCoverage ?? 'local-current', counts: referenceProgressCounts(referenceRows) }
-  return guidance + (marked ? referenceProgressGuidance + ' ' : '') + recovery + '\n' + JSON.stringify({ assignment,
+  return withGuidance(guidance + (marked ? referenceProgressGuidance + ' ' : '') + recovery, JSON.stringify({ assignment,
     records: records === null ? null : {
       tickets: workerPage(tickets, 600, simple, currentLocator('tickets'), ticketHandle),
       ...(progress === undefined ? {} : { taskReferenceProgress: progress }),
@@ -821,10 +828,10 @@ function workerText(snapshot: ConsumptionSnapshot, partition: WorkerPartition): 
       obligations: workerPage(obligations, marked ? 650 : 745, simple, currentLocator('decisions'), decisionHandle),
       contextConclusions: conclusions === null ? null : workerPage(conclusions, marked ? 500 : 585, simple, currentLocator('decisions'), decisionHandle),
     },
-  })
+  }))
 }
 
-const factsHeader = '\nCurrent runtime facts (null means unavailable/unknown, not zero):\n'
+const factsHeader = 'Current runtime facts (null means unavailable/unknown, not zero):\n'
 const unhealthyStatus = (status: string): boolean => ['stale', 'unknown', 'unavailable', 'error', 'failed'].includes(status)
 
 /** Auxiliary summary input must not turn a point-in-time candidate into durable permission.
@@ -884,7 +891,7 @@ function decisionOnlyProjection(snapshot: ConsumptionSnapshot) {
   const actionKey = canonical({ policy, summary, decisions,
     answers: records === null ? null : conclusionActions(answers, () => true) })
   const unhealthy = records === null || ownerDecisionPolicy?.status === 'unknown'
-  return { text: decisionOnlyProtocol(snapshot) + factsHeader + JSON.stringify(facts), actionKey, unhealthy }
+  return { ...withGuidance(decisionOnlyProtocol(snapshot), factsHeader + JSON.stringify(facts)), actionKey, unhealthy }
 }
 
 function render(snapshot: ConsumptionSnapshot, owner: boolean) {
@@ -892,13 +899,13 @@ function render(snapshot: ConsumptionSnapshot, owner: boolean) {
   const unhealthy = snapshot.health.some(row => unhealthyStatus(row.status))
   if (!owner) {
     const partition = workerPartition(snapshot)
-    return { text: workerText(snapshot, partition), actionKey: workerActionKey(snapshot, partition), unhealthy }
+    return { ...workerText(snapshot, partition), actionKey: workerActionKey(snapshot, partition), unhealthy }
   }
   const important = actionableExecutions(snapshot), tickets = ticketClaimRows(snapshot.records?.tickets ?? [])
   const closeout = closeoutRows(snapshot), tools = guidanceTools(snapshot)
   const projection = facts(snapshot, important, tickets, closeout, tools)
-  const text = protocol(snapshot, closeout !== undefined, tools) + '\nCurrent runtime notices:\n' + currentNotices(snapshot, tools) + factsHeader + JSON.stringify(projection)
-  return { text, actionKey: ownerActionKey(snapshot, projection.resources, important, tickets, closeout, tools), unhealthy }
+  const tail = 'Current runtime notices:\n' + currentNotices(snapshot, tools) + '\n' + factsHeader + JSON.stringify(projection)
+  return { ...withGuidance(protocol(snapshot, closeout !== undefined, tools), tail), actionKey: ownerActionKey(snapshot, projection.resources, important, tickets, closeout, tools), unhealthy }
 }
 
 function diagnostic(reason: string, captured: boolean, decisionOnly: boolean): string {
@@ -953,9 +960,9 @@ export class InstrumentConsumption {
   }
   /** Last prepared projection for this identity, including degraded text whose retry is still
    * pending. Fresh is true only for a verified snapshot; degraded text never replays as current. */
-  prepared(identity: ConsumptionIdentity): { readonly text: string; readonly fresh: boolean; readonly failed: boolean; readonly reason?: string; readonly actionKey?: string } | null {
+  prepared(identity: ConsumptionIdentity): { readonly text: string; readonly guidance?: string; readonly fresh: boolean; readonly failed: boolean; readonly reason?: string; readonly actionKey?: string } | null {
     const cached = this.#cache.get(cacheKey(checkedIdentity(identity)))
-    return cached === undefined ? null : { text: cached.text, fresh: cached.valid, failed: cached.failed, ...(cached.reason === undefined ? {} : { reason: cached.reason }),
+    return cached === undefined ? null : { text: cached.text, ...(cached.guidance && { guidance: cached.guidance }), fresh: cached.valid, failed: cached.failed, ...(cached.reason === undefined ? {} : { reason: cached.reason }),
       ...(cached.actionKey === undefined ? {} : { actionKey: cached.actionKey }) }
   }
   /** A stale notice for this exact identity, or null when no snapshot was captured. */
@@ -1037,15 +1044,15 @@ export class InstrumentConsumption {
         this.#cache.delete(key)
         return { text: null, freshness: 'unavailable' }
       }
-      const { text, actionKey, unhealthy } = render(snapshot, owner)
+      const { text, guidance, actionKey, unhealthy } = render(snapshot, owner)
       // Notices such as pending release can change without changing the facts JSON. Compare
       // the complete representation so adding or clearing an obligation is never consumed.
       const changed = !previous?.valid || previous.text !== text
       // A late older read cannot regress a newer projection/cache. Unknown details are
       // still returned, but a degraded snapshot cannot be replayed as fresh context.
-      this.#store(key, { text, actionKey, decisionOnly, captured: true, valid: !unhealthy, failed: false })
+      this.#store(key, { text, guidance, actionKey, decisionOnly, captured: true, valid: !unhealthy, failed: false })
       outcome = unhealthy ? 'degraded' : 'current'
-      return { text: changed ? text : null, actionKey, snapshot, freshness: unhealthy ? 'stale' : 'current', ...(unhealthy ? { reason: 'snapshot-health-degraded' } : {}) }
+      return { text: changed ? text : null, guidance, actionKey, snapshot, freshness: unhealthy ? 'stale' : 'current', ...(unhealthy ? { reason: 'snapshot-health-degraded' } : {}) }
     } catch (error) {
       if (signal?.aborted) outcome = 'cancelled'
       signal?.throwIfAborted() // exact caller reason; never convert cancellation into a diagnostic

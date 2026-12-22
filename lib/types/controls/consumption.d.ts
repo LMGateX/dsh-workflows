@@ -135,6 +135,8 @@ export interface ConsumptionResult {
     readonly text: string | null;
     /** Program-only equality for recipient actions, never an authorization or delivery receipt. */
     readonly actionKey?: string;
+    /** Exact optional prefix assembled by the formatter; never inferred from authored facts. */
+    readonly guidance?: string;
     readonly snapshot?: ConsumptionSnapshot;
     readonly freshness: 'current' | 'stale' | 'unavailable';
     readonly reason?: string;
@@ -150,6 +152,7 @@ export declare class InstrumentConsumption {
      * pending. Fresh is true only for a verified snapshot; degraded text never replays as current. */
     prepared(identity: ConsumptionIdentity): {
         readonly text: string;
+        readonly guidance?: string;
         readonly fresh: boolean;
         readonly failed: boolean;
         readonly reason?: string;

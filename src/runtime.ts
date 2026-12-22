@@ -2487,7 +2487,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     await update(old=>old.notifications.some(n=>n.notificationId===notificationId)?old:{...old,notifications:[...old.notifications,{notificationId,instrumentInstanceId:view.instance.instrumentInstanceId,ownerSessionId:view.instance.ownerSessionId,businessRevision:view.documentRevision,authorPrincipalId:'program:native-outcome',state:'pending',messageId:null}]},eligible)
     if(observationStillAdmitted())scheduleNotification(event.ownerSessionId)
   })
-  interface SnapshotCandidate { readonly scopeKey:string; readonly message:UserMessage; readonly text:string; readonly actionKey:string|undefined }
+  interface SnapshotCandidate { readonly scopeKey:string; readonly message:UserMessage; readonly text:string; readonly actionKey:string|undefined;
+    readonly guidance:string|undefined; readonly anchor?:UserMessage }
   // Keep one proved baseline and at most one pending candidate per exact identity/scope.
   // Outer admission can reject, cancel or rewrite the candidate after prepare returns.
   // Restored events do not attest this bundle's prior publication and authority cut. With
@@ -2500,7 +2501,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   interface CandidateProof { readonly cut:CurrentProof; readonly instance:InstrumentInstance; readonly permission:InstrumentScope; readonly ownerPolicy:OwnerDecisionPolicyPublic }
   interface SnapshotStep { readonly key:string; readonly session:Agent['session']; published:boolean;
     pointer?:{readonly instanceId:string; readonly epoch:number; readonly signal:AbortSignal; readonly coordinator:boolean};
-    approved?:{ readonly message:UserMessage; readonly instanceId?:string; readonly epoch:number; readonly freshness?:CandidateProof } }
+    approved?:{ readonly message:UserMessage; readonly fallback?:{ readonly full:UserMessage; readonly recheck:()=>UserMessage }; readonly instanceId?:string; readonly epoch:number; readonly freshness?:CandidateProof } }
   const snapshotSteps=new WeakMap<Agent,SnapshotStep>()
   const sameSnapshot=(a:UserMessage,b:UserMessage):boolean=>a===b||a.id===b.id&&canonical({source:a.source,content:a.content})===canonical({source:b.source,content:b.content})
   const discardSessionPresentation=(sessionId:string):void=>{
@@ -2538,36 +2539,61 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         ||!isCollaborating(cut.policy)||!isCollaborating(view.policy))return null
       rememberView(sessionId,view);return view
     }
-    const onSurface=(candidate:SnapshotCandidate):boolean=>{
-      try{return ports.snapshotVisible?.(caller,agent,candidate.message)===true}catch{return false}
+    const onSurface=(message:UserMessage):boolean=>{
+      try{return ports.snapshotVisible?.(caller,agent,message)===true}catch{return false}
     }
     const sameSessionPresentation=(prior:SnapshotPresentation|undefined)=>prior?.agent===agent&&prior.session===session?prior:undefined
     let decisionOnly=false
-    const install=(text:string,baselineKey:string,instanceId?:string,freshness?:CandidateProof,actionKey?:string):readonly UserMessage[]=>{
+    const install=(text:string,baselineKey:string,instanceId?:string,freshness?:CandidateProof,actionKey?:string,guidance?:string):readonly UserMessage[]=>{
       signal.throwIfAborted()
       if(!stillCurrent())return []
-      const approve=(message:UserMessage)=>{step.approved={message,...(instanceId===undefined?{}:{instanceId}),epoch:snapshotAuthority.epoch(instanceId),...(freshness===undefined?{}:{freshness})};step.published=true}
+      const approve=(candidate:SnapshotCandidate,full?:UserMessage)=>{
+        const {message,anchor}=candidate
+        // Recheck after any outer middleware awaits. Once selected, the full variant
+        // stays selected for this step and still needs an actual append to be promoted.
+        let restored=false
+        const fallback=anchor&&full?{full,recheck:()=>{
+          if(!restored&&onSurface(anchor))return message
+          if(!restored){
+            restored=true
+            presentation.pending={scopeKey:baselineKey,message:full,text,actionKey,guidance}
+          }
+          return full
+        }}:undefined
+        step.approved={message,...(fallback&&{fallback}),...(instanceId===undefined?{}:{instanceId}),
+          epoch:snapshotAuthority.epoch(instanceId),...(freshness===undefined?{}:{freshness})}
+        step.published=true
+      }
       const prior=baselines.get(identityKey)
       const presentation:SnapshotPresentation=sameSessionPresentation(prior)??{agent,session}
       if(prior!==undefined&&prior!==presentation)baselines.delete(identityKey)
       const pending=presentation.pending
-      const promoted=pending!==undefined&&onSurface(pending)
+      const promoted=pending!==undefined&&onSurface(pending.message)
       if(promoted){presentation.visible=pending;delete presentation.pending}
       // An exact candidate already in this assembly may be retained, but it is not
       // yet proof of delivery. Never resurrect an earlier visible body after a different
       // accepted current body has superseded it.
-      const matches=(candidate:SnapshotCandidate|undefined):candidate is SnapshotCandidate=>candidate?.scopeKey===baselineKey
+      const matches=(candidate:SnapshotCandidate|undefined):candidate is SnapshotCandidate=>candidate?.scopeKey===baselineKey&&candidate.guidance===guidance
         &&candidate.actionKey===actionKey&&(actionKey!==undefined||candidate.text===text)
-      const exact=(candidate:SnapshotCandidate|undefined)=>matches(candidate)&&candidate.text===text?candidate:undefined
+      const exact=(candidate:SnapshotCandidate|undefined)=>matches(candidate)&&candidate.text===text
+        &&(!candidate.anchor||onSurface(candidate.anchor))?candidate:undefined
       const supplied=exact(pending)??exact(presentation.visible)
-      if(supplied&&acceptedMessages.some(message=>sameSnapshot(message,supplied.message))){approve(supplied.message);return []}
+      if(supplied&&acceptedMessages.some(message=>sameSnapshot(message,supplied.message))){
+        approve(supplied,supplied.anchor?ports.makeSnapshotMessage(text,decisionOnly):undefined);return []
+      }
       const visible=presentation.visible
-      if(matches(visible)&&(promoted||onSurface(visible)))return []
+      // A facts-only append must never become the proof of its own missing guidance.
+      // Check both messages on the actual surface, including when actionKey is unchanged.
+      const visiblePair=visible?.scopeKey===baselineKey&&visible.guidance===guidance
+        &&(promoted||onSurface(visible.message))&&(!visible.anchor||onSurface(visible.anchor))
+      if(visiblePair&&matches(visible))return []
       if(step.published)return []
-      const message=ports.makeSnapshotMessage(text,decisionOnly)
-      presentation.pending={scopeKey:baselineKey,message,text,actionKey}
+      const full=ports.makeSnapshotMessage(text,decisionOnly)
+      const anchor=visiblePair&&guidance?visible.anchor??visible.message:undefined
+      const message=anchor?ports.makeSnapshotMessage(text.slice(guidance!.length),decisionOnly):full
+      presentation.pending={scopeKey:baselineKey,message,text,actionKey,guidance,...(anchor&&{anchor})}
       baselines.set(identityKey,presentation)
-      approve(message)
+      approve(presentation.pending,full)
       try{ports.reportConsumptionActivity?.('candidates')}catch{/* A prepared message is not proof of append. */}
       return [message]
     }
@@ -2614,9 +2640,13 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const ownerDecisionPolicy=await readOwnerPolicy(view,signal)
     const key=consumptionIdentity(caller,view,permission,ownerDecisionPolicy)
     const instanceId=view.instance.instrumentInstanceId
-    const baselineKey=JSON.stringify([key.principalId,key.sessionId,key.instrumentInstanceId,key.ownerSessionId,view.instance.controlWorkspaceId,key.scopeFingerprint,decisionOnly,view.policy.tools])
-    // Source-proof cache policy is independent of whether the previous read was publishable.
     const team=decisionOnly?undefined:readTeamAt(view,sessionId,'compact')
+    // Bind guidance to effective permissions, not a global revision, viewer settings or live usage.
+    const limits=!owner||decisionOnly||!view.policy.features.windows.requested?null:
+      team?.summary.role==='lead'?view.policy.windows.ticketWindowSize:view.policy.windows
+    const baselineKey=JSON.stringify([key.principalId,key.sessionId,key.instrumentInstanceId,key.ownerSessionId,view.instance.controlWorkspaceId,key.scopeFingerprint,decisionOnly,view.policy.tools,
+      owner?key.sourceToken:null,view.policy.features,view.policy.pendingDecisions,limits])
+    // Source-proof cache policy is independent of whether the previous read was publishable.
     const projectionKey=currentProjectionKey(view,permission,ownerDecisionPolicy,teamVersion(team))
     const prepareEpoch=modelEpoch.epoch(instanceId)
     const initialLive=captureModelLiveCut(view.instance.ownerSessionId,decisionOnly)
@@ -2636,6 +2666,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const text=result===null?held!.text:result.text??consumption.cachedText(key)
     const reason=result===null?held!.reason:result.reason
     const actionKey=result===null?held!.actionKey:result.actionKey
+    const guidance=result===null?held!.guidance:result.guidance
     const publish=async():Promise<readonly UserMessage[]>=>{
       if(!stillCurrent()||authorityWriting(instanceId))return []
       const epoch=snapshotAuthority.epoch(instanceId)
@@ -2673,7 +2704,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       // A pure read timeout establishes no new facts. Keep its retry/health state,
       // never supersede a visible baseline or publish a cold timeout diagnostic.
       if(text===null||reason==='consumption-timeout')return []
-      try{return install(text,baselineKey,instanceId,cut===undefined?undefined:{cut,instance:view.instance,permission,ownerPolicy:ownerDecisionPolicy},actionKey)}catch(error){signal.throwIfAborted()
+      try{return install(text,baselineKey,instanceId,cut===undefined?undefined:{cut,instance:view.instance,permission,ownerPolicy:ownerDecisionPolicy},actionKey,guidance)}catch(error){signal.throwIfAborted()
         return install('Instrument snapshot exceeds its representation boundary. Current detail is unknown here, not zero or release proof. Accepted business input is retained; use instrument tools for detail.',baselineKey,instanceId)
       }
     }
@@ -2795,7 +2826,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     return write ? queue.run(execute) : modelReadOrder(signal, execute)
   }
 
-  const facade:RuntimeFacade={
+  const facade:RuntimeFacade & {snapshotForHandoff(agent:Agent,stepKey:string,message:UserMessage):UserMessage}={
     // Declaration hint only. Policy publication may already own the FIFO; the
     // actual call still needs the full current lineage and grant check above.
     async deliveryAssigned(sessionId, ownerSessionId, signal) {
@@ -3119,10 +3150,17 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       return !closing&&!signal.aborted&&step?.session===agent.session&&step.key===stepKey&&proof?.coordinator===true
         &&proof.signal===signal&&!authorityWriting(proof.instanceId)&&proof.epoch===snapshotAuthority.epoch(proof.instanceId)
     },
+    snapshotForHandoff(agent,stepKey,message){
+      const step=snapshotSteps.get(agent),approved=step?.approved
+      if(step?.session!==agent.session||step.key!==stepKey||!approved?.fallback||!sameSnapshot(message,approved.message)
+        ||!facade.snapshotAdmissible?.(agent,stepKey,message))return message
+      return approved.fallback.recheck()
+    },
     snapshotAdmissible(agent,stepKey,message){
       const step=snapshotSteps.get(agent),approved=step?.approved
       if(closing||step?.session!==agent.session||step.key!==stepKey||ports.liveAgent(agent.id)!==agent
-        ||approved===undefined||authorityWriting(approved.instanceId)||approved.epoch!==snapshotAuthority.epoch(approved.instanceId)||!sameSnapshot(message,approved.message))return false
+        ||approved===undefined||authorityWriting(approved.instanceId)||approved.epoch!==snapshotAuthority.epoch(approved.instanceId)
+        ||(!sameSnapshot(message,approved.message)&&message!==approved.fallback?.full))return false
       // Outer native middleware can await after prepare. Re-prove only a body candidate
       // at the actual native iterator; short fact-free diagnostics need the authority fence only.
       const proof=approved.freshness
