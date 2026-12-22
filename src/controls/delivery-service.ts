@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { ComputePool } from '../compute/pool.js'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
 import { confirmHandoff, probeHandoff } from './delivery-probe.js'
@@ -91,7 +92,7 @@ function publicFailure(error: unknown): never {
  * visibility is a hint only: each operation enters the runtime permission queue,
  * binds the owner creation and instance, and checks the current grant afresh. */
 export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open: () => Promise<Table>,
-  config: () => Promise<InboxConfiguration>, refresh: (owner?: string) => Promise<void>) {
+  config: () => Promise<InboxConfiguration>, refresh: (owner?: string) => Promise<void>, compute?: ComputePool) {
   const meter = deliveryWindow(ctx)
   let table: Table | undefined, settingsStore: InboxConfiguration | undefined
   async function ready() {
@@ -140,6 +141,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     const source = (path: Parameters<typeof meter.open>[0], currentOnly = false) => meter.open(path, stats => {
       const range = coverage(doc)
       const receiver = { sessionId: ownerSessionId, createdAt: cut.ownerCreatedAt, workspaceId, signal, valid, stats,
+        ...(compute && { compute }),
         authorityKey: JSON.stringify([actor, instrumentInstanceId, doc.grant.grantRevision, workspace.epoch]),
         ...(currentOnly && { current: { ...range, stamp, state: doc.inbox,
           intervals: range.intervals.flatMap(i => i.end === null ? [] : [{ from: i.from, end: i.end }]),

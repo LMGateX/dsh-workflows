@@ -1,5 +1,7 @@
 import { createWorkflowHost, parsePublication, parseWorkflowDocument, type WorkflowHandler, type WorkflowHost, type WorkflowScope } from './workflows/host.js'
 import type { DeliveryRuntimeCut } from './controls/delivery-runtime.js'
+import { ComputePool } from './compute/pool.js'
+import { recoveryObservation } from './workflows/recovery.js'
 import { createDeliveryService, type DeliveryService, type DeliveryAction } from './controls/delivery-service.js'
 import { parseDeliveryDocument } from './controls/delivery-store.js'
 import { inboxSettings, parseInboxConfig, type InboxConfiguration } from './controls/inbox-settings.js'
@@ -1917,6 +1919,20 @@ export function createHostAuthority(ctx: Context, storage: ControlsStorage, gran
 export class MattPocockControlsService extends TypertRemoteService {
   private readonly sessionRepresentation = createHostJsonRepresentation()
   private readonly observationTokens = new WeakMap<object, string>()
+  private readonly recoveryViews = new WeakMap<object, { reason: string; value: HostJson }>()
+  // Keep the observation token stable until the authorized view or reason changes.
+  private sessionView(snapshot: unknown, sid: string): HostJson {
+    const wire = this.sessionRepresentation(snapshot)
+    if (!wire || typeof wire !== 'object' || Array.isArray(wire) || wire.sessionId !== sid) return wire
+    const session = this.ports.liveAgent(sid)?.session
+    const reason = session?.id === sid ? recoveryObservation(session)?.reason : undefined
+    if (reason === undefined) return wire
+    const prior = this.recoveryViews.get(wire)
+    if (prior?.reason === reason) return prior.value
+    const value = Object.freeze({ ...wire, recoveryReason: reason })
+    this.recoveryViews.set(wire, { reason, value })
+    return value
+  }
   constructor(ctx: Context, private readonly runtime: RuntimeFacade, private readonly ports: HostPorts,
     private readonly grants: VersionedStorage<PolicyGrants>, private readonly supervision: VersionedStorage<SupervisionConfigSnapshot>,
     private readonly lifecycle: { readonly inboxConfig: () => Promise<InboxConfiguration>; readonly delivery: DeliveryService; readonly loaderImpact: (caller: HostCaller, signal: AbortSignal) => Promise<LoaderImpact>; readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>; readonly signal: AbortSignal; track<T>(work: () => Promise<T>): Promise<T>; readonly onPolicyChanged?: () => void; readonly onSupervisionChanged?: (snapshot: SupervisionConfigSnapshot) => void }) { super(ctx, REMOTE_NAMESPACE) }
@@ -2028,7 +2044,7 @@ export class MattPocockControlsService extends TypertRemoteService {
     const sid = id(sessionId, 'sessionId'); await this.ports.authorizeCaller(caller, sid, signal); signal.throwIfAborted()
     const snapshot = await this.runtime.readSession(caller, sid, signal)
     signal.throwIfAborted()
-    return this.sessionRepresentation(snapshot)
+    return this.sessionView(snapshot, sid)
   }, suppliedSignal) }
   readObservedSession(request: unknown, suppliedSignal?: AbortSignal): Promise<ObservedSessionResult> {
     return this.run(async (caller, signal) => {
@@ -2038,7 +2054,7 @@ export class MattPocockControlsService extends TypertRemoteService {
       if (read === undefined) {
         const snapshot = await this.runtime.readSession(caller, sessionId, signal)
         signal.throwIfAborted()
-        return { status: 'current', sessionId, token: null, snapshot: this.sessionRepresentation(snapshot) }
+        return { status: 'current', sessionId, token: null, snapshot: this.sessionView(snapshot, sessionId) }
       }
       const snapshot = await read.call(this.runtime, caller, sessionId, signal)
       signal.throwIfAborted()
@@ -2046,7 +2062,7 @@ export class MattPocockControlsService extends TypertRemoteService {
         || snapshot.caller.sessionId !== caller.sessionId) throw new ControlsError('association-conflict', 'full observation belongs to a different reader')
       // This representation repeats by identity only for the same strictly validated,
       // deeply immutable Runtime object. A token is never dereferenced to get a body.
-      const wire = this.sessionRepresentation(snapshot)
+      const wire = this.sessionView(snapshot, sessionId)
       if (wire === null || typeof wire !== 'object') return { status: 'current', sessionId, token: null, snapshot: wire }
       let token = this.observationTokens.get(wire)
       if (token !== undefined && token === known) return { status: 'unchanged', sessionId, token }
@@ -3039,13 +3055,15 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     }
     runtime = await options.createRuntime(ports)
     const active = runtime
+    const compute = new ComputePool()
+    disposers.push(() => compute.dispose())
     delivery = createDeliveryService(ctx, active, deliveryTable, inboxConfig, async owner => {
       // A committed revocation invalidates the old registry before the next await.
       const agents = ctx.agents.list().filter(agent => owner === undefined || agent.id === owner || toolOwner.get(agent) === owner)
       for (const agent of agents) applyToolVisibility(agent, noTools)
       await Promise.all(agents.map(agent => refreshToolVisibility(agent, lifetime.signal)))
       options.onPolicyChanged?.()
-    })
+    }, compute)
     active.setDelegateRegistered?.(options.delegate === true && active.delegate !== undefined)
     const supervisionLedger = new SupervisionLedger()
     let ledgerActive = false
@@ -4106,6 +4124,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           const cut = await readPreStepPolicy(agent, signal)
           if (!cut?.policy.skillsEnabled || !cut.proofCurrent()) return
           return { workspace: cut.policy.controlWorkspaceId, current: cut.proofCurrent, persistent: cut.policy.persistentUse.allowed,
+            recovery: cut.policy.recovery,
             events: () => options.eventReminders === true && cut.ownerSessionId === agent.id
               && agent.session.header.origin !== 'subagent' && fullCollaboration(cut.policy) && cut.policy.tools.record === true
               && pointerAdmission.get(agent) === signal && mayUseInstruments(agent, agent.id)
