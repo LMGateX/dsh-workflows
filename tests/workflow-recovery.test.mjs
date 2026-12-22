@@ -191,3 +191,41 @@ test('append-only samples cannot put a small upper bound on the first rewrite of
   assert.equal(decision.prune, false)
   assert.ok(decision.risk >= 68000 * 19)
 })
+test('late pricing revisits only appended positions for an uneconomic early candidate', () => {
+  const { session, nodes, pressure, plan, send } = journey({ growth: 2 })
+  session.surface = { contentGeneration: 1 }
+  for (let i = 0; i < 2048; i++) nodes.push({ seq: session.seq++, tokens: 3 })
+  send()
+  let reads = 0
+  function price(remaining = 10) {
+    const sample = pressure()
+    sample.measurement.surfaceTokens = sample.measurement.totalTokens
+    sample.measurement.nodes = new Proxy(sample.measurement.nodes, {
+      get(target, key) {
+        if (typeof key === 'string' && /^[0-9]+$/.test(key)) reads++
+        return target[key]
+      },
+    })
+    return plan({ pressure: sample, candidates: [{ seq: 1, tokens: 800 }], remaining })
+  }
+  const first = price()
+  assert.equal(first.prune, false)
+  assert.ok(first.risk > 0)
+  reads = 0
+  for (let i = 1; i <= 5; i++) {
+    send(price())
+    const next = price()
+    assert.equal(next.risk, first.risk + 2 * 19 * i)
+    assert.equal(next.prune, false)
+  }
+  assert.ok(reads < 100, `reread ${reads} positions for five new nodes`)
+  // An older node may be repriced without a new chat message.
+  nodes[2].tokens += 7
+  assert.equal(price().risk, first.risk + 17 * 19)
+  session.surface.contentGeneration++
+  nodes[2].tokens += 93
+  assert.equal(price().risk, first.risk + 110 * 19)
+  reads = 0
+  assert.equal(price(0).reason, 'cost')
+  assert.equal(reads, 0)
+})

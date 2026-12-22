@@ -70,7 +70,7 @@ node --test tests/body-reuse-web.test.mjs
 node scripts/inbox-perf.mjs
 # Compare source and unpacked worker entries. The opt-in bench needs real CPU and RAM headroom.
 node --test tests/{compute-pool,delivery-source-index,workflow-recovery,skill-loader-recovery}.test.mjs
-WORKFLOWS_COMPUTE_BENCH=1 node --test tests/compute-pool.test.mjs
+WORKFLOWS_COMPUTE_BENCH=1 node --test --test-concurrency=1 tests/{compute-pool,delivery-source-index}.test.mjs
 DSH_INBOX_PERF_LARGE_WEB=1 DSH_INBOX_PERF_WIDE_WEB=1 node --test tests/inbox-perf-web.test.mjs
 ```
 

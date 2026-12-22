@@ -29,6 +29,7 @@ export const recoveryObservation = (session: object) => observations.get(session
 const stressRatio = 20
 const limits = { cache: [12, 3], balanced: [8, 2], space: [4, 1.5] } as const
 interface Cycle {
+  suffix?: { generation: number; key: string; length: number; total: number; suffix: number }
   route: string
   stable: number
   previous: number
@@ -45,9 +46,9 @@ function routeOf(session: Session) {
   const c = session.requestContext?.()
   return c?.provider && c.model && c.contextWindow ? JSON.stringify([c.provider, c.model, c.contextWindow]) : undefined
 }
-// Only visit the measured suffix up to the earliest affected message. seq is a
-// log position, not a surface index: replacements need not be in seq order.
-function quote(input: Input, cycle: Cycle) {
+// Reuse a price only for the same candidate set and immutable surface
+// generation, when the measured total agrees with the appended delta.
+function quote(input: Input, cycle: Cycle, generation: number | undefined) {
   const { candidates, forced = [], ratio = stressRatio, refetchTokens = 0 } = input
   if (!Number.isFinite(ratio) || ratio < 1 || !count(refetchTokens)) return
   const changes = new Map<number, { change: Change; mandatory: boolean }>()
@@ -61,22 +62,42 @@ function quote(input: Input, cycle: Cycle) {
       if (list === candidates) { removed += tokens; added += replacementTokens }
     }
   }
-  let retained = 0, affected = 0, mandatory = 0
-  const nodes = input.pressure.measurement!.nodes
-  for (let i = nodes.length - 1; changes.size && i >= 0; i--) {
-    const { seq, tokens } = nodes[i]!
-    if (seq >= cycle.through) continue // not in the previous request
-    if (!count(tokens)) return
-    const row = changes.get(seq)
-    if (!row) { retained += tokens; continue }
-    if (row.change.tokens > tokens) return
-    retained += tokens - row.change.tokens
-    if (row.mandatory) mandatory = retained
-    else affected = retained
-    changes.delete(seq)
+  if (removed <= added) return
+  const { nodes, surfaceTokens } = input.pressure.measurement!
+  const key = JSON.stringify([...changes.values()].map(({ change, mandatory }) => [change.seq, change.tokens, mandatory]))
+  const prior = cycle.suffix
+  delete cycle.suffix
+  let suffix: number | undefined
+  // Exclude new input that was not yet in the last witnessed request.
+  let length = nodes.length, total = surfaceTokens
+  while (length && nodes[length - 1]!.seq >= cycle.through) {
+    const node = nodes[--length]!
+    if (total !== undefined) total -= node.tokens
   }
-  if (changes.size || removed <= added || !count(retained)) return
-  const suffix = Math.max(0, affected - mandatory)
+  if (prior && prior.generation === generation && prior.key === key && prior.length <= length && count(total)) {
+    let delta = 0
+    for (let i = prior.length; i < length; i++) delta += nodes[i]!.tokens
+    // Mandatory and optional edits share the same newly appended suffix.
+    if (count(delta) && prior.total + delta === total) suffix = prior.suffix + (forced.length ? 0 : delta)
+  }
+  if (suffix === undefined) {
+    let retained = 0, affected = 0, mandatory = 0
+    // Replacements are positional, not ordered by log sequence.
+    for (let i = length - 1; changes.size && i >= 0; i--) {
+      const { seq, tokens } = nodes[i]!
+      if (seq >= cycle.through || !count(tokens)) return
+      const row = changes.get(seq)
+      if (!row) { retained += tokens; continue }
+      if (row.change.tokens > tokens) return
+      retained += tokens - row.change.tokens
+      if (row.mandatory) mandatory = retained
+      else affected = retained
+      changes.delete(seq)
+    }
+    if (changes.size || !count(retained)) return
+    suffix = Math.max(0, affected - mandatory)
+  }
+  if (count(generation) && count(total)) cycle.suffix = { generation, key, length, total, suffix }
   // Never assume a provider stops falling back at the edit boundary.
   // Scale the worst recent rollback to the current context, even after a forced edit.
   // Append hits alone say nothing about a first rewrite. Without comparable
@@ -222,6 +243,7 @@ export function mountRecovery(ctx: Context, disposers: (() => unknown)[]) {
     decision.debt = cycle?.debt ?? 0
     if (!candidates.length) decision.reason = 'none'
     else if (input.recovery?.mode === 'compression') decision.reason = 'compression'
+    else if (input.remaining === 0) decision.reason = 'cost'
     else if (decision.debt) decision.reason = 'debt'
     else if (cycle && cycle.stable < cooldown) decision.reason = 'cooldown'
     else if (cycle && cycle.growth.length >= 3 && !input.refetched) {
@@ -234,7 +256,7 @@ export function mountRecovery(ctx: Context, disposers: (() => unknown)[]) {
       const room = p.compressionTokens - m.totalTokens - p.pendingTokens - error
       const horizon = Math.min(input.remaining ?? cycle.stable, 32)
       decision.steps = Math.max(0, Math.min(Math.floor(room / rate), horizon))
-      const price = quote(input, cycle)
+      const price = quote(input, cycle, session.surface?.contentGeneration)
       if (!price) return Object.freeze(decision)
       decision.saved = price.saved
       decision.risk = price.risk

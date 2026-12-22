@@ -34,7 +34,7 @@ export interface UsePressure {
   estimate?: (text: string) => number
   checkpoint?: number
   logRevision?: number
-  measurement?: { logRevision: number; totalTokens: number; nodes: readonly { seq: number; tokens: number }[] }
+  measurement?: { logRevision: number; totalTokens: number; surfaceTokens?: number; nodes: readonly { seq: number; tokens: number }[] }
   priced?: readonly { seq: number; tokens: number }[]
   replaced?: ReadonlySet<number>
   prior?: ReadonlyMap<string, PriorBlock>

@@ -48,6 +48,7 @@ export interface UsePressure {
     measurement?: {
         logRevision: number;
         totalTokens: number;
+        surfaceTokens?: number;
         nodes: readonly {
             seq: number;
             tokens: number;
