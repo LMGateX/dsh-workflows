@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { ComputePool, roomy } from './fixtures/compiled-compute.mjs'
 import { signal } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
@@ -308,9 +309,8 @@ test('an abort discards the returned lease before even reading the roster or ent
 })
 
 test('a large receiver rebuild uses compact worker replay but a small cache tail stays local', async t => {
-  const { ComputePool } = await import('../lib/compute/pool.js')
   const { project, resolve } = await import('../src/controls/delivery-inbox-source.ts')
-  const compute = new ComputePool()
+  const compute = new ComputePool({ probe: roomy })
   t.after(() => compute.dispose())
   const { owner, ctx } = fixture()
   const content = [{ type: 'text', text: 'only at source'.repeat(20000) }]
@@ -336,9 +336,8 @@ test('a large receiver rebuild uses compact worker replay but a small cache tail
 })
 
 test('a prepared log replaced while the worker runs cannot publish an obsolete projection', async t => {
-  const { ComputePool } = await import('../lib/compute/pool.js')
   const { project } = await import('../src/controls/delivery-inbox-source.ts')
-  const compute = new ComputePool()
+  const compute = new ComputePool({ probe: roomy })
   t.after(() => compute.dispose())
   const { ctx, services, snapshot } = prepared()
   const observe = services.sessionQuery.observeSession

@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { ComputePool } from '../lib/compute/pool.js'
-import { capacity } from '../lib/compute/resources.js'
+import { capacity, ComputePool, indexBatch, roomy } from './fixtures/compiled-compute.mjs'
 
 test('headroom respects quota, competing CPU load and memory pressure', () => {
   const system = { parallelism: 16, quota: 6.5, idle: 1, bytes: 4 * 1024 ** 3 }
@@ -13,7 +12,6 @@ test('headroom respects quota, competing CPU load and memory pressure', () => {
   assert.equal(capacity({ ...system, quota: 0.5 }), 1)
 })
 
-const roomy = () => ({ parallelism: 4, quota: 4, idle: 1, bytes: 2 ** 30 })
 const batch = (from = 0) => ({ kind: 'inbox-index', codes: Uint8Array.of(0, 1, 1, 3, 2), from,
   startSeq: 0, closed: false, intervals: [] })
 
@@ -140,7 +138,6 @@ test('workers receive neither the parent environment, lane identity nor caller e
 // WORKFLOWS_COMPUTE_BENCH=1 node --test tests/compute-pool.test.mjs
 // Explicit capacity check: requires real multicore headroom, not a portable latency gate.
 if (process.env.WORKFLOWS_COMPUTE_BENCH === '1') test('eight readers use more than one CPU with the production probe', async t => {
-  const { indexBatch } = await import('../lib/controls/delivery-index-batch.js')
   const pool = new ComputePool()
   t.after(() => pool.dispose())
   const events = new Uint8Array(65536)

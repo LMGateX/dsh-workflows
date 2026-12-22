@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { ComputePool, roomy } from './fixtures/compiled-compute.mjs'
 import { setImmediate } from 'node:timers/promises'
 import './fixtures/runtime-host.mjs'
 const { project, InboxCache } = await import('../src/controls/delivery-inbox-source.ts')
@@ -37,8 +38,7 @@ test('cold indexing only visits mailbox payloads, keeping gaps across unrelated 
 })
 
 test('parallel cold scans preserve queue, interruption and version evidence across batch cuts', async t => {
-  const { ComputePool } = await import('../lib/compute/pool.js')
-  const pool = new ComputePool()
+  const pool = new ComputePool({ probe: roomy })
   t.after(() => pool.dispose())
   const { source, events } = fixture(131072, { takeover: [{ from: 0, end: null }] })
   const message = { id: 'a', role: 'user', content: [{ type: 'text', text: 'handoff' }],
@@ -77,10 +77,16 @@ test('parallel cold scans preserve queue, interruption and version evidence acro
   assert.ok(completed > 0 && workerCpuUs > 0 && bytesIn === source.end * lanes.length && bytesOut < 1024)
   assert.deepEqual(await measure(pool), local)
   assert.deepEqual(await measure(), local)
+  if (process.env.WORKFLOWS_COMPUTE_BENCH === '1') {
+    await pool.dispose()
+    const adaptive = new ComputePool()
+    t.after(() => adaptive.dispose())
+    t.diagnostic('production headroom; local fallback permitted')
+    assert.deepEqual(await measure(adaptive), local)
+  }
 })
 
 test('low headroom falls back to bounded replay, but disposal never authorizes a replay', async t => {
-  const { ComputePool } = await import('../lib/compute/pool.js')
   const compute = new ComputePool({ probe: () => ({ parallelism: 2, idle: 1, quota: 2, bytes: 0 }) })
   t.after(() => compute.dispose())
   const { source, events } = fixture(32768, { compute })
