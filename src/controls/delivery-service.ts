@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
-import { probeHandoff } from './delivery-probe.js'
+import { confirmHandoff, probeHandoff } from './delivery-probe.js'
 import { deliveryWindow } from './delivery-metrics.js'
 import { planHandoff, type HandoffPlan } from './delivery-handoff.js'
 import type { RuntimeFacade } from '../host.js'
@@ -321,7 +321,8 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       let handoff: HandoffPlan | undefined
       let transfer = false
       if (reuse && permitsTakeover(grant) && (b.workspace.configured || route.ranges.at(-1)?.end !== null)) {
-        const reason = await meter.measure('decisionMs', () => probeHandoff(b.receiver, cut.ownerCreatedAt, route, claimed, valid, metrics))
+        const reason = await meter.measure('decisionMs', () => probeHandoff(b.receiver, cut.ownerCreatedAt, route,
+          claimed, valid, metrics, { stamp: b.stamp, entries: b.doc.inbox.entries }))
         if (!valid()) return
         if (reason === 'skip') {
           metrics.skipped++; if (!restore) metrics.empty++
@@ -378,7 +379,10 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
         await meter.measure('authorizationMs', () => cut.verify())
         if (!valid()) return
         if (lease && !lease.valid()) { current = []; missing = restore; handoff = undefined }
-        else if (lease) publish.push(lease.publicationValid)
+        else if (lease) {
+          publish.push(lease.publicationValid)
+          if (transfer && handoff && route) confirmHandoff(b.receiver, route, handoff)
+        }
         const witnessed = async () => {
           if (!reminder?.text || !runtime.withDeliveryContext) return
           const seen = reminder

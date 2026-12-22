@@ -127,6 +127,7 @@ interface Index {
   excluded: Set<string>
   // Too many ambiguous identities disable only the coordinate optimization.
   replayed: Set<string>
+  unverifiedSender: boolean
   invalidQueue: boolean
   gap: boolean
 }
@@ -160,6 +161,10 @@ function eligible(index: Index, source: InboxSource, message: unknown) {
   if (mode === 'continuable' || mode === 'external' && who.kind === 'subagent-settled') return who
 }
 
+function takeoverAt(source: InboxSource, seq: number) {
+  return source.takeover?.some(r => r.from <= seq && (r.end === null || seq < r.end))
+}
+
 // Replay splice coordinates, not the proposal payload. Keep positions even for unrelated inputs.
 function splice(index: Index, source: InboxSource, data: Record<string, unknown>, open: boolean, seq: number, time: unknown) {
   const { target, inserted, start, removedCount = 0 } = data
@@ -168,7 +173,17 @@ function splice(index: Index, source: InboxSource, data: Record<string, unknown>
     index.invalidQueue = index.gap = true
     return
   }
-  const keys = inserted.map(m => eligible(index, source, m)?.messageId ?? null)
+  const keys = inserted.map(m => {
+    const who = eligible(index, source, m)
+    // An omitted directory row must not be mistaken for proof that the
+    // interruption contained no reviewable mail. Do not change queue eligibility.
+    if (!who) {
+      const sender = senderOf(m)
+      if (sender && (takeoverAt(source, seq) || takeoverAt(source, index.routes.get(sender.messageId)?.seq ?? seq)))
+        index.unverifiedSender = true
+    }
+    return who?.messageId ?? null
+  })
   const removed = index.queues[target].splice(start, removedCount, ...keys)
   const queued = new Set(keys)
   for (const id of removed) if (id !== null) {
@@ -191,7 +206,8 @@ function splice(index: Index, source: InboxSource, data: Record<string, unknown>
     const first = index.routes.get(id) ?? { seq, slot, sender: who.sender, time: natural(time) ? time : undefined }
     if (index.routes.has(id)) replay(index, id)
     index.routes.set(id, first)
-    if (!source.takeover?.some(r => first.seq >= r.from && (r.end === null || first.seq < r.end))) continue
+    if (!takeoverAt(source, first.seq)) continue
+    if (first.sender !== who.sender) index.unverifiedSender = true
     const row = original(source, seq, message)
     if (row && !index.rows.has(row.itemId) && !index.excluded.has(row.itemId)) {
       if (row.sender !== first.sender) continue
@@ -295,6 +311,7 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
   index.inFlight.delete(who.messageId)
   const row = original(source, seq, data)!
   const first = index.routes.get(who.messageId)
+  if (first && first.sender !== row.sender && takeoverAt(source, first.seq)) index.unverifiedSender = true
   if (first?.sender === row.sender) {
     if (first.time !== undefined) row.enqueuedAt = first.time
     // Keep the original commit coordinate in seq/version, even in a mixed batch.
@@ -332,7 +349,8 @@ async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) 
     inFlight: new Set(prior?.inFlight), interrupted: new Set(prior?.interrupted),
     transitions: prior ? { ...prior.transitions } : { entered: 0, returned: 0, canceled: 0, duplicates: 0 },
     queues: { 'next-step': prior?.queues['next-step'].slice() ?? [], 'next-turn': prior?.queues['next-turn'].slice() ?? [] },
-    replayed: new Set(prior?.replayed), review: new Map(prior?.review), invalidQueue: prior?.invalidQueue ?? false,
+    replayed: new Set(prior?.replayed), unverifiedSender: prior?.unverifiedSender ?? false,
+    review: new Map(prior?.review), invalidQueue: prior?.invalidQueue ?? false,
     routes: new Map(prior?.routes), staged: new Map(prior?.staged), entered: new Set(prior?.entered),
     claims: new Set(prior?.claims), missing: new Set(prior?.missing), carry: new Map(), excluded: new Set(prior?.excluded) }
   if (requested) for (const id of requested) index.carry.set(id, '')
@@ -365,7 +383,9 @@ export async function handoffCandidates(source: InboxSource, messages: readonly 
     if (recovered.blocks && isDeepStrictEqual(recovered.blocks, message.content)) candidates.set(row.messageId, row)
   }
   const uncertain = [...index.review.keys()].map(key => index.rows.get(key)!)
-  return { candidates, uncertain }
+  const complete = !source.gap && !index.unverifiedSender && !index.gap && !index.invalidQueue && !index.missing.size
+    && [...index.carry].every(([key, version]) => index.rows.get(key)?.version === version)
+  return { candidates, uncertain, complete }
 }
 
 export async function project(source: InboxSource, end = source.end) {

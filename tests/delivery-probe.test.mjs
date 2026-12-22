@@ -187,6 +187,77 @@ test('incomplete and advancing reads publish no new cursor', async () => {
   assert.deepEqual(reads, [1, 1, 1])
 })
 
+test('closing before first enqueue cannot strand native or reinserted mail on the slow path', async () => {
+  for (const kind of ['interrupted', 'error']) for (const replay of [false, true]) {
+    const { service, session, state, sync, splice, enter, commit, step } = await fixture()
+    state.configured = false; state.revision++; await sync()
+    const item = mail()
+    splice([item]); splice([], 1)
+    if (replay) { splice([item]); splice([], 1) }
+    enter(); if (replay) commit(item)
+    session.append('turn/end', { turn: 1, reason: { kind } })
+    for (let i = 0; i < 3; i++) assert.deepEqual((await step(user)).handoff.apply([user]), [user])
+    assert.equal(state.opens, 1)
+    assert.equal(service.metrics().skipped, 2)
+  }
+})
+
+test('a committed same-ID return during takeover needs no repeated replay, but an earlier unsettled claim survives closure', async () => {
+  const { state, sync, splice, enter, commit, step, interrupt, service, session } = await fixture()
+  const a = mail(), b = mail()
+  splice([a]); splice([], 1); splice([a]); splice([], 1); enter(); commit(a); interrupt()
+  await step(user); await step(user)
+  assert.equal(state.opens, 1)
+  assert.equal(service.metrics().events, session.seq - 1) // one tail, no second full replay
+  splice([b]); state.configured = false; state.revision++; await sync()
+  splice([], 1); enter(); interrupt()
+  for (let i = 0; i < 2; i++) assert.equal((await step(user)).handoff.apply([user])[1].source.form, 'review')
+})
+
+test('only verified complete exact dispositions discharge every remaining interruption, without advancing review through', async () => {
+  const { state, splice, enter, step, interrupt, invoke, session } = await fixture()
+  const arrive = () => { splice([mail()]); splice([], 1); enter(); interrupt() }
+  arrive(); arrive()
+  const [a, b] = (await invoke({ action: 'list' })).items
+  const finish = ({ itemId, version }) => invoke({ action: 'update', operationId: itemId,
+    changes: [{ itemId, version, expectedStateRevision: 0, to: 'done' }] })
+  await finish(a)
+  assert.equal((await step(user)).handoff.apply([user])[1].source.form, 'review')
+  await finish(b)
+  const before = state.opens
+  state.gap = true; await step(user); state.gap = false
+  state.verify = () => { state.valid = false }
+  assert.equal(await step(user), undefined)
+  state.valid = true; delete state.verify
+  const end = session.seq
+  for (let i = 0; i < 3; i++) assert.deepEqual((await step(user)).handoff.apply([user]), [user])
+  assert.equal(state.opens - before, 3)
+  assert.equal(session.seq, end)
+  arrive()
+  assert.equal((await step(user)).handoff.apply([user])[1].source.form, 'review')
+})
+
+test('one done exception is rechecked after authority changes and never discharged by an unrelated done version', async () => {
+  const { state, splice, enter, step, interrupt, invoke, session } = await fixture()
+  splice([mail()]); splice([], 1); enter(); interrupt()
+  const [{ itemId, version }] = (await invoke({ action: 'list' })).items
+  const result = await invoke({ action: 'update', operationId: 'finished',
+    changes: [{ itemId, version, expectedStateRevision: 0, to: 'done' }] })
+  assert.equal(result.results[0].status, 'applied')
+  const before = state.opens
+  await step(user); await step(user)
+  assert.equal(state.opens - before, 1)
+  state.revision++
+  await step(user); await step(user)
+  assert.equal(state.opens - before, 2)
+  // A later catalog observation invalidates the old directory evidence.
+  session.append('subagent/catalog', { version: 3, childId: 'private-child', childCreatedAt: 12, mode: 'continuable', name: 'child', label: 'member' })
+  await step(user); await step(user)
+  assert.equal(state.opens - before, 3)
+  splice([mail()]); splice([], 1); enter(); interrupt()
+  assert.equal((await step(user)).handoff.apply([user])[1].source.form, 'review')
+})
+
 test('service timing rolls over without logging identities, text or a per-step diagnostic', async () => {
   const { state, service, step } = await fixture()
   await step(mail())
