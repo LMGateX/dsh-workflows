@@ -13,7 +13,7 @@ import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { WorkflowSettingsPanel } from './client-workflows.js'
-import { DeliveryPanel, DeliverySettings, DeliverySelector, deliveryEligible, hasDelivery, operationId as newOperationId } from './client-delivery.js'
+import { DeliveryPanel, DeliverySettings, DeliverySelector, InboxRoute, deliveryEligible, hasDelivery, operationId as newOperationId } from './client-delivery.js'
 import { InboxSettingsCard } from './client-delivery-settings.js'
 import { LoaderSettings, impactOf } from './client-loader.js'
 import type { LoaderImpact } from './controls/remote-contract.js'
@@ -2835,14 +2835,31 @@ function RecommendationSettingsTarget(props: { readonly sessionId: string; reado
   if (observation.status !== 'ready' || props.sessionId !== observer.sessionId || observation.value.sessionId !== props.sessionId) return diagnostic('目标会话归属/授权状态未知，暂不可配置。')
   return h(OwnerDecisionPolicyPanel, { key, view: observation.value, observer, source: props.source })
 }
-function DeliveryTarget(props: DeliveryConnection & { sessionId: string; observer: SessionObservation; remote: ControlsRemote; locale: WorkflowLocale | undefined }) {
+function DeliveryTarget(props: DeliveryConnection & { inboxTarget?: { workspaceId: string; blocked: string | null }; sessionId: string; observer: SessionObservation; remote: ControlsRemote; locale: WorkflowLocale | undefined }) {
   const { observer, key } = useStableObservation(props.observer)
   const { value } = useObservation(observer)
+  const identity = value && JSON.stringify([key, summaryReadingIdentity(value), value.policy.configurationRevision, value.policyGrants.revision])
+  if (props.inboxTarget) {
+    const t = (zh: string, en: string) => props.locale?.resolveText({ zh, en }) ?? zh
+    if (!value || observer.sessionId !== props.sessionId || value.sessionId !== props.sessionId || !value.policy.workspaceVerified
+      || value.instance.controlWorkspaceId !== props.inboxTarget.workspaceId || value.caller.kind !== 'user' || value.caller.sessionId !== null)
+      return h('span', null, t('会话归属未核实，请检查工作区或重读。', 'Session ownership unverified. Check the workspace or reload.'))
+    if (props.inboxTarget.blocked || !deliveryEligible(value, props.sessionId) || value.policy.tools?.record !== true) {
+      const reason = value.instance.ownerSessionId !== props.sessionId ? t('不是主会话', 'Not a main session')
+        : value.team ? t('Team 模式不接管', 'Team mode is not supported')
+        : props.inboxTarget.blocked ? props.inboxTarget.blocked
+        : !value.policy.collaborationEnabled ? t('协作管理已关闭', 'Collaboration disabled')
+        : value.policy.decisionOnly ? t('仅待你裁决模式', 'Decision-only mode')
+        : t('未允许完整记录', 'Full recording disabled')
+      return h('span', null, t('原生投递', 'Native delivery'), ' · ', reason)
+    }
+    return h(InboxRoute, { ...props, key: identity })
+  }
   if (!value || observer.sessionId !== props.sessionId || !deliveryEligible(value, props.sessionId)) {
     const message = { zh: '请选择已核实且开启完整协作的普通主会话。', en: 'Select a verified main session with full collaboration outside Team mode.' }
     return diagnostic(props.locale?.resolveText(message) ?? message.zh)
   }
-  return h(DeliverySettings, { ...props, key: JSON.stringify([key, summaryReadingIdentity(value), value.policy.configurationRevision, value.policyGrants.revision]) })
+  return h(DeliverySettings, { ...props, key: identity })
 }
 export interface WorkflowLocale {
   resolveText(text: { zh: string; en: string }): string
@@ -2900,6 +2917,8 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     ui: { Button, Checkbox, group: settingsGroup, hint: settingsHint, actions: settingsActions } })
   const pageStyle = { display: 'grid', gap: '12px', minWidth: 0, width: '100%', maxWidth: '1040px', margin: '0 auto', color: 'var(--dsw-alias-label-primary, CanvasText)', fontSize: '14px', lineHeight: 1.6, overflowWrap: 'anywhere' as const }
   const inboxSettings = h(InboxSettingsCard, { key: 'inbox-settings', remote: props.remote, deliveryGeneration: props.deliveryGeneration, locale: props.workflowLocale,
+    renderSession: (id, inboxTarget) => h(DeliveryTarget, { key: id, sessionId: id, inboxTarget, observer: props.observe(id),
+      deliveryGeneration: props.deliveryGeneration, remote: props.remote, locale: props.workflowLocale }),
     workspaces, ready: navigation === 'ready', revision: saved?.revision, style: settingsGroup, select: settingsSelect, hint: settingsHint })
   const recommendationSettings = h(RecommendationSettings, { key: 'recommendation-settings', workspaces, unknown: navigation !== 'ready', observe: props.observe, recommendationPolicy: props.recommendationPolicy })
   const deliverySettings = saved === null || !hasDelivery(props.remote) ? null : h(DeliverySelector, {

@@ -1270,17 +1270,75 @@ test('inbox settings work before any session exists and keep policy blocks disti
   const { container } = await mount(t, client.SettingsPage, f.props)
   const card = named(container, '收件箱')
   assert.equal(named(container, 'Skill 加载器').nextElementSibling, card)
+  const current = named(card, '当前收件箱')
+  assert.match(current.textContent, /审计工作区.*已关闭.*继承全局/)
+  assert.match(current.textContent, /动态生效，无需重启/)
+  assert.doesNotMatch(current.textContent, /新件：/)
   const scope = card.querySelector('[data-inbox-scope=workspace]')
   assert.equal(card.querySelector('[data-inbox-scope=global] select').value, 'off')
   assert.equal(scope.querySelector('select').value, 'inherit')
-  assert.match(scope.textContent, /来源：全局默认.*原生/)
+  assert.match(scope.textContent, /继承全局.*原生/)
   await select(scope.querySelector('select'), 'on')
+  assert.match(current.textContent, /已关闭/)
   await click(scope.querySelector('[data-inbox-save]'))
   assert.deepEqual(saves, [{ workspaceId: 'work-one', expectedRevision: 7, enabled: true }])
-  assert.match(scope.textContent, /来源：工作区.*原生.*仅待你裁决/)
+  assert.match(current.textContent, /已开启.*工作区独立设置.*原生投递.*仅待你裁决/)
+  assert.match(scope.textContent, /工作区独立设置.*原生.*仅待你裁决/)
   assert.match(card.textContent, /主协调者.*读取.*处置.*直属.*操作员/)
   assert.deepEqual(f.calls.observe, [])
   assert.deepEqual(f.calls.policy, [])
+})
+
+test('inbox settings verify only the selected main session and discard late or misbound routes', async t => {
+  const slow = Promise.withResolvers()
+  let enabled = true
+  const rights = ['inboxBody', 'inboxUpdate']
+  const f = fixture({
+    listWorkspaces: async () => ok([{ id: 'west', title: 'West', status: 'ok', sessionIds: ['slow', 'main', 'revoked', 'other', 'team', 'cold'] },
+      { id: 'east', title: 'East', status: 'ok', sessionIds: [] }]),
+    readInboxSettings: async ({ workspaceId }) => ok(inboxState(workspaceId, workspaceId && enabled ? { configured: true, effective: true, reason: null } : {})),
+    deliverySettings: async ({ sessionId }) => {
+      const denied = sessionId === 'revoked'
+      const result = ok({ enabled: true, leadRef: 'lead', level: 'L0', grantRevision: 1, startSeq: 3, eligible: true, takeover: !denied,
+        grants: { lead: denied ? ['inboxBody'] : rights, member: [], operator: [] } })
+      if (sessionId === 'slow') await slow.promise
+      return sessionId === 'cold' ? { ok: false } : result
+    },
+  })
+  const observe = sessionId => {
+    f.calls.observe.push(sessionId)
+    const snapshot = { status: 'ready', value: { sessionId, caller: { kind: 'user', sessionId: null }, team: sessionId === 'team' ? { role: 'lead' } : null,
+      instance: { ownerSessionId: sessionId, controlWorkspaceId: sessionId === 'other' ? 'east' : 'west' }, policyGrants: { revision: 0 },
+      policy: { workspaceVerified: true, collaborationEnabled: true, tools: { record: true } } } }
+    return { sessionId, retain: () => () => {}, subscribe: () => () => {}, getSnapshot: () => snapshot }
+  }
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, observe })
+  const panel = named(container, '当前收件箱')
+  const picker = named(panel, '查看主会话')
+  assert.deepEqual(f.calls.observe, [])
+  assert.doesNotMatch(panel.textContent, /新件：/)
+  await select(picker, 'main')
+  assert.match(panel.textContent, /新件：Workflows 短通知.*投递时核权/)
+  await select(picker, 'slow')
+  assert.doesNotMatch(panel.textContent, /Workflows 短通知/)
+  await select(picker, 'revoked')
+  await React.act(async () => slow.resolve())
+  assert.match(panel.textContent, /新件：原生投递.*缺少处置回件权限/)
+  await select(picker, 'team')
+  assert.match(panel.textContent, /原生投递.*Team/)
+  for (const id of ['other', 'cold']) {
+    await select(picker, id)
+    assert.match(panel.textContent, /新件：.*未核实/)
+    assert.doesNotMatch(panel.textContent, /Workflows 短通知/)
+  }
+  enabled = false
+  await click(container.querySelector('[data-inbox-scope=workspace] [data-inbox-reload]'))
+  await select(picker, 'other')
+  assert.match(panel.textContent, /新件：.*未核实/)
+  await select(picker, 'main')
+  assert.match(panel.textContent, /新件：原生投递.*接管已关闭/)
+  await select(container.querySelector('[data-inbox-workspace]'), 'east')
+  assert.doesNotMatch(named(container, '当前收件箱').textContent, /新件：|West/)
 })
 
 test('inbox settings disambiguate duplicate workspace names and identify the save target outside the picker', async t => {
@@ -1300,7 +1358,7 @@ test('inbox settings disambiguate duplicate workspace names and identify the sav
   assert.doesNotMatch(scope.textContent, /west/)
   await click(scope.querySelector('[data-inbox-save]'))
   assert.deepEqual(saves, [{ workspaceId: 'east', enabled: false, expectedRevision: 7 }])
-  assert.match(scope.textContent, /east.*已保存/)
+  assert.match(scope.textContent, /已保存.*east/)
 })
 
 test('inbox settings update inherited state and use the shared revision when removing a workspace override', async t => {
@@ -1318,13 +1376,13 @@ test('inbox settings update inherited state and use the shared revision when rem
   const global = container.querySelector('[data-inbox-scope=global]')
   await select(global.querySelector('select'), 'on')
   await click(global.querySelector('[data-inbox-save]'))
-  assert.match(workspace.textContent, /配置：开.*来源：全局默认.*短通知/)
+  assert.match(workspace.textContent, /已开启.*继承全局.*短通知/)
   await select(workspace.querySelector('select'), 'off')
   await click(workspace.querySelector('[data-inbox-save]'))
-  assert.match(workspace.textContent, /来源：工作区.*原生/)
+  assert.match(workspace.textContent, /工作区独立设置.*原生/)
   await select(workspace.querySelector('select'), 'inherit')
   await click(workspace.querySelector('[data-inbox-save]'))
-  assert.match(workspace.textContent, /来源：全局默认.*短通知/)
+  assert.match(workspace.textContent, /继承全局.*短通知/)
   assert.deepEqual(saves, [{ workspaceId: null, expectedRevision: 7, enabled: true },
     { workspaceId: 'work-one', expectedRevision: 8, enabled: false }, { workspaceId: 'work-one', expectedRevision: 9, enabled: null }])
 })

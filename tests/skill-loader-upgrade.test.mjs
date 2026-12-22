@@ -15,18 +15,20 @@ const releases = [
     sha256: '8a3981ebb369384355789672f0734da044ea671c34f380f5f6f1d2a8bd040987' },
   { version: '0.17.0', commit: '40bd3a5841ab40ef62ea251e64922ddd0269b150',
     sha256: 'c127f5775d53013db8c3ec9550805ed4090b35b4ffb7aca0e2f40d56c39de4a4' },
+  { version: '0.18.0', commit: '002f0abdef950be7af8badcc288ad7528ce3da31',
+    sha256: '68daac32a722ce01c992309ecf1e85e2f03395d1b65b04428c0471d272fef482' },
 ]
 
 for (const { version, commit, sha256 } of releases) {
-  const delivery = version === '0.17.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.18.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+  const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
+  test(`Web upgrades ${version} directly to 0.18.1 and restores the native reader, use, assignment, task, decision and T${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
 async function upgrade(t, oldVersion, commit, sha256) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.18.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.18.1')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)

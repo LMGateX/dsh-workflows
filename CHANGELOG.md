@@ -1,3 +1,8 @@
+# DSH Workflows 0.18.1
+
+- 收件箱卡片直接显示已保存的工作区接管状态、来源和免重启说明。可选主会话查看新件投递方式、未接管原因或未核实提示。不更改投递和授权规则。
+- Check the saved workspace override and inspect new arrivals for one main session in the Inbox card. No restart or grant changes required.
+
 # DSH Workflows 0.17.0
 
 - 普通主会话按实例授权，新增责任关联与例外、真实在办全表、可恢复的直属回件及精确批处置。保留首次原生投递；默认关闭，启用后默认 L0 观察，可选 L1 随步，不主动续跑。

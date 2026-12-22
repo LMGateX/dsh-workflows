@@ -8,7 +8,7 @@ import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
-const version = '0.18.0'
+const version = '0.18.1'
 
 const workflowId = 'upgrade'
 const localTicketId = 'review-item'
@@ -92,7 +92,7 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  assert.ok(['0.16.0', '0.17.0'].includes(oldVersion))
+  assert.ok(['0.16.0', '0.17.0', '0.18.0'].includes(oldVersion))
   assert.match(ctx.webServer.getOrigin(), /^http:\/\/127\.0\.0\.1:\d+$/)
   const rpc = operatorGateway(ctx)
   let result
@@ -105,9 +105,13 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: true, defaults: {},
       workspaceOverrides: { [workspace]: { workspace: { enabled: true }, ticketProgress: { enabled: true },
         pendingDecisions: { enabled: true }, windows: { enabled: true, ticketWindowSize: 2, runningSubagentLimit: 2 } } } } })
+    if (oldVersion === '0.18.0') {
+      await rpc('saveInboxSettings', { input: { workspaceId: workspace, enabled: false, expectedRevision: 0 } })
+      await rpc('saveInboxSettings', { input: { workspaceId: null, enabled: true, expectedRevision: 1 } })
+    }
     const run = await driver(ctx, load)
     let selected, child, state, delivery
-    const revoked = oldVersion === '0.17.0' ? await revokeDelivery(ctx, rpc, run) : undefined
+    const revoked = oldVersion !== '0.16.0' ? await revokeDelivery(ctx, rpc, run) : undefined
     const session = await run('standard', undefined, async (turn, agent) => {
       const selection = await calls(turn, agent)(use({ action: 'select', skill: 'review', reason: 'Read back',
         expectedRevision: 0, operationId: 'before' }))
@@ -116,7 +120,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       assert.equal(selected.skill, 'review')
       child = await seed(ctx, agent, calls(turn, agent))
       state = await observe(rpc, agent, child)
-      if (oldVersion === '0.17.0') delivery = await seedDelivery(ctx, rpc, agent, state, child)
+      if (oldVersion !== '0.16.0') delivery = await seedDelivery(ctx, rpc, agent, state, child)
     })
     result = { ...await install(ctx, 'workflows.tgz', version), saved: { workspace, session, selected, child, state, delivery, revoked } }
     if (result.application === 'applied') {
@@ -131,6 +135,13 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     for (const workspaceId of [null, saved.workspace]) {
       const settings = await rpc('readInboxSettings', { input: { workspaceId } })
       assert.equal(settings.workspaceId, workspaceId)
+      if (oldVersion === '0.18.0') {
+        assert.equal(settings.revision, 2)
+        assert.equal(settings.source, workspaceId === null ? 'global' : 'workspace')
+        assert.equal(settings.enabled, workspaceId === null)
+        assert.equal(settings.configured, workspaceId === null)
+        continue
+      }
       assert.equal(settings.source, 'global')
       assert.equal(settings.enabled, workspaceId === null ? false : null)
       assert.equal(settings.configured, false)
@@ -140,7 +151,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     const run = await driver(ctx, load)
     await run('standard', saved.session, async (turn, agent) => {
       assert.deepEqual(await observe(rpc, agent, saved.child), saved.state)
-      if (oldVersion === '0.17.0') await restoreDelivery(rpc, saved)
+      if (oldVersion !== '0.16.0') await restoreDelivery(rpc, saved)
       const call = calls(turn, agent)
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
       assert.deepEqual(JSON.parse(prior.output).use, saved.selected)

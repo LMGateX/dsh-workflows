@@ -7,9 +7,10 @@ import { waitForAbort } from './controls/read-wait.js'
 type Text = (zh: string, en: string) => string
 type Props = DeliveryConnection & {
   remote: ControlsRemote; locale: WorkflowLocale | undefined; workspaces: readonly WorkspaceChoice[]
+  renderSession(id: string, target: { workspaceId: string; blocked: string | null }): ReactElement
   ready: boolean; revision: number | undefined; style: CSSProperties; select: CSSProperties; hint: CSSProperties
 }
-type Scope = Props & { t: Text; workspaceId: string | null; refresh: number; invalidatePeer(): void }
+type Scope = Props & { t: Text; workspace?: WorkspaceChoice; workspaceId: string | null; refresh: number; invalidatePeer(): void }
 const line: CSSProperties = { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', minWidth: 0 }
 
 export function InboxSettingsCard(props: Props): ReactElement {
@@ -42,11 +43,6 @@ export function InboxSettingsCard(props: Props): ReactElement {
   const title = t('收件箱', 'Inbox')
   return h('section', { 'aria-label': title, 'data-inbox-settings': '', style: props.style },
     h('h3', { style: { margin: '0 0 8px', fontSize: 18 } }, title),
-    h('strong', null, t('由 Workflows 接管收件箱', 'Let Workflows manage the inbox')),
-    h('p', { style: props.hint }, t('开启后，普通模式的主协调者默认可读取和处置本会话的直属回件。原有拒绝或撤权优先，操作员权限需单独授予。',
-      'In ordinary mode, leads can read and update direct replies to their own session by default. Prior denials and revocations take precedence. Operator access requires a separate grant.')),
-    h('p', { style: props.hint }, t('新主会话沿用此设置。已有会话从下一安全边界起对新件使用短通知，关闭后新件回到原生投递。在途消息不改道。',
-      'New main sessions inherit this choice. Existing sessions switch at the next safe boundary. New arrivals use short notices when enabled and native delivery when off. In-flight messages keep their route.')),
     h('label', { style: line }, t('工作区', 'Workspace'),
       h('select', { 'data-inbox-workspace': '', style: props.select, value: selected?.workspaceId ?? '', disabled: !ready || !workspaces.length,
         onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },
@@ -55,14 +51,21 @@ export function InboxSettingsCard(props: Props): ReactElement {
           counts.get(labelKey(row)) === 1 ? row.label : row.label + ' · ' + row.workspaceId)))),
     !online ? h('div', { role: 'alert' }, t('连接已断开，重连后请核对设置。', 'Disconnected. Check settings after reconnecting.'))
       : ready && selected?.verified ? h(InboxScope, { ...props, t, key: JSON.stringify([epoch, selected.workspaceId]), workspaceId: selected.workspaceId,
-      refresh: workspaceTick, invalidatePeer: () => reloadGlobal(n => n + 1) })
+      workspace: selected, refresh: workspaceTick, invalidatePeer: () => reloadGlobal(n => n + 1) })
       : h('p', { style: props.hint }, t('工作区未核实，请检查工作区列表。', 'Workspace not verified. Check the workspace list.')),
-    online && h(InboxScope, { ...props, t, key: epoch, workspaceId: null, refresh: globalTick, invalidatePeer: () => reloadWorkspace(n => n + 1) }))
+    online && h(InboxScope, { ...props, t, key: epoch, workspaceId: null, refresh: globalTick, invalidatePeer: () => reloadWorkspace(n => n + 1) }),
+    h('strong', { style: { display: 'block', marginTop: 12 } }, t('由 Workflows 接管收件箱', 'Let Workflows manage the inbox')),
+    h('p', { style: props.hint }, t('开启后，普通模式的主协调者默认可读取和处置本会话的直属回件。原有拒绝或撤权优先，操作员权限需单独授予。',
+      'In ordinary mode, leads can read and update direct replies to their own session by default. Prior denials and revocations take precedence. Operator access requires a separate grant.')),
+    h('p', { style: props.hint }, t('新主会话沿用此设置。已有会话从下一安全边界起对新件使用短通知，关闭后新件回到原生投递。在途消息不改道。',
+      'New main sessions inherit this choice. Existing sessions switch at the next safe boundary. New arrivals use short notices when enabled and native delivery when off. In-flight messages keep their route.')))
 }
 
 function InboxScope(props: Scope): ReactElement {
   const { t, workspaceId, remote } = props
   const global = workspaceId === null
+  const [session, choose] = useState('')
+  const selected = props.workspace?.sessionIds?.includes(session) ? session : ''
   const [saved, setSaved] = useState<InboxSettings>()
   const [draft, setDraft] = useState<boolean | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'saving' | 'saved' | 'failed' | 'unknown'>('loading')
@@ -118,9 +121,32 @@ function InboxScope(props: Scope): ReactElement {
   const on = t('开', 'On'), off = t('关', 'Off')
   const style = { ...props.select, padding: '6px 10px' }
   return h('div', { 'data-inbox-scope': global ? 'global' : 'workspace', style: { marginTop: 12 } },
-    !global && h('div', { style: { overflowWrap: 'anywhere' } }, t('目标工作区 ID：', 'Target workspace ID: '), h('bdi', null, workspaceId)),
+    props.workspace && h('div', { 'aria-label': t('当前收件箱', 'Current inbox'), role: 'group', style: { marginBottom: 12, overflowWrap: 'anywhere' } },
+      h('strong', null, t('当前收件箱', 'Current inbox')), t(' · 动态生效，无需重启', ' · Applies without a restart'),
+      h('div', { role: 'status' }, h('bdi', null, props.workspace.label), ' · ',
+        status === 'saving' || status === 'loading' ? t('核实中…', 'Checking…')
+          : !saved || status === 'unknown' || saved.reason === 'unverified' ? t('工作区接管未核实', 'Workspace takeover unverified')
+          : [status === 'saved' ? t('已保存。', 'Saved. ') : '', t('工作区接管：', 'Workspace takeover: '),
+            saved.configured ? t('已开启', 'On') : t('已关闭', 'Off'),
+            saved.source === 'global' ? t('（继承全局）', ' (inherited)') : t('（工作区独立设置）', ' (workspace override)'),
+            saved.reason === null ? t(' · 合格主会话使用短通知', ' · Short notices for eligible main sessions')
+              : t(' · 原生投递', ' · Native delivery') + (saved.reason === 'off' ? '' : ' · ' + reasons[saved.reason])].join('')),
+      !!props.workspace.sessionIds?.length && h('label', { style: line }, t('查看主会话', 'Inspect main session'),
+        h('select', { 'aria-label': t('查看主会话', 'Inspect main session'), style: { ...props.select, maxWidth: '100%', minWidth: 0 },
+          value: selected, onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },
+          h('option', { value: '' }, t('仅看工作区', 'Workspace only')),
+          props.workspace.sessionIds.map(id => {
+            const titles = props.workspace?.sessionTitles
+            const name = titles && Object.hasOwn(titles, id) ? titles[id] : undefined
+            return h('option', { key: id, value: id }, name ? name + ' · ' + id : id)
+          }))),
+      selected && h('div', { 'aria-live': 'polite' }, t('所选会话新件：', 'New arrivals: '),
+        busy ? t('核实中…', 'Checking…')
+          : !saved || status === 'unknown' || saved.reason === 'unverified' ? t('接管状态未核实', 'Route unverified')
+          : props.renderSession(selected, { workspaceId: props.workspace.workspaceId, blocked: saved.reason && reasons[saved.reason] })),
+      h('small', { style: props.hint }, t('目标工作区 ID：', 'Target workspace ID: '), h('bdi', null, workspaceId))),
     h('div', { style: line }, h('strong', null, label),
-      saved && h('select', { 'aria-label': label, style: props.select, disabled: locked, value: draft === null ? 'inherit' : draft ? 'on' : 'off',
+      saved && h('select', { 'data-inbox-setting': '', 'aria-label': label, style: props.select, disabled: locked, value: draft === null ? 'inherit' : draft ? 'on' : 'off',
         onChange: (e: ChangeEvent<HTMLSelectElement>) => { setDraft(e.target.value === 'inherit' ? null : e.target.value === 'on'); setStatus('ready') } },
         !global && h('option', { value: 'inherit' }, t('继承全局', 'Inherit')), h('option', { value: 'on' }, on), h('option', { value: 'off' }, off)),
       h('button', { type: 'button', 'data-inbox-save': '', style, disabled: !saved || locked || draft === saved.enabled, onClick: save },
@@ -130,8 +156,8 @@ function InboxScope(props: Scope): ReactElement {
     saved && readOnly && h('div', null, t('只读。请检查工作区及插件版本后重读。', 'Read only. Check the workspace and plugin version, then reload.')),
     status === 'failed' && h('div', { role: 'alert' }, t('收件箱设置不可用。请检查连接和插件版本后重读。', 'Inbox settings unavailable. Check the connection and plugin version, then reload.')),
     status === 'unknown' ? h('div', { role: 'alert' }, t('保存未确认，配置可能已变更，请重读核对。', 'Save unconfirmed. Settings may have changed. Reload to verify.'))
-      : saved && h('div', { role: 'status' }, status === 'saved' && t('已保存。', 'Saved. '), t('配置：', 'Configured: '), saved.configured ? on : off,
-        saved.source === 'global' ? t(' · 来源：全局默认', ' · Source: global default') : t(' · 来源：工作区', ' · Source: workspace'),
+      : global && saved && h('div', { role: 'status' }, status === 'saved' && t('已保存。', 'Saved. '), t('配置：', 'Configured: '), saved.configured ? on : off,
+        t(' · 来源：全局默认', ' · Source: global default'),
         saved.reason === null ? t(' · 合格主会话使用短通知，仍须逐会话核权', ' · Short notices for eligible main sessions, subject to session access checks')
           : [t(' · 原生投递', ' · Native delivery'), reasons[saved.reason]].join(' · ')))
 }

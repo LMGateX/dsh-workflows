@@ -186,6 +186,21 @@ function useAccess(props: Props) {
   }, [props.sessionId, props.remote, props.deliveryGeneration, tick])
   return { access, reload, generation }
 }
+/** A positive route always requires the Host's current delivery decision, never the draft. */
+export function InboxRoute(props: Props) {
+  const { access } = useAccess(props)
+  const t = useText(props.locale)
+  if (access === undefined) return h('span', null, t('核实中…', 'Checking…'))
+  if (!access || access.eligible !== true || access.takeover === undefined)
+    return h('span', null, t('接管状态未核实，请检查会话授权或重读。', 'Route unverified. Check session access or reload.'))
+  if (access.takeover) return h('strong', null, t('Workflows 短通知（以投递时核权为准）', 'Workflows short notices (subject to access at delivery)'))
+  const reason = access.grantRevision && !access.enabled ? t('本会话已关闭授权', 'Session access disabled')
+    : access.grantRevision && !access.grants.lead.includes('inboxBody') ? t('主协调者缺少查看原文权限', 'Lead cannot read originals')
+    : access.grantRevision && !access.grants.lead.includes('inboxUpdate') ? t('主协调者缺少处置回件权限', 'Lead cannot update the inbox')
+    : t('接管尚未生效，请在下一步后重读工作区设置', 'Takeover not active. Reload workspace settings after the next step.')
+  return h('span', null, t('原生投递', 'Native delivery'), ' · ', reason)
+}
+
 export function DeliveryPanel(props: Props): ReactElement | null {
   const t = useText(props.locale)
   const { access, reload, generation } = useAccess(props)
