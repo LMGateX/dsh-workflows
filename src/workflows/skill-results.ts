@@ -48,7 +48,7 @@ interface Call {
 }
 type Evidence = { seq: SessionSeq; spans: Span[]; data: SessionEvent<'tool/result'>['data'] }
 
-interface Index { evidence: WeakMap<Message, Evidence>; dirty: boolean; mount: object }
+interface Index { evidence: WeakMap<Message, Evidence>; fresh?: WeakSet<Message>; mount: object }
 const indexes = new WeakMap<Session, Index>()
 
 // Only the Inbox publisher may carry evidence across its own concurrent
@@ -75,7 +75,10 @@ export function rebaseSkillResult(session: Session, before: ToolMessage, after: 
     if (!overlap && start >= 0 && end <= current.text.length
       && original.text.slice(span.start, span.end) === current.text.slice(start, end)) spans.push({ ...span, start, end })
   }
-  if (spans.length) index.evidence.set(message, { seq: after.seq, data: after.data, spans })
+  if (spans.length) {
+    index.evidence.set(message, { seq: after.seq, data: after.data, spans })
+    if (index.fresh?.has(before)) index.fresh.add(message)
+  }
 }
 
 function spanOf(read: Read, block: number, offset: number, text: string): Span {
@@ -209,17 +212,18 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     if (!spans.length) return
     let index = indexes.get(session)
     if (index?.mount !== mount) {
-      index = { mount, evidence: new WeakMap(), dirty: false }
+      index = { mount, evidence: new WeakMap() }
       indexes.set(session, index)
     }
-    index.dirty = true
+    if (event.surfaceOp === 'append') (index.fresh ??= new WeakSet()).add(event.data.message)
     index.evidence.set(event.data.message, { seq: event.seq, data: event.data, spans })
   }
   disposers.push(ctx.on('session/event', (session, event) => {
     if (event.type === 'step/end' || event.type === 'turn/end') { calls.delete(session); return }
-    if (event.type === 'user/message' && event.data.source.kind === 'workflows-skill-use' && event.data.source.form === 'method') {
+    // Even when reconciliation was skipped, a request freezes the prior tail.
+    if (event.type === 'request/header' || event.type === 'assistant/message') {
       const index = indexes.get(session)
-      if (index) index.dirty = true
+      if (index) delete index.fresh
     } else if (event.type === 'tool/call') {
       const { name, callId } = event.data
       if (name !== 'skill' && name !== 'run_code') return
@@ -243,12 +247,19 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
 
   return (session: Session, blocks: readonly MethodBlock[] = []) => {
     const index = indexes.get(session)
-    if (!index?.dirty || index.mount !== mount) return
-    const { evidence } = index
+    if (!index?.fresh || index.mount !== mount) return
+    const { evidence, fresh } = index
+    delete index.fresh
     const messages = session.deriveMessages()
     const expected = new Map(blocks.filter(b => b.skill).map(b => [b.key, b]))
     const seen = new Set<string>()
-    if (expected.size) for (const message of messages) {
+    // A prior full result can justify a new omission, never the reverse.
+    // Ordinary reads do not replace the managed block or its use witness.
+    for (const message of messages) {
+      if (message.role === 'tool' && !fresh.has(message)) {
+        for (const span of evidence.get(message)?.spans ?? []) seen.add(span.key)
+      }
+      if (!expected.size) continue
       const snapshot = message.role === 'user' && skillUseSnapshot(message)
       if (snapshot && expected.get(snapshot.key)?.text === snapshot.text) {
         const key = keyOf(snapshot)
@@ -260,7 +271,7 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     const retained = new Map<string, Span[]>()
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i]!
-      if (message.role !== 'tool') continue
+      if (message.role !== 'tool' || !fresh.has(message)) continue
       const item = evidence.get(message)
       if (!item) continue
       const change = shorten(message, item.spans, seen)
@@ -276,6 +287,5 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     if (writes.length) for (const event of session.append(writes)) {
       if (event.type === 'tool/result') remember(session, event, retained.get(event.data.message.id) ?? [])
     }
-    index.dirty = false
   }
 }

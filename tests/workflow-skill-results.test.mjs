@@ -72,6 +72,33 @@ test('latest ordinary Skill wins across direct and PTC inspection records; unrel
   assert.equal(f.visible().split(skill.content).length - 1, 2)
 })
 
+test('a skipped reconciliation cannot make a sent result writable on a later step', async () => {
+  const f = fixture()
+  const first = await f.read()
+  f.session.append([['step/start', {}], ['assistant/message', {}]])
+  await f.read()
+  f.reconcile()
+  assert.equal(f.session.deriveMessages()[0], first)
+  assert.match(f.session.deriveMessages()[1].content[0].text, /duplicate omitted/)
+})
+
+test('promoting a previously displayed ordinary read preserves its position and shortens only the new copy', async () => {
+  const f = fixture()
+  const first = await f.read()
+  f.reconcile()
+  const block = methodBlock('review', { ...origin, content: skill.content, resources: '\nResource base: ' + JSON.stringify(resourceBase) })
+  const managed = { role: 'user', source: { kind: 'workflows-skill-use', form: 'method', methodKey: block.key, formatVersion: 1 }, content: [text(block.text)] }
+  f.surface.set(99, managed)
+  f.session.append([['user/message', managed, { surfaceOp: 'append' }]])
+  f.reconcile([block])
+  await f.read()
+  f.reconcile([block])
+  const messages = f.session.deriveMessages()
+  assert.equal(messages[0], first)
+  assert.deepEqual(messages.filter(m => m.role === 'user'), [managed])
+  assert.equal(messages[2].content[0].text, render.replace(skill.content, '[Skill review: duplicate omitted.]'))
+})
+
 test('only identical source and version match a complete present persistent block; no stale references after exit or compaction', async () => {
   const f = fixture()
   for (const current of [origin, { ...origin, source: 'other' }, { ...origin, version: 'v2' }]) await f.read({ current })
@@ -81,9 +108,12 @@ test('only identical source and version match a complete present persistent bloc
   f.surface.set(99, { role: 'user', source: { kind: 'workflows-skill-use', form: 'method', methodKey: block.key, formatVersion: 1 }, content: [text(block.text)] })
   f.session.append([['user/message', f.surface.get(99), { surfaceOp: 'append' }]])
   f.reconcile([block])
+  await f.read()
+  f.reconcile([block])
+  assert.match(f.session.deriveMessages().at(-1).content[0].text, /duplicate omitted/)
   f.surface.delete(99)
   f.reconcile()
-  assert.equal(f.visible().split(skill.content).length - 1, 2)
+  assert.equal(f.visible().split(skill.content).length - 1, 3)
   f.surface.clear()
   await f.read()
   f.reconcile()
