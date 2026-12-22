@@ -10,7 +10,7 @@ import { ControlsError, invalid, record, revision } from '../controls/validation
 import { PROVIDER_NAME } from '../provider.js'
 import { SKILL_USE_SECTION as section, skillUseSnapshot } from '../silent-replay.js'
 import { isWorkflowScope } from '../loader-state.js'
-import { loaderBinding, loaderRequest, managementPosition, observeNativeReader, ownsLoader, publicError, registerAccess } from '../loader-access.js'
+import { loaderBinding, loaderRequest, managementPosition, observeNativeReader, ownsLoader, ownsReader, publicError, registerAccess } from '../loader-access.js'
 import { filesystemOrigin, mountSkillResults } from './skill-results.js'
 import { visibleState } from './identity.js'
 import type { RolePorts } from './role.js'
@@ -116,8 +116,10 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean) => boolean | undefined, epoch: () => number) {
   const pressure = mountUsePressure(ctx, disposers)
   const nativeReader = observeNativeReader(ctx, disposers)
-  const reuse = mountSkillResults(ctx, disposers, exec => !!exec.agent && !!ports.workspace(exec.agent)
-    && (ownsLoader(ctx, exec.definition) || isWorkflowScope(exec.agent) || nativeReader(exec.agent) === true))
+  const reuse = mountSkillResults(ctx, disposers, ({ agent, definition }) => {
+    if (!agent || !definition || !ports.workspace(agent)) return false
+    return ownsReader(ctx, definition) || nativeReader(agent, definition) === true
+  }, () => ports.manager.idleInvalidation)
   const prepared = new WeakMap<Agent, Prepared>()
   type Attempt = { session: Session; signal: AbortSignal; turn: number; step: number; proof?: Prepared
     witnessed?: Map<string, string>; verified?: { generation: number; length: number; present: Set<string> } }

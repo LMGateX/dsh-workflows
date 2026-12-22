@@ -79,7 +79,9 @@ export function rebaseSkillResult(session: Session, before: ToolMessage, after: 
 }
 
 function spanOf(read: Read, block: number, offset: number, text: string): Span {
-  const start = offset + (text === read.rendered ? text.lastIndexOf('\n</skill_instructions>') - read.body.length : 0)
+  const prefix = text === read.rendered ? text.lastIndexOf('\n</skill_instructions>') - read.body.length : 0
+  if (prefix < 0 || !text.startsWith(read.body, prefix)) throw new Error('Unknown Skill framing')
+  const start = offset + prefix
   return { key: read.key, name: read.name, block, start, end: start + read.body.length }
 }
 
@@ -130,16 +132,28 @@ function shorten(message: ToolMessage, spans: Span[], seen: Set<string>) {
   if (kept.length !== spans.length) return { message: { ...message, content }, kept }
 }
 
-export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], eligible: (exec: ToolDispatchExecution) => boolean) {
+export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], eligible: (exec: ToolDispatchExecution) => boolean,
+  idleInvalidation?: () => object | undefined) {
   const calls = new WeakMap<Session, Map<string, Call>>()
   // Evidence is scoped to the exact immutable surface message object. A
   // fork, reload, prune, partial projection or summary must not inherit it.
   const mount = {}
+  let generation = 0
+  // A native result does not expose the private winning definition. Separate
+  // even byte-identical runtime shadows at each registry change. Ignore only
+  // one Workflows pin release per synchronous call (including reentrancy).
+  const released = new WeakSet<object>()
+  disposers.push(ctx.on('skills/change', () => {
+    const release = idleInvalidation?.()
+    if (release && !released.has(release)) released.add(release)
+    else generation++
+  }))
   disposers.push(ctx.on('tools/execute', async (exec, next) => {
     const { agent, signal, callId, rootCallId } = exec
     if (!agent || exec.name !== 'skill' || exec.toolStep?.agent !== agent) return next()
     const call = calls.get(agent.session)?.get(rootCallId)
     if (!call || call.ptc !== !!exec.parent) return next()
+    const initial = generation
     const observation: Observation = { agent }
     const outcome = await lookup.run(observation, next)
     if (outcome.isError || signal.aborted || observation.ambiguous) return outcome
@@ -156,11 +170,19 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
         const summary = catalog.skills.find(s => s.name === value.name)
         if (!catalog.complete || !summary?.invocation.modelInvocable || summary.provider !== value.provider
           || !isDeepStrictEqual(summary.resourceBase, value.resourceBase)) return outcome
+        if (initial !== generation) return outcome
         const def = { ...summary, content: value.content }
         lookup.run(observation, () => observeSkillRead(agent, def, filesystemOrigin(def)))
       }
       const read = observation.read
-      if (read && read.name === value?.name && read.body === value.content && !signal.aborted) call.reads.set(callId, read)
+      if (read && read.name === (exec.arguments as { name?: string })?.name
+        && read.name === value?.name && read.body === value.content && !signal.aborted) {
+        if (value.provider === 'filesystem') {
+          if (initial !== generation) return outcome
+          read.key += ':' + generation
+        }
+        call.reads.set(callId, read)
+      }
     } catch { /* Optional evidence cannot change a tool outcome. */ }
     return outcome
   }))
@@ -172,7 +194,9 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     if (exec.name === 'skill') {
       const read = call.reads.get(exec.callId)
       if (!read) return
-      if (content.length !== 1 || content[0]?.type !== 'text' || content[0].text !== read.rendered) {
+      const value = result.value as Partial<SkillDefinition> | null
+      if (value?.name !== read.name || value.content !== read.body
+        || content.length !== 1 || content[0]?.type !== 'text' || content[0].text !== read.rendered) {
         call.reads.delete(exec.callId); return
       }
       if (!call.ptc) call.output = { content, spans: [spanOf(read, 0, 0, read.rendered)] }
@@ -226,7 +250,11 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     const seen = new Set<string>()
     if (expected.size) for (const message of messages) {
       const snapshot = message.role === 'user' && skillUseSnapshot(message)
-      if (snapshot && expected.get(snapshot.key)?.text === snapshot.text) seen.add(keyOf(snapshot))
+      if (snapshot && expected.get(snapshot.key)?.text === snapshot.text) {
+        const key = keyOf(snapshot)
+        seen.add(key)
+        seen.add(key + ':' + generation)
+      }
     }
     const writes: SessionEventInput[] = []
     const retained = new Map<string, Span[]>()

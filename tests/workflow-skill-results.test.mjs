@@ -11,7 +11,7 @@ const skill = { name: 'review', provider: 'workflows', resourceBase, content: 'F
 const text = text => ({ type: 'text', text })
 const render = renderSkillContent(skill)
 
-function fixture() {
+function fixture({ definition = skill, release } = {}) {
   const hooks = {}, history = [], surface = new Map()
   const ctx = { on(name, fn) { hooks[name] = fn }, get() {} }
   const session = { surface: { get nodes() { return [...surface.keys()] } },
@@ -29,14 +29,14 @@ function fixture() {
       })
     } }
   const agent = { session }
-  const reconcile = mountSkillResults(ctx, [], () => true)
+  const reconcile = mountSkillResults(ctx, [], () => true, () => release)
   async function read({ logs, current = origin, error = false, dispatch = render, truncated = false } = {}) {
     const callId = String(history.length), name = logs ? 'run_code' : 'skill'
     const exec = { name: 'skill', agent, callId: logs ? callId + ':ptc:1' : callId, rootCallId: callId,
       ...(logs && { parent: {} }), toolStep: { agent }, signal: new AbortController().signal, arguments: { name: skill.name } }
     session.append([['tool/call', { name, callId, turn: 1, step: 1 }]])
-    const inner = { content: [text(render)], value: skill, isError: false }
-    assert.equal(await hooks['tools/execute'](exec, async () => { observeSkillRead(agent, skill, current); return inner }), inner)
+    const inner = { content: [text(render)], value: definition, isError: false }
+    assert.equal(await hooks['tools/execute'](exec, async () => { observeSkillRead(agent, definition, current); return inner }), inner)
     hooks['tools/result'](exec, inner)
     const content = logs ? [text(logs.join(''))] : inner.content
     if (logs) {
@@ -49,7 +49,7 @@ function fixture() {
     return message
   }
   const visible = () => session.deriveMessages().flatMap(m => m.content.map(b => b.text)).join('')
-  return { history, surface, read, session, reconcile: blocks => reconcile(session, blocks), visible }
+  return { history, surface, read, session, reconcile: blocks => reconcile(session, blocks), visible, change: hooks['skills/change'] }
 }
 
 test('latest ordinary Skill wins across direct and PTC inspection records; unrelated text and immutable results survive', async () => {
@@ -111,6 +111,19 @@ test('only an explicit non-overlapping Inbox edit preserves PTC evidence; idle s
     f.session.deriveMessages = assert.fail
     f.reconcile()
   }
+})
+
+test('one synchronous pin release is neutral; a nested registry change separates even byte-identical filesystem results', async () => {
+  const f = fixture({ definition: { ...skill, provider: 'filesystem' }, release: {} })
+  await f.read()
+  f.change()
+  await f.read()
+  f.reconcile()
+  assert.equal(f.visible().split(skill.content).length - 1, 1)
+  f.change()
+  await f.read()
+  f.reconcile()
+  assert.equal(f.visible().split(skill.content).length - 1, 2)
 })
 
 test('hidden, failed, truncated, mismatched and unrelated results cannot displace the full ordinary body', async () => {

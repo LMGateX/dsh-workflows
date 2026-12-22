@@ -9,7 +9,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { declaredBindings, ordinarySkillSdk } from './silent-ptc-sdk.js'
 import { isWorkflowScope } from './loader-state.js'
-import { loaderBinding, persist, persistentAllowed, projectedBinding, projectedManagement, registerLoader } from './loader-access.js'
+import { loaderBinding, persist, persistentAllowed, projectedBinding, projectedManagement, registerLoader, registerReader } from './loader-access.js'
 import { filesystemOrigin, observeSkillRead } from './workflows/skill-results.js'
 import { requiredMethods } from './workflows/use-storage.js'
 import { invokedSkillNames, requiresPersistent, withCatalog } from './loader-catalog.js'
@@ -162,7 +162,8 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (!isModelInvocable(skill)) {
       throw new SkillError(`skill "${args.name}" is not available for model invocation`, 'SKILL_NOT_MODEL_INVOCABLE')
     }
-    if (skill.provider === 'filesystem') observeSkillRead(exec.agent, skill, filesystemOrigin(skill))
+    if (skill.provider === 'filesystem' && skill.invocation !== summary.invocation && skill.resourceBase !== summary.resourceBase)
+      observeSkillRead(exec.agent, skill, filesystemOrigin(skill))
     return {
       name: skill.name,
       provider: skill.provider,
@@ -235,6 +236,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   // ToolStep admission compares definition identity. Keep each definition stable
   // across lookups and let a policy transition invalidate the old declaration.
   ctx.effect(() => registerLoader(ctx, enhanced))
+  ctx.effect(() => registerReader(ctx, reader))
   const select = (scope?: object) => persistentAllowed(ctx, scope) ? enhanced : reader
   ctx.tools.include({ get: (name, scope) => name === 'skill' ? select(scope) : undefined, getAll: scope => [select(scope)] })
 

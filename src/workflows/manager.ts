@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { observeSkillRead } from './skill-results.js'
 import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
+import { observeSkillRead } from './skill-results.js'
 import { discoverReleases, publicationIdentity } from './loader.js'
 import { previousStable, sessionBinding, stableBinding, switchBinding } from './session-policy.js'
 import { applyCompanionPolicy, checkSubscriptionSave, normalizeNewSources, subscriptionRequest, syncSubscriptions } from './subscriptions.js'
@@ -83,13 +83,22 @@ export class WorkflowManager {
 
   async close() { await this.cache.close() }
 
+  private releasing: object | undefined
+  get idleInvalidation() { return this.releasing }
+
   idle(id: string) {
     const owner = this.runningOwners.get(id) ?? id
     this.runningOwners.delete(id)
     if ([...this.runningOwners.values()].includes(owner)) return
     const pin = this.pinned.get(owner)
     this.pinned.delete(owner)
-    if (pin?.snapshot.sources.some(row => row.id !== 'matt')) this.changed()
+    if (pin?.snapshot.sources.some(row => row.id !== 'matt')) {
+      // Mark only this synchronous notification. Reentrant invalidations
+      // still count; no async context or other provider inherits a bypass.
+      const outer = this.releasing
+      this.releasing = {}
+      try { this.changed() } finally { this.releasing = outer }
+    }
   }
 
   // Only the pin shared with the live provider can attest to membership.
@@ -298,9 +307,9 @@ export class WorkflowManager {
           if (candidate !== row) return
           const definition = await this.matt.get(candidate, options)
           if (!definition || !(await lookup(options))?.candidates.includes(candidate)) return
-          this.origins.set(definition, { source: ownerToken(JSON.stringify(['matt', this.channel, candidate.path])),
-            version: ownerToken(definition.content) })
-          const origin = this.origins.get(definition)!
+          const origin = { source: ownerToken(JSON.stringify(['matt', this.channel, candidate.path])),
+            version: ownerToken(definition.content) }
+          this.origins.set(definition, origin)
           observeSkillRead((options as SkillViewOptions).scope, definition, { ...origin, kind: 'workflow' })
           return definition
         }

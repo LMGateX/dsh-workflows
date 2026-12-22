@@ -548,6 +548,13 @@ for (const realPtc of [false, true]) test(`AgentLoop ${realPtc ? 'PTC' : 'standa
     const original = run.session.ownEvents().filter(e => e.type === 'tool/result' && e.surfaceOp === 'append')
     assert.equal(count(original.map(e => e.data.message), content), 2)
   }
+  const shadow = await run.shadowFile('audit')
+  const unverified = await run.follow('Read the runtime winner.', [call('skill', { name: 'audit' })])
+  assert.equal(count(unverified, body), 2, 'matching a directory and content cannot prove filesystem provenance')
+  shadow()
+  await run.compact()
+  const restored = await run.follow('After compaction.', [call('skill', { name: 'audit' })])
+  assert.equal(count(restored, body), 1)
   const selected = await run.follow('Use the audit method.', [call(useTool, { request: pickUse('audit', 'Check receipts') })])
   assert.equal(count(selected, body), 1)
   assert.ok(section(selected).includes(body))

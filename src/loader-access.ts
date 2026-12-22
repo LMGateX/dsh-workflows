@@ -71,6 +71,16 @@ export function projectedLoader(ctx: Context, step: ToolStep) {
   const definitions = presented.get(step)
   return definitions && [...definitions].some(tool => ownsLoader(ctx, tool))
 }
+// A read-only declaration is evidence for ordinary presentation only. Never
+// put it in owners: that table also proves enhanced loading authority.
+const readers = new WeakMap<ToolDefinition, Context>()
+export function registerReader(ctx: Context, tool: ToolDefinition) {
+  readers.set(tool, ctx[Context.root])
+  return () => { readers.delete(tool) }
+}
+export function ownsReader(ctx: Context, tool: ToolDefinition) {
+  return readers.get(tool) === ctx[Context.root] || ownsLoader(ctx, tool)
+}
 export function ownsLoader(ctx: Context, tool?: ToolDefinition) {
   return !!tool && tool.name === 'skill' && owners.get(tool) === ctx[Context.root]
 }
@@ -209,12 +219,12 @@ export function observeNativeReader(ctx: Context, disposers: (() => unknown)[]) 
     scope.ctx.tools.setRoot(registry)
     view = registry
   } catch { /* Missing evidence suspends use, never ordinary reading. */ }
-  return (agent: Agent) => {
+  return (agent: Agent, actual?: ToolDefinition) => {
     const parent = scopeParentOf(agent)
     if (!view || !parent || !nativeReaderIn(agent.ctx, parent)) return undefined
     const stock = view.get('skill', parent)
     if (!stock) return undefined
-    return view.get('skill', agent) === stock && (!!ctx.tools.get('run_code', agent) || ctx.tools.get('skill', agent) === stock)
+    return (!actual || stock === actual) && view.get('skill', agent) === stock && (!!ctx.tools.get('run_code', agent) || ctx.tools.get('skill', agent) === stock)
   }
 }
 
