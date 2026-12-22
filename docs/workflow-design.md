@@ -3,6 +3,10 @@
 现行[创作与条件发布保护契约](authoring-protection.md)取代早期需手工添加创作包的说明。
 按[工作流编辑周期](editing-cycle.md)准备整个目标范围，交付条件由用户与 Agent 约定。
 
+## 持久 Skill 的上下文回收（已确认设计，尚未实施）
+
+[设置、回收条件与验收](context-pruning-spec.md) · [缓存回放与多核独立研究](context-pruning-research-2026-12-22.md)。使用已安装版本仍查下方指南。
+
 ## 可选 Skill 加载器与持续使用（0.16.0）
 
 原版 Web 默认使用原生加载器，可选择在重启时切换。工作区允许持久化与否独立控制。见[使用指南](workflow-guide.md#temporary-uses) · [交付规格](skill-loading-spec.md) · [实施与接续计划](skill-loading-plan.md) · [验收设计](skill-loading-verification.md) · [作者助手双语章节与工具文案](skill-loading-authoring.md)。
