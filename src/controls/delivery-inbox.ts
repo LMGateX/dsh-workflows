@@ -114,10 +114,9 @@ export async function currentInbox(state: InboxState, source: InboxSource): Prom
 // A cursor is not a grant. Its authenticated key freezes the log cut, exact ordered selection,
 // and the next UTF-8 coordinate. Revalidate the live scope and disposition on every read.
 const cursors = createModelOutput()
-function pagination(state: InboxState, source: InboxSource, versions: Key[] | undefined, cursor: unknown) {
+function pagination(state: InboxState, source: InboxSource, query: Key[] | { excludeVersions: Key[] } | null, cursor: unknown) {
   const binding = { instanceId: source.identity, workspaceId: source.identity, callerSessionId: source.identity,
     principal: source.stamp, scopeFingerprint: scope(source) }
-  const query = versions ?? null
   let revision: string | undefined
   let end = source.end, from = 0, offset = 0, metadata = false, expected: string | undefined
   if (cursor !== undefined) {
@@ -133,14 +132,18 @@ function pagination(state: InboxState, source: InboxSource, versions: Key[] | un
 }
 
 export async function listInbox(state: InboxState, source: InboxSource, request: unknown): Promise<InboxList> {
-  if (!record(request) || request.action !== 'list' || !only(request, 'action', 'versions', 'cursor')
+  if (!record(request) || request.action !== 'list' || !only(request, 'action', 'versions', 'excludeVersions', 'cursor')
+    || ('excludeVersions' in request && ('versions' in request || !validKeys(request.excludeVersions, false)))
     || ('versions' in request && !validKeys(request.versions, false))) throw new Error('invalid-request')
   const versions = request.versions as Key[] | undefined
-  const page = pagination(state, source, versions, request.cursor)
+  const excludeVersions = request.excludeVersions as Key[] | undefined
+  const page = pagination(state, source, excludeVersions ? { excludeVersions } : versions ?? null, request.cursor)
   const { end, from } = page
   const { items, gap, newer, phases } = await view(state, source, end)
   const chosen = versions && new Set(versions.map(exactKey))
-  const selected = items.filter(i => chosen ? chosen.has(exactKey(i)) : i.state !== 'done')
+  // Apply exclusions only to authorized open originals, after deriving predecessors.
+  const excluded = excludeVersions && new Set(excludeVersions.map(exactKey))
+  const selected = items.filter(i => chosen ? chosen.has(exactKey(i)) : i.state !== 'done' && !excluded?.has(exactKey(i)))
   if (chosen && chosen.size !== selected.length) throw new Error('invalid-reference')
   selected.sort((a, b) => Number(b.state === 'current') - Number(a.state === 'current'))
   const total = selected.length

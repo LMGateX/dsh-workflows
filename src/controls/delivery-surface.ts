@@ -115,7 +115,7 @@ export function clearDeliverySurface(session: Session, turn = 0, step = 0): bool
   return !!remove && publish(session, remove, [], turn, step)
 }
 
-function evidence(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session, reuse = false) {
+function evidence(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session, reuse = false, refetched?: Set<string>) {
   const items = current.filter(item => item.state === 'current' && original(item, session))
   const byMessage = new Map(items.map(item => [item.messageId, item]))
   const byItem = new Map(items.map(item => [item.itemId, item]))
@@ -126,7 +126,7 @@ function evidence(messages: readonly RequestMessage[], current: readonly InboxIt
     const { source, content } = message
     if (source.kind === section && source.form === 'current' && isDeliverySurfaceMessage(message)) {
       const item = byItem.get(source.itemId)
-      if (item && item.version === source.version && (!seen.has(item.itemId) || reuse && seen.get(item.itemId)?.role === 'tool') && content[0]?.type === 'text'
+      if (item && item.version === source.version && (!seen.has(item.itemId) || reuse && !refetched?.has(item.itemId) && seen.get(item.itemId)?.role === 'tool') && content[0]?.type === 'text'
         && content[0].text === prefix(item) && isDeepStrictEqual(content.slice(1), item.blocks)) seen.set(item.itemId, message)
       continue
     }
@@ -164,7 +164,7 @@ export async function planDeliverySurface(session: Session, current: readonly In
   const writes = projected?.writes ?? []
   const requested = [...current, ...(projected?.pending ?? []).map(item => ({ ...item, state: 'current' as const }))]
   plan.missing.push(...(projected?.missing ?? []))
-  const seen = evidence(messages, requested, session, !!reuse)
+  const seen = evidence(messages, requested, session, !!reuse, projected?.refetched)
   const keep = new Set(seen.values())
   const remove = positionsOf(session, messages.filter(message => isDeliverySurfaceMessage(message) && !keep.has(message)))
   if (!remove) throw new Error('view-changed')

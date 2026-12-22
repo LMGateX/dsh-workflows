@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { inspect } from 'node:util'
 import { sdk } from './fixtures/runtime-host.mjs'
 import { createTestSession, loadSDK } from './fixtures/session-sdk.mjs'
 
@@ -105,11 +106,11 @@ test('publication is single-use, scoped to one Session and rechecked after a sur
 
 const listed = (record = item) => JSON.stringify({ schemaVersion: 2, representationVersion: 2, kind: 'page',
   action: 'list', items: [{ ...record, state: 'pending', stateRevision: 0 }], total: 1, complete: true, next: null })
-function result(session, name, body, inner) {
+function result(session, name, body, inner, args = {}) {
   const callId = `c${session.seq}`
-  session.append('tool/call', { callId, name, arguments: '{}', turn: 1, step: 1 })
+  session.append('tool/call', { callId, name, arguments: JSON.stringify(inner ? {} : args), turn: 1, step: 1 })
   if (inner) session.append('tool/ptc-dispatch', { rootCallId: callId, parentCallId: callId, subCallId: `${callId}:ptc:1`,
-    name: 'workflows_inbox', arguments: {}, isError: false, content: [text(inner)] })
+    name: 'workflows_inbox', arguments: args, isError: false, content: [text(inner)] })
   const message = sdk.createToolResultMessage({ callId, content: [text(body)], isError: false })
   return session.append('tool/result', { turn: 1, step: 1, message }, append).seq
 }
@@ -417,4 +418,66 @@ test('I2 never promotes unrelated PTC JSON to an inbox result after reducing a n
   const [twice] = await project(session)
   assert.equal(twice.split('\n')[1], annotated)
   assert.equal(once, twice)
+})
+
+const split = ({ seq, sender, blocks }) => `${seq} ${sender} ${inspect(blocks, { depth: null, maxArrayLength: null, maxStringLength: null })}`
+
+test('PTC seq sender blocks reuse requires a complete dispatch-bound display and preserves adjacent output', async () => {
+  const session = open()
+  const a = { ...item, blocks: [text('引文\n'.repeat(138)), ...blocks] }
+  const rendered = split(a)
+  const page = listed(a)
+  const adjacent = ['diagnostic', `prefix ${rendered}`, `${rendered} suffix`, rendered.slice(0, -1),
+    split({ ...a, sender: 'different' }), split({ ...a, seq: 2 }), split({ ...a, blocks: blocks.slice(1) })].join('\n')
+  result(session, 'run_code', `${rendered}\n${adjacent}\n${rendered}\n`, page)
+  const [first] = await project(session, [a])
+  assert.ok(first.startsWith(`${rendered}\n${adjacent}\n`))
+  assert.match(first.slice(rendered.length + adjacent.length + 2), /bodyRef/)
+  assert.equal(first.split(rendered).length, 4)
+  assert.equal(session.deriveMessages().filter(isDeliverySurfaceMessage).length, 0)
+  assert.deepEqual(deliverySurfaceWitness(session.deriveMessages(), [a], session, true), [item.itemId])
+  result(session, 'run_code', rendered)
+  result(session, 'workflows_inbox', page)
+  const visible = await project(session, [a])
+  assert.equal(visible[0], first)
+  assert.match(visible[1], /bodyRef/)
+  assert.equal(JSON.parse(visible[2]).items[0].bodyRef, 'same-message')
+  const cold = createTestSession(session.id, await session.readEvents(), session.header)
+  assert.deepEqual(await project(cold, [a]), visible)
+  assert.deepEqual(deliverySurfaceWitness(cold.deriveMessages(), [a], cold, true), [item.itemId])
+})
+
+test('PTC field displays do not prove hidden, ambiguous, unrelated or truncated originals', async () => {
+  const rendered = split(item)
+  const session = open()
+  result(session, 'run_code', rendered)
+  result(session, 'run_code', 'hidden', listed())
+  result(session, 'read', rendered)
+  result(session, 'run_code', rendered.slice(0, -1), listed())
+  result(session, 'run_code', rendered, listed({ ...item, version: 'other' }))
+  assert.deepEqual(await project(session, [item]), [rendered, 'hidden', rendered, rendered.slice(0, -1), rendered])
+  assert.equal(session.deriveMessages().filter(isDeliverySurfaceMessage).length, 1)
+})
+
+test('explicit versions keeps the new complete read, releases a resident and remains recoverable on loss', async () => {
+  const session = open()
+  const args = { request: { action: 'list', versions: [{ itemId: item.itemId, version: item.version }] } }
+  await project(session, [item])
+  const seq = result(session, 'workflows_inbox', listed(), undefined, args)
+  assert.deepEqual(await project(session, [item]), [listed()])
+  assert.deepEqual(session.deriveMessages().filter(isDeliverySurfaceMessage), [])
+  const display = split(item)
+  const newer = result(session, 'run_code', display, listed(), args)
+  const [first, second] = await project(session, [item])
+  assert.equal(JSON.parse(first).items[0].bodyRef, 'same-message')
+  assert.equal(second, display)
+  assert.equal((await session.readEvents())[seq].data.message.content[0].text, listed())
+  const summary = sdk.createUserMessage({ source: { kind: 'user' }, content: [text('summary')] })
+  session.append('user/message', summary, { surfaceOp: { op: 'replace', startSeq: newer, endSeq: newer }, sourceEventSeqs: [newer] })
+  await project(session, [item])
+  assert.deepEqual(session.deriveMessages().filter(isDeliverySurfaceMessage).map(m => m.content.slice(1)), [blocks])
+  await project(session, [], { ...reuse, step: 3 })
+  assert.deepEqual(session.deriveMessages().filter(isDeliverySurfaceMessage), [])
+  result(session, 'workflows_inbox', listed(), undefined, args)
+  assert.equal((await project(session)).at(-1), listed())
 })
