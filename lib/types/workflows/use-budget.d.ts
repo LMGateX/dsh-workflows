@@ -53,6 +53,10 @@ export interface UsePressure {
             tokens: number;
         }[];
     };
+    priced?: readonly {
+        seq: number;
+        tokens: number;
+    }[];
     replaced?: ReadonlySet<number>;
     prior?: ReadonlyMap<string, PriorBlock>;
     history?: UseHistory;
