@@ -529,6 +529,37 @@ test('temporary uses share one body, reread without debt and cannot close a late
   assert.deepEqual(closed.uses.map(u => u.state), ['ended', 'ended'])
 })
 
+for (const realPtc of [false, true]) test(`AgentLoop ${realPtc ? 'PTC' : 'standard'} retains only verified Skill outputs, never replaying a revoked source`, installed, async t => {
+  const source = await skills(t)
+  const ordinary = join(source.root, 'ordinary')
+  const directory = join(ordinary, 'audit')
+  await mkdir(directory, { recursive: true })
+  const body = 'Begin the ledger audit.\nUse the local checklist.\nFinish the ledger audit.'
+  await writeFile(join(directory, 'SKILL.md'), `---\nname: audit\ndescription: Audit a ledger\n---\n${body}`)
+  const run = await loop(t, source, { realPtc, ordinary })
+  const call = (name, args) => realPtc ? ['run_code', { description: 'Inspect the exact skill read',
+    code: name === 'skill' ? `inspect((await tools.skill(${JSON.stringify(args)})).content); inspect(42)`
+      : `inspect(await tools.${name}(${JSON.stringify(args)}))` }] : [name, args]
+  const count = (messages, body) => messages.flatMap(m => m.content.map(b => b.text)).join('\n').split(body).length - 1
+  for (const [name, content] of [['review', 'review body'], ['audit', body]]) {
+    const read = call('skill', { name })
+    const twice = await run.follow('Load two copies.', [read, read])
+    assert.equal(count(twice, content), 1, JSON.stringify(twice.filter(m => m.role === 'tool')))
+    const original = run.session.ownEvents().filter(e => e.type === 'tool/result' && e.surfaceOp === 'append')
+    assert.equal(count(original.map(e => e.data.message), content), 2)
+  }
+  const selected = await run.follow('Use the audit method.', [call(useTool, { request: pickUse('audit', 'Check receipts') })])
+  assert.equal(count(selected, body), 1)
+  assert.ok(section(selected).includes(body))
+  const reopened = await run.follow('Read during persistent use.', [call('skill', { name: 'audit' })])
+  assert.equal(count(reopened, body), 1)
+  const release = run.deny('skill')
+  const denied = await run.follow('No more Skills.')
+  assert.equal(count(denied, body), 0)
+  release()
+  assert.equal(count(await run.follow('Read anew.', [call('skill', { name: 'audit' })]), body), 1)
+})
+
 test('temporary use from ordinary filesystem through real PTC works without inspect and stops on version change', installed, async t => {
   const source = await skills(t)
   const ordinary = join(source.root, 'ordinary')

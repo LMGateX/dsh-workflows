@@ -3,7 +3,7 @@ import test from 'node:test'
 import { loadSDK } from './fixtures/runtime-host.mjs'
 
 const { renderSkillContent } = await loadSDK('@deepseek-ai/dsh-skill')
-const { mountSkillResults, observeSkillRead } = await import('../src/workflows/skill-results.ts')
+const { mountSkillResults, observeSkillRead, rebaseSkillResult } = await import('../src/workflows/skill-results.ts')
 const { methodBlock } = await import('../src/workflows/use-budget.ts')
 const origin = { kind: 'workflow', source: 'a', version: 'b' }
 const resourceBase = { kind: 'directory', path: '/fixture' }
@@ -49,7 +49,7 @@ function fixture() {
     return message
   }
   const visible = () => session.deriveMessages().flatMap(m => m.content.map(b => b.text)).join('')
-  return { history, surface, read, reconcile: blocks => reconcile(session, blocks), visible }
+  return { history, surface, read, session, reconcile: blocks => reconcile(session, blocks), visible }
 }
 
 test('latest ordinary Skill wins across direct and PTC inspection records; unrelated text and immutable results survive', async () => {
@@ -79,6 +79,7 @@ test('only identical source and version match a complete present persistent bloc
   f.reconcile([block])
   assert.equal(f.visible().split(skill.content).length - 1, 3)
   f.surface.set(99, { role: 'user', source: { kind: 'workflows-skill-use', form: 'method', methodKey: block.key, formatVersion: 1 }, content: [text(block.text)] })
+  f.session.append([['user/message', f.surface.get(99), { surfaceOp: 'append' }]])
   f.reconcile([block])
   f.surface.delete(99)
   f.reconcile()
@@ -87,6 +88,29 @@ test('only identical source and version match a complete present persistent bloc
   await f.read()
   f.reconcile()
   assert.equal(f.visible(), render)
+})
+
+test('only an explicit non-overlapping Inbox edit preserves PTC evidence; idle steps need no history scan', async () => {
+  for (const mode of ['valid', 'missing', 'overlap', 'modified']) {
+    const f = fixture()
+    const other = 'Inbox payload.\n', short = '✉️\n'
+    const raw = skill.content + '\n'
+    const first = await f.read({ logs: [other, raw] })
+    const content = [text(short + (mode === 'modified' ? 'x' + raw.slice(1) : raw))]
+    const [event] = f.session.append([['tool/result', { message: { ...first, content } },
+      { surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 } }]])
+    if (mode !== 'missing') rebaseSkillResult(f.session, first, event, [{ block: 0, start: 0,
+      end: other.length + Number(mode === 'overlap'), length: short.length + Number(mode === 'overlap') }])
+    await f.read()
+    f.reconcile()
+    const rebased = [...f.surface.values()].find(m => m.id === first.id).content[0].text
+    if (mode === 'valid') {
+      assert.ok(rebased.startsWith(short))
+      assert.ok(!rebased.includes(skill.content))
+    } else assert.equal(rebased, content[0].text)
+    f.session.deriveMessages = assert.fail
+    f.reconcile()
+  }
 })
 
 test('hidden, failed, truncated, mismatched and unrelated results cannot displace the full ordinary body', async () => {
