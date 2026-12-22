@@ -3,7 +3,7 @@ import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Message, RequestMessage, UserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, type Session, type SessionEventInput, type SessionSeq } from '@deepseek-ai/dsh-session'
 import type { InboxItem } from './delivery-inbox.js'
-import { indexInboxReplacement, indexInboxResults, inboxResultWitness, reuseInboxResults, type InboxReuse } from './delivery-surface-results.js'
+import { indexInboxReplacement, indexInboxResults, inboxResultWitness, reuseInboxResults, type InboxEdits, type InboxReuse } from './delivery-surface-results.js'
 
 const section = 'workflows-delivery'
 declare module '@deepseek-ai/dsh-llm' {
@@ -95,7 +95,8 @@ function positionsOf(session: Session, messages: readonly Message[]): SessionSeq
   return result
 }
 
-function publish(session: Session, remove: readonly SessionSeq[], append: readonly UserMessage[], turn: number, step: number, writes: SessionEventInput[] = []) {
+function publish(session: Session, remove: readonly SessionSeq[], append: readonly UserMessage[], turn: number, step: number,
+  writes: SessionEventInput[] = [], rebases?: InboxEdits) {
   for (const seq of remove) writes.push(['system/message', { turn, step, message: createMessage({
     role: 'system', content: [], source: { kind: 'system-prompt', sections: [] },
   }) }, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] }])
@@ -104,7 +105,7 @@ function publish(session: Session, remove: readonly SessionSeq[], append: readon
     const ids = positions.get(session)?.ids
     for (const event of session.append(writes)) {
       if (event.type === 'user/message') ids?.set(event.data.id, event.seq)
-      if (event.type === 'tool/result') indexInboxReplacement(session, event)
+      if (event.type === 'tool/result') indexInboxReplacement(session, event, rebases)
     }
   }
   return true
@@ -151,7 +152,7 @@ function relevant(message: Message) {
 }
 
 const proofs = new WeakMap<DeliverySurfacePlan, {
-  session: Session; messages: Message[]; remove: SessionSeq[]; proposed: UserMessage[]; writes: SessionEventInput[]
+  session: Session; messages: Message[]; remove: SessionSeq[]; proposed: UserMessage[]; writes: SessionEventInput[]; rebases: InboxEdits | undefined
 }>
 
 export async function planDeliverySurface(session: Session, current: readonly InboxItem[], reminder?: string, forceGap = false, reuse?: InboxReuse): Promise<DeliverySurfacePlan> {
@@ -186,7 +187,7 @@ export async function planDeliverySurface(session: Session, current: readonly In
       content: [{ type: 'text', text: 'Workflows: Some selected inbox originals are unavailable or could not fit. Use workflows_inbox list to check before acting on those items.' }] })
     proposed.push(plan.gap)
   }
-  proofs.set(plan, { session, writes, messages: messages.filter(relevant), remove: remove.slice(), proposed })
+  proofs.set(plan, { session, writes, rebases: projected?.rebases, messages: messages.filter(relevant), remove: remove.slice(), proposed })
   return plan
 }
 
@@ -199,5 +200,5 @@ export function applyDeliverySurface(session: Session, plan: DeliverySurfacePlan
   let accepted = 0
   for (const message of proof.proposed) if (message === plan.append[accepted]) accepted++
   if (accepted !== plan.append.length) return false
-  return publish(session, proof.remove, plan.append, turn, step, proof.writes)
+  return publish(session, proof.remove, plan.append, turn, step, proof.writes, proof.rebases)
 }

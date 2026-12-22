@@ -4,6 +4,7 @@ import { SessionLogOffset, type Session, type SessionEvent, type SessionEventInp
 import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import type { InboxItem } from './delivery-inbox.js'
 import { displayCandidates, fieldDisplay } from './delivery-surface-inspect.js'
+import { rebaseSkillResult } from '../workflows/skill-results.js'
 
 // A ToolResultMessage carries only a call id. Bind it to the actual invocation
 // in the same Session. Do not retain tool text or trust a guessed tool name.
@@ -77,11 +78,18 @@ function indexResult(index: Index, event: SessionEvent<'tool/result'>) {
   }
 }
 
+type TextEdit = { block: number; start: number; end: number; length: number }
+export type InboxEdits = Map<SessionSeq, { before: Location['message']; edits: TextEdit[] }>
+
 // Refresh the witness for mixed pages immediately. The ordinary incremental
 // fold may encounter this event again; it only accepts the shadowed seq once.
-export function indexInboxReplacement(session: Session, event: SessionEvent<'tool/result'>) {
+export function indexInboxReplacement(session: Session, event: SessionEvent<'tool/result'>, edits?: InboxEdits) {
   const index = indexes.get(session)
   if (index && event.surfaceOp !== 'append') indexResult(index, event)
+  if (edits && event.surfaceOp !== 'append') {
+    const change = edits.get(event.surfaceOp.startSeq)
+    if (change) rebaseSkillResult(session, change.before, event, change.edits)
+  }
 }
 
 export async function indexInboxResults(session: Session) {
@@ -304,28 +312,46 @@ function reference(row: { blocks?: unknown; chunk?: { text?: string }; bodyRef?:
 
 // Only rewrite attested rows, even where an outer PTC result interleaves
 // multiple pages with unrelated inspections and non-text blocks.
-function referenceBodies({ content }: Location['message'], refs: Located[]) {
-  return content.map((block, i) => {
-    if (block.type !== 'text') return block
-    let through = 0
-    const text = block.text.split('\n').flatMap((line, j) => {
-      if (j < through) return []
-      const replace = refs.filter(ref => ref.block === i && ref.line === j)
-      if (!replace.length) return line
-      const { field, itemId, version } = replace[0]!
+function referenceBodies(message: Location['message'], refs: Located[]) {
+  // Keep half-open offsets in the original UTF-16 block. An unrelated Skill
+  // printed in this same PTC result must survive an Inbox replacement.
+  const edits: TextEdit[] = []
+  const byBlock = new Map<number, Map<number, Located[]>>()
+  for (const ref of refs) {
+    let lines = byBlock.get(ref.block)
+    if (!lines) byBlock.set(ref.block, lines = new Map())
+    const group = lines.get(ref.line)
+    if (group) group.push(ref)
+    else lines.set(ref.line, [ref])
+  }
+  const content = message.content.map((block, i) => {
+    const groups = byBlock.get(i)
+    if (!groups || block.type !== 'text') return block
+    const lines = block.text.split('\n')
+    let offset = 0
+    const output: string[] = []
+    for (let j = 0; j < lines.length; j++) {
+      const line = lines[j]!
+      const group = groups.get(j)
+      const start = offset
+      offset += line.length + 1
+      if (!group) { output.push(line); continue }
+      const { field, itemId, version } = group[0]!
+      let text: string
       if (field) {
-        through = j + field.lines
-        return field.prefix + JSON.stringify({ itemId, version, messageId: field.messageId, bodyRef: 'same-message' })
+        for (let n = 1; n < field.lines; n++) offset += lines[++j]!.length + 1
+        text = field.prefix + JSON.stringify({ itemId, version, messageId: field.messageId, bodyRef: 'same-message' })
+      } else {
+        const value = JSON.parse(line)
+        for (const { slot, piece } of group) reference((value.refresh ?? value).items[slot], !!piece)
+        text = JSON.stringify(value)
       }
-      const value = JSON.parse(line)
-      for (const { slot, piece } of replace) {
-        const row = (value.refresh ?? value).items[slot]
-        reference(row, !!piece)
-      }
-      return JSON.stringify(value)
-    }).join('\n')
-    return { ...block, text }
+      edits.push({ block: i, start, end: offset - 1, length: text.length })
+      output.push(text)
+    }
+    return { ...block, text: output.join('\n') }
   })
+  return { content, edits }
 }
 
 // Only replace model-facing nodes: never edit the actual tool outcome, a
@@ -360,9 +386,11 @@ export async function reuseInboxResults(session: Session, messages: readonly Mes
   }
   const writes: SessionEventInput[] = []
   const active = new Set(session.surface.nodes)
+  const rebases: InboxEdits = new Map()
   for (const [message, refs] of changes) {
-    const content = referenceBodies(message, refs)
+    const { content, edits } = referenceBodies(message, refs)
     const { seq } = index.results.get(message.id)!
+    rebases.set(seq, { before: message, edits })
     if (!active.has(seq)) throw new Error('view-changed')
     const [event] = await session.readEvents(SessionLogOffset(seq), SessionLogOffset(seq + 1))
     if (event?.type !== 'tool/result' || event.data.message.id !== message.id) throw new Error('view-changed')
@@ -389,5 +417,5 @@ export async function reuseInboxResults(session: Session, messages: readonly Mes
     }
   }
   const refetched = new Set(current.filter(item => item.blocks && preferred.has(originalKey(item))).map(item => item.itemId))
-  return { writes, pending, missing, refetched }
+  return { writes, pending, missing, refetched, rebases }
 }
