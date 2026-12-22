@@ -1,6 +1,6 @@
 import { ownerToken } from './cache.js'
 import { methodBlock, type UseHistory, type UseMethod, type UsePressure, type UseState } from './use-budget.js'
-import { project, sameOrigin, type Use, type UseDocument } from './use-storage.js'
+import { endedAfter, project, sameOrigin, type Use, type UseDocument } from './use-storage.js'
 
 export type Witnessed = { state: UseState; events: Map<string, string>; checkpoint: number }
 
@@ -28,7 +28,7 @@ export async function useHistory(row: UseDocument, scope: string, pressure: UseP
     if (source.form === 'method') {
       const use = opening(source.useId)?.use
       if (!use || names.has(use.skill)) continue
-      if (compacted && seq < checkpoint) continue
+      if (compacted && seq < checkpoint && !endedAfter(row, use.skill, checkpoint)) continue
       const method = await allowed(source.useId)
       const body = method && methodBlock(use.skill, method)
       if (!body || body.key !== key || body.text !== text) continue

@@ -26,8 +26,9 @@ export function sameOrigin(a: Origin, b: Origin) {
 
 export type Change = { action: 'select'; operationId: string; use: Use }
   | { action: 'add'; operationId: string; useId: string; use: Use }
-  | { action: 'end'; operationId: string; useId: string }
+  | { action: 'end'; operationId: string; useId: string; endSeq?: number }
   | { action: 'invalidate'; losses: Invalidation[] }
+  | { action: 'retire'; cause: PolicyLoss }
 export interface UseDocument {
   revision: number; workspace: string; changes: readonly Change[]
   // The physical domain stays v1. A v2 row has a frozen, strictly v1 prefix.
@@ -70,7 +71,7 @@ type Entry = { use: Use; operationId: string; openedRevision: number }
 // bodies, meter snapshots, or a caller-owned object (even if superficially frozen).
 function emptyIndex() {
   return { active: new Map<string, Use>(), closed: new Map<string, Closure>(), operations: new Map<string, number>(),
-    entries: new Map<string, Entry>(), openings: 0, pages: { active: [] as Entry[], closed: [] as Entry[] },
+    entries: new Map<string, Entry>(), latestExit: new Map<string, number>(), retiredAt: 0, openings: 0, pages: { active: [] as Entry[], closed: [] as Entry[] },
     exits: [] as [string, Closure][] }
 }
 type Index = ReturnType<typeof emptyIndex>
@@ -120,7 +121,7 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
   const boundary = legacy ? revision : parseRevision(row.legacyRevision, 'legacy boundary')
   if (!legacy && boundary >= revision) invalid('invalid legacy boundary')
   if (!Array.isArray(row.changes) || row.changes.length !== revision) invalid('invalid use revision')
-  if (revision - boundary > maxNewOpenings * 2 + legacyMaxActive) throw new UseStorageLimit()
+  if (revision - boundary > maxNewOpenings * 3 + legacyMaxActive + 1) throw new UseStorageLimit()
   const state = emptyIndex()
   const latest = new Map<string, Closure>()
   function close(value: unknown, end: Closure) {
@@ -129,6 +130,7 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
     if (!use) invalid('not active')
     state.active.delete(key)
     state.closed.set(key, freeze(end))
+    state.latestExit.set(use.skill, end.closedRevision)
     latest.delete(use.skill)
     latest.set(use.skill, end)
     return key
@@ -137,6 +139,12 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
     const v2 = index >= boundary
     const { action } = record(entry, 'change')
     const closedRevision = index + 1
+    if (action === 'retire') {
+      const { cause } = record(entry, 'retirement', ['action', 'cause'])
+      if (!v2 || state.active.size || state.retiredAt === index || cause !== 'skills-disabled' && cause !== 'persistent-use-disabled') invalid('invalid retirement')
+      state.retiredAt = closedRevision
+      return { action, cause }
+    }
     if (action === 'invalidate') {
       const { losses } = record(entry, 'invalidation', ['action', 'losses'])
       const rows = array(losses, 'losses')
@@ -146,16 +154,17 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
         if (cause !== 'source-changed' && cause !== 'source-unavailable' && cause !== 'access-revoked'
           && cause !== 'skills-disabled' && cause !== 'unverified'
           && !(v2 && cause === 'persistent-use-disabled')) invalid('invalid loss')
+        if (cause === 'skills-disabled' || cause === 'persistent-use-disabled') state.retiredAt = closedRevision
         return { useId: close(useId, { state: 'invalidated', closedRevision, cause }), cause }
       }) }
     }
     if (action === 'end') {
-      const item = record(entry, 'end', ['action', 'operationId', 'useId'])
+      const item = record(entry, 'end', ['action', 'operationId', 'useId', ...(v2 ? ['endSeq'] : [])])
       const operationId = reference(item.operationId)
       if (state.operations.has(operationId)) invalid('duplicate operation')
       state.operations.set(operationId, index)
       const useId = close(item.useId, { state: 'ended', closedRevision, endOperationId: operationId })
-      return { action, operationId, useId }
+      return { action, operationId, useId, ...(item.endSeq !== undefined && { endSeq: parseRevision(item.endSeq, 'exit position') }) }
     }
     const change = opening(entry, state, v2)
     const { use, operationId } = change
@@ -175,6 +184,16 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
   indexes.set(document, state)
   return document
 })
+
+// The last close, not the use that originally supplied a shared body,
+// determines whether this checkpoint occurred after retirement.
+export function endedAfter(row: UseDocument, skill: string, checkpoint: number) {
+  const revision = indexOf(row).latestExit.get(skill)
+  const change = revision && row.changes[revision - 1]
+  return change && change.action === 'end' && change.endSeq !== undefined && change.endSeq > checkpoint
+}
+
+export function retiredAt(row: UseDocument) { return indexOf(row).retiredAt }
 
 export function project(row: UseDocument, seen = row.revision, upcoming?: Opening) {
   const state = indexOf(row)
@@ -202,7 +221,7 @@ export function useOperation(row: UseDocument, operationId: string, replay?: Use
   const { operations, entries, active, closed } = indexOf(row)
   const index = operations.get(operationId) ?? -1
   const change = row.changes[index]
-  if (!change || change.action === 'invalidate') return { status: 'not-found' as const, revision: row.revision }
+  if (!change || change.action === 'invalidate' || change.action === 'retire') return { status: 'not-found' as const, revision: row.revision }
   if (replay && (replay.operationId !== operationId || replay.expectedRevision !== index || replay.action !== change.action
     || 'useId' in replay && (!('useId' in change) || replay.useId !== change.useId)
     || 'skill' in replay && (!('use' in change) || replay.skill !== change.use.skill)
@@ -286,6 +305,10 @@ export class UseStore extends PersonalStore<UseDocument> {
     const cause = loss === true ? 'skills-disabled' : loss
     const losses = [...project(row).active.keys()].map((useId): Invalidation => ({ useId, cause }))
     if (losses.length) return { workspace: row.workspace, changes: [...row.changes, { action: 'invalidate' as const, losses }] }
+    // A policy cycle may span zero requests. Seal even a fully closed period,
+    // without changing any operation receipt or previously closed use.
+    if (indexOf(row).retiredAt < row.revision)
+      return { workspace: row.workspace, changes: [...row.changes, { action: 'retire' as const, cause }] }
     return undefined
   }
 }

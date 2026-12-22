@@ -233,6 +233,24 @@ test('only current delivery can confirm a required set; checks do not change ref
   assert.deepEqual(lastReceipt(run), { status: 'incomplete', missing: [{ skill: 'notes', reason: 'not-selected' }] })
 })
 
+test('a persistence toggle with no intervening model call retires closed history without changing the original exit', installed, async t => {
+  const run = await loop(t, await skills(t))
+  await run.follow('Choose.', [useCall(pickUse('notes', 'old use'))])
+  const { useId } = lastReceipt(run).use
+  const end = { action: 'end', operationId: 'done', expectedRevision: 1, useId }
+  const retained = await run.follow('Finish.', [useCall(end)])
+  assert.match(section(retained), /notes body[\s\S]*last use ended/)
+  await run.runtime.savePolicy(operator, persistence(false), 0, signal())
+  await run.runtime.savePolicy(operator, persistence(true), 1, signal())
+  const after = await run.follow('Verify.', [useCall(end)])
+  assert.doesNotMatch(section(after), /notes body|old use|last use ended/)
+  assert.equal(lastReceipt(run).appliedRevision, 2)
+  assert.equal(lastReceipt(run).current, 'ended')
+  const active = await run.follow('Select again.', [useCall(pickUse('notes', 'new use', 'again', lastReceipt(run).revision))])
+  assert.match(section(active), /notes body[\s\S]*new use/)
+  assert.doesNotMatch(section(active), /old use/)
+})
+
 test('persistence off withdraws uses, not the reminder or history, and a quick reopen cannot revive them', installed, async t => {
   const run = await loop(t, await skills(t))
   await run.follow('Select.', [[role, { request: select('review') }], useCall(pickUse('notes', 'first'))])
@@ -620,21 +638,23 @@ test('temporary use from ordinary filesystem through real PTC works without insp
 })
 
 test('only a committed summary clears the inactive tail; a retained active body keeps its identity', installed, async t => {
-  const run = await loop(t, await skills(t), { nativePressure: true, window: 110000 })
+  const source = await skills(t)
+  const options = { nativePressure: true, window: 110000, ordinary: await localSkill(source, 'invoice') }
+  const run = await loop(t, source, options)
   for (let i = 0; i < 5; i++) await run.follow('Earlier work. '.repeat(1900))
   await run.follow('Start.', [useCall(pickUse('notes', 'First'))])
   const { useId } = lastReceipt(run).use
-  const before = await run.follow('Change.', [useCall(pickUse('plan', 'Second', 'second', 1)),
+  const before = await run.follow('Change.', [useCall(pickUse('invoice', 'Second', 'second', 1)),
     useCall({ action: 'end', useId, operationId: 'stop', expectedRevision: 2 })])
   assert.match(section(before), /notes body[\s\S]*last use ended/)
-  const body = list => list.find(m => m.source?.form === 'method' && m.content[0].text.includes('plan body'))
+  const body = list => list.find(m => m.source?.form === 'method' && m.content[0].text.includes('Invoice checklist'))
   assert.ok(body(before))
   const { tokenMeter, compaction } = run.ctx
   const room = 110000 - compaction.config.headroomTokens - tokenMeter.measure(run.session).totalTokens
   assert.ok(room > 8 && room < 14000, String(room))
   run.session.append('user/message', sdk.createUserMessage({ source: { kind: 'user' },
     content: [{ type: 'text', text: 'P'.repeat(4 * (room - 8)) }] }), { surfaceOp: 'append' })
-  const after = await run.follow('Continue.', [useCall({ action: 'check', required: ['plan'] })])
+  const after = await run.follow('Continue.', [useCall({ action: 'check', required: ['invoice'] })])
   assert.equal(lastReceipt(run).status, 'complete')
   assert.equal(run.compactions.length, 1)
   assert.equal(section(run.compactions[0].messages), '')
@@ -646,6 +666,16 @@ test('only a committed summary clears the inactive tail; a retained active body 
   assert.deepEqual(body(after), body(before))
   assert.doesNotMatch(section(after), /notes body|last use ended/)
   assert.equal(section(await run.follow('No change.')), section(after))
+  await run.follow('Active.', [useCall({ action: 'list' })])
+  const later = await run.follow('End later.', [useCall({ action: 'end', operationId: 'later', expectedRevision: 3,
+    useId: lastReceipt(run).uses[0].useId })])
+  assert.deepEqual(body(later), body(before))
+  await run.close()
+  const cold = await loop(t, source, { ...options, resume: true })
+  const inactive = await cold.follow('Reopen.', [useCall({ action: 'check', required: ['invoice'] })])
+  assert.equal(lastReceipt(cold).status, 'incomplete')
+  assert.deepEqual(body(inactive), body(before))
+  await cold.close()
 })
 
 test('temporary use survives real compaction and cold resume, never a fork or revocation', installed, async t => {
@@ -940,7 +970,7 @@ test('seven simultaneous uses remain available for paging, reread and exact end'
 // the workspace, interaction script and application work are local fixtures.
 
 async function loop(t, { root, path, sessions }, { resume = false, ptc = false, realPtc = false, eventReminders, ordinary, managed = false,
-  window = 4_000_000, nativePressure = false, outputs = [], version = { WorkflowManager, host, createRuntime } } = {}) {
+  window = 4_000_000, nativePressure = false, priced = false, outputs = [], version = { WorkflowManager, host, createRuntime } } = {}) {
   const childId = 'child-reader', childCalls = []
   const ctx = new sdk.Context(), requests = [], calls = [], actions = [], compactions = []
   let failOnce = false, retry = false, failure = 'UNKNOWN'
@@ -993,6 +1023,9 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
         return
       }
       requests.push(request)
+      // Synthetic cached route at the external adapter boundary.
+      if (priced) yield { type: 'usage', usage: { inputTokens: 150, outputTokens: 5,
+        cacheReadTokens: 56000 + requests.length * 150 } }
       if (failOnce) {
         failOnce = false
         yield { type: 'finish', reason: { kind: 'error', failure: { code: failure, message: 'retry fixture' } } }
@@ -1477,6 +1510,24 @@ test('native automatic pressure prunes early and late 8193-point tools but not 8
   assert.ok(tools(next).includes(edge))
   assert.equal(section(next).split(body).length, 2)
   assert.deepEqual(lastReceipt(run), { status: 'complete' })
+})
+
+for (const ongoing of [true, false]) test(`a priced large exit ${ongoing ? 'can recover during continuing work' : 'cannot borrow future requests after final close'}`, installed, async t => {
+  const { recoveryObservation } = await import('../src/workflows/recovery.ts')
+  const source = await skills(t)
+  const body = 'x'.repeat(200000)
+  await writeFile(join(source.path, 'notes', 'SKILL.md'), `---\nname: notes\ndescription: Proof\n---\n${body}`)
+  const run = await loop(t, source, { nativePressure: true, priced: true })
+  await run.follow('Start.', [useCall(pickUse('notes', 'First'))])
+  const { useId } = lastReceipt(run).use
+  if (ongoing) await run.follow('Keep going.', [useCall(pickUse('plan', 'Keep', 'keep', 1))])
+  const after = await run.follow('Price.', [...Array.from({ length: 16 }, () => ['fixture_action', {}]),
+    useCall({ action: 'end', useId, operationId: 'stop', expectedRevision: ongoing ? 2 : 1 })])
+  const quote = recoveryObservation(run.session)
+  assert.ok(quote?.saved >= 50000, JSON.stringify(quote))
+  assert.equal(quote.prune, ongoing, JSON.stringify(quote))
+  assert.equal(section(after).includes(body), !ongoing)
+  if (!ongoing) assert.equal(quote.steps, 0)
 })
 
 test('native overflow recovery rechecks the method after a real summary and retries without replaying input', installed, async t => {

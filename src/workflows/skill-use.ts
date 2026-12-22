@@ -19,7 +19,8 @@ import { mountRecovery, type RecoveryDecision } from './recovery.js'
 import { useHistory, type Witnessed } from './use-history.js'
 import { admitUse, projectUses, type UseMethod as Method } from './use-budget.js'
 import { mountUsePressure, type UseExtras } from './use-pressure.js'
-import { methodName, project, reason, reference, requiredMethods, sameOrigin, useOperation, usePage, UseStorageLimit,
+import { ownerToken } from './cache.js'
+import { methodName, project, retiredAt, reason, reference, requiredMethods, sameOrigin, useOperation, usePage, UseStorageLimit,
   type Invalidation, type Loss, type Opening, type Origin, type Use, type UseDocument } from './use-storage.js'
 
 class CapacityError extends Error {}
@@ -247,9 +248,11 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       if (!request) return
       throw unavailable()
     }
-    const key = selectionKey(agent, permit.workspace)
+    const storageKey = selectionKey(agent, permit.workspace)
     const store = await ports.useStore()
-    const saved = await store.read(key)
+    const saved = await store.read(storageKey)
+    const barrier = retiredAt(saved.value)
+    const key = barrier ? ownerToken(`${storageKey}:${barrier}`) : storageKey
     const { value } = saved
     if (value.revision && value.workspace !== permit.workspace) throw unavailable()
     const start = epoch()
@@ -347,7 +350,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       let proof = saved
       if (losses.length) {
         const next = await saved.write({ workspace: permit.workspace, changes: [...value.changes, { action: 'invalidate', losses }] })
-        proof = await store.read(key)
+        proof = await store.read(storageKey)
         if (proof.value.revision !== next.revision) conflict()
       }
       if (!entitled) return
@@ -382,6 +385,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       }
       const measured = sample.measurement?.nodes ?? []
       const decision = recovery.plan(session, { recovery: permit.recovery, refetched,
+        ...(!plan.state.active.length && { remaining: 0 }),
         candidates: measured.filter(n => candidates.has(n.seq)),
         forced: measured.filter(n => sample.replaced?.has(n.seq) && !retained.has(n.seq)),
         pressure: { ...sample, pendingTokens: budget.mode === 'metered' && budget.fits
@@ -393,7 +397,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     if (request.action === 'end') {
       if (!active.has(request.useId)) return alreadyClosed(request.useId)
       const { operationId, useId } = request
-      const next = await saved.write({ workspace: permit.workspace, changes: [...value.changes, { action: 'end', operationId, useId }] })
+      const next = await saved.write({ workspace: permit.workspace, changes: [...value.changes, { action: 'end', operationId, useId, endSeq: session.seq }] })
       if (!allowed()) throw new ControlsError('storage-uncertain', 'Receipt unavailable')
       return useOperation(next, operationId)
     }
