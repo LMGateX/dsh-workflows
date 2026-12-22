@@ -10,24 +10,36 @@ import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
 
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
-const previous = '8a3981ebb369384355789672f0734da044ea671c34f380f5f6f1d2a8bd040987'
+const releases = [
+  { version: '0.16.0', commit: 'e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f',
+    sha256: '8a3981ebb369384355789672f0734da044ea671c34f380f5f6f1d2a8bd040987' },
+  { version: '0.17.0', commit: '40bd3a5841ab40ef62ea251e64922ddd0269b150',
+    sha256: 'c127f5775d53013db8c3ec9550805ed4090b35b4ffb7aca0e2f40d56c39de4a4' },
+]
 
-test('Web upgrades 0.16.0 directly and restores the native reader, use, assignment, task, decision and T', archiveOptions, async t => {
+for (const { version, commit, sha256 } of releases) {
+  const delivery = version === '0.17.0' ? ', delivery grants, responsibility and inbox' : ''
+  test(`Web upgrades ${version} directly to 0.18.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+    archiveOptions, t => upgrade(t, version, commit, sha256))
+}
+
+async function upgrade(t, oldVersion, commit, sha256) {
   const { home, http } = await isolatedWeb(t)
-  await archive(t, home)
+  const target = await archive(t, home)
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.18.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)
-  const { stdout } = await run('git', ['rev-parse', 'v0.16.0^{commit}'])
-  assert.equal(stdout.trim(), 'e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f')
-  await run('git', ['archive', '--output', snapshot, 'v0.16.0'])
+  const { stdout } = await run('git', ['rev-parse', `v${oldVersion}^{commit}`])
+  assert.equal(stdout.trim(), commit)
+  await run('git', ['archive', '--output', snapshot, commit])
   await run('tar', ['-xf', snapshot, '-C', source])
   await run('pnpm', ['--dir', source, 'pack', '--json', '--skip-manifest-obfuscation', '--pack-destination', home])
-  const file = join(home, 'lmgatex-dsh-workflows-0.16.0.tgz')
+  const file = join(home, `lmgatex-dsh-workflows-${oldVersion}.tgz`)
   await chmod(file, 0o444)
-  const check = async () => assert.equal(createHash('sha256').update(await readFile(file)).digest('hex'), previous)
+  const check = async () => assert.equal(createHash('sha256').update(await readFile(file)).digest('hex'), sha256)
   await check()
-  const cold = (phase, saved) => http(worker, { phase, saved }, result => result)
+  const cold = (phase, saved) => http(worker, { oldVersion, phase, saved }, result => result)
   const installed = await cold('install')
   assert.equal(installed.application, 'applied')
   const { saved, ...updated } = await cold('upgrade')
@@ -38,4 +50,4 @@ test('Web upgrades 0.16.0 directly and restores the native reader, use, assignme
   assert.deepEqual(await cold('cold', saved), { restored: true })
   assert.deepEqual(await cold('reopen', saved), { restored: true })
   await check()
-})
+}

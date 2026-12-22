@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { loadSDK, mountedFixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
+import { actualAgent, loadSDK, mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
 import { createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
 
 async function setup(t, seedUnits) {
   const f = await mountedFixture(t, { seedUnits, async configureBeforeMount({ ctx, root, child }) {
-    root.session = await mountTestSession(ctx, createTestSessionStore(ctx), root.id, { cwd: '/fixture' })
+    root.session = await mountTestSession(ctx, createTestSessionStore(ctx), root.id, { cwd: '/fixture', createdAt: 123 })
     const observe = ctx.sessionQuery.observeSession.bind(ctx.sessionQuery)
     ctx.sessionQuery.observeSession = async id => id !== root.id ? observe(id) : { source: 'live', header: root.session.header,
       cursor: root.session.seq - 1, inheritedEventCount: root.session.inheritedEventCount,
       projections: { values: { agentTeam: { enabled: false }, subagentCatalog: [{ mode: 'continuable',
         id: child.id, name: 'assistant', createdAt: child.session.header.createdAt }] } }, [Symbol.dispose]() {} }
   } })
-  await f.saveEnabledFixturePolicy(policy())
+  if (!seedUnits) await f.saveEnabledFixturePolicy(policy())
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {})
   const invoke = (method, request = {}, sessionId = 'root') => gateway.invoke({ namespace: 'workflowsControls',
@@ -20,6 +20,177 @@ async function setup(t, seedUnits) {
   const names = () => f.ctx.tools.getAll(f.root).map(t => t.name).filter(name => ['workflows_responsibility', 'workflows_inbox'].includes(name)).sort()
   return { ...f, invoke, names }
 }
+
+async function settingsGateway(f) {
+  const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
+  const gateway = f.ctx.get('typertGateway') ?? new TypertGatewayService(f.ctx, {})
+  const call = (method, input) => gateway.invoke({ namespace: 'workflowsControls', method, args: { input }, peer: f.peer, signal: signal() })
+  return { read: workspaceId => call('readInboxSettings', { workspaceId }),
+    save: (workspaceId, enabled, expectedRevision) => call('saveInboxSettings', { workspaceId, enabled, expectedRevision }) }
+}
+
+test('workspace inbox defaults to native and inherits an operator setting without selecting a session', async t => {
+  const f = await mountedFixture(t, { configureBeforeMount({ agents }) { agents.clear() } })
+  await f.runtime.savePolicy(operator, policy(), 0, signal())
+  const { read, save } = await settingsGateway(f)
+  assert.deepEqual(await read('W'), { workspaceId: 'W', revision: 0, enabled: null, source: 'global', configured: false, effective: false, reason: 'off' })
+  await save(null, true, 0)
+  const cold = await settingsGateway(await mountedFixture(t, { seedUnits: f.snapshotUnits() }))
+  assert.deepEqual(await cold.read('W'), { workspaceId: 'W', revision: 1, enabled: null, source: 'global', configured: true, effective: true, reason: null })
+  const edits = await Promise.allSettled([cold.save('W', false, 1), cold.save('W', false, 1)])
+  assert.equal(edits.filter(row => row.status === 'fulfilled').length, 1)
+  assert.deepEqual(await cold.read('W'), { workspaceId: 'W', revision: 2, enabled: false, source: 'workspace', configured: false, effective: false, reason: 'off' })
+  assert.equal((await cold.save('W', null, 2)).effective, true)
+  await assert.rejects(cold.save('unknown', true, 3))
+  await assert.rejects(cold.save(null, null, 3))
+  assert.equal((await cold.read(null)).revision, 3)
+})
+
+test('workspace takeover gives only the lead its own inbox and honors an explicit session refusal', async t => {
+  const f = await setup(t)
+  const { save } = await settingsGateway(f)
+  await save('W', true, 0)
+  assert.deepEqual(f.names(), ['workflows_inbox'])
+  const setting = await f.invoke('deliverySettings')
+  assert.equal(setting.takeover, true)
+  assert.deepEqual(setting.grants, { lead: ['inboxBody', 'inboxUpdate'], member: [], operator: [] })
+  assert.equal(f.ctx.tools.get('workflows_inbox', f.child), undefined)
+  await assert.rejects(f.invoke('inbox', { action: 'list' }))
+  const list = await f.execute('workflows_inbox', { request: { action: 'list' } })
+  assert.equal(list.value?.total, 0, list.error?.message)
+  await f.invoke('configureDelivery', { enabled: false, operationId: 'deny', leadRef: setting.leadRef, expectedGrantRevision: 0, level: 'L0',
+    grants: { lead: [], member: [], operator: [] } })
+  await save('W', false, 1)
+  await save('W', true, 2)
+  assert.deepEqual(f.names(), [])
+  assert.equal((await f.invoke('deliverySettings')).takeover, false)
+})
+
+test('two new leads inherit only their control workspace, without an operator opening either session', async t => {
+  let store
+  const f = await mountedFixture(t, { configureBeforeMount({ ctx, agents }) {
+    agents.clear()
+    store = createTestSessionStore(ctx)
+    const get = ctx.workspaceRegistry.get, another = { id: 'other', path: '/other', status: async () => 'ok' }
+    ctx.workspaceRegistry.get = id => id === another.id ? another : get(id)
+    ctx.workspaceRegistry.resolveByPath = async cwd => cwd === another.path ? another : get('W')
+    ctx.sessionQuery.observeSession = async id => {
+      const session = agents.get(id).session
+      return { source: 'live', header: session.header, cursor: session.seq - 1, inheritedEventCount: session.inheritedEventCount,
+        projections: { values: { agentTeam: { enabled: false }, subagentCatalog: [] } }, [Symbol.dispose]() {} }
+    }
+  } })
+  await f.runtime.savePolicy(operator, policy(), 0, signal())
+  const settings = await settingsGateway(f)
+  await settings.save('W', true, 0)
+  for (const [id, cwd] of [['first', '/fixture'], ['second', '/fixture'], ['outside', '/other']]) {
+    const agent = actualAgent(id, { cwd })
+    agent.session = await mountTestSession(f.ctx, store, id, { cwd })
+    f.agents.set(id, agent)
+    await f.ctx.serial('agent/created', { agent, source: 'create', signal: signal() })
+    assert.equal(!!f.ctx.tools.get('workflows_inbox', agent), cwd === '/fixture', id)
+    assert.equal(f.ctx.tools.get('workflows_responsibility', agent), undefined)
+    if (cwd === '/fixture') assert.equal((await f.execute('workflows_inbox', { request: { action: 'list' } }, agent)).value?.total, 0)
+  }
+  assert.equal(f.snapshotUnits().get('workflows_delivery').size, 2)
+})
+
+test('operator settings distinguish a saved switch from blocked model inbox access', async t => {
+  const f = await setup(t)
+  const settings = await settingsGateway(f)
+  await settings.save('W', true, 0)
+  await f.runtime.savePolicy(operator, policy(undefined, { tools: { record: 'decisions' } }), 1, signal())
+  const read = await settings.read('W')
+  assert.equal(read.configured, true)
+  assert.equal(read.effective, false)
+  assert.equal(read.reason, 'record-disabled')
+  assert.deepEqual(f.names(), [])
+  assert.equal((await f.invoke('deliverySettings')).takeover, false)
+  await f.runtime.savePolicy(operator, policy(), 2, signal())
+  assert.equal((await settings.read('W')).effective, true)
+  assert.equal((await settings.read('W')).revision, 1)
+})
+
+test('a live lead predating collaboration can activate at the user save, never by reading', async t => {
+  const f = await mountedFixture(t, { async configureBeforeMount({ ctx, root }) {
+    root.session = await mountTestSession(ctx, createTestSessionStore(ctx), root.id, { cwd: '/fixture' })
+  } })
+  await f.runtime.savePolicy(operator, policy(), 0, signal())
+  const gateway = await settingsGateway(f)
+  const before = f.snapshotUnits()
+  assert.equal((await gateway.read('W')).effective, false)
+  assert.deepEqual(f.snapshotUnits().get('workflows_controls'), before.get('workflows_controls'))
+  await gateway.save('W', true, 0)
+  assert.ok(f.ctx.tools.get('workflows_inbox', f.root))
+})
+
+test('a missing operator setting cannot reopen or expose a default receiver on a cold host', async t => {
+  const f = await setup(t)
+  await (await settingsGateway(f)).save('W', true, 0)
+  assert.deepEqual(f.names(), ['workflows_inbox'])
+  const seed = f.snapshotUnits()
+  seed.delete('workflows_inbox_config')
+  const cold = await setup(t, seed)
+  assert.deepEqual(cold.names(), [])
+  await assert.rejects(cold.invoke('deliverySettings'))
+  assert.deepEqual(cold.snapshotUnits().get('workflows_delivery'), seed.get('workflows_delivery'))
+})
+
+test('an arrival queued before activation stays native unless a previous session grant already covered it', async t => {
+  for (const legacy of [false, true]) {
+    const f = await setup(t)
+    if (legacy) {
+      const { leadRef } = await f.invoke('deliverySettings')
+      await f.invoke('configureDelivery', { enabled: true, leadRef, operationId: 'explicit', expectedGrantRevision: 0, level: 'L0',
+        grants: { lead: ['inboxBody', 'inboxUpdate'], member: [], operator: [] } })
+    }
+    const session = f.root.session
+    session.append('subagent/catalog', { version: 3, childId: 'child', childCreatedAt: f.child.session.header.createdAt,
+      mode: 'continuable', name: 'assistant', label: 'Work' })
+    const message = sdk.createUserMessage({ source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child' },
+      content: [{ type: 'text', text: 'prior mail' }] })
+    session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [message] })
+    const gateway = await settingsGateway(f)
+    await gateway.save('W', true, 0)
+    session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [], removedCount: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('user/message', message, { surfaceOp: 'append' })
+    const list = () => f.execute('workflows_inbox', { request: { action: 'list' } })
+    assert.deepEqual((await list()).value?.items.map(i => i.messageId), legacy ? [message.id] : [])
+    await gateway.save('W', false, 1)
+    assert.deepEqual((await list()).value?.items.map(i => i.messageId), legacy ? [message.id] : [])
+  }
+})
+
+test('restoring an explicit lead grant publishes the same takeover status as a fresh reader', async t => {
+  const f = await setup(t)
+  const { leadRef } = await f.invoke('deliverySettings')
+  const set = (lead, expectedGrantRevision) => f.invoke('configureDelivery', { enabled: true, leadRef, level: 'L0',
+    grants: { lead, member: [], operator: [] }, expectedGrantRevision, operationId: 'choose-' + expectedGrantRevision })
+  await set(['facts'], 0)
+  await (await settingsGateway(f)).save('W', true, 0)
+  assert.equal((await f.invoke('deliverySettings')).takeover, false)
+  const allowed = await set(['inboxBody', 'inboxUpdate'], 1)
+  assert.equal(allowed.takeover, true)
+  assert.equal((await f.invoke('deliverySettings')).takeover, true)
+  const refused = await set(['inboxBody'], 2)
+  assert.equal(refused.takeover, false)
+  assert.equal((await f.invoke('deliverySettings')).takeover, false)
+})
+
+test('a delegated model policy editor cannot grant or replace the independent inbox setting', async t => {
+  const f = await setup(t)
+  const { read, save } = await settingsGateway(f)
+  await f.ctx.get('typertGateway').invoke({ namespace: 'workflowsControls', method: 'grantPolicy',
+    args: { sessionId: 'root', enabled: true, expectedRevision: 0 }, peer: f.peer, signal: signal() })
+  const edit = intent => f.execute('workflows_controls', { request: { action: 'save', expectedRevision: 1, intent } })
+  assert.equal((await edit({ ...policy(), inbox: true })).isError, true)
+  assert.equal((await read('W')).configured, false)
+  const prior = await save('W', true, 0)
+  assert.equal((await edit(policy(undefined, { display: { header: false } }))).value.configurationRevision, 2)
+  assert.deepEqual(await read('W'), prior)
+  assert.deepEqual(f.names(), ['workflows_inbox'])
+})
 
 test('only the operator can open delivery for this instance; a facts grant does not open the inbox', async t => {
   const f = await setup(t)

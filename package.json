@@ -1,6 +1,6 @@
 {
   "name": "@lmgatex/dsh-workflows",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "private": true,
   "publishConfig": {
     "executableFiles": [
@@ -131,6 +131,10 @@
     "lib/types/controls/owner-decision-policy.d.ts",
     "lib/types/controls/runtime-state.d.ts",
     "lib/types/controls/native-executions.d.ts",
+    "lib/controls/delivery-handoff.js",
+    "lib/types/controls/delivery-handoff.d.ts",
+    "lib/controls/inbox-settings.js",
+    "lib/types/controls/inbox-settings.d.ts",
     "lib/controls/delivery-facts.js",
     "lib/types/controls/delivery-facts.d.ts",
     "lib/controls/delivery-inbox.js",

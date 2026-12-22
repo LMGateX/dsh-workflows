@@ -13,6 +13,7 @@ export interface DeliveryRuntimeCut {
     readonly instance: RuntimeSnapshot['instance'];
     readonly ownerCreatedAt: number;
     readonly coordinator: boolean;
+    readonly modelInboxAllowed: boolean;
     readonly actorRef: string;
     readonly leadRef: string;
     readonly proof: string;

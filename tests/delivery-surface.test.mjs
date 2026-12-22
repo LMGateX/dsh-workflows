@@ -236,3 +236,185 @@ test('a real selected settlement is reused, restored after compaction and withdr
   assert.equal(hasDeliverySurface(session), false)
   assert.deepEqual((await inbox.listInbox(state, source(), { action: 'list' })).items[0].blocks, blocks)
 })
+
+const reuse = { turn: 1, step: 2, estimate: () => 50 }
+async function project(session, selected = [], options = reuse) {
+  const plan = await planDeliverySurface(session, selected, undefined, false, options)
+  assert.ok(applyDeliverySurface(session, plan, options.turn, options.step))
+  return session.deriveMessages().filter(m => m.role === 'tool').flatMap(m => m.content.map(b => b.text))
+}
+
+test('successive lists and a refresh reuse one original without replacing a receipt or settling another call', async () => {
+  const session = open()
+  const page = JSON.parse(listed())
+  const receipt = { schemaVersion: 2, representationVersion: 2, kind: 'receipt', action: 'update',
+    operationId: 'select-A', results: [{ itemId: item.itemId, version: item.version, stateRevision: 1, status: 'applied' }] }
+  result(session, 'workflows_inbox', listed())
+  result(session, 'workflows_inbox', listed())
+  result(session, 'workflows_inbox', JSON.stringify({ ...receipt, refresh: { ...page, items: [item] } }))
+  const original = await session.readEvents()
+  const pages = (await project(session, [item])).map(line => JSON.parse(line))
+  assert.equal(pages.flatMap(v => (v.refresh ?? v).items).filter(r => r.blocks).length, 1)
+  assert.deepEqual(pages[0], page)
+  const { refresh, ...actual } = pages[2]
+  assert.deepEqual(actual, receipt)
+  const { blocks: omitted, ...metadata } = item
+  assert.deepEqual(refresh.items[0], { ...metadata, bodyRef: 'same-message' })
+  const log = await session.readEvents()
+  assert.deepEqual(log.slice(0, original.length), original)
+  assert.equal(log.filter(e => e.type === 'tool/result' && e.surfaceOp === 'append').length, 3)
+  for (const event of log.slice(original.length).filter(e => e.type === 'tool/result')) {
+    assert.deepEqual(event.sourceEventSeqs, [event.surfaceOp.startSeq])
+    const source = log[event.surfaceOp.startSeq]
+    assert.deepEqual(event.data, { ...source.data, message: { ...source.data.message, content: event.data.message.content } })
+    assert.equal(log[event.seq - 1].data.shadowedTokenCount, 50)
+  }
+  const cold = createTestSession(session.id, log, session.header)
+  const reopened = await cold.readEvents()
+  assert.deepEqual(reopened.slice(0, log.length), log)
+  await project(cold, [item])
+  assert.deepEqual(await cold.readEvents(), reopened)
+  assert.deepEqual(deliverySurfaceWitness(cold.deriveMessages(), [item], cold), ['item-a'])
+})
+
+test('I2 preserves native A and only supplies missing B; replayed PTC lines never swallow other output', async () => {
+  const session = open()
+  const native = sdk.createUserMessage({ source: { kind: 'agent-message', senderSessionId: 'child', form: 'relay' }, content: blocks })
+  const { seq } = session.append('user/message', native, append)
+  const a = { ...item, seq, messageId: native.id }
+  const b = { ...item, itemId: 'item-b', version: 'b1', messageId: 'm-b', seq: 2 }
+  const page = JSON.stringify({ ...JSON.parse(listed()), items: [a, b], total: 2 })
+  result(session, 'run_code', [page, 'independent diagnostic', page, ''].join('\n'), page)
+  result(session, 'run_code', [page, 'excerpt', page].join('\n'))
+  result(session, 'read', page)
+  const [first, second, other] = await project(session, [a, b])
+  assert.equal(first.split('\n')[1], 'independent diagnostic')
+  assert.ok(first.endsWith('\n'))
+  assert.equal(second.split('\n')[1], 'excerpt')
+  assert.equal(other, page)
+  const visible = [first, second].flatMap(text => text.split('\n').filter(x => x.startsWith('{')).flatMap(v => JSON.parse(v).items))
+  assert.deepEqual(visible.filter(v => v.blocks).map(v => v.itemId), ['item-b'])
+  assert.deepEqual(session.deriveMessages().filter(m => m.role === 'user'), [native])
+  assert.deepEqual(deliverySurfaceWitness(session.deriveMessages(), [a, b], session, true), ['item-a', 'item-b'])
+  const cold = createTestSession(session.id, await session.readEvents(), session.header)
+  const replay = await project(cold, [a, b])
+  assert.deepEqual(replay, [first, second, other])
+  assert.deepEqual(cold.deriveMessages().filter(m => m.role === 'user'), [native])
+  assert.deepEqual(deliverySurfaceWitness(cold.deriveMessages(), [a, b], cold), ['item-a', 'item-b'])
+})
+
+test('I2 rechecks this query after losing its source, never keeps unselected originals on the next step', async () => {
+  const session = open()
+  const first = result(session, 'workflows_inbox', listed())
+  result(session, 'workflows_inbox', listed())
+  const [full, pointer] = await project(session)
+  assert.deepEqual(JSON.parse(full).items[0].blocks, blocks)
+  assert.equal(JSON.parse(pointer).items[0].bodyRef, 'same-message')
+  const summary = sdk.createUserMessage({ source: { kind: 'user' }, content: [text('summary')] })
+  session.append('user/message', summary, { surfaceOp: { op: 'replace', startSeq: first, endSeq: first }, sourceEventSeqs: [first] })
+  const reload = async versions => {
+    assert.deepEqual(versions, [{ itemId: item.itemId, version: item.version }])
+    return JSON.parse(listed()).items
+  }
+  const retry = { ...reuse, reload }
+  await project(session, [], retry)
+  const one = session.deriveMessages().filter(isDeliverySurfaceMessage)
+  assert.deepEqual(one.map(m => m.content.slice(1)), [blocks])
+  await project(session, [], retry)
+  assert.deepEqual(session.deriveMessages().filter(isDeliverySurfaceMessage), one)
+  await project(session, [], { ...retry, step: 3 })
+  assert.deepEqual(session.deriveMessages().filter(isDeliverySurfaceMessage), [])
+  const denied = await planDeliverySurface(session, [], undefined, false, { ...retry, reload: async () => [] })
+  assert.deepEqual(denied.missing, ['item-a'])
+  assert.equal(denied.gap?.source.form, 'gap')
+  assert.deepEqual(denied.append, [])
+})
+
+test('I2 reuses a complete ordered chunk sequence while retaining byte offsets, cursors and different versions', async () => {
+  const { createHash } = await import('node:crypto')
+  const body = JSON.stringify(blocks)
+  const digest = createHash('sha256').update(body).digest('hex')
+  const pos = body.indexOf('末尾')
+  const chunk = (end, offset) => {
+    const page = JSON.parse(listed())
+    page.coverage = { startSeq: 0, end, from: 0 }
+    page.next = offset ? null : `cursor-${end}`
+    page.complete = !!offset
+    delete page.items[0].blocks
+    page.items[0].chunk = { text: offset ? body.slice(pos) : body.slice(0, pos),
+      offset: offset ? Buffer.byteLength(body.slice(0, pos)) : 0, totalBytes: Buffer.byteLength(body), digest, complete: !!offset }
+    return JSON.stringify(page)
+  }
+  const session = open()
+  for (const cut of [7, 10]) for (const offset of [0, 1]) result(session, 'workflows_inbox', chunk(cut, offset))
+  const newer = listed({ ...item, version: 'a2' })
+  result(session, 'workflows_inbox', newer)
+  const visible = await project(session, [item])
+  assert.equal(visible[4], newer)
+  assert.deepEqual(visible.slice(0, 2), [chunk(7, 0), chunk(7, 1)])
+  for (const offset of [0, 1]) {
+    const ref = JSON.parse(chunk(10, offset))
+    delete ref.items[0].chunk.text
+    ref.items[0].bodyRef = 'same-message'
+    assert.deepEqual(JSON.parse(visible[2 + offset]), ref)
+  }
+  assert.deepEqual(deliverySurfaceWitness(session.deriveMessages(), [item], session), ['item-a'])
+})
+
+test('I2 rejects a mismatched native coordinate and never rewrites unrelated or unexposed values', async () => {
+  const session = open()
+  const native = sdk.createUserMessage({ source: { kind: 'agent-message', senderSessionId: 'child', form: 'relay' }, content: blocks })
+  const { seq } = session.append('user/message', native, append)
+  const mismatch = listed({ ...item, messageId: native.id, seq: seq + 1 })
+  result(session, 'workflows_inbox', mismatch)
+  result(session, 'run_code', 'only an excerpt', listed())
+  result(session, 'read', listed())
+  const start = session.seq
+  const visible = await project(session, [], { ...reuse, reload: async () => { throw new Error('unexpected') } })
+  assert.deepEqual(visible, [mismatch, 'only an excerpt', listed()])
+  assert.equal(session.seq, start)
+})
+
+test('I2 keeps an already restored selected body in place and detaches new lookups after withdrawal', async () => {
+  const session = open()
+  await project(session, [item])
+  const restored = session.deriveMessages().at(-1)
+  result(session, 'workflows_inbox', listed())
+  const [again] = await project(session, [item])
+  assert.equal(JSON.parse(again).items[0].bodyRef, 'same-message')
+  assert.deepEqual(session.deriveMessages().filter(isDeliverySurfaceMessage), [restored])
+  result(session, 'workflows_inbox', listed())
+  assert.equal((await project(session)).at(-1), listed())
+  assert.deepEqual(session.deriveMessages().filter(isDeliverySurfaceMessage), [])
+})
+
+test('I2 reports a missing freshly displayed byte range rather than inferring a whole item from a cut', async () => {
+  const session = open()
+  const page = JSON.parse(listed())
+  const row = page.items[0]
+  delete row.blocks
+  row.chunk = { text: 'abc', offset: 0, totalBytes: 20, digest: 'unverified', complete: false }
+  page.coverage = { startSeq: 0, end: 10, from: 0 }
+  const seq = result(session, 'workflows_inbox', JSON.stringify(page))
+  assert.deepEqual((await planDeliverySurface(session, [], undefined, false, reuse)).missing, [])
+  const original = session.deriveMessages().at(-1)
+  const message = { ...original, content: [text('pruned')] }
+  session.append('tool/result', { turn: 1, step: 1, message }, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] })
+  const retry = await planDeliverySurface(session, [], undefined, false, reuse)
+  assert.deepEqual(retry.missing, [item.itemId])
+  assert.equal(retry.gap.source.form, 'gap')
+  assert.deepEqual(retry.append, [])
+})
+
+test('I2 never promotes unrelated PTC JSON to an inbox result after reducing a neighbouring line', async () => {
+  const session = open()
+  const page = JSON.parse(listed())
+  const annotated = JSON.stringify({ ...page, diagnostic: 'independent output' })
+  const original = JSON.stringify(page)
+  result(session, 'run_code', [original, annotated, original].join('\n'), original)
+  const [once] = await project(session)
+  assert.equal(once.split('\n')[1], annotated)
+  const [twice] = await project(session)
+  assert.equal(twice.split('\n')[1], annotated)
+  assert.equal(once, twice)
+})

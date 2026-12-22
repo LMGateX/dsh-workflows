@@ -168,8 +168,10 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
 export async function exercise(ctx, { phase, install, sessions, level }, load) {
   const peer = await offline(ctx, load)
   const modes = ['standard', 'ptc']
-  if (phase === 'burst') {
-    const rpc = await initialize(ctx, install)
+  if (phase === 'burst' || phase === 'takeover-burst') {
+    const takeover = phase === 'takeover-burst'
+    if (takeover) await (await import('./delivery-takeover.mjs')).enable(ctx, install)
+    const rpc = await initialize(ctx, takeover ? undefined : install)
     let result
     await leadSession(ctx, peer, 'standard', undefined, async ({ agent, turn, burst, summaries, call }) => {
       await turn()
@@ -177,7 +179,7 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
       await agent.whenIdle()
       const { leadRef } = await rpc(agent.id, 'deliverySettings')
       await rpc(agent.id, 'configureDelivery', { operationId: 'start', expectedGrantRevision: 0, enabled: true, leadRef, level, grants })
-      const { steps, entries } = await burst()
+      const { steps, entries } = await burst(takeover)
       const hints = steps.flatMap(delivery).filter(m => m.source.form === 'reminder')
       const page = await call('workflows_inbox', list)
       verifyOriginals(page.items, entries)

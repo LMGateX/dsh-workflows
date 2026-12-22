@@ -1,5 +1,21 @@
 # DSH Workflows 验收计划与结果记录
 [最新：0.17.0 整包验收](#v0170)
+
+<a id="inbox-rc4"></a>
+## 工作区收件箱接管前置实测 · 原版 rc.4（2026-12-22，非新版验收）
+
+对照为 `40bd3a5841ab40ef62ea251e64922ddd0269b150` 的 v0.17.0（只读归档 SHA-256 `c127f5775d53013db8c3ec9550805ed4090b35b4ffb7aca0e2f40d56c39de4a4`），另有不装插件的原生列。Linux、Node 24.22.3、pnpm 11.8.0，原版 Web CLI 0.3.0-rc.4，Standard 和 PTC，隔离 HOME、本地脚本模型。按[归档环境](../tests/fixtures/skill-loader-web/README.md#L49-L57)运行 `node --test tests/delivery-web.test.mjs`：5/5，无跳过。包括原 3 组与新增 2 组**反例对照**，不是 I2 通过。
+
+1. **旧版副本。** [观察器](../tests/fixtures/skill-loader-web/delivery-observe.mjs)用同一接收会话的原生 ID、确版与有序块对照真实请求。一个子会话发含中文、换行、引号和反斜线的进度，结算省略末文。两预设均从 1 份变 2、3 份。PTC 同程序再查两次，直接展示与 JSON 串间夹独立诊断，累计 5 份；下个程序不调收件工具，重显保留值与其 JSON 串，累计 7 份。内层调用有 ID，外层相同文本无逐段身份；仅改工具 render 不覆盖 JSON 串。此计数器针对原生及完整 JSON 行，未证明任意排版、分片或压缩后的去重。
+2. **原生中断。** 两预设各 5 次，每次新建空白配置档，用真实直属子会话向空闲主会话发送唯一输入。在申领后的 `agent/pre-step` 或 `step/start` 后的 `agent/request`（仅测试观察，不作为产品写点）暂停；确认尚无该条 `user/message` 和新工作请求，刷新会话。取消组同步调用 `cancel({kind:"user"}, {keepInbox})`，确认信号、序号和再次刷新。专用退出码 86 与阶段回执须同时吻合，再用同一 HOME 在另一进程恢复。不是正常退出、硬件断电或远端回执证明。
+
+| 中断点 | 两预设各自冷开结果（原文均仍在入队日志） |
+|---|---|
+| 申领后未入步，无取消、清队取消、保队取消 | 三种均为入队 → 申领 → 补 `turn/end(interrupted)` → 原 ID 重新入队；队列 1、提交 0、请求 0。 |
+| 入步未追加，无取消、清队取消 | 两种均为入队 → 申领 → `step/start` → 补 `step/end`、`turn/end(interrupted)`；队列 0、提交 0、请求 0。 |
+
+原先断言“清队后 0 件”和“入步未交可从队列或提交找回 1 件”分别实见 1、0。`keepInbox` 是调用选项而非取消原因；[清队](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/core/agent-loop/src/inbox.ts#L185-L190)对已空队列不追加事件，申领的丢弃标志只在内存。[原生投影](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/core/agent-loop/src/inbox.ts#L100-L113)在入步时已清申领。**所缺事实是该原生 ID 的持久处置决定，不是正文。** 用入队记录一律补会复活已取消输入，只读提交则漏掉未交件。需要宿主按原 ID 持久区分清队与保队、将申领结清与入模消息提交绑定或提供可恢复的交接状态；维护者于 13:19（UTC+8）选择 A，确认按已持久结果恢复、把不明件单列待核。见[技术停点](inbox-takeover-plan.md#stop)。
+
 ## 0.16.0 · P6 整包验收（2026-12-21）
 
 原版 DSH `0.3.0-rc.4`，Linux，Node 24.22.3，pnpm 11.8.0。全版比较 `2958c6e4d9dcdfd4c67411caf135bc9b5e941a4a` → `24ed63586b648c9a643345ae9f849321a096f8bb`；主线合入点 `046b8eeaa9a32b548b33643ce179729da3bc5839`。非作者 `loader-p6/final-spec` 与 `loader-p6/final-standards` 分别复审 141 个文件，规格与规范通过。低风险建议：SDK 可见段的解析可共用，展示和执行核权须保持独立。

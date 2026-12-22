@@ -2683,14 +2683,24 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   }
   // No registration, history capture or instrument projection on the grant lookup path.
   const withDeliveryContext = <T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean,
-    effect: (cut: DeliveryRuntimeCut) => Promise<T>): Promise<T> => {
+    effect: (cut: DeliveryRuntimeCut) => Promise<T>, activateWorkspace?: string): Promise<T> => {
     const execute = async () => {
       const conflict = (): never => { throw new ControlsError('revision-conflict', 'delivery view changed') }
       const readAuthority = async () => {
         const agent = ports.liveAgent(sessionId), session = agent?.session
         if (caller.kind === 'agent' && !agent) denied('live delivery reader required')
         await check(caller, sessionId, signal, false)
-        const view = policyView(await controls.readSession(caller.principalId, sessionId, signal))
+        const registered = await controls.readSession(caller.principalId, sessionId, signal).catch(async error => {
+          // Only explicit receiver activation may register a live root predating
+          // collaboration. List, settings, stale tool calls and replays are reads here.
+          if (!(error instanceof ControlsError) || error.code !== 'unknown-session' || !write || !activateWorkspace
+            || caller.kind !== 'agent' || caller.sessionId !== sessionId || !agent || session?.header.origin === 'subagent') throw error
+          const policy = await readSessionPolicy(sessionId, signal)
+          if (!fullCollaboration(policy) || policy.controlWorkspaceId !== activateWorkspace || policy.tools.record !== true
+            || agent.session !== session || ports.liveAgent(sessionId) !== agent) throw error
+          return ensureSession(caller.principalId, sessionId, signal)
+        })
+        const view = policyView(registered)
         const { instance, policy, association } = view
         const { ownerSessionId: owner, instrumentInstanceId: key } = instance
         const epoch = snapshotAuthority.epoch(key), modeEpoch = ports.deliveryModeEpoch?.(owner)
@@ -2741,6 +2751,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       try {
         const { view, coordinator, leadRef, actorRef, ownerCreatedAt, proof } = before
         const result = await effect({ instance: view.instance, coordinator, leadRef, actorRef, ownerCreatedAt, proof, verify, current,
+          modelInboxAllowed: view.policy.tools.record === true,
           async facts() {
             await verify()
             const records = await instruments.readCurrent(caller.principalId, sessionId, signal)

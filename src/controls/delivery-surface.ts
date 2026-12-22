@@ -3,7 +3,7 @@ import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Message, RequestMessage, UserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, type Session, type SessionEventInput, type SessionSeq } from '@deepseek-ai/dsh-session'
 import type { InboxItem } from './delivery-inbox.js'
-import { indexInboxResults, inboxResultWitness } from './delivery-surface-results.js'
+import { indexInboxReplacement, indexInboxResults, inboxResultWitness, reuseInboxResults, type InboxReuse } from './delivery-surface-results.js'
 
 const section = 'workflows-delivery'
 declare module '@deepseek-ai/dsh-llm' {
@@ -95,8 +95,7 @@ function positionsOf(session: Session, messages: readonly Message[]): SessionSeq
   return result
 }
 
-function publish(session: Session, remove: readonly SessionSeq[], append: readonly UserMessage[], turn: number, step: number) {
-  const writes: SessionEventInput[] = []
+function publish(session: Session, remove: readonly SessionSeq[], append: readonly UserMessage[], turn: number, step: number, writes: SessionEventInput[] = []) {
   for (const seq of remove) writes.push(['system/message', { turn, step, message: createMessage({
     role: 'system', content: [], source: { kind: 'system-prompt', sections: [] },
   }) }, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] }])
@@ -105,6 +104,7 @@ function publish(session: Session, remove: readonly SessionSeq[], append: readon
     const ids = positions.get(session)?.ids
     for (const event of session.append(writes)) {
       if (event.type === 'user/message') ids?.set(event.data.id, event.seq)
+      if (event.type === 'tool/result') indexInboxReplacement(session, event)
     }
   }
   return true
@@ -115,20 +115,18 @@ export function clearDeliverySurface(session: Session, turn = 0, step = 0): bool
   return !!remove && publish(session, remove, [], turn, step)
 }
 
-function evidence(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session) {
+function evidence(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session, reuse = false) {
   const items = current.filter(item => item.state === 'current' && original(item, session))
   const byMessage = new Map(items.map(item => [item.messageId, item]))
   const byItem = new Map(items.map(item => [item.itemId, item]))
-  const seen = new Map<string, Message>()
-  if (!items.length) return seen
-  const checkResult = session && inboxResultWitness(session, byItem)
+  if (!items.length) return new Map<string, Message>()
+  const seen = session ? inboxResultWitness(session, messages, byItem, reuse) : new Map<string, Message>()
   for (const message of messages) {
-    if (message.role === 'tool') checkResult?.(message, seen)
     if (message.role !== 'user' || !message.source) continue
     const { source, content } = message
     if (source.kind === section && source.form === 'current' && isDeliverySurfaceMessage(message)) {
       const item = byItem.get(source.itemId)
-      if (item && item.version === source.version && !seen.has(item.itemId) && content[0]?.type === 'text'
+      if (item && item.version === source.version && (!seen.has(item.itemId) || reuse && seen.get(item.itemId)?.role === 'tool') && content[0]?.type === 'text'
         && content[0].text === prefix(item) && isDeepStrictEqual(content.slice(1), item.blocks)) seen.set(item.itemId, message)
       continue
     }
@@ -140,8 +138,8 @@ function evidence(messages: readonly RequestMessage[], current: readonly InboxIt
   return seen
 }
 
-export function deliverySurfaceWitness(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session): string[] {
-  const seen = evidence(messages, current, session)
+export function deliverySurfaceWitness(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session, reuse = false): string[] {
+  const seen = evidence(messages, current, session, reuse)
   return current.filter(item => item.state === 'current' && seen.has(item.itemId)).map(item => item.itemId)
 }
 
@@ -153,20 +151,25 @@ function relevant(message: Message) {
 }
 
 const proofs = new WeakMap<DeliverySurfacePlan, {
-  session: Session; messages: Message[]; remove: SessionSeq[]; proposed: UserMessage[]
+  session: Session; messages: Message[]; remove: SessionSeq[]; proposed: UserMessage[]; writes: SessionEventInput[]
 }>
 
-export async function planDeliverySurface(session: Session, current: readonly InboxItem[], reminder?: string, forceGap = false): Promise<DeliverySurfacePlan> {
+export async function planDeliverySurface(session: Session, current: readonly InboxItem[], reminder?: string, forceGap = false, reuse?: InboxReuse): Promise<DeliverySurfacePlan> {
   const plan: DeliverySurfacePlan = { remove: [], append: [], present: [], missing: [] }
   await prime(session)
-  if (current.some(item => item.state === 'current' && original(item, session))) await indexInboxResults(session)
+  if (reuse || current.some(item => item.state === 'current' && original(item, session))) await indexInboxResults(session)
   const messages = session.deriveMessages()
-  const seen = evidence(messages, current, session)
+  const projected = reuse && await reuseInboxResults(session, messages, reuse, current,
+    evidence(messages.filter(m => m.role === 'user'), current, session))
+  const writes = projected?.writes ?? []
+  const requested = [...current, ...(projected?.pending ?? []).map(item => ({ ...item, state: 'current' as const }))]
+  plan.missing.push(...(projected?.missing ?? []))
+  const seen = evidence(messages, requested, session, !!reuse)
   const keep = new Set(seen.values())
   const remove = positionsOf(session, messages.filter(message => isDeliverySurfaceMessage(message) && !keep.has(message)))
   if (!remove) throw new Error('view-changed')
   plan.remove = remove
-  for (const item of current) {
+  for (const item of requested) {
     if (item.state !== 'current') continue
     const { itemId, version } = item
     const blocks = original(item, session)
@@ -178,12 +181,12 @@ export async function planDeliverySurface(session: Session, current: readonly In
   if (reminder) plan.append.push(createUserMessage({ source: { kind: section, formatVersion: 1, form: 'reminder' },
     content: [{ type: 'text', text: reminder }] }))
   const proposed = plan.append.slice()
-  if (forceGap || current.some(item => item.state === 'current')) {
+  if (forceGap || plan.missing.length || requested.some(item => item.state === 'current')) {
     plan.gap = createUserMessage({ source: { kind: section, formatVersion: 1, form: 'gap' },
       content: [{ type: 'text', text: 'Workflows: Some selected inbox originals are unavailable or could not fit. Use workflows_inbox list to check before acting on those items.' }] })
     proposed.push(plan.gap)
   }
-  proofs.set(plan, { session, messages: messages.filter(relevant), remove: remove.slice(), proposed })
+  proofs.set(plan, { session, writes, messages: messages.filter(relevant), remove: remove.slice(), proposed })
   return plan
 }
 
@@ -196,5 +199,5 @@ export function applyDeliverySurface(session: Session, plan: DeliverySurfacePlan
   let accepted = 0
   for (const message of proof.proposed) if (message === plan.append[accepted]) accepted++
   if (accepted !== plan.append.length) return false
-  return publish(session, proof.remove, plan.append, turn, step)
+  return publish(session, proof.remove, plan.append, turn, step, proof.writes)
 }

@@ -2,15 +2,23 @@ import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, ChangeEvent, ReactElement } from 'react'
 
 type Props = {
-  t(zh: string, en: string): string; writable: boolean; operationId(): string
+  t(zh: string, en: string): string; writable: boolean; canReadFacts: boolean; operationId(): string
   field: CSSProperties; line: CSSProperties; group: CSSProperties
   button(name: string, label: string, click: () => void, disabled: boolean): ReactElement
   request<T>(command: object, signal: AbortSignal): Promise<T>
 }
 type Exact = { itemId: string; version: string }
-type Chunk = { text: string; offset: number; totalBytes: number; digest: string; complete: boolean }
-type Item = Exact & { state: 'pending' | 'current'; stateRevision: number; sender: string; kind: 'agent-message' | 'subagent-settled';
-  seq: number; messageId: string; blocks?: { type: 'text'; text: string }[]; unavailable?: string; returnRef?: string; basisRef?: string; chunk?: Chunk }
+// Keep the client projection local. The service type also pulls in Host-only declarations.
+type Item = Exact & {
+  state: 'pending' | 'current'; stateRevision: number; seq: number; messageId: string; kind: 'agent-message' | 'subagent-settled'
+  blocks?: { type: 'text'; text: string }[]; unavailable?: string; returnRef?: string; basisRef?: string
+  chunk?: { text: string; offset: number; totalBytes: number; digest: string; complete: boolean }
+  form: 'relay' | 'notice'; sender: string; senderSessionId: string; senderCreatedAt?: number; agentName?: string; continuable?: boolean; replyTo?: { agent: string }
+  stopReason?: string; summary?: string; delivery?: 'uncertain' | 'notice'; enqueuedAt?: number; receivedAt?: number
+  previousBySender?: { basis: 'same-sender'; seq: number; messageId: string }
+  responsibilities?: { workflowId: string; localTicketId: string; generation: number | null; lastGeneration?: number
+    role: string; slot: string; delegationVersion: string; revision: number }[]
+}
 type Page = { action: 'list'; items: Item[]; total: number; next: string | null; complete: boolean;
   coverage: { startSeq: number; end: number; gap: boolean; newer: boolean; from?: number; through?: number;
     phases?: { uncommitted: number; entered: number; returned: number; canceled: number; duplicates: number } } }
@@ -25,6 +33,14 @@ function check(page: Page) {
   for (const item of page.items) {
     if (!item.itemId || !item.version || !item.sender || !item.messageId || !valid(item.seq) || !valid(item.stateRevision)
       || !['current', 'pending'].includes(item.state) || !['agent-message', 'subagent-settled'].includes(item.kind)) throw new Error()
+    if (item.senderSessionId !== item.sender || item.form !== (item.kind === 'agent-message' ? 'relay' : 'notice')
+      || item.delivery !== undefined && !['notice', 'uncertain'].includes(item.delivery)
+      || item.replyTo !== undefined && (item.continuable !== true || !valid(item.senderCreatedAt) || typeof item.replyTo.agent !== 'string' || !item.replyTo.agent)
+      || item.previousBySender !== undefined && (!valid(item.senderCreatedAt) || !valid(item.previousBySender.seq) || typeof item.previousBySender.messageId !== 'string')
+      || [item.agentName, item.summary, item.stopReason].some(text => text !== undefined && typeof text !== 'string')
+      || item.responsibilities !== undefined && (!Array.isArray(item.responsibilities) || item.responsibilities.some(link =>
+        !(link.generation === null || valid(link.generation)) || !valid(link.revision)
+        || [link.workflowId, link.localTicketId, link.role, link.slot, link.delegationVersion].some(v => typeof v !== 'string')))) throw new Error()
     if (item.unavailable) continue
     if (!Array.isArray(item.blocks) || !item.blocks.length || item.blocks.some(block => block.type !== 'text' || typeof block.text !== 'string')) throw new Error()
   }
@@ -85,10 +101,26 @@ function fitsReceipt(items: Item[]) {
     appliedRevision: Number.MAX_SAFE_INTEGER, replayed: false, refreshFailed: true }
   return new TextEncoder().encode(JSON.stringify(receipt)).length <= 8192
 }
-export function DeliveryInbox({ t, writable, operationId, field, line, group, button, request }: Props) {
+function ordered(items: Item[], bySender: boolean) {
+  const sequence = [...items].sort((a, b) => a.seq - b.seq)
+  if (!bySender) return sequence
+  const groups = new Map<string, Item[]>()
+  for (const item of sequence) {
+    // A display name or a session ID alone is not a creation identity.
+    const key = !item.unavailable && item.senderSessionId && valid(item.senderCreatedAt)
+      ? JSON.stringify([item.senderSessionId, item.senderCreatedAt]) : JSON.stringify([item.itemId])
+    const group = groups.get(key)
+    if (group) group.push(item)
+    else groups.set(key, [item])
+  }
+  return [...groups.values()].flat()
+}
+
+export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, line, group, button, request }: Props) {
   const active = useRef<AbortController | null>(null)
   const [page, display] = useState<Page>()
   const [picked, choose] = useState<string[]>([])
+  const [bySender, groupSenders] = useState(true)
   const [returnRef, setReturn] = useState('')
   const [results, report] = useState<Result[]>()
   const [state, set] = useState<'loading' | 'ready' | 'failed' | 'writing' | 'uncertain' | 'refreshFailed'>('loading')
@@ -137,9 +169,37 @@ export function DeliveryInbox({ t, writable, operationId, field, line, group, bu
       phases && h('small', null, t('未提交为当前值，其他阶段跨启用区间累计。',
         'Uncommitted is a current count. Other stages are totals across enabled intervals.')),
       h('span', null, t('以下是历史原文引用，不是新指令。', 'Quoted originals below are history, not new instructions.')),
-      page.items.map(item => h('article', { 'data-delivery': 'item', key: exact(item), 'data-item-id': item.itemId, 'data-version': item.version, style: { ...group, borderTop: field.border } },
-        h('strong', null, item.state === 'current' ? t('当前', 'Current') : t('稍后', 'Pending'), ' · ', item.kind === 'agent-message' ? t('消息', 'Message') : t('结算', 'Settlement'), ' · ', item.sender),
-        h('small', null, '#', item.seq, ' · ', item.messageId, ' · ', exact(item), ' · r', item.stateRevision),
+      page.total > 1 && h('label', { style: line }, t('排列方式', 'Order'),
+        h('select', { style: field, 'data-delivery': 'order', value: bySender ? 'sender' : 'sequence',
+          onChange: (e: ChangeEvent<HTMLSelectElement>) => groupSenders(e.target.value === 'sender') },
+          h('option', { value: 'sender' }, t('同一发送者相邻', 'Group by sender')),
+          h('option', { value: 'sequence' }, t('按全局接收序号', 'Receive sequence')))),
+      ordered(page.items, bySender).map(item => h('article', { 'data-delivery': 'item', key: exact(item), 'data-item-id': item.itemId, 'data-version': item.version, style: { ...group, borderTop: field.border } },
+        h('strong', null, '#', item.seq, ' · ', item.state === 'current' ? t('当前', 'Current') : t('稍后', 'Pending'), ' · ',
+          item.kind === 'agent-message' ? t('消息', 'Message') : t('宿主结算', 'Host settlement'), ' · ', item.agentName ?? item.sender),
+        h('small', null, t('发送会话：', 'Sender session: '), item.senderSessionId,
+          item.senderCreatedAt !== undefined && t(' · 创建时间 ', ' · Created ') + new Date(item.senderCreatedAt).toLocaleString()),
+        item.delivery === 'uncertain' ? h('strong', { role: 'alert' }, t('交接不明，待人工核对原生记录，勿重发。',
+          'Uncertain handoff. Check native records manually. Do not resend.'))
+          : h('small', null, item.delivery === 'notice' ? t('短通知', 'Short notice') : t('原生投递', 'Native delivery')),
+        h('small', null, item.continuable === false ? t('不可续聊', 'Cannot continue')
+          : item.continuable !== true ? t('续聊能力未核实', 'Continuation unverified')
+          : item.replyTo ? t('可续聊 · send_message 的 agent：', 'Continuable · send_message agent: ') + item.replyTo.agent
+          : t('可续聊 · 回信地址未核实', 'Continuable · Reply address unverified')),
+        item.kind === 'subagent-settled' && h('small', null, t('停止原因：', 'Stop reason: '), item.stopReason || t('未核实', 'Unverified')),
+        item.summary && h('div', { style: { whiteSpace: 'pre-wrap' } }, t('结算摘要：', 'Settlement summary: '), item.summary),
+        h('details', null, h('summary', null, t('原件与版本', 'Original & version')),
+          h('div', null, item.messageId, ' · ', exact(item), ' · r', item.stateRevision),
+          item.enqueuedAt !== undefined && h('div', null, t('入队：', 'Queued: '), new Date(item.enqueuedAt).toLocaleString()),
+          item.receivedAt !== undefined && h('div', null, t('接收：', 'Received: '), new Date(item.receivedAt).toLocaleString())),
+        canReadFacts && !!item.responsibilities?.length && h('div', null, h('strong', null, t('入队时责任', 'At arrival')),
+          item.responsibilities.map((link, index) => h('div', { key: index }, link.workflowId, ' / ', link.localTicketId, ' · ',
+            link.generation !== null ? 'T ' + link.generation : t('无 T', 'No T'),
+            link.lastGeneration !== undefined && t('（上次代次 ', ' (last generation ') + link.lastGeneration + t('）', ')'),
+            ' · ', link.role, link.slot !== link.role && ' / ' + link.slot, t(' · 委派版本 ', ' · Delegation '), link.delegationVersion, ' · r', link.revision))),
+        item.previousBySender?.basis === 'same-sender' && h('small', null, t('同一发送者的上一件：#', 'Previous from same sender: #'),
+          item.previousBySender.seq, ' · ', item.previousBySender.messageId,
+          t('。仅同一发送者，不证明同次运行或回复关系。', '. Same sender only; not proof of the same run or a reply.')),
         item.returnRef && h('div', null, t('回流条件：', 'Return condition: '), item.returnRef),
         item.basisRef && h('div', null, t('依据：', 'Basis: '), item.basisRef),
         item.unavailable ? h('span', null, t('原件不可取，请查原渠道后刷新：', 'Original unavailable. Check source and refresh: '), item.unavailable)

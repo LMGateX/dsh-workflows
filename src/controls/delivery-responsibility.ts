@@ -1,4 +1,6 @@
 import { ControlsError, array, capacity, id, increment, record, revision } from './validation.js'
+import { deliveryMemberRef, type DeliveryRuntimeFacts } from './delivery-runtime.js'
+import type { Original } from './delivery-inbox-source.js'
 export { readResponsibilities, responsibilityFacts } from './delivery-facts.js'
 
 export interface Handle { workflowId: string; localTicketId: string }
@@ -71,6 +73,51 @@ export interface Run {
 }
 export interface ResponsibilityState { links: Link[]; runs: Run[] }
 export function emptyResponsibilities(): ResponsibilityState { return { links: [], runs: [] } }
+
+export interface InboxResponsibility extends DeliveryRuntimeFacts {
+  readonly instanceId: string
+  readonly state: ResponsibilityState
+}
+export interface MailLink extends Handle {
+  generation: number | null
+  lastGeneration?: number
+  slot: string
+  role: Link['role']
+  revision: number
+  delegationVersion: string
+}
+
+/** Join only independently authorized handles. A replacement/end in the same epoch
+ * proves the old interval through that boundary. Without it, a later generation
+ * cannot date a release. Neither receipt time nor an adjacent run proves authorship. */
+export function mailResponsibilities({ state, context, members, instanceId }: InboxResponsibility) {
+  const key = (h: Handle) => JSON.stringify([h.workflowId, h.localTicketId])
+  const epochs = new Map(context.handles.map(h => [key(h), epoch(h)]))
+  const byMember = new Map<string, Link[]>()
+  for (const link of state.links) {
+    const current = epochs.get(key(link.handle))
+    if (current === undefined || current !== link.epoch && !link.closed) continue
+    const group = byMember.get(link.memberRef) ?? []
+    group.push(link)
+    byMember.set(link.memberRef, group)
+  }
+  return (row: Original): MailLink[] | undefined => {
+    const { sender, senderCreatedAt, enqueuedAt: at, receivedAt } = row
+    if (!context.coordinator || !row.continuable || row.unavailable || senderCreatedAt === undefined
+      || at === undefined || at < senderCreatedAt || at > context.now || receivedAt === undefined || receivedAt < at) return
+    const member = members.get(sender)
+    if (!member || member !== deliveryMemberRef(instanceId, sender, senderCreatedAt)) return
+    const visible: MailLink[] = []
+    for (const link of byMember.get(member) ?? []) {
+      // Millisecond ties with a link change cannot establish the order across domains.
+      if (at <= link.linkedAt || link.closed && at >= link.closed.at) continue
+      const { handle, epoch, slot, role, revision, delegationVersion } = link
+      visible.push({ ...handle, generation: epoch > 0 ? epoch : null, ...(epoch < 0 && { lastGeneration: -epoch }),
+        slot, role, revision, delegationVersion })
+    }
+    return visible.length ? visible : undefined
+  }
+}
 
 /** Links are append-only. Bind a start once, not when a possibly late end arrives. */
 export function observeResponsibilityRuns(state: ResponsibilityState, ctx: DeliveryContext): boolean {

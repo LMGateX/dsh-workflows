@@ -26,7 +26,9 @@ export async function offline(ctx, load) {
       if (summary) summaries.push(request)
       else requests.push(request)
       const response = summary ? 'Earlier turns summarized.' : await script.shift()?.() ?? 'Finished.'
-      if (typeof response === 'string') {
+      if (response.retryableError) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UNKNOWN', message: 'offline attempt' } } }
+      } else if (typeof response === 'string') {
         yield { type: 'block-end', index: 0, block: block(response) }
         if (summary) yield { type: 'usage', usage: { inputTokens: 50000, outputTokens: 10 } }
         yield { type: 'finish', reason: { kind: 'stop' } }
@@ -84,7 +86,7 @@ export async function leadSession(ctx, { peer, createUserMessage }, preset, resu
     assert.equal(script.length, 0, 'missing lead request')
     return release.resolve
   }
-  async function burst() {
+  async function burst(takeover = false) {
     const start = requests.length, offset = agent.session.ownEvents().length
     const release = await holdResponse()
     const senders = []
@@ -108,7 +110,15 @@ export async function leadSession(ctx, { peer, createUserMessage }, preset, resu
       }
     } finally { release(); await agent.whenIdle() }
     const steps = requests.slice(start)
-    const entries = agent.session.ownEvents().slice(offset).filter(e => e.type === 'user/message' && e.data.source?.senderSessionId)
+    const tail = agent.session.ownEvents().slice(offset)
+    const commits = tail.filter(e => e.type === 'user/message' && e.data.source?.senderSessionId)
+    const entries = takeover ? tail.filter(e => e.type === 'agent/inbox/spliced')
+      .flatMap(e => e.data.inserted.filter(m => m.source.senderSessionId).map(data => ({ seq: e.seq, time: e.time, data }))) : commits
+    if (takeover) {
+      assert.deepEqual(commits.map(e => e.data.source.kind), Array(22).fill('workflows-inbox'))
+      assert.deepEqual(commits.map(e => e.data.source.messageId), entries.map(e => e.data.id))
+      assert.doesNotMatch(JSON.stringify(steps[1].messages), /Same progress|index-10|Private closing text/)
+    }
     assert.equal(entries.length, 22)
     for (const [i, sender] of senders.entries()) {
       const [letter, notice] = entries.slice(i * 2)
@@ -118,7 +128,7 @@ export async function leadSession(ctx, { peer, createUserMessage }, preset, resu
       assert.equal(notice.data.source.kind, 'subagent-settled')
       assert(text(notice.data).includes(i === 10 ? 'index-10' : 'closing message is omitted'))
     }
-    assert.deepEqual(steps[1].messages.filter(m => m.source?.senderSessionId).map(m => m.content), entries.map(e => e.data.content))
+    assert.deepEqual(steps[1].messages.filter(m => m.source?.senderSessionId).map(m => m.content), commits.map(e => e.data.content))
     return { steps, entries }
   }
   async function child(name, marker, risk = true, afterSend) {

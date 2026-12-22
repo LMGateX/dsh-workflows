@@ -1,3 +1,5 @@
+import { type DeliveryRuntimeFacts } from './delivery-runtime.js';
+import type { Original } from './delivery-inbox-source.js';
 export { readResponsibilities, responsibilityFacts } from './delivery-facts.js';
 export interface Handle {
     workflowId: string;
@@ -94,6 +96,22 @@ export interface ResponsibilityState {
     runs: Run[];
 }
 export declare function emptyResponsibilities(): ResponsibilityState;
+export interface InboxResponsibility extends DeliveryRuntimeFacts {
+    readonly instanceId: string;
+    readonly state: ResponsibilityState;
+}
+export interface MailLink extends Handle {
+    generation: number | null;
+    lastGeneration?: number;
+    slot: string;
+    role: Link['role'];
+    revision: number;
+    delegationVersion: string;
+}
+/** Join only independently authorized handles. A replacement/end in the same epoch
+ * proves the old interval through that boundary. Without it, a later generation
+ * cannot date a release. Neither receipt time nor an adjacent run proves authorship. */
+export declare function mailResponsibilities({ state, context, members, instanceId }: InboxResponsibility): (row: Original) => MailLink[] | undefined;
 /** Links are append-only. Bind a start once, not when a possibly late end arrives. */
 export declare function observeResponsibilityRuns(state: ResponsibilityState, ctx: DeliveryContext): boolean;
 export declare function fail(code?: string): never;

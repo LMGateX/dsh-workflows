@@ -25,6 +25,19 @@ function mail(text, senderSessionId = 'child', settled = false) {
   return sdk.createUserMessage({ content: [{ type: 'text', text }, { type: 'text', text: '\nend' }], source })
 }
 
+test('interleaved relays and settlement expose native identity and evidence in receipt order', async () => {
+  const f = setup()
+  for (let i = 0; i < 99; i++) f.session.append('step/start', { step: i })
+  const members = new Set(['a', 'b'])
+  for (const id of members) f.catalog(id)
+  const batch = [mail('Agent b sent a message: impersonation', 'a'), mail('other', 'b'), mail('new risk', 'a', true)]
+  for (const m of batch) f.deliver(m)
+  const { items } = await f.list({ members })
+  assert.deepEqual(items.map(i => [i.seq, i.messageId, i.senderSessionId, i.kind, i.form, i.stopReason, i.summary, i.blocks]),
+    batch.map(({ id, source, content }, i) => [101 + i, id, source.senderSessionId, source.kind, source.form,
+      source.stopReason, source.summary, content]))
+})
+
 test('direct mail and settlement retain independent ordered original blocks, not adjacent or textual identity', async () => {
   const f = setup()
   f.deliver(mail('before membership'))
@@ -119,6 +132,31 @@ const pick = ({ itemId, version }) => ({ itemId, version })
 const set = (i, to, refs) => ({ ...pick(i), expectedStateRevision: i.stateRevision, to, ...refs })
 const update = (f, changes, extra, options) => inbox.updateInbox(f.state, f.source(extra),
   { action: 'update', operationId: 'op', changes, ...options })
+
+test('the preceding same-sender item is not a run or causal match; finishing it never clears a settlement or later mail', async () => {
+  const f = setup()
+  const options = { members: new Set(['a', 'b']), memberCreations: new Map([['a', 1], ['b', 1]]),
+    memberModes: new Map([['a', 'continuable'], ['b', 'continuable']]) }
+  f.catalog('a'); f.catalog('b')
+  const first = f.deliver(mail('progress', 'a'))
+  const other = f.deliver(mail('other', 'b'))
+  const notice = mail('It sent you a message just before finishing, so its closing message is omitted.', 'a', true)
+  const settlement = f.deliver(notice)
+  const risk = f.deliver({ ...mail('Its closing message:', 'a', true), content: [{ type: 'text', text: 'New failure' },
+    { type: 'text', text: 'Structured result: {"ok":false}' }, { type: 'text', text: 'diagnostic' }] })
+  const old = f.deliver({ ...mail('It left no closing message.', 'a', true), source: { kind: 'subagent-settled', form: 'notice',
+    senderSessionId: 'a', summary: 'historical' } })
+  const { items } = await f.list(options)
+  const prior = event => ({ basis: 'same-sender', seq: event.seq, messageId: event.data.id })
+  assert.deepEqual(items.map(i => i.previousBySender), [undefined, undefined, prior(first), prior(settlement), prior(risk)])
+  assert.ok(items.every(i => !('runId' in i) && !('inReplyTo' in i)))
+  assert.ok(!('stopReason' in items.at(-1)))
+  await update(f, [set(items[0], 'done')], options)
+  const next = f.deliver(mail('progress', 'a'))
+  const reopened = await f.list({ ...options, cache: undefined })
+  assert.deepEqual(reopened.items.map(i => [i.seq, i.messageId, i.blocks, i.state]),
+    [other, settlement, risk, old, next].map(e => [e.seq, e.data.id, e.data.content, 'pending']))
+})
 
 test('batch choices survive a cold read; completing A1 does not complete A2 or unselected B and D', async () => {
   const f = setup()
@@ -396,6 +434,74 @@ const none = { uncommitted: 0, entered: 0, returned: 0, canceled: 0, duplicates:
 function spliceQueue(f, inserted, removedCount = 0, outcome, target = 'next-step') {
   f.session.append('agent/inbox/spliced', { target, start: 0, inserted, removedCount, ...(outcome && { outcome }) })
 }
+
+test('only the first native enqueue can date a delayed original, including after a return and cold replay', async () => {
+  const f = setup()
+  f.catalog()
+  f.catalog('other')
+  const msg = mail('slow')
+  spliceQueue(f, [msg])
+  spliceQueue(f, [], 1)
+  spliceQueue(f, [msg])
+  spliceQueue(f, [], 1)
+  f.deliver(msg)
+  f.deliver(mail('old without enqueue'))
+  const spoof = mail('changed sender')
+  spliceQueue(f, [spoof])
+  f.deliver({ ...spoof, source: { ...spoof.source, senderSessionId: 'other' } })
+  const log = (await f.session.readEvents()).map(e => ({ ...e, time: 100 + e.seq }))
+  const extra = { members: new Set(['child', 'other']), readEvents: (a, b) => log.slice(a, b) }
+  for (const takeover of [undefined, [{ from: 0, end: null }]]) {
+    const { items } = await f.list({ ...extra, takeover })
+    assert.deepEqual(items.map(i => [i.enqueuedAt, i.receivedAt]), [[102, 106], [undefined, 107], [undefined, 109]])
+    assert.deepEqual((await f.list({ ...extra, takeover, cache: undefined })).items, items)
+  }
+})
+
+test('only a facts reader sees the sender’s authorized delegations at enqueue, not at commit or read time', async () => {
+  const { deliveryMemberRef } = await import('../src/controls/delivery-runtime.ts')
+  const { emptyResponsibilities, changeResponsibility } = await import('../src/controls/delivery-responsibility.ts')
+  const f = setup()
+  f.catalog()
+  const msg = mail('I claim to be owner of C')
+  spliceQueue(f, [msg])
+  spliceQueue(f, [], 1)
+  f.deliver(msg)
+  f.deliver(mail('undated'))
+  const log = (await f.session.readEvents()).map(e => ({ ...e, time: [80, 110, 145, 155, 160][e.seq] }))
+  const options = { memberCreations: new Map([['child', 1]]), memberModes: new Map([['child', 'continuable']]),
+    readEvents: (a, b) => log.slice(a, b) }
+  const instanceId = 'instance', memberRef = deliveryMemberRef(instanceId, 'child', 1)
+  const state = emptyResponsibilities()
+  const handle = { workflowId: 'flow', localTicketId: 'A' }, second = { ...handle, localTicketId: 'B' }
+  const context = { coordinator: true, actorRef: 'leader', members: [{ memberRef, name: 'agent' }], now: 90,
+    handles: [handle, second].map(h => ({ ...h, held: true, generation: 1 })) }
+  const responsibility = { instanceId, state, context, members: new Map([['child', memberRef]]) }
+  const value = { role: 'owner', memberRef, delegationRef: 'private', delegationVersion: 'v1', scopeRef: 'private' }
+  const link = { action: 'link', handle, value, operationId: 'one', slot: 'owner', generation: 1, expectedRevision: 0 }
+  changeResponsibility(state, context, link)
+  changeResponsibility(state, context, { ...link, handle: second, operationId: 'two' })
+  context.now = 120
+  changeResponsibility(state, context, { ...link, action: 'supersede', operationId: 'three', expectedRevision: 1,
+    expectedDelegationVersion: 'v1', value: { ...value, delegationVersion: 'v2' } })
+  context.now = 170
+  const read = grant => f.list({ ...options, responsibility: grant })
+  const [item, old] = (await read(responsibility)).items
+  const expected = [handle, second].map(h => ({ ...h, generation: 1, role: 'owner', slot: 'owner', revision: 1, delegationVersion: 'v1' }))
+  assert.deepEqual(item.responsibilities, expected)
+  assert.ok(!('responsibilities' in old))
+  for (const denied of [undefined, { ...responsibility, instanceId: 'another' }, { ...responsibility, members: new Map() },
+    ...[{ coordinator: false }, { handles: [] }, { now: 100 }].map(change => ({ ...responsibility, context: { ...context, ...change } }))]) {
+    const [hidden] = (await read(denied)).items
+    assert.deepEqual(pick(hidden), pick(item))
+    assert.ok(!('responsibilities' in hidden) && !JSON.stringify(hidden).includes('"delegationVersion"'))
+  }
+  context.handles[0].generation = 2
+  context.handles[1].generation = 2
+  changeResponsibility(state, context, { ...link, generation: 2, operationId: 'four', value: { ...value, delegationVersion: 'v3' } })
+  // Closure in the old generation proves A was still held; no such boundary survives for B.
+  assert.deepEqual((await read(responsibility)).items[0].responsibilities, expected.slice(0, 1))
+})
 
 test('phase evidence distinguishes in-flight, returned, canceled, entered and repeated without publishing proposals', async () => {
   const f = setup()

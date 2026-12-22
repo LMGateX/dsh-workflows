@@ -6,6 +6,7 @@ import { body, calls, configure, driver, persist, program, section, skill, sourc
 import { capabilities, sdk } from './consumption-policy.mjs'
 import { authoring } from './authoring.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
+import { send } from './delivery-takeover.mjs'
 
 const pair = ['editor', 'local-note']
 const check = required => use({ action: 'check', required })
@@ -306,7 +307,7 @@ async function shadow(ctx, run) {
   })
 }
 
-export async function exercise(ctx, { install, phase, ids }, load) {
+export async function exercise(ctx, { install, phase, ids, takeover }, load) {
   if (install) await installArchive(ctx, install)
   await verifyInstalledArchive(ctx)
   if (install) {
@@ -316,7 +317,7 @@ export async function exercise(ctx, { install, phase, ids }, load) {
     await saveNext(ctx, true)
     return 'installed'
   }
-  if (phase === 'engineering' || phase === 'resume-engineering') return engineering(ctx, await offline(ctx, load), ids)
+  if (phase === 'engineering' || phase === 'resume-engineering') return engineering(ctx, await offline(ctx, load), ids, takeover)
   const run = await driver(ctx, load)
   if (phase === 'tail') await run('ptc', undefined, tail)
   else if (phase === 'contract') await contract(ctx, run)
@@ -328,7 +329,53 @@ export async function exercise(ctx, { install, phase, ids }, load) {
   return phase
 }
 
-async function engineering(ctx, peer, ids) {
+async function nativeOriginal(rpc, { agent, child }, preset) {
+  const api = (method, request = {}) => rpc(method, { input: { sessionId: agent.id, request } })
+  const { leadRef } = await api('deliverySettings')
+  await api('configureDelivery', { operationId: 'engineering-start', expectedGrantRevision: 0, enabled: true,
+    leadRef, level: 'L0', grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'], member: [], operator: ['facts', 'inboxBody'] } })
+  const [entry] = await child('proof', `Original for ${preset}\nFinal line.`, false)
+  const page = await api('inbox', { action: 'list' })
+  const original = page.items.find(item => item.messageId === entry.data.id)
+  assert.deepEqual(original.blocks, entry.data.content)
+  return original
+}
+
+async function listedOriginal(ctx, peer, { agent, call, requests }, preset) {
+  const marker = `HEAD-${preset}\n中间-${preset} "quoted" END-${preset}`
+  const start = agent.session.seq, before = requests.length
+  const sender = await send(ctx, peer, agent, 'proof', marker)
+  const events = await agent.session.readEvents(start, agent.session.seq)
+  const originals = events.filter(e => e.type === 'agent/inbox/spliced').flatMap(e => e.data.inserted)
+    .filter(m => m.source.senderSessionId === sender)
+  assert.deepEqual(originals.map(m => m.source.kind), ['agent-message', 'subagent-settled'])
+  assert.equal(originals[0].content[1].text, marker)
+  assert.equal(requests.length - before, 2)
+  for (const [i, request] of requests.slice(before).entries()) {
+    const notices = sources(request, 'workflows-inbox').filter(m => m.source.form === 'notice')
+    assert.deepEqual(notices.map(m => m.source.messageId), originals.slice(0, i + 1).map(m => m.id))
+    const visible = JSON.stringify(request.messages)
+    for (const part of [`HEAD-${preset}`, `中间-${preset}`, `END-${preset}`]) assert(!visible.includes(part))
+  }
+  const page = await call('workflows_inbox', { action: 'list' })
+  assert.deepEqual(page.items.map(i => i.messageId), originals.map(m => m.id))
+  assert.deepEqual(page.items.map(i => i.blocks), originals.map(m => m.content))
+  return page.items[0]
+}
+
+// Count both ordinary blocks and JSON inside tool results (including run_code).
+function copies(request, body) {
+  const encoded = JSON.stringify(body).slice(1, -1)
+  let count = 0
+  for (const message of request.messages) for (const block of message.content) {
+    if (block.type !== 'text') continue
+    count += block.text.split(body).length - 1
+    if (encoded !== body) count += block.text.split(encoded).length - 1
+  }
+  return count
+}
+
+async function engineering(ctx, peer, ids, takeover) {
   const rpc = operatorGateway(ctx)
   const path = join(process.cwd(), 'engineering', 'release')
   if (!ids) {
@@ -341,6 +388,10 @@ async function engineering(ctx, peer, ids) {
     const binding = { primary: 'local', local: { id: 'release', name: 'Engineering', path, hideCompanions: true }, extras: [], winners: {} }
     const saved = await workflows({ action: 'save', scope: 'workspace', revision, settings: { library, binding } })
     assert.deepEqual(saved.errors, [])
+    if (takeover) {
+      const settings = await rpc('saveInboxSettings', { input: { workspaceId, expectedRevision: 0, enabled: true } })
+      assert.equal(settings.effective, true)
+    }
   }
   const sessions = []
   for (const [preset, primary, next] of [['standard', 'lead-delivery', 'lead-reconcile'], ['ptc', 'owner-delivery', 'owner-next']]) {
@@ -352,22 +403,16 @@ async function engineering(ctx, peer, ids) {
     }
     const prior = ids?.[sessions.length]
     const result = {}
-    result.id = await leadSession(ctx, peer, preset, prior?.id, async ({ agent, turn, child, call, requests }) => {
-      const api = (method, request = {}) => rpc(method, { input: { sessionId: agent.id, request } })
+    result.id = await leadSession(ctx, peer, preset, prior?.id, async session => {
+      const { agent, turn, call, requests } = session
       if (!prior) {
         await turn()
-        const { leadRef } = await api('deliverySettings')
-        await api('configureDelivery', { operationId: 'engineering-start', expectedGrantRevision: 0, enabled: true,
-          leadRef, level: 'L0', grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'], member: [], operator: ['facts', 'inboxBody'] } })
-        const [entry] = await child('proof', `Original for ${preset}\nFinal line.`, false)
-        const page = await api('inbox', { action: 'list' })
-        const original = page.items.find(item => item.messageId === entry.data.id)
-        assert.deepEqual(original.blocks, entry.data.content)
+        const original = takeover ? await listedOriginal(ctx, peer, session, preset) : await nativeOriginal(rpc, session, preset)
         const { itemId, version, stateRevision: expectedStateRevision } = original
         const choice = await call('workflows_inbox', { action: 'update', operationId: 'select-proof',
           changes: [{ itemId, version, expectedStateRevision, to: 'current' }] })
         assert.equal(choice.results[0].status, 'applied')
-        result.original = { itemId, version, blocks: entry.data.content, id: entry.data.id }
+        result.original = { itemId, version, blocks: original.blocks, id: original.messageId }
         for (const skill of expected.keys()) {
           const selection = persist(skill, skill === primary ? required : undefined)
           const [, after] = await turn(preset === 'ptc' ? program(report(selection)) : selection)
@@ -378,7 +423,7 @@ async function engineering(ctx, peer, ids) {
       }
       const original = prior?.original ?? result.original
       const verify = async restored => {
-        const outcome = await call('workflows_skill_use', { action: 'check', required })
+        const outcome = await call('workflows_skill_use', { action: 'check', required: takeover ? [...expected.keys()] : required })
         const request = requests.at(-2)
         const blocks = sources(request, 'workflows-skill-use').filter(m => m.source.form === 'method')
         assert.equal(blocks.length, 5, 'role pair, required specialties and one unrelated active method')
@@ -389,9 +434,18 @@ async function engineering(ctx, peer, ids) {
           assert.equal(supplied[0].source.version, original.version)
           assert.deepEqual(supplied[0].content.slice(1), original.blocks)
           assert.ok(!request.messages.some(m => m.id === original.id))
+        } else if (takeover) {
+          const listed = request.messages.find(m => m.role === 'tool' && text(m).includes(original.itemId))
+          assert.ok(listed, 'the first list still supplies the selected original')
+          const item = JSON.parse(text(listed)).items.find(i => i.messageId === original.id)
+          assert.equal(item.itemId, original.itemId)
+          assert.equal(item.version, original.version)
+          assert.deepEqual(item.blocks, original.blocks)
         } else assert.deepEqual(request.messages.find(m => m.id === original.id).content, original.blocks)
+        assert.equal(copies(request, original.blocks[1].text), 1, 'one copy of the selected original')
         for (const [name, content] of expected) {
           assert.equal(blocks.filter(m => text(m).endsWith(content)).length, 1, name)
+          assert.equal(copies(request, content), 1, name)
         }
         assert.deepEqual(outcome, complete)
       }
@@ -402,9 +456,19 @@ async function engineering(ctx, peer, ids) {
       if (prior) assert.deepEqual(result.uses, prior.uses)
       else {
         const engine = ctx.agentPresets.serviceFor(agent, 'compaction')
-        assert.ok(await engine.compactNow(agent, new AbortController().signal))
-        assert.ok(agent.session.ownEvents().some(e => e.type === 'compaction/summary'))
+        const compact = async () => {
+          const start = agent.session.seq
+          assert.ok(await engine.compactNow(agent, new AbortController().signal))
+          const events = await agent.session.readEvents(start, agent.session.seq)
+          assert.ok(events.some(e => e.type === 'compaction/summary'))
+          const surface = { messages: agent.session.deriveMessages() }
+          assert.equal(copies(surface, original.blocks[1].text), 0, 'old original must leave before recovery')
+          for (const [name, content] of expected) assert.equal(copies(surface, content), 0, name)
+        }
+        await compact()
         await verify(true)
+        // Don't let the cold check pass by inheriting the warm recovery.
+        if (takeover) await compact()
       }
     })
     sessions.push(result)

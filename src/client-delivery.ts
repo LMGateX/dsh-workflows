@@ -11,7 +11,7 @@ type Text = (zh: string, en: string) => string
 const actors = ['lead', 'operator', 'member'] as const
 type Actor = typeof actors[number]
 type Grant = typeof capabilities[number]
-type Access = { enabled: boolean; leadRef: string; grants: Record<Actor, Grant[]>; level: 'L0' | 'L1'; grantRevision: number; startSeq: number | null; eligible?: boolean }
+type Access = { enabled: boolean; leadRef: string; grants: Record<Actor, Grant[]>; level: 'L0' | 'L1'; grantRevision: number; startSeq: number | null; eligible?: boolean; takeover?: boolean }
 const field: CSSProperties = { color: 'inherit', font: 'inherit', background: 'var(--dsw-alias-bg-base, Canvas)', border: '1px solid var(--dsw-alias-border-primary, ButtonBorder)', borderRadius: 6, padding: '5px 8px', maxWidth: '100%', boxSizing: 'border-box' }
 const group: CSSProperties = { display: 'grid', gap: 10, paddingBlock: 12, minWidth: 0, overflowWrap: 'anywhere' }
 const line: CSSProperties = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }
@@ -56,6 +56,7 @@ function checkAccess(a: Access) {
   if (typeof a.enabled !== 'boolean' || typeof a.leadRef !== 'string' || !a.leadRef || !['L0', 'L1'].includes(a.level)
     || !valid(a.grantRevision) || !(valid(a.startSeq) || (!a.enabled && a.startSeq === null))
     || a.eligible !== undefined && typeof a.eligible !== 'boolean'
+    || a.takeover !== undefined && typeof a.takeover !== 'boolean'
     || actors.some(role => !Array.isArray(a.grants[role]) || a.grants[role].some(k => !capabilities.includes(k)))) throw new Error()
   return a
 }
@@ -72,7 +73,7 @@ export function DeliverySelector({ ids, label, locale, render, style }: { ids: r
   const [id, choose] = useState('')
   const selected = ids.includes(id) ? id : ''
   return h('details', { ...tag('settings'), style },
-    h('summary', { style: { cursor: 'pointer', paddingBlock: 14, fontWeight: 600 } }, t('交付跟踪与收件 · 按会话单独保存', 'Delivery & inbox · Save separately per session')),
+    h('summary', { style: { cursor: 'pointer', paddingBlock: 14, fontWeight: 600 } }, t('会话授权、责任与提醒 · 按会话单独保存', 'Session grants, responsibilities & reminders · Save per session')),
     h('div', { style: group }, h('label', null, t('主会话 ', 'Main session '), h('select', { ...tag('session'), style: field, value: selected, onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },
       h('option', { value: '' }, t('请选择…', 'Select…')), ids.map(key => h('option', { key, value: key }, label(key))))), selected && render(selected)))
 }
@@ -81,7 +82,7 @@ export function DeliverySettings(props: Props) {
   const { access: saved, reload, generation } = useAccess(props)
   const [confirmed, set] = useState<number>()
   return h('div', { style: group },
-    saved ? h(DeliveryDraft, { ...props, key: JSON.stringify([generation, saved.leadRef, saved.grantRevision]), saved, onSave: (value: Access) => set(value.grantRevision) })
+    saved ? h(DeliveryDraft, { ...props, key: JSON.stringify([generation, saved.leadRef, saved.grantRevision, saved.enabled, saved.takeover]), saved, onSave: (value: Access) => set(value.grantRevision) })
       : saved === null ? note(t('暂时无法确认授权。', 'Authorization unavailable.')) : h('progress'),
     confirmed !== undefined && saved?.grantRevision === confirmed && note(t('已保存。', 'Saved.')),
     button('reload', t('重读并放弃草稿', 'Reload and discard draft'), () => { set(undefined); reload(n => n + 1) }))
@@ -119,6 +120,12 @@ function DeliveryDraft(props: Props & { saved: Access; onSave: (value: Access) =
   }
   return h('fieldset', { style: { ...group, border: 0, margin: 0, padding: 0 }, disabled: status !== 'ready' },
     h('legend', null, t('当前授权修订 ', 'Saved grant revision ') + saved.grantRevision + ' · ' + (saved.enabled ? t('已开启', 'Enabled') : t('已关闭', 'Disabled'))),
+    h('div', { ...tag('takeover') },
+      saved.grantRevision === 0 && saved.enabled ? t('工作区默认授权 · ', 'Workspace default · ') : null,
+      t('本会话新件：', 'New arrivals in this session: '), saved.takeover === undefined ? t('接管状态未核实', 'Route unverified')
+        : saved.takeover ? t('短通知（以投递时核权为准）', 'Short notices, subject to access at delivery') : t('原生投递', 'Native delivery')),
+    h('small', null, t('保存后以本会话授权为准。此处关闭或撤销主协调者的原文、处置权限将阻止接管。提醒级别不控制收件。',
+      'Saving overrides default grants for this session. Disabling or revoking lead access to originals or updates blocks takeover. Reminders do not control the inbox.')),
     h('div', { ...tag('leadRef') }, t('已核主协调者：', 'Verified lead: '), saved.leadRef),
     h('span', null, t('接续起点：', 'Start sequence: '), saved.startSeq ?? '—', t('。启用时从当前日志末尾开始，不自动覆盖旧信。', '. Starts at the log end on enablement. Earlier messages are not imported automatically.')),
     h('label', null, h('input', { ...tag('enabled'), type: 'checkbox', disabled: saved.eligible === false && !saved.enabled, checked: draft.enabled, onChange: () => set({ ...draft, enabled: !draft.enabled }) }),
@@ -193,7 +200,7 @@ function DeliveryView(props: Props & { access: Access; t: Text }) {
       grants.includes('inboxBody') && button('inbox', t('未结回件', 'Open inbox'), () => showInbox(true), inbox),
       button('refresh', t('刷新', 'Refresh'), () => reload(n => n + 1))),
     h('small', null, access.level + t(' · 接续起点 ', ' · Start sequence ') + access.startSeq),
-    inbox ? h(DeliveryInbox, { key: revision, t, writable: grants.includes('inboxUpdate'), operationId, field, group, line, button,
+    inbox ? h(DeliveryInbox, { key: revision, t, canReadFacts: grants.includes('facts'), writable: grants.includes('inboxUpdate'), operationId, field, group, line, button,
       request: (request, signal) => call(props, 'inbox', request, signal) }) : h(DeliveryFacts, { ...props, key: revision }))
 }
 

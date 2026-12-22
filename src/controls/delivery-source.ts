@@ -39,11 +39,15 @@ function direct(header: SessionHeader | undefined, owner: string, member: Member
 async function directory(ctx: Context, cut: SessionObservation, signal?: AbortSignal) {
   const raw = cut.projections?.values.subagentCatalog
   if (!Array.isArray(raw)) unavailable()
+  // rc.4 resolveName checks the root catalog before falling back to a single-token
+  // Session id. Count even non-replyable names: they can shadow an unnamed id.
+  const names = new Map<string, string | null>()
   const entries = new Map<string, Member>(), seen = new Set<string>()
   let known = true
   for (const row of raw) {
     if (!row || typeof row.id !== 'string' || !row.id || row.id === cut.header.id || !natural(row.createdAt)
       || 'name' in row && row.name !== undefined && (typeof row.name !== 'string' || !row.name)) unavailable()
+    if ('name' in row && row.name) names.set(row.name, names.has(row.name) ? null : row.id)
     if (seen.has(row.id)) { entries.delete(row.id); known = false; continue }
     seen.add(row.id)
     if (row.mode === 'one-shot') continue
@@ -71,7 +75,15 @@ async function directory(ctx: Context, cut: SessionObservation, signal?: AbortSi
     for (const row of batch) { if (row) members.push(row); else known = false }
   }
   signal?.throwIfAborted()
-  return { members, known, current: () => checks.every(check => check()) }
+  const replyAgents = new Map<string, string>()
+  if (cut.projections && !('error' in cut.projections)) for (const { id, name: agent, mode } of members) {
+    if (mode !== 'continuable') continue
+    if (agent === 'lead' || agent.includes('/')) continue
+    if (agent !== id && !/^[a-z][a-z0-9-]{0,31}$/.test(agent)) continue
+    const match = names.get(agent)
+    if (match === id || match === undefined && agent === id) replyAgents.set(id, agent)
+  }
+  return { members, known, replyAgents, current: () => checks.every(check => check()) }
 }
 
 export async function deliveryDirectory(ctx: Context, owner: string, signal: AbortSignal) {
@@ -118,7 +130,8 @@ export async function deliveryOrdinary(ctx: Context, owner: string, signal: Abor
   } catch { return false }
 }
 
-type Range = Pick<InboxSource, 'stamp' | 'startSeq' | 'intervals' | 'carryRefs' | 'envelope'>
+type Range = Pick<InboxSource, 'stamp' | 'startSeq' | 'intervals' | 'carryRefs' | 'envelope'
+  | 'closed' | 'takeover' | 'legacy' | 'responsibility'>
 
 export interface DeliveryLease {
   readonly members: readonly Member[]
@@ -174,7 +187,7 @@ export async function openDeliverySource(ctx: Context, receiver: Receiver): Prom
       } catch { return false }
     }
     if (!ownerCurrent()) unavailable()
-    const { members, known, current } = await directory(ctx, cut, signal)
+    const { members, known, replyAgents, current } = await directory(ctx, cut, signal)
     const valid = () => {
       try { return ownerCurrent() && current() } catch { return false }
     }
@@ -221,6 +234,7 @@ export async function openDeliverySource(ctx: Context, receiver: Receiver): Prom
           readEvents, members: new Set(members.map(row => row.id)), gap: !known,
           memberCreations: new Map(members.map(row => [row.id, row.createdAt])),
           memberModes: new Map(members.map(row => [row.id, row.mode])),
+          memberNames: new Map(members.map(row => [row.id, row.name])), replyAgents,
           ...(live instanceof NativeSession ? { cache: liveIndex(live) } : {}) }
       },
     }

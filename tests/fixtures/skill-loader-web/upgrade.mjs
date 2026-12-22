@@ -4,11 +4,11 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { body, calls, configure, driver, section, use } from './consumption-agent.mjs'
 import { operatorGateway, ready, verifyInstalledArchive } from './switch.mjs'
+import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade-delivery.mjs'
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
-const oldVersion = '0.16.0'
-const version = '0.17.0'
+const version = '0.18.0'
 
 const workflowId = 'upgrade'
 const localTicketId = 'review-item'
@@ -30,14 +30,9 @@ async function seed(ctx, agent, call) {
   await call(windowAction('reserve', 'hold'))
   await call(windowAction('release', 'release', 1))
   await call(windowAction('reacquire', 'next', 1))
-  const activation = await ctx.subagents.startActivation({ parent: agent, provider: 'spawn', label: 'Review the sample',
-    prompt: [{ type: 'text', text: 'Review this sample.' }], delivery: 'parent', signal: new AbortController().signal })
-  try {
-    assert.equal((await activation.result).stopReason, 'completed')
-    await agent.whenIdle()
-  } finally { await activation.dispose() }
-  await call({ name: 'workflows_assign', args: { request: { sessionId: activation.childId, ...grant } } })
-  return activation.childId
+  const child = await settle(ctx, agent, 'reviewer')
+  await call({ name: 'workflows_assign', args: { request: { sessionId: child, ...grant } } })
+  return child
 }
 
 // Independent operator reads must succeed before installation and on cold restart.
@@ -96,12 +91,13 @@ async function verifyNative(ctx, rpc) {
   for (const row of Object.values(state.presets)) assert.equal(row.current, 'native')
 }
 
-export async function exercise(ctx, { phase, saved }, load) {
+export async function exercise(ctx, { oldVersion, phase, saved }, load) {
+  assert.ok(['0.16.0', '0.17.0'].includes(oldVersion))
   assert.match(ctx.webServer.getOrigin(), /^http:\/\/127\.0\.0\.1:\d+$/)
   const rpc = operatorGateway(ctx)
   let result
   if (phase === 'install') {
-    result = await install(ctx, 'lmgatex-dsh-workflows-0.16.0.tgz', oldVersion)
+    result = await install(ctx, `lmgatex-dsh-workflows-${oldVersion}.tgz`, oldVersion)
   } else if (phase === 'upgrade') {
     await ready(ctx)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, oldVersion)
@@ -110,7 +106,8 @@ export async function exercise(ctx, { phase, saved }, load) {
       workspaceOverrides: { [workspace]: { workspace: { enabled: true }, ticketProgress: { enabled: true },
         pendingDecisions: { enabled: true }, windows: { enabled: true, ticketWindowSize: 2, runningSubagentLimit: 2 } } } } })
     const run = await driver(ctx, load)
-    let selected, child, state
+    let selected, child, state, delivery
+    const revoked = oldVersion === '0.17.0' ? await revokeDelivery(ctx, rpc, run) : undefined
     const session = await run('standard', undefined, async (turn, agent) => {
       const selection = await calls(turn, agent)(use({ action: 'select', skill: 'review', reason: 'Read back',
         expectedRevision: 0, operationId: 'before' }))
@@ -119,8 +116,9 @@ export async function exercise(ctx, { phase, saved }, load) {
       assert.equal(selected.skill, 'review')
       child = await seed(ctx, agent, calls(turn, agent))
       state = await observe(rpc, agent, child)
+      if (oldVersion === '0.17.0') delivery = await seedDelivery(ctx, rpc, agent, state, child)
     })
-    result = { ...await install(ctx, 'workflows.tgz', version), saved: { session, selected, child, state } }
+    result = { ...await install(ctx, 'workflows.tgz', version), saved: { workspace, session, selected, child, state, delivery, revoked } }
     if (result.application === 'applied') {
       await verifyNative(ctx, rpc)
       // rc.4 can still report the previous package in this process after an applied receipt.
@@ -130,9 +128,19 @@ export async function exercise(ctx, { phase, saved }, load) {
     assert.ok(phase === 'cold' || phase === 'reopen')
     await verifyNative(ctx, rpc)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, version)
+    for (const workspaceId of [null, saved.workspace]) {
+      const settings = await rpc('readInboxSettings', { input: { workspaceId } })
+      assert.equal(settings.workspaceId, workspaceId)
+      assert.equal(settings.source, 'global')
+      assert.equal(settings.enabled, workspaceId === null ? false : null)
+      assert.equal(settings.configured, false)
+      assert.equal(settings.effective, false)
+      assert.equal(settings.reason, 'off')
+    }
     const run = await driver(ctx, load)
     await run('standard', saved.session, async (turn, agent) => {
       assert.deepEqual(await observe(rpc, agent, saved.child), saved.state)
+      if (oldVersion === '0.17.0') await restoreDelivery(rpc, saved)
       const call = calls(turn, agent)
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
       assert.deepEqual(JSON.parse(prior.output).use, saved.selected)

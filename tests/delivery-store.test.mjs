@@ -140,6 +140,39 @@ test('switching grants freezes the old interval, keeps approved carries, and fen
   assert.equal(handle.attempts, 5)
 })
 
+test('a pending settings write invalidates publication without throwing in a native step', async () => {
+  const { inboxSettings } = await controls('inbox-settings')
+  const db = table(), settings = inboxSettings(db)
+  await settings.save({ workspaceId: 'W', enabled: true, expectedRevision: 0 })
+  const cut = settings.forWorkspace('W')
+  assert.equal(cut.valid(), true)
+  const pending = settings.save({ workspaceId: 'W', enabled: false, expectedRevision: 1 })
+  try { assert.equal(cut.valid(), false) } finally { await pending }
+  assert.equal(cut.valid(), false)
+  assert.equal(settings.forWorkspace('W').configured, false)
+})
+
+test('workspace-only dispositions survive fallback and cold replay, but a session denial fences earlier receipts', async () => {
+  const handle = table(), storage = adapter(handle)
+  const read = () => store.readDelivery(storage, identity)
+  await store.switchReceiver(storage, await read(), { configured: true, epoch: 'a', revision: 1 }, 10, () => {})
+  const intent = { ...operation, grantRevision: 0 }
+  const selection = await store.mutateDelivery(storage, identity, intent, () => ({ inbox: { entries: [entry] }, receipt }))
+  await store.switchReceiver(storage, await read(), { configured: false, epoch: 'a', revision: 2 }, 30, () => {})
+  const cold = adapter(table(handle.rows))
+  const replay = await store.mutateDelivery(cold, identity, intent, assert.fail)
+  assert.equal(replay.replayed, true)
+  assert.equal(replay.appliedRevision, selection.appliedRevision)
+  assert.deepEqual(replay.document.route.ranges, [{ from: 10, end: 30 }])
+  assert.deepEqual(replay.document.inbox.entries, [entry])
+  const broken = structuredClone(replay.document)
+  broken.route.ranges[0].end = null
+  assert.throws(() => store.parseDeliveryDocument(broken), { code: 'invalid-state' })
+  const deny = { ...configure, enabled: false, operationId: 'deny' }
+  await store.configureDelivery(cold, identity, 'user', deny, { seq: 31 })
+  await assert.rejects(store.mutateDelivery(cold, identity, intent, assert.fail), { code: 'access-denied' })
+})
+
 test('cold parsing rejects lost dispositions, corrupt domains and unknown receipt fields without resetting the row', async () => {
   const handle = table(), storage = adapter(handle)
   await store.configureDelivery(storage, identity, 'user', configure, { seq: 40 })

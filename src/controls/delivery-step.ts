@@ -1,6 +1,6 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { isDeepStrictEqual } from 'node:util'
-import type { RequestMessage } from '@deepseek-ai/dsh-llm'
+import type { Message, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
 import type { mountRoles } from '../workflows/role.js'
 import type { DeliveryProposal } from './delivery-service.js'
@@ -57,6 +57,7 @@ export function requestMeter() {
 interface Witness extends Position {
   session: Session
   retry: boolean
+  reuse: boolean
   shed: boolean
   reason?: string
   restored?: readonly UserMessage[]
@@ -69,9 +70,10 @@ interface Witness extends Position {
 /** No message is queued by this component. The plan is applied only after a real
  * step/start or the native loop’s explicit decision to retry that exact step. */
 export function deliverySteps(roles: Roles,
-  offer: (position: Position, hints: boolean) => Promise<DeliveryProposal | undefined>,
+  offer: (position: Position, hints: boolean, claimed: readonly UserMessage[]) => Promise<DeliveryProposal | undefined>,
   optional: (message: UserMessage) => boolean,
-  warn: () => void, roleEvents: boolean, report: (value: unknown) => void) {
+  warn: () => void, roleEvents: boolean, report: (value: unknown) => void,
+  estimate?: (message: Message) => number | undefined) {
   const previous = new WeakMap<Agent, string>()
   const meters = new WeakMap<Session, ReturnType<typeof requestMeter>>()
   const active = new WeakMap<Agent, Witness>()
@@ -86,9 +88,10 @@ export function deliverySteps(roles: Roles,
       // User input and unrelated steps may still need explicitly selected originals.
       const hints = !retry && claimed.some(m => m.source.kind === 'agent-message' || m.source.kind === 'subagent-settled')
         && !messages.some(m => m.source.kind === 'user')
-      proposal = await offer(position, hints)
+      proposal = await offer(position, hints, claimed)
       if (proposal || hasDeliverySurface(session)) {
-        plan = await planDeliverySurface(session, proposal?.current ?? [], proposal?.reminder?.text ?? undefined, proposal?.missing)
+        plan = await planDeliverySurface(session, proposal?.current ?? [], proposal?.reminder?.text ?? undefined, proposal?.missing,
+          proposal?.reuse ? { turn, step, ...(estimate && { estimate }), ...(proposal.reload && { reload: proposal.reload }) } : undefined)
       }
     } catch {
       signal.throwIfAborted(); warn()
@@ -106,7 +109,7 @@ export function deliverySteps(roles: Roles,
       : await roles.prepare(agent, signal, messages, roleEvents ? claimed : [], extras)
     const publish = () => {
       if (signal.aborted || agent.session !== session) return
-      const witness: Witness = { agent, signal, turn, step, session, retry, shed: budget.shed }
+      const witness: Witness = { agent, signal, turn, step, session, retry, reuse: !!proposal?.reuse, shed: budget.shed }
       let ok = true
       try {
         if (plan && (!proposal || proposal.valid())) {
@@ -130,7 +133,7 @@ export function deliverySteps(roles: Roles,
       roles.reconcile(agent, signal, turn, step, ok)
       active.set(agent, witness)
     }
-    return { publish, shed: budget.shed }
+    return { publish, shed: budget.shed, handoff: proposal?.handoff, valid: proposal?.valid }
   }
   return { prepare,
     async retry(position: Position) {
@@ -149,7 +152,7 @@ export function deliverySteps(roles: Roles,
       const expected = w.originals
       delete w.originals
       try {
-        const present = expected ? deliverySurfaceWitness(messages, expected, w.session).length : 0
+        const present = expected ? deliverySurfaceWitness(messages, expected, w.session, w.reuse).length : 0
         const metrics = deliveryMetrics(roles.delivery(agent, w.turn, w.step))
         const selected = expected?.length ?? 0
         const meter = meters.get(w.session) ?? requestMeter()

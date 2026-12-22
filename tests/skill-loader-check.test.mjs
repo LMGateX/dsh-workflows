@@ -25,7 +25,9 @@ test('installed Web checks the bodies supplied to the current step', archiveOpti
 
 // Only an explicitly supplied and verified release, never a user workspace or current binding.
 const engineering = process.env.DSH_WORKFLOWS_ENGINEERING_ROOT
-test('both engineering role pairs and specialties survive cold Web reassembly', {
+for (const takeover of [false, true]) test(takeover
+  ? 'engineering methods and a selected inbox original coexist through compaction and cold Web reassembly'
+  : 'both engineering role pairs and specialties survive cold Web reassembly', {
   skip: !engineering && process.env.DSH_SKILL_LOADER_REQUIRED !== '1' && 'requires the pinned engineering workflow release',
 }, async t => {
   assert(engineering && isAbsolute(engineering), 'set DSH_WORKFLOWS_ENGINEERING_ROOT to the verified v0.11.0 release directory')
@@ -48,7 +50,7 @@ test('both engineering role pairs and specialties survive cold Web reassembly', 
     await mkdir(join(target, '..'), { recursive: true })
     await writeFile(target, bytes, { flag: 'wx', mode: 0o444 })
   }
-  const ids = await cold(worker, { phase: 'engineering' })
+  const ids = await cold(worker, { phase: 'engineering', takeover })
   assert.equal(ids.length, 2)
-  assert.equal(await cold(worker, { phase: 'resume-engineering', ids }), 'resumed')
+  assert.equal(await cold(worker, { phase: 'resume-engineering', ids, takeover }), 'resumed')
 })

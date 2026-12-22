@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { canonicalJson } from './model-output.js'
+import type { InboxResponsibility } from './delivery-responsibility.js'
 
 /** Host snapshots authority and an exclusive log bound before entering this module. */
 export interface InboxSource {
@@ -9,11 +10,18 @@ export interface InboxSource {
   end: number
   inheritedEventCount: number
   startSeq: number
+  closed?: boolean
   members: ReadonlySet<string>
   memberCreations?: ReadonlyMap<string, number>
   memberModes?: ReadonlyMap<string, 'continuable' | 'external'>
+  memberNames?: ReadonlyMap<string, string>
+  replyAgents?: ReadonlyMap<string, string>
+  /** Present only on a separately facts-authorized read. Never retained in Index. */
+  responsibility?: InboxResponsibility
   readEvents(from: number, end: number): readonly unknown[] | Promise<readonly unknown[]>
   intervals?: readonly { from: number; end: number }[]
+  takeover?: readonly { from: number; end: number | null }[]
+  legacy?: readonly { from: number; end: number | null }[]
   carryRefs?: readonly string[]
   cache?: InboxCache
   gap?: boolean
@@ -24,9 +32,19 @@ export interface Original {
   itemId: string
   version: string
   sender: string
+  senderSessionId: string
+  senderCreatedAt?: number
+  agentName?: string
+  continuable?: boolean
+  replyTo?: { agent: string }
+  form: 'relay' | 'notice'
+  stopReason?: string
+  summary?: string
   seq: number
   kind: 'agent-message' | 'subagent-settled'
   messageId: string
+  delivery?: 'notice' | 'uncertain'
+  enqueuedAt?: number
   receivedAt?: number
   unavailable?: string
 }
@@ -48,7 +66,7 @@ function senderOf(message: unknown) {
   const { kind, form, senderSessionId: sender } = message.source
   if (typeof sender !== 'string' || !sender) return
   if (kind === 'agent-message' && form === 'relay' || kind === 'subagent-settled' && form === 'notice')
-    return { sender, kind, messageId: message.id } as const
+    return { sender, senderSessionId: sender, kind, form, messageId: message.id } as const
 }
 
 function original(source: InboxSource, seq: number, message: Record<string, unknown>) {
@@ -58,7 +76,20 @@ function original(source: InboxSource, seq: number, message: Record<string, unkn
   const fingerprint = digest([source.memberCreations?.get(who.sender), source.memberModes?.get(who.sender),
     message.source, message.content ?? null])
   const version = digest([itemId, seq, fingerprint])
-  return { ...who, itemId, version, seq }
+  // Directory facts can change without creating a new version of the mail.
+  const row: Original = { ...who, itemId, version, seq }
+  const createdAt = source.memberCreations?.get(who.sender), mode = source.memberModes?.get(who.sender)
+  const name = source.memberNames?.get(who.sender), agent = source.replyAgents?.get(who.sender)
+  if (natural(createdAt)) row.senderCreatedAt = createdAt
+  if (name) row.agentName = name
+  if (mode) row.continuable = mode === 'continuable'
+  if (row.continuable && natural(createdAt) && agent) row.replyTo = { agent }
+  if (who.kind === 'subagent-settled' && record(message.source)) {
+    const { stopReason, summary } = message.source
+    if (typeof stopReason === 'string') row.stopReason = stopReason
+    if (typeof summary === 'string') row.summary = summary
+  }
+  return row
 }
 
 /** In-flight distinct IDs at the cut; the other counters count observed transitions, not letters. */
@@ -80,6 +111,12 @@ interface Index {
   interrupted: Set<string>
   inFlight: Set<string>
   transitions: Omit<InboxPhases, 'uncommitted'>
+  // Keep coordinates, never a second copy of private blocks. The first insertion
+  // fixes the route even after an in-place edit, rejection or interrupted claim.
+  routes: Map<string, { seq: number; sender: string; time: number | undefined }>
+  staged: Map<string, Original>
+  entered: Set<string>
+  review: Map<string, number>
   missing: Set<string>
   carry: Map<string, string>
   excluded: Set<string>
@@ -91,7 +128,15 @@ export class InboxCache {}
 const indexes = new WeakMap<InboxCache, Index>()
 
 function covered(source: InboxSource, seq: number) {
-  return seq >= source.startSeq || !!source.intervals?.some(range => range.from <= seq && seq < range.end)
+  return (!source.closed && seq >= source.startSeq) || !!source.intervals?.some(range => range.from <= seq && seq < range.end)
+}
+
+// Session grants admit native commits; workspace grants follow the first enqueue.
+function admits(index: Index, source: InboxSource, id: string, seq: number) {
+  if (!source.legacy) return covered(source, seq) || index.staged.has(id)
+  if (source.legacy.some(r => seq >= r.from && (r.end === null || seq < r.end))) return true
+  const first = index.routes.get(id)
+  return first && source.takeover?.some(r => first.seq >= r.from && (r.end === null || first.seq < r.end))
 }
 
 function eligible(index: Index, source: InboxSource, message: unknown) {
@@ -102,7 +147,7 @@ function eligible(index: Index, source: InboxSource, message: unknown) {
 }
 
 // Replay splice coordinates, not the proposal payload. Keep positions even for unrelated inputs.
-function splice(index: Index, source: InboxSource, data: Record<string, unknown>, open: boolean) {
+function splice(index: Index, source: InboxSource, data: Record<string, unknown>, open: boolean, seq: number, time: unknown) {
   const { target, inserted, start, removedCount = 0 } = data
   if ((target !== 'next-step' && target !== 'next-turn') || !Array.isArray(inserted) || !natural(start)
     || !natural(removedCount) || start + removedCount > index.queues[target].length) { index.gap = true; return }
@@ -112,12 +157,27 @@ function splice(index: Index, source: InboxSource, data: Record<string, unknown>
   for (const id of removed) if (id !== null) {
     if (data.outcome === 'canceled') {
       if (queued.has(id)) continue // native edit, not a canceled identity
+      const tracked = index.staged.delete(id)
       index.claims.delete(id)
       index.interrupted.delete(id)
-      if (open) { index.transitions.canceled++; index.inFlight.delete(id) }
+      if (open || tracked) { index.transitions.canceled++; index.inFlight.delete(id) }
     } else {
       index.claims.add(id)
-      if (open) index.inFlight.add(id)
+      if (admits(index, source, id, seq)) index.inFlight.add(id)
+    }
+  }
+  for (const [slot, id] of keys.entries()) {
+    if (id === null) continue
+    const message = inserted[slot]
+    const who = senderOf(message)
+    if (!who || !record(message)) continue
+    const first = index.routes.get(id) ?? { seq, sender: who.sender, time: natural(time) ? time : undefined }
+    index.routes.set(id, first)
+    if (!source.takeover?.some(r => first.seq >= r.from && (r.end === null || first.seq < r.end))) continue
+    const row = original(source, seq, message)
+    if (row && !index.rows.has(row.itemId) && !index.excluded.has(row.itemId)) {
+      if (row.sender === first.sender && first.time !== undefined) row.enqueuedAt = first.time
+      index.staged.set(id, natural(time) ? { ...row, receivedAt: time } : row)
     }
   }
   for (const id of queued) if (id !== null) {
@@ -132,10 +192,24 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
   // A blind interval ends our in-flight observation. Keep native queue positions for
   // later verified transitions, but never report a closed interval's outcome or stale balance.
   if (index.inFlight.size && !covered(source, seq)) {
-    index.gap = true
-    index.inFlight.clear()
+    for (const id of index.inFlight) if (!index.staged.has(id)) {
+      index.gap = true
+      index.inFlight.delete(id)
+    }
   }
   if (type === 'turn/end') {
+    const reason = record(data) && record(data.reason) ? data.reason.kind : undefined
+    for (const id of index.entered) {
+      const row = index.staged.get(id)
+      if (row && (reason === 'interrupted' || reason === 'error') && !index.rows.has(row.itemId)) {
+        index.rows.set(row.itemId, { ...row, delivery: 'uncertain' })
+        index.review.set(row.itemId, seq)
+        index.inFlight.delete(id)
+        index.missing.delete(id)
+      }
+      index.staged.delete(id)
+    }
+    index.entered.clear()
     // Only an interrupted turn retains its unopened batch. A clear during pre-step can
     // discard a claim without a cancellation splice; a failed return looks the same.
     const interrupted = record(data) && record(data.reason) && data.reason.kind === 'interrupted'
@@ -145,14 +219,16 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
     index.claims = new Set()
   }
   if (type === 'step/start') {
-    if (covered(source, seq)) for (const id of index.claims) {
+    for (const id of index.claims) {
+      if (!admits(index, source, id, seq)) continue
       index.transitions.entered++
       index.inFlight.add(id)
       index.missing.add(id)
+      if (index.staged.has(id)) index.entered.add(id)
     }
     index.claims.clear()
   }
-  if (type === 'agent/inbox/spliced' && record(data)) splice(index, source, data, covered(source, seq))
+  if (type === 'agent/inbox/spliced' && record(data)) splice(index, source, data, covered(source, seq), seq, event.time)
   if (!record(data)) return
   if (type === 'subagent/catalog' && typeof data.childId === 'string' && source.members.has(data.childId)) {
     const { childId, childCreatedAt, mode } = data
@@ -164,19 +240,41 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
     } else index.direct.set(childId, mode)
   }
   if (type !== 'user/message' || event.surfaceOp !== 'append') return
+  const notice = data.source
+  if (record(notice) && notice.kind === 'workflows-inbox' && notice.form === 'review' && notice.formatVersion === 1
+    && natural(notice.through) && notice.through < seq) {
+    for (const [key, at] of index.review) if (at <= notice.through) index.review.delete(key)
+    return
+  }
+  if (record(notice) && notice.kind === 'workflows-inbox' && notice.form === 'notice' && notice.formatVersion === 1) {
+    const id = notice.messageId
+    if (typeof id !== 'string' || !index.entered.has(id)) return
+    const row = index.staged.get(id)
+    if (!row || row.seq !== notice.seq || row.sender !== notice.senderSessionId || index.rows.has(row.itemId)) return
+    index.rows.set(row.itemId, { ...row, delivery: 'notice' })
+    index.missing.delete(id)
+    index.inFlight.delete(id)
+    index.entered.delete(id)
+    index.staged.delete(id)
+    return
+  }
   const who = eligible(index, source, data)
   if (!who) return
   const key = digest([source.identity, who.messageId])
   // Do not inspect closed history's bodies, even to compare a replay. Its first commit
   // cannot be reclassified as a new arrival by repeating the same native ID later.
-  if (!covered(source, seq) && !index.carry.has(key)) {
+  if (!admits(index, source, who.messageId, seq) && !index.carry.has(key)) {
     if (!index.rows.has(key)) index.excluded.add(key)
     return
   }
   if (index.excluded.has(key)) { index.gap = true; return }
+  index.staged.delete(who.messageId)
+  index.entered.delete(who.messageId)
   index.missing.delete(who.messageId)
   index.inFlight.delete(who.messageId)
   const row = original(source, seq, data)!
+  const first = index.routes.get(who.messageId)
+  if (first?.sender === row.sender && first.time !== undefined) row.enqueuedAt = first.time
   const seen = index.rows.get(row.itemId)
   if (!seen) index.rows.set(row.itemId, natural(event.time) ? { ...row, receivedAt: event.time } : row)
   else if (seen.version !== original(source, seen.seq, data)?.version) {
@@ -187,8 +285,9 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
 
 export function scope(source: InboxSource) {
   return digest([source.identity, source.stamp, source.inheritedEventCount, source.startSeq,
-    source.intervals ?? [], source.carryRefs ?? [], !!source.memberCreations, !!source.memberModes,
-    [...source.members].sort().map(id => [id, source.memberCreations?.get(id), source.memberModes?.get(id)])])
+    !!source.closed, source.legacy ?? null, source.takeover ?? [], source.intervals ?? [], source.carryRefs ?? [], !!source.memberCreations, !!source.memberModes,
+    [...source.members].sort().map(id => [id, source.memberCreations?.get(id), source.memberModes?.get(id),
+      source.memberNames?.get(id), source.replyAgents?.get(id)])])
 }
 
 async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) {
@@ -204,6 +303,8 @@ async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) 
     inFlight: new Set(prior?.inFlight), interrupted: new Set(prior?.interrupted),
     transitions: prior ? { ...prior.transitions } : { entered: 0, returned: 0, canceled: 0, duplicates: 0 },
     queues: { 'next-step': prior?.queues['next-step'].slice() ?? [], 'next-turn': prior?.queues['next-turn'].slice() ?? [] },
+    review: new Map(prior?.review),
+    routes: new Map(prior?.routes), staged: new Map(prior?.staged), entered: new Set(prior?.entered),
     claims: new Set(prior?.claims), missing: new Set(prior?.missing), carry: new Map(), excluded: new Set(prior?.excluded) }
   if (requested) for (const id of requested) index.carry.set(id, '')
   else for (const ref of source.carryRefs ?? []) index.carry.set(ref.slice(0, 43), ref.slice(44))
@@ -219,6 +320,22 @@ async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) 
   }
   if (!seed && !requested && cache && indexes.get(cache) === cached && (!cached || bound !== cached.bound || cached.end < end)) indexes.set(cache, index)
   return index
+}
+
+/** A claim is a candidate for substitution, never proof that a notice was committed. */
+export async function handoffCandidates(source: InboxSource, messages: readonly unknown[]) {
+  const index = await scan(source)
+  const candidates = new Map<string, Original>()
+  if (!index.gap && !source.gap) for (const message of messages) {
+    const who = eligible(index, source, message)
+    if (!who || !record(message) || !index.claims.has(who.messageId)) continue
+    const row = index.staged.get(who.messageId)
+    if (!row || row.version !== original(source, row.seq, message)?.version || index.rows.has(row.itemId)) continue
+    const recovered = await resolve(source, { ...row, delivery: 'notice' })
+    if (recovered.blocks && isDeepStrictEqual(recovered.blocks, message.content)) candidates.set(row.messageId, row)
+  }
+  const uncertain = [...index.review.keys()].map(key => index.rows.get(key)!)
+  return { candidates, uncertain }
 }
 
 export async function project(source: InboxSource, end = source.end) {
@@ -240,9 +357,13 @@ export async function resolve(source: InboxSource, row: Original) {
   if (row.unavailable) return { unavailable: row.unavailable }
   try {
     const [event] = await source.readEvents(row.seq, row.seq + 1)
-    if (record(event) && event.seq === row.seq && event.type === 'user/message' && event.surfaceOp === 'append'
-      && record(event.data) && original(source, row.seq, event.data)?.version === row.version) {
-      const blocks = event.data.content
+    if (!record(event) || event.seq !== row.seq || !record(event.data)) return { unavailable: 'source-unavailable' }
+    const message = row.delivery
+      ? event.type === 'agent/inbox/spliced' && Array.isArray(event.data.inserted)
+        && event.data.inserted.find(m => record(m) && m.id === row.messageId)
+      : event.type === 'user/message' && event.surfaceOp === 'append' && event.data
+    if (record(message) && original(source, row.seq, message)?.version === row.version) {
+      const blocks = message.content
       if (Array.isArray(blocks) && blocks.length && blocks.every(b => record(b) && b.type === 'text' && typeof b.text === 'string')) {
         const copy: unknown[] = JSON.parse(JSON.stringify(blocks))
         if (isDeepStrictEqual(blocks, copy)) return { blocks: copy }

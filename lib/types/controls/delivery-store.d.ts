@@ -1,3 +1,4 @@
+import type { InboxAuthority } from './inbox-settings.js';
 import { DELIVERY_RIGHTS as rights } from './remote-contract.js';
 import { type ResponsibilityState } from './delivery-responsibility.js';
 import { type InboxState } from './delivery-inbox.js';
@@ -50,7 +51,18 @@ interface Domains {
     readonly inbox: InboxState;
     readonly reminders: ReminderState;
 }
+export type TakeoverRange = {
+    readonly from: number;
+    readonly end: number | null;
+};
+interface ReceiverRoute {
+    readonly epoch: string;
+    readonly revision: number;
+    readonly ranges: readonly TakeoverRange[];
+    readonly proof: string;
+}
 export interface DeliveryDocument extends Domains {
+    readonly route?: ReceiverRoute;
     readonly schemaVersion: 1;
     readonly identity: DeliveryIdentity;
     readonly revision: number;
@@ -69,9 +81,18 @@ interface Result {
 }
 /** Only validated, detached, deeply frozen rows may be reused on a hot read. */
 export declare const parseDeliveryDocument: (value: unknown) => DeliveryDocument;
+/** A recreated, rolled-back or lost settings row cannot revive a receiver. */
+export declare function verifyReceiver(doc: DeliveryDocument, workspace?: InboxAuthority): void;
 /** Synchronous declaration hint only. Pending or uncertain storage is never a grant. */
-export declare function readDeliveryGrant(table: VersionedTable<DeliveryDocument>, owner: DeliveryOwner | DeliveryIdentity): DeliveryGrant | undefined;
+export declare function readDeliveryGrant(table: VersionedTable<DeliveryDocument>, owner: DeliveryOwner | DeliveryIdentity, workspace?: InboxAuthority): DeliveryGrant | undefined;
 export declare function readDelivery(storage: Storage, owner: DeliveryIdentity): Promise<DeliveryDocument>;
+/** A verified receiver cut, never a read or a missing/invalid row, activates the
+ * default lead rights. Explicit user grants (including refusals) always win. */
+export declare function effectiveGrant(doc: DeliveryDocument): DeliveryGrant;
+export declare function permitsTakeover(grant: DeliveryGrant): boolean;
+/** Persist only the receiver's half-open sequence intervals. Switching to native
+ * closes acquisition, not the right to recover already admitted work. */
+export declare function switchReceiver(storage: Storage, doc: DeliveryDocument, workspace: InboxAuthority, seq: number, guard: Guard): Promise<void>;
 interface Intent {
     actor: string;
     operationId: string;
@@ -86,6 +107,7 @@ type Change = (doc: DeliveryDocument) => Update | Promise<Update>;
 export declare function configureDelivery(storage: Storage, identity: DeliveryIdentity, actor: string, request: unknown, cut: {
     seq: number;
     carryRefs?: readonly string[];
+    workspace?: InboxAuthority;
 }, guard?: Guard): Promise<Result>;
 export declare function mutateDelivery(storage: Storage, identity: DeliveryIdentity, intent: Intent & {
     grantRevision: number;

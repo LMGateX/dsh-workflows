@@ -1,3 +1,4 @@
+import { type MailLink } from './delivery-responsibility.js';
 import { type Original, type InboxSource, type InboxPhases } from './delivery-inbox-source.js';
 export { InboxCache, type InboxSource, carryInbox } from './delivery-inbox-source.js';
 interface Key {
@@ -17,6 +18,12 @@ export interface InboxState {
     entries: Entry[];
 }
 export interface InboxItem extends Original, Entry {
+    responsibilities?: MailLink[];
+    previousBySender?: {
+        basis: 'same-sender';
+        seq: number;
+        messageId: string;
+    };
     blocks?: unknown[];
     retry?: {
         action: 'list';

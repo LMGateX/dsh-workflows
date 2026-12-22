@@ -14,6 +14,7 @@ import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { WorkflowSettingsPanel } from './client-workflows.js'
 import { DeliveryPanel, DeliverySettings, DeliverySelector, deliveryEligible, hasDelivery } from './client-delivery.js'
+import { InboxSettingsCard } from './client-delivery-settings.js'
 import { LoaderSettings, impactOf } from './client-loader.js'
 import type { LoaderImpact } from './controls/remote-contract.js'
 import { NativeSubagentTree, createSubagentNavigationSource } from './client-subagents.js'
@@ -1384,11 +1385,27 @@ function markedDecisionOption(value: DecisionRecord['value']) {
   const matches = recommendation ? (value.options ?? []).filter(option => option.key === recommendation || option.label === recommendation) : []
   return matches.length === 1 ? matches[0] : undefined
 }
-function DecisionOptions(props: { readonly decision: DecisionRecord; readonly recommended: ReturnType<typeof markedDecisionOption>; readonly access?: DecisionTemplateAccess | undefined }): ReactElement {
-  const { decision: row, access } = props, value = row.value
+interface DecisionBodyProps {
+  readonly decision: DecisionReadingRow
+  readonly access?: DecisionTemplateAccess | undefined
+  readonly answer?: { readonly busy: boolean; readonly choose: (label: string) => void } | undefined
+}
+function DecisionBody(props: DecisionBodyProps): ReactElement {
+  const { value, revision } = props.decision
+  return h('div', { style: { minWidth: 0, lineHeight: 1.65, overflowWrap: 'anywhere' } },
+    h('h4', { style: { ...decisionBodyStyle, fontSize: '1em', fontWeight: 600 } }, '问题：', value.question),
+    value.context ? h('p', { style: decisionBodyStyle }, h('strong', null, '背景：'), value.context) : null,
+    h(DecisionOptions, { ...props, key: revision }),
+    h(DecisionRecommendationProvenance, { row: props.decision }))
+}
+function DecisionOptions(props: DecisionBodyProps): ReactElement {
+  const { decision: row, access, answer } = props, value = row.value
   const [message, setMessage] = useState<string | null>(null)
-  const options = value.options ?? [], { recommended } = props
+  const options = value.options ?? [], recommended = markedDecisionOption(value)
   const ordered = recommended === undefined ? options : [recommended, ...options.filter(option => option !== recommended)]
+  const recommendationNote = recommended !== undefined || options.length === 0 ? null
+    : value.recommendation?.trim() ? '这条建议未指向唯一选项，未标记推荐。'
+      : options.length > 1 && isPendingUserDecision(row) ? '未记录推荐选项。' : null
   const available = access?.actions !== null && access?.actions !== undefined && isPendingUserDecision(row)
   const insert = (label: string | null): void => {
     if (!access?.actions || !access.current(row)) { setMessage('未插入：会话、显示许可或事项已变更，请重新读取。'); return }
@@ -1403,24 +1420,29 @@ function DecisionOptions(props: { readonly decision: DecisionRecord; readonly re
       setMessage(access.actions.insertText(text, span) === true ? '仅插入输入框，尚未发送或记录裁决。' : '未插入：草稿已变更或输入框已锁定，请重试。')
     } catch (error) { setMessage('未插入：' + errorText(error)) }
   }
-  return h('div', { 'aria-label': '裁决文字模板' },
+  const optionText = (option: typeof options[number]): ReactElement | string => {
+    const prefix = (option === recommended ? '推荐 · ' : '') + option.key + '：'
+    if (answer) return h('span', null, prefix, h(Button, { type: 'button', disabled: answer.busy, onClick: () => answer.choose(option.label),
+      style: { textAlign: 'left', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '100%', height: 'auto' } }, option.label))
+    const label = prefix + option.label
+    if (access === undefined) return label
+    return h('button', { type: 'button', 'aria-label': '插入选项：' + option.label, disabled: !available, onClick: () => insert(option.label),
+      style: { ...inputTextButtonStyle, textAlign: 'left', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '100%' } }, label)
+  }
+  return h('div', access === undefined ? null : { role: 'group', 'aria-label': '裁决文字模板' },
     ordered.map(option => h('p', { key: option.key, 'data-decision-option': option.key, style: { ...decisionBodyStyle,
       padding: option === recommended ? '8px' : '4px 0', border: option === recommended ? '1px solid var(--dsw-alias-state-done-primary, #7460c8)' : undefined,
-      color: option === recommended ? 'var(--dsw-alias-state-done-primary, #7460c8)' : 'var(--dsw-alias-state-business-primary, #2563eb)' } },
-      access === undefined ? (option === recommended ? '推荐 · ' : '') + option.key + '：' + option.label : h('button', { type: 'button', 'aria-label': '插入选项：' + option.label, disabled: !available, onClick: () => insert(option.label),
-        style: { ...inputTextButtonStyle, textAlign: 'left', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '100%' } },
-        (option === recommended ? '推荐 · ' : '') + option.key + '：' + option.label))),
+      color: option === recommended ? 'var(--dsw-alias-state-done-primary, #7460c8)' : 'var(--dsw-alias-state-business-primary, #2563eb)' } }, optionText(option))),
+    value.recommendation ? h('p', { style: decisionBodyStyle }, h('strong', null, '建议：'), value.recommendation) : null,
+    recommendationNote === null ? null : h('small', { style: { color: decisionSecondary } }, recommendationNote),
+    value.impact ? h('p', { style: decisionBodyStyle }, h('strong', null, '影响与代价：'), value.impact) : null,
     access === undefined ? null : h('button', { type: 'button', 'aria-label': '我有自己的看法……', disabled: !available, onClick: () => insert(null), style: inputTextButtonStyle }, '我有自己的看法……'),
-    available ? null : h('p', { style: { color: decisionSecondary, fontSize: '12px' } }, '文字模板不可用：宿主缺少公开输入 API 或此事项已不属于待你裁决；仍可阅读并在原聊天中答复。'),
+    access === undefined || available ? null : h('p', { style: { color: decisionSecondary, fontSize: '12px' } }, '文字模板不可用：宿主缺少公开输入 API 或此事项已不属于待你裁决；仍可阅读并在原聊天中答复。'),
     message === null ? null : diagnostic(message))
 }
 /** Semantic details supports multi-line previews and native keyboard/touch disclosure without truncating the full question. */
 function DecisionReadingItem(props: { readonly decision: DecisionReadingRow; readonly decisionOnly: boolean; readonly records: InstrumentSnapshot; readonly open?: boolean | undefined; readonly updated?: boolean; readonly edit?: (() => void) | undefined; readonly onOpen?: (open: boolean) => void; readonly template?: DecisionTemplateAccess | undefined }): ReactElement {
   const row = props.decision, value = row.value
-  const recommended = markedDecisionOption(value), options = value.options?.length ?? 0
-  const recommendationNote = recommended !== undefined || options === 0 ? null
-    : value.recommendation?.trim() ? '这条建议未指向唯一选项，未标记推荐。'
-      : options > 1 && isPendingUserDecision(row) ? '未记录推荐选项。' : null
   const source = row.history?.find(change => change.revision === row.revision)
   const workflow = props.records.workflows?.find(item => item.workflowId === row.workflowId)?.value.title ?? row.workflowId
   const preview = Array.from(value.question).slice(0, 96).join('') + (Array.from(value.question).length > 96 ? '…' : '')
@@ -1429,14 +1451,9 @@ function DecisionReadingItem(props: { readonly decision: DecisionReadingRow; rea
       h('span', { style: { fontWeight: 600 } }, preview),
       h('span', { style: { display: 'block', color: decisionSecondary, fontSize: '12px' } }, (props.decisionOnly ? '' : workflow + ' · ') + value.status + ' · ', decisionTime('首次登记', row.registration?.recordedAt, '创建时间未知'), ' · ', decisionTime('业务更新', row.updatedAt, '业务更新时间未知'), props.updated ? ' · 已更新 / 已解决：此事项已不在原分类' : null)),
     h('div', { style: { padding: '4px 0 0 12px', lineHeight: 1.65, minWidth: 0 } },
-      h('p', { style: { ...decisionBodyStyle, fontWeight: 600 } }, value.question),
-      h(DecisionRecommendationProvenance, { row }),
-      h(DecisionOptions, { key: row.revision, decision: row, recommended, access: props.template }),
-      value.recommendation ? h('p', { style: decisionBodyStyle }, '建议：' + value.recommendation) : null,
-      recommendationNote === null ? null : h('small', { style: { color: decisionSecondary } }, recommendationNote),
-      value.impact ? h('p', { style: decisionBodyStyle }, '影响：' + value.impact) : null,
+      h(DecisionBody, { decision: row, access: props.template }),
       !props.decisionOnly && value.ticketIds?.length ? h('p', { style: decisionBodyStyle }, '关联任务（引用 / 旧票报告）：' + value.ticketIds.map(id => ticketIdentity(props.records, row.workflowId, id)).join('；')) : null,
-      decisionLongText('背景', value.context), decisionLongText('已记录结果', decisionResultText(value.result)),
+      decisionLongText('已记录结果', decisionResultText(value.result)),
       h('details', { style: { borderTop: decisionBorder, padding: '8px 0' } }, h('summary', null, '标识与来源'),
         h('p', { style: decisionBodyStyle }, '工作流：' + row.workflowId + ' · 事项：' + row.decisionId + ' · 裁决者：' + decisionAddresseeText(row)),
         source === undefined ? h('p', null, '当前版本来源未知') : h('p', { style: decisionBodyStyle }, '来源（authored）：' + source.author.kind + ' / ' + source.author.principalId + ' · 修订 ' + source.revision + (source.references.length ? ' · 引用：' + source.references.join('；') : ''))),
@@ -1943,15 +1960,10 @@ function DecisionEditor(props: { readonly decision: DecisionRecord; readonly dec
     h('label', { style: { display: 'block', margin: '8px 0' } }, label, h('select', { 'aria-label': label, value, disabled: busy, onChange: (event: ChangeEvent<HTMLSelectElement>) => setValue(event.target.value as DecisionFlagEdit) },
       h('option', { value: 'keep' }, '保持原值（本次不修改）'), h('option', { value: 'true' }, '明确设为 true'), h('option', { value: 'false' }, '明确设为 false')))
   return h('article', { style: { borderBottom: '1px solid currentColor', padding: '12px 0' } },
-    h('h4', null, props.decision.value.question),
-    h(DecisionRecommendationProvenance, { row: props.decision }),
+    h(DecisionBody, { decision: props.decision, answer: intent === 'answer' ? { busy, choose: setAnswer } : undefined }),
     props.decisionOnly ? null : h('p', null, props.decision.workflowId + ' · ' + props.decision.value.status + (props.decision.value.pending ? ' · 未解决' : '') + (props.decision.value.awaitingImplementation ? ' · 原待落实标记' : '')),
-    decisionLongText('背景', props.decision.value.context),
-    props.decision.value.recommendation ? h('p', null, '建议：' + props.decision.value.recommendation) : null,
-    props.decision.value.impact ? h('p', null, '影响：' + props.decision.value.impact) : null,
     props.decisionOnly ? null : h('label', { style: { display: 'block', margin: '10px 0' } }, '保存意图', h('select', { 'aria-label': '保存意图', value: intent, disabled: busy, onChange: (event: ChangeEvent<HTMLSelectElement>) => { setIntent(event.target.value as 'answer' | 'closeout'); setMessage(null) } },
       h('option', { value: 'answer' }, '记录用户答复'), h('option', { value: 'closeout' }, '登记核账处置'))),
-    intent === 'answer' ? props.decision.value.options?.map(option => h(Button, { key: option.key, type: 'button', disabled: busy, onClick: () => setAnswer(option.label) }, option.label)) : null,
     decisionLongText('已记录结果', decisionResultText(props.decision.value.result)),
     intent === 'closeout' ? h('fieldset', { style: { border: decisionBorder, padding: '10px', minWidth: 0 } },
       h('legend', null, '登记核账处置'),
@@ -2874,6 +2886,8 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
   const loaderSettings = h(LoaderSettings, { key: 'loader-settings', remote: props.remote, locale: props.workflowLocale, workspaces,
     ui: { Button, Checkbox, group: settingsGroup, hint: settingsHint, actions: settingsActions } })
   const pageStyle = { display: 'grid', gap: '12px', minWidth: 0, width: '100%', maxWidth: '1040px', margin: '0 auto', color: 'var(--dsw-alias-label-primary, CanvasText)', fontSize: '14px', lineHeight: 1.6, overflowWrap: 'anywhere' as const }
+  const inboxSettings = h(InboxSettingsCard, { key: 'inbox-settings', remote: props.remote, deliveryGeneration: props.deliveryGeneration, locale: props.workflowLocale,
+    workspaces, ready: navigation === 'ready', revision: saved?.revision, style: settingsGroup, select: settingsSelect, hint: settingsHint })
   const recommendationSettings = h(RecommendationSettings, { key: 'recommendation-settings', workspaces, unknown: navigation !== 'ready', observe: props.observe, recommendationPolicy: props.recommendationPolicy })
   const deliverySettings = saved === null || !hasDelivery(props.remote) ? null : h(DeliverySelector, {
     key: 'delivery', ids: settingsSessionChoices(workspaces.filter(row => row.verified), null).ids, locale: props.workflowLocale,
@@ -2883,7 +2897,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
       return [row?.label, title, id].filter(Boolean).join(' · ')
     },
     render: id => h(DeliveryTarget, { key: id, deliveryGeneration: props.deliveryGeneration, sessionId: id, observer: props.observe(id), remote: props.remote, locale: props.workflowLocale }), style: settingsPane })
-  if (saved === null || draft === null) return h('section', { 'aria-label': '插件配置', style: pageStyle }, workflowSettings, loaderSettings, recommendationSettings,
+  if (saved === null || draft === null) return h('section', { 'aria-label': '插件配置', style: pageStyle }, workflowSettings, loaderSettings, inboxSettings, recommendationSettings,
     h('section', { 'aria-label': '工作区协作管理', style: settingsCard }, h('h3', null, '协作管理'), diagnostic(typeof message === 'string' ? message : '读取已保存的协作配置…'), h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取协作配置')))
   const selected = workspaces.find(row => row.workspaceId === workspace)
   const sessionChoices = settingsSessionChoices(workspaces, workspace)
@@ -3004,7 +3018,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     ? JSON.stringify(savedIntent.defaults) !== JSON.stringify(protectedDraft.defaults)
     : JSON.stringify(savedIntent.workspaceOverrides[id]) !== JSON.stringify(protectedDraft.workspaceOverrides[id])))
   return h('section', { 'aria-label': '插件配置', style: pageStyle },
-    workflowSettings, loaderSettings,
+    workflowSettings, loaderSettings, inboxSettings,
     h('header', null, h('h2', { style: { margin: 0, fontSize: '22px', lineHeight: 1.4, fontWeight: 650 } }, '协作与提醒'),
       h('p', { style: { ...settingsHint, margin: '4px 0' } }, '切换范围保留草稿，保存会提交全部策略更改。下方独立设置分别保存。')),
     !scopeReady ? h('section', { 'aria-label': '工作区协作管理', style: settingsGroup },

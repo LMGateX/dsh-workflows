@@ -195,10 +195,11 @@ test('decision timestamps use optional authorized READ metadata with visible abs
   assert.doesNotMatch(visibleText(item), /1970/, 'retained history time is never inferred to be registration')
 })
 
-test('decision reading starts collapsed and opens full Chinese core before grouped long material', async t => {
+test('expanding a decision shows the full question and background before choices, advice and impact', async t => {
   const view = snapshot(), question = '需要用户明确选择的完整问题'.repeat(24)
+  const context = '背景长文'.repeat(80) + '\n\nhttps://example.test/' + 'a'.repeat(400) + '\n背景末行'
   view.records.workflows = [{ workflowId: 'decision-flow', value: { title: '可读决策工作流', axes: [] }, revision: 1, history: [] }]
-  view.records.decisions = [decision('long', { question, pending: true, addressee: { kind: 'user' }, options: [{ key: 'a', label: '原始选项甲' }], recommendation: '推荐保留甲', impact: '影响完整说明', context: '背景长文'.repeat(80), result: '原始结果'.repeat(80) })]
+  view.records.decisions = [decision('long', { question, pending: true, addressee: { kind: 'user' }, options: [{ key: 'a', label: '原始选项甲' }], recommendation: '推荐保留甲，因为可以回退', impact: '影响完整说明', context, result: '原始结果'.repeat(80) })]
   const f = await mount(t, view)
   await click(entry(f.container, 'pending'))
   const detail = region(f.container, 'pending'), item = detail.querySelector('details[data-decision-item]')
@@ -209,13 +210,25 @@ test('decision reading starts collapsed and opens full Chinese core before group
   assert(!visibleText(detail).includes(question), 'preview does not flood the first screen')
   assert.doesNotMatch(visibleText(detail), /背景长文|推荐保留甲|原始结果|evidence-ref/)
   await React.act(async () => { item.open = true; item.dispatchEvent(new f.window.Event('toggle')) })
-  assert(visibleText(item).includes(question), 'full question remains selectable beyond preview')
-  assert.match(visibleText(item), /原始选项甲.*推荐保留甲.*影响完整说明/)
-  assert.doesNotMatch(visibleText(item), /背景长文|原始结果|evidence-ref/)
-  assert.deepEqual([...item.querySelectorAll('details')].map(row => row.firstElementChild.textContent), ['背景', '已记录结果', '标识与来源', '技术详情'])
+  const text = visibleText(item)
+  assert(text.includes(question), 'full question remains selectable beyond preview')
+  assert([...item.querySelectorAll('h1,h2,h3,h4,h5,h6')].some(node => node.textContent.includes(question)), 'the complete question is a heading')
+  assert(text.includes(context), 'one disclosure shows the entire multiline background')
+  const background = [...item.querySelectorAll('p')].find(node => node.textContent.includes(context))
+  assert.equal(f.window.getComputedStyle(background).whiteSpace, 'pre-wrap')
+  assert.equal(f.window.getComputedStyle(background).overflowWrap, 'anywhere', 'unbroken text can wrap in narrow panels')
+  const options = named(item, '裁决文字模板')
+  assert(options.textContent.includes('原始选项甲'))
+  assert(!options.textContent.includes(context), 'background is not part of a reply template')
+  assert(text.indexOf(question) < text.indexOf(context) && text.indexOf(context) < text.indexOf('原始选项甲'))
+  assert.match(text, /原始选项甲.*推荐保留甲，因为可以回退.*影响完整说明/)
+  assert.doesNotMatch(text, /原始结果|evidence-ref/)
+  assert.deepEqual([...item.querySelectorAll('details')].map(row => row.firstElementChild.textContent), ['已记录结果', '标识与来源', '技术详情'])
   const next = structuredClone(view); next.records.decisions[0].value.pending = false; next.records.summary.pendingUserDecisionCount = 0
+  next.records.decisions[0].revision++
   await f.refresh(next)
   assert.equal(region(f.container, 'pending').querySelector('details[data-decision-item]'), item)
+  assert(item.contains(background), 'a status revision does not replace unchanged reading text')
   assert.equal(item.open, true)
   assert.match(visibleText(item), /已更新/)
 })

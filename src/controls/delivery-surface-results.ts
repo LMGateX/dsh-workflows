@@ -1,24 +1,83 @@
 import { createHash } from 'node:crypto'
-import type { Message } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { Message, RequestMessage } from '@deepseek-ai/dsh-llm'
+import { SessionLogOffset, type Session, type SessionEvent, type SessionEventInput, type SessionSeq } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import type { InboxItem } from './delivery-inbox.js'
 
 // A ToolResultMessage carries only a call id. Bind it to the actual invocation
 // in the same Session. Do not retain tool text or trust a guessed tool name.
 interface Call { callId: string; dispatches?: Set<string> }
+interface Result {
+  callId: string
+  seq: SessionSeq
+  lines: Map<string, Row[]>
+  retained: Set<string>
+}
 interface Index {
   end: SessionLogOffset
   pending: Map<string, Call>
-  results: Map<string, Call>
+  dispatched: Set<string>
+  originals: Map<string, SessionSeq>
+  results: Map<string, Result>
+  query?: { turn: number; step: number; requested: Map<string, Row> }
 }
 const indexes = new WeakMap<Session, Index>()
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
 
+function indexResult(index: Index, event: SessionEvent<'tool/result'>) {
+  const { message } = event.data
+  const { id, toolCallId: callId } = message
+  const prior = index.results.get(id)
+  const replace = event.surfaceOp !== 'append'
+  const call = index.pending.get(callId)
+  if (!replace) index.pending.delete(callId)
+  if (message.isError || message.source.callId !== callId) return
+  if (event.surfaceOp !== 'append') {
+    if (prior?.callId !== callId || event.surfaceOp.startSeq !== prior.seq || event.surfaceOp.endSeq !== prior.seq) return
+  } else if (!call || prior) return
+  const result: Result = { callId, seq: event.seq, lines: new Map(), retained: new Set() }
+  // A pruned result may keep entire lines, or a previous reuse pass may
+  // have replaced individual rows. Never attest new data via an old id.
+  const known = new Map<string, boolean>()
+  if (prior) for (const [line, entries] of prior.lines) for (const row of entries)
+    known.set(lineage(row), prior.retained.has(line))
+  for (const block of message.content) {
+    if (block.type !== 'text') continue
+    for (const line of block.text.split('\n')) {
+      const id = hash(line)
+      const retained = !prior && !!call?.dispatches && !call.dispatches.has(id)
+      if (retained && !index.dispatched.has(id)) continue
+      const found = rows(line)
+      if (!found.length || prior && found.some(r => !known.has(lineage(r)))) continue
+      result.lines.set(id, found)
+      if (retained || prior && found.some(r => known.get(lineage(r)))) result.retained.add(id)
+    }
+  }
+  if (!result.lines.size) return
+  index.results.set(id, result)
+  // Track only the pages a program actually exposed, never its hidden
+  // inner results. Original append coordinates survive later pruning.
+  if (!replace) {
+    const { turn, step } = event.data
+    if (index.query?.turn !== turn || index.query.step !== step)
+      index.query = { turn, step, requested: new Map() }
+    for (const entries of result.lines.values()) for (const row of entries)
+      index.query.requested.set(keyOf(row), row)
+  }
+}
+
+// Refresh the witness for mixed pages immediately. The ordinary incremental
+// fold may encounter this event again; it only accepts the shadowed seq once.
+export function indexInboxReplacement(session: Session, event: SessionEvent<'tool/result'>) {
+  const index = indexes.get(session)
+  if (index && event.surfaceOp !== 'append') indexResult(index, event)
+}
+
 export async function indexInboxResults(session: Session) {
-  const index: Index = indexes.get(session) ?? { end: session.inheritedEventCount, pending: new Map(), results: new Map() }
+  const index: Index = indexes.get(session) ?? { end: session.inheritedEventCount, pending: new Map(),
+    results: new Map(), dispatched: new Set(), originals: new Map() }
   const end = session.seq
-  if (index.end === end) return
+  if (index.end === end && indexes.has(session)) return
   const events = await session.readEvents(index.end, end)
   if (session.seq !== end) throw new Error('view-changed')
   for (const event of events) {
@@ -29,24 +88,17 @@ export async function indexInboxResults(session: Session) {
       else index.pending.delete(callId)
     } else if (event.type === 'tool/ptc-dispatch') {
       const { name, parentCallId, rootCallId, content, isError } = event.data
-      if (name === 'workflows_inbox' && !isError && parentCallId === rootCallId && content.length === 1 && content[0]?.type === 'text')
-        index.pending.get(parentCallId)?.dispatches?.add(hash(content[0].text))
-    } else if (event.type === 'tool/result') {
-      const { message } = event.data
-      const call = index.pending.get(message.toolCallId)
-      index.pending.delete(message.toolCallId)
-      if (!call || message.isError || call.dispatches?.size === 0) continue
-      const dispatches = new Set<string>()
-      for (const block of message.content) {
-        if (block.type !== 'text') continue
-        if (!call.dispatches) dispatches.add(hash(block.text))
-        else for (const line of block.text.split('\n')) {
-          const id = hash(line)
-          if (call.dispatches.has(id)) dispatches.add(id)
-        }
+      const dispatches = index.pending.get(parentCallId)?.dispatches
+      if (dispatches && name === 'workflows_inbox' && !isError && parentCallId === rootCallId
+        && content.length === 1 && content[0]?.type === 'text') {
+        const id = hash(content[0].text)
+        dispatches.add(id)
+        index.dispatched.add(id)
       }
-      if (dispatches.size) index.results.set(message.id, { callId: call.callId, dispatches })
-    }
+    } else if (event.type === 'tool/result') indexResult(index, event)
+    else if (event.type === 'user/message' && event.surfaceOp === 'append'
+      && (event.data.source.kind === 'agent-message' || event.data.source.kind === 'subagent-settled')
+      && !index.originals.has(event.data.id)) index.originals.set(event.data.id, event.seq)
   }
   index.end = end
   indexes.set(session, index)
@@ -55,12 +107,21 @@ export async function indexInboxResults(session: Session) {
 // Cache only coordinates and fingerprints for unchanged, immutable nodes.
 // A projection or a pruned replacement creates a different message object.
 interface Row {
+  shape: string
+  slot: number
+  native: string
   itemId: string
+  version: string
   origin: string
   digest: string
   piece?: { cut: string; offset: number; bytes: number; totalBytes: number; complete: boolean; hash: string }
 }
-const parsed = new WeakMap<Message, { call: Call; rows: Row[] }>()
+type Located = Row & { block: number; line: number; retained: boolean }
+const parsed = new WeakMap<Message, { call: Result; rows: Located[] }>()
+const bodyKey = (r: Row) => JSON.stringify([r.itemId, r.origin, r.digest])
+const originalKey = (item: InboxItem) => JSON.stringify([item.itemId, origin(item), hash(JSON.stringify(item.blocks))])
+const lineage = (r: Row) => JSON.stringify([r.shape, r.slot, keyOf(r)])
+const keyOf = (r: Row) => JSON.stringify([r.itemId, r.origin, r.digest, r.piece])
 const origin = (row: InboxItem) => JSON.stringify([row.version, row.sender, row.kind, row.seq, row.messageId])
 
 function rows(line: string): Row[] {
@@ -68,36 +129,46 @@ function rows(line: string): Row[] {
     const value = JSON.parse(line)
     const page = value?.action === 'update' ? value.refresh : value
     if (page?.schemaVersion !== 2 || page.representationVersion !== 2 || page.action !== 'list' || !Array.isArray(page.items)) return []
-    const found: Row[] = []
-    for (const row of page.items) {
+    const found: Omit<Row, 'shape'>[] = []
+    for (const [slot, row] of page.items.entries()) {
       if (!row || typeof row.itemId !== 'string' || row.unavailable) continue
       const { itemId, chunk } = row
+      const native = (digest: string) => JSON.stringify([row.sender, row.kind, row.messageId, row.seq, digest])
       if (!chunk && Array.isArray(row.blocks)) {
-        found.push({ itemId, origin: origin(row), digest: hash(JSON.stringify(row.blocks)) })
+        const digest = hash(JSON.stringify(row.blocks))
+        found.push({ slot, native: native(digest), itemId, version: row.version, origin: origin(row), digest })
       } else if (chunk && typeof chunk.text === 'string' && chunk.text.length) {
         const { startSeq, end, from } = page.coverage ?? {}
         const { offset, totalBytes, digest, complete, text } = chunk
         if (![startSeq, end, from, offset, totalBytes].every(Number.isSafeInteger)) continue
         const cut = JSON.stringify([startSeq, end, from, row.stateRevision])
-        found.push({ itemId, origin: origin(row), digest, piece: { cut, offset, bytes: Buffer.byteLength(text), totalBytes, complete, hash: hash(text) } })
+        found.push({ slot, native: native(digest), itemId, version: row.version, origin: origin(row), digest, piece: { cut, offset, bytes: Buffer.byteLength(text), totalBytes, complete, hash: hash(text) } })
       }
     }
-    return found
+    if (!found.length) return []
+    // A surviving row alone does not prove the *line* came from an inbox
+    // dispatch. Preserve an exact fingerprint of its envelope and metadata
+    // across this plugin's only permitted edit: a body becomes a reference.
+    for (const row of found) reference(page.items[row.slot], !!row.piece)
+    const shape = hash(JSON.stringify(value))
+    return found.map(row => ({ ...row, shape }))
   } catch { return [] } // A pruned or partial representation does not attest the item.
 }
 
-function visibleRows(session: Session, message: Message): Row[] {
+function visibleRows(session: Session, message: Message): Located[] {
   if (message.role !== 'tool' || message.isError || message.source.callId !== message.toolCallId) return []
   const call = indexes.get(session)?.results.get(message.id)
-  if (!call?.dispatches || call.callId !== message.toolCallId) return []
+  if (!call || call.callId !== message.toolCallId) return []
   const prior = parsed.get(message)
   if (prior?.call === call) return prior.rows
-  // PTC may concatenate several inspections. Only an entire rendered JSON
-  // line from this call's successful inner dispatch can attest a body.
-  const { dispatches } = call
-  const visible = message.content.flatMap(block => {
-    if (block.type !== 'text') return []
-    return block.text.split('\n').flatMap(line => dispatches.has(hash(line)) ? rows(line) : [])
+  const visible: Located[] = []
+  message.content.forEach((block, i) => {
+    if (block.type !== 'text') return
+    block.text.split('\n').forEach((line, j) => {
+      const id = hash(line)
+      for (const row of call.lines.get(id) ?? [])
+        visible.push({ ...row, block: i, line: j, retained: call.retained.has(id) })
+    })
   })
   if (Object.isFrozen(message)) parsed.set(message, { call, rows: visible })
   return visible
@@ -105,31 +176,159 @@ function visibleRows(session: Session, message: Message): Row[] {
 
 // One pass per actual request. Neither a previous attempt nor a cached result
 // proves that the visible subsequence still covers the authorized original.
-export function inboxResultWitness(session: Session, selected: Map<string, InboxItem>) {
-  const bodies = new Map<string, { bytes: Buffer; digest: string }>()
-  const next = new Map<string, { cut: string; offset: number }>()
-  return (message: Message, seen: Map<string, Message>) => {
-    for (const { itemId, origin: key, digest, piece } of visibleRows(session, message)) {
-      const item = selected.get(itemId)
-      if (!item?.blocks || origin(item) !== key) continue
-      let body = bodies.get(itemId)
-      if (!body) {
-        const bytes = Buffer.from(JSON.stringify(item.blocks))
-        body = { bytes, digest: hash(bytes) }
-        bodies.set(itemId, body)
-      }
-      if (digest !== body.digest) continue
-      if (piece) {
-        const prior = next.get(itemId)
-        const { cut, offset, bytes, totalBytes, complete } = piece
-        if (offset && (prior?.cut !== cut || prior.offset !== offset)) continue
-        const end = offset + bytes
-        if (offset < 0 || totalBytes !== body.bytes.length || end > totalBytes || complete !== (end === totalBytes)
-          || piece.hash !== hash(body.bytes.subarray(offset, end))) continue
-        next.set(itemId, { cut, offset: end })
-        if (!complete) continue
-      }
-      seen.set(itemId, message)
+export function inboxResultWitness(session: Session, messages: readonly RequestMessage[], selected: Map<string, InboxItem>, reuse: boolean) {
+  const seen = new Map<string, Message>()
+  const keys = new Map([...selected.values()].map(item => [item.itemId, originalKey(item)]))
+  for (const copy of completeCopies(session, messages, reuse)) {
+    const { row, message } = copy[0]!
+    if (keys.get(row.itemId) === bodyKey(row)) seen.set(row.itemId, message)
+  }
+  return seen
+}
+
+// The optional compaction package extends the rc.4 log with this shadow-price
+// record. Keep it adjacent to the replacement in one native append batch.
+declare module '@deepseek-ai/dsh-session/types' {
+  interface SessionEventMap {
+    'compaction/prune': {
+      shadowedRange: { start: SessionSeq; end: SessionSeq }
+      shadowedSeqs: SessionSeq[]
+      shadowedTokenCount: number
     }
   }
+}
+
+export interface InboxReuse {
+  turn: number
+  step: number
+  estimate?: (message: Message) => number | undefined
+  reload?: (versions: { itemId: string; version: string }[]) => Promise<readonly InboxItem[]>
+}
+
+type Location = { message: Extract<Message, { role: 'tool' }>; row: Located }
+
+// A cut is part of the piece assembly proof, not of the original's identity.
+// Never fold a prefix from one cut together with a suffix from another.
+function completeCopies(session: Session, messages: readonly RequestMessage[], reuse: boolean, requested?: Map<string, Row>) {
+  const copies: Location[][] = []
+  const pieces = new Map<string, { locations: Location[]; offset: number; digest: ReturnType<typeof createHash> }>()
+  for (const message of messages) {
+    if (message.role !== 'tool') continue
+    for (const row of visibleRows(session, message)) {
+      if (row.retained && !reuse) continue
+      requested?.delete(keyOf(row))
+      const location = { message, row }
+      const p = row.piece
+      if (!p) { copies.push([location]); continue }
+      const cut = JSON.stringify([bodyKey(row), p.cut, p.totalBytes])
+      if (!p.offset) pieces.set(cut, { locations: [], offset: 0, digest: createHash('sha256') })
+      const chain = pieces.get(cut)
+      if (!chain || chain.offset !== p.offset) continue
+      const block = message.content[row.block]
+      if (block?.type !== 'text') continue
+      const value = JSON.parse(block.text.split('\n')[row.line]!)
+      chain.digest.update((value.refresh ?? value).items[row.slot].chunk.text)
+      chain.locations.push(location)
+      chain.offset += p.bytes
+      if (!p.complete) continue
+      pieces.delete(cut)
+      if (chain.offset === p.totalBytes && chain.digest.digest('hex') === row.digest) copies.push(chain.locations)
+    }
+  }
+  return copies
+}
+
+function nativeCopies(session: Session, messages: readonly Message[]) {
+  const positions = indexes.get(session)!.originals
+  const active = new Set(session.surface.nodes)
+  const originals = new Set<string>()
+  for (const message of messages) {
+    if (message.role !== 'user') continue
+    const { source, content, id } = message
+    const seq = positions.get(id)
+    if (seq === undefined || !active.has(seq)) continue
+    if (source.kind === 'agent-message' && source.form === 'relay'
+      || source.kind === 'subagent-settled' && source.form === 'notice')
+      originals.add(JSON.stringify([source.senderSessionId, source.kind, id, seq, hash(JSON.stringify(content))]))
+  }
+  return originals
+}
+
+function reference(row: { blocks?: unknown; chunk?: { text?: string }; bodyRef?: string }, piece: boolean) {
+  if (piece && row.chunk) delete row.chunk.text
+  else delete row.blocks
+  row.bodyRef = 'same-message'
+}
+
+// Only rewrite attested rows, even where an outer PTC result interleaves
+// multiple pages with unrelated inspections and non-text blocks.
+function referenceBodies({ content }: Location['message'], refs: Located[]) {
+  return content.map((block, i) => {
+    if (block.type !== 'text') return block
+    const text = block.text.split('\n').map((line, j) => {
+      const replace = refs.filter(ref => ref.block === i && ref.line === j)
+      if (!replace.length) return line
+      const value = JSON.parse(line)
+      for (const { slot, piece } of replace) {
+        const row = (value.refresh ?? value).items[slot]
+        reference(row, !!piece)
+      }
+      return JSON.stringify(value)
+    }).join('\n')
+    return { ...block, text }
+  })
+}
+
+// Only replace model-facing nodes: never edit the actual tool outcome, a
+// dispatch, or a request. Keep the first visible complete copy in place.
+export async function reuseInboxResults(session: Session, messages: readonly Message[], options: InboxReuse,
+  current: readonly InboxItem[], residents: ReadonlyMap<string, Message>) {
+  const seen = new Set(current.filter(item => item.state === 'current' && item.blocks && residents.has(item.itemId))
+    .map(originalKey))
+  const native = nativeCopies(session, messages)
+  const index = indexes.get(session)!
+  const wanted = new Map(index.query?.turn === options.turn && index.query.step === options.step - 1
+    ? index.query.requested : undefined)
+  const changes = new Map<Location['message'], Located[]>()
+  for (const copy of completeCopies(session, messages, true, wanted)) {
+    const row = copy[0]!.row
+    const key = bodyKey(row)
+    if (!native.has(row.native) && !seen.has(key)) { seen.add(key); continue }
+    for (const { message, row } of copy) {
+      const refs = changes.get(message) ?? []
+      refs.push(row)
+      changes.set(message, refs)
+    }
+  }
+  const writes: SessionEventInput[] = []
+  const active = new Set(session.surface.nodes)
+  for (const [message, refs] of changes) {
+    const content = referenceBodies(message, refs)
+    const { seq } = index.results.get(message.id)!
+    if (!active.has(seq)) throw new Error('view-changed')
+    const [event] = await session.readEvents(SessionLogOffset(seq), SessionLogOffset(seq + 1))
+    if (event?.type !== 'tool/result' || event.data.message.id !== message.id) throw new Error('view-changed')
+    const price = options.estimate?.(message)
+    if (price !== undefined) writes.push(['compaction/prune', { shadowedRange: { start: seq, end: seq },
+      shadowedSeqs: [seq], shadowedTokenCount: price }])
+    writes.push(['tool/result', { ...event.data, message: { ...message, content } },
+      { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] }])
+  }
+  const pending: InboxItem[] = []
+  const missing: string[] = []
+  const lost = new Map([...wanted.values()].map(row => [bodyKey(row), row]))
+  const needed = [...lost.values()].filter(row => !native.has(row.native) && !seen.has(bodyKey(row))
+    && !current.some(item => item.itemId === row.itemId && item.version === row.version))
+  if (needed.length) {
+    let loaded: readonly InboxItem[] = []
+    try { loaded = await options.reload?.(needed.map(({ itemId, version }) => ({ itemId, version }))) ?? [] }
+    catch { /* A failed read is a gap, never permission to replay an old result. */ }
+    for (const row of needed) {
+      const item = loaded.find(i => i.itemId === row.itemId && origin(i) === row.origin)
+      if (!item?.blocks || item.unavailable || item.chunk || item.state === 'done'
+        || hash(JSON.stringify(item.blocks)) !== row.digest) missing.push(row.itemId)
+      else pending.push(item)
+    }
+  }
+  return { writes, pending, missing }
 }

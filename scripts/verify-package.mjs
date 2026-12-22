@@ -240,6 +240,8 @@ const BILINGUAL_FILES = Object.freeze([
 
 // Host modules and declarations are shipped as pairs. Client modules stay in client.js.
 const DELIVERY_FILES = Object.freeze([
+  'delivery-handoff',
+  'inbox-settings',
   'delivery-facts',
   'delivery-inbox',
   'delivery-inbox-source',
@@ -481,7 +483,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'assets/notification-sounds/toast.mp3',
 ])
 
-const EXPECTED_VERSION = '0.17.0'
+const EXPECTED_VERSION = '0.18.0'
 // Only the exact target has passed the alpha release gate. Keep prerelease matching narrow.
 export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: '0.3.0-rc.4' })
 
@@ -545,7 +547,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 510
+const EXPECTED_FIXED_PACKED_FILES = 514
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024
@@ -623,7 +625,7 @@ async function requirePackageLocales(root) {
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === 466, 'internal package allowlist count must remain exactly 466')
+  assert(PACKAGE_FILES_ALLOWLIST.length === 470, 'internal package allowlist count must remain exactly 470')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
   const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))

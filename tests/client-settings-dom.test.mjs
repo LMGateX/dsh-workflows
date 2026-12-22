@@ -621,8 +621,7 @@ test('Settings selected session decisions use structured readonly hierarchy with
   assert.match(normalText(section), /设置裁决工作流.*待确认/)
   assert.doesNotMatch(normalText(section), /设置长背景|设置原选项|"decisions"/)
   await React.act(async () => { item.open = true; item.dispatchEvent(new window.Event('toggle')) })
-  assert.match(normalText(item), /设置原选项/)
-  assert.doesNotMatch(normalText(item), /设置长背景/)
+  assert.match(normalText(item), /(?:设置待答问题){40}.*(?:设置长背景){80}.*设置原选项/)
   assert.equal(section.querySelector('input,textarea,button'), null, 'Settings reading never mounts authored editor')
   view = copy(view); view.policyGrants.revision = 1
   await React.act(async () => observer.refresh())
@@ -682,6 +681,7 @@ test('sidebar collapsed decision reading survives classification and never claim
   let view = { sessionId: 'native-session', instance, caller: { kind: 'user', principalId: 'user:test', sessionId: null }, policyGrants: { schemaVersion: 1, revision: 0, grants: [] },
     policy: { controlWorkspaceId: 'work-one', extensionEnabled: true, collaborationEnabled: true, features: {}, windows: { ticketWindowSize: null, runningSubagentLimit: null }, display: { header: true, inputSummary: true, rightPanel: true, sessionList: false, timeline: false } },
     records: { instance, scope: { kind: 'coordinator' }, businessRevision: 4, workflows: [], tickets: [], decisions: [{ workflowId: 'wf', decisionId: 'd', revision: 1, history: [], value: { question: '双旗标原生阅读问题', status: '仍需确认', pending: true, awaitingImplementation: true, addressee: { kind: 'user' }, options: [{ key: 'a', label: '选项真实甲' }] } }], summary: { countingScope: 'instance', totalTickets: 0, statusCounts: [], pendingDecisionCount: 1, pendingUserDecisionCount: 1, awaitingImplementationCount: 1 } }, windows: null, resources: [], capabilities: [], health: [] }
+  Object.assign(view.records.decisions[0].value, { context: '历史背景\n保留换行', recommendation: '建议保留甲，因为可回退', impact: '需多等一天', result: { answer: '原有答复' } })
   const calls = [], remote = { readSupervision: async () => ok(null), applyInstrument: async (...args) => { calls.push(args); return ok({}) } }
   const observer = new client.SessionObserver(view.sessionId, async () => ok(copy(view)), 0); t.after(() => observer.dispose())
   const { container, window } = await mount(t, client.Details, { sessionId: view.sessionId, observer, remote, useTabInfo: () => ({ tab: { visible: true } }) })
@@ -689,9 +689,16 @@ test('sidebar collapsed decision reading survives classification and never claim
   assert(item, 'sidebar uses same native collapsed item hierarchy'); assert.equal(item.open, false)
   assert.doesNotMatch(normalText(pending), /选项真实甲/)
   await React.act(async () => { item.open = true; item.dispatchEvent(new window.Event('toggle')) })
-  assert.match(normalText(item), /选项真实甲/)
+  const order = /双旗标原生阅读问题.*历史背景\n保留换行.*选项真实甲.*建议保留甲，因为可回退.*需多等一天/s
+  assert.match(normalText(item), order)
   await click(button(item, '阅读 / 编辑：双旗标原生阅读问题'))
-  assert.doesNotMatch(named(container, '裁决阅读与编辑').textContent, /已裁决待落实|已裁决，仍待落实/)
+  const editor = named(container, '裁决阅读与编辑')
+  assert.match(normalText(editor), order)
+  assert.doesNotMatch(normalText(editor), /原有答复/)
+  assert.match(editor.textContent, /原有答复/)
+  assert.doesNotMatch(editor.textContent, /已裁决待落实|已裁决，仍待落实/)
+  await click(button(editor, '选项真实甲'))
+  assert.equal(named(editor, '用户答复').value, '选项真实甲', 'only the original label enters the unsaved answer')
   view = copy(view); view.records.decisions[0].value.pending = false; view.records.summary.pendingUserDecisionCount = 0
   await React.act(async () => observer.refresh())
   assert.equal(named(container, '待你裁决').querySelector('details[data-decision-item]'), item)
@@ -1212,6 +1219,102 @@ test('settings DOM separates Chinese configuration groups and collapsed technica
   assert(raw.length > 0, 'technical originals remain accessible')
   for (const node of raw) { const details = node.closest('details'); assert(details, 'technical data must be in details'); assert.equal(details.open, false) }
   assert.deepEqual(f.calls.observe, [])
+})
+
+const inboxState = (workspaceId, extra = {}) => ({ workspaceId, revision: 7, enabled: workspaceId === null ? false : null,
+  source: 'global', configured: false, effective: false, reason: 'off', ...extra })
+
+test('inbox settings work before any session exists and keep policy blocks distinct from a saved choice', async t => {
+  const saves = []
+  const f = fixture({ readPolicy: async () => ({ ok: false }),
+    readInboxSettings: async ({ workspaceId }) => ok(inboxState(workspaceId)),
+    saveInboxSettings: async input => { saves.push(input); return ok(inboxState('work-one', {
+      enabled: true, source: 'workspace', configured: true, revision: 8, reason: 'decision-only' })) } })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  const card = named(container, '收件箱')
+  assert.equal(named(container, 'Skill 加载器').nextElementSibling, card)
+  const scope = card.querySelector('[data-inbox-scope=workspace]')
+  assert.equal(card.querySelector('[data-inbox-scope=global] select').value, 'off')
+  assert.equal(scope.querySelector('select').value, 'inherit')
+  assert.match(scope.textContent, /来源：全局默认.*原生/)
+  await select(scope.querySelector('select'), 'on')
+  await click(scope.querySelector('[data-inbox-save]'))
+  assert.deepEqual(saves, [{ workspaceId: 'work-one', expectedRevision: 7, enabled: true }])
+  assert.match(scope.textContent, /来源：工作区.*原生.*仅待你裁决/)
+  assert.match(card.textContent, /主协调者.*读取.*处置.*直属.*操作员/)
+  assert.deepEqual(f.calls.observe, [])
+  assert.deepEqual(f.calls.policy, [])
+})
+
+test('inbox settings update inherited state and use the shared revision when removing a workspace override', async t => {
+  const saves = []
+  const enabled = { configured: true, effective: true, reason: null }
+  const f = fixture({ readInboxSettings: async ({ workspaceId }) => ok(inboxState(workspaceId,
+    saves.length ? { ...enabled, enabled: workspaceId ? null : true, revision: 7 + saves.length } : {})),
+    saveInboxSettings: async input => {
+      saves.push(input)
+      return ok(inboxState(input.workspaceId, { ...(input.enabled === false ? { source: 'workspace' } : enabled),
+        enabled: input.enabled, revision: 7 + saves.length }))
+    } })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  const workspace = container.querySelector('[data-inbox-scope=workspace]')
+  const global = container.querySelector('[data-inbox-scope=global]')
+  await select(global.querySelector('select'), 'on')
+  await click(global.querySelector('[data-inbox-save]'))
+  assert.match(workspace.textContent, /配置：开.*来源：全局默认.*短通知/)
+  await select(workspace.querySelector('select'), 'off')
+  await click(workspace.querySelector('[data-inbox-save]'))
+  assert.match(workspace.textContent, /来源：工作区.*原生/)
+  await select(workspace.querySelector('select'), 'inherit')
+  await click(workspace.querySelector('[data-inbox-save]'))
+  assert.match(workspace.textContent, /来源：全局默认.*短通知/)
+  assert.deepEqual(saves, [{ workspaceId: null, expectedRevision: 7, enabled: true },
+    { workspaceId: 'work-one', expectedRevision: 8, enabled: false }, { workspaceId: 'work-one', expectedRevision: 9, enabled: null }])
+})
+
+test('inbox settings drop stale replies on workspace change and disconnect, then re-read after conflict', async t => {
+  const a = Promise.withResolvers(), pending = Promise.withResolvers(), saves = []
+  let revision = 8, notify, generation = {}
+  const f = fixture({ listWorkspaces: async () => ok(['A', 'B'].map(id => ({ id, title: id, status: 'ok', sessionIds: [] }))),
+    readInboxSettings: async ({ workspaceId }) => workspaceId === 'A' ? a.promise : ok(inboxState(workspaceId, { revision })),
+    saveInboxSettings: async input => { saves.push(input); return saves.length === 1 ? pending.promise : { ok: false } } })
+  const { container } = await mount(t, client.SettingsPage, { ...f.props,
+    deliveryGeneration: { getSnapshot: () => generation, subscribe: fn => { notify = fn; return () => {} } } })
+  const scope = () => container.querySelector('[data-inbox-scope=workspace]')
+  await select(container.querySelector('[data-inbox-workspace]'), 'B')
+  await select(scope().querySelector('select'), 'on')
+  await React.act(async () => a.resolve(ok(inboxState('A'))))
+  await click(scope().querySelector('[data-inbox-save]'))
+  assert.deepEqual(saves, [{ workspaceId: 'B', expectedRevision: 8, enabled: true }])
+  await React.act(async () => { generation = undefined; notify?.() })
+  assert.match(container.querySelector('[data-inbox-settings]').textContent, /连接已断开/)
+  revision = 10
+  await React.act(async () => { generation = {}; notify() })
+  await React.act(async () => pending.resolve(ok(inboxState('B', { enabled: true, source: 'workspace', revision: 9, configured: true, effective: true, reason: null }))))
+  assert.equal(scope().querySelector('select').value, 'inherit')
+  await select(scope().querySelector('select'), 'off')
+  await click(scope().querySelector('[data-inbox-save]'))
+  assert.deepEqual(saves[1], { workspaceId: 'B', enabled: false, expectedRevision: 10 })
+  assert.match(scope().textContent, /保存未确认/)
+  assert.ok(scope().querySelector('[data-inbox-save]').disabled)
+  await click(scope().querySelector('[data-inbox-reload]'))
+  assert.equal(scope().querySelector('select').value, 'inherit')
+  assert.equal(saves.length, 2)
+})
+
+test('inbox settings keep guidance in English with missing Remote methods and do not offer unsupported writes', async t => {
+  const f = fixture({ readPolicy: async () => ({ ok: false }) })
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: { resolveText: ({ en }) => en } })
+  const card = named(container, 'Inbox')
+  assert.match(card.textContent, /Operator access requires a separate grant/)
+  const scope = card.querySelector('[data-inbox-scope=workspace]')
+  assert.match(scope.textContent, /Inbox settings unavailable/)
+  f.remote.readInboxSettings = async ({ workspaceId }) => ok(inboxState(workspaceId))
+  await click(scope.querySelector('[data-inbox-reload]'))
+  assert.match(scope.textContent, /Native delivery/)
+  assert.match(scope.textContent, /Read only/)
+  assert.ok(scope.querySelector('select').disabled)
+  assert.ok(scope.querySelector('[data-inbox-save]').disabled)
 })
 
 test('loader preview distinguishes preset evidence, retained revisions and partial rollback impact', async t => {

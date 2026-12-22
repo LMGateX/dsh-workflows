@@ -1,11 +1,14 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
+import { planHandoff, type HandoffPlan } from './delivery-handoff.js'
 import type { RuntimeFacade } from '../host.js'
 import { parseHostJson, type HostCaller, type HostJson } from './remote-contract.js'
 import { ControlsError, id, invalid, record } from './validation.js'
 import { createDomainVersionedStorage, type VersionedTable, versionedStorageProof } from './versioned-storage.js'
-import { configureDelivery, deliveryKey, mutateDelivery, parseDeliveryDocument, readDelivery, readDeliveryGrant, recordDelivery,
+import type { InboxConfiguration } from './inbox-settings.js'
+import { configureDelivery, deliveryKey, effectiveGrant, mutateDelivery, parseDeliveryDocument, permitsTakeover,
+  readDelivery, readDeliveryGrant, recordDelivery, switchReceiver, verifyReceiver,
   type DeliveryDocument, type DeliveryIdentity } from './delivery-store.js'
 import type { DeliveryRuntimeCut } from './delivery-runtime.js'
 import { project as inboxIndex } from './delivery-inbox-source.js'
@@ -20,6 +23,9 @@ export interface DeliveryProposal {
   missing: boolean
   pending: number | null
   reminder?: ReminderPlan
+  reuse?: boolean
+  handoff?: HandoffPlan
+  reload?(versions: { itemId: string; version: string }[]): Promise<readonly InboxItem[]>
   valid(): boolean
   witnessed(): Promise<void>
 }
@@ -49,14 +55,19 @@ function changed(): never {
 function requireGrant(grant: DeliveryDocument['grant'], group: keyof Grants, permission: string) {
   if (!grant.enabled || !grant.grants[group].some(p => p === permission)) deny()
 }
-function settings(doc: DeliveryDocument) {
-  return { ...doc.grant, startSeq: doc.intervals.at(-1)?.startSeq ?? null, eligible: true }
+function settings(doc: DeliveryDocument, configured: boolean) {
+  return { ...effectiveGrant(doc), startSeq: doc.intervals.at(-1)?.startSeq ?? doc.route?.ranges.at(-1)?.from ?? null, eligible: true,
+    takeover: configured && permitsTakeover(doc.grant) && doc.route?.ranges.at(-1)?.end === null }
 }
 function sourceOf(doc: DeliveryDocument, lease: DeliveryLease, stamp: string) {
-  const current = doc.intervals.at(-1)
-  if (!current || current.endSeq !== null || current.startSeq > lease.end) return changed()
-  return lease.source({ stamp, startSeq: current.startSeq,
-    intervals: doc.intervals.slice(0, -1).map(i => ({ from: i.startSeq, end: i.endSeq ?? changed() })),
+  const takeover = doc.route?.ranges ?? []
+  const legacy = doc.intervals.map(i => ({ from: i.startSeq, end: i.endSeq }))
+  const intervals = legacy.concat(takeover)
+  const open = intervals.filter(row => row.end === null)
+  const startSeq = open.length ? Math.min(...open.map(row => row.from)) : takeover.at(-1)?.end
+  if (startSeq == null || intervals.some(i => (i.end ?? i.from) > lease.end)) return changed()
+  return lease.source({ stamp, startSeq, closed: !open.length, takeover, legacy,
+    intervals: intervals.flatMap(i => i.end === null ? [] : [{ from: i.from, end: i.end }]),
     carryRefs: doc.intervals.flatMap(i => i.carryRefs) })
 }
 function publicFailure(error: unknown): never {
@@ -73,15 +84,20 @@ function publicFailure(error: unknown): never {
  * visibility is a hint only: each operation enters the runtime permission queue,
  * binds the owner creation and instance, and checks the current grant afresh. */
 export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open: () => Promise<Table>,
-  refresh: (owner: string) => Promise<void>) {
-  let table: Table | undefined
+  config: () => Promise<InboxConfiguration>, refresh: (owner?: string) => Promise<void>) {
+  let table: Table | undefined, settingsStore: InboxConfiguration | undefined
   async function ready() {
-    try { table ??= await open() } catch { /* Isolate this domain. An explicit call reports the error. */ }
+    try { table ??= await open(); settingsStore ??= await config() } catch { /* Explicit calls report storage failure. */ }
   }
   function names(agent: Agent, owner: string, workspaceId: string) {
     const root = ctx.agents.get(SessionId(owner))
     if (!table || !root || root.session.header.id !== owner || (agent !== root && agent.session.header.parentSession !== owner)) return []
-    const grant = readDeliveryGrant(table, { workspaceId, ownerSessionId: owner, ownerCreatedAt: root.session.header.createdAt })
+    let grant: ReturnType<typeof readDeliveryGrant>
+    try {
+      if (!settingsStore) return []
+      grant = readDeliveryGrant(table, { workspaceId, ownerSessionId: owner, ownerCreatedAt: root.session.header.createdAt },
+        settingsStore.forWorkspace(workspaceId))
+    } catch { return [] }
     if (!grant?.enabled) return []
     const rights: readonly string[] = agent === root ? grant.grants.lead : grant.grants.member
     return [...(rights.includes('facts') ? ['workflows_responsibility'] : []),
@@ -104,16 +120,46 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     const doc = await readDelivery(storage, identity)
     const group = caller.kind === 'user' ? 'operator' : cut.coordinator ? 'lead' : 'member'
     const actor = group + ':' + cut.actorRef
-    const stamp = JSON.stringify([actor, cut.proof, doc.grant.grantRevision])
+    const workspace = (await config()).forWorkspace(workspaceId)
+    verifyReceiver(doc, workspace)
+    const stamp = JSON.stringify([actor, cut.proof, doc.grant.grantRevision, workspace.epoch, workspace.revision])
     const agent = caller.sessionId === null ? undefined : ctx.agents.get(SessionId(caller.sessionId))
     const session = agent?.session
-    const valid = () => !signal.aborted && cut.current() && (caller.kind === 'user' || !!agent && agent.session === session && ctx.agents.get(agent.id) === agent)
+    const valid = () => !signal.aborted && cut.current() && workspace.valid()
+      && (caller.kind === 'user' || !!agent && agent.session === session && ctx.agents.get(agent.id) === agent)
     const guard = () => { signal.throwIfAborted(); if (!valid()) deny() }
     guard()
     const source = () => openDeliverySource(ctx, { sessionId: ownerSessionId, createdAt: cut.ownerCreatedAt, workspaceId, signal, valid })
-    return { identity, storage, writer, group, doc, actor, stamp, source, guard, valid } as const
+    return { identity, storage, writer, group, doc, workspace, grant: effectiveGrant(doc), actor, stamp, source, guard, valid } as const
   }
   type Binding = Awaited<ReturnType<typeof bind>>
+  async function authorizedSource(cut: DeliveryRuntimeCut, b: Binding, lease: DeliveryLease, doc = b.doc) {
+    const source = sourceOf(doc, lease, b.stamp)
+    if (b.grant.grants[b.group].includes('facts')) {
+      source.responsibility = { state: doc.responsibility, instanceId: cut.instance.instrumentInstanceId, ...await cut.facts() }
+    }
+    return source
+  }
+
+  /** A creation, policy change or native working step is a receiver boundary.
+   * Discovery and list calls themselves never create an instance or grant. */
+  async function synchronize(caller: HostCaller, workspaceId: string, signal: AbortSignal) {
+    const owner = caller.sessionId
+    if (!owner || !runtime.withDeliveryContext || !table) return
+    const session = ctx.agents.get(SessionId(owner))?.session
+    if (!session || session.header.origin === 'subagent') return
+    const configCut = (await config()).forWorkspace(workspaceId)
+    const key = deliveryKey({ workspaceId, ownerSessionId: owner, ownerCreatedAt: session.header.createdAt })
+    const row = table.get(key)
+    const current = row === undefined ? undefined : parseDeliveryDocument(row)
+    if ((current?.route?.ranges.at(-1)?.end === null) === (configCut.configured && (!current || permitsTakeover(current.grant)))) return
+    await runtime.withDeliveryContext(caller, owner, signal, true, async cut => {
+      if (!cut.coordinator || cut.instance.controlWorkspaceId !== workspaceId || cut.ownerCreatedAt !== session.header.createdAt) return deny()
+      const b = await bind(cut, caller, signal)
+      if (ctx.agents.get(SessionId(owner))?.session !== session) return changed()
+      await switchReceiver(b.writer(), b.doc, b.workspace, session.seq, b.guard)
+    }, workspaceId)
+  }
 
   async function configure(cut: DeliveryRuntimeCut, b: Binding, raw: Record<string, unknown>) {
     const lease = await b.source()
@@ -127,10 +173,11 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       }
       const carryRefs = refs.length ? await carryInbox(lease.source({ stamp: b.stamp, startSeq: seq }), refs) : []
       await cut.verify()
-      const saved = await configureDelivery(b.writer(lease), b.identity, b.actor, raw, { seq, carryRefs }, () => {
+      const workspace = { ...b.workspace, configured: cut.modelInboxAllowed && b.workspace.configured }
+      const saved = await configureDelivery(b.writer(lease), b.identity, b.actor, raw, { seq, carryRefs, workspace }, () => {
         b.guard(); if (!lease.valid()) changed()
       })
-      return { ...settings(saved.document), appliedRevision: saved.appliedRevision, replayed: saved.replayed }
+      return { ...settings(saved.document, workspace.configured), appliedRevision: saved.appliedRevision, replayed: saved.replayed }
     } finally { lease.close() }
   }
 
@@ -157,11 +204,11 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
 
   async function inbox(cut: DeliveryRuntimeCut, b: Binding, raw: Record<string, unknown>, write: boolean) {
     if (!cut.coordinator || b.group === 'member') return deny()
-    requireGrant(b.doc.grant, b.group, 'inboxBody')
-    if (write) requireGrant(b.doc.grant, b.group, 'inboxUpdate')
+    requireGrant(b.grant, b.group, 'inboxBody')
+    if (write) requireGrant(b.grant, b.group, 'inboxUpdate')
     const lease = await b.source()
     try {
-      const source = sourceOf(b.doc, lease, b.stamp)
+      const source = await authorizedSource(cut, b, lease)
       if (!write) {
         const result = await listInbox(b.doc.inbox, source, raw)
         if (!lease.valid()) changed()
@@ -192,7 +239,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       try {
         const fresh = await b.source()
         try {
-          const result = await refreshInbox(saved.document.inbox, sourceOf(saved.document, fresh, b.stamp), receipt)
+          const result = await refreshInbox(saved.document.inbox, await authorizedSource(cut, b, fresh, saved.document), receipt)
           if (fresh.valid()) return result
         } finally { fresh.close() }
       } catch { b.guard() }
@@ -216,7 +263,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
           if (b.group !== 'operator' || !cut.coordinator) return deny()
           if (action === 'deliverySettings') {
             record(request, 'settings', [])
-            response = settings(b.doc)
+            response = settings(b.doc, cut.modelInboxAllowed && b.workspace.configured)
           } else response = await configure(cut, b, raw)
         }
         const value = parseHostJson(response)
@@ -229,13 +276,14 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     } catch (error) { signal.throwIfAborted(); return publicFailure(error) }
   }
 
-  async function propose(caller: HostCaller, signal: AbortSignal, turn: number, originals: boolean, hints: boolean): Promise<DeliveryProposal | undefined> {
+  async function propose(caller: HostCaller, signal: AbortSignal, turn: number, originals: boolean, hints: boolean,
+    claimed: readonly UserMessage[] = []): Promise<DeliveryProposal | undefined> {
     const sessionId = caller.sessionId
     if (!runtime.withDeliveryContext || !sessionId || !(originals || hints)) return
     return runtime.withDeliveryContext(caller, sessionId, signal, false, async cut => {
       if (!cut.coordinator) return
       const b = await bind(cut, caller, signal)
-      const { grant } = b.doc
+      const { grant } = b
       const proof = versionedStorageProof(b.storage)
       if (!grant.enabled || typeof proof !== 'number') return
       const valid = () => b.valid() && versionedStorageProof(b.storage) === proof
@@ -245,10 +293,27 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
         try {
           const lease = await b.source()
           try {
-            current = await currentInbox(b.doc.inbox, sourceOf(b.doc, lease, b.stamp))
+            current = await currentInbox(b.doc.inbox, await authorizedSource(cut, b, lease))
             if (!lease.valid()) changed()
           } finally { lease.close() }
         } catch { b.guard(); current = []; missing = true }
+      }
+      const reuse = originals && !!b.doc.route && grant.grants.lead.includes('inboxBody')
+      let handoff: HandoffPlan | undefined
+      if (reuse && permitsTakeover(grant) && (b.workspace.configured || b.doc.route?.ranges.at(-1)?.end !== null)) {
+        try {
+          const lease = await b.source()
+          try {
+            handoff = await planHandoff(sourceOf(b.doc, lease, b.stamp), b.doc.inbox.entries, claimed, () => lease.flush())
+            if (!lease.valid()) changed()
+          } finally { lease.close() }
+        } catch { b.guard(); handoff = undefined }
+      }
+      const reload: NonNullable<DeliveryProposal['reload']> = async versions => {
+        if (!reuse || !valid()) return deny()
+        const page = await invoke('inbox', caller, sessionId, { action: 'list', versions }, signal)
+        if (!valid()) return changed()
+        return (page as unknown as Awaited<ReturnType<typeof listInbox>>).items
       }
       let reminder: ReminderPlan | undefined
       let pending: number | null = null
@@ -274,7 +339,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
           }, next.guard)
         })
       }
-      return { current, missing, pending, valid, witnessed, ...(reminder && { reminder }) }
+      return { current, missing, pending, valid, witnessed, ...(reuse && { reuse, reload }), ...(handoff && { handoff }), ...(reminder && { reminder }) }
     })
   }
 
@@ -292,6 +357,6 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       }, b.guard)
     })
   }
-  return { ready, names, invoke, propose, observe }
+  return { ready, names, invoke, propose, observe, synchronize, refresh }
 }
 export type DeliveryService = ReturnType<typeof createDeliveryService>

@@ -22,7 +22,7 @@ export declare function deliveryDirectory(ctx: Context, owner: string, signal: A
 }>;
 /** A missing Team service or missing live root is not evidence of ordinary mode. */
 export declare function deliveryOrdinary(ctx: Context, owner: string, signal: AbortSignal, createdAt: number): Promise<boolean>;
-type Range = Pick<InboxSource, 'stamp' | 'startSeq' | 'intervals' | 'carryRefs' | 'envelope'>;
+type Range = Pick<InboxSource, 'stamp' | 'startSeq' | 'intervals' | 'carryRefs' | 'envelope' | 'closed' | 'takeover' | 'legacy' | 'responsibility'>;
 export interface DeliveryLease {
     readonly members: readonly Member[];
     readonly inheritedEventCount: number;

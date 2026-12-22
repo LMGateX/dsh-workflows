@@ -1,5 +1,7 @@
 # 下一版验证设计｜普通模式的责任、回件与方法送达
 
+> **范围说明：** 本文保留 0.17.0 的验证设计。后续须满足[接管联合验收结果](delivery-spec.md#inbox-takeover-proof)；I1 仅作对照，不能以 I2 未启用、L0 观察或无额外请求判通过。 [本次验证路线与旧断言迁移](inbox-takeover-plan.md#proof)。
+
 [交付规格 F1–F6](delivery-spec.md) · [架构](delivery-architecture.md) · [实施计划](delivery-plan.md)
 
 **设计稿，全部待验。** 目标为原版 Web DSH `0.3.0-rc.4`、下一版 Workflows（`0.16.0 → 0.17.0` 为规划）与 `software-engineering-workflow v0.11.0`。先具备新版插件，再切工作流；不做旧插件兼容层、双轨工具或旧包运行承诺。本文不授权实施、试验、安装、切换、发布或恢复任何业务。

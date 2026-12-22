@@ -2,6 +2,8 @@ import { createWorkflowHost, parsePublication, parseWorkflowDocument, type Workf
 import type { DeliveryRuntimeCut } from './controls/delivery-runtime.js'
 import { createDeliveryService, type DeliveryService, type DeliveryAction } from './controls/delivery-service.js'
 import { parseDeliveryDocument } from './controls/delivery-store.js'
+import { inboxSettings, parseInboxConfig, type InboxConfiguration } from './controls/inbox-settings.js'
+import { parseInboxEdit, parseInboxScope, type InboxSettings } from './controls/remote-contract.js'
 import { deliveryDirectory, deliveryOrdinary } from './controls/delivery-source.js'
 import { deliverySteps } from './controls/delivery-step.js'
 import { hasDeliverySurface } from './controls/delivery-surface.js'
@@ -1464,7 +1466,7 @@ export interface SupervisionFacts {
 /** The core is supplied by the package composition, not fabricated by this adapter. */
 export interface RuntimeFacade {
   deliveryAssigned?(sessionId: string, ownerSessionId: string, signal?: AbortSignal): Promise<boolean>
-  withDeliveryContext?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean, effect: (cut: DeliveryRuntimeCut) => Promise<T>): Promise<T>
+  withDeliveryContext?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean, effect: (cut: DeliveryRuntimeCut) => Promise<T>, activateWorkspace?: string): Promise<T>
   readSupervisionFacts?(caller: HostCaller, sessionId: string, includeTicketModes: boolean, signal: AbortSignal): Promise<SupervisionFacts>
   /** Plugin-only read permit: callback must perform only model reads. Holds permission ordering through encoding. */
   withModelRead?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, effect: () => Promise<T>): Promise<T>
@@ -1914,7 +1916,7 @@ export class MattPocockControlsService extends TypertRemoteService {
   private readonly observationTokens = new WeakMap<object, string>()
   constructor(ctx: Context, private readonly runtime: RuntimeFacade, private readonly ports: HostPorts,
     private readonly grants: VersionedStorage<PolicyGrants>, private readonly supervision: VersionedStorage<SupervisionConfigSnapshot>,
-    private readonly lifecycle: { readonly delivery: DeliveryService; readonly loaderImpact: (caller: HostCaller, signal: AbortSignal) => Promise<LoaderImpact>; readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>; readonly signal: AbortSignal; track<T>(work: () => Promise<T>): Promise<T>; readonly onPolicyChanged?: () => void; readonly onSupervisionChanged?: (snapshot: SupervisionConfigSnapshot) => void }) { super(ctx, REMOTE_NAMESPACE) }
+    private readonly lifecycle: { readonly inboxConfig: () => Promise<InboxConfiguration>; readonly delivery: DeliveryService; readonly loaderImpact: (caller: HostCaller, signal: AbortSignal) => Promise<LoaderImpact>; readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>; readonly signal: AbortSignal; track<T>(work: () => Promise<T>): Promise<T>; readonly onPolicyChanged?: () => void; readonly onSupervisionChanged?: (snapshot: SupervisionConfigSnapshot) => void }) { super(ctx, REMOTE_NAMESPACE) }
   private run<T>(operation: (caller: HostCaller, signal: AbortSignal) => Promise<T>, suppliedSignal?: AbortSignal): Promise<T> {
     const caller = operatorCaller(this.ctx)
     this.lifecycle.signal.throwIfAborted()
@@ -1945,6 +1947,27 @@ export class MattPocockControlsService extends TypertRemoteService {
       return this.lifecycle.workflows(parseWorkflowRequest(request), signal)
     })
   }
+  private inboxSetting(input: unknown, write: boolean): Promise<InboxSettings> {
+    return this.run(async (caller, signal) => {
+      const edit = write ? parseInboxEdit(input) : undefined
+      const { workspaceId } = edit ?? parseInboxScope(input)
+      const config = await this.lifecycle.inboxConfig()
+      const verified = workspaceId === null || await this.ports.authority.verifyWorkspace(workspaceId, signal)
+      signal.throwIfAborted()
+      if (edit) {
+        if (!verified) throw new ControlsError('unknown-workspace', 'Cannot verify the inbox workspace.')
+        if (!this.runtime.serializePolicyPermission) throw new ControlsError('feature-disabled', 'Inbox permission queue unavailable.')
+        await this.runtime.serializePolicyPermission(async () => {
+          signal.throwIfAborted()
+          await config.save(edit)
+        })
+        await this.lifecycle.delivery.refresh()
+      }
+      return config.read(workspaceId, await this.runtime.readPolicy(caller, signal), verified)
+    })
+  }
+  readInboxSettings(input: unknown) { return this.inboxSetting(input, false) }
+  saveInboxSettings(input: unknown) { return this.inboxSetting(input, true) }
   readLoader() { return this.run(() => readLoaderState(this.ctx)) }
   readLoaderImpact() { return this.run(this.lifecycle.loaderImpact) }
   saveLoader(next: boolean) {
@@ -2321,6 +2344,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const roleStore = retryableDomain('role_context', parseRoleDocument, table => new RoleStore(table))
     const useStore = retryableDomain('skill_uses', parseUseDocument, table => new UseStore(table))
     const deliveryTable = retryableDomain('delivery', parseDeliveryDocument, table => table)
+    const inboxConfig = retryableDomain('inbox_config', parseInboxConfig, inboxSettings)
     const revokeSelections = async (policy: PolicySnapshot, reopening?: PolicySnapshot) => {
       const roles = reopening ? restoresSkills(policy, reopening) : hasDisabledSkills(policy)
       const uses = reopening ? restoresSkillUses(policy, reopening) : hasDisabledSkillUses(policy)
@@ -2701,12 +2725,18 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       surfaces.set(agent, surface)
       collaborationTools.set(agent, surface.names.filter(name => toolNames.has(name)))
     }
-    const refreshToolVisibility = async (agent: Agent, signal?: AbortSignal, read?: typeof readPreStepPolicy): Promise<boolean> => {
+    const refreshToolVisibility = async (agent: Agent, signal?: AbortSignal, read?: typeof readPreStepPolicy, boundary = true): Promise<boolean> => {
       const epoch = toolPolicyEpoch, token = {}
       refreshTokens.set(agent, token)
       if (liveScope(agent) === undefined) return false
       const cut = read === undefined ? await readSessionPolicyCut(agent.id, signal) : await read(agent, signal)
-      if (fullCollaboration(cut?.policy) && cut.policy.tools.record === true && delivery) await delivery.ready()
+      if (fullCollaboration(cut?.policy) && cut.policy.tools.record === true && delivery) {
+        await delivery.ready()
+        if (boundary && cut.ownerSessionId === agent.id && !teamState(agent.id, agent.id)) {
+          try { await delivery.synchronize(agentCaller(ctx, agent), cut.policy.controlWorkspaceId, signal ?? lifetime.signal) }
+          catch { /* A failed cut never adds an inbox grant. Retry at the next working boundary. */ }
+        }
+      }
       const assigned = cut && cut.ownerSessionId !== agent.id && fullCollaboration(cut.policy) && cut.policy.tools.record === true
         && delivery?.names(agent, cut.ownerSessionId, cut.policy.controlWorkspaceId).length
         && await runtime?.deliveryAssigned?.(agent.id, cut.ownerSessionId, signal).catch(() => false)
@@ -2748,7 +2778,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         try { await revokeSelections(policy) }
         catch { ctx.logger('workflows-role').warn('Could not confirm revocation of persisted Skill selections.') }
       }
-      await Promise.all(agents.map(agent => refreshToolVisibility(agent)))
+      // Policy publication already owns the permission FIFO. Commit receiver cuts
+      // at creation or the next working step, never re-enter that FIFO here.
+      await Promise.all(agents.map(agent => refreshToolVisibility(agent, undefined, undefined, false)))
     }
     const registerCollaborationTool = (definition: ToolDefinition) => {
       const unregister = collaborationTools.register(definition)
@@ -3001,9 +3033,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     }
     runtime = await options.createRuntime(ports)
     const active = runtime
-    delivery = createDeliveryService(ctx, active, deliveryTable, async owner => {
+    delivery = createDeliveryService(ctx, active, deliveryTable, inboxConfig, async owner => {
       // A committed revocation invalidates the old registry before the next await.
-      const agents = ctx.agents.list().filter(agent => agent.id === owner || toolOwner.get(agent) === owner)
+      const agents = ctx.agents.list().filter(agent => owner === undefined || agent.id === owner || toolOwner.get(agent) === owner)
       for (const agent of agents) applyToolVisibility(agent, noTools)
       await Promise.all(agents.map(agent => refreshToolVisibility(agent, lifetime.signal)))
       options.onPolicyChanged?.()
@@ -3115,7 +3147,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       return { ...impact, revision: policy.revision, incomplete: impact.incomplete || visible.size !== proofs.length,
         cleanup: hasDisabledSkillUses(policy) ? impact.cleanup : 'none' }
     }
-    const service = new MattPocockControlsService(ctx, active, ports, grants, supervisionStorage, { delivery, loaderImpact, workflows: requestWorkflows, signal: lifetime.signal, track, onPolicyChanged, onSupervisionChanged: snapshot => syncAuditTool(snapshot) })
+    const service = new MattPocockControlsService(ctx, active, ports, grants, supervisionStorage, { delivery, inboxConfig, loaderImpact, workflows: requestWorkflows, signal: lifetime.signal, track, onPolicyChanged, onSupervisionChanged: snapshot => syncAuditTool(snapshot) })
     disposers.push(ctx.typert.register(hostRemoteContribution()))
     // Optional enhancement failure never removes the established base namespace or tools.
     try {
@@ -4067,7 +4099,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const warn = () => ctx.logger('workflows-controls').warn('Delivery proof unavailable; no new authority inferred.')
       const optional = (m: UserMessage) => immutableSnapshots.has(m) && isOwnedSnapshot(m) && m.source.kind === 'workflows-controls'
         && m.source.sections[0]?.name === 'collaboration-instrument'
-      const steps = deliverySteps(roles, async ({ agent, signal, step, turn }, hints) => {
+      const steps = deliverySteps(roles, async ({ agent, signal, step, turn }, hints, claimed) => {
         const allowed = permissions.get(agent)
         if (allowed?.signal !== signal || !(allowed.originals || allowed.facts && hints)) return
         const cut = await readPreStepPolicy(agent, signal)
@@ -4075,12 +4107,12 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           && cut.policy.tools.record === true && cut.proofCurrent() && !teamState(agent.id, agent.id)
         if (!authorized()) return
         const proposal = await track(() => delivery!.propose(agentCaller(ctx, agent), signal, turn, allowed.originals,
-          hints && allowed.facts && active.coordinatorAdmissible?.(agent, turn + ':' + step, signal) === true))
+          hints && allowed.facts && active.coordinatorAdmissible?.(agent, turn + ':' + step, signal) === true, claimed))
         if (!proposal || !authorized()) return
         return { ...proposal, valid: () => authorized() && proposal.valid() }
       }, optional, warn, options.eventReminders === true, sample => {
         ctx.logger('workflows-controls').info('delivery request change: %s', JSON.stringify(sample))
-      })
+      }, message => ctx.get('tokenMeter')?.estimateMessage(message))
       disposers.push(ctx.on('llm/stream', async function* (request, next) {
         if (!closing && request.sessionId && request.signal && isAgentLoopRequest(request)) {
           const agent = liveScope(ctx.agents.get(SessionId(request.sessionId)))
@@ -4111,7 +4143,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             plan.publish()
           } })
         }
-        return plan.shed
+        return plan
       }
       // In rc.2 a permanent prepend listener can itself be wrapped. Install a
       // single-use observer at actual ToolStep assembly, outside all pre-registered
@@ -4154,8 +4186,13 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             // A direct enter without next still needs replay withdrawal, but has
             // no verified inner batch from which to issue a new reminder.
             if (decision.kind === 'enter' && !signal.aborted && liveScope(agent) === agent && agent.session === session) {
-              const shed = await finish(position, decision.messages, claimed.filter(message => verified.has(message)))
-              if (shed) return { ...decision, messages: decision.messages.filter(message => !optional(message)) }
+              const plan = await finish(position, decision.messages, claimed.filter(message => verified.has(message)))
+              const batch = plan.shed ? decision.messages.filter(message => !optional(message)) : decision.messages
+              if (plan.handoff && !closing && !signal.aborted && liveScope(agent) === agent && agent.session === session
+                && permissions.get(agent)?.originals && plan.valid?.()) {
+                return { ...decision, messages: plan.handoff.apply(batch) }
+              }
+              if (plan.shed) return { ...decision, messages: batch }
             }
             return decision
           } finally { finalizing.delete(position) }
@@ -4174,7 +4211,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         if (accepted.kind === 'reject') return accepted
         const verified = finalizing.get(position)
         if (verified) for (const message of accepted.messages) verified.add(message)
-        else if (await finish(position, accepted.messages, [])) {
+        else if ((await finish(position, accepted.messages, [])).shed) {
           return { ...accepted, messages: accepted.messages.filter(message => !optional(message)) }
         }
         return accepted

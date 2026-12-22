@@ -1,6 +1,8 @@
 import { type WorkflowHandler, type WorkflowHost } from './workflows/host.js';
 import type { DeliveryRuntimeCut } from './controls/delivery-runtime.js';
 import { type DeliveryService } from './controls/delivery-service.js';
+import { type InboxConfiguration } from './controls/inbox-settings.js';
+import { type InboxSettings } from './controls/remote-contract.js';
 import type { WorkflowManager } from './workflows/manager.js';
 import type { WorkflowRequest, WorkflowView } from './workflows/types.js';
 import type { Context } from '@deepseek-ai/cordis';
@@ -210,7 +212,7 @@ export interface SupervisionFacts {
 /** The core is supplied by the package composition, not fabricated by this adapter. */
 export interface RuntimeFacade {
     deliveryAssigned?(sessionId: string, ownerSessionId: string, signal?: AbortSignal): Promise<boolean>;
-    withDeliveryContext?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean, effect: (cut: DeliveryRuntimeCut) => Promise<T>): Promise<T>;
+    withDeliveryContext?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean, effect: (cut: DeliveryRuntimeCut) => Promise<T>, activateWorkspace?: string): Promise<T>;
     readSupervisionFacts?(caller: HostCaller, sessionId: string, includeTicketModes: boolean, signal: AbortSignal): Promise<SupervisionFacts>;
     /** Plugin-only read permit: callback must perform only model reads. Holds permission ordering through encoding. */
     withModelRead?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, effect: () => Promise<T>): Promise<T>;
@@ -438,6 +440,7 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     private readonly sessionRepresentation;
     private readonly observationTokens;
     constructor(ctx: Context, runtime: RuntimeFacade, ports: HostPorts, grants: VersionedStorage<PolicyGrants>, supervision: VersionedStorage<SupervisionConfigSnapshot>, lifecycle: {
+        readonly inboxConfig: () => Promise<InboxConfiguration>;
         readonly delivery: DeliveryService;
         readonly loaderImpact: (caller: HostCaller, signal: AbortSignal) => Promise<LoaderImpact>;
         readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>;
@@ -453,6 +456,9 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     responsibility(input: unknown, signal?: AbortSignal): Promise<HostJson>;
     inbox(input: unknown, signal?: AbortSignal): Promise<HostJson>;
     workflows(request: WorkflowRequest): Promise<WorkflowView>;
+    private inboxSetting;
+    readInboxSettings(input: unknown): Promise<InboxSettings>;
+    saveInboxSettings(input: unknown): Promise<InboxSettings>;
     readLoader(): Promise<import("./loader-state.js").LoaderState>;
     readLoaderImpact(): Promise<LoaderImpact>;
     saveLoader(next: boolean): Promise<import("./loader-state.js").LoaderState>;

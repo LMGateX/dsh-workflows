@@ -13,7 +13,7 @@ import type { TicketWindowCommand } from './windows.js';
 import type { CreateWorktree, ResourceBusiness, RetireDisposition } from './resources.js';
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export declare const REMOTE_NAMESPACE: "workflowsControls";
-export declare const REMOTE_METHODS: readonly ["workflows", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
+export declare const REMOTE_METHODS: readonly ["workflows", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
 export type RemoteMethod = typeof REMOTE_METHODS[number];
 export type HostJson = null | boolean | number | string | HostJson[] | {
     [key: string]: HostJson;
@@ -296,7 +296,26 @@ export interface DeliveryInput {
     readonly request: unknown;
 }
 export declare function parseDeliveryInput(value: unknown): DeliveryInput;
+export interface InboxScope {
+    readonly workspaceId: string | null;
+}
+export interface InboxEdit extends InboxScope {
+    readonly expectedRevision: number;
+    readonly enabled: boolean | null;
+}
+export interface InboxSettings extends InboxScope {
+    readonly revision: number;
+    readonly enabled: boolean | null;
+    readonly source: 'global' | 'workspace';
+    readonly configured: boolean;
+    readonly effective: boolean;
+    readonly reason: 'off' | 'workspace-disabled' | 'decision-only' | 'record-disabled' | 'unverified' | null;
+}
+export declare function parseInboxScope(value: unknown): InboxScope;
+export declare function parseInboxEdit(value: unknown): InboxEdit;
 export interface ControlsRemote {
+    readInboxSettings(input: InboxScope): Promise<InboxSettings>;
+    saveInboxSettings(input: InboxEdit): Promise<InboxSettings>;
     deliverySettings(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
     configureDelivery(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
     responsibility(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;

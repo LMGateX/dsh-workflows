@@ -1,3 +1,4 @@
+import type { InboxResponsibility } from './delivery-responsibility.js';
 /** Host snapshots authority and an exclusive log bound before entering this module. */
 export interface InboxSource {
     identity: string;
@@ -5,13 +6,26 @@ export interface InboxSource {
     end: number;
     inheritedEventCount: number;
     startSeq: number;
+    closed?: boolean;
     members: ReadonlySet<string>;
     memberCreations?: ReadonlyMap<string, number>;
     memberModes?: ReadonlyMap<string, 'continuable' | 'external'>;
+    memberNames?: ReadonlyMap<string, string>;
+    replyAgents?: ReadonlyMap<string, string>;
+    /** Present only on a separately facts-authorized read. Never retained in Index. */
+    responsibility?: InboxResponsibility;
     readEvents(from: number, end: number): readonly unknown[] | Promise<readonly unknown[]>;
     intervals?: readonly {
         from: number;
         end: number;
+    }[];
+    takeover?: readonly {
+        from: number;
+        end: number | null;
+    }[];
+    legacy?: readonly {
+        from: number;
+        end: number | null;
     }[];
     carryRefs?: readonly string[];
     cache?: InboxCache;
@@ -22,9 +36,21 @@ export interface Original {
     itemId: string;
     version: string;
     sender: string;
+    senderSessionId: string;
+    senderCreatedAt?: number;
+    agentName?: string;
+    continuable?: boolean;
+    replyTo?: {
+        agent: string;
+    };
+    form: 'relay' | 'notice';
+    stopReason?: string;
+    summary?: string;
     seq: number;
     kind: 'agent-message' | 'subagent-settled';
     messageId: string;
+    delivery?: 'notice' | 'uncertain';
+    enqueuedAt?: number;
     receivedAt?: number;
     unavailable?: string;
 }
@@ -43,6 +69,11 @@ export interface InboxPhases {
 export declare class InboxCache {
 }
 export declare function scope(source: InboxSource): string;
+/** A claim is a candidate for substitution, never proof that a notice was committed. */
+export declare function handoffCandidates(source: InboxSource, messages: readonly unknown[]): Promise<{
+    candidates: Map<string, Original>;
+    uncertain: Original[];
+}>;
 export declare function project(source: InboxSource, end?: number): Promise<{
     rows: Original[];
     phases: {

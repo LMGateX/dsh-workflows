@@ -1,5 +1,7 @@
 # DSH Workflows 下一版｜交付架构与接口
 
+> **后续收件箱设计**见[第 7 节](#inbox-takeover)。第 1–6 节为 0.17.0 的原始设计，按会话开通及 I2 暂缓不沿用为新目标。 [实施顺序与技术停点](inbox-takeover-plan.md#start)。
+
 [规格](delivery-spec.md) · [实施计划](delivery-plan.md) · [验证设计](delivery-verification.md)
 
 **待复核设计，不是实现、测试结果、发版决定或执行许可。** 从 [Workflows 0.16.0](../package.json) 规划下一版（暂称 0.17.0），面向原版 Web DSH `0.3.0-rc.4` 普通模式，分别核标准与 PTC。目标组合是新版插件就绪后再切工作流 `v0.11.0`；不为旧插件做双轨工具、回写或运行承诺。只向前接续有效资料。Team、原生工具和宿主剪枝不改。
@@ -94,3 +96,41 @@
 `D/agent-loop:599–623,804–812,967–984` 与 `D/agent` 的 `lib/types/runtime-types.d.ts:407–427`：`agent/turn-stopping` 只给 agent、turn、signal，不给完整停因；随后重读 next-step，`inject` 也可延轮，`steer` 在取消竞争可转下一轮。未证实可原子判正常拟停、让位新输入、只投本轮且取消绝不遗留，**保持 L2 关闭**。不以结束后唤醒、发信、改票、派工或放位替代。
 
 **可复核性。** 仅在变化、首次缺供或故障记脱敏阶段、原因、覆盖、延迟、计量模式、路由修订、`M/R/A/Q/W/O/B/E/T/L`、首变位置和实际在场数；区分候选、原生追加、请求尝试与用户可见结果。统计漏接/误挂/未知、到件至有证首动、额外工具与请求、恢复率、未缓存输入和缓存读写，缺 usage 记未知；不以内部命中推算节省。禁录原文、路径、会话标识与私有输出。具体对照和否决条件见[验证设计](delivery-verification.md)。
+
+<a id="inbox-takeover"></a>
+## 7. 收件箱接管｜0.18.0 的交接与恢复
+
+以[维护者确认的结果](delivery-spec.md#inbox-takeover)为准。本版使用原版 DSH Web `0.3.0-rc.4` 的公开入口，不替换 AgentLoop 或预设。原生中断的[实测边界](release-validation.md#inbox-rc4)按维护者选择 A 处理。
+
+### 7.1 开关像 Skill 加载器，生效范围按工作区
+
+现有 [Skill 加载器](skill-loading-spec.md)有两层：[启动装配](../src/bridge.ts#L22-L50)按 Web 配置档在预设副本中替换 `tool-skill`，持久化权限另按[全局默认与工作区覆盖](../src/controls/policy.ts#L251-L280)解析。原生收件箱不是另一个 `tool-skill`：[AgentLoop 初始化](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/core/agent-loop/src/index.ts#L213-L220)时注册 `inbox` 投影和 Agent 工厂。不能从“入口相似”推出“换同一类预设行即可”。
+
+**设置交互（已确认）：**「收件箱」直接显示工作区选择和「由 Workflows 接管收件箱」；全局默认关，工作区可继承、开、关。始终区分配置值、当前实际实现和未生效原因。若必须在启动时安装接管能力，才另列配置档本次／下次启动与待重启；加载能力不等于全局接管，也不联动 Skill 加载器。不可用时说明如何恢复，不像[旧入口](../src/client.ts#L2878-L2887)那样在读策略失败或接口缺失时消失。
+
+**权限与切换时点（已确认）：** 按[工作区授权与接续规则](delivery-spec.md#inbox-takeover)，开启时明确展示 lead 对本会话直属回件的默认读取和处置权限。既有明确拒绝或撤权优先，操作员看原文、代办处置和责任写入仍须分别核权。新主会话继承工作区设置；已有主会话只在安全边界切换新件，不改道在途消息。升级或旧会话曾获授权不自动开启工作区接管。接管前须证实接收者能取回正文，不能让无工具的模型只拿到一个打不开的指针。
+
+### 7.2 只替换正文供给，不建第二条通信链
+
+1. **原生仍负责投递。** 原生[先领取输入](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/core/agent-loop/src/agent.ts#L286-L311)，[空输入可能退出](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/core/agent-loop/src/agent.ts#L340-L348)；[开始步骤即结清申领](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/core/agent-loop/src/inbox.ts#L101-L117)，随后才[追加实际消息](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/core/agent-loop/src/agent.ts#L439-L461)。只从 `pre-step` 删正文、事后再依赖原生 `user/message` 找回它不可行。入队记录、申领、真实提交和模型实际在场是四个不同事实。
+2. **同一原件只选一条首次路径。** 优先验证能否保留原生完整来源及提交顺序，仅改变入模表示。已确认原件可持久回读、权限和通知能同时成立，才以短通知代替全文；否则未接管件走原生。交接中断须从可核事实恢复，不用第二次唤醒补救。退回原生后也要能找回已接管未结件，不重播成新消息。若插件接口不足，列明所缺的宿主能力另议，不自行替换整个 AgentLoop。
+3. **只改首次投递仍会重复。** 旧版[列表](../src/controls/delivery-inbox.ts#L115-L168)和[处置后刷新](../src/controls/delivery-inbox.ts#L227-L235)每次可返回全文；[在场检查](../src/controls/delivery-surface.ts#L118-L178)只防多补一份，不能消掉已有两次查询的工具结果。建议让列表、刷新、当前项恢复共用同一份可核原件：全量视图仍覆盖所有 `current + pending`，按接收者、原生消息 ID 与确版逐件核对，只补确实缺失的原件。只有摘要、节选或未拼齐的分片不算在场。`done` 停止再供，不改原生日志。
+4. **模型视图。** [供文计划](../src/controls/delivery-surface-results.ts)按同会话工具事件及完整 JSON 行指纹，核对消息、版本、块或有序分片。PTC 内层成功不等于展示；外层完整复显也可能来自之前的成功调用。对已完整在场的同件，仅将重复的模型视图正文换为 `bodyRef: "same-message"`，不改原始投递、内层值、操作回执、诊断或节选。用 Session 的 `replace` 和来源序号在入步时一起发布，按需计量被覆盖节点。仅本次查询缺件可再核读；只保证选中的未结确版持续恢复。任意手工改排、摘录或转述不是可证明的同一输出。
+
+### 7.3 模型回件要能直接回信，也能核对责任
+
+| 信息 | 当前证据及表示 |
+|---|---|
+| 原件 | 保留 `itemId/version/stateRevision`、处置状态、有序 `blocks`、接收 `seq`、`messageId`。现有 [`sender`](../src/controls/delivery-inbox-source.ts#L46-L61) 就是 `senderSessionId`。保留原生 `kind/form`，结算另给可证的 `stopReason/summary`。[原生来源](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/subagent/src/continuation-messages.ts#L13-L39)不等于[模型收到的正文](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/llm/llm-deepseek/src/serialize.ts#L118-L129)，所需身份要在模型视图显式给出。 |
+| 回信 | 用可信目录给出 `agentName`、`continuable` 与可核的 `replyTo.agent`。原生 [send_message](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/tool-subagent-control/src/index.ts#L45-L83) 接收 `agent` 和 `message`，[按名称或会话 ID 解析](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/subagent/src/index.ts#L332-L359)后另核通信权。不能拿 `memberRef` 或正文自称当地址；不可续聊、地址不明不提供假目标。 |
+| 责任 | 用接收实例、子会话创建身份及[可信目录映射](../src/controls/delivery-runtime.ts#L69-L105)关联 `memberRef`，按可证的事发时版本列 `workflowId/localTicketId`、票位代次、角色与委派版本。只向有事实权者提供；多项不强选，不能拿查询时的新负责人倒填迟件。 |
+| 前信与结算 | [结算正文](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/subagent/src/continuation-messages.ts#L141-L175)可省略末文、另带末文、结果或诊断。其来源没有前信 ID 或 `runId`；[运行号](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/subagent/src/types.ts#L99-L125)配对的是激活开始和结束。区分“同一发送者的前后件”“已核同一次运行”“有证据指向具体前信”。按 `seq` 还原接收顺序，不以 `current` 排在列表前面、时间接近或英文提示推断配对。每件独立处置。 |
+
+
+### 7.4 授权与交接记录
+
+用户专属 `readInboxSettings/saveInboxSettings` 用独立的全局修订及配置身份，不接受模型策略写入。每个接收会话按创建身份保存半开区间；首次入队决定接管，旧会话手动授权按其原有提交区间和确版选回规则读取。关闭接管不撤掉旧件；显式拒绝优先。策略、Team 和实际工具声明仍逐步核验，不把协作总开关当作收件数据的删除或会话授权撤销。
+
+[收件索引](../src/controls/delivery-inbox-source.ts)从本接收者非继承日志回放队列位置、原生 ID、编辑和申领。入队本身不是交付。最终获准批次中的同一对象经目录核验、按坐标回读及持久性检查，才由[交接计划](../src/controls/delivery-handoff.ts)原位替换为新 ID 的 `workflows-inbox` 短通知。模型正文不来自通知；从原生入队事件按原 ID 和确版解析。工作区配置不包含原件，索引可冷建。
+
+已持久化的取消不恢复；未持久化的清队可能与保队一样被宿主退回。已开始但交接不明、异常中断的原件单列 `delivery: "uncertain"`，下次正常请求提示核对。提示只带数量和入口，提交后不会重复提醒；查阅、提示和核销相互独立。没有额外唤醒，不根据结束通知造信。

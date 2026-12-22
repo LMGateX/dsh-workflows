@@ -1,6 +1,6 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.17.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.17.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.17.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.18.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.18.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.18.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。模型可见主工作流和附加包的有效成员归属，不注入流程指令，也不自动加载入口。任务、待你裁决、Team、子代理和 Worktree 管理不要求使用某套工作方法。
 
@@ -8,11 +8,18 @@
 
 在 Web 插件设置的 **Skill 加载器** 中可选择下次启动改用 Workflows。默认原生；安装、升级和保存都不会自动切换。**协作与提醒 → 允许持久化加载** 独立控制全局与工作区（缺省允许），不是接管开关。见[实际使用与尾查](docs/workflow-guide.md#temporary-uses)。
 
-## 交付跟踪与收件（0.17.0）
+## 工作区收件箱（0.18.0）
 
-在已开启完整协作的普通主会话，打开插件设置的「交付跟踪与收件」，确认实际受托的协调者，分别勾选协调者、本人和受派成员的权限并保存。默认不启用。右栏「在办与例外」看责任和运行依据，「未结回件」按原文版本批量处置。**关联不派工，已办不签收。**
+在 Web 插件设置的「Skill 加载器」旁找到**收件箱 → 由 Workflows 接管收件箱**。无需先选会话或切换加载器。全局默认初始为「关」。选工作区，选「继承全局」「开」或「关」，点「保存工作区设置」。继承会移除本区覆盖。核对来源和投递说明；保存未确认先重读，已保存不等于已接管。
 
-按名称限制工具时请覆盖 `workflows_responsibility` 和 `workflows_inbox`。保留原生投递和唤醒；L0 只观察，L1 仅在合格的已有请求中附简讯。持续方法按窗口净余量供给，不再把宿主触压线当作第二个上限。见[操作说明](CONTROLS.md#session-delivery)及[升级注意事项](MIGRATION.md)。
+- **关时走原生投递。** 开启后，合格的直属消息和宿主结算首次进入模型时以短通知代替全文。回执、唤醒和取消仍归 DSH。普通主会话须启用完整协作、允许完整记录且本步收件工具实际可用。Team、仅待你裁决、无法核实的情形仍走原生。新会话沿用；已有会话从下一安全边界起切换新件，在途不改道。
+- **每位协调者默认只能读取、处置自己主会话的直属回件。** 已有会话授权、拒绝和撤权优先。从 0.17.0 升级不自动接管。在「会话授权、责任与提醒」中另设本人（操作员）与成员权限、L0/L1 提醒。右栏「在办与例外」记录已有责任，关联不派工。L0 不关闭短通知。按名称限制工具时请覆盖 `workflows_inbox`、`workflows_responsibility`。
+- **先看原件再处置。** `workflows_inbox` 的 `list` 一次查当前和待选原文；同一请求内重复查阅复用相同版本，压缩后只自动补回仍有权且缺失的 `current`。本人获权后在右栏「未结回件」按发送者或接收序号核对原文、停止原因，有事实权可查入队时责任。只有核实 `replyTo.agent` 才按该地址用原生 `send_message` 回信。办完某版不连带办结另一份结算，也不等于签收。
+- **异常中断后**，已持久化的取消有效；未落盘的取消可能按原 ID 退回。已入步却交接不明的件保留原件引用，在下一次合格原生工作请求提示待核（`delivery=uncertain`）。请人工核对原生记录，不自动重发、不另唤醒。要退回原生投递，请在工作区保存「关」，不直接降级。原权限下仍可找回未结件。
+
+**待你裁决**：展开事项就能先读完整问题和全文背景，再看选项、推荐及影响，无需另开背景或翻找聊天。输入区点选只插入草稿，须亲自发送，也可在右栏登记答复。
+
+持续方法按窗口净余量供给，不再把宿主触压线当作第二个上限。见[操作说明](CONTROLS.md#session-delivery)及[升级注意事项](MIGRATION.md)。
 
 ## 安装
 
@@ -20,15 +27,17 @@
 
 要让模型调用 Skill 或协作工具，请新建**标准模式**会话。内置**聊天模式**只向模型提供可用的网页工具；出现斜杠菜单候选不代表聊天模式能加载 Skill。
 
+以下为 **0.18.0 示例**，请在对应发行附件和校验清单可用后执行：
+
 ```sh
-gh release download v0.17.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.17.0.tgz' -p 'SHA256SUMS'
+gh release download v0.18.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.18.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.17.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.18.0.tgz"
 ```
 
 按插件管理器提示完成安装，刷新 Web 后确认加载的是对应版本。保留在用的 DSH 和资料；不要为接管编辑预设。目录位于 **DSH Host 所在机器**，仅选择模型获准读取的可信内容。
 
-如需接管，勾选「由 Workflows 接管 Skill 加载器（重启生效）」并单独保存，获准重启同一 Web 配置档后，逐项核对 Standard、PTC、Creator 的 **当前加载器** 和会话工具。仅支持出厂声明，不抢占自定义，不给 Chat、Minimal 补工具。实际有 `mode` 时可直接持续选用，`[mode=persistent]` 前缀要求显式 `persistent`。下一步见完整正文才能复用；`check` 的 `complete` 不是业务通过。
+如需接管 Skill 加载器，勾选「由 Workflows 接管 Skill 加载器（重启生效）」并单独保存，获准重启同一 Web 配置档后，逐项核对 Standard、PTC、Creator 的 **当前加载器** 和会话工具。仅支持出厂声明，不抢占自定义，不给 Chat、Minimal 补工具。实际有 `mode` 时可直接持续选用，`[mode=persistent]` 前缀要求显式 `persistent`。下一步见完整正文才能复用；`check` 的 `complete` 不是业务通过。
 
 退回时取消勾选、核对活动用途与未知范围、确认影响并保存，重启后核实原生。退回不结束用途；关闭持久化则使范围内用途失效。**降级不要直接换包**，见[迁移与回退](MIGRATION.md)。
 
@@ -86,6 +95,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.17.0.tgz"
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.17.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.17.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.17.0/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.18.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.18.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.18.0/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

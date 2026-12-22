@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { InboxAuthority } from './inbox-settings.js'
 import { DELIVERY_RIGHTS as rights } from './remote-contract.js'
 import { isDeepStrictEqual } from 'node:util'
 import { canonicalJson, MODEL_RECEIPT_LIMIT } from './model-output.js'
@@ -91,7 +92,15 @@ interface Domains {
   readonly inbox: InboxState
   readonly reminders: ReminderState
 }
+export type TakeoverRange = { readonly from: number; readonly end: number | null }
+interface ReceiverRoute {
+  readonly epoch: string
+  readonly revision: number
+  readonly ranges: readonly TakeoverRange[]
+  readonly proof: string
+}
 export interface DeliveryDocument extends Domains {
+  readonly route?: ReceiverRoute
   readonly schemaVersion: 1
   readonly identity: DeliveryIdentity
   readonly revision: number
@@ -134,6 +143,24 @@ function parseIntervals(value: unknown, enabled: boolean): DeliveryInterval[] {
   })
   if ((intervals.at(-1)?.endSeq === null) !== enabled) invalid('delivery cut does not match grant')
   return intervals
+}
+
+function routeFor(identity: DeliveryIdentity, epoch: string, version: number, ranges: readonly TakeoverRange[]): ReceiverRoute {
+  return { epoch, revision: version, ranges, proof: digest([identity, epoch, version, ranges]) }
+}
+function parseRoute(value: unknown, identity: DeliveryIdentity) {
+  const r = record(value, 'receiver route', ['epoch', 'revision', 'ranges', 'proof'])
+  let bound: number | null = 0
+  const ranges = array(r.ranges, 'receiver ranges').map(value => {
+    const range = record(value, 'receiver range', ['from', 'end'])
+    const from = revision(range.from, 'from'), end = range.end === null ? null : revision(range.end, 'end')
+    if (bound === null || from < bound || end !== null && end < from) invalid('invalid takeover cut')
+    bound = end
+    return { from, end }
+  })
+  const route = routeFor(identity, id(r.epoch, 'epoch'), revision(r.revision, 'revision'), ranges)
+  if (!route.revision || !ranges.length || route.proof !== r.proof) invalid('invalid receiver route')
+  return route
 }
 
 function hash(value: unknown) {
@@ -180,8 +207,9 @@ function parseOperations(value: unknown, doc: Omit<DeliveryDocument, keyof Domai
     applied = next
     const configHash = r.configHash === null ? null : hash(r.configHash)
     if (configHash !== null) { config = configHash; grantRevision++ }
-    if (!grantRevision || r.grantRevision !== grantRevision || (configHash !== null && r.receipt !== null)) invalid('inconsistent delivery operation')
+    if ((!grantRevision && !doc.route) || r.grantRevision !== grantRevision || (configHash !== null && r.receipt !== null)) invalid('inconsistent delivery operation')
     const receipt = configHash === null ? parseReceipt(r.receipt, operationId) : null
+    if (!grantRevision && (!receipt || !('results' in receipt))) invalid('invalid workspace inbox operation')
     if (receipt && 'results' in receipt) {
       for (const item of receipt.results) {
         if (item.status !== 'applied') continue
@@ -194,8 +222,11 @@ function parseOperations(value: unknown, doc: Omit<DeliveryDocument, keyof Domai
   })
   if (dispositions.size !== inbox.entries.length
     || inbox.entries.some(item => dispositions.get(item.itemId + '.' + item.version) !== item.stateRevision)) invalid('missing disposition')
-  if (operations[0]?.appliedRevision !== 1 || operations.length + doc.observationRevision !== doc.revision
-    || grantRevision !== doc.grant.grantRevision || config !== digest([doc.identity, doc.grant, doc.intervals])) {
+  const original = !grantRevision && doc.route && !doc.grant.enabled && doc.grant.level === 'L0' && !doc.intervals.length
+    && Object.values(doc.grant.grants).every(rights => !rights.length)
+  if ((!doc.route || !doc.observationRevision) && operations[0]?.appliedRevision !== 1
+    || operations.length + doc.observationRevision !== doc.revision || grantRevision !== doc.grant.grantRevision
+    || (!original && config !== digest([doc.identity, doc.grant, doc.intervals]))) {
     invalid('delivery revision or grant mismatch')
   }
   return operations
@@ -205,13 +236,14 @@ function parseOperations(value: unknown, doc: Omit<DeliveryDocument, keyof Domai
 export const parseDeliveryDocument = immutableDocumentParser((value: unknown): DeliveryDocument => {
   try {
     const r = record(value, 'delivery', ['schemaVersion', 'identity', 'revision', 'observationRevision', 'grant', 'intervals', 'operations',
-      'responsibility', 'inbox', 'reminders'])
+      'responsibility', 'inbox', 'reminders', 'route'])
     const identity = parseIdentity(r.identity)
     const g = record(r.grant, 'grant', [...settingKeys, 'grantRevision'])
     const grant = { ...settings(g), grantRevision: revision(g.grantRevision, 'grantRevision') }
     if (r.schemaVersion !== 1 || identity.leadRef !== grant.leadRef || !validateResponsibilities(r.responsibility)
       || !validateInbox(r.inbox) || !validateReminders(r.reminders)) invalid('invalid delivery document')
     const doc = { schemaVersion: 1 as const, identity, revision: revision(r.revision, 'revision'), grant,
+      ...(r.route === undefined ? {} : { route: parseRoute(r.route, identity) }),
       observationRevision: revision(r.observationRevision, 'observationRevision'), intervals: parseIntervals(r.intervals, grant.enabled) }
     return freeze({ ...doc, operations: parseOperations(r.operations, doc, r.inbox), responsibility: structuredClone(r.responsibility),
       inbox: structuredClone(r.inbox), reminders: structuredClone(r.reminders) })
@@ -226,14 +258,20 @@ function matches(actual: DeliveryIdentity, owner: DeliveryOwner | DeliveryIdenti
     && actual.instrumentInstanceId === owner.instrumentInstanceId && actual.leadRef === owner.leadRef
 }
 
+/** A recreated, rolled-back or lost settings row cannot revive a receiver. */
+export function verifyReceiver(doc: DeliveryDocument, workspace?: InboxAuthority) {
+  if (doc.route && (doc.route.epoch !== workspace?.epoch || doc.route.revision > workspace.revision)) denied()
+}
+
 /** Synchronous declaration hint only. Pending or uncertain storage is never a grant. */
-export function readDeliveryGrant(table: VersionedTable<DeliveryDocument>, owner: DeliveryOwner | DeliveryIdentity): DeliveryGrant | undefined {
+export function readDeliveryGrant(table: VersionedTable<DeliveryDocument>, owner: DeliveryOwner | DeliveryIdentity, workspace?: InboxAuthority): DeliveryGrant | undefined {
   try {
     const key = deliveryKey(owner)
     registerVersionedTable(table)
     if (!versionedTableProof(table, key)) return
     const doc = parseDeliveryDocument(table.get(key))
-    if (matches(doc.identity, owner)) return doc.grant
+    verifyReceiver(doc, workspace)
+    if (matches(doc.identity, owner)) return effectiveGrant(doc)
   } catch { /* Fail closed. The authorized read reports the fault. */ }
 }
 
@@ -248,13 +286,25 @@ export async function readDelivery(storage: Storage, owner: DeliveryIdentity): P
   return doc
 }
 
+/** A verified receiver cut, never a read or a missing/invalid row, activates the
+ * default lead rights. Explicit user grants (including refusals) always win. */
+export function effectiveGrant(doc: DeliveryDocument): DeliveryGrant {
+  if (doc.grant.grantRevision || !doc.route) return doc.grant
+  return { ...doc.grant, enabled: true, grants: { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] } }
+}
+export function permitsTakeover(grant: DeliveryGrant) {
+  return !grant.grantRevision || grant.enabled && grant.grants.lead.includes('inboxBody') && grant.grants.lead.includes('inboxUpdate')
+}
+
 function denied(): never { throw new ControlsError('access-denied', 'Delivery grant unavailable.') }
 function conflict(): never { throw new ControlsError('revision-conflict', 'Delivery changed. Read the current revision.') }
 
 async function commit(storage: Storage, current: DeliveryDocument, candidate: DeliveryDocument, guard?: Guard) {
   const next = parseDeliveryDocument(candidate)
   // Keep revocation possible even when the single-row budget is exhausted.
-  if (!(current.grant.enabled && !next.grant.enabled) && Buffer.byteLength(JSON.stringify(next)) > 16 * 1024 * 1024) {
+  const closing = current.route?.ranges.at(-1)?.end === null && next.route?.ranges.at(-1)?.end !== null
+  const revoking = effectiveGrant(current).enabled && !effectiveGrant(next).enabled
+  if (!closing && !revoking && Buffer.byteLength(JSON.stringify(next)) > 16 * 1024 * 1024) {
     invalid('delivery row capacity exceeded')
   }
   guard?.()
@@ -264,6 +314,26 @@ async function commit(storage: Storage, current: DeliveryDocument, candidate: De
   return undefined
 }
 
+function nextRoute(doc: DeliveryDocument, grant: DeliveryGrant, workspace: InboxAuthority, seq: number) {
+  verifyReceiver(doc, workspace)
+  const { configured, revision: version, epoch } = workspace
+  const ranges = [...doc.route?.ranges ?? []], last = ranges.at(-1)
+  const active = configured && permitsTakeover(grant)
+  if (active === (last?.end === null)) return
+  if (seq < (last?.end ?? last?.from ?? 0)) conflict()
+  if (active) ranges.push({ from: seq, end: null })
+  else if (last) ranges[ranges.length - 1] = { ...last, end: seq }
+  return routeFor(doc.identity, epoch, version, ranges)
+}
+
+/** Persist only the receiver's half-open sequence intervals. Switching to native
+ * closes acquisition, not the right to recover already admitted work. */
+export async function switchReceiver(storage: Storage, doc: DeliveryDocument, workspace: InboxAuthority, seq: number, guard: Guard) {
+  const route = nextRoute(doc, doc.grant, workspace, seq)
+  if (!route) return
+  await commit(storage, doc, { ...doc, revision: increment(doc.revision), observationRevision: increment(doc.observationRevision), route }, guard) ?? conflict()
+}
+
 interface Intent { actor: string; operationId: string; command: unknown; grantRevision?: number }
 interface Update extends Partial<Domains> { receipt?: unknown }
 type Change = (doc: DeliveryDocument) => Update | Promise<Update>
@@ -271,7 +341,7 @@ type Change = (doc: DeliveryDocument) => Update | Promise<Update>
 /** The runtime authorizes the actor, operation and target before *every* call,
  * including replay. Hash original input, never a refreshed source cut or a body. */
 async function apply(storage: Storage, identity: DeliveryIdentity, intent: Intent,
-  change: (doc: DeliveryDocument) => Promise<Update & Partial<Pick<DeliveryDocument, 'grant' | 'intervals'>>>, guard?: Guard): Promise<Result> {
+  change: (doc: DeliveryDocument) => Promise<Update & Partial<Pick<DeliveryDocument, 'grant' | 'intervals' | 'route'>>>, guard?: Guard): Promise<Result> {
   const actorHash = digest(id(intent.actor, 'actor'))
   const operationId = id(intent.operationId, 'operationId')
   const expected = intent.grantRevision
@@ -279,7 +349,7 @@ async function apply(storage: Storage, identity: DeliveryIdentity, intent: Inten
   const current = await readDelivery(storage, identity)
   function replay(doc: DeliveryDocument): Result | undefined {
     guard?.()
-    if (expected !== undefined && (!doc.grant.enabled || expected !== doc.grant.grantRevision)) denied()
+    if (expected !== undefined && (!effectiveGrant(doc).enabled || expected !== doc.grant.grantRevision)) denied()
     const prior = doc.operations.find(op => op.operationId === operationId)
     if (!prior) return
     if (prior.actorHash !== actorHash || prior.commandHash !== commandHash || (expected !== undefined && prior.grantRevision !== expected)) {
@@ -296,6 +366,7 @@ async function apply(storage: Storage, identity: DeliveryIdentity, intent: Inten
   const operation = { operationId, actorHash, commandHash, appliedRevision, grantRevision: grant.grantRevision,
     configHash: result.grant ? digest([current.identity, grant, intervals]) : null, receipt: result.receipt ?? null }
   const next = await commit(storage, current, { ...current, grant, intervals, revision: appliedRevision,
+    ...(result.route && { route: result.route }),
     responsibility: result.responsibility ?? current.responsibility, inbox: result.inbox ?? current.inbox,
     reminders: result.reminders ?? current.reminders,
     operations: [...current.operations, operation] }, guard)
@@ -305,7 +376,7 @@ async function apply(storage: Storage, identity: DeliveryIdentity, intent: Inten
 
 /** Operator-only; cut carries resolved item/version pairs from the authorized source. */
 export async function configureDelivery(storage: Storage, identity: DeliveryIdentity, actor: string, request: unknown,
-  cut: { seq: number; carryRefs?: readonly string[] }, guard?: Guard): Promise<Result> {
+  cut: { seq: number; carryRefs?: readonly string[]; workspace?: InboxAuthority }, guard?: Guard): Promise<Result> {
   const command = parseDeliveryConfiguration(request)
   const seq = revision(cut.seq, 'delivery cut')
   const carryRefs = parseRefs(cut.carryRefs ?? [])
@@ -321,7 +392,8 @@ export async function configureDelivery(storage: Storage, identity: DeliveryIden
       intervals[intervals.length - 1] = { ...last, endSeq: grant.enabled ? null : seq,
         carryRefs: [...new Set([...last.carryRefs, ...carryRefs])].sort() }
     } else if (grant.enabled) intervals.push({ startSeq: seq, endSeq: null, carryRefs })
-    return { grant, intervals }
+    const route = cut.workspace && nextRoute(doc, grant, cut.workspace, seq)
+    return { grant, intervals, ...(route && { route }) }
   }, guard)
 }
 

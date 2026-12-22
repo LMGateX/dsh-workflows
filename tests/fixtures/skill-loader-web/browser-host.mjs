@@ -41,7 +41,7 @@ async function remount(ctx) {
   await ctx.loader.resolve('include:preset-standard').fiber.restart()
 }
 
-export async function exercise(ctx, { install, retain, removed }, load) {
+export async function exercise(ctx, { install, retain, removed, inbox }, load) {
   const origin = ctx.webServer.getOrigin()
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
   const run = await driver(ctx, load)
@@ -62,7 +62,16 @@ export async function exercise(ctx, { install, retain, removed }, load) {
     await configure(ctx, rpc)
     const path = join(process.cwd(), 'Project B')
     await mkdir(path)
-    await ctx.workspaceRegistry.create(path, 'Project B')
+    const second = await ctx.workspaceRegistry.create(path, 'Project B')
+    if (inbox) {
+      // Native Web opens a session in the most recently added workspace on first visit.
+      // Keep both workspaces under test empty, and check this again on every read.
+      const landing = join(process.cwd(), 'Landing')
+      await mkdir(landing)
+      await ctx.workspaceRegistry.create(landing, 'Landing')
+      await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: true,
+        defaults: { workspace: { enabled: true } }, workspaceOverrides: { [second.id]: { workspace: { enabled: false } } } } })
+    }
   }
   if (retain) await run('standard', undefined, async (turn, agent) => {
     const selection = await calls(turn, agent)(persist('review'))
@@ -84,6 +93,16 @@ export async function exercise(ctx, { install, retain, removed }, load) {
       assert.equal(result.packageResult?.exitCode, 0)
       assert(!(await ctx.pluginManager.listBundles()).some(row => row.name === bundle))
       process.send({ application: result.application, reason: result.restartReason })
+      continue
+    } else if (inbox && command === 'routes') {
+      const routes = {}
+      for (const name of ['project', 'Project B']) {
+        const workspace = await ctx.workspaceRegistry.resolveByPath(join(process.cwd(), name))
+        assert.equal(workspace.sessionIds.length, 0, name + ' should have no sessions')
+        routes[name] = await rpc('readInboxSettings', { input: { workspaceId: workspace.id } })
+      }
+      routes.global = await rpc('readInboxSettings', { input: { workspaceId: null } })
+      process.send(routes)
       continue
     } else if (command === 'policy') {
       process.send(await rpc('readPolicy', {}))

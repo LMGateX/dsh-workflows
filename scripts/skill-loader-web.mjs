@@ -35,6 +35,17 @@ export async function isolatedWeb(t) {
     await run(process.execPath, [fileURLToPath(import.meta.url), worker.href, JSON.stringify(input), output],
       { cwd: home, env, timeout: 90000 })
     return JSON.parse(await readFile(output, 'utf8'))
+  }, async interrupt(worker, input) {
+    const receipt = join(home, `breakpoint-${++sequence}.json`)
+    const args = [fileURLToPath(import.meta.url), worker.href, JSON.stringify({ ...input, receipt }), receipt]
+    await assert.rejects(run(process.execPath, args, { cwd: home, env, timeout: 90000 }), error => {
+      if (error.code !== 86 || error.killed || error.signal) throw error
+      return true
+    })
+    const hit = JSON.parse(await readFile(receipt, 'utf8'))
+    assert.equal(hit.stage, input.stage)
+    assert.equal(hit.preset, input.preset)
+    return hit
   }, async http(worker, input, visit) {
     const child = fork(fileURLToPath(import.meta.url), [worker.href, JSON.stringify(input)], {
       cwd: home, env, timeout: 90000, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],

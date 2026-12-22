@@ -1,0 +1,56 @@
+import type { UserMessage } from '@deepseek-ai/dsh-session'
+import type { InboxState } from './delivery-inbox.js'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { handoffCandidates, type InboxSource, type Original } from './delivery-inbox-source.js'
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'workflows-inbox': { kind: 'workflows-inbox'; formatVersion: 1 } & (
+      | { form: 'notice'; messageId: string; seq: number; senderSessionId: string }
+      | { form: 'review'; through: number }
+    )
+  }
+}
+
+function unique(messages: readonly UserMessage[]) {
+  const ids = new Map<string, UserMessage | null>()
+  for (const message of messages) ids.set(message.id, ids.has(message.id) ? null : message)
+  return ids
+}
+
+function notice(row: Original) {
+  const { messageId, seq, sender, kind } = row
+  const label = kind === 'agent-message' ? 'Message' : `Host settlement (${row.stopReason ?? 'unknown'})`
+  const name = row.agentName ? JSON.stringify(row.agentName) + ' / ' : ''
+  const reply = row.replyTo ? ` Reply via send_message agent=${JSON.stringify(row.replyTo.agent)}.` : ''
+  return createUserMessage({ source: { kind: 'workflows-inbox', form: 'notice', formatVersion: 1,
+    messageId, seq, senderSessionId: sender }, content: [{ type: 'text',
+    text: `Inbox #${seq}: ${label} ${JSON.stringify(messageId)} from ${name}session ${JSON.stringify(sender)}.${reply} Use workflows_inbox list for originals.` }] })
+}
+
+export interface HandoffPlan {
+  apply(messages: UserMessage[]): UserMessage[]
+}
+
+export async function planHandoff(source: InboxSource, entries: InboxState['entries'], claimed: readonly UserMessage[],
+  flush: () => Promise<boolean>): Promise<HandoffPlan> {
+  const { candidates, uncertain } = await handoffCandidates(source, claimed)
+  const unresolved = uncertain.filter(row => !entries.some(entry => entry.itemId === row.itemId && entry.version === row.version && entry.state === 'done'))
+  if (!(candidates.size || unresolved.length) || !await flush()) return { apply: messages => messages }
+  const review = unresolved.length ? createUserMessage({ source: { kind: 'workflows-inbox', form: 'review',
+    formatVersion: 1, through: source.end - 1 }, content: [{ type: 'text',
+    text: `Inbox: ${unresolved.length} interrupted handoff(s) need manual review. Use workflows_inbox list to check delivery=uncertain. Do not resend automatically.` }] }) : undefined
+  const replacements = new Map<UserMessage, UserMessage>()
+  for (const message of unique(claimed).values()) {
+    if (!message) continue
+    const row = candidates.get(message.id)
+    if (row) replacements.set(message, notice(row))
+  }
+  return { apply(messages) {
+    // Recheck identity, not just ID: another middleware can edit or reject a claim.
+    const admitted = unique(messages)
+    const result = messages.map(m => admitted.get(m.id) === m ? replacements.get(m) ?? m : m)
+    if (review && result.length) result.push(review)
+    return result
+  } }
+}

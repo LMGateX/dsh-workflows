@@ -1,5 +1,7 @@
 # DSH Workflows 下一版｜实施与交接计划
 
+> **范围说明：** 本计划的 P4 和“首批只交 I1”仅适用于 0.17.0。后续按[收件箱接管修订](delivery-spec.md#inbox-takeover)判断完成；保原生是安全退路，不是接管已交付。 **[实施本次收件箱接管请从这里开始](inbox-takeover-plan.md#start)**。
+
 2026-12-22 · **仅方案，未开工。** 从 [F1–F6 规格](delivery-spec.md) 到 [模块与接口](delivery-architecture.md)、[验收设计](delivery-verification.md)。这是后续另获授权时的工作顺序，不是派单、安装或发版许可。本文取代不了正在生效的规则。
 
 ## 接手先做的三件事

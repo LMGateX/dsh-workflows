@@ -28,6 +28,7 @@ test('admitted put-decision explains how to mark one real option without grantin
   const { tools } = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
   const schema = tools.find(tool => tool.name === 'workflows_record')
   assert.ok(schema, 'the real model request advertises the tool')
+  assert.match(schema.description, /stand alone.*question.*context.*options.*cost.*risk/u)
   const apply = schema.parameters.properties.request.oneOf.find(branch => branch.properties.action.const === 'apply')
   const put = apply.properties.command.oneOf.find(branch => branch.properties.action.const === 'put-decision')
   const fields = put.properties.value

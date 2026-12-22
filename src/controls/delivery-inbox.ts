@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { mailResponsibilities, type MailLink } from './delivery-responsibility.js'
 import { createModelOutput, jsonBytes, MODEL_READ_LIMIT, MODEL_RECEIPT_LIMIT } from './model-output.js'
 import { digest, natural, project, record, resolve, scope, type Original, type InboxSource, type InboxPhases } from './delivery-inbox-source.js'
 export { InboxCache, type InboxSource, carryInbox } from './delivery-inbox-source.js'
@@ -10,6 +11,8 @@ interface Entry extends Key, Basis { stateRevision: number; state: State }
 interface Change extends Key, Basis { expectedStateRevision: number; to: State }
 export interface InboxState { entries: Entry[] }
 export interface InboxItem extends Original, Entry {
+  responsibilities?: MailLink[]
+  previousBySender?: { basis: 'same-sender'; seq: number; messageId: string }
   blocks?: unknown[]
   retry?: { action: 'list'; versions: Key[] }
   chunk?: { text: string; offset: number; totalBytes: number; digest: string; complete: boolean }
@@ -68,11 +71,23 @@ function validKeys(value: unknown, changing: boolean): value is Key[] {
 async function view(state: InboxState, source: InboxSource, end = source.end) {
   const { rows, gap, newer, phases } = await project(source, end)
   const saved = new Map(state.entries.map(e => [exactKey(e), e]))
-  const items = rows.map((row): InboxItem => {
+  const links = source.responsibility && mailResponsibilities(source.responsibility)
+  // Derive the predecessor before current-first pagination. Neither native source
+  // carries an activation id or a causal reference to a particular earlier message.
+  const previous = new Map<string, Original>()
+  const items = rows.sort((a, b) => a.seq - b.seq).map((row): InboxItem => {
     const key = exactKey(row)
     const entry = saved.get(key)
     saved.delete(key)
-    return entry ? { ...row, ...entry } : { ...row, state: 'pending', stateRevision: 0 }
+    const responsibilities = links?.(row)
+    const item: InboxItem = { ...row, ...(entry ?? { state: 'pending', stateRevision: 0 }), ...(responsibilities && { responsibilities }) }
+    if (row.senderCreatedAt !== undefined && !row.unavailable) {
+      const prior = previous.get(row.sender)
+      if (prior?.senderCreatedAt === row.senderCreatedAt)
+        item.previousBySender = { basis: 'same-sender', seq: prior.seq, messageId: prior.messageId }
+      previous.set(row.sender, row)
+    }
+    return item
   })
   return { items, newer, phases, gap: !!source.gap || gap || saved.size > 0, missingCurrent: [...saved.values()].some(e => e.state === 'current') }
 }

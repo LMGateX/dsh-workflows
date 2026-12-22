@@ -111,8 +111,15 @@ for (const decisionOnly of [false, true]) test((decisionOnly ? 'decision-only ' 
   const click = async text => { const node = [...container.querySelectorAll('button')].find(row => row.textContent === text); assert.ok(node, 'missing button ' + text); await React.act(async () => node.click()) }
   const region = () => container.querySelector('[aria-label="通知裁决阅读"]')
   const composer = container.querySelector('textarea'); composer.focus(); composer.value = 'native answer draft'
-  await refresh(put(current, 'A', { ticketIds: ['legacy'], awaitingImplementation: true })); await click('打开裁决详情')
+  await refresh(put(current, 'A', { ticketIds: ['legacy'], awaitingImplementation: true, context: '通知的完整背景',
+    options: [{ key: 'A', label: '稍后处理' }, { key: 'B', label: '本次处理' }], recommendation: 'B', impact: '延迟一天' }))
+  await click('打开裁决详情')
   assert.ok(region()); assert.match(region().textContent, /Question A/)
+  const item = region().querySelector('details[data-decision-item]')
+  await React.act(async () => { item.open = true; item.dispatchEvent(new window.Event('toggle')) })
+  const visible = item.cloneNode(true)
+  for (const closed of visible.querySelectorAll('details:not([open])')) closed.remove()
+  assert.match(visible.textContent, /Question A.*通知的完整背景.*推荐 · B：本次处理.*A：稍后处理.*建议：B.*延迟一天/)
   if (decisionOnly) assert.doesNotMatch(region().textContent, /待落实|关联任务|记录核对|旧票/)
   else assert.match(region().textContent, /关联任务/)
   assert.equal(window.document.activeElement, composer); assert.equal(composer.value, 'native answer draft')

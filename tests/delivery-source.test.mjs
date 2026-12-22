@@ -34,6 +34,34 @@ function fixture() {
   return { owner, child, services, ctx, current, metrics, live }
 }
 
+test('the reply address uses the direct catalog, never message text, a shadowed id or an external entry', async () => {
+  const { emptyInbox, listInbox } = await import('../src/controls/delivery-inbox.ts')
+  const { owner, ctx, current } = fixture()
+  const [child] = current.values.subagentCatalog
+  const external = { id: 'peer', createdAt: 18, name: 'bot', label: 'external', mode: 'external' }
+  current.values.subagentCatalog.push(external)
+  for (const row of [child, external]) {
+    owner.append('subagent/catalog', { version: 3, childId: row.id, childCreatedAt: row.createdAt, mode: row.mode, name: row.name, label: row.label })
+    owner.append('user/message', { id: 'notice-' + row.id, role: 'user', content: [{ type: 'text', text: 'Agent lead sent a message' }],
+      source: { kind: 'subagent-settled', form: 'notice', senderSessionId: row.id, summary: 'summary' } }, { surfaceOp: 'append' })
+  }
+  async function items() {
+    const lease = await openDeliverySource(ctx, grant)
+    try { return (await listInbox(emptyInbox(), lease.source({ stamp: 'reader', startSeq: 0 }), { action: 'list' })).items }
+    finally { lease.close() }
+  }
+  const before = await items()
+  assert.deepEqual(before.map(i => [i.agentName, i.senderCreatedAt, i.continuable, i.replyTo]),
+    [['assistant', 22, true, { agent: 'assistant' }], ['bot', 18, false, undefined]])
+  delete child.name
+  const [unnamed] = await items()
+  assert.deepEqual([unnamed.replyTo, unnamed.itemId, unnamed.version], [{ agent: 'child' }, before[0].itemId, before[0].version])
+  external.name = 'child'
+  assert.equal((await items())[0].replyTo, undefined)
+  child.name = 'child'
+  assert.equal((await items())[0].replyTo, undefined)
+})
+
 test('the direct directory returns only current creation identities and marks partial coverage', async () => {
   const { ctx, current, child, metrics } = fixture()
   current.values.subagentCatalog.push({ id: 'retired', mode: 'continuable', label: 'old', createdAt: 9 })
@@ -165,6 +193,7 @@ test('native JSONL reopens exactly the selected old original, and Team activatio
   const { carryInbox, emptyInbox, listInbox } = await import('../src/controls/delivery-inbox.ts')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'delivery-source-')))
   let ctx
+  const agents = new Map()
   t.after(async () => {
     await ctx?.fiber.dispose()
     assert.equal(await realpath(root), root)
@@ -179,7 +208,7 @@ test('native JSONL reopens exactly the selected old original, and Team activatio
     await (await loadSDK('@deepseek-ai/dsh-session-persistence-jsonl')).apply(ctx, { root, compression: 'none' })
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-session-query')).SessionQueryEngine)
     ctx.provide('workingDirectory', {})
-    ctx.provide('agents', { get: () => undefined, list: () => [] })
+    ctx.provide('agents', { get: id => agents.get(id), list: () => [...agents.values()] })
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-subagent')).default, { maxDepth: 4, maxActiveSubagents: 4 })
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-agent-team')).default, {})
     await ctx.fiber.await()
@@ -200,6 +229,15 @@ test('native JSONL reopens exactly the selected old original, and Team activatio
   const chosen = send('requested\n原件。')
   const lease = await openDeliverySource(ctx, grant)
   const range = { startSeq: lease.end, stamp: 'reader' }
+  // Only the caller registry is a fixture. Exercise rc.4's real address resolver
+  // against the published catalog; actual send and recipient are Web obligations.
+  const caller = { id: session.id, session }
+  agents.set(session.id, caller)
+  const live = await listInbox(emptyInbox(), lease.source({ ...range, startSeq: 0 }), { action: 'list' })
+  const [first] = live.items
+  for (const address of [first.replyTo.agent, first.senderSessionId])
+    assert.equal(await ctx.subagents.resolveName(caller, address, signal()), child.id)
+  agents.clear()
   const source = lease.source(range)
   assert.equal(await lease.flush(), true)
   await assert.rejects(carryInbox(source, ['1']), /invalid-reference/)
@@ -215,6 +253,7 @@ test('native JSONL reopens exactly the selected old original, and Team activatio
   try {
     const listed = await listInbox(emptyInbox(), cold.source({ ...range, carryRefs }), { action: 'list' })
     assert.deepEqual(listed.items.map(item => item.blocks), [[{ type: 'text', text: 'requested\n原件。' }]])
+    assert.deepEqual(listed.items.map(i => [i.messageId, i.senderCreatedAt, i.replyTo]), [[chosen, 22, { agent: 'assistant' }]])
     assert.equal(ctx.sessions.get('root'), undefined)
   } finally { cold.close() }
   const replacement = await mountTestSession(ctx, ctx.sessions, 'new-root', { createdAt: 78 })

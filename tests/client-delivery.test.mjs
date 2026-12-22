@@ -59,6 +59,19 @@ async function mount(t, options = {}) {
   return { get, all, reads, writes, access, views, render, click, select, window, observe }
 }
 
+test('session grants distinguish inherited lead access from current takeover and explicit operator rights', async t => {
+  const f = await mount(t, { settings: true, lang: 'en', access: { grantRevision: 0, takeover: false,
+    grants: { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] } } })
+  await f.select('session', 'a')
+  assert.match(f.get('settings').textContent, /Workspace default.*Native delivery/)
+  assert.equal(f.get('lead-inboxBody').checked, true)
+  assert.equal(f.get('operator-inboxBody').checked, false)
+  f.access.takeover = true
+  await f.click('reload')
+  assert.match(f.get('settings').textContent, /Short notices/)
+  assert.deepEqual(f.writes, [])
+})
+
 test('delivery settings target only the selected main session and submit explicit grants at the saved revision', async t => {
   const f = await mount(t, { settings: true, lang: 'en', access: { enabled: false, grants: { lead: [], operator: [], member: [] } } })
   assert.ok(f.get('settings'), 'missing independent delivery settings')
@@ -109,13 +122,73 @@ test('authorized facts include the last exception beyond page one without readin
 })
 
 function original(itemId, version, stateRevision = 0) {
-  return { itemId, version, stateRevision, sender: 'agent-' + itemId, messageId: 'message-' + version, seq: 15, kind: 'agent-message',
+  return { itemId, version, stateRevision, sender: 'agent-' + itemId, senderSessionId: 'agent-' + itemId,
+    messageId: 'message-' + version, seq: 15, kind: 'agent-message', form: 'relay',
     state: 'pending', blocks: [{ type: 'text', text: '原件 ' + itemId + String.fromCharCode(10) + '末行' }, { type: 'text', text: '<b>not markup</b>' }] }
 }
 function page(items, extra = {}) {
   return { schemaVersion: 2, representationVersion: 2, kind: 'page', action: 'list', items, total: items.length, next: null, complete: true,
     coverage: { startSeq: 12, end: 19, gap: false, newer: false }, ...extra }
 }
+test('sender grouping preserves receive order and independent selection across interleaved settlements and reused names', async t => {
+  const mail = (seq, sender, created) => ({ ...original(String(seq), 'v'), seq, sender, senderSessionId: sender, senderCreatedAt: created, agentName: 'Reader' })
+  const settlement = { ...mail(103, 'A', 10), kind: 'subagent-settled', form: 'notice', state: 'current',
+    previousBySender: { basis: 'same-sender', seq: 101, messageId: 'msg-a' } }
+  const items = [settlement, mail(101, 'A', 10), mail(102, 'B', 20), mail(104, 'A', 40)]
+  const calls = []
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
+    remote: { inbox: async ({ request }) => { calls.push(request); return ok(page(items)) } } })
+  const order = () => f.all('item').map(el => el.dataset.itemId)
+  assert.deepEqual(order(), ['101', '103', '102', '104'])
+  assert.match(f.all('item')[1].textContent, /#103.*同一发送者.*#101.*msg-a.*不证明同次运行/)
+  assert.ok(f.all('select').every(el => !el.checked))
+  await f.click('select', 1)
+  await f.select('order', 'sequence')
+  assert.deepEqual(order(), ['101', '102', '103', '104'])
+  assert.deepEqual(f.all('select').map(el => el.checked), [false, false, true, false])
+  assert.deepEqual(calls, [{ action: 'list' }])
+})
+
+test('inbox identifies verified reply targets, distinguishes host settlements and warns of uncertain handoffs', async t => {
+  const a = { ...original('A', '2'), senderSessionId: 'agent-A', senderCreatedAt: 100, agentName: 'Scribe',
+    form: 'relay', delivery: 'notice', continuable: true, replyTo: { agent: 'Scribe' } }
+  const b = { ...original('B', '3'), senderSessionId: 'agent-B', senderCreatedAt: 200, agentName: 'Reader',
+    kind: 'subagent-settled', form: 'notice', seq: 16, continuable: false, stopReason: 'error', summary: 'Additional risk', delivery: 'uncertain' }
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } },
+    remote: { inbox: async () => ok(page([a, b, { ...original('C', '4'), seq: 17 }])) } })
+  const [message, settlement, native] = f.all('item')
+  assert.match(message.textContent, /Scribe.*agent-A.*短通知.*可续聊.*send_message.*Scribe/)
+  assert.match(settlement.querySelector('[role=alert]').textContent, /交接不明.*人工核对.*勿重发/)
+  assert.match(settlement.textContent, /宿主结算.*Reader.*不可续聊.*停止原因.*error.*Additional risk/)
+  assert.doesNotMatch(settlement.textContent, /send_message/)
+  assert.match(native.textContent, /原生投递.*续聊能力未核实/)
+  assert.equal(f.get('select'), undefined)
+})
+
+test('inbox shows all receipt-time links only with operator facts access', async t => {
+  const responsibilities = [
+    { workflowId: 'book', localTicketId: 'chapter', generation: 4, slot: 'owner', role: 'owner', delegationVersion: 'v3', revision: 2 },
+    { workflowId: 'book', localTicketId: 'proof', generation: null, lastGeneration: 7, slot: 'qa', role: 'reviewer', delegationVersion: 'v8', revision: 9 },
+  ]
+  const f = await mount(t, { lang: 'en', remote: { responsibility: async () => ok(facts('more')),
+    inbox: async () => ok(page([{ ...original('A', '2'), responsibilities }])) } })
+  await f.click('inbox')
+  assert.match(f.get('item').textContent, /At arrival.*book.*chapter.*T 4.*owner.*v3.*book.*proof.*No T.*7.*reviewer.*v8/)
+  f.access.grants.operator = ['inboxBody']
+  await f.render('b')
+  assert.ok(f.get('item'))
+  assert.doesNotMatch(f.get('item').textContent, /At arrival|chapter|book|proof|v8/)
+})
+
+test('an inconsistent sender receipt cannot expose an unverified reply address or actionable mail', async t => {
+  const item = { ...original('A', '1'), senderSessionId: 'someone-else', senderCreatedAt: 15, continuable: true, replyTo: { agent: 'wrong-target' } }
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
+    remote: { inbox: async () => ok(page([item])) } })
+  assert.doesNotMatch(f.get('panel').textContent, /wrong-target/)
+  assert.match(f.get('panel').textContent, /未取得完整原件/)
+  assert.equal(f.get('select'), undefined)
+})
+
 test('an explicit mixed disposition changes only the selected exact versions, names conflicts and preserves new arrivals', async t => {
   const writes = []
   const A = original('A', '2', 1), B = original('B', '1'), C = original('C', '4', 7)

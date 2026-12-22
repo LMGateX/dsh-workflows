@@ -20,7 +20,7 @@ import { array, boundedArray, boolean, freeze, id, invalid, record, revision } f
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export const REMOTE_NAMESPACE = 'workflowsControls' as const
 const deliveryMethods = ['deliverySettings', 'configureDelivery', 'responsibility', 'inbox'] as const
-export const REMOTE_METHODS = ['workflows', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession', ...deliveryMethods] as const
+export const REMOTE_METHODS = ['workflows', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', ...deliveryMethods] as const
 export type RemoteMethod = typeof REMOTE_METHODS[number]
 export type HostJson = null | boolean | number | string | HostJson[] | { [key: string]: HostJson }
 export interface HostCaller { readonly kind: 'user' | 'agent'; readonly principalId: string; readonly sessionId: string | null }
@@ -61,6 +61,8 @@ export function parseTeamReport(value: unknown): TeamReport {
 }
 const teamActivity = ['unknown', 'unlinked', 'ready', 'blocked', 'assigned-unconfirmed', 'owner-running', 'helper-running', 'no-visible-run', 'native-completed'] as const
 export type TeamActivity = (typeof teamActivity)[number]
+const nullableId = (v: unknown, name: string) => v === null ? null : id(v, name)
+
 export interface TeamDeliveryRow {
   readonly workflowId: string; readonly localTicketId: string; readonly generation: number
   readonly taskId: string | null; readonly ownerId: string | null; readonly activity: TeamActivity
@@ -79,7 +81,6 @@ function parseTeamDelivery(value: unknown, detail: boolean): TeamDelivery {
   if (!detail) invalid('unexpected Team delivery details')
   const rows = summaryArray(r.rows, 'Team delivery rows', TEAM_DELIVERY_ROW_LIMIT).map((value): TeamDeliveryRow => {
     const row = record(value, 'Team delivery row', ['workflowId', 'localTicketId', 'generation', 'taskId', 'ownerId', 'activity', 'report'])
-    const nullableId = (v: unknown, name: string) => v === null ? null : id(v, name)
     if (!teamActivity.some(activity => activity === row.activity)) invalid('invalid Team activity')
     const ownerId = nullableId(row.ownerId, 'Team delivery owner')
     const report = row.report === null ? null : record(row.report, 'Team delivery report', ['authorSessionId', 'value'])
@@ -401,7 +402,30 @@ export function parseDeliveryInput(value: unknown): DeliveryInput {
   return Object.freeze({ sessionId: id(input.sessionId, 'sessionId'), request: parseHostJson(input.request) })
 }
 
+export interface InboxScope { readonly workspaceId: string | null }
+export interface InboxEdit extends InboxScope { readonly expectedRevision: number; readonly enabled: boolean | null }
+export interface InboxSettings extends InboxScope {
+  readonly revision: number
+  readonly enabled: boolean | null
+  readonly source: 'global' | 'workspace'
+  readonly configured: boolean
+  readonly effective: boolean
+  readonly reason: 'off' | 'workspace-disabled' | 'decision-only' | 'record-disabled' | 'unverified' | null
+}
+export function parseInboxScope(value: unknown): InboxScope {
+  const input = record(value, 'inbox scope', ['workspaceId'])
+  return { workspaceId: nullableId(input.workspaceId, 'workspaceId') }
+}
+export function parseInboxEdit(value: unknown): InboxEdit {
+  const r = record(value, 'inbox setting', ['workspaceId', 'expectedRevision', 'enabled'])
+  const workspaceId = nullableId(r.workspaceId, 'workspaceId')
+  return { workspaceId, expectedRevision: revision(r.expectedRevision, 'expectedRevision'),
+    enabled: workspaceId !== null && r.enabled === null ? null : boolean(r.enabled, 'enabled') }
+}
+
 export interface ControlsRemote {
+  readInboxSettings(input: InboxScope): Promise<InboxSettings>
+  saveInboxSettings(input: InboxEdit): Promise<InboxSettings>
   deliverySettings(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
   configureDelivery(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
   responsibility(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
@@ -565,6 +589,8 @@ export const REMOTE_CONTRIBUTION: TypertRemoteContribution = Object.freeze({
   descriptors: Object.freeze([
     descriptor('workflows', [['request', strict('WorkflowRequest', parseWorkflowRequest)]], jsonCodec),
     ...deliveryMethods.map(method => descriptor(method, [['input', strict('DeliveryInput', parseDeliveryInput)]], jsonCodec)),
+    descriptor('readInboxSettings', [['input', strict('InboxScope', parseInboxScope)]], jsonCodec),
+    descriptor('saveInboxSettings', [['input', strict('InboxEdit', parseInboxEdit)]], jsonCodec),
     descriptor('readLoader', [], jsonCodec),
     descriptor('readLoaderImpact', [], jsonCodec),
     descriptor('saveLoader', [['next', strict('Boolean', value => boolean(value, 'next'))]], jsonCodec),
