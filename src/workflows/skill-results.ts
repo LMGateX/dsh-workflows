@@ -51,6 +51,13 @@ type Evidence = { seq: SessionSeq; spans: Span[]; data: SessionEvent<'tool/resul
 interface Index { evidence: WeakMap<Message, Evidence>; fresh?: WeakSet<Message>; mount: object }
 const indexes = new WeakMap<Session, Index>()
 
+// A line inside a displayed Skill example is not an independent Inbox
+// inspection, even if it is byte-identical to a dispatched page.
+export function overlapsSkillResult(session: Session, message: ToolMessage, block: number, start: number, end: number) {
+  return indexes.get(session)?.evidence.get(message)?.spans.some(span =>
+    span.block === block && span.start < end && start < span.end) ?? false
+}
+
 // Only the Inbox publisher may carry evidence across its own concurrent
 // projection. An arbitrary replacement with the same id proves nothing.
 export function rebaseSkillResult(session: Session, before: ToolMessage, after: SessionEvent<'tool/result'>,

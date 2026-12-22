@@ -4,7 +4,7 @@ import { SessionLogOffset, type Session, type SessionEvent, type SessionEventInp
 import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import type { InboxItem } from './delivery-inbox.js'
 import { displayCandidates, fieldDisplay } from './delivery-surface-inspect.js'
-import { rebaseSkillResult } from '../workflows/skill-results.js'
+import { overlapsSkillResult, rebaseSkillResult } from '../workflows/skill-results.js'
 
 // A ToolResultMessage carries only a call id. Bind it to the actual invocation
 // in the same Session. Do not retain tool text or trust a guessed tool name.
@@ -221,7 +221,8 @@ function visibleRows(session: Session, message: Message): Located[] {
   const visible: Located[] = []
   message.content.forEach((block, i) => {
     if (block.type !== 'text') return
-    for (const { text, start } of displayCandidates(block.text, true)) {
+    for (const { text, start, offset } of displayCandidates(block.text, true)) {
+      if (overlapsSkillResult(session, message, i, offset, offset + text.length)) continue
       const id = hash(text)
       for (const row of call.lines.get(id) ?? [])
         visible.push({ ...row, block: i, line: start, retained: call.retained.has(id) })

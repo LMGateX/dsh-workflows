@@ -14,7 +14,8 @@ const render = renderSkillContent(skill)
 function fixture({ definition = skill, release } = {}) {
   const hooks = {}, history = [], surface = new Map()
   const ctx = { on(name, fn) { hooks[name] = fn }, get() {} }
-  const session = { surface: { get nodes() { return [...surface.keys()] } },
+  const session = { inheritedEventCount: 0, get seq() { return history.length },
+    readEvents: async (start, end) => history.slice(start, end), surface: { get nodes() { return [...surface.keys()] } },
     deriveMessages: () => [...surface.values()],
     append(writes) {
       return writes.map(([type, data, options]) => {
@@ -30,16 +31,19 @@ function fixture({ definition = skill, release } = {}) {
     } }
   const agent = { session }
   const reconcile = mountSkillResults(ctx, [], () => true, () => release)
-  async function read({ logs, current = origin, error = false, dispatch = render, truncated = false } = {}) {
+  async function read({ logs, current = origin, error = false, dispatch = renderSkillContent(definition), truncated = false, inbox } = {}) {
     const callId = String(history.length), name = logs ? 'run_code' : 'skill'
     const exec = { name: 'skill', agent, callId: logs ? callId + ':ptc:1' : callId, rootCallId: callId,
       ...(logs && { parent: {} }), toolStep: { agent }, signal: new AbortController().signal, arguments: { name: skill.name } }
     session.append([['tool/call', { name, callId, turn: 1, step: 1 }]])
+    const render = renderSkillContent(definition)
     const inner = { content: [text(render)], value: definition, isError: false }
     assert.equal(await hooks['tools/execute'](exec, async () => { observeSkillRead(agent, definition, current); return inner }), inner)
     hooks['tools/result'](exec, inner)
     const content = logs ? [text(logs.join(''))] : inner.content
     if (logs) {
+      if (inbox) session.append([['tool/ptc-dispatch', { rootCallId: callId, parentCallId: callId, subCallId: callId + ':ptc:2',
+        name: 'workflows_inbox', isError: false, content: [text(inbox)] }]])
       session.append([['tool/ptc-dispatch', { rootCallId: callId, parentCallId: callId, subCallId: exec.callId,
         name: 'skill', isError: false, content: [text(dispatch)] }]])
       hooks['tools/result']({ agent, name, callId, rootCallId: callId }, { isError: error, value: { logs, outputTruncated: truncated }, content })
@@ -141,6 +145,20 @@ test('only an explicit non-overlapping Inbox edit preserves PTC evidence; idle s
     f.session.deriveMessages = assert.fail
     f.reconcile()
   }
+})
+
+test('an Inbox-shaped example inside a Skill cannot replace the actual PTC page or lose instruction bytes', async () => {
+  const { planDeliverySurface, applyDeliverySurface } = await import('../src/controls/delivery-surface.ts')
+  const inbox = JSON.stringify({ schemaVersion: 2, representationVersion: 2, action: 'list',
+    items: [{ itemId: 'a', version: '1', blocks: [text('quoted data')] }] })
+  const definition = { ...skill, content: `Example:\n${inbox}\nEnd.` }
+  const f = fixture({ definition })
+  const logs = [definition.content + '\n', 'other output\n', inbox + '\n']
+  const original = await f.read({ logs, inbox })
+  const plan = await planDeliverySurface(f.session, [], undefined, false, { turn: 1, step: 2 })
+  assert.ok(applyDeliverySurface(f.session, plan))
+  f.reconcile()
+  assert.equal(f.session.deriveMessages()[0], original)
 })
 
 test('one synchronous pin release is neutral; a nested registry change separates even byte-identical filesystem results', async () => {
