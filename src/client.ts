@@ -2837,10 +2837,11 @@ function RecommendationSettingsTarget(props: { readonly sessionId: string; reado
 }
 function DeliveryTarget(props: DeliveryConnection & { inboxTarget?: { workspaceId: string; blocked: string | null }; sessionId: string; observer: SessionObservation; remote: ControlsRemote; locale: WorkflowLocale | undefined }) {
   const { observer, key } = useStableObservation(props.observer)
-  const { value } = useObservation(observer)
+  const { value, error } = useObservation(observer)
   const identity = value && JSON.stringify([key, summaryReadingIdentity(value), value.policy.configurationRevision, value.policyGrants.revision])
   if (props.inboxTarget) {
     const t = (zh: string, en: string) => props.locale?.resolveText({ zh, en }) ?? zh
+    if (!value && error === null) return h('span', null, t('核实中…', 'Checking…'))
     if (!value || observer.sessionId !== props.sessionId || value.sessionId !== props.sessionId || !value.policy.workspaceVerified
       || value.instance.controlWorkspaceId !== props.inboxTarget.workspaceId || value.caller.kind !== 'user' || value.caller.sessionId !== null)
       return h('span', null, t('会话归属未核实，请检查工作区或重读。', 'Session ownership unverified. Check the workspace or reload.'))

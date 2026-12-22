@@ -97,6 +97,7 @@ function InboxScope(props: Scope): ReactElement {
     return () => scope.abort()
   }, [remote, workspaceId, props.revision, props.refresh, tick])
   const busy = status === 'loading' || status === 'saving'
+  const unverified = !saved || status === 'unknown' || saved.reason === 'unverified'
   const readOnly = typeof remote.saveInboxSettings !== 'function' || saved?.reason === 'unverified'
   const locked = busy || readOnly || status === 'unknown'
   async function save() {
@@ -125,7 +126,7 @@ function InboxScope(props: Scope): ReactElement {
       h('strong', null, t('当前收件箱', 'Current inbox')), t(' · 动态生效，无需重启', ' · Applies without a restart'),
       h('div', { role: 'status' }, h('bdi', null, props.workspace.label), ' · ',
         status === 'saving' || status === 'loading' ? t('核实中…', 'Checking…')
-          : !saved || status === 'unknown' || saved.reason === 'unverified' ? t('工作区接管未核实', 'Workspace takeover unverified')
+          : unverified ? t('工作区接管未核实', 'Workspace takeover unverified')
           : [status === 'saved' ? t('已保存。', 'Saved. ') : '', t('工作区接管：', 'Workspace takeover: '),
             saved.configured ? t('已开启', 'On') : t('已关闭', 'Off'),
             saved.source === 'global' ? t('（继承全局）', ' (inherited)') : t('（工作区独立设置）', ' (workspace override)'),
@@ -142,7 +143,7 @@ function InboxScope(props: Scope): ReactElement {
           }))),
       selected && h('div', { 'aria-live': 'polite' }, t('所选会话新件：', 'New arrivals: '),
         busy ? t('核实中…', 'Checking…')
-          : !saved || status === 'unknown' || saved.reason === 'unverified' ? t('接管状态未核实', 'Route unverified')
+          : unverified ? t('接管状态未核实', 'Route unverified')
           : props.renderSession(selected, { workspaceId: props.workspace.workspaceId, blocked: saved.reason && reasons[saved.reason] })),
       h('small', { style: props.hint }, t('目标工作区 ID：', 'Target workspace ID: '), h('bdi', null, workspaceId))),
     h('div', { style: line }, h('strong', null, label),

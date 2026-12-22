@@ -1294,7 +1294,7 @@ test('inbox settings verify only the selected main session and discard late or m
   let enabled = true
   const rights = ['inboxBody', 'inboxUpdate']
   const f = fixture({
-    listWorkspaces: async () => ok([{ id: 'west', title: 'West', status: 'ok', sessionIds: ['slow', 'main', 'revoked', 'other', 'team', 'cold'] },
+    listWorkspaces: async () => ok([{ id: 'west', title: 'West', status: 'ok', sessionIds: ['slow', 'main', 'revoked', 'other', 'team', 'cold', 'loading'] },
       { id: 'east', title: 'East', status: 'ok', sessionIds: [] }]),
     readInboxSettings: async ({ workspaceId }) => ok(inboxState(workspaceId, workspaceId && enabled ? { configured: true, effective: true, reason: null } : {})),
     deliverySettings: async ({ sessionId }) => {
@@ -1307,16 +1307,19 @@ test('inbox settings verify only the selected main session and discard late or m
   })
   const observe = sessionId => {
     f.calls.observe.push(sessionId)
-    const snapshot = { status: 'ready', value: { sessionId, caller: { kind: 'user', sessionId: null }, team: sessionId === 'team' ? { role: 'lead' } : null,
+    const snapshot = sessionId === 'loading' ? { status: 'unknown', value: null, error: null }
+      : { status: 'ready', value: { sessionId, caller: { kind: 'user', sessionId: null }, team: sessionId === 'team' ? { role: 'lead' } : null,
       instance: { ownerSessionId: sessionId, controlWorkspaceId: sessionId === 'other' ? 'east' : 'west' }, policyGrants: { revision: 0 },
       policy: { workspaceVerified: true, collaborationEnabled: true, tools: { record: true } } } }
     return { sessionId, retain: () => () => {}, subscribe: () => () => {}, getSnapshot: () => snapshot }
   }
-  const { container } = await mount(t, client.SettingsPage, { ...f.props, observe })
+  const { container, root } = await mount(t, client.SettingsPage, { ...f.props, observe })
   const panel = named(container, '当前收件箱')
   const picker = named(panel, '查看主会话')
   assert.deepEqual(f.calls.observe, [])
   assert.doesNotMatch(panel.textContent, /新件：/)
+  await select(picker, 'loading')
+  assert.match(panel.textContent, /新件：核实中/)
   await select(picker, 'main')
   assert.match(panel.textContent, /新件：Workflows 短通知.*投递时核权/)
   await select(picker, 'slow')
@@ -1331,6 +1334,14 @@ test('inbox settings verify only the selected main session and discard late or m
     assert.match(panel.textContent, /新件：.*未核实/)
     assert.doesNotMatch(panel.textContent, /Workflows 短通知/)
   }
+  const workflowLocale = { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: ({ en }) => en }
+  const render = locale => React.act(async () => root.render(React.createElement(client.SettingsPage, { ...f.props, observe, workflowLocale: locale })))
+  await render(workflowLocale)
+  await select(named(panel, 'Inspect main session'), 'main')
+  assert.match(named(container, 'Current inbox').textContent, /New arrivals: Workflows short notices/)
+  await select(picker, 'revoked')
+  assert.match(panel.textContent, /Native delivery.*Lead cannot update the inbox/)
+  await render(undefined)
   enabled = false
   await click(container.querySelector('[data-inbox-scope=workspace] [data-inbox-reload]'))
   await select(picker, 'other')
