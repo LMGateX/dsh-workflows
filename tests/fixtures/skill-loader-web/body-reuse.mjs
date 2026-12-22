@@ -63,8 +63,11 @@ async function skills(ctx, preset, session, enhanced) {
     assert.equal(copies(hidden, expected), 0)
   }
   const show = 'inspect((await tools.skill({name:"review"})).content); inspect("side-output")'
-  await read(skill(name), show)
-  await read(skill(name), `${show}; ${show}`, 2)
+  const ordinary = await read(skill(name), show)
+  const index = ordinary.messages.indexOf(last(ordinary))
+  const frozen = structuredClone(last(ordinary))
+  const duplicate = await read(skill(name), `${show}; ${show}`, 2)
+  assert.deepEqual(duplicate.messages[index], frozen)
   if (!enhanced) {
     counts.push(copies(await compact(ctx, session), expected))
     await read(skill(name), show)
@@ -73,7 +76,11 @@ async function skills(ctx, preset, session, enhanced) {
   const selected = await read(persist(name), 'inspect(await tools.skill({name:"review",mode:"persistent"}))')
   assert(section(selected).includes(expected))
   const again = await read(skill(name), show)
-  assert(section(again).includes(expected))
+  for (const request of [selected, again]) {
+    assert.deepEqual(request.messages[index], frozen)
+    assert.equal(section(request).split(expected).length - 1, 1)
+  }
+  assert.ok(!text(last(again)).includes(expected))
   counts.push(copies(await compact(ctx, session), expected))
   return counts
 }
@@ -139,6 +146,11 @@ async function inbox(ctx, peer, preset, session, incremental) {
   assert.deepEqual(repeat.page.items, full.page.items)
   const exact = await read({ action: 'list', versions: [key(full.page.items[0])] })
   assert.deepEqual(exact.page.items, [full.page.items[0]])
+  assert.ok(text(last(exact.response)).includes(first))
+  assert.match(text(last(repeat.response)), /bodyRef/)
+  const origin = full.response.messages.findIndex(m => m.role === 'tool' && text(m).includes(first))
+  assert.notEqual(origin, -1)
+  for (const step of [repeat, exact]) assert.deepEqual(step.response.messages[origin], full.response.messages[origin])
   counts.push(...[full, repeat, exact].map(({ response }) => copies(response, first)))
   if (ptc) {
     // Both projections touch one outer tool result. Neither may discard the
@@ -151,7 +163,10 @@ async function inbox(ctx, peer, preset, session, incremental) {
     const [, mixed] = await turn(program(`${mix}; ${mix}`))
     assert.equal(last(mixed).isError, false)
     assert.equal(text(last(mixed)).split('mixed-side-output').length - 1, 2)
+    const position = mixed.messages.indexOf(last(mixed))
+    const frozen = structuredClone(last(mixed))
     const [next] = await turn()
+    assert.deepEqual(next.messages[position], frozen)
     for (const response of [mixed, next]) counts.push([copies(response, first), copies(response, body('review'))])
   }
   return counts

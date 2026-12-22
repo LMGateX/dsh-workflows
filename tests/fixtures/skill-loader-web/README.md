@@ -44,7 +44,7 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 `skill-loader-check` 包含 `authoring`：直装归档后从安装目录中的指南生成双语示例，单独开启作者助手。两条 PTC 会话各保留本人组合。对同一分页任务分别读正常页 11–19 和 11–20，保留业务输出、另查当步正文，比较每次调用与允许复用。脚本模型不替使用者决定补正或送审。完整归档与回归命令见[实施计划](../../../docs/skill-loading-plan.md#tests)。
 
-`skill-loader-upgrade` 需 Git 标签 `v0.16.0` 指向 `e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f`、`v0.17.0` 指向 `40bd3a5841ab40ef62ea251e64922ddd0269b150`、`v0.18.0` 指向 `002f0abdef950be7af8badcc288ad7528ce3da31`、`v0.18.1` 指向 `43c6db7eb10d9662445249829e61cd40990f2d75`，按同版 pnpm 从该标签归档重包、核对旧版全部散列。独立 HTTP Web 先安装旧包，冷启动建立真实用途、委派、任务引用、裁决与第 2 代票位；不禁用或卸载，直接用管理器从另一文件路径安装新归档。核安装文件、实际 `application`、冷启后的原生加载器与同一会话原引用。只针对该路径，不承诺任意目录、注册表或重复相同路径能覆盖安装。
+`skill-loader-upgrade` 需 Git 标签 `v0.16.0` 指向 `e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f`、`v0.17.0` 指向 `40bd3a5841ab40ef62ea251e64922ddd0269b150`、`v0.18.0` 指向 `002f0abdef950be7af8badcc288ad7528ce3da31`、`v0.18.1` 指向 `43c6db7eb10d9662445249829e61cd40990f2d75`、`v0.19.0` 指向 `fd9a3ade1bd85d5d9db03a955e827dbf1e451c75`，按同版 pnpm 从该标签归档重包、核对旧版全部散列。独立 HTTP Web 先安装旧包，冷启动建立真实用途、委派、任务引用、裁决与第 2 代票位；不禁用或卸载，直接用管理器从另一文件路径安装新归档。核安装文件、实际 `application`、冷启后的原生加载器与同一会话原引用。只针对该路径，不承诺任意目录、注册表或重复相同路径能覆盖安装。
 
 `delivery-web` 在原版 Standard 与 PTC 上走真实直属发信、结算、回件选择、当前投递、压缩重开和撤权。`delivery-interleaved` 另查同人多轮、结算及忙闲实收；`delivery-switch` 查在途切换。`delivery-web` 的进程中断只接受阶段回执与退出码 86 同时匹配，再用同一私有 HOME 冷开。`delivery.spec.mjs` 通过同一个浏览器入口直连授权、在办全表与未结原件。开发时可在同一归档环境单独运行 `node --test tests/delivery-web.test.mjs`，不要以无归档的默认跳过代替。
 
@@ -54,8 +54,10 @@ and online model adapters. No real model, GUI or other running profile is used.
 export TMP="$TMPDIR" TEMP="$TMPDIR" DSH_SKILL_LOADER_REQUIRED=1
 # Independent input: absolute release directory containing SHA256SUMS, never an active profile.
 export DSH_WORKFLOWS_ENGINEERING_ROOT="${ENGINEERING_RELEASES:?}/v0.11.0"
-node --test --test-concurrency=2 tests/skill-loader-{upgrade,check,policy,consumption,switch}.test.mjs tests/delivery-{web,interleaved,switch}.test.mjs
+node --test --test-concurrency=2 tests/skill-loader-{upgrade,check,policy,consumption,switch,recovery}.test.mjs tests/delivery-{web,interleaved,switch}.test.mjs
 ```
+
+私有 `TMPDIR` 放在所有 Git 仓库和源码包之外，避免原生项目 Skill 向上找到外层 `.git`，或 Node 通过同名自引用解析到开发树。`skill-loader-recovery` 在同一归档输入下测试两档撤权、原生工具剪枝、摘要中断与成功替换、批量结束及未计价的模型。部分压缩在原生工作轮内调用宿主 `compactRegion`，检查摘要覆盖位置和保留尾段，不伪造摘要事件。仅未知窗口例通过 Standard 的 `compaction-basic.auto=false` 支持没有 `contextWindow` 的本地模型（否则宿主先拒绝调用）。这些测试不计量线上缓存命中或价格。
 
 <a id="inbox-perf"></a>
 ### 长会话与正文复用

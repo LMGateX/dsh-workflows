@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { body, calls, configure, driver, section, use } from './consumption-agent.mjs'
+import { body, calls, configure, driver, section, sources, use } from './consumption-agent.mjs'
 import { operatorGateway, ready, verifyInstalledArchive } from './switch.mjs'
 import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade-delivery.mjs'
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
-const version = '0.19.0'
+const version = '0.20.0'
 
 const workflowId = 'upgrade'
 const localTicketId = 'review-item'
@@ -92,7 +92,7 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  assert.ok(['0.16.0', '0.17.0', '0.18.0', '0.18.1'].includes(oldVersion))
+  assert.ok(['0.16.0', '0.17.0', '0.18.0', '0.18.1', '0.19.0'].includes(oldVersion))
   assert.match(ctx.webServer.getOrigin(), /^http:\/\/127\.0\.0\.1:\d+$/)
   const rpc = operatorGateway(ctx)
   let result
@@ -125,12 +125,12 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: true, defaults: {},
       workspaceOverrides: { [workspace]: { workspace: { enabled: true }, ticketProgress: { enabled: true },
         pendingDecisions: { enabled: true }, windows: { enabled: true, ticketWindowSize: 2, runningSubagentLimit: 2 } } } } })
-    if (oldVersion === '0.18.0' || oldVersion === '0.18.1') {
+    if (['0.18.0', '0.18.1', '0.19.0'].includes(oldVersion)) {
       await rpc('saveInboxSettings', { input: { workspaceId: workspace, enabled: false, expectedRevision: 0 } })
       await rpc('saveInboxSettings', { input: { workspaceId: null, enabled: true, expectedRevision: 1 } })
     }
     const run = await driver(ctx, load)
-    let selected, child, state, delivery
+    let selected, child, state, delivery, closed
     const revoked = oldVersion !== '0.16.0' ? await revokeDelivery(ctx, rpc, run) : undefined
     const session = await run('standard', undefined, async (turn, agent) => {
       const selection = await calls(turn, agent)(use({ action: 'select', skill: 'review', reason: 'Read back',
@@ -138,11 +138,20 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       assert.ok(section(selection.after).includes(body('review')))
       selected = JSON.parse(selection.output).use
       assert.equal(selected.skill, 'review')
+      if (oldVersion === '0.19.0') {
+        assert.ok(sources(selection.after, 'workflows-skill-use').some(m => m.source.formatVersion === 1))
+        const call = calls(turn, agent)
+        const extra = await call(use({ action: 'select', skill: 'editor', reason: 'Archive a completed use',
+          expectedRevision: 1, operationId: 'prior-editor' }))
+        await call(use({ action: 'end', useId: JSON.parse(extra.output).use.useId, expectedRevision: 2, operationId: 'prior-end' }))
+        closed = JSON.parse((await call(use({ action: 'list', state: 'closed' }))).output)
+        assert.deepEqual(closed.uses.map(row => row.skill), ['editor'])
+      }
       child = await seed(ctx, agent, calls(turn, agent))
       state = await observe(rpc, agent, child)
       if (oldVersion !== '0.16.0') delivery = await seedDelivery(ctx, rpc, agent, state, child)
     })
-    result = { ...await install(ctx, 'workflows.tgz', version), saved: { workspace, session, selected, child, state, delivery, revoked } }
+    result = { ...await install(ctx, 'workflows.tgz', version), saved: { workspace, session, selected, child, state, delivery, revoked, closed } }
     if (result.application === 'applied') {
       await verifyNative(ctx, rpc)
       // rc.4 can still report the previous package in this process after an applied receipt.
@@ -155,7 +164,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     for (const workspaceId of [null, saved.workspace]) {
       const settings = await rpc('readInboxSettings', { input: { workspaceId } })
       assert.equal(settings.workspaceId, workspaceId)
-      if (oldVersion === '0.18.0' || oldVersion === '0.18.1') {
+      if (['0.18.0', '0.18.1', '0.19.0'].includes(oldVersion)) {
         assert.equal(settings.revision, 2)
         assert.equal(settings.source, workspaceId === null ? 'global' : 'workspace')
         assert.equal(settings.enabled, workspaceId === null)
@@ -175,16 +184,24 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       const call = calls(turn, agent)
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
       assert.deepEqual(JSON.parse(prior.output).use, saved.selected)
-      assert.ok(section(prior.before).includes(body('review')))
+      assert.equal(section(prior.before).split(body('review')).length, 2)
+      if (oldVersion === '0.19.0') {
+        assert.ok(sources(prior.before, 'workflows-skill-use').every(m => m.source.formatVersion === 2))
+        assert.doesNotMatch(section(prior.before), /BEGIN-editor/)
+        assert.deepEqual(JSON.parse((await call(use({ action: 'list', state: 'closed' }))).output), saved.closed)
+        assert.deepEqual(JSON.parse((await call(use({ action: 'check', required: ['review'] }))).output), { status: 'complete' })
+      }
       if (phase === 'cold') {
         const stale = await call(windowAction('release', 'late', 1))
         assert.equal(JSON.parse(stale.output).ignored, true)
         assert.deepEqual(await observe(rpc, agent, saved.child), saved.state)
         return
       }
-      const ended = await call(use({ action: 'end', useId: saved.selected.useId, expectedRevision: 1, operationId: 'after' }))
+      const ended = await call(use({ action: 'end', useId: saved.selected.useId, expectedRevision: saved.closed?.revision ?? 1, operationId: 'after' }))
       assert.equal(JSON.parse(ended.output).status, 'ended')
-      assert.ok(!section(ended.after).includes(body('review')))
+      assert.ok(section(ended.after).includes(body('review')))
+      assert.match(section(ended.after), /review: last use ended/)
+      assert.deepEqual(JSON.parse((await call(use({ action: 'list' }))).output).uses, [])
     })
     result = { restored: true }
   }

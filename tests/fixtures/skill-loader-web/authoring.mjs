@@ -85,6 +85,10 @@ export async function authoring(ctx, rpc, run) {
     }
     const idle = await call(use({ action: 'list' }))
     assert.deepEqual(JSON.parse(idle.output).uses, [])
-    for (const name of pair) assert.ok(!section(idle.before).includes(bodies.get(name)))
+    supplied(idle.before)
+    for (const name of pair) assert.ok(section(idle.before).includes(`${name}: last use ended`))
+    const ended = JSON.parse((await call(check)).output)
+    assert.equal(ended.status, 'incomplete')
+    assert.deepEqual(ended.missing.map(m => m.skill).sort(), [...pair].sort())
   }, { cwd })
 }

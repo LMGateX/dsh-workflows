@@ -109,6 +109,54 @@ async function apply(page, revision) {
   await expect(save(page)).toBeDisabled()
 }
 
+test('recovery inherits per workspace, hides inactive preferences and rejects stale settings without enabling collaboration', async ({ boot }) => {
+  const mode = page => page.getByLabel('回收模式', { exact: true })
+  const preference = page => page.getByLabel('回收偏好', { exact: true })
+  const card = page => page.getByRole('region', { name: 'Skill 上下文回收' })
+  await boot({}, async ({ open, command }) => {
+    const page = await open(), stale = await open('dark')
+    await scope(page, '全局默认')
+    await expect(mode(page)).toHaveValue('inherit')
+    await expect(preference(page)).toHaveValue('inherit')
+    await expect(card(page)).toContainText('已保存：智能回收（安全初始值） · 均衡（安全初始值）')
+    await scope(stale, 'Project B')
+    await preference(stale).selectOption('space')
+    await mode(page).selectOption('smart')
+    await preference(page).selectOption('cache')
+    await scope(page, 'Consumption')
+    await mode(page).selectOption('compression')
+    await expect(preference(page)).toBeHidden()
+    await expect(card(page)).toContainText('保存后：仅随压缩回收（工作区覆盖）')
+    await apply(page, 1)
+    const snapshot = await command('policy')
+    expect(snapshot).toEqual({ revision: 1, extensionEnabled: false, defaults: { recovery: { mode: 'smart', preference: 'cache' } },
+      workspaceOverrides: { [await scopeId(page, 'Consumption')]: { recovery: { mode: 'compression' } } } })
+    await save(stale).click()
+    await expect(preview(stale)).toContainText('草稿已保留')
+    expect(await command('policy')).toEqual(snapshot)
+    await scope(page, 'Project B')
+    await expect(card(page)).toContainText('已保存：智能回收（全局默认） · 优先保缓存（全局默认）')
+    await scope(page, '全局默认')
+    await preference(page).selectOption('space')
+    await persistence(page).selectOption('off')
+    await apply(page, 2)
+    await scope(page, 'Consumption')
+    await expect(card(page)).toContainText('已保存：仅随压缩回收（工作区覆盖）')
+    await mode(page).selectOption('inherit')
+    await expect(preference(page)).toHaveValue('inherit')
+    await apply(page, 3)
+    expect((await command('policy')).workspaceOverrides).toEqual({})
+  })
+  await boot({}, async ({ open }) => {
+    const page = await open('dark')
+    for (const label of ['Consumption', 'Project B']) {
+      await saved(page, label, 'inherit', '关 · 全局默认 · 禁止持久化')
+      await expect(card(page)).toContainText('已保存：智能回收（全局默认） · 优先腾空间（全局默认）')
+    }
+    await checkLoader(page, false)
+  })
+})
+
 test('persistence follows scope with collaboration off; two stale editors cannot replace the saved policy or cleanup status', async ({ boot }) => {
   await boot({}, async ({ open, command }) => {
     const page = await open()

@@ -73,7 +73,9 @@ async function tail(turn, agent) {
   printed(step, 3, incomplete('local-note', 'not-provided'))
   assert.doesNotMatch(step.output, /BEGIN-|useId/)
   bodies(step.after, pair)
-  assert.doesNotMatch(section(step.after), warning)
+  const latest = request => text(sources(request, 'workflows-skill-use').findLast(m => m.source.form === 'uses'))
+  assert.doesNotMatch(latest(step.after), warning)
+  assert.match(latest(step.after), /local-note: previous dependency gap cleared/)
 
   const next = await sequence(turn, agent, [report(check(pair)), invoke(list)], ['workflows_skill_use', 'workflows_skill_use'])
   bodies(next.before, pair)
@@ -98,14 +100,16 @@ async function tail(turn, agent) {
     ['workflows_skill_use', 'workflows_skill_use'])
   bodies(partial.before, pair)
   printed(partial, 1, incomplete('local-note', 'not-selected'))
-  assert.match(section(partial.after), warning)
+  assert.match(latest(partial.after), warning)
   const release = await call(end(editor.use.useId, 5))
   assert.equal(JSON.parse(release.output).revision, 6)
-  assert.doesNotMatch(section(release.after), warning)
+  assert.doesNotMatch(latest(release.after), warning)
+  assert.match(latest(release.after), /editor: last use ended/)
   const idle = await call(list)
   assert.deepEqual(JSON.parse(idle.output).uses, [])
-  bodies(idle.before, [], pair)
-  assert.doesNotMatch(section(idle.before), warning)
+  bodies(idle.before, pair)
+  assert.deepEqual(sources(idle.before, 'workflows-skill-use'), sources(release.after, 'workflows-skill-use'))
+  assert.deepEqual(JSON.parse((await call(check(['editor']))).output), incomplete('editor', 'not-selected'))
 }
 
 function declaration(request, preset) {

@@ -13,7 +13,7 @@ test('installed Web loader delivers methods to actual Standard and PTC requests'
     assert.equal(await cold(worker, { phase, ids }), phase)
   })
   await verify('resumed stock history gets one updated catalog, mode enforcement and ordinary reads', 'adopt')
-  await verify('short receipts, required warnings and one body until the last exit', 'lifecycle')
+  await verify('short receipts, scoped warnings and one stable body across last exit and reselection', 'lifecycle')
   await verify('crossing the compression trigger admits a fitting body; a real excess cannot evict it', 'capacity')
   await verify('only user gestures inject permitted methods; late URL resources allow ordinary reads, not persistence', 'direct')
   await verify('guard and scoped SDK denials cannot borrow ordinary access or a parent use', 'permissions')

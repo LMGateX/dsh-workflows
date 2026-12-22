@@ -39,7 +39,10 @@ export async function offline(ctx, load) {
     async *stream(request) {
       const { script, requests, summaries } = peer(request.sessionId)
       const summary = request.purpose === 'compaction'
-      if (summary) summaries.push(request)
+      if (summary) {
+        summaries.push(request)
+        peer(request.sessionId).onSummary?.()
+      }
       else requests.push(request)
       const response = summary ? 'Earlier turns summarized.' : await script.shift()?.() ?? 'Finished.'
       if (response.retryableError) {

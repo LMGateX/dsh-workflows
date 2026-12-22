@@ -22,11 +22,12 @@ async function fixture(root, name, description, content = body(name), metadata =
   await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n${metadata}---\n${content}`)
 }
 
-export async function configure(ctx, rpc, { cwd = project, reminder = false } = {}) {
+export async function configure(ctx, rpc, { cwd = project, reminder = false, extraMethods = [] } = {}) {
   const path = join(cwd, 'methods')
   await fixture(path, 'editor', '[mode=persistent] Assigned editor only. ' + 'Check this. '.repeat(60))
   await fixture(path, 'review', 'Review the changes.', body('review'), reminder ? 'metadata:\n  dsh-workflows-role-context: REVIEW_REMINDER\n' : '')
   await fixture(path, 'example', 'An ordinary method.')
+  for (const name of extraMethods) await fixture(path, name, 'Another method.')
   await fixture(path, 'appendix', 'A large appendix.')
   await fixture(path, 'chapter', 'A large chapter.')
   await fixture(join(cwd, '.agents/skills'), 'local-note', 'Take notes.')
@@ -46,7 +47,7 @@ export async function driver(ctx, load) {
   const { LlmAdapter, createUserMessage } = await load('llm')
   let pending, requests
   ctx.llm.registerAdapter([provider], new class extends LlmAdapter {
-    async resolveModel(provider, id) { return { provider, id, name: id, toolUpdate: 'in-history', context: { contextWindow: windows[id] } } }
+    async resolveModel(provider, id) { return { provider, id, name: id, toolUpdate: 'in-history', context: id === 'unpriced' ? undefined : { contextWindow: windows[id] } } }
     async *stream(request) {
       if (request.purpose === 'compaction') {
         yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Summary of earlier turns.' } }
