@@ -73,6 +73,9 @@ test('delivery tool contracts use their own cursors and exact revisions, never o
   for (const key of ['generation', 'link', 'supersede', 'expectedDelegationVersion', 'expectedExceptionRevision', 'rechecked', 'versionRef', 'partialRow', 'partialLink', 'lastGeneration']) assert.ok(facts.includes(key), key)
   for (const key of ['versions', 'expectedStateRevision', 'current', 'pending', 'done', 'refreshFailed', 'UTF-8']) assert.ok(inbox.includes(key), key)
   assert.match(inbox, /"action":"list"/u)
+  assert.match(inbox, /excludeVersions[?]:[{]itemId:string,version:string[}]/u)
+  assert.match(inbox, /never both/u)
+  assert.match(inbox, /keep the same filter/u)
   for (const field of ['delivery=uncertain', 'replyTo.agent', 'bodyRef']) assert.ok(inbox.includes(field), field)
 })
 

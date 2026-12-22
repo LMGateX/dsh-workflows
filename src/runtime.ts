@@ -2684,7 +2684,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   // No registration, history capture or instrument projection on the grant lookup path.
   const withDeliveryContext = <T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean,
     effect: (cut: DeliveryRuntimeCut) => Promise<T>, activateWorkspace?: string): Promise<T> => {
+    const queuedAt = performance.now()
     const execute = async () => {
+      try { ports.reportDeliveryWait?.(performance.now() - queuedAt) }
+      catch { /* A diagnostic sink cannot alter the grant or block a receipt. */ }
       const conflict = (): never => { throw new ControlsError('revision-conflict', 'delivery view changed') }
       const readAuthority = async () => {
         const agent = ports.liveAgent(sessionId), session = agent?.session

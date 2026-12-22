@@ -8,7 +8,7 @@ import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
-const version = '0.18.1'
+const version = '0.19.0'
 
 const workflowId = 'upgrade'
 const localTicketId = 'review-item'
@@ -92,12 +92,32 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  assert.ok(['0.16.0', '0.17.0', '0.18.0'].includes(oldVersion))
+  assert.ok(['0.16.0', '0.17.0', '0.18.0', '0.18.1'].includes(oldVersion))
   assert.match(ctx.webServer.getOrigin(), /^http:\/\/127\.0\.0\.1:\d+$/)
   const rpc = operatorGateway(ctx)
   let result
   if (phase === 'install') {
     result = await install(ctx, `lmgatex-dsh-workflows-${oldVersion}.tgz`, oldVersion)
+  } else if (phase === 'disable') {
+    const stopped = await ctx.pluginManager.setBundleEnabled(bundle, false)
+    assert.equal(stopped.changed, true)
+    result = { application: stopped.application }
+  } else if (phase === 'install-disabled' || phase === 'verify-disabled') {
+    const entry = (await ctx.pluginManager.listBundles()).find(row => row.name === bundle)
+    assert.equal(entry?.enabled, false)
+    assert.equal(entry.installed, true)
+    if (phase === 'install-disabled') {
+      assert.equal(entry.version, oldVersion)
+      const installed = await ctx.pluginManager.installBundle(join(process.cwd(), 'workflows.tgz'), { enabled: false })
+      assert.equal(installed.packageResult.exitCode, 0)
+      assert.equal(installed.version, version)
+      result = { application: installed.application }
+    } else {
+      assert.equal(entry.version, version)
+      const installed = join(ctx.profileContext.dir, 'node_modules', bundle, 'lib/host.js')
+      assert.ok((await readFile(installed)).equals(await readFile('package/lib/host.js')))
+      result = { disabled: true }
+    }
   } else if (phase === 'upgrade') {
     await ready(ctx)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, oldVersion)
@@ -105,7 +125,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: true, defaults: {},
       workspaceOverrides: { [workspace]: { workspace: { enabled: true }, ticketProgress: { enabled: true },
         pendingDecisions: { enabled: true }, windows: { enabled: true, ticketWindowSize: 2, runningSubagentLimit: 2 } } } } })
-    if (oldVersion === '0.18.0') {
+    if (oldVersion === '0.18.0' || oldVersion === '0.18.1') {
       await rpc('saveInboxSettings', { input: { workspaceId: workspace, enabled: false, expectedRevision: 0 } })
       await rpc('saveInboxSettings', { input: { workspaceId: null, enabled: true, expectedRevision: 1 } })
     }
@@ -135,7 +155,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     for (const workspaceId of [null, saved.workspace]) {
       const settings = await rpc('readInboxSettings', { input: { workspaceId } })
       assert.equal(settings.workspaceId, workspaceId)
-      if (oldVersion === '0.18.0') {
+      if (oldVersion === '0.18.0' || oldVersion === '0.18.1') {
         assert.equal(settings.revision, 2)
         assert.equal(settings.source, workspaceId === null ? 'global' : 'workspace')
         assert.equal(settings.enabled, workspaceId === null)

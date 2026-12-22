@@ -44,7 +44,7 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 `skill-loader-check` 包含 `authoring`：直装归档后从安装目录中的指南生成双语示例，单独开启作者助手。两条 PTC 会话各保留本人组合。对同一分页任务分别读正常页 11–19 和 11–20，保留业务输出、另查当步正文，比较每次调用与允许复用。脚本模型不替使用者决定补正或送审。完整归档与回归命令见[实施计划](../../../docs/skill-loading-plan.md#tests)。
 
-`skill-loader-upgrade` 需 Git 标签 `v0.16.0` 指向 `e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f`、`v0.17.0` 指向 `40bd3a5841ab40ef62ea251e64922ddd0269b150`、`v0.18.0` 指向 `002f0abdef950be7af8badcc288ad7528ce3da31`，按同版 pnpm 从该标签归档重包、核对旧版全部散列。独立 HTTP Web 先安装旧包，冷启动建立真实用途、委派、任务引用、裁决与第 2 代票位；不禁用或卸载，直接用管理器从另一文件路径安装新归档。核安装文件、实际 `application`、冷启后的原生加载器与同一会话原引用。只针对该路径，不承诺任意目录、注册表或重复相同路径能覆盖安装。
+`skill-loader-upgrade` 需 Git 标签 `v0.16.0` 指向 `e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f`、`v0.17.0` 指向 `40bd3a5841ab40ef62ea251e64922ddd0269b150`、`v0.18.0` 指向 `002f0abdef950be7af8badcc288ad7528ce3da31`、`v0.18.1` 指向 `43c6db7eb10d9662445249829e61cd40990f2d75`，按同版 pnpm 从该标签归档重包、核对旧版全部散列。独立 HTTP Web 先安装旧包，冷启动建立真实用途、委派、任务引用、裁决与第 2 代票位；不禁用或卸载，直接用管理器从另一文件路径安装新归档。核安装文件、实际 `application`、冷启后的原生加载器与同一会话原引用。只针对该路径，不承诺任意目录、注册表或重复相同路径能覆盖安装。
 
 `delivery-web` 在原版 Standard 与 PTC 上走真实直属发信、结算、回件选择、当前投递、压缩重开和撤权。`delivery-interleaved` 另查同人多轮、结算及忙闲实收；`delivery-switch` 查在途切换。`delivery-web` 的进程中断只接受阶段回执与退出码 86 同时匹配，再用同一私有 HOME 冷开。`delivery.spec.mjs` 通过同一个浏览器入口直连授权、在办全表与未结原件。开发时可在同一归档环境单独运行 `node --test tests/delivery-web.test.mjs`，不要以无归档的默认跳过代替。
 

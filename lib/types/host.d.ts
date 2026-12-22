@@ -307,6 +307,8 @@ export interface NativeSubagentCountState {
     readonly foreignSessionIds?: ReadonlySet<string>;
 }
 export interface HostPorts {
+    /** Elapsed admission wait only, excluding authority checks and original reads. */
+    reportDeliveryWait?(milliseconds: number): void;
     deliveryDirectory?(owner: string, signal: AbortSignal): Promise<readonly {
         id: string;
         name: string;

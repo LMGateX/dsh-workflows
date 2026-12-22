@@ -1532,6 +1532,8 @@ export interface NativeSubagentCountState {
   readonly foreignSessionIds?: ReadonlySet<string>
 }
 export interface HostPorts {
+  /** Elapsed admission wait only, excluding authority checks and original reads. */
+  reportDeliveryWait?(milliseconds: number): void
   deliveryDirectory?(owner: string, signal: AbortSignal): Promise<readonly { id: string; name: string; createdAt: number }[] & { readonly known?: boolean }>
   deliveryOrdinary?(owner: string, signal: AbortSignal, createdAt: number): Promise<boolean>
   deliveryModeEpoch?(owner: string): number
@@ -2812,7 +2814,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     // plugin pre-step sample or gets confused with provider latency.
     const timingBucket = () => ({ samples: 0, totalMs: 0, maxMs: 0, over250Ms: 0, over1000Ms: 0 })
     const emptyStepTiming = () => ({ plugin: timingBucket(), nativeExcluded: timingBucket(), readAuthorization: timingBucket(),
-      runtime: timingBucket(), publication: timingBucket(), visibility: timingBucket(), handoff: timingBucket() })
+      runtime: timingBucket(), publication: timingBucket(), visibility: timingBucket(), handoff: timingBucket(),
+      deliveryQueue: timingBucket(), deliveryPrepare: timingBucket(), deliveryThreadBusy: timingBucket(),
+      deliveryRetry: timingBucket(), deliveryWitness: timingBucket() })
     let stepTiming = emptyStepTiming(), stepTimingDeadline: number | undefined
     const recordStepTiming = (kind: keyof typeof stepTiming, elapsedMs: number): void => {
       if (closing || !Number.isFinite(elapsedMs) || elapsedMs < 0) return
@@ -2862,6 +2866,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         get nativeInitialChildCwd(): HostCapabilities['nativeInitialChildCwd'] { return hasNativeInitialChildCwd(ctx) ? 'supported' : 'unsupported' },
         get allNativeWakeAdmission(): HostCapabilities['allNativeWakeAdmission'] { return nativeSubagentLister(ctx) === undefined ? 'unsupported' : 'supported' } }),
       makeSnapshotMessage, notificationObserverReady,
+      reportDeliveryWait: elapsed => recordStepTiming('deliveryQueue', elapsed),
       reportConsumptionActivity: recordConsumption,
       reportConsumptionTiming(sample) {
         if (closing) return
@@ -4113,11 +4118,28 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       }, optional, warn, options.eventReminders === true, sample => {
         ctx.logger('workflows-controls').info('delivery request change: %s', JSON.stringify(sample))
       }, message => ctx.get('tokenMeter')?.estimateMessage(message))
+      // The outer delivery middleware runs after the inner pre-step timer. Count even
+      // empty batches. Thread time includes concurrent activity during awaits; it is
+      // not an exclusive CPU attribution. No timer, session label or raw data retained.
+      const threadTime = () => {
+        try { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000 }
+        catch { return undefined }
+      }
+      const timedDelivery = async <T>(kind: 'deliveryPrepare' | 'deliveryRetry' | 'deliveryWitness', run: () => Promise<T>) => {
+        const start = performance.now()
+        const cpu = kind === 'deliveryPrepare' ? threadTime() : undefined
+        try { return await run() }
+        finally {
+          const end = cpu === undefined ? undefined : threadTime()
+          recordStepTiming(kind, performance.now() - start)
+          if (cpu !== undefined && end !== undefined) recordStepTiming('deliveryThreadBusy', end - cpu)
+        }
+      }
       disposers.push(ctx.on('llm/stream', async function* (request, next) {
         if (!closing && request.sessionId && request.signal && isAgentLoopRequest(request)) {
           const agent = liveScope(ctx.agents.get(SessionId(request.sessionId)))
           if (agent) {
-            try { await track(() => steps.witness(agent, request.signal!, request.messages)) }
+            try { await timedDelivery('deliveryWitness', () => track(() => steps.witness(agent, request.signal!, request.messages))) }
             catch { request.signal.throwIfAborted(); warn() }
           }
         }
@@ -4126,7 +4148,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       disposers.push(ctx.on('agent/request-error', async (position, next) => {
         const result = await next()
         if (result?.kind === 'retry' && !closing && !position.signal.aborted && liveScope(position.agent) === position.agent) {
-          try { await track(() => steps.retry(position)) }
+          try { await timedDelivery('deliveryRetry', () => track(() => steps.retry(position))) }
           catch { position.signal.throwIfAborted(); warn() }
         }
         return result
@@ -4134,7 +4156,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       type RoleStep = { agent: Agent; signal: AbortSignal; turn: number; step: number }
       const finish = async ({ agent, signal, turn, step }: RoleStep, messages: UserMessage[], claimed: UserMessage[]) => {
         const session = agent.session
-        const plan = await steps.prepare({ agent, signal, turn, step }, messages, claimed)
+        const plan = await timedDelivery('deliveryPrepare', () => steps.prepare({ agent, signal, turn, step }, messages, claimed))
         if (session instanceof NativeSession && session === agent.session) {
           const collaboration = pendingReplay.get(session)
           pendingReplay.set(session, { turn, step, run() {

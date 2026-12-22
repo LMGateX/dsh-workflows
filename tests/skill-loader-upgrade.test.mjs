@@ -17,18 +17,25 @@ const releases = [
     sha256: 'c127f5775d53013db8c3ec9550805ed4090b35b4ffb7aca0e2f40d56c39de4a4' },
   { version: '0.18.0', commit: '002f0abdef950be7af8badcc288ad7528ce3da31',
     sha256: '68daac32a722ce01c992309ecf1e85e2f03395d1b65b04428c0471d272fef482' },
+  { version: '0.18.1', commit: '43c6db7eb10d9662445249829e61cd40990f2d75',
+    sha256: '9e0ac677c9dab46638d810270a40cf77197da302b72a70ecace4b12cfc1d5e30' },
 ]
 
 for (const { version, commit, sha256 } of releases) {
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.18.1 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+  test(`Web upgrades ${version} directly to 0.19.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
-async function upgrade(t, oldVersion, commit, sha256) {
+test('Web can install the new archive without re-enabling a disabled 0.18.1 bundle', archiveOptions, async t => {
+  const { version, commit, sha256 } = releases.find(entry => entry.version === '0.18.1')
+  await upgrade(t, version, commit, sha256, true)
+})
+
+async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.18.1')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.19.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)
@@ -44,6 +51,15 @@ async function upgrade(t, oldVersion, commit, sha256) {
   const cold = (phase, saved) => http(worker, { oldVersion, phase, saved }, result => result)
   const installed = await cold('install')
   assert.equal(installed.application, 'applied')
+  if (disabled) {
+    const stopped = await cold('disable')
+    assert.ok(['applied', 'restart-required'].includes(stopped.application))
+    const updated = await cold('install-disabled')
+    assert.ok(['applied', 'restart-required'].includes(updated.application))
+    assert.deepEqual(await cold('verify-disabled'), { disabled: true })
+    await check()
+    return
+  }
   const { saved, ...updated } = await cold('upgrade')
   t.diagnostic(JSON.stringify(updated))
   assert.equal(updated.changed, true)
