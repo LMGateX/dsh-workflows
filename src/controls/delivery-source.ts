@@ -35,6 +35,7 @@ interface Member {
   readonly mode: 'continuable' | 'external'
 }
 
+function neverPublish() { return false }
 function unavailable(): never { throw new Error('delivery source unavailable') }
 function natural(n: unknown): n is number { return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 }
 function provider(service: object | undefined) { return service && (Reflect.get(service, symbols.original) ?? service) }
@@ -47,6 +48,22 @@ function registered(ctx: Context, id: SessionId) {
 
 function direct(header: SessionHeader | undefined, owner: string, member: Member) {
   return header?.origin === 'subagent' && header.id === member.id && header.parentSession === owner && header.createdAt === member.createdAt
+}
+
+// These predicates are made outside the observation scope: publication must not
+// retain a disposed SessionObservation or a raw event reader through its closure.
+function memberFence(ctx: Context, id: SessionId, owner: string, row: Member, live: ReturnType<typeof registered>) {
+  const session = live && new WeakRef(live)
+  return () => {
+    const latest = registered(ctx, id)
+    return latest ? (!session || session.deref() === latest) && direct(latest.header, owner, row) : !session
+  }
+}
+
+function allCurrent(checks: (() => boolean)[]) {
+  return () => {
+    try { return checks.every(check => check()) } catch { return false }
+  }
 }
 
 /** The parent projection excludes inherited facts. Confirm local children with
@@ -95,10 +112,7 @@ async function directory(ctx: Context, cut: SessionObservation, signal?: AbortSi
       if (!live?.header && persistence && stats) stats.statCount++
       const header = live?.header ?? (await persistence?.stat(id, signal ? { signal } : {}).catch(() => undefined))?.header
       if (!direct(header, cut.header.id, row)) { checked.set(row.id, null); return }
-      const check = () => {
-        const latest = registered(ctx, id)
-        return latest ? direct(latest.header, cut.header.id, row) : !live
-      }
+      const check = memberFence(ctx, id, cut.header.id, row, live)
       checked.set(row.id, check)
       checks.push(check)
       return row
@@ -114,7 +128,7 @@ async function directory(ctx: Context, cut: SessionObservation, signal?: AbortSi
     const match = names.get(agent)
     if (match === id || match === undefined && agent === id) replyAgents.set(id, agent)
   }
-  return { members, known, replyAgents, current: () => checks.every(check => check()) }
+  return { members, known, replyAgents, current: allCurrent(checks) }
 }
 
 export async function deliveryDirectory(ctx: Context, owner: string, signal: AbortSignal) {
@@ -170,6 +184,8 @@ export interface DeliveryLease {
   readonly inheritedEventCount: number
   readonly end: number
   valid(): boolean
+  /** Detachable identity check for live publication only. No access to events or storage. */
+  publicationValid(): boolean
   flush(): Promise<boolean>
   source(range: Range): InboxSource
   close(): void
@@ -183,16 +199,39 @@ function liveIndex(session: NativeSession) {
   return index
 }
 
+function receiverFence(ctx: Context, id: SessionId, live: ReturnType<typeof registered>, createdAt: number,
+  signal: AbortSignal | undefined, authorized: () => boolean) {
+  const query = ctx.get('sessionQuery') ?? unavailable()
+  const persistence = ctx.get('sessionPersistence')
+  const teams = ctx.get('agentTeams' as never)
+  const projections = ctx.get('sessionProjections')
+  const session = live && new WeakRef(live), header = live?.header
+  const identity = persistence?.identity
+  return { query, persistence, teams, at(end: number, inherited: number) {
+    return () => {
+      try {
+        const latest = registered(ctx, id)
+        if (signal?.aborted || !authorized() || (session ? !latest || session.deref() !== latest : !!latest)) return false
+        const storage = ctx.get('sessionPersistence')
+        if (provider(ctx.get('sessionQuery')) !== provider(query) || provider(storage) !== provider(persistence)
+          || storage?.identity !== identity || provider(ctx.get('agentTeams' as never)) !== provider(teams)
+          || provider(ctx.get('sessionProjections')) !== provider(projections)) return false
+        return !latest || latest.header === header && header.id === id && header.createdAt === createdAt
+          && header.origin !== 'subagent' && latest.seq >= end && latest.inheritedEventCount === inherited
+          && (!teams || !!projections && ordinary(projections.getProjections(latest, ['agentTeam' as never])))
+      } catch { return false }
+    }
+  } }
+}
+
 /** Call only inside the authenticated receiver operation. Neither the lease nor
  * its raw read port may cross the private Host -> inbox boundary. */
 export async function openDeliverySource(ctx: Context, receiver: Receiver): Promise<DeliveryLease> {
   const { signal, createdAt, sessionId, workspaceId } = receiver
   if (signal?.aborted || !receiver.valid() || !natural(createdAt) || !workspaceId || !sessionId) unavailable()
   const id = SessionId(sessionId), live = registered(ctx, id)
-  const query = ctx.get('sessionQuery') ?? unavailable()
-  const persistence = ctx.get('sessionPersistence')
-  const projections = ctx.get('sessionProjections')
-  const teams = ctx.get('agentTeams' as never)
+  const owner = receiverFence(ctx, id, live, createdAt, signal, receiver.valid)
+  const { query, persistence, teams } = owner
   const cut = await query.observeSession(id, signal ? { signal } : {}).catch(unavailable)
   let closed = false
   const close = () => {
@@ -208,16 +247,7 @@ export async function openDeliverySource(ctx: Context, receiver: Receiver): Prom
     const inheritedEventCount = cut.inheritedEventCount
     if (!natural(cut.cursor + 1) || !natural(end) || !natural(inheritedEventCount) || inheritedEventCount > end || end > cut.cursor + 1
       || live && live.inheritedEventCount !== inheritedEventCount) unavailable()
-    const ownerCurrent = () => {
-      try {
-        return !closed && !signal?.aborted && receiver.valid() && registered(ctx, id) === live
-          && (!live || live.header === cut.header && live.seq >= end) && provider(ctx.get('sessionQuery')) === provider(query)
-          && ctx.get('sessionPersistence')?.identity === persistence?.identity
-          && provider(ctx.get('agentTeams' as never)) === provider(teams)
-          && (!live || !teams || !!projections && provider(ctx.get('sessionProjections')) === provider(projections)
-            && ordinary(projections.getProjections(live, ['agentTeam' as never])))
-      } catch { return false }
-    }
+    const ownerCurrent = owner.at(end, inheritedEventCount)
     if (!ownerCurrent()) unavailable()
     const { stats } = receiver
     const identity = JSON.stringify([workspaceId, sessionId, createdAt])
@@ -238,9 +268,8 @@ export async function openDeliverySource(ctx: Context, receiver: Receiver): Prom
         return result
       } finally { if (stats) stats.directoryMs += performance.now() - at }
     }
-    const valid = () => {
-      try { return ownerCurrent() && current() } catch { return false }
-    }
+    const valid = () => !closed && ownerCurrent() && current()
+    const publication = () => live ? allCurrent([ownerCurrent, current]) : neverPublish
     if (!valid()) unavailable()
     async function checkpoint() {
       try {
@@ -298,7 +327,8 @@ export async function openDeliverySource(ctx: Context, receiver: Receiver): Prom
           // can escape via this single-purpose lease.
           if (selected.every(row => row.blocks)) {
             plan.advance()
-            return { current: selected, end, inheritedEventCount, members: [], valid, close, flush: async () => false, source: unavailable }
+            return { current: selected, end, inheritedEventCount, members: [], valid, close,
+              publicationValid: publication(), flush: async () => false, source: unavailable }
           }
         }
         if (stats) stats.fallback = known ? 'original' : 'sender'
@@ -306,7 +336,7 @@ export async function openDeliverySource(ctx: Context, receiver: Receiver): Prom
     }
     const { members, known, replyAgents } = await confirm()
     return {
-      end, inheritedEventCount, members, valid, close,
+      end, inheritedEventCount, members, valid, close, publicationValid: publication(),
       flush: checkpoint,
       source(range) {
         if (!valid() || !natural(range.startSeq) || range.startSeq < inheritedEventCount || range.startSeq > end) unavailable()

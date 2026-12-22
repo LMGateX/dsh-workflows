@@ -219,3 +219,74 @@ test('a replacement authorization starts from the complete source even with unch
   assert.equal(calls.length, catalog.length)
   assert.equal((await restore()).hit, true)
 })
+
+for (const exact of [true, false]) {
+  test(`${exact ? 'exact' : 'full'} publication survives close without using the disposed observation and rejects provider changes`, async () => {
+    const { ctx, grant, range, state, owner, calls } = await fixture()
+    const observe = ctx.sessionQuery.observeSession
+    const mode = { enabled: false }
+    ctx.agentTeams = {}
+    ctx.sessionProjections = { getProjections: () => ({ values: { agentTeam: mode } }) }
+    ctx.sessionPersistence.identity = {}
+    let disposed = false, allowed = true
+    ctx.sessionQuery.observeSession = async () => {
+      const observation = await observe()
+      observation.projections.values.agentTeam = mode
+      return new Proxy(observation, { get(target, key) {
+        assert.equal(disposed, false, 'post-close checks must not dereference the observation')
+        if (key === Symbol.dispose) return () => { disposed = true }
+        return target[key]
+      } })
+    }
+    const lease = await openDeliverySource(ctx, { ...grant, valid: () => allowed, ...(exact && { current: { ...range, state } }) })
+    assert.equal(!!lease.current, exact)
+    const { publicationValid } = lease
+    assert.equal(publicationValid(), true)
+    lease.close()
+    assert.equal(disposed, true)
+    assert.equal(lease.valid(), false)
+    assert.throws(() => lease.source(range))
+    owner.append('step/end', { turn: 1, step: 2 })
+    calls.length = 0
+    assert.equal(publicationValid(), true)
+    for (const name of ['sessionQuery', 'sessionPersistence', 'sessionProjections', 'agentTeams']) {
+      const original = ctx[name]
+      ctx[name] = { ...original }
+      assert.equal(publicationValid(), false, name)
+      ctx[name] = original
+    }
+    const old = ctx.sessionPersistence.identity
+    ctx.sessionPersistence.identity = {}
+    assert.equal(publicationValid(), false)
+    ctx.sessionPersistence.identity = old
+    mode.enabled = true
+    assert.equal(publicationValid(), false)
+    mode.enabled = false
+    assert.equal(publicationValid(), true)
+    allowed = false
+    assert.equal(publicationValid(), false)
+    assert.deepEqual(calls, [])
+  })
+
+  test(`${exact ? 'exact' : 'full'} publication rechecks the registered receiver and bound child sessions`, async () => {
+    const { ctx, grant, range, state, owner, headers } = await fixture()
+    const child = { header: headers.get('kid0') }
+    const live = new Map([[owner.id, owner], ['kid0', child]])
+    ctx.sessions.get = id => live.get(id)
+    const lease = await openDeliverySource(ctx, { ...grant, ...(exact && { current: { ...range, state } }) })
+    const { publicationValid } = lease
+    lease.close()
+    assert.equal(publicationValid(), true)
+    live.delete('kid0')
+    assert.equal(publicationValid(), false)
+    live.set('kid0', { ...child })
+    assert.equal(publicationValid(), false)
+    live.set('kid0', child)
+    live.set('kid1', { header: { ...headers.get('kid1'), createdAt: 900 } })
+    assert.equal(publicationValid(), exact, 'unrelated children are outside selected-only publication')
+    live.delete('kid1')
+    assert.equal(publicationValid(), true)
+    live.set(owner.id, { header: owner.header, seq: owner.seq })
+    assert.equal(publicationValid(), false)
+  })
+}
