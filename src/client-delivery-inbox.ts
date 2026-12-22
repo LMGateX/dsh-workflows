@@ -7,12 +7,16 @@ type Props = {
   button(name: string, label: string, click: () => void, disabled: boolean): ReactElement
   request<T>(command: object, signal: AbortSignal): Promise<T>
 }
+type Chunk = { text: string; offset: number; totalBytes: number; digest: string; complete: boolean }
 type Exact = { itemId: string; version: string }
 // Keep the client projection local. The service type also pulls in Host-only declarations.
 type Item = Exact & {
   state: 'pending' | 'current'; stateRevision: number; seq: number; messageId: string; kind: 'agent-message' | 'subagent-settled'
   blocks?: { type: 'text'; text: string }[]; unavailable?: string; returnRef?: string; basisRef?: string
-  chunk?: { text: string; offset: number; totalBytes: number; digest: string; complete: boolean }
+  chunk?: Chunk
+  metadataDigest?: string
+  metadataChunk?: Chunk
+  arrivalSeq?: number; arrivalIndex?: number
   form: 'relay' | 'notice'; sender: string; senderSessionId: string; senderCreatedAt?: number; agentName?: string; continuable?: boolean; replyTo?: { agent: string }
   stopReason?: string; summary?: string; delivery?: 'uncertain' | 'notice'; enqueuedAt?: number; receivedAt?: number
   previousBySender?: { basis: 'same-sender'; seq: number; messageId: string }
@@ -32,6 +36,7 @@ function check(page: Page) {
     || new Set(page.items.map(row => row.itemId)).size !== page.items.length) throw new Error()
   for (const item of page.items) {
     if (!item.itemId || !item.version || !item.sender || !item.messageId || !valid(item.seq) || !valid(item.stateRevision)
+      || item.arrivalSeq !== undefined && !valid(item.arrivalSeq) || item.arrivalIndex !== undefined && !valid(item.arrivalIndex)
       || !['current', 'pending'].includes(item.state) || !['agent-message', 'subagent-settled'].includes(item.kind)) throw new Error()
     if (item.senderSessionId !== item.sender || item.form !== (item.kind === 'agent-message' ? 'relay' : 'notice')
       || item.delivery !== undefined && !['notice', 'uncertain'].includes(item.delivery)
@@ -52,6 +57,7 @@ function check(page: Page) {
 async function assemble(first: Page, request: Props['request'], signal: AbortSignal) {
   const items: Item[] = [], seen = new Set<string>(), encoder = new TextEncoder()
   const coverage = { ...first.coverage }
+  let waiting: { header: string; digest: string; body: Item } | undefined
   let part: { key: string; bytes: number; text: string[] } | undefined, page = first
   for (;;) {
     signal.throwIfAborted()
@@ -60,23 +66,45 @@ async function assemble(first: Page, request: Props['request'], signal: AbortSig
       || page.complete !== (page.next === null) || !Array.isArray(page.items) || (page.next && !page.items.length)
       || (from !== undefined && (from !== items.length || through !== from + page.items.length))) throw new Error()
     coverage.gap ||= page.coverage.gap; coverage.newer ||= page.coverage.newer
-    for (const { chunk, ...item } of page.items) {
-      if (!chunk) { if (part) throw new Error(); items.push(item); continue }
-      if (item.unavailable || item.blocks || !valid(chunk.totalBytes) || !chunk.text || !/^[a-f0-9]{64}$/.test(chunk.digest)) throw new Error()
-      const key = JSON.stringify([item, chunk.totalBytes, chunk.digest])
-      part ??= { key, bytes: 0, text: [] }
-      if (part.key !== key || part.bytes !== chunk.offset) throw new Error()
-      part.text.push(chunk.text); part.bytes += encoder.encode(chunk.text).byteLength
-      if (part.bytes > chunk.totalBytes || chunk.complete !== (part.bytes === chunk.totalBytes)) throw new Error()
-      if (!chunk.complete) continue
-      const content = part.text.join('')
-      // HTTP may lack SubtleCrypto. The host rechecks the original hash on each cursor;
-      // in secure contexts verify the assembled encoding independently as well.
-      if (crypto.subtle) {
-        const hash = await crypto.subtle.digest('SHA-256', encoder.encode(content))
-        if (Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('') !== chunk.digest) throw new Error()
-      }
-      items.push({ ...item, blocks: JSON.parse(content) }); part = undefined
+    for (const { chunk, metadataChunk, metadataDigest, ...item } of page.items) {
+      const piece = metadataChunk ?? chunk
+      if (waiting) {
+        if (!metadataChunk || chunk || metadataDigest !== undefined || metadataChunk.digest !== waiting.digest
+          || JSON.stringify(item) !== waiting.header) throw new Error()
+      } else if (metadataChunk || (chunk && (item.unavailable || item.blocks))) throw new Error()
+      if (metadataDigest !== undefined && (!/^[a-f0-9]{64}$/.test(metadataDigest)
+        || item.summary !== undefined || item.responsibilities !== undefined)) throw new Error()
+      let body = item
+      if (piece) {
+        if (!valid(piece.totalBytes) || typeof piece.text !== 'string' || !piece.text || !/^[a-f0-9]{64}$/.test(piece.digest)) throw new Error()
+        const key = JSON.stringify([item, metadataDigest, !!metadataChunk, piece.totalBytes, piece.digest])
+        part ??= { key, bytes: 0, text: [] }
+        if (part.key !== key || part.bytes !== piece.offset) throw new Error()
+        part.text.push(piece.text); part.bytes += encoder.encode(piece.text).byteLength
+        if (part.bytes > piece.totalBytes || piece.complete !== (part.bytes === piece.totalBytes)) throw new Error()
+        if (!piece.complete) continue
+        const content = part.text.join('')
+        part = undefined
+        // HTTP may lack SubtleCrypto. The host rechecks both hashes on every cursor;
+        // in secure contexts verify the assembled encoding independently as well.
+        if (crypto.subtle) {
+          const hash = await crypto.subtle.digest('SHA-256', encoder.encode(content))
+          if (Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('') !== piece.digest) throw new Error()
+        }
+        const value = JSON.parse(content)
+        if (waiting) {
+          if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length
+            || Object.keys(value).some(key => key !== 'summary' && key !== 'responsibilities')) throw new Error()
+          items.push({ ...waiting.body, ...value })
+          waiting = undefined
+          continue
+        }
+        body = { ...item, blocks: value }
+      } else if (part) throw new Error()
+      if (metadataDigest) {
+        const { blocks, ...header } = body
+        waiting = { header: JSON.stringify(header), digest: metadataDigest, body }
+      } else items.push(body)
     }
     if (page.next === null) break
     if (typeof page.next !== 'string' || !page.next || seen.has(page.next)) throw new Error()
@@ -84,7 +112,7 @@ async function assemble(first: Page, request: Props['request'], signal: AbortSig
     page = await request<Page>({ action: 'list', cursor: page.next }, signal)
   }
   signal.throwIfAborted()
-  if (part) throw new Error()
+  if (part || waiting) throw new Error()
   return check({ ...first, coverage, items, next: null, complete: true })
 }
 function verified(receipt: Receipt, op: string, items: Item[]) {
@@ -102,7 +130,7 @@ function fitsReceipt(items: Item[]) {
   return new TextEncoder().encode(JSON.stringify(receipt)).length <= 8192
 }
 function ordered(items: Item[], bySender: boolean) {
-  const sequence = [...items].sort((a, b) => a.seq - b.seq)
+  const sequence = [...items].sort((a, b) => (a.arrivalSeq ?? a.seq) - (b.arrivalSeq ?? b.seq) || (a.arrivalIndex ?? 0) - (b.arrivalIndex ?? 0))
   if (!bySender) return sequence
   const groups = new Map<string, Item[]>()
   for (const item of sequence) {
@@ -161,7 +189,8 @@ export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, l
     state === 'refreshFailed' && h('div', { role: 'alert' }, t('已收到逐项回执，刷新失败。请只刷新，不重做处置。', 'Item receipts received, refresh failed. Refresh only; do not repeat the update.')),
     page && h('div', { style: group },
       h('strong', null, page.coverage.gap ? t('覆盖有缺口，已见 ', 'Coverage gaps. Visible: ') : t('未结回件 ', 'Open inbox '), page.total),
-      h('small', null, t('本次启用区间 ', 'Current enabled interval '), '[', page.coverage.startSeq, ', ', page.coverage.end, ')', page.coverage.newer && t(' · 有新件，请刷新', ' · New arrivals; refresh')),
+      h('small', null, t('当前读取覆盖起点 ', 'Current read coverage starts at '), page.coverage.startSeq,
+        t(' · 上界（不含）', ' · Exclusive end: '), page.coverage.end, page.coverage.newer && t(' · 有新件，请刷新', ' · New arrivals; refresh')),
       h('small', null, t('接回的旧件可能早于起点。', 'Carried items may predate this interval.')),
       phases && h('small', null, t('阶段观察（不等于件数） · 未提交 ', 'Observed stages, not item counts · Uncommitted '), phases.uncommitted,
         t(' · 已入步 ', ' · Entered '), phases.entered, t(' · 退回 ', ' · Returned '), phases.returned,
@@ -175,7 +204,7 @@ export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, l
           h('option', { value: 'sender' }, t('同一发送者相邻', 'Group by sender')),
           h('option', { value: 'sequence' }, t('按全局接收序号', 'Receive sequence')))),
       ordered(page.items, bySender).map(item => h('article', { 'data-delivery': 'item', key: exact(item), 'data-item-id': item.itemId, 'data-version': item.version, style: { ...group, borderTop: field.border } },
-        h('strong', null, '#', item.seq, ' · ', item.state === 'current' ? t('当前', 'Current') : t('稍后', 'Pending'), ' · ',
+        h('strong', null, '#', item.arrivalSeq ?? item.seq, item.arrivalIndex ? '.' + item.arrivalIndex : '', ' · ', item.state === 'current' ? t('当前', 'Current') : t('稍后', 'Pending'), ' · ',
           item.kind === 'agent-message' ? t('消息', 'Message') : t('宿主结算', 'Host settlement'), ' · ', item.agentName ?? item.sender),
         h('small', null, t('发送会话：', 'Sender session: '), item.senderSessionId,
           item.senderCreatedAt !== undefined && t(' · 创建时间 ', ' · Created ') + new Date(item.senderCreatedAt).toLocaleString()),

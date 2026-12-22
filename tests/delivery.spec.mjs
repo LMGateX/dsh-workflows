@@ -106,7 +106,7 @@ test('expanded decisions show the whole question and context before options in t
     await expect(item.getByText('旧答复', { exact: true })).not.toBeVisible()
     expect(await item.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
   }
-  await boot({ worker, decision }, async ({ open, current }) => {
+  await boot({ worker, decision }, async ({ open, current, command }) => {
     const page = await open('dark', current)
     const pending = page.getByRole('button', { name: '查看待你裁决事项' })
     await pending.click()
@@ -123,7 +123,15 @@ test('expanded decisions show the whole question and context before options in t
     await row.locator(':scope > summary').click()
     await readBody(row)
     await row.getByRole('button', { name: /^阅读 \/ 编辑/ }).click()
-    await readBody(page.getByRole('region', { name: '裁决阅读与编辑' }))
+    const editor = page.getByRole('region', { name: '裁决阅读与编辑' })
+    await readBody(editor)
+    await editor.getByRole('button', { name: '本次处理', exact: true }).click()
+    await expect(editor.getByLabel('用户答复')).toHaveValue('本次处理')
+    expect(await command('decision')).toEqual({ answer: '旧答复', pending: true, sameContext: true })
+    await editor.getByLabel('仍 pending').uncheck()
+    await editor.getByRole('button', { name: '按明确选择记录裁决' }).click()
+    await expect(editor).toContainText('已记录你的裁决')
+    expect(await command('decision')).toEqual({ answer: '本次处理', pending: false, sameContext: true })
   })
 })
 

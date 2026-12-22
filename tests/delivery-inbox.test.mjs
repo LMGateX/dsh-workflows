@@ -282,6 +282,52 @@ test('oversized escaped UTF-8 blocks reassemble byte for byte, then continue at 
   assert.equal(next.items[0].chunk.offset, Buffer.byteLength(single.items[0].chunk.text))
 })
 
+test('a short settlement summary stays inline on large body chunks instead of adding a metadata-only read', async () => {
+  const f = setup()
+  f.catalog()
+  const msg = mail('文'.repeat(24000), 'child', true)
+  f.deliver(msg)
+  const first = await f.list()
+  assert.equal(first.items[0].summary, msg.source.summary)
+  const last = await f.list({}, { cursor: first.next })
+  assert.equal(last.next, null)
+  assert.ok(first.items[0].chunk.text + last.items[0].chunk.text === JSON.stringify(msg.content))
+})
+
+test('refresh continues a large body and an escaped settlement summary independently before the next arrival', async () => {
+  const f = setup()
+  f.catalog()
+  const msg = mail('🧩'.repeat(18000), 'child', true)
+  const summary = '文🧩\"\n'.repeat(10000)
+  f.deliver({ ...msg, source: { ...msg.source, summary } })
+  f.deliver(mail('next'))
+  const receipt = { action: 'update', results: [], operationId: 'refresh', appliedRevision: 9, replayed: false }
+  const result = await inbox.refreshInbox(f.state, f.source(), receipt)
+  assert.ok(bytes(result) <= 65536 && result.refresh?.next)
+  let page = result.refresh
+  const key = pick(page.items[0])
+  const expected = { chunk: JSON.stringify(msg.content), metadataChunk: JSON.stringify({ summary }) }
+  const digest = field => createHash('sha256').update(expected[field]).digest('hex')
+  for (const field of ['chunk', 'metadataChunk']) {
+    let text = '', count = 0
+    do {
+      const [item] = page.items, part = item[field]
+      assert.ok(++count < 12 && bytes(page) <= 65536 && part.text.isWellFormed())
+      assert.deepEqual(pick(item), key)
+      assert.equal(item.metadataDigest, field === 'chunk' ? digest('metadataChunk') : undefined)
+      assert.ok(!item.blocks && !item.summary && !(item.chunk && item.metadataChunk))
+      assert.deepEqual([page.coverage.from, page.coverage.through, part.offset, part.digest, part.totalBytes],
+        [0, 1, Buffer.byteLength(text), digest(field), Buffer.byteLength(expected[field])])
+      text += part.text
+      assert.equal(part.complete, text === expected[field])
+      await assert.rejects(f.list({ stamp: 'other' }, { cursor: page.next }), /invalid-cursor/)
+      page = await f.list({ cache: undefined }, { cursor: page.next })
+    } while (page.items[0][field])
+    assert.ok(text === expected[field] && count > 1)
+  }
+  assert.deepEqual([page.coverage.from, page.items[0].blocks[0].text, page.next], [1, 'next', null])
+})
+
 test('refresh packs a new view with the committed receipt; a failed refresh only signals to re-read', async () => {
   const f = setup()
   f.catalog()
@@ -501,6 +547,58 @@ test('only a facts reader sees the sender’s authorized delegations at enqueue,
   changeResponsibility(state, context, { ...link, generation: 2, operationId: 'four', value: { ...value, delegationVersion: 'v3' } })
   // Closure in the old generation proves A was still held; no such boundary survives for B.
   assert.deepEqual((await read(responsibility)).items[0].responsibilities, expected.slice(0, 1))
+})
+
+test('fifty authorized assistant slots can be read completely by list and exact version without repeating the body', async () => {
+  const { deliveryMemberRef } = await import('../src/controls/delivery-runtime.ts')
+  const { emptyResponsibilities, changeResponsibility } = await import('../src/controls/delivery-responsibility.ts')
+  const f = setup()
+  f.catalog()
+  const msg = mail('one copy')
+  spliceQueue(f, [msg]); spliceQueue(f, [], 1)
+  f.deliver(msg)
+  const log = (await f.session.readEvents()).map(e => ({ ...e, time: 100 + e.seq }))
+  const instanceId = 'instance', memberRef = deliveryMemberRef(instanceId, 'child', 1)
+  const state = emptyResponsibilities(), handle = { workflowId: 'flow', localTicketId: 'A' }
+  const context = { coordinator: true, actorRef: 'leader', members: [{ memberRef, name: 'agent' }], now: 90,
+    handles: [{ ...handle, held: true, generation: 1 }] }
+  const options = { memberCreations: new Map([['child', 1]]), memberModes: new Map([['child', 'continuable']]),
+    readEvents: (a, b) => log.slice(a, b), responsibility: { instanceId, state, context, members: new Map([['child', memberRef]]) } }
+  const expected = []
+  for (let i = 0; i < 50; i++) {
+    const slot = '任'.repeat(255) + String.fromCharCode(0x4e00 + i), delegationVersion = '版'.repeat(256)
+    const value = { role: 'assistant', memberRef, delegationRef: 'private', delegationVersion, scopeRef: 'private' }
+    changeResponsibility(state, context, { action: 'link', handle, value, operationId: 'link-' + i, slot, generation: 1, expectedRevision: 0 })
+    expected.push({ ...handle, generation: 1, role: 'assistant', slot, revision: 1, delegationVersion })
+  }
+  context.now = 110
+  const key = pick((await f.list({ ...options, responsibility: undefined })).items[0])
+  for (const request of [{}, { versions: [key] }]) {
+    let page = await f.list(options, request), text = '', count = 0
+    const bodies = []
+    await assert.rejects(f.list({ ...options, responsibility: undefined }, { ...request, cursor: page.next }), /invalid-cursor/)
+    for (;;) {
+      const [item] = page.items
+      assert.deepEqual(pick(item), key)
+      assert.ok(++count < 10 && bytes(page) <= 65536 && !item.responsibilities)
+      if (item.blocks) bodies.push(item.blocks)
+      if (item.metadataChunk) {
+        const part = item.metadataChunk
+        assert.ok(part.text && part.text.isWellFormed())
+        assert.equal(part.offset, Buffer.byteLength(text))
+        text += part.text
+        assert.equal(part.complete, !page.next)
+        if (part.complete) {
+          assert.equal(part.totalBytes, Buffer.byteLength(text))
+          assert.equal(part.digest, createHash('sha256').update(text).digest('hex'))
+        }
+      }
+      if (!page.next) break
+      page = await f.list(options, { ...request, cursor: page.next })
+    }
+    assert.deepEqual(bodies, [msg.content])
+    assert.deepEqual(JSON.parse(text), { responsibilities: expected })
+  }
 })
 
 test('phase evidence distinguishes in-flight, returned, canceled, entered and repeated without publishing proposals', async () => {

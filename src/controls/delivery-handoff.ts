@@ -25,7 +25,7 @@ function notice(row: Original) {
   const reply = row.replyTo ? ` Reply via send_message agent=${JSON.stringify(row.replyTo.agent)}.` : ''
   return createUserMessage({ source: { kind: 'workflows-inbox', form: 'notice', formatVersion: 1,
     messageId, seq, senderSessionId: sender }, content: [{ type: 'text',
-    text: `Inbox #${seq}: ${label} ${JSON.stringify(messageId)} from ${name}session ${JSON.stringify(sender)}.${reply} Use workflows_inbox list for originals.` }] })
+    text: `Inbox #${row.arrivalSeq ?? seq}${row.arrivalIndex ? '.' + row.arrivalIndex : ''}: ${label} ${JSON.stringify(messageId)} from ${name}session ${JSON.stringify(sender)}.${reply} Use workflows_inbox list for originals.` }] })
 }
 
 export interface HandoffPlan {

@@ -159,7 +159,7 @@ V 由本次实施者在插件主树推进，其他项尚未分派。每项单独
 
 ### 命令索引（实施获准后，在隔离插件树执行）
 
-先用独立 `HOME`、`DSH_HOME`、缓存、端口和私有磁盘 `TMPDIR/TMP/TEMP`（`df -T` 核实，禁用 `/tmp` 或 tmpfs），测试进程不继承 `DSH_PROFILE`、`DSH_PROFILE_DIR`，禁遥测和在线模型。设 `DSH_CONTROLS_HOST_ROOT`、`DSH_RECOVERY_HOST_ROOT`、`DSH_NAVIGATION_HOST_ROOT` 为相应宿主根，`DSH_RECOVERY_NATIVE_REQUIRED=1`、`DSH_NAVIGATION_NATIVE_REQUIRED=1`、`DSH_SKILL_LOADER_REQUIRED=1`。旧根为 `DSH_CONTROLS_PREVIOUS_ROOT`、`DSH_WORKFLOWS_PREVIOUS_ROOT`；另备[锁定双源](release-validation.md#L11)和工程包。按 [Web 归档条件](../tests/fixtures/skill-loader-web/switch.mjs#L12-L17)绑定 `DSH_CONTROLS_TARBALL`、`DSH_CONTROLS_TARBALL_SHA256`；缺件不接受静默跳过。
+先用独立 `HOME`、`DSH_HOME`、缓存、端口和私有磁盘 `TMPDIR/TMP/TEMP`（`df -T` 核实，禁用 `/tmp` 或 tmpfs），测试进程不继承 `DSH_PROFILE`、`DSH_PROFILE_DIR`，禁遥测和在线模型。设 `DSH_CONTROLS_HOST_ROOT`、`DSH_RECOVERY_HOST_ROOT`、`DSH_NAVIGATION_HOST_ROOT` 为相应宿主根，`DSH_RECOVERY_NATIVE_REQUIRED=1`、`DSH_NAVIGATION_NATIVE_REQUIRED=1`、`DSH_SKILL_LOADER_REQUIRED=1`。旧根为 `DSH_CONTROLS_PREVIOUS_ROOT`、`DSH_WORKFLOWS_PREVIOUS_ROOT`；另备[锁定双源](release-validation.md#L27)和工程包。按 [Web 归档条件](../tests/fixtures/skill-loader-web/switch.mjs#L12-L17)绑定 `DSH_CONTROLS_TARBALL`、`DSH_CONTROLS_TARBALL_SHA256`；缺件不接受静默跳过。
 
 ```bash
 # 构建及定向检查；各项只选相应入口，不能把目录名或计划编号当过滤器。
@@ -176,7 +176,7 @@ node scripts/verify-silent-request-readiness.mjs
 node scripts/skill-loader-browser.mjs
 ```
 
-正式合版按[打包与双列命令](skill-loading-plan.md#L95-L117)取 `proof` 五组参数，补 `node scripts/verify-vendor.mjs`，`pnpm test` 对应[实际默认发现](../package.json#L713-L716)。源码列清除 `DSH_MATTPOCOCK_BUNDLE_ROOT` / `DSH_CONTROLS_CLIENT_BUNDLE`，解包列分别绑定 `package` 与其中的 `lib/client.js`；两列都要归档和摘要。`verify-isolated-dsh` 用同一归档与独立证据目录。[静默入口](../scripts/verify-silent-request-readiness.mjs#L11-L14)核两文件精确数量，增减必须说明并同步。脚本模型只能证明真实宿主到本地对端的行为，不声称线上理解、费用或缓存收益。
+正式合版按[打包与双列命令](skill-loading-plan.md#L95-L117)取 `proof` 五组参数，补 `node scripts/verify-vendor.mjs`，`pnpm test` 对应[实际默认发现](../package.json#L719)。源码列清除 `DSH_MATTPOCOCK_BUNDLE_ROOT` / `DSH_CONTROLS_CLIENT_BUNDLE`，解包列分别绑定 `package` 与其中的 `lib/client.js`；两列都要归档和摘要。`verify-isolated-dsh` 用同一归档与独立证据目录。[静默入口](../scripts/verify-silent-request-readiness.mjs#L11-L14)核两文件精确数量，增减必须说明并同步。脚本模型只能证明真实宿主到本地对端的行为，不声称线上理解、费用或缓存收益。
 
 <a id="stop"></a>
 ## 6. 什么时候停，交回什么

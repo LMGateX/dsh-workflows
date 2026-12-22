@@ -124,7 +124,7 @@
 | 原件 | 保留 `itemId/version/stateRevision`、处置状态、有序 `blocks`、接收 `seq`、`messageId`。现有 [`sender`](../src/controls/delivery-inbox-source.ts#L46-L61) 就是 `senderSessionId`。保留原生 `kind/form`，结算另给可证的 `stopReason/summary`。[原生来源](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/subagent/src/continuation-messages.ts#L13-L39)不等于[模型收到的正文](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/llm/llm-deepseek/src/serialize.ts#L118-L129)，所需身份要在模型视图显式给出。 |
 | 回信 | 用可信目录给出 `agentName`、`continuable` 与可核的 `replyTo.agent`。原生 [send_message](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/tool-subagent-control/src/index.ts#L45-L83) 接收 `agent` 和 `message`，[按名称或会话 ID 解析](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/subagent/src/index.ts#L332-L359)后另核通信权。不能拿 `memberRef` 或正文自称当地址；不可续聊、地址不明不提供假目标。 |
 | 责任 | 用接收实例、子会话创建身份及[可信目录映射](../src/controls/delivery-runtime.ts#L69-L105)关联 `memberRef`，按可证的事发时版本列 `workflowId/localTicketId`、票位代次、角色与委派版本。只向有事实权者提供；多项不强选，不能拿查询时的新负责人倒填迟件。 |
-| 前信与结算 | [结算正文](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/subagent/src/continuation-messages.ts#L141-L175)可省略末文、另带末文、结果或诊断。其来源没有前信 ID 或 `runId`；[运行号](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/subagent/src/types.ts#L99-L125)配对的是激活开始和结束。区分“同一发送者的前后件”“已核同一次运行”“有证据指向具体前信”。按 `seq` 还原接收顺序，不以 `current` 排在列表前面、时间接近或英文提示推断配对。每件独立处置。 |
+| 前信与结算 | [结算正文](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/subagent/src/continuation-messages.ts#L141-L175)可省略末文、另带末文、结果或诊断。其来源没有前信 ID 或 `runId`；[运行号](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/subagent/subagent/src/types.ts#L99-L125)配对的是激活开始和结束。区分“同一发送者的前后件”“已核同一次运行”“有证据指向具体前信”。按 `arrivalSeq`（缺省取 `seq`）和同批 `arrivalIndex`（从 0 开始）还原接收顺序；旧件 `seq` 仍是确版读取坐标，不以 `current` 排在列表前面、时间接近或英文提示推断配对。每件独立处置。 |
 
 
 ### 7.4 授权与交接记录
@@ -134,3 +134,6 @@
 [收件索引](../src/controls/delivery-inbox-source.ts)从本接收者非继承日志回放队列位置、原生 ID、编辑和申领。入队本身不是交付。最终获准批次中的同一对象经目录核验、按坐标回读及持久性检查，才由[交接计划](../src/controls/delivery-handoff.ts)原位替换为新 ID 的 `workflows-inbox` 短通知。模型正文不来自通知；从原生入队事件按原 ID 和确版解析。工作区配置不包含原件，索引可冷建。
 
 已持久化的取消不恢复；未持久化的清队可能与保队一样被宿主退回。已开始但交接不明、异常中断的原件单列 `delivery: "uncertain"`，下次正常请求提示核对。提示只带数量和入口，提交后不会重复提醒；查阅、提示和核销相互独立。没有额外唤醒，不根据结束通知造信。
+
+
+超出整件预算时，先交正文 `blocks` 或 `chunk`。若有 `metadataDigest`，须沿同一查询的 `next` 续取 `metadataChunk`，仅载另附摘要或责任，按同件、同版、独立 UTF-8 偏移和摘要复原。冷读责任只依赖已授权任务、持位和创建身份及目录，不把实时运行计数缓存变化当作邮件变更。

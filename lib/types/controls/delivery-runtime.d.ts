@@ -17,7 +17,7 @@ export interface DeliveryRuntimeCut {
     readonly actorRef: string;
     readonly leadRef: string;
     readonly proof: string;
-    facts(): Promise<DeliveryRuntimeFacts>;
+    facts(purpose?: 'mail'): Promise<DeliveryRuntimeFacts>;
     /** A synchronous final fence, never a replacement for verify(). */
     current(): boolean;
     verify(): Promise<void>;

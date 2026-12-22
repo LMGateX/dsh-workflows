@@ -13,7 +13,7 @@ import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { WorkflowSettingsPanel } from './client-workflows.js'
-import { DeliveryPanel, DeliverySettings, DeliverySelector, deliveryEligible, hasDelivery } from './client-delivery.js'
+import { DeliveryPanel, DeliverySettings, DeliverySelector, deliveryEligible, hasDelivery, operationId as newOperationId } from './client-delivery.js'
 import { InboxSettingsCard } from './client-delivery-settings.js'
 import { LoaderSettings, impactOf } from './client-loader.js'
 import type { LoaderImpact } from './controls/remote-contract.js'
@@ -844,7 +844,7 @@ export interface SubagentFace { readonly subagentNavigation?: SubagentNavigation
 export interface RecommendationPolicyPort extends RemoteProjection<RecommendationRemote> { isCurrent(): boolean }
 export interface RecommendationPolicySource { subscribe(listener: () => void): () => void; getSnapshot(): RecommendationPolicyPort | null }
 export interface RecommendationPolicyFace { readonly recommendationPolicy?: RecommendationPolicySource | undefined }
-interface DecisionInputFace { readonly inputActions?: unknown }
+interface DecisionInputFace { readonly inputActions?: unknown; readonly workflowLocale?: WorkflowLocale | undefined }
 interface InsertionSpan { readonly start: number; readonly end: number; readonly draftRev: number }
 interface DecisionInputActions { captureInsertion(): InsertionSpan; insertText(text: string, span: InsertionSpan): boolean }
 interface DecisionTemplateAccess { readonly actions: DecisionInputActions | null; readonly current: (decision: DecisionRecord) => boolean }
@@ -1385,83 +1385,91 @@ function markedDecisionOption(value: DecisionRecord['value']) {
   const matches = recommendation ? (value.options ?? []).filter(option => option.key === recommendation || option.label === recommendation) : []
   return matches.length === 1 ? matches[0] : undefined
 }
+type DecisionText = (zh: string, en: string) => string
+function useDecisionText(locale?: WorkflowLocale): DecisionText {
+  const subscribe = useCallback((listener: () => void) => locale?.subscribe?.(listener) ?? (() => {}), [locale])
+  useSyncExternalStore(subscribe, () => locale?.getSnapshot?.().active, () => undefined)
+  return (zh, en) => locale?.resolveText({ zh, en }) ?? zh
+}
 interface DecisionBodyProps {
+  readonly t: DecisionText
   readonly decision: DecisionReadingRow
   readonly access?: DecisionTemplateAccess | undefined
   readonly answer?: { readonly busy: boolean; readonly choose: (label: string) => void } | undefined
 }
 function DecisionBody(props: DecisionBodyProps): ReactElement {
-  const { value, revision } = props.decision
+  const { value, revision } = props.decision, { t } = props
   return h('div', { style: { minWidth: 0, lineHeight: 1.65, overflowWrap: 'anywhere' } },
-    h('h4', { style: { ...decisionBodyStyle, fontSize: '1em', fontWeight: 600 } }, '问题：', value.question),
-    value.context ? h('p', { style: decisionBodyStyle }, h('strong', null, '背景：'), value.context) : null,
+    h('h4', { style: { ...decisionBodyStyle, fontSize: '1em', fontWeight: 600 } }, t('问题：', 'Question: '), value.question),
+    value.context ? h('p', { style: decisionBodyStyle }, h('strong', null, t('背景：', 'Background: ')), value.context) : null,
     h(DecisionOptions, { ...props, key: revision }),
     h(DecisionRecommendationProvenance, { row: props.decision }))
 }
 function DecisionOptions(props: DecisionBodyProps): ReactElement {
-  const { decision: row, access, answer } = props, value = row.value
+  const { decision: row, access, answer, t } = props, value = row.value
   const [message, setMessage] = useState<string | null>(null)
   const options = value.options ?? [], recommended = markedDecisionOption(value)
   const ordered = recommended === undefined ? options : [recommended, ...options.filter(option => option !== recommended)]
   const recommendationNote = recommended !== undefined || options.length === 0 ? null
-    : value.recommendation?.trim() ? '这条建议未指向唯一选项，未标记推荐。'
-      : options.length > 1 && isPendingUserDecision(row) ? '未记录推荐选项。' : null
+    : value.recommendation?.trim() ? t('这条建议未指向唯一选项，未标记推荐。', 'No single option matches the recommendation.')
+      : options.length > 1 && isPendingUserDecision(row) ? t('未记录推荐选项。', 'No recommended option was recorded.') : null
   const available = access?.actions !== null && access?.actions !== undefined && isPendingUserDecision(row)
   const insert = (label: string | null): void => {
-    if (!access?.actions || !access.current(row)) { setMessage('未插入：会话、显示许可或事项已变更，请重新读取。'); return }
+    if (!access?.actions || !access.current(row)) { setMessage(t('未插入：会话、显示许可或事项已变更，请重新读取。', 'Not inserted. The session, display permission or decision changed. Reload and try again.')); return }
     try {
       const span = access.actions.captureInsertion()
       if (!span || !Number.isSafeInteger(span.start) || !Number.isSafeInteger(span.end) || !Number.isSafeInteger(span.draftRev) || span.start < 0 || span.end < 0 || span.draftRev < 0) {
-        setMessage('未插入：无法确认当前输入位置，请重新读取。'); return
+        setMessage(t('未插入：无法确认当前输入位置，请重新读取。', 'Not inserted. The insertion point is unknown. Reload and try again.')); return
       }
-      if (span.start !== span.end) { setMessage('未插入：请取消输入框中的非空选区后重试，不会覆盖已有选择。'); return }
-      if (!access.current(row)) { setMessage('未插入：会话或事项已变更，请重新读取。'); return }
+      if (span.start !== span.end) { setMessage(t('未插入：请取消输入框中的非空选区后重试，不会覆盖已有选择。', 'Not inserted. Clear the selection and try again. Selected text was not replaced.')); return }
+      if (!access.current(row)) { setMessage(t('未插入：会话或事项已变更，请重新读取。', 'Not inserted. The session or decision changed. Reload and try again.')); return }
       const text = '关于待裁决项: ”' + templateLine(value.question) + '”\n' + (label === null ? '我认为：' : '我认可 “' + templateLine(label) + '”')
-      setMessage(access.actions.insertText(text, span) === true ? '仅插入输入框，尚未发送或记录裁决。' : '未插入：草稿已变更或输入框已锁定，请重试。')
-    } catch (error) { setMessage('未插入：' + errorText(error)) }
+      setMessage(access.actions.insertText(text, span) === true ? t('仅插入输入框，尚未发送或记录裁决。', 'Inserted into the composer. Nothing has been sent or recorded.') : t('未插入：草稿已变更或输入框已锁定，请重试。', 'Not inserted. The draft changed or is locked. Try again.'))
+    } catch (error) { setMessage(t('未插入：', 'Not inserted: ') + errorText(error)) }
   }
+  const ownAnswer = t('我有自己的看法……', 'Write my own answer…')
   const optionText = (option: typeof options[number]): ReactElement | string => {
-    const prefix = (option === recommended ? '推荐 · ' : '') + option.key + '：'
+    const prefix = (option === recommended ? t('推荐 · ', 'Recommended · ') : '') + option.key + t('：', ': ')
     if (answer) return h('span', null, prefix, h(Button, { type: 'button', disabled: answer.busy, onClick: () => answer.choose(option.label),
       style: { textAlign: 'left', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '100%', height: 'auto' } }, option.label))
     const label = prefix + option.label
     if (access === undefined) return label
-    return h('button', { type: 'button', 'aria-label': '插入选项：' + option.label, disabled: !available, onClick: () => insert(option.label),
+    return h('button', { type: 'button', 'aria-label': t('插入选项：', 'Insert option: ') + option.label, disabled: !available, onClick: () => insert(option.label),
       style: { ...inputTextButtonStyle, textAlign: 'left', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '100%' } }, label)
   }
-  return h('div', access === undefined ? null : { role: 'group', 'aria-label': '裁决文字模板' },
+  return h('div', access === undefined ? null : { role: 'group', 'aria-label': t('裁决文字模板', 'Reply templates') },
     ordered.map(option => h('p', { key: option.key, 'data-decision-option': option.key, style: { ...decisionBodyStyle,
       padding: option === recommended ? '8px' : '4px 0', border: option === recommended ? '1px solid var(--dsw-alias-state-done-primary, #7460c8)' : undefined,
       color: option === recommended ? 'var(--dsw-alias-state-done-primary, #7460c8)' : 'var(--dsw-alias-state-business-primary, #2563eb)' } }, optionText(option))),
-    value.recommendation ? h('p', { style: decisionBodyStyle }, h('strong', null, '建议：'), value.recommendation) : null,
+    value.recommendation ? h('p', { style: decisionBodyStyle }, h('strong', null, t('建议：', 'Recommendation: ')), value.recommendation) : null,
     recommendationNote === null ? null : h('small', { style: { color: decisionSecondary } }, recommendationNote),
-    value.impact ? h('p', { style: decisionBodyStyle }, h('strong', null, '影响与代价：'), value.impact) : null,
-    access === undefined ? null : h('button', { type: 'button', 'aria-label': '我有自己的看法……', disabled: !available, onClick: () => insert(null), style: inputTextButtonStyle }, '我有自己的看法……'),
-    access === undefined || available ? null : h('p', { style: { color: decisionSecondary, fontSize: '12px' } }, '文字模板不可用：宿主缺少公开输入 API 或此事项已不属于待你裁决；仍可阅读并在原聊天中答复。'),
+    value.impact ? h('p', { style: decisionBodyStyle }, h('strong', null, t('影响与代价：', 'Impact and trade-offs: ')), value.impact) : null,
+    access === undefined ? null : h('button', { type: 'button', 'aria-label': ownAnswer, disabled: !available, onClick: () => insert(null), style: inputTextButtonStyle }, ownAnswer),
+    access === undefined || available ? null : h('p', { style: { color: decisionSecondary, fontSize: '12px' } }, t('文字模板不可用：宿主缺少公开输入 API 或此事项已不属于待你裁决；仍可阅读并在原聊天中答复。', 'Reply templates unavailable: the host lacks input support or this question is no longer pending. You can still reply in the original chat.')),
     message === null ? null : diagnostic(message))
 }
 /** Semantic details supports multi-line previews and native keyboard/touch disclosure without truncating the full question. */
-function DecisionReadingItem(props: { readonly decision: DecisionReadingRow; readonly decisionOnly: boolean; readonly records: InstrumentSnapshot; readonly open?: boolean | undefined; readonly updated?: boolean; readonly edit?: (() => void) | undefined; readonly onOpen?: (open: boolean) => void; readonly template?: DecisionTemplateAccess | undefined }): ReactElement {
-  const row = props.decision, value = row.value
+function DecisionReadingItem(props: { readonly t: DecisionText; readonly decision: DecisionReadingRow; readonly decisionOnly: boolean; readonly records: InstrumentSnapshot; readonly open?: boolean | undefined; readonly updated?: boolean; readonly edit?: (() => void) | undefined; readonly onOpen?: (open: boolean) => void; readonly template?: DecisionTemplateAccess | undefined }): ReactElement {
+  const row = props.decision, value = row.value, { t } = props
   const source = row.history?.find(change => change.revision === row.revision)
   const workflow = props.records.workflows?.find(item => item.workflowId === row.workflowId)?.value.title ?? row.workflowId
   const preview = Array.from(value.question).slice(0, 96).join('') + (Array.from(value.question).length > 96 ? '…' : '')
   return h('details', { 'data-decision-item': decisionRecordKey(row), open: props.open, onToggle: (event: SyntheticEvent<HTMLDetailsElement>) => { if (event.target === event.currentTarget) props.onOpen?.(event.currentTarget.open) }, style: { borderTop: decisionBorder, padding: '10px 0', minWidth: 0, color: 'var(--dsw-alias-label-primary, CanvasText)', overflowWrap: 'anywhere' } },
     h('summary', { style: { cursor: 'pointer', lineHeight: 1.6 } },
       h('span', { style: { fontWeight: 600 } }, preview),
-      h('span', { style: { display: 'block', color: decisionSecondary, fontSize: '12px' } }, (props.decisionOnly ? '' : workflow + ' · ') + value.status + ' · ', decisionTime('首次登记', row.registration?.recordedAt, '创建时间未知'), ' · ', decisionTime('业务更新', row.updatedAt, '业务更新时间未知'), props.updated ? ' · 已更新 / 已解决：此事项已不在原分类' : null)),
+      h('span', { style: { display: 'block', color: decisionSecondary, fontSize: '12px' } }, (props.decisionOnly ? '' : workflow + ' · ') + value.status + ' · ', decisionTime(t('首次登记', 'Registered'), row.registration?.recordedAt, t('创建时间未知', 'Registration time unknown')), ' · ', decisionTime(t('业务更新', 'Updated'), row.updatedAt, t('业务更新时间未知', 'Update time unknown')), props.updated ? t(' · 已更新 / 已解决：此事项已不在原分类', ' · Updated or resolved: no longer in this category') : null)),
     h('div', { style: { padding: '4px 0 0 12px', lineHeight: 1.65, minWidth: 0 } },
-      h(DecisionBody, { decision: row, access: props.template }),
+      h(DecisionBody, { t, decision: row, access: props.template }),
       !props.decisionOnly && value.ticketIds?.length ? h('p', { style: decisionBodyStyle }, '关联任务（引用 / 旧票报告）：' + value.ticketIds.map(id => ticketIdentity(props.records, row.workflowId, id)).join('；')) : null,
-      decisionLongText('已记录结果', decisionResultText(value.result)),
-      h('details', { style: { borderTop: decisionBorder, padding: '8px 0' } }, h('summary', null, '标识与来源'),
+      decisionLongText(t('已记录结果', 'Recorded result'), decisionResultText(value.result)),
+      h('details', { style: { borderTop: decisionBorder, padding: '8px 0' } }, h('summary', null, t('标识与来源', 'Identifiers and sources')),
         h('p', { style: decisionBodyStyle }, '工作流：' + row.workflowId + ' · 事项：' + row.decisionId + ' · 裁决者：' + decisionAddresseeText(row)),
         source === undefined ? h('p', null, '当前版本来源未知') : h('p', { style: decisionBodyStyle }, '来源（authored）：' + source.author.kind + ' / ' + source.author.principalId + ' · 修订 ' + source.revision + (source.references.length ? ' · 引用：' + source.references.join('；') : ''))),
-      props.decisionOnly ? null : h(DecisionTechnicalDetails, { value: row }),
-      props.edit && !(props.decisionOnly && props.updated) ? h(Button, { variant: 'ghost', onClick: props.edit, size: 'sm', style: { marginTop: '8px', maxWidth: '100%', height: 'auto', whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'left' } }, props.decisionOnly ? '答复此项' : '阅读 / 编辑：' + preview) : null))
+      props.decisionOnly ? null : h(DecisionTechnicalDetails, { label: t('技术详情', 'Technical details'), value: row }),
+      props.edit && !(props.decisionOnly && props.updated) ? h(Button, { variant: 'ghost', onClick: props.edit, size: 'sm', style: { marginTop: '8px', maxWidth: '100%', height: 'auto', whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'left' } }, props.decisionOnly ? t('答复此项', 'Reply') : t('阅读 / 编辑：', 'Read / edit: ') + preview) : null))
 }
 /** Mount with an authorization identity key. Open items retain their original region on classification changes. */
-function DecisionQueues(props: { readonly view: ClientSessionSnapshot; readonly edit?: (row: DecisionRecord) => void; readonly template?: DecisionTemplateAccess }): ReactElement {
+function DecisionQueues(props: { readonly t: DecisionText; readonly view: ClientSessionSnapshot; readonly edit?: (row: DecisionRecord) => void; readonly template?: DecisionTemplateAccess }): ReactElement {
   const records = inputRecords(props.view)
   const [opened, setOpened] = useState<Record<string, readonly string[]>>({ pending: [], check: [], other: [] })
   if (records === null || !Array.isArray(records.decisions)) return diagnostic('裁决账本未知：未返回授权事项列表，不作空清单或 0。')
@@ -1469,7 +1477,7 @@ function DecisionQueues(props: { readonly view: ClientSessionSnapshot; readonly 
   const matches = { pending: isPendingUserDecision, check: (row: DecisionRecord) => isAwaitingImplementation(row) || isNonUserPending(row), other: (row: DecisionRecord) => !isPendingUserDecision(row) && !isAwaitingImplementation(row) && !isNonUserPending(row) }
   const rows = (group: keyof typeof matches): readonly DecisionRecord[] => all.filter(row => matches[group](row) || opened[group]!.includes(decisionRecordKey(row)))
   const items = (group: keyof typeof matches): readonly ReactElement[] => rows(group).map(row => h('article', { key: decisionRecordKey(row), 'data-decision-key': props.view.sessionId + ':' + row.workflowId + ':' + row.decisionId },
-    h(DecisionReadingItem, { decision: row, records, decisionOnly: props.view.policy.decisionOnly, template: props.template, updated: !matches[group](row), edit: props.edit === undefined ? undefined : () => props.edit!(row),
+    h(DecisionReadingItem, { t: props.t, decision: row, records, decisionOnly: props.view.policy.decisionOnly, template: props.template, updated: !matches[group](row), edit: props.edit === undefined ? undefined : () => props.edit!(row),
       onOpen: (open: boolean) => setOpened(current => { const key = decisionRecordKey(row), keys = current[group]!; return { ...current, [group]: open ? [...new Set([...keys, key])] : keys.filter(item => item !== key) } }) })))
   return h('div', { style: { minWidth: 0, textAlign: 'left' } },
     h('section', { 'aria-label': '待你裁决' }, h('h4', { style: { fontSize: '14px', margin: '12px 0 6px' } }, '待你裁决 ' + countText(records.summary.pendingUserDecisionCount)),
@@ -1492,7 +1500,7 @@ function recordCheckFacts(records: InstrumentSnapshot): ReactElement {
       decisionSummaryMismatch('原待落实标记', records.summary.awaitingImplementationCount, rows.filter(isAwaitingImplementation).length),
       decisionSummaryMismatch('待你裁决', records.summary.pendingUserDecisionCount, rows.filter(isPendingUserDecision).length)))
 }
-function inputDecisionDetails(view: ClientSessionSnapshot, category: 'pending' | 'awaiting', openedKeys: readonly string[], template?: DecisionTemplateAccess,
+function inputDecisionDetails(view: ClientSessionSnapshot, category: 'pending' | 'awaiting', openedKeys: readonly string[], t: DecisionText, template?: DecisionTemplateAccess,
   disclosure?: { readonly expanded: readonly string[]; readonly toggle: (key: string, open: boolean) => void }): ReactElement {
   const records = inputRecords(view)
   if (records === null || !Array.isArray(records.decisions)) return diagnostic('裁决账本未知：' + (inputReadFailure(view, 'records') ?? '未返回可读事项'))
@@ -1503,7 +1511,7 @@ function inputDecisionDetails(view: ClientSessionSnapshot, category: 'pending' |
     category === 'awaiting' ? recordCheckFacts(records) : decisionSummaryMismatch('待你裁决', records.summary.pendingUserDecisionCount, uniqueDecisionRecords(records.decisions).filter(isPendingUserDecision).length),
     decisions.map(decision => {
       const key = decisionRecordKey(decision)
-      return h(DecisionReadingItem, { key, decision, records, decisionOnly: view.policy.decisionOnly, template, open: disclosure?.expanded.includes(key),
+      return h(DecisionReadingItem, { key, t, decision, records, decisionOnly: view.policy.decisionOnly, template, open: disclosure?.expanded.includes(key),
         ...(disclosure === undefined ? {} : { onOpen: (open: boolean) => disclosure.toggle(key, open) }),
         updated: category === 'pending' ? !isPendingUserDecision(decision) : !(isAwaitingImplementation(decision) || isNonUserPending(decision)) })
     }))
@@ -1552,7 +1560,7 @@ export function DecisionNotificationSeat(props: PropsRuntime<'conversation.sessi
   } })
 }
 /** Reuse the native input dock, not a custom overlay or a second composer. */
-type NotificationReaderProps = PropsRuntime<'conversation.input.dock'> & NotificationFace
+type NotificationReaderProps = PropsRuntime<'conversation.input.dock'> & NotificationFace & DecisionInputFace
 export function DecisionNotificationReader(props: NotificationReaderProps): ReactElement | null {
   const { observer: summary, key } = useStableObservation(props.summary)
   const observation = useSummaryObservation(summary)
@@ -1560,6 +1568,7 @@ export function DecisionNotificationReader(props: NotificationReaderProps): Reac
   return summaryIdentity === null ? null : h(ObservedDecisionNotificationReader, { ...props, summary, summaryIdentity, key })
 }
 function ObservedDecisionNotificationReader(props: NotificationReaderProps & { readonly summaryIdentity: string }): ReactElement | null {
+  const t = useDecisionText(props.workflowLocale)
   const observation = useObservation(props.observer), store = props.reading
   const selection = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
   const view = observation.status === 'ready' ? observation.value : null
@@ -1580,7 +1589,7 @@ function ObservedDecisionNotificationReader(props: NotificationReaderProps & { r
       && notificationReadingIdentity(latest.value) === selection.identity && notificationScope(latest.value) === selection.scope
   }
   return h('section', { 'aria-label': '通知裁决阅读', style: { boxSizing: 'border-box', width: 'calc(100% - 2 * var(--dsh-composer-side-clearance, 16px))', maxWidth: 'var(--dsh-composer-card-max-width, 952px)', marginInline: 'auto', padding: '8px 12px', maxHeight: '50vh', overflow: 'auto', overflowWrap: 'anywhere' } },
-    h(Button, { type: 'button', onClick: close }, '关闭通知阅读'), unknown || view === null ? diagnostic('裁决读取未知；暂停显示正文，待相同授权范围恢复后继续阅读。') : inputDecisionDetails(view, 'pending', [selection.key!], decisionTemplateAccess(props, view, null, draftIsCurrent)))
+    h(Button, { type: 'button', onClick: close }, '关闭通知阅读'), unknown || view === null ? diagnostic('裁决读取未知；暂停显示正文，待相同授权范围恢复后继续阅读。') : inputDecisionDetails(view, 'pending', [selection.key!], t, decisionTemplateAccess(props, view, null, draftIsCurrent)))
 }
 
 function inputRunningDetails(view: ClientSessionSnapshot, props: PropsRuntime<'conversation.input.dock'> & SessionFace): ReactElement {
@@ -1615,6 +1624,7 @@ function inputResumeCut(view: ClientSessionSnapshot, category: InputDisclosure):
 export function ObservedInputSummary(props: PropsRuntime<'conversation.input.dock'> & SessionFace & { readonly summaryAvailable?: boolean; readonly summaryIdentity?: string; readonly summary?: SummaryObserver; readonly assignedProof?: string | undefined; readonly awaitingHandoff?: boolean; readonly inputPending?: boolean; readonly prior?: WeakSet<Observation<ClientSessionSnapshot>> | undefined; readonly readingControl?: InputReadingControl }): ReactElement | null {
   const { observer, key } = useStableObservation(props.observer)
   const observation = useObservation(observer)
+  const t = useDecisionText(props.workflowLocale)
   const { summary, sessionId, assignedProof } = props
   const summaryCut = (): boolean => assignedProof === undefined || summary?.getCurrentVersion() === assignedProof
   const target = summary === undefined || !summaryCut() ? undefined : verifiedInputTarget(summary, sessionId)
@@ -1856,7 +1866,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
         selected === 'M' ? h('details', null, h('summary', null, 'S 在跑诊断'), inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
           : inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
         : h('div', null, h(OwnerDecisionPolicyPanel, { view, observer: policyObserver, source: props.recommendationPolicy, display: 'inputSummary' }),
-          inputDecisionDetails(view, selected, selection!.decisionKeys, decisionTemplateAccess({ ...props, observer }, view, 'inputSummary', () => currentInput(view)),
+          inputDecisionDetails(view, selected, selection!.decisionKeys, t, decisionTemplateAccess({ ...props, observer }, view, 'inputSummary', () => currentInput(view)),
             { expanded: selection!.expandedKeys, toggle: (decisionKey, open) => {
               if (!currentInput(view)) return
               setReading(previous => previous?.identity === identity && previous.category === selected && previous.expandedKeys.includes(decisionKey) !== open
@@ -1925,8 +1935,9 @@ function decisionCloseoutCommand(records: InstrumentSnapshot, decision: Decision
       ...(changes.pending === 'keep' ? {} : { pending: changes.pending === 'true' }),
       ...(changes.awaiting === 'keep' ? {} : { awaitingImplementation: changes.awaiting === 'true' }) } }
 }
-function DecisionEditor(props: { readonly decision: DecisionRecord; readonly decisionOnly: boolean; readonly records: InstrumentSnapshot;
+function DecisionEditor(props: { readonly t: DecisionText; readonly decision: DecisionRecord; readonly decisionOnly: boolean; readonly records: InstrumentSnapshot;
   readonly sessionId: string; readonly remote: ControlsRemote; readonly refresh: () => Promise<void> }): ReactElement {
+  const { t } = props
   const [base, setBase] = useState({ records: props.records, decision: props.decision })
   const [answer, setAnswer] = useState('')
   const [intent, setIntent] = useState<'answer' | 'closeout'>('answer')
@@ -1949,10 +1960,10 @@ function DecisionEditor(props: { readonly decision: DecisionRecord; readonly dec
     setBusy(true); setMessage(null)
     try {
       const command = intent === 'closeout' ? decisionCloseoutCommand(base.records, base.decision, closeoutNote, closeoutReferences, closeoutSources,
-        { status: closeoutStatus, pending: closeoutPending, awaiting: closeoutAwaiting }, crypto.randomUUID())
-        : decisionAnswerCommand(base.records, base.decision, answer, status, pending, props.decisionOnly ? undefined : awaiting, crypto.randomUUID())
+        { status: closeoutStatus, pending: closeoutPending, awaiting: closeoutAwaiting }, newOperationId())
+        : decisionAnswerCommand(base.records, base.decision, answer, status, pending, props.decisionOnly ? undefined : awaiting, newOperationId())
       remoteValue(await props.remote.applyInstrument(props.sessionId, command))
-      setMessage(intent === 'closeout' ? '已登记核账处置（作者声明）；未替代用户答复或证明任务完成。' : props.decisionOnly ? '已记录你的裁决。' : '已记录你的裁决；待落实标记按你的明确选择保存。')
+      setMessage(intent === 'closeout' ? t('已登记核账处置（作者声明）；未替代用户答复或证明任务完成。', 'Reconciliation recorded as an author statement, not a user answer or proof of completion.') : props.decisionOnly ? t('已记录你的裁决。', 'Decision saved.') : t('已记录你的裁决；待落实标记按你的明确选择保存。', 'Decision saved. The implementation flag reflects your selection.'))
       await props.refresh()
     } catch (error) { setMessage(errorText(error)) } finally { setBusy(false) }
   }
@@ -1960,11 +1971,11 @@ function DecisionEditor(props: { readonly decision: DecisionRecord; readonly dec
     h('label', { style: { display: 'block', margin: '8px 0' } }, label, h('select', { 'aria-label': label, value, disabled: busy, onChange: (event: ChangeEvent<HTMLSelectElement>) => setValue(event.target.value as DecisionFlagEdit) },
       h('option', { value: 'keep' }, '保持原值（本次不修改）'), h('option', { value: 'true' }, '明确设为 true'), h('option', { value: 'false' }, '明确设为 false')))
   return h('article', { style: { borderBottom: '1px solid currentColor', padding: '12px 0' } },
-    h(DecisionBody, { decision: props.decision, answer: intent === 'answer' ? { busy, choose: setAnswer } : undefined }),
-    props.decisionOnly ? null : h('p', null, props.decision.workflowId + ' · ' + props.decision.value.status + (props.decision.value.pending ? ' · 未解决' : '') + (props.decision.value.awaitingImplementation ? ' · 原待落实标记' : '')),
-    props.decisionOnly ? null : h('label', { style: { display: 'block', margin: '10px 0' } }, '保存意图', h('select', { 'aria-label': '保存意图', value: intent, disabled: busy, onChange: (event: ChangeEvent<HTMLSelectElement>) => { setIntent(event.target.value as 'answer' | 'closeout'); setMessage(null) } },
-      h('option', { value: 'answer' }, '记录用户答复'), h('option', { value: 'closeout' }, '登记核账处置'))),
-    decisionLongText('已记录结果', decisionResultText(props.decision.value.result)),
+    h(DecisionBody, { t, decision: props.decision, answer: intent === 'answer' ? { busy, choose: setAnswer } : undefined }),
+    props.decisionOnly ? null : h('p', null, props.decision.workflowId + ' · ' + props.decision.value.status + (props.decision.value.pending ? t(' · 未解决', ' · Unresolved') : '') + (props.decision.value.awaitingImplementation ? t(' · 原待落实标记', ' · Implementation flagged') : '')),
+    props.decisionOnly ? null : h('label', { style: { display: 'block', margin: '10px 0' } }, t('保存意图', 'Action'), h('select', { 'aria-label': t('保存意图', 'Action'), value: intent, disabled: busy, onChange: (event: ChangeEvent<HTMLSelectElement>) => { setIntent(event.target.value as 'answer' | 'closeout'); setMessage(null) } },
+      h('option', { value: 'answer' }, t('记录用户答复', 'Record an answer')), h('option', { value: 'closeout' }, t('登记核账处置', 'Reconcile a record')))),
+    decisionLongText(t('已记录结果', 'Recorded result'), decisionResultText(props.decision.value.result)),
     intent === 'closeout' ? h('fieldset', { style: { border: decisionBorder, padding: '10px', minWidth: 0 } },
       h('legend', null, '登记核账处置'),
       h('p', { style: { color: decisionSecondary, fontSize: '12px', lineHeight: 1.6 } }, '在原背景后追加作者声明与任务去向，不改原用户答复；必要旧来源须由你在下方明确保留，所选内容以 authored 转录写入持久背景，不认证引用内容。这不是完成证明，不自动清除标记。'),
@@ -1978,24 +1989,25 @@ function DecisionEditor(props: { readonly decision: DecisionRecord; readonly dec
         '拼接后背景 ' + closeoutContext.length + ' / ' + DECISION_CONTEXT_TEXT_LIMIT + ' 字符；原背景 ' + (base.decision.value.context?.length ?? 0) + ' 字符原样保留。' + (closeoutContextError ?? '')),
       h(Button, { disabled: busy || !closeoutNote.trim() || closeoutContextError !== null, onClick: () => { void save() } }, '登记核账处置'))
     : h('div', null,
-      h('label', null, '你的裁决', h('textarea', { 'aria-label': '用户答复', autoFocus: props.decisionOnly, value: answer, disabled: busy, onChange: (event: ChangeEvent<HTMLTextAreaElement>) => setAnswer(event.target.value) })),
-      h('label', null, props.decisionOnly ? '裁决状态' : '保存状态（任务自定义）', h('input', { value: status, disabled: busy, onChange: (event: ChangeEvent<HTMLInputElement>) => setStatus(event.target.value) })),
-      h('label', null, h('input', { type: 'checkbox', checked: pending, disabled: busy, onChange: (event: ChangeEvent<HTMLInputElement>) => setPending(event.target.checked) }), props.decisionOnly ? '保存后仍待你裁决' : '仍 pending'),
-      props.decisionOnly ? null : h('label', null, h('input', { type: 'checkbox', checked: awaiting, disabled: busy, onChange: (event: ChangeEvent<HTMLInputElement>) => setAwaiting(event.target.checked) }), '保留原待落实标记（不代表已经用户裁决）'),
-      h(Button, { disabled: busy || noLongerPending || !answer.trim() || !status.trim(), onClick: () => { void save() } }, '按明确选择记录裁决')),
-    h('button', { type: 'button', disabled: busy, onClick: () => { setBase({ records: props.records, decision: props.decision }); setAnswer(''); setIntent('answer'); setCloseoutNote(''); setCloseoutReferences(''); setCloseoutSources(decisionSourceTranscription(props.decision)); setCloseoutStatus(''); setCloseoutPending('keep'); setCloseoutAwaiting('keep'); setStatus(props.decision.value.status); setPending(props.decisionOnly ? false : props.decision.value.pending ?? false); setAwaiting(props.decision.value.awaitingImplementation ?? false); setMessage(null) } }, '重新读取事项（丢弃草稿）'),
-    diagnostic('草稿业务修订 ' + base.records.businessRevision + '；背景刷新不会升级保存修订。'),
+      h('label', null, t('你的裁决', 'Your decision'), h('textarea', { 'aria-label': t('用户答复', 'Your answer'), autoFocus: props.decisionOnly, value: answer, disabled: busy, onChange: (event: ChangeEvent<HTMLTextAreaElement>) => setAnswer(event.target.value) })),
+      h('label', null, props.decisionOnly ? t('裁决状态', 'Decision status') : t('保存状态（任务自定义）', 'Status (task-defined)'), h('input', { value: status, disabled: busy, onChange: (event: ChangeEvent<HTMLInputElement>) => setStatus(event.target.value) })),
+      h('label', null, h('input', { type: 'checkbox', checked: pending, disabled: busy, onChange: (event: ChangeEvent<HTMLInputElement>) => setPending(event.target.checked) }), props.decisionOnly ? t('保存后仍待你裁决', 'Keep this decision pending') : t('仍 pending', 'Keep pending')),
+      props.decisionOnly ? null : h('label', null, h('input', { type: 'checkbox', checked: awaiting, disabled: busy, onChange: (event: ChangeEvent<HTMLInputElement>) => setAwaiting(event.target.checked) }), t('保留原待落实标记（不代表已经用户裁决）', 'Keep the implementation flag (not proof of a user decision)')),
+      h(Button, { disabled: busy || noLongerPending || !answer.trim() || !status.trim(), onClick: () => { void save() } }, t('按明确选择记录裁决', 'Save decision'))),
+    h('button', { type: 'button', disabled: busy, onClick: () => { setBase({ records: props.records, decision: props.decision }); setAnswer(''); setIntent('answer'); setCloseoutNote(''); setCloseoutReferences(''); setCloseoutSources(decisionSourceTranscription(props.decision)); setCloseoutStatus(''); setCloseoutPending('keep'); setCloseoutAwaiting('keep'); setStatus(props.decision.value.status); setPending(props.decisionOnly ? false : props.decision.value.pending ?? false); setAwaiting(props.decision.value.awaitingImplementation ?? false); setMessage(null) } }, t('重新读取事项（丢弃草稿）', 'Reload decision (discard draft)')),
+    diagnostic(t('草稿业务修订 ', 'Draft revision ') + base.records.businessRevision + t('；背景刷新不会升级保存修订。', '. Background refreshes do not update the revision used to save.')),
     message === null ? null : diagnostic(message),
-    props.decisionOnly ? null : h(DecisionTechnicalDetails, { label: '来源历史（不是当前状态）', value: props.decision.history }))
+    props.decisionOnly ? null : h(DecisionTechnicalDetails, { label: t('来源历史（不是当前状态）', 'Source history (not current status)'), value: props.decision.history }))
 }
 
-type DetailsProps = PropsRuntime<'sidebar.right.pane.tab'> & SessionFace & DeliveryConnection & { readonly remote: ControlsRemote; readonly workflowLocale?: WorkflowLocale | undefined }
+type DetailsProps = PropsRuntime<'sidebar.right.pane.tab'> & SessionFace & DeliveryConnection & { readonly remote: ControlsRemote }
 function SummaryGatedDetails(props: DetailsProps & { readonly summary: SummaryObserver }): ReactElement | null {
   const observation = useSummaryObservation(props.summary)
   if (observation.status !== 'ready' || !permitsCollaboration(observation, props.sessionId) || !observation.value.policy.display.rightPanel) return null
   return h(Details, { ...props, summaryIdentity: summaryReadingIdentity(observation.value) })
 }
 export function Details(props: DetailsProps & { readonly summaryIdentity?: string }): ReactElement | null {
+  const t = useDecisionText(props.workflowLocale)
   const { observer, key } = useStableObservation(props.observer)
   const observation = useObservation(observer)
   const tab = props.useTabInfo()
@@ -2022,8 +2034,8 @@ export function Details(props: DetailsProps & { readonly summaryIdentity?: strin
     h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } }, h('h4', { style: { fontSize: '14px', margin: 0 } }, '裁决阅读与编辑'),
       h(Button, { variant: 'ghost', size: 'sm', onClick: () => setReading({ identity: readIdentity, key: null }) }, '关闭阅读')),
     view.policy.decisionOnly ? isPendingUserDecision(selectedDecision) ? null : diagnostic('此事项已不再待你裁决。') : diagnostic('当前分类：' + (isPendingUserDecision(selectedDecision) ? '待你裁决' : isAwaitingImplementation(selectedDecision) || isNonUserPending(selectedDecision) ? '记录核对（已更新）' : '其他 / 已解决（已更新）') + '；分类变化不关闭阅读。'),
-    h(DecisionEditor, { key: readIdentity + ':' + decisionRecordKey(selectedDecision), decision: selectedDecision, decisionOnly: view.policy.decisionOnly, records, sessionId: props.sessionId, remote: props.remote, refresh: observer.refresh }))
-  const queue = h(DecisionQueues, { key: readIdentity, view, template: decisionTemplateAccess({ ...props, observer }, view, 'rightPanel'), edit: (decision: DecisionRecord) => setReading({ identity: readIdentity, key: decisionRecordKey(decision) }) })
+    h(DecisionEditor, { t, key: readIdentity + ':' + decisionRecordKey(selectedDecision), decision: selectedDecision, decisionOnly: view.policy.decisionOnly, records, sessionId: props.sessionId, remote: props.remote, refresh: observer.refresh }))
+  const queue = h(DecisionQueues, { t, key: readIdentity, view, template: decisionTemplateAccess({ ...props, observer }, view, 'rightPanel'), edit: (decision: DecisionRecord) => setReading({ identity: readIdentity, key: decisionRecordKey(decision) }) })
   if (view.policy.decisionOnly) return h('section', { key: readIdentity, style: panelStyle, 'aria-label': '裁决详情' },
     h(Button, { type: 'button', variant: 'ghost', onClick: () => { void observer.refresh() } }, '刷新裁决'),
     queue, reader, h(OwnerDecisionPolicyPanel, { view, observer, source: props.recommendationPolicy, display: 'rightPanel' }))
@@ -2448,13 +2460,14 @@ export function settingsSessionChoices(workspaces: readonly WorkspaceChoice[], w
   return { ids, unknown: rows.length === 0 || rows.some(row => row.sessionIds === null) }
 }
 /** Explicit selected-session read projection on the settings page, independent of sidebar placement. */
-export function SettingsInspection(props: { readonly sessionId: string; readonly observer: SessionObservation; readonly remote?: ControlsRemote }): ReactElement {
+export function SettingsInspection(props: { readonly workflowLocale?: WorkflowLocale | undefined; readonly sessionId: string; readonly observer: SessionObservation; readonly remote?: ControlsRemote }): ReactElement {
   if (props.observer.sessionId !== props.sessionId) return diagnostic('会话选择与观察归属不一致；状态未知。')
   return h(ObservedSettingsInspection, props)
 }
-export function ObservedSettingsInspection(props: { readonly sessionId: string; readonly observer: SessionObservation; readonly remote?: ControlsRemote }): ReactElement {
+export function ObservedSettingsInspection(props: { readonly workflowLocale?: WorkflowLocale | undefined; readonly sessionId: string; readonly observer: SessionObservation; readonly remote?: ControlsRemote }): ReactElement {
   const { observer, key } = useStableObservation(props.observer)
   const observation = useObservation(observer)
+  const t = useDecisionText(props.workflowLocale)
   if (observer.sessionId !== props.sessionId || (observation.status === 'ready' && observation.value.sessionId !== props.sessionId)) return diagnostic('会话选择与观察归属不一致；状态未知。')
   const supervision = props.remote ? h(SupervisionHistory, { remote: props.remote, sessionId: props.sessionId }) : null
   if (observation.status !== 'ready') return h('section', { key, 'aria-label': '设置页会话仪器', style: { maxHeight: '50vh', overflow: 'auto' } }, diagnostic(props.sessionId + ' · 仪器状态未知：' + (observation.error ?? '读取中')),
@@ -2463,14 +2476,14 @@ export function ObservedSettingsInspection(props: { readonly sessionId: string; 
   const hint = teamInputHint(view.team, view.policy.decisionOnly)
   if (hint !== null) return diagnostic(hint)
   if (view.policy.decisionOnly) return h('section', { key: JSON.stringify([key, decisionReadingIdentity(view)]), 'aria-label': '设置页裁决记录', style: { maxHeight: '50vh', overflow: 'auto' } },
-    h(Button, { type: 'button', variant: 'ghost', onClick: () => { void observer.refresh() } }, '刷新所选会话'), h(DecisionQueues, { view }))
+    h(Button, { type: 'button', variant: 'ghost', onClick: () => { void observer.refresh() } }, '刷新所选会话'), h(DecisionQueues, { t, view }))
   return h('section', { key: JSON.stringify([key, decisionReadingIdentity(view)]), 'aria-label': '设置页会话仪器', style: { maxHeight: '50vh', overflow: 'auto' } },
     h('h4', null, '所选会话 ' + props.sessionId + ' · 当前投影与显式登记'),
     diagnostic('实例 ' + view.instance.instrumentInstanceId + ' · 主会话 ' + view.instance.ownerSessionId + ' · 真实调用者 ' + view.caller.kind + ':' + view.caller.principalId),
     h('button', { type: 'button', onClick: () => { void observer.refresh() } }, '刷新所选会话'),
     h('h4', null, '任务引用、旧票报告与裁决记录'),
     h(TaskReferences, { key: decisionReadingIdentity(view) + ':references', view }),
-    h('section', { 'aria-label': '设置页裁决记录' }, h(DecisionQueues, { key: decisionReadingIdentity(view), view })),
+    h('section', { 'aria-label': '设置页裁决记录' }, h(DecisionQueues, { t, key: decisionReadingIdentity(view), view })),
     h(DecisionTechnicalDetails, { key: decisionReadingIdentity(view) + ':raw', label: '票与事项账本技术数据', value: inputRecords(view) }),
     h('h4', null, '独立 T/S（观测）'), h(WindowProjection, { view }),
     props.remote ? h(WorktreeBindingsPanel, { key: props.sessionId + ':bindings', view, remote: props.remote, refresh: observer.refresh }) : null,
@@ -3075,7 +3088,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
       h('label', { style: settingsField }, '选择会话', h('select', { 'aria-label': '选择查看会话', value: selectedInspection ?? '', style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => setInspection(event.target.value || null) },
         h('option', { value: '' }, '选择会话查看'), ...sessionChoices.ids.map(id => h('option', { key: id, value: id }, id)))),
       sessionChoices.unknown ? diagnostic('会话列表暂不完整。') : sessionChoices.ids.length === 0 ? h('p', null, '当前范围未列出会话。') : null,
-      selectedInspection === null ? null : h(SettingsInspection, { key: selectedInspection, sessionId: selectedInspection, observer: props.observe(selectedInspection), remote: props.remote }),
+      selectedInspection === null ? null : h(SettingsInspection, { workflowLocale: props.workflowLocale, key: selectedInspection, sessionId: selectedInspection, observer: props.observe(selectedInspection), remote: props.remote }),
       selectedInspection === null ? h(SupervisionHistory, { remote: props.remote, sessionId: null }) : null))
 }
 
@@ -3345,9 +3358,9 @@ export async function apply(ctx: Context): Promise<void> {
     ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({ name: 'conversation.session.header.utilities',
       id: TAB_ID + ':notifications', order: 110, inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), reading: notificationReading }) }, DecisionNotificationSeat))
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock',
-      id: TAB_ID + ':notification-reader', order: 110, inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), reading: notificationReading }) }, DecisionNotificationReader))
+      id: TAB_ID + ':notification-reader', order: 110, inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), reading: notificationReading, workflowLocale }) }, DecisionNotificationReader))
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock',
-      id: TAB_ID + ':input', order: 100, inject: face }, InputSummary))
+      id: TAB_ID + ':input', order: 100, inject: (sessionId) => ({ ...face(sessionId), workflowLocale }) }, InputSummary))
     ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID,
       inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), openDetails: face(sessionId).openDetails, remote, recommendationPolicy, deliveryGeneration, workflowLocale }) }, SummaryGatedDetails))
     ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: TAB_ID,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { offline, leadSession } from './delivery-agent.mjs'
+import { leadSession, offline, originalInboxValue } from './delivery-agent.mjs'
 import { initialize } from './delivery.mjs'
 import { operatorGateway } from './switch.mjs'
 import { program, text } from './consumption-agent.mjs'
@@ -62,12 +62,7 @@ async function check(ctx, peer, preset, { agent, turn, requests, summaries }) {
     const at = agent.session.seq
     const [, response] = await turn(preset === 'ptc' ? program(`inspect(await tools.workflows_inbox(${JSON.stringify({ request })}))`)
       : { name: 'workflows_inbox', args: { request } })
-    const result = response.messages.findLast(m => m.role === 'tool')
-    assert.equal(result?.isError, false, result && text(result).slice(0, 180))
-    const events = await agent.session.readEvents(at, agent.session.seq)
-    const raw = preset === 'ptc' ? events.find(e => e.type === 'tool/ptc-dispatch')?.data
-      : events.find(e => e.type === 'tool/result')?.data.message
-    const value = JSON.parse(text(raw))
+    const value = await originalInboxValue(agent, preset, at, response)
     return { page: value.refresh ?? value, response }
   }
   const { page, response } = await read(list)
@@ -99,8 +94,50 @@ async function check(ctx, peer, preset, { agent, turn, requests, summaries }) {
   return { itemId, version }
 }
 
-export async function exercise(ctx, { install, sessions }, load) {
+async function rejectThenRemove(ctx, peer, install) {
+  await enable(ctx, install)
+  const id = await leadSession(ctx, peer, 'standard', undefined, async ({ agent, turn, requests, call }) => {
+    await turn()
+    const start = agent.session.seq
+    const off = ctx.on('agent/pre-step', async (position, next) => {
+      if (position.agent !== agent || !position.messages.some(m => m.source.kind === 'agent-message')) return next()
+      off(); return { kind: 'reject' }
+    })
+    const sender = await send(ctx, peer, agent, 'first', body)
+    const events = await agent.session.readEvents(start, agent.session.seq)
+    assert(events.some(e => e.type === 'turn/end' && e.data.reason.kind === 'blocked'))
+    const sent = events.filter(e => e.type === 'agent/inbox/spliced').flatMap(e => e.data.inserted)
+      .filter(m => m.source.senderSessionId === sender)
+    assert.equal(sent.length, 2)
+    assert.equal(requests.length, 2)
+    assert.equal(count(requests.at(-1)), 0)
+    assert.deepEqual(requests.at(-1).messages.filter(m => m.source?.kind === 'workflows-inbox').map(m => m.source.messageId), [sent[1].id])
+    const page = await call('workflows_inbox', list)
+    assert(page.coverage.gap)
+    assert.deepEqual(page.items.map(item => item.blocks), [sent[1].content])
+  })
+  const result = await ctx.pluginManager.removeBundle('@lmgatex/dsh-workflows')
+  assert(result.changed && ['applied', 'restart-required'].includes(result.application))
+  return id
+}
+
+export async function exercise(ctx, { install, sessions, mode, id: resume }, load) {
   const peer = await offline(ctx, load)
+  if (mode === 'reject') return rejectThenRemove(ctx, peer, install)
+  if (mode === 'removed') {
+    assert(!(await ctx.pluginManager.listBundles()).some(row => row.name === '@lmgatex/dsh-workflows'))
+    await leadSession(ctx, peer, 'standard', resume, async ({ agent, child, turn }) => {
+      // rc.4 may retain an old request header. Check the registry and an actual
+      // stale attempt, then verify fresh mail uses native delivery only.
+      assert.equal(ctx.tools.get('workflows_inbox', agent), undefined)
+      const [request, response] = await turn({ name: 'workflows_inbox', args: { request: list } })
+      assert.equal(response.messages.findLast(m => m.role === 'tool')?.isError, true)
+      assert.equal(count(request), 0)
+      assert.equal(count(response), 0)
+      await child('new-native', 'Native after removal', false)
+    })
+    return 'native'
+  }
   if (install) await enable(ctx, install)
   else await initialize(ctx)
   const result = {}

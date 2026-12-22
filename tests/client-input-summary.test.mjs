@@ -37,7 +37,7 @@ function snapshot() {
         depth: { direct: 2, deeper: 68, unknown: 0, levels: { '1': 2, '2': 68 } } }, tickets: [], executions: [] },
     nativeExecutions: [], resources: [], capabilities: [], health: [] }
 }
-async function mount(t, initial = snapshot()) {
+async function mount(t, initial = snapshot(), workflowLocale) {
   const window = new Window({ url: 'http://localhost/', settings: { disableCSSFileLoading: true, disableJavaScriptFileLoading: true } })
   const globals = { window, document: window.document, navigator: window.navigator, HTMLElement: window.HTMLElement,
     HTMLInputElement: window.HTMLInputElement, Node: window.Node, Event: window.Event, MouseEvent: window.MouseEvent, IS_REACT_ACT_ENVIRONMENT: true }
@@ -62,7 +62,7 @@ async function mount(t, initial = snapshot()) {
   const { createRoot } = await import('react-dom/client')
   const container = window.document.createElement('div'); window.document.body.append(container)
   const root = createRoot(container)
-  const render = async (sessionId = current.sessionId) => React.act(async () => root.render(React.createElement(client.ObservedInputSummary, { sessionId, observer, openDetails, remote })))
+  const render = async (sessionId = current.sessionId) => React.act(async () => root.render(React.createElement(client.ObservedInputSummary, { sessionId, observer, openDetails, remote, workflowLocale })))
   t.after(async () => {
     try { await React.act(async () => root.unmount()); for (const row of observers) row.dispose(); await window.happyDOM.close() }
     finally {
@@ -193,6 +193,25 @@ test('decision timestamps use optional authorized READ metadata with visible abs
   assert.match(visibleText(item), /创建时间未知.*业务更新时间未知/)
   assert.equal(item.querySelector('time'), null)
   assert.doesNotMatch(visibleText(item), /1970/, 'retained history time is never inferred to be registration')
+})
+
+test('decision reading follows language changes without translating the authored text or closing the item', async t => {
+  const view = snapshot(), listeners = new Set()
+  let active = 'en'
+  const locale = { getSnapshot: () => ({ active }), resolveText: text => text[active],
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
+  view.records.decisions = [decision('locale', { question: '是否执行？', pending: true, addressee: { kind: 'user' },
+    context: '保留原文', options: [{ key: 'a', label: '执行' }], recommendation: 'a', impact: '一天', result: '旧答复' })]
+  const f = await mount(t, view, locale)
+  await click(entry(f.container, 'pending'))
+  const item = region(f.container, 'pending').querySelector('details[data-decision-item]')
+  await React.act(async () => { item.open = true; item.dispatchEvent(new f.window.Event('toggle')) })
+  assert.match(visibleText(item), /Question: 是否执行？.*Background: 保留原文.*Recommended · a: 执行.*Recommendation: a.*Impact and trade-offs: 一天/)
+  assert.match(visibleText(item), /Reply templates unavailable.*Recorded result/)
+  assert.doesNotMatch(visibleText(item), /旧答复/)
+  await React.act(async () => { active = 'zh'; for (const listener of [...listeners]) listener() })
+  assert(item.open)
+  assert.match(visibleText(item), /问题：是否执行？.*背景：保留原文.*推荐 · a：执行.*建议：a.*影响与代价：一天.*文字模板不可用/)
 })
 
 test('expanding a decision shows the full question and background before choices, advice and impact', async t => {

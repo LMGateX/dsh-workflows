@@ -4,6 +4,7 @@ import { createModelOutput, jsonBytes, MODEL_READ_LIMIT, MODEL_RECEIPT_LIMIT } f
 import { digest, natural, project, record, resolve, scope, type Original, type InboxSource, type InboxPhases } from './delivery-inbox-source.js'
 export { InboxCache, type InboxSource, carryInbox } from './delivery-inbox-source.js'
 
+type Chunk = { text: string; offset: number; totalBytes: number; digest: string; complete: boolean }
 interface Key { itemId: string; version: string }
 interface Basis { returnRef?: string; basisRef?: string }
 type State = 'pending' | 'current' | 'done'
@@ -15,7 +16,9 @@ export interface InboxItem extends Original, Entry {
   previousBySender?: { basis: 'same-sender'; seq: number; messageId: string }
   blocks?: unknown[]
   retry?: { action: 'list'; versions: Key[] }
-  chunk?: { text: string; offset: number; totalBytes: number; digest: string; complete: boolean }
+  chunk?: Chunk
+  metadataDigest?: string
+  metadataChunk?: Chunk
 }
 export interface InboxList {
   schemaVersion: 2; representationVersion: 2; kind: 'page'; action: 'list'
@@ -75,7 +78,7 @@ async function view(state: InboxState, source: InboxSource, end = source.end) {
   // Derive the predecessor before current-first pagination. Neither native source
   // carries an activation id or a causal reference to a particular earlier message.
   const previous = new Map<string, Original>()
-  const items = rows.sort((a, b) => a.seq - b.seq).map((row): InboxItem => {
+  const items = rows.sort((a, b) => (a.arrivalSeq ?? a.seq) - (b.arrivalSeq ?? b.seq) || (a.arrivalIndex ?? 0) - (b.arrivalIndex ?? 0)).map((row): InboxItem => {
     const key = exactKey(row)
     const entry = saved.get(key)
     saved.delete(key)
@@ -84,7 +87,7 @@ async function view(state: InboxState, source: InboxSource, end = source.end) {
     if (row.senderCreatedAt !== undefined && !row.unavailable) {
       const prior = previous.get(row.sender)
       if (prior?.senderCreatedAt === row.senderCreatedAt)
-        item.previousBySender = { basis: 'same-sender', seq: prior.seq, messageId: prior.messageId }
+        item.previousBySender = { basis: 'same-sender', seq: prior.arrivalSeq ?? prior.seq, messageId: prior.messageId }
       previous.set(row.sender, row)
     }
     return item
@@ -115,16 +118,17 @@ function pagination(state: InboxState, source: InboxSource, versions: Key[] | un
     principal: source.stamp, scopeFingerprint: scope(source) }
   const query = versions ?? null
   let revision: string | undefined
-  let end = source.end, from = 0, offset = 0, expected: string | undefined
+  let end = source.end, from = 0, offset = 0, metadata = false, expected: string | undefined
   if (cursor !== undefined) {
     try {
       if (typeof cursor !== 'string') throw new Error()
-      ;[end, from, offset, expected] = JSON.parse(cursors.readPageCursor(binding, query, revision ??= digest(state), cursor))
-      if (end > source.end || !natural(end) || !natural(from) || !natural(offset) || !token(expected)) throw new Error()
+      ;[end, from, offset, expected, metadata] = JSON.parse(cursors.readPageCursor(binding, query, revision ??= digest(state), cursor))
+      if (end > source.end || !natural(end) || !natural(from) || !natural(offset) || typeof metadata !== 'boolean' || !token(expected)) throw new Error()
     } catch { throw new Error('invalid-cursor') }
   }
-  return { end, from, offset, expected, next: (cut: string, i: number, pos: number) =>
-    cursors.pageCursor(binding, query, revision ??= digest(state), JSON.stringify([end, i, pos, cut])) }
+  return { end, from, offset, expected, metadata, fragment: metadata || offset > 0,
+    next: (cut: string, i: number, pos: number, supplement = false) =>
+      cursors.pageCursor(binding, query, revision ??= digest(state), JSON.stringify([end, i, pos, cut, supplement])) }
 }
 
 export async function listInbox(state: InboxState, source: InboxSource, request: unknown): Promise<InboxList> {
@@ -141,7 +145,7 @@ export async function listInbox(state: InboxState, source: InboxSource, request:
   const total = selected.length
   let snapshot: string | undefined
   const cut = () => snapshot ??= digest([gap, phases, selected])
-  if (page.expected && ((!page.offset && cut() !== page.expected) || from >= total)) throw new Error('invalid-cursor')
+  if (page.expected && ((!page.fragment && cut() !== page.expected) || from >= total)) throw new Error('invalid-cursor')
   const pack = (rows: InboxItem[], next: string | null): InboxList => ({
     schemaVersion: 2, representationVersion: 2, kind: 'page', action: 'list', items: rows, total, next, complete: !next,
     coverage: { startSeq: source.startSeq, end, gap: gap || rows.some(i => i.unavailable), newer, phases,
@@ -155,7 +159,7 @@ export async function listInbox(state: InboxState, source: InboxSource, request:
   for (let i = from; i < total; i++) {
     const item = await body(source, selected[i]!)
     if (i === from) large = item
-    if (page.offset) break
+    if (page.fragment) break
     rawBytes += jsonBytes(item) + (rows.length ? 1 : 0)
     if (rawBytes > MODEL_READ_LIMIT) break
     rows.push(item)
@@ -170,23 +174,45 @@ export async function listInbox(state: InboxState, source: InboxSource, request:
     if (fits(result)) return result
     rows.pop()
   }
-  if (!large?.blocks) throw new Error(page.offset ? 'invalid-cursor' : 'output-budget-exceeded')
-  const { blocks, ...meta } = large
-  const bytes = Buffer.from(JSON.stringify(blocks))
-  const hash = createHash('sha256').update(bytes).digest('hex')
-  const chunkCut = digest([cut(), hash])
-  const { offset } = page
-  if (offset && (chunkCut !== page.expected || offset >= bytes.length)) throw new Error('invalid-cursor')
-  return fitChunk(bytes, offset, fits, (pos, text) => {
-    const complete = pos === bytes.length
-    const next = !complete ? page.next(chunkCut, from, pos) : from + 1 === total ? null : page.next(cut(), from + 1, 0)
-    return pack([{ ...meta, chunk: { text, offset, totalBytes: bytes.length, digest: hash, complete } }], next)
-  })
+  if (!large) throw new Error('output-budget-exceeded')
+  // Once a single item overflows, keep the native body on the normal blocks/chunk
+  // path. Never repeat unbounded optional fields on each body fragment.
+  const { blocks, ...inline } = large
+  const { summary, responsibilities, ...base } = inline
+  const extra = summary !== undefined || responsibilities ? stream({ summary, responsibilities }) : undefined
+  // Keep small fields inline when even the digest pointer would cost as much.
+  const metadata = extra && extra.bytes.length > jsonBytes({ metadataDigest: extra.hash }) ? extra : undefined
+  const content = blocks && stream(blocks)
+  const chunkCut = digest([cut(), content?.hash ?? large.unavailable, metadata?.hash ?? null])
+  if (page.fragment && chunkCut !== page.expected) throw new Error('invalid-cursor')
+  const after = () => from + 1 === total ? null : page.next(cut(), from + 1, 0)
+  if (page.metadata) {
+    if (!metadata) throw new Error('invalid-cursor')
+    return fitChunk(metadata, page.offset, fits, (metadataChunk, pos) => pack([{ ...base, metadataChunk }],
+      metadataChunk.complete ? after() : page.next(chunkCut, from, pos, true)))
+  }
+  const header = metadata ? { ...base, metadataDigest: metadata.hash } : inline
+  const afterBody = () => metadata ? page.next(chunkCut, from, 0, true) : after()
+  if (metadata && !page.offset) {
+    const whole = pack([blocks ? { ...header, blocks } : header], afterBody())
+    if (fits(whole)) return whole
+  }
+  if (!content) throw new Error(page.offset ? 'invalid-cursor' : 'output-budget-exceeded')
+  return fitChunk(content, page.offset, fits, (chunk, pos) => pack([{ ...header, chunk }],
+    chunk.complete ? afterBody() : page.next(chunkCut, from, pos)))
+}
+
+function stream(value: unknown) {
+  const bytes = Buffer.from(JSON.stringify(value))
+  return { bytes, hash: createHash('sha256').update(bytes).digest('hex') }
 }
 
 // The final piece may fit even when a shorter piece plus its cursor does not.
-function fitChunk(bytes: Buffer, offset: number, fits: (v: InboxList) => boolean, pack: (pos: number, text: string) => InboxList) {
-  const piece = (pos: number) => pack(pos, bytes.toString('utf8', offset, pos))
+function fitChunk({ bytes, hash }: ReturnType<typeof stream>, offset: number, fits: (v: InboxList) => boolean,
+  pack: (chunk: Chunk, pos: number) => InboxList) {
+  if (offset >= bytes.length) throw new Error('invalid-cursor')
+  const piece = (pos: number) => pack({ text: bytes.toString('utf8', offset, pos), offset, totalBytes: bytes.length,
+    digest: hash, complete: pos === bytes.length }, pos)
   if (bytes.length - offset <= MODEL_READ_LIMIT) {
     const last = piece(bytes.length)
     if (fits(last)) return last

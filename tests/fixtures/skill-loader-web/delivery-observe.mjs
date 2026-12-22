@@ -186,7 +186,7 @@ export async function exercise(ctx, input, load) {
 }
 
 async function recover(ctx, peer, { id, preset, messageId, stage, start }) {
-  await leadSession(ctx, peer, preset, id, async ({ agent, turn, requests, call }) => {
+  await leadSession(ctx, peer, preset, id, async ({ agent, requests, call }) => {
     const events = await agent.session.readEvents(start, agent.session.seq)
     const mail = events.filter(e => e.type === 'agent/inbox/spliced').flatMap(e => e.data.inserted).find(m => m.id === messageId)
     assert.equal(mail.content[1].text, marker)

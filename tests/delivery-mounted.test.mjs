@@ -291,3 +291,17 @@ test('work request measurements distinguish changed prefixes, retries, restored 
   assert.equal(retry.usageUnknown, 3)
   assert.doesNotMatch(JSON.stringify([first, next, retry]), /private|secret/)
 })
+
+
+test('the settings and list agree on coverage after an independent later operator grant', async t => {
+  const f = await setup(t)
+  await (await settingsGateway(f)).save('W', true, 0)
+  const initial = await f.invoke('deliverySettings')
+  f.root.session.append('user/message', sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Before grant' }] }), { surfaceOp: 'append' })
+  const saved = await f.invoke('configureDelivery', { enabled: true, level: 'L0', leadRef: initial.leadRef,
+    operationId: 'operator', expectedGrantRevision: 0, grants: { lead: ['inboxBody', 'inboxUpdate'], operator: ['inboxBody'], member: [] } })
+  const page = await f.invoke('inbox', { action: 'list' })
+  assert.equal(page.coverage.startSeq, initial.startSeq)
+  assert.equal(saved.startSeq, initial.startSeq)
+  assert.equal((await f.invoke('deliverySettings')).startSeq, initial.startSeq)
+})

@@ -59,6 +59,13 @@ async function mount(t, options = {}) {
   return { get, all, reads, writes, access, views, render, click, select, window, observe }
 }
 
+test('session settings identify current read coverage independently of the grant start', async t => {
+  const f = await mount(t, { settings: true, access: { startSeq: 41 } })
+  await f.select('session', 'a')
+  assert.match(f.get('settings').textContent, /当前读取覆盖起点：41.*并非会话授权起点/)
+  assert.doesNotMatch(f.get('settings').textContent, /启用时从当前日志末尾开始/)
+})
+
 test('session grants distinguish inherited lead access from current takeover and explicit operator rights', async t => {
   const f = await mount(t, { settings: true, lang: 'en', access: { grantRevision: 0, takeover: false,
     grants: { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] } } })
@@ -236,6 +243,44 @@ test('inbox continues exact UTF-8 fragments and discards a broken sequence inste
   assert.equal(f.get('select'), undefined)
   assert.equal(f.get('block'), undefined)
   assert.match(f.get('panel').textContent, /未取得完整/)
+})
+
+test('inbox verifies the separate settlement metadata before showing a body or offering completion', async t => {
+  const { createHash } = await import('node:crypto')
+  const { blocks, ...mail } = original('A', '2')
+  const item = { ...mail, kind: 'subagent-settled', form: 'notice' }
+  const summary = '核对🧩'.repeat(10000)
+  const text = JSON.stringify({ summary, responsibilities: [{ workflowId: 'book', localTicketId: 'report', generation: 1,
+    role: 'assistant', slot: 'proof', revision: 1, delegationVersion: 'extra-fact' }] })
+  const digest = createHash('sha256').update(text).digest('hex')
+  const split = text.indexOf('核', 30000), offset = Buffer.byteLength(text.slice(0, split))
+  const meta = { digest, totalBytes: Buffer.byteLength(text) }
+  let fault
+  const f = await mount(t, { remote: { responsibility: async () => ok(facts('more')), inbox: async ({ request }) => {
+    if (request.cursor === 'end') return ok(page([{ ...item, ...(fault === 'version' && { version: '3' }),
+      metadataChunk: { ...meta, offset, complete: true, text: text.slice(split).replace('核', fault === 'bytes' ? '改' : '核') } }]))
+    if (request.cursor === 'start') return ok(page([{ ...item, metadataChunk: { ...meta, offset: 0, complete: false,
+      text: text.slice(0, split) } }], { next: 'end', complete: false }))
+    return ok(page([{ ...item, blocks, metadataDigest: fault === 'digest' ? '0'.repeat(64) : digest }],
+      fault === 'missing' ? {} : { next: 'start', complete: false }))
+  } } })
+  // Keep worker completions inside act until the list is either displayed or refused.
+  const settle = async () => {
+    const end = performance.now() + 3000
+    while (!f.get('item') && !f.get('panel').querySelector('[role=alert]')) {
+      assert.ok(performance.now() < end, 'metadata continuation did not settle')
+      await React.act(async () => new Promise(resolve => setImmediate(resolve)))
+    }
+  }
+  await f.click('inbox'); await settle()
+  assert.deepEqual(f.all('block').map(b => b.textContent), blocks.map(b => b.text))
+  assert.ok(f.get('item').textContent.includes(summary) && f.get('item').textContent.includes('extra-fact'))
+  for (fault of ['missing', 'digest', 'bytes', 'version']) {
+    await f.click('refresh'); await settle()
+    assert.equal(f.get('select'), undefined, fault)
+    assert.equal(f.get('block'), undefined, fault)
+    assert.match(f.get('panel').textContent, /未取得完整/, fault)
+  }
 })
 
 test('a split responsibility row preserves the earlier roster, both live fragments and one merged historical link', async t => {
@@ -432,7 +477,8 @@ test('the inbox distinguishes a returned or cancelled claim from an empty histor
     inbox: async () => ok(page([], { coverage: { ...page([]).coverage, phases } })),
   } })
   assert.match(f.get('panel').textContent, /未提交 2.*已入步 1.*退回 3.*取消 4.*重复 5/)
-  assert.match(f.get('panel').textContent, /本次启用区间.*接回的旧件可能早于起点/)
+  assert.match(f.get('panel').textContent, /当前读取覆盖起点 12.*上界（不含）19.*接回的旧件可能早于起点/)
+  assert.doesNotMatch(f.get('panel').textContent, /本次启用区间/)
   assert.match(f.get('panel').textContent, /未提交为当前值，其他阶段跨启用区间累计/)
   assert.equal(f.all('select').length, 0)
 })

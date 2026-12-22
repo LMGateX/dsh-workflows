@@ -56,17 +56,21 @@ function requireGrant(grant: DeliveryDocument['grant'], group: keyof Grants, per
   if (!grant.enabled || !grant.grants[group].some(p => p === permission)) deny()
 }
 function settings(doc: DeliveryDocument, configured: boolean) {
-  return { ...effectiveGrant(doc), startSeq: doc.intervals.at(-1)?.startSeq ?? doc.route?.ranges.at(-1)?.from ?? null, eligible: true,
+  return { ...effectiveGrant(doc), startSeq: coverage(doc).startSeq ?? null, eligible: true,
     takeover: configured && permitsTakeover(doc.grant) && doc.route?.ranges.at(-1)?.end === null }
 }
-function sourceOf(doc: DeliveryDocument, lease: DeliveryLease, stamp: string) {
+function coverage(doc: DeliveryDocument) {
   const takeover = doc.route?.ranges ?? []
   const legacy = doc.intervals.map(i => ({ from: i.startSeq, end: i.endSeq }))
   const intervals = legacy.concat(takeover)
   const open = intervals.filter(row => row.end === null)
   const startSeq = open.length ? Math.min(...open.map(row => row.from)) : takeover.at(-1)?.end
+  return { intervals, legacy, takeover, startSeq, closed: !open.length }
+}
+function sourceOf(doc: DeliveryDocument, lease: DeliveryLease, stamp: string) {
+  const { intervals, legacy, takeover, startSeq, closed } = coverage(doc)
   if (startSeq == null || intervals.some(i => (i.end ?? i.from) > lease.end)) return changed()
-  return lease.source({ stamp, startSeq, closed: !open.length, takeover, legacy,
+  return lease.source({ stamp, startSeq, closed, takeover, legacy,
     intervals: intervals.flatMap(i => i.end === null ? [] : [{ from: i.from, end: i.end }]),
     carryRefs: doc.intervals.flatMap(i => i.carryRefs) })
 }
@@ -136,7 +140,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
   async function authorizedSource(cut: DeliveryRuntimeCut, b: Binding, lease: DeliveryLease, doc = b.doc) {
     const source = sourceOf(doc, lease, b.stamp)
     if (b.grant.grants[b.group].includes('facts')) {
-      source.responsibility = { state: doc.responsibility, instanceId: cut.instance.instrumentInstanceId, ...await cut.facts() }
+      source.responsibility = { state: doc.responsibility, instanceId: cut.instance.instrumentInstanceId, ...await cut.facts('mail') }
     }
     return source
   }

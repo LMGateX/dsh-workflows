@@ -118,6 +118,8 @@ interface Row {
 }
 type Located = Row & { block: number; line: number; retained: boolean }
 const parsed = new WeakMap<Message, { call: Result; rows: Located[] }>()
+const nativeKey = (sender: string, kind: string, messageId: string, seq: number, digest: string) =>
+  JSON.stringify([sender, kind, messageId, seq, digest])
 const bodyKey = (r: Row) => JSON.stringify([r.itemId, r.origin, r.digest])
 const originalKey = (item: InboxItem) => JSON.stringify([item.itemId, origin(item), hash(JSON.stringify(item.blocks))])
 const lineage = (r: Row) => JSON.stringify([r.shape, r.slot, keyOf(r)])
@@ -133,7 +135,7 @@ function rows(line: string): Row[] {
     for (const [slot, row] of page.items.entries()) {
       if (!row || typeof row.itemId !== 'string' || row.unavailable) continue
       const { itemId, chunk } = row
-      const native = (digest: string) => JSON.stringify([row.sender, row.kind, row.messageId, row.seq, digest])
+      const native = (digest: string) => nativeKey(row.sender, row.kind, row.messageId, row.seq, digest)
       if (!chunk && Array.isArray(row.blocks)) {
         const digest = hash(JSON.stringify(row.blocks))
         found.push({ slot, native: native(digest), itemId, version: row.version, origin: origin(row), digest })
@@ -249,7 +251,7 @@ function nativeCopies(session: Session, messages: readonly Message[]) {
     if (seq === undefined || !active.has(seq)) continue
     if (source.kind === 'agent-message' && source.form === 'relay'
       || source.kind === 'subagent-settled' && source.form === 'notice')
-      originals.add(JSON.stringify([source.senderSessionId, source.kind, id, seq, hash(JSON.stringify(content))]))
+      originals.add(nativeKey(source.senderSessionId, source.kind, id, seq, hash(JSON.stringify(content))))
   }
   return originals
 }

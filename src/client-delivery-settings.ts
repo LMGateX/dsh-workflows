@@ -35,6 +35,10 @@ export function InboxSettingsCard(props: Props): ReactElement {
   const [globalTick, reloadGlobal] = useState(0)
   const [workspaceTick, reloadWorkspace] = useState(0)
   const selected = id === undefined ? workspaces.find(row => row.verified) : workspaces.find(row => row.workspaceId === id)
+  // Native option labels collapse whitespace. Keep the ID visible for ambiguous names.
+  const labelKey = (row: WorkspaceChoice) => row.label.trim().replace(/\s+/g, ' ')
+  const counts = new Map<string, number>()
+  for (const row of workspaces) counts.set(labelKey(row), (counts.get(labelKey(row)) ?? 0) + 1)
   const title = t('收件箱', 'Inbox')
   return h('section', { 'aria-label': title, 'data-inbox-settings': '', style: props.style },
     h('h3', { style: { margin: '0 0 8px', fontSize: 18 } }, title),
@@ -47,7 +51,8 @@ export function InboxSettingsCard(props: Props): ReactElement {
       h('select', { 'data-inbox-workspace': '', style: props.select, value: selected?.workspaceId ?? '', disabled: !ready || !workspaces.length,
         onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },
         !selected && h('option', { value: '' }, t('请选择工作区', 'Choose a workspace')),
-        workspaces.map(row => h('option', { key: row.workspaceId, value: row.workspaceId }, row.label)))),
+        workspaces.map(row => h('option', { key: row.workspaceId, value: row.workspaceId },
+          counts.get(labelKey(row)) === 1 ? row.label : row.label + ' · ' + row.workspaceId)))),
     !online ? h('div', { role: 'alert' }, t('连接已断开，重连后请核对设置。', 'Disconnected. Check settings after reconnecting.'))
       : ready && selected?.verified ? h(InboxScope, { ...props, t, key: JSON.stringify([epoch, selected.workspaceId]), workspaceId: selected.workspaceId,
       refresh: workspaceTick, invalidatePeer: () => reloadGlobal(n => n + 1) })
@@ -113,6 +118,7 @@ function InboxScope(props: Scope): ReactElement {
   const on = t('开', 'On'), off = t('关', 'Off')
   const style = { ...props.select, padding: '6px 10px' }
   return h('div', { 'data-inbox-scope': global ? 'global' : 'workspace', style: { marginTop: 12 } },
+    !global && h('div', { style: { overflowWrap: 'anywhere' } }, t('目标工作区 ID：', 'Target workspace ID: '), h('bdi', null, workspaceId)),
     h('div', { style: line }, h('strong', null, label),
       saved && h('select', { 'aria-label': label, style: props.select, disabled: locked, value: draft === null ? 'inherit' : draft ? 'on' : 'off',
         onChange: (e: ChangeEvent<HTMLSelectElement>) => { setDraft(e.target.value === 'inherit' ? null : e.target.value === 'on'); setStatus('ready') } },

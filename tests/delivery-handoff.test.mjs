@@ -125,7 +125,6 @@ test('closing a workspace preserves the route of mail already queued, not later 
   assert.equal(page.coverage.gap, false)
 })
 
-
 test('a pre-switch claim committed later still needs a separate read grant', async () => {
   const { mail, splice, session, list } = fixture()
   splice([mail])
@@ -141,7 +140,6 @@ test('a pre-switch claim committed later still needs a separate read grant', asy
   assert.deepEqual((await list({ startSeq, takeover: ranges, legacy: ranges })).items[0].blocks, mail.content)
 })
 
-
 test('an ambiguous final batch or mutated claim stays native instead of promising the wrong body', async () => {
   const { mail, splice, source, state } = fixture()
   splice([mail])
@@ -152,4 +150,65 @@ test('an ambiguous final batch or mutated claim stays native instead of promisin
   changed.content[0].text = 'different'
   const mixed = await planHandoff(source(), state.entries, [mail, changed], async () => true)
   assert.deepEqual(mixed.apply([changed]), [changed])
+})
+
+test('a dropped pre-step claim reports a historical gap without disabling future handoffs', async () => {
+  for (const reason of ['aborted', 'blocked']) {
+    const { mail, splice, source, state, session, list } = fixture()
+    splice([mail])
+    splice([], 1)
+    session.append('turn/end', { turn: 1, reason: { kind: reason } })
+    assert.equal((await list()).coverage.gap, true)
+    const next = sdk.createUserMessage({ content: mail.content, source: mail.source })
+    splice([next])
+    splice([], 1)
+    for (const cut of [source(), source({ cache: undefined })]) {
+      const plan = await planHandoff(cut, state.entries, [next], async () => true)
+      assert.equal(plan.apply([next])[0].source.messageId, next.id)
+    }
+  }
+})
+
+test('a mixed batch keeps first enqueue order without renumbering legacy versions', async () => {
+  const { mail, splice, source, state, session, list } = fixture()
+  const { seq: first } = splice([mail])
+  const next = sdk.createUserMessage({ content: mail.content, source: mail.source })
+  const from = session.seq
+  session.append('agent/inbox/spliced', { target: 'next-step', start: 1, inserted: [next] })
+  splice([], 2)
+  const cut = { legacy: [{ from: 0, end: null }], takeover: [{ from, end: null }] }
+  const plan = await planHandoff(source(cut), state.entries, [mail, next], async () => true)
+  const batch = plan.apply([mail, next])
+  session.append('step/start', { turn: 1, step: 1 })
+  for (const m of batch) session.append('user/message', m, { surfaceOp: 'append' })
+  const page = await list(cut)
+  assert.deepEqual(page.items.map(m => m.messageId), [mail.id, next.id])
+  assert.deepEqual(page.items.map(m => m.arrivalSeq), [first, from])
+  assert.equal(page.items[0].version, (await list({ takeover: [] })).items[0].version)
+  assert.equal(page.items[1].previousBySender.messageId, mail.id)
+  assert.deepEqual(await list({ ...cut, cache: undefined }), page)
+})
+
+test('94 handoffs preserve separate original blocks through cold replay and paging', async () => {
+  const { mail, splice, session, list, source, state } = fixture()
+  const sent = Array.from({ length: 94 }, (_, n) => sdk.createUserMessage({
+    source: n < 75 ? mail.source : { kind: 'subagent-settled', form: 'notice', senderSessionId: 'child', stopReason: 'completed' },
+    content: [{ type: 'text', text: n < 75 ? 'progress-' + n : n < 86 ? 'omitted' : 'risk-' + n }, ...mail.content] }))
+  for (const message of sent) splice([message])
+  splice([], sent.length)
+  const batch = sent.toReversed()
+  const prepared = await planHandoff(source(), state.entries, batch, async () => true)
+  const notices = prepared.apply(batch)
+  assert.deepEqual(notices.map(m => m.source.messageId), batch.map(m => m.id))
+  session.append('step/start', { turn: 1, step: 1 })
+  for (const m of notices) session.append('user/message', m, { surfaceOp: 'append' })
+  const rows = []
+  let page = await list({ cache: undefined })
+  for (;;) {
+    assert(Buffer.byteLength(JSON.stringify(page)) <= 65536)
+    rows.push(...page.items)
+    if (!page.next) break
+    page = await listInbox(state, source({ cache: undefined }), { action: 'list', cursor: page.next })
+  }
+  assert.deepEqual(rows.map(i => [i.messageId, i.blocks]), sent.map(m => [m.id, m.content]))
 })

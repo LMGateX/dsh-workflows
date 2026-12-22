@@ -1,6 +1,13 @@
 import { type MailLink } from './delivery-responsibility.js';
 import { type Original, type InboxSource, type InboxPhases } from './delivery-inbox-source.js';
 export { InboxCache, type InboxSource, carryInbox } from './delivery-inbox-source.js';
+type Chunk = {
+    text: string;
+    offset: number;
+    totalBytes: number;
+    digest: string;
+    complete: boolean;
+};
 interface Key {
     itemId: string;
     version: string;
@@ -29,13 +36,9 @@ export interface InboxItem extends Original, Entry {
         action: 'list';
         versions: Key[];
     };
-    chunk?: {
-        text: string;
-        offset: number;
-        totalBytes: number;
-        digest: string;
-        complete: boolean;
-    };
+    chunk?: Chunk;
+    metadataDigest?: string;
+    metadataChunk?: Chunk;
 }
 export interface InboxList {
     schemaVersion: 2;

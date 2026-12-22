@@ -47,7 +47,7 @@ async function call<T>({ remote, sessionId }: Props, method: Method, request: ob
     return result.value as T
   } finally { clearTimeout(timer); lifetime.removeEventListener('abort', stop) }
 }
-function operationId() {
+export function operationId(): string {
   // getRandomValues also works on the original Web client's HTTP origin.
   return 'ui-' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
 }
@@ -127,7 +127,8 @@ function DeliveryDraft(props: Props & { saved: Access; onSave: (value: Access) =
     h('small', null, t('保存后以本会话授权为准。此处关闭或撤销主协调者的原文、处置权限将阻止接管。提醒级别不控制收件。',
       'Saving overrides default grants for this session. Disabling or revoking lead access to originals or updates blocks takeover. Reminders do not control the inbox.')),
     h('div', { ...tag('leadRef') }, t('已核主协调者：', 'Verified lead: '), saved.leadRef),
-    h('span', null, t('接续起点：', 'Start sequence: '), saved.startSeq ?? '—', t('。启用时从当前日志末尾开始，不自动覆盖旧信。', '. Starts at the log end on enablement. Earlier messages are not imported automatically.')),
+    h('span', null, t('当前读取覆盖起点：', 'Current read coverage starts at: '), saved.startSeq ?? '—',
+      t('（并非会话授权起点）。接回的旧件可能更早。', ' (not the start of the session grant). Carried items may be earlier.')),
     h('label', null, h('input', { ...tag('enabled'), type: 'checkbox', disabled: saved.eligible === false && !saved.enabled, checked: draft.enabled, onChange: () => set({ ...draft, enabled: !draft.enabled }) }),
       t('确认本会话已受托，开启交付跟踪', 'Confirm this session is entrusted and enable delivery')),
     h('label', null, t('提示级别 ', 'Reminder level '), h('select', { ...tag('level'), style: field, value: draft.level, onChange: (e: ChangeEvent<HTMLSelectElement>) => set({ ...draft, level: e.target.value === 'L1' ? 'L1' : 'L0' }) },
@@ -199,7 +200,7 @@ function DeliveryView(props: Props & { access: Access; t: Text }) {
     h('div', { style: line }, grants.includes('facts') && button('facts', t('在办与例外', 'Work & exceptions'), () => showInbox(false), !inbox),
       grants.includes('inboxBody') && button('inbox', t('未结回件', 'Open inbox'), () => showInbox(true), inbox),
       button('refresh', t('刷新', 'Refresh'), () => reload(n => n + 1))),
-    h('small', null, access.level + t(' · 接续起点 ', ' · Start sequence ') + access.startSeq),
+    h('small', null, access.level + t(' · 当前读取覆盖起点 ', ' · Current read coverage starts at ') + access.startSeq),
     inbox ? h(DeliveryInbox, { key: revision, t, canReadFacts: grants.includes('facts'), writable: grants.includes('inboxUpdate'), operationId, field, group, line, button,
       request: (request, signal) => call(props, 'inbox', request, signal) }) : h(DeliveryFacts, { ...props, key: revision }))
 }

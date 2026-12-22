@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { leadSession, offline } from './delivery-agent.mjs'
+import { leadSession, offline, originalInboxValue } from './delivery-agent.mjs'
 import { enable } from './delivery-takeover.mjs'
 import { initialize } from './delivery.mjs'
 import { program, text } from './consumption-agent.mjs'
@@ -140,17 +140,7 @@ function visible(response, items) {
 async function inbox(agent, turn, preset, request) {
   const start = agent.session.seq
   const [, response] = await turn(tool(preset, { name: 'workflows_inbox', args: { request } }))
-  const outer = response.messages.findLast(m => m.role === 'tool')
-  assert.equal(outer?.isError, false, outer && text(outer).slice(0, 160))
-  const events = await agent.session.readEvents(start, agent.session.seq)
-  const nested = preset === 'ptc'
-  const data = events.filter(e => nested ? e.type === 'tool/ptc-dispatch'
-    : e.type === 'tool/result' && e.surfaceOp === 'append').map(e => e.data)
-  assert.equal(data.length, 1)
-  const [call] = data
-  assert.equal(nested ? call.rootCallId : call.message.toolCallId, outer.toolCallId)
-  if (nested) assert.equal(call.name, 'workflows_inbox')
-  const value = JSON.parse(text(nested ? call : call.message))
+  const value = await originalInboxValue(agent, preset, start, response)
   if (request.action === 'list') visible(response, value.items)
   return value
 }

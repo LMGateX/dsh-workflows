@@ -397,7 +397,7 @@ test('settings switches the committed supervision body and cancels an obsolete r
   assert.match(named(panel, '交付监督记录').textContent, /Only the first owner/, 'late B cannot replace A')
 })
 
-async function closeoutFixture(t, apply = async () => ok({}), configure = value => value) {
+async function closeoutFixture(t, apply = async () => ok({}), configure = value => value, workflowLocale) {
   const instance = { instrumentInstanceId: 'closeout-i', ownerSessionId: 'closeout-owner', controlWorkspaceId: 'work-one' }
   const author = { kind: 'agent', principalId: 'agent:original', sessionId: 'original-session' }
   let view = { sessionId: 'closeout-session', instance, caller: { kind: 'user', principalId: 'user:operator', sessionId: null }, policyGrants: { schemaVersion: 1, revision: 0, grants: [] },
@@ -409,13 +409,50 @@ async function closeoutFixture(t, apply = async () => ok({}), configure = value 
   view = configure(view)
   const calls = [], remote = { readSupervision: async () => ok(null), applyInstrument: async (sessionId, command) => { calls.push({ sessionId, command: copy(command) }); return apply(command) } }
   const observer = new client.SessionObserver(view.sessionId, async () => ok(copy(view)), 0); t.after(() => observer.dispose())
-  const mounted = await mount(t, client.Details, { sessionId: view.sessionId, observer, remote, useTabInfo: () => ({ tab: { visible: true } }) })
-  await click(button(named(mounted.container, '待你裁决'), view.policy.decisionOnly ? '答复此项' : '阅读 / 编辑：需要保留原答复的旧事项'))
+  const mounted = await mount(t, client.Details, { sessionId: view.sessionId, observer, remote, workflowLocale, useTabInfo: () => ({ tab: { visible: true } }) })
+  const open = workflowLocale ? 'Read / edit: 需要保留原答复的旧事项' : view.policy.decisionOnly ? '答复此项' : '阅读 / 编辑：需要保留原答复的旧事项'
+  await click(button(named(mounted.container, '待你裁决'), open))
   return { ...mounted, calls, get view() { return view }, refresh: async next => { view = next; await React.act(async () => observer.refresh()) } }
 }
 async function typeText(window, node, value) {
   await React.act(async () => { Object.getOwnPropertyDescriptor(node.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype, 'value').set.call(node, value); node.dispatchEvent(new window.Event('input', { bubbles: true })) })
 }
+
+test('English decision sidebar keeps the original answer and reports a successful save in English', async t => {
+  const locale = { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: text => text.en }
+  const f = await closeoutFixture(t, undefined, undefined, locale)
+  const editor = named(f.container, '裁决阅读与编辑')
+  assert.match(normalText(editor), /Question: 需要保留原答复的旧事项.*Background: 原背景.*Recommendation: 旧建议.*No single option.*Impact and trade-offs: 旧影响/)
+  await click(button(editor, '原选项'))
+  await click(button(editor, 'Save decision'))
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.calls[0].command.value.result, '原选项')
+  assert.match(editor.textContent, /Decision saved/)
+})
+
+test('HTTP sidebar submits the selected answer and a separate closeout without secure-context UUIDs', async t => {
+  const f = await closeoutFixture(t)
+  f.window.happyDOM.setURL('http://decisions.test/')
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+  const httpCrypto = { getRandomValues: crypto.getRandomValues.bind(crypto) }
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: httpCrypto })
+  t.after(() => Object.defineProperty(globalThis, 'crypto', previous))
+  const editor = named(f.container, '裁决阅读与编辑')
+  await click(button(editor, '原选项'))
+  await click(button(editor, '按明确选择记录裁决'))
+  assert.equal(f.calls.length, 1, editor.textContent)
+  const answer = parseInstrumentCommand(f.calls[0].command)
+  assert.equal(answer.value.result, '原选项')
+  assert.match(editor.textContent, /已记录你的裁决/)
+  await select(named(editor, '保存意图'), 'closeout')
+  await typeText(f.window, named(editor, '核账说明与任务去向'), '保留原任务')
+  await click(button(editor, '登记核账处置'))
+  assert.equal(f.calls.length, 2, editor.textContent)
+  const closeout = parseInstrumentCommand(f.calls[1].command)
+  assert.match(closeout.value.context, /保留原任务/)
+  assert.notEqual(closeout.operationId, answer.operationId)
+  assert.match(editor.textContent, /已登记核账处置/)
+})
 
 test('decision-only sidebar limits the queue and reply, retaining recommendation controls and CAS', async t => {
   const f = await closeoutFixture(t, undefined, view => {
@@ -1244,6 +1281,26 @@ test('inbox settings work before any session exists and keep policy blocks disti
   assert.match(card.textContent, /主协调者.*读取.*处置.*直属.*操作员/)
   assert.deepEqual(f.calls.observe, [])
   assert.deepEqual(f.calls.policy, [])
+})
+
+test('inbox settings disambiguate duplicate workspace names and identify the save target outside the picker', async t => {
+  const saves = []
+  const f = fixture({ listWorkspaces: async () => ok(['west', 'east'].map(id => ({ id, title: '同名', status: 'ok', sessionIds: [] }))),
+    readInboxSettings: async ({ workspaceId }) => ok(inboxState(workspaceId)),
+    saveInboxSettings: async input => { saves.push(input); return ok(inboxState('east', {
+      enabled: false, source: 'workspace', revision: 8 })) } })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  const card = named(container, '收件箱'), picker = card.querySelector('[data-inbox-workspace]')
+  assert.deepEqual([...picker.options].map(option => option.textContent), ['同名 · west', '同名 · east'])
+  assert.deepEqual([...named(container, '配置编辑范围').options].slice(0, 2).map(option => option.textContent), ['同名', '同名'])
+  await select(picker, 'east')
+  const scope = card.querySelector('[data-inbox-scope=workspace]')
+  await select(scope.querySelector('select'), 'off')
+  assert.match(scope.textContent, /east/)
+  assert.doesNotMatch(scope.textContent, /west/)
+  await click(scope.querySelector('[data-inbox-save]'))
+  assert.deepEqual(saves, [{ workspaceId: 'east', enabled: false, expectedRevision: 7 }])
+  assert.match(scope.textContent, /east.*已保存/)
 })
 
 test('inbox settings update inherited state and use the shared revision when removing a workspace override', async t => {

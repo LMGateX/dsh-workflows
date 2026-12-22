@@ -246,6 +246,7 @@ export interface RecommendationPolicyFace {
 }
 interface DecisionInputFace {
     readonly inputActions?: unknown;
+    readonly workflowLocale?: WorkflowLocale | undefined;
 }
 interface SessionFace extends DecisionInputFace, SubagentFace, RecommendationPolicyFace {
     readonly observer: SessionObservation;
@@ -332,7 +333,7 @@ interface NotificationFace {
 }
 export declare function DecisionNotificationSeat(props: PropsRuntime<'conversation.session.header.utilities'> & NotificationFace): ReactElement | null;
 /** Reuse the native input dock, not a custom overlay or a second composer. */
-type NotificationReaderProps = PropsRuntime<'conversation.input.dock'> & NotificationFace;
+type NotificationReaderProps = PropsRuntime<'conversation.input.dock'> & NotificationFace & DecisionInputFace;
 export declare function DecisionNotificationReader(props: NotificationReaderProps): ReactElement | null;
 export declare function ObservedInputSummary(props: PropsRuntime<'conversation.input.dock'> & SessionFace & {
     readonly summaryAvailable?: boolean;
@@ -348,7 +349,6 @@ export declare function ObservedInputSummary(props: PropsRuntime<'conversation.i
 export declare function decisionAnswerCommand(records: InstrumentSnapshot, decision: DecisionRecord, answer: string, status: string, pending: boolean, awaitingImplementation: boolean | undefined, operationId: string): InstrumentCommand;
 type DetailsProps = PropsRuntime<'sidebar.right.pane.tab'> & SessionFace & DeliveryConnection & {
     readonly remote: ControlsRemote;
-    readonly workflowLocale?: WorkflowLocale | undefined;
 };
 export declare function Details(props: DetailsProps & {
     readonly summaryIdentity?: string;
@@ -419,11 +419,13 @@ export declare function settingsSessionChoices(workspaces: readonly WorkspaceCho
 };
 /** Explicit selected-session read projection on the settings page, independent of sidebar placement. */
 export declare function SettingsInspection(props: {
+    readonly workflowLocale?: WorkflowLocale | undefined;
     readonly sessionId: string;
     readonly observer: SessionObservation;
     readonly remote?: ControlsRemote;
 }): ReactElement;
 export declare function ObservedSettingsInspection(props: {
+    readonly workflowLocale?: WorkflowLocale | undefined;
     readonly sessionId: string;
     readonly observer: SessionObservation;
     readonly remote?: ControlsRemote;

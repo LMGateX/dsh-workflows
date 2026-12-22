@@ -47,24 +47,40 @@ export async function isolatedWeb(t) {
     assert.equal(hit.preset, input.preset)
     return hit
   }, async http(worker, input, visit) {
+    const lifetime = 90_000
     const child = fork(fileURLToPath(import.meta.url), [worker.href, JSON.stringify(input)], {
-      cwd: home, env, timeout: 90000, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      cwd: home, env, timeout: lifetime, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     })
     const exited = once(child, 'exit')
     async function receive(action) {
-      const next = once(child, 'message', { signal: AbortSignal.timeout(45000) })
+      // The first reply includes cold Web startup and installation, not just an IPC command.
+      const phase = action ?? 'ready'
+      const timeout = action === undefined ? lifetime : 45_000
+      const next = once(child, 'message', { signal: AbortSignal.timeout(timeout) }).catch(error => {
+        if (error.name !== 'AbortError') throw error
+        throw new Error(`Timed out waiting for Web profile ${phase} (${timeout} ms)`, { cause: error })
+      })
       if (action) child.send(action)
-      const [response] = await Promise.race([next, exited.then(([code]) => {
-        throw new Error(`Web profile stopped before ${action ?? 'ready'} (${code})`)
+      const [response] = await Promise.race([next, exited.then(([code, signal]) => {
+        throw new Error(`Web profile stopped before ${phase} (${signal ?? code})`)
       })])
       return response
     }
-    try { return await visit(await receive(), receive) }
-    finally {
+    // A failed visit can also make the worker fail during teardown. Keep both.
+    const failures = []
+    let result
+    try { result = await visit(await receive(), receive) }
+    catch (error) { failures.push(error) }
+    try {
       if (child.connected) child.disconnect()
-      const [code] = await exited
-      assert.equal(code, 0)
+      const [code, signal] = await exited
+      assert.equal(code, 0, `Web profile exited with ${signal ?? code}`)
+    } catch (error) { failures.push(error) }
+    if (failures.length > 1) {
+      throw new AggregateError(failures, failures.map(String).join('\n'), { cause: failures[0] })
     }
+    if (failures.length) throw failures[0]
+    return result
   } }
 }
 

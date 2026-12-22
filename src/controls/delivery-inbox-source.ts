@@ -44,6 +44,8 @@ export interface Original {
   kind: 'agent-message' | 'subagent-settled'
   messageId: string
   delivery?: 'notice' | 'uncertain'
+  arrivalSeq?: number
+  arrivalIndex?: number
   enqueuedAt?: number
   receivedAt?: number
   unavailable?: string
@@ -113,13 +115,14 @@ interface Index {
   transitions: Omit<InboxPhases, 'uncommitted'>
   // Keep coordinates, never a second copy of private blocks. The first insertion
   // fixes the route even after an in-place edit, rejection or interrupted claim.
-  routes: Map<string, { seq: number; sender: string; time: number | undefined }>
+  routes: Map<string, { seq: number; slot: number; sender: string; time: number | undefined }>
   staged: Map<string, Original>
   entered: Set<string>
   review: Map<string, number>
   missing: Set<string>
   carry: Map<string, string>
   excluded: Set<string>
+  invalidQueue: boolean
   gap: boolean
 }
 
@@ -150,7 +153,10 @@ function eligible(index: Index, source: InboxSource, message: unknown) {
 function splice(index: Index, source: InboxSource, data: Record<string, unknown>, open: boolean, seq: number, time: unknown) {
   const { target, inserted, start, removedCount = 0 } = data
   if ((target !== 'next-step' && target !== 'next-turn') || !Array.isArray(inserted) || !natural(start)
-    || !natural(removedCount) || start + removedCount > index.queues[target].length) { index.gap = true; return }
+    || !natural(removedCount) || start + removedCount > index.queues[target].length) {
+    index.invalidQueue = index.gap = true
+    return
+  }
   const keys = inserted.map(m => eligible(index, source, m)?.messageId ?? null)
   const removed = index.queues[target].splice(start, removedCount, ...keys)
   const queued = new Set(keys)
@@ -171,12 +177,15 @@ function splice(index: Index, source: InboxSource, data: Record<string, unknown>
     const message = inserted[slot]
     const who = senderOf(message)
     if (!who || !record(message)) continue
-    const first = index.routes.get(id) ?? { seq, sender: who.sender, time: natural(time) ? time : undefined }
+    const first = index.routes.get(id) ?? { seq, slot, sender: who.sender, time: natural(time) ? time : undefined }
     index.routes.set(id, first)
     if (!source.takeover?.some(r => first.seq >= r.from && (r.end === null || first.seq < r.end))) continue
     const row = original(source, seq, message)
     if (row && !index.rows.has(row.itemId) && !index.excluded.has(row.itemId)) {
-      if (row.sender === first.sender && first.time !== undefined) row.enqueuedAt = first.time
+      if (row.sender !== first.sender) continue
+      row.arrivalSeq = first.seq
+      if (first.slot) row.arrivalIndex = first.slot
+      if (first.time !== undefined) row.enqueuedAt = first.time
       index.staged.set(id, natural(time) ? { ...row, receivedAt: time } : row)
     }
   }
@@ -274,7 +283,14 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
   index.inFlight.delete(who.messageId)
   const row = original(source, seq, data)!
   const first = index.routes.get(who.messageId)
-  if (first?.sender === row.sender && first.time !== undefined) row.enqueuedAt = first.time
+  if (first?.sender === row.sender) {
+    if (first.time !== undefined) row.enqueuedAt = first.time
+    // Keep the original commit coordinate in seq/version, even in a mixed batch.
+    if (source.takeover?.length) {
+      row.arrivalSeq = first.seq
+      if (first.slot) row.arrivalIndex = first.slot
+    }
+  }
   const seen = index.rows.get(row.itemId)
   if (!seen) index.rows.set(row.itemId, natural(event.time) ? { ...row, receivedAt: event.time } : row)
   else if (seen.version !== original(source, seen.seq, data)?.version) {
@@ -303,7 +319,7 @@ async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) 
     inFlight: new Set(prior?.inFlight), interrupted: new Set(prior?.interrupted),
     transitions: prior ? { ...prior.transitions } : { entered: 0, returned: 0, canceled: 0, duplicates: 0 },
     queues: { 'next-step': prior?.queues['next-step'].slice() ?? [], 'next-turn': prior?.queues['next-turn'].slice() ?? [] },
-    review: new Map(prior?.review),
+    review: new Map(prior?.review), invalidQueue: prior?.invalidQueue ?? false,
     routes: new Map(prior?.routes), staged: new Map(prior?.staged), entered: new Set(prior?.entered),
     claims: new Set(prior?.claims), missing: new Set(prior?.missing), carry: new Map(), excluded: new Set(prior?.excluded) }
   if (requested) for (const id of requested) index.carry.set(id, '')
@@ -326,7 +342,8 @@ async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) 
 export async function handoffCandidates(source: InboxSource, messages: readonly unknown[]) {
   const index = await scan(source)
   const candidates = new Map<string, Original>()
-  if (!index.gap && !source.gap) for (const message of messages) {
+  // A past unreturned claim is a coverage gap, not a corrupt queue coordinate.
+  if (!index.invalidQueue && !source.gap) for (const message of messages) {
     const who = eligible(index, source, message)
     if (!who || !record(message) || !index.claims.has(who.messageId)) continue
     const row = index.staged.get(who.messageId)

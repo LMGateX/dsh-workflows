@@ -50,6 +50,8 @@ export interface Original {
     kind: 'agent-message' | 'subagent-settled';
     messageId: string;
     delivery?: 'notice' | 'uncertain';
+    arrivalSeq?: number;
+    arrivalIndex?: number;
     enqueuedAt?: number;
     receivedAt?: number;
     unavailable?: string;

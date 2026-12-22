@@ -72,7 +72,11 @@ export async function exercise(ctx, { install, resume, decision }, load) {
     let source
     try {
       for await (const [command] of commands) {
-        if (command === 'deliver') {
+        if (command === 'decision') {
+          const { records } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
+          const row = records.decisions.find(d => d.decisionId === 'publication')
+          process.send({ answer: row.value.result, pending: row.value.pending, sameContext: row.value.context === decision.context })
+        } else if (command === 'deliver') {
           // Settle A after B has reported. Hold B until the operator links the assignment.
           const archive = await paused(ctx, peer.peer, agent, 'standard', 'archive', 'Paper: 报告', false)
           try {

@@ -2752,7 +2752,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         const { view, coordinator, leadRef, actorRef, ownerCreatedAt, proof } = before
         const result = await effect({ instance: view.instance, coordinator, leadRef, actorRef, ownerCreatedAt, proof, verify, current,
           modelInboxAllowed: view.policy.tools.record === true,
-          async facts() {
+          async facts(purpose) {
             await verify()
             const records = await instruments.readCurrent(caller.principalId, sessionId, signal)
             assertProjectionScope({ records, windows: null }, before.permission)
@@ -2764,7 +2764,11 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
             // provider health can still change. A delivery-table CAS is not an input here.
             const { ownerSessionId, controlWorkspaceId, instrumentInstanceId } = view.instance
             const sources = () => ports.consumptionStorageProof?.(instrumentInstanceId, false, controlWorkspaceId) ?? []
-            const live = () => coordinator ? captureLiveCut(ownerSessionId).token([]) : ports.liveAgent(sessionId)?.status
+            // Historical mail links depend on the creation-bound directory, handles and
+            // leases, not live S. In particular a cold owner may hydrate its counter
+            // while we read the original. Keep the independent directory recheck below.
+            const live = () => purpose === 'mail' ? undefined
+              : coordinator ? captureLiveCut(ownerSessionId).token([]) : ports.liveAgent(sessionId)?.status
             const token = live(), storage = sources(), epoch = modelEpoch.epoch(instrumentInstanceId)
             // Unlike CAS-time checks, a staged publication no longer owns the FIFO.
             checkFacts = () => (open || !stateWriting(instrumentInstanceId) && epoch === modelEpoch.epoch(instrumentInstanceId))

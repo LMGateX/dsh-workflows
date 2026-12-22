@@ -4,6 +4,22 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { program, text } from './consumption-agent.mjs'
 
+// Inspect the original invocation, never a later model-facing replacement.
+export async function originalInboxValue(agent, preset, start, response) {
+  const outer = response.messages.findLast(m => m.role === 'tool')
+  assert.equal(outer?.isError, false, outer && text(outer).slice(0, 160))
+  const events = await agent.session.readEvents(start, agent.session.seq)
+  const nested = preset === 'ptc'
+  const data = events.filter(e => nested ? e.type === 'tool/ptc-dispatch'
+    : e.type === 'tool/result' && e.surfaceOp === 'append').map(e => e.data)
+  assert.equal(data.length, 1)
+  const [call] = data
+  assert.equal(nested ? call.rootCallId : call.message.toolCallId, outer.toolCallId)
+  if (nested) assert.equal(call.name, 'workflows_inbox')
+  const value = JSON.parse(text(nested ? call : call.message))
+  return value
+}
+
 const agentOptions = { provider: 'offline', model: 'wide' }
 const block = text => ({ type: 'text', text })
 
