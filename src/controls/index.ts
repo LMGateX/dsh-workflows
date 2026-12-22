@@ -7,7 +7,7 @@ import type { ControlsStorage } from './storage.js'
 import { boolean, ControlsError, freeze, id, increment, invalid, memoized, record, revision } from './validation.js'
 
 export { INITIAL_POLICY, TOOL_NAMES, parsePolicyIntent, parsePolicySnapshot, resolvePolicy } from './policy.js'
-export type { PolicyIntent, PolicySnapshot, WorkspacePolicyPatch, EffectivePolicy, PolicySource,
+export type { PolicyIntent, PolicySnapshot, WorkspacePolicyPatch, EffectivePolicy, RecoveryPolicy, PolicySource,
   PolicyField, ToolName, ToolSelection, FeatureName, FeaturePatch, PendingDecisionsPatch, DecisionInteractionMode, WindowPatch, DisplayPatch } from './policy.js'
 export { INITIAL_DOCUMENT, parseControlsDocument } from './state.js'
 export type { ControlsDocument, InstrumentInstance, SessionAssociation } from './state.js'
@@ -104,10 +104,12 @@ export class WorkspaceControls {
       // Verify only edited leaves, including removals: old overrides for offline
       // workspaces must survive unrelated saves without being re-authorized.
       for (const key of new Set([...Object.keys(oldIntent.workspaceOverrides), ...Object.keys(intent.workspaceOverrides)])) {
-        const before = policyPatch(oldIntent, key).skills?.persistentUse
-        const after = policyPatch(intent, key).skills?.persistentUse
-        if (before !== after && !boolean(await this.authority.verifyWorkspace(key), 'workspace verification')) {
-          throw new ControlsError('unknown-workspace', 'cannot change persistent use for an unverified workspace')
+        const before = policyPatch(oldIntent, key)
+        const after = policyPatch(intent, key)
+        const changed = before.skills?.persistentUse !== after.skills?.persistentUse
+          || before.recovery?.mode !== after.recovery?.mode || before.recovery?.preference !== after.recovery?.preference
+        if (changed && !boolean(await this.authority.verifyWorkspace(key), 'workspace verification')) {
+          throw new ControlsError('unknown-workspace', 'cannot change persistent use settings for an unverified workspace')
         }
       }
       return { ...current, revision: increment(current.revision), policy: { ...intent, revision: increment(current.policy.revision) } }

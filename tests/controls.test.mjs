@@ -63,6 +63,22 @@ test('unknown workspace cannot activate controls and missing capacities are not 
   assert.equal(unset.windows.ticketWindowSize, null)
 })
 
+test('recovery overrides require an authorized current save and verified edits including removals', async () => {
+  const f = fixture()
+  const intent = { ...enabled({ W: { recovery: { preference: 'space' } } }), policyVersion: 2 }
+  const saved = await f.core.savePolicy('host', intent, 0)
+  const remove = { ...intent, workspaceOverrides: {} }
+  await assert.rejects(f.core.savePolicy('A', remove, 1), error => error === denied)
+  await assert.rejects(f.core.savePolicy('host', remove, 0), code('revision-conflict'))
+  await assert.rejects(f.core.savePolicy('host', enabled(), 1), code('invalid-input'))
+  f.workspaces.delete('W')
+  await assert.rejects(f.core.savePolicy('host', remove, 1), code('unknown-workspace'))
+  await assert.rejects(f.core.savePolicy('host', { ...intent, workspaceOverrides: { W: { recovery: { mode: 'smart' } } } }, 1), code('unknown-workspace'))
+  assert.deepEqual(await f.make().readPolicy('host'), saved)
+  const changed = await f.core.savePolicy('host', { ...intent, extensionEnabled: false }, 1)
+  assert.deepEqual(changed.workspaceOverrides, saved.workspaceOverrides)
+})
+
 test('unverified workspace and unauthorized writers cannot enable persistent use or remove its denial', async () => {
   const f = fixture()
   const saved = { ...enabled({ W: { skills: { persistentUse: false } } }), policyVersion: 2 }

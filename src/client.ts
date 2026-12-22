@@ -54,7 +54,8 @@ export const UNSUPPORTED_SEATS = Object.freeze([
 
 export interface CapabilityView { readonly key: string; readonly status: string; readonly reason: string | null }
 export interface WorkspaceChoice { readonly workspaceId: string; readonly label: string; readonly verified: boolean; readonly sessionTitles?: Record<string, string>; readonly sessionIds: readonly string[] | null }
-export type ClientSessionSnapshot = RuntimeSnapshot
+type RecoveryReason = 'compression' | 'unknown' | 'cooldown' | 'debt' | 'cost' | 'profitable' | 'none'
+export type ClientSessionSnapshot = RuntimeSnapshot & { readonly recoveryReason?: RecoveryReason }
 type RemoteProjection<T> = { [K in keyof T]: NonNullable<T[K]> extends (...args: infer A) => Promise<infer R> ? (...args: A) => Promise<RemoteResult<R>> : never }
 export type ControlsRemote = RemoteProjection<HostControlsRemote>
 export type DeliveryConnection = { deliveryGeneration?: { getSnapshot(): unknown; subscribe(fn: () => void): () => void } | undefined }
@@ -754,7 +755,8 @@ export class SummaryScheduler {
   }
 }
 
-type PolicyLeafValue = boolean | number | 'decisions' | EffectivePolicy['pendingDecisions']['interactionMode'] | undefined
+type RecoveryValue = EffectivePolicy['recovery'][keyof EffectivePolicy['recovery']]
+type PolicyLeafValue = RecoveryValue | boolean | number | 'decisions' | EffectivePolicy['pendingDecisions']['interactionMode'] | undefined
 /** Changes a draft only. undefined deletes a leaf and restores inheritance. */
 export function setPolicyLeaf(intent: PolicyIntent, workspaceId: string | null, field: PolicyField, value: PolicyLeafValue): PolicyIntent {
   return setPolicyLeaves(intent, workspaceId, [[field, value]])
@@ -797,6 +799,10 @@ export function policyDraftImpact(saved: PolicySnapshot, draft: PolicyIntent, wo
   add('skills.enabled', { value: old.skillsEnabled, source: old.sources['skills.enabled'] }, { value: next.skillsEnabled, source: next.sources['skills.enabled'] })
   add('skills.persistentUse', { value: old.persistentUse.requested, source: old.sources['skills.persistentUse'] },
     { value: next.persistentUse.requested, source: next.sources['skills.persistentUse'] })
+  for (const key of ['mode', 'preference'] as const) {
+    const field = `recovery.${key}` as const
+    add(field, { value: old.recovery[key], source: old.sources[field] }, { value: next.recovery[key], source: next.sources[field] })
+  }
   add('workspace.enabled', { value: old.workspaceEnabled, source: old.sources['workspace.enabled'] }, { value: next.workspaceEnabled, source: next.sources['workspace.enabled'] })
   add('workspace.decisionOnly', { value: old.decisionOnly, source: old.sources['workspace.decisionOnly'] }, { value: next.decisionOnly, source: next.sources['workspace.decisionOnly'] })
   add('collaborationEnabled', old.collaborationEnabled, next.collaborationEnabled)
@@ -2481,6 +2487,7 @@ export function ObservedSettingsInspection(props: { readonly workflowLocale?: Wo
     h('h4', null, '所选会话 ' + props.sessionId + ' · 当前投影与显式登记'),
     diagnostic('实例 ' + view.instance.instrumentInstanceId + ' · 主会话 ' + view.instance.ownerSessionId + ' · 真实调用者 ' + view.caller.kind + ':' + view.caller.principalId),
     h('button', { type: 'button', onClick: () => { void observer.refresh() } }, '刷新所选会话'),
+    recoveryObservationText(view, t),
     h('h4', null, '任务引用、旧票报告与裁决记录'),
     h(TaskReferences, { key: decisionReadingIdentity(view) + ':references', view }),
     h('section', { 'aria-label': '设置页裁决记录' }, h(DecisionQueues, { t, key: decisionReadingIdentity(view), view })),
@@ -2537,6 +2544,7 @@ const SOURCE_LABELS = { workspace: '工作区覆盖', global: '全局默认', 's
 const POLICY_FIELD_LABELS: Readonly<Record<PolicyField | 'extensionEnabled' | 'collaborationEnabled', string>> = {
   ...Object.fromEntries(TOOL_NAMES.map(name => [toolField(name), '模型工具 · ' + TOOL_LABELS[name][0]])) as Record<`tools.${ToolName}`, string>,
   'skills.persistentUse': '允许持久化加载',
+  'recovery.mode': '回收模式', 'recovery.preference': '回收偏好',
   extensionEnabled: '协作管理总闸（全局）', collaborationEnabled: '实际生效的协作管理', 'workspace.enabled': '本工作区协作管理', 'workspace.decisionOnly': '协作管理模式', 'skills.enabled': '本工作区插件总开关', 'binding.enabled': FEATURE_LABELS.binding, 'lifecycle.enabled': FEATURE_LABELS.lifecycle,
   'windows.enabled': FEATURE_LABELS.windows, 'ticketProgress.enabled': FEATURE_LABELS.ticketProgress, 'pendingDecisions.enabled': FEATURE_LABELS.pendingDecisions, 'pendingDecisions.interactionMode': '裁决交互偏好',
   'windows.ticketWindowSize': CAPACITY_LABELS.ticketWindowSize, 'windows.runningSubagentLimit': CAPACITY_LABELS.runningSubagentLimit,
@@ -2548,7 +2556,40 @@ function policyFeatureText(value: EffectivePolicy['features'][typeof FEATURE_NAM
   const reasons = { 'extension-disabled': '全局总闸已关闭', 'workspace-disabled': '本工作区协作管理已关闭', 'skills-disabled': '插件已停用', 'decision-only': '仅待你裁决模式', 'feature-disabled': '此功能已关闭', 'workspace-unverified': '工作区未核验', 'window-capacity-unset': '参考上限未配置' } satisfies Record<Exclude<typeof value.reason, null>, string>
   return state + (value.reason === null ? '' : ' · ' + reasons[value.reason])
 }
-function policyImpactText(value: unknown, field?: string): string {
+function recoveryObservationText(view: ClientSessionSnapshot, t: DecisionText): ReactElement | null {
+  if (!view.policy.recovery || !view.policy.workspaceVerified) return null
+  const reasons: Record<RecoveryReason, string> = {
+    compression: t('上一步保留：等待成功压缩', 'Last step: retained until successful compaction'),
+    unknown: t('上一步保留：估算依据不足', 'Last step: retained — not enough evidence'),
+    cooldown: t('上一步保留：上次改写后尚未稳定', 'Last step: retained — cache not yet stable after rewriting'),
+    debt: t('上一步保留：尚未抵消上次改写的成本', 'Last step: retained — previous rewrite cost not yet recovered'),
+    cost: t('上一步保留：预计收益不足', 'Last step: retained — insufficient expected savings'),
+    profitable: t('上一步选择回收：预计收益足够', 'Last step: cleanup selected — sufficient expected savings'),
+    none: t('上一步没有待回收内容', 'Last step: nothing to clean up'),
+  }
+  const reason = view.recoveryReason
+  return h('p', { 'aria-label': t('Skill 回收状态', 'Skill cleanup status'), style: settingsHint },
+    t('Skill 回收设置：', 'Skill cleanup: '), recoverySummary(view.policy, t), ' · ',
+    reason && Object.hasOwn(reasons, reason) ? reasons[reason] : t('暂无当步观测', 'No step observation'))
+}
+function recoveryLabels(t: DecisionText): Record<RecoveryValue, string> {
+  return { smart: t('智能回收', 'Smart cleanup'), compression: t('仅随压缩回收', 'Only on compaction'),
+    cache: t('优先保缓存', 'Preserve cache'), balanced: t('均衡', 'Balanced'), space: t('优先腾空间', 'Free up space') }
+}
+function policySourceText(source: EffectivePolicy['sources'][PolicyField], t: DecisionText): string {
+  const english = { workspace: 'workspace override', global: 'global default', 'safe-initial': 'initial' }
+  return t(`（${SOURCE_LABELS[source]}）`, ` (${english[source]})`)
+}
+function recoverySummary(policy: EffectivePolicy, t: DecisionText): string {
+  const labels = recoveryLabels(t)
+  const describe = (key: keyof EffectivePolicy['recovery']) => {
+    const source = policy.sources[`recovery.${key}`]
+    return labels[policy.recovery[key]] + policySourceText(source, t)
+  }
+  return policy.recovery.mode === 'smart' ? describe('mode') + ' · ' + describe('preference') : describe('mode')
+}
+function policyImpactText(value: unknown, field?: string, t: DecisionText = zh => zh): string {
+  if (field?.startsWith('recovery.') && typeof value === 'string') return recoveryLabels(t)[value as RecoveryValue]
   if (field === 'workspace.decisionOnly' && typeof value === 'boolean') return value ? '仅待你裁决' : '完整协作'
   if (value === 'decisions') return '裁决专用'
   if (field === 'tools.record' && value === true) return '完整记录'
@@ -2559,8 +2600,8 @@ function policyImpactText(value: unknown, field?: string): string {
   if (value === 'async-decision') return '异步裁决优先'
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
     const row = value as { readonly value: PolicyLeafValue | null | EffectivePolicy['features'][typeof FEATURE_NAMES[number]]; readonly source: EffectivePolicy['sources'][PolicyField] }
-    const label = row.value !== null && typeof row.value === 'object' ? policyFeatureText(row.value) : policyImpactText(row.value, field)
-    return label + '（' + (SOURCE_LABELS[row.source] ?? '未知来源') + '）'
+    const label = row.value !== null && typeof row.value === 'object' ? policyFeatureText(row.value) : policyImpactText(row.value, field, t)
+    return label + policySourceText(row.source, t)
   }
   return '未知（详见原始诊断）'
 }
@@ -2960,7 +3001,8 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
       setSaved(snapshot); setDraft(intentOf(snapshot)); props.refreshAll()
       const receipt = text('已保存配置（修订 ' + snapshot.revision + '）。', 'Policy saved (revision ' + snapshot.revision + ').')
       setMessage({ receipt })
-    } catch (error) { setMessage('保存结果未确认：' + errorText(error) + '。草稿已保留，请核对已保存配置。') } finally { setBusy(false) }
+    } catch (error) { setMessage(text('保存结果未确认：' + errorText(error) + '。草稿已保留，请重新读取配置后再编辑。',
+      'Save not confirmed: ' + errorText(error) + '. Draft retained. Reload settings before editing again.')) } finally { setBusy(false) }
   }
   const cleanupStatus = !hasDisabledSkillUses(saved) ? null
     : cleanup?.revision !== saved.revision ? text('未确认用途清退。请重新读取配置。', 'Cleanup unverified. Reload settings.')
@@ -2969,6 +3011,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     : text('未确认用途清退。重开前将复核，请检查存储状态。', 'Cleanup unverified. Check storage before reopening.')
   const globalScope = workspace === null
   const inheritLabel = globalScope ? '使用默认' : '继承全局'
+  const scopeLabel = text('配置编辑范围', 'Settings scope')
   const scopeWord = globalScope ? '所有工作区默认' : '本工作区'
   const selectBoolean = (field: PolicyField) => (event: ChangeEvent<HTMLSelectElement>) => {
     const value = event.target.value
@@ -3018,11 +3061,38 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     cleanupStatus ? h('p', { style: settingsCaption }, text(`已保存修订 ${saved.revision}：`, `Saved revision ${saved.revision}: `), cleanupStatus) : null,
     h('p', { style: settingsHint }, text('禁止后停止提供持续正文，原用途失效；普通读取与个人提醒不受此项影响。',
       'Turning this off invalidates uses and withdraws persistent bodies. Ordinary reads and personal reminders are unchanged.')))
+  const recoverySelect = (key: keyof EffectivePolicy['recovery'], label: string, options: readonly RecoveryValue[]) => {
+    const field = `recovery.${key}` as const
+    const labels = recoveryLabels(text)
+    return h('label', { key, style: { ...settingsField, justifyContent: 'space-between' } }, label,
+      h('select', { style: settingsSelect, 'aria-label': label, disabled: busy || !verified, value: ownLeaf(draft, workspace, field) ?? 'inherit',
+        onChange: (event: ChangeEvent<HTMLSelectElement>) => change(field, event.target.value === 'inherit' ? undefined : event.target.value as RecoveryValue) },
+        h('option', { value: 'inherit' }, text(inheritLabel, globalScope ? 'Use default' : 'Inherit global')),
+        options.map(value => h('option', { key: value, value }, labels[value]))))
+  }
+  const smart = preview.recovery.mode === 'smart'
+  const savedRecovery = recoverySummary(committed, text), nextRecovery = recoverySummary(preview, text)
+  const recoverySetting = h('section', { style: settingsGroup, 'aria-label': text('Skill 上下文回收', 'Skill context cleanup') },
+    h('strong', null, text('已结束的 Skill 何时移出上下文？', 'When should ended Skills leave the context?')),
+    h('p', { style: settingsHint }, text('结束后立即停用，不再自动补回。已发送的文字可能暂留在历史中。撤权和来源失效始终立即处理。',
+      'Ended Skills stop applying immediately and are not restored automatically. Sent text may remain in history. Revocation and invalid sources take effect immediately.')),
+    h('div', { style: settingsGrid }, recoverySelect('mode', text('回收模式', 'Cleanup mode'), ['smart', 'compression']),
+      smart ? recoverySelect('preference', text('回收偏好', 'Cleanup preference'), ['cache', 'balanced', 'space']) : null),
+    h('p', { style: settingsCaption }, text('已保存：', 'Saved: '), savedRecovery,
+      savedRecovery === nextRecovery ? null : text('；保存后：', '; after saving: ') + nextRecovery),
+    h('p', { style: settingsHint }, smart
+      ? text('预计节省足够费用才合并清理，可能影响缓存。保缓存要求更高收益，腾空间会更早考虑大块内容。拿不准就等压缩。',
+        'Clean up together only when expected savings justify a possible cache miss. Preserving cache requires greater savings; freeing space considers large blocks earlier. When unsure, wait for compaction.')
+      : text('等 DSH 成功压缩后再清理。更少干扰缓存，但保留内容会占用窗口，可能更早触发压缩。',
+        'Wait for successful DSH compaction. This protects the cache, but retained text takes up space and may trigger compaction sooner.')),
+    !preview.persistentUse.allowed ? diagnostic(text('当前不能持久化加载。更改回收设置不会开启它。', 'Persistent loading is unavailable. Changing cleanup settings will not enable it.'))
+      : !preview.decisionOnly ? h('small', { style: settingsCaption }, text('在下方「会话状态查看」选择会话，可查看最近一次回收判断。',
+        'Select a session under Session status below to see the last cleanup decision.')) : null)
   const gatePanel = h('section', { 'aria-label': '范围与总闸', style: { ...settingsGroup, background: 'var(--dsw-alias-bg-module-platform, Canvas)' } },
     h('div', { style: { ...settingsField, paddingTop: 0, justifyContent: 'space-between' } },
-      h('label', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px 12px', alignItems: 'center', fontWeight: 600, minWidth: 0 } }, '配置编辑范围',
-        h('select', { 'aria-label': '配置编辑范围', value: workspace ?? '', disabled: busy, style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => { setWorkspace(event.target.value || null); setInspection(null) } },
-          ...workspaces.map(row => h('option', { key: row.workspaceId, value: row.workspaceId }, row.label + (row.verified ? '' : '（未核验）'))), h('option', { value: '' }, '全局默认'))),
+      h('label', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px 12px', alignItems: 'center', fontWeight: 600, minWidth: 0 } }, scopeLabel,
+        h('select', { 'aria-label': scopeLabel, value: workspace ?? '', disabled: busy, style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => { setWorkspace(event.target.value || null); setInspection(null) } },
+          ...workspaces.map(row => h('option', { key: row.workspaceId, value: row.workspaceId }, row.label + (row.verified ? '' : '（未核验）'))), h('option', { value: '' }, text('全局默认', 'Global defaults')))),
       h('span', { 'aria-label': '生效状态', role: 'status', style: { fontSize: '13px' } }, '保存后：', settingsState(!preview.skillsEnabled ? '插件已停用' : !preview.collaborationEnabled ? '插件已启用，协作关闭' : preview.decisionOnly ? '已启用待你裁决' : '已启用完整协作', preview.collaborationEnabled ? 'accent' : 'muted'))),
     h('div', { style: { ...settingsGrid, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '0 32px', alignItems: 'center', margin: '6px 0' } },
       gateField('skills.enabled', scopeWord + '插件总开关', preview.skillsEnabled, preview.skillsEnabled ? '启用' : '禁用'),
@@ -3044,7 +3114,14 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
       h('option', { value: '__unset__' }, inheritLabel), h('option', { value: 'native-question' }, '原生提问优先'), h('option', { value: 'async-decision' }, '异步裁决优先')),
     h('small', { style: { flexBasis: '100%', color: settingsSecondary, fontSize: '12px' } }, '草稿有效值：' + policyImpactText(interactionMode) + ' · 来源：' + (SOURCE_LABELS[preview.sources[interactionField]] ?? '安全初始值') + ' · ' + policyFeatureText(preview.features.pendingDecisions)))
   const dirty = JSON.stringify(draft) !== JSON.stringify(savedIntent)
-  const saveLabel = busy ? '正在保存…' : saved.extensionEnabled !== draft.extensionEnabled ? draft.extensionEnabled ? '保存并启用协作管理' : '保存并关闭协作管理' : '保存并应用配置'
+  const saveLabel = busy ? '正在保存…' : saved.extensionEnabled !== draft.extensionEnabled ? draft.extensionEnabled ? '保存并启用协作管理' : '保存并关闭协作管理' : text('保存并应用配置', 'Save and apply settings')
+  const previewLabel = text('保存前预览', 'Save preview')
+  const impactLine = (row: typeof changes[number]) => {
+    const label = row.field === 'recovery.mode' ? text('回收模式', 'Cleanup mode')
+      : row.field === 'recovery.preference' ? text('回收偏好', 'Cleanup preference')
+      : POLICY_FIELD_LABELS[row.field as keyof typeof POLICY_FIELD_LABELS] ?? '未知配置项'
+    return label + text('：', ': ') + policyImpactText(row.before, row.field, text) + ' → ' + policyImpactText(row.after, row.field, text)
+  }
   const featureCount = FEATURE_NAMES.filter(name => preview.features[name].requested).length
   const displayCount = DISPLAY_NAMES.filter(name => preview.display[name]).length
   const otherScopes = [...new Set([null, ...Object.keys(savedIntent.workspaceOverrides), ...Object.keys(protectedDraft.workspaceOverrides)])].filter(id => id !== workspace && (id === null
@@ -3060,7 +3137,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
         navigation === 'failed' ? h(Button, { type: 'button', onClick: () => setNavigation('global-only') }, '只编辑全局默认') : null)) :
     h('section', { 'aria-label': '工作区协作管理', style: settingsStack },
       gatePanel,
-      persistentSetting,
+      persistentSetting, recoverySetting,
       preview.decisionOnly ? null : h(ModelToolsSettings, { preview, draft, workspace, busy, update }),
       h('details', { key: 'features', 'aria-label': preview.decisionOnly ? '裁决偏好' : '功能与上限', style: settingsPane },
         settingsSummary(preview.decisionOnly ? '裁决偏好' : '功能与上限', preview.decisionOnly ? policyImpactText(interactionMode) : '已选 ' + featureCount + ' / ' + FEATURE_NAMES.length + ' 项功能'),
@@ -3082,17 +3159,17 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
           h('p', { style: settingsHint }, '隐藏入口不关闭功能，不删除已有记录。个人提醒独立设置。'),
           h('div', { style: { ...settingsGrid, gap: '0 24px' } }, DISPLAY_NAMES.map(name => booleanField(('display.' + name) as PolicyField, DISPLAY_LABELS[name], preview.display[name] ? '显示' : '隐藏')))),
         unsupportedSeatsDetails()),
-      h('section', { 'aria-label': '保存前预览', style: { ...settingsGroup, borderLeft: '3px solid ' + (dirty ? settingsWarning : settingsAccent) } },
+      h('section', { 'aria-label': previewLabel, style: { ...settingsGroup, borderLeft: '3px solid ' + (dirty ? settingsWarning : settingsAccent) } },
         h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px' } },
-          h('h4', { style: { margin: 0, fontSize: '15px' } }, '保存前预览'),
+          h('h4', { style: { margin: 0, fontSize: '15px' } }, previewLabel),
           h('span', { style: settingsCaption }, '修订 ' + saved.revision + ' · ', settingsState(dirty ? '有未保存更改' : '与已保存配置一致', dirty ? 'warning' : 'muted'))),
-        changes.length === 0 ? null : h('details', null, settingsSummary('本范围的变更', changes.length + ' 项'),
-          h('ul', { style: { ...settingsHint, margin: 0, paddingLeft: '20px' } }, changes.map(row => h('li', { key: row.field }, (POLICY_FIELD_LABELS[row.field as keyof typeof POLICY_FIELD_LABELS] ?? '未知配置项') + '：' + policyImpactText(row.before, row.field) + ' → ' + policyImpactText(row.after, row.field))))),
+        changes.length === 0 ? null : h('details', null, settingsSummary(text('本范围的变更', 'Changes in this scope'), text(changes.length + ' 项', String(changes.length))),
+          h('ul', { style: { ...settingsHint, margin: 0, paddingLeft: '20px' } }, changes.map(row => h('li', { key: row.field }, impactLine(row))))),
         otherScopes.length ? diagnostic('另有 ' + otherScopes.length + ' 个范围的更改将一并保存，可切换范围检查。') : null,
         hiddenChanges ? diagnostic('还有隐藏的完整协作设置将一并保存，可切回「完整协作」检查。') : null,
         h('div', { style: settingsActions }, h(Button, { type: 'button', variant: 'primary', disabled: busy || !dirty, onClick: () => { void save() } }, saveLabel),
           h(Button, { type: 'button', disabled: busy || !dirty, onClick: () => { setDraft(savedIntent); setMessage(null) } }, '放弃未保存更改'),
-          h(Button, { type: 'button', disabled: busy, onClick: () => setReload(value => value + 1) }, '重新读取协作配置（丢弃草稿）')),
+          h(Button, { type: 'button', disabled: busy, onClick: () => setReload(value => value + 1) }, text('重新读取协作配置（丢弃草稿）', 'Reload settings (discard draft)'))),
         message === null ? null : diagnostic(typeof message === 'string' ? message
           : message.receipt + (cleanupStatus ? text('', ' ') + cleanupStatus : '')),
         preview.decisionOnly ? null : h('details', { style: { ...settingsHint, marginBottom: 0 } }, h('summary', { style: { cursor: 'pointer' } }, '技术详情'), pretty(preview), pretty(impact)))),
@@ -3103,10 +3180,10 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     h('details', { key: 'supervision-settings', hidden: hideSupervision, 'aria-label': hideSupervision ? undefined : '进阶交付监督', style: settingsPane },
       hideSupervision ? null : settingsSummary('交付监督', (selected?.label ?? '全局默认') + ' · 单独保存'),
       h(SupervisionSettingsPanel, { remote: props.remote, workspace, hidden: hideSupervision })),
-    !scopeReady || preview.decisionOnly ? null : h('details', { 'aria-label': '会话状态查看', style: settingsPane },
-      settingsSummary('会话状态查看', '仅查询已选会话 · 不影响策略草稿'),
-      h('label', { style: settingsField }, '选择会话', h('select', { 'aria-label': '选择查看会话', value: selectedInspection ?? '', style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => setInspection(event.target.value || null) },
-        h('option', { value: '' }, '选择会话查看'), ...sessionChoices.ids.map(id => h('option', { key: id, value: id }, id)))),
+    !scopeReady || preview.decisionOnly ? null : h('details', { 'aria-label': text('会话状态查看', 'Session status'), style: settingsPane },
+      settingsSummary(text('会话状态查看', 'Session status'), text('仅查询已选会话 · 不影响策略草稿', 'Read the selected session without changing the draft')),
+      h('label', { style: settingsField }, text('选择会话', 'Session'), h('select', { 'aria-label': text('选择查看会话', 'Session to inspect'), value: selectedInspection ?? '', style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => setInspection(event.target.value || null) },
+        h('option', { value: '' }, text('选择会话查看', 'Select a session')), ...sessionChoices.ids.map(id => h('option', { key: id, value: id }, id)))),
       sessionChoices.unknown ? diagnostic('会话列表暂不完整。') : sessionChoices.ids.length === 0 ? h('p', null, '当前范围未列出会话。') : null,
       selectedInspection === null ? null : h(SettingsInspection, { workflowLocale: props.workflowLocale, key: selectedInspection, sessionId: selectedInspection, observer: props.observe(selectedInspection), remote: props.remote }),
       selectedInspection === null ? h(SupervisionHistory, { remote: props.remote, sessionId: null }) : null))

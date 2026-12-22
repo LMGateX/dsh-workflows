@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import * as React from 'react'
 import { Window } from 'happy-dom'
 import { buildClient } from '../scripts/build-client.mjs'
-import { MemoryControlsStorage, WorkspaceControls } from '../lib/controls/index.js'
+import { MemoryControlsStorage, WorkspaceControls, resolvePolicy } from '../lib/controls/index.js'
 import { parseInstrumentCommand } from '../lib/controls/instrument-state.js'
 import { PRIMITIVES_ID, clientPrimitives } from './fixtures/client-primitives.mjs'
 
@@ -642,6 +642,23 @@ test('closeout draft and selection are cleared on caller scope grants and record
     assert(!named(editor, '必要旧来源转录（authored，可编辑）').value.includes('只属于原授权范围'))
   }
   assert.deepEqual(f.calls, [])
+})
+
+test('recovery observation distinguishes configured preferences from the last session decision', async t => {
+  const sessionId = 'read-cleanup'
+  const policy = resolvePolicy({ revision: 2, extensionEnabled: false, defaults: { recovery: { preference: 'cache' } }, workspaceOverrides: {} }, 'W', true)
+  const view = { sessionId, instance: { instrumentInstanceId: 'i', ownerSessionId: sessionId, controlWorkspaceId: 'W' },
+    caller: { kind: 'user', principalId: 'operator', sessionId: null }, policyGrants: { schemaVersion: 1, revision: 0, grants: [] },
+    policy, recoveryReason: 'cooldown', records: null, windows: null, resources: [], capabilities: [], health: [] }
+  const observer = new client.SessionObserver(sessionId, async () => ok(copy(view)), 0)
+  t.after(() => observer.dispose())
+  const { container } = await mount(t, client.SettingsInspection, { sessionId, observer, workflowLocale: { resolveText: ({ en }) => en } })
+  const status = () => named(container, 'Skill cleanup status').textContent
+  assert.match(status(), /Smart cleanup .*Preserve cache .*Last step: retained .*not yet stable/)
+  delete view.recoveryReason
+  await React.act(async () => observer.refresh())
+  assert.match(status(), /No step observation/)
+  assert.doesNotMatch(status(), /not yet stable/)
 })
 
 test('Settings selected session decisions use structured readonly hierarchy with authorization isolation', async t => {
@@ -1506,6 +1523,62 @@ test('persistent loading shows the saved source separately from a blocking maste
   assert.equal(named(container, 'Allow persistent loading').value, 'on')
   assert.match(normalText(container), /Saved policy: On · workspace · Plugin disabled/)
   assert.match(normalText(container), /Ordinary reads and personal reminders are unchanged/)
+})
+
+test('English recovery preview keeps a conflicting draft separate and asks to reload before saving', async t => {
+  const f = fixture({ savePolicy: async () => ({ ok: false, error: new Error('revision-conflict') }) })
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: { resolveText: ({ en }) => en } })
+  await select(named(container, 'Cleanup preference'), 'space')
+  await select(named(container, 'Cleanup mode'), 'compression')
+  const card = named(container, 'Skill context cleanup')
+  assert.match(normalText(card), /Saved: Smart cleanup .*after saving: Only on compaction/)
+  assert.equal(card.querySelector('[aria-label="Cleanup preference"]'), null)
+  await click(named(container, 'Save preview').querySelector('summary'))
+  assert.match(normalText(named(container, 'Save preview')), /Cleanup mode: Smart cleanup \(initial\) → Only on compaction \(workspace override\)/)
+  await click(button(container, 'Save and apply settings'))
+  assert.match(normalText(container), /Save not confirmed.*Reload/)
+  assert.equal(named(container, 'Cleanup mode').value, 'compression')
+})
+
+test('recovery controls follow effective mode and restore individual defaults without reopening persistence', async t => {
+  const core = new WorkspaceControls(new MemoryControlsStorage(), {
+    async authorizePolicy(actor) { assert.equal(actor, 'operator') },
+    async verifyWorkspace(id) { return id === 'B' || id === 'A' },
+  })
+  const read = () => core.readPolicy('operator')
+  const f = fixture({
+    readPolicy: async () => ok(await read()),
+    savePolicy: async (draft, revision) => ok(await core.savePolicy('operator', draft, revision)),
+    listWorkspaces: async () => ok(['A', 'B', 'missing'].map(id => ({ id, title: id, status: id === 'missing' ? 'missing' : 'ok', sessionIds: [] }))),
+  })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  const scope = id => select(named(container, '配置编辑范围'), id)
+  const mode = () => named(container, '回收模式')
+  const pref = () => named(container, '回收偏好')
+  const save = () => click(button(container, '保存并应用配置'))
+  assert.equal(mode().value, 'inherit')
+  assert.equal(pref().value, 'inherit')
+  assert.match(normalText(container), /智能回收（安全初始值） · 均衡（安全初始值）/)
+  await select(pref(), 'cache')
+  await select(mode(), 'compression')
+  assert.equal(container.querySelector('[aria-label=回收偏好]'), null)
+  await scope('')
+  await select(named(container, '允许持久化加载'), 'off')
+  await select(pref(), 'space')
+  await scope('B')
+  assert.match(normalText(container), /优先腾空间（全局默认）/)
+  await save()
+  assert.deepEqual(await read(), { revision: 1, extensionEnabled: false, defaults: { skills: { persistentUse: false }, recovery: { preference: 'space' } },
+    workspaceOverrides: { A: { recovery: { mode: 'compression', preference: 'cache' } } } })
+  await scope('missing')
+  assert.ok(mode().disabled && pref().disabled)
+  await scope('A')
+  await select(mode(), 'inherit')
+  assert.equal(pref().value, 'cache')
+  await select(pref(), 'inherit')
+  await save()
+  assert.deepEqual((await read()).workspaceOverrides, {})
+  assert.equal((await read()).defaults.skills.persistentUse, false)
 })
 
 test('persistent loading drafts survive scope changes, preview source-only changes and save with collaboration off', async t => {

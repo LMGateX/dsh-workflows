@@ -19,6 +19,25 @@ test('policy intent carries explicit workspace and skills gates without inventin
   assert.throws(() => parsePolicyIntent({ extensionEnabled: true, defaults: { nope: { enabled: true } }, workspaceOverrides: {} }), code('invalid-input'))
 })
 
+test('recovery inherits per leaf without enabling persistent loading or collaboration', () => {
+  const legacy = snapshot({ extensionEnabled: false, defaults: { skills: { persistentUse: false } }, workspaceOverrides: {} })
+  const initial = resolvePolicy(legacy, 'A', true)
+  assert.deepEqual(initial.recovery, { mode: 'smart', preference: 'balanced' })
+  assert.equal(initial.sources['recovery.preference'], 'safe-initial')
+  const saved = { ...legacy, defaults: { ...legacy.defaults, recovery: { mode: 'compression', preference: 'cache' } },
+    workspaceOverrides: { A: { recovery: { mode: 'smart' } } } }
+  const local = resolvePolicy(saved, 'A', true)
+  assert.deepEqual(local.recovery, { mode: 'smart', preference: 'cache' })
+  assert.equal(local.sources['recovery.preference'], 'global')
+  assert.equal(local.sources['recovery.mode'], 'workspace')
+  assert.equal(local.persistentUse.allowed, false)
+  assert.equal(local.collaborationEnabled, false)
+  assert.deepEqual(resolvePolicy(saved, 'B', true).recovery, { mode: 'compression', preference: 'cache' })
+  for (const recovery of [null, { mode: 'cache' }, { preference: 'smart' }, { mode: undefined }, { enabled: true }]) {
+    assert.throws(() => parsePolicyIntent({ extensionEnabled: false, defaults: { recovery }, workspaceOverrides: {} }), code('invalid-input'))
+  }
+})
+
 test('persistent use inherits independently of collaboration and requires a verified, enabled workspace', () => {
   const legacy = snapshot({ extensionEnabled: false, defaults: {}, workspaceOverrides: {} })
   const inherited = resolvePolicy(legacy, 'A', true)

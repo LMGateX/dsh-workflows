@@ -21,7 +21,13 @@ export const TOOL_NAMES = ['record', 'window', 'assign', 'delegate', 'worktree',
 export type ToolName = typeof TOOL_NAMES[number]
 export type ToolSelection = Readonly<Record<Exclude<ToolName, 'record'>, boolean> & { record: boolean | 'decisions' }>
 
+export interface RecoveryPolicy {
+  readonly mode: 'smart' | 'compression'
+  readonly preference: 'cache' | 'balanced' | 'space'
+}
+
 export interface WorkspacePolicyPatch {
+  readonly recovery?: Partial<RecoveryPolicy>
   readonly tools?: Partial<ToolSelection>
   /** Per-workspace master gate; the safe initial is closed. */
   readonly workspace?: FeaturePatch & { readonly decisionOnly?: boolean }
@@ -49,6 +55,7 @@ export type FeatureName = typeof FEATURE_NAMES[number]
 export type PolicySource = 'workspace' | 'global' | 'safe-initial'
 export type PolicyField =
   | `tools.${ToolName}`
+  | 'recovery.mode' | 'recovery.preference'
   | 'workspace.enabled' | 'workspace.decisionOnly' | 'skills.enabled' | 'skills.persistentUse'
   | 'binding.enabled' | 'lifecycle.enabled' | 'windows.enabled'
   | 'ticketProgress.enabled' | 'pendingDecisions.enabled' | 'pendingDecisions.interactionMode'
@@ -57,6 +64,7 @@ export type PolicyField =
 
 export interface EffectivePolicy {
   readonly configurationRevision: number
+  readonly recovery: RecoveryPolicy
   readonly controlWorkspaceId: string
   readonly workspaceVerified: boolean
   readonly extensionEnabled: boolean
@@ -120,7 +128,7 @@ function parseInteractionMode(value: unknown, where: string): DecisionInteractio
 }
 
 function parsePatch(value: unknown, where: string): WorkspacePolicyPatch {
-  const raw = record(value, where, [...FEATURE_NAMES, 'workspace', 'skills', 'tools', 'display'])
+  const raw = record(value, where, [...FEATURE_NAMES, 'workspace', 'skills', 'tools', 'display', 'recovery'])
   const result: Record<string, unknown> = {}
   for (const feature of FEATURE_NAMES) {
     if (!Object.hasOwn(raw, feature)) continue
@@ -143,6 +151,19 @@ function parsePatch(value: unknown, where: string): WorkspacePolicyPatch {
     const parsed: Record<string, boolean> = {}
     for (const key of keys) if (Object.hasOwn(group, key)) parsed[key] = boolean(group[key], where + '.' + gate + '.' + key)
     if (Object.keys(parsed).length) result[gate] = parsed
+  }
+  if (Object.hasOwn(raw, 'recovery')) {
+    const group = record(raw.recovery, where + '.recovery', ['mode', 'preference'])
+    if (Object.hasOwn(group, 'mode') && group.mode !== 'smart' && group.mode !== 'compression') {
+      invalid(where + '.recovery.mode must be smart or compression')
+    }
+    if (Object.hasOwn(group, 'preference') && group.preference !== 'cache' && group.preference !== 'balanced' && group.preference !== 'space') {
+      invalid(where + '.recovery.preference must be cache, balanced or space')
+    }
+    if (Object.keys(group).length) result.recovery = {
+      ...(Object.hasOwn(group, 'mode') ? { mode: group.mode } : {}),
+      ...(Object.hasOwn(group, 'preference') ? { preference: group.preference } : {}),
+    }
   }
   if (Object.hasOwn(raw, 'tools')) {
     const group = record(raw.tools, where + '.tools', TOOL_NAMES)
@@ -216,8 +237,8 @@ export function protectSkillsTransition(previous: PolicyIntent, draft: PolicyInt
 }
 
 export function hasPersistentUseSettings(intent: PolicyIntent): boolean {
-  return intent.defaults.skills?.persistentUse !== undefined
-    || Object.values(intent.workspaceOverrides).some(patch => patch.skills?.persistentUse !== undefined)
+  const configured = (patch: WorkspacePolicyPatch) => patch.skills?.persistentUse !== undefined || patch.recovery !== undefined
+  return configured(intent.defaults) || Object.values(intent.workspaceOverrides).some(configured)
 }
 
 export type SkillUseBlock = 'skills-disabled' | 'persistent-use-disabled'
@@ -255,7 +276,7 @@ export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string
   boolean(workspaceVerified, 'workspaceVerified')
   const override = policyPatch(parsed, workspaceId)
   const sources = {} as Record<PolicyField, PolicySource>
-  type Leaf = boolean | number | DecisionInteractionMode | 'decisions' | null
+  type Leaf = RecoveryPolicy[keyof RecoveryPolicy] | boolean | number | DecisionInteractionMode | 'decisions' | null
   const choose = (group: keyof WorkspacePolicyPatch, key: string, initial: Leaf): Leaf => {
     const workspace = override[group] as Record<string, unknown> | undefined
     const global = parsed.defaults[group] as Record<string, unknown> | undefined
@@ -264,6 +285,10 @@ export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string
     if (global && Object.hasOwn(global, key)) { sources[field] = 'global'; return global[key] as Leaf }
     sources[field] = 'safe-initial'
     return initial
+  }
+  const recovery = {
+    mode: choose('recovery', 'mode', 'smart') as RecoveryPolicy['mode'],
+    preference: choose('recovery', 'preference', 'balanced') as RecoveryPolicy['preference'],
   }
   const windows = {
     ticketWindowSize: choose('windows', 'ticketWindowSize', null) as number | null,
@@ -290,5 +315,5 @@ export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string
   }
   const display = Object.fromEntries(DISPLAY_NAMES.map(key => [key, choose('display', key, decisionOnly && key === 'inputSummary' || DISPLAY_INITIAL[key])])) as Required<DisplayPatch>
   return freeze({ configurationRevision: parsed.revision, controlWorkspaceId: workspaceId, workspaceVerified,
-    extensionEnabled: parsed.extensionEnabled, workspaceEnabled, decisionOnly, tools, skillsEnabled, persistentUse, collaborationEnabled, features, windows, pendingDecisions, display, sources })
+    extensionEnabled: parsed.extensionEnabled, workspaceEnabled, decisionOnly, tools, skillsEnabled, persistentUse, recovery, collaborationEnabled, features, windows, pendingDecisions, display, sources })
 }
