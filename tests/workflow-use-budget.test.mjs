@@ -114,6 +114,20 @@ test('rc.4 live measurement credits the exact replaced node, not other context n
   assert.equal(plan().budget.fits, false)
 })
 
+test('an unpriced exit cannot leave an old body without its inactivation event', () => {
+  const first = row('editor')
+  const ended = parseUseDocument({ ...first, revision: 2, changes: [...first.changes, { action: 'end', operationId: 'stop', useId: 'ref-0' }] })
+  const scope = 'd'.repeat(64), key = 'c'.repeat(64), text = 'HISTORICAL'
+  const history = { scope, state: { revision: 1, active: ['ref-0'], missing: [], unverified: [], omitted: [] }, blocks: [{ key, text, priorId: 'm' }] }
+  const prior = new Map([[key, { seq: 5, text, source: { scope } }]])
+  const unknown = projectUses(ended, new Map(), 1, { prior, history, sameRoute: true })
+  assert.equal(unknown.text, '')
+  const metered = projectUses(ended, new Map(), 1, { ...pressure, prior, history, windowTokens: 12000 })
+  assert.equal(metered.budget.replacedTokens, 0)
+  assert.equal(metered.budget.totalTokens, 8600)
+  assert.match(metered.text, /last use ended/)
+})
+
 test('neither missing route nor missing meter proves room for a new method', () => {
   const run = p => projectUses(row('editor'), new Map([['editor', method('tiny')]]), 0, p)
   const { windowTokens, ...unrouted } = pressure

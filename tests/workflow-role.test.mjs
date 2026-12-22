@@ -304,7 +304,7 @@ test('temporary dependencies last only through their declaring use, even when a 
   await run.follow('Keep independently.', [useCall({ action: 'add', useId, reason: 'second', expectedRevision: 1, operationId: 'extra' })])
   assert.equal(lastReceipt(run).use.required, undefined)
   const after = await run.follow('Release pair.', [useCall({ action: 'end', useId, expectedRevision: 2, operationId: 'end' })])
-  assert.doesNotMatch(section(after), /not selected/)
+  assert.match(section(after), /not selected[\s\S]*notes: previous dependency gap cleared/)
   assert.match(section(after), /review body/)
 })
 
@@ -463,7 +463,7 @@ test('compacted histories cross both loader modes without changing the active re
   }
 })
 
-test('temporary use puts one workflow body in the next request and withdraws only that section', installed, async t => {
+test('last exit leaves the original body as inactive history without rewriting it or the exit notice', installed, async t => {
   const run = await loop(t, await skills(t))
   const messages = await run.follow('Keep the review.', [[role, { request: select('review') }],
     useCall(pickUse('notes', 'Audit references'))])
@@ -476,7 +476,12 @@ test('temporary use puts one workflow body in the next request and withdraws onl
   assert.equal(lastReceipt(run).status, 'ended')
   assert.match(section(end), /notes.*last use ended/i)
   const all = JSON.stringify(end.map(m => m.content))
-  assert.doesNotMatch(all, /notes body/)
+  assert.match(all, /notes body/)
+  const managed = list => list.filter(m => m.source?.kind === 'workflows-skill-use')
+  assert.deepEqual(managed(end).slice(0, -1), managed(messages))
+  assert.deepEqual(managed(await run.follow('No change.')), managed(end))
+  await run.follow('Check.', [useCall({ action: 'check', required: ['notes'] })])
+  assert.equal(lastReceipt(run).status, 'incomplete')
   assert.match(all, /REVIEW_R1/)
   assert.match(all, /Retain unrelated context/)
 })
@@ -500,7 +505,7 @@ test('temporary uses share one body, reread without debt and cannot close a late
   const second = await step(add)
   assert.notEqual(second.use.useId, useId)
   assert.equal(first.methods.length, 1)
-  assert.equal(first.methods[0].source.formatVersion, 1)
+  assert.equal(first.methods[0].source.formatVersion, 2)
   assert.deepEqual(second.methods, first.methods)
   assert.doesNotMatch(JSON.stringify(first.methods), /First reason|Second reason/)
   assert.match(second.text, /First reason[\s\S]*Second reason/)
@@ -508,17 +513,19 @@ test('temporary uses share one body, reread without debt and cannot close a late
   const partial = await step(end(useId, 2))
   assert.deepEqual(partial.remaining, [second.use])
   assert.deepEqual(partial.methods, first.methods)
-  assert.doesNotMatch(partial.text, /First reason/)
+  assert.ok(partial.text.includes(`${useId}: inactive.`))
   assert.match(partial.text, /Second reason/)
   const finish = end(second.use.useId, 3)
   assert.deepEqual((await step(finish)).remaining, [])
-  assert.deepEqual(counts, [1, 1, 1, 1, 0])
+  assert.deepEqual(counts, [1, 1, 1, 1, 1])
   const third = await step(pickUse('notes', 'New reason', 'third', 4))
   const replay = await step(finish)
   assert.equal(replay.appliedRevision, 4)
   assert.equal(replay.revision, 5)
   assert.deepEqual(replay.remaining, [third.use])
-  assert.doesNotMatch(replay.text, /last use ended/)
+  assert.deepEqual(third.methods, first.methods)
+  assert.match(replay.text, /last use ended[\s\S]*Changes r5[\s\S]*New reason/)
+  assert.equal(replay.text, third.text)
   assert.match(replay.text, /New reason/)
   const original = await step({ action: 'operation', operationId: 'second' })
   assert.equal(original.appliedRevision, 2)
@@ -556,15 +563,25 @@ for (const realPtc of [false, true]) test(`AgentLoop ${realPtc ? 'PTC' : 'standa
   const restored = await run.follow('After compaction.', [call('skill', { name: 'audit' })])
   assert.equal(count(restored, body), 1)
   const selected = await run.follow('Use the audit method.', [call(useTool, { request: pickUse('audit', 'Check receipts') })])
-  assert.equal(count(selected, body), 1)
-  assert.ok(section(selected).includes(body))
+  const index = restored.findIndex(m => m.role === 'tool' && count([m], body) === 1)
+  assert.ok(index >= 0)
+  const managed = messages => messages.filter(m => m.source?.kind === 'workflows-skill-use' && m.source.form === 'method')
   const reopened = await run.follow('Read during persistent use.', [call('skill', { name: 'audit' })])
-  assert.equal(count(reopened, body), 1)
+  for (const batch of [selected, reopened]) {
+    assert.equal(count(batch, body), 2)
+    assert.deepEqual(batch[index], restored[index])
+    assert.equal(count(managed(batch), body), 1)
+  }
+  assert.deepEqual(managed(reopened), managed(selected))
   const release = run.deny('skill')
   const denied = await run.follow('No more Skills.')
-  assert.equal(count(denied, body), 0)
+  assert.deepEqual(denied[index], restored[index])
+  assert.equal(count(denied, body), 1)
+  assert.deepEqual(managed(denied), [])
   release()
-  assert.equal(count(await run.follow('Read anew.', [call('skill', { name: 'audit' })]), body), 1)
+  const reread = await run.follow('Read anew.', [call('skill', { name: 'audit' })])
+  assert.deepEqual(reread[index], restored[index])
+  assert.deepEqual(managed(reread), [])
 })
 
 test('temporary use from ordinary filesystem through real PTC works without inspect and stops on version change', installed, async t => {
@@ -598,7 +615,37 @@ test('temporary use from ordinary filesystem through real PTC works without insp
   const result = await cold.follow('Check the original use.', [['run_code', { code: check, description: 'Look up original selection after reopen' }]])
   const query = cold.session.ownEvents().findLast(e => e.type === 'tool/ptc-dispatch' && e.data.name === useTool).data
   assert.equal(JSON.parse(query.content[0].text).cause, 'source-changed')
-  assert.equal(section(result), '', 'an old invalidation notice is not presented again after reopen')
+  assert.equal(section(result), section(changed), 'reopening does not append another invalidation')
+  assert.doesNotMatch(section(result), /ledger audit|Changed method/)
+})
+
+test('only a committed summary clears the inactive tail; a retained active body keeps its identity', installed, async t => {
+  const run = await loop(t, await skills(t), { nativePressure: true, window: 110000 })
+  for (let i = 0; i < 5; i++) await run.follow('Earlier work. '.repeat(1900))
+  await run.follow('Start.', [useCall(pickUse('notes', 'First'))])
+  const { useId } = lastReceipt(run).use
+  const before = await run.follow('Change.', [useCall(pickUse('plan', 'Second', 'second', 1)),
+    useCall({ action: 'end', useId, operationId: 'stop', expectedRevision: 2 })])
+  assert.match(section(before), /notes body[\s\S]*last use ended/)
+  const body = list => list.find(m => m.source?.form === 'method' && m.content[0].text.includes('plan body'))
+  assert.ok(body(before))
+  const { tokenMeter, compaction } = run.ctx
+  const room = 110000 - compaction.config.headroomTokens - tokenMeter.measure(run.session).totalTokens
+  assert.ok(room > 8 && room < 14000, String(room))
+  run.session.append('user/message', sdk.createUserMessage({ source: { kind: 'user' },
+    content: [{ type: 'text', text: 'P'.repeat(4 * (room - 8)) }] }), { surfaceOp: 'append' })
+  const after = await run.follow('Continue.', [useCall({ action: 'check', required: ['plan'] })])
+  assert.equal(lastReceipt(run).status, 'complete')
+  assert.equal(run.compactions.length, 1)
+  assert.equal(section(run.compactions[0].messages), '')
+  const expired = before.find(m => m.source?.form === 'method' && m.content[0].text.includes('notes body'))
+  const events = run.session.ownEvents()
+  const summary = events.findLast(e => e.type === 'compaction/summary')
+  const seq = events.find(e => e.type === 'user/message' && e.data.id === expired.id).seq
+  assert.ok(!summary.data.shadowedSeqs.includes(seq))
+  assert.deepEqual(body(after), body(before))
+  assert.doesNotMatch(section(after), /notes body|last use ended/)
+  assert.equal(section(await run.follow('No change.')), section(after))
 })
 
 test('temporary use survives real compaction and cold resume, never a fork or revocation', installed, async t => {
@@ -687,6 +734,34 @@ test('temporary use isolates CAS writers and resolves lost acknowledgements by o
   assert.equal((await fresh.execute(useTool, { request: end })).value.revision, 2)
 })
 
+test('batched exits append one change, keep the prefix, and cannot lend evidence to a same-program selection', installed, async t => {
+  const run = await loop(t, await skills(t), { realPtc: true })
+  const invoke = (text, code) => run.follow(text, [['run_code', { code, description: 'Manage independent uses' }]])
+  const managed = list => list.filter(m => m.source?.kind === 'workflows-skill-use')
+  const first = await invoke('Start.', [
+    `const picked = await tools.workflows_skill_use({ request: ${JSON.stringify(pickUse('notes', 'Initial'))} })`,
+    'for (let i = 1; i < 7; i++) await tools.workflows_skill_use({ request: { action: "add", useId: picked.use.useId, reason: "More", expectedRevision: i, operationId: "add"+i } })',
+  ].join('\n'))
+  const ended = await invoke('Close seven.', [
+    'for (let i = 0; i < 7; i++) {',
+    '  const active = await tools.workflows_skill_use({request:{action:"list"}})',
+    '  await tools.workflows_skill_use({request:{action:"end", useId:active.uses[0].useId, expectedRevision:7+i, operationId:"end"+i}})',
+    '}',
+  ].join('\n'))
+  assert.deepEqual(managed(ended).slice(0, -1), managed(first))
+  assert.match(managed(ended).at(-1).content[0].text, /Changes r14[\s\S]*last use ended/)
+  assert.equal(section(ended).split(': inactive.').length, 8)
+  assert.deepEqual(managed(await run.follow('No change.')), managed(ended))
+  const check = 'inspect(await tools.workflows_skill_use({request:{action:"check",required:["notes"]}}))'
+  const again = await invoke('Reopen.', `await tools.workflows_skill_use({request:${JSON.stringify(pickUse('notes', 'Renewed', 'again', 14))}});${check}`)
+  const receipt = () => JSON.parse(run.session.ownEvents().findLast(e => e.type === 'tool/ptc-dispatch').data.content[0].text)
+  assert.equal(receipt().missing[0].reason, 'not-provided')
+  assert.deepEqual(managed(again).slice(0, -1), managed(ended))
+  assert.match(managed(again).at(-1).content[0].text, /Changes r15[\s\S]*Renewed/)
+  await invoke('Recheck.', check)
+  assert.equal(receipt().status, 'complete')
+})
+
 test('temporary use exits are per method, current and shown once even when PTC combines changes', installed, async t => {
   const source = await skills(t)
   const run = await loop(t, source, { realPtc: true })
@@ -700,9 +775,9 @@ test('temporary use exits are per method, current and shown once even when PTC c
   const after = await run.follow('Next', script(code))
   assert.match(section(after), /plan body/)
   assert.match(section(after), /notes.*last use ended/i)
-  assert.doesNotMatch(section(after), /notes body/)
+  assert.match(section(after), /notes body/)
   const later = await run.follow('Unrelated.')
-  assert.doesNotMatch(section(later), /last use ended/)
+  assert.equal(section(later), section(after))
   assert.equal(section(later).split('plan body').length, 2)
 })
 
@@ -722,6 +797,29 @@ test('oversized selection is refused before commit without clipping or displacin
   assert.equal(lastReceipt(run).revision, 1)
   await run.follow('End.', [useCall({ action: 'end', useId, operationId: 'end', expectedRevision: 1 })])
   assert.equal(lastReceipt(run).status, 'ended')
+})
+
+test('a retired copy is reauthorized on reopen and withdrawn immediately on shadowing', installed, async t => {
+  const source = await skills(t)
+  const ordinary = await localSkill(source, 'invoice')
+  const run = await loop(t, source, { ordinary })
+  await run.follow('Start.', [useCall(pickUse('invoice', 'Retired reason'))])
+  const { useId } = lastReceipt(run).use
+  const end = await run.follow('End.', [useCall({ action: 'end', useId, operationId: 'stop', expectedRevision: 1 })])
+  assert.match(section(end), /Invoice checklist[\s\S]*last use ended/)
+  await run.close()
+  const cold = await loop(t, source, { resume: true, ordinary })
+  const resumed = await cold.follow('History only.', [useCall({ action: 'check', required: ['invoice'] })])
+  assert.match(section(resumed), /Invoice checklist/)
+  assert.equal(lastReceipt(cold).status, 'incomplete')
+  const unmask = await cold.shadowFile('invoice')
+  const changed = await cold.follow('New winner.')
+  assert.doesNotMatch(section(changed), /Invoice checklist|Retired reason/)
+  unmask()
+  const restored = await cold.follow('Unmask.', [useCall({ action: 'list' })])
+  assert.doesNotMatch(section(restored), /Invoice checklist|Retired reason/)
+  assert.deepEqual(lastReceipt(cold).uses, [])
+  await cold.close()
 })
 
 test('temporary uses invalidate shadowed winners independently and require both scoped tools', installed, async t => {
@@ -818,7 +916,7 @@ test('temporary use accepts a native 65-character filesystem name through cold r
   assert.equal(lastReceipt(cold).uses[0].skill, name)
   const ended = await cold.follow('End.', [useCall({ action: 'end', operationId: 'end', useId: use.useId, expectedRevision: 1 })])
   assert.equal(lastReceipt(cold).status, 'ended')
-  assert.doesNotMatch(section(ended), /Invoice checklist/)
+  assert.match(section(ended), /Invoice checklist[\s\S]*last use ended/)
   assert.ok(section(ended).includes(name))
 })
 

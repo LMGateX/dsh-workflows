@@ -36,7 +36,10 @@ function sourceFields(source: Message['source']): { readonly kind: string; reado
 export const SKILL_USE_SECTION = 'workflows-skill-use'
 export type SkillSource = { kind: typeof SKILL_USE_SECTION } & (
   { form: 'snapshot'; revision: number } | { form: 'uses'; formatVersion: 1; revision: number }
-  | { form: 'method'; formatVersion: 1; methodKey: string })
+  | { form: 'method'; formatVersion: 1; methodKey: string }
+  | ({ formatVersion: 2; scope: string } & (
+    { form: 'method'; methodKey: string; useId: string }
+    | { form: 'uses'; revision: number; eventKey: string; useIds: string[] })))
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap { 'workflows-skill-use': SkillSource }
 }
@@ -46,6 +49,17 @@ declare module '@deepseek-ai/dsh-llm' {
 export function skillUseSnapshot({ source, content }: UserMessage) {
   if (source.kind !== SKILL_USE_SECTION || content.length !== 1 || content[0]?.type !== 'text') return
   const text = content[0].text
+  if (source.form !== 'snapshot' && source.formatVersion === 2) {
+    const token = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)
+    const reference = (s: unknown) => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(s)
+    if (!token(source.scope)) return
+    if (source.form === 'method' && token(source.methodKey) && reference(source.useId))
+      return { key: source.methodKey, text, revision: 0, source }
+    if (source.form === 'uses' && token(source.eventKey) && Number.isSafeInteger(source.revision) && source.revision > 0
+      && Array.isArray(source.useIds) && source.useIds.every(reference))
+      return { key: 'event:' + source.eventKey, text, revision: source.revision, source }
+    return
+  }
   if (source.form === 'method') {
     if (source.formatVersion === 1 && typeof source.methodKey === 'string' && /^[a-f0-9]{64}$/.test(source.methodKey))
       return { key: source.methodKey, text, revision: 0 }

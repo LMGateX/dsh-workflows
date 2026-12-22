@@ -51,7 +51,7 @@ export interface RolePorts {
   readonly lifetime: AbortSignal
   workspace(scope: object): string | undefined
   persistent(scope: object): boolean
-  authorize(agent: Agent, signal: AbortSignal): Promise<{ workspace: string; current(): boolean; persistent: boolean; events(): boolean } | undefined>
+  authorize(agent: Agent, signal: AbortSignal): Promise<{ workspace: string; current(): boolean; persistent: boolean; recovery?: { mode: 'smart' | 'compression'; preference: 'cache' | 'balanced' | 'space' }; events(): boolean } | undefined>
   track<T>(work: () => Promise<T>): Promise<T>
 }
 

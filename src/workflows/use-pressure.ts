@@ -4,7 +4,7 @@ import { createUserMessage, type LlmResolvedModelInfo, type Message, type ToolSc
 import { projectToolSchema } from '@deepseek-ai/dsh-tools'
 import type { EpochHeader, Session, UserMessage } from '@deepseek-ai/dsh-session'
 import { SKILL_USE_SECTION, skillUseSnapshot } from '../silent-replay.js'
-import type { UsePressure } from './use-budget.js'
+import type { PriorBlock, UsePressure } from './use-budget.js'
 import { isDeliverySurfaceMessage } from '../controls/delivery-surface.js'
 
 export interface UseExtras {
@@ -97,11 +97,12 @@ function proposedHeader(agent: Agent, step: Step, prior: EpochHeader | undefined
 }
 
 function measure(session: Session, meter: Meter, header: EpochHeader, remove?: readonly number[]) {
+  let checkpoint = 0
   const peers = new Set(remove)
   const logRevision = session.seq
   const measurement = meter.measure(session, header)
   const replaced = new Set<number>()
-  const prior = new Map<string, { seq: number; text: string }>()
+  const prior = new Map<string, PriorBlock>()
   const nodes = session.surface.nodes
   if (session.seq !== logRevision || measurement.logRevision !== logRevision || nodes.length !== measurement.nodes.length)
     return { pendingTokens: NaN }
@@ -109,6 +110,17 @@ function measure(session: Session, meter: Meter, header: EpochHeader, remove?: r
     if (measurement.nodes[index]?.seq !== seq) return { pendingTokens: NaN }
     const event = session.eventAt(seq)
     if (event?.type !== 'user/message') continue
+    if (typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace' && event.sourceEventSeqs?.[1] !== undefined) {
+      const summary = session.eventAt(event.sourceEventSeqs[1])
+      // rc.4 commits these synchronously. A bare summary, a prune, or a
+      // start/end notification is not proof of a changed surface.
+      const source: { kind: string; compactionId?: unknown } = event.data.source
+      const data = summary?.data as { compactionId?: unknown; shadowedRange?: { start: number; end: number } }
+      if (summary && String(summary.type) === 'compaction/summary' && summary.seq + 1 === seq
+        && source.kind === 'compact-checkpoint' && source.compactionId !== undefined && source.compactionId === data.compactionId
+        && data.shadowedRange?.start === event.surfaceOp.startSeq && data.shadowedRange.end === event.surfaceOp.endSeq)
+        checkpoint = Math.max(checkpoint, seq)
+    }
     if (peers.has(seq)) {
       const peer = session.deriveEventMessage(event)
       if (peer && isDeliverySurfaceMessage(peer)) replaced.add(seq)
@@ -119,19 +131,22 @@ function measure(session: Session, meter: Meter, header: EpochHeader, remove?: r
     const snapshot = message?.role === 'user' && skillUseSnapshot(message)
     if (!snapshot) continue
     replaced.add(seq)
-    if (!prior.has(snapshot.key)) prior.set(snapshot.key, { seq, text: snapshot.text })
+    if (snapshot.source && seq >= session.inheritedEventCount && message && event.data.id === message.id
+      && event.data.content[0]?.type === 'text' && event.data.content[0].text === snapshot.text)
+      prior.set(snapshot.key, { seq, text: snapshot.text, source: snapshot.source, id: message.id })
+    else if (!snapshot.source && !prior.has(snapshot.key)) prior.set(snapshot.key, { seq, text: snapshot.text })
   }
-  return { logRevision, measurement, replaced, prior }
+  return { logRevision, measurement, replaced, prior, checkpoint }
 }
 
 // A failed meter is not evidence that the surface disappeared. This read
 // can only preserve an existing exact block; it never supplies credit.
 function unpriced(session: Session, result: UsePressure) {
   if (result.sameRoute && session.deriveMessages) {
-    const prior = new Map<string, { seq: number; text: string }>()
+    const prior = new Map<string, PriorBlock>()
     for (const message of session.deriveMessages()) {
       const block = message.role === 'user' && skillUseSnapshot(message)
-      if (block) prior.set(block.key, { seq: -1, text: block.text })
+      if (block) prior.set(block.key, { seq: -1, text: block.text, ...(block.source && { source: block.source, id: message.id }) })
     }
     result.prior = prior
   }

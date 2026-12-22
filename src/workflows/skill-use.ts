@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createMessage, createUserMessage, type RequestMessage } from '@deepseek-ai/dsh-llm'
-import { SessionLogOffset, type Session, type SessionEventInput, type UserMessage } from '@deepseek-ai/dsh-session'
+import { type Session, type SessionEventInput, type UserMessage } from '@deepseek-ai/dsh-session'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { ControlsError, invalid, record, revision } from '../controls/validation.js'
 import { PROVIDER_NAME } from '../provider.js'
@@ -15,6 +15,8 @@ import { filesystemOrigin, mountSkillResults } from './skill-results.js'
 import { visibleState } from './identity.js'
 import type { RolePorts } from './role.js'
 import { conflict, selectionKey } from './role-storage.js'
+import { mountRecovery, type RecoveryDecision } from './recovery.js'
+import { useHistory, type Witnessed } from './use-history.js'
 import { admitUse, projectUses, type UseMethod as Method } from './use-budget.js'
 import { mountUsePressure, type UseExtras } from './use-pressure.js'
 import { methodName, project, reason, reference, requiredMethods, sameOrigin, useOperation, usePage, UseStorageLimit,
@@ -65,29 +67,16 @@ function page(row: UseDocument, state: 'active' | 'closed', offset: number) {
   return result
 }
 
-// The log is only a watermark for transient notices. Never read a past body,
-// assume delivery, or derive an active use from it (especially a fork seed).
-async function lastSnapshot(session: Session) {
-  for (let end = session.seq; end > session.inheritedEventCount;) {
-    const start = SessionLogOffset(Math.max(session.inheritedEventCount, end - 128))
-    const events = await session.readEvents(start, end)
-    for (let i = events.length - 1; i >= 0; i--) {
-      const event = events[i]!
-      if (event.type !== 'user/message' || event.surfaceOp !== 'append') continue
-      const snapshot = skillUseSnapshot(event.data)
-      if (snapshot?.revision) return snapshot.revision
-    }
-    end = start
-  }
-  return 0
-}
-
 type Plan = ReturnType<typeof projectUses>
-type Prepared = { signal: AbortSignal; plan: Plan; uses: readonly Use[]; retryCatalog?: ReadonlySet<string>; current(): boolean }
+type Prepared = {
+  decision?: RecoveryDecision; generation: number; scope: string; checkpoint: number
+  signal: AbortSignal; plan: Plan; uses: readonly Use[]; retryCatalog?: ReadonlySet<string>; current(): boolean
+}
 
 // Reconcile each standalone envelope independently. Never rewrite one body
 // to change another method or a use ID. A legacy snapshot only qualifies for removal.
-function replace(session: Session, turn: number, step: number, plan?: Plan) {
+function replace(session: Session, turn: number, step: number, proof?: Prepared) {
+  const plan = proof?.plan
   const writes: SessionEventInput[] = []
   const pending = new Map(plan?.blocks.map(block => [block.key, block]))
   let unsupported = false
@@ -97,16 +86,23 @@ function replace(session: Session, turn: number, step: number, plan?: Plan) {
     const message = session.deriveEventMessage(event)
     const snapshot = message?.role === 'user' && skillUseSnapshot(message)
     if (!snapshot) { unsupported = true; continue }
-    if (pending.get(snapshot.key)?.text === snapshot.text) { pending.delete(snapshot.key); continue }
+    const block = pending.get(snapshot.key)
+    if (proof && snapshot.source?.scope === proof.scope && block?.text === snapshot.text
+      && (!block.priorId || message && message.id === block.priorId)) { pending.delete(snapshot.key); continue }
     writes.push(['system/message', { turn, step, message: createMessage({ role: 'system', content: [],
       source: { kind: 'system-prompt', sections: [] } }) }, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] }])
   }
+  if (proof && (unsupported || [...pending.values()].some(b => b.priorId))) {
+    replace(session, turn, step)
+    return false
+  }
   if (plan?.budget.mode === 'unknown' && pending.size) unsupported = true
-  if (!unsupported && plan) for (const { key, text } of pending.values()) {
-    writes.push(['user/message', createUserMessage({ source: key === 'uses'
-      ? { kind: section, form: 'uses', formatVersion: 1, revision: plan.revision }
-      : { kind: section, form: 'method', formatVersion: 1, methodKey: key },
-    content: [{ type: 'text', text }] }), { surfaceOp: 'append' }])
+  if (!unsupported && proof) for (const { key, text, useIds, skill } of pending.values()) {
+    const { scope } = proof
+    const source = useIds ? { kind: section, form: 'uses', formatVersion: 2, revision: proof.plan.revision,
+      eventKey: key.slice(6), scope, useIds } as const
+      : { kind: section, form: 'method', formatVersion: 2, methodKey: key, scope, useId: proof.uses.find(u => u.skill === skill)!.useId } as const
+    writes.push(['user/message', createUserMessage({ source, content: [{ type: 'text', text }] }), { surfaceOp: 'append' }])
   }
   if (writes.length) session.append(writes)
   return !unsupported
@@ -114,6 +110,7 @@ function replace(session: Session, turn: number, step: number, plan?: Plan) {
 
 export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() => unknown)[],
   offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean) => boolean | undefined, epoch: () => number) {
+  const recovery = mountRecovery(ctx, disposers)
   const pressure = mountUsePressure(ctx, disposers)
   const nativeReader = observeNativeReader(ctx, disposers)
   const reuse = mountSkillResults(ctx, disposers, ({ agent, definition }) => {
@@ -125,7 +122,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     witnessed?: Map<string, string>; verified?: { generation: number; length: number; present: Set<string> } }
   const delivered = new WeakMap<Agent, Attempt>()
   const projected = new WeakMap<Session, { generation: number; text: string }>()
-  const watermark = new WeakMap<Session, number>()
+  const watermark = new WeakMap<Session, Witnessed>()
   const gaps = new WeakSet<Session>()
   const warning = 'Could not verify removal from the Workflows section.'
   disposers.push(ctx.on('session/event', (session, event) => {
@@ -194,11 +191,19 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       if (message.role !== 'user' || message.source?.kind !== section) continue
       if (message.id === undefined) return
       const snapshot = skillUseSnapshot(message)
-      if (!snapshot || expected.get(snapshot.key)?.text !== snapshot.text || found.has(snapshot.key)) return
+      if (!snapshot?.source || snapshot.source.scope !== proof?.scope || expected.get(snapshot.key)?.text !== snapshot.text || found.has(snapshot.key)) return
+      const block = expected.get(snapshot.key)!
+      if (block.priorId && block.priorId !== message.id || block.useIds && (snapshot.source.form !== 'uses'
+        || snapshot.revision !== proof.plan.revision || !isDeepStrictEqual(snapshot.source.useIds, block.useIds))) return
       found.set(snapshot.key, message.id)
     }
+    if ([...expected.keys()].some(key => key.startsWith('event:') && !found.has(key))) return
     attempt.witnessed = found
-    if (proof && found.has('uses')) watermark.set(attempt.session, proof.plan.revision)
+    if (proof && proof.plan.actual.fits && found.size === expected.size && proof.current()) {
+      if (proof.decision) recovery.witness(attempt.session, proof.decision)
+      const events = new Map([...found].filter(([key]) => key.startsWith('event:')))
+      watermark.set(attempt.session, { state: proof.plan.state, events, checkpoint: proof.checkpoint })
+    }
   }
 
   function delivery(agent: Agent, turn: number, step: number) {
@@ -219,9 +224,10 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       const message = event.session.deriveEventMessage(row)
       if (message?.role !== 'user') return
       const snapshot = skillUseSnapshot(message)
-      if (!snapshot || expected.get(snapshot.key)?.text !== snapshot.text || present.has(snapshot.key)) return
+      if (!snapshot?.source || snapshot.source.scope !== event.proof?.scope || expected.get(snapshot.key)?.text !== snapshot.text || present.has(snapshot.key)) return
       if (event.witnessed.get(snapshot.key) === message.id) present.add(snapshot.key)
     }
+    if ([...expected.keys()].some(key => key.startsWith('event:') && !present.has(key))) return
     event.verified = { generation: contentGeneration, length: nodes.length, present }
     const provided = new Set(plan?.blocks.filter(block => present.has(block.key)).map(block => block.skill))
     return { budget: plan?.budget, actual: plan?.actual, omitted: plan?.omitted, uses, provided: uses.filter(use => provided.has(use.skill)) }
@@ -324,7 +330,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     const methods = new Map<string, Method>()
     const { active, closed, opening } = project(value)
     if (!request) {
-      if (!value.revision || !active.size && watermark.get(session) === value.revision) return
+      if (!value.revision) return
       const losses: Invalidation[] = []
       const checked = new Map<string, Method | Loss>()
       for (const use of active.values()) {
@@ -345,12 +351,43 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
         if (proof.value.revision !== next.revision) conflict()
       }
       if (!entitled) return
-      const seen = watermark.get(session) ?? (closed.size ? await lastSnapshot(session) : 0)
-      watermark.set(session, seen)
+      const previous = watermark.get(session)
       await pressure.prepare(agent, signal)
+      const sample = pressure(agent, pending, extras)
+      sample.history = await useHistory(proof.value, key, sample, previous, async use => {
+        const method = checked.get(use.skill) ?? await resolve(agent, use.skill, signal, pending, use, undefined, retryCatalog)
+        return typeof method === 'string' ? undefined : method
+      })
       check()
-      const plan = projectUses(proof.value, methods, seen, pressure(agent, pending, extras))
-      prepared.set(agent, { signal, plan, ...(retryCatalog && { retryCatalog }), uses: [...project(proof.value).active.values()], current: () => allowed() && proof.current() })
+      const checkpoint = sample.checkpoint ?? 0
+      if (checkpoint > (previous?.checkpoint ?? 0)) recovery.reset(session)
+      // Reopen from current ledger state; do not replay an unbounded log of
+      // old exits or infer presentation from historical appends.
+      if (sample.logRevision !== undefined && session.seq !== sample.logRevision) throw unavailable()
+      const plan = projectUses(proof.value, methods, previous?.state.revision ?? value.revision, sample)
+      const budget = plan.actual
+      const generation = session.surface.contentGeneration
+      // Only exact, still authorized inactive bodies can be optional. Keep the
+      // event chain intact until a replacement baseline is actually required.
+      const retained = new Set<number>(), candidates = new Set<number>()
+      let refetched = false
+      for (const block of plan.blocks) {
+        const prior = sample.prior?.get(block.key)
+        if (prior?.source?.scope !== key || prior.text !== block.text) {
+          if (block.skill) refetched = true
+          continue
+        }
+        retained.add(prior.seq)
+        if (block.priorId && prior.source.form === 'method') candidates.add(prior.seq)
+      }
+      const measured = sample.measurement?.nodes ?? []
+      const decision = recovery.plan(session, { recovery: permit.recovery, refetched,
+        candidates: measured.filter(n => candidates.has(n.seq)),
+        forced: measured.filter(n => sample.replaced?.has(n.seq) && !retained.has(n.seq)),
+        pressure: { ...sample, pendingTokens: budget.mode === 'metered' && budget.fits
+          ? budget.pendingTokens + budget.candidateTokens : NaN } })
+      prepared.set(agent, { signal, plan, scope: key, checkpoint, decision, generation, ...(retryCatalog && { retryCatalog }),
+        uses: [...project(proof.value).active.values()], current: () => allowed() && proof.current() })
       return
     }
     if (request.action === 'end') {
@@ -403,9 +440,14 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     }
     // Include all accepted uses, even an earlier child call not yet delivered.
     for (const use of active.values()) await verified(use.skill, use)
-    const seen = watermark.get(session) ?? (closed.size ? await lastSnapshot(session) : 0)
+    const sample = pressure(agent)
+    const previous = watermark.get(session)
+    // Admission must not take credit for retained nodes, even when their
+    // entitlement cannot be checked until the next assembly.
+    sample.history = { scope: key, blocks: [...sample.prior ?? []].flatMap(([id, prior]) =>
+      prior.source?.scope === key ? [{ key: id, text: prior.text }] : []), ...(previous && { state: previous.state }) }
     check()
-    const result = await admitUse(saved, permit.workspace, change, methods, seen, pressure(agent))
+    const result = await admitUse(saved, permit.workspace, change, methods, previous?.state.revision ?? value.revision, sample)
     if (result.status === 'unverified') throw unavailable()
     if (result.status === 'capacity') throw new CapacityError()
     if (!allowed()) throw new ControlsError('storage-uncertain', 'Receipt unavailable')
@@ -462,6 +504,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     // Withdraw only recognized prior copies; the ledger and old events remain.
     beforeRouteChange(session: Session, turn: number, step: number) {
       projected.delete(session)
+      recovery.reset(session)
       try { if (replace(session, turn, step)) return }
       catch { /* Do not block a native model change on an unknown surface. */ }
       gaps.add(session)
@@ -502,11 +545,24 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       const { session } = agent
       let valid: Prepared | undefined
       try { if (ok && proof?.signal === signal && proof.current()) valid = proof } catch { /* withdraw if unavailable */ }
+      if (valid?.decision?.prune) {
+        if (session.surface.contentGeneration === valid.generation) {
+          const blocks = valid.plan.blocks.filter(b => !b.priorId || b.key.startsWith('event:'))
+          const { actual } = valid.plan
+          const saved = valid.decision.saved
+          const net = actual.mode === 'metered' ? { ...actual, replacedTokens: actual.replacedTokens + saved,
+            bytes: blocks.reduce((n, b) => n + Buffer.byteLength(b.text), 0), totalTokens: actual.totalTokens - saved } : actual
+          valid = { ...valid, plan: { ...valid.plan, actual: net, budget: net, blocks, text: blocks.map(b => b.text).join('\n\n') } }
+        } else {
+          recovery.reset(session)
+          delete valid.decision
+        }
+      }
       const text = valid?.plan.text ?? ''
       try {
         const prior = projected.get(session)
         if (prior?.generation === session.surface.contentGeneration && prior.text === text
-          || replace(session, turn, step, valid?.plan)) {
+          || replace(session, turn, step, valid)) {
           if (ok && !signal.aborted) {
             try { reuse(session, valid?.plan.blocks) } catch { /* No evidence: leave the original results intact. */ }
           }
