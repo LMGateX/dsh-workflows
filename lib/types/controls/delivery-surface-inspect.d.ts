@@ -5,6 +5,7 @@ export declare function fieldDisplay({ seq, sender, blocks }: InboxItem): {
 } | undefined;
 export declare function displayCandidates(text: string, fields: boolean): Generator<{
     start: number;
+    offset: number;
     text: string;
     split: boolean;
 }, void, unknown>;

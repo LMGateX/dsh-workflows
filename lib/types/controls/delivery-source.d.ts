@@ -1,3 +1,4 @@
+import type { ComputePool } from '../compute/pool.js';
 import { type Context } from '@deepseek-ai/cordis';
 import { type CurrentRange } from './delivery-current.js';
 import type { InboxItem } from './delivery-inbox.js';
@@ -12,6 +13,7 @@ interface Stats {
     fallback?: string;
 }
 interface Receiver {
+    readonly compute?: ComputePool;
     readonly stats?: Stats;
     readonly current?: CurrentRange;
     readonly authorityKey?: string;

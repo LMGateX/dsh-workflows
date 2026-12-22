@@ -12,6 +12,7 @@ export type InboxEdits = Map<SessionSeq, {
     edits: TextEdit[];
 }>;
 export declare function indexInboxReplacement(session: Session, event: SessionEvent<'tool/result'>, edits?: InboxEdits): void;
+export declare function sealInboxResults(session: Session): void;
 export declare function indexInboxResults(session: Session): Promise<void>;
 interface Row {
     shape: string;
@@ -73,7 +74,6 @@ export declare function reuseInboxResults(session: Session, messages: readonly M
     writes: SessionEventInput[];
     pending: InboxItem[];
     missing: string[];
-    refetched: Set<string>;
     rebases: InboxEdits;
 }>;
 export {};

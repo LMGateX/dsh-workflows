@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
+import type { ComputePool } from '../compute/pool.js';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { type UserMessage } from '@deepseek-ai/dsh-session';
 import { type HandoffPlan } from './delivery-handoff.js';
@@ -41,7 +42,7 @@ type Table = VersionedTable<DeliveryDocument>;
 /** Shared by operator RPC, the two model tools and on-request restoration. Registry
  * visibility is a hint only: each operation enters the runtime permission queue,
  * binds the owner creation and instance, and checks the current grant afresh. */
-export declare function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open: () => Promise<Table>, config: () => Promise<InboxConfiguration>, refresh: (owner?: string) => Promise<void>): {
+export declare function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open: () => Promise<Table>, config: () => Promise<InboxConfiguration>, refresh: (owner?: string) => Promise<void>, compute?: ComputePool): {
     ready: () => Promise<void>;
     names: (agent: Agent, owner: string, workspaceId: string) => string[];
     observe: (caller: HostCaller, signal: AbortSignal) => Promise<void>;

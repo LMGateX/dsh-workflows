@@ -1,3 +1,4 @@
+import type { ComputePool } from '../compute/pool.js';
 import type { InboxResponsibility } from './delivery-responsibility.js';
 export declare const partialReviewLimit = 64;
 /** Host snapshots authority and an exclusive log bound before entering this module. */
@@ -29,6 +30,10 @@ export interface InboxSource {
         end: number | null;
     }[];
     carryRefs?: readonly string[];
+    valid?: () => boolean;
+    verifyPrepared?: () => Promise<boolean>;
+    signal?: AbortSignal;
+    compute?: ComputePool;
     cache?: InboxCache;
     gap?: boolean;
     catalogKey?: string;

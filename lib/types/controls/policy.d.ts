@@ -22,7 +22,12 @@ export type ToolName = typeof TOOL_NAMES[number];
 export type ToolSelection = Readonly<Record<Exclude<ToolName, 'record'>, boolean> & {
     record: boolean | 'decisions';
 }>;
+export interface RecoveryPolicy {
+    readonly mode: 'smart' | 'compression';
+    readonly preference: 'cache' | 'balanced' | 'space';
+}
 export interface WorkspacePolicyPatch {
+    readonly recovery?: Partial<RecoveryPolicy>;
     readonly tools?: Partial<ToolSelection>;
     /** Per-workspace master gate; the safe initial is closed. */
     readonly workspace?: FeaturePatch & {
@@ -53,9 +58,10 @@ export declare const FEATURE_NAMES: readonly ["binding", "lifecycle", "windows",
 export declare const DISPLAY_NAMES: readonly ["header", "inputSummary", "rightPanel", "sessionList", "timeline"];
 export type FeatureName = typeof FEATURE_NAMES[number];
 export type PolicySource = 'workspace' | 'global' | 'safe-initial';
-export type PolicyField = `tools.${ToolName}` | 'workspace.enabled' | 'workspace.decisionOnly' | 'skills.enabled' | 'skills.persistentUse' | 'binding.enabled' | 'lifecycle.enabled' | 'windows.enabled' | 'ticketProgress.enabled' | 'pendingDecisions.enabled' | 'pendingDecisions.interactionMode' | 'windows.ticketWindowSize' | 'windows.runningSubagentLimit' | 'display.header' | 'display.inputSummary' | 'display.rightPanel' | 'display.sessionList' | 'display.timeline';
+export type PolicyField = `tools.${ToolName}` | 'recovery.mode' | 'recovery.preference' | 'workspace.enabled' | 'workspace.decisionOnly' | 'skills.enabled' | 'skills.persistentUse' | 'binding.enabled' | 'lifecycle.enabled' | 'windows.enabled' | 'ticketProgress.enabled' | 'pendingDecisions.enabled' | 'pendingDecisions.interactionMode' | 'windows.ticketWindowSize' | 'windows.runningSubagentLimit' | 'display.header' | 'display.inputSummary' | 'display.rightPanel' | 'display.sessionList' | 'display.timeline';
 export interface EffectivePolicy {
     readonly configurationRevision: number;
+    readonly recovery: RecoveryPolicy;
     readonly controlWorkspaceId: string;
     readonly workspaceVerified: boolean;
     readonly extensionEnabled: boolean;

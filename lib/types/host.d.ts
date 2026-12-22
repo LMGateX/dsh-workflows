@@ -442,6 +442,8 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     private readonly lifecycle;
     private readonly sessionRepresentation;
     private readonly observationTokens;
+    private readonly recoveryViews;
+    private sessionView;
     constructor(ctx: Context, runtime: RuntimeFacade, ports: HostPorts, grants: VersionedStorage<PolicyGrants>, supervision: VersionedStorage<SupervisionConfigSnapshot>, lifecycle: {
         readonly inboxConfig: () => Promise<InboxConfiguration>;
         readonly delivery: DeliveryService;

@@ -1,4 +1,27 @@
 import { type Opening, type Origin, type UseDocument, type UseStore } from './use-storage.js';
+import type { SkillSource } from '../silent-replay.js';
+type Source = Extract<SkillSource, {
+    formatVersion: 2;
+}>;
+export type PriorBlock = {
+    seq: number;
+    text: string;
+    source?: Source;
+    id?: string;
+};
+export interface UseState {
+    revision: number;
+    active: string[];
+    missing: string[];
+    unverified: string[];
+    omitted: string[];
+}
+export interface UseHistory {
+    scope: string;
+    blocks: MethodBlock[];
+    state?: UseState;
+    needsBaseline?: boolean;
+}
 export type UseMethod = Origin & {
     content: string;
     resources: string;
@@ -20,6 +43,7 @@ export interface UsePressure {
     missing?: boolean;
     sameRoute?: boolean;
     estimate?: (text: string) => number;
+    checkpoint?: number;
     logRevision?: number;
     measurement?: {
         logRevision: number;
@@ -30,15 +54,15 @@ export interface UsePressure {
         }[];
     };
     replaced?: ReadonlySet<number>;
-    prior?: ReadonlyMap<string, {
-        seq: number;
-        text: string;
-    }>;
+    prior?: ReadonlyMap<string, PriorBlock>;
+    history?: UseHistory;
 }
 export interface MethodBlock {
     key: string;
     text: string;
     skill?: string;
+    useIds?: string[];
+    priorId?: string;
 }
 export declare function methodBlock(skill: string, method: UseMethod): MethodBlock;
 /** Plan only. The caller must verify both reconciliation and the live request. */
@@ -94,6 +118,13 @@ export declare function projectUses(row: UseDocument, methods: ReadonlyMap<strin
     provided: string[];
     blocks: MethodBlock[];
     omitted: string[];
+    state: {
+        revision: number;
+        active: string[];
+        missing: string[];
+        unverified: string[];
+        omitted: string[];
+    };
     current: number[];
     hint: boolean;
     gap: boolean;
@@ -160,3 +191,4 @@ export declare function admitUse(saved: Awaited<ReturnType<UseStore['read']>>, w
     };
     value: UseDocument;
 }>;
+export {};

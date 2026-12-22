@@ -18,7 +18,19 @@ export type SkillSource = {
     form: 'method';
     formatVersion: 1;
     methodKey: string;
-});
+} | ({
+    formatVersion: 2;
+    scope: string;
+} & ({
+    form: 'method';
+    methodKey: string;
+    useId: string;
+} | {
+    form: 'uses';
+    revision: number;
+    eventKey: string;
+    useIds: string[];
+})));
 declare module '@deepseek-ai/dsh-llm' {
     interface MessageSourceMap {
         'workflows-skill-use': SkillSource;
@@ -28,6 +40,36 @@ export declare function skillUseSnapshot({ source, content }: UserMessage): {
     key: string;
     text: string;
     revision: number;
+    source: {
+        kind: typeof SKILL_USE_SECTION;
+    } & {
+        formatVersion: 2;
+        scope: string;
+    } & {
+        form: "method";
+        methodKey: string;
+        useId: string;
+    };
+} | {
+    key: string;
+    text: string;
+    revision: number;
+    source: {
+        kind: typeof SKILL_USE_SECTION;
+    } & {
+        formatVersion: 2;
+        scope: string;
+    } & {
+        form: "uses";
+        revision: number;
+        eventKey: string;
+        useIds: string[];
+    };
+} | {
+    key: string;
+    text: string;
+    revision: number;
+    source?: never;
 } | undefined;
 export declare const TEAM_ROLE_SECTION = "workflows-team-role";
 export declare const PERSONAL_ROLE_SECTION = "workflows-personal-role";

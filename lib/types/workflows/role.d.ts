@@ -16,6 +16,10 @@ export interface RolePorts {
         workspace: string;
         current(): boolean;
         persistent: boolean;
+        recovery?: {
+            mode: 'smart' | 'compression';
+            preference: 'cache' | 'balanced' | 'space';
+        };
         events(): boolean;
     } | undefined>;
     track<T>(work: () => Promise<T>): Promise<T>;

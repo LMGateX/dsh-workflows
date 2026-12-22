@@ -35,7 +35,10 @@ export interface WorkspaceChoice {
     readonly sessionTitles?: Record<string, string>;
     readonly sessionIds: readonly string[] | null;
 }
-export type ClientSessionSnapshot = RuntimeSnapshot;
+type RecoveryReason = 'compression' | 'unknown' | 'cooldown' | 'debt' | 'cost' | 'profitable' | 'none';
+export type ClientSessionSnapshot = RuntimeSnapshot & {
+    readonly recoveryReason?: RecoveryReason;
+};
 type RemoteProjection<T> = {
     [K in keyof T]: NonNullable<T[K]> extends (...args: infer A) => Promise<infer R> ? (...args: A) => Promise<RemoteResult<R>> : never;
 };
@@ -208,7 +211,8 @@ export declare class SummaryScheduler {
     private publish;
     private run;
 }
-type PolicyLeafValue = boolean | number | 'decisions' | EffectivePolicy['pendingDecisions']['interactionMode'] | undefined;
+type RecoveryValue = EffectivePolicy['recovery'][keyof EffectivePolicy['recovery']];
+type PolicyLeafValue = RecoveryValue | boolean | number | 'decisions' | EffectivePolicy['pendingDecisions']['interactionMode'] | undefined;
 /** Changes a draft only. undefined deletes a leaf and restores inheritance. */
 export declare function setPolicyLeaf(intent: PolicyIntent, workspaceId: string | null, field: PolicyField, value: PolicyLeafValue): PolicyIntent;
 export declare function savePolicyDraft(remote: Pick<ControlsRemote, 'savePolicy'>, draft: PolicyIntent, expectedRevision: number): Promise<PolicySnapshot>;

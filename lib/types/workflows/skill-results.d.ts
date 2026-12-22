@@ -10,6 +10,7 @@ export declare function observeSkillRead(scope: object | undefined, def: SkillDe
 type ToolMessage = Extract<Message, {
     role: 'tool';
 }>;
+export declare function overlapsSkillResult(session: Session, message: ToolMessage, block: number, start: number, end: number): boolean;
 export declare function rebaseSkillResult(session: Session, before: ToolMessage, after: SessionEvent<'tool/result'>, edits: readonly {
     block: number;
     start: number;
