@@ -64,7 +64,7 @@ function coverage(doc: DeliveryDocument) {
   const legacy = doc.intervals.map(i => ({ from: i.startSeq, end: i.endSeq }))
   const intervals = legacy.concat(takeover)
   const open = intervals.filter(row => row.end === null)
-  const startSeq = open.length ? Math.min(...open.map(row => row.from)) : takeover.at(-1)?.end
+  const startSeq = open.length ? Math.min(...open.map(row => row.from)) : takeover.at(-1)?.from
   return { intervals, legacy, takeover, startSeq, closed: !open.length }
 }
 function sourceOf(doc: DeliveryDocument, lease: DeliveryLease, stamp: string) {

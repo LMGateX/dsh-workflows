@@ -320,3 +320,18 @@ test('revoking legacy delivery retains the prior cut for inspection but grants n
   assert.equal((await f.invoke('deliverySettings')).startSeq, initial.startSeq)
   await assert.rejects(f.invoke('inbox', { action: 'list' }))
 })
+
+test('closing a takeover keeps its start rather than presenting the exclusive end as the start', async t => {
+  const f = await setup(t)
+  const gateway = await settingsGateway(f)
+  await gateway.save('W', true, 0)
+  const { startSeq, leadRef } = await f.invoke('deliverySettings')
+  f.root.session.append('user/message', sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'While enabled' }] }), { surfaceOp: 'append' })
+  await gateway.save('W', false, 1)
+  const list = await f.execute('workflows_inbox', { request: { action: 'list' } })
+  assert.equal(list.value.coverage.startSeq, startSeq)
+  const closed = await f.invoke('configureDelivery', { enabled: false, level: 'L0', leadRef, expectedGrantRevision: 0,
+    grants: { lead: [], operator: [], member: [] }, operationId: 'close' })
+  assert.equal(closed.startSeq, startSeq)
+  assert.equal((await f.invoke('deliverySettings')).startSeq, startSeq)
+})
