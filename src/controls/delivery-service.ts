@@ -56,7 +56,7 @@ function requireGrant(grant: DeliveryDocument['grant'], group: keyof Grants, per
   if (!grant.enabled || !grant.grants[group].some(p => p === permission)) deny()
 }
 function settings(doc: DeliveryDocument, configured: boolean) {
-  return { ...effectiveGrant(doc), startSeq: coverage(doc).startSeq ?? null, eligible: true,
+  return { ...effectiveGrant(doc), startSeq: coverage(doc).startSeq ?? doc.intervals.at(-1)?.startSeq ?? null, eligible: true,
     takeover: configured && permitsTakeover(doc.grant) && doc.route?.ranges.at(-1)?.end === null }
 }
 function coverage(doc: DeliveryDocument) {

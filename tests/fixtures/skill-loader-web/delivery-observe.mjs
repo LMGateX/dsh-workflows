@@ -192,14 +192,15 @@ async function recover(ctx, peer, { id, preset, messageId, stage, start }) {
     assert.equal(mail.content[1].text, marker)
     assert.equal(requests.length, 0)
     assert(events.some(e => e.type === 'turn/end' && e.data.reason.kind === 'interrupted'))
-    const claimed = stage === 'claimed' || stage === 'queued'
-    const uncertain = stage === 'entered'
+    const returned = ['claimed', 'clear', 'keep'].includes(stage)
+    const claimed = returned || stage === 'queued'
+    const uncertain = stage === 'entered' || stage === 'cancel'
     // rc.4 prepends an interrupted claim to next-turn. Each followup owns a turn.
     assert.deepEqual([...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(m => m.id), claimed ? [messageId] : [])
     agent.followup(peer.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Resume work.' }] }))
     await agent.whenIdle()
     assert.equal(requests.length, agent.session.ownEvents().filter(e => e.seq >= start && e.type === 'step/start' && e.seq > events.at(-1).seq).length)
-    assert.equal(requests.length, stage === 'claimed' ? 2 : 1)
+    assert.equal(requests.length, returned ? 2 : 1)
     const request = requests[0]
     const visible = request.messages.filter(m => m.source?.kind === 'workflows-inbox')
     assert.deepEqual(visible.map(m => m.source.form), [uncertain ? 'review' : 'notice'])

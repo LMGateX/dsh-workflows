@@ -305,3 +305,18 @@ test('the settings and list agree on coverage after an independent later operato
   assert.equal(saved.startSeq, initial.startSeq)
   assert.equal((await f.invoke('deliverySettings')).startSeq, initial.startSeq)
 })
+
+test('revoking legacy delivery retains the prior cut for inspection but grants no read access', async t => {
+  const f = await setup(t)
+  const { leadRef } = await f.invoke('deliverySettings')
+  const set = (enabled, revision) => f.invoke('configureDelivery', { enabled, level: 'L0', leadRef,
+    operationId: 'grant-' + revision, expectedGrantRevision: revision, grants: { lead: [], operator: ['inboxBody'], member: [] } })
+  const initial = await set(true, 0)
+  assert.equal(initial.startSeq, f.root.session.seq)
+  f.root.session.append('user/message', sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'After grant' }] }), { surfaceOp: 'append' })
+  const revoked = await set(false, 1)
+  assert.equal(revoked.enabled, false)
+  assert.equal(revoked.startSeq, initial.startSeq)
+  assert.equal((await f.invoke('deliverySettings')).startSeq, initial.startSeq)
+  await assert.rejects(f.invoke('inbox', { action: 'list' }))
+})

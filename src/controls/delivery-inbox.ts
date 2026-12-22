@@ -13,7 +13,7 @@ interface Change extends Key, Basis { expectedStateRevision: number; to: State }
 export interface InboxState { entries: Entry[] }
 export interface InboxItem extends Original, Entry {
   responsibilities?: MailLink[]
-  previousBySender?: { basis: 'same-sender'; seq: number; messageId: string }
+  previousBySender?: { basis: 'same-sender'; seq: number; arrivalIndex?: number; messageId: string }
   blocks?: unknown[]
   retry?: { action: 'list'; versions: Key[] }
   chunk?: Chunk
@@ -87,7 +87,8 @@ async function view(state: InboxState, source: InboxSource, end = source.end) {
     if (row.senderCreatedAt !== undefined && !row.unavailable) {
       const prior = previous.get(row.sender)
       if (prior?.senderCreatedAt === row.senderCreatedAt)
-        item.previousBySender = { basis: 'same-sender', seq: prior.arrivalSeq ?? prior.seq, messageId: prior.messageId }
+        item.previousBySender = { basis: 'same-sender', seq: prior.arrivalSeq ?? prior.seq,
+          ...(prior.arrivalIndex && { arrivalIndex: prior.arrivalIndex }), messageId: prior.messageId }
       previous.set(row.sender, row)
     }
     return item

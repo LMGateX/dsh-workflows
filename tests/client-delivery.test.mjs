@@ -482,3 +482,19 @@ test('the inbox distinguishes a returned or cancelled claim from an empty histor
   assert.match(f.get('panel').textContent, /未提交为当前值，其他阶段跨启用区间累计/)
   assert.equal(f.all('select').length, 0)
 })
+
+test('the previous sender link includes its batch position even when current is first', async t => {
+  const item = n => ({ ...original(String(n), 'v' + n), sender: 'A', senderSessionId: 'A', senderCreatedAt: 10, arrivalSeq: 15, arrivalIndex: n })
+  const items = [{ ...item(2), state: 'current', previousBySender: { basis: 'same-sender', seq: 15, arrivalIndex: 1, messageId: 'message-v1' } }, item(0), item(1)]
+  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } }, remote: { inbox: async () => ok(page(items)) } })
+  await f.select('order', 'sequence')
+  assert.deepEqual(f.all('item').map(el => el.dataset.itemId), ['0', '1', '2'])
+  assert.match(f.all('item')[2].textContent, /#15[.]2.*上一件：#15[.]1.*message-v1/)
+})
+
+test('a revoked session displays its historical cutoff without implying current access', async t => {
+  const f = await mount(t, { settings: true, access: { enabled: false, startSeq: 41 } })
+  await f.select('session', 'a')
+  assert.match(f.get('settings').textContent, /历史起点：41.*已关闭/)
+  assert.doesNotMatch(f.get('settings').textContent, /当前读取覆盖起点：41/)
+})

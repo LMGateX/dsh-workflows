@@ -29,6 +29,7 @@ export interface InboxItem extends Original, Entry {
     previousBySender?: {
         basis: 'same-sender';
         seq: number;
+        arrivalIndex?: number;
         messageId: string;
     };
     blocks?: unknown[];

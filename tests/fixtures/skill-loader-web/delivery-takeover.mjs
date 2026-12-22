@@ -94,9 +94,9 @@ async function check(ctx, peer, preset, { agent, turn, requests, summaries }) {
   return { itemId, version }
 }
 
-async function rejectThenRemove(ctx, peer, install) {
+async function rejectThenRemove(ctx, peer, install, preset) {
   await enable(ctx, install)
-  const id = await leadSession(ctx, peer, 'standard', undefined, async ({ agent, turn, requests, call }) => {
+  const id = await leadSession(ctx, peer, preset, undefined, async ({ agent, turn, requests, call }) => {
     await turn()
     const start = agent.session.seq
     const off = ctx.on('agent/pre-step', async (position, next) => {
@@ -121,16 +121,18 @@ async function rejectThenRemove(ctx, peer, install) {
   return id
 }
 
-export async function exercise(ctx, { install, sessions, mode, id: resume }, load) {
+export async function exercise(ctx, { install, sessions, mode, id: resume, preset: requested }, load) {
   const peer = await offline(ctx, load)
-  if (mode === 'reject') return rejectThenRemove(ctx, peer, install)
+  if (mode === 'reject') return rejectThenRemove(ctx, peer, install, requested)
   if (mode === 'removed') {
     assert(!(await ctx.pluginManager.listBundles()).some(row => row.name === '@lmgatex/dsh-workflows'))
-    await leadSession(ctx, peer, 'standard', resume, async ({ agent, child, turn }) => {
+    await leadSession(ctx, peer, requested, resume, async ({ agent, child, turn }) => {
       // rc.4 may retain an old request header. Check the registry and an actual
       // stale attempt, then verify fresh mail uses native delivery only.
       assert.equal(ctx.tools.get('workflows_inbox', agent), undefined)
-      const [request, response] = await turn({ name: 'workflows_inbox', args: { request: list } })
+      const [request, response] = await turn(requested === 'ptc'
+        ? program('inspect(await tools.workflows_inbox({request:{action:"list"}}))')
+        : { name: 'workflows_inbox', args: { request: list } })
       assert.equal(response.messages.findLast(m => m.role === 'tool')?.isError, true)
       assert.equal(count(request), 0)
       assert.equal(count(response), 0)

@@ -19,7 +19,7 @@ type Item = Exact & {
   arrivalSeq?: number; arrivalIndex?: number
   form: 'relay' | 'notice'; sender: string; senderSessionId: string; senderCreatedAt?: number; agentName?: string; continuable?: boolean; replyTo?: { agent: string }
   stopReason?: string; summary?: string; delivery?: 'uncertain' | 'notice'; enqueuedAt?: number; receivedAt?: number
-  previousBySender?: { basis: 'same-sender'; seq: number; messageId: string }
+  previousBySender?: { basis: 'same-sender'; seq: number; arrivalIndex?: number; messageId: string }
   responsibilities?: { workflowId: string; localTicketId: string; generation: number | null; lastGeneration?: number
     role: string; slot: string; delegationVersion: string; revision: number }[]
 }
@@ -41,7 +41,8 @@ function check(page: Page) {
     if (item.senderSessionId !== item.sender || item.form !== (item.kind === 'agent-message' ? 'relay' : 'notice')
       || item.delivery !== undefined && !['notice', 'uncertain'].includes(item.delivery)
       || item.replyTo !== undefined && (item.continuable !== true || !valid(item.senderCreatedAt) || typeof item.replyTo.agent !== 'string' || !item.replyTo.agent)
-      || item.previousBySender !== undefined && (!valid(item.senderCreatedAt) || !valid(item.previousBySender.seq) || typeof item.previousBySender.messageId !== 'string')
+      || item.previousBySender !== undefined && (!valid(item.senderCreatedAt) || !valid(item.previousBySender.seq)
+        || item.previousBySender.arrivalIndex !== undefined && !valid(item.previousBySender.arrivalIndex) || typeof item.previousBySender.messageId !== 'string')
       || [item.agentName, item.summary, item.stopReason].some(text => text !== undefined && typeof text !== 'string')
       || item.responsibilities !== undefined && (!Array.isArray(item.responsibilities) || item.responsibilities.some(link =>
         !(link.generation === null || valid(link.generation)) || !valid(link.revision)
@@ -129,6 +130,9 @@ function fitsReceipt(items: Item[]) {
     appliedRevision: Number.MAX_SAFE_INTEGER, replayed: false, refreshFailed: true }
   return new TextEncoder().encode(JSON.stringify(receipt)).length <= 8192
 }
+function sequenceLabel(item: { seq: number; arrivalSeq?: number; arrivalIndex?: number }) {
+  return String(item.arrivalSeq ?? item.seq) + (item.arrivalIndex ? '.' + item.arrivalIndex : '')
+}
 function ordered(items: Item[], bySender: boolean) {
   const sequence = [...items].sort((a, b) => (a.arrivalSeq ?? a.seq) - (b.arrivalSeq ?? b.seq) || (a.arrivalIndex ?? 0) - (b.arrivalIndex ?? 0))
   if (!bySender) return sequence
@@ -204,7 +208,7 @@ export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, l
           h('option', { value: 'sender' }, t('同一发送者相邻', 'Group by sender')),
           h('option', { value: 'sequence' }, t('按全局接收序号', 'Receive sequence')))),
       ordered(page.items, bySender).map(item => h('article', { 'data-delivery': 'item', key: exact(item), 'data-item-id': item.itemId, 'data-version': item.version, style: { ...group, borderTop: field.border } },
-        h('strong', null, '#', item.arrivalSeq ?? item.seq, item.arrivalIndex ? '.' + item.arrivalIndex : '', ' · ', item.state === 'current' ? t('当前', 'Current') : t('稍后', 'Pending'), ' · ',
+        h('strong', null, '#', sequenceLabel(item), ' · ', item.state === 'current' ? t('当前', 'Current') : t('稍后', 'Pending'), ' · ',
           item.kind === 'agent-message' ? t('消息', 'Message') : t('宿主结算', 'Host settlement'), ' · ', item.agentName ?? item.sender),
         h('small', null, t('发送会话：', 'Sender session: '), item.senderSessionId,
           item.senderCreatedAt !== undefined && t(' · 创建时间 ', ' · Created ') + new Date(item.senderCreatedAt).toLocaleString()),
@@ -227,7 +231,7 @@ export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, l
             link.lastGeneration !== undefined && t('（上次代次 ', ' (last generation ') + link.lastGeneration + t('）', ')'),
             ' · ', link.role, link.slot !== link.role && ' / ' + link.slot, t(' · 委派版本 ', ' · Delegation '), link.delegationVersion, ' · r', link.revision))),
         item.previousBySender?.basis === 'same-sender' && h('small', null, t('同一发送者的上一件：#', 'Previous from same sender: #'),
-          item.previousBySender.seq, ' · ', item.previousBySender.messageId,
+          sequenceLabel(item.previousBySender), ' · ', item.previousBySender.messageId,
           t('。仅同一发送者，不证明同次运行或回复关系。', '. Same sender only; not proof of the same run or a reply.')),
         item.returnRef && h('div', null, t('回流条件：', 'Return condition: '), item.returnRef),
         item.basisRef && h('div', null, t('依据：', 'Basis: '), item.basisRef),

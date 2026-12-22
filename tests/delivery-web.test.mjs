@@ -87,7 +87,7 @@ test('workspace takeover delivers notices, reuses full originals and restores on
 
 test('interrupted takeover reconciles the original ID on the next native request without a second wake', archiveOptions, async t => {
   for (const preset of ['standard', 'ptc']) {
-    for (const stage of ['committed', 'queued', 'claimed', 'entered']) {
+    for (const stage of ['committed', 'queued', 'claimed', 'entered', 'clear', 'keep', 'cancel']) {
       const { interrupt, cold, home } = await isolatedWeb(t)
       const install = await archive(t, home)
       const hit = await interrupt(observer, { phase: 'interrupt', preset, stage, install })
@@ -99,8 +99,10 @@ test('interrupted takeover reconciles the original ID on the next native request
 
 test('a rejected handoff does not block later mail and removal leaves native delivery', archiveOptions, async t => {
   const worker = new URL('./fixtures/skill-loader-web/delivery-takeover.mjs', import.meta.url)
-  const { cold, home } = await isolatedWeb(t)
-  const install = await archive(t, home)
-  const id = await cold(worker, { install, mode: 'reject' })
-  assert.equal(await cold(worker, { id, mode: 'removed' }), 'native')
+  for (const preset of ['standard', 'ptc']) {
+    const { cold, home } = await isolatedWeb(t)
+    const install = await archive(t, home)
+    const id = await cold(worker, { install, preset, mode: 'reject' })
+    assert.equal(await cold(worker, { id, preset, mode: 'removed' }), 'native')
+  }
 })

@@ -127,8 +127,9 @@ function DeliveryDraft(props: Props & { saved: Access; onSave: (value: Access) =
     h('small', null, t('保存后以本会话授权为准。此处关闭或撤销主协调者的原文、处置权限将阻止接管。提醒级别不控制收件。',
       'Saving overrides default grants for this session. Disabling or revoking lead access to originals or updates blocks takeover. Reminders do not control the inbox.')),
     h('div', { ...tag('leadRef') }, t('已核主协调者：', 'Verified lead: '), saved.leadRef),
-    h('span', null, t('当前读取覆盖起点：', 'Current read coverage starts at: '), saved.startSeq ?? '—',
-      t('（并非会话授权起点）。接回的旧件可能更早。', ' (not the start of the session grant). Carried items may be earlier.')),
+    saved.enabled ? h('span', null, t('当前读取覆盖起点：', 'Current read coverage starts at: '), saved.startSeq ?? '—',
+      t('（并非会话授权起点）。接回的旧件可能更早。', ' (not the start of the session grant). Carried items may be earlier.'))
+      : h('span', null, t('历史起点：', 'Historical boundary: '), saved.startSeq ?? '—', t('（读取已关闭）', ' (access disabled)')),
     h('label', null, h('input', { ...tag('enabled'), type: 'checkbox', disabled: saved.eligible === false && !saved.enabled, checked: draft.enabled, onChange: () => set({ ...draft, enabled: !draft.enabled }) }),
       t('确认本会话已受托，开启交付跟踪', 'Confirm this session is entrusted and enable delivery')),
     h('label', null, t('提示级别 ', 'Reminder level '), h('select', { ...tag('level'), style: field, value: draft.level, onChange: (e: ChangeEvent<HTMLSelectElement>) => set({ ...draft, level: e.target.value === 'L1' ? 'L1' : 'L0' }) },

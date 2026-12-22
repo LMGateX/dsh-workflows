@@ -212,3 +212,20 @@ test('94 handoffs preserve separate original blocks through cold replay and pagi
   }
   assert.deepEqual(rows.map(i => [i.messageId, i.blocks]), sent.map(m => [m.id, m.content]))
 })
+
+test('current-first views retain the same-sender predecessor within a single native insertion', async () => {
+  const { mail, splice, source, state, session, list } = fixture()
+  const sent = [mail, ...[1, 2].map(() => sdk.createUserMessage({ content: mail.content, source: mail.source }))]
+  const { seq } = splice(sent)
+  splice([], 3)
+  const proposal = await planHandoff(source(), state.entries, sent, async () => true)
+  session.append('step/start', { turn: 1, step: 1 })
+  for (const m of proposal.apply(sent)) session.append('user/message', m, { surfaceOp: 'append' })
+  const { items } = await list()
+  assert.deepEqual(items.map(i => i.messageId), sent.map(m => m.id))
+  const { itemId, version } = items[2]
+  state.entries.push({ itemId, version, state: 'current', stateRevision: 1 })
+  const [selected] = (await list({ cache: undefined })).items
+  assert.equal(selected.itemId, itemId)
+  assert.deepEqual(selected.previousBySender, { basis: 'same-sender', seq, arrivalIndex: 1, messageId: sent[1].id })
+})
