@@ -139,6 +139,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     const source = (path: Parameters<typeof meter.open>[0], currentOnly = false) => meter.open(path, stats => {
       const range = coverage(doc)
       const receiver = { sessionId: ownerSessionId, createdAt: cut.ownerCreatedAt, workspaceId, signal, valid, stats,
+        authorityKey: JSON.stringify([actor, instrumentInstanceId, doc.grant.grantRevision, workspace.epoch]),
         ...(currentOnly && { current: { ...range, stamp, state: doc.inbox,
           intervals: range.intervals.flatMap(i => i.end === null ? [] : [{ from: i.from, end: i.end }]),
           carryRefs: doc.intervals.flatMap(i => i.carryRefs) } }) }
