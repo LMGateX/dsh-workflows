@@ -2,10 +2,25 @@ import { symbols, type Context } from '@deepseek-ai/cordis'
 import { SessionId, SessionLogOffset, type SessionHeader } from '@deepseek-ai/dsh-session'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-agent'
-import { InboxCache, type InboxSource } from './delivery-inbox-source.js'
+import { currentCoordinates, rememberCurrent, type CurrentRange } from './delivery-current.js'
+import type { InboxItem } from './delivery-inbox.js'
+import { digest, InboxCache, readOriginal, type InboxSource } from './delivery-inbox-source.js'
 import { Session as NativeSession } from '@deepseek-ai/dsh-session-store'
 
+interface Stats {
+  statCount: number
+  directoryMs: number
+  directoryCount: number
+  directorySize: number
+  readCount?: number
+  events?: number
+  fallback?: string
+}
+
 interface Receiver {
+  readonly stats?: Stats
+  readonly current?: CurrentRange
+  readonly authorityKey?: string
   readonly sessionId: string
   readonly createdAt: number
   readonly workspaceId: string
@@ -36,7 +51,7 @@ function direct(header: SessionHeader | undefined, owner: string, member: Member
 
 /** The parent projection excludes inherited facts. Confirm local children with
  * headers only: reading the child conversation (or restoring it) is never necessary. */
-async function directory(ctx: Context, cut: SessionObservation, signal?: AbortSignal) {
+function catalog(cut: SessionObservation) {
   const raw = cut.projections?.values.subagentCatalog
   if (!Array.isArray(raw)) unavailable()
   // rc.4 resolveName checks the root catalog before falling back to a single-token
@@ -54,29 +69,45 @@ async function directory(ctx: Context, cut: SessionObservation, signal?: AbortSi
     if (row.mode !== 'continuable' && row.mode !== 'external') { known = false; continue }
     entries.set(row.id, { id: row.id, name: row.name ?? row.id, createdAt: row.createdAt, mode: row.mode })
   }
+  const unambiguous = known && cut.projections && !('error' in cut.projections)
+    && [...entries.values()].every(row => !names.has(row.name) || names.get(row.name) === row.id)
+  const key = unambiguous ? digest(raw.map(row => [row.id, row.createdAt, row.mode, 'name' in row ? row.name ?? null : null])) : undefined
+  return { names, entries, known, key }
+}
+
+async function directory(ctx: Context, cut: SessionObservation, signal?: AbortSignal, roster = catalog(cut),
+  stats?: Stats, selected?: Set<string>, checked = new Map<string, (() => boolean) | null>()) {
+  const { entries, names } = roster
+  let known = roster.known
   const persistence = ctx.get('sessionPersistence')
-  const rows = [...entries.values()]
+  const rows = selected ? [...selected].map(id => entries.get(id) ?? unavailable()) : [...entries.values()]
   const checks: (() => boolean)[] = []
   const members: Member[] = []
   for (let i = 0; i < rows.length; i += 8) {
     signal?.throwIfAborted()
     const batch = await Promise.all(rows.slice(i, i + 8).map(async row => {
       if (row.mode === 'external') return row
+      const cached = checked.get(row.id)
+      if (cached === null) return
+      if (cached) { checks.push(cached); return row }
       const id = SessionId(row.id)
       const live = registered(ctx, id)
+      if (!live?.header && persistence && stats) stats.statCount++
       const header = live?.header ?? (await persistence?.stat(id, signal ? { signal } : {}).catch(() => undefined))?.header
-      if (!direct(header, cut.header.id, row)) return
-      checks.push(() => {
+      if (!direct(header, cut.header.id, row)) { checked.set(row.id, null); return }
+      const check = () => {
         const latest = registered(ctx, id)
         return latest ? direct(latest.header, cut.header.id, row) : !live
-      })
+      }
+      checked.set(row.id, check)
+      checks.push(check)
       return row
     }))
     for (const row of batch) { if (row) members.push(row); else known = false }
   }
   signal?.throwIfAborted()
   const replyAgents = new Map<string, string>()
-  if (cut.projections && !('error' in cut.projections)) for (const { id, name: agent, mode } of members) {
+  if (!selected && cut.projections && !('error' in cut.projections)) for (const { id, name: agent, mode } of members) {
     if (mode !== 'continuable') continue
     if (agent === 'lead' || agent.includes('/')) continue
     if (agent !== id && !/^[a-z][a-z0-9-]{0,31}$/.test(agent)) continue
@@ -134,6 +165,7 @@ type Range = Pick<InboxSource, 'stamp' | 'startSeq' | 'intervals' | 'carryRefs' 
   | 'closed' | 'takeover' | 'legacy' | 'responsibility'>
 
 export interface DeliveryLease {
+  readonly current?: InboxItem[]
   readonly members: readonly Member[]
   readonly inheritedEventCount: number
   readonly end: number
@@ -187,7 +219,25 @@ export async function openDeliverySource(ctx: Context, receiver: Receiver): Prom
       } catch { return false }
     }
     if (!ownerCurrent()) unavailable()
-    const { members, known, replyAgents, current } = await directory(ctx, cut, signal)
+    const { stats } = receiver
+    const identity = JSON.stringify([workspaceId, sessionId, createdAt])
+    const cache = live instanceof NativeSession ? liveIndex(live) : undefined
+    const checked = new Map<string, (() => boolean) | null>()
+    const start = performance.now()
+    if (stats) stats.directoryCount++
+    const roster = catalog(cut)
+    const catalogKey = roster.key && digest([roster.key, receiver.authorityKey ?? null])
+    if (stats) { stats.directorySize += roster.entries.size; stats.directoryMs += performance.now() - start }
+    let current = () => true
+    async function confirm(selected?: Set<string>) {
+      const at = performance.now()
+      try {
+        const result = await directory(ctx, cut, signal, roster, stats, selected, checked)
+        current = result.current
+        if (!valid()) unavailable()
+        return result
+      } finally { if (stats) stats.directoryMs += performance.now() - at }
+    }
     const valid = () => {
       try { return ownerCurrent() && current() } catch { return false }
     }
@@ -221,21 +271,52 @@ export async function openDeliverySource(ctx: Context, receiver: Receiver): Prom
     }
     async function readEvents(from: number, to: number) {
       if (!natural(from) || !natural(to) || from < inheritedEventCount || from > to || to > end || !valid()) unavailable()
+      if (stats) stats.readCount = (stats.readCount ?? 0) + 1
       const events = await (live ?? cut.data).readEvents(SessionLogOffset(from), SessionLogOffset(to)).catch(unavailable)
       if (!(live ? valid() : await checkpoint()) || events.length !== to - from || events.some((e, i) => e.seq !== from + i)) unavailable()
+      if (stats) stats.events = (stats.events ?? 0) + events.length
       return events
     }
+    if (receiver.current) {
+      const plan = await currentCoordinates(cache, { identity, end, inheritedEventCount, readEvents }, receiver.current, catalogKey)
+        .catch(() => 'delta' as const)
+      if (!valid()) unavailable()
+      if (typeof plan === 'string') { if (stats) stats.fallback = plan }
+      else {
+        const { selected } = plan
+        const { members, known } = await confirm(new Set(selected.map(row => row.sender)))
+        if (known) {
+          const reader = { identity, readEvents, memberCreations: new Map(members.map(row => [row.id, row.createdAt])),
+            memberModes: new Map(members.map(row => [row.id, row.mode])) }
+          for (const row of selected) {
+            const { blocks } = await readOriginal(reader, row)
+            if (!valid()) unavailable()
+            if (!blocks) break
+            row.blocks = blocks
+          }
+          // No partial roster, reply addressing, historical links or durable operations
+          // can escape via this single-purpose lease.
+          if (selected.every(row => row.blocks)) {
+            plan.advance()
+            return { current: selected, end, inheritedEventCount, members: [], valid, close, flush: async () => false, source: unavailable }
+          }
+        }
+        if (stats) stats.fallback = known ? 'original' : 'sender'
+      }
+    }
+    const { members, known, replyAgents } = await confirm()
     return {
       end, inheritedEventCount, members, valid, close,
       flush: checkpoint,
       source(range) {
         if (!valid() || !natural(range.startSeq) || range.startSeq < inheritedEventCount || range.startSeq > end) unavailable()
-        return { ...range, identity: JSON.stringify([workspaceId, sessionId, createdAt]), end, inheritedEventCount,
+        return { ...range, identity, end, inheritedEventCount,
           readEvents, members: new Set(members.map(row => row.id)), gap: !known,
           memberCreations: new Map(members.map(row => [row.id, row.createdAt])),
           memberModes: new Map(members.map(row => [row.id, row.mode])),
           memberNames: new Map(members.map(row => [row.id, row.name])), replyAgents,
-          ...(live instanceof NativeSession ? { cache: liveIndex(live) } : {}) }
+          ...(cache && { cache }),
+          ...(cache && known && catalogKey && { catalogKey, onResolved: rememberCurrent }) }
       },
     }
   } catch { close(); unavailable() }

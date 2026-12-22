@@ -25,6 +25,8 @@ export interface InboxSource {
   carryRefs?: readonly string[]
   cache?: InboxCache
   gap?: boolean
+  catalogKey?: string
+  onResolved?: (source: InboxSource, row: Original) => void
   envelope?: (value: unknown) => unknown
 }
 
@@ -71,7 +73,8 @@ function senderOf(message: unknown) {
     return { sender, senderSessionId: sender, kind, form, messageId: message.id } as const
 }
 
-function original(source: InboxSource, seq: number, message: Record<string, unknown>) {
+type OriginalSource = Pick<InboxSource, 'identity' | 'memberCreations' | 'memberModes' | 'memberNames' | 'replyAgents'>
+function original(source: OriginalSource, seq: number, message: Record<string, unknown>) {
   const who = senderOf(message)
   if (!who) return
   const itemId = digest([source.identity, who.messageId])
@@ -122,6 +125,8 @@ interface Index {
   missing: Set<string>
   carry: Map<string, string>
   excluded: Set<string>
+  // Too many ambiguous identities disable only the coordinate optimization.
+  replayed: Set<string>
   invalidQueue: boolean
   gap: boolean
 }
@@ -129,6 +134,12 @@ interface Index {
 /** Reuse only for a single live, append-only Session. Never cache original bodies. */
 export class InboxCache {}
 const indexes = new WeakMap<InboxCache, Index>()
+const projections = new WeakMap<InboxSource, Index>()
+
+const replayLimit = 256
+function replay(index: Index, id: string) {
+  if (index.replayed.size <= replayLimit) index.replayed.add(id)
+}
 
 function covered(source: InboxSource, seq: number) {
   return (!source.closed && seq >= source.startSeq) || !!source.intervals?.some(range => range.from <= seq && seq < range.end)
@@ -178,6 +189,7 @@ function splice(index: Index, source: InboxSource, data: Record<string, unknown>
     const who = senderOf(message)
     if (!who || !record(message)) continue
     const first = index.routes.get(id) ?? { seq, slot, sender: who.sender, time: natural(time) ? time : undefined }
+    if (index.routes.has(id)) replay(index, id)
     index.routes.set(id, first)
     if (!source.takeover?.some(r => first.seq >= r.from && (r.end === null || first.seq < r.end))) continue
     const row = original(source, seq, message)
@@ -292,6 +304,7 @@ function fold(index: Index, source: InboxSource, event: Record<string, unknown>,
     }
   }
   const seen = index.rows.get(row.itemId)
+  if (seen || first && first.sender !== row.sender) replay(index, who.messageId)
   if (!seen) index.rows.set(row.itemId, natural(event.time) ? { ...row, receivedAt: event.time } : row)
   else if (seen.version !== original(source, seen.seq, data)?.version) {
     index.gap = true
@@ -319,7 +332,7 @@ async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) 
     inFlight: new Set(prior?.inFlight), interrupted: new Set(prior?.interrupted),
     transitions: prior ? { ...prior.transitions } : { entered: 0, returned: 0, canceled: 0, duplicates: 0 },
     queues: { 'next-step': prior?.queues['next-step'].slice() ?? [], 'next-turn': prior?.queues['next-turn'].slice() ?? [] },
-    review: new Map(prior?.review), invalidQueue: prior?.invalidQueue ?? false,
+    replayed: new Set(prior?.replayed), review: new Map(prior?.review), invalidQueue: prior?.invalidQueue ?? false,
     routes: new Map(prior?.routes), staged: new Map(prior?.staged), entered: new Set(prior?.entered),
     claims: new Set(prior?.claims), missing: new Set(prior?.missing), carry: new Map(), excluded: new Set(prior?.excluded) }
   if (requested) for (const id of requested) index.carry.set(id, '')
@@ -363,6 +376,8 @@ export async function project(source: InboxSource, end = source.end) {
     for (const [id, version] of carry) if (rows.get(id)?.version !== version) mismatch.add(id)
     // Tool calls and ordinary user appends advance the log too. Only new originals count.
     const latest = end === source.end ? fixed : await scan(source, undefined, fixed)
+    if (source.onResolved && fixed === latest && !gap && !missing.size && !mismatch.size && fixed.replayed.size <= replayLimit)
+      projections.set(source, fixed)
     return { rows: [...rows.values()].filter(row => !mismatch.has(row.itemId) || covered(source, row.seq)),
       phases: { uncommitted: fixed.inFlight.size, ...fixed.transitions },
       gap: gap || missing.size > 0 || mismatch.size > 0, newer: latest.rows.size > rows.size }
@@ -371,6 +386,16 @@ export async function project(source: InboxSource, end = source.end) {
 
 /** Read bodies only from the recipient's original event, never from a cache or surface. */
 export async function resolve(source: InboxSource, row: Original) {
+  const result = await readOriginal(source, row)
+  if (result.blocks && source.onResolved) {
+    const index = projections.get(source), verified = index?.rows.get(row.itemId)
+    if (index && verified?.version === row.version && !verified.unavailable && !index.replayed.has(row.messageId))
+      source.onResolved(source, verified)
+  }
+  return result
+}
+
+export async function readOriginal(source: OriginalSource & Pick<InboxSource, 'readEvents'>, row: Original) {
   if (row.unavailable) return { unavailable: row.unavailable }
   try {
     const [event] = await source.readEvents(row.seq, row.seq + 1)
