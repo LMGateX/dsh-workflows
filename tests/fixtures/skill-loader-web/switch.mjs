@@ -33,7 +33,9 @@ export async function verifyInstalledArchive(ctx) {
     'lib/loader-state.js', 'lib/loader-access.js', 'lib/loader.js', 'lib/loader-catalog.js',
     'lib/controls/delivery-current.js', 'lib/controls/delivery-probe.js', 'lib/controls/delivery-metrics.js',
     'lib/controls/delivery-surface-inspect.js', 'lib/controls/delivery-surface-results.js', 'lib/controls/delivery-service.js',
-    'lib/workflows/skill-results.js',
+    'lib/workflows/skill-results.js', 'lib/workflows/recovery.js', 'lib/workflows/use-history.js',
+    'lib/compute/pool.js', 'lib/compute/resources.js', 'lib/compute/task.js', 'lib/compute/worker.js',
+    'lib/controls/delivery-index-batch.js', 'lib/controls/delivery-inbox-source.js',
     'lib/workflows/skill-use.js', 'lib/workflows/use-storage.js', 'lib/workflows/use-budget.js', 'lib/workflows/use-pressure.js',
     'locale/en.json', 'locale/zh.json', 'docs/workflow-guide.md', 'docs/workflow-author-guide.md',
     'examples/workflow-authoring/workflow-authoring/SKILL.md', 'examples/workflow-authoring/workflow-authoring/SKILL.zh-CN.md']) {
