@@ -18,7 +18,7 @@ import { conflict, selectionKey } from './role-storage.js'
 import { mountRecovery, type RecoveryDecision } from './recovery.js'
 import { useHistory, type Witnessed } from './use-history.js'
 import { admitUse, projectUses, type UseMethod as Method } from './use-budget.js'
-import { mountUsePressure, type UseExtras } from './use-pressure.js'
+import { managedNodes, mountUsePressure, type UseExtras } from './use-pressure.js'
 import { ownerToken } from './cache.js'
 import { methodName, project, retiredAt, reason, reference, requiredMethods, sameOrigin, useOperation, usePage, UseStorageLimit,
   type Invalidation, type Loss, type Opening, type Origin, type Use, type UseDocument } from './use-storage.js'
@@ -70,7 +70,7 @@ function page(row: UseDocument, state: 'active' | 'closed', offset: number) {
 
 type Plan = ReturnType<typeof projectUses>
 type Prepared = {
-  decision?: RecoveryDecision; generation: number; scope: string; checkpoint: number
+  prior?: Witnessed['prior']; decision?: RecoveryDecision; generation: number; scope: string; checkpoint: number
   signal: AbortSignal; plan: Plan; uses: readonly Use[]; retryCatalog?: ReadonlySet<string>; current(): boolean
 }
 
@@ -81,7 +81,7 @@ function replace(session: Session, turn: number, step: number, proof?: Prepared)
   const writes: SessionEventInput[] = []
   const pending = new Map(plan?.blocks.map(block => [block.key, block]))
   let unsupported = false
-  for (const seq of session.surface.nodes) {
+  for (const seq of managedNodes(session)) {
     const event = session.eventAt(seq)
     if (event?.type !== 'user/message' || event.data.source.kind !== section) continue
     const message = session.deriveEventMessage(event)
@@ -203,7 +203,10 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     if (proof && proof.plan.actual.fits && found.size === expected.size && proof.current()) {
       if (proof.decision) recovery.witness(attempt.session, proof.decision)
       const events = new Map([...found].filter(([key]) => key.startsWith('event:')))
-      watermark.set(attempt.session, { state: proof.plan.state, events, checkpoint: proof.checkpoint })
+      // Stable index identity is a shortcut only after the frozen request
+      // proved every unchanged event. Never adopt a newly appended delta here.
+      const prior = proof.plan.blocks.some(b => b.useIds) ? undefined : proof.prior
+      watermark.set(attempt.session, { state: proof.plan.state, events, checkpoint: proof.checkpoint, prior })
     }
   }
 
@@ -211,7 +214,8 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     const event = delivered.get(agent)
     if (!event?.witnessed || event.turn !== turn || event.step !== step || event.session !== agent.session
       || event.signal.aborted || gaps.has(event.session)) return
-    const { nodes, contentGeneration } = event.session.surface
+    const { contentGeneration } = event.session.surface
+    const nodes = managedNodes(event.session)
     const prior = event.verified?.generation === contentGeneration ? event.verified : undefined
     const start = prior && prior.length <= nodes.length ? prior.length : 0
     const present = start && prior ? new Set(prior.present) : new Set<string>()
@@ -355,6 +359,10 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       }
       if (!entitled) return
       const previous = watermark.get(session)
+      // After compaction there may be nothing left to reauthorize or price.
+      // Do not bypass a new exit or a withdrawal, even on a closed ledger.
+      if (!active.size && !losses.length && (!previous || previous.state.revision === value.revision)
+        && !managedNodes(session).length) return
       await pressure.prepare(agent, signal)
       const sample = pressure(agent, pending, extras)
       sample.history = await useHistory(proof.value, key, sample, previous, async use => {
@@ -383,14 +391,17 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
         retained.add(prior.seq)
         if (block.priorId && prior.source.form === 'method') candidates.add(prior.seq)
       }
-      const measured = sample.measurement?.nodes ?? []
+      const optional: { seq: number; tokens: number }[] = [], forced: typeof optional = []
+      for (const node of sample.priced ?? []) {
+        if (candidates.has(node.seq)) optional.push(node)
+        else if (!retained.has(node.seq)) forced.push(node)
+      }
       const decision = recovery.plan(session, { recovery: permit.recovery, refetched,
         ...(!plan.state.active.length && { remaining: 0 }),
-        candidates: measured.filter(n => candidates.has(n.seq)),
-        forced: measured.filter(n => sample.replaced?.has(n.seq) && !retained.has(n.seq)),
+        candidates: optional, forced,
         pressure: { ...sample, pendingTokens: budget.mode === 'metered' && budget.fits
           ? budget.pendingTokens + budget.candidateTokens : NaN } })
-      prepared.set(agent, { signal, plan, scope: key, checkpoint, decision, generation, ...(retryCatalog && { retryCatalog }),
+      prepared.set(agent, { signal, plan, scope: key, checkpoint, decision, generation, prior: sample.prior, ...(retryCatalog && { retryCatalog }),
         uses: [...project(proof.value).active.values()], current: () => allowed() && proof.current() })
       return
     }

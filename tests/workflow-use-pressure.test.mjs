@@ -48,6 +48,38 @@ test('the committed route prices tool schemas, current surface and complete inco
   assert.equal(p.estimate('body'), 9)
 })
 
+test('stable long prefixes do not require reading old events or pricing unrelated nodes again', installed, async t => {
+  const { session, agent, ctx, pressure } = await fixture(t)
+  const append = message => session.append('user/message', message, { surfaceOp: 'append' }).seq
+  const old = append(user('body', { kind: 'workflows-skill-use', form: 'snapshot', revision: 1 }))
+  for (let i = 0; i < 2048; i++) append(user('peer'))
+  const eventAt = session.eventAt.bind(session)
+  const measure = ctx.tokenMeter.measure.bind(ctx.tokenMeter)
+  let reads = 0, prices = 0, metering = false
+  session.eventAt = seq => { if (!metering) reads++; return eventAt(seq) }
+  ctx.tokenMeter.measure = (...args) => {
+    metering = true
+    try {
+      const result = measure(...args)
+      return { ...result, nodes: new Proxy(result.nodes, { get(nodes, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) prices++
+        return Reflect.get(nodes, key)
+      } }) }
+    } finally { metering = false }
+  }
+  await prepare(ctx, agent, pressure, route, [])
+  assert.ok(pressure(agent, []).replaced.has(old))
+  reads = prices = 0
+  for (let i = 0; i < 3; i++) {
+    append(user('new peer'))
+    const sample = pressure(agent, [])
+    assert.deepEqual([...sample.replaced], [old])
+    assert.equal(sample.logRevision, session.seq)
+  }
+  assert.ok(reads <= 6 && prices <= 9, JSON.stringify({ reads, prices }))
+  t.diagnostic(`Three appends after 2049 nodes: ${reads} event reads outside metering, ${prices} positional price lookups.`)
+})
+
 test('credit only measured standalone snapshots still on the live surface', installed, async t => {
   const { session, agent, pressure } = await fixture(t)
   const snapshot = { kind: 'workflows-skill-use', form: 'snapshot', revision: 3 }

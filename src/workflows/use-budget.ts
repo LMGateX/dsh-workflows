@@ -35,6 +35,7 @@ export interface UsePressure {
   checkpoint?: number
   logRevision?: number
   measurement?: { logRevision: number; totalTokens: number; nodes: readonly { seq: number; tokens: number }[] }
+  priced?: readonly { seq: number; tokens: number }[]
   replaced?: ReadonlySet<number>
   prior?: ReadonlyMap<string, PriorBlock>
   history?: UseHistory
@@ -72,7 +73,7 @@ function assess(blocks: readonly MethodBlock[], p: UsePressure, prices: Map<Meth
   }
   let replacedTokens = 0
   const credited = new Set<number>()
-  for (const { seq, tokens } of measurement.nodes) {
+  for (const { seq, tokens } of p.priced ?? measurement.nodes) {
     if (!p.replaced?.has(seq)) continue
     if (!count(tokens) || credited.has(seq)) return unknown
     credited.add(seq)
