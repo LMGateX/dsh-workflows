@@ -78,6 +78,7 @@ export declare function scope(source: InboxSource): string;
 export declare function handoffCandidates(source: InboxSource, messages: readonly unknown[]): Promise<{
     candidates: Map<string, Original>;
     uncertain: Original[];
+    complete: boolean;
 }>;
 export declare function project(source: InboxSource, end?: number): Promise<{
     rows: Original[];

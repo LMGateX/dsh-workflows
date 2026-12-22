@@ -22,6 +22,19 @@ async function skills(ctx, preset, session, enhanced) {
   const { agent, turn } = session
   const ptc = preset === 'ptc'
   const name = 'review', expected = body(name)
+  // The original incident used a stock filesystem Skill across three turns.
+  // Check the actual preset winner, not only the test workflow provider.
+  const marker = '# DeepSeek Harness documentation'
+  for (let turnIndex = 0; turnIndex < 3; turnIndex++) {
+    const start = agent.session.seq
+    const [, request] = await turn(ptc ? program('inspect((await tools.skill({name:"dsh-doc"})).content)') : skill('dsh-doc'))
+    const raw = (await agent.session.readEvents(start, agent.session.seq))
+      .filter(e => e.type === 'tool/result' && e.surfaceOp === 'append')
+    assert.equal(raw.length, 1)
+    assert.equal(raw[0].data.message.isError, false)
+    assert.equal(copies({ messages: [raw[0].data.message] }, marker), 1)
+    assert.equal(copies(request, marker), 1, `${preset} dsh-doc read ${turnIndex + 1}, enhanced=${enhanced}`)
+  }
   const counts = []
   async function read(call, code, times = 1) {
     const start = agent.session.seq

@@ -57,6 +57,20 @@ export DSH_WORKFLOWS_ENGINEERING_ROOT="${ENGINEERING_RELEASES:?}/v0.11.0"
 node --test --test-concurrency=2 tests/skill-loader-{upgrade,check,policy,consumption,switch}.test.mjs tests/delivery-{web,interleaved,switch}.test.mjs
 ```
 
+<a id="inbox-perf"></a>
+### 长会话与正文复用
+
+沿用上述私盘、宿主、只读归档和校验值。源码列不设 `DSH_MATTPOCOCK_BUNDLE_ROOT`；解包列指向该归档的 `package` 目录。以下均在隔离环境执行，`body-reuse-web` 使用原版会话的真实请求及原始工具记录；两个性能门禁使用不同指标，不互相代替。
+
+```sh
+node --test tests/delivery-{current,probe,surface}.test.mjs tests/inbox-perf.test.mjs tests/workflow-skill-results.test.mjs
+node --test tests/body-reuse-web.test.mjs
+node scripts/inbox-perf.mjs
+DSH_INBOX_PERF_LARGE_WEB=1 DSH_INBOX_PERF_WIDE_WEB=1 node --test tests/inbox-perf-web.test.mjs
+```
+
+JSONL 使用真实持久层、合成身份及内存父会话。每组先单报首次，再量 30 个热步；无任务的收件准备 P95 ≤50 ms，且不得查子会话或遍历目录。含真正交接、完整列表、跨提交刷新对照。Web 在独立 HOME 中装归档，脚本模型驱动 Standard 的 31 次真实工作请求，计 30 个步间；开、曾开后关分别相对同条件从未开启 P95 增量 ≤250 ms。默认 1 个项目、8 个历史成员；`LARGE_WEB` 追加 194 个项目、8 个成员，`WIDE_WEB` 追加 194 个项目、245 个成员。后者用工作区短文件读取代替每步主动列全部子代理，避免把被测之外的显式目录操作混入负载。禁止把这些指标当成现场整步耗时、计费或主线程独占比例。
+
 浏览器运行时单独安装，不进入插件依赖或归档。可复用下列固定版本；没有时在私有盘准备 `PW`（空目录的绝对路径，非共享 Profile）：
 
 ```sh
