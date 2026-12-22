@@ -6,6 +6,8 @@ export declare function loaderBinding(tool: ToolDefinition): ToolDefinition;
 export declare function projectedBinding(step: ToolStep, tool: ToolDefinition): boolean | undefined;
 export declare function projectedManagement(ctx: Context, step: ToolStep): boolean | undefined;
 export declare function projectedLoader(ctx: Context, step: ToolStep): boolean | undefined;
+export declare function registerReader(ctx: Context, tool: ToolDefinition): () => void;
+export declare function ownsReader(ctx: Context, tool: ToolDefinition): boolean;
 export declare function ownsLoader(ctx: Context, tool?: ToolDefinition): boolean;
 interface Position {
     turn: number;
@@ -14,7 +16,7 @@ interface Position {
 }
 export declare function registerLoader(ctx: Context, tool: ToolDefinition): () => void;
 export declare function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (scope: object) => boolean): () => void;
-export declare function observeNativeReader(ctx: Context, disposers: (() => unknown)[]): (agent: Agent) => boolean | undefined;
+export declare function observeNativeReader(ctx: Context, disposers: (() => unknown)[]): (agent: Agent, actual?: ToolDefinition) => boolean | undefined;
 export declare function managementPosition(ctx: Context, exec: ToolRunContext): Position | undefined;
 export declare function refreshLoaderAccess(ctx: Context, scope: object): void;
 export declare function persistentAllowed(ctx: Context, scope?: object): boolean;

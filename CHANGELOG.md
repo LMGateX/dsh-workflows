@@ -1,3 +1,9 @@
+# DSH Workflows 0.19.0
+
+- 普通步骤跳过无关的收件目录；同次交接和恢复共用核验，选中件按确版回读。增加匿名耗时、回退和读取计数。
+- 普通与持续 Skill、全量回件和可核 PTC 分项展示复用完整正文。`list` 新增 `excludeVersions`，保留全量和 `versions` 重读。
+- Quiet steps skip unnecessary inbox directory reads. Selected returns use verified coordinates. Repeated Skill and Inbox displays share complete originals without changing program values. Use `excludeVersions` for incremental reads.
+
 # DSH Workflows 0.18.1
 
 - 收件箱卡片直接显示已保存的工作区接管状态、来源和免重启说明。可选主会话查看新件投递方式、未接管原因或未核实提示。不更改投递和授权规则。

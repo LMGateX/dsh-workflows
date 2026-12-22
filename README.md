@@ -14,6 +14,10 @@ For model calls to Skills or collaboration tools, start a **Standard** session. 
 
 ## Workspace inbox (0.19.0)
 
+**Long sessions.** Quiet steps no longer check every past child. A selected return is revalidated by its original version and sender when possible; actual handoffs and explicit reads still check coverage. Use `list` with `excludeVersions: [{itemId, version}]` to omit originals you already hold. Omit the filter to see all open items and current status, or use `versions` to reread. Never combine the filters.
+
+Repeated ordinary Skill calls keep the latest verified body, or the matching active persistent body. Programs still get the original result. Only complete, attributable displays are folded; excerpts and arbitrary edits are not proof. See [operation and limits](CONTROLS.md#reuse).
+
 **Current inbox** shows the saved workspace setting and its source. Changes apply without a restart. Use **Inspect main session** in the same card to check short notices or native delivery and the reason. With no session selected, only workspace status is shown. Unverified routes are labeled as such.
 
 In Web plugin settings, open **Inbox → Let Workflows manage the inbox** next to **Skill loader**. No session or loader change is required. The global default starts **Off**. Select a workspace, choose **Inherit**, **On** or **Off**, then **Save workspace setting**. Inherit removes the override. Check the source and delivery status; reload if the save is unconfirmed. A saved preference is not proof of delivery.

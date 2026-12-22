@@ -1,7 +1,7 @@
 # DSH Workflows 协作仪器：设置、派发、当前状态与历史清理
 
 <a id="session-delivery"></a>
-## 普通主会话：收件箱与交付跟踪（DSH Workflows 0.18.1）
+## 普通主会话：收件箱与交付跟踪（DSH Workflows 0.19.0）
 
 **当前收件箱**：核对工作区、已保存配置及来源。保存后动态生效，无需重启。选「查看主会话」可就地看所选会话的新件投递方式，包括撤权等未接管原因；选择只是查看，不会改变授权。未选时只看工作区。若其他页面改过设置，点工作区旁的「重读」核对最新配置。
 
@@ -30,6 +30,22 @@
 - `workflows_inbox` 的 `list` 默认一次查全部未结原文（`current` 在前，`pending` 在后）。接管时，连查、刷新和恢复复用本次请求中同一原件同一版本的完整正文；`bodyRef` 指向已在场的块，不代表读过或已办。压缩或重开后只自动补回仍获权、可取且缺失的 `current`；其他未结仍可查，已办停止补供，不擦历史。
 - 缺件可用 `versions` 指定 `itemId` 和 `version` 重取。读包上限 64 KiB；用 `next` 作为同一查询的 `cursor`。单件分片按同一版本、摘要和 UTF-8 字节偏移拼齐 `chunk.text`，核总字节和 SHA-256 后再解析。有 `metadataDigest` 时按同一查询继续读取 `metadataChunk.text`，用独立偏移和摘要拼齐另附的结算摘要或多项责任。按 `arrivalSeq`（缺省取 `seq`）及同批 `arrivalIndex` 还原全局顺序，不能用展示位置代替版本。超过容量、宿主剪枝或 PTC 只展示节选都不能算看全。
 - `update` 用独立 `operationId`，每件一次，传 `itemId`、`version`、以 `stateRevision` 为值的 `expectedStateRevision` 和目标 `to`（`current`、`pending` 或 `done`）。逐件看已保存、未变化或冲突；截面或版本过期先重读。小回执上限 8 KiB。`refresh:true` 若只刷新失败就重读，不重做。写入结局未知时经授权重开，用本人原号原参数核对；同号只重放，不得换参。
+
+<a id="reuse"></a>
+### 长会话怎样少读、不漏件（0.19.0）
+
+例如，已经完整核过甲的原件，乙刚有回件。把甲的 `itemId` 和 `version` 原样作为一对传入，排除这份原件；甲的其他版本、结算和乙的回件仍会出现。下例只展示查询形式，变量来自上次完整读取，不要把未读完的分片当作已知。
+
+```ts
+const known = [{ itemId: checked.itemId, version: checked.version }]
+const page = await tools.workflows_inbox({request: {action: "list", excludeVersions: known}})
+inspect(page)
+```
+
+- `excludeVersions` 只排除指定版本的**原件**，不是状态变更订阅。筛选后的 `total` 为 0 不代表没有未结件；需要最新书签和状态时去掉过滤。`versions` 只取指定确版。两者互斥；使用时数组非空，同一 `itemId` 一次，续页保留原数组及顺序。游标失效则从新查询重开，不能跨截面拼块。
+- PTC 可原样 `inspect(page)`，也可 `inspect(item.seq, item.sender, item.blocks)` 查看未分片正文；后者不含处置所需的全部元数据。只有原始派发与完整输出能对应时才合并；`bodyRef` 不是独立原件。看不到完整正文就重取，不能把折叠提示当成读过。
+- 空步仍核权限、路由和中断；关闭接管不删除旧件。遇到新申领、交接存疑、目录或版本不明时仍会核查完整来源。选中件恢复不连带加载责任历史；授权下显式查询仍可核对。`done` 退出自动恢复，不抹掉聊天或原始日志。
+- 不需要定期重启或清空收件箱。分清工作区设置、插件包是否启用、下次启动的 Skill 加载器三件事。整包是否需重启以 DSH 管理器的应用回执为准。
 
 ### 会话授权、责任与提醒
 

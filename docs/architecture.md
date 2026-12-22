@@ -1,4 +1,14 @@
-# DSH Workflows 0.17.0 实现说明
+# DSH Workflows 0.19.0 实现说明
+
+## 0.19.0：短路的是交接核验，不是整个步骤
+
+[现场与设计](inbox-step-performance.md)记录的是 0.18.x 基线。执行时先照常核定工具、授权与路由。[探测器](../src/controls/delivery-probe.ts)只证明没有须处理的交接；异常、缺段和并发变化不作否定证明。恢复与交接共用同次、同权限截面；显式刷新在提交后重新打开。责任时间线只属于有权显式读取或独立提醒，不属于自动正文补供。
+
+[精确坐标](../src/controls/delivery-current.ts)只在真实活动会话完整投影并成功回读后保留至多 256 个坐标，不缓存正文、权限和回复地址。新步对比授权域、覆盖前缀和完整目录投影，检查增量，逐发送者核创建身份、逐原件核版本。目录疑点、重放、版本变化、冷启动或超出索引都回完整核验；不拿局部目录为新件背书。
+
+[Skill 结果](../src/workflows/skill-results.ts)和[回件结果](../src/controls/delivery-surface-results.ts)只替换有据的模型可见片段。先应用回件改动，按原文本 UTF-16 区间平移同一结果中未重叠且逐字相等的 Skill 证据。仅程序内使用或手动转述不算已展示。原生日志、程序原值和其他片段不被重写。
+
+**观测。** `instrument step timing` 里 `deliveryQueue` 是准入等待，`deliveryPrepare` 是外层准备，另计 `deliveryRetry` 和 `deliveryWitness`。`deliveryThreadBusy` 是准备时间内同线程总忙时，含并发工作，不能按插件独占时间解释。`delivery service window` 按提案和调用统计，区分 `propose/tool/refresh/configure` 的开源、目录、子会话 stat、读取与异常；`queueMs` 含进入回调前的初次核权，`factsMs` 独立覆盖责任读取，时间互有包含，不能相加。记录 `skipped/empty/precise/fallback` 的次数，不输出原文或身份。累计 256 次或跨 60 秒后在没有活动调用的结束点汇报，不启定时器。
 
 ## 普通模式的交付与接续
 

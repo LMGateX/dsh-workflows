@@ -40,6 +40,8 @@ export declare class WorkflowManager {
     roleOf(definition: SkillDefinition): SkillRole | undefined;
     constructor(channel: string, changed: () => void, warn: (error: string) => void, nativeNames?: ((scope: WorkflowScope, signal: AbortSignal) => Promise<Set<string>>) | undefined);
     close(): Promise<void>;
+    private releasing;
+    get idleInvalidation(): object | undefined;
     idle(id: string): void;
     membership(agentId: string, owner: string): Snapshot | undefined;
     begin(host: WorkflowHost, agent: {
