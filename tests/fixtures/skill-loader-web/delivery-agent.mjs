@@ -45,16 +45,19 @@ export async function offline(ctx, load) {
       }
       else requests.push(request)
       const response = summary ? 'Earlier turns summarized.' : await script.shift()?.() ?? 'Finished.'
+      const usage = !summary && peer(request.sessionId).usage?.(request)
       if (response.retryableError) {
         yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UNKNOWN', message: 'offline attempt' } } }
       } else if (typeof response === 'string') {
         yield { type: 'block-end', index: 0, block: block(response) }
         if (summary) yield { type: 'usage', usage: { inputTokens: 50000, outputTokens: 10 } }
+        else if (usage) yield { type: 'usage', usage }
         yield { type: 'finish', reason: { kind: 'stop' } }
       } else {
         yield { type: 'block-start', index: 0, blockType: 'tool-call' }
         yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: randomUUID(),
           name: response.name, arguments: JSON.stringify(response.args) } }
+        if (usage) yield { type: 'usage', usage }
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
       }
     }

@@ -10,6 +10,13 @@ const open = (call, skill, expectedRevision) => call(tool, { action: 'select', s
   operationId: 'open-' + expectedRevision, reason: 'Check the example' })
 const end = (call, useId, expectedRevision) => call(tool, { action: 'end', useId, expectedRevision, operationId: 'end-' + expectedRevision })
 
+function methodPosition(session, name) {
+  return session.surface.nodes.find(seq => {
+    const event = session.eventAt(seq)
+    return event.type === 'user/message' && event.data.source.kind === 'workflows-skill-use' && text(event.data).includes(body(name))
+  })
+}
+
 async function compact(ctx, peer, { agent, turn, call, requests, summaries }) {
   const { session } = agent
   const compaction = ctx.agentPresets.serviceFor(agent, 'compaction')
@@ -22,10 +29,7 @@ async function compact(ctx, peer, { agent, turn, call, requests, summaries }) {
   assert.equal(tail.status, 'selected')
   assert.equal((await end(call, tail.use.useId, 3)).status, 'ended')
   const before = structuredClone(managed(requests.at(-1)))
-  const position = name => session.surface.nodes.find(seq => {
-    const event = session.eventAt(seq)
-    return event.type === 'user/message' && event.data.source.kind === 'workflows-skill-use' && text(event.data).includes(body(name))
-  })
+  const position = name => methodPosition(session, name)
   const retired = position('editor'), active = position('example'), covered = position('review')
   assert.ok(covered <= early && retired > early && active > early)
   const old = session.eventAt(retired).data.id
@@ -194,7 +198,99 @@ async function revoke(ctx, peer, rpc) {
   return 'revoked'
 }
 
-export async function exercise(ctx, { install, phase }, load) {
+// A single turn matters: rc.4 reports disjoint misses and cache reads on each
+// committed assistant message. Only the offline model supplies these samples.
+async function priced(ctx, peer, rpc, mode, closeout) {
+  // readSession exposes the last recovery reason only to an authorized reader.
+  const { revision } = await rpc('readPolicy', {})
+  await rpc('savePolicy', { expectedRevision: revision, intent: { policyVersion: 2, extensionEnabled: true,
+    defaults: { workspace: { enabled: true }, recovery: { mode } }, workspaceOverrides: {} } })
+  let result
+  await leadSession(ctx, peer, 'ptc', undefined, async ({ agent, requests, call, summaries }) => {
+    const { session } = agent
+    const model = peer.peer(agent.id)
+    const current = name => methodPosition(session, name)
+    const names = closeout ? ['review', 'editor', 'example', 'merge', 'verify', 'release', 'chapter'] : ['review', 'chapter']
+    const uses = []
+    for (const name of names) uses.push((await open(call, name, uses.length)).use.useId)
+    const positions = names.map(current)
+    const active = positions[0], old = positions.at(-1)
+    assert.ok(active < old)
+    const start = requests.length
+    const warm = 16
+    const invoke = request => `await tools.workflows_skill_use(${JSON.stringify({ request })})`
+    const check = program(`inspect((${invoke({ action: 'check', required: ['review'] })}).status)`)
+    const close = (useId, i) => invoke({ action: 'end', useId, operationId: `retire-${i}`, expectedRevision: uses.length + i })
+    const ends = (closeout ? uses : uses.slice(-1)).map((id, i) => `inspect((${close(id, i)}).status)`)
+    const add = { action: 'select', skill: 'appendix', operationId: 'another', expectedRevision: 3, reason: 'Check another method' }
+    const next = { action: 'end', operationId: 'retire-appendix', expectedRevision: 4 }
+    const script = [...Array(warm).fill(check), program(ends.join('; '))]
+    if (!closeout) script.push(check, program(`const extra = ${invoke(add)}; inspect(extra.status)`),
+      program(`inspect((await tools.workflows_skill_use({ request: { ...${JSON.stringify(next)}, useId: extra.use.useId } })).status)`), check)
+    model.script.push(...script.map(action => () => action))
+    let previous = 0
+    model.usage = () => {
+      const total = ctx.tokenMeter.measure(session).totalTokens
+      const cacheReadTokens = Math.min(previous, total - 20)
+      previous = total
+      return { inputTokens: total - cacheReadTokens, cacheReadTokens, outputTokens: 10 }
+    }
+    agent.followup(peer.createUserMessage({ content: [{ type: 'text', text: 'Continue reviewing.' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    const steps = requests.slice(start)
+    assert.equal(steps.length, script.length + 1)
+    const emitted = events(session, 'assistant/message').slice(start)
+    assert.equal(emitted.length, steps.length)
+    assert.ok(emitted.slice(1, warm).every(({ data: { usage } }) => usage.inputTokens > 0 && usage.cacheReadTokens > 0))
+    const statuses = steps.slice(1).map(r => text(r.messages.findLast(m => m.role === 'tool')).trim())
+    assert.deepEqual(statuses.slice(0, warm), Array(warm).fill('complete'))
+    if (closeout) {
+      assert.deepEqual(statuses[warm].split('\n'), Array(7).fill('ended'))
+      for (const name of names) assert.ok(section(steps.at(-1)).includes(`${name}: last use ended`))
+    } else assert.deepEqual(statuses.slice(warm), ['ended', 'complete', 'selected', 'ended', 'complete'])
+    const reason = (await rpc('readSession', { sessionId: agent.id })).recoveryReason
+    const reclaimed = current('chapter') === undefined
+    if (closeout) assert.deepEqual(names.map(current), positions, reason)
+    else assert.equal(current('review'), active)
+    assert.ok(section(steps[warm]).includes(body('chapter')))
+    assert.equal(section(steps[warm + 1]).includes(body('chapter')), !reclaimed, reason)
+    assert.equal(section(steps.at(-1)).includes(body('chapter')), !reclaimed)
+    if (!closeout) {
+      const appendix = request => managed(request).find(m => text(m).includes(body('appendix')))
+      const second = appendix(steps[warm + 3])
+      assert.ok(second)
+      assert.equal(appendix(steps.at(-1))?.id, second.id)
+    }
+    assert.equal(summaries.length, 0)
+    if (!reclaimed) assert.equal(current('chapter'), old)
+    assert.ok(text(session.eventAt(old).data).includes(body('chapter')))
+    result = { reclaimed, reason, steps: steps.length }
+  })
+  return result
+}
+
+async function toggle(ctx, peer, rpc, mode) {
+  await policy(rpc, mode)
+  await leadSession(ctx, peer, 'standard', undefined, async ({ turn, requests, call, summaries }) => {
+    const { use } = await open(call, 'review', 0)
+    assert.equal((await end(call, use.useId, 1)).status, 'ended')
+    const prior = requests.at(-1)
+    assert.match(section(prior), /BEGIN-review/)
+    assert.match(section(prior), /review: last use ended/)
+    const length = requests.length
+    await policy(rpc, mode, false)
+    await policy(rpc, mode, true)
+    assert.equal(requests.length, length)
+    const [after] = await turn()
+    assert.doesNotMatch(section(after), /BEGIN-review/)
+    assert.deepEqual((await call(tool, { action: 'list' })).uses, [])
+    assert.deepEqual((await call(tool, { action: 'list', state: 'closed' })).uses.map(row => row.useId), [use.useId])
+    assert.equal(summaries.length, 0)
+  })
+  return 'withdrawn'
+}
+
+export async function exercise(ctx, { install, phase, mode }, load) {
   if (install) await installArchive(ctx, install)
   await ready(ctx)
   await verifyInstalledArchive(ctx)
@@ -206,6 +302,8 @@ export async function exercise(ctx, { install, phase }, load) {
   }
   if (phase === 'unknown') return unpriced(await driver(ctx, load))
   const peer = await offline(ctx, load)
+  if (phase === 'off-on') return toggle(ctx, peer, rpc, mode)
+  if (phase === 'priced' || phase === 'closeout') return priced(ctx, peer, rpc, mode, phase === 'closeout')
   if (phase === 'revoke') return revoke(ctx, peer, rpc)
   if (phase === 'compact') await policy(rpc, 'compression')
   let result
