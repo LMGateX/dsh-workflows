@@ -28,7 +28,7 @@ async function fixture() {
       return { source: 'live', cursor: session.seq - 1, header: session.header, inheritedEventCount: 0,
         projections: { values: { subagentCatalog: [child] } }, [Symbol.dispose]() { state.closes++ } }
     } } }
-  const cut = { instance: { ownerSessionId: id, instrumentInstanceId: 'I', controlWorkspaceId: 'W' },
+  const cut = { modelInboxAllowed: true, instance: { ownerSessionId: id, instrumentInstanceId: 'I', controlWorkspaceId: 'W' },
     coordinator: true, ownerCreatedAt: 11, leadRef: 'lead', actorRef: 'lead', proof: 'test',
     current: () => state.valid, verify: async () => state.verify?.(), commit: async fn => fn() }
   let row
@@ -119,6 +119,30 @@ test('one lease restores selected mail and routes a new claim while refresh alwa
   state.verify = () => { state.valid = false }
   assert.equal(await step(b), undefined)
   assert.equal(state.closes, state.opens)
+})
+
+test('automatic body restoration never joins the responsibility directory just because the user also granted facts', async () => {
+  const { service, session, step, splice, enter, commit, invoke } = await fixture()
+  const item = mail()
+  splice([item]); splice([], 1)
+  const [notice] = (await step(item)).handoff.apply([item])
+  enter(); commit(notice)
+  const { itemId, version } = (await invoke({ action: 'list' })).items[0]
+  await invoke({ action: 'update', operationId: 'select', changes: [{ itemId, version, expectedStateRevision: 0, to: 'current' }] })
+  await service.invoke('configureDelivery', { kind: 'user', sessionId: null, principalId: 'operator' }, session.id, {
+    operationId: 'facts', level: 'L0', enabled: true, leadRef: 'lead', expectedGrantRevision: 0,
+    grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'], member: [], operator: [] } }, signal())
+  for (let i = 0; i < 2; i++) {
+    const result = await step(user)
+    assert.equal(result.missing, false)
+    assert.deepEqual(result.current[0].blocks, item.content)
+    assert.equal(result.current[0].responsibilities, undefined)
+  }
+  assert.equal(service.metrics().facts, 0)
+  assert.equal(service.metrics().precise, 1)
+  // Explicit list still requests the separate facts cut. This fixture deliberately lacks it.
+  await assert.rejects(invoke({ action: 'list' }))
+  assert.equal(service.metrics().facts, 1)
 })
 
 test('incomplete and advancing reads publish no new cursor', async () => {

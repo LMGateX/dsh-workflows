@@ -326,7 +326,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       let lease: (DeliveryLease & { current?: readonly InboxItem[] }) | undefined
       try {
         if (restore || transfer) {
-          try { lease = await b.source('propose', restore && !transfer && !grant.grants.lead.includes('facts')) }
+          try { lease = await b.source('propose', restore && !transfer) }
           catch { b.guard() }
         }
         const fixed = lease
@@ -338,9 +338,9 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
               if (!fixed) return changed()
               check()
               if (fixed.current) { metrics.precise++; return fixed.current }
-              const source = await authorizedSource(cut, b, fixed)
-              check()
-              return currentInbox(b.doc.inbox, source)
+              // Only body and original identity participate in automatic recovery.
+              // Responsibility timelines belong to explicit reads, not the prompt.
+              return currentInbox(b.doc.inbox, sourceOf(b.doc, fixed, b.stamp))
             })
             check()
           } catch { b.guard(); current = []; missing = true; metrics.restoreFailed++ }

@@ -1,5 +1,5 @@
 import type { InboxItem, InboxState } from './delivery-inbox.js'
-import { digest, record, type InboxCache, type InboxSource, type Original } from './delivery-inbox-source.js'
+import { digest, natural, record, type InboxCache, type InboxSource, type Original } from './delivery-inbox-source.js'
 
 export interface CurrentRange {
   state: InboxState
@@ -56,9 +56,25 @@ export function rememberCurrent(source: InboxSource, row: Original) {
   proof.rows.set(id, coordinate)
 }
 
-function relevant(event: unknown) {
-  if (!record(event)) return true
-  if (event.type === 'subagent/catalog' || event.type === 'agent/inbox/spliced') return true
+// A routine prompt or job can pass through the same native queues as mail.
+// Track only the prefix we actually saw inserted in this delta. An edit,
+// cancellation or removal that could touch an older slot still takes the full path.
+type Prefix = { 'next-step': number; 'next-turn': number }
+function relevant(event: unknown, prefix: Prefix) {
+  if (!record(event) || event.type === 'subagent/catalog') return true
+  if (event.type === 'agent/inbox/spliced') {
+    if (!record(event.data)) return true
+    const { target, start, inserted, removedCount = 0, outcome } = event.data
+    if (target !== 'next-step' && target !== 'next-turn' || outcome !== undefined || !Array.isArray(inserted)
+      || !natural(start) || !natural(removedCount) || start + removedCount > prefix[target]
+      || removedCount && inserted.length) return true
+    for (const message of inserted) {
+      if (!record(message) || message.role !== 'user' || !record(message.source)
+        || message.source.kind !== 'user' && message.source.kind !== 'tool-jobs') return true
+    }
+    prefix[target] += inserted.length - removedCount
+    return false
+  }
   if (event.type !== 'user/message' || event.surfaceOp !== 'append') return false
   const source = record(event.data) && event.data.source
   return record(source) && (source.kind === 'agent-message' || source.kind === 'subagent-settled' || source.kind === 'workflows-inbox')
@@ -83,8 +99,10 @@ export async function currentCoordinates(cache: InboxCache | undefined, cut: Cut
   if (!selected.length || selected.some((row, i) => i && !order(selected[i - 1]!, row))) return 'version'
   // Only advance over events that cannot affect any selected original. A replay,
   // edit or cancellation goes through the complete queue and conflict fold.
+  const prefixLengths: Prefix = { 'next-step': 0, 'next-turn': 0 }
   for (let seq = proof.end; seq < cut.end; seq += 512) {
-    if ((await cut.readEvents(seq, Math.min(seq + 512, cut.end))).some(relevant)) return 'delta'
+    const batch = await cut.readEvents(seq, Math.min(seq + 512, cut.end))
+    if (batch.some(event => relevant(event, prefixLengths))) return 'delta'
   }
   return { selected, advance() {
     if (proof.end < cut.end && coordinates.get(cache) === proof) {

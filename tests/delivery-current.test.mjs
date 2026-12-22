@@ -103,6 +103,22 @@ test('the exact route, workspace and sender association are rechecked', async ()
   assert.equal(calls.length, catalog.length)
 })
 
+test('ordinary user and job batches keep selected coordinates; ambiguous queue removals fall back', async () => {
+  const { owner, restore, calls, catalog } = await fixture()
+  for (const kind of ['user', 'tool-jobs']) {
+    const message = { role: 'user', id: kind, source: { kind }, content: [{ type: 'text', text: 'continue' }] }
+    const target = kind === 'user' ? 'next-turn' : 'next-step'
+    owner.append('agent/inbox/spliced', { target, start: 0, inserted: [message] })
+    owner.append('agent/inbox/spliced', { target, start: 0, removedCount: 1, inserted: [] })
+    const result = await restore()
+    assert.equal(result.hit, true)
+    assert.deepEqual(calls, ['kid0'])
+  }
+  owner.append('agent/inbox/spliced', { target: 'next-step', start: 0, removedCount: 1, inserted: [] })
+  assert.equal((await restore()).hit, false)
+  assert.equal(calls.length, catalog.length)
+})
+
 test('conflicting replay forces full recovery, never a stale original', async () => {
   const { restore, calls, catalog, append, msg } = await fixture()
   append(msg('a', 'different'))
