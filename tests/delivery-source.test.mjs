@@ -76,6 +76,24 @@ test('the direct directory returns only current creation identities and marks pa
   assert.equal(metrics.disposed, 3)
 })
 
+test('revoking the receiver after the last read prevents a cold projection from publishing', async () => {
+  const { project } = await import('../src/controls/delivery-inbox-source.ts')
+  const { ctx, owner } = fixture()
+  for (let i = 0; i < 32768; ++i) owner.append('step/start', { step: i })
+  let allowed = true
+  const lease = await openDeliverySource(ctx, { ...grant, valid: () => allowed })
+  try {
+    const source = lease.source({ stamp: 'r', startSeq: 0 })
+    const read = source.readEvents
+    source.readEvents = async (from, end) => {
+      const events = await read(from, end)
+      if (end === source.end) allowed = false
+      return events
+    }
+    await assert.rejects(project(source), /source-unavailable/)
+  } finally { lease.close() }
+})
+
 function prepared() {
   const f = fixture()
   const { owner, live, services, current, metrics } = f
@@ -287,4 +305,52 @@ test('an abort discards the returned lease before even reading the roster or ent
   await assert.rejects(deliveryDirectory(ctx, 'root', controller.signal))
   assert.equal(reads, 0)
   assert.equal(metrics.disposed, 1)
+})
+
+test('a large receiver rebuild uses compact worker replay but a small cache tail stays local', async t => {
+  const { ComputePool } = await import('../lib/compute/pool.js')
+  const { project, resolve } = await import('../src/controls/delivery-inbox-source.ts')
+  const compute = new ComputePool()
+  t.after(() => compute.dispose())
+  const { owner, ctx } = fixture()
+  const content = [{ type: 'text', text: 'only at source'.repeat(20000) }]
+  owner.append('subagent/catalog', { childId: 'child', childCreatedAt: 22, mode: 'continuable' })
+  for (let step = 0; step < 32766; step++) owner.append('step/start', { step })
+  owner.append('user/message', { role: 'user', id: 'receipt', content,
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child' } }, { surfaceOp: 'append' })
+  async function snapshot() {
+    const lease = await openDeliverySource(ctx, { ...grant, compute })
+    try {
+      const source = lease.source({ stamp: 'r', startSeq: 0 })
+      const { rows, gap } = await project(source)
+      assert.deepEqual([gap, rows.map(r => r.messageId)], [false, ['receipt']])
+      assert.deepEqual((await resolve(source, rows[0])).blocks, content)
+    } finally { lease.close() }
+  }
+  await snapshot()
+  const { completed, bytesIn, bytesOut } = compute.stats()
+  assert.ok(completed > 0 && bytesIn === owner.seq && bytesOut < 100)
+  for (let step = 0; step < 128; step++) owner.append('step/start', { step })
+  await snapshot()
+  assert.equal(compute.stats().completed, completed)
+})
+
+test('a prepared log replaced while the worker runs cannot publish an obsolete projection', async t => {
+  const { ComputePool } = await import('../lib/compute/pool.js')
+  const { project } = await import('../src/controls/delivery-inbox-source.ts')
+  const compute = new ComputePool()
+  t.after(() => compute.dispose())
+  const { ctx, services, snapshot } = prepared()
+  const observe = services.sessionQuery.observeSession
+  snapshot.eventCount = 32769
+  services.sessionQuery.observeSession = async () => ({ ...await observe(), cursor: snapshot.eventCount - 1,
+    persistedEventCount: snapshot.eventCount, data: { async readEvents(from, to) {
+      if (to === snapshot.eventCount) setImmediate(() => { snapshot.revision = 'replaced' })
+      return Array.from({ length: to - from }, (_, i) => ({ seq: from + i, type: 'step/end' }))
+    } } })
+  const lease = await openDeliverySource(ctx, { ...grant, compute })
+  try {
+    await assert.rejects(project(lease.source({ stamp: 'r', startSeq: 1 })), /source-unavailable/)
+    assert.equal(compute.stats().completed, 1)
+  } finally { lease.close() }
 })

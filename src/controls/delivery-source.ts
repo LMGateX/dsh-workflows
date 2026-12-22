@@ -1,3 +1,4 @@
+import type { ComputePool } from '../compute/pool.js'
 import { symbols, type Context } from '@deepseek-ai/cordis'
 import { SessionId, SessionLogOffset, type SessionHeader } from '@deepseek-ai/dsh-session'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
@@ -18,6 +19,7 @@ interface Stats {
 }
 
 interface Receiver {
+  readonly compute?: ComputePool
   readonly stats?: Stats
   readonly current?: CurrentRange
   readonly authorityKey?: string
@@ -341,7 +343,9 @@ export async function openDeliverySource(ctx: Context, receiver: Receiver): Prom
       source(range) {
         if (!valid() || !natural(range.startSeq) || range.startSeq < inheritedEventCount || range.startSeq > end) unavailable()
         return { ...range, identity, end, inheritedEventCount,
-          readEvents, members: new Set(members.map(row => row.id)), gap: !known,
+          ...(!live && { verifyPrepared: checkpoint }),
+          ...(receiver.compute && { compute: receiver.compute }), ...(signal && { signal }),
+          readEvents, valid, members: new Set(members.map(row => row.id)), gap: !known,
           memberCreations: new Map(members.map(row => [row.id, row.createdAt])),
           memberModes: new Map(members.map(row => [row.id, row.mode])),
           memberNames: new Map(members.map(row => [row.id, row.name])), replyAgents,

@@ -1,5 +1,8 @@
+import type { ComputePool } from '../compute/pool.js'
 import { createHash } from 'node:crypto'
+import { setImmediate } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
+import { indexBatch, type IndexBatch } from './delivery-index-batch.js'
 import { canonicalJson } from './model-output.js'
 import type { InboxResponsibility } from './delivery-responsibility.js'
 
@@ -25,6 +28,10 @@ export interface InboxSource {
   takeover?: readonly { from: number; end: number | null }[]
   legacy?: readonly { from: number; end: number | null }[]
   carryRefs?: readonly string[]
+  valid?: () => boolean
+  verifyPrepared?: () => Promise<boolean>
+  signal?: AbortSignal
+  compute?: ComputePool
   cache?: InboxCache
   gap?: boolean
   catalogKey?: string
@@ -353,6 +360,76 @@ export function scope(source: InboxSource) {
       source.memberNames?.get(id), source.replyAgents?.get(id)])])
 }
 
+function checkSource(source: InboxSource) {
+  if (source.signal?.aborted || source.valid && !source.valid()) throw new Error('source-unavailable')
+}
+
+const minBatch = 16384
+
+function classify(events: readonly unknown[], seq: number, from: number, codes: Uint8Array, records: Map<number, Record<string, unknown>>) {
+  let barriers = 0
+  for (let j = 0; j < events.length; j++) {
+    const event = events[j]
+    if (!record(event) || event.seq !== seq + j) throw new Error('source-unavailable')
+    const i = seq + j - from, type = event.type
+    if (type === 'step/start') codes[i] = 1
+    else if (type === 'turn/end') { codes[i] = 2; records.set(i, event) }
+    else if (type === 'agent/inbox/spliced' || type === 'subagent/catalog'
+      || type === 'user/message' && event.surfaceOp === 'append') {
+      codes[i] = 3
+      barriers++
+      records.set(i, event)
+    }
+  }
+  return barriers
+}
+
+// Keep host objects on this side of the lease. Only the compact event classes
+// and numeric coverage bounds are disposable worker input.
+async function replayBatch(index: Index, source: InboxSource, from: number, limit: number) {
+  const codes = new Uint8Array(limit - from)
+  const records = new Map<number, Record<string, unknown>>()
+  let seq = from, barriers = 0
+  // Bound retention of native payloads even on mail-heavy logs.
+  while (seq < limit && records.size < 512) {
+    const to = Math.min(limit, seq + 512)
+    const events = await source.readEvents(seq, to)
+    if (events.length !== to - seq) throw new Error('source-unavailable')
+    barriers += classify(events, seq, from, codes, records)
+    seq = to
+    if (seq < limit && (seq - from) % 8192 === 0) { await setImmediate(); checkSource(source) }
+  }
+  checkSource(source)
+  const input: IndexBatch = { kind: 'inbox-index', from, codes: codes.subarray(0, seq - from),
+    intervals: source.intervals ?? [], startSeq: source.startSeq, closed: !!source.closed }
+  let plan
+  if (source.compute && input.codes.length >= minBatch) {
+    try {
+      // Transfer only an owned copy. Retain one byte/event for verifying the
+      // sparse plan and resuming this bounded slice on admission failure.
+      plan = await source.compute.run({ ...input, codes: input.codes.slice() },
+        { lane: source.identity, signal: source.signal })
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      await setImmediate()
+    }
+    // The final page's revision check predates this asynchronous computation.
+    if (source.verifyPrepared && !await source.verifyPrepared()) throw new Error('source-unavailable')
+    checkSource(source)
+  }
+  plan ??= indexBatch(input)
+  const step = { type: 'step/start' }, inert = {}
+  let previous = -1
+  for (const offset of plan.offsets) {
+    if (offset <= previous || offset >= seq - from) throw new Error('source-unavailable')
+    previous = offset
+    if (codes[offset] === 3) barriers--
+    fold(index, source, records.get(offset) ?? (codes[offset] === 1 ? step : inert), from + offset)
+  }
+  if (barriers) throw new Error('source-unavailable')
+  return seq
+}
+
 async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) {
   const { cache, inheritedEventCount, end, startSeq } = source
   if (!natural(end) || !natural(inheritedEventCount) || !natural(startSeq) || end < Math.max(startSeq, inheritedEventCount)
@@ -360,6 +437,7 @@ async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) 
   const bound = scope(source)
   const cached = !requested && cache ? indexes.get(cache) : undefined
   const prior = seed ?? (cached?.bound === bound && cached.end <= end ? cached : undefined)
+  checkSource(source)
   if (prior?.end === end) return prior
   // Publish only after the full tail succeeds. Concurrent projections never mutate each other's cut.
   const index: Index = { bound, end, direct: new Map(prior?.direct), rows: new Map(prior?.rows), gap: prior?.gap ?? false,
@@ -373,7 +451,19 @@ async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) 
   if (requested) for (const id of requested) index.carry.set(id, '')
   else for (const ref of source.carryRefs ?? []) index.carry.set(ref.slice(0, 43), ref.slice(44))
   let seq = prior?.end ?? inheritedEventCount
+  if (end - seq >= minBatch && (source.intervals?.length ?? 0) <= 4096) {
+    while (seq < end) {
+      seq = await replayBatch(index, source, seq, Math.min(end, seq + 65536))
+      if (seq < end) { await setImmediate(); checkSource(source) }
+    }
+  }
+  let nextYield = seq + 8192
   while (seq < end) {
+    if (seq >= nextYield) {
+      await setImmediate()
+      checkSource(source)
+      nextYield = seq + 8192
+    }
     const to = Math.min(end, seq + 512)
     const events = await source.readEvents(seq, to)
     if (events.length !== to - seq) throw new Error('source-unavailable')
@@ -382,6 +472,7 @@ async function scan(source: InboxSource, requested?: Set<string>, seed?: Index) 
       fold(index, source, event, seq++)
     }
   }
+  checkSource(source)
   if (!seed && !requested && cache && indexes.get(cache) === cached && (!cached || bound !== cached.bound || cached.end < end)) indexes.set(cache, index)
   return index
 }
