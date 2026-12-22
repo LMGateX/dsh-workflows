@@ -17,6 +17,7 @@ interface Result {
 }
 interface Index {
   end: SessionLogOffset
+  fresh: Set<SessionSeq>
   pending: Map<string, Call>
   dispatched: Set<string>
   fields: Map<string, Row | null>
@@ -70,6 +71,7 @@ function indexResult(index: Index, event: SessionEvent<'tool/result'>) {
   // Track only the pages a program actually exposed, never its hidden
   // inner results. Original append coordinates survive later pruning.
   if (!replace) {
+    index.fresh.add(event.seq)
     const { turn, step } = event.data
     if (index.query?.turn !== turn || index.query.step !== step)
       index.query = { turn, step, requested: new Map() }
@@ -92,15 +94,20 @@ export function indexInboxReplacement(session: Session, event: SessionEvent<'too
   }
 }
 
+export function sealInboxResults(session: Session) {
+  indexes.get(session)?.fresh.clear()
+}
+
 export async function indexInboxResults(session: Session) {
-  const index: Index = indexes.get(session) ?? { end: session.inheritedEventCount, pending: new Map(),
+  const index: Index = indexes.get(session) ?? { end: session.inheritedEventCount, fresh: new Set(), pending: new Map(),
     results: new Map(), dispatched: new Set(), fields: new Map(), originals: new Map() }
   const end = session.seq
   if (index.end === end && indexes.has(session)) return
   const events = await session.readEvents(index.end, end)
   if (session.seq !== end) throw new Error('view-changed')
   for (const event of events) {
-    if (event.type === 'tool/call') {
+    if (event.type === 'step/start') index.fresh.clear()
+    else if (event.type === 'tool/call') {
       const { callId, name } = event.data
       if (name === 'workflows_inbox') {
         const call: Call = { callId }
@@ -366,14 +373,16 @@ export async function reuseInboxResults(session: Session, messages: readonly Mes
     ? index.query.requested : undefined)
   const changes = new Map<Location['message'], Located[]>()
   const copies = completeCopies(session, messages, true, wanted)
-  // A fully displayed explicit read can replace older tool or managed copies,
-  // never native history. A hidden or partial read cannot evict anything.
+  // Keep historical copies in place, even for an explicit reread. A chunk
+  // chain spanning steps cannot safely be shortened as a unit.
+  const fresh = copies.filter(copy => {
+    if (copy.every(({ message }) => index.fresh.has(index.results.get(message.id)!.seq))) return true
+    seen.add(bodyKey(copy[0]!.row))
+    return false
+  })
   const preferred = new Map<string, Location[]>()
-  for (const copy of copies) if (copy.every(loc => loc.row.refetch)) {
-    const row = copy[0]!.row
-    if (!native.has(row.native)) preferred.set(bodyKey(row), copy)
-  }
-  for (const copy of copies) {
+  for (const copy of fresh) if (copy.every(loc => loc.row.refetch)) preferred.set(bodyKey(copy[0]!.row), copy)
+  for (const copy of fresh) {
     const row = copy[0]!.row
     const key = bodyKey(row)
     const chosen = preferred.get(key)
@@ -416,6 +425,5 @@ export async function reuseInboxResults(session: Session, messages: readonly Mes
       else pending.push(item)
     }
   }
-  const refetched = new Set(current.filter(item => item.blocks && preferred.has(originalKey(item))).map(item => item.itemId))
-  return { writes, pending, missing, refetched, rebases }
+  return { writes, pending, missing, rebases }
 }

@@ -459,17 +459,39 @@ test('PTC field displays do not prove hidden, ambiguous, unrelated or truncated 
   assert.equal(session.deriveMessages().filter(isDeliverySurfaceMessage).length, 1)
 })
 
-test('explicit versions keeps the new complete read, releases a resident and remains recoverable on loss', async () => {
+test('a lost reference cannot restore done, denied or superseded mail, and a new version stays complete', async () => {
+  for (const reload of [async () => [{ ...item, state: 'done' }], async () => { throw new Error('denied') },
+    async () => [{ ...item, version: 'a2', state: 'pending' }]]) {
+    const session = open()
+    const seq = result(session, 'workflows_inbox', listed())
+    result(session, 'workflows_inbox', listed())
+    const [, ref] = await project(session)
+    assert.equal(JSON.parse(ref).items[0].bodyRef, 'same-message')
+    const summary = sdk.createUserMessage({ source: { kind: 'user' }, content: [text('summary')] })
+    session.append('user/message', summary, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] })
+    const lost = await planDeliverySurface(session, [], undefined, false, { ...reuse, reload })
+    assert.deepEqual(lost.missing, [item.itemId])
+    assert.deepEqual(lost.append, [])
+    const newer = listed({ ...item, version: 'a2' })
+    result(session, 'workflows_inbox', newer)
+    assert.deepEqual(await project(session, [], { ...reuse, step: 3 }), [ref, newer])
+  }
+})
+
+test('explicit versions supplies fresh text without evicting a resident or an earlier tool result', async () => {
   const session = open()
   const args = { request: { action: 'list', versions: [{ itemId: item.itemId, version: item.version }] } }
   await project(session, [item])
+  const resident = session.deriveMessages().at(-1)
   const seq = result(session, 'workflows_inbox', listed(), undefined, args)
   assert.deepEqual(await project(session, [item]), [listed()])
-  assert.deepEqual(session.deriveMessages().filter(isDeliverySurfaceMessage), [])
+  const prefix = session.deriveMessages().slice()
+  assert.equal(prefix.at(-2), resident)
   const display = split(item)
   const newer = result(session, 'run_code', display, listed(), args)
   const [first, second] = await project(session, [item])
-  assert.equal(JSON.parse(first).items[0].bodyRef, 'same-message')
+  assert.equal(first, listed())
+  for (const [i, message] of prefix.entries()) assert.equal(session.deriveMessages()[i], message)
   assert.equal(second, display)
   assert.equal((await session.readEvents())[seq].data.message.content[0].text, listed())
   const summary = sdk.createUserMessage({ source: { kind: 'user' }, content: [text('summary')] })

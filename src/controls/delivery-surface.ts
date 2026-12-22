@@ -3,7 +3,7 @@ import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Message, RequestMessage, UserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, type Session, type SessionEventInput, type SessionSeq } from '@deepseek-ai/dsh-session'
 import type { InboxItem } from './delivery-inbox.js'
-import { indexInboxReplacement, indexInboxResults, inboxResultWitness, reuseInboxResults, type InboxEdits, type InboxReuse } from './delivery-surface-results.js'
+import { indexInboxReplacement, indexInboxResults, inboxResultWitness, reuseInboxResults, sealInboxResults, type InboxEdits, type InboxReuse } from './delivery-surface-results.js'
 
 const section = 'workflows-delivery'
 declare module '@deepseek-ai/dsh-llm' {
@@ -108,6 +108,7 @@ function publish(session: Session, remove: readonly SessionSeq[], append: readon
       if (event.type === 'tool/result') indexInboxReplacement(session, event, rebases)
     }
   }
+  sealInboxResults(session)
   return true
 }
 
@@ -116,7 +117,7 @@ export function clearDeliverySurface(session: Session, turn = 0, step = 0): bool
   return !!remove && publish(session, remove, [], turn, step)
 }
 
-function evidence(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session, reuse = false, refetched?: Set<string>) {
+function evidence(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session, reuse = false) {
   const items = current.filter(item => item.state === 'current' && original(item, session))
   const byMessage = new Map(items.map(item => [item.messageId, item]))
   const byItem = new Map(items.map(item => [item.itemId, item]))
@@ -127,7 +128,7 @@ function evidence(messages: readonly RequestMessage[], current: readonly InboxIt
     const { source, content } = message
     if (source.kind === section && source.form === 'current' && isDeliverySurfaceMessage(message)) {
       const item = byItem.get(source.itemId)
-      if (item && item.version === source.version && (!seen.has(item.itemId) || reuse && !refetched?.has(item.itemId) && seen.get(item.itemId)?.role === 'tool') && content[0]?.type === 'text'
+      if (item && item.version === source.version && (!seen.has(item.itemId) || reuse && seen.get(item.itemId)?.role === 'tool') && content[0]?.type === 'text'
         && content[0].text === prefix(item) && isDeepStrictEqual(content.slice(1), item.blocks)) seen.set(item.itemId, message)
       continue
     }
@@ -165,7 +166,7 @@ export async function planDeliverySurface(session: Session, current: readonly In
   const writes = projected?.writes ?? []
   const requested = [...current, ...(projected?.pending ?? []).map(item => ({ ...item, state: 'current' as const }))]
   plan.missing.push(...(projected?.missing ?? []))
-  const seen = evidence(messages, requested, session, !!reuse, projected?.refetched)
+  const seen = evidence(messages, requested, session, !!reuse)
   const keep = new Set(seen.values())
   const remove = positionsOf(session, messages.filter(message => isDeliverySurfaceMessage(message) && !keep.has(message)))
   if (!remove) throw new Error('view-changed')
