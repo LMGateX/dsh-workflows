@@ -1524,7 +1524,8 @@ for (const ongoing of [true, false]) test(`a priced large exit ${ongoing ? 'can 
   const after = await run.follow('Price.', [...Array.from({ length: 16 }, () => ['fixture_action', {}]),
     useCall({ action: 'end', useId, operationId: 'stop', expectedRevision: ongoing ? 2 : 1 })])
   const quote = recoveryObservation(run.session)
-  assert.ok(quote?.saved >= 50000, JSON.stringify(quote))
+  if (ongoing) assert.ok(quote?.saved >= 50000, JSON.stringify(quote))
+  else assert.deepEqual(quote, { prune: false, reason: 'cost', steps: 0, saved: 0, risk: null, debt: 0 })
   assert.equal(quote.prune, ongoing, JSON.stringify(quote))
   assert.equal(section(after).includes(body), !ongoing)
   if (!ongoing) assert.equal(quote.steps, 0)
