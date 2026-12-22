@@ -36,9 +36,13 @@ export type Change = {
     action: 'end';
     operationId: string;
     useId: string;
+    endSeq?: number;
 } | {
     action: 'invalidate';
     losses: Invalidation[];
+} | {
+    action: 'retire';
+    cause: PolicyLoss;
 };
 export interface UseDocument {
     revision: number;
@@ -72,6 +76,8 @@ type Entry = {
 /** Validate only the proposed opening. Full serialization and replay are reserved for a real durable write. */
 export declare function prepareOpening(row: UseDocument, change: Opening): Opening;
 export declare const parseUseDocument: (value: unknown) => UseDocument;
+export declare function endedAfter(row: UseDocument, skill: string, checkpoint: number): boolean | 0 | undefined;
+export declare function retiredAt(row: UseDocument): number;
 export declare function project(row: UseDocument, seen?: number, upcoming?: Opening): {
     active: Map<string, Use>;
     closed: {

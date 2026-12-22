@@ -248,7 +248,10 @@ test('the admitted native settlement prioritizes a same-count change in per-tick
   assert.deepEqual(dispatchRows(changed[0]), [['flow', 'A', 1, 'none'], ['flow', 'B', 1, 'running']])
   assert.equal(facts(changed[0]).ticketCloseout.nativePendingCoverage, 'unknown')
   assert.deepEqual(facts(changed[0]).ticketCloseout.rows.map(row => row.pendingDispatches), [0, 0])
-  const guidance = body(changed[0]).split(factsMarker)[0]
+  const guidance = body(first[0]).split(factsMarker)[0]
+  assert.ok(f.root.session.deriveMessages().some(m => m.id === first[0].id && body(m) === body(first[0])))
+  assert.ok(body(changed[0]).startsWith('Current runtime notices:'))
+  assert.doesNotMatch(body(changed[0]).split(factsMarker)[0], /runningCoverage|pendingDispatches/)
   assert.doesNotMatch(guidance, /Root closeout:|dispatch[/]resume|take it yourself|finish held tickets before|Whole-ticket stop|delegate the whole ticket/i)
   assert.match(guidance, /runningCoverage.*none.*unknown/)
   assert.match(guidance, /pendingDispatches.*managed.*native inbox.*unknown/i)

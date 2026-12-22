@@ -123,7 +123,22 @@ export function calls(turn, agent) {
     const { result, output } = step
     const reported = step.before.tools.map(tool => tool.name).filter(name => /skill|run_code/.test(name))
     assert.equal(result.isError, denied, `${agent.session.header.agentPreset}: ${reported}: ${output.slice(0, 300)}`)
-    if (!ptc) return step
+    if (!ptc) {
+      if (call.name !== 'skill' || denied || !output.includes('duplicate omitted.')) return step
+      // The invocation still returned the complete original. The next request
+      // may fold only this fresh copy, never the older displayed body.
+      const original = agent.session.ownEvents().slice(start).find(e => e.type === 'tool/result'
+        && e.surfaceOp === 'append' && e.data.message.toolCallId === result.toolCallId)
+      assert.ok(original)
+      const full = text(original.data.message)
+      const content = body(call.args.name)
+      assert.ok(full.includes(content))
+      assert.equal(output, full.replace(content, `[Skill ${call.args.name}: duplicate omitted.]`))
+      const previous = step.before.messages.find(m => m.role === 'tool' && text(m).includes(content))
+      assert.ok(previous)
+      assert.ok(step.after.messages.some(m => m.id === previous.id && text(m) === text(previous)))
+      return { ...step, output: full }
+    }
     const events = agent.session.ownEvents().slice(start).filter(e => e.type === 'tool/ptc-dispatch')
     assert.deepEqual(events.map(e => e.data.name), [call.name], output)
     const inner = events[0].data
