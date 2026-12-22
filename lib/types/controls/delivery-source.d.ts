@@ -1,6 +1,20 @@
 import { type Context } from '@deepseek-ai/cordis';
+import { type CurrentRange } from './delivery-current.js';
+import type { InboxItem } from './delivery-inbox.js';
 import { type InboxSource } from './delivery-inbox-source.js';
+interface Stats {
+    statCount: number;
+    directoryMs: number;
+    directoryCount: number;
+    directorySize: number;
+    readCount?: number;
+    events?: number;
+    fallback?: string;
+}
 interface Receiver {
+    readonly stats?: Stats;
+    readonly current?: CurrentRange;
+    readonly authorityKey?: string;
     readonly sessionId: string;
     readonly createdAt: number;
     readonly workspaceId: string;
@@ -24,6 +38,7 @@ export declare function deliveryDirectory(ctx: Context, owner: string, signal: A
 export declare function deliveryOrdinary(ctx: Context, owner: string, signal: AbortSignal, createdAt: number): Promise<boolean>;
 type Range = Pick<InboxSource, 'stamp' | 'startSeq' | 'intervals' | 'carryRefs' | 'envelope' | 'closed' | 'takeover' | 'legacy' | 'responsibility'>;
 export interface DeliveryLease {
+    readonly current?: InboxItem[];
     readonly members: readonly Member[];
     readonly inheritedEventCount: number;
     readonly end: number;

@@ -117,14 +117,14 @@ test('locale metadata verification rejects unknown structure and changed public 
   ]) assert.throws(() => validatePackageLocale('locale/en.json', candidate), /locale|metadata/i)
 })
 
-test('exact package inventory contains 514 fixed files, 85 vendor files and 164 JS/DTS outputs', async () => {
-  assert.equal(FIXED_PACKED_FILES.length, 514)
-  assert.equal(EXPECTED_PACKED_FILES, 599)
-  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 164)
+test('exact package inventory contains 524 fixed files, 85 vendor files and 174 JS/DTS outputs', async () => {
+  assert.equal(FIXED_PACKED_FILES.length, 524)
+  assert.equal(EXPECTED_PACKED_FILES, 609)
+  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 174)
   const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
   assert.equal(inventory.fileCount, 85)
   const members = await expectedTarMembers(root, inventory)
-  assert.equal(members.size, 599)
+  assert.equal(members.size, 609)
   for (const path of ['locale/en.json', 'locale/zh.json', 'assets/icon.svg', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg']) {
     assert.equal(members.get('package/' + path)?.type, 'file')
   }

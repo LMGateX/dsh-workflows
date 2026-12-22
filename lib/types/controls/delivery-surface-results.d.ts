@@ -29,4 +29,5 @@ export declare function reuseInboxResults(session: Session, messages: readonly M
     writes: SessionEventInput[];
     pending: InboxItem[];
     missing: string[];
+    refetched: Set<string>;
 }>;

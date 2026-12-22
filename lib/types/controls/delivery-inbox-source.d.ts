@@ -30,6 +30,8 @@ export interface InboxSource {
     carryRefs?: readonly string[];
     cache?: InboxCache;
     gap?: boolean;
+    catalogKey?: string;
+    onResolved?: (source: InboxSource, row: Original) => void;
     envelope?: (value: unknown) => unknown;
 }
 export interface Original {
@@ -59,6 +61,7 @@ export interface Original {
 export declare function digest(value: unknown): string;
 export declare function record(value: unknown): value is Record<string, unknown>;
 export declare function natural(value: unknown): value is number;
+type OriginalSource = Pick<InboxSource, 'identity' | 'memberCreations' | 'memberModes' | 'memberNames' | 'replyAgents'>;
 /** In-flight distinct IDs at the cut; the other counters count observed transitions, not letters. */
 export interface InboxPhases {
     uncommitted: number;
@@ -96,5 +99,13 @@ export declare function resolve(source: InboxSource, row: Original): Promise<{
     blocks: unknown[];
     unavailable?: never;
 }>;
+export declare function readOriginal(source: OriginalSource & Pick<InboxSource, 'readEvents'>, row: Original): Promise<{
+    unavailable: string;
+    blocks?: never;
+} | {
+    blocks: unknown[];
+    unavailable?: never;
+}>;
 /** Only the operator's native MessageIds are accepted, never a session or free sequence. */
 export declare function carryInbox(source: InboxSource, refs: readonly string[]): Promise<string[]>;
+export {};

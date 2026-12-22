@@ -40,6 +40,7 @@ export interface MethodBlock {
     text: string;
     skill?: string;
 }
+export declare function methodBlock(skill: string, method: UseMethod): MethodBlock;
 /** Plan only. The caller must verify both reconciliation and the live request. */
 export declare function projectUses(row: UseDocument, methods: ReadonlyMap<string, UseMethod>, seen: number, pressure: UsePressure, upcoming?: Opening): {
     budget: {
