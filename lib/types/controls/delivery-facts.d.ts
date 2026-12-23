@@ -239,6 +239,7 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
                 };
                 proposalStale?: boolean;
                 proposalRevision: number;
+                recheckRoute?: string;
                 timeline?: Record<string, unknown>[];
                 slot: string;
                 firstAt: number;
@@ -460,6 +461,7 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
                 };
                 proposalStale?: boolean;
                 proposalRevision: number;
+                recheckRoute?: string;
                 timeline?: Record<string, unknown>[];
                 slot: string;
                 firstAt: number;
@@ -681,6 +683,7 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
                 };
                 proposalStale?: boolean;
                 proposalRevision: number;
+                recheckRoute?: string;
                 timeline?: Record<string, unknown>[];
                 slot: string;
                 firstAt: number;
@@ -913,6 +916,7 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
             };
             proposalStale?: boolean;
             proposalRevision: number;
+            recheckRoute?: string;
             timeline?: Record<string, unknown>[];
             slot: string;
             firstAt: number;

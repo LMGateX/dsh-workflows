@@ -51,7 +51,7 @@ function timeline(reports: Report[], events: ProposalEvent[], ctx: DeliveryConte
   return entries
 }
 
-function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, Member>, runs: Map<string, Run[]>, links: Link[], details: boolean, responsibleOwner?: string) {
+function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, Member>, runs: Map<string, Run[]>, links: Link[], details: boolean, responsibleOwner?: string, historical = false) {
   const proposals = new Map<string, ProposalEvent[]>()
   for (const event of link.proposals ?? []) {
     const series = proposals.get(event.exceptionId) ?? []
@@ -78,16 +78,19 @@ function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, 
       && !run?.end && !run?.conflict && run?.start && run.start.at === producer.startedAt && run.start.at <= r.at
       && r.consumerRef === link.memberRef && directory.has(r.consumerRef) && r.activeRunId === start.runId)
     const leadRef = ctx.leadRef ?? (ctx.coordinator ? ctx.actorRef : undefined)
-    const state = status(r, producer, history, matched, leadRef)
+    const mismatch = r.consumerRef !== link.memberRef
+    const manual = mismatch && (historical || !ctx.coordinator || r.consumerRef !== leadRef)
+    const state = manual && !selfPassed(r, leadRef) ? 'legacy-review' : status(r, producer, history, matched, leadRef)
     const events = proposals.get(r.exceptionId) ?? []
     const flow = proposalFacts(events, group, leadRef)
-    const nextActor = flow.followup ? flow.followup === 'owner-action' ? 'owner' : 'coordinator'
-      : state === 'waiting' ? 'producer' : state === 'rechecked' ? undefined
+    const nextActor = historical ? undefined : flow.followup ? flow.followup === 'owner-action' ? 'owner' : 'coordinator'
+      : state === 'waiting' ? 'producer' : state === 'rechecked' || state === 'legacy-review' ? undefined
         : responsibleOwner === r.consumerRef ? 'owner' : 'consumer'
     const nextRef = nextActor === 'coordinator' ? (ctx.coordinator ? ctx.leadRef ?? ctx.actorRef : undefined)
       : nextActor === 'producer' ? ref : nextActor && consumerVisible ? r.consumerRef : undefined
     return { ...publicReport(r, ctx), slot: link.slot, firstAt: group[0]!.at, updatedAt: r.at, status: state, source: 'report',
       ...(details && { timeline: timeline(group, events, ctx) }),
+      ...(mismatch && state !== 'rechecked' && { recheckRoute: manual ? 'manual' : 'lead' }),
       ...flow, ...(responsibleOwner && { responsibleOwner }), ...(nextActor && { nextActor }),
       startEvidence: state === 'waiting' ? 'matched' : start && ctx.coordinator ? 'reported' : 'unknown',
       ...(nextRef ? { nextRef } : {}) }
@@ -163,10 +166,11 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
       && links.every(l => l.role === 'coordinator' || l.running === false)
     const reason = inactive ? 'inactive' : exceptions.find(e => e.followup)?.followup ?? attention.find(item => exceptions.some(e => e.status === item))
       ?? (checkNext ? 'check-next' : undefined)
+      ?? (exceptions.some(e => e.status === 'legacy-review') ? 'legacy-review' : undefined)
       ?? (!owner ? 'unlinked' : owner.running === null ? 'unknown' : owner.running ? 'running' : 'not-running')
     const l0 = ctx.coordinator ? { targetRef: ctx.leadRef ?? ctx.actorRef, reason } : { reason }
     const history = scoped.filter(l => !current(l)).map(l => ({ ...project(l), generation: l.epoch > 0 ? l.epoch : null,
-      exceptions: exceptionsFor(l, ctx, new Map(), new Map(), state.links, details, l.role === 'owner' ? l.memberRef : undefined) }))
+      exceptions: exceptionsFor(l, ctx, new Map(), new Map(), state.links, details, l.role === 'owner' ? l.memberRef : undefined, true) }))
     return [{ handle, generation: h.held ? h.generation : null, held: h.held, links, history, l0, exceptions,
       ...(key < 0 ? { lastGeneration: -key } : {}),
       pending: !inactive && reason !== 'running' && reason !== 'waiting', ...(h.progress === undefined ? {} : { progress: h.progress }) }]

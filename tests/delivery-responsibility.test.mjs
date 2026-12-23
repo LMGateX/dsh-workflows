@@ -198,19 +198,36 @@ test('task owner and the next consumer are distinct across slots without disclos
   change(state, ctx, link)
   add(ctx, state, 'reviewer', 'reviewer', 'review')
   const child = actorRef => read(state, { ...ctx, actorRef, coordinator: false }, { action: 'get', handle })
-  change(state, ctx, { ...report, consumerRef: 'reviewer' })
+  assert.throws(() => change(state, ctx, { ...report, consumerRef: 'reviewer' }), /access-denied/)
+  // Pre-upgrade reports may name a consumer outside the slot. Never grant that
+  // consumer the original link, or let a check in another slot erase it.
+  change(state, ctx, report)
+  state.links[0].reports[0].consumerRef = 'reviewer'
+  assert.equal(valid(state, 1, 'lead'), true)
   change(state, ctx, { ...report, operationId: 'review', slot: 'review', consumerRef: 'reviewer' })
-  for (const e of facts(state, ctx).rows[0].exceptions) {
-    assert.equal(e.responsibleOwner, 'worker')
-    assert.equal(e.nextActor, 'consumer')
-    assert.equal(e.nextRef, 'reviewer')
-  }
+  const [old, active] = facts(state, ctx).rows[0].exceptions
+  assert.equal(old.responsibleOwner, 'worker')
+  assert.equal(old.nextActor, undefined)
+  assert.equal(old.nextRef, undefined)
+  assert.equal(active.responsibleOwner, 'worker')
+  assert.equal(active.nextActor, 'consumer')
+  assert.equal(active.nextRef, 'reviewer')
   const reviewer = child('reviewer'), worker = child('worker')
   assert.equal(reviewer.rows[0].exceptions[0].nextActor, 'consumer')
   assert.equal(reviewer.rows[0].exceptions[0].responsibleOwner, undefined)
   assert.doesNotMatch(JSON.stringify(reviewer), /worker/)
   assert.equal(worker.rows[0].exceptions[0].nextRef, undefined)
   assert.doesNotMatch(JSON.stringify(worker), /reviewer/)
+  const check = { ...report, observation: 'rechecked', result: 'passed', consumerRef: 'reviewer',
+    versionRef: 'v2', evidenceRef: 'checked', operationId: 'checked', expectedExceptionRevision: 1 }
+  const consumer = { ...ctx, actorRef: 'reviewer', coordinator: false }
+  assert.throws(() => change(state, consumer, check), /access-denied/)
+  assert.throws(() => change(state, ctx, check), /access-denied/)
+  change(state, consumer, { ...check, slot: 'review' })
+  const [legacy, own] = facts(state, ctx).rows[0].exceptions
+  assert.equal(legacy.recheckRoute, 'manual')
+  assert.equal(legacy.status, 'legacy-review')
+  assert.equal(own.status, 'rechecked')
 })
 
 test('authorization precedes slot conflicts and row visibility; a contributor cannot read or revise another slot', () => {
@@ -779,4 +796,30 @@ test('one authorized cut separates pending approval, unrelated work, receipt, ma
   assert.equal(view.rows[3].exceptions[0].startEvidence, 'matched')
   assert.equal(view.counts.pending, 4); assert.equal(view.coverage, 'complete')
   assert.deepEqual(reopened, state)
+})
+
+test('legacy lead recheck is personal, stays in its original epoch and never follows a replacement', () => {
+  const ctx = { ...context(), leadRef: 'lead' }, state = emptyResponsibilities()
+  ctx.handles[0] = { ...handle, generation: null, held: false, lastGeneration: 3 }
+  const slot = { generation: null, lastGeneration: 3 }
+  change(state, ctx, { ...link, ...slot })
+  change(state, ctx, { ...report, ...slot })
+  const original = state.links[0].reports[0]
+  original.consumerRef = 'lead' // permitted when the legacy record was written
+  const readOne = () => read(state, ctx, { action: 'get', handle }).rows[0]
+  assert.equal(readOne().exceptions[0].recheckRoute, 'lead')
+  const pass = { ...report, ...slot, consumerRef: 'lead', observation: 'rechecked', result: 'passed', versionRef: 'v2',
+    evidenceRef: 'fresh', operationId: 'recheck', expectedExceptionRevision: 1 }
+  assert.throws(() => change(state, ctx, { ...pass, lastGeneration: 2 }), /revision-conflict/)
+  assert.throws(() => change(state, ctx, { ...pass, consumerRef: 'worker' }), /access-denied/)
+  const previous = structuredClone(state)
+  change(state, ctx, pass)
+  assert.equal(readOne().exceptions[0].status, 'rechecked')
+  assert.equal(valid(state, 2, 'lead'), true)
+  change(previous, ctx, { ...replace, ...slot })
+  const old = read(previous, ctx, { action: 'get', handle }).rows[0].history[0].exceptions[0]
+  assert.equal(old.recheckRoute, 'manual')
+  assert.equal(old.nextActor, undefined)
+  assert.throws(() => change(previous, ctx, pass), /revision-conflict/)
+  assert.throws(() => change(previous, ctx, { ...pass, expectedRevision: 2, expectedExceptionRevision: 0 }), /access-denied/)
 })

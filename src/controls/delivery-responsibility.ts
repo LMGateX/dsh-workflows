@@ -254,6 +254,11 @@ function report(ctx: DeliveryContext, link: Link, cmd: Record<string, unknown>) 
   const data = observation(cmd)
   const series = link.reports.filter(r => r.exceptionId === data.exceptionId)
   const last = series.at(-1), rev = last?.revision ?? 0
+  // New reports must have an in-scope recheck path. This runs after replay:
+  // legacy receipts remain recoverable, but another member's link is not a grant.
+  const legacyLeadCheck = last && ctx.coordinator && data.observation === 'rechecked'
+    && data.consumerRef === ctx.actorRef && last.consumerRef === ctx.actorRef
+  if (data.consumerRef !== link.memberRef && !legacyLeadCheck) fail('access-denied')
   if (revision(cmd.expectedExceptionRevision, 'expectedExceptionRevision') !== rev) fail('revision-conflict')
   if (link.reports.some(r => (r.exceptionId === data.exceptionId) !== (basis(r) === basis(data)))) fail('revision-conflict')
   // Repeating a fact (even under a new operation id) is not new evidence.

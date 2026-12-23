@@ -135,3 +135,29 @@ test('the operator shares the directory cut, never the lead identity for persona
     consumerRef: f.leadRef, actionRef: 'a', causeRef: 'c', assertionRef: 'test', evidenceRef: 'e' }))
   assert.deepEqual(f.snapshotUnits().get('workflows_delivery'), before)
 })
+
+test('consumers act through their own slots; an owner and a separate reviewer clear only their own checks', async t => {
+  const f = await assigned(t, { lead: ['facts', 'link', 'report'], operator: ['facts', 'report'], member: ['facts', 'report'] })
+  const lead = f.leadRef, owner = f.memberRef
+  await f.agent({ ...f.target, action: 'link', operationId: 'review', expectedRevision: 0, slot: 'review',
+    value: { ...f.value, memberRef: lead, role: 'reviewer' } })
+  const report = { ...f.target, action: 'report', exceptionId: 'common', observation: 'gap', expectedExceptionRevision: 0,
+    actionRef: 'compile', causeRef: 'library', assertionRef: 'output', evidenceRef: 'trace', consumerRef: lead, operationId: 'mismatch' }
+  const before = f.snapshotUnits().get('workflows_delivery')
+  for (const agent of [f.root, f.child]) assert.equal((await f.execute(tool, { request: report }, agent)).isError, true)
+  await assert.rejects(f.invoke('responsibility', report))
+  assert.deepEqual(f.snapshotUnits().get('workflows_delivery'), before)
+  const mine = { ...report, operationId: 'owner-gap', consumerRef: owner }
+  const theirs = { ...report, operationId: 'review-gap', slot: 'review' }
+  for (const request of [mine, theirs]) assert.equal((await f.invoke('responsibility', request)).exceptionRevision, 1)
+  const check = request => ({ ...request, operationId: request.operationId + '-check', expectedExceptionRevision: 1,
+    observation: 'rechecked', versionRef: 'v2', result: 'passed', evidenceRef: 'build' })
+  const read = async child => (await f.agent({ action: 'get', handle }, child)).rows[0].exceptions
+  assert.deepEqual((await read(true)).map(e => e.slot), ['owner'])
+  assert.equal((await f.execute(tool, { request: check(theirs) }, f.child)).isError, true)
+  assert.equal((await f.execute(tool, { request: check(mine) })).isError, true)
+  await f.agent(check(theirs))
+  assert.deepEqual((await read()).map(e => e.status), ['no-return', 'rechecked'])
+  await f.agent(check(mine), true)
+  assert.deepEqual((await read()).map(e => e.status), ['rechecked', 'rechecked'])
+})
