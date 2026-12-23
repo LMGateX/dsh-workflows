@@ -289,7 +289,11 @@ export interface LoaderImpact {
     incomplete: boolean;
     uses: ActiveUseCount[];
 }
+export declare const DELIVERY_LEGACY_RIGHTS: readonly ["facts", "link", "report", "inboxBody", "inboxUpdate"];
 export declare const DELIVERY_RIGHTS: readonly ["facts", "link", "report", "inboxBody", "inboxUpdate", "propose", "decide", "delivery", "inquire"];
+type DeliveryPermission = typeof DELIVERY_RIGHTS[number];
+export declare const DELIVERY_SUBJECT_RIGHTS: Readonly<Record<'operator' | 'lead' | 'member', readonly DeliveryPermission[]>>;
+export declare const DELIVERY_PREREQUISITES: Readonly<Partial<Record<DeliveryPermission, DeliveryPermission>>>;
 export declare function responsibilityRead(action: unknown): action is "get" | "list" | "inquire" | "capabilities";
 /** Session and payload only. Domain actions are validated after authenticating the real operator. */
 export interface DeliveryInput {

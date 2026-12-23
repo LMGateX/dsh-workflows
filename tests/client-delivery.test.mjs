@@ -108,6 +108,13 @@ test('delivery settings target only the selected main session and submit explici
 })
 
 const supportedRights = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate', 'propose', 'decide', 'delivery', 'inquire']
+test('the permission editor rejects an operator grant outside the Host role matrix', async t => {
+  const f = await mount(t, { settings: true, access: { supportedRights, grants: { lead: [], operator: ['facts', 'decide'], member: [] } } })
+  await f.select('session', 'a')
+  assert.equal(!!f.get('save'), false)
+  assert.match(f.get('settings').textContent, /暂时无法确认授权/)
+})
+
 test('session grants require explicit host support and facts for each permitted follow-up role', async t => {
   const f = await mount(t, { settings: true, access: { grants: { lead: [], operator: [], member: [] } } })
   await f.select('session', 'a')
@@ -157,6 +164,14 @@ test('a reported send leaves the approved proposal with the coordinator and pres
   assert.match(field('followup'), /处置待回传.*proposal7.*limit7.*批准.*limit7.*申报.*已发.*event7/)
   assert.match(field('followup'), /event7.*收发申报时间：.*例外 r2/)
   assert.equal(f.get('submit'), undefined)
+})
+
+for (const lang of ['zh', 'en']) test(`a different consumer is never labelled as the task owner (${lang})`, async t => {
+  const data = facts('more')
+  Object.assign(data.rows[0].exceptions[0], { slot: 'review', responsibleOwner: 'A', consumerRef: 'B', nextActor: 'consumer', nextRef: 'B' })
+  const f = await mount(t, { lang, remote: { responsibility: async () => ok(data) } })
+  assert.equal(f.get('owner').textContent, lang === 'zh' ? '整票负责人：A' : 'Responsible owner: A')
+  assert.equal(f.get('nextActor').textContent, lang === 'zh' ? '下一人：消费方 · B' : 'Next actor: Consumer · B')
 })
 
 test('verified waits count only matched starts and never label legacy activity as delivery work', async t => {

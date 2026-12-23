@@ -55,7 +55,14 @@ interface Observation {
   review?: { comparisonRef: string; axisRef: string; causeRef: string; impactRef: string; dispositionRef: string }
   start?: { slot: string; revision: number; runId: string; eventRef: string }
 }
-export interface Report extends Observation { authorRef: string; at: number; revision: number; activeRunId?: string }
+export interface Report extends Observation { authorRef: string; at: number; revision: number; activeRunId?: string; leadRecheck?: true }
+
+// Schema 1 used the same actorRef for operator RPC and the lead. Only new,
+// agent-only rechecks carry positive provenance. Member identities were distinct.
+export function selfPassed(report: Report, leadRef?: string) {
+  return report.observation === 'rechecked' && report.result === 'passed' && report.authorRef === report.consumerRef
+    && (report.leadRecheck === true || leadRef !== undefined && report.authorRef !== leadRef)
+}
 export interface Link extends Delegation {
   handle: Handle
   epoch: number
@@ -224,13 +231,15 @@ function validateReports(input: unknown, schema: number, leadRef?: string): void
   const series = new Map<string, { basis: string; revision: number }>()
   const ids = new Set<string>(), facts = new Set<string>(), evidence = new Set<string>()
   for (const item of array(input, 'reports')) {
-    const r = record(item, 'report', [...(schema === 1 ? legacyReportKeys : reportKeys), 'revision', 'authorRef', 'at', 'activeRunId'])
+    const r = record(item, 'report', [...(schema === 1 ? legacyReportKeys : [...reportKeys, 'leadRecheck']), 'revision', 'authorRef', 'at', 'activeRunId'])
     if (r.activeRunId !== undefined) {
       if (!r.producerRef || r.observation !== 'gap') fail()
       id(r.activeRunId, 'activeRunId')
     }
     id(r.authorRef, 'authorRef'); revision(r.at, 'at')
     if (r.start !== undefined && leadRef !== undefined && r.authorRef !== leadRef) fail()
+    if (r.leadRecheck !== undefined && (r.leadRecheck !== true || r.observation !== 'rechecked'
+      || r.authorRef !== r.consumerRef || leadRef !== undefined && r.authorRef !== leadRef)) fail()
     const data = observation(r), previous = series.get(data.exceptionId), key = basis(data)
     const fact = JSON.stringify(data), ref = JSON.stringify([data.exceptionId, data.evidenceRef])
     if (facts.has(fact) || (data.observation === 'rechecked' && evidence.has(ref))) fail()
@@ -255,6 +264,7 @@ function report(ctx: DeliveryContext, link: Link, cmd: Record<string, unknown>) 
   const producer = data.observation === 'gap' && ctx.coordinator ? ctx.members.find(m => m.memberRef === data.producerRef) : undefined
   const activeRunId = producer?.running && producer.endedAt === undefined ? producer.runId : undefined
   link.reports.push({ ...data, authorRef: id(ctx.actorRef, 'actorRef'), at: revision(ctx.now, 'now'), revision: next,
+    ...(ctx.coordinator && data.observation === 'rechecked' && { leadRecheck: true }),
     ...(activeRunId ? { activeRunId: id(activeRunId, 'runId') } : {}) })
   return { revision: link.revision, changed: true, exceptionRevision: next }
 }

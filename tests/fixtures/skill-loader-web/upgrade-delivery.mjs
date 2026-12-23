@@ -55,7 +55,7 @@ async function denied(call, version) {
   }
 }
 
-async function snapshot(call, archived) {
+async function snapshot(call, archived, proxy) {
   const { leadRef, grantRevision, enabled, level, grants, startSeq } = await call('deliverySettings')
   const { items, complete, coverage } = await call('inbox', list)
   assert.equal(complete, true)
@@ -65,7 +65,7 @@ async function snapshot(call, archived) {
   assert.equal(rows.length, 1)
   const [{ links, generation, exceptions }] = rows
   assert.equal(links.length, 1)
-  assert.equal(exceptions.length, 1)
+  assert.equal(exceptions.length, proxy ? 2 : 1)
   const { memberRef, delegationRef, delegationVersion, revision, slot, linkedAt } = links[0]
   return { settings: { leadRef, grantRevision, enabled, level, grants, startSeq },
     inbox: items.map(item), archived: done.items.map(item), generation, exceptions,
@@ -90,6 +90,15 @@ export async function seedDelivery(ctx, rpc, agent, state, child) {
     exceptionId: 'missing', actionRef: 'read', causeRef: 'supply', consumerRef: memberRef,
     assertionRef: 'missing-source', evidenceRef: 'original', observation: 'gap' }
   assert.equal((await call('responsibility', report)).exceptionRevision, 1)
+  // Only the previous package can create this legacy ambiguity: the operator
+  // used the same actorRef as the lead, even when reporting for the lead.
+  let proxy
+  if (ctx.pluginPackages.packageOf('@lmgatex/dsh-workflows', ctx.baseUrl).version === '0.20.0') {
+    proxy = { ...report, operationId: 'operator-pass', exceptionId: 'other', consumerRef: enabled.leadRef,
+      observation: 'rechecked', result: 'passed', evidenceRef: 'operator', versionRef: 'v1' }
+    assert.equal((await call('responsibility', proxy)).exceptionRevision, 1)
+  }
+
   const second = await settle(ctx, agent, 'second')
   const third = await settle(ctx, agent, 'third')
   const { items } = await call('inbox', list)
@@ -106,7 +115,8 @@ export async function seedDelivery(ctx, rpc, agent, state, child) {
   const receipt = await call('inbox', update)
   assert.deepEqual(receipt.results.map(row => row.status), ['applied', 'applied'])
   const archived = key(items[1])
-  const before = await snapshot(call, archived)
+  const before = await snapshot(call, archived, proxy)
+  if (proxy) assert.equal(before.exceptions[1].status, 'rechecked')
   assert.deepEqual(before.inbox, [
     { ...item(items[2]), state: 'current', stateRevision: 1 }, { ...item(items[0]), state: 'pending', stateRevision: 0 },
   ])
@@ -114,12 +124,12 @@ export async function seedDelivery(ctx, rpc, agent, state, child) {
   assert.equal(before.link.memberRef, memberRef)
   assert.equal(before.generation, 2)
   assert.equal(before.exceptions[0].status, 'no-return')
-  return { archived, before, update, receipt, carry, link, report }
+  return { archived, before, update, receipt, carry, link, report, ...(proxy && { proxy }) }
 }
 
 export async function restoreDelivery(rpc, saved) {
   const { revoked, session, delivery } = saved
-  const { before, archived, update, receipt, carry, link, report } = delivery
+  const { before, archived, update, receipt, carry, link, report, proxy } = delivery
   const call = api(rpc, session)
   const settings = await call('deliverySettings')
   assert.equal(settings.takeover, false)
@@ -127,12 +137,26 @@ export async function restoreDelivery(rpc, saved) {
   assert.deepEqual(settings.supportedRights, supportedRights)
   const restored = { ...before, exceptions: [{ ...before.exceptions[0], proposalRevision: 0, startEvidence: 'unknown',
     responsibleOwner: before.link.memberRef, nextActor: 'owner' }] }
-  assert.deepEqual(await snapshot(call, archived), restored)
+  if (proxy) {
+    restored.exceptions.push({ ...before.exceptions[1], proposalRevision: 0, startEvidence: 'unknown',
+      responsibleOwner: before.link.memberRef, status: 'review-receipt', nextActor: 'consumer', nextRef: settings.leadRef })
+    await assert.rejects(call('responsibility', proxy), error => /access-denied|denied/.test(error.message + error.code))
+  }
+  assert.deepEqual(await snapshot(call, archived, proxy), restored)
   assert.equal((await call('configureDelivery', carry)).replayed, true)
   assert.equal((await call('responsibility', link)).replayed, true)
   assert.equal((await call('responsibility', report)).replayed, true)
   assert.deepEqual(await call('inbox', update), { ...receipt, replayed: true })
-  assert.deepEqual(await snapshot(call, archived), restored)
+  if (proxy) {
+    // A new operation writes the schema 2 receipt without changing the bookmark.
+    const current = before.inbox.find(row => row.state === 'current')
+    const keep = await call('inbox', { action: 'update', operationId: 'keep-current', changes: [
+      { ...key(current), expectedStateRevision: current.stateRevision, to: 'current' },
+    ] })
+    assert.equal(keep.results[0].status, 'unchanged')
+    assert.equal(keep.appliedRevision > receipt.appliedRevision, true)
+  }
+  assert.deepEqual(await snapshot(call, archived, proxy), restored)
   const other = api(rpc, revoked.session)
   assert.deepEqual(await other('deliverySettings'), { ...revoked.settings, takeover: false, supportedRights })
   await denied(other, revoked.version)

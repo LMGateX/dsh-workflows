@@ -2,7 +2,8 @@ import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalS
 import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
 import type { ClientSessionSnapshot, ControlsRemote, DeliveryConnection, WorkflowLocale } from './client.js'
 import { waitForAbort } from './controls/read-wait.js'
-import { DELIVERY_RIGHTS as capabilities } from './controls/remote-contract.js'
+import { DELIVERY_RIGHTS as capabilities, DELIVERY_LEGACY_RIGHTS as originalRights, DELIVERY_SUBJECT_RIGHTS as subjectRights,
+  DELIVERY_PREREQUISITES as dependency } from './controls/remote-contract.js'
 import { DeliveryInbox } from './client-delivery-inbox.js'
 
 type Props = DeliveryConnection & { sessionId: string; remote: ControlsRemote; locale: WorkflowLocale | undefined }
@@ -52,7 +53,6 @@ export function operationId(): string {
   return 'ui-' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 function valid(n: unknown): n is number { return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 }
-const originalRights: readonly Grant[] = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate']
 function checkAccess(a: Access) {
   const rights = a.supportedRights ?? originalRights
   if (!Array.isArray(rights) || !originalRights.every(k => rights.includes(k))) throw new Error()
@@ -60,7 +60,7 @@ function checkAccess(a: Access) {
     || !valid(a.grantRevision) || !(valid(a.startSeq) || (!a.enabled && a.startSeq === null))
     || a.eligible !== undefined && typeof a.eligible !== 'boolean'
     || a.takeover !== undefined && typeof a.takeover !== 'boolean'
-    || actors.some(role => !Array.isArray(a.grants[role]) || a.grants[role].some(k => !capabilities.includes(k) || !rights.includes(k)))) throw new Error()
+    || actors.some(role => !Array.isArray(a.grants[role]) || a.grants[role].some(k => !subjectRights[role].includes(k) || !rights.includes(k)))) throw new Error()
   return a
 }
 function useLifetime() {
@@ -90,7 +90,6 @@ export function DeliverySettings(props: Props) {
     confirmed !== undefined && saved?.grantRevision === confirmed && note(t('已保存。', 'Saved.')),
     button('reload', t('重读并放弃草稿', 'Reload and discard draft'), () => { set(undefined); reload(n => n + 1) }))
 }
-const dependency: Partial<Record<Grant, Grant>> = { propose: 'facts', decide: 'facts', delivery: 'facts', inquire: 'facts', link: 'facts', report: 'facts', inboxUpdate: 'inboxBody' }
 function DeliveryDraft(props: Props & { saved: Access; onSave: (value: Access) => void }) {
   const { saved } = props, t = useText(props.locale)
   const [draft, set] = useState(saved)
@@ -143,8 +142,7 @@ function DeliveryDraft(props: Props & { saved: Access; onSave: (value: Access) =
       && note(t('L1 未生效：协调者未获查看事实权。', 'L1 inactive: the lead cannot read facts.')),
     actors.map(role => h('div', { key: role, style: line }, h('strong', null, roles[role]), capabilities.map(k => {
       if (!(saved.supportedRights ?? originalRights).includes(k)) return null
-      if (role === 'member' && !['facts', 'report', 'propose', 'delivery', 'inquire'].includes(k)) return null
-      if (role === 'operator' && !originalRights.includes(k) && k !== 'inquire') return null
+      if (!subjectRights[role].includes(k)) return null
       const prerequisite = dependency[k]
       return h('label', { key: k }, h('input', { ...tag(role + '-' + k), type: 'checkbox', checked: draft.grants[role].includes(k),
         disabled: prerequisite !== undefined && !draft.grants[role].includes(prerequisite), onChange: () => toggle(role, k) }), labels[k])
@@ -238,7 +236,7 @@ type Link = { slot: string; revision: number; role: string; memberRef: string; d
 type HistoryEvent = { action: 'report' | 'propose' | 'decide' | 'delivery'; revision: number; at: number; authorRef?: string
   review?: { comparisonRef: string; axisRef: string; causeRef: string; impactRef: string; dispositionRef: string } }
 type ExceptionFact = { slot: string; revision: number; exceptionId: string; status: string; causeRef: string; actionRef: string; producerRef?: string; consumerRef: string;
-  responsibleOwner?: string; nextActor?: 'owner' | 'coordinator' | 'producer'; startEvidence?: 'reported' | 'matched' | 'unknown'
+  responsibleOwner?: string; nextActor?: 'owner' | 'coordinator' | 'producer' | 'consumer'; startEvidence?: 'reported' | 'matched' | 'unknown'
   timeline?: HistoryEvent[]; partialException?: true
   followup?: 'await-decision' | 'return-due' | 'owner-action' | 'referred'; proposalRevision?: number
   proposalStale?: true
@@ -335,7 +333,7 @@ function ReviewHistory(props: FactsProps & { handle: Fact['handle']; onFailure()
 
 function Followup({ e, t, name }: { e: ExceptionFact; t: Text; name(ref?: string): string }) {
   const { proposal, decision, delivery } = e
-  const actor = { owner: t('负责人', 'Owner'), coordinator: t('协调者', 'Coordinator'), producer: t('供方', 'Producer') }
+  const actor = { owner: t('负责人', 'Owner'), consumer: t('消费方', 'Consumer'), coordinator: t('协调者', 'Coordinator'), producer: t('供方', 'Producer') }
   const outcomes = { approve: t('批准', 'Approved'), return: t('退回', 'Returned'), refer: t('转呈', 'Referred') }
   const states = { sent: t('已发，未证实收到', 'Sent, receipt unverified'), received: t('已收', 'Received'), unknown: t('未知', 'Unknown') }
   return h('div', null,

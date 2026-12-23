@@ -193,6 +193,26 @@ test('one producer, two consumers: a restart is not receipt; receipt is not a pa
 })
 
 
+test('task owner and the next consumer are distinct across slots without disclosing another member', () => {
+  const ctx = context(), state = emptyResponsibilities()
+  change(state, ctx, link)
+  add(ctx, state, 'reviewer', 'reviewer', 'review')
+  const child = actorRef => read(state, { ...ctx, actorRef, coordinator: false }, { action: 'get', handle })
+  change(state, ctx, { ...report, consumerRef: 'reviewer' })
+  change(state, ctx, { ...report, operationId: 'review', slot: 'review', consumerRef: 'reviewer' })
+  for (const e of facts(state, ctx).rows[0].exceptions) {
+    assert.equal(e.responsibleOwner, 'worker')
+    assert.equal(e.nextActor, 'consumer')
+    assert.equal(e.nextRef, 'reviewer')
+  }
+  const reviewer = child('reviewer'), worker = child('worker')
+  assert.equal(reviewer.rows[0].exceptions[0].nextActor, 'consumer')
+  assert.equal(reviewer.rows[0].exceptions[0].responsibleOwner, undefined)
+  assert.doesNotMatch(JSON.stringify(reviewer), /worker/)
+  assert.equal(worker.rows[0].exceptions[0].nextRef, undefined)
+  assert.doesNotMatch(JSON.stringify(worker), /reviewer/)
+})
+
 test('authorization precedes slot conflicts and row visibility; a contributor cannot read or revise another slot', () => {
   const state = emptyResponsibilities(), ctx = context()
   const other = { ...handle, localTicketId: 'B' }
@@ -599,6 +619,15 @@ test('a partial directory on another current link withholds recovery even after 
   lead.now = 103; observe(state, lead); lead.members.splice(1, 1)
   const view = facts(state, lead)
   assert.equal(view.coverage, 'partial'); assert.notEqual(view.rows[1].l0.reason, 'check-next')
+  const focused = read(state, lead, { action: 'get', handle: b })
+  assert.equal(focused.coverage, 'partial')
+  assert.equal(focused.rows.length, 1)
+  assert.equal(focused.counts.held, 1)
+  assert.equal(focused.rows[0].l0.reason, view.rows[1].l0.reason)
+  lead.members.push({ memberRef: 'worker', name: 'worker', running: false })
+  const complete = read(state, lead, { action: 'get', handle: b })
+  assert.equal(complete.coverage, 'complete')
+  assert.equal(complete.rows[0].l0.reason, 'check-next')
 })
 
 test('two review axes and a corrected cause keep the original comparison and verdicts without automatic sign-off', () => {
@@ -648,11 +677,38 @@ test('a single long timeline pages through switches, preserving UTF-8 events and
   collect(true)
 })
 
+test('an ambiguous old lead pass remains open for a proposal until the lead personally rechecks', () => {
+  const lead = { ...context(), leadRef: 'lead' }, state = emptyResponsibilities()
+  add(lead, state, 'owner', 'lead')
+  const pass = { ...report, consumerRef: 'lead', observation: 'rechecked', result: 'passed', versionRef: 'old' }
+  change(state, lead, pass)
+  const item = state.links[0].reports[0]
+  assert.equal(item.leadRecheck, true)
+  assert.equal(valid(state, 1, 'lead'), false)
+  delete item.leadRecheck // schema 1 could be authored by the operator or the agent
+  assert.equal(valid(state, 1, 'lead'), true)
+  const current = () => read(state, lead, { action: 'get', handle }).rows[0].exceptions[0]
+  assert.equal(current().status, 'review-receipt')
+  assert.equal(current().timeline[0].result, 'passed')
+  assert.equal(change(state, lead, proposal).proposalRevision, 1)
+  assert.equal(current().followup, 'await-decision')
+  assert.equal(valid(state, 2, 'lead'), true)
+  const again = { ...pass, expectedExceptionRevision: 1, evidenceRef: 'direct', versionRef: 'v2', operationId: 'direct' }
+  assert.throws(() => change(state, lead, { ...again, leadRecheck: true }))
+  change(state, lead, again)
+  assert.equal(valid(state, 2, 'lead'), true)
+  assert.equal(current().status, 'rechecked')
+  assert.equal(current().followup, undefined)
+  assert.equal(valid(state, 2, 'other'), false)
+})
+
 test('replay checks the current reporter identity; old proxy rechecks stay readable but cannot clear a gap', () => {
   const { state, owner, lead, current } = setup()
   const pass = { ...report, operationId: 'passed', expectedExceptionRevision: 1, observation: 'rechecked',
     versionRef: 'v', result: 'passed', evidenceRef: 'checked' }
   change(state, owner, pass)
+  assert.equal(valid(state, 1, 'lead'), true)
+  assert.equal(current().status, 'rechecked', 'legacy member self-recheck remains unambiguous')
   assert.throws(() => assertReportScope(state, lead, pass), /access-denied/)
   state.links[0].reports[1].authorRef = 'lead'
   assert.equal(valid(state, 1, 'lead'), true)

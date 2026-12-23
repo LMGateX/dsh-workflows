@@ -75,7 +75,9 @@ export interface Report extends Observation {
     at: number;
     revision: number;
     activeRunId?: string;
+    leadRecheck?: true;
 }
+export declare function selfPassed(report: Report, leadRef?: string): boolean;
 export interface Link extends Delegation {
     handle: Handle;
     epoch: number;
