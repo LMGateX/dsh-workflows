@@ -34,13 +34,13 @@ async function compareReceivers(ctx, peer, gateway, existing) {
   return settings
 }
 
-export async function exercise(ctx, { install, resume, decision }, load) {
+export async function exercise(ctx, { install, resume, decision, recommendation }, load) {
   const origin = ctx.webServer.getOrigin()
   assert.equal(new URL(origin).hostname, '127.0.0.1')
   const peer = await offline(ctx, load)
   const gateway = await initialize(ctx, install)
   await verifyInstalledArchive(ctx)
-  if (decision) {
+  if (decision || recommendation) {
     const defaults = { workspace: { enabled: true }, display: { inputSummary: true },
       pendingDecisions: { enabled: true, interactionMode: 'async-decision' } }
     await operatorGateway(ctx)('savePolicy', { expectedRevision: 1,
@@ -60,7 +60,7 @@ export async function exercise(ctx, { install, resume, decision }, load) {
           command: { workflowId: 'articles', operationId: 'setup-' + expectedRevision, expectedRevision, ...command } })
         await apply(0, { action: 'put-workflow', value: { title: 'Articles', axes: [] } })
         await apply(1, { action: 'put-decision', decisionId: 'publication', value: decision })
-      } else await seedTasks(ctx, agent.id)
+      } else if (!recommendation) await seedTasks(ctx, agent.id)
       await agent.whenIdle()
     }
     const entries = []
@@ -72,7 +72,10 @@ export async function exercise(ctx, { install, resume, decision }, load) {
     let source
     try {
       for await (const [command] of commands) {
-        if (command === 'decision') {
+        if (command === 'recommendation') {
+          const { ownerDecisionPolicy } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
+          process.send(ownerDecisionPolicy)
+        } else if (command === 'decision') {
           const { records } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
           const row = records.decisions.find(d => d.decisionId === 'publication')
           process.send({ answer: row.value.result, pending: row.value.pending, sameContext: row.value.context === decision.context })
