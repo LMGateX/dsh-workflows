@@ -100,7 +100,7 @@ export async function restricted(ctx, run) {
         capabilities(refused.before, preset, false, false)
         assert.doesNotMatch(text(sources(ordinary.before, 'skill-catalog').at(-1)), /MUST load|mode=persistent/)
         if (preset === 'ptc') {
-          assert.doesNotMatch(sdk(refused.before), /  workflows_skill_use: /)
+          assert.doesNotMatch(sdk(refused.before), /^tools\.workflows_skill_use: /m)
         } else {
           const changes = sources(refused.before, 'tool-registry').flatMap(m => m.content)
           // Changing skill's own schema can reset the entire native registry.

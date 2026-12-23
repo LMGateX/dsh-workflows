@@ -1,5 +1,6 @@
 // Adapted from @deepseek-ai/dsh-tool-skill 0.3.0-rc.4 (MIT). See THIRD_PARTY_NOTICES.md.
 import { isDeepStrictEqual } from 'node:util'
+import type {} from '@deepseek-ai/dsh-exec-host-policy'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
@@ -111,29 +112,33 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   // Project skills come from the checkout the agent's tool calls target. The agent is its own scope
   // key, so the lookup resolves the layered registry exactly as this agent's composition sees it.
-  const lookupFor = async (agent: Agent, signal: AbortSignal): Promise<SkillViewOptions> => {
-    const directories = ctx.get('workingDirectory')
+  type Lookup = SkillViewOptions & { localAlias?: string }
+  const lookupFor = async (agent: Agent, signal: AbortSignal): Promise<Lookup> => {
+    // Resolve the per-session switch policy once, before any asynchronous read.
+    const policy = ctx.get('execHostPolicy')
+    const canSwitch = policy?.canSwitchHosts(agent.session)
+    const aliases = policy && canSwitch ? { localAlias: policy.localAlias } : {}
+    const directories = ctx.workingDirectory
     const host = directories.host(agent.session)
     return host === undefined
-      ? { cwd: await directories.ensure(agent, signal), signal, scope: agent }
-      : { cwd: host.cwd, host: host.id, signal, scope: agent }
+      ? { cwd: await directories.ensure(agent, signal), signal, scope: agent, ...aliases }
+      : { cwd: host.cwd, host: host.id, hostIsOnlyMachine: canSwitch === false, signal, scope: agent, ...aliases }
   }
 
   // While the model cannot switch hosts, the execution host a lookup names is the agent's only machine: a skill
   // qualifies when its resources are in a directory on that host or at a URL, or when it has no resource base.
   const usable = (lookup: SkillViewOptions, skill: SkillSummary): boolean => {
-    if (lookup.host === undefined || ctx.get('toolExecHosts')?.allowHostSwitch !== false) return true
+    if (lookup.host === undefined || lookup.hostIsOnlyMachine !== true) return true
     const base = skill.resourceBase
     return base === undefined || base.kind === 'url' || (base.kind === 'directory' && base.host === lookup.host)
   }
 
   // A base directory names its host only while the model can switch hosts; one without a host is on this machine.
-  const located = (base: SkillResourceBase | undefined): { resourceBase?: SkillResourceBase } => {
+  const located = (base: SkillResourceBase | undefined, lookup: Lookup): { resourceBase?: SkillResourceBase } => {
     if (base === undefined) return {}
     if (base.kind !== 'directory') return { resourceBase: { ...base } }
-    const toolExecHosts = ctx.get('toolExecHosts')
-    if (toolExecHosts?.allowHostSwitch !== true) return { resourceBase: { kind: 'directory', path: base.path } }
-    return { resourceBase: { kind: 'directory', path: base.path, host: base.host ?? toolExecHosts.localAlias } }
+    if (lookup.localAlias === undefined) return { resourceBase: { kind: 'directory', path: base.path } }
+    return { resourceBase: { kind: 'directory', path: base.path, host: base.host ?? lookup.localAlias } }
   }
 
   // Registry.get can finish after a different provider has won the name.
@@ -173,7 +178,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     return {
       name: skill.name,
       provider: skill.provider,
-      ...located(skill.resourceBase),
+      ...located(skill.resourceBase, lookup),
       content: skill.content,
     }
   }
@@ -286,7 +291,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (skill === undefined || !isUserInvocable(skill) || !usable(lookup, skill)) continue
       const source: SkillInvocationSource = { kind: 'skill-invocation', name, form: 'instructions' }
       injections.push(createUserMessage({
-        content: [{ type: 'text', text: renderSkillContent({ ...skill, ...located(skill.resourceBase) }) }],
+        content: [{ type: 'text', text: renderSkillContent({ ...skill, ...located(skill.resourceBase, lookup) }) }],
         source,
       }))
     }

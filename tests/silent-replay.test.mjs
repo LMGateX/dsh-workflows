@@ -12,9 +12,9 @@ if (root) {
   assert(isAbsolute(root))
   const require = createRequire(join(root, 'package.json'))
   load = name => import(pathToFileURL(require.resolve(name)).href)
-  assert.equal(require('./package.json').version, '0.3.0-rc.4')
+  assert.equal(require('./package.json').version, '0.4.0-alpha.1')
   for (const name of ['dsh-session', 'dsh-session-store', 'dsh-session-data', 'dsh-session-projection', 'dsh-llm', 'dsh-system-prompt', 'dsh-tool-registry-ptc']) {
-    assert.equal(require(`@deepseek-ai/${name}/package.json`).version, '0.3.0-rc.4')
+    assert.equal(require(`@deepseek-ai/${name}/package.json`).version, '0.4.0-alpha.1')
   }
   const source = new URL('../src/', import.meta.url).href
   const hook = registerHooks({ resolve(specifier, context, next) {
@@ -151,7 +151,8 @@ test('a mixed historical system prompt shadows only supported collaboration bind
     ] },
   }) }, { surfaceOp: 'append' })
   user(session, 'Ordinary human conversation with workflows_record.')
-  const unknown = oldSdk.replace('interface ToolOutputMap {', 'interface ToolOutputMapVNext {')
+  const unknown = oldSdk.replace('readonly toolName: string;', 'readonly toolName: Other;')
+  assert.notEqual(unknown, oldSdk)
   session.append('system/message', { turn: 2, step: 1, message: sdk.createMessage({
     role: 'system', content: blocks(unknown),
     source: { kind: 'system-prompt', sections: [{ state: 'active', name: 'tools:sdk', order: 2, contentIndex: 0 }] },

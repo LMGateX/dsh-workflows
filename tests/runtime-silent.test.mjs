@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fixture, createRuntime, core, host, caller, operator, actualAgent, signal, deferred, policy, workflow } from './fixtures/runtime-host.mjs'
@@ -17,8 +18,11 @@ async function runtimeWithPolicy(t, settings = onlyB()) {
   const f = await fixture(t)
   f.agents.clear()
   for (const a of [actualAgent('a', { cwd: '/a' }), actualAgent('b', { cwd: '/b' }), actualAgent('a-child', { parent: 'a', managed: true, cwd: '/b' })]) f.agents.set(a.id, a)
-  const workspaces = new Map([['A', { id: 'A', path: '/a', status: async () => 'ok' }], ['B', { id: 'B', path: '/b', status: async () => 'ok' }]])
-  f.ctx.workspaceRegistry = { get: id => workspaces.get(id), resolveByPath: async path => [...workspaces.values()].find(row => row.path === path) }
+  f.ctx.workspaceRegistry = fakeWorkspaceRegistry([
+    // Child registrations deliberately disagree with their control owners.
+    { id: 'A', path: '/a', sessionIds: ['a', 'b-new'] },
+    { id: 'B', path: '/b', sessionIds: ['b', 'a-child', 'a-new'] },
+  ])
   const controlsStorage = new core.MemoryControlsStorage()
   const instrumentStorage = new core.MemoryInstrumentStorage()
   const windowStorage = new core.MemoryWindowStorage()

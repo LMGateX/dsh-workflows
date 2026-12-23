@@ -1,10 +1,11 @@
+import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, cp, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
-import { prepare as presetOverrides } from './exercise.mjs'
+import { prepare as presetOverrides, skillBindings } from './exercise.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
 const target = 'include:workflows-loader'
@@ -129,7 +130,7 @@ async function modules(ctx) {
     result[id] = modules.map(row => row.moduleName).sort()
     for (const row of modules.filter(row => [stock, selected].includes(row.moduleName))) {
       const owner = ctx.pluginPackages.packageOf(row.moduleName, row.baseUrl ?? ctx.baseUrl)
-      const expected = row.moduleName === stock ? join(process.env.DSH_CONTROLS_HOST_ROOT, 'node_modules', stock)
+      const expected = row.moduleName === stock ? dirname(createRequire(join(process.env.DSH_CONTROLS_HOST_ROOT, 'package.json')).resolve(stock + '/package.json'))
         : join(process.cwd(), 'package')
       assert.equal(await realpath(owner.dir), await realpath(expected))
     }
@@ -161,8 +162,7 @@ async function consume(ctx, load, plugin) {
     observations[id] = {
       workflows: plugin?.isWorkflowLoader(agent.ctx) ?? false,
       definition: before.tools.filter(tool => tool.name === 'skill'),
-      sdk: text(before.messages[0]).split('\n').flatMap((line, i, lines) =>
-        line.startsWith('  skill: {') && lines[i - 1]?.trim().startsWith('/**') ? [lines[i - 1].trim()] : []),
+      sdk: skillBindings(text(before.messages[0])).map(binding => binding.description),
       catalogText: catalogs.map(text), entries: catalogs.map(row => row.source.entries),
       invocations: direct.map(row => row.source.name), bodies: direct.map(text), output,
     }

@@ -7,7 +7,7 @@ export const native = '@deepseek-ai/dsh-tool-skill'
 export const selector = bundle + '/skill'
 export const presets = ['standard', 'ptc', 'cordis'] as const
 export type Preset = typeof presets[number]
-export const active = 2 // Cordis 4.2.1 FiberState.ACTIVE is a const enum.
+export const active = 2 // Cordis 4.2.2-alpha.3 FiberState.ACTIVE is a const enum.
 
 type Reader = 'native' | 'workflows'
 type Implementation = Reader | 'absent' | 'unknown'

@@ -55,8 +55,8 @@ function contextFixture() {
       readSummaries: async request => ok({ rows: request.sessions.map(({ sessionId }) => ({ sessionId, status: 'current', version: 'a'.repeat(64), summary: summarySnapshot(sessionId) })) }), applyInstrument: async () => ok({}),
       historyAction: async () => ok({}), worktreeAction: async () => ok({}) } }
   const ctx = { remote, inject: (dependencies, callback) => {
-    if (dependencies.length === 1 && ['sessions', 'remote.workflowsRecommendationSupport'].includes(dependencies[0])) return // optional services are absent in this legacy read fixture
-    assert.deepEqual(dependencies, ['remote.workflowsControls']); return callback(ctx)
+    if (dependencies.length === 1 && ['sessions', 'remote:workflowsRecommendationSupport'].includes(dependencies[0])) return // optional services are absent in this legacy read fixture
+    assert.deepEqual(dependencies, ['remote:workflowsControls']); return callback(ctx)
   },
     effect: callback => { const cleanup = callback(); effects.push(cleanup); return cleanup },
     slots: { inject: (key, callback) => { assert(declarations.has(key), 'unknown native slot'); return callback() },

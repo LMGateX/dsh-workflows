@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -164,10 +165,10 @@ async function mountedJson(t, openHistory) {
     return openHistory(descriptor, attempts.length, () => open(descriptor))
   }
   const owner = actualAgent('root')
-  const workspace = { id: 'W', path: '/fixture', title: 'Fixture', status: async () => 'ok' }
+  const workspace = { id: 'W', path: '/fixture', title: 'Fixture', sessionIds: [owner.id] }
   ctx.provide('connection', { operator: operatorPeer(ctx), rpc: { intercept() { return async () => {} } } })
   ctx.provide('agents', { get: id => id === owner.id ? owner : undefined, list: () => [owner] })
-  ctx.provide('workspaceRegistry', { get: id => id === workspace.id ? workspace : undefined, resolveByPath: async path => path === workspace.path ? workspace : undefined })
+  ctx.provide('workspaceRegistry', fakeWorkspaceRegistry([workspace]))
   ctx.provide('storage', { backend: { get: () => backend } })
   const facility = new DomainFacility(ctx, { backend: 'json' })
   ctx.provide('storageDomain', facility)

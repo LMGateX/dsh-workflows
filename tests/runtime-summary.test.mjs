@@ -318,12 +318,12 @@ test('cancelled pure summary read returns without blocking an independent queued
 test('aborting an opened workspace status wait releases the summary FIFO to an earlier policy revocation', async t => {
   const f = await mountedFixture(t, { enabledNativeCounter: true })
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
-  const gateway = new TypertGatewayService(f.ctx, {}), workspace = f.ctx.workspaceRegistry.get('W')
+  const gateway = new TypertGatewayService(f.ctx, {}), environments = f.ctx.workspaceRegistry.environments
   const entered = deferred(), permit = deferred(), control = new AbortController()
-  const reason = new Error('cancel while workspace stat is pending'), status = workspace.status.bind(workspace)
+  const reason = new Error('cancel while workspace stat is pending'), check = environments.unavailable
   let calls = 0, sourceSettled = false, saved, later
-  workspace.status = async () => {
-    if (++calls !== 1) return status()
+  environments.unavailable = async resources => {
+    if (++calls !== 1) return check(resources)
     entered.resolve(); await permit.promise; sourceSettled = true
     throw new Error('late detached workspace stat failure')
   }

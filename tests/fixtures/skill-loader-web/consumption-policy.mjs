@@ -18,11 +18,11 @@ export function sdk(request) {
 export function capabilities(request, preset, enabled, management = true) {
   if (preset === 'ptc') {
     const prompt = sdk(request)
-    assert.match(prompt, /  skill: [{]/)
-    assert.equal(/  workflows_skill_use: [{]/.test(prompt), management)
+    assert.match(prompt, /^tools\.skill: \(args: [{]/m)
+    assert.equal(/^tools\.workflows_skill_use: \(args: [{]/m.test(prompt), management)
     assert.equal(prompt.includes('Load a Skill by its exact catalog name.'), enabled)
     assert.equal(prompt.includes('Load the full instructions for a skill.'), !enabled)
-    const parameters = prompt.match(/  skill: [{]([\s\S]*?)\n  [}]/)?.[1]
+    const parameters = prompt.match(/^tools\.skill: \(args: [{]([\s\S]*?)\n[}]\) => Promise</m)?.[1]
     assert.ok(parameters?.includes('name: string'))
     assert.equal(parameters.includes('mode?'), enabled)
     assert.equal(parameters.includes('required?'), enabled)

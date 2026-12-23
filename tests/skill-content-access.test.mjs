@@ -100,7 +100,8 @@ if (hostRoot) {
   const { default: SystemPrompt } = await load('@deepseek-ai/dsh-system-prompt')
   const { SessionProjectionRegistry } = await load('@deepseek-ai/dsh-session-projection')
   const { TestSessionDataService } = await import('./fixtures/session-sdk.mjs')
-  const { AgentRegistry, agentCarrier } = await load('@deepseek-ai/dsh-agent')
+  const { AgentRegistry } = await load('@deepseek-ai/dsh-agent')
+  const { scopeTarget } = await load('@deepseek-ai/dsh-scope')
   const { createUserMessage } = await load('@deepseek-ai/dsh-llm')
   const nativeSkill = await load('@deepseek-ai/dsh-tool-skill')
   const { createScope } = await load('@deepseek-ai/dsh-scope')
@@ -266,7 +267,7 @@ if (hostRoot) {
     const propose = async () => {
       const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '/tdd' }] })]
       const signal = new AbortController().signal
-      return f.ctx.waterfall(agentCarrier(f.child), 'agent/pre-step', { agent: f.child, messages, signal },
+      return f.ctx.waterfall(scopeTarget(f.child, f.child), 'agent/pre-step', { agent: f.child, messages, signal },
         async () => ({ kind: 'enter', messages }))
     }
     const currentCatalog = decision => decision.messages.find(message => message.source.kind === 'skill-catalog')?.source.entries.map(entry => entry.name)
@@ -299,7 +300,7 @@ if (hostRoot) {
     }, { prepend: true })
     const propose = async () => {
       const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '检查一下 Matt Pocock 的skill 能否被加载' }] })]
-      return f.ctx.waterfall(agentCarrier(agent), 'agent/pre-step', { agent, messages, signal: new AbortController().signal },
+      return f.ctx.waterfall(scopeTarget(agent, agent), 'agent/pre-step', { agent, messages, signal: new AbortController().signal },
         async () => ({ kind: 'enter', messages }))
     }
     try {

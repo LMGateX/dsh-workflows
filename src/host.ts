@@ -46,7 +46,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { Session as NativeSession } from '@deepseek-ai/dsh-session-store'
 import type { Session, SessionEvent, SessionHeader, UserMessage } from '@deepseek-ai/dsh-session'
-import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import { WorkspaceId, type Workspace } from '@deepseek-ai/dsh-workspace'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import type { DomainSpec, Domain } from '@deepseek-ai/dsh-storage-domain'
 import { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
@@ -1687,6 +1687,21 @@ function classifySessionIdentity(h: SessionHeader, hasDescriptor: boolean, retai
   return freeze({ kind: 'managed-child', parentSessionId: h.parentSession })
 }
 
+// Workflows has one root per workspace. Extra environment directories are
+// neither fallback roots nor evidence of membership or permission.
+function workspaceRoot(ctx: Context, row: Workspace): string {
+  return ctx.workspaceRegistry.environments.mainDirectory(row.defaultEnvironmentId)
+}
+async function workspaceStatus(ctx: Context, row: Workspace, path: string, signal?: AbortSignal): Promise<WorkspaceRow['status']> {
+  if (!isAbsolute(path)) return 'missing-dir'
+  const registry = ctx.workspaceRegistry, environment = row.defaultEnvironmentId
+  const check = () => registry.environments.unavailable([{ kind: 'dir', path }])
+  const missing = await (signal ? waitForAbort(signal, check) : check())
+  signal?.throwIfAborted()
+  return missing.length === 0 && ctx.workspaceRegistry.get(row.id) === row && row.defaultEnvironmentId === environment
+    && workspaceRoot(ctx, row) === path ? 'ok' : 'missing-dir'
+}
+
 export function createHostAuthority(ctx: Context, storage: ControlsStorage, grants: VersionedStorage<PolicyGrants>): {
   readonly authority: ControlsAuthority; readonly sessionFacts: HostPorts['sessionFacts']; readonly authorizeCaller: HostPorts['authorizeCaller']; readonly operatorPrincipal: string
 } {
@@ -1870,8 +1885,8 @@ export function createHostAuthority(ctx: Context, storage: ControlsStorage, gran
     const classified = classifySessionIdentity(facts.header, facts.hasDescriptor, retained)
     if (classified !== 'owner') return classified
     if (retained?.kind === 'owner') return retained
-    if (facts.header.cwd === undefined) return undefined
-    const workspace = await ctx.workspaceRegistry.resolveByPath(facts.header.cwd)
+    // A cwd may be shared or unrelated to the registered owner. Never infer membership.
+    const workspace = ctx.workspaceRegistry.resolveBySession(SessionId(sessionId))
     signal?.throwIfAborted()
     return workspace ? freeze({ kind: 'owner', controlWorkspaceId: workspace.id }) : undefined
   }
@@ -1899,10 +1914,7 @@ export function createHostAuthority(ctx: Context, storage: ControlsStorage, gran
       signal?.throwIfAborted()
       const row = ctx.workspaceRegistry.get(WorkspaceId(id(workspaceId, 'workspaceId')))
       if (row === undefined) return false
-      // The installed WorkspaceEntity.status only stats this already-open row's path.
-      // Let cancellation unwind the permission turn, not the underlying native stat.
-      const status = await (signal === undefined ? row.status() : waitForAbort(signal, () => row.status()))
-      signal?.throwIfAborted(); return status === 'ok'
+      return await workspaceStatus(ctx, row, workspaceRoot(ctx, row), signal) === 'ok'
     },
   }
   const authorizeCaller: HostPorts['authorizeCaller'] = async (caller, sessionId, signal) => {
@@ -2061,7 +2073,11 @@ export class MattPocockControlsService extends TypertRemoteService {
   }
   listWorkspaces(): Promise<readonly WorkspaceRow[]> {
     return this.run(async (_, signal) => {
-      const rows = await Promise.all(this.ctx.workspaceRegistry.list().map(async workspace => ({ id: workspace.id, path: workspace.path, title: workspace.title, status: await workspace.status(), sessionIds: workspace.sessionIds.map(sid => id(sid, 'workspace sessionId')) })))
+      const rows = await Promise.all(this.ctx.workspaceRegistry.list().map(async workspace => {
+        const path = workspaceRoot(this.ctx, workspace)
+        const status = await workspaceStatus(this.ctx, workspace, path, signal)
+        return { id: workspace.id, path, title: workspace.title, status, sessionIds: workspace.sessionIds.map(sid => id(sid, 'workspace sessionId')) }
+      }))
       signal.throwIfAborted(); return freeze(rows)
     })
   }
@@ -2466,12 +2482,14 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       signal.throwIfAborted()
       const workspaceId = WorkspaceId(id(rawId, 'workspaceId')), registry = ctx.workspaceRegistry
       const provider = Reflect.get(registry, symbols.original) ?? registry
-      const row = registry.get(workspaceId), path = row?.path
-      if (row === undefined || await row.status() !== 'ok') return undefined
+      const row = registry.get(workspaceId)
+      if (!row) return undefined
+      const path = workspaceRoot(ctx, row), environment = row.defaultEnvironmentId
+      if (await workspaceStatus(ctx, row, path, signal) !== 'ok') return undefined
       signal.throwIfAborted()
       const current = () => {
         const registry = ctx.workspaceRegistry
-        return (Reflect.get(registry, symbols.original) ?? registry) === provider && registry.get(workspaceId) === row && row.path === path
+        return (Reflect.get(registry, symbols.original) ?? registry) === provider && registry.get(workspaceId) === row && row.defaultEnvironmentId === environment && workspaceRoot(ctx, row) === path
       }
       return current() ? current : undefined
     }
@@ -2479,7 +2497,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const roots = new Map<string, string>()
       const proofs = await Promise.all(ctx.workspaceRegistry.list().map(async row => {
         const current = await provePolicyWorkspace(row.id, signal).catch(() => undefined)
-        if (current?.() && ctx.workspaceRegistry.get(row.id) === row && isAbsolute(row.path)) roots.set(row.id, row.path)
+        if (current?.() && ctx.workspaceRegistry.get(row.id) === row) roots.set(row.id, workspaceRoot(ctx, row))
         return current
       }))
       signal.throwIfAborted()
@@ -3129,7 +3147,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (!cut || provider && !cut.policy.skillsEnabled || !cut.proofCurrent?.()) return undefined
       const workspaceId = cut.policy.controlWorkspaceId, owner = cut.ownerSessionId
       const workspace = ctx.workspaceRegistry.get(WorkspaceId(workspaceId))
-      if (!workspace || !isAbsolute(workspace.path)) return undefined
+      if (!workspace || !isAbsolute(workspaceRoot(ctx, workspace))) return undefined
       const agent = ctx.agents.get(SessionId(sessionId))
       // Native status remains running throughout tool execution. Include children even
       // when collaboration (and therefore its native counter) is disabled.
@@ -3145,7 +3163,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         }
         return false
       }) || Boolean(nativeCounter.state(owner).runningSessionIds?.length)
-      return { workspaceId, root: workspace.path, sessionId: owner, running, ...(agent ? { agent } : {}) }
+      return { workspaceId, root: workspaceRoot(ctx, workspace), sessionId: owner, running, ...(agent ? { agent } : {}) }
     }
     const editNotices = new EditNotices()
     const { recordPrepared } = editNotices
@@ -3164,8 +3182,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const { workspaceId, sessionId } = request
       const current = await provePolicyWorkspace(workspaceId, signal)
       const workspace = ctx.workspaceRegistry.get(WorkspaceId(workspaceId))
-      if (!current || !workspace || !isAbsolute(workspace.path)) return deny('workflow workspace is unavailable')
-      const scope = sessionId === undefined ? { workspaceId, root: workspace.path, running: false } : await workflowScope(sessionId, signal, false)
+      if (!current || !workspace || !isAbsolute(workspaceRoot(ctx, workspace))) return deny('workflow workspace is unavailable')
+      const scope: WorkflowScope | undefined = sessionId === undefined ? { workspaceId, root: workspaceRoot(ctx, workspace), running: false } : await workflowScope(sessionId, signal, false)
       signal.throwIfAborted()
       if (!scope || scope.workspaceId !== workspaceId || !current()) return deny('workflow session does not belong to this workspace')
       // Source preview can outlive the selected checkout, the caller, or an idle
@@ -3735,7 +3753,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         }
       }
       yield* next()
-    }, true))
+    }, { prepend: true }))
     // Admission and in-memory append are distinct. Do not count replay, a seed,
     // a rewritten/discarded proposal or one of our other producer's notices.
     const admittedSteps = new WeakMap<Agent, string>()
@@ -3912,7 +3930,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             const workspace = ctx.workspaceRegistry.get(WorkspaceId(workspaceId))
             const current = () => liveScope(agent) === agent && agent.session === session && cut.proofCurrent()
               && ctx.workspaceRegistry.get(WorkspaceId(workspaceId)) === workspace && !signal.aborted
-            if (workspace && await editNotices.take(agent, { workspaceId, root: workspace.path, sessionId: agent.id, running: true },
+            if (workspace && await editNotices.take(agent, { workspaceId, root: workspaceRoot(ctx, workspace), sessionId: agent.id, running: true },
               async () => (await resolveWorkflowRoots(signal)).roots, current) && current()) {
               const summary = 'Workflow edit protection changed (binding, takeover or transaction end). Stop affected writes. If continuing, coordinate and run workflows_edit prepare before writing again. Do not reopen completed or abandoned edits.'
               const notice = createUserMessage({ content: [{ type: 'text', text: summary }], source: { kind: 'workflows-edit-change', form: 'notice', summary } })
@@ -4237,8 +4255,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           }
         }
         yield* next()
-      }, true))
-      disposers.push(ctx.on('agent/request-error', async (position, next) => {
+      }, { prepend: true }))
+      disposers.push(ctx.on('agent/request-finish', async (position, next) => {
         const result = await next()
         if (result?.kind === 'retry' && !closing && !position.signal.aborted && liveScope(position.agent) === position.agent) {
           try { await timedDelivery('deliveryRetry', () => track(() => steps.retry(position))) }

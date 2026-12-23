@@ -127,8 +127,15 @@ export async function capacity(ctx, run) {
     const end = await call(use({ action: 'end', operationId: 'release-large', expectedRevision: 2, useId: large.use.useId }))
     receipt(end, 'ended', 3)
     delivered(end.after, 'review')
-    delivered(end.after, 'appendix')
+    // Under sustained pressure the new default replaces answered steps;
+    // a committed summary, not ending the reference, retires this body.
+    const previous = sources(shrunk.after, 'workflows-skill-use').find(m => text(m).includes('BEGIN-appendix'))
+    const original = agent.session.ownEvents().find(e => e.type === 'user/message' && e.data.id === previous.id)
+    const spans = agent.session.ownEvents().filter(e => e.type === 'compaction/summary')
+    assert.ok(spans.some(e => e.data.shadowedSeqs.includes(original.seq)), JSON.stringify({ seq: original.seq, spans: spans.map(e => e.data.shadowedRange) }))
+    delivered(end.after, 'appendix', 0)
     assert.match(section(end.after), /appendix: last use ended/)
+    assert.deepEqual(JSON.parse((await call(use({ action: 'list' }))).output).uses.map(u => u.useId), [keep.use.useId])
   })
   // Both fit individually. Dispatch the second while the first is still
   // unobserved by the model; it must not evict the accepted chapter.

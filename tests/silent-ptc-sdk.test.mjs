@@ -33,13 +33,13 @@ test('prose, comments, literals, nested members, near names and retired tools ar
 })
 
 const hostRoot = process.env.DSH_CONTROLS_HOST_ROOT
-test('exact 0.3.0-rc.4 renderer: paired projection is identical to rendering with only unrelated tools', {
-  skip: !hostRoot && 'set DSH_CONTROLS_HOST_ROOT to the exact installed 0.3.0-rc.4 Host',
+test('exact 0.4.0-alpha.1 renderer: paired projection is identical to rendering with only unrelated tools', {
+  skip: !hostRoot && 'set DSH_CONTROLS_HOST_ROOT to the exact installed 0.4.0-alpha.1 Host',
 }, async () => {
   assert(isAbsolute(hostRoot))
   const requireHost = createRequire(pathToFileURL(join(hostRoot, 'package.json')))
   const packageName = '@deepseek-ai/dsh-tool-registry-ptc'
-  assert.equal(requireHost(`${packageName}/package.json`).version, '0.3.0-rc.4')
+  assert.equal(requireHost(`${packageName}/package.json`).version, '0.4.0-alpha.1')
   const { renderToolsSdk } = await import(pathToFileURL(requireHost.resolve(packageName)).href)
 
   const request = { type: 'object', properties: { request: {} }, required: ['request'] }
@@ -47,7 +47,7 @@ test('exact 0.3.0-rc.4 renderer: paired projection is identical to rendering wit
   const nested = { type: 'object', properties: {
     workflows_record: { type: 'string', description: 'Keep this nested data key and */ text.' },
     'symbols :};': { type: 'array', items: { oneOf: [
-      { type: 'string', enum: ['literal workflows_record: unknown;', '\n};', '\u2028literal', '*/', '\"'] },
+      { type: 'string', enum: ['literal workflows_record: unknown;', ') => Promise<', '\n};', '\u2028literal', '*/', '\"'] },
       { type: 'object', properties: { inside: { type: 'boolean' } }, additionalProperties: false },
     ] } },
   } }
@@ -71,7 +71,7 @@ test('exact 0.3.0-rc.4 renderer: paired projection is identical to rendering wit
     const current = renderToolsSdk([...other, enhanced], format)
     assert.equal(narrow(current), renderToolsSdk([...other, reader], format))
     for (const untouched of [renderToolsSdk([...other, tool('workflows_skill_use'), enhanced], format),
-      current.replace('Our loader', 'Their loader'), current.replace('\ninterface ToolOutputMap {', '\ninterface Other {'),
+      current.replace('Our loader', 'Their loader'), current.replace('readonly toolName: string;', 'readonly toolName: Other;'),
       renderToolsSdk([...other, { ...enhanced, output: { type: 'string' } }], format)]) {
       assert.equal(narrow(untouched), untouched)
     }
@@ -91,10 +91,10 @@ test('exact 0.3.0-rc.4 renderer: paired projection is identical to rendering wit
 
   const text = renderToolsSdk([tool('workflows_record'), tool('native_run')])
   for (const changed of [
-    text.replace('  workflows_record: JsonValue;\n', ''), // a declaration exists in just one map
-    text.replace('  workflows_record: JsonValue;', '  workflows_record: JsonValue;\n  workflows_record: JsonValue;'),
-    text.replace('  workflows_record: JsonValue;', '  "workflows_record": JsonValue;'), // not alpha.2 spelling
-    text.replace('interface ToolOutputMap {', 'interface ToolOutputMap\n{'),
+    text.replace('tools.workflows_record:', 'tools.native_run:'),
+    text + text.slice(text.lastIndexOf('\n\nAvailable ')),
+    text.replace('tool `workflows_record`:', 'tool `other`:'),
+    text.replace('readonly toolName: string;', 'readonly toolName: Other;'),
     text.replaceAll('\n', '\r\n'),
   ]) assert.deepEqual(stripSilentPtcSdk(changed), { status: 'unsupported', text: changed })
 })

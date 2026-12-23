@@ -77,6 +77,7 @@ export async function driver(ctx, load) {
   return async function run(preset, resume, exercise, { deny, parentSession, cwd = project } = {}) {
     const options = { agentOptions: { provider, model: 'wide' },
       setup: async (scope, agent) => {
+        if (!resume && !parentSession) await (await ctx.workspaceRegistry.resolveByPath(cwd))?.attachSession(agent.id)
         if (parentSession) {
           // A child-session input, not a delegation or simulated load result.
           const { snapshotSubagentDescriptor } = await load('subagent')
@@ -95,7 +96,7 @@ export async function driver(ctx, load) {
       assert.equal(ctx.agentPresets.composedPreset(agent.ctx), preset)
       async function turn(call, message = 'Continue.', kind = 'user', retry = false) {
         requests = []
-        if (retry) ctx.once('agent/request-error', async () => ({ kind: 'retry' }))
+        if (retry) ctx.once('agent/request-finish', async () => ({ kind: 'retry' }))
         pending = retry ? { call, retry } : call
         agent.followup(createUserMessage({ content: [{ type: 'text', text: message }], source: { kind } }))
         await agent.whenIdle()

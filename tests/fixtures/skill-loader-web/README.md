@@ -1,7 +1,7 @@
 # Web Skill loader — pinned composition probe
 
 Run `pnpm install --frozen-lockfile`, then `node --test tests/skill-loader-web.test.mjs`
-with `DSH_CONTROLS_HOST_ROOT` set to the original npm CLI 0.3.0-rc.4 and
+with `DSH_CONTROLS_HOST_ROOT` set to the original npm CLI 0.4.0-alpha.1 and
 `TMPDIR` set to a private disk directory (Node 24.22.3, pnpm 11.8.0).
 This is a disposable test package, not an install target for a user.
 
@@ -21,7 +21,7 @@ and online model adapters. No real model, GUI or other running profile is used.
   `entry.fiber.effectiveConfig.next.get()`；不要写用户补丁、持久化投影或改 SDK。
 - `runProfile` 装配顺序是 bundle → Profile → Home → 调用层 → 遥测开关。
   静态补丁会整块覆盖 config（包括更早的自定义，且 SDK 有同 ID）。这里只插
-  自己一行，在 Cordis 4.2.1 声明的 `internal/config` 同步 waterfall 中调用
+  自己一行，在 Cordis 4.2.2-alpha.3 声明的 `internal/config` 同步 waterfall 中调用
   `next()`，只给确认的出厂声明返回改一个名称的新副本。Registry 创建的
   预设树仍经 `prepareProfileEntries`，没有重注册，也不改源行或全局解析。
 - 单独的同包 `./skill` 必须随包导出。`selector.mjs` 示例先在同一 scope
@@ -44,7 +44,7 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 `skill-loader-check` 包含 `authoring`：直装归档后从安装目录中的指南生成双语示例，单独开启作者助手。两条 PTC 会话各保留本人组合。对同一分页任务分别读正常页 11–19 和 11–20，保留业务输出、另查当步正文，比较每次调用与允许复用。脚本模型不替使用者决定补正或送审。完整归档与回归命令见[实施计划](../../../docs/skill-loading-plan.md#tests)。
 
-`skill-loader-upgrade` 需 Git 标签 `v0.16.0` 指向 `e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f`、`v0.17.0` 指向 `40bd3a5841ab40ef62ea251e64922ddd0269b150`、`v0.18.0` 指向 `002f0abdef950be7af8badcc288ad7528ce3da31`、`v0.18.1` 指向 `43c6db7eb10d9662445249829e61cd40990f2d75`、`v0.19.0` 指向 `fd9a3ade1bd85d5d9db03a955e827dbf1e451c75`、`v0.20.0` 指向 `4883fca1fb2453819782d404a8927b7d398c012b`、`v0.21.0` 指向 `3cce45082a0d3ed99534418fb2caa06bfcfd7284`，按同版 pnpm 从该标签归档重包、核对旧版全部散列。独立 HTTP Web 先安装旧包，冷启动建立真实用途、委派、任务引用、裁决与第 2 代票位；不禁用或卸载，直接用管理器从另一文件路径安装新归档。核安装文件、实际 `application`、冷启后的原生加载器与同一会话原引用。只针对该路径，不承诺任意目录、注册表或重复相同路径能覆盖安装。
+`skill-loader-upgrade` 在 `DSH_CONTROLS_OLD_HOST_ROOT` 指定的原版 CLI 0.3.0-rc.4 建立旧态，再用 `DSH_CONTROLS_HOST_ROOT` 指定的 0.4.0-alpha.1 打开同一隔离目录、拒绝不兼容旧包并更新。需 Git 标签 `v0.22.0` 指向 `c0eb046e6c48cba399494e232cf03023b25ae22e`、 `v0.16.0` 指向 `e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f`、`v0.17.0` 指向 `40bd3a5841ab40ef62ea251e64922ddd0269b150`、`v0.18.0` 指向 `002f0abdef950be7af8badcc288ad7528ce3da31`、`v0.18.1` 指向 `43c6db7eb10d9662445249829e61cd40990f2d75`、`v0.19.0` 指向 `fd9a3ade1bd85d5d9db03a955e827dbf1e451c75`、`v0.20.0` 指向 `4883fca1fb2453819782d404a8927b7d398c012b`、`v0.21.0` 指向 `3cce45082a0d3ed99534418fb2caa06bfcfd7284`，按同版 pnpm 从该标签归档重包、核对旧版全部散列。独立 HTTP Web 先安装旧包，冷启动建立真实用途、委派、任务引用、裁决与第 2 代票位；不禁用或卸载，直接用管理器从另一文件路径安装新归档。核安装文件、实际 `application`、冷启后的原生加载器与同一会话原引用。只针对该路径，不承诺任意目录、注册表或重复相同路径能覆盖安装。
 
 `delivery-web` 在原版 Standard 与 PTC 上走真实直属发信、结算、回件选择、当前投递、压缩重开和撤权。`delivery-interleaved` 另查同人多轮、结算及忙闲实收；`delivery-switch` 查在途切换。`delivery-web` 的进程中断只接受阶段回执与退出码 86 同时匹配，再用同一私有 HOME 冷开。`delivery.spec.mjs` 通过同一个浏览器入口直连授权、在办全表与未结原件。开发时可在同一归档环境单独运行 `node --test tests/delivery-web.test.mjs`，不要以无归档的默认跳过代替。
 

@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { registerHooks, createRequire } from 'node:module'
@@ -42,9 +43,9 @@ function agent(id = 'owner', origin, parentSession) {
 function authorityFixture() {
   const owner = agent(), child = agent('child', 'subagent', owner.id), fork = agent('fork', undefined, owner.id)
   const agents = new Map([[owner.id, owner], [child.id, child], [fork.id, fork]])
-  const workspace = { id: 'W', path: '/fixture', title: 'fixture', status: async () => 'ok' }
+  const workspace = { id: 'W', path: '/fixture', title: 'Fixture', sessionIds: ['owner', 'fork', 'cold'] }
   let saved, grant, observed = 0, released = 0
-  const ctx = { agents: { get: id => agents.get(id) }, connection: { operator: { id: 'operator' } }, workspaceRegistry: { get: id => id === 'W' ? workspace : undefined, resolveByPath: async path => path === '/fixture' ? workspace : undefined },
+  const ctx = { agents: { get: id => agents.get(id) }, connection: { operator: { id: 'operator' } }, workspaceRegistry: fakeWorkspaceRegistry([workspace], id => agents.has(id)),
     sessionQuery: { async observeSession(id) { observed++; assert.equal(id, 'cold'); return { header: { ...child.session.header, id: 'cold' }, inheritedEventCount: 1, events: [{ type: 'subagent/descriptor', data: { version: 99 } }, ...child.session.ownEvents()], [Symbol.dispose]() { released++ } } } } }
   const storage = { async read() { return saved } }
   const grants = { async read() { return grant }, async compareAndSwap(expected, next) { if ((grant?.revision ?? 0) !== expected) return false; grant = next; return true } }
@@ -107,10 +108,22 @@ test('owner classifier keeps ordinary forks independent and cold child own descr
   assert.equal(api.classifySession({ header: { ...f.child.session.header, parentSession: undefined }, events: f.child.session.ownEvents(), live: true }), undefined)
   assert.equal(api.classifySession({ header: f.child.session.header, events: [], live: true }), undefined)
 })
+test('first attachment uses membership, and changing the primary folder invalidates an in-flight directory check', options, async () => {
+  const f = authorityFixture()
+  const registry = f.ctx.workspaceRegistry = fakeWorkspaceRegistry([
+    { id: 'A', path: '/fixture' }, { id: 'B', path: '/different', sessionIds: ['fork'] },
+  ])
+  const { authority } = api.createHostAuthority(f.ctx, f.storage, f.grants)
+  assert.equal(await authority.resolveSession('owner'), undefined)
+  assert.deepEqual(await authority.resolveSession('fork'), { kind: 'owner', controlWorkspaceId: 'B' })
+  const check = authority.verifyWorkspace('B')
+  registry.environments.mainDirectory = () => '/changed'
+  assert.equal(await check, false)
+})
 test('original WorkspaceId survives registration removal but unregistered roots never create workspace', options, async () => {
   const f = authorityFixture(), port = api.createHostAuthority(f.ctx, f.storage, f.grants)
   f.setSaved({ schemaVersion: 1, revision: 1, policy: { revision: 0, extensionEnabled: false, defaults: {}, workspaceOverrides: {} }, instances: [{ instrumentInstanceId: 'I', ownerSessionId: 'owner', controlWorkspaceId: 'W' }], associations: [{ sessionId: 'owner', instrumentInstanceId: 'I', parentSessionId: null }] })
-  f.ctx.workspaceRegistry.resolveByPath = async () => { throw new Error('must not reselect original workspace') }
+  f.ctx.workspaceRegistry.resolveBySession = () => { throw new Error('must not reselect original workspace') }
   f.ctx.workspaceRegistry.get = () => undefined
   assert.deepEqual(await port.authority.resolveSession('owner'), { kind: 'owner', controlWorkspaceId: 'W' })
   assert.equal(await port.authority.verifyWorkspace('W'), false)
@@ -133,7 +146,7 @@ async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map
   const connection = { rpc: { intercept() { return async () => {} } } }
   ctx.provide('connection', connectionShape === 'browserPeer' ? { ...connection, browserPeer: operator } : { ...connection, operator })
   ctx.provide('agents', { get: id => f.agents.get(id), list: () => [...f.agents.values()] })
-  ctx.provide('workspaceRegistry', { ...f.ctx.workspaceRegistry, list: () => [{ id: 'W', path: '/fixture', title: 'Fixture', status: async () => 'ok', sessionIds: ['owner', 'fork', 'cold'] }] })
+  ctx.provide('workspaceRegistry', f.ctx.workspaceRegistry)
   ctx.provide('sessionQuery', f.ctx.sessionQuery)
   new sdk.TypertRegistry(ctx)
   new sdk.SystemPrompt(ctx, sdk.SystemPrompt.Config({}))

@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createRequire, registerHooks } from 'node:module'
@@ -97,7 +98,7 @@ async function fixture(t, { beforeChildDirectory, mounted = false } = {}) {
     return Promise.race([release.promise, aborted])
   })
   const provider = {
-    capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: true },
+    capabilities: { agentOptions: false, agentPreset: false, depthLimit: true },
     continuable: true, inheritsParentContext: false,
   }
   // Native Agent setup applies its captured cwd here, before directory commit
@@ -120,9 +121,9 @@ async function fixture(t, { beforeChildDirectory, mounted = false } = {}) {
   let host
   if (mounted) {
     ctx.provide('connection', { operator: operatorPeer(ctx), rpc: { intercept() { return async () => {} } } })
-    // Policy follows the registered workspace at the parent header, not the effective cwd.
-    const workspace = { id: 'native-workspace', path: pathA, title: 'Native fixture', status: async () => 'ok', sessionIds: [parent.id] }
-    ctx.provide('workspaceRegistry', { get: id => id === workspace.id ? workspace : undefined, resolveByPath: async path => path === workspace.path ? workspace : undefined, list: () => [workspace] })
+    // Policy follows registered session membership, not the effective cwd.
+    const workspace = { id: 'native-workspace', path: pathA, title: 'Native fixture', sessionIds: [parent.id] }
+    ctx.provide('workspaceRegistry', fakeWorkspaceRegistry([workspace]))
     await ctx.plugin(sdk.SandboxPolicyService, { mode: 'read-only', workspaceRoot: temp })
     const policy = { revision: 0, extensionEnabled: true, defaults: {}, workspaceOverrides: { [workspace.id]: { workspace: { enabled: true } } } }
     const backend = { kv: { async open(descriptor) {

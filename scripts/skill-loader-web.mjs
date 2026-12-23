@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
-const version = '0.3.0-rc.4'
+const version = '0.4.0-alpha.1'
 
 // One private HOME across several actual CLI processes. A worker exports
 // async function exercise(ctx, input, load) and returns JSON-safe observations.
@@ -46,10 +46,18 @@ export async function isolatedWeb(t) {
     assert.equal(hit.stage, input.stage)
     assert.equal(hit.preset, input.preset)
     return hit
-  }, async http(worker, input, visit) {
+  }, async http(worker, input, visit, legacy = false) {
+    let launch = env
+    if (legacy) {
+      const previous = await realpath(process.env.DSH_CONTROLS_OLD_HOST_ROOT)
+      const cli = JSON.parse(await readFile(join(previous, 'package.json'), 'utf8'))
+      assert.equal(cli.name, '@deepseek-ai/dsh')
+      assert.equal(cli.version, '0.3.0-rc.4')
+      launch = { ...env, DSH_CONTROLS_HOST_ROOT: previous }
+    }
     const lifetime = 90_000
     const child = fork(fileURLToPath(import.meta.url), [worker.href, JSON.stringify(input)], {
-      cwd: home, env, timeout: lifetime, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      cwd: home, env: launch, timeout: lifetime, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     })
     const exited = once(child, 'exit')
     async function receive(action) {

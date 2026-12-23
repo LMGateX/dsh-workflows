@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -289,11 +290,11 @@ test('unconfirmed use revocation prevents reopening even without a change to the
   }
   const impact = impactOf(off)
   assert.deepEqual(await impact(), { revision: 0, cleanup: 'none', incomplete: false, uses: [{ workspaceId: 'W', skill: 'notes', count: 1 }] })
-  const workspace = off.ctx.workspaceRegistry.get('W')
-  const valid = workspace.status
-  workspace.status = async () => 'missing-dir'
+  const { environments } = off.ctx.workspaceRegistry
+  const valid = environments.unavailable
+  environments.unavailable = async resources => resources
   try { assert.deepEqual(await impact(), { revision: 0, cleanup: 'none', incomplete: true, uses: [] }) }
-  finally { workspace.status = valid }
+  finally { environments.unavailable = valid }
   await off.runtime.savePolicy(operator, persistence(false), 0, signal())
   assert.deepEqual(await impact(), { revision: 1, cleanup: 'unknown', incomplete: true, uses: [] })
   await assert.rejects(off.runtime.savePolicy(operator, persistence(true), 1, signal()), /cleanup is unconfirmed/)
@@ -372,19 +373,36 @@ const previousRoot = process.env.DSH_WORKFLOWS_PREVIOUS_ROOT
 test('the 0.15 loader can displace an active body and register an invisible one; current admission preserves the row', {
   skip: installed.skip || (!previousRoot && 'set DSH_WORKFLOWS_PREVIOUS_ROOT to the exact 0.15.0 package'),
 }, async t => {
-  // As for runtime-host.mjs, resolve the old bundle against this same unmodified CLI.
+  // Both the bundle and its AgentLoop must use the CLI declared by the old package.
+  const hostRoot = process.env.DSH_CONTROLS_OLD_HOST_ROOT
+  assert.ok(hostRoot, 'set DSH_CONTROLS_OLD_HOST_ROOT to the CLI for 0.15.0')
   const old = pathToFileURL(join(previousRoot, 'lib') + '/')
-  const sdk = createRequire(join(process.env.DSH_CONTROLS_HOST_ROOT, 'package.json'))
-  assert.equal(createRequire(import.meta.url)(join(previousRoot, 'package.json')).version, '0.15.0')
+  const local = createRequire(import.meta.url)
+  const manifest = local(join(previousRoot, 'package.json'))
+  assert.equal(manifest.version, '0.15.0')
+  const cli = createRequire(join(hostRoot, 'package.json'))
+  assert.equal(cli('./package.json').version, manifest.engines.dsh)
+  assert.equal(local('yaml/package.json').version, manifest.dependencies.yaml)
+  const loadOld = name => import(pathToFileURL(cli.resolve(name)).href)
   const hook = registerHooks({ resolve(name, context, next) {
-    if (context.parentURL?.startsWith(old.href) && (name.startsWith('@deepseek-ai/') || name === 'zod')) {
-      return { url: pathToFileURL(sdk.resolve(name)).href, shortCircuit: true }
+    if (context.parentURL?.startsWith(old.href) && (name.startsWith('@deepseek-ai/') || name === 'zod' || name === 'yaml')) {
+      return { url: pathToFileURL((name === 'yaml' ? local : cli).resolve(name)).href, shortCircuit: true }
     }
     return next(name, context)
   } })
   t.after(() => hook.deregister())
   const version = { host: await import(new URL('host.js', old)), ...await import(new URL('runtime.js', old)),
-    ...await import(new URL('workflows/manager.js', old)) }
+    ...await import(new URL('workflows/manager.js', old)), hostRoot, loadSDK: loadOld,
+    sdk: Object.assign({}, ...await Promise.all([
+      'cordis', 'dsh-storage-domain', 'dsh-tools', 'dsh-tools/pipeline', 'dsh-system-prompt',
+      'dsh-typert-registry', 'dsh-llm', 'dsh-session-projection',
+    ].map(name => loadOld('@deepseek-ai/' + name)))),
+    workspaceRegistry(workspace) {
+      const row = { ...workspace, title: workspace.id, status: async () => 'ok' }
+      return { list: () => [row], get: id => id === row.id ? row : undefined,
+        resolveByPath: async path => path === row.path ? row : undefined }
+    },
+  }
   const source = await skills(t)
   for (const [name, length] of [['notes', 65537], ['plan', 31000], ['review', 36000]]) {
     await writeFile(join(source.path, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Read.\n---\nBEGIN-${name}${'x'.repeat(length)}END-${name}`)
@@ -639,7 +657,8 @@ test('temporary use from ordinary filesystem through real PTC works without insp
 
 test('only a committed summary clears the inactive tail; a retained active body keeps its identity', installed, async t => {
   const source = await skills(t)
-  const options = { nativePressure: true, window: 110000, ordinary: await localSkill(source, 'invoice') }
+  // Keep the expired message outside the summary range, even after the <14k pressure filler.
+  const options = { nativePressure: true, retainTokens: 24000, window: 110000, ordinary: await localSkill(source, 'invoice') }
   const run = await loop(t, source, options)
   for (let i = 0; i < 5; i++) await run.follow('Earlier work. '.repeat(1900))
   await run.follow('Start.', [useCall(pickUse('notes', 'First'))])
@@ -654,6 +673,7 @@ test('only a committed summary clears the inactive tail; a retained active body 
   assert.ok(room > 8 && room < 14000, String(room))
   run.session.append('user/message', sdk.createUserMessage({ source: { kind: 'user' },
     content: [{ type: 'text', text: 'P'.repeat(4 * (room - 8)) }] }), { surfaceOp: 'append' })
+  assert.equal(tokenMeter.measure(run.session).totalTokens, 110000 - compaction.config.headroomTokens)
   const after = await run.follow('Continue.', [useCall({ action: 'check', required: ['invoice'] })])
   assert.equal(lastReceipt(run).status, 'complete')
   assert.equal(run.compactions.length, 1)
@@ -968,9 +988,12 @@ test('seven simultaneous uses remain available for paging, reread and exact end'
 
 // Actual AgentLoop, native tool pipeline, session JSONL and JSON domain. Only
 // the workspace, interaction script and application work are local fixtures.
+const currentVersion = { WorkflowManager, host, createRuntime, sdk, loadSDK, hostRoot: process.env.DSH_CONTROLS_HOST_ROOT,
+  workspaceRegistry: (workspace, ctx) => fakeWorkspaceRegistry([workspace], id => !!ctx.agents.get(id)) }
 
 async function loop(t, { root, path, sessions }, { resume = false, ptc = false, realPtc = false, eventReminders, ordinary, managed = false,
-  window = 4_000_000, nativePressure = false, priced = false, outputs = [], version = { WorkflowManager, host, createRuntime } } = {}) {
+  window = 4_000_000, nativePressure = false, retainTokens, priced = false, outputs = [], version = currentVersion } = {}) {
+  const { sdk, loadSDK } = version
   const childId = 'child-reader', childCalls = []
   const ctx = new sdk.Context(), requests = [], calls = [], actions = [], compactions = []
   let failOnce = false, retry = false, failure = 'UNKNOWN'
@@ -1032,7 +1055,13 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
         return
       }
       const script = request.sessionId === childId ? childCalls : calls
-      if (!script.length) { yield { type: 'finish', reason: { kind: 'stop' } }; return }
+      if (!script.length) {
+        // An empty finish is not an answer in 0.4: the preceding tool pair
+        // would stay unread and outside the requested compaction range.
+        yield { type: 'block-end', index: 0, block: { type: 'text', text: 'Done.' } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
       const [operation, input] = script.shift()
       invoke = functions => functions[operation](input)
       const [name, args] = ptc ? ['run_code', { code: '/* fixture */', description: 'Exercise one scripted binding' }] : [operation, input]
@@ -1043,10 +1072,10 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
   }())
   await ctx.plugin((await loadSDK('@deepseek-ai/dsh-agent-loop')).AgentLoop, { maxParallelToolCalls: 1 })
   ctx.provide('connection', { operator: operatorPeer(ctx), rpc: { intercept() { return async () => {} } } })
-  const workspace = { id: 'W', path: root, status: async () => 'ok' }
-  ctx.provide('workspaceRegistry', { get: id => id === 'W' ? workspace : undefined, list: () => [workspace], resolveByPath: async path => path === root ? workspace : undefined })
+  const workspace = { id: 'W', path: root, sessionIds: ['reviewer'] }
+  ctx.provide('workspaceRegistry', version.workspaceRegistry(workspace, ctx))
   ctx.provide('sessionQuery', { async observeSession() { throw new Error('no other sessions') } })
-  const { DomainFacility, JsonStorageBackend } = await loadStorageSdk(process.env.DSH_CONTROLS_HOST_ROOT)
+  const { DomainFacility, JsonStorageBackend } = await loadStorageSdk(version.hostRoot)
   const backend = new JsonStorageBackend(join(root, 'state'))
   ctx.provide('storage', { backend: { get: () => backend } })
   const domain = new DomainFacility(ctx, { backend: 'json' })
@@ -1074,11 +1103,15 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-token-meter')).TokenMeter)
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-tool-result-pruner')).ToolResultPruner)
   } else ctx.provide('tokenMeter', {
+    // Compaction scales the summary input against the heuristic surface, separately from request pricing.
     measure(session) { return { logRevision: session.seq, totalTokens: session.surface.nodes.length * 10000,
+      surfaceTokens: session.surface.nodes.length * 10000,
       nodes: session.surface.nodes.map(seq => ({ seq, tokens: 10000, heuristicTokens: 10000 })) } },
     estimateMessage(message) { return 100 + message.content.reduce((sum, block) => sum + (block.text?.length ?? 0), 0) },
   })
-  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-basic')).BasicCompactionEngine, { auto: nativePressure })
+  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-basic')).BasicCompactionEngine, {
+    auto: nativePressure, ...(version === currentVersion ? { quoteTokens: 0 } : {}), ...(retainTokens === undefined ? {} : { retainTail: true, retainTokens }),
+  })
   const agentOptions = { provider: 'fixture', model: 'fixture' }
   const sessionId = 'reviewer'
   const parent = resume ? await ctx.agents.resume({ resumeSessionId: sessionId, agentOptions }) : await ctx.agents.create({ sessionId, meta: { cwd: root }, agentOptions })
@@ -1086,7 +1119,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
   ctx.systemPrompt.context({ name: 'peer-context', order: 100, text: () => retry ? 'Changed on retry.' : 'Retain unrelated context.' })
   const retryNext = work => {
     failOnce = true
-    ctx.once('agent/request-error', async () => { await work?.(); retry = true; return { kind: 'retry' } })
+    ctx.once('agent/request-finish', async () => { await work?.(); retry = true; return { kind: 'retry' } })
   }
   async function follow(text, script = [], handle = parent) {
     calls.push(...script)
@@ -1101,7 +1134,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
   const delegate = async (delivery = 'caller') => {
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-subagent')).default, { maxDepth: 2, maxActiveSubagents: 2 })
     ctx.subagents.registerProvider({ name: 'controlled', continuable: true, inheritsParentContext: false,
-      capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: true } })
+      capabilities: { agentOptions: false, agentPreset: false, depthLimit: true } })
     childCalls.push(['skill', { name: 'review' }], [role, { request: select('review') }])
     if (delivery === 'caller') {
       childCalls.push(['fixture_return', {}])
@@ -1118,9 +1151,8 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
     } finally { await child.dispose() }
   }
   const fork = async () => {
-    const seed = await session.readEvents()
-    const child = await ctx.agents.create({ agentOptions, sessionId: `fork-reader-${handles.length}`, meta: { cwd: root, isSeeded: true },
-      seed, inheritedEventCount: seed.length, parentSource: { sessionId, endSeq: seed.length } })
+    const data = await session.readonlyView().fork(`fork-reader-${handles.length}`, { at: session.seq - 1 })
+    const child = await ctx.agents.createFromData(data, { agentOptions })
     handles.push(child)
     return child
   }
@@ -1703,7 +1735,7 @@ test('PTC lookup carries only a receipt and clears reminder text independently o
     await run.runtime.savePolicy(operator, policy(), 0, signal())
     const full = JSON.stringify(await run.follow('Full collaboration.'))
     assert.match(full, /REVIEW_R1/)
-    assert.match(full, /workflows_record:/)
+    assert.match(full, /tools\.workflows_record: \(args: /)
     await run.runtime.savePolicy(operator, { ...policy(), extensionEnabled: false }, 1, signal())
     const silent = JSON.stringify(await run.follow('Skills only.'))
     assert.match(silent, /REVIEW_R1/)

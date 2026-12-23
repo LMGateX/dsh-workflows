@@ -44,7 +44,7 @@ export const test = base.extend({
             })
             await page.goto(url).catch(() => { throw new Error('Web browser handoff failed') })
             await page.addLocatorHandler(page.getByText('预览版说明', { exact: true }), () => button(page, '继续').click())
-            if (english) await page.addLocatorHandler(page.getByRole('heading', { name: /preview/i }), () => button(page, 'Continue').click(), { times: 1 })
+            if (english) await page.addLocatorHandler(page.getByRole('heading', { name: 'Preview Notice', exact: true }), () => button(page, 'Continue').click(), { times: 1 })
             if (session) {
               const row = page.getByText(session.title, { exact: true }).first()
               await row.click()
@@ -53,13 +53,14 @@ export const test = base.extend({
             await button(page, english ? 'Plugins' : '插件').click()
             if (options.removed) {
               // With no third-party bundles the Host omits the Installed section.
-              await expect(page.getByText('内置插件配置', { exact: true })).toBeVisible()
+              await expect(page.locator('[data-mine-group="builtin"]').getByRole('heading', { name: english ? 'Built-in' : '内置', exact: true })).toBeVisible()
               await expect(page.getByText(title, { exact: true })).toHaveCount(0)
               expect(scripts).toHaveLength(0)
               return page
             }
-            await expect(page.getByText(english ? 'Installed plugins' : '已安装插件', { exact: true })).toBeVisible()
-            await page.getByText(english ? 'DSH Workflows' : title, { exact: true }).click()
+            const installed = page.locator('[data-mine-group="installed"]')
+            await expect(installed.getByRole('heading', { name: english ? 'Installed' : '已安装', exact: true })).toBeVisible()
+            await installed.locator('[data-plugin-package="@lmgatex/dsh-workflows"]').getByRole('button', { name: english ? 'DSH Workflows' : title, exact: true }).click()
             await expect(page.locator('[data-settings-category=overview]')).toHaveAttribute('aria-current', 'page')
             await page.locator('[data-settings-category=skills]').click()
             await expect(page.getByLabel(english ? 'Allow persistent loading' : '允许持久化加载')).toBeVisible()

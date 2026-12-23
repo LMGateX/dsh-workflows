@@ -17,7 +17,10 @@ async function mount(t, config = {}, { managed = false, remote } = {}) {
     root.status = 'running'
     root.session = createTestSession(root.id, [], root.session.header)
     ctx.provide('workingDirectory', { ensure: async () => '/fixture', host: () => remote?.location })
-    if (remote) ctx.provide('toolExecHosts', remote)
+    if (remote) ctx.provide('execHostPolicy', { localAlias: remote.localAlias, canSwitchHosts(session) {
+      assert.equal(session, root.session)
+      return remote.allowHostSwitch
+    } })
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-skill')).default)
     fiber = ctx.plugin(loader, config)
     await fiber

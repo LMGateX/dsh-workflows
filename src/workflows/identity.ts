@@ -93,7 +93,7 @@ async function membership(ctx: Context, manager: WorkflowManager, host: Workflow
   if (!directories || !visible.size) return ''
   const session = agent.session
   const remote = directories.host(session)
-  const location = remote ? { cwd: remote.cwd, host: remote.id } : { cwd: await directories.ensure(agent, signal) }
+  const location = remote ? { cwd: remote.cwd, host: remote.id, hostIsOnlyMachine: ctx.get('execHostPolicy')?.canSwitchHosts(session) === false } : { cwd: await directories.ensure(agent, signal) }
   const result = await ctx.skills.snapshot({ ...location, scope: agent, signal })
   if (!result.complete) return ''
   const current = await host.scope(agent, signal)

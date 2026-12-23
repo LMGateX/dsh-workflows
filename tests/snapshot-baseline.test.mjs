@@ -540,11 +540,7 @@ test('a transport ACK does not supersede the visible actionable decision snapsho
 test('only an effective policy change in this workspace supersedes its visible snapshot', async t => {
   const f = await ready(t, ({ ctx, agents }) => {
     const other = actualAgent('other', { cwd: '/fixture-B' })
-    const registry = ctx.workspaceRegistry
-    const get = registry.get.bind(registry), resolve = registry.resolveByPath.bind(registry)
-    const workspaceB = { id: 'B', path: '/fixture-B', title: 'Fixture B', status: async () => 'ok' }
-    registry.get = id => id === 'B' ? workspaceB : get(id)
-    registry.resolveByPath = path => path === workspaceB.path ? Promise.resolve(workspaceB) : resolve(path)
+    ctx.workspaceRegistry.add({ id: 'B', path: '/fixture-B', title: 'Fixture B', sessionIds: [other.id] })
     agents.set(other.id, other)
   })
   const append = message => f.root.session.append('user/message', message, { surfaceOp: 'append' })

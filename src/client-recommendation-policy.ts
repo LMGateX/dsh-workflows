@@ -20,7 +20,7 @@ export function installRecommendationPolicy(ctx: Context): RecommendationPolicyS
     void Promise.resolve().then(() => ctx.remote.$mount(RECOMMENDATION_REMOTE_CONTRIBUTION)).then(async dispose => {
       if (!alive) { if (typeof dispose === 'function') await dispose(); return }
       if (typeof dispose === 'function') unmount = dispose
-      await ctx.inject(['remote.workflowsRecommendationSupport'], scoped => {
+      await ctx.inject(['remote:workflowsRecommendationSupport'], scoped => {
         scoped.effect(() => {
           const remote = (scoped.remote as typeof scoped.remote & { readonly workflowsRecommendationSupport: RecommendationPolicyPort }).workflowsRecommendationSupport
           const port: RecommendationPolicyPort = {

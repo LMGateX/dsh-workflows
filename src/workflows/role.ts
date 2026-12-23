@@ -160,7 +160,7 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
     const directory = ctx.get('workingDirectory')
     if (!directory) return
     const remote = directory.host(agent.session)
-    const location = remote ? { host: remote.id, cwd: remote.cwd } : { cwd: await directory.ensure(agent, signal) }
+    const location = remote ? { host: remote.id, cwd: remote.cwd, hostIsOnlyMachine: ctx.get('execHostPolicy')?.canSwitchHosts(agent.session) === false } : { cwd: await directory.ensure(agent, signal) }
     const lookup = { ...location, scope: agent, signal }
     const snapshot = await ctx.skills.snapshot(lookup)
     const winner = snapshot.skills.find(row => row.name === skill)

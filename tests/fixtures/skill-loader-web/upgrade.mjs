@@ -8,7 +8,7 @@ import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
-const version = '0.22.0'
+const version = '0.23.0'
 
 const workflowId = 'upgrade'
 const localTicketId = 'review-item'
@@ -92,7 +92,7 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0'].includes(oldVersion)
+  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
   const supportsDelivery = supportsInbox || oldVersion === '0.17.0'
   assert.ok(supportsDelivery || oldVersion === '0.16.0')
@@ -121,7 +121,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       assert.ok((await readFile(installed)).equals(await readFile('package/lib/host.js')))
       result = { disabled: true }
     }
-  } else if (phase === 'upgrade') {
+  } else if (phase === 'seed') {
     await ready(ctx)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, oldVersion)
     const workspace = await configure(ctx, rpc)
@@ -154,12 +154,13 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       state = await observe(rpc, agent, child)
       if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child)
     })
-    result = { ...await install(ctx, 'workflows.tgz', version), saved: { workspace, session, selected, child, state, delivery, revoked, closed } }
-    if (result.application === 'applied') {
-      await verifyNative(ctx, rpc)
-      // rc.4 can still report the previous package in this process after an applied receipt.
-      result.sameProcessVersion = ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version
-    }
+    result = { workspace, session, selected, child, state, delivery, revoked, closed }
+  } else if (phase === 'upgrade') {
+    // Neither engine accepts the other's package. Start the target CLI on
+    // the same profile, let it refuse the old package and update in place.
+    assert.equal(ctx.get('workflowsControls'), undefined)
+    result = await install(ctx, 'workflows.tgz', version)
+    if (result.application === 'applied') await verifyNative(ctx, rpc)
   } else {
     assert.ok(phase === 'cold' || phase === 'reopen')
     await verifyNative(ctx, rpc)

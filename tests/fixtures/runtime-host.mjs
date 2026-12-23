@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { registerHooks, createRequire } from 'node:module'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
@@ -155,11 +156,11 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
   const windowStorage = new core.MemoryWindowStorage()
   const resourceStorage = new core.MemoryResourceStorage()
   const grants = new core.MemoryVersionedStorage(core.parsePolicyGrants)
-  const workspace = { id: 'W', path: '/fixture', title: 'fixture', status: async () => 'ok' }
+  const workspace = { id: 'W', path: '/fixture', title: 'fixture' }
   const ctx = {
     agents: { get: id => agents.get(id), list: () => [...agents.values()] },
     connection: { operator: { id: 'operator' } },
-    workspaceRegistry: { get: id => id === 'W' ? workspace : undefined, resolveByPath: async path => path === '/fixture' ? workspace : undefined },
+    workspaceRegistry: fakeWorkspaceRegistry([workspace], id => agents.has(id) || cold.has(id)),
     sessionQuery: { async observeSession(id) {
       observations.push(id); const a = cold.get(id)
       if (!a) throw new core.ControlsError('unknown-session', 'no actual metadata')
@@ -253,8 +254,8 @@ export async function mountedFixture(t, { workspacePath = '/fixture', futureNati
   const peer = operatorPeer(ctx)
   ctx.provide('connection', { operator: peer, rpc: { intercept() { return async () => {} } } })
   ctx.provide('agents', { get: id => agents.get(id), list: () => [...agents.values()] })
-  const workspace = { id: 'W', path: workspacePath, title: 'Fixture', status: async () => 'ok' }
-  ctx.provide('workspaceRegistry', { get: id => id === 'W' ? workspace : undefined, list: () => [workspace], resolveByPath: async path => path === workspacePath ? workspace : undefined })
+  const workspace = { id: 'W', path: workspacePath, title: 'Fixture', sessionIds: [root.id, child.id] }
+  ctx.provide('workspaceRegistry', fakeWorkspaceRegistry([workspace], id => agents.has(id) || sessionLogs.has(id)))
   // Controlled cold-log fixture: only the child session ids a test registered have a readable
   // own-event suffix; every other id is an unreadable log (never invented data).
   const sessionReads = []

@@ -1,3 +1,4 @@
+import { withoutRecent } from './checkpoint.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { leadSession, offline } from './delivery-agent.mjs'
@@ -143,10 +144,15 @@ async function scenario(ctx, model, preset, toggle, { agent, turn, call, request
       enabled: false, leadRef: prior.leadRef, workspaceId: prior.workspaceId, expectedPolicyRevision: prior.policyRevision, confirmed: true, expectedGrantRevision: prior.grantRevision, level: 'L0', grants: prior.grants } } })
     assert.equal((await settings()).enabled, false)
     const [revoked, denied] = await turn(listCall(preset))
-    if (preset === 'ptc') assert.doesNotMatch(sdk(revoked), /  workflows_inbox: [{]/)
+    if (preset === 'ptc') assert.doesNotMatch(sdk(revoked), /^tools\.workflows_inbox: /m)
     else assert(!revoked.tools.some(t => t.name === 'workflows_inbox'))
     assert.equal(denied.messages.findLast(m => m.role === 'tool')?.isError, true)
-    assert(!containsManagedBody(revoked) && !containsManagedBody(denied), 'revoked request recovered a body')
+    for (const request of [restored, revoked, denied]) {
+      assert(containsManagedBody(request), 'stock history still quotes the earlier result')
+      assert.deepEqual(request.messages.filter(m => m.source?.kind === 'compact-checkpoint'),
+        restored.messages.filter(m => m.source?.kind === 'compact-checkpoint'))
+    }
+    assert(!containsManagedBody(withoutRecent(agent.session, revoked)) && !containsManagedBody(withoutRecent(agent.session, denied)), 'revoked request recovered a body')
     return routes
   } finally {
     for (const child of children) await child.dispose()

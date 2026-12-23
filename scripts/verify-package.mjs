@@ -495,36 +495,36 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'assets/notification-sounds/toast.mp3',
 ])
 
-const EXPECTED_VERSION = '0.22.0'
+const EXPECTED_VERSION = '0.23.0'
 // Only the exact target has passed the alpha release gate. Keep prerelease matching narrow.
-export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: '0.3.0-rc.4' })
+export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: '0.4.0-alpha.1' })
 
 export const EXPECTED_PEERS = Object.freeze({
-  '@deepseek-ai/cordis': '4.2.1',
-  '@deepseek-ai/dsh-skill': '0.3.0-rc.4',
-  '@deepseek-ai/schemastery': '3.20.1',
-  '@deepseek-ai/dsh-session': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-session-store': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-workspace': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-storage-domain': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-subagent': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-tools': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-llm': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-typert-protocol': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-sandbox': '0.3.0-rc.4',
-  '@deepseek-ai/cordis-plugin-loader': '1.2.1',
-  '@deepseek-ai/dsh-agent': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-attachment': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-brand': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-chunked-list': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-util-time': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-util-values': '0.3.0-rc.4',
+  '@deepseek-ai/cordis': '4.2.2-alpha.3',
+  '@deepseek-ai/dsh-skill': '0.4.0-alpha.1',
+  '@deepseek-ai/schemastery': '3.20.2-alpha.3',
+  '@deepseek-ai/dsh-session': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-session-store': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-workspace': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-storage-domain': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-subagent': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-tools': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-llm': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-typert-protocol': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-sandbox': '0.4.0-alpha.1',
+  '@deepseek-ai/cordis-plugin-loader': '1.2.2-alpha.3',
+  '@deepseek-ai/dsh-agent': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-attachment': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-brand': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-chunked-list': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-util-time': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-util-values': '0.4.0-alpha.1',
   'react': '^19.3.1',
   'react-dom': '^19.3.1',
   'zod': '^4.6.5',
-  '@deepseek-ai/dsh-app-boot': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-scope': '0.3.0-rc.4',
-  '@deepseek-ai/dsh-tool-registry-ptc': '0.3.0-rc.4',
+  '@deepseek-ai/dsh-app-boot': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-scope': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-tool-registry-ptc': '0.4.0-alpha.1',
 })
 
 // Host capabilities are optional extension seams, not unconditional core support.

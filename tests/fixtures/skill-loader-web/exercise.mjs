@@ -5,6 +5,11 @@ const bundle = '@fixture/skill-loader-web'
 const target = 'include:skill-loader-probe'
 const presets = ['standard', 'ptc', 'cordis', 'chat', 'minimal']
 
+export function skillBindings(prompt) {
+  const section = /Available `run_code` tool `skill`:\n\n([^\n]+)\n```ts\ntools\.skill: \(args: [{]\n([\s\S]*?)\n[}]\) => Promise<([\s\S]*?)>\n```/g
+  return Array.from(prompt.matchAll(section), ([, description, parameters, output]) => ({ description, parameters, output }))
+}
+
 export async function prepare({ overrides }, load, sdk) {
   if (!overrides) return []
   const { loadOverlayPatches } = await load('app-boot')
@@ -89,11 +94,7 @@ async function consume(ctx, load) {
       const text = m => m.content.map(block => block.text).join('')
       observations[id] = {
         definition: tools.filter(t => t.name === 'skill'),
-        sdk: text(messages[0]).split('\n').flatMap((line, index, lines) => {
-          if (!line.startsWith('  skill: ')) return []
-          const previous = lines[index - 1]?.trim()
-          return [{ field: line.trim(), description: previous?.startsWith('/**') ? previous : null }]
-        }),
+        sdk: skillBindings(text(messages[0])),
         catalogText: sources('skill-catalog').map(text),
         catalogs: sources('skill-catalog').map(m => m.source.entries),
         invocations: sources('skill-invocation').map(m => m.source.name),

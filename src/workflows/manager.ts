@@ -291,14 +291,17 @@ export class WorkflowManager {
         const value = await this.current(host, who, signal ?? new AbortController().signal, sync)
         signal?.throwIfAborted()
         const current = await host.scope(scope, signal)
-        if (current?.sessionId === who.sessionId && current?.workspaceId === who.workspaceId && host === await getHost(signal) && generation === this.generation) return value
+        if (current?.sessionId === who.sessionId && current?.workspaceId === who.workspaceId && current?.root === who.root
+            && host === await getHost(signal) && generation === this.generation) return value
       } catch (error) { signal?.throwIfAborted(); this.warn(message(error)) }
       return undefined
     }
     return {
       name: PROVIDER_NAME,
-      list: async options => this.nativeProbe.getStore() ? { candidates: [], complete: false }
-        : (await lookup(options, true))?.candidates ?? [],
+      list: async (options: SkillViewOptions) => this.nativeProbe.getStore() ? { candidates: [], complete: false }
+        // DSH can attach a new Agent after its first catalog lookup. An unverified
+        // scope is not an authoritative empty catalog for the lifetime of that Agent.
+        : (await lookup(options, true))?.candidates ?? (options.scope ? { candidates: [], complete: false } : []),
       get: async (candidate, options): Promise<SkillDefinition | undefined> => {
         const snapshot = await lookup(options)
         const row = snapshot?.candidates.find(item => item.name === candidate.name)

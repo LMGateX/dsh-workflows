@@ -10,11 +10,11 @@ export async function installSidebar(ctx) {
   const current = source({ key: undefined }), panelInfo = source({ activePanelId: null }), definitions = []
   await ctx.plugin({ name: 'navigation-native-sidebar-ports', apply(c) {
     c.provide('slots', { provideRoot: noop, inject(_name, fn) { const effect = fn(); if (effect && typeof effect.next === 'function') { const disposers = [...effect]; return () => { for (const dispose of disposers.reverse()) dispose() } } return effect },
-      register(definition, component) { definitions.push({ definition, component }); return () => {} }, entriesOfSlot: () => [], subscribe: noop })
+      register(definition, component) { definitions.push({ definition, component }); return () => {} }, entries: () => [], subscribe: noop })
     c.provide('locale', { bind: () => key => key, register: noop }); c.provide('uiSession', { adapter: { current } })
     // This fixture does not render native lineage/status slots; the actual subagent
     // plugin still requires its session-status service to contribute navigation.
-    c.provide('uiSession.sessionStatus', {})
+    c.provide('uiSession:sessionStatus', {})
     // Alpha.3 gates the sidebar on the responsive service; this fixture does not render its expand button.
     c.provide('uiResponsive', {})
     c.provide('layout', { panelInfo, openRightbar() {}, closeRightbar() {} }); c.provide('contextMenus', { register: noop, active: source(undefined) })

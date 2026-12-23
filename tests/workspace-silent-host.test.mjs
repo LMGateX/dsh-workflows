@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { actualAgent, caller, createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture, ticket, workflow } from './fixtures/runtime-host.mjs'
@@ -133,12 +134,11 @@ test('Team v2 admits role guidance without global instruments and restores ordin
 })
 
 test('settings turn off collaboration in existing owner and child tool sets without changing another workspace', installedHost, async t => {
-  const wA = { id: 'A', path: '/a', status: async () => 'ok' }
-  const wB = { id: 'B', path: '/b', status: async () => 'ok' }
+  const wA = { id: 'A', path: '/a', sessionIds: ['a'] }
+  const wB = { id: 'B', path: '/b', sessionIds: ['b', 'a-child'] }
   const f = await mountedFixture(t, { delegate: true, configureBeforeMount({ ctx, agents }) {
     for (const a of [actualAgent('a', { cwd: '/a' }), actualAgent('b', { cwd: '/b' }), actualAgent('a-child', { parent: 'a', managed: true, cwd: '/b' })]) agents.set(a.id, a)
-    const workspaces = [wA, wB]
-    Object.assign(ctx.workspaceRegistry, { get: id => workspaces.find(w => w.id === id), list: () => workspaces, resolveByPath: async path => workspaces.find(w => w.path === path) })
+    Object.assign(ctx.workspaceRegistry, fakeWorkspaceRegistry([wA, wB]))
   } })
   const { ctx, agents, runtime } = f
   const a = agents.get('a'), b = agents.get('b'), child = agents.get('a-child')
@@ -240,8 +240,8 @@ for (const { executor, held } of requestProbes) test(
   await ctx.plugin(AgentLoop, { maxParallelToolCalls: 10 })
   const peer = operatorPeer(ctx)
   ctx.provide('connection', { operator: peer, rpc: { intercept() { return async () => {} } } })
-  const ws = { id: 'W', path: '/fixture', status: async () => 'ok' }
-  ctx.provide('workspaceRegistry', { get: id => id === ws.id ? ws : undefined, list: () => [ws], resolveByPath: async path => path === ws.path ? ws : undefined })
+  const ws = { id: 'W', path: '/fixture', sessionIds: ['existing-silent-owner'] }
+  ctx.provide('workspaceRegistry', fakeWorkspaceRegistry([ws]))
   ctx.provide('sessionQuery', { async observeSession() { throw new Error('Unexpected cold lookup in live-owner test') } })
   const units = new Map()
   const backend = { kv: { async open(descriptor) {
@@ -294,7 +294,7 @@ for (const { executor, held } of requestProbes) test(
   const ownedContent = request => ({
     nativeTools: ownedNames(request.tools),
     historyTools: ownedNames([...(request.toolHistory?.tools ?? []), ...(request.toolHistory?.updates ?? []).flatMap(update => update.additions)]),
-    ptcDeclaration: request.messages.some(message => message.role === 'system' && /workflows_\w+:/.test(JSON.stringify(message.content))),
+    ptcDeclaration: request.messages.some(message => message.role === 'system' && /tools\.workflows_\w+: \(args: /.test(JSON.stringify(message.content))),
     snapshot: request.messages.some(message => message.source?.kind === 'workflows-controls'),
   })
   const assertEnabled = request => {
@@ -392,7 +392,7 @@ for (const { executor, held } of requestProbes) test(
       assert.ok(historyTools.every(name => name === 'workflows_decision'))
       const messages = JSON.stringify(current.messages)
       assert.doesNotMatch(messages, /workflows_(?!decision)|collaboration-instrument/)
-      if (executor === 'ptc') assert.match(messages, /workflows_decision:/)
+      if (executor === 'ptc') assert.match(messages, /tools\.workflows_decision: \(args: /)
     }
     await runtime.savePolicy(operator, enabled, 4, signal())
     await follow('back to full')
@@ -416,7 +416,7 @@ for (const { executor, held } of requestProbes) test(
       assertUnrelated(current, text)
       const expected = names.map(name => 'workflows_' + name)
       const { nativeTools, historyTools, snapshot } = ownedContent(current)
-      const bindings = current.messages.filter(m => m.role === 'system').flatMap(m => [...JSON.stringify(m.content).matchAll(/(workflows_[a-z]+):/g)].map(match => match[1]))
+      const bindings = current.messages.filter(m => m.role === 'system').flatMap(m => [...JSON.stringify(m.content).matchAll(/tools\.(workflows_[a-z]+): \(args: /g)].map(match => match[1]))
       assert.deepEqual(executor === 'native' ? nativeTools : [...new Set(bindings)].sort(), expected, text)
       assert.ok(historyTools.every(name => expected.includes(name)), text)
       assert.equal(snapshot, quick || !!selection.record, text)

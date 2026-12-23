@@ -9,7 +9,7 @@ const { WorkspaceRegistry } = await loadSDK('@deepseek-ai/dsh-workspace')
 // Real Cordis waterfall, installed native Session and mounted Host + Runtime; only the
 // workspace/storage timing and peer message are controlled, never the authorization outcome.
 async function ready(t, { nativeRegistration = false, scopedWorkspaceService = false, coldParent = false } = {}) {
-  let checkWorkspace = async () => 'ok'
+  let checkWorkspace = async () => []
   let runtimePorts
   const fixture = await mountedFixture(t, {
     futureNativeActivityKnown: true,
@@ -20,13 +20,13 @@ async function ready(t, { nativeRegistration = false, scopedWorkspaceService = f
       if (coldParent) ctx.provide('sessionPersistence', { identity: Symbol('fixture-current'),
         async stat(id) { return id === root.id ? { header: root.session.header, revision: 'fixture-parent-revision' } : undefined } })
       const row = ctx.workspaceRegistry.get('W')
-      row.status = () => checkWorkspace()
+      ctx.workspaceRegistry.environments.unavailable = () => checkWorkspace()
       if (scopedWorkspaceService) {
         // The installed Service produces a new Cordis proxy per access. Use
         // controlled read-only entries so the fixture never opens a real workspace.
         const workspaceCtx = new sdk.Context(), plain = ctx.workspaceRegistry
         const registry = new WorkspaceRegistry(workspaceCtx)
-        registry.get = plain.get; registry.resolveByPath = plain.resolveByPath; registry.list = plain.list
+        Object.assign(registry, { get: plain.get, resolveBySession: plain.resolveBySession, list: plain.list, environments: plain.environments })
         ctx.workspaceRegistry = registry
         t.after(() => workspaceCtx.fiber.dispose())
         assert.notEqual(ctx.workspaceRegistry, ctx.workspaceRegistry)
@@ -84,10 +84,10 @@ for (const loss of ['workspace policy', 'Session identity', 'workspace identity'
       const result = await prepare(...args)
       assert.equal(result[0]?.source.kind, 'workflows-controls', 'otherwise no candidate would exercise the post-check')
       f.checkWorkspaceWith(async () => {
-        f.checkWorkspaceWith(async () => 'ok') // Only the original publication check is held.
+        f.checkWorkspaceWith(async () => []) // Only the original publication check is held.
         entered.resolve()
         await release.promise
-        return 'ok'
+        return []
       })
       return result
     }

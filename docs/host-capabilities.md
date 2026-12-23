@@ -1,4 +1,15 @@
-# DSH 0.3.0-rc.4 宿主兼容复核
+# Workflows 0.23.0 · DSH 0.4.0-alpha.1
+
+仅支持 [dsh-v0.4.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4)。按 0.22.0 的确切宿主 0.3.0-rc.4 对照 [离开版本的指南](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/docs/upgrade-guide/v0.3.0-rc.4)；另逐项核 [目标目录](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/docs/upgrade-guide/v0.4.0-alpha.1)，以下变化已在目标源码及发行包内。结果见[验收](release-validation.md#v0230)。
+
+- 工作区归属与环境：`workspace-environment`、`workspace-identity-by-id`、`workspace-client-environments`。新主会话由 `resolveBySession` 确定，不能用路径、工作区标题或 `environment/change` 反推。保留已绑定控制 ID 和真实父链。单根读取 `environments.mainDirectory`；`unavailable` 仅核这个目录，不把次目录当作回退、写权限或新工作区。Web 读取插件自身 WorkspaceRow，不消费 `workspace/follow` 增量。宿主 v3 及日志不能原地降级，见[迁移](../MIGRATION.md)。
+- **首次挂靠时机**：[Session Controller](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/packages/api/session-controller/src) 可先创建 Agent 再登记。未登记不借同 cwd 的策略；工具在实际校验后进入下一次捕获，首个捕获未必有工作区工具。已登记会话的测试在 setup 或恢复时提供真实归属，独立管理器用例在创建后才加入。加载器与来源复核跟随 `execHostPolicy.canSwitchHosts(session)`，只允许固定主机能使用的资源，不授予跨机持久读取。
+- 事件与工具：`cordis-associate-colon`、`cordis-event-options`、`agent-request-finish-event`。关联服务注入键用冒号，属性仍用点；明确前置监听器。插件不决定重试，只在下游返回 retry 时复核投递并原样返回动作。`tool-registry-selector`、`agent-factory-start`、`agent-carrier`、`subagent-results`：沿用原版预设；测试按目标使用 `createFromData`、`scopeTarget` 和已完成子代理的文本输出。PTC 另按[真实渲染器](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/packages/core/tool-registry-ptc/src)核有序独立工具段，保留已存双表历史的撤回路径。
+- `compaction-basic-retain-keys`、`compaction-summary-output-room`：默认检查点会引用近期对话及工具结果；历史引文、模型摘要不是授权、持久正文见证或插件再次供应。结束或撤权不擦历史，不能保证整个请求不存在原文。原消息保留和不含引文的对照只在隔离夹具配置；插件不改宿主压缩选项。
+- 对照未使用的扩展：不提供持久化后端、Jobs 或凭据服务，不接管 forge、目录选择、定时任务、Webhook；不使用移除的目录读取子路径、父代理选项或 `agentCarrier`。未涉及 CUA 两项、SSH 超时、模型目录、辅助模型和文件预览设置，按指南摘要排除。新版插件管理页沿用现有设置槽位，实页入口跟随已安装组。
+
+## 历史：DSH 0.3.0-rc.4 宿主兼容复核
+
 
 **Workflows 0.16.0** 仍限本版宿主；可选加载器只对 Web 出厂预设生效，不改 SDK。见[运行路径](architecture.md)、[实测入口](../tests/fixtures/skill-loader-web/README.md)和[验证范围](release-validation.md)。以下是原升级对照。
 

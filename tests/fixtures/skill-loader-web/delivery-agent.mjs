@@ -68,7 +68,10 @@ export async function offline(ctx, load) {
 export async function leadSession(ctx, { peer, createUserMessage }, preset, resume, exercise) {
   const cwd = join(process.cwd(), 'project')
   await mkdir(cwd, { recursive: true })
-  const options = { agentOptions, setup: async scope => { await ctx.agentPresets.mount(scope, preset) } }
+  const options = { agentOptions, setup: async (scope, agent) => {
+    if (!resume) await (await ctx.workspaceRegistry.resolveByPath(cwd))?.attachSession(agent.id)
+    await ctx.agentPresets.mount(scope, preset)
+  } }
   const handle = resume ? await ctx.agents.resume({ ...options, resumeSessionId: resume })
     : await ctx.agents.create({ ...options, sessionId: randomUUID(), meta: { cwd, agentPreset: preset } })
   const { agent } = handle
@@ -118,16 +121,14 @@ export async function leadSession(ctx, { peer, createUserMessage }, preset, resu
         const { script } = peer(childId)
         senders.push(childId)
         script.push(() => ({ name: 'send_message', args: { agent: 'lead', message: 'Same progress.' } }))
-        const schema = { type: 'object', properties: { proof: { type: 'string' } }, required: ['proof'], additionalProperties: false }
-        if (i === 10) script.push(() => ({ name: 'structured_output', args: { proof: 'index-10' } }))
-        else script.push(() => 'Private closing text.')
+        script.push(() => i === 10 ? 'index-10' : 'Private closing text.')
         const activation = await ctx.subagents.startActivation({ provider: 'spawn', name, label: 'Verify one entry', childId,
           parent: agent, agentPreset: 'standard', agentOptions, prompt: [block('Compare the article.')],
-          signal: new AbortController().signal, delivery: 'parent', ...(i === 10 && { outputSchema: schema }) })
+          signal: new AbortController().signal, delivery: 'parent' })
         try {
           const result = await activation.result
           assert.equal(result.stopReason, 'completed')
-          if (i === 10) assert.deepEqual(result.structured, { proof: 'index-10' })
+          if (i === 10) assert.deepEqual(result.output, [block('index-10')])
         } finally { await activation.dispose() }
       }
     } finally { release(); await agent.whenIdle() }
@@ -148,7 +149,7 @@ export async function leadSession(ctx, { peer, createUserMessage }, preset, resu
       assert.equal(notice.data.source.senderSessionId, sender)
       assert.equal(letter.data.content[1].text, 'Same progress.')
       assert.equal(notice.data.source.kind, 'subagent-settled')
-      assert(text(notice.data).includes(i === 10 ? 'index-10' : 'closing message is omitted'))
+      assert(text(notice.data).includes('closing message is omitted'))
     }
     assert.deepEqual(steps[1].messages.filter(m => m.source?.senderSessionId).map(m => m.content), commits.map(e => e.data.content))
     return { steps, entries }

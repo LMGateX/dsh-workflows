@@ -21,9 +21,9 @@ export async function settle(ctx, parent, name) {
 }
 
 async function enable(call) {
-  const { leadRef, grantRevision } = await call('deliverySettings')
+  const { leadRef, grantRevision, workspaceId, policyRevision } = await call('deliverySettings')
   assert.equal(grantRevision, 0)
-  const command = { operationId: 'enable', leadRef, expectedGrantRevision: 0, enabled: true, level: 'L0', grants }
+  const command = { operationId: 'enable', leadRef, ...(workspaceId && { workspaceId, expectedPolicyRevision: policyRevision, confirmed: true }), expectedGrantRevision: 0, enabled: true, level: 'L0', grants }
   const saved = await call('configureDelivery', command)
   assert.equal(saved.enabled, true)
   assert.equal(saved.grantRevision, 1)

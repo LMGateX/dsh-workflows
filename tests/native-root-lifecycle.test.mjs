@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
@@ -56,7 +57,7 @@ test('native cold creators, cold wake and Host remount keep the exact runtime-ro
   await ctx.plugin(sdk.AgentLoop, { maxParallelToolCalls: 10 })
   await ctx.plugin(sdk.Subagents, { maxDepth: 6, maxActiveSubagents: 20 })
   ctx.subagents.registerProvider({ name: 'count-probe', continuable: true, inheritsParentContext: false,
-    capabilities: { agentOptions: true, agentPreset: false, outputSchema: false, depthLimit: true } })
+    capabilities: { agentOptions: true, agentPreset: false, depthLimit: true } })
   ctx.on('agent/pre-step', async ({ agent, signal: control }) => {
     const gate = gates.get(agent.id)
     if (gate) await new Promise((resolve, reject) => {
@@ -115,8 +116,8 @@ test('native cold creators, cold wake and Host remount keep the exact runtime-ro
   t.after(() => domain.closeAll())
   const peer = operatorPeer(ctx)
   ctx.provide('connection', { operator: peer, rpc: { intercept() { return async () => {} } } })
-  const workspace = { id: 'W', path: temp, title: 'Native count probe', status: async () => 'ok' }
-  ctx.provide('workspaceRegistry', { get: id => id === 'W' ? workspace : undefined, list: () => [workspace], resolveByPath: async path => path === temp ? workspace : undefined })
+  const workspace = { id: 'W', path: temp, title: 'Native count probe', sessionIds: ['root', 'fork'] }
+  ctx.provide('workspaceRegistry', fakeWorkspaceRegistry([workspace], id => !!ctx.agents.get(id)))
   let runtime
   const mount = async () => {
     let value, fiber

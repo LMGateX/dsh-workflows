@@ -40,9 +40,10 @@ test('admitted record action and query shapes are discoverable through the publi
   assert.ok(actions.apply.required.includes('command'))
   await t.test('SDK declaration exposes these same fields', { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the exact Host SDK external dependency' }, async () => {
     const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
-    // Check the declaration, not the prose JSDoc, to prove real SDK projection.
-    const declaration = renderToolsSdk([schema]).replace(/\/\*\*[\s\S]*?\*\//gu, '')
-    assert.match(declaration, /workflows_record:\s*\{/u)
+    // Inspect only the input signature, not the tool description, field docs or result type.
+    const declaration = renderToolsSdk([schema]).match(/^tools\.workflows_record: \(args: (\{[\s\S]*?)\) => Promise</mu)?.[1]
+      ?.replace(/\/\*\*[\s\S]*?\*\//gu, '')
+    assert.ok(declaration)
     assert.match(declaration, /action:\s*"read"/u)
     assert.match(declaration, /kind:\s*"workflow".*"window-ticket".*"window-execution"/u)
     assert.match(declaration, /locator:\s*string/u)

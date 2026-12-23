@@ -219,23 +219,39 @@ async function worker(scenario, tarball) {
       assert.equal(profileRequire(pluginName + '/package.json').version, expectedVersion)
       await packageMetadata(ctx, true)
       assert.equal((await pluginRow()).patchId, 'dsh-workflows')
-      assert.equal(await skillMounted(), true)
+      assert.equal(await skillMounted(), false, 'a matching cwd alone grants no workspace Skills')
+      const primary = join(home, 'primary')
+      await mkdir(primary)
+      const sibling = await ctx.workspaceRegistry.create(primary, 'Manager proof')
+      const directories = [workspaceDir, primary].map(path => ({ kind: 'dir', path }))
+      await ctx.workspaceRegistry.environments.setResources(sibling.defaultEnvironmentId, directories)
+      const first = await ctx.workspaceRegistry.resolveByPath(workspaceDir)
+      const other = first.id === sibling.id ? workspace : sibling
+      assert.notEqual(first.id, other.id)
+      await other.attachSession(agent.id)
+      assert.equal(ctx.workspaceRegistry.resolveBySession(agent.id).id, other.id)
+      assert.equal(await skillMounted(), true, 'retry lookup after attachment, even on the same Agent')
       await startupLookup()
 
       const { TypertGatewayService } = await load('@deepseek-ai/dsh-api-gateway')
       const gateway = new TypertGatewayService(ctx, {})
       const workflows = (action, fields = {}) => gateway.invoke({
         namespace: 'workflowsControls', method: 'workflows', peer: ctx.connection.browserPeer,
-        args: { request: { workspaceId: workspace.id, sessionId: agent.id, action, ...fields } },
+        args: { request: { workspaceId: other.id, sessionId: agent.id, action, ...fields } },
         signal: new AbortController().signal,
       })
+      await assert.rejects(workflows('read', { workspaceId: first.id }), /workspace/i)
+      await ctx.workspaceRegistry.environments.setResources(other.defaultEnvironmentId, [...directories].reverse())
+      const visible = await gateway.invoke({ namespace: 'workflowsControls', method: 'listWorkspaces',
+        peer: ctx.connection.browserPeer, args: {}, signal: new AbortController().signal })
+      assert.equal(visible.find(row => row.id === other.id).path, primary)
       const defaults = await workflows('read')
       assert.equal(defaults.session.primary, 'matt')
       assert.equal(defaults.canSwitch, true)
       assert.equal(defaults.session.sessionMode, 'follow')
       const pinned = await workflows('switch', { revision: defaults.revision, mode: 'pin' })
       assert.equal(pinned.session.sessionMode, 'pin')
-      assert(defaults.inheritingWorkspaceIds.includes(workspace.id))
+      assert(defaults.inheritingWorkspaceIds.includes(other.id))
       const source = { id: 'proof', name: 'Proof', path: join(workspaceDir, 'playbooks'), hideCompanions: true }
       const skillDir = join(source.path, 'local-proof')
       await mkdir(skillDir, { recursive: true })
@@ -284,6 +300,7 @@ async function worker(scenario, tarball) {
       return { installedByManager: true, stockRetained: true, realDefaultWebComposition: true, skillsMounted: true, noCompatRow: true }
     }
     assert.equal((await ctx.pluginManager.listBundles()).find(bundle => bundle.name === pluginName)?.enabled, scenario !== 'stock-next')
+    await workspace.attachSession(agent.id)
     if (scenario === 'disable-bundle') {
       const disabled = await ctx.pluginManager.setBundleEnabled(pluginName, false)
       assert.equal(disabled.application, 'applied', JSON.stringify(disabled))

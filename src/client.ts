@@ -1135,15 +1135,17 @@ function inputFrame(t: DecisionText, disclosure: ReturnType<typeof useInputDiscl
   const { expanded, toggle } = disclosure
   const label = expanded ? t('收起 Workflows 摘要', 'Collapse Workflows summary') : t('展开 Workflows 摘要', 'Expand Workflows summary')
   const badge = !expanded && count != null && Number.isSafeInteger(count) && count > 0 ? t('待你裁决 ', 'Pending ') + count : null
-  return h('div', { 'data-workflows-input-summary': '', style: { width: '100%', minWidth: 0, maxWidth: '100%' } },
+  return h('div', { 'data-workflows-input-summary': '', style: {
+    display: 'grid', gridTemplateColumns: expanded ? 'minmax(0, 1fr) 36px' : 'minmax(0, 1fr)', alignItems: 'start',
+    width: 'calc(100% - 2 * var(--dsh-composer-side-clearance, 16px))', maxWidth: 'var(--dsh-composer-card-max-width, 952px)', marginInline: 'auto', minWidth: 0 } },
     h('button', { type: 'button', 'data-workflows-input-toggle': '', 'aria-label': label, 'aria-expanded': expanded, 'aria-controls': id,
       'aria-describedby': badge ? id + '-count' : undefined, onClick: toggle,
-      style: { ...inputSummaryStyle, height: '40px', padding: '0 4px', background: 'none', border: 0, borderRadius: 6, color: 'inherit',
+      title: label, style: { ...inputSummaryStyle, gridColumn: expanded ? 2 : 1, gridRow: 1, height: '36px', padding: '0 4px', background: 'none', border: 0, borderRadius: 6, color: 'inherit',
         cursor: 'pointer', flexDirection: 'row', justifyContent: 'center', gap: 8, whiteSpace: 'nowrap', fontFamily: 'inherit', fontSize: '13px', outlineOffset: '-2px' } },
-      h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 } }, 'Workflows'),
+      expanded ? null : h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 } }, 'Workflows'),
       badge ? h('strong', { id: id + '-count', title: badge, style: { color: INPUT_DISCLOSURES.pending.color, overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, maxWidth: 'calc(100% - 88px)', flexShrink: 0 } }, badge) : null,
-      h('span', { style: { flexShrink: 0 } }, expanded ? t('收起', 'Collapse') + ' ▴' : t('展开', 'Expand') + ' ▾')),
-    h('div', { id, hidden: !expanded, style: { maxHeight: 'min(440px, 40dvh)', overflow: 'auto', overflowWrap: 'anywhere' } }, expanded ? content : null))
+      h('span', { style: { flexShrink: 0 } }, expanded ? '▴' : t('展开', 'Expand') + ' ▾')),
+    h('div', { id, hidden: !expanded, style: { gridColumn: 1, gridRow: 1, minWidth: 0, maxHeight: 'min(440px, 40dvh)', overflow: 'auto', overflowWrap: 'anywhere' } }, expanded ? content : null))
 }
 type InputDisclosure = InputProgressChoice
 interface InputReadingPosition {
@@ -1278,7 +1280,7 @@ const INPUT_DISCLOSURES = {
   pending: { entrance: '查看待你裁决事项', region: '待你裁决详情', color: 'var(--dsw-alias-state-error-primary, #dc4444)' },
   awaiting: { entrance: '查看记录核对', region: '记录核对详情', color: 'var(--dsw-alias-label-secondary, #61666b)' },
 } as const
-const inputSummaryStyle = { boxSizing: 'border-box' as const, display: 'flex', flexDirection: 'column' as const, alignItems: 'center', textAlign: 'center' as const, width: 'calc(100% - 2 * var(--dsh-composer-side-clearance, 16px))', maxWidth: 'var(--dsh-composer-card-max-width, 952px)', marginInline: 'auto', padding: '8px 12px', minWidth: 0, overflowWrap: 'anywhere' as const, gap: '4px', lineHeight: 1.5 }
+const inputSummaryStyle = { boxSizing: 'border-box' as const, display: 'flex', flexDirection: 'column' as const, alignItems: 'center', textAlign: 'center' as const, width: '100%', padding: '8px 12px', minWidth: 0, overflowWrap: 'anywhere' as const, gap: '4px', lineHeight: 1.5 }
 const inputTextButtonStyle = { background: 'none', border: 0, padding: 0, color: 'inherit', font: 'inherit', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: '2px' } as const
 let nextInputDisclosureId = 0
 function signedCountText(value: unknown): string { return typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : '未知' }
@@ -3586,7 +3588,7 @@ export async function apply(ctx: Context): Promise<void> {
   const recommendationPolicy = installRecommendationPolicy(ctx)
   // $mount creates the namespace. Requiring it on the bootstrap itself would
   // prevent apply from running; all consumers instead belong to this child scope.
-  await ctx.inject(['remote.workflowsControls'], (ctx) => {
+  await ctx.inject(['remote:workflowsControls'], (ctx) => {
     const remote = (ctx.remote as typeof ctx.remote & { readonly workflowsControls: ControlsRemote }).workflowsControls
     const summaries = new SummaryScheduler((request, signal) => remote.readSummaries(request, signal))
     const observers = new SessionObserverCache((id, signal) => remote.readSession(id, signal), undefined, undefined, undefined, id => summaries.snapshot(id),

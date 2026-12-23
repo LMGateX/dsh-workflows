@@ -163,11 +163,19 @@ test('compact summary retains the pending decision and remembers phone and deskt
       await expect(toggle).toHaveAccessibleName(expanded ? '收起 Workflows 摘要' : '展开 Workflows 摘要')
       await expect(toggle).toBeInViewport()
       await expect(summary).toContainText(/待你裁决\s*1/)
-      if (expanded) await expect(pending).toBeVisible()
-      else {
+      if (expanded) {
+        await expect(pending).toBeVisible()
+        expect(await toggle.evaluate(node => {
+          const frame = node.parentElement.getBoundingClientRect()
+          const content = document.getElementById(node.getAttribute('aria-controls')).getBoundingClientRect()
+          const rect = node.getBoundingClientRect()
+          return rect.width >= 32 && rect.height >= 32 && Math.abs(rect.top - content.top) < 1
+            && Math.abs(rect.right - frame.right) < 1 && content.right <= rect.left
+        })).toBe(true)
+      } else {
         await expect(pending).toBeHidden()
         await expect(toggle.getByText('待你裁决 1', { exact: true })).toBeVisible()
-        await expect.poll(() => summary.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(48)
+        await expect.poll(() => summary.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(36)
       }
       expect(await summary.evaluate(node => {
         const rect = node.getBoundingClientRect()

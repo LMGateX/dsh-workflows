@@ -329,8 +329,7 @@ for (const [method, stage] of [['readSession', 'workspace'], ['readModelCurrent'
     const entered = deferred(), release = deferred()
     const reject = async () => { entered.resolve(); await release.promise; throw fault }
     if (stage === 'workspace') {
-      const get = f.ctx.workspaceRegistry.get
-      f.ctx.workspaceRegistry.get = id => { const row = get(id); return row && { ...row, status: reject } }
+      f.ctx.workspaceRegistry.environments.unavailable = reject
     } else if (stage === 'runtime') f.units.get('runtime_bindings').read = reject
     else f.ports.readPolicyGrants = reject
     const pending = f.runtime[method](operator, 'root', control.signal)

@@ -1,3 +1,4 @@
+import { withoutRecent } from './checkpoint.mjs'
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -455,10 +456,10 @@ async function engineering(ctx, peer, ids, takeover) {
           assert.equal(item.version, original.version)
           assert.deepEqual(item.blocks, original.blocks)
         } else assert.deepEqual(request.messages.find(m => m.id === original.id).content, original.blocks)
-        assert.equal(copies(request, original.blocks[1].text), 1, 'one copy of the selected original')
+        assert.equal(copies(withoutRecent(agent.session, request), original.blocks[1].text), 1, 'one copy of the selected original')
         for (const [name, content] of expected) {
           assert.equal(blocks.filter(m => text(m).endsWith(content)).length, 1, name)
-          assert.equal(copies(request, content), 1, name)
+          assert.equal(copies(withoutRecent(agent.session, request), content), 1, name)
         }
         assert.deepEqual(outcome, complete)
       }
@@ -474,7 +475,7 @@ async function engineering(ctx, peer, ids, takeover) {
           assert.ok(await engine.compactNow(agent, new AbortController().signal))
           const events = await agent.session.readEvents(start, agent.session.seq)
           assert.ok(events.some(e => e.type === 'compaction/summary'))
-          const surface = { messages: agent.session.deriveMessages() }
+          const surface = withoutRecent(agent.session, { messages: agent.session.deriveMessages() })
           assert.equal(copies(surface, original.blocks[1].text), 0, 'old original must leave before recovery')
           for (const [name, content] of expected) assert.equal(copies(surface, content), 0, name)
         }

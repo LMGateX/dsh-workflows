@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { registerHooks, createRequire } from 'node:module'
@@ -42,9 +43,9 @@ function agent(id, cwd, origin, parentSession) {
 function authorityFixture(workspacePath) {
   const owner = agent('owner', workspacePath), child = agent('child', workspacePath, 'subagent', owner.id), fork = agent('fork', workspacePath, undefined, owner.id)
   const agents = new Map([[owner.id, owner], [child.id, child], [fork.id, fork]])
-  const workspace = { id: 'W', path: workspacePath, title: 'fixture', status: async () => 'ok' }
+  const workspace = { id: 'W', path: workspacePath, title: 'Fixture', sessionIds: ['owner', 'fork', 'cold'] }
   let saved, grant, observed = 0, released = 0
-  const ctx = { agents: { get: id => agents.get(id) }, connection: { operator: { id: 'operator' } }, workspaceRegistry: { get: id => id === 'W' ? workspace : undefined, resolveByPath: async path => path === workspacePath ? workspace : undefined },
+  const ctx = { agents: { get: id => agents.get(id) }, connection: { operator: { id: 'operator' } }, workspaceRegistry: fakeWorkspaceRegistry([workspace], id => agents.has(id)),
     sessionQuery: { async observeSession(id) { observed++; assert.equal(id, 'cold'); return { header: { ...child.session.header, id: 'cold' }, inheritedEventCount: 1, events: [{ type: 'subagent/descriptor', data: { version: 99 } }, ...child.session.ownEvents()], [Symbol.dispose]() { released++ } } } } }
   const storage = { async read() { return saved } }
   const grants = { async read() { return grant }, async compareAndSwap(expected, next) { if ((grant?.revision ?? 0) !== expected) return false; grant = next; return true } }
@@ -69,7 +70,7 @@ async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map
   const operator = operatorPeer(ctx)
   ctx.provide('connection', { operator, rpc: { intercept() { return async () => {} } } })
   ctx.provide('agents', { get: id => f.agents.get(id), list: () => [...f.agents.values()] })
-  ctx.provide('workspaceRegistry', { ...f.ctx.workspaceRegistry, list: () => [{ id: 'W', path: workspacePath, title: 'Fixture', status: async () => 'ok', sessionIds: ['owner', 'fork', 'cold'] }] })
+  ctx.provide('workspaceRegistry', f.ctx.workspaceRegistry)
   ctx.provide('sessionQuery', f.ctx.sessionQuery)
   if (workingDirectory) ctx.provide('workingDirectory', { async ensure() { return f.owner.session.header.cwd } })
   new sdk.TypertRegistry(ctx)
@@ -461,8 +462,8 @@ test('installed PTC forwards native results and peer contexts, then publishes fr
   }())
   await ctx.plugin(AgentLoop, { maxParallelToolCalls: 10 })
   ctx.provide('connection', { operator: operatorPeer(ctx), rpc: { intercept() { return async () => {} } } })
-  const workspace = { id: 'W', path: '/fixture', status: async () => 'ok' }
-  ctx.provide('workspaceRegistry', { get: id => id === workspace.id ? workspace : undefined, list: () => [workspace], resolveByPath: async path => path === workspace.path ? workspace : undefined })
+  const workspace = { id: 'W', path: '/fixture', sessionIds: ['ptc-snapshot-owner'] }
+  ctx.provide('workspaceRegistry', fakeWorkspaceRegistry([workspace]))
   ctx.provide('sessionQuery', { async observeSession() { throw new Error('Unexpected cold lookup in live-owner test') } })
   const domain = installStorage(ctx, policyUnits(collaborationPolicy))
   await ctx.fiber.await()

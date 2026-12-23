@@ -239,9 +239,7 @@ test('two new leads inherit only their control workspace, without an operator op
   const f = await mountedFixture(t, { configureBeforeMount({ ctx, agents }) {
     agents.clear()
     store = createTestSessionStore(ctx)
-    const get = ctx.workspaceRegistry.get, another = { id: 'other', path: '/other', status: async () => 'ok' }
-    ctx.workspaceRegistry.get = id => id === another.id ? another : get(id)
-    ctx.workspaceRegistry.resolveByPath = async cwd => cwd === another.path ? another : get('W')
+    ctx.workspaceRegistry.add({ id: 'other', path: '/other', sessionIds: ['outside'] })
     ctx.sessionQuery.observeSession = async id => {
       const session = agents.get(id).session
       return { source: 'live', header: session.header, cursor: session.seq - 1, inheritedEventCount: session.inheritedEventCount,

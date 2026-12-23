@@ -1200,9 +1200,7 @@ test('input summary DOM centers its bounded box and column text without turning 
   assert.equal(summary.style.alignItems, 'center')
   assert.equal(summary.style.textAlign, 'center')
   assert.equal(summary.style.boxSizing, 'border-box')
-  assert.equal(summary.style.width, 'calc(100% - 2 * var(--dsh-composer-side-clearance, 16px))')
-  assert.equal(summary.style.maxWidth, 'var(--dsh-composer-card-max-width, 952px)')
-  assert.equal(summary.style.marginInline, 'auto')
+  assert.equal(summary.style.width, '100%')
   assert.equal(Number.parseFloat(summary.style.minWidth), 0)
   assert.equal(summary.style.overflowWrap, 'anywhere')
   // Only progress scrolls at 96px; reminder text and inline disclosures remain outside it.

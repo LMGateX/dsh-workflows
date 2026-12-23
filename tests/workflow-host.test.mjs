@@ -56,7 +56,7 @@ test('workflow scope requires a live Agent, inherits verified owner despite anot
   assert.equal((await host.scope(root)).running, true)
   child.status = 'idle'
   assert.equal((await host.scope(root)).running, false)
-  ctx.workspaceRegistry.get('W').status = async () => 'missing-dir'
+  ctx.workspaceRegistry.environments.unavailable = async resources => resources
   assert.equal(await host.scope(child), undefined)
 })
 
@@ -101,9 +101,7 @@ test('workflow RPC denies unknown workspaces, mismatched sessions and non-operat
     await assert.rejects(invoke({ ...req, sessionId: 'missing' }))
     await assert.rejects(invoke({ ...req, root: '/forged' }))
     await assert.rejects(invoke(req, operatorPeer(ctx, { id: 'stranger' })))
-    const get = ctx.workspaceRegistry.get
-    const other = { id: 'B', path: '/other', status: async () => 'ok' }
-    ctx.workspaceRegistry.get = key => key === 'B' ? other : get(key)
+    ctx.workspaceRegistry.add({ id: 'B', path: '/other' })
     await assert.rejects(invoke({ ...req, workspaceId: 'B' }))
     assert.equal(calls.length, 0)
     assert.equal((await invoke(req)).revision, 0)

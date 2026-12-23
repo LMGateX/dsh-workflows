@@ -25,10 +25,7 @@ function checkProbe(id, a) {
   assert.deepEqual(a.catalogs, [names.map(name => ({ name, description: 'LOADER-PROBE' }))])
   if (id === 'ptc') {
     assert.deepEqual(a.definition, [])
-    assert.deepEqual(a.sdk, [
-      { field: 'skill: {', description: '/** LOADER-PROBE */' },
-      { field: 'skill: string;', description: null },
-    ])
+    assert.deepEqual(a.sdk, [{ description: 'LOADER-PROBE', parameters: '  name: string;', output: 'string' }])
   } else {
     assert.deepEqual(a.sdk, [])
     assert.deepEqual(a.definition.map(tool => tool.description), ['LOADER-PROBE'])
@@ -54,7 +51,7 @@ function checkStock({ modules, agents }) {
     assert.deepEqual(modules[id].filter(name => [native, selected].includes(name)), [native])
     const a = agents[id]
     if (id === 'ptc') {
-      assert.equal(a.sdk.length, 2)
+      assert.equal(a.sdk.length, 1)
       assert.match(a.sdk[0].description, /Load the full instructions/)
     } else {
       assert.equal(a.definition.length, 1)

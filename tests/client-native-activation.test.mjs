@@ -46,7 +46,7 @@ const clientSource = async () => process.env.DSH_CONTROLS_CLIENT_BUNDLE
   ? readFile(process.env.DSH_CONTROLS_CLIENT_BUNDLE, 'utf8') : (await buildClient()).code
 
 function assertUnmounted(f) {
-  for (const namespace of ['remote.workflowsControls', 'remote.workflowsRecommendationSupport'])
+  for (const namespace of ['remote:workflowsControls', 'remote:workflowsRecommendationSupport'])
     assert.equal(f.ctx.get(namespace), undefined, namespace)
   for (const seat of ['plugins.bundle.config', 'plugins.row.config', 'conversation.session.header.utilities',
     'conversation.input.dock', 'sidebar.right.pane.tab', 'sidebar.right.pane.tab.title', 'sidebar.session.row.leading', 'tool.call.toolview'])
@@ -112,14 +112,14 @@ test('native Client teardown removes all namespace-owned UI and permits a clean 
     assert.equal(fiber.state, 2)
     for (const seat of seats) assert.equal(f.ctx.slots.entriesOfSlot(seat).length, seat === 'tool.call.toolview' ? 11 : ['conversation.session.header.utilities', 'conversation.input.dock'].includes(seat) ? 2 : 1, seat)
     assert.equal(f.tabs.length, 1)
-    assert.ok(f.ctx.get('remote.workflowsControls'))
-    assert.ok(f.ctx.get('remote.workflowsRecommendationSupport'))
+    assert.ok(f.ctx.get('remote:workflowsControls'))
+    assert.ok(f.ctx.get('remote:workflowsRecommendationSupport'))
     await fiber.dispose()
     assert.equal(fiber.state, 4) // Actual unload must settle, not only UI disappearance.
     for (const seat of seats) assert.equal(f.ctx.slots.entriesOfSlot(seat).length, 0, seat)
     assert.equal(f.tabs.length, 0)
-    assert.equal(f.ctx.get('remote.workflowsControls'), undefined)
-    assert.equal(f.ctx.get('remote.workflowsRecommendationSupport'), undefined)
+    assert.equal(f.ctx.get('remote:workflowsControls'), undefined)
+    assert.equal(f.ctx.get('remote:workflowsRecommendationSupport'), undefined)
   }
 })
 
@@ -264,7 +264,7 @@ test('native browser graph removal and re-add replace the fiber without leaked o
   assert.deepEqual(modules.entries.state.getSnapshot().failures, [])
   for (const seat of seats) assert.equal(f.ctx.slots.entriesOfSlot(seat).length, 0, seat)
   assert.equal(f.tabs.length, 0)
-  assert.equal(f.ctx.get('remote.workflowsControls'), undefined)
+  assert.equal(f.ctx.get('remote:workflowsControls'), undefined)
   assert.equal(originalFiber.state, 4)
   assertUnmounted(f)
   await modules.entries.sync({ rev: 'synthetic-readded', entries: [{ id, url: '/synthetic-client.js', rev: 'synthetic-client' }],

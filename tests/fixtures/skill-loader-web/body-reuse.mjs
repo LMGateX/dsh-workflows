@@ -1,5 +1,6 @@
+import { withoutRecent } from './checkpoint.mjs'
 import assert from 'node:assert/strict'
-import { body, persist, program, section, skill, text } from './consumption-agent.mjs'
+import { body, persist, program, section, skill, sources, text } from './consumption-agent.mjs'
 import { leadSession, offline, originalInboxValue } from './delivery-agent.mjs'
 import { enable, send } from './delivery-takeover.mjs'
 import { saveNext } from './switch.mjs'
@@ -11,6 +12,10 @@ function copies(request, value) {
 }
 
 const last = request => request.messages.findLast(m => m.role === 'tool')
+// Runtime snapshots can move between requests. Keep the exact position among
+// tool results, including the original message id, call id and all blocks.
+const results = request => request.messages.filter(m => m.role === 'tool')
+
 async function compact(ctx, { agent, summaries, turn }) {
   const service = ctx.agentPresets.serviceFor(agent, 'compaction')
   assert(await service.compactNow(agent, new AbortController().signal))
@@ -27,13 +32,22 @@ async function skills(ctx, preset, session, enhanced) {
   const marker = '# DeepSeek Harness documentation'
   for (let turnIndex = 0; turnIndex < 3; turnIndex++) {
     const start = agent.session.seq
-    const [, request] = await turn(ptc ? program('inspect((await tools.skill({name:"dsh-doc"})).content)') : skill('dsh-doc'))
+    const [before, request] = await turn(ptc ? program('inspect((await tools.skill({name:"dsh-doc"})).content)') : skill('dsh-doc'))
     const raw = (await agent.session.readEvents(start, agent.session.seq))
       .filter(e => e.type === 'tool/result' && e.surfaceOp === 'append')
     assert.equal(raw.length, 1)
-    assert.equal(raw[0].data.message.isError, false)
+    const label = `${preset} dsh-doc read ${turnIndex + 1}, enhanced=${enhanced}`
+    const catalog = sources(before, 'skill-catalog').at(-1)
+    assert(catalog?.source.entries.some(entry => entry.name === 'dsh-doc'), `${label}: missing from catalog`)
+    assert.equal(raw[0].data.message.isError, false, `${label}: ${text(raw[0].data.message).slice(0, 200)}`)
     assert.equal(copies({ messages: [raw[0].data.message] }, marker), 1)
-    assert.equal(copies(request, marker), 1, `${preset} dsh-doc read ${turnIndex + 1}, enhanced=${enhanced}`)
+    assert.equal(copies(request, marker), 1, label)
+  }
+  const supplied = request => {
+    const active = copies(withoutRecent(agent.session, request), expected)
+    const quoted = request.messages.some(m => m.source?.kind === 'compact-checkpoint') ? 1 : 0
+    assert.equal(copies(request, expected), active + quoted)
+    return active
   }
   const counts = []
   async function read(call, code, times = 1) {
@@ -55,7 +69,7 @@ async function skills(ctx, preset, session, enhanced) {
         assert.equal(text(result).split('side-output').length - 1, times)
       }
     }
-    counts.push(copies(response, expected))
+    counts.push(supplied(response))
     return response
   }
   if (ptc) {
@@ -64,12 +78,12 @@ async function skills(ctx, preset, session, enhanced) {
   }
   const show = 'inspect((await tools.skill({name:"review"})).content); inspect("side-output")'
   const ordinary = await read(skill(name), show)
-  const index = ordinary.messages.indexOf(last(ordinary))
+  const index = results(ordinary).indexOf(last(ordinary))
   const frozen = structuredClone(last(ordinary))
   const duplicate = await read(skill(name), `${show}; ${show}`, 2)
-  assert.deepEqual(duplicate.messages[index], frozen)
+  assert.deepEqual(results(duplicate)[index], frozen)
   if (!enhanced) {
-    counts.push(copies(await compact(ctx, session), expected))
+    counts.push(supplied(await compact(ctx, session)))
     await read(skill(name), show)
     return counts
   }
@@ -77,11 +91,11 @@ async function skills(ctx, preset, session, enhanced) {
   assert(section(selected).includes(expected))
   const again = await read(skill(name), show)
   for (const request of [selected, again]) {
-    assert.deepEqual(request.messages[index], frozen)
+    assert.deepEqual(results(request)[index], frozen)
     assert.equal(section(request).split(expected).length - 1, 1)
   }
   assert.ok(!text(last(again)).includes(expected))
-  counts.push(copies(await compact(ctx, session), expected))
+  counts.push(supplied(await compact(ctx, session)))
   return counts
 }
 
@@ -122,7 +136,11 @@ async function inbox(ctx, peer, preset, session, incremental) {
     assert(text(last(forced.response)).includes(first))
     assert(text(last(forced.response)).includes(second))
     return [delta.response, all.response, cleared, restored.response, forced.response]
-      .map(request => [copies(request, first), copies(request, second)])
+      .map((request, i) => [first, second].map(value => {
+        const active = copies(withoutRecent(agent.session, request), value)
+        assert.equal(copies(request, value), active + Number(i >= 2))
+        return active
+      }))
   }
   if (ptc) {
     const split = 'inspect(item.seq,item.sender,item.blocks)'
@@ -142,15 +160,16 @@ async function inbox(ctx, peer, preset, session, incremental) {
   }
   const full = await read(list)
   assert.equal(full.page.items[0].blocks[1].text, first)
+  const origin = results(full.response).findIndex(m => text(m).includes(first))
+  assert.notEqual(origin, -1)
+  const original = structuredClone(results(full.response)[origin])
   const repeat = await read(list)
   assert.deepEqual(repeat.page.items, full.page.items)
   const exact = await read({ action: 'list', versions: [key(full.page.items[0])] })
   assert.deepEqual(exact.page.items, [full.page.items[0]])
   assert.ok(text(last(exact.response)).includes(first))
   assert.match(text(last(repeat.response)), /bodyRef/)
-  const origin = full.response.messages.findIndex(m => m.role === 'tool' && text(m).includes(first))
-  assert.notEqual(origin, -1)
-  for (const step of [repeat, exact]) assert.deepEqual(step.response.messages[origin], full.response.messages[origin])
+  for (const step of [repeat, exact]) assert.deepEqual(results(step.response)[origin], original)
   counts.push(...[full, repeat, exact].map(({ response }) => copies(response, first)))
   if (ptc) {
     // Both projections touch one outer tool result. Neither may discard the
@@ -163,10 +182,10 @@ async function inbox(ctx, peer, preset, session, incremental) {
     const [, mixed] = await turn(program(`${mix}; ${mix}`))
     assert.equal(last(mixed).isError, false)
     assert.equal(text(last(mixed)).split('mixed-side-output').length - 1, 2)
-    const position = mixed.messages.indexOf(last(mixed))
+    const position = results(mixed).indexOf(last(mixed))
     const frozen = structuredClone(last(mixed))
     const [next] = await turn()
-    assert.deepEqual(next.messages[position], frozen)
+    assert.deepEqual(results(next)[position], frozen)
     for (const response of [mixed, next]) counts.push([copies(response, first), copies(response, body('review'))])
   }
   return counts

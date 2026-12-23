@@ -11,6 +11,8 @@ import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.22.0', commit: 'c0eb046e6c48cba399494e232cf03023b25ae22e',
+    sha256: '6aeecaa8bbb027fbba2f98c36ca3ad1b28ff4d2d8c1694824256616ef46e04c9' },
   { version: '0.21.0', commit: '3cce45082a0d3ed99534418fb2caa06bfcfd7284',
     sha256: '3a82389cc342a57f9bafe08b7d2d69e2cbdbb8c5916b7e1a1862844856da38b5' },
   { version: '0.20.0', commit: '4883fca1fb2453819782d404a8927b7d398c012b',
@@ -29,7 +31,7 @@ const releases = [
 
 for (const { version, commit, sha256 } of releases) {
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.22.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+  test(`Web upgrades ${version} directly to 0.23.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -41,7 +43,7 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.22.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.23.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)
@@ -54,7 +56,7 @@ async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   await chmod(file, 0o444)
   const check = async () => assert.equal(createHash('sha256').update(await readFile(file)).digest('hex'), sha256)
   await check()
-  const cold = (phase, saved) => http(worker, { oldVersion, phase, saved }, result => result)
+  const cold = (phase, saved) => http(worker, { oldVersion, phase, saved }, result => result, ['install', 'disable', 'seed'].includes(phase))
   const installed = await cold('install')
   assert.equal(installed.application, 'applied')
   if (disabled) {
@@ -66,7 +68,8 @@ async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
     await check()
     return
   }
-  const { saved, ...updated } = await cold('upgrade')
+  const saved = await cold('seed')
+  const updated = await cold('upgrade')
   t.diagnostic(JSON.stringify(updated))
   assert.equal(updated.changed, true)
   assert.ok(['applied', 'restart-required'].includes(updated.application))

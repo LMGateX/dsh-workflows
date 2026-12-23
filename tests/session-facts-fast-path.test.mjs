@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { host } from './fixtures/runtime-host.mjs'
@@ -23,7 +24,7 @@ function harness({ stat, observe, live = new Map() }) {
   const ctx = {
     connection: { operator: { id: 'operator' } },
     agents: { get: id => live.get(id) },
-    workspaceRegistry: { get: () => undefined, resolveByPath: async () => undefined },
+    workspaceRegistry: fakeWorkspaceRegistry(),
     sessionQuery: { async observeSession(id, options) {
       calls.observe++
       const cut = await observe(id, options)

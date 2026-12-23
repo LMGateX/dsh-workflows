@@ -1,3 +1,4 @@
+import { withoutRecent } from './checkpoint.mjs'
 import assert from 'node:assert/strict'
 import { configure, sources, text } from './consumption-agent.mjs'
 import { sdk } from './consumption-policy.mjs'
@@ -41,12 +42,12 @@ const update = (operationId, to, items) => ({ action: 'update', operationId, ref
   changes: items.map(item => ({ ...identity(item), expectedStateRevision: item.stateRevision, to })) })
 
 export function offersResponsibility(request, preset) {
-  return preset === 'ptc' ? sdk(request).includes('  workflows_responsibility: {')
+  return preset === 'ptc' ? /^tools\.workflows_responsibility: \(args: [{]/m.test(sdk(request))
     : request.tools.some(tool => tool.name === 'workflows_responsibility')
 }
 
 function tools(request, preset, expected) {
-  const names = preset === 'ptc' ? sdk(request).split('\n').map(line => /^  (workflows_\w+): [{]/.exec(line)?.[1])
+  const names = preset === 'ptc' ? sdk(request).split('\n').map(line => /^tools\.(workflows_\w+): \(args: [{]/.exec(line)?.[1])
     : request.tools.map(t => t.name)
   assert(names.includes('workflows_record'))
   assert(!names.includes('workflows_configureDelivery'))
@@ -228,7 +229,7 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
       const cold = await api('inbox', list)
       assert.deepEqual(cold.items.map(({ itemId, version, stateRevision, state }) => ({ itemId, version, stateRevision, state })), states)
       assert.equal((await api('inbox', done)).replayed, true)
-      await leadSession(ctx, peer, preset, id, async ({ turn }) => {
+      await leadSession(ctx, peer, preset, id, async ({ agent, turn }) => {
         const [before] = await turn()
         tools(before, preset, true)
         const restored = delivery(before).filter(m => m.source.form === 'current')
@@ -252,7 +253,7 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
         const [revoked] = await turn()
         tools(revoked, preset, false)
         assert.deepEqual(delivery(revoked), [])
-        assert(!revoked.messages.some(m => text(m).includes('C original')))
+        assert(!withoutRecent(agent.session, revoked).messages.some(m => text(m).includes('C original')))
       })
     }
     return phase

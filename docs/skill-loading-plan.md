@@ -79,7 +79,7 @@
 <a id="tests"></a>
 ## 怎么跑，怎样收尾
 
-在干净的完整候选提交运行。前置：Linux，Node 24.22.3、pnpm 11.8.0，`dsh` 命令与 `DSH_CONTROLS_HOST_ROOT` 对应原版 npm CLI 0.3.0-rc.4；`RUN` 为私有磁盘上的空目录绝对路径。按[实页夹具](../tests/fixtures/skill-loader-web/README.md)准备固定的 Playwright 运行时与 `PLAYWRIGHT_BROWSERS_PATH`，不复用用户 Profile。以下 Bash 命令不发布、不重启在用服务。
+在干净的完整候选提交运行。前置：Linux，Node 24.22.3、pnpm 11.8.0，`dsh` 命令与 `DSH_CONTROLS_HOST_ROOT` 对应原版 npm CLI 0.4.0-alpha.1；另设 `DSH_CONTROLS_OLD_HOST_ROOT` 为原版 npm CLI 0.3.0-rc.4 根，专用于旧态；`RUN` 为私有磁盘上的空目录绝对路径。按[实页夹具](../tests/fixtures/skill-loader-web/README.md)准备固定的 Playwright 运行时与 `PLAYWRIGHT_BROWSERS_PATH`，不复用用户 Profile。以下 Bash 命令不发布、不重启在用服务。
 
 ```bash
 set -euo pipefail
@@ -98,7 +98,7 @@ node scripts/verify-package.mjs --prepack
 git rev-parse HEAD > "$RUN/source-commit"
 pnpm --version > "$RUN/pnpm-version"
 pnpm pack --json --skip-manifest-obfuscation --pack-destination "$RUN" > "$RUN/pack.json"
-tgz="$RUN/lmgatex-dsh-workflows-0.16.0.tgz"
+tgz="$RUN/lmgatex-dsh-workflows-0.23.0.tgz"
 sha256sum "$tgz" > "$RUN/sha256"
 stat -c %s "$tgz" > "$RUN/size"
 chmod 444 "$tgz" "$RUN"/{source-commit,pnpm-version,sha256,size,pack.json}

@@ -45,7 +45,7 @@
 - `extensionEnabled` 是全局唯一总闸（「协作管理总闸（全局）」），对所有工作区生效，不受「配置编辑范围」影响。
 - 每个工作区另有独立总闸 `workspace.enabled`（「本工作区总闸」），安全初值**关闭**，同样支持继承/显式开/显式关。
 - 功能生效条件是 `extensionEnabled && workspaceEnabled && feature.enabled`；总闸未开时原因分别报 `extension-disabled`（全局总闸已关闭）与 `workspace-disabled`（本工作区总闸已关闭）。
-- 技能分发是独立叶子 `skills.enabled`（「本工作区技能分发」），安全初值**开启**，按会话 cwd 解析的工作区判定，不经过协作总闸；策略不可读时保持开启（fail-open）。保存策略后宿主使技能目录缓存失效，开关变更无需重启。
+- 技能分发是独立叶子 `skills.enabled`（「本工作区技能分发」），安全初值**开启**，按控制工作区判定，不经过协作总闸；0.23.0 新主会话只认宿主登记，策略无法核实不向该会话供应本插件的工作流。保存策略后宿主使技能目录缓存失效，开关变更无需重启。
 - 输入区摘要在任一级总闸未开时显示「协作管理未生效：全局总闸已关闭 / 本工作区总闸已关闭」，不把已保存数字伪装成实时事实。
 初始安装默认不启用自动管理；具体默认容量未定。下面**只是配置语义示例，不是当前可用的 cordis 配置**：
 
@@ -76,7 +76,7 @@ agent 可读生效配置，但不能为绕过满窗口而修改容量、关闭�
 策略以 DSH 的稳定 WorkspaceId 为键，名称与路径只用于显示/核验；未知、注销、目录缺失或身份无法核验的工作区不静默套用另一个工作区的开启策略。
 每个受管 workflow、ticket assignment、child 与 worktree 关联记录持久绑定 **controlWorkspaceId**、**ownerSessionId / instrumentInstanceId**：前者给策略，后者给状态归属与权限作用域。
 子代理移到 linked worktree 后，保持原控制工作区与主 session 实例，不因 cwd 改变取得新窗口容量。
-这个关联存在插件账本，不伪造 DSH workspace 成员，也不向冻结的 session header 塞入未定义字段；原生 workspace.attachSession 仍要求目录身份匹配。
+这个关联存在插件账本，不伪造 DSH workspace 成员，也不向冻结的 session header 塞入未定义字段；0.4.0-alpha.1 原生 workspace.attachSession 不再按目录匹配，已留存控制关系不因导航变化而改派。
 
 同工作区独立主 session 分别拥有仪器实例与 T/S 账本；同一实例内的 workflows/coordinators/受管 descendants 共用其窗口，不因重建 child 或 Agent 取得额外容量。**旧草案的“工作区多个父 session 共用业务账本/配额”被本轮 session 绑定要求替换。**
 不同实例操作同一真实 worktree 或 Git common-dir/integration ref 时，仍执行全资源引用/租约核验与 writer/integration 排斥；状态隔离不等于文件隔离。未来 workspace/host 总资源预算若需要，作为独立上层限制另行设计，不默认混入 session 仪器。

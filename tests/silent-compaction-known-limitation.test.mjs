@@ -11,13 +11,13 @@ const options = { skip: !root && 'set DSH_CONTROLS_HOST_ROOT for the exact-host 
 // This records a host limitation, not silent-mode acceptance. The actual native
 // compactor runs on a disposable, in-memory Session. A fake LLM captures the
 // request and stops at the LLM boundary; no Profile, external service or network is used.
-test('DSH 0.3.0-rc.4 diagnostic: observe native compactRegion declarations after shadowing the owned body', options, async t => {
+test('DSH 0.4.0-alpha.1 diagnostic: observe native compactRegion declarations after shadowing the owned body', options, async t => {
   assert(isAbsolute(root))
   const require = createRequire(join(root, 'package.json'))
   const load = name => import(pathToFileURL(require.resolve(name)).href)
-  assert.equal(require('./package.json').version, '0.3.0-rc.4')
+  assert.equal(require('./package.json').version, '0.4.0-alpha.1')
   for (const name of ['@deepseek-ai/dsh-compaction-basic', '@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session-data', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-llm']) {
-    assert.equal(require(name + '/package.json').version, '0.3.0-rc.4')
+    assert.equal(require(name + '/package.json').version, '0.4.0-alpha.1')
   }
   const source = new URL('../src/', import.meta.url).href
   const hook = registerHooks({ resolve(specifier, context, next) {
@@ -40,9 +40,9 @@ test('DSH 0.3.0-rc.4 diagnostic: observe native compactRegion declarations after
   t.after(() => ctx.fiber.dispose())
   const captured = []
   const stop = new Error('offline capture: do not dispatch the compaction model call')
-  ctx.provide('llm', { async *stream(request) { captured.push(request); throw stop } })
+  ctx.provide('llm', { async resolveModelInfo(provider, id) { return { provider, id, name: id } }, async *stream(request) { captured.push(request); throw stop } })
   ctx.provide('tokenMeter', { measure(session) {
-    return { nodes: session.surface.nodes.map(seq => ({ seq, tokens: 10_000, heuristicTokens: 10_000 })) }
+    return { surfaceTokens: session.surface.nodes.length * 10000, nodes: session.surface.nodes.map(seq => ({ seq, tokens: 10_000, heuristicTokens: 10_000 })) }
   } })
   await ctx.plugin(TestSessionDataService)
   await ctx.plugin(SessionStore)
@@ -64,7 +64,7 @@ test('DSH 0.3.0-rc.4 diagnostic: observe native compactRegion declarations after
   // Match the gap before the normal AgentLoop commits the requested series reset.
   assert.deepEqual(stripOwnedCollaborationReplay(session, { turn: 1, step: 1 }), { startsRequestSeries: true, unsupported: [] })
   assert.deepEqual(session.eventAt(owned.seq), owned, 'original event stays in the raw log')
-  await assert.rejects(ctx.compaction.compactRegion(first.seq, last.seq, { session, options: config }), error => error === stop)
+  await assert.rejects(ctx.compaction.compactRegion(first.seq, last.seq, { session, options: config, model: { current: () => config } }), error => error === stop)
   assert.equal(captured.length, 1)
   const [request] = captured
   assert.equal(request.purpose, 'compaction')

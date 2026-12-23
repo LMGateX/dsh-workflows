@@ -1,3 +1,10 @@
+# DSH Workflows 0.23.0
+
+- 仅适配 DSH 0.4.0-alpha.1。按会话登记识别工作区，以默认环境主目录作为工作流根；升级前请先看[备份与回退](MIGRATION.md)。
+- 摘要展开时，收起按钮位于首行右侧。收起后只留一行展开入口及获准显示的待裁决数。
+- Targets DSH 0.4.0-alpha.1 only. Resolve workspace membership by session and use the primary directory. Read [migration notes](MIGRATION.md) before upgrading.
+- Collapse from the top right of the summary. A single compact row retains the expand action and authorized pending count.
+
 # DSH Workflows 0.22.0
 
 - 设置按用途分类。普通策略可预览预设、跨分类和范围保留草稿，再统一保存。交付授权、接管收件箱和限期推荐支持分别确认。

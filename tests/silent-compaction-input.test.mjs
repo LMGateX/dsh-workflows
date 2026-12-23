@@ -13,9 +13,9 @@ if (root) {
   assert(isAbsolute(root))
   const require = createRequire(join(root, 'package.json'))
   load = name => import(pathToFileURL(require.resolve(name)).href)
-  assert.equal(require('./package.json').version, '0.3.0-rc.4')
+  assert.equal(require('./package.json').version, '0.4.0-alpha.1')
   for (const name of ['dsh-compaction-basic', 'dsh-session', 'dsh-session-store', 'dsh-session-data', 'dsh-session-projection', 'dsh-llm', 'dsh-tool-registry-ptc']) {
-    assert.equal(require(`@deepseek-ai/${name}/package.json`).version, '0.3.0-rc.4')
+    assert.equal(require(`@deepseek-ai/${name}/package.json`).version, '0.4.0-alpha.1')
   }
   const source = new URL('../src/', import.meta.url).href
   const hook = registerHooks({ resolve(specifier, context, next) {
@@ -73,9 +73,9 @@ async function startNativeCompactor(t, { send } = {}) {
       if (projection !== null) Object.assign(request, projection)
     }
     return next()
-  }, true)
+  }, { prepend: true })
   ctx.provide('tokenMeter', {
-    measure(session) { return { nodes: session.surface.nodes.map(seq => ({ seq, tokens: 10000, heuristicTokens: 10000 })) } },
+    measure(session) { return { surfaceTokens: session.surface.nodes.length * 10000, nodes: session.surface.nodes.map(seq => ({ seq, tokens: 10000, heuristicTokens: 10000 })) } },
     estimateMessage() { return 100 },
   })
   await ctx.plugin(TestSessionDataService)
@@ -89,7 +89,7 @@ async function startNativeCompactor(t, { send } = {}) {
     turn: 1, step: 1, message: sdk.createDeveloperMessage({ source: { kind: 'tool-registry' }, content }),
     ...(headerSeq === undefined ? {} : { headerSeq }),
   }, { surfaceOp: 'append' })
-  const compact = (first, last, signal) => ctx.compaction.compactRegion(first.seq, last.seq, { session, options: config }, signal)
+  const compact = (first, last, signal) => ctx.compaction.compactRegion(first.seq, last.seq, { session, options: config, model: { current: () => config } }, signal)
   return { ctx, session, sdk, header, user, developer, compact, inputs, downstream, adapter }
 }
 

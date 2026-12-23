@@ -12,17 +12,13 @@ test('discover and register releases without adoption; upgrade and roll back onl
   const manager = new WorkflowManager('stable', () => {}, () => {})
   t.after(async () => { await manager.close(); await rm(dir, { recursive: true, force: true }) })
   const workspacePath = join(dir, 'first')
-  const other = { id: 'B', path: join(dir, 'second'), title: 'Second', status: async () => 'ok' }
+  const other = { id: 'B', path: join(dir, 'second'), title: 'Second', sessionIds: ['second', 'second-new'] }
   const family = { name: 'Engineering', path: join(dir, 'releases') }
   for (const path of [workspacePath, other.path, family.path]) await mkdir(path)
   const { root, agents, mounted: { workflows: host } } = await mountedFixture(t, {
     workspacePath,
     configureBeforeMount({ ctx }) {
-      const registry = ctx.workspaceRegistry
-      const first = registry.get('W')
-      registry.list = () => [first, other]
-      registry.get = id => registry.list().find(item => item.id === id)
-      registry.resolveByPath = async path => registry.list().find(item => item.path === path)
+      ctx.workspaceRegistry.add(other)
     },
   })
   const session = (id, cwd = workspacePath) => {

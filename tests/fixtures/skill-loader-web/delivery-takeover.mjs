@@ -1,3 +1,4 @@
+import { withoutRecent } from './checkpoint.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -148,20 +149,23 @@ export async function exercise(ctx, { install, sessions, mode, id: resume, prese
     const id = await leadSession(ctx, peer, preset, prior?.id, async session => {
       if (!prior) { result[preset] = await check(ctx, peer, preset, session); return }
       peer.peer(session.agent.id).script.push(() => ({ retryableError: true }))
-      ctx.once('agent/request-error', async () => ({ kind: 'retry' }))
+      ctx.once('agent/request-finish', async () => ({ kind: 'retry' }))
       session.agent.followup(peer.createUserMessage({ source: { kind: 'user' }, content: [block('Resume.')] }))
       await session.agent.whenIdle()
       assert.equal(session.requests.length, 2)
       const [restored, retry] = session.requests
-      assert.equal(count(retry), 1)
+      for (const request of [restored, retry]) {
+        assert.equal(count(request), 2, 'one stock quote and one authorized current original')
+        assert.equal(count(withoutRecent(session.agent.session, request)), 1)
+      }
       assert.deepEqual(retry.messages.filter(m => m.source?.form === 'current').map(m => m.source.itemId), [prior.itemId])
-      assert.equal(count(restored), 1)
       const current = restored.messages.filter(m => m.source?.kind === 'workflows-delivery' && m.source.form === 'current')
       assert.deepEqual(current.map(m => m.source.itemId), [prior.itemId])
       const done = await session.call('workflows_inbox', { action: 'update', operationId: 'finish',
         changes: [{ itemId: prior.itemId, version: prior.version, to: 'done', expectedStateRevision: 1 }] })
       assert.equal(done.results[0].status, 'applied')
-      assert.equal(count(session.requests.at(-1)), 0)
+      assert.equal(count(session.requests.at(-1)), 1, 'only the unchanged historical quote remains')
+      assert.equal(count(withoutRecent(session.agent.session, session.requests.at(-1))), 0)
       result[preset] = true
     })
     if (!prior) result[preset].id = id

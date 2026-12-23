@@ -1,3 +1,4 @@
+import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
@@ -15,8 +16,8 @@ const row = id => ({ id, mode: 'continuable', createdAt: 0, label: id })
 
 test('a committed workspace OFF revokes an existing native observer without disturbing another workspace', installedHost, async t => {
   let aVerifications = 0
-  const a = { id: 'A', path: '/fixture', status: async () => { aVerifications++; return 'ok' } }
-  const b = { id: 'B', path: '/other', status: async () => 'ok' }
+  const a = { id: 'A', path: '/fixture', sessionIds: ['root', 'child', 'previous-child'] }
+  const b = { id: 'B', path: '/other', sessionIds: ['beta', 'beta-child'] }
   const walks = [], blocked = deferred()
   let holdA = false
   t.after(() => blocked.resolve([row('retired-catalog-row')]))
@@ -27,7 +28,13 @@ test('a committed workspace OFF revokes an existing native observer without dist
     const beta = actualAgent('beta', { cwd: b.path }), betaChild = actualAgent('beta-child', { cwd: b.path, managed: true, parent: beta.id })
     betaChild.status = 'running'
     agents.set(beta.id, beta); agents.set(betaChild.id, betaChild)
-    Object.assign(ctx.workspaceRegistry, { get: id => [a, b].find(w => w.id === id), resolveByPath: async path => [a, b].find(w => w.path === path) })
+    const registry = fakeWorkspaceRegistry([a, b])
+    const check = registry.environments.unavailable
+    registry.environments.unavailable = resources => {
+      if (resources.some(resource => resource.path === a.path)) aVerifications++
+      return check(resources)
+    }
+    Object.assign(ctx.workspaceRegistry, registry)
     ctx.provide('subagents', { async listChildren(owner) {
       walks.push(owner)
       if (owner === 'root' && holdA) return blocked.promise

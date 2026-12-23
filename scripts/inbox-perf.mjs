@@ -14,7 +14,7 @@ const parent = await realpath(TMPDIR)
 assert(parent !== '/tmp' && !parent.startsWith('/tmp/') && (await statfs(parent)).type !== 0x01021994)
 const cli = JSON.parse(await readFile(join(host, 'package.json'), 'utf8'))
 assert.equal(cli.name, '@deepseek-ai/dsh')
-assert.equal(cli.version, '0.3.0-rc.4')
+assert.equal(cli.version, '0.4.0-alpha.1')
 const { Context } = await loadSDK('@deepseek-ai/cordis')
 const { JsonlSessionPersistence } = await loadSDK('@deepseek-ai/dsh-session-persistence-jsonl')
 

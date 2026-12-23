@@ -33,9 +33,7 @@ for (const otherEnabled of [true, false]) test(`a genuine late old-run end wakes
   const roots = new Map(); let other
   const f = await mountedFixture(t, { enabledNativeCounter: true, configureBeforeMount({ ctx, agents }) {
     agents.delete('child'); other = actualAgent('other', { cwd: '/other' }); agents.set(other.id, other)
-    const original = { ...ctx.workspaceRegistry }
-    const otherWorkspace = { id: 'OTHER', path: '/other', status: async () => 'ok' }
-    Object.assign(ctx.workspaceRegistry, { get: id => id === otherWorkspace.id ? otherWorkspace : original.get(id), resolveByPath: async path => path === otherWorkspace.path ? otherWorkspace : original.resolveByPath(path) })
+    ctx.workspaceRegistry.add({ id: 'OTHER', path: '/other', sessionIds: [other.id] })
     ctx.provide('subagents', { rootOf(agent) { return roots.get(agent) ?? agent }, async listChildren() { return [] } })
   } })
   if (!otherEnabled) await f.runtime.savePolicy(operator, { ...policy(), workspaceOverrides: { OTHER: { workspace: { enabled: false } } } }, 1, signal())

@@ -28,7 +28,7 @@ test('runtime default-off is non-destructive; trusted metadata isolates owners/f
   assert.deepEqual(f.guards, [], 'advisory instruments install no native veto')
   await rejectsCode(f.read('other', caller('root')), 'access-denied')
   await rejectsCode(f.read('root', caller('old-child')), 'access-denied')
-  f.ctx.workspaceRegistry.resolveByPath = async () => { throw new Error('must retain original WorkspaceId') }
+  f.ctx.workspaceRegistry.resolveBySession = () => { throw new Error('must retain original WorkspaceId') }
   assert.equal((await f.read()).instance.controlWorkspaceId, 'W')
 })
 
