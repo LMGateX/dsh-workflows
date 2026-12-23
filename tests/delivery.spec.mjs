@@ -382,3 +382,37 @@ async function save(page, command, revision) {
   expect(settings.startSeq).toBeGreaterThan(0)
   return settings
 }
+
+test('operator reports to two own slots; each assigned consumer personally rechecks only their exception', async ({ boot }) => {
+  await boot({ worker }, async ({ open, current, command }) => {
+    const settings = await open()
+    await field(settings, 'settings').locator('summary').click()
+    await field(settings, 'session').selectOption(current.id)
+    await field(settings, 'enabled').check()
+    for (const right of ['lead-facts', 'lead-link', 'member-facts', 'member-report', 'operator-facts', 'operator-report']) {
+      await field(settings, right).check()
+    }
+    await save(settings, command, 1)
+    await command('prepareConsumers')
+    const page = await open('light', current)
+    await collaboration(page).click()
+    const row = field(page, 'row').filter({ hasText: 'chapter-4' })
+    const { links } = (await command('responsibility')).rows.find(r => r.handle.localTicketId === 'chapter-4')
+    for (const [index, slot] of ['owner', 'review'].entries()) {
+      await row.locator(':scope > summary').click()
+      await row.getByText('记录责任与例外').click()
+      await field(row, 'action').selectOption('report')
+      await field(row, 'slot').selectOption(slot)
+      await expect(field(row, 'consumerRef')).toHaveCount(0)
+      await expect(field(row, 'reportConsumer')).toContainText(links.find(l => l.slot === slot).memberRef)
+      for (const [key, value] of Object.entries({ exceptionId: 'fix', actionRef: 'draw', causeRef: 'figure', assertionRef: 'shape', evidenceRef: 'gap' })) {
+        await field(row, key).fill(value)
+      }
+      await field(row, 'observation').selectOption('gap')
+      await field(row, 'submit').click()
+      await expect(field(row, 'exception')).toHaveCount(index + 1)
+    }
+    expect(await command('review')).toEqual(['no-return', 'rechecked'])
+    expect(await command('owner')).toEqual(['rechecked', 'rechecked'])
+  })
+})

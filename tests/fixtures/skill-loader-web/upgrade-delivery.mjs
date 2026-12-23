@@ -65,7 +65,7 @@ async function snapshot(call, archived, proxy) {
   assert.equal(rows.length, 1)
   const [{ links, generation, exceptions }] = rows
   assert.equal(links.length, 1)
-  assert.equal(exceptions.length, proxy ? 2 : 1)
+  assert.equal(exceptions.length, proxy ? 3 : 1)
   const { memberRef, delegationRef, delegationVersion, revision, slot, linkedAt } = links[0]
   return { settings: { leadRef, grantRevision, enabled, level, grants, startSeq },
     inbox: items.map(item), archived: done.items.map(item), generation, exceptions,
@@ -101,6 +101,13 @@ export async function seedDelivery(ctx, rpc, agent, state, child) {
 
   const second = await settle(ctx, agent, 'second')
   const third = await settle(ctx, agent, 'third')
+  let mismatch
+  if (proxy) {
+    const { members } = await call('responsibility', list)
+    const consumerRef = members.find(row => row.name === 'second').memberRef
+    mismatch = { ...report, operationId: 'old-slot', exceptionId: 'old-gap', consumerRef }
+    assert.equal((await call('responsibility', mismatch)).exceptionRevision, 1)
+  }
   const { items } = await call('inbox', list)
   assert.deepEqual(items.map(row => row.sender), [child, second, third])
   assert.equal(items[0].messageId, state.noticeId)
@@ -124,12 +131,12 @@ export async function seedDelivery(ctx, rpc, agent, state, child) {
   assert.equal(before.link.memberRef, memberRef)
   assert.equal(before.generation, 2)
   assert.equal(before.exceptions[0].status, 'no-return')
-  return { archived, before, update, receipt, carry, link, report, ...(proxy && { proxy }) }
+  return { archived, before, update, receipt, carry, link, report, ...(proxy && { proxy, mismatch }) }
 }
 
 export async function restoreDelivery(rpc, saved) {
   const { revoked, session, delivery } = saved
-  const { before, archived, update, receipt, carry, link, report, proxy } = delivery
+  const { before, archived, update, receipt, carry, link, report, proxy, mismatch } = delivery
   const call = api(rpc, session)
   const settings = await call('deliverySettings')
   assert.equal(settings.takeover, false)
@@ -139,8 +146,15 @@ export async function restoreDelivery(rpc, saved) {
     responsibleOwner: before.link.memberRef, nextActor: 'owner' }] }
   if (proxy) {
     restored.exceptions.push({ ...before.exceptions[1], proposalRevision: 0, startEvidence: 'unknown',
-      responsibleOwner: before.link.memberRef, status: 'review-receipt', nextActor: 'consumer', nextRef: settings.leadRef })
+      responsibleOwner: before.link.memberRef, status: 'review-receipt', nextActor: 'consumer', nextRef: settings.leadRef, recheckRoute: 'lead' })
     await assert.rejects(call('responsibility', proxy), error => /access-denied|denied/.test(error.message + error.code))
+    const { nextRef, ...old } = before.exceptions[2]
+    assert.equal(nextRef, mismatch.consumerRef)
+    restored.exceptions.push({ ...old, proposalRevision: 0, startEvidence: 'unknown',
+      responsibleOwner: before.link.memberRef, status: 'legacy-review', recheckRoute: 'manual' })
+    assert.equal((await call('responsibility', mismatch)).replayed, true)
+    await assert.rejects(call('responsibility', { ...mismatch, operationId: 'retry-as-new', expectedExceptionRevision: 1,
+      observation: 'received', evidenceRef: 'another' }), error => /access-denied|denied/.test(error.message + error.code))
   }
   assert.deepEqual(await snapshot(call, archived, proxy), restored)
   assert.equal((await call('configureDelivery', carry)).replayed, true)

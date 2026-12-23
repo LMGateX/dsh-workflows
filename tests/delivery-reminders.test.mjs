@@ -347,3 +347,18 @@ test('delivered references with no holding, owner or exception remain inactive',
   assert.equal(plan.text, null)
   assert.equal(plan.reason, 'unchanged')
 })
+
+test('manual legacy review is not a new lost return on each owner run', () => {
+  const request = input(1), row = request.facts.rows[0]
+  row.l0.reason = 'legacy-review'
+  row.links.push({ slot: 's', role: 'owner', memberRef: 'worker', revision: 1, running: true, runId: 'first' })
+  row.exceptions.push({ slot: 's', exceptionId: 'gap', causeRef: 'missing', revision: 1, status: 'legacy-review' })
+  const state = emptyReminders(), first = planReminder(state, request)
+  assert.match(first.text, /legacy-review/)
+  const seen = witnessReminder(state, first)
+  request.turn = '2'
+  row.links[0].runId = 'second'
+  assert.equal(planReminder(seen, request).reason, 'unchanged')
+  row.links[0].revision++
+  assert.match(planReminder(seen, request).text, /legacy-review/)
+})

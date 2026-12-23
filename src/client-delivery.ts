@@ -236,6 +236,7 @@ type Link = { slot: string; revision: number; role: string; memberRef: string; d
 type HistoryEvent = { action: 'report' | 'propose' | 'decide' | 'delivery'; revision: number; at: number; authorRef?: string
   review?: { comparisonRef: string; axisRef: string; causeRef: string; impactRef: string; dispositionRef: string } }
 type ExceptionFact = { slot: string; revision: number; exceptionId: string; status: string; causeRef: string; actionRef: string; producerRef?: string; consumerRef: string;
+  recheckRoute?: 'lead' | 'manual'
   responsibleOwner?: string; nextActor?: 'owner' | 'coordinator' | 'producer' | 'consumer'; startEvidence?: 'reported' | 'matched' | 'unknown'
   timeline?: HistoryEvent[]; partialException?: true
   followup?: 'await-decision' | 'return-due' | 'owner-action' | 'referred'; proposalRevision?: number
@@ -339,6 +340,10 @@ function Followup({ e, t, name }: { e: ExceptionFact; t: Text; name(ref?: string
   return h('div', null,
     h('div', tag('owner'), t('整票负责人：', 'Responsible owner: '), name(e.responsibleOwner)),
     h('div', tag('nextActor'), t('下一人：', 'Next actor: '), e.nextActor && actor[e.nextActor], ' · ', name(e.nextRef)),
+    e.recheckRoute === 'lead' && note(t('旧例外由协调者本人在原记录复验，操作员不能代验。',
+      'Legacy exception: only the lead may recheck this original record, not the operator.')),
+    e.recheckRoute === 'manual' && note(t('旧例外的消费方与此责任人不同。请按原复验点在原任务记录正式处置依据。若仍需处理，在消费方本人的有效责任下另报并复验；旧记录保留待核。',
+      'Legacy exception: record the disposition and original check on the source task. If still needed, verify the consumer’s delegation and report separately under their own link. The old record stays open.')),
     proposal && h('div', tag('followup'),
       h('strong', null, e.followup ? followupLabels(t)[e.followup] : t('申请历史（当前无申请动作）', 'Proposal history (no current proposal action)')), ' · r', e.proposalRevision ?? '?',
       h('div', null, t('申请：', 'Proposal: '), proposal.proposalRef, ' · ', proposal.roleNeed, t(' · 范围：', ' · Scope: '), proposal.scopeRef, t(' · 依据：', ' · Basis: '), proposal.basisRef),
@@ -369,6 +374,7 @@ function DeliveryFacts(props: FactsProps) {
     : t('已收到回执，刷新失败。请只刷新，不重做。', 'Receipt received, refresh failed. Refresh only.')) : h('progress')
   const { counts, rows, coverage, members } = facts
   const labels: Record<string, string> = { ...followupLabels(t), 'check-next': t('核下一动作', 'Check next action'),
+    'legacy-review': t('旧例外待人工核对', 'Legacy exception needs manual review'),
     'review-wait': t('原等待需复核', 'Review prior wait'), 'review-receipt': t('到件待复验或未通过', 'Received; recheck needed or failed'),
     waiting: t('已见启动及回流条件', 'Started with return path'), 'no-return': t('无回流', 'No return path'), unverified: t('启动待核', 'Start unverified'),
     rechecked: t('已报复验', 'Recheck reported'), running: t('负责人运行中', 'Owner running'), 'not-running': t('未见负责人运行', 'Owner not running'),
@@ -460,8 +466,9 @@ function ResponsibilityEdit(props: EditorProps) {
   const chosenRole = action === 'supersede' && reserved.includes(slot) ? slot : role
   const has = (...keys: string[]) => keys.every(k => !!get(k))
 
-  const canReportNow = ['gap', 'supply', 'received'].includes(get('observation')) && has('evidenceRef') && !!get('kind') === !!get('ref')
-    && (original || has('exceptionId', 'actionRef', 'causeRef', 'consumerRef', 'assertionRef') && !exceptions.some(e => e.exceptionId === get('exceptionId')))
+  const mismatch = !!original && original.consumerRef !== current?.memberRef
+  const canReportNow = !mismatch && !!current?.memberRef && ['gap', 'supply', 'received'].includes(get('observation')) && has('evidenceRef') && !!get('kind') === !!get('ref')
+    && (original || has('exceptionId', 'actionRef', 'causeRef', 'assertionRef') && !exceptions.some(e => e.exceptionId === get('exceptionId')))
 
   const canSave = !!action && !!slot && (action === 'link' ? !current && reserved.includes(role) === reserved.includes(slot) : !!current)
     && (action === 'report' ? canReportNow : action === 'end' || !!chosenRole && has('memberRef', 'delegationRef', 'delegationVersion', 'scopeRef'))
@@ -470,7 +477,7 @@ function ResponsibilityEdit(props: EditorProps) {
     const signal = scope.current!.signal
     const value = { role: chosenRole, memberRef: get('memberRef'), delegationRef: get('delegationRef'), delegationVersion: get('delegationVersion'), scopeRef: get('scopeRef') }
     const report = { exceptionId: original?.exceptionId ?? get('exceptionId'), expectedExceptionRevision: original?.revision ?? 0,
-      actionRef: original?.actionRef ?? get('actionRef'), causeRef: original?.causeRef ?? get('causeRef'), consumerRef: original?.consumerRef ?? get('consumerRef'),
+      actionRef: original?.actionRef ?? get('actionRef'), causeRef: original?.causeRef ?? get('causeRef'), consumerRef: current?.memberRef,
       assertionRef: original?.assertionRef ?? get('assertionRef'), evidenceRef: get('evidenceRef'), observation: get('observation'),
       ...(get('producerRef') && { producerRef: get('producerRef') }), ...(get('kind') && { returnWhen: { kind: get('kind'), ref: get('ref') } }) }
 
@@ -496,14 +503,17 @@ function ResponsibilityEdit(props: EditorProps) {
         input('delegationRef', t('委派依据引用', 'Delegation reference')), input('delegationVersion', t('委派版本', 'Delegation version')), input('scopeRef', t('范围引用', 'Scope reference'))),
       action === 'report' && current && h('div', { style: group },
         select('existing', t('已有效例外（留空则新建）', 'Existing exception (blank for new)'), exceptions.map(e => [e.exceptionId, e.exceptionId + ' · r' + e.revision])),
-        original ? evidence(t, original) : h('div', { style: group }, input('exceptionId', t('新例外编号', 'New exception ID')),
-          input('actionRef', t('受限动作', 'Affected action')), input('causeRef', t('原因引用', 'Cause reference')),
-          input('consumerRef', t('消费方引用', 'Consumer reference')), input('assertionRef', t('原复验点', 'Original check'))),
-        input('producerRef', t('供方引用（可选）', 'Producer reference (optional)')),
-        input('kind', t('回流事件（可选）', 'Return event (optional)')), input('ref', t('回流对象（有事件时必填）', 'Return target (required with event)')),
-        select('observation', t('报告内容', 'Report'), [['gap', t('缺口', 'Gap')], ['supply', t('已供件', 'Supply')], ['received', t('已收件', 'Receipt')]]),
-        input('evidenceRef', t('证据引用', 'Evidence reference')),
-        h('small', null, t('复验由消费方本人报告，操作员不能代验。', 'The consumer must report their own recheck.'))),
+        mismatch ? note(t('旧例外：此处只读，请核对上方消费方的复验路径。', 'Legacy exception: read only. Check the consumer’s recheck route.'))
+          : h('div', { style: group },
+            h('small', tag('reportConsumer'), t('消费方（所选责任人）：', 'Consumer (selected assignee): '), current.memberRef),
+            original ? evidence(t, original) : h('div', { style: group }, input('exceptionId', t('新例外编号', 'New exception ID')),
+              input('actionRef', t('受限动作', 'Affected action')), input('causeRef', t('原因引用', 'Cause reference')),
+              input('assertionRef', t('原复验点', 'Original check'))),
+            input('producerRef', t('供方引用（可选）', 'Producer reference (optional)')),
+            input('kind', t('回流事件（可选）', 'Return event (optional)')), input('ref', t('回流对象（有事件时必填）', 'Return target (required with event)')),
+            select('observation', t('报告内容', 'Report'), [['gap', t('缺口', 'Gap')], ['supply', t('已供件', 'Supply')], ['received', t('已收件', 'Receipt')]]),
+            input('evidenceRef', t('证据引用', 'Evidence reference')),
+            h('small', null, t('复验由消费方本人报告，操作员不能代验。', 'The consumer must report their own recheck.')))),
 
       slot && h('small', null, slot, ' · r', expectedRevision, ' · ', expectedDelegationVersion ?? '—'),
       button('submit', t('确认记录此项', 'Confirm this record'), () => void save(), !canSave),

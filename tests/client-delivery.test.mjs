@@ -456,6 +456,24 @@ test('operator transfer and ending use the original delegation and release gener
     lastGeneration: 7, expectedRevision: 9, expectedDelegationVersion: 'approved-v1' }])
 })
 
+for (const lang of ['zh', 'en']) test(`report consumer follows the selected slot and mismatched history stays read-only (${lang})`, async t => {
+  const data = facts('more'), row = data.rows[0]
+  row.links = ['owner', 'review'].map((slot, i) => ({ slot, role: i ? 'reviewer' : 'owner', revision: 9,
+    delegationVersion: 'v1', memberRef: i ? 'team7' : 'worker' }))
+  row.exceptions[0].recheckRoute = 'manual'
+  const f = await mount(t, { lang, access: { grants: { lead: [], member: [], operator: ['facts', 'report'] } },
+    remote: { responsibility: async () => ok(data) } })
+  assert.match(f.get('exception').textContent, lang === 'zh' ? /旧例外.*消费方.*另报/ : /Legacy exception.*consumer.*separately/)
+  await f.select('action', 'report'); await f.select('slot', 'owner')
+  assert.equal(!!f.get('consumerRef'), false)
+  assert.match(f.get('reportConsumer').textContent, /worker/)
+  await f.select('existing', 'e7')
+  assert.equal(f.get('submit').disabled, true)
+  assert.equal(!!f.get('observation'), false)
+  await f.select('slot', 'review')
+  assert.match(f.get('reportConsumer').textContent, /team7/)
+})
+
 test('an operator can record receipt against the original revision but cannot recheck for the consumer', async t => {
   const requests = []
   const data = facts('more'), row = data.rows[0]

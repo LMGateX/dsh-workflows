@@ -101,6 +101,8 @@ export async function exercise(ctx, { install, resume, decision, recommendation 
     const commands = on(process, 'message', { close: ['disconnect'] })
     process.send({ url, current: { id: agent.id, title } })
     let source
+    const consumers = new Map()
+    const task = { workflowId: 'articles', localTicketId: 'chapter-4' }
     try {
       for await (const [command] of commands) {
         if (command === 'recommendation') {
@@ -110,6 +112,32 @@ export async function exercise(ctx, { install, resume, decision, recommendation 
           const { records } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
           const row = records.decisions.find(d => d.decisionId === 'publication')
           process.send({ answer: row.value.result, pending: row.value.pending, sameContext: row.value.context === decision.context })
+        } else if (command === 'prepareConsumers') {
+          for (const slot of ['owner', 'review']) {
+            const child = await paused(ctx, peer.peer, agent, 'standard', slot, slot, false)
+            consumers.set(slot, child)
+            await session.call('workflows_assign', { sessionId: child.childId, workflowId: task.workflowId, ticketIds: [task.localTicketId] })
+            const { members } = await session.call('workflows_responsibility', { action: 'list' })
+            const { memberRef } = members.find(m => m.name === slot)
+            await session.call('workflows_responsibility', { action: 'link', handle: task, generation: 1, slot, expectedRevision: 0,
+              operationId: 'link-' + slot, value: { role: slot === 'owner' ? 'owner' : 'reviewer', memberRef,
+                delegationVersion: '1', delegationRef: slot + '-assignment', scopeRef: 'chapter' } })
+          }
+          process.send(true)
+        } else if (consumers.has(command)) {
+          const { child, finish } = consumers.get(command)
+          const get = () => gateway(agent.id, 'responsibility', { action: 'get', handle: task })
+          const { links, exceptions } = (await get()).rows[0]
+          const { memberRef } = links.find(l => l.slot === command)
+          assert.equal(exceptions.find(e => e.slot === command).consumerRef, memberRef)
+          const request = { action: 'report', handle: task, generation: 1, slot: command, expectedRevision: 1,
+            operationId: 'check-' + command, exceptionId: 'fix', expectedExceptionRevision: 1, consumerRef: memberRef,
+            observation: 'rechecked', actionRef: 'draw', causeRef: 'figure', assertionRef: 'shape',
+            versionRef: 'v2', evidenceRef: 'verified', result: 'passed' }
+          child.script.push(() => ({ name: 'workflows_responsibility', args: { request } }))
+          await finish({ name: 'list_agents', args: {} })
+          assert.equal(child.requests.at(-1).messages.findLast(m => m.role === 'tool')?.isError, false)
+          process.send((await get()).rows[0].exceptions.map(e => e.status))
         } else if (command === 'submit') {
           await submit(ctx, peer, session)
           process.send(true)
@@ -146,6 +174,9 @@ export async function exercise(ctx, { install, resume, decision, recommendation 
         else if (command === 'inbox' || command === 'responsibility') process.send(await gateway(agent.id, command, { action: 'list' }))
         else assert.fail('Unexpected browser command')
       }
-    } finally { await source?.dispose() }
+    } finally {
+      await source?.dispose()
+      for (const item of consumers.values()) await item.dispose()
+    }
   })
 }
