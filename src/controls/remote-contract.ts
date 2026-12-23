@@ -394,7 +394,11 @@ export interface LoaderImpact {
   incomplete: boolean
   uses: ActiveUseCount[]
 }
-export const DELIVERY_RIGHTS = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'] as const
+// Keep the original canonical order: stored grant and replay hashes depend on it.
+export const DELIVERY_RIGHTS = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate', 'propose', 'decide', 'delivery', 'inquire'] as const
+export function responsibilityRead(action: unknown) {
+  return action === 'get' || action === 'list' || action === 'capabilities' || action === 'inquire'
+}
 /** Session and payload only. Domain actions are validated after authenticating the real operator. */
 export interface DeliveryInput { readonly sessionId: string; readonly request: unknown }
 export function parseDeliveryInput(value: unknown): DeliveryInput {

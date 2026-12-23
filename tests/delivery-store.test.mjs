@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
+// Snapshot produced by bcbf7f3 with configure, select, link, gap, end.
+import legacy from './delivery-store-legacy.json' with { type: 'json' }
 import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
 
 const root = process.env.DSH_MATTPOCOCK_BUNDLE_ROOT ?? join(import.meta.dirname, '..')
@@ -36,6 +38,27 @@ test('configuration rejects privileges outside the subject or without prerequisi
     assert.throws(() => store.parseDeliveryConfiguration({ ...configure, ...change }), { code: 'invalid-input' })
   }
   assert.deepEqual(store.parseDeliveryConfiguration(configure), { ...configure, carryRefs: [] })
+})
+
+test('proposal, decision, delivery and inquiry need independent subject grants and fact access', () => {
+  const extra = {
+    lead: ['propose', 'decide', 'delivery', 'inquire'], operator: ['inquire'], member: ['propose', 'delivery', 'inquire'],
+  }
+  for (const [subject, allowed] of Object.entries(extra)) {
+    const grant = rights => store.parseDeliveryConfiguration({ ...configure, grants: { ...grants, [subject]: rights } })
+    for (const right of extra.lead) {
+      assert.throws(() => grant([right]), { code: 'invalid-input' })
+      const rights = ['facts', right]
+      if (allowed.includes(right)) assert.deepEqual(grant(rights).grants[subject], rights)
+      else assert.throws(() => grant(rights), { code: 'invalid-input' })
+    }
+  }
+})
+
+test('responsibility queries never classify disposition or unknown actions as reads', async () => {
+  const { responsibilityRead } = await controls('remote-contract')
+  for (const action of ['get', 'list', 'capabilities', 'inquire']) assert.equal(responsibilityRead(action), true)
+  for (const action of ['report', 'propose', 'decide', 'delivery', 'unknown', null]) assert.equal(responsibilityRead(action), false)
 })
 
 function table(rows = new Map()) {
@@ -74,6 +97,120 @@ const operation = { actor: 'lead', operationId: 'select', grantRevision: 1,
   command: { action: 'update', operationId: 'select', changes: [{ ...key, expectedStateRevision: 0, to: 'current' }] } }
 const receipt = { schemaVersion: 2, representationVersion: 2, kind: 'receipt', action: 'update', operationId: 'select',
   results: [{ ...key, stateRevision: 1, status: 'applied' }] }
+
+test('legacy reads and replay are write-free; the first observation upgrades just this row with its history intact', async () => {
+  const other = store.deliveryKey({ ...identity, ownerSessionId: 'other' })
+  const handle = table(new Map([[store.deliveryKey(identity), structuredClone(legacy)], [other, legacy]]))
+  const storage = adapter(handle)
+  assert.deepEqual(await store.readDelivery(storage, identity), legacy)
+  assert.equal((await store.mutateDelivery(storage, identity, operation, assert.fail)).replayed, true)
+  assert.equal(handle.attempts, 0)
+  const runs = [{ memberRef: 'worker', runId: 'run', start: { at: 101, observedAt: 102 } }]
+  const responsibility = { ...legacy.responsibility, runs }
+  await store.recordDelivery(storage, identity, 1, () => ({ responsibility }))
+  assert.equal(handle.attempts, 1)
+  assert.equal(handle.rows.get(other), legacy)
+  const fresh = adapter(table(handle.rows))
+  assert.deepEqual(await store.readDelivery(fresh, identity),
+    { ...legacy, schemaVersion: 2, revision: 6, observationRevision: 1, responsibility })
+  assert.deepEqual((await store.mutateDelivery(fresh, identity, operation, assert.fail)).receipt, receipt)
+})
+
+test('a legacy version tag cannot carry new rights even with a matching grant digest', async () => {
+  const handle = table()
+  const request = { ...configure, grants: { ...grants, member: ['facts', 'propose'] } }
+  const { document } = await store.configureDelivery(adapter(handle), identity, 'user', request, { seq: 40 })
+  assert.equal(document.schemaVersion, 2)
+  assert.throws(() => store.parseDeliveryDocument({ ...document, schemaVersion: 1 }), { code: 'invalid-state' })
+})
+
+test('legacy rows reject start evidence and reminder ordering reserved for the new format', () => {
+  const digest = 'a'.repeat(64)
+  for (const change of [
+    row => Object.assign(row.responsibility.links[0].reports[0], { authorRef: row.identity.leadRef, producerRef: 'supplier', returnWhen: { kind: 'handoff', ref: 'out' },
+      start: { slot: 'producer', revision: 1, runId: 'run', eventRef: 'ref' } }),
+    row => { row.reminders.recipients[digest] = { coverage: 'complete', supplement: true, turns: [digest],
+      rows: { [digest]: { version: digest, missed: true, missedSince: 1, lastShown: 0 } } } },
+  ]) {
+    const row = structuredClone(legacy)
+    change(row)
+    assert.doesNotThrow(() => store.parseDeliveryDocument({ ...row, schemaVersion: 2 }))
+    assert.throws(() => store.parseDeliveryDocument(row), { code: 'invalid-state' })
+  }
+})
+
+test('proposal replay preserves only the revision tuple; lost history and stale grants cannot replay it', async () => {
+  const handle = table(), storage = adapter(handle)
+  const request = { ...configure, grants: { ...grants, lead: [...grants.lead, 'decide'], member: ['facts', 'propose'] } }
+  await store.configureDelivery(storage, identity, 'user', request, { seq: 40 })
+  const task = { workflowId: 'flow', localTicketId: 'a' }
+  const base = { handle: task, generation: 1, slot: 'owner', expectedRevision: 1 }
+  const gap = { ...base, exceptionId: 'gap', expectedExceptionRevision: 1 }
+  const lead = identity.leadRef
+  function save(actor, action, fields) {
+    const command = { ...fields, action, operationId: action }
+    const context = { actorRef: actor, leadRef: lead, coordinator: actor === lead, now: 100,
+      handles: [{ ...task, generation: 1, held: true }], members: [{ memberRef: 'worker', running: true }] }
+    return store.mutateDelivery(storage, identity, { actor, operationId: action, grantRevision: 1, command }, doc => {
+      const responsibility = structuredClone(doc.responsibility)
+      return { responsibility, receipt: changeResponsibility(responsibility, context, command) }
+    })
+  }
+  await save(lead, 'link', { ...base, expectedRevision: 0, value: { role: 'owner', memberRef: 'worker', delegationRef: 'd',
+    delegationVersion: 'v', scopeRef: 'a' } })
+  await save(lead, 'report', { ...gap, expectedExceptionRevision: 0, actionRef: 'a', causeRef: 'c', consumerRef: 'worker',
+    assertionRef: 'k', evidenceRef: 'ref', observation: 'gap' })
+  const proposal = { ...gap, expectedProposalRevision: 0, proposalRef: 'private-ref', roleNeed: 'producer', scopeRef: 'a',
+    basisRef: 'b', returnWhen: { kind: 'handoff', ref: 'out' }, recheckRef: 'k' }
+  await save('worker', 'propose', proposal)
+  const { document } = await save(lead, 'decide', { ...gap, expectedProposalRevision: 1, decision: 'return',
+    scopeRef: 'a', basisRef: 'b', conditionRef: 'condition' })
+  assert.equal(JSON.stringify(document.operations).includes('private-ref'), false)
+  const cold = adapter(table(handle.rows))
+  const intent = { actor: 'worker', operationId: 'propose', grantRevision: 1,
+    command: { ...proposal, action: 'propose', operationId: 'propose' } }
+  const result = await store.mutateDelivery(cold, identity, intent, assert.fail)
+  assert.equal(result.replayed, true)
+  assert.deepEqual(result.receipt, { revision: 1, changed: true, exceptionRevision: 1, proposalRevision: 1 })
+  for (const damage of [
+    row => { row.responsibility.links[0].proposals[1].authorRef = 'outsider' },
+    row => { row.operations.at(-1).receipt.proposalRef = 'private-ref' },
+    row => { row.operations.at(-1).receipt.proposalRevision = 0 },
+    row => { delete row.operations.at(-1).receipt.exceptionRevision },
+    row => { row.responsibility.links[0].proposals.pop() },
+    row => { delete row.operations.at(-1).receipt.proposalRevision },
+    row => { row.operations.at(-1).receipt.proposalRevision = 10 },
+  ]) {
+    const row = structuredClone(document); damage(row)
+    assert.throws(() => store.parseDeliveryDocument(row), { code: 'invalid-state' }, String(damage))
+  }
+  await store.configureDelivery(cold, identity, 'user', { ...configure, expectedGrantRevision: 1, operationId: 'narrow' }, { seq: 41 })
+  await assert.rejects(store.mutateDelivery(cold, identity, intent, assert.fail), { code: 'access-denied' })
+})
+
+test('a grant narrowed during a legacy write wins the upgrade without publishing the stale change', async () => {
+  const key = store.deliveryKey(identity)
+  const handle = table(new Map([[key, structuredClone(legacy)]])), storage = adapter(handle)
+  const pause = Promise.withResolvers(), resume = Promise.withResolvers()
+  const intent = { actor: 'lead', operationId: 'late', grantRevision: 1, command: { action: 'link', operationId: 'late' } }
+  const pending = store.mutateDelivery(storage, identity, intent, async () => {
+    pause.resolve()
+    await resume.promise
+    return { receipt: { revision: 3, changed: true } }
+  })
+  await pause.promise
+  const narrow = { ...configure, expectedGrantRevision: 1, operationId: 'narrow', grants: { ...grants, lead: ['facts'] } }
+  try { await store.configureDelivery(storage, identity, 'user', narrow, { seq: 41 }) } finally { resume.resolve() }
+  await assert.rejects(pending, { code: 'access-denied' })
+  const doc = await store.readDelivery(adapter(table(handle.rows)), identity)
+  assert.equal(doc.schemaVersion, 2)
+  assert.equal(doc.revision, 6)
+  assert.deepEqual(doc.grant.grants.lead, ['facts'])
+  assert.deepEqual(doc.operations.slice(0, 5), legacy.operations)
+  assert.equal(doc.operations.at(-1).operationId, 'narrow')
+  assert.deepEqual(doc.inbox, legacy.inbox)
+  assert.deepEqual(doc.responsibility, legacy.responsibility)
+})
 
 test('one CAS persists disposition and exact bounded receipt; replay is canonical and scoped', async () => {
   const handle = table(), storage = adapter(handle)
@@ -182,7 +319,7 @@ test('cold parsing rejects lost dispositions, corrupt domains and unknown receip
   assert.equal(frozen.inbox.entries[0].state, 'current')
   for (const damage of [
     row => { row.inbox.entries = [] }, row => { row.inbox.entries[0].stateRevision++ },
-    row => { row.schemaVersion = 2 }, row => { row.revision++ }, row => { row.operations.pop() },
+    row => { row.schemaVersion = 3 }, row => { row.revision++ }, row => { row.operations.pop() },
     row => { row.operations[1].operationId = 'enable' }, row => { row.operations[1].appliedRevision = 1 },
     row => { row.operations[1].receipt.refresh = { blocks: ['private'] } }, row => { row.grant.grantRevision++ },
     row => { row.grant.grants.member.push('link') }, row => { row.intervals[0].startSeq++ },

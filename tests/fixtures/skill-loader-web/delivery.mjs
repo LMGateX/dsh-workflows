@@ -19,13 +19,13 @@ export async function initialize(ctx, install) {
   return (sessionId, method, request = {}) => rpc(method, { input: { sessionId, request } })
 }
 
-export async function seedTasks(ctx, sessionId) {
+export async function seedTasks(ctx, sessionId, count = 7) {
   const rpc = operatorGateway(ctx)
   const workflowId = 'articles'
   const apply = (expectedRevision, command) => rpc('applyInstrument', { sessionId,
     command: { workflowId, expectedRevision, operationId: 'setup-' + expectedRevision, ...command } })
   await apply(0, { action: 'put-workflow', value: { title: 'Articles', axes: [] } })
-  for (let n = 1; n <= 7; n++) {
+  for (let n = 1; n <= count; n++) {
     const localTicketId = 'chapter-' + n
     await apply(n, { action: 'put-task-reference', localTicketId,
       value: { source: { kind: 'unverified' }, locator: 'Title ' + n } })
@@ -40,13 +40,18 @@ const identity = ({ itemId, version }) => ({ itemId, version })
 const update = (operationId, to, items) => ({ action: 'update', operationId, refresh: true,
   changes: items.map(item => ({ ...identity(item), expectedStateRevision: item.stateRevision, to })) })
 
+export function offersResponsibility(request, preset) {
+  return preset === 'ptc' ? sdk(request).includes('  workflows_responsibility: {')
+    : request.tools.some(tool => tool.name === 'workflows_responsibility')
+}
+
 function tools(request, preset, expected) {
   const names = preset === 'ptc' ? sdk(request).split('\n').map(line => /^  (workflows_\w+): [{]/.exec(line)?.[1])
     : request.tools.map(t => t.name)
   assert(names.includes('workflows_record'))
   assert(!names.includes('workflows_configureDelivery'))
   assert.equal(names.includes('workflows_inbox'), expected)
-  assert.equal(names.includes('workflows_responsibility'), expected)
+  assert.equal(offersResponsibility(request, preset), expected)
 }
 
 function verifyOriginals(items, events) {
@@ -124,11 +129,18 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   const b = await child('bravo', 'B original', false)
   const reminders = () => agent.session.ownEvents().filter(e => e.type === 'user/message'
     && e.data.source?.kind === 'workflows-delivery' && e.data.source.form === 'reminder')
-  assert.equal(reminders().length, 1)
-  const firstHint = text(reminders()[0].data)
+  const initialHints = reminders()
+  const eligible = requests.slice(-2).filter(r => offersResponsibility(r, preset))
+  assert(eligible.length > 0)
+  assert.equal(initialHints.length, eligible.length)
+  const firstHint = text(initialHints[0].data)
   assert.match(firstHint, /total=7 omitted=3.*workflows_responsibility/)
   assert(!firstHint.includes('chapter-7'))
-  assert(requests.slice(-2).some(r => delivery(r).some(m => text(m) === firstHint)))
+  // A request without the tool declaration is not an L1 opportunity.
+  if (initialHints.length === 2) assert.match(text(initialHints[1].data), /total=7 omitted=4.*workflows_responsibility/)
+  for (const [i, hint] of initialHints.entries()) {
+    assert(delivery(eligible[i]).some(m => m.id === hint.data.id && text(m) === text(hint.data)))
+  }
   const link = { action: 'link', handle: seventh.handle, generation: seventh.generation, operationId: 'owner-seven',
     slot: 'owner', expectedRevision: 0, value: { role: 'owner', memberRef: author.memberRef,
       delegationVersion: '1', delegationRef: 'proposal-7', scopeRef: 'whole-chapter' } }
@@ -141,10 +153,14 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   const observed = await api('responsibility', { action: 'get', handle: seventh.handle })
   assert.equal(observed.rows[0].links[0].memberRef, author.memberRef)
   const later = await child('delta', 'A2 / new evidence', true)
-  assert.equal(reminders().length, 2)
-  const nextHint = text(reminders()[1].data)
+  assert.equal(reminders().length, initialHints.length + 1)
+  const nextHint = text(reminders().at(-1).data)
+  const supplement = text(reminders()[1].data)
+  assert.deepEqual([...`${firstHint} ${supplement}`.matchAll(/chapter-([0-9]+)@1/g)].map(m => m[1]).sort(),
+    ['1', '2', '3', '4', '5', '6', '7'])
   assert.match(nextHint, /chapter-7/)
-  assert(requests.slice(-2).some(r => delivery(r).some(m => text(m) === nextHint)))
+  const nextEligible = requests.slice(-2).find(r => offersResponsibility(r, preset))
+  assert(nextEligible && delivery(nextEligible).some(m => m.id === reminders().at(-1).data.id && text(m) === nextHint))
   // Old C's stale state revision cannot swallow the currently selected C.
   const done = update('archive-old', 'done', [currentA, firstC])
   const receipt = await inbox(done)
@@ -181,6 +197,9 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
       await rpc(agent.id, 'configureDelivery', { operationId: 'start', expectedGrantRevision: 0, enabled: true, leadRef, level, grants })
       const { steps, entries } = await burst(takeover)
       const hints = steps.flatMap(delivery).filter(m => m.source.form === 'reminder')
+      if (level === 'L1') assert.equal(hints.length, 1, JSON.stringify({ phase, level,
+        offered: steps.map(request => offersResponsibility(request, 'standard')),
+        messages: steps.map(request => request.messages.filter(m => m.source?.senderSessionId).length) }))
       const page = await call('workflows_inbox', list)
       verifyOriginals(page.items, entries)
       assert.deepEqual(page.coverage.phases, { uncommitted: 0, entered: 22, returned: 0, canceled: 0, duplicates: 0 })

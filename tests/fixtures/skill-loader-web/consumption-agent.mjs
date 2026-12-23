@@ -56,6 +56,11 @@ export async function driver(ctx, load) {
         return
       }
       requests.push(request)
+      if (pending?.retry) {
+        pending = pending.call
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UNKNOWN', message: 'offline attempt' } } }
+        return
+      }
       if (pending) {
         const { name, args } = pending
         pending = undefined
@@ -88,19 +93,21 @@ export async function driver(ctx, load) {
     const { agent } = handle
     try {
       assert.equal(ctx.agentPresets.composedPreset(agent.ctx), preset)
-      async function turn(call, message = 'Continue.', kind = 'user') {
+      async function turn(call, message = 'Continue.', kind = 'user', retry = false) {
         requests = []
-        pending = call
+        if (retry) ctx.once('agent/request-error', async () => ({ kind: 'retry' }))
+        pending = retry ? { call, retry } : call
         agent.followup(createUserMessage({ content: [{ type: 'text', text: message }], source: { kind } }))
         await agent.whenIdle()
-        if (requests.length !== (call ? 2 : 1)) {
+        if (requests.length !== (call ? 2 : 1) + Number(retry)) {
           const tail = agent.session.ownEvents().slice(-6).map(e => [e.type, e.data?.error?.message, e.data?.reason])
           assert.fail(`${preset} ${call?.name ?? 'text'}: ${requests.length} requests; ${JSON.stringify(tail).slice(-600)}`)
         }
+        const failedAttempt = retry ? requests.shift() : undefined
         const [before, after] = requests
         const result = after?.messages.findLast(m => m.role === 'tool')
         if (call) assert.ok(result)
-        return { before, after, result, output: result && text(result) }
+        return { before, after, result, failedAttempt, output: result && text(result) }
       }
       await exercise(turn, agent)
       return agent.id

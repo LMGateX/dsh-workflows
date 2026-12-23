@@ -89,6 +89,12 @@ const receiptSchema = {
     } },
     cause: { type: 'string' },
     warning: { type: 'string' },
+    body: { type: 'object', additionalProperties: false, properties: {
+      scope: { type: 'string', const: 'this_request', required: true },
+      state: { type: 'string', enum: ['verified', 'incomplete', 'unknown'], required: true },
+      reason: { type: 'string', enum: ['not-provided', 'not-visible', 'capacity', 'unavailable'] },
+      hint: { type: 'string', required: true },
+    } },
   },
 } as const
 const receipt = valueSchemaSpecToJsonSchema(receiptSchema)
@@ -190,7 +196,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const restricted = new WeakMap<Agent, ToolStep>()
   const enhanced = loaderBinding(defineTool({
     name: 'skill', host: 'independent',
-    description: 'Load a Skill by its exact catalog name. [mode=persistent] requires mode="persistent". Otherwise choose mode="normal" for one read or mode="persistent" for continued use. A persistent receipt is not the body. Confirm the complete method in the next Workflows section.',
+    description: 'Load a Skill by its exact catalog name. [mode=persistent] requires mode="persistent". Otherwise choose mode="normal" for one read or mode="persistent" for continued use. Receipts do not reprint bodies. Check anywhere in this request’s managed Workflows blocks, not just the latest Changes.',
     parameters: {
       name: skillName,
       mode: { type: 'string', enum: ['normal', 'persistent'], description: 'Defaults to normal for unmarked Skills.' },

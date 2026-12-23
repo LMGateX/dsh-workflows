@@ -1,4 +1,5 @@
 import { type DeliveryRuntimeFacts } from './delivery-runtime.js';
+import { type ProposalEvent } from './delivery-proposals.js';
 import type { Original } from './delivery-inbox-source.js';
 export { readResponsibilities, responsibilityFacts } from './delivery-facts.js';
 export interface Handle {
@@ -55,6 +56,19 @@ interface Observation {
     observation: 'gap' | 'supply' | 'received' | 'rechecked';
     result?: 'passed' | 'failed';
     versionRef?: string;
+    review?: {
+        comparisonRef: string;
+        axisRef: string;
+        causeRef: string;
+        impactRef: string;
+        dispositionRef: string;
+    };
+    start?: {
+        slot: string;
+        revision: number;
+        runId: string;
+        eventRef: string;
+    };
 }
 export interface Report extends Observation {
     authorRef: string;
@@ -70,6 +84,7 @@ export interface Link extends Delegation {
     authorRef: string;
     linkedAt: number;
     reports: Report[];
+    proposals?: ProposalEvent[];
     closed?: {
         action: 'supersede' | 'end';
         at: number;
@@ -123,4 +138,4 @@ export declare function strict<T>(work: () => T): T;
 export declare function assertReportScope(state: ResponsibilityState, ctx: DeliveryContext, request: unknown): void;
 export declare function changeResponsibility(state: ResponsibilityState, ctx: DeliveryContext, request: unknown): unknown;
 /** Validate transitions as well as shape: a supersede must have exactly one successor. */
-export declare function validateResponsibilities(input: unknown): input is ResponsibilityState;
+export declare function validateResponsibilities(input: unknown, schema?: number, leadRef?: string): input is ResponsibilityState;

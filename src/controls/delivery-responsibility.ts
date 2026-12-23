@@ -1,5 +1,6 @@
 import { ControlsError, array, capacity, id, increment, record, revision } from './validation.js'
 import { deliveryMemberRef, type DeliveryRuntimeFacts } from './delivery-runtime.js'
+import { authorizeProposal, changeProposal, proposalKeys, validateProposals, type ProposalEvent } from './delivery-proposals.js'
 import type { Original } from './delivery-inbox-source.js'
 export { readResponsibilities, responsibilityFacts } from './delivery-facts.js'
 
@@ -51,6 +52,8 @@ interface Observation {
   observation: 'gap' | 'supply' | 'received' | 'rechecked'
   result?: 'passed' | 'failed'
   versionRef?: string
+  review?: { comparisonRef: string; axisRef: string; causeRef: string; impactRef: string; dispositionRef: string }
+  start?: { slot: string; revision: number; runId: string; eventRef: string }
 }
 export interface Report extends Observation { authorRef: string; at: number; revision: number; activeRunId?: string }
 export interface Link extends Delegation {
@@ -61,6 +64,7 @@ export interface Link extends Delegation {
   authorRef: string
   linkedAt: number
   reports: Report[]
+  proposals?: ProposalEvent[]
   closed?: { action: 'supersede' | 'end'; at: number; authorRef: string }
 }
 interface RunEdge { at: number; observedAt: number }
@@ -184,8 +188,9 @@ export function strict<T>(work: () => T): T {
   }
 }
 
-const reportKeys = ['exceptionId', 'actionRef', 'causeRef', 'producerRef', 'consumerRef', 'returnWhen',
+const legacyReportKeys = ['exceptionId', 'actionRef', 'causeRef', 'producerRef', 'consumerRef', 'returnWhen',
   'assertionRef', 'evidenceRef', 'observation', 'result', 'versionRef']
+const reportKeys = [...legacyReportKeys, 'start', 'review']
 function observation(cmd: Record<string, unknown>): Observation {
   const { observation, result } = cmd
   if (observation !== 'gap' && observation !== 'supply' && observation !== 'received' && observation !== 'rechecked') fail()
@@ -197,6 +202,17 @@ function observation(cmd: Record<string, unknown>): Observation {
     const event = record(cmd.returnWhen, 'event', ['kind', 'ref'])
     out.returnWhen = { kind: id(event.kind, 'kind'), ref: id(event.ref, 'ref') }
   }
+  if (cmd.review !== undefined) {
+    const v = record(cmd.review, 'review', ['comparisonRef', 'axisRef', 'causeRef', 'impactRef', 'dispositionRef'])
+    out.review = { comparisonRef: id(v.comparisonRef, 'comparisonRef'), axisRef: id(v.axisRef, 'axisRef'),
+      causeRef: id(v.causeRef, 'causeRef'), impactRef: id(v.impactRef, 'impactRef'), dispositionRef: id(v.dispositionRef, 'dispositionRef') }
+  }
+  if (cmd.start !== undefined) {
+    if (observation !== 'gap' || !out.producerRef || !out.returnWhen) fail()
+    const s = record(cmd.start, 'start', ['slot', 'revision', 'runId', 'eventRef'])
+    out.start = { slot: id(s.slot, 'slot'), revision: capacity(s.revision, 'revision'),
+      runId: id(s.runId, 'runId'), eventRef: id(s.eventRef, 'eventRef') }
+  }
   if (observation === 'rechecked') {
     if (result !== 'passed' && result !== 'failed') fail()
     out.result = result; out.versionRef = id(cmd.versionRef, 'versionRef')
@@ -204,16 +220,17 @@ function observation(cmd: Record<string, unknown>): Observation {
   return out
 }
 function basis(r: Observation): string { return JSON.stringify([r.actionRef, r.causeRef, r.consumerRef, r.assertionRef]) }
-function validateReports(input: unknown): void {
+function validateReports(input: unknown, schema: number, leadRef?: string): void {
   const series = new Map<string, { basis: string; revision: number }>()
   const ids = new Set<string>(), facts = new Set<string>(), evidence = new Set<string>()
   for (const item of array(input, 'reports')) {
-    const r = record(item, 'report', [...reportKeys, 'revision', 'authorRef', 'at', 'activeRunId'])
+    const r = record(item, 'report', [...(schema === 1 ? legacyReportKeys : reportKeys), 'revision', 'authorRef', 'at', 'activeRunId'])
     if (r.activeRunId !== undefined) {
       if (!r.producerRef || r.observation !== 'gap') fail()
       id(r.activeRunId, 'activeRunId')
     }
     id(r.authorRef, 'authorRef'); revision(r.at, 'at')
+    if (r.start !== undefined && leadRef !== undefined && r.authorRef !== leadRef) fail()
     const data = observation(r), previous = series.get(data.exceptionId), key = basis(data)
     const fact = JSON.stringify(data), ref = JSON.stringify([data.exceptionId, data.evidenceRef])
     if (facts.has(fact) || (data.observation === 'rechecked' && evidence.has(ref))) fail()
@@ -226,8 +243,6 @@ function validateReports(input: unknown): void {
 }
 function report(ctx: DeliveryContext, link: Link, cmd: Record<string, unknown>) {
   const data = observation(cmd)
-  if (data.observation === 'rechecked' && data.consumerRef !== link.memberRef
-    && !(ctx.coordinator && data.consumerRef === ctx.actorRef)) fail('access-denied')
   const series = link.reports.filter(r => r.exceptionId === data.exceptionId)
   const last = series.at(-1), rev = last?.revision ?? 0
   if (revision(cmd.expectedExceptionRevision, 'expectedExceptionRevision') !== rev) fail('revision-conflict')
@@ -248,14 +263,18 @@ const baseKeys = ['action', 'operationId', 'handle', 'generation', 'lastGenerati
 function targetSlot(state: ResponsibilityState, ctx: DeliveryContext, cmd: Record<string, unknown>) {
   const handle = parseHandle(cmd.handle), slot = id(cmd.slot, 'slot')
   const h = ctx.handles.find(item => same(item, handle))
-  if (!h || (!ctx.coordinator && cmd.action !== 'report')) fail('access-denied')
+  const proposal = proposalKeys(cmd.action)
+  if (!h || (!ctx.coordinator && cmd.action !== 'report' && !proposal)) fail('access-denied')
   const key = epoch(h)
   const previous = state.links.filter(l => same(l.handle, h) && l.epoch === key && l.slot === slot).at(-1)
   const current = previous?.closed ? undefined : previous
   if (!ctx.coordinator && current?.memberRef !== ctx.actorRef) fail('access-denied')
   if (cmd.generation !== (h.held ? h.generation : null) || cmd.lastGeneration !== (key < 0 ? -key : undefined)) fail('revision-conflict')
-  if (cmd.action === 'report') {
+  if (cmd.action === 'report' || proposal) {
     if (!current) fail('access-denied')
+    if (proposal) authorizeProposal(current, ctx, cmd)
+    else if ((cmd.start !== undefined && !ctx.coordinator)
+      || (cmd.observation === 'rechecked' && cmd.consumerRef !== ctx.actorRef)) fail('access-denied')
     if (revision(cmd.expectedRevision, 'expectedRevision') !== current.revision) fail('revision-conflict')
   }
   return { key, handle, slot, previous, current }
@@ -264,8 +283,10 @@ function targetSlot(state: ResponsibilityState, ctx: DeliveryContext, cmd: Recor
 /** A replay skips changeResponsibility, but must not skip current member authorization. */
 export function assertReportScope(state: ResponsibilityState, ctx: DeliveryContext, request: unknown): void {
   strict(() => {
-    const cmd = record(request, 'request', [...baseKeys, ...reportKeys, 'expectedExceptionRevision'])
-    if (cmd.action !== 'report') fail()
+    const { action } = record(request, 'request')
+    const keys = action === 'report' ? [...reportKeys, 'expectedExceptionRevision'] : proposalKeys(action)
+    if (!keys) fail()
+    const cmd = record(request, 'request', [...baseKeys, ...keys])
     targetSlot(state, ctx, cmd)
   })
 }
@@ -273,13 +294,15 @@ export function assertReportScope(state: ResponsibilityState, ctx: DeliveryConte
 export function changeResponsibility(state: ResponsibilityState, ctx: DeliveryContext, request: unknown): unknown {
   return strict(() => {
     const { action } = record(request, 'request')
-    if (action !== 'link' && action !== 'supersede' && action !== 'end' && action !== 'report') fail()
+    const proposal = proposalKeys(action)
+    if (!proposal && action !== 'link' && action !== 'supersede' && action !== 'end' && action !== 'report') fail()
     const extras = action === 'report' ? [...reportKeys, 'expectedExceptionRevision']
-      : action === 'link' ? ['value'] : action === 'end' ? ['expectedDelegationVersion'] : ['expectedDelegationVersion', 'value']
+      : proposal ?? (action === 'link' ? ['value'] : action === 'end' ? ['expectedDelegationVersion'] : ['expectedDelegationVersion', 'value'])
     const cmd = record(request, 'request', [...baseKeys, ...extras])
     id(cmd.operationId, 'operationId')
     const { key, handle, slot, previous, current } = targetSlot(state, ctx, cmd)
     if (action === 'report') return report(ctx, current!, cmd)
+    if (proposal) return changeProposal(current!, ctx, cmd)
     const expected = previous?.closed?.action === 'end' ? increment(previous.revision) : previous?.revision ?? 0
     if (revision(cmd.expectedRevision, 'expectedRevision') !== expected || (action === 'link') !== !current) fail('revision-conflict')
     if (current && id(cmd.expectedDelegationVersion, 'expectedDelegationVersion') !== current.delegationVersion) fail('revision-conflict')
@@ -289,7 +312,7 @@ export function changeResponsibility(state: ResponsibilityState, ctx: DeliveryCo
     if (current && value && value.memberRef === current.memberRef && value.role === current.role
       && value.scopeRef === current.scopeRef && value.delegationRef === current.delegationRef
       && value.delegationVersion === current.delegationVersion) return { revision: expected, changed: false }
-    if (current && action !== 'link') current.closed = { action, at, authorRef }
+    if (current && (action === 'supersede' || action === 'end')) current.closed = { action, at, authorRef }
     if (value) state.links.push({ ...value, handle, epoch: key, slot, revision: next, authorRef, linkedAt: at, reports: [] })
     return { revision: next, changed: true }
   })
@@ -319,14 +342,15 @@ function validateRuns(input: unknown, links: Link[]): void {
 }
 
 /** Validate transitions as well as shape: a supersede must have exactly one successor. */
-export function validateResponsibilities(input: unknown): input is ResponsibilityState {
+export function validateResponsibilities(input: unknown, schema = 2, leadRef?: string): input is ResponsibilityState {
   try {
+    if (schema !== 1 && schema !== 2) return false
     const state = record(input, 'state', ['links', 'runs'])
     const slots = new Map<string, { next: number | null; required: boolean }>()
     for (const item of array(state.links, 'links')) {
       const l = record(item, 'link', ['handle', 'slot', 'epoch', 'revision', 'linkedAt', 'authorRef', 'closed',
-        'role', 'memberRef', 'delegationRef', 'delegationVersion', 'scopeRef', 'reports'])
-      validateReports(l.reports)
+        'role', 'memberRef', 'delegationRef', 'delegationVersion', 'scopeRef', 'reports', ...(schema === 2 ? ['proposals'] : [])])
+      validateReports(l.reports, schema, leadRef)
       const slot = id(l.slot, 'slot')
       if (!Number.isSafeInteger(l.epoch) || Object.is(l.epoch, -0)) fail()
       const key = JSON.stringify([parseHandle(l.handle), l.epoch, slot])
@@ -336,6 +360,7 @@ export function validateResponsibilities(input: unknown): input is Responsibilit
       revision(l.linkedAt, 'linkedAt'); id(l.authorRef, 'authorRef')
       const { role, memberRef, delegationRef, delegationVersion, scopeRef } = l
       delegation({ role, memberRef, delegationRef, delegationVersion, scopeRef }, slot)
+      validateProposals(l as unknown as Link, leadRef)
       if (l.closed === undefined) { slots.set(key, { next: null, required: false }); continue }
       const c = record(l.closed, 'closed', ['action', 'authorRef', 'at'])
       if (c.action !== 'end' && c.action !== 'supersede') fail()

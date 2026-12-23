@@ -1,7 +1,7 @@
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { Message, RequestMessage } from '@deepseek-ai/dsh-llm';
 import type { UserMessage } from '@deepseek-ai/dsh-session';
-import type { mountRoles } from '../workflows/role.js';
+import { type mountRoles } from '../workflows/role.js';
 import type { DeliveryProposal } from './delivery-service.js';
 interface Position {
     agent: Agent;
@@ -44,7 +44,7 @@ export declare function requestMeter(): (messages: readonly RequestMessage[], re
 };
 /** No message is queued by this component. The plan is applied only after a real
  * step/start or the native loop’s explicit decision to retry that exact step. */
-export declare function deliverySteps(roles: Roles, offer: (position: Position, hints: boolean, claimed: readonly UserMessage[]) => Promise<DeliveryProposal | undefined>, optional: (message: UserMessage) => boolean, warn: () => void, roleEvents: boolean, report: (value: unknown) => void, estimate?: (message: Message) => number | undefined): {
+export declare function deliverySteps(roles: Roles, offer: (position: Position, hints: boolean, claimed: readonly UserMessage[]) => Promise<DeliveryProposal | undefined>, optional: (message: UserMessage) => boolean, warn: () => void, roleEvents: boolean, report: (value: unknown) => void, estimate?: (message: Message) => number | undefined, factsOffered?: (position: Position) => boolean): {
     prepare: (position: Position, messages: UserMessage[], claimed: UserMessage[], retry?: boolean) => Promise<{
         publish: () => void;
         shed: boolean;

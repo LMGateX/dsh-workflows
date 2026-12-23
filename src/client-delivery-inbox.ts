@@ -193,6 +193,8 @@ export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, l
     state === 'refreshFailed' && h('div', { role: 'alert' }, t('已收到逐项回执，刷新失败。请只刷新，不重做处置。', 'Item receipts received, refresh failed. Refresh only; do not repeat the update.')),
     page && h('div', { style: group },
       h('strong', null, page.coverage.gap ? t('覆盖有缺口，已见 ', 'Coverage gaps. Visible: ') : t('未结回件 ', 'Open inbox '), page.total),
+      h('small', null, t('已办仅归档回件，不关闭待办动作。', 'Done archives a reply, not the outstanding action.'),
+        canReadFacts ? t('请另查在办与例外。', ' Check Work & exceptions separately.') : t('未授权查看责任事实，请通过原渠道核实。', ' No access to responsibility facts. Check through the original channel.')),
       h('small', null, t('当前读取覆盖起点 ', 'Current read coverage starts at '), page.coverage.startSeq,
         t(' · 上界（不含）', ' · Exclusive end: '), page.coverage.end, page.coverage.newer && t(' · 有新件，请刷新', ' · New arrivals; refresh')),
       h('small', null, t('接回的旧件可能早于起点。', 'Carried items may predate this interval.')),

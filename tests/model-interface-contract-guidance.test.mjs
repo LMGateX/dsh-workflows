@@ -70,7 +70,7 @@ test('delivery tool contracts use their own cursors and exact revisions, never o
     assert.match(text, /cursor.*next/u)
     assert.doesNotMatch(text, /workflows_record|locator|configureDelivery/u)
   }
-  for (const key of ['generation', 'link', 'supersede', 'expectedDelegationVersion', 'expectedExceptionRevision', 'rechecked', 'versionRef', 'partialRow', 'partialLink', 'lastGeneration']) assert.ok(facts.includes(key), key)
+  for (const key of ['propose', 'decide', 'inquire', 'capabilities', 'delivery', 'expectedProposalRevision', 'partialException', 'generation', 'link', 'supersede', 'expectedDelegationVersion', 'expectedExceptionRevision', 'rechecked', 'versionRef', 'partialRow', 'partialLink', 'lastGeneration']) assert.ok(facts.includes(key), key)
   for (const key of ['versions', 'expectedStateRevision', 'current', 'pending', 'done', 'refreshFailed', 'UTF-8']) assert.ok(inbox.includes(key), key)
   assert.match(inbox, /"action":"list"/u)
   assert.match(inbox, /excludeVersions[?]:[{]itemId:string,version:string[}]/u)

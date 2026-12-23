@@ -22,10 +22,19 @@ async function inheritance(run, rpc, { a, b }) {
   await run('standard', undefined, async (aTurn, first) => {
     await run('ptc', undefined, async (bTurn, second) => {
       const left = calls(aTurn, first), right = calls(bTurn, second)
+      const references = new Map()
       for (const call of [left, right]) {
         assert.equal(JSON.parse((await call(role)).output).status, 'selected')
         const initial = await call(persist('local-note'))
         assert.match(section(initial.after), /BEGIN-local-note/)
+        references.set(call, JSON.parse(initial.output).use.useId)
+      }
+      assert.notEqual(references.get(left), references.get(right))
+      const reread = call => use({ action: 'reread', useId: references.get(call) })
+      for (const [caller, foreign] of [[left, right], [right, left]]) {
+        const rejected = await caller(reread(foreign), undefined, true)
+        assert.doesNotMatch(rejected.output, /verified|BEGIN-/)
+        assert.ok(!section(rejected.before).includes(references.get(foreign)))
       }
       const active = workspaceId => ({ workspaceId, skill: 'local-note', count: 1 })
       const live = await impact()
@@ -43,6 +52,14 @@ async function inheritance(run, rpc, { a, b }) {
         const list = JSON.parse((await call(use({ action: 'list' }))).output)
         assert.equal(list.uses.length, enabled ? 1 : 0)
         assert.equal(list.revision, enabled ? 1 : 2)
+        if (enabled) {
+          const own = await call(reread(call))
+          assert.ok(section(own.before).includes(references.get(call)))
+          assert.ok(section(own.before).includes(body('local-note')))
+          const receipt = JSON.parse(own.output)
+          assert.equal(receipt.use.useId, references.get(call))
+          assert.equal(receipt.body?.state, 'verified')
+        }
       }
       await verify(left, false)
       await verify(right, true)

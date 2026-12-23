@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session';
 import type { UseExtras } from './use-pressure.js';
 import type { UseStore } from './use-storage.js';
-import type { WorkflowManager } from './manager.js';
+import type { SkillRole, WorkflowManager } from './manager.js';
 import { type RoleStore } from './role-storage.js';
 export interface RolePorts {
     readonly useStore: () => Promise<UseStore>;
@@ -95,3 +95,4 @@ export declare function mountRoles(ctx: Context, ports: RolePorts, disposers: ((
         shed: boolean;
     }>;
 };
+export declare function directReturn(session: Session, claimed: readonly UserMessage[], pending: readonly UserMessage[], role?: SkillRole): Promise<'onMessage' | 'onSettled' | undefined>;

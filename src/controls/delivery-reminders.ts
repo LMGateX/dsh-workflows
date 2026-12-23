@@ -13,7 +13,10 @@ interface FactRow {
     role: string; slot: string; memberRef: string; revision: number; running: boolean | null
     runId?: string; runConflict?: boolean; endedAt?: number; stopReason?: string
   }[]
-  exceptions: readonly { slot: string; exceptionId: string; revision: number; causeRef: string; status: string }[]
+  exceptions: readonly {
+    slot: string; exceptionId: string; revision: number; causeRef: string; status: string
+    proposalRevision?: number; followup?: string
+  }[]
   pending: boolean
   l0: { reason: string }
 }
@@ -33,8 +36,8 @@ export interface ReminderInput {
   existing?: boolean
 }
 
-// A snapshot proves comparison, not display. Only lastShown affects fair selection.
-interface Entry { version: string; lastShown: number; missed: boolean }
+// A snapshot proves comparison, not display. Only witnessed turns advance the queue.
+interface Entry { version: string; lastShown: number; missed: boolean; missedSince?: number }
 interface Ledger {
   coverage: ReminderFacts['coverage']
   turns: string[]
@@ -49,7 +52,7 @@ function digest(value: unknown) {
 }
 
 /** Validate the entire durable ledger. Never recover corruption by resetting deduplication. */
-export function validateReminders(value: unknown): value is ReminderState {
+export function validateReminders(value: unknown, schema = 2): value is ReminderState {
   try {
     const root = record(value, 'reminders', ['recipients'])
     for (const [recipient, data] of Object.entries(record(root.recipients, 'recipients'))) {
@@ -59,8 +62,12 @@ export function validateReminders(value: unknown): value is ReminderState {
       const turns = array(ledger.turns, 'turns')
       if (!turns.length || !turns.every(digest) || new Set(turns).size !== turns.length) return false
       for (const [id, row] of Object.entries(record(ledger.rows, 'rows'))) {
-        const entry = record(row, 'entry', ['version', 'lastShown', 'missed'])
+        const entry = record(row, 'entry', ['version', 'lastShown', 'missed', 'missedSince'])
         const last = revision(entry.lastShown, 'lastShown')
+        if (entry.missedSince !== undefined) {
+          const since = revision(entry.missedSince, 'missedSince')
+          if (schema !== 2 || !entry.missed || since <= last || since > turns.length) return false
+        }
         if (!digest(id) || !digest(entry.version) || typeof entry.missed !== 'boolean' || last > turns.length
           || (entry.missed ? last === turns.length : last === 0)) return false
       }
@@ -86,7 +93,10 @@ function key(value: unknown) {
 function rowVersion(row: FactRow) {
   const links = row.links.map(link => key([link.slot, link.role, link.memberRef, link.revision,
     link.role === 'owner' ? [link.running, link.runId, !!link.runConflict, link.endedAt !== undefined, link.stopReason] : null])).sort()
-  const exceptions = row.exceptions.map(e => key([e.slot, e.exceptionId, e.causeRef, e.revision, e.status])).sort()
+  // Preserve the exact legacy digest until a proposal exists; a handoff can change
+  // without a new exception report or a new top-level reason.
+  const exceptions = row.exceptions.map(e => key([e.slot, e.exceptionId, e.causeRef, e.revision, e.status,
+    ...(e.proposalRevision ? [e.proposalRevision, e.followup] : [])])).sort()
   const progress = row.progress && typeof row.progress === 'object' && 'status' in row.progress
     ? [row.progress.status, 'blocker' in row.progress ? row.progress.blocker : null] : row.progress
   return key([row.generation, row.lastGeneration, row.held, row.pending, row.l0.reason, links, exceptions, progress])
@@ -99,14 +109,13 @@ function select(candidates: Candidate[], limit: number, supplement: boolean) {
   const shown = [...due].sort((a, b) => Number(b.urgent) - Number(a.urgent)
     || Number(b.changed) - Number(a.changed) || Number(b.row.pending) - Number(a.row.pending)
     || a.entry.lastShown - b.entry.lastShown).slice(0, limit)
-  // Reserve one slot for an older missed peer, but never displace a new critical change.
-  // Stable sort keeps source order for equally old peers.
+  // Reserve one slot for the oldest omission, even against continuous urgent arrivals.
+  // A one-slot budget alternates; equal ages retain the ordinary priority order.
   const last = shown.at(-1)
-  if (last && !last.urgent && due.length > shown.length) {
-    const oldest = due.filter(x => !last.row.pending || x.row.pending)
-      .sort((a, b) => a.entry.lastShown - b.entry.lastShown)[0]!
-    if (limit > 1 || supplement) {
-      if (!shown.includes(oldest)) shown[shown.length - 1] = oldest
+  if (last && due.length > shown.length) {
+    const oldest = due.reduce((a, b) => a.entry.missedSince! <= b.entry.missedSince! ? a : b)
+    if ((limit > 1 || supplement) && oldest.entry.missedSince! < last.entry.missedSince! && !shown.includes(oldest)) {
+      shown[shown.length - 1] = oldest
     }
     if (limit === 1) supplement = !supplement
   }
@@ -151,18 +160,22 @@ export function planReminder(state: ReminderState, input: ReminderInput): Remind
     const id = key(row.handle), prior = previous?.rows[id]
     const version = rowVersion(row)
     const changed = version !== prior?.version
-    rows[id] = { version, lastShown: prior?.lastShown ?? 0, missed: changed || prior.missed }
+    const missed = changed || prior.missed
+    // Older ledgers lack the first omission ordinal. Keep their debt ahead of fresh rows.
+    const since = prior?.missed ? prior.missedSince ?? prior.lastShown + 1 : (previous?.turns.length ?? 0) + 1
+    rows[id] = { version, lastShown: prior?.lastShown ?? 0, missed, ...(missed && { missedSince: since }) }
     const urgent = changed && (row.l0.reason === 'review-wait' || row.l0.reason === 'review-receipt')
     return { id, row, changed, urgent, entry: rows[id] }
   })
   const removed = previous && Object.keys(previous.rows).length !== active.length
   const coverageChanged = previous && active.length > 0 && previous.coverage !== facts.coverage
-  if (!removed && !coverageChanged && !candidates.some(x => x.changed)) return skip('unchanged')
+  if (!removed && !coverageChanged && !candidates.some(x => x.entry.missed)) return skip('unchanged')
   const { shown, supplement } = select(candidates, limit, previous?.supplement ?? false)
   const turns = [...(previous?.turns ?? []), turn]
   for (const { entry } of shown) {
     entry.lastShown = turns.length
     entry.missed = false
+    delete entry.missedSince
   }
   const labels = groupLabels(shown)
   const omitted = total - shown.length

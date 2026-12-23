@@ -30,8 +30,7 @@ export async function paused(ctx, peer, agent, preset, name, key, risk) {
   if (risk) child.script.push(() => tool(preset, { name: 'list_agents', args: {} }))
   child.script.push(async () => {
     reached.resolve()
-    await release.promise
-    return body('closing-' + key)
+    return (await release.promise) ?? body('closing-' + key)
   })
   const activation = await ctx.subagents.startActivation({ provider: 'spawn', name, label: 'Review one chapter',
     childId, parent: agent, agentPreset: preset, agentOptions: { provider: 'offline', model: 'wide' },
@@ -42,8 +41,8 @@ export async function paused(ctx, peer, agent, preset, name, key, risk) {
     const messageId = receipt(child.requests[1], preset, 'lead')
     if (risk) assert.equal(child.requests[2].messages.findLast(m => m.role === 'tool')?.isError, false)
     await agent.whenIdle()
-    return { childId, child, messageId, task: activation.messageId, async finish() {
-      release.resolve()
+    return { childId, child, messageId, task: activation.messageId, async finish(next) {
+      release.resolve(next)
       assert.equal((await activation.result).stopReason, 'completed')
       await agent.whenIdle()
     }, async dispose() { release.resolve(); await activation.dispose() } }

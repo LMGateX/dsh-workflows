@@ -224,7 +224,10 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
       const coordinator = () => permit.events() && offered(agent, 'workflows_record', signal)
       let hint: string | undefined
       if (state.selected && claimed.length && role && (role.onMessage || role.onSettled)) {
-        try { if (coordinator()) hint = await eventHint(session, claimed, pending, role) }
+        try {
+          const event = coordinator() && await directReturn(session, claimed, pending, role)
+          if (event) hint = role[event]
+        }
         catch { signal.throwIfAborted() } // Missing catalog evidence cannot revoke personal guidance.
       }
       prepared.set(agent, { signal, render(event) {
@@ -306,27 +309,32 @@ function guidance(skill: string, role: SkillRole) {
 // later. Index only direct catalog facts and committed message IDs from this
 // Session’s own log. A claim or rejected proposal does not consume an ID.
 const eventFacts = new WeakMap<Session, { seq: Session['seq']; direct: Map<string, string>; committed: Set<string> }>()
-async function eventHint(session: Session, claimed: readonly UserMessage[], pending: readonly UserMessage[], role: SkillRole) {
+export async function directReturn(session: Session, claimed: readonly UserMessage[], pending: readonly UserMessage[],
+  role?: SkillRole): Promise<'onMessage' | 'onSettled' | undefined> {
   const inputs = claimed.filter(message => {
     const { source } = message
-    return (source.kind === 'agent-message' && source.form === 'relay' && role.onMessage
-      || source.kind === 'subagent-settled' && source.form === 'notice' && role.onSettled) && pending.includes(message)
+    return (source.kind === 'agent-message' && source.form === 'relay' && (!role || role.onMessage)
+      || source.kind === 'subagent-settled' && source.form === 'notice' && (!role || role.onSettled)) && pending.includes(message)
   })
   if (!inputs.length) return
   const facts = eventFacts.get(session) ?? { seq: session.inheritedEventCount, direct: new Map<string, string>(), committed: new Set<string>() }
   const end = session.seq
   for (const { type, data } of await session.readEvents(facts.seq, end)) {
     if (type === 'subagent/catalog') facts.direct.set(data.childId, data.mode)
-    if (type === 'user/message' && (data.source.kind === 'agent-message' || data.source.kind === 'subagent-settled')) facts.committed.add(data.id)
+    if (type === 'user/message') {
+      const { source } = data
+      if (source.kind === 'agent-message' || source.kind === 'subagent-settled') facts.committed.add(data.id)
+      if (source.kind === 'workflows-inbox' && source.form === 'notice' && source.formatVersion === 1) facts.committed.add(source.messageId)
+    }
   }
   facts.seq = end
   eventFacts.set(session, facts)
-  let reply: string | undefined
+  let reply: 'onMessage' | undefined
   for (const { id, source } of inputs) {
     if (facts.committed.has(id) || source.kind !== 'agent-message' && source.kind !== 'subagent-settled') continue
     const mode = facts.direct.get(source.senderSessionId)
-    if (source.kind === 'subagent-settled' && (mode === 'continuable' || mode === 'external')) return role.onSettled
-    if (mode === 'continuable') reply = role.onMessage
+    if (source.kind === 'subagent-settled' && (mode === 'continuable' || mode === 'external')) return 'onSettled'
+    if (mode === 'continuable') reply = 'onMessage'
   }
   return reply
 }

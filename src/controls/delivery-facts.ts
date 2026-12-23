@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { proposalFacts, type ProposalEvent } from './delivery-proposals.js'
 import { record } from './validation.js'
 import { epoch, fail, parseHandle, same, strict } from './delivery-responsibility.js'
 import type { DeliveryContext, Handle, Link, Member, Report, ResponsibilityState, Run } from './delivery-responsibility.js'
@@ -12,9 +13,9 @@ function endedDuringGap(r: Report, runId: string | undefined, start: number, end
   return r.activeRunId !== undefined ? runId === r.activeRunId : end > r.at
 }
 
-function status(r: Report, producer: Member | undefined, runs: readonly Run[]) {
+function status(r: Report, producer: Member | undefined, runs: readonly Run[], matched: boolean) {
   // These two outcomes are always labelled author reports, never program attestations.
-  if (r.observation === 'rechecked' && r.result === 'passed') return 'rechecked'
+  if (r.observation === 'rechecked' && r.result === 'passed' && r.authorRef === r.consumerRef) return 'rechecked'
   if (r.observation !== 'gap') return 'review-receipt'
   if (!r.producerRef || !r.returnWhen) return 'no-return'
   if (runs.some(run => !run.conflict && run.start && run.end
@@ -23,29 +24,75 @@ function status(r: Report, producer: Member | undefined, runs: readonly Run[]) {
   if (runs.some(run => run.conflict && run.runId === producer.runId)) return 'unverified'
   if (producer.endedAt !== undefined && producer.startedAt !== undefined
     && endedDuringGap(r, producer.runId, producer.startedAt, producer.endedAt)) return 'review-wait'
-  return producer.running ? 'waiting' : 'unverified'
+  return matched ? 'waiting' : 'unverified'
 }
 
-function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, Member>, runs: Map<string, Run[]>) {
-  const latest = new Map<string, Report>(), first = new Map<string, number>()
-  for (const report of link.reports) {
-    if (!first.has(report.exceptionId)) first.set(report.exceptionId, report.at)
-    latest.set(report.exceptionId, report)
+function publicReport(r: Report, ctx: DeliveryContext) {
+  const { activeRunId, start, producerRef, consumerRef, returnWhen, authorRef, ...report } = r
+  const producerVisible = ctx.coordinator || producerRef === ctx.actorRef
+  const consumerVisible = ctx.coordinator || consumerRef === ctx.actorRef
+  return { ...report, ...(ctx.coordinator && start && { start }),
+    ...((ctx.coordinator || authorRef === ctx.actorRef) && { authorRef }),
+    ...(producerVisible && producerRef && { producerRef }), ...(consumerVisible && { consumerRef }),
+    ...(producerVisible && consumerVisible && returnWhen && { returnWhen }) }
+}
+
+// Reconstruct order from the two revision streams, not wall-clock timestamps.
+function timeline(reports: Report[], events: ProposalEvent[], ctx: DeliveryContext) {
+  let index = 0
+  const entries: Record<string, unknown>[] = []
+  for (const r of reports) {
+    entries.push({ action: 'report', source: 'report', ...publicReport(r, ctx) })
+    while (events[index]?.exceptionRevision === r.revision) {
+      const { authorRef, ...event } = events[index++]!
+      entries.push({ ...event, source: 'report', ...((ctx.coordinator || ctx.actorRef === authorRef) && { authorRef }) })
+    }
   }
-  return [...latest.values()].map(r => {
+  return entries
+}
+
+function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, Member>, runs: Map<string, Run[]>, links: Link[], details: boolean) {
+  const proposals = new Map<string, ProposalEvent[]>()
+  for (const event of link.proposals ?? []) {
+    const series = proposals.get(event.exceptionId) ?? []
+    series.push(event); proposals.set(event.exceptionId, series)
+  }
+  const groups = new Map<string, Report[]>()
+  for (const report of link.reports) {
+    const group = groups.get(report.exceptionId) ?? []
+    group.push(report); groups.set(report.exceptionId, group)
+  }
+  return [...groups.values()].map(group => {
+    const r = group.at(-1)!
     const ref = r.producerRef ?? ''
     const producerVisible = ctx.coordinator || ref === ctx.actorRef
     const consumerVisible = ctx.coordinator || r.consumerRef === ctx.actorRef
-    const state = status(r, directory.get(ref), producerVisible ? runs.get(ref) ?? [] : [])
-    const nextRef = state === 'waiting' ? ref : state === 'rechecked' || !consumerVisible ? undefined : r.consumerRef
-    const { activeRunId: _private, producerRef, consumerRef, returnWhen, ...report } = r
-    return { ...report, slot: link.slot, firstAt: first.get(r.exceptionId)!, updatedAt: r.at, status: state, source: 'report',
-      ...(producerVisible && producerRef ? { producerRef } : {}), ...(consumerVisible ? { consumerRef } : {}),
-      ...(producerVisible && consumerVisible && returnWhen ? { returnWhen } : {}), ...(nextRef ? { nextRef } : {}) }
+    const history = producerVisible ? runs.get(ref) ?? [] : []
+    const producer = directory.get(ref), start = r.start
+    const run = start && history.find(item => item.runId === start.runId)
+    const source = run?.start?.linkIndex === undefined ? undefined : links[run.start.linkIndex]
+    const matched = !!(ctx.coordinator && ctx.known && start && source && !source.closed && !link.closed
+      && source.role === 'producer' && same(link.handle, source.handle) && source.epoch === link.epoch
+      && source.memberRef === ref && source.slot === start.slot && source.revision === start.revision
+      && producer?.running && producer.runId === start.runId && producer.endedAt === undefined
+      && !run?.end && !run?.conflict && run?.start && run.start.at === producer.startedAt && run.start.at <= r.at
+      && r.consumerRef === link.memberRef && directory.has(r.consumerRef) && r.activeRunId === start.runId)
+    const state = status(r, producer, history, matched)
+    const events = proposals.get(r.exceptionId) ?? []
+    const flow = proposalFacts(events, group)
+    const nextActor = flow.followup ? flow.followup === 'owner-action' ? 'owner' : 'coordinator'
+      : state === 'waiting' ? 'producer' : state === 'rechecked' ? undefined : 'owner'
+    const nextRef = nextActor === 'coordinator' ? (ctx.coordinator ? ctx.leadRef ?? ctx.actorRef : undefined)
+      : nextActor === 'producer' ? ref : nextActor && consumerVisible ? r.consumerRef : undefined
+    return { ...publicReport(r, ctx), slot: link.slot, firstAt: group[0]!.at, updatedAt: r.at, status: state, source: 'report',
+      ...(details && { timeline: timeline(group, events, ctx) }),
+      ...flow, ...(link.role === 'owner' && { responsibleOwner: link.memberRef }), ...(nextActor && { nextActor }),
+      startEvidence: state === 'waiting' ? 'matched' : start && ctx.coordinator ? 'reported' : 'unknown',
+      ...(nextRef ? { nextRef } : {}) }
   })
 }
 
-export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryContext) {
+export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryContext, details = false) {
   const handleKey = (h: Handle) => JSON.stringify([h.workflowId, h.localTicketId])
   const byHandle = new Map<string, Link[]>()
   for (const link of state.links) {
@@ -71,7 +118,7 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
   }
   const project = (link: Link) => {
     const observed = observation(byLink.get(link))
-    const { reports: _reports, ...fields } = link
+    const { reports: _reports, proposals: _proposals, ...fields } = link
     return { ...fields, ...observed }
   }
   const visible = ctx.members.filter(m => ctx.coordinator || m.memberRef === ctx.actorRef)
@@ -96,15 +143,22 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
     if (!ctx.coordinator && !links.length) return []
     const owner = links.find(l => l.role === 'owner')
     if (owner?.running) runningOwners.add(owner.memberRef)
-    const exceptions = active.flatMap(link => exceptionsFor(link, ctx, directory, byMember))
+    const exceptions = active.flatMap(link => exceptionsFor(link, ctx, directory, byMember, state.links, details))
     const delivered = h.progress && typeof h.progress === 'object' && 'status' in h.progress && h.progress.status === 'delivered'
     const inactive = !!delivered && !h.held && !owner && exceptions.every(e => e.status === 'rechecked')
     if (!owner && !inactive) unlinked++
-    const reason = inactive ? 'inactive' : attention.find(item => exceptions.some(e => e.status === item))
+    const live = owner && directory.get(owner.memberRef)
+    // A completion is not a release. Ask for a manual check, never infer absence of jobs.
+    const checkNext = ctx.coordinator && ctx.known && !delivered && owner?.running === false
+      && 'stopReason' in owner && owner.stopReason === 'completed' && owner.endedAt !== undefined && owner.endedAt <= ctx.now
+      && owner.runId === live?.runId && owner.endedAt === live?.endedAt && owner.stopReason === live?.stopReason
+      && links.every(l => l.role === 'coordinator' || l.running === false)
+    const reason = inactive ? 'inactive' : exceptions.find(e => e.followup)?.followup ?? attention.find(item => exceptions.some(e => e.status === item))
+      ?? (checkNext ? 'check-next' : undefined)
       ?? (!owner ? 'unlinked' : owner.running === null ? 'unknown' : owner.running ? 'running' : 'not-running')
     const l0 = ctx.coordinator ? { targetRef: ctx.leadRef ?? ctx.actorRef, reason } : { reason }
     const history = scoped.filter(l => !current(l)).map(l => ({ ...project(l), generation: l.epoch > 0 ? l.epoch : null,
-      exceptions: exceptionsFor(l, ctx, new Map(), new Map()) }))
+      exceptions: exceptionsFor(l, ctx, new Map(), new Map(), state.links, details) }))
     return [{ handle, generation: h.held ? h.generation : null, held: h.held, links, history, l0, exceptions,
       ...(key < 0 ? { lastGeneration: -key } : {}),
       pending: !inactive && reason !== 'running' && reason !== 'waiting', ...(h.progress === undefined ? {} : { progress: h.progress }) }]
@@ -113,6 +167,7 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
     runningOwners: runningOwners.size, unlinked, noReturn: rows.filter(r => r.exceptions.some(e => e.status === 'no-return')).length,
     pending: rows.filter(r => r.pending).length }
   const complete = ctx.known && ctx.coordinator && rows.every(r => r.links.every(l => l.running !== null))
+  if (!complete) for (const row of rows) if (row.l0.reason === 'check-next') row.l0.reason = 'not-running'
   return structuredClone({ rows, members, asOf: ctx.now, coverage: complete ? 'complete' as const : 'partial' as const, counts, next: null })
 }
 
@@ -135,7 +190,17 @@ function splitRow(row: Row, limit: number): Row[] {
     return [...splitRow(first, limit), ...splitRow(rest, limit)]
   }
   const prior = history[0]
-  if (!prior || prior.exceptions.length < 2) fail('output-budget-exceeded')
+  if (!prior || prior.exceptions.length < 2) {
+    const exception = exceptions[0] ?? prior?.exceptions[0], events = exception?.timeline
+    if (!exception || !events || events.length < 2) fail('output-budget-exceeded')
+    const mid = Math.floor(events.length / 2)
+    return [events.slice(0, mid), events.slice(mid)].flatMap(timeline => {
+      const part = { ...exception, partialException: true, timeline }
+      if (!prior) return splitRow({ ...head, exceptions: [part] }, limit)
+      const fragment = { ...prior, partialLink: true, exceptions: [part] }
+      return splitRow({ ...head, history: [fragment] }, limit)
+    })
+  }
   const mid = Math.floor(prior.exceptions.length / 2)
   return [prior.exceptions.slice(0, mid), prior.exceptions.slice(mid)].flatMap(part => {
     const fragment = { ...prior, partialLink: true, exceptions: part }
@@ -186,7 +251,7 @@ export function readResponsibilities(state: ResponsibilityState, ctx: DeliveryCo
     if (q.action !== 'get') fail()
     const handle = parseHandle(q.handle), handles = ctx.handles.filter(h => same(h, handle))
     if (!handles.length) fail('access-denied')
-    const result = responsibilityFacts(state, { ...ctx, handles })
+    const result = responsibilityFacts(state, { ...ctx, handles }, true)
     if (!result.rows.length) fail('access-denied')
     return page(result, ctx, 'get', q.cursor)
   })

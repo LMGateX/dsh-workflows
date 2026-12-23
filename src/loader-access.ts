@@ -235,6 +235,10 @@ export function managementPosition(ctx: Context, exec: ToolRunContext) {
   const { agent, toolStep, parent, callId, rootCallId } = exec
   if (!entry || !agent || toolStep?.agent !== agent || exec.definition !== entry.tool) return
   const position = entry.calls.get(agent.session)?.get(rootCallId)
+  // A persistent skill load dispatches a private child, not a direct model
+  // call or a PTC binding. Only its live outer dispatch can attest position.
+  const issued = requests.get(exec)
+  if (issued) return issued.entered && issued.position === position && issued.current() ? position : undefined
   if (!position || (parent ? position.name !== 'run_code' || !entry.admits(exec)
     : position.name !== name || callId !== rootCallId || !toolStep.declares(entry.tool))) return
   return position
@@ -252,7 +256,7 @@ export function persistentAllowed(ctx: Context, scope?: object) {
 
 const unavailable = () => new Error('Persistent loading unavailable. Check current tool permissions and session.')
 // A serialized request alone cannot carry this one-dispatch authorization.
-interface RequestProof { args: unknown; current(): boolean; entered: boolean; message?: string }
+interface RequestProof { args: unknown; position: Position; current(): boolean; entered: boolean; message?: string }
 const requests = new WeakMap<ToolRunContext, RequestProof>()
 export function loaderRequest(exec: ToolRunContext, args: unknown) {
   const issued = requests.get(exec)
@@ -282,7 +286,7 @@ export async function persist(ctx: Context, exec: ToolRunContext, skill: string,
     .update(JSON.stringify([position.turn, position.step, rootCallId, callId])).digest('base64url')
   const args = { request: { action: 'select', operationId, skill, reason: 'Persistent Skill load',
     ...(required !== undefined && { required }) } }
-  const proof: RequestProof = { args: freeze(structuredClone(args)), current, entered: false }
+  const proof: RequestProof = { args: freeze(structuredClone(args)), position, current, entered: false }
   const pipeline = new ToolExecutionPipeline(ctx, { get: (key, scope, step) =>
     key === name && scope === agent && step === toolStep && current() ? entry.tool : undefined })
   const prepared = await pipeline.prepare({ agent, toolStep, name, rootCallId, callId: ToolCallId(operationId),

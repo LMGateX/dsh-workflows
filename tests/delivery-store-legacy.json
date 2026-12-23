@@ -1,0 +1,165 @@
+{
+  "schemaVersion": 1,
+  "identity": {
+    "workspaceId": "W",
+    "ownerSessionId": "owner",
+    "ownerCreatedAt": 123,
+    "instrumentInstanceId": "inst",
+    "leadRef": "lead-token"
+  },
+  "revision": 5,
+  "grant": {
+    "enabled": true,
+    "leadRef": "lead-token",
+    "level": "L0",
+    "grants": {
+      "lead": [
+        "facts",
+        "link",
+        "report",
+        "inboxBody",
+        "inboxUpdate"
+      ],
+      "operator": [
+        "inboxBody",
+        "inboxUpdate"
+      ],
+      "member": [
+        "facts"
+      ]
+    },
+    "grantRevision": 1
+  },
+  "observationRevision": 0,
+  "intervals": [
+    {
+      "startSeq": 40,
+      "endSeq": null,
+      "carryRefs": []
+    }
+  ],
+  "operations": [
+    {
+      "operationId": "enable",
+      "actorHash": "3190d261d186aeead3a8deec202737c7775af5c8d455a9e5ba958c48b5fd3f59",
+      "commandHash": "aa3d80a76d38396d2ab59942accbcd234cfb566d5806ab1d109ffe4fe8379f03",
+      "appliedRevision": 1,
+      "grantRevision": 1,
+      "configHash": "ec6d0660cf90705ad04dc117dd5753c55ed8678de909ec090cdf15bbfd005b96",
+      "receipt": null
+    },
+    {
+      "operationId": "select",
+      "actorHash": "8eb5ab83664ff11245dfd97e3e2a12f8d3cf30a09a6c212d72ed985c5c7e21f4",
+      "commandHash": "ee5cca46418bca0384d67714957709fd875b48cbe2a6751305abb0bc59808930",
+      "appliedRevision": 2,
+      "grantRevision": 1,
+      "configHash": null,
+      "receipt": {
+        "schemaVersion": 2,
+        "representationVersion": 2,
+        "kind": "receipt",
+        "action": "update",
+        "operationId": "select",
+        "results": [
+          {
+            "itemId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "stateRevision": 1,
+            "status": "applied"
+          }
+        ]
+      }
+    },
+    {
+      "operationId": "link",
+      "actorHash": "8eb5ab83664ff11245dfd97e3e2a12f8d3cf30a09a6c212d72ed985c5c7e21f4",
+      "commandHash": "f6f5a90c4dc4d8f486019d6dc7dbaa194141c4d78dd818aac871295791b30171",
+      "appliedRevision": 3,
+      "grantRevision": 1,
+      "configHash": null,
+      "receipt": {
+        "revision": 1,
+        "changed": true
+      }
+    },
+    {
+      "operationId": "report",
+      "actorHash": "8eb5ab83664ff11245dfd97e3e2a12f8d3cf30a09a6c212d72ed985c5c7e21f4",
+      "commandHash": "767353c6a4e96184b2d7692eee30c7572c52a4a3b50ba3af94760ca05798eaaa",
+      "appliedRevision": 4,
+      "grantRevision": 1,
+      "configHash": null,
+      "receipt": {
+        "revision": 1,
+        "changed": true,
+        "exceptionRevision": 1
+      }
+    },
+    {
+      "operationId": "end",
+      "actorHash": "8eb5ab83664ff11245dfd97e3e2a12f8d3cf30a09a6c212d72ed985c5c7e21f4",
+      "commandHash": "234fa2b571032212aee3e2fa434f58b4fa06e6eab879fc5f73ee63d2252bfddd",
+      "appliedRevision": 5,
+      "grantRevision": 1,
+      "configHash": null,
+      "receipt": {
+        "revision": 2,
+        "changed": true
+      }
+    }
+  ],
+  "responsibility": {
+    "links": [
+      {
+        "role": "owner",
+        "memberRef": "worker",
+        "delegationRef": "d",
+        "delegationVersion": "v",
+        "scopeRef": "a",
+        "handle": {
+          "workflowId": "flow",
+          "localTicketId": "issue"
+        },
+        "epoch": 1,
+        "slot": "owner",
+        "revision": 1,
+        "authorRef": "lead",
+        "linkedAt": 100,
+        "reports": [
+          {
+            "exceptionId": "e",
+            "actionRef": "a",
+            "causeRef": "c",
+            "consumerRef": "worker",
+            "assertionRef": "k",
+            "evidenceRef": "t",
+            "observation": "gap",
+            "authorRef": "lead",
+            "at": 100,
+            "revision": 1
+          }
+        ],
+        "closed": {
+          "action": "end",
+          "at": 100,
+          "authorRef": "lead"
+        }
+      }
+    ],
+    "runs": []
+  },
+  "inbox": {
+    "entries": [
+      {
+        "itemId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "version": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "state": "current",
+        "stateRevision": 1
+      }
+    ]
+  },
+  "reminders": {
+    "recipients": {}
+  }
+}

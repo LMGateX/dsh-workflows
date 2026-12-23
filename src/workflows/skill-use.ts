@@ -69,6 +69,14 @@ function page(row: UseDocument, state: 'active' | 'closed', offset: number) {
 }
 
 type Plan = ReturnType<typeof projectUses>
+type Gap = 'not-provided' | 'not-visible' | 'capacity' | 'unavailable'
+function bodyReceipt(state: 'unknown' | 'verified' | Gap) {
+  const scope = 'this_request'
+  if (state === 'verified') return { scope, state, hint: 'Full matching Skill block in this request; it may appear earlier. Not reprinted here.' }
+  if (state === 'unknown') return { scope, state, hint: 'Cannot verify this request. Check the original use and full managed block.' }
+  return { scope, state: 'incomplete', reason: state, hint: 'Check again after request assembly. This receipt does not supply the body.' }
+}
+
 type Prepared = {
   prior?: Witnessed['prior']; decision?: RecoveryDecision; generation: number; scope: string; checkpoint: number
   signal: AbortSignal; plan: Plan; uses: readonly Use[]; retryCatalog?: ReadonlySet<string>; current(): boolean
@@ -232,10 +240,24 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       if (!snapshot?.source || snapshot.source.scope !== event.proof?.scope || expected.get(snapshot.key)?.text !== snapshot.text || present.has(snapshot.key)) return
       if (event.witnessed.get(snapshot.key) === message.id) present.add(snapshot.key)
     }
-    if ([...expected.keys()].some(key => key.startsWith('event:') && !present.has(key))) return
+    // A block absent from the request was not visible. A witnessed block that
+    // later disappeared from the surface instead invalidates the observation.
+    if (present.size !== event.witnessed.size) return
     event.verified = { generation: contentGeneration, length: nodes.length, present }
     const provided = new Set(plan?.blocks.filter(block => present.has(block.key)).map(block => block.skill))
-    return { budget: plan?.budget, actual: plan?.actual, omitted: plan?.omitted, uses, provided: uses.filter(use => provided.has(use.skill)) }
+    return { budget: plan?.budget, actual: plan?.actual, omitted: plan?.omitted, uses,
+      provided: uses.filter(use => provided.has(use.skill)) }
+  }
+
+  // A set check accepts any matching active use. A receipt supplies a singleton.
+  function evidence(proof: ReturnType<typeof delivery>, skill: string, uses: Use[]) {
+    if (!uses.length) return 'unavailable'
+    if (!proof) return 'unknown'
+    const same = (item: Use) => item.skill === skill && uses.some(use => use.useId === item.useId && sameOrigin(item, use))
+    if (proof.provided.some(same)) return 'verified'
+    if (!proof.uses.some(same)) return 'not-provided'
+    if (proof.budget?.mode === 'unknown') return 'unknown'
+    return proof.omitted?.includes(skill) ? 'capacity' : 'not-visible'
   }
 
   type AccessOptions =
@@ -243,6 +265,9 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     | { pending: readonly UserMessage[]; extras: UseExtras; retryCatalog?: ReadonlySet<string> }
   async function access(agent: Agent, signal: AbortSignal, options: AccessOptions) {
     const { request, exec, automatic } = 'request' in options ? options : {}
+    const position = exec && managementPosition(ctx, exec)
+    const attempt = position && delivered.get(agent)
+    const witness = attempt?.witnessed
     const { pending = [], extras, retryCatalog } = 'pending' in options ? options : {}
     const session = agent.session
     const permit = await ports.authorize(agent, signal)
@@ -257,6 +282,17 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     const saved = await store.read(storageKey)
     const barrier = retiredAt(saved.value)
     const key = barrier ? ownerToken(`${storageKey}:${barrier}`) : storageKey
+    function currentDelivery() {
+      if (!exec || !position || managementPosition(ctx, exec) !== position || !attempt || attempt !== delivered.get(agent)
+        || !witness || attempt.witnessed !== witness || attempt.proof && attempt.proof.scope !== key) return
+      return delivery(agent, position.turn, position.step)
+    }
+    function body(use: Use) {
+      const proof = currentDelivery()
+      // A retained method may still satisfy the set check without a new price.
+      // Do not issue a per-use positive receipt under measurement uncertainty.
+      return bodyReceipt(proof?.budget?.mode === 'unknown' ? 'unknown' : evidence(proof, use.skill, [use]))
+    }
     const { value } = saved
     if (value.revision && value.workspace !== permit.workspace) throw unavailable()
     const start = epoch()
@@ -277,12 +313,10 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     if (!saved.current()) conflict()
     if (request?.action === 'list') return page(value, request.state, request.offset)
     if (request?.action === 'check') {
-      const position = exec && managementPosition(ctx, exec)
       const unknown = { status: 'unknown', reason: 'unverified' }
       if (!exec || !position || !offered(agent, 'skill')) return unknown
       const directory = await directoryFor(agent, signal).catch(() => undefined)
       if (!directory) { check(); return unknown }
-      const attempt = delivered.get(agent)
       const retained = attempt?.witnessed && attempt.session === session && attempt.turn === position.turn && attempt.step === position.step
         ? attempt.proof?.retryCatalog : undefined
       const catalog = visibleState(agent, pending).visible ?? retained
@@ -311,17 +345,11 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       // version cannot inherit an ended use's evidence, even within one program.
       check()
       if (!saved.current() || managementPosition(ctx, exec) !== position) return unknown
-      const proof = delivery(agent, position.turn, position.step)
+      const proof = currentDelivery()
       for (const [skill, uses] of matches) {
-        if (!uses.length) missing.push({ skill, reason: 'unavailable' })
-        else if (!proof) uncertain = true
-        else {
-          const same = (item: Use) => uses.some(use => use.useId === item.useId && sameOrigin(item, use))
-          if (proof.provided.some(same)) continue
-          if (!proof.uses.some(same)) missing.push({ skill, reason: 'not-provided' })
-          else if (proof.budget?.mode === 'unknown') uncertain = true
-          else missing.push({ skill, reason: proof.omitted?.includes(skill) ? 'capacity' : 'not-visible' })
-        }
+        const reason = evidence(proof, skill, uses)
+        if (reason === 'unknown') uncertain = true
+        else if (reason !== 'verified') missing.push({ skill, reason })
       }
       if (uncertain) return missing.length ? { ...unknown, missing } : unknown
       return missing.length ? { status: 'incomplete', missing } : { status: 'complete' }
@@ -331,7 +359,17 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       const found = automatic ? useOperation(value, request.operationId) : undefined
       const replay = found && found.status !== 'not-found' ? { ...request, expectedRevision: found.appliedRevision - 1 } : request
       const prior = useOperation(value, request.operationId, replay)
-      if (prior.status !== 'not-found') return automatic ? shortReceipt(prior) : prior
+      if (prior.status !== 'not-found') {
+        const receipt = automatic ? shortReceipt(prior) : prior
+        if (prior.current !== 'active' || prior.status === 'ended') return receipt
+        // Idempotency preserves the opening, never a previous request's proof.
+        const use = prior.use
+        const method = await resolve(agent, use.skill, signal, pending, use).catch(() => 'unverified' as const)
+        check()
+        if (!saved.current() || method === 'unverified') return { ...receipt, body: bodyReceipt('unknown') }
+        const matches = typeof method !== 'string' && sameOrigin(method, use)
+        return { ...receipt, body: matches ? body(use) : bodyReceipt('unavailable') }
+      }
       if (!automatic && request.expectedRevision !== value.revision) conflict()
     }
     const methods = new Map<string, Method>()
@@ -438,7 +476,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
         if (!saved.current()) conflict()
         const entry = opening(existing.useId)
         if (!entry) throw unavailable()
-        return shortReceipt(useOperation(value, entry.operationId), true)
+        return { ...shortReceipt(useOperation(value, entry.operationId), true), body: body(existing) }
       }
       const { source, version, kind } = await verified(skill)
       change = { action: 'select', operationId, use: { skill, reason, source, version, kind, useId: randomUUID(), ...(required && { required }) } }
@@ -448,7 +486,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       await verified(prior.skill, prior)
       check()
       if (!saved.current()) conflict()
-      if (request.action === 'reread') return { status: 'reused', revision: value.revision, use: prior }
+      if (request.action === 'reread') return { status: 'reused', revision: value.revision, use: prior, body: body(prior) }
       const { required, reason, operationId, useId } = request
       const { skill, source, version, kind } = prior
       change = { action: 'add', operationId, useId, use: { skill, source, version, kind, reason, useId: randomUUID(), ...(required && { required }) } }
@@ -467,12 +505,13 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     if (result.status === 'capacity') throw new CapacityError()
     if (!allowed()) throw new ControlsError('storage-uncertain', 'Receipt unavailable')
     const receipt = useOperation(result.value, change.operationId)
-    return automatic ? shortReceipt(receipt) : receipt
+    return { ...(automatic ? shortReceipt(receipt) : receipt), body: body(change.use) }
   }
 
   const tool = loaderBinding(defineTool({ name, host: 'independent',
     description: 'Check required Skill bodies, inspect current uses or end by useId. check is read-only: name the required methods, not the business intent. '
-      + 'complete describes this check only, not the next step or a business verdict. Add a use only when it must end independently.',
+      + 'complete describes this check only, not the next step or a business verdict. Add a use only when it must end independently. '
+      + 'reread checks one use; it does not reprint the body. Look anywhere in this request’s managed blocks, not just Changes.',
     parameters: { request: { type: 'json', required: true,
       description: '{action:check,required}, {action:list,state?:active|closed,offset?}, {action:reread,useId}, {action:operation,operationId}. '
         + 'Writes: select(skill,reason,required?), add(useId,reason,required?) for a separate use, end(useId); put action, fields, operationId and expectedRevision together. '

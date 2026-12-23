@@ -1,25 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { actualAgent, loadSDK, mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, loadSDK, mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
 import { createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
-
-async function setup(t, seedUnits) {
-  const f = await mountedFixture(t, { seedUnits, async configureBeforeMount({ ctx, root, child }) {
-    root.session = await mountTestSession(ctx, createTestSessionStore(ctx), root.id, { cwd: '/fixture', createdAt: 123 })
-    const observe = ctx.sessionQuery.observeSession.bind(ctx.sessionQuery)
-    ctx.sessionQuery.observeSession = async id => id !== root.id ? observe(id) : { source: 'live', header: root.session.header,
-      cursor: root.session.seq - 1, inheritedEventCount: root.session.inheritedEventCount,
-      projections: { values: { agentTeam: { enabled: false }, subagentCatalog: [{ mode: 'continuable',
-        id: child.id, name: 'assistant', createdAt: child.session.header.createdAt }] } }, [Symbol.dispose]() {} }
-  } })
-  if (!seedUnits) await f.saveEnabledFixturePolicy(policy())
-  const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
-  const gateway = new TypertGatewayService(f.ctx, {})
-  const invoke = (method, request = {}, sessionId = 'root') => gateway.invoke({ namespace: 'workflowsControls',
-    method, args: { input: { sessionId, request } }, peer: f.peer, signal: signal() })
-  const names = () => f.ctx.tools.getAll(f.root).map(t => t.name).filter(name => ['workflows_responsibility', 'workflows_inbox'].includes(name)).sort()
-  return { ...f, invoke, names }
-}
+import { setup } from './fixtures/delivery-mounted.mjs'
 
 async function settingsGateway(f) {
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
@@ -204,6 +187,7 @@ test('only the operator can open delivery for this instance; a facts grant does 
   await assert.rejects(f.invoke('configureDelivery', command, 'child'))
   await f.invoke('configureDelivery', command)
   assert.deepEqual(f.names(), ['workflows_responsibility'])
+  assert.match(f.ctx.tools.get('workflows_responsibility', f.root).description, /authorized links, reports and proposal handoffs/)
   await assert.rejects(f.invoke('responsibility', { action: 'list' }))
   const result = await f.execute('workflows_responsibility', { request: { action: 'list' } })
   assert.notEqual(result.isError, true, result.error?.message)
@@ -248,6 +232,103 @@ test('concurrent responsibility writes share one slot; role replacement blocks r
   assert.equal(result.links[0].memberRef, leadRef)
   assert.equal(result.exceptions.length, 0)
   assert.equal(result.history[0].exceptions.length, 1)
+})
+
+test('only an uncommitted direct return still in the final native batch can offer a fact reminder', async t => {
+  const { deliverySteps } = await import('../src/controls/delivery-step.ts')
+  const { mountRoles } = await import('../src/workflows/role.ts')
+  const f = await setup(t), session = f.root.session
+  const disposers = []
+  t.after(() => { for (const dispose of disposers.reverse()) dispose() })
+  const roles = mountRoles(f.ctx, { workspace: () => undefined, lifetime: signal() }, disposers)
+  const offers = []
+  const steps = deliverySteps(roles, async (_, hints) => { offers.push(hints) }, () => false, assert.fail, false, assert.fail)
+  const prepare = (claimed, messages = claimed) => steps.prepare({ agent: f.root, signal: signal(),
+    turn: offers.length + 1, step: 1 }, messages, claimed)
+  const relay = senderSessionId => sdk.createUserMessage({ source: { kind: 'agent-message', form: 'relay', senderSessionId },
+    content: [{ type: 'text', text: 'return' }] })
+  const direct = relay('child')
+  session.append('subagent/catalog', { version: 3, childId: 'child', childCreatedAt: f.child.session.header.createdAt,
+    mode: 'continuable', name: 'assistant', label: 'Work' })
+  await prepare([relay('unrelated')])
+  await prepare([direct], [])
+  await prepare([direct], [direct, sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'input' }] })])
+  await prepare([direct])
+  session.append('step/start', { turn: 4, step: 1 })
+  session.append('user/message', direct, { surfaceOp: 'append' })
+  await prepare([direct])
+  const settled = sdk.createUserMessage({ source: { kind: 'subagent-settled', form: 'notice', senderSessionId: 'child',
+    stopReason: 'completed', summary: 'Finished' }, content: [{ type: 'text', text: 'settled' }] })
+  await prepare([settled])
+  const handed = relay('child')
+  session.append('user/message', sdk.createUserMessage({ source: { kind: 'workflows-inbox', form: 'notice',
+    formatVersion: 1, senderSessionId: 'child', messageId: handed.id, seq: 1 },
+    content: [{ type: 'text', text: 'short notice' }] }), { surfaceOp: 'append' })
+  await prepare([handed])
+  assert.deepEqual(offers, [false, false, false, true, false, true, false])
+})
+
+async function pendingObservation(t) {
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  let hold = false
+  const f = await setup(t, undefined, async () => {
+    if (hold) { started.resolve(); await release.promise }
+  })
+  await f.runtime.created(caller('root'), signal(), f.root)
+  await f.runtime.created(caller('child'), signal(), f.child)
+  const { leadRef } = await f.invoke('deliverySettings')
+  await f.invoke('configureDelivery', { enabled: true, leadRef, level: 'L1', operationId: 'facts', expectedGrantRevision: 0,
+    grants: { lead: ['facts'], member: [], operator: [] } })
+  assert.deepEqual(f.names(), ['workflows_responsibility'])
+  hold = true
+  f.ctx.emit('subagent/start', { id: 'child', parentSessionId: 'root', provider: 'spawn', local: true, runId: 'run' })
+  await started.promise
+  return { ...f, leadRef, release: release.resolve, prepare: (control, downstream = () => {}) => f.ctx.waterfall('agent/pre-step',
+    { agent: f.root, signal: control, turn: 1, step: 1, messages: [] }, async () => {
+      downstream()
+      return { kind: 'enter', messages: [] }
+    }) }
+}
+
+test('cancelling admission need not await an outstanding delivery write', async t => {
+  const f = await pendingObservation(t)
+  try {
+    const control = new AbortController()
+    const pending = f.prepare(control.signal)
+    control.abort(new Error('cancel admission'))
+    await assert.rejects(pending, /cancel admission/)
+  } finally { f.release() }
+})
+
+test('settled native observation preserves the facts grant for the next tool capture', async t => {
+  const f = await pendingObservation(t)
+  // Release the KV write after the policy refresh has had its microtask turn.
+  setImmediate(f.release)
+  await f.prepare(signal())
+  assert.deepEqual(f.names(), ['workflows_responsibility'])
+})
+
+for (const revoked of [false, true]) test(revoked
+  ? 'a concurrent revocation wins over a late native write and its declaration refresh'
+  : 'an unresolved native write hides the grant until a successful commit revalidates it', async t => {
+  const f = await pendingObservation(t)
+  let expired = false
+  const guard = setTimeout(() => { expired = true; f.release() }, 3000)
+  try {
+    let whileWriting, change
+    await f.prepare(signal(), () => {
+      whileWriting = f.names()
+      if (revoked) change = f.invoke('configureDelivery', { enabled: false, leadRef: f.leadRef, level: 'L0',
+        operationId: 'revoke', expectedGrantRevision: 1, grants: { lead: [], member: [], operator: [] } })
+      f.release()
+    })
+    await change
+    assert.equal(expired, false)
+    assert.deepEqual(whileWriting, [])
+    await f.invoke('deliverySettings')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(f.names(), revoked ? [] : ['workflows_responsibility'])
+  } finally { clearTimeout(guard); f.release() }
 })
 
 test('request diagnostics expose prices and coverage but never author text or identities', async () => {

@@ -166,7 +166,7 @@ test('one producer, two consumers: a restart is not receipt; receipt is not a pa
   assert.deepEqual(status(), ['unverified', 'unverified'])
   Object.assign(ctx.members[2], { running: true, runId: 'p', startedAt: 102 })
   ctx.now = 105; observe(state, ctx)
-  assert.deepEqual(status(), ['waiting', 'waiting'])
+  assert.deepEqual(status(), ['unverified', 'unverified'], 'one live supplier is not two commissioned starts')
   Object.assign(ctx.members[2], { running: false, endedAt: 110 })
   ctx.now = 112; observe(state, ctx)
   assert.deepEqual(status(), ['review-wait', 'review-wait'])
@@ -180,11 +180,13 @@ test('one producer, two consumers: a restart is not receipt; receipt is not a pa
   assert.deepEqual(status(), ['review-receipt', 'review-receipt'])
   const retest = { ...supply, operationId: 'retest', observation: 'rechecked', result: 'failed', versionRef: 'v1',
     evidenceRef: 'retest-1', expectedExceptionRevision: 2 }
-  change(state, ctx, retest)
+  const consumer = { ...ctx, actorRef: 'worker', coordinator: false }
+  assert.throws(() => change(state, ctx, retest), /access-denied/, 'lead cannot recheck on behalf of the consumer')
+  change(state, consumer, retest)
   assert.deepEqual(status(), ['review-receipt', 'review-receipt'])
   const pass = { ...retest, operationId: 'pass', result: 'passed', expectedExceptionRevision: 3 }
-  assert.throws(() => change(state, ctx, pass))
-  change(state, ctx, { ...pass, evidenceRef: 'retest-2', versionRef: 'v2' })
+  assert.throws(() => change(state, consumer, pass), /revision-conflict/)
+  change(state, consumer, { ...pass, evidenceRef: 'retest-2', versionRef: 'v2' })
   assert.deepEqual(status(), ['rechecked', 'review-receipt'])
   assert.deepEqual(facts(state, ctx).rows.map(r => r.exceptions[0].firstAt), [100, 100])
   assert.equal(valid(state), true)
@@ -282,7 +284,7 @@ test('a member gap during a supplier run remains due for review after its end, r
   const child = { ...ctx, actorRef: 'worker', coordinator: false, now: 110, known: false, running: 0, members: [ctx.members[1]] }
   change(state, child, { ...report, producerRef: 'supplier', returnWhen: { kind: 'supply', ref: 'a1' } })
   const status = () => read(state, ctx, list).rows[0].exceptions[0].status
-  ctx.now = 111; assert.equal(status(), 'waiting')
+  ctx.now = 111; assert.equal(status(), 'unverified', 'a member cannot infer action from activity')
   const limited = read(state, child, list)
   assert.equal(limited.rows[0].exceptions[0].status, 'unverified')
   Object.assign(producer, { running: false, endedAt: 120, stopReason: 'completed' })
@@ -347,7 +349,7 @@ test('a confirmed in-flight producer can end after the gap; a stale run or unrel
   const gap = { ...report, producerRef: 'supplier', returnWhen: { kind: 'supply', ref: 'a1' } }
   change(state, ctx, gap)
   const view = () => facts(state, ctx)
-  assert.equal(view().rows[0].exceptions[0].status, 'waiting')
+  assert.equal(view().rows[0].exceptions[0].status, 'unverified', 'the coordinator also needs evidence for this action')
   Object.assign(producer, { running: false, endedAt: 105, stopReason: 'completed' })
   ctx.now = 110; observe(state, ctx)
   assert.equal(view().rows[0].exceptions[0].status, 'review-wait')
@@ -477,4 +479,248 @@ test('invalid request fields and forged program sources fail without writes or d
     assert.throws(() => read(state, ctx, q), { message: 'invalid-input' })
   }
   assert.deepEqual(state, before)
+})
+
+test('a reported supply start waits only on this active producer delegation, witnessed run and reachable return', () => {
+  const ctx = context(), state = emptyResponsibilities()
+  change(state, ctx, link); add(ctx, state, 'producer', 'supplier', 'build')
+  Object.assign(ctx.members[2], { runId: 'p', startedAt: 101 }); ctx.now = 102; observe(state, ctx)
+  const gap = { ...report, producerRef: 'supplier', returnWhen: { kind: 'result', ref: 'proof' },
+    start: { slot: 'build', revision: 1, runId: 'p', eventRef: 'started' } }
+  const child = { ...ctx, coordinator: false, actorRef: 'worker' }
+  assert.throws(() => change(state, child, gap), /access-denied/)
+  change(state, ctx, gap)
+  const view = () => facts(state, ctx).rows[0].exceptions[0]
+  assert.equal(view().status, 'waiting'); assert.equal(view().startEvidence, 'matched')
+  assert.doesNotMatch(JSON.stringify(read(state, child, { action: 'get', handle })), /supplier|started|build/)
+  assert.equal(valid(state, 1), false); assert.equal(valid(state, 2), true)
+  ctx.known = false; assert.equal(view().status, 'unverified'); ctx.known = true
+  ctx.members[2].runId = 'elsewhere'; assert.equal(view().status, 'unverified'); ctx.members[2].runId = 'p'
+  change(state, ctx, { ...end, slot: 'build', expectedRevision: 1, expectedDelegationVersion: 'v1' })
+  assert.equal(view().status, 'unverified'); assert.equal(view().startEvidence, 'reported')
+})
+
+test('only a current completed owner with no known follow-up invites a manual next-action check', () => {
+  const ctx = context(), state = emptyResponsibilities()
+  change(state, ctx, link); add(ctx, state, 'assistant', 'supplier')
+  Object.assign(ctx.members[1], { runId: 'owner', startedAt: 101, endedAt: 103, stopReason: 'completed' })
+  ctx.now = 110; observe(state, ctx)
+  const check = () => facts(state, ctx).rows[0].l0.reason === 'check-next'
+  assert.equal(check(), false, 'assistant still active')
+  ctx.members[2].running = false; assert.equal(check(), true)
+  ctx.known = false; assert.equal(check(), false); ctx.known = true
+  ctx.handles[0].progress = { status: 'delivered' }; assert.equal(check(), false); delete ctx.handles[0].progress
+  ctx.members[1].stopReason = 'cancelled'; observe(state, ctx); assert.equal(check(), false)
+})
+
+const target = { handle, slot: 'owner', generation: 1, expectedRevision: 1, exceptionId: 'missing', expectedExceptionRevision: 1 }
+const proposal = { ...target, action: 'propose', operationId: 'ask', expectedProposalRevision: 0, proposalRef: 'P',
+  scopeRef: 'scope', basisRef: 'proof', roleNeed: 'producer', returnWhen: { kind: 'reply', ref: 'R' }, recheckRef: 'test' }
+function setup() {
+  const lead = { ...context(), leadRef: 'lead' }, owner = { ...lead, coordinator: false, actorRef: 'worker' }
+  const state = emptyResponsibilities()
+  change(state, lead, link); change(state, owner, report)
+  const current = () => read(state, owner, list).rows[0].exceptions[0]
+  return { state, owner, lead, current }
+}
+test('only the assigned owner can propose against an open, current exception and replay within its delegation', () => {
+  const { state, owner, lead, current } = setup()
+  assert.deepEqual(change(state, owner, proposal), { revision: 1, exceptionRevision: 1, proposalRevision: 1, changed: true })
+  assertReportScope(state, owner, proposal)
+  assert.equal(current().proposal.proposalRef, 'P'); assert.equal(current().followup, 'await-decision')
+  assert.equal(current().nextActor, 'coordinator'); assert.equal(current().responsibleOwner, 'worker')
+  assert.equal(current().proposalRevision, 1); assert.equal(current().nextRef, undefined)
+  assert.equal(valid(state, 1), false); assert.equal(valid(JSON.parse(JSON.stringify(state))), true)
+  const before = structuredClone(state)
+  assert.throws(() => change(state, lead, proposal), /access-denied/)
+  for (const bad of [{}, { expectedProposalRevision: 1, expectedExceptionRevision: 0 }, { roleNeed: '' }, { source: 'host' }]) {
+    assert.throws(() => change(state, owner, { ...proposal, ...bad }))
+  }
+  assert.deepEqual(state, before)
+  change(state, lead, replace); assert.throws(() => assertReportScope(state, owner, proposal), /access-denied/)
+  assert.equal(facts(state, lead).rows[0].history[0].exceptions[0].proposal.proposalRef, 'P')
+})
+
+const approve = { ...target, action: 'decide', operationId: 'approve', expectedProposalRevision: 1, decision: 'approve',
+  scopeRef: 'scope', basisRef: 'basis', conditionRef: 'condition' }
+test('only the independent lead can answer this exact proposal; approval is neither receipt nor inherited', () => {
+  const { state, owner, lead, current } = setup()
+  change(state, owner, proposal)
+  const before = structuredClone(state)
+  assert.throws(() => change(state, owner, approve), /access-denied/)
+  for (const bad of [{ scopeRef: 'more' }, { decision: 'passed' }, { expectedProposalRevision: 0 }, { conditionRef: '' }]) {
+    assert.throws(() => change(state, lead, { ...approve, ...bad }))
+  }
+  assert.deepEqual(state, before)
+  change(state, lead, approve); assertReportScope(state, lead, approve)
+  assert.equal(current().decision.decision, 'approve'); assert.equal(current().followup, 'return-due')
+  assert.equal(current().nextActor, 'coordinator'); assert.equal(current().revision, 1)
+  assert.equal(valid(state, 2, 'lead'), true); assert.equal(valid(state, 2, 'other'), false)
+  assert.throws(() => change(state, lead, { ...approve, expectedProposalRevision: 2 }), /revision-conflict/)
+  change(state, owner, { ...proposal, proposalRef: 'v2', expectedProposalRevision: 2 })
+  assert.equal(current().proposalRevision, 3); assert.equal(current().decision, undefined)
+  assert.equal(current().followup, 'await-decision')
+  change(state, lead, { ...approve, decision: 'return', expectedProposalRevision: 3 })
+  assert.equal(current().decision.decision, 'return')
+  change(state, lead, replace); assert.throws(() => assertReportScope(state, lead, approve))
+})
+
+test('sender cannot acknowledge receipt; a returned decision remains reported until the owner rechecks', () => {
+  const { state, lead, owner, current } = setup()
+  change(state, owner, proposal)
+  const sent = { ...target, action: 'delivery', operationId: 'send', stage: 'proposal', state: 'sent',
+    eventRef: 'q-sent', expectedProposalRevision: 1 }
+  change(state, owner, sent)
+  assert.equal(current().delivery.source, 'report'); assert.equal(current().followup, 'await-decision')
+  const ack = { ...sent, operationId: 'ack', eventRef: 'q-ack', state: 'received', expectedProposalRevision: 2 }
+  assert.throws(() => change(state, owner, ack), /access-denied/)
+  change(state, lead, ack); change(state, lead, { ...approve, expectedProposalRevision: 3 })
+  const reply = { ...sent, stage: 'decision', expectedProposalRevision: 4, eventRef: 'a-sent' }
+  assert.throws(() => change(state, owner, reply), /access-denied/)
+  change(state, lead, reply); assert.equal(current().followup, 'return-due')
+  const receive = { ...reply, state: 'received', expectedProposalRevision: 5, eventRef: 'a-ack' }
+  assert.throws(() => change(state, lead, receive), /access-denied/)
+  change(state, owner, receive)
+  assert.equal(current().followup, 'owner-action'); assert.equal(current().nextActor, 'owner')
+  assert.equal(current().decision.decision, 'approve'); assert.equal(current().delivery.state, 'received')
+  assert.notEqual(current().status, 'rechecked'); assert.equal(valid(state, 2, 'lead'), true)
+  assert.throws(() => change(state, lead, { ...reply, expectedProposalRevision: 6 }), /revision-conflict/)
+  change(state, owner, { ...report, observation: 'rechecked', result: 'passed', versionRef: 'new',
+    expectedExceptionRevision: 1, evidenceRef: 'passed-new', operationId: 'checked' })
+  assert.equal(current().followup, undefined); assert.equal(current().nextActor, undefined)
+  assert.throws(() => change(state, owner, { ...proposal, expectedExceptionRevision: 2, expectedProposalRevision: 6 }))
+})
+
+test('a partial directory on another current link withholds recovery even after a trusted completion', () => {
+  const { state, lead } = setup()
+  const b = { ...handle, localTicketId: 'B' }; lead.handles.push({ ...b, held: true, generation: 1 })
+  add(lead, state, 'owner', 'reviewer', 'owner', b)
+  Object.assign(lead.members[3], { runId: 'review', startedAt: 101, endedAt: 102, stopReason: 'completed' })
+  lead.now = 103; observe(state, lead); lead.members.splice(1, 1)
+  const view = facts(state, lead)
+  assert.equal(view.coverage, 'partial'); assert.notEqual(view.rows[1].l0.reason, 'check-next')
+})
+
+test('two review axes and a corrected cause keep the original comparison and verdicts without automatic sign-off', () => {
+  const { state, lead, owner, current } = setup()
+  change(state, owner, proposal); change(state, lead, approve)
+  const review = { comparisonRef: 'build-a', axisRef: 'spec', causeRef: 'old', impactRef: 'area', dispositionRef: 'note' }
+  for (const [index, axisRef] of ['spec', 'standards', 'spec', 'spec', 'standards', 'spec'].entries()) {
+    const duplicate = index === 2
+    const receipt = change(state, owner, { ...report, operationId: `review-${index}`,
+      expectedExceptionRevision: index > 2 ? index : index + 1, evidenceRef: `proof-${duplicate ? 0 : index}`,
+      review: { ...review, axisRef, ...(index >= 3 && { comparisonRef: 'build-b', causeRef: 'corrected' }) } })
+    assert.equal(receipt.changed, !duplicate)
+  }
+  assert.equal(current().causeRef, 'supply'); assert.equal(current().review.causeRef, 'corrected')
+  assert.equal(current().revision, 6); assert.equal(current().status, 'no-return')
+  assert.equal(current().timeline, undefined); assert.equal(valid(state, 1), false); assert.equal(valid(state), true)
+  const detail = read(state, owner, { action: 'get', handle }).rows[0].exceptions[0]
+  assert.deepEqual(detail.timeline.map(e => e.action), ['report', 'propose', 'decide', ...Array(5).fill('report')])
+  const reviews = detail.timeline.filter(e => e.review).map(e => e.review)
+  assert.equal(reviews[0].causeRef, 'old'); assert.equal(reviews[1].axisRef, 'standards')
+  assert.equal(new Set(reviews.map(e => e.comparisonRef)).size, 2)
+})
+
+test('a single long timeline pages through switches, preserving UTF-8 events and invalidating a changed cut', () => {
+  const { state, lead, owner } = setup()
+  for (let i = 0; i < 130; i++) change(state, owner, { ...proposal, operationId: 'p' + i,
+    proposalRef: '文'.repeat(200) + i, expectedProposalRevision: i })
+  const get = { action: 'get', handle }
+  const collect = closed => {
+    let page = read(state, lead, get)
+    const next = page.next, entries = []
+    assert.ok(next)
+    for (;;) {
+      assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 55 * 1024)
+      for (const row of page.rows) {
+        const parts = closed ? row.history.flatMap(l => l.exceptions) : row.exceptions
+        for (const e of parts) { assert.equal(e.partialException, true); entries.push(...e.timeline) }
+      }
+      if (!page.next) break
+      page = read(state, lead, { ...get, cursor: page.next })
+    }
+    assert.equal(entries.length, 131); assert.equal(entries.at(-1).proposalRef, '文'.repeat(200) + 129)
+    return next
+  }
+  const cursor = collect(false); change(state, lead, replace)
+  assert.throws(() => read(state, lead, { ...get, cursor }), /view-changed/)
+  collect(true)
+})
+
+test('replay checks the current reporter identity; old proxy rechecks stay readable but cannot clear a gap', () => {
+  const { state, owner, lead, current } = setup()
+  const pass = { ...report, operationId: 'passed', expectedExceptionRevision: 1, observation: 'rechecked',
+    versionRef: 'v', result: 'passed', evidenceRef: 'checked' }
+  change(state, owner, pass)
+  assert.throws(() => assertReportScope(state, lead, pass), /access-denied/)
+  state.links[0].reports[1].authorRef = 'lead'
+  assert.equal(valid(state, 1, 'lead'), true)
+  assert.equal(current().status, 'review-receipt')
+})
+
+test('reopen rejects forged lead evidence, unsupported schemas and broken proposal chains', () => {
+  const { state, owner, lead } = setup()
+  change(state, owner, proposal); change(state, lead, approve)
+  assert.equal(valid(state, 3, 'lead'), false)
+  for (const corrupt of [events => { events[0].authorRef = 'lead' }, events => { events[1].scopeRef = 'more' },
+    events => { events[1].revision++ }, events => { events[1].exceptionRevision++ }, events => events.shift(),
+    events => { events[1].authorRef = 'worker' }, events => { events[0].visible = true }]) {
+    const copy = structuredClone(state); corrupt(copy.links[0].proposals); assert.equal(valid(copy, 2, 'lead'), false)
+  }
+  const fresh = setup()
+  change(fresh.state, fresh.lead, { ...report, expectedExceptionRevision: 1, producerRef: 'supplier',
+    returnWhen: { kind: 'result', ref: 'proof' }, start: { slot: 'build', revision: 1, runId: 'p', eventRef: 'started' } })
+  const row = fresh.state.links[0].reports[1]; row.authorRef = 'worker'
+  assert.equal(valid(fresh.state, 2, 'lead'), false)
+})
+
+test('a changed report keeps a due return but never carries approval past a recheck or revives it on recurrence', () => {
+  const { state, lead, owner, current } = setup()
+  change(state, owner, proposal); change(state, lead, approve)
+  const supply = { ...report, operationId: 'result', observation: 'supply', expectedExceptionRevision: 1, evidenceRef: 'result' }
+  change(state, lead, supply)
+  assert.equal(current().followup, 'return-due'); assert.equal(current().proposalStale, true)
+  const reply = { ...target, action: 'delivery', operationId: 'reply', stage: 'decision', state: 'sent',
+    eventRef: 'new-reply', expectedProposalRevision: 2 }
+  assert.throws(() => change(state, lead, reply), /revision-conflict/)
+  change(state, lead, { ...reply, expectedExceptionRevision: 2 })
+  assert.equal(current().followup, 'return-due'); assert.equal(current().proposalStale, true)
+  assert.equal(valid(state, 2, 'lead'), true)
+  change(state, owner, { ...supply, operationId: 'pass', observation: 'rechecked', result: 'passed',
+    versionRef: '1', expectedExceptionRevision: 2, evidenceRef: 'passed' })
+  change(state, owner, { ...report, operationId: 'again', expectedExceptionRevision: 3, evidenceRef: 'reopened' })
+  assert.equal(current().followup, undefined)
+  assert.throws(() => change(state, owner, { ...reply, expectedExceptionRevision: 4, expectedProposalRevision: 3, state: 'received' }))
+  change(state, owner, { ...proposal, expectedProposalRevision: 3, expectedExceptionRevision: 4 })
+  change(state, owner, { ...report, operationId: 'update', expectedExceptionRevision: 4, evidenceRef: 'new' })
+  assert.throws(() => change(state, lead, { ...approve, expectedProposalRevision: 4, expectedExceptionRevision: 5 }))
+  assert.equal(valid(state, 2, 'lead'), true)
+})
+
+test('one authorized cut separates pending approval, unrelated work, receipt, matched waiting and stopped ownership', () => {
+  const lead = { ...context(), leadRef: 'lead' }, state = emptyResponsibilities()
+  const owner = { ...lead, actorRef: 'worker', coordinator: false }
+  const handles = Array.from('ABCDE', localTicketId => ({ ...handle, localTicketId }))
+  lead.handles.splice(0, 1, ...handles.map(h => ({ ...h, generation: 1, held: true })))
+  for (const h of handles) add(lead, state, 'owner', h.localTicketId === 'E' ? 'reviewer' : 'worker', 'owner', h)
+  add(lead, state, 'producer', 'supplier', 'build', handles[3])
+  Object.assign(lead.members[2], { runId: 'p', startedAt: 101 })
+  Object.assign(lead.members[3], { runId: 'stop', startedAt: 101, endedAt: 102, stopReason: 'cancelled' })
+  lead.now = owner.now = 103; observe(state, lead)
+  change(state, owner, report); change(state, owner, proposal)
+  const gap = { ...report, producerRef: 'supplier', returnWhen: { kind: 'reply', ref: 'delivery' } }
+  change(state, lead, { ...gap, operationId: 'B', handle: handles[1] })
+  change(state, owner, { ...report, operationId: 'C', handle: handles[2], observation: 'received' })
+  change(state, lead, { ...gap, operationId: 'D', handle: handles[3],
+    start: { slot: 'build', revision: 1, runId: 'p', eventRef: 'started' } })
+  change(state, lead, { ...report, operationId: 'E', handle: handles[4], consumerRef: 'reviewer' })
+  const reopened = JSON.parse(JSON.stringify(state)); assert.equal(valid(reopened, 2, 'lead'), true)
+  const view = read(reopened, lead, list)
+  assert.deepEqual(view.rows.map(r => r.l0.reason), ['await-decision', 'unverified', 'review-receipt', 'waiting', 'no-return'])
+  assert.deepEqual(view.rows.map(r => r.pending), [true, true, true, false, true])
+  assert.equal(view.rows[4].links[0].stopReason, 'cancelled')
+  assert.equal(view.rows[3].exceptions[0].startEvidence, 'matched')
+  assert.equal(view.counts.pending, 4); assert.equal(view.coverage, 'complete')
+  assert.deepEqual(reopened, state)
 })

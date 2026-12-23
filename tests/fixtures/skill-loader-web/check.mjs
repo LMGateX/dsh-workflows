@@ -5,6 +5,7 @@ import { installArchive, verifyInstalledArchive, operatorGateway, ready, saveNex
 import { body, calls, configure, driver, persist, program, section, skill, sources, text, use } from './consumption-agent.mjs'
 import { capabilities, sdk } from './consumption-policy.mjs'
 import { authoring } from './authoring.mjs'
+import { requestProof } from './request-proof.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
 import { send } from './delivery-takeover.mjs'
 
@@ -90,6 +91,8 @@ async function tail(turn, agent) {
   ], ['workflows_skill_use', 'skill', 'workflows_skill_use'])
   const reopened = JSON.parse(text(replacement.inner[1]))
   assert.notEqual(reopened.use.useId, note.use.useId)
+  assert.equal(reopened.body?.state, 'incomplete')
+  assert.equal(reopened.body.reason, 'not-provided')
   printed(replacement, 2, incomplete('local-note', 'not-provided'))
   bodies(replacement.after, pair)
   assert.deepEqual(JSON.parse((await call(check(pair))).output), complete)
@@ -122,6 +125,7 @@ function declaration(request, preset) {
 }
 
 async function contract(ctx, run) {
+  await requestProof(ctx, run)
   ctx.skills.register({ name: 'private-note', source: 'runtime', description: 'Only the user may read this.',
     content: body('private-note'), invocation: { modelInvocable: false, userInvocable: true } })
   for (const preset of ['ptc', 'standard']) {
@@ -203,6 +207,11 @@ async function pressure(ctx, run) {
     assert.match(section(tight.before), /chapter: not supplied/)
     bodies(tight.before, ['review'], ['chapter'])
     assert.deepEqual(JSON.parse(tight.output), incomplete('chapter', 'capacity'))
+    const denied = await call(use({ action: 'reread', useId: large.use.useId }))
+    bodies(denied.before, ['review'], ['chapter'])
+    const receipt = JSON.parse(denied.output)
+    assert.equal(receipt.body?.state, 'incomplete')
+    assert.equal(receipt.body.reason, 'capacity')
     assert.deepEqual(JSON.parse((await call(check(['review']))).output), complete)
     const state = JSON.parse((await call(list)).output)
     assert.equal(state.revision, 2)
@@ -316,7 +325,7 @@ export async function exercise(ctx, { install, phase, ids, takeover }, load) {
   await verifyInstalledArchive(ctx)
   if (install) {
     await ready(ctx)
-    await configure(ctx, operatorGateway(ctx))
+    await configure(ctx, operatorGateway(ctx), { reminder: true })
     await writeFile('project/proof.txt', evidence)
     await saveNext(ctx, true)
     return 'installed'
