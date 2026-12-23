@@ -112,6 +112,21 @@ test('persistent mode saves a null duration and the same switch disables it', op
   assert.match(f.container.textContent, /原期限：.*无固定到期/)
 })
 
+test('English settings explain why recommendation support is disabled', options, async t => {
+  const remote = rpc.policyRemote(t)
+  const f = await native.mount(t, { settings: true, installRemote: async (ctx, api) => {
+    ctx.provide('locale', { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: text => text.en })
+    await remote.install(ctx, api)
+  }, api: { listWorkspaces: async () => ({ ok: true, value: [{ id: 'workspace', title: 'Workspace', status: 'ok', sessionIds: ['owner'] }] }) } })
+  const selector = f.container.querySelector('[aria-label="Select a session for preauthorization"]')
+  assert(selector)
+  await host.React.act(async () => { selector.value = 'owner'; selector.dispatchEvent(new host.window.Event('change', { bubbles: true })); await host.settle() })
+  const panel = f.container.querySelector('[aria-label="Recommendation preauthorization"]')
+  assert.equal(panel.querySelector('[role="switch"]').disabled, true)
+  assert.match(panel.textContent, /Check that the workspace and decisions are enabled/)
+  assert.equal(remote.calls.length, 0)
+})
+
 test('standalone Settings uses explicit default-none target even when management read is unavailable', options, async t => {
   const remote = rpc.policyRemote(t), f = await native.mount(t, { settings: true, installRemote: remote.install, api: { listWorkspaces: async () => ({ ok: true, value: [{ id: 'workspace', title: 'Workspace', status: 'ok', sessionIds: ['owner'] }] }) } })
   const selector = f.container.querySelector('[aria-label="选择预授权会话"]'); assert(selector, 'independent explicit policy selector')
