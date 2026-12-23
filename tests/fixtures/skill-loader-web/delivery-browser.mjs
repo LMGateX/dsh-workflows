@@ -34,6 +34,37 @@ async function compareReceivers(ctx, peer, gateway, existing) {
   return settings
 }
 
+// The owner must use its own declared tools after a genuine parent assignment.
+// Only the offline model response is held; the Host drives both native loops.
+async function submit(ctx, peer, session) {
+  const { agent, call } = session
+  const author = await paused(ctx, peer.peer, agent, 'standard', 'writer', 'Chapter draft', false)
+  try {
+    const handle = { workflowId: 'articles', localTicketId: 'chapter-3' }
+    await call('workflows_assign', { sessionId: author.childId, workflowId: 'articles', ticketIds: ['chapter-3'] })
+    const facts = request => call('workflows_responsibility', request)
+    const { members } = await facts({ action: 'list' })
+    const { memberRef } = members.find(m => m.name === 'writer')
+    const target = { handle, generation: 1, slot: 'owner' }
+    await facts({ ...target, action: 'link', operationId: 'appoint', expectedRevision: 0, value: { role: 'owner',
+      memberRef, delegationVersion: '1', delegationRef: 'chapter-edit', scopeRef: 'chapter' } })
+    const issue = { ...target, expectedRevision: 1, exceptionId: 'missing-figure' }
+    const report = { ...issue, expectedExceptionRevision: 0, action: 'report', observation: 'gap', operationId: 'gap',
+      actionRef: 'edit', causeRef: 'art', consumerRef: memberRef, assertionRef: 'image', evidenceRef: 'draft' }
+    const proposal = { ...issue, expectedExceptionRevision: 1, expectedProposalRevision: 0, action: 'propose',
+      operationId: 'proposal', proposalRef: 'redraw-figure', roleNeed: 'artist', scopeRef: 'image', basisRef: 'draft',
+      returnWhen: { kind: 'message', ref: 'artwork' }, recheckRef: 'compare' }
+    const { requests, script } = author.child
+    for (const request of [report, proposal]) script.push(() => ({ name: 'workflows_responsibility', args: { request } }))
+    await author.finish({ name: 'list_agents', args: {} })
+    assert.equal(requests.length, 5)
+    for (const work of requests.slice(2)) {
+      assert(work.tools.some(t => t.name === 'workflows_responsibility'))
+      assert.equal(work.messages.findLast(m => m.role === 'tool')?.isError, false)
+    }
+  } finally { await author.dispose() }
+}
+
 export async function exercise(ctx, { install, resume, decision }, load) {
   const origin = ctx.webServer.getOrigin()
   assert.equal(new URL(origin).hostname, '127.0.0.1')
@@ -76,6 +107,20 @@ export async function exercise(ctx, { install, resume, decision }, load) {
           const { records } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
           const row = records.decisions.find(d => d.decisionId === 'publication')
           process.send({ answer: row.value.result, pending: row.value.pending, sameContext: row.value.context === decision.context })
+        } else if (command === 'submit') {
+          await submit(ctx, peer, session)
+          process.send(true)
+        } else if (command === 'approve') {
+          const decision = await session.call('workflows_responsibility', { action: 'decide', operationId: 'approve',
+            handle: { workflowId: 'articles', localTicketId: 'chapter-3' }, generation: 1, slot: 'owner',
+            expectedRevision: 1, expectedExceptionRevision: 1, expectedProposalRevision: 1, exceptionId: 'missing-figure',
+            decision: 'approve', scopeRef: 'image', basisRef: 'draft', conditionRef: 'redraw-only' })
+          process.send(decision.proposalRevision)
+        } else if (command === 'verifyRevoke') {
+          await assert.rejects(gateway(agent.id, 'responsibility', { action: 'list' }), { code: 'access-denied' })
+          const { rows } = await session.call('workflows_responsibility', { action: 'list' })
+          const { exceptions } = rows.find(row => row.handle.localTicketId === 'chapter-3')
+          process.send(exceptions.map(e => e.followup))
         } else if (command === 'deliver') {
           // Settle A after B has reported. Hold B until the operator links the assignment.
           const archive = await paused(ctx, peer.peer, agent, 'standard', 'archive', 'Paper: 报告', false)

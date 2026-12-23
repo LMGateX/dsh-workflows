@@ -187,6 +187,11 @@ test('delivery adapter keeps responsibility pages distinct from small revision r
     for (const key of Object.keys(page)) assert.deepEqual(view[key], page[key])
     assert.ok(!Object.hasOwn(view, 'snapshot'))
   }
+  const rights = ['facts', 'report']
+  const caps = await project({ action: 'capabilities' }, { rights, subject: 'member', hintLevel: 'L0', private: 'not public' })
+  assert.equal(caps.kind, 'current')
+  assert.deepEqual(caps.rights, rights)
+  assert.equal(caps.private, undefined)
   const saved = { revision: 4, exceptionRevision: 1, changed: true, appliedRevision: 7, replayed: true }
   for (const action of ['link', 'supersede', 'end', 'report']) {
     const raw = { action, operationId: 'operation', handle, slot: 'owner', generation: 3 }

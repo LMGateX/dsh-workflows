@@ -36,6 +36,33 @@ test('eleven child settlements enter one existing step; only L1 adds a single me
   }
 })
 
+test('archived returns leave five open exceptions; the next eligible request carries the unseen fifth', archiveOptions, async t => {
+  const { cold, home } = await isolatedWeb(t)
+  const install = await archive(t, home)
+  const worker = new URL('./fixtures/skill-loader-web/delivery-backlog.mjs', import.meta.url)
+  const results = await cold(worker, { install })
+  t.diagnostic(JSON.stringify(results))
+  for (const preset of ['standard', 'ptc']) {
+    const { batches, offered } = results[preset]
+    // A pending storage proof can withdraw a declaration for one turn on rc.4.
+    // Observe the actual Standard/active PTC surface, not the saved grant.
+    const verify = (rows, availability) => {
+      const eligible = rows.filter((_, i) => availability[i])
+      assert(eligible.length >= 2, preset + ' requires two eligible requests')
+      assert.deepEqual(rows.filter((_, i) => !availability[i]).flat(), [], preset)
+      assert.deepEqual(eligible.map(batch => batch.length), [4, 1, ...Array(eligible.length - 2).fill(0)], preset)
+      assert.deepEqual(eligible.flat().sort(), [1, 2, 3, 4, 5], preset)
+    }
+    verify(batches, offered)
+    const [first, second] = batches.filter((_, i) => offered[i])
+    const gap = [true, false, true]
+    verify([first, [], second], gap)
+    for (const wrong of [[first, second, []], [first, [], [first[0]]], [first, [], []]]) {
+      assert.throws(() => verify(wrong, gap), assert.AssertionError)
+    }
+  }
+})
+
 const observer = new URL('./fixtures/skill-loader-web/delivery-observe.mjs', import.meta.url)
 
 test('I1 control: repeated inbox reads accumulate full originals in the same work request', archiveOptions, async t => {

@@ -289,7 +289,8 @@ export interface LoaderImpact {
     incomplete: boolean;
     uses: ActiveUseCount[];
 }
-export declare const DELIVERY_RIGHTS: readonly ["facts", "link", "report", "inboxBody", "inboxUpdate"];
+export declare const DELIVERY_RIGHTS: readonly ["facts", "link", "report", "inboxBody", "inboxUpdate", "propose", "decide", "delivery", "inquire"];
+export declare function responsibilityRead(action: unknown): action is "get" | "list" | "inquire" | "capabilities";
 /** Session and payload only. Domain actions are validated after authenticating the real operator. */
 export interface DeliveryInput {
     readonly sessionId: string;

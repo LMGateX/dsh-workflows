@@ -6,7 +6,7 @@ import { canonicalJson, MODEL_RECEIPT_LIMIT } from './model-output.js'
 import { emptyResponsibilities, validateResponsibilities, type ResponsibilityState } from './delivery-responsibility.js'
 import { emptyInbox, validateInbox, type InboxState } from './delivery-inbox.js'
 import { emptyReminders, validateReminders, type ReminderState } from './delivery-reminders.js'
-import { ControlsError, array, boolean, freeze, id, increment, invalid, record, revision } from './validation.js'
+import { ControlsError, array, boolean, capacity, freeze, id, increment, invalid, record, revision } from './validation.js'
 import { immutableDocumentParser, registerVersionedTable, versionedTableProof, type VersionedStorage, type VersionedTable } from './versioned-storage.js'
 
 export interface DeliveryOwner {
@@ -49,13 +49,20 @@ function distinctIds(value: unknown, label: string): string[] {
   return values.sort()
 }
 
-function settings(r: Record<string, unknown>): Settings {
+const legacyRights: readonly DeliveryRight[] = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate']
+const subjectRights: DeliveryGrants = {
+  lead: rights,
+  operator: [...legacyRights, 'inquire'],
+  member: ['facts', 'report', 'propose', 'delivery', 'inquire'],
+}
+
+function settings(r: Record<string, unknown>, schema: DeliveryDocument['schemaVersion'] = 2): Settings {
   const grants = record(r.grants, 'delivery grants', ['lead', 'operator', 'member'])
   function permissions(subject: DeliverySubject) {
     const list = distinctIds(grants[subject], 'delivery permission')
-    const allowed = rights.filter(right => list.includes(right))
-    if (allowed.length !== list.length || (subject === 'member' && allowed.some(right => right !== 'facts' && right !== 'report'))
-      || ((list.includes('link') || list.includes('report')) && !list.includes('facts'))
+    const allowed = (schema === 1 ? legacyRights : rights).filter(right => list.includes(right))
+    if (allowed.length !== list.length || allowed.some(right => !subjectRights[subject].includes(right))
+      || (!list.includes('facts') && allowed.some(right => right !== 'inboxBody' && right !== 'inboxUpdate'))
       || (list.includes('inboxUpdate') && !list.includes('inboxBody'))) invalid('invalid delivery permissions')
     return allowed
   }
@@ -101,7 +108,7 @@ interface ReceiverRoute {
 }
 export interface DeliveryDocument extends Domains {
   readonly route?: ReceiverRoute
-  readonly schemaVersion: 1
+  readonly schemaVersion: 1 | 2
   readonly identity: DeliveryIdentity
   readonly revision: number
   readonly observationRevision: number
@@ -170,11 +177,14 @@ function hash(value: unknown) {
 
 /** Whitelist only replay metadata. In particular an inbox refresh, raw request or
  * exception text can never become part of an operation tombstone. */
-function parseReceipt(value: unknown, operationId: string) {
+function parseReceipt(value: unknown, operationId: string, schema: DeliveryDocument['schemaVersion']) {
   const r = record(value, 'receipt')
   if (r.kind === undefined) {
-    record(r, 'responsibility receipt', ['revision', 'exceptionRevision', 'changed'])
+    const fields = ['revision', 'exceptionRevision', 'changed']
+    if (schema === 2 && r.exceptionRevision !== undefined) fields.push('proposalRevision')
+    record(r, 'responsibility receipt', fields)
     return { revision: revision(r.revision, 'slot revision'), changed: boolean(r.changed, 'changed'),
+      ...(r.proposalRevision === undefined ? {} : { proposalRevision: capacity(r.proposalRevision, 'proposal revision') }),
       ...(r.exceptionRevision === undefined ? {} : { exceptionRevision: revision(r.exceptionRevision, 'exception revision') }) }
   }
   record(r, 'inbox receipt', ['schemaVersion', 'representationVersion', 'kind', 'action', 'operationId', 'results'])
@@ -194,9 +204,17 @@ function parseReceipt(value: unknown, operationId: string) {
   return receipt
 }
 
-function parseOperations(value: unknown, doc: Omit<DeliveryDocument, keyof Domains | 'operations'>, inbox: InboxState): Operation[] {
+function parseOperations(value: unknown, doc: Omit<DeliveryDocument, keyof Domains | 'operations'>, inbox: InboxState,
+  responsibility: ResponsibilityState): Operation[] {
   const seen = new Set<string>()
   const dispositions = new Map<string, number>()
+  // Each proposal event has one operation. Tuples can repeat across slots and
+  // exceptions, so compare counts without copying identifying data into receipts.
+  const proposals = new Map<string, number>()
+  for (const link of responsibility.links) for (const event of link.proposals ?? []) {
+    const key = JSON.stringify([link.revision, event.exceptionRevision, event.revision])
+    proposals.set(key, (proposals.get(key) ?? 0) + 1)
+  }
   let applied = 0, grantRevision = 0, config: string | null = null
   const operations = array(value, 'operations').map(item => {
     const r = record(item, 'delivery operation', ['operationId', 'actorHash', 'commandHash', 'appliedRevision', 'grantRevision', 'configHash', 'receipt'])
@@ -208,8 +226,15 @@ function parseOperations(value: unknown, doc: Omit<DeliveryDocument, keyof Domai
     const configHash = r.configHash === null ? null : hash(r.configHash)
     if (configHash !== null) { config = configHash; grantRevision++ }
     if ((!grantRevision && !doc.route) || r.grantRevision !== grantRevision || (configHash !== null && r.receipt !== null)) invalid('inconsistent delivery operation')
-    const receipt = configHash === null ? parseReceipt(r.receipt, operationId) : null
+    const receipt = configHash === null ? parseReceipt(r.receipt, operationId, doc.schemaVersion) : null
     if (!grantRevision && (!receipt || !('results' in receipt))) invalid('invalid workspace inbox operation')
+    if (receipt && 'proposalRevision' in receipt) {
+      const key = JSON.stringify([receipt.revision, receipt.exceptionRevision, receipt.proposalRevision])
+      const count = proposals.get(key)
+      if (!count || !receipt.changed) invalid('unmatched proposal receipt')
+      if (count === 1) proposals.delete(key)
+      else proposals.set(key, count - 1)
+    }
     if (receipt && 'results' in receipt) {
       for (const item of receipt.results) {
         if (item.status !== 'applied') continue
@@ -220,6 +245,7 @@ function parseOperations(value: unknown, doc: Omit<DeliveryDocument, keyof Domai
     }
     return { operationId, actorHash: hash(r.actorHash), commandHash: hash(r.commandHash), appliedRevision: next, grantRevision, configHash, receipt }
   })
+  if (proposals.size) invalid('missing proposal receipt')
   if (dispositions.size !== inbox.entries.length
     || inbox.entries.some(item => dispositions.get(item.itemId + '.' + item.version) !== item.stateRevision)) invalid('missing disposition')
   const original = !grantRevision && doc.route && !doc.grant.enabled && doc.grant.level === 'L0' && !doc.intervals.length
@@ -239,13 +265,17 @@ export const parseDeliveryDocument = immutableDocumentParser((value: unknown): D
       'responsibility', 'inbox', 'reminders', 'route'])
     const identity = parseIdentity(r.identity)
     const g = record(r.grant, 'grant', [...settingKeys, 'grantRevision'])
-    const grant = { ...settings(g), grantRevision: revision(g.grantRevision, 'grantRevision') }
-    if (r.schemaVersion !== 1 || identity.leadRef !== grant.leadRef || !validateResponsibilities(r.responsibility)
-      || !validateInbox(r.inbox) || !validateReminders(r.reminders)) invalid('invalid delivery document')
-    const doc = { schemaVersion: 1 as const, identity, revision: revision(r.revision, 'revision'), grant,
+    const { schemaVersion } = r
+    if (schemaVersion !== 1 && schemaVersion !== 2) invalid('invalid delivery version')
+    const grant = { ...settings(g, schemaVersion), grantRevision: revision(g.grantRevision, 'grantRevision') }
+    if (identity.leadRef !== grant.leadRef || !validateResponsibilities(r.responsibility, schemaVersion, identity.leadRef)
+      || !validateInbox(r.inbox) || !validateReminders(r.reminders, schemaVersion)) invalid('invalid delivery document')
+    const doc: Omit<DeliveryDocument, keyof Domains | 'operations'> = {
+      schemaVersion, identity, revision: revision(r.revision, 'revision'), grant,
       ...(r.route === undefined ? {} : { route: parseRoute(r.route, identity) }),
       observationRevision: revision(r.observationRevision, 'observationRevision'), intervals: parseIntervals(r.intervals, grant.enabled) }
-    return freeze({ ...doc, operations: parseOperations(r.operations, doc, r.inbox), responsibility: structuredClone(r.responsibility),
+    return freeze({ ...doc, operations: parseOperations(r.operations, doc, r.inbox, r.responsibility),
+      responsibility: structuredClone(r.responsibility),
       inbox: structuredClone(r.inbox), reminders: structuredClone(r.reminders) })
   } catch { throw new ControlsError('invalid-state', 'Invalid delivery document. Reopen and verify the stored row.') }
 })
@@ -278,7 +308,7 @@ export function readDeliveryGrant(table: VersionedTable<DeliveryDocument>, owner
 export async function readDelivery(storage: Storage, owner: DeliveryIdentity): Promise<DeliveryDocument> {
   const identity = parseIdentity(owner)
   const raw = await storage.read()
-  if (raw === undefined) return freeze({ schemaVersion: 1, identity, revision: 0, observationRevision: 0,
+  if (raw === undefined) return freeze({ schemaVersion: 2, identity, revision: 0, observationRevision: 0,
     grant: { enabled: false, leadRef: identity.leadRef, level: 'L0', grantRevision: 0, grants: { lead: [], operator: [], member: [] } },
     intervals: [], operations: [], responsibility: emptyResponsibilities(), inbox: emptyInbox(), reminders: emptyReminders() })
   const doc = parseDeliveryDocument(raw)
@@ -300,7 +330,9 @@ function denied(): never { throw new ControlsError('access-denied', 'Delivery gr
 function conflict(): never { throw new ControlsError('revision-conflict', 'Delivery changed. Read the current revision.') }
 
 async function commit(storage: Storage, current: DeliveryDocument, candidate: DeliveryDocument, guard?: Guard) {
-  const next = parseDeliveryDocument(candidate)
+  // Change format only with a real revision in the same CAS. Old readers reject
+  // v2 rather than silently replacing fields they cannot understand.
+  const next = parseDeliveryDocument({ ...candidate, schemaVersion: 2 })
   // Keep revocation possible even when the single-row budget is exhausted.
   const closing = current.route?.ranges.at(-1)?.end === null && next.route?.ranges.at(-1)?.end !== null
   const revoking = effectiveGrant(current).enabled && !effectiveGrant(next).enabled

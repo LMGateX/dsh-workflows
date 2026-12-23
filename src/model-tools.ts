@@ -9,7 +9,7 @@ import { ResourceError } from './controls/resources.js'
 import type { ResourceErrorCode } from './controls/resources.js'
 import type { InstrumentScope } from './controls/instruments.js'
 import type { InstrumentInstance } from './controls/state.js'
-import type { HostCaller } from './controls/remote-contract.js'
+import { responsibilityRead, type HostCaller } from './controls/remote-contract.js'
 import { historyReferenceCoverage } from './controls/history.js'
 import type { HistoryRow } from './controls/history.js'
 import type { ToolSelection } from './controls/policy.js'
@@ -535,12 +535,19 @@ export function createModelTools(runtime: RuntimeFacade) {
     if (data.action === 'list' && Array.isArray(data.items) || data.action === 'update' && Array.isArray(data.results))
       throw new ModelOutputError('invalid-content', 'Unexpected inbox result')
     if (name === 'workflows_responsibility') {
+      if (raw.action === 'inquire') {
+        return modelEnvelope('current', identityFields(who), { action: raw.action, ...pick(data, ['status', 'summary']) })
+      }
+      if (raw.action === 'capabilities') {
+        return modelEnvelope('current', identityFields(who), { action: raw.action,
+          ...pick(data, ['subject', 'rights', 'hintLevel', 'linked', 'grantRevision', 'coverage']) })
+      }
       if (raw.action === 'list' || raw.action === 'get') {
         return modelEnvelope('page', identityFields(who), { action: raw.action,
           ...pick(data, ['asOf', 'coverage', 'counts', 'members', 'rows', 'next']) })
       }
       return modelReceipt(identityFields(who), { action: raw.action, operationId: raw.operationId,
-        ...pick(data, ['revision', 'exceptionRevision', 'changed', 'appliedRevision', 'replayed']) },
+        ...pick(data, ['revision', 'exceptionRevision', 'proposalRevision', 'changed', 'appliedRevision', 'replayed']) },
         pick(raw, ['handle', 'generation', 'slot']))
     }
     if(data.schemaVersion===2)return result
@@ -575,7 +582,7 @@ export function createModelTools(runtime: RuntimeFacade) {
     || (name === recordTool || name === decisionTool) && raw.action === 'apply'
     || name === 'workflows_controls' && raw.action === 'save'
     || name === inboxTool && raw.action === 'update'
-    || name === 'workflows_responsibility' && raw.action !== 'list' && raw.action !== 'get'
+    || name === 'workflows_responsibility' && !responsibilityRead(raw.action)
     || name === 'workflows_worktree' && !['read', 'content'].includes(String(raw.action))
     || name === 'workflows_history' && !['query', 'detail', 'content'].includes(String(raw.action))
   const finish = (value: unknown, name: string, raw: Record<string, unknown>) => {

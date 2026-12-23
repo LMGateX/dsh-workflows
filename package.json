@@ -137,6 +137,8 @@
     "lib/types/controls/delivery-metrics.d.ts",
     "lib/controls/delivery-probe.js",
     "lib/types/controls/delivery-probe.d.ts",
+    "lib/controls/delivery-proposals.js",
+    "lib/types/controls/delivery-proposals.d.ts",
     "lib/controls/delivery-surface-inspect.js",
     "lib/types/controls/delivery-surface-inspect.d.ts",
     "lib/controls/delivery-handoff.js",

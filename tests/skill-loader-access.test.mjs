@@ -3,6 +3,7 @@ import test from 'node:test'
 import { actualAgent, loadSDK, sdk, signal } from './fixtures/runtime-host.mjs'
 import { createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
 const { loaderBinding, observeNativeReader, loaderRequest, registerAccess, registerLoader, persistentAllowed, persist, publicError } = await import('../src/loader-access.ts')
+const { managementPosition } = await import('../src/loader-access.ts')
 const { createScope } = await loadSDK('@deepseek-ai/dsh-scope')
 const use = 'workflows_skill_use'
 
@@ -59,7 +60,7 @@ async function setup(t, ptc = false) {
     async execute(args, exec) {
       if (!loaderRequest(exec, args)) throw new Error('explicit revision required')
       if (args.request.skill === 'overflow') throw publicError('Not added: insufficient headroom.')
-      received.push({ args, exec })
+      received.push({ args, exec, position: managementPosition(ctx, exec) })
       return args.request
     },
   }))
@@ -123,6 +124,8 @@ test('a nested select uses the real policy chain, root call and a stable per-ste
   assert.deepEqual(chain.map(exec => exec.name), [use, 'skill'])
   assert.equal(chain[0].parent.token, chain[1].token)
   assert.equal(chain[0].rootCallId, 'repeat')
+  assert.deepEqual(received[0].position, { name: 'skill', turn: 1, step: 1 })
+  assert.equal(managementPosition(ctx, chain[0]), undefined)
   assert.equal(chain[0].callId, operationId)
   assert.equal(chain[0].toolStep, chain[1].toolStep)
   assert.equal((await run()).value.operationId, operationId)
@@ -190,6 +193,8 @@ test('PTC requires this step’s SDK, both exact winners and a fresh, independen
   assert.equal(observed[1].parent.token, observed[2].token)
   assert.equal(observed[1].callId, 'repeat:ptc:1')
   assert.equal(observed[0].rootCallId, 'repeat')
+  assert.deepEqual(received[0].position, { name: 'run_code', turn: 1, step: 1 })
+  assert.equal(managementPosition(ctx, observed[0]), undefined)
   assert.equal(observed[0].schema?.name, use)
   assert.ok(Object.isFrozen(observed[0].schema.parameters))
   assert.equal((await (await program(f, false))()).isError, true)

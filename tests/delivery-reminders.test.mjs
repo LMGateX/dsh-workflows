@@ -23,7 +23,7 @@ test('a changed seventh holding leads the four-row summary only after a real wit
   const seen = witnessReminder(state, first)
   assert.deepEqual(state, emptyReminders())
   request.turn = '2'
-  assert.equal(planReminder(seen, request).text, null, 'no request just to rotate')
+  assert.match(planReminder(seen, request).text, /T5.*T6.*T7/)
   request.facts.rows[6].generation++
   assert.match(planReminder(seen, request).text, /T7.*T5.*T6/)
 })
@@ -56,6 +56,81 @@ test('observation, ineligible requests, competing reminders and incomplete pages
   assert.equal(witnessReminder(twice, raced), twice)
 })
 
+test('the fifth unseen version survives restart, retry and skipped opportunities without a new change', () => {
+  const req = input(5), state = emptyReminders()
+  const first = planReminder(state, req)
+  assert.match(first.text, /total=5 omitted=1 .*T1.*T2.*T3.*T4/)
+  const seen = JSON.parse(JSON.stringify(witnessReminder(state, first)))
+  assert.equal(planReminder(seen, req).reason, 'turn-used')
+  req.turn = '2'
+  for (const gate of [{ level: 'L0' }, { eligible: false }, { existing: true }, { limit: 0 }]) {
+    const skipped = planReminder(seen, { ...req, ...gate })
+    assert.equal(skipped.text, null)
+    assert.equal(witnessReminder(seen, skipped), seen)
+  }
+  const next = planReminder(seen, req)
+  assert.match(next.text, /total=5 omitted=4 flow\/T5@1:unlinked .*workflows_responsibility.*list/)
+  assert.doesNotMatch(next.text, /T[1-4]/)
+  assert.deepEqual(planReminder(seen, req), next)
+  const done = witnessReminder(seen, next)
+  assert.equal(planReminder(done, { ...req, turn: '3' }).text, null)
+  assert.equal(req.facts.rows.filter(row => row.pending).length, 5)
+})
+
+test('urgent churn and new first-page arrivals cannot starve an older unseen holding', () => {
+  const req = input(6)
+  let state = witnessReminder(emptyReminders(), planReminder(emptyReminders(), req))
+  for (const overdue of [5, 6]) {
+    req.turn = String(overdue)
+    const fresh = input(4).facts.rows
+    for (const row of fresh) {
+      row.handle.localTicketId += `new${overdue}`
+      row.l0.reason = 'review-receipt'
+    }
+    req.facts.rows.unshift(...fresh)
+    const plan = planReminder(state, req)
+    assert.match(plan.text, new RegExp(`flow/T${overdue}@1`))
+    assert.equal(plan.total - plan.omitted, 4)
+    state = JSON.parse(JSON.stringify(witnessReminder(state, plan)))
+    assert.equal(validateReminders(state), true)
+  }
+})
+
+test('old receipts retain their debt but cannot smuggle new or invalid omission ordinals', () => {
+  const req = input(5)
+  const state = witnessReminder(emptyReminders(), planReminder(emptyReminders(), req))
+  const rows = Object.values(Object.values(state.recipients)[0].rows)
+  const missed = rows.find(row => row.missed)
+  assert.equal(validateReminders(state, 1), false)
+  for (const ordinal of [0, -1, 2, null]) {
+    missed.missedSince = ordinal
+    assert.equal(validateReminders(state), false)
+  }
+  delete missed.missedSince
+  assert.equal(validateReminders(state, 1), true)
+  assert.match(planReminder(state, { ...req, turn: 'next' }).text, /T5/)
+  rows.find(row => !row.missed).missedSince = 1
+  assert.equal(validateReminders(state), false)
+})
+
+test('a new handoff revision is visible once even while the same answer is still due', () => {
+  const req = input(1), row = req.facts.rows[0]
+  const exception = { slot: 'owner', exceptionId: 'e', revision: 1, causeRef: 'internal-cause',
+    status: 'no-return', followup: 'return-due', proposalRevision: 2 }
+  row.exceptions.push(exception)
+  row.l0.reason = 'return-due'
+  const first = planReminder(emptyReminders(), req)
+  const seen = witnessReminder(emptyReminders(), first)
+  req.turn = '2'
+  exception.proposalRevision++
+  exception.delivery = { stage: 'decision', state: 'sent', eventRef: 'internal-event' }
+  const next = planReminder(seen, req)
+  assert.match(next.text, /T1@1:return-due/)
+  assert.notEqual(next.text, first.text)
+  assert.doesNotMatch(next.text, /internal-/)
+  assert.equal(planReminder(witnessReminder(seen, next), { ...req, turn: '3' }).text, null)
+})
+
 function owner(id, running) {
   return { role: 'owner', slot: 'owner', memberRef: `owner-${id}`, revision: 1, running, runId: `run-${id}` }
 }
@@ -81,10 +156,11 @@ test('a complete comparison sees a supplier at the tail, equal-count swaps, cove
   rows[0].progress.recordedAt++
   rows[6].exceptions[0].updatedAt = 10
   rows.reverse()
+  send(/omitted=4 flow\/T7.*T6.*T5/)
   assert.equal(planReminder(state, req).text, null)
   rows.reverse()
   rows[6].exceptions[0].revision++
-  send(/omitted=4 flow\/T7/)
+  send(/omitted=6 flow\/T7/)
   rows[0].links[0].running = false
   rows[1].links[0].running = true
   send(/omitted=5 flow\/T1.*T2/)
@@ -99,7 +175,7 @@ test('a complete comparison sees a supplier at the tail, equal-count swaps, cove
   assert.equal(planReminder(emptyReminders(), req).text, null)
 })
 
-test('one slot alternates fresh and overdue rows only on eligible changes, across restarts', () => {
+test('one slot alternates fresh and overdue rows on eligible turns, across restarts', () => {
   const req = { ...input(), limit: 1 }
   let state = emptyReminders()
   for (let turn = 1; turn <= 12; turn++) {
@@ -110,7 +186,7 @@ test('one slot alternates fresh and overdue rows only on eligible changes, acros
     assert.deepEqual(plan.text.match(/T\d/g), [turn % 2 ? 'T1' : `T${1 + turn / 2}`])
     assert.deepEqual(planReminder(state, req), plan)
     state = JSON.parse(JSON.stringify(witnessReminder(state, plan)))
-    assert.equal(planReminder(state, { ...req, turn: 'idle' }).text, null)
+    assert.equal(planReminder(state, { ...req, turn: 'idle', eligible: false }).text, null)
   }
 })
 
@@ -157,8 +233,12 @@ test('eleven routine endings stay quiet; a new shared supplier gap takes priorit
     row.l0.reason = 'not-running'
     row.history = [{ ...owner(i, true) }]
   })
-  const first = planReminder(emptyReminders(), { ...req, limit: 1 })
-  let state = witnessReminder(emptyReminders(), first)
+  let state = emptyReminders()
+  for (const turn of ['initial', 'more', 'last']) {
+    const plan = planReminder(state, { ...req, turn })
+    assert.match(plan.text, /not-running/)
+    state = witnessReminder(state, plan)
+  }
   req.turn = '2'
   for (const row of req.facts.rows) {
     row.links[0].running = false

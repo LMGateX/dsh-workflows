@@ -63,7 +63,7 @@ interface ReceiverRoute {
 }
 export interface DeliveryDocument extends Domains {
     readonly route?: ReceiverRoute;
-    readonly schemaVersion: 1;
+    readonly schemaVersion: 1 | 2;
     readonly identity: DeliveryIdentity;
     readonly revision: number;
     readonly observationRevision: number;

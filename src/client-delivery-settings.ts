@@ -55,8 +55,8 @@ export function InboxSettingsCard(props: Props): ReactElement {
       : h('p', { style: props.hint }, t('工作区未核实，请检查工作区列表。', 'Workspace not verified. Check the workspace list.')),
     online && h(InboxScope, { ...props, t, key: epoch, workspaceId: null, refresh: globalTick, invalidatePeer: () => reloadWorkspace(n => n + 1) }),
     h('strong', { style: { display: 'block', marginTop: 12 } }, t('由 Workflows 接管收件箱', 'Let Workflows manage the inbox')),
-    h('p', { style: props.hint }, t('开启后，普通模式的主协调者默认可读取和处置本会话的直属回件。原有拒绝或撤权优先，操作员权限需单独授予。',
-      'In ordinary mode, leads can read and update direct replies to their own session by default. Prior denials and revocations take precedence. Operator access requires a separate grant.')),
+    h('p', { style: props.hint }, t('开启后，普通模式的主协调者默认可读取和处置本会话的直属回件。原有拒绝或撤权优先，操作员权限需单独授予。接管不授予责任权限，已办不代表例外已解决。',
+      'In ordinary mode, leads can read and update direct replies to their own session by default. Prior denials and revocations take precedence. Operator access requires a separate grant. Takeover grants no responsibility rights. Done does not resolve exceptions.')),
     h('p', { style: props.hint }, t('新主会话沿用此设置。已有会话从下一安全边界起对新件使用短通知，关闭后新件回到原生投递。在途消息不改道。',
       'New main sessions inherit this choice. Existing sessions switch at the next safe boundary. New arrivals use short notices when enabled and native delivery when off. In-flight messages keep their route.')))
 }

@@ -2,7 +2,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { isDeepStrictEqual } from 'node:util'
 import type { Message, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
-import type { mountRoles } from '../workflows/role.js'
+import { directReturn, type mountRoles } from '../workflows/role.js'
 import type { DeliveryProposal } from './delivery-service.js'
 import { applyDeliverySurface, clearDeliverySurface, deliverySurfaceWitness, hasDeliverySurface, planDeliverySurface, type DeliverySurfacePlan } from './delivery-surface.js'
 
@@ -73,7 +73,8 @@ export function deliverySteps(roles: Roles,
   offer: (position: Position, hints: boolean, claimed: readonly UserMessage[]) => Promise<DeliveryProposal | undefined>,
   optional: (message: UserMessage) => boolean,
   warn: () => void, roleEvents: boolean, report: (value: unknown) => void,
-  estimate?: (message: Message) => number | undefined) {
+  estimate?: (message: Message) => number | undefined,
+  factsOffered: (position: Position) => boolean = () => true) {
   const previous = new WeakMap<Agent, string>()
   const meters = new WeakMap<Session, ReturnType<typeof requestMeter>>()
   const active = new WeakMap<Agent, Witness>()
@@ -86,8 +87,11 @@ export function deliverySteps(roles: Roles,
     try {
       // Only direct native returns make a step eligible for an unsolicited L1 fact.
       // User input and unrelated steps may still need explicitly selected originals.
-      const hints = !retry && claimed.some(m => m.source.kind === 'agent-message' || m.source.kind === 'subagent-settled')
-        && !messages.some(m => m.source.kind === 'user')
+      let hints = false
+      if (!retry && claimed.length && factsOffered(position) && !messages.some(m => m.source.kind === 'user')) {
+        try { hints = !!await directReturn(session, claimed, messages) }
+        catch { signal.throwIfAborted(); warn() } // No catalog evidence: keep the inbox path independent.
+      }
       proposal = await offer(position, hints, claimed)
       if (proposal || hasDeliverySurface(session)) {
         plan = await planDeliverySurface(session, proposal?.current ?? [], proposal?.reminder?.text ?? undefined, proposal?.missing,

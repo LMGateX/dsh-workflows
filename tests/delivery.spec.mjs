@@ -306,6 +306,73 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
   })
 })
 
+test('operator sees independent proposal rights only for eligible actors', async ({ boot }) => {
+  await boot({ worker }, async ({ open, command, current }) => {
+    const page = await open()
+    await field(page, 'settings').locator('summary').click()
+    await field(page, 'session').selectOption(current.id)
+    await field(page, 'enabled').check()
+    for (const right of ['operator-decide', 'operator-delivery', 'operator-propose', 'member-decide']) {
+      await expect(field(page, right)).toHaveCount(0)
+    }
+    for (const actor of ['lead', 'member', 'operator']) {
+      const right = field(page, actor + '-inquire')
+      await expect(right).toBeDisabled()
+      await field(page, actor + '-facts').check()
+      await expect(right).not.toBeChecked()
+      await right.check()
+    }
+    await field(page, 'lead-decide').check()
+    await field(page, 'member-propose').check()
+    await field(page, 'member-delivery').check()
+    expect((await save(page, command, 1)).grants).toEqual({
+      lead: ['facts', 'decide', 'inquire'], member: ['facts', 'propose', 'delivery', 'inquire'], operator: ['facts', 'inquire'],
+    })
+  })
+})
+
+test('operator can inspect a member proposal but revocation clears it across a cold reopen', async ({ boot }) => {
+  let resume
+  await boot({ worker }, async ({ open, current, command }) => {
+    resume = current.id
+    const page = await open()
+    await field(page, 'settings').locator('summary').click()
+    await field(page, 'session').selectOption(current.id)
+    await field(page, 'enabled').check()
+    for (const right of ['lead-facts', 'lead-link', 'member-facts', 'member-report', 'operator-facts', 'member-propose', 'lead-decide']) {
+      await field(page, right).check()
+    }
+    await save(page, command, 1)
+    await command('submit')
+    const view = await open('dark', current)
+    await collaboration(view).click()
+    const row = field(view, 'row').filter({ hasText: 'chapter-3' })
+    await row.locator(':scope > summary').click()
+    const issue = field(row, 'exception')
+    await expect(issue).toContainText('redraw-figure')
+    await expect(field(issue, 'owner')).toContainText('writer')
+    await expect(field(issue, 'nextActor')).toContainText('协调者')
+    await expect(field(issue, 'followup')).toContainText('待审批')
+    expect(await command('approve')).toBe(2)
+    await field(view, 'refresh').click()
+    await expect(field(issue, 'followup')).toContainText('处置待回传')
+    await expect(issue).toContainText('redraw-only')
+    await expect(field(view, 'inbox')).toHaveCount(0)
+    await field(page, 'operator-facts').uncheck()
+    expect((await save(page, command, 2)).grants.operator).toEqual([])
+    await expect(field(view, 'row')).toHaveCount(0, { timeout: 12_000 })
+    await expect(field(view, 'panel')).toHaveCount(0)
+  })
+  await boot({ worker, resume }, async ({ open, current, command }) => {
+    const view = await open('light', current)
+    await collaboration(view).click()
+    await expect(view.getByRole('region', { name: '协作详情' })).toBeVisible()
+    expect((await command('settings')).grants.operator).toEqual([])
+    expect(await command('verifyRevoke')).toEqual(['return-due'])
+    await expect(field(view, 'panel')).toHaveCount(0)
+  })
+})
+
 async function save(page, command, revision) {
   await field(page, 'save').click()
   await expect(field(page, 'settings').locator('legend')).toContainText('当前授权修订 ' + revision)

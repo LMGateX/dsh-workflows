@@ -25,6 +25,8 @@ interface FactRow {
         revision: number;
         causeRef: string;
         status: string;
+        proposalRevision?: number;
+        followup?: string;
     }[];
     pending: boolean;
     l0: {
@@ -50,6 +52,7 @@ interface Entry {
     version: string;
     lastShown: number;
     missed: boolean;
+    missedSince?: number;
 }
 interface Ledger {
     coverage: ReminderFacts['coverage'];
@@ -62,7 +65,7 @@ export interface ReminderState {
 }
 export declare function emptyReminders(): ReminderState;
 /** Validate the entire durable ledger. Never recover corruption by resetting deduplication. */
-export declare function validateReminders(value: unknown): value is ReminderState;
+export declare function validateReminders(value: unknown, schema?: number): value is ReminderState;
 export interface ReminderPlan {
     text: string | null;
     reason: string;

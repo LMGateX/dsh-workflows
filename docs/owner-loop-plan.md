@@ -1,6 +1,6 @@
 # dsh-workflows 下一版实施计划｜正文复用、例外申请与回流
 
-2026-12-23 · **仅规划，尚未实施。** 维护者同意方向并指定先交计划；更换模型或推理强度不是施工、发布、安装或恢复任何工程票的指令。以届时明确授权为准。工作目录是独立的 `dsh-workflows` 源码仓，不是已安装的 Web profile、Gateway 工作树或工作流发行包。
+2026-12-23 · **原规划记录。** 后续授权仅覆盖插件开发和隔离验收，当前实现见[架构](architecture.md)、[回执解释](workflow-guide.md#temporary-uses)、[责任与授权](../CONTROLS.md#session-delivery)及[升级与回退](../MIGRATION.md)。版本发布与本机切换另核。以下保留原始约束： 维护者同意方向并指定先交计划；更换模型或推理强度不是施工、发布、安装或恢复任何工程票的指令。以届时明确授权为准。工作目录是独立的 `dsh-workflows` 源码仓，不是已安装的 Web profile、Gateway 工作树或工作流发行包。
 
 ## 0. 接手先做什么
 
@@ -8,6 +8,17 @@
 2. 对照[责任与收件规格](delivery-spec.md)、[现有接管计划](inbox-takeover-plan.md)、[送达架构](delivery-architecture.md)及[验收方法](delivery-verification.md)。发现既有契约冲突先列差额，不用历史设计覆盖已交 0.20.0；按本稿 V 步先证可观测性。不要改 vendored 方法、用户工作区、Provider 顺序、宿主代码或安装配置。
 3. 需求来源：维护者确认的 Gateway 两份讨论稿 `docs/research/workflow-owner-loop-2026-12-23.md` 与 `docs/research/verification-six-ticket-study-2026-12-23.md`。工程工作流本地目录版 `software-engineering-workflow/releases/v0.12.0` 由维护者手动采用，清单 SHA-256 `c2723aff5b58ba130c37caf228e70865de84d4e302ef7b8242bc5929260aef78`。以下用脱敏合成例写全验收，不把该库、真实会话、VT03 或 VT13-R1 作为插件测试依赖。
 4. 第一个可交结果是 V 的失败对照和预期表，不是改 UI 或扩大权限。建议串行 V → R → A → E → Q → H → U → F。可独立时按下表前驱并行；每项在原记录交基线、固定差、实到断言、首个差异与下一步。先有反例，修后回原例；最终只认同一完整候选。
+
+### 隔离验证入口（开发增量）
+
+沿用第 7 节的隔离环境和真实归档绑定，不接在线模型。`node --test` 选择 `tests/` 下相应 `.test.mjs`；不以跳过、空选或单纯安装成功代替结果。
+
+| 反例 | 期望及观测位置 |
+|---|---|
+| 同版旧文误认作新用途 | `skill-loader-check` 的 `installed Web checks` → `request-proof.mjs`：两种真实请求核原始工具结果、受管块、Changes、用途中途关闭重选、重试与压缩。换错用途或删掉消息应失证。另见 `skill-loader-receipt`、`skill-loader-policy`。 |
+| 邮件清空被误作任务已办，或第 5 项永远遗漏 | `delivery-web` 的 `archived returns` 核五信五结算、归档后全表与后续实入请求。只在已声明且合格的前两次分别展示四项和一项；无声明不能冒作投递。`delivery-responsibility` 用同一权限截面分证五种不同业务状态及双轴历史，不从消息猜停令。 |
+| 旧授权冒作新权限、操作员代验、旧操作回放 | `delivery-actions` 走实际加载工具、操作员网关和冷重开，`delivery-store` 核旧版本、降权和 CAS，`delivery-mounted` 控制原生观察写入时序。`delivery-reminders` 核高频变化与单项预算。 |
+| 客户端授权和模型授权混用 | `delivery.spec.mjs` 的 `independent proposal`、`member proposal` 经 `node scripts/skill-loader-browser.mjs` 跑真实开关、本人申请、答复、撤权及冷启；`client-delivery` 单测核分片读取和旧表面撤回。 |
 
 ## 1. 目标与不做什么
 

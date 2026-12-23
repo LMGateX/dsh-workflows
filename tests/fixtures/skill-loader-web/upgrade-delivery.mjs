@@ -121,14 +121,19 @@ export async function restoreDelivery(rpc, saved) {
   const { revoked, session, delivery } = saved
   const { before, archived, update, receipt, carry, link, report } = delivery
   const call = api(rpc, session)
-  assert.equal((await call('deliverySettings')).takeover, false)
-  assert.deepEqual(await snapshot(call, archived), before)
+  const settings = await call('deliverySettings')
+  assert.equal(settings.takeover, false)
+  const supportedRights = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate', 'propose', 'decide', 'delivery', 'inquire']
+  assert.deepEqual(settings.supportedRights, supportedRights)
+  const restored = { ...before, exceptions: [{ ...before.exceptions[0], proposalRevision: 0, startEvidence: 'unknown',
+    responsibleOwner: before.link.memberRef, nextActor: 'owner' }] }
+  assert.deepEqual(await snapshot(call, archived), restored)
   assert.equal((await call('configureDelivery', carry)).replayed, true)
   assert.equal((await call('responsibility', link)).replayed, true)
   assert.equal((await call('responsibility', report)).replayed, true)
   assert.deepEqual(await call('inbox', update), { ...receipt, replayed: true })
-  assert.deepEqual(await snapshot(call, archived), before)
+  assert.deepEqual(await snapshot(call, archived), restored)
   const other = api(rpc, revoked.session)
-  assert.deepEqual(await other('deliverySettings'), { ...revoked.settings, takeover: false })
+  assert.deepEqual(await other('deliverySettings'), { ...revoked.settings, takeover: false, supportedRights })
   await denied(other, revoked.version)
 }

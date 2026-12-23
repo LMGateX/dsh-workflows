@@ -2,7 +2,7 @@ import type { ModelBinding } from './controls/model-output.js';
 import type { RuntimeFacade } from './host.js';
 import type { InstrumentScope } from './controls/instruments.js';
 import type { InstrumentInstance } from './controls/state.js';
-import type { HostCaller } from './controls/remote-contract.js';
+import { type HostCaller } from './controls/remote-contract.js';
 import type { HistoryRow } from './controls/history.js';
 import type { ToolSelection } from './controls/policy.js';
 declare const decisionTool = "workflows_decision";
