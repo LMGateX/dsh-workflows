@@ -3,6 +3,7 @@ import type { ReactElement, ChangeEvent } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { DecisionRecord } from './controls/instrument-state.js'
 import type { InstrumentDecisionTime } from './controls/instruments.js'
+import { operationId } from './client-delivery.js'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ClientSessionSnapshot, SessionObservation, RecommendationPolicySource, RecommendationPolicyPort } from './client.js'
 import { RECOMMENDATION_REMOTE_CONTRIBUTION, parseOwnerDecisionPolicySnapshot, parseOwnerDecisionPolicySaveResult, parseDecisionPolicySelection } from './controls/recommendation-contract.js'
@@ -74,6 +75,7 @@ function PolicyControl(props: PanelProps): ReactElement {
   const [snapshot, setSnapshot] = useState<OwnerDecisionPolicySnapshot | null>(null)
   const [duration, setDuration] = useState<number | 'persistent'>(12)
   const [reading, setReading] = useState(true)
+  const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<OwnerDecisionPolicySaveResult | null>(null)
@@ -87,7 +89,7 @@ function PolicyControl(props: PanelProps): ReactElement {
   }
   useEffect(() => {
     const generation = ++lifetime.current, abort = new AbortController()
-    saving.current = null; setBusy(false)
+    saving.current = null; setBusy(false); setConfirming(false)
     if (basePort.current !== port) { base.current = null; basePort.current = port; setDuration(12) }
     setSnapshot(null); setReading(true); setMessage(null); setReceipt(null)
     if (port !== null && props.view.caller.kind === 'user') void Promise.resolve().then(() => port.readOwnerDecisionPolicy(props.view.sessionId, abort.signal)).then(result => {
@@ -103,7 +105,13 @@ function PolicyControl(props: PanelProps): ReactElement {
     const latest = props.observer.getSnapshot()
     if (action === 'enable' && (latest.status !== 'ready' || latest.value.policy.features.pendingDecisions?.status !== 'configured')) return
     const generation = lifetime.current
-    const request: OwnerDecisionPolicySaveRequest = { operationId: 'owner-policy:' + crypto.randomUUID(), expectedRevision: base.current!.revision, expectedScope: base.current!.instance, ...(action === 'enable' ? { action, durationMs: duration === 'persistent' ? null : duration * 3600000 } : { action }) }
+    setConfirming(false)
+    let id: string
+    try { id = 'owner-policy:' + operationId() } catch {
+      setMessage('无法生成操作编号，未提交更改。请检查浏览器是否支持安全随机数。')
+      return
+    }
+    const request: OwnerDecisionPolicySaveRequest = { operationId: id, expectedRevision: base.current!.revision, expectedScope: base.current!.instance, ...(action === 'enable' ? { action, durationMs: duration === 'persistent' ? null : duration * 3600000 } : { action }) }
     saving.current = generation; setBusy(true); setMessage(null)
     try {
       const result = await port!.saveOwnerDecisionPolicy(props.view.sessionId, request)
@@ -115,6 +123,7 @@ function PolicyControl(props: PanelProps): ReactElement {
       if (generation === lifetime.current && current()) { setSnapshot(null); setMessage('保存未确认 · ' + failure(error) + ' · 操作 ' + request.operationId + '；不会自动重试或续期，请重新读取核对。') }
     } finally { if (saving.current === generation) saving.current = null; if (generation === lifetime.current && current()) setBusy(false) }
   }
+  const cannotEnable = !snapshot?.saved.enabled && props.view.policy.features.pendingDecisions?.status !== 'configured'
   const body = props.view.caller.kind !== 'user' ? status('仅真实 operator 用户可配置；agent 不能自行开启或延长。')
     : port === null ? status('当前推荐支持控制不可用或不支持；不是已确认关闭。')
     : snapshot === null || basePort.current !== port ? status(message ?? (reading ? '正在读取服务端策略…' : '策略状态未知；不是关闭。'))
@@ -124,11 +133,22 @@ function PolicyControl(props: PanelProps): ReactElement {
       snapshot.effective.reason === null ? null : status('原因：' + snapshot.effective.reason),
       h('p', null, '范围：主会话 ' + snapshot.instance.ownerSessionId + ' / 实例 ' + snapshot.instance.instrumentInstanceId + ' 与当前受权后代；仅开启后新建事项，不扫描旧 backlog，不复制到独立会话或 fork。'),
       snapshot.saved.epoch === null ? null : h('p', null, '服务端期限：', snapshot.saved.epoch.expiresAt === null ? '持续生效（无固定到期）' : serverTime(snapshot.saved.epoch.expiresAt), ' · epoch ' + snapshot.saved.epoch.epochId + ' · 授权者 user / ' + snapshot.saved.epoch.authorizedBy.principalId),
-      h('label', null, '新期限 ', h('select', { 'aria-label': '预授权时长', value: String(duration), disabled: busy, onChange: (event: ChangeEvent<HTMLSelectElement>) => { const value = event.target.value; setDuration(value === 'persistent' ? 'persistent' : Number(value)) } },
+      h('label', null, '新期限 ', h('select', { 'aria-label': '预授权时长', value: String(duration), disabled: busy, onChange: (event: ChangeEvent<HTMLSelectElement>) => { const value = event.target.value; setConfirming(false); setDuration(value === 'persistent' ? 'persistent' : Number(value)) } },
         h('optgroup', { label: '限时' }, ...[1, 2, 4, 8, 12, 24].map(hours => h('option', { key: hours, value: String(hours) }, hours + ' 小时'))),
         h('optgroup', { label: '不限时' }, h('option', { key: 'persistent', value: 'persistent' }, '持续生效（不自动到期）')))),
       duration === 'persistent' ? h('p', { style: { color: secondary, fontSize: '12px' } }, '持续生效会一直保留，直到你关闭；不自动到期。') : null,
-      snapshot.effective.status === 'unknown' ? status('有效状态未知；请重新读取后配置。') : h(Button, { type: 'button', role: 'switch', 'aria-label': '推荐支持预授权（已保存意图，不代表当前生效）', 'aria-checked': snapshot.saved.enabled, disabled: busy || !snapshot.saved.enabled && props.view.policy.features.pendingDecisions?.status !== 'configured', onClick: () => { void save(snapshot.saved.enabled ? 'disable' : 'enable') } }, busy ? '保存中…' : snapshot.saved.enabled ? '关闭推荐支持预授权' : '显式开启推荐支持'),
+      snapshot.effective.status === 'unknown' ? status('有效状态未知；请重新读取后配置。') : h(Button, { type: 'button', role: 'switch', 'aria-label': '推荐支持预授权（已保存意图，不代表当前生效）', 'aria-checked': snapshot.saved.enabled, disabled: busy || confirming || cannotEnable, onClick: () => {
+        if (snapshot.saved.enabled) void save('disable')
+        else if (current()) { setMessage(null); setConfirming(true) }
+        else setMessage('会话状态已变化，请重新读取预授权策略。')
+      } }, busy ? '保存中…' : snapshot.saved.enabled ? '关闭推荐支持预授权' : '显式开启推荐支持'),
+      cannotEnable ? status('暂时无法开启推荐支持。请检查工作区和裁决功能是否已启用。') : null,
+      confirming ? h('div', { role: 'group', 'aria-label': '确认推荐支持预授权' },
+        status('为主会话 ' + snapshot.instance.ownerSessionId + ' 和当前受权后代开启推荐支持？'
+          + (duration === 'persistent' ? '持续生效，直到你关闭。' : '有效期 ' + duration + ' 小时。')
+          + '仅限新建且推荐明确的事项，代理可直接采纳推荐。此授权不授予执行权限。'),
+        h(Button, { type: 'button', autoFocus: true, onClick: () => setConfirming(false) }, '取消'),
+        h(Button, { type: 'button', onClick: () => { void save('enable') } }, '确认开启')) : null,
       receipt === null ? null : h('p', { role: 'status' }, '历史保存结果：' + receipt.operation.action + ' · appliedRevision ' + receipt.appliedRevision + (receipt.replayed ? ' · 重放（不续期）' : '') + ' · 历史epoch ' + (receipt.operation.epochId ?? '无') + ' · 原期限：', serverTime(receipt.operation.expiresAt), '；当前 snapshot 修订 ' + receipt.snapshot.revision),
       message === null ? null : status(message))
   return h('section', { 'aria-label': '推荐支持预授权', style: box }, h('h4', null, '推荐支持预授权'), body,

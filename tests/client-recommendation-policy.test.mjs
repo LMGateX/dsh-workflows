@@ -9,6 +9,10 @@ if (enabled) test.after(host.closeHost)
 const options = { skip: enabled ? false : 'Explicit native policy test requires DSH_NAVIGATION_HOST_ROOT' }
 async function click(element) { assert(element, 'expected accessible control'); await host.React.act(async () => { element.click(); await host.settle() }) }
 function button(container, text) { return [...container.querySelectorAll('button')].find(node => node.textContent === text) }
+async function enable(container) {
+  await click(container.querySelector('[role="switch"]'))
+  await click(button(container, '确认开启'))
+}
 const rpc = enabled ? await import('./fixtures/client-policy-remote.mjs') : null
 
 test('zero pending keeps policy configuration reachable without mounting optional support or pretending OFF', options, async t => {
@@ -22,6 +26,50 @@ test('zero pending keeps policy configuration reachable without mounting optiona
   assert.equal(f.opened.length, 0)
 })
 
+test('zero-pending switch saves on HTTP without crypto.randomUUID', options, async t => {
+  const view = native.snapshot(), remote = rpc.policyRemote(t)
+  view.records.summary.pendingUserDecisionCount = view.records.summary.pendingDecisionCount = 0
+  view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
+  const f = await native.mount(t, { view, installRemote: remote.install })
+  await click(button(f.container, '裁决设置'))
+  t.mock.property(Object.getPrototypeOf(globalThis.crypto), 'randomUUID', undefined)
+  await enable(f.container)
+  assert.equal(remote.calls.length, 1)
+})
+
+test('enable requires a fresh explicit confirmation for the selected duration and policy', options, async t => {
+  const view = native.snapshot(), remote = rpc.policyRemote(t)
+  view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
+  const f = await native.mount(t, { view, installRemote: remote.install })
+  await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
+  const start = () => click(f.container.querySelector('[role="switch"]'))
+  await start()
+  assert.equal(remote.calls.length, 0)
+  await click(button(f.container, '取消'))
+  await start()
+  const duration = f.container.querySelector('[aria-label="预授权时长"]')
+  await host.React.act(async () => { duration.value = '4'; duration.dispatchEvent(new host.window.Event('change', { bubbles: true })) })
+  assert.equal(button(f.container, '确认开启'), undefined)
+  await start()
+  remote.snapshot = { ...remote.snapshot, revision: 7 }
+  f.view = { ...f.view, ownerDecisionPolicy: { revision: 7, status: 'disabled', epochId: null, expiresAt: null, scope: 'new-decisions', reason: 'policy-disabled' } }
+  await f.refresh(); await host.React.act(host.settle)
+  assert.equal(button(f.container, '确认开启'), undefined)
+  assert.equal(remote.calls.length, 0)
+})
+
+test('unavailable random source explains why confirmation did not submit', options, async t => {
+  const view = native.snapshot(), remote = rpc.policyRemote(t)
+  view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
+  const f = await native.mount(t, { view, installRemote: remote.install })
+  await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
+  await click(f.container.querySelector('[role="switch"]'))
+  t.mock.property(Object.getPrototypeOf(globalThis.crypto), 'getRandomValues', undefined)
+  await click(button(f.container, '确认开启'))
+  assert.equal(remote.calls.length, 0)
+  assert.match(f.container.textContent, /未提交更改/)
+})
+
 test('real optional Remote read confirms OFF; explicit switch saves server-scoped 12h epoch with no automatic adopt', options, async t => {
   const remote = rpc.policyRemote(t), view = native.snapshot(); view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
   const f = await native.mount(t, { view, installRemote: remote.install })
@@ -32,7 +80,7 @@ test('real optional Remote read confirms OFF; explicit switch saves server-scope
   assert.equal(toggle.getAttribute('aria-checked'), 'false')
   assert.equal(remote.calls.length, 0, 'reading/default 12h never enables')
   assert.equal(f.container.querySelector('[aria-label="预授权时长"]').value, '12')
-  await click(toggle)
+  await enable(f.container)
   assert.equal(remote.calls.length, 1)
   assert.equal(remote.calls[0].id, 'owner')
   assert.deepEqual(Object.keys(remote.calls[0].request).sort(), ['action', 'durationMs', 'expectedRevision', 'expectedScope', 'operationId'])
@@ -51,7 +99,7 @@ test('persistent mode saves a null duration and the same switch disables it', op
   assert.deepEqual([...select.querySelectorAll('option')].map(option => option.value), ['1', '2', '4', '8', '12', '24', 'persistent'])
   await host.React.act(async () => { select.value = 'persistent'; select.dispatchEvent(new host.window.Event('change', { bubbles: true })); await host.settle() })
   assert.match(f.container.textContent, /持续生效会一直保留/)
-  await click(f.container.querySelector('[role="switch"]'))
+  await enable(f.container)
   assert.equal(remote.calls[0].request.durationMs, null)
   assert.match(f.container.textContent, /服务端期限：持续生效（无固定到期）/)
   assert.equal(f.container.querySelector('[role="switch"]').getAttribute('aria-checked'), 'true')
@@ -97,6 +145,7 @@ test('feature OFF preserves stored enable intent and permits only closing the ex
   await click(toggle)
   assert.equal(remote.calls[0].request.action, 'disable'); assert.equal(remote.calls[0].request.expectedRevision, 1)
   assert.equal(f.container.querySelector('[role="switch"]').disabled, true, 'OFF cannot open a new epoch')
+  assert.match(f.container.textContent, /暂时无法开启推荐支持/)
 })
 
 test('fresh policy source facts update effective display without upgrading CAS or duration draft', options, async t => {
@@ -110,7 +159,7 @@ test('fresh policy source facts update effective display without upgrading CAS o
   await f.refresh(); await host.React.act(host.settle)
   assert.equal(remote.reads.length, 2, 'refreshes the true new policy source, never infers from old cached active')
   assert.equal(f.container.querySelector('[aria-label="预授权时长"]').value, '4')
-  await click(f.container.querySelector('[role="switch"]'))
+  await enable(f.container)
   assert.equal(remote.calls[0].request.expectedRevision, 0, 'new policy facts do not silently rebase the edited draft')
   assert.equal(remote.calls[0].request.durationMs, 14400000)
   assert.match(f.container.textContent, /保存未确认/)
@@ -122,7 +171,7 @@ test('a newer source while save is pending fences late acknowledgement and relea
   const view = native.snapshot(); view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
   const f = await native.mount(t, { view, installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
-  await click(f.container.querySelector('[role="switch"]')); assert(resolveSave)
+  await enable(f.container); assert(resolveSave)
   assert.equal(f.container.querySelector('[role="switch"]').disabled, true)
   remote.snapshot = { ...remote.snapshot, revision: 9 }
   f.view = { ...f.view, ownerDecisionPolicy: { revision: 9, status: 'disabled', epochId: null, expiresAt: null, scope: 'new-decisions', reason: 'policy-disabled' } }
@@ -152,11 +201,12 @@ test('persistent adoption preserves reading and displays exact policy source wit
   assert.equal(f.view.records.decisions[0].value.awaitingImplementation, true)
 })
 
-test('an old switch click rechecks actual feature state before React commits', options, async t => {
+test('an old confirmation click rechecks actual feature state before React commits', options, async t => {
   const view = native.snapshot(); view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
   const remote = rpc.policyRemote(t), f = await native.mount(t, { view, installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
-  const old = f.container.querySelector('[role="switch"]'), observer = f.face.observe()
+  await click(f.container.querySelector('[role="switch"]'))
+  const old = button(f.container, '确认开启'), observer = f.face.observe()
   let exercised = false
   const release = observer.subscribe(() => { const latest = observer.getSnapshot(); if (!exercised && latest.status === 'ready' && latest.value.policy.features.pendingDecisions.status === 'disabled') { exercised = true; old.click() } })
   t.after(release)
@@ -166,11 +216,12 @@ test('an old switch click rechecks actual feature state before React commits', o
   assert.equal(remote.calls.length, 0, 'UI must not use the old configured closure to open an epoch')
 })
 
-for (const boundary of ['caller', 'grant', 'scope', 'instance', 'display']) test('old switch cannot cross current ' + boundary + ' before React commits', options, async t => {
+for (const boundary of ['caller', 'grant', 'scope', 'instance', 'display']) test('old confirmation cannot cross current ' + boundary + ' before React commits', options, async t => {
   const view = native.snapshot(); view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
   const remote = rpc.policyRemote(t), f = await native.mount(t, { view, installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
-  const old = f.container.querySelector('[role="switch"]'), observer = f.face.observe(), previous = observer.getSnapshot().value
+  await click(f.container.querySelector('[role="switch"]'))
+  const old = button(f.container, '确认开启'), observer = f.face.observe(), previous = observer.getSnapshot().value
   let exercised = false
   const release = observer.subscribe(() => { const latest = observer.getSnapshot(); if (!exercised && latest.status === 'ready' && latest.value !== previous) { exercised = true; old.click() } }); t.after(release)
   const next = structuredClone(f.view)
@@ -183,18 +234,19 @@ for (const boundary of ['caller', 'grant', 'scope', 'instance', 'display']) test
   assert(exercised, 'actual ready observer boundary was exercised'); assert.equal(remote.calls.length, 0)
 })
 
-test('native namespace revoke and re-add never resurrect old switch clicks and do not disturb base reading', options, async t => {
+test('native namespace revoke and re-add never resurrect old confirmation clicks and do not disturb base reading', options, async t => {
   const view = native.snapshot(); view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
   const remote = rpc.policyRemote(t), f = await native.mount(t, { view, installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
-  const old = f.container.querySelector('[role="switch"]'), baseReads = f.fullCalls.length
+  await click(f.container.querySelector('[role="switch"]'))
+  const old = button(f.container, '确认开启'), baseReads = f.fullCalls.length
   await host.React.act(async () => { await remote.revoke(); old.click(); await host.settle() })
   assert(f.container.querySelector('[role="switch"]') === null); assert.equal(remote.calls.length, 0)
   await host.React.act(async () => { await remote.readd(); await host.settle() })
   assert(f.container.querySelector('[role="switch"]')); assert.equal(remote.reads.length, 2)
   await click(old); assert.equal(remote.calls.length, 0)
   assert.equal(f.fullCalls.length, baseReads, 'optional capability changes do not restart full reading')
-  await click(f.container.querySelector('[role="switch"]')); assert.equal(remote.calls.length, 1)
+  await enable(f.container); assert.equal(remote.calls.length, 1)
 })
 
 test('optional mount errors leave the existing base input and zero configuration shell active', options, async t => {
@@ -246,7 +298,7 @@ test('historical save replay displays its original epoch separately from the cur
   const remote = rpc.policyRemote(t, { save: async () => ({ appliedRevision: 1, replayed: true, operation: { action: 'enable', epochId: 'historical-epoch', expiresAt: 3601000 }, snapshot: { schemaVersion: 1, instance: native.snapshot().instance, revision: 9, saved: { enabled: false, epoch }, effective: { status: 'disabled', reason: 'policy-disabled' } } }) })
   const view = native.snapshot(); view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
   const f = await native.mount(t, { view, installRemote: remote.install })
-  await click(f.container.querySelector('[aria-label="查看待你裁决事项"]')); await click(f.container.querySelector('[role="switch"]'))
+  await click(f.container.querySelector('[aria-label="查看待你裁决事项"]')); await enable(f.container)
   assert.match(f.container.textContent, /历史epoch historical-epoch/)
   assert.match(f.container.textContent, /current-epoch/); assert.match(f.container.textContent, /重放（不续期）/)
   assert.equal(f.container.querySelector('[role="switch"]').getAttribute('aria-checked'), 'false')
