@@ -21,7 +21,7 @@ import { NativeSubagentTree, createSubagentNavigationSource } from './client-sub
 import { CompactInputProgress, teamDeliveryText, teamInputHint, teamMemberCountText, useInputProgress } from './client-input-progress.js'
 import type { InputProgressChoice } from './client-input-progress.js'
 import { countTaskMarkers, readTaskMarker, taskMarkerLabel, workflowReferenceSummaryLine } from './client-task-progress.js'
-import { OwnerDecisionPolicyPanel, installRecommendationPolicy, DecisionRecommendationProvenance } from './client-recommendation-policy.js'
+import { type DecisionText, OwnerDecisionPolicyPanel, installRecommendationPolicy, DecisionRecommendationProvenance } from './client-recommendation-policy.js'
 import type { RecommendationRemote } from './controls/recommendation-contract.js'
 import { BrowserNotificationPreferencesPanel, DecisionNotifications, notificationScope } from './client-notifications.js'
 import { hasDisabledSkillUses, parsePolicyIntent, parsePolicySnapshot, policyPatch, protectSkillsTransition, resolvePolicy, FEATURE_NAMES, DISPLAY_NAMES, TOOL_NAMES } from './controls/policy.js'
@@ -1125,6 +1125,7 @@ function fullInputDisplayKey(value: SessionSummary, version: string | undefined)
   return JSON.stringify([summaryReadingIdentity(value), value.records?.summary.countingScope === 'instance' ? null : version])
 }
 function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & SummaryFace & { readonly observer: SessionObservation; readonly observation: Observation<SessionSummary> }): ReactElement | null {
+  const t = useDecisionText(props.workflowLocale)
   const { summary, observer, sessionId, observation } = props
   const [reading, setReading] = useState<InputReadingPosition | null>(null)
   const [opening, setOpening] = useState<InputOpening | null>(null)
@@ -1179,7 +1180,7 @@ function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & Summa
     const visible = observation.value.inputDecisionVisible
     const decisionCount = visible === undefined ? undefined : visible && stillPermits()
       ? observation.value.records?.summary.pendingUserDecisionCount ?? null : null
-    return h(CompactInputProgress, { status: progress, decisionCount, authorized, labels: INPUT_DISCLOSURES, style: inputSummaryStyle,
+    return h(CompactInputProgress, { t, status: progress, decisionCount, authorized, labels: INPUT_DISCLOSURES, style: inputSummaryStyle,
       buttonStyle: inputTextButtonStyle, regionId, openDetails: props.openDetails,
       rightPanel: observation.value.policy.display.rightPanel && progress.state === 'ready' && progress.value.policy.display.rightPanel,
       showFull: () => { if (stillPermits()) setExplicitFullKey(displayKey) },
@@ -1391,7 +1392,6 @@ function markedDecisionOption(value: DecisionRecord['value']) {
   const matches = recommendation ? (value.options ?? []).filter(option => option.key === recommendation || option.label === recommendation) : []
   return matches.length === 1 ? matches[0] : undefined
 }
-type DecisionText = (zh: string, en: string) => string
 function useDecisionText(locale?: WorkflowLocale): DecisionText {
   const subscribe = useCallback((listener: () => void) => locale?.subscribe?.(listener) ?? (() => {}), [locale])
   useSyncExternalStore(subscribe, () => locale?.getSnapshot?.().active, () => undefined)
@@ -1830,9 +1830,9 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
     h('div', { 'aria-label': '常驻协作提醒', style: { flexShrink: 0, width: '100%' } },
       decisionOnly ? null : records === null ? diagnostic('任务引用与旧票报告未知') : h('span', null, '任务引用 ' + taskReferenceCount(records) + ' · 旧票 ' + countText(records.summary.totalTickets) + '（业务报告） · ' + countingScopeText(records.summary.countingScope)),
       h('div', { style: { display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '4px 12px' } },
-        pending === 0 ? h('button', { type: 'button', 'data-input-entrance': decisionOnly ? 'pending' : undefined, 'aria-label': '裁决设置', 'aria-expanded': selected === 'pending', 'aria-controls': regionPrefix, style: { ...inputTextButtonStyle, color: decisionSecondary }, onClick: () => selected === 'pending' ? close() : select('pending') }, '裁决设置') : entrance('pending', '待你裁决 ' + countText(pending)),
+        pending === 0 ? h('button', { type: 'button', 'data-input-entrance': decisionOnly ? 'pending' : undefined, 'aria-label': t('裁决设置', 'Decision settings'), 'aria-expanded': selected === 'pending', 'aria-controls': regionPrefix, style: { ...inputTextButtonStyle, color: decisionSecondary }, onClick: () => selected === 'pending' ? close() : select('pending') }, t('裁决设置', 'Decision settings')) : entrance('pending', '待你裁决 ' + countText(pending)),
         decisionOnly ? null : windowEntrance('T'), decisionOnly ? null : team === undefined ? windowEntrance('S') : entrance('M', teamDeliveryText(team)),
-        policyActive ? h('span', { key: 'recommendation-policy', 'data-recommendation-policy': 'active', title: '推荐支持预授权已启用' + (policy?.expiresAt === null ? ' · 持续生效' : ''), 'aria-label': '推荐支持预授权已启用' + (policy?.expiresAt === null ? '（持续生效）' : ''), style: { color: 'var(--dsw-alias-state-success-primary, #2f855a)', fontWeight: 600, whiteSpace: 'nowrap' } }, '推荐支持 启用') : null,
+        policyActive ? h('span', { key: 'recommendation-policy', 'data-recommendation-policy': 'active', title: t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy?.expiresAt === null ? t(' · 持续生效', ' · Until turned off') : ''), 'aria-label': t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy?.expiresAt === null ? t('（持续生效）', ' (until turned off)') : ''), style: { color: 'var(--dsw-alias-state-success-primary, #2f855a)', fontWeight: 600, whiteSpace: 'nowrap' } }, t('推荐支持 启用', 'Recommendation support on')) : null,
         !decisionOnly && pending === 0 && needsRecordCheck(records) ? entrance('awaiting', '记录核对', true) : null,
         props.readingControl?.returnToCompact ? h('button', { type: 'button', style: inputTextButtonStyle, onClick: props.readingControl.returnToCompact }, '返回轻量摘要') : null)),
     decisionOnly ? null : h('div', { 'aria-label': '工作流进度', style: { maxHeight: '96px', overflowY: 'auto', width: '100%', minHeight: 0 } },
@@ -1871,7 +1871,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
         selected === 'M' && team !== undefined ? h(TeamMembers, { team }) : null,
         selected === 'M' ? h('details', null, h('summary', null, 'S 在跑诊断'), inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
           : inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
-        : h('div', null, h(OwnerDecisionPolicyPanel, { view, observer: policyObserver, source: props.recommendationPolicy, display: 'inputSummary' }),
+        : h('div', null, h(OwnerDecisionPolicyPanel, { t, view, observer: policyObserver, source: props.recommendationPolicy, display: 'inputSummary' }),
           inputDecisionDetails(view, selected, selection!.decisionKeys, t, decisionTemplateAccess({ ...props, observer }, view, 'inputSummary', () => currentInput(view)),
             { expanded: selection!.expandedKeys, toggle: (decisionKey, open) => {
               if (!currentInput(view)) return
@@ -2044,12 +2044,12 @@ export function Details(props: DetailsProps & { readonly summaryIdentity?: strin
   const queue = h(DecisionQueues, { t, key: readIdentity, view, template: decisionTemplateAccess({ ...props, observer }, view, 'rightPanel'), edit: (decision: DecisionRecord) => setReading({ identity: readIdentity, key: decisionRecordKey(decision) }) })
   if (view.policy.decisionOnly) return h('section', { key: readIdentity, style: panelStyle, 'aria-label': '裁决详情' },
     h(Button, { type: 'button', variant: 'ghost', onClick: () => { void observer.refresh() } }, '刷新裁决'),
-    queue, reader, h(OwnerDecisionPolicyPanel, { view, observer, source: props.recommendationPolicy, display: 'rightPanel' }))
+    queue, reader, h(OwnerDecisionPolicyPanel, { t, view, observer, source: props.recommendationPolicy, display: 'rightPanel' }))
   return h('section', { key: readIdentity, style: panelStyle, 'aria-label': '协作详情' },
     h('h3', null, '协作 · ' + view.instance.ownerSessionId),
     tab.tab.visible && deliveryEligible(view, props.sessionId) && hasDelivery(props.remote)
       ? h(DeliveryPanel, { key: view.policy.configurationRevision, sessionId: props.sessionId, remote: props.remote, locale: props.workflowLocale, deliveryGeneration: props.deliveryGeneration }) : null,
-    h(OwnerDecisionPolicyPanel, { view, observer, source: props.recommendationPolicy, display: 'rightPanel' }),
+    h(OwnerDecisionPolicyPanel, { t, view, observer, source: props.recommendationPolicy, display: 'rightPanel' }),
     diagnostic('实例 ' + view.instance.instrumentInstanceId + ' · Session ' + props.sessionId + (tab.tab.visible ? '' : ' · 非前台')),
     h('button', { type: 'button', onClick: () => { void observer.refresh() } }, '刷新已提交投影'),
     h(TaskReferences, { key: readIdentity + ':references', view }),
@@ -2858,23 +2858,25 @@ export function SupervisionHistory(props: { readonly remote: ControlsRemote; rea
         h('div', null, '可能的问题：' + episode.possibleIssue)))),
     props.sessionId === null ? null : h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取监督记录'))
 }
-function RecommendationSettings(props: RecommendationPolicyFace & { readonly workspaces: readonly WorkspaceChoice[]; readonly unknown: boolean; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
+function RecommendationSettings(props: RecommendationPolicyFace & Pick<DecisionInputFace, 'workflowLocale'> & { readonly workspaces: readonly WorkspaceChoice[]; readonly unknown: boolean; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
+  const t = useDecisionText(props.workflowLocale)
   const [target, setTarget] = useState<string | null>(null)
   const choices = settingsSessionChoices(props.workspaces, null)
   const selected = target !== null && choices.ids.includes(target) ? target : null
-  return h('details', { 'aria-label': '会话推荐支持预授权', style: settingsPane },
-    settingsSummary('推荐支持预授权', '按主会话授权 · 单独保存'),
-    h('p', { style: settingsHint }, '选择已有会话，查看或设置该主会话及其获准子会话的推荐偏好。'),
-    h('label', { style: settingsField }, '目标会话 ', h('select', { 'aria-label': '选择预授权会话', value: selected ?? '', style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => setTarget(event.target.value || null) },
-      h('option', { value: '' }, '请选择会话'), ...choices.ids.map(id => h('option', { key: id, value: id }, id)))),
-    props.unknown || choices.unknown ? diagnostic('会话列表暂不完整。') : null,
-    selected === null ? diagnostic('未选择会话，尚未读取预授权。') : h(RecommendationSettingsTarget, { key: selected, sessionId: selected, observer: props.observe(selected), source: props.recommendationPolicy }))
+  return h('details', { 'aria-label': t('会话推荐支持预授权', 'Session recommendation preauthorization'), style: settingsPane },
+    settingsSummary(t('推荐支持预授权', 'Recommendation preauthorization'), t('按主会话授权 · 单独保存', 'Applies to the main session · Saved separately')),
+    h('p', { style: settingsHint }, t('选择已有会话，查看或设置该主会话及其获准子会话的推荐偏好。', 'Select a session to review or change recommendation support for its main session and authorized descendants.')),
+    h('label', { style: settingsField }, t('目标会话 ', 'Target session '), h('select', { 'aria-label': t('选择预授权会话', 'Select a session for preauthorization'), value: selected ?? '', style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => setTarget(event.target.value || null) },
+      h('option', { value: '' }, t('请选择会话', 'Select a session')), ...choices.ids.map(id => h('option', { key: id, value: id }, id)))),
+    props.unknown || choices.unknown ? diagnostic(t('会话列表暂不完整。', 'The session list is incomplete.')) : null,
+    selected === null ? diagnostic(t('未选择会话，尚未读取预授权。', 'No session selected. Preauthorization has not been loaded.')) : h(RecommendationSettingsTarget, { t, key: selected, sessionId: selected, observer: props.observe(selected), source: props.recommendationPolicy }))
 }
-function RecommendationSettingsTarget(props: { readonly sessionId: string; readonly observer: SessionObservation; readonly source?: RecommendationPolicySource | undefined }): ReactElement {
+function RecommendationSettingsTarget(props: { readonly t: DecisionText; readonly sessionId: string; readonly observer: SessionObservation; readonly source?: RecommendationPolicySource | undefined }): ReactElement {
+  const { t } = props
   const { observer, key } = useStableObservation(props.observer)
   const observation = useObservation(observer)
-  if (observation.status !== 'ready' || props.sessionId !== observer.sessionId || observation.value.sessionId !== props.sessionId) return diagnostic('目标会话归属/授权状态未知，暂不可配置。')
-  return h(OwnerDecisionPolicyPanel, { key, view: observation.value, observer, source: props.source })
+  if (observation.status !== 'ready' || props.sessionId !== observer.sessionId || observation.value.sessionId !== props.sessionId) return diagnostic(t('目标会话归属/授权状态未知，暂不可配置。', 'Session ownership or permissions are unknown. Editing is unavailable.'))
+  return h(OwnerDecisionPolicyPanel, { t, key, view: observation.value, observer, source: props.source })
 }
 function DeliveryTarget(props: DeliveryConnection & { inboxTarget?: { workspaceId: string; blocked: string | null }; sessionId: string; observer: SessionObservation; remote: ControlsRemote; locale: WorkflowLocale | undefined }) {
   const { observer, key } = useStableObservation(props.observer)
@@ -2962,7 +2964,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     renderSession: (id, inboxTarget) => h(DeliveryTarget, { key: id, sessionId: id, inboxTarget, observer: props.observe(id),
       deliveryGeneration: props.deliveryGeneration, remote: props.remote, locale: props.workflowLocale }),
     workspaces, ready: navigation === 'ready', revision: saved?.revision, style: settingsGroup, select: settingsSelect, hint: settingsHint })
-  const recommendationSettings = h(RecommendationSettings, { key: 'recommendation-settings', workspaces, unknown: navigation !== 'ready', observe: props.observe, recommendationPolicy: props.recommendationPolicy })
+  const recommendationSettings = h(RecommendationSettings, { key: 'recommendation-settings', workflowLocale: props.workflowLocale, workspaces, unknown: navigation !== 'ready', observe: props.observe, recommendationPolicy: props.recommendationPolicy })
   const deliverySettings = saved === null || !hasDelivery(props.remote) ? null : h(DeliverySelector, {
     key: 'delivery', ids: settingsSessionChoices(workspaces.filter(row => row.verified), null).ids, locale: props.workflowLocale,
     label: id => {

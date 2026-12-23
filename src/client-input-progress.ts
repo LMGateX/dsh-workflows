@@ -1,5 +1,6 @@
 import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactElement } from 'react'
+import type { DecisionText } from './client-recommendation-policy.js'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { workflowReferenceSummaryLine } from './client-task-progress.js'
 import { parseInputProgress } from './controls/remote-contract.js'
@@ -91,6 +92,7 @@ export function useInputProgress(read: ReadInputProgress | undefined, sessionId:
 
 type ChoiceLabels = Record<InputProgressChoice, { readonly entrance: string; readonly color: string }>
 interface CompactProps {
+  readonly t: DecisionText
   readonly decisionCount: number | null | undefined
   readonly status: ProgressStatus
   readonly authorized: (view: InputProgress) => boolean
@@ -106,6 +108,7 @@ interface CompactProps {
 }
 
 export function CompactInputProgress(props: CompactProps): ReactElement {
+  const { t } = props
   const element = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => { if (element.current !== null) props.restoreFocus(element.current) })
   const section = (children: ReactElement): ReactElement => h('section', { ref: element, 'aria-label': '协作进度摘要', style: props.style }, children)
@@ -125,7 +128,7 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
   const count = (n: number | undefined): string => n === undefined ? '未知' : String(n)
   const pick = (choice: InputProgressChoice, text: string, label = props.labels[choice].entrance): ReactElement =>
     h('button', { key: choice, type: 'button', 'aria-label': label, 'aria-expanded': false, 'data-input-entrance': choice,
-      'aria-controls': props.regionId, style: { ...props.buttonStyle, color: label === '裁决设置' ? 'var(--dsw-alias-label-secondary, #61666b)' : props.labels[choice].color },
+      'aria-controls': props.regionId, style: { ...props.buttonStyle, color: choice === 'pending' && pending === 0 ? 'var(--dsw-alias-label-secondary, #61666b)' : props.labels[choice].color },
       onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
         if (props.authorized(value)) props.select(choice, event.currentTarget.ownerDocument.activeElement === event.currentTarget)
       } }, text)
@@ -147,12 +150,12 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
       decisionOnly ? null : summary === undefined ? h('p', { role: 'status' }, '任务引用与旧票报告未知') :
         h('span', null, '任务引用 ' + summary.totalTaskReferences + ' · 旧票 ' + summary.totalTickets + '（业务报告） · ' + (summary.countingScope === 'assignment' ? '当前分配范围统计' : '当前实例统计')),
       h('div', { style: { display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '4px 12px' } },
-        pending === null ? null : pending === 0 ? pick('pending', '裁决设置', '裁决设置') : pick('pending', '待你裁决 ' + count(pending)),
+        pending === null ? null : pending === 0 ? pick('pending', t('裁决设置', 'Decision settings'), t('裁决设置', 'Decision settings')) : pick('pending', '待你裁决 ' + count(pending)),
         decisionOnly ? null : windowEntry('T'), decisionOnly ? null : value.team?.role === 'lead' ? pick('M', teamDeliveryText(value.team)) : windowEntry('S'),
         policy?.status === 'active' ? h('span', { 'data-recommendation-policy': 'active',
-          title: '推荐支持预授权已启用' + (policy.expiresAt === null ? ' · 持续生效' : ''),
-          'aria-label': '推荐支持预授权已启用' + (policy.expiresAt === null ? '（持续生效）' : ''),
-          style: { color: 'var(--dsw-alias-state-success-primary)' } }, '推荐支持 启用') : null,
+          title: t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy.expiresAt === null ? t(' · 持续生效', ' · Until turned off') : ''),
+          'aria-label': t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy.expiresAt === null ? t('（持续生效）', ' (until turned off)') : ''),
+          style: { color: 'var(--dsw-alias-state-success-primary)' } }, t('推荐支持 启用', 'Recommendation support on')) : null,
         !decisionOnly && pending === 0 && data?.needsRecordCheck ? pick('awaiting', '记录核对', '直接查看记录核对') : null)),
     decisionOnly ? null : h('div', { 'aria-label': '工作流进度', style: { maxHeight: '96px', overflowY: 'auto', width: '100%' } },
       ...visible.flatMap(row => {

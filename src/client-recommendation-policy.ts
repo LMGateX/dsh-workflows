@@ -41,10 +41,11 @@ const unavailable: RecommendationPolicySource = { subscribe: () => () => {}, get
 const secondary = 'var(--dsw-alias-label-secondary, #61666b)'
 const box = { minWidth: 0, overflowWrap: 'anywhere' as const, textAlign: 'left' as const, padding: '10px 0', borderBottom: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.2))' }
 function status(text: string): ReactElement { return h('p', { role: 'status' }, text) }
-function serverTime(value: number | null): ReactElement {
-  if (value === null) return h('span', null, '无固定到期')
+export type DecisionText = (zh: string, en: string) => string
+function serverTime(value: number | null, t: DecisionText = zh => zh): ReactElement {
+  if (value === null) return h('span', null, t('无固定到期', 'No fixed expiry'))
   const date = new Date(value)
-  return Number.isFinite(date.getTime()) ? h('time', { dateTime: date.toISOString() }, date.toISOString() + '（UTC）') : h('span', null, '时间不可表示 · server epoch ms ' + value)
+  return Number.isFinite(date.getTime()) ? h('time', { dateTime: date.toISOString() }, date.toISOString() + t('（UTC）', ' (UTC)')) : h('span', null, t('时间不可表示 · server epoch ms ', 'Invalid date · server epoch ms ') + value)
 }
 export function policyAuthority(view: ClientSessionSnapshot): string {
   const i = view.instance, c = view.caller
@@ -57,17 +58,18 @@ function policySourceIdentity(view: ClientSessionSnapshot): string {
 function sameInstance(a: OwnerDecisionPolicySnapshot['instance'], b: OwnerDecisionPolicySnapshot['instance']): boolean {
   return a.instrumentInstanceId === b.instrumentInstanceId && a.ownerSessionId === b.ownerSessionId && a.controlWorkspaceId === b.controlWorkspaceId
 }
-function failure(error: unknown): string {
+function failure(error: unknown, t: DecisionText): string {
   const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : null
   return code === 'gateway/invocation-unavailable' || code === 'gateway/service-unavailable' || code === 'gateway/method-unavailable'
-    ? '不支持或服务不可用（' + String(code) + '）' : '状态未知：' + (error instanceof Error ? error.message : String(error))
+    ? t('不支持或服务不可用（', 'Unsupported or unavailable (') + String(code) + t('）', ')') : t('状态未知：', 'Unknown status: ') + (error instanceof Error ? error.message : String(error))
 }
-interface PanelProps { readonly view: ClientSessionSnapshot; readonly observer: SessionObservation; readonly source?: RecommendationPolicySource | undefined; readonly display?: 'inputSummary' | 'rightPanel' }
+interface PanelProps { readonly t: DecisionText; readonly view: ClientSessionSnapshot; readonly observer: SessionObservation; readonly source?: RecommendationPolicySource | undefined; readonly display?: 'inputSummary' | 'rightPanel' }
 /** Key only by true authority changes. Healthy projection refreshes cannot rewrite a CAS draft. */
 export function OwnerDecisionPolicyPanel(props: PanelProps): ReactElement {
   return h(PolicyControl, { ...props, key: policyAuthority(props.view) })
 }
 function PolicyControl(props: PanelProps): ReactElement {
+  const { t } = props
   const source = props.source ?? unavailable
   const port = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
   const authority = policyAuthority(props.view)
@@ -95,9 +97,9 @@ function PolicyControl(props: PanelProps): ReactElement {
     if (port !== null && props.view.caller.kind === 'user') void Promise.resolve().then(() => port.readOwnerDecisionPolicy(props.view.sessionId, abort.signal)).then(result => {
       if (!result.ok) throw result.error
       const value = parseOwnerDecisionPolicySnapshot(result.value)
-      if (!sameInstance(value.instance, props.view.instance)) throw new Error('策略与当前实例不一致')
+      if (!sameInstance(value.instance, props.view.instance)) throw new Error(t('策略与当前实例不一致', 'Policy belongs to a different instance'))
       if (!abort.signal.aborted && generation === lifetime.current && current()) { if (base.current === null) base.current = value; setSnapshot(value); setReading(false) }
-    }).catch(error => { if (!abort.signal.aborted && generation === lifetime.current && current()) { setReading(false); setMessage(failure(error)) } })
+    }).catch(error => { if (!abort.signal.aborted && generation === lifetime.current && current()) { setReading(false); setMessage(failure(error, t)) } })
     return () => { abort.abort(); ++lifetime.current }
   }, [port, props.observer, authority, policySource, reload])
   const save = async (action: 'enable' | 'disable'): Promise<void> => {
@@ -108,7 +110,7 @@ function PolicyControl(props: PanelProps): ReactElement {
     setConfirming(false)
     let id: string
     try { id = 'owner-policy:' + operationId() } catch {
-      setMessage('无法生成操作编号，未提交更改。请检查浏览器是否支持安全随机数。')
+      setMessage(t('无法生成操作编号，未提交更改。请检查浏览器是否支持安全随机数。', 'Could not generate an operation ID. No changes were submitted. Check whether your browser supports secure random numbers.'))
       return
     }
     const request: OwnerDecisionPolicySaveRequest = { operationId: id, expectedRevision: base.current!.revision, expectedScope: base.current!.instance, ...(action === 'enable' ? { action, durationMs: duration === 'persistent' ? null : duration * 3600000 } : { action }) }
@@ -117,43 +119,43 @@ function PolicyControl(props: PanelProps): ReactElement {
       const result = await port!.saveOwnerDecisionPolicy(props.view.sessionId, request)
       if (!result.ok) throw result.error
       const value = parseOwnerDecisionPolicySaveResult(result.value)
-      if (!sameInstance(value.snapshot.instance, props.view.instance)) throw new Error('保存回执与当前实例不一致')
-      if (generation === lifetime.current && current()) { base.current = value.snapshot; setSnapshot(value.snapshot); setReceipt(value); setMessage('已保存历史操作；当前有效状态以服务端快照为准。') }
+      if (!sameInstance(value.snapshot.instance, props.view.instance)) throw new Error(t('保存回执与当前实例不一致', 'Save receipt belongs to a different instance'))
+      if (generation === lifetime.current && current()) { base.current = value.snapshot; setSnapshot(value.snapshot); setReceipt(value); setMessage(t('已保存历史操作；当前有效状态以服务端快照为准。', 'Operation recorded. Check the current server status above.')) }
     } catch (error) {
-      if (generation === lifetime.current && current()) { setSnapshot(null); setMessage('保存未确认 · ' + failure(error) + ' · 操作 ' + request.operationId + '；不会自动重试或续期，请重新读取核对。') }
+      if (generation === lifetime.current && current()) { setSnapshot(null); setMessage(t('保存未确认 · ', 'Save not confirmed · ') + failure(error, t) + t(' · 操作 ', ' · Operation ') + request.operationId + t('；不会自动重试或续期，请重新读取核对。', '. No automatic retry or renewal. Reload to verify.')) }
     } finally { if (saving.current === generation) saving.current = null; if (generation === lifetime.current && current()) setBusy(false) }
   }
   const cannotEnable = !snapshot?.saved.enabled && props.view.policy.features.pendingDecisions?.status !== 'configured'
-  const body = props.view.caller.kind !== 'user' ? status('仅真实 operator 用户可配置；agent 不能自行开启或延长。')
-    : port === null ? status('当前推荐支持控制不可用或不支持；不是已确认关闭。')
-    : snapshot === null || basePort.current !== port ? status(message ?? (reading ? '正在读取服务端策略…' : '策略状态未知；不是关闭。'))
+  const body = props.view.caller.kind !== 'user' ? status(t('仅真实 operator 用户可配置；agent 不能自行开启或延长。', 'Only the operator can change this setting. Agents cannot enable or extend it.'))
+    : port === null ? status(t('当前推荐支持控制不可用或不支持；不是已确认关闭。', 'Recommendation support is unavailable or unsupported. This does not mean it is off.'))
+    : snapshot === null || basePort.current !== port ? status(message ?? (reading ? t('正在读取服务端策略…', 'Loading policy…') : t('策略状态未知；不是关闭。', 'Policy status unknown. This does not mean it is off.')))
     : h('div', null,
-      status('已保存：' + (snapshot.saved.enabled ? '开启意图' : '关闭') + ' · 策略修订 ' + snapshot.revision + '；服务端当前有效状态：' + ({ active: '生效', disabled: '关闭', expired: '已到期', 'feature-disabled': '功能关闭，策略未生效', unknown: '未知' }[snapshot.effective.status])),
-      status('草稿依据策略修订 ' + base.current?.revision + '；后台事实刷新不会升级保存 CAS。'),
-      snapshot.effective.reason === null ? null : status('原因：' + snapshot.effective.reason),
-      h('p', null, '范围：主会话 ' + snapshot.instance.ownerSessionId + ' / 实例 ' + snapshot.instance.instrumentInstanceId + ' 与当前受权后代；仅开启后新建事项，不扫描旧 backlog，不复制到独立会话或 fork。'),
-      snapshot.saved.epoch === null ? null : h('p', null, '服务端期限：', snapshot.saved.epoch.expiresAt === null ? '持续生效（无固定到期）' : serverTime(snapshot.saved.epoch.expiresAt), ' · epoch ' + snapshot.saved.epoch.epochId + ' · 授权者 user / ' + snapshot.saved.epoch.authorizedBy.principalId),
-      h('label', null, '新期限 ', h('select', { 'aria-label': '预授权时长', value: String(duration), disabled: busy, onChange: (event: ChangeEvent<HTMLSelectElement>) => { const value = event.target.value; setConfirming(false); setDuration(value === 'persistent' ? 'persistent' : Number(value)) } },
-        h('optgroup', { label: '限时' }, ...[1, 2, 4, 8, 12, 24].map(hours => h('option', { key: hours, value: String(hours) }, hours + ' 小时'))),
-        h('optgroup', { label: '不限时' }, h('option', { key: 'persistent', value: 'persistent' }, '持续生效（不自动到期）')))),
-      duration === 'persistent' ? h('p', { style: { color: secondary, fontSize: '12px' } }, '持续生效会一直保留，直到你关闭；不自动到期。') : null,
-      snapshot.effective.status === 'unknown' ? status('有效状态未知；请重新读取后配置。') : h(Button, { type: 'button', role: 'switch', 'aria-label': '推荐支持预授权（已保存意图，不代表当前生效）', 'aria-checked': snapshot.saved.enabled, disabled: busy || confirming || cannotEnable, onClick: () => {
+      status(t('已保存：', 'Saved: ') + (snapshot.saved.enabled ? t('开启意图', 'enabled (saved preference)') : t('关闭', 'off')) + t(' · 策略修订 ', ' · Policy revision ') + snapshot.revision + t('；服务端当前有效状态：', ' · Current server status: ') + ({ active: t('生效', 'active'), disabled: t('关闭', 'off'), expired: t('已到期', 'expired'), 'feature-disabled': t('功能关闭，策略未生效', 'feature disabled, policy inactive'), unknown: t('未知', 'unknown') }[snapshot.effective.status])),
+      status(t('草稿依据策略修订 ', 'Draft based on policy revision ') + base.current?.revision + t('；后台事实刷新不会升级保存 CAS。', '. A background refresh does not change this version.')),
+      snapshot.effective.reason === null ? null : status(t('原因：', 'Reason: ') + snapshot.effective.reason),
+      h('p', null, t('范围：主会话 ', 'Scope: main session ') + snapshot.instance.ownerSessionId + t(' / 实例 ', ' / instance ') + snapshot.instance.instrumentInstanceId + t(' 与当前受权后代；仅开启后新建事项，不扫描旧 backlog，不复制到独立会话或 fork。', ' and currently authorized descendants. Only new decisions are covered, not existing items, separate sessions or forks.')),
+      snapshot.saved.epoch === null ? null : h('p', null, t('服务端期限：', 'Server expiry: '), snapshot.saved.epoch.expiresAt === null ? t('持续生效（无固定到期）', 'Until you turn it off (no fixed expiry)') : serverTime(snapshot.saved.epoch.expiresAt, t), ' · epoch ' + snapshot.saved.epoch.epochId + t(' · 授权者 user / ', ' · Authorized by user / ') + snapshot.saved.epoch.authorizedBy.principalId),
+      h('label', null, t('新期限 ', 'New duration '), h('select', { 'aria-label': t('预授权时长', 'Preauthorization duration'), value: String(duration), disabled: busy, onChange: (event: ChangeEvent<HTMLSelectElement>) => { const value = event.target.value; setConfirming(false); setDuration(value === 'persistent' ? 'persistent' : Number(value)) } },
+        h('optgroup', { label: t('限时', 'Fixed duration') }, ...[1, 2, 4, 8, 12, 24].map(hours => h('option', { key: hours, value: String(hours) }, hours + t(' 小时', hours === 1 ? ' hour' : ' hours')))),
+        h('optgroup', { label: t('不限时', 'No time limit') }, h('option', { key: 'persistent', value: 'persistent' }, t('持续生效（不自动到期）', 'Until turned off (no automatic expiry)'))))),
+      duration === 'persistent' ? h('p', { style: { color: secondary, fontSize: '12px' } }, t('持续生效会一直保留，直到你关闭；不自动到期。', 'Stays active until you turn it off. There is no automatic expiry.')) : null,
+      snapshot.effective.status === 'unknown' ? status(t('有效状态未知；请重新读取后配置。', 'Current status unknown. Reload before editing.')) : h(Button, { type: 'button', role: 'switch', 'aria-label': t('推荐支持预授权（已保存意图，不代表当前生效）', 'Recommendation preauthorization (saved setting, not current status)'), 'aria-checked': snapshot.saved.enabled, disabled: busy || confirming || cannotEnable, onClick: () => {
         if (snapshot.saved.enabled) void save('disable')
         else if (current()) { setMessage(null); setConfirming(true) }
-        else setMessage('会话状态已变化，请重新读取预授权策略。')
-      } }, busy ? '保存中…' : snapshot.saved.enabled ? '关闭推荐支持预授权' : '显式开启推荐支持'),
-      cannotEnable ? status('暂时无法开启推荐支持。请检查工作区和裁决功能是否已启用。') : null,
-      confirming ? h('div', { role: 'group', 'aria-label': '确认推荐支持预授权' },
-        status('为主会话 ' + snapshot.instance.ownerSessionId + ' 和当前受权后代开启推荐支持？'
-          + (duration === 'persistent' ? '持续生效，直到你关闭。' : '有效期 ' + duration + ' 小时。')
-          + '仅限新建且推荐明确的事项，代理可直接采纳推荐。此授权不授予执行权限。'),
-        h(Button, { type: 'button', autoFocus: true, onClick: () => setConfirming(false) }, '取消'),
-        h(Button, { type: 'button', onClick: () => { void save('enable') } }, '确认开启')) : null,
-      receipt === null ? null : h('p', { role: 'status' }, '历史保存结果：' + receipt.operation.action + ' · appliedRevision ' + receipt.appliedRevision + (receipt.replayed ? ' · 重放（不续期）' : '') + ' · 历史epoch ' + (receipt.operation.epochId ?? '无') + ' · 原期限：', serverTime(receipt.operation.expiresAt), '；当前 snapshot 修订 ' + receipt.snapshot.revision),
+        else setMessage(t('会话状态已变化，请重新读取预授权策略。', 'Session changed. Reload the preauthorization policy.'))
+      } }, busy ? t('保存中…', 'Saving…') : snapshot.saved.enabled ? t('关闭推荐支持预授权', 'Turn off recommendation support') : t('显式开启推荐支持', 'Enable recommendation support')),
+      cannotEnable ? status(t('暂时无法开启推荐支持。请检查工作区和裁决功能是否已启用。', 'Recommendation support is unavailable. Check that the workspace and decisions are enabled.')) : null,
+      confirming ? h('div', { role: 'group', 'aria-label': t('确认推荐支持预授权', 'Confirm recommendation preauthorization') },
+        status(t('为主会话 ', 'Enable recommendation support for main session ') + snapshot.instance.ownerSessionId + t(' 和当前受权后代开启推荐支持？', ' and its currently authorized descendants? ')
+          + (duration === 'persistent' ? t('持续生效，直到你关闭。', 'Stays active until you turn it off. ') : t('有效期 ', 'Valid for ') + duration + t(' 小时。', duration === 1 ? ' hour. ' : ' hours. '))
+          + t('仅限新建且推荐明确的事项，代理可直接采纳推荐。此授权不授予执行权限。', 'Agents may adopt explicit recommendations on new decisions only. This does not grant permission to execute actions.')),
+        h(Button, { type: 'button', autoFocus: true, onClick: () => setConfirming(false) }, t('取消', 'Cancel')),
+        h(Button, { type: 'button', onClick: () => { void save('enable') } }, t('确认开启', 'Confirm and enable'))) : null,
+      receipt === null ? null : h('p', { role: 'status' }, t('历史保存结果：', 'Recorded operation: ') + receipt.operation.action + ' · appliedRevision ' + receipt.appliedRevision + (receipt.replayed ? t(' · 重放（不续期）', ' · Replay (no renewal)') : '') + t(' · 历史epoch ', ' · Original epoch ') + (receipt.operation.epochId ?? t('无', 'none')) + t(' · 原期限：', ' · Original expiry: '), serverTime(receipt.operation.expiresAt, t), t('；当前 snapshot 修订 ', ' · Snapshot revision ') + receipt.snapshot.revision),
       message === null ? null : status(message))
-  return h('section', { 'aria-label': '推荐支持预授权', style: box }, h('h4', null, '推荐支持预授权'), body,
-    h('p', { style: { color: secondary, fontSize: '12px' } }, '默认 12 小时但必须显式开启；可选 1/2/4/8/12/24 小时或持续生效。限时到点失效，持续生效直至关闭；刷新不续期。仅对范围内新建且推荐精确对应唯一选项 key 的待用户项提供支持；agent 仍须显式记录采用同一事项后继续，不是用户逐项人工答复。界面不代替 agent 采用，不新增执行或发布权限。关闭/到期阻止尚未采用候选的新采用，不撤回已执行副作用。'),
-    port === null || props.view.caller.kind !== 'user' ? null : h(Button, { type: 'button', disabled: busy, onClick: () => { base.current = null; setDuration(12); setReload(value => value + 1) } }, '重新读取预授权策略（丢弃草稿）'))
+  return h('section', { 'aria-label': t('推荐支持预授权', 'Recommendation preauthorization'), style: box }, h('h4', null, t('推荐支持预授权', 'Recommendation preauthorization')), body,
+    h('p', { style: { color: secondary, fontSize: '12px' } }, t('默认 12 小时但必须显式开启；可选 1/2/4/8/12/24 小时或持续生效。限时到点失效，持续生效直至关闭；刷新不续期。仅对范围内新建且推荐精确对应唯一选项 key 的待用户项提供支持；agent 仍须显式记录采用同一事项后继续，不是用户逐项人工答复。界面不代替 agent 采用，不新增执行或发布权限。关闭/到期阻止尚未采用候选的新采用，不撤回已执行副作用。', 'The default is 12 hours. Choose 1, 2, 4, 8, 12 or 24 hours, or until turned off. You must explicitly enable support. Refreshing never renews it. Only new pending user decisions with an exact recommendation matching a unique option key qualify. The agent must explicitly record adoption on that decision. This is not a personal user reply and grants no execution or publishing rights. Turning support off or letting it expire prevents new adoptions without undoing earlier actions.')),
+    port === null || props.view.caller.kind !== 'user' ? null : h(Button, { type: 'button', disabled: busy, onClick: () => { base.current = null; setDuration(12); setReload(value => value + 1) } }, t('重新读取预授权策略（丢弃草稿）', 'Reload preauthorization policy (discard draft)')))
 }
 
 /** Render only durable current-version selection metadata. Never manufacture a user reply or adopt. */
