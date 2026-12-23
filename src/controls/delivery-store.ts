@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { InboxAuthority } from './inbox-settings.js'
-import { DELIVERY_RIGHTS as rights } from './remote-contract.js'
+import { DELIVERY_RIGHTS as rights, DELIVERY_LEGACY_RIGHTS as legacyRights, DELIVERY_SUBJECT_RIGHTS as subjectRights,
+  DELIVERY_PREREQUISITES as dependency } from './remote-contract.js'
 import { isDeepStrictEqual } from 'node:util'
 import { canonicalJson, MODEL_RECEIPT_LIMIT } from './model-output.js'
 import { emptyResponsibilities, validateResponsibilities, type ResponsibilityState } from './delivery-responsibility.js'
@@ -49,21 +50,13 @@ function distinctIds(value: unknown, label: string): string[] {
   return values.sort()
 }
 
-const legacyRights: readonly DeliveryRight[] = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate']
-const subjectRights: DeliveryGrants = {
-  lead: rights,
-  operator: [...legacyRights, 'inquire'],
-  member: ['facts', 'report', 'propose', 'delivery', 'inquire'],
-}
-
 function settings(r: Record<string, unknown>, schema: DeliveryDocument['schemaVersion'] = 2): Settings {
   const grants = record(r.grants, 'delivery grants', ['lead', 'operator', 'member'])
   function permissions(subject: DeliverySubject) {
     const list = distinctIds(grants[subject], 'delivery permission')
     const allowed = (schema === 1 ? legacyRights : rights).filter(right => list.includes(right))
     if (allowed.length !== list.length || allowed.some(right => !subjectRights[subject].includes(right))
-      || (!list.includes('facts') && allowed.some(right => right !== 'inboxBody' && right !== 'inboxUpdate'))
-      || (list.includes('inboxUpdate') && !list.includes('inboxBody'))) invalid('invalid delivery permissions')
+      || allowed.some(right => dependency[right] && !list.includes(dependency[right]))) invalid('invalid delivery permissions')
     return allowed
   }
   if (r.level !== 'L0' && r.level !== 'L1') invalid('invalid delivery level')

@@ -1,5 +1,5 @@
 import type { DeliveryContext, Handle, ResponsibilityState } from './delivery-responsibility.js';
-export declare function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryContext, details?: boolean): {
+export declare function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryContext, details?: boolean, focus?: Handle): {
     rows: {
         progress?: {} | null;
         pending: boolean;
@@ -252,6 +252,7 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
                 consumerRef?: string;
                 producerRef?: string;
                 authorRef?: string;
+                leadRecheck?: true;
                 start?: {
                     slot: string;
                     revision: number;
@@ -472,6 +473,7 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
                 consumerRef?: string;
                 producerRef?: string;
                 authorRef?: string;
+                leadRecheck?: true;
                 start?: {
                     slot: string;
                     revision: number;
@@ -692,6 +694,7 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
                 consumerRef?: string;
                 producerRef?: string;
                 authorRef?: string;
+                leadRecheck?: true;
                 start?: {
                     slot: string;
                     revision: number;
@@ -923,6 +926,7 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
             consumerRef?: string;
             producerRef?: string;
             authorRef?: string;
+            leadRecheck?: true;
             start?: {
                 slot: string;
                 revision: number;

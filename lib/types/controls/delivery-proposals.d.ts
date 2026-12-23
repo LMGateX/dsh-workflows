@@ -59,7 +59,7 @@ export declare function changeProposal(link: Link, ctx: DeliveryContext, cmd: Co
     proposalRevision: number;
 };
 export declare function validateProposals(link: Link, leadRef?: string): void;
-export declare function proposalFacts(events: ProposalEvent[], reports: Report[]): {
+export declare function proposalFacts(events: ProposalEvent[], reports: Report[], leadRef?: string): {
     followup?: string;
     delivery?: {
         revision: number;

@@ -395,7 +395,17 @@ export interface LoaderImpact {
   uses: ActiveUseCount[]
 }
 // Keep the original canonical order: stored grant and replay hashes depend on it.
-export const DELIVERY_RIGHTS = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate', 'propose', 'decide', 'delivery', 'inquire'] as const
+export const DELIVERY_LEGACY_RIGHTS = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'] as const
+export const DELIVERY_RIGHTS = [...DELIVERY_LEGACY_RIGHTS, 'propose', 'decide', 'delivery', 'inquire'] as const
+type DeliveryPermission = typeof DELIVERY_RIGHTS[number]
+export const DELIVERY_SUBJECT_RIGHTS: Readonly<Record<'operator' | 'lead' | 'member', readonly DeliveryPermission[]>> = {
+  lead: DELIVERY_RIGHTS,
+  operator: [...DELIVERY_LEGACY_RIGHTS, 'inquire'],
+  member: ['facts', 'report', 'propose', 'delivery', 'inquire'],
+}
+export const DELIVERY_PREREQUISITES: Readonly<Partial<Record<DeliveryPermission, DeliveryPermission>>> = {
+  propose: 'facts', decide: 'facts', delivery: 'facts', inquire: 'facts', link: 'facts', report: 'facts', inboxUpdate: 'inboxBody',
+}
 export function responsibilityRead(action: unknown) {
   return action === 'get' || action === 'list' || action === 'capabilities' || action === 'inquire'
 }

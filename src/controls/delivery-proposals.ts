@@ -1,5 +1,5 @@
 import { array, capacity, id, increment, record, revision } from './validation.js'
-import { fail, type DeliveryContext, type Link, type Report } from './delivery-responsibility.js'
+import { fail, selfPassed, type DeliveryContext, type Link, type Report } from './delivery-responsibility.js'
 
 type Command = Record<string, unknown>
 const fields = ['proposalRef', 'roleNeed', 'scopeRef', 'basisRef', 'returnWhen', 'recheckRef']
@@ -61,8 +61,8 @@ function advance(cut: Series | undefined, event: ProposalEvent): Series {
 // Both writes and reopen replay the same transitions. A new proposal starts a new
 // answer chain, but keeps the per-exception revision monotone across all chains.
 interface ReportCut { report: Report; lastPass: number }
-function reportCut(report: Report, prior?: ReportCut): ReportCut {
-  const passed = report.result === 'passed' && report.authorRef === report.consumerRef
+function reportCut(report: Report, prior: ReportCut | undefined, leadRef?: string): ReportCut {
+  const passed = selfPassed(report, leadRef)
   return { report, lastPass: passed ? report.revision : prior?.lastPass ?? 0 }
 }
 function transition(cut: Series | undefined, event: ProposalEvent, current: ReportCut | undefined, owner: string, lead?: string) {
@@ -89,7 +89,7 @@ function transition(cut: Series | undefined, event: ProposalEvent, current: Repo
 export function changeProposal(link: Link, ctx: DeliveryContext, cmd: Command) {
   const exceptionId = id(cmd.exceptionId, 'exceptionId')
   let report: ReportCut | undefined
-  for (const item of link.reports) if (item.exceptionId === exceptionId) report = reportCut(item, report)
+  for (const item of link.reports) if (item.exceptionId === exceptionId) report = reportCut(item, report, ctx.leadRef)
   const cut = link.proposals?.filter(e => e.exceptionId === exceptionId).reduce<Series | undefined>(advance, undefined)
   const event = { ...payload(cmd), exceptionId, exceptionRevision: capacity(cmd.expectedExceptionRevision, 'expectedExceptionRevision'),
     revision: increment(revision(cmd.expectedProposalRevision, 'expectedProposalRevision')),
@@ -106,7 +106,7 @@ export function validateProposals(link: Link, leadRef?: string) {
   const reports = new Map<string, ReportCut[]>()
   for (const report of link.reports) {
     const group = reports.get(report.exceptionId) ?? []
-    group.push(reportCut(report, group.at(-1))); reports.set(report.exceptionId, group)
+    group.push(reportCut(report, group.at(-1), leadRef)); reports.set(report.exceptionId, group)
   }
   for (const item of array(link.proposals, 'proposals')) {
     const keys = actionFields(record(item, 'event').action)
@@ -126,14 +126,14 @@ function detail(event: ProposalEvent) {
   return { ...data, revision, exceptionRevision, at, source: 'report' }
 }
 
-export function proposalFacts(events: ProposalEvent[], reports: Report[]) {
+export function proposalFacts(events: ProposalEvent[], reports: Report[], leadRef?: string) {
   const report = reports.at(-1)!
   const cut = events.reduce<Series | undefined>(advance, undefined)
   const last = cut?.last, decision = cut?.decision
   const delivery = last?.action === 'delivery' ? last : undefined
   const stale = cut && cut.proposal.exceptionRevision !== report.revision
   const closed = !cut || reports.some(r => r.revision >= cut.proposal.exceptionRevision
-    && r.result === 'passed' && r.authorRef === r.consumerRef)
+    && selfPassed(r, leadRef))
   const followup = closed ? undefined : decision && delivery?.state !== 'received' ? 'return-due'
     : stale ? undefined : !decision ? 'await-decision' : decision.decision === 'refer' ? 'referred' : 'owner-action'
   return { proposalRevision: last?.revision ?? 0, ...(stale && { proposalStale: true }), ...(cut && { proposal: detail(cut.proposal) }),

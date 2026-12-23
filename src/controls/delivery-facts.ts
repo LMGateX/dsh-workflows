@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { proposalFacts, type ProposalEvent } from './delivery-proposals.js'
 import { record } from './validation.js'
-import { epoch, fail, parseHandle, same, strict } from './delivery-responsibility.js'
+import { epoch, fail, parseHandle, same, selfPassed, strict } from './delivery-responsibility.js'
 import type { DeliveryContext, Handle, Link, Member, Report, ResponsibilityState, Run } from './delivery-responsibility.js'
 
 const attention = ['review-wait', 'review-receipt', 'no-return', 'unverified', 'waiting']
@@ -13,9 +13,9 @@ function endedDuringGap(r: Report, runId: string | undefined, start: number, end
   return r.activeRunId !== undefined ? runId === r.activeRunId : end > r.at
 }
 
-function status(r: Report, producer: Member | undefined, runs: readonly Run[], matched: boolean) {
+function status(r: Report, producer: Member | undefined, runs: readonly Run[], matched: boolean, leadRef?: string) {
   // These two outcomes are always labelled author reports, never program attestations.
-  if (r.observation === 'rechecked' && r.result === 'passed' && r.authorRef === r.consumerRef) return 'rechecked'
+  if (selfPassed(r, leadRef)) return 'rechecked'
   if (r.observation !== 'gap') return 'review-receipt'
   if (!r.producerRef || !r.returnWhen) return 'no-return'
   if (runs.some(run => !run.conflict && run.start && run.end
@@ -28,10 +28,10 @@ function status(r: Report, producer: Member | undefined, runs: readonly Run[], m
 }
 
 function publicReport(r: Report, ctx: DeliveryContext) {
-  const { activeRunId, start, producerRef, consumerRef, returnWhen, authorRef, ...report } = r
+  const { activeRunId, start, producerRef, consumerRef, returnWhen, authorRef, leadRecheck, ...report } = r
   const producerVisible = ctx.coordinator || producerRef === ctx.actorRef
   const consumerVisible = ctx.coordinator || consumerRef === ctx.actorRef
-  return { ...report, ...(ctx.coordinator && start && { start }),
+  return { ...report, ...(ctx.coordinator && start && { start }), ...(ctx.coordinator && leadRecheck && { leadRecheck }),
     ...((ctx.coordinator || authorRef === ctx.actorRef) && { authorRef }),
     ...(producerVisible && producerRef && { producerRef }), ...(consumerVisible && { consumerRef }),
     ...(producerVisible && consumerVisible && returnWhen && { returnWhen }) }
@@ -51,7 +51,7 @@ function timeline(reports: Report[], events: ProposalEvent[], ctx: DeliveryConte
   return entries
 }
 
-function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, Member>, runs: Map<string, Run[]>, links: Link[], details: boolean) {
+function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, Member>, runs: Map<string, Run[]>, links: Link[], details: boolean, responsibleOwner?: string) {
   const proposals = new Map<string, ProposalEvent[]>()
   for (const event of link.proposals ?? []) {
     const series = proposals.get(event.exceptionId) ?? []
@@ -77,22 +77,24 @@ function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, 
       && producer?.running && producer.runId === start.runId && producer.endedAt === undefined
       && !run?.end && !run?.conflict && run?.start && run.start.at === producer.startedAt && run.start.at <= r.at
       && r.consumerRef === link.memberRef && directory.has(r.consumerRef) && r.activeRunId === start.runId)
-    const state = status(r, producer, history, matched)
+    const leadRef = ctx.leadRef ?? (ctx.coordinator ? ctx.actorRef : undefined)
+    const state = status(r, producer, history, matched, leadRef)
     const events = proposals.get(r.exceptionId) ?? []
-    const flow = proposalFacts(events, group)
+    const flow = proposalFacts(events, group, leadRef)
     const nextActor = flow.followup ? flow.followup === 'owner-action' ? 'owner' : 'coordinator'
-      : state === 'waiting' ? 'producer' : state === 'rechecked' ? undefined : 'owner'
+      : state === 'waiting' ? 'producer' : state === 'rechecked' ? undefined
+        : responsibleOwner === r.consumerRef ? 'owner' : 'consumer'
     const nextRef = nextActor === 'coordinator' ? (ctx.coordinator ? ctx.leadRef ?? ctx.actorRef : undefined)
       : nextActor === 'producer' ? ref : nextActor && consumerVisible ? r.consumerRef : undefined
     return { ...publicReport(r, ctx), slot: link.slot, firstAt: group[0]!.at, updatedAt: r.at, status: state, source: 'report',
       ...(details && { timeline: timeline(group, events, ctx) }),
-      ...flow, ...(link.role === 'owner' && { responsibleOwner: link.memberRef }), ...(nextActor && { nextActor }),
+      ...flow, ...(responsibleOwner && { responsibleOwner }), ...(nextActor && { nextActor }),
       startEvidence: state === 'waiting' ? 'matched' : start && ctx.coordinator ? 'reported' : 'unknown',
       ...(nextRef ? { nextRef } : {}) }
   })
 }
 
-export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryContext, details = false) {
+export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryContext, details = false, focus?: Handle) {
   const handleKey = (h: Handle) => JSON.stringify([h.workflowId, h.localTicketId])
   const byHandle = new Map<string, Link[]>()
   for (const link of state.links) {
@@ -134,7 +136,13 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
   })
   const runningOwners = new Set<string>()
   let unlinked = 0
+  // A focused lookup narrows the output, not the evidence needed for recovery.
+  const complete = ctx.known && ctx.coordinator && ctx.handles.every(h => {
+    const generation = epoch(h)
+    return byHandle.get(handleKey(h))?.every(l => l.closed || l.epoch !== generation || running(l.memberRef) !== null) ?? true
+  })
   const rows = ctx.handles.flatMap(h => {
+    if (focus && !same(h, focus)) return []
     const handle = { workflowId: h.workflowId, localTicketId: h.localTicketId }
     const scoped = byHandle.get(handleKey(h)) ?? [], key = epoch(h)
     const current = (l: Link) => !l.closed && l.epoch === key
@@ -143,13 +151,13 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
     if (!ctx.coordinator && !links.length) return []
     const owner = links.find(l => l.role === 'owner')
     if (owner?.running) runningOwners.add(owner.memberRef)
-    const exceptions = active.flatMap(link => exceptionsFor(link, ctx, directory, byMember, state.links, details))
+    const exceptions = active.flatMap(link => exceptionsFor(link, ctx, directory, byMember, state.links, details, owner?.memberRef))
     const delivered = h.progress && typeof h.progress === 'object' && 'status' in h.progress && h.progress.status === 'delivered'
     const inactive = !!delivered && !h.held && !owner && exceptions.every(e => e.status === 'rechecked')
     if (!owner && !inactive) unlinked++
     const live = owner && directory.get(owner.memberRef)
     // A completion is not a release. Ask for a manual check, never infer absence of jobs.
-    const checkNext = ctx.coordinator && ctx.known && !delivered && owner?.running === false
+    const checkNext = complete && !delivered && owner?.running === false
       && 'stopReason' in owner && owner.stopReason === 'completed' && owner.endedAt !== undefined && owner.endedAt <= ctx.now
       && owner.runId === live?.runId && owner.endedAt === live?.endedAt && owner.stopReason === live?.stopReason
       && links.every(l => l.role === 'coordinator' || l.running === false)
@@ -158,7 +166,7 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
       ?? (!owner ? 'unlinked' : owner.running === null ? 'unknown' : owner.running ? 'running' : 'not-running')
     const l0 = ctx.coordinator ? { targetRef: ctx.leadRef ?? ctx.actorRef, reason } : { reason }
     const history = scoped.filter(l => !current(l)).map(l => ({ ...project(l), generation: l.epoch > 0 ? l.epoch : null,
-      exceptions: exceptionsFor(l, ctx, new Map(), new Map(), state.links, details) }))
+      exceptions: exceptionsFor(l, ctx, new Map(), new Map(), state.links, details, l.role === 'owner' ? l.memberRef : undefined) }))
     return [{ handle, generation: h.held ? h.generation : null, held: h.held, links, history, l0, exceptions,
       ...(key < 0 ? { lastGeneration: -key } : {}),
       pending: !inactive && reason !== 'running' && reason !== 'waiting', ...(h.progress === undefined ? {} : { progress: h.progress }) }]
@@ -166,8 +174,6 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
   const counts = { held: rows.filter(r => r.held).length, running: ctx.coordinator ? ctx.running : members.filter(m => m.running).length,
     runningOwners: runningOwners.size, unlinked, noReturn: rows.filter(r => r.exceptions.some(e => e.status === 'no-return')).length,
     pending: rows.filter(r => r.pending).length }
-  const complete = ctx.known && ctx.coordinator && rows.every(r => r.links.every(l => l.running !== null))
-  if (!complete) for (const row of rows) if (row.l0.reason === 'check-next') row.l0.reason = 'not-running'
   return structuredClone({ rows, members, asOf: ctx.now, coverage: complete ? 'complete' as const : 'partial' as const, counts, next: null })
 }
 
@@ -249,9 +255,8 @@ export function readResponsibilities(state: ResponsibilityState, ctx: DeliveryCo
     const q = record(request, 'request', ['action', 'handle', 'cursor'])
     if (q.action === 'list' && !Object.hasOwn(q, 'handle')) return page(responsibilityFacts(state, ctx), ctx, 'list', q.cursor)
     if (q.action !== 'get') fail()
-    const handle = parseHandle(q.handle), handles = ctx.handles.filter(h => same(h, handle))
-    if (!handles.length) fail('access-denied')
-    const result = responsibilityFacts(state, { ...ctx, handles }, true)
+    const handle = parseHandle(q.handle)
+    const result = responsibilityFacts(state, ctx, true, handle)
     if (!result.rows.length) fail('access-denied')
     return page(result, ctx, 'get', q.cursor)
   })
