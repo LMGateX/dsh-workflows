@@ -86,6 +86,6 @@ node "$PW/node_modules/@playwright/test/cli.js" install chromium --only-shell
 node scripts/skill-loader-browser.mjs
 ```
 
-实页由 Playwright Test 1.66.1 与匹配的无头 Chromium 161.0.8219.4（开启浏览器沙箱）执行 `tests/skill-loader-settings.spec.mjs` 和 `tests/delivery.spec.mjs`。保留原版 Web 的 HTTP、客户端模块、登录交接和插件管理器；每次启动仅监听独立回环端口。业务操作走实页，独立读取走原生注册表、配置与 Host 网关。不同编辑器使用各自浏览器上下文。隔离进程退出后收回临时资料，默认无截图、录像或追踪。
+实页由 Playwright Test 1.66.1 与匹配的无头 Chromium 161.0.8219.4（开启浏览器沙箱）执行 `tests/skill-loader-settings.spec.mjs`、`tests/delivery.spec.mjs` 和 `tests/recommendation-policy.spec.mjs`。保留原版 Web 的 HTTP、客户端模块、登录交接和插件管理器；每次启动仅监听独立回环端口。业务操作走实页，独立读取走原生注册表、配置与 Host 网关。不同编辑器使用各自浏览器上下文。隔离进程退出后收回临时资料，默认无截图、录像或追踪。
 
 实页、`policy` 和 `check` 将已核散列的私有 tgz 直接交给原生管理器，校验安装文件及项目锁中的 YAML 依赖完整性。管理器可能需要从官方源解析依赖；隔离的是 Profile 和模型，不承诺整个安装过程离线。`switch` 及 `consumption` 保留从同一包解包目录安装的对照（含有意缺件试验）。`settings.mjs` 核继承、保留的预设修订及压缩后跨进程恢复；`check.mjs` 查真实 Standard/PTC 首步、更新声明、业务结果与尾查、压缩换窗、原引用退出、同名来源和工具遮蔽。仅替换模型端为确定性的本地响应，不证明外部模型遵循或纯文字离场时主动查询。
