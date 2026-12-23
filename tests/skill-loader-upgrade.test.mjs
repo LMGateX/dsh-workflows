@@ -11,6 +11,8 @@ import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.20.0', commit: '4883fca1fb2453819782d404a8927b7d398c012b',
+    sha256: '6118f1842de9e9f03c9ae1f4af70fd99790751a79c5f156abd99598c5e03ff89' },
   { version: '0.19.0', commit: 'fd9a3ade1bd85d5d9db03a955e827dbf1e451c75',
     sha256: '03415e879c8eb6a3e6ae8b076487e3ae76a37b607362221b5421094734847a8a' },
   { version: '0.16.0', commit: 'e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f',
@@ -25,7 +27,7 @@ const releases = [
 
 for (const { version, commit, sha256 } of releases) {
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.20.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+  test(`Web upgrades ${version} directly to 0.21.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -37,7 +39,7 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.20.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.21.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)

@@ -1,6 +1,6 @@
 # DSH Workflows
 
-[中文](README.zh-CN.md) · [Download v0.20.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.20.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.20.0/docs/workflow-guide.md)
+[中文](README.zh-CN.md) · [Download v0.21.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.21.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.21.0/docs/workflow-guide.md)
 
 Use different Skills in different DeepSeek Harness workspaces. Keep the bundled Matt Pocock set in one project, use a local team library in another, or read a workflow from `main` while coding on a feature branch. Collaboration controls are independent.
 
@@ -16,7 +16,7 @@ For model calls to Skills or collaboration tools, start a **Standard** session. 
 
 Ending a Skill use stops it immediately. Settings let you choose **Smart cleanup** (balanced by default) or **Only on compaction**, globally or per workspace. Historical text is not proof of an active use. Revocation takes precedence. A bounded elastic worker pool processes large plugin-owned Inbox index batches, never DSH session files or agent scheduling. Upgrading does not turn on the loader or Inbox.
 
-## Workspace inbox (0.20.0)
+## Workspace inbox (0.21.0)
 
 **Long sessions.** Quiet steps no longer check every past child. A selected return is revalidated by its original version and sender when possible; actual handoffs and explicit reads still check coverage. Use `list` with `excludeVersions: [{itemId, version}]` to omit originals you already hold. Omit the filter to see all open items and current status, or use `versions` to reread. Never combine the filters.
 
@@ -37,12 +37,12 @@ Persistent methods use the available window, not the automatic compaction thresh
 
 ## Install into the intended profile
 
-Back up settings as authorized. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.20.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
+Back up settings as authorized. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.21.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
 
 ```sh
-gh release download v0.20.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.20.0.tgz' -p 'SHA256SUMS'
+gh release download v0.21.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.21.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.20.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.21.0.tgz"
 ```
 
 Follow any restart notice from the plugin manager, then reload Web. In the plugin settings expand **Workflows & Skills**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
@@ -121,6 +121,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.20.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.20.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.20.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.20.0/CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.21.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.21.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.21.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.21.0/CHANGELOG.md).
 
 Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek, Matt Pocock or Jesse Vincent.
