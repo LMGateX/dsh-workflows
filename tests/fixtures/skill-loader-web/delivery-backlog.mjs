@@ -10,8 +10,8 @@ async function observe(ctx, preset, rpc, { agent, call, child, turn, requests, s
   await turn()
   await seedTasks(ctx, agent.id, 5)
   await agent.whenIdle()
-  const { leadRef } = await rpc(agent.id, 'deliverySettings')
-  const grant = (level, expectedGrantRevision) => rpc(agent.id, 'configureDelivery', { enabled: true, level,
+  const { leadRef, workspaceId, policyRevision } = await rpc(agent.id, 'deliverySettings')
+  const grant = (level, expectedGrantRevision) => rpc(agent.id, 'configureDelivery', { workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, enabled: true, level,
     operationId: 'grant-' + level, expectedGrantRevision, leadRef, grants })
   const facts = request => call('workflows_responsibility', request)
   await grant('L0', 0)

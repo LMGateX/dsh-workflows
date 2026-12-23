@@ -12,6 +12,7 @@ import { createDomainVersionedStorage, type VersionedTable, versionedStorageProo
 import type { InboxConfiguration } from './inbox-settings.js'
 import { configureDelivery, deliveryKey, effectiveGrant, mutateDelivery, parseDeliveryDocument, permitsTakeover,
   readDelivery, readDeliveryGrant, recordDelivery, switchReceiver, verifyReceiver,
+  needsDeliverySync, syncDeliveryPolicy, verifyDeliveryPolicy,
   type DeliveryDocument, type DeliveryIdentity } from './delivery-store.js'
 import type { DeliveryRuntimeCut } from './delivery-runtime.js'
 import { project as inboxIndex } from './delivery-inbox-source.js'
@@ -81,24 +82,39 @@ function inquire(doc: DeliveryDocument, ctx: DeliveryContext, raw: Record<string
     generation: link.epoch > 0 ? link.epoch : null, ...(link.epoch < 0 && { lastGeneration: -link.epoch }) } }
 }
 
-function settings(doc: DeliveryDocument, configured: boolean) {
-  return { ...effectiveGrant(doc), supportedRights: DELIVERY_RIGHTS, startSeq: coverage(doc).startSeq ?? doc.intervals.at(-1)?.startSeq ?? null, eligible: true,
+type Workspace = ReturnType<InboxConfiguration['forWorkspace']>
+function settings(doc: DeliveryDocument, workspace: Workspace) {
+  const { configured, delivery } = workspace
+  const { inherited, enabled, grants, leadRef, grantRevision, level } = effectiveGrant(doc)
+  const source = inherited?.source ?? (grantRevision ? 'session' : 'none')
+  return { enabled, grants, leadRef, grantRevision, level, source, policyRevision: delivery.revision, workspaceId: doc.identity.workspaceId,
+    supportedRights: DELIVERY_RIGHTS, startSeq: coverage(doc, enabled && grants.operator.includes('inboxBody') ? 'operator' : 'lead').startSeq ?? doc.intervals.at(-1)?.startSeq ?? null, eligible: true,
     takeover: configured && permitsTakeover(doc.grant) && doc.route?.ranges.at(-1)?.end === null }
 }
-function coverage(doc: DeliveryDocument) {
-  const takeover = doc.route?.ranges ?? []
-  const legacy = doc.intervals.map(i => ({ from: i.startSeq, end: i.endSeq }))
+// Legacy coverage uses commit offsets, takeover uses enqueue offsets. Clip both
+// to this reader's own history, including the precise-current restoration path.
+function coverage(doc: DeliveryDocument, role: 'lead' | 'operator' = 'lead') {
+  const floor = doc.grant.historyStart?.[role] ?? 0
+  const routeFloor = role === 'lead' ? doc.grant.routeStart ?? 0 : floor
+  const takeover = (doc.route?.ranges ?? []).filter(r => r.end === null || r.end >= routeFloor)
+    .map(r => ({ from: Math.max(r.from, routeFloor), end: r.end }))
+  const history = doc.grant.inherited?.source === 'none' ? [] : doc.intervals
+  const legacy = history.filter(i => i.endSeq === null || i.endSeq >= floor)
+    .map(i => ({ from: Math.max(i.startSeq, floor), end: i.endSeq }))
+  // A carry can predate its interval; successive confirmations can share one offset.
+  const carryStart = doc.grant.carryStart?.[role] ?? 0
+  const carryRefs = history.flatMap((i, index) => index >= carryStart && i.startSeq >= floor ? i.carryRefs : [])
   const intervals = legacy.concat(takeover)
   const open = intervals.filter(row => row.end === null)
   const startSeq = open.length ? Math.min(...open.map(row => row.from)) : takeover.at(-1)?.from
-  return { intervals, legacy, takeover, startSeq, closed: !open.length }
+  return { intervals, legacy, takeover, startSeq, carryRefs, closed: !open.length }
 }
-function sourceOf(doc: DeliveryDocument, lease: DeliveryLease, stamp: string) {
-  const { intervals, legacy, takeover, startSeq, closed } = coverage(doc)
+function sourceOf(doc: DeliveryDocument, lease: DeliveryLease, stamp: string, role: 'lead' | 'operator' = 'lead') {
+  const { intervals, legacy, takeover, startSeq, closed, carryRefs } = coverage(doc, role)
   if (startSeq == null || intervals.some(i => (i.end ?? i.from) > lease.end)) return changed()
   return lease.source({ stamp, startSeq, closed, takeover, legacy,
     intervals: intervals.flatMap(i => i.end === null ? [] : [{ from: i.from, end: i.end }]),
-    carryRefs: doc.intervals.flatMap(i => i.carryRefs) })
+    carryRefs })
 }
 function publicFailure(error: unknown): never {
   // Never relay a peer, event, storage parser or transport exception to a reader.
@@ -135,7 +151,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       ...(agent === root && rights.includes('inboxBody') ? ['workflows_inbox'] : [])]
   }
 
-  async function bind(cut: DeliveryRuntimeCut, caller: HostCaller, signal: AbortSignal) {
+  async function bind(cut: DeliveryRuntimeCut, caller: HostCaller, signal: AbortSignal, synchronizing = false) {
     const { ownerSessionId, instrumentInstanceId, controlWorkspaceId: workspaceId } = cut.instance
     const identity: DeliveryIdentity = { ownerSessionId, instrumentInstanceId, workspaceId, ownerCreatedAt: cut.ownerCreatedAt, leadRef: cut.leadRef }
     table ??= await open()
@@ -153,6 +169,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     const actor = group + ':' + cut.actorRef
     const workspace = (await config()).forWorkspace(workspaceId)
     verifyReceiver(doc, workspace)
+    if (!synchronizing) verifyDeliveryPolicy(doc, workspace.delivery)
     const stamp = JSON.stringify([actor, cut.proof, doc.grant.grantRevision, workspace.epoch, workspace.revision])
     const agent = caller.sessionId === null ? undefined : ctx.agents.get(SessionId(caller.sessionId))
     const session = agent?.session
@@ -166,8 +183,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
         ...(compute && { compute }),
         authorityKey: JSON.stringify([actor, instrumentInstanceId, doc.grant.grantRevision, workspace.epoch]),
         ...(currentOnly && { current: { ...range, stamp, state: doc.inbox,
-          intervals: range.intervals.flatMap(i => i.end === null ? [] : [{ from: i.from, end: i.end }]),
-          carryRefs: doc.intervals.flatMap(i => i.carryRefs) } }) }
+          intervals: range.intervals.flatMap(i => i.end === null ? [] : [{ from: i.from, end: i.end }]) } }) }
       return openDeliverySource(ctx, receiver)
     })
     const receiver = session?.header.id === ownerSessionId && session.header.origin !== 'subagent' ? session : undefined
@@ -175,7 +191,8 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
   }
   type Binding = Awaited<ReturnType<typeof bind>>
   async function authorizedSource(cut: DeliveryRuntimeCut, b: Binding, lease: DeliveryLease, doc = b.doc) {
-    const source = sourceOf(doc, lease, b.stamp)
+    if (b.group === 'member') deny()
+    const source = sourceOf(doc, lease, b.stamp, b.group)
     if (b.grant.grants[b.group].includes('facts')) {
       source.responsibility = { state: doc.responsibility, instanceId: cut.instance.instrumentInstanceId, ...await meter.measure('factsMs', () => cut.facts('mail')) }
     }
@@ -193,16 +210,26 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     const key = deliveryKey({ workspaceId, ownerSessionId: owner, ownerCreatedAt: session.header.createdAt })
     const row = table.get(key)
     const current = row === undefined ? undefined : parseDeliveryDocument(row)
-    if ((current?.route?.ranges.at(-1)?.end === null) === (configCut.configured && (!current || permitsTakeover(current.grant)))) return
+    if (!needsDeliverySync(current, configCut.delivery)
+      && (current?.route?.ranges.at(-1)?.end === null) === (configCut.configured && (!current || permitsTakeover(current.grant)))) return
     await runtime.withDeliveryContext(caller, owner, signal, true, async cut => {
       if (!cut.coordinator || cut.instance.controlWorkspaceId !== workspaceId || cut.ownerCreatedAt !== session.header.createdAt) return deny()
-      const b = await bind(cut, caller, signal)
+      const b = await bind(cut, caller, signal, true)
+      await cut.verify()
       if (ctx.agents.get(SessionId(owner))?.session !== session) return changed()
-      await switchReceiver(b.writer(), b.doc, b.workspace, session.seq, b.guard)
+      const seq = Math.max(session.inheritedEventCount, session.seq)
+      if (needsDeliverySync(b.doc, b.workspace.delivery)) {
+        await syncDeliveryPolicy(b.writer(), b.doc, b.workspace.delivery, { seq, workspace: b.workspace }, b.guard)
+      } else await switchReceiver(b.writer(), b.doc, b.workspace, seq, b.guard)
     }, workspaceId)
   }
 
   async function configure(cut: DeliveryRuntimeCut, b: Binding, raw: Record<string, unknown>) {
+    // The permission queue binds this confirmation to the viewed workspace and policy.
+    // Hash only the original session command so existing receipts remain replayable.
+    const { workspaceId, expectedPolicyRevision, confirmed, ...command } = raw
+    if (confirmed !== true || workspaceId !== b.identity.workspaceId) deny()
+    if (expectedPolicyRevision !== b.workspace.delivery.revision) changed()
     const lease = await b.source('configure')
     try {
       const seq = Math.max(lease.inheritedEventCount, lease.end)
@@ -215,10 +242,10 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       const carryRefs = refs.length ? await carryInbox(lease.source({ stamp: b.stamp, startSeq: seq }), refs) : []
       await cut.verify()
       const workspace = { ...b.workspace, configured: cut.modelInboxAllowed && b.workspace.configured }
-      const saved = await configureDelivery(b.writer(lease), b.identity, b.actor, raw, { seq, carryRefs, workspace }, () => {
+      const saved = await configureDelivery(b.writer(lease), b.identity, b.actor, command, { seq, carryRefs, workspace }, () => {
         b.guard(); if (!lease.valid()) changed()
       })
-      return { ...settings(saved.document, workspace.configured), appliedRevision: saved.appliedRevision, replayed: saved.replayed }
+      return { ...settings(saved.document, workspace), appliedRevision: saved.appliedRevision, replayed: saved.replayed }
     } finally { lease.close() }
   }
 
@@ -324,7 +351,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
           if (b.group !== 'operator' || !cut.coordinator) return deny()
           if (action === 'deliverySettings') {
             record(request, 'settings', [])
-            response = settings(b.doc, cut.modelInboxAllowed && b.workspace.configured)
+            response = settings(b.doc, { ...b.workspace, configured: cut.modelInboxAllowed && b.workspace.configured })
           } else response = await configure(cut, b, raw)
         }
         const value = parseHostJson(response)

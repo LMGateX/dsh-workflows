@@ -1,4 +1,4 @@
-import type { InboxEdit, InboxSettings } from './remote-contract.js';
+import { type DeliveryPolicy, type DeliveryPolicyEdit, type DeliveryPolicyView, type InboxEdit, type InboxSettings } from './remote-contract.js';
 import { type PolicySnapshot } from './policy.js';
 import { type VersionedTable } from './versioned-storage.js';
 interface InboxConfig {
@@ -12,13 +12,47 @@ interface InboxConfig {
     }[];
 }
 export declare const parseInboxConfig: (value: unknown) => InboxConfig;
+type Readers = {
+    readonly lead: number;
+    readonly operator: number;
+    readonly routeLead: number;
+};
+interface PolicyEntry {
+    readonly lastDenied: Readers;
+    readonly workspaceId: string | null;
+    readonly policy: DeliveryPolicy | null;
+    readonly revision: number;
+}
+interface PolicyDocument {
+    readonly schemaVersion: 2;
+    readonly epoch: string;
+    readonly revision: number;
+    readonly entries: readonly PolicyEntry[];
+}
+type SettingsRow = InboxConfig | PolicyDocument;
+export declare function parseSettingsRow(value: unknown): SettingsRow;
 /** The operator grant is separate from the model-writable policy and its revision. */
-export declare function inboxSettings(table: VersionedTable<InboxConfig>): {
+export declare function inboxSettings(table: VersionedTable<SettingsRow>): {
     read: (workspaceId: string | null, snapshot: PolicySnapshot, verified: boolean) => InboxSettings;
     save: ({ workspaceId, enabled, expectedRevision }: InboxEdit) => Promise<void>;
+    saveDelivery: ({ workspaceId, policy, expectedRevision }: DeliveryPolicyEdit) => Promise<void>;
+    readDelivery: (workspaceId: string | null) => DeliveryPolicyView;
     forWorkspace(workspaceId: string): {
         epoch: string;
         revision: number;
+        delivery: {
+            stamp: string;
+            lastDenied: {
+                lead: number;
+                operator: number;
+                routeLead: number;
+            };
+            revision: number;
+            policy: DeliveryPolicy | null;
+            source: "global" | "workspace" | "none";
+            supportedRights: readonly ("link" | "propose" | "delivery" | "decide" | "report" | "facts" | "inboxBody" | "inboxUpdate" | "inquire")[];
+            workspaceId: string | null;
+        };
         valid: () => boolean;
         enabled: boolean | null;
         configured: boolean;

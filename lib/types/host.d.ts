@@ -461,6 +461,9 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     responsibility(input: unknown, signal?: AbortSignal): Promise<HostJson>;
     inbox(input: unknown, signal?: AbortSignal): Promise<HostJson>;
     workflows(request: WorkflowRequest): Promise<WorkflowView>;
+    private deliveryPolicy;
+    readDeliveryPolicy(input: unknown): Promise<import("./controls/remote-contract.js").DeliveryPolicyView>;
+    saveDeliveryPolicy(input: unknown): Promise<import("./controls/remote-contract.js").DeliveryPolicyView>;
     private inboxSetting;
     readInboxSettings(input: unknown): Promise<InboxSettings>;
     saveInboxSettings(input: unknown): Promise<InboxSettings>;

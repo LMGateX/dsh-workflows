@@ -2,6 +2,12 @@ import { expect, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
 
 const worker = new URL('./fixtures/skill-loader-web/delivery-browser.mjs', import.meta.url)
 const field = (page, name) => page.locator(`[data-delivery="${name}"]`)
+const category = (page, name) => page.locator(`[data-settings-category="${name}"]`).click()
+async function sessionEditor(page, id) {
+  await category(page, 'delivery')
+  await field(page, 'settings').locator(':scope > summary').click()
+  await field(page, 'session').selectOption(id)
+}
 const collaboration = page => page.getByText('协作', { exact: true }).first()
 
 const inboxCard = page => page.getByRole('region', { name: '收件箱', exact: true })
@@ -17,6 +23,7 @@ async function saveRoute(section, value) {
 test('inbox takeover is scoped before any session exists and stale editors cannot overwrite it', async ({ boot }) => {
   await boot({ inbox: true }, async ({ open, command }) => {
     const page = await open('dark')
+    await category(page, 'inbox')
     const card = inboxCard(page)
     await expect(card.getByRole('heading', { name: '收件箱' })).toBeVisible()
     await expect(card.getByRole('group', { name: '当前收件箱' })).toContainText('动态生效，无需重启')
@@ -29,6 +36,7 @@ test('inbox takeover is scoped before any session exists and stale editors canno
     const before = await command('routes')
     expect(before.global).toMatchObject({ revision: 0, enabled: false })
     const stale = await open()
+    await category(stale, 'inbox')
     await workspace(stale, 'Consumption')
     const other = scope(stale, 'workspace')
     await other.locator('[data-inbox-setting]').selectOption('off')
@@ -59,7 +67,10 @@ test('inbox takeover is scoped before any session exists and stale editors canno
     await saveRoute(global, 'off')
     await expect(local.getByRole('status')).toContainText(/已关闭.*原生投递/)
     await saveRoute(local, 'on')
+    await category(page, 'skills')
     await expect(page.getByRole('region', { name: 'Skill 加载器' })).toContainText('无待重启变更')
+    await category(page, 'inbox')
+    await workspace(page, 'Consumption')
     await page.setViewportSize({ width: 760, height: 760 })
     expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
     await page.context().setOffline(true)
@@ -75,11 +86,72 @@ test('inbox takeover is scoped before any session exists and stale editors canno
     expect(routes.project).toMatchObject({ enabled: true, effective: true })
     expect(routes['Project B']).toMatchObject({ enabled: false, effective: false })
     const page = await open()
+    await category(page, 'inbox')
     await workspace(page, 'Project B')
     const local = scope(page, 'workspace')
     await expect(local.locator('[data-inbox-setting]')).toHaveValue('off')
     await workspace(page, 'Consumption')
     await expect(local.getByRole('status')).toContainText(/工作区独立设置.*短通知/)
+  })
+})
+
+test('compact summary retains the pending decision and remembers phone and desktop choices separately', async ({ boot }) => {
+  const decision = { question: '核对出版日期？' + 'LongTitle'.repeat(40), status: '待核', pending: true,
+    addressee: { kind: 'user' }, options: [{ key: 'A', label: '今日出版' }, { key: 'B', label: '下周出版' }] }
+  const extraWorkflows = ['Appendix '.repeat(18).trim(), 'Footnotes'.repeat(20)]
+  await boot({ worker, decision, extraWorkflows }, async ({ open, current, command }) => {
+    const page = await open('dark', current)
+    const summary = page.locator('[data-workflows-input-summary]')
+    const toggle = summary.locator('[data-workflows-input-toggle]')
+    const pending = summary.getByRole('button', { name: '查看待你裁决事项' })
+    const resize = width => page.setViewportSize({ width, height: width < 768 ? 640 : 970 })
+    async function check(expanded) {
+      await expect(toggle).toHaveAttribute('aria-expanded', String(expanded))
+      await expect(toggle).toHaveAccessibleName(expanded ? '收起 Workflows 摘要' : '展开 Workflows 摘要')
+      await expect(toggle).toBeInViewport()
+      await expect(summary).toContainText(/待你裁决\s*1/)
+      if (expanded) await expect(pending).toBeVisible()
+      else {
+        await expect(pending).toBeHidden()
+        await expect(toggle.getByText('待你裁决 1', { exact: true })).toBeVisible()
+        await expect.poll(() => summary.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(48)
+      }
+      expect(await summary.evaluate(node => {
+        const rect = node.getBoundingClientRect()
+        return rect.left >= 0 && rect.right <= innerWidth && node.scrollWidth <= node.clientWidth
+      })).toBe(true)
+    }
+    await check(true)
+    await resize(320)
+    await check(false)
+    await resize(1440)
+    await check(true)
+    await toggle.press('Enter')
+    await check(false)
+    await resize(320)
+    await check(false)
+    await toggle.click()
+    await check(true)
+    await resize(1440)
+    await check(false)
+    await resize(390)
+    await check(true)
+    await toggle.click()
+    await check(false)
+    await toggle.click()
+    await check(true)
+    await page.reload()
+    await check(true)
+    await resize(1440)
+    await check(false)
+    await resize(320)
+    await check(true)
+    await pending.click()
+    const dock = page.getByRole('region', { name: '待你裁决详情' })
+    await dock.locator('details[data-decision-item] > summary').click()
+    await dock.getByRole('button', { name: '插入选项：今日出版' }).click()
+    await expect(dock).toContainText('仅插入输入框，尚未发送或记录裁决。')
+    expect(await command('decision')).toMatchObject({ pending: true, sameContext: true })
   })
 })
 
@@ -136,14 +208,61 @@ test('expanded decisions show the whole question and context before options in t
   })
 })
 
+test('workspace grants need separate confirmation and a disabled session resumes only after confirmed inheritance', async ({ boot }) => {
+  await boot({ worker }, async ({ open, command, current }) => {
+    const page = await open()
+    await page.getByLabel('配置编辑范围').selectOption({ label: 'Consumption' })
+    await category(page, 'delivery')
+    const initial = await command('settings')
+    expect(initial).toMatchObject({ enabled: false, source: 'none' })
+    await expect(field(page, 'policy-source')).toContainText('未配置')
+    await field(page, 'policy-enabled').check()
+    await expect(field(page, 'policy-lead-link')).toBeDisabled()
+    await field(page, 'policy-lead-facts').check()
+    await field(page, 'policy-lead-link').check()
+    await field(page, 'policy-level').selectOption('L1')
+    await expect(page.getByText(/整组覆盖.*收件接管另设.*撤销协调者原文或处置权将阻止接管/)).toBeVisible()
+    await expect(field(page, 'policy-save')).toHaveAccessibleName('确认并保存策略')
+    expect(await command('settings')).toEqual(initial)
+    await field(page, 'policy-save').click()
+    await expect(field(page, 'policy-source')).toContainText('工作区覆盖')
+    expect(await command('settings')).toMatchObject({ enabled: true, source: 'workspace', level: 'L1',
+      grants: { lead: ['facts', 'link'], operator: [], member: [] }, takeover: false })
+    const reopened = await open('dark')
+    await reopened.getByLabel('配置编辑范围').selectOption({ label: 'Consumption' })
+    await sessionEditor(reopened, current.id)
+    const source = field(reopened, 'session-source')
+    await expect(source).toContainText('工作区覆盖')
+    await expect(field(reopened, 'policy-lead-link')).toBeChecked()
+    await field(reopened, 'enabled').uncheck()
+    await field(reopened, 'save').click()
+    await expect(source).toContainText('会话例外', { timeout: 12_000 })
+    const denied = await command('settings')
+    expect(denied).toMatchObject({ source: 'session', enabled: false })
+    await field(reopened, 'inherit').click()
+    await expect(field(reopened, 'save')).toHaveAccessibleName('确认恢复本会话继承')
+    expect(await command('settings')).toEqual(denied)
+    await field(reopened, 'save').click()
+    await expect(source).toContainText('工作区覆盖', { timeout: 12_000 })
+    expect(await command('settings')).toMatchObject({ source: 'workspace', enabled: true, level: 'L1' })
+    await page.context().setOffline(true)
+    try {
+      await expect(field(page, 'policy-unavailable')).toContainText(/请检查连接、工作区和插件版本后重读/)
+      await expect(field(page, 'policy-save')).toHaveCount(0)
+    } finally { await page.context().setOffline(false) }
+    await expect(field(page, 'policy-source')).toContainText('工作区覆盖')
+  })
+})
+
 test('one workspace save gives existing and new leads separate mailboxes without overriding refusals', async ({ boot }) => {
   await boot({ worker }, async ({ open, command, current }) => {
     const page = await open()
-    await field(page, 'settings').locator('summary').click()
-    await field(page, 'session').selectOption(current.id)
+    await sessionEditor(page, current.id)
     await expect(field(page, 'takeover')).toContainText('原生投递')
-    await workspace(page, 'Consumption')
-    const local = scope(page, 'workspace')
+    const inbox = await open('dark')
+    await category(inbox, 'inbox')
+    await workspace(inbox, 'Consumption')
+    const local = scope(inbox, 'workspace')
     const status = local.getByRole('group', { name: '当前收件箱' })
     await expect(status).not.toContainText('所选会话新件')
     await status.getByLabel('查看主会话').selectOption(current.id)
@@ -178,8 +297,7 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
     const view = await open('dark', current)
     await collaboration(view).click()
     const page = await open()
-    await field(page, 'settings').locator('summary').click()
-    await field(page, 'session').selectOption(current.id)
+    await sessionEditor(page, current.id)
     await expect(field(page, 'enabled')).toBeVisible()
     await expect(field(page, 'enabled')).not.toBeChecked()
     resume = current.id
@@ -293,8 +411,7 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
     await expect(field(view, 'receipt')).toContainText('Saved')
     expect((await command('inbox')).items.map(i => i.state)).toEqual(['pending', 'pending', 'pending'])
     const page = await open('dark')
-    await field(page, 'settings').locator('summary').click()
-    await field(page, 'session').selectOption(current.id)
+    await sessionEditor(page, current.id)
     await expect(field(page, 'operator-inboxBody')).toBeChecked()
     await field(page, 'operator-link').uncheck()
     await field(page, 'operator-inboxBody').uncheck()
@@ -309,8 +426,7 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
 test('operator sees independent proposal rights only for eligible actors', async ({ boot }) => {
   await boot({ worker }, async ({ open, command, current }) => {
     const page = await open()
-    await field(page, 'settings').locator('summary').click()
-    await field(page, 'session').selectOption(current.id)
+    await sessionEditor(page, current.id)
     await field(page, 'enabled').check()
     for (const right of ['operator-decide', 'operator-delivery', 'operator-propose', 'member-decide']) {
       await expect(field(page, right)).toHaveCount(0)
@@ -336,8 +452,7 @@ test('operator can inspect a member proposal but revocation clears it across a c
   await boot({ worker }, async ({ open, current, command }) => {
     resume = current.id
     const page = await open()
-    await field(page, 'settings').locator('summary').click()
-    await field(page, 'session').selectOption(current.id)
+    await sessionEditor(page, current.id)
     await field(page, 'enabled').check()
     for (const right of ['lead-facts', 'lead-link', 'member-facts', 'member-report', 'operator-facts', 'member-propose', 'lead-decide']) {
       await field(page, right).check()
@@ -386,8 +501,7 @@ async function save(page, command, revision) {
 test('operator reports to two own slots; each assigned consumer personally rechecks only their exception', async ({ boot }) => {
   await boot({ worker }, async ({ open, current, command }) => {
     const settings = await open()
-    await field(settings, 'settings').locator('summary').click()
-    await field(settings, 'session').selectOption(current.id)
+    await sessionEditor(settings, current.id)
     await field(settings, 'enabled').check()
     for (const right of ['lead-facts', 'lead-link', 'member-facts', 'member-report', 'operator-facts', 'operator-report']) {
       await field(settings, right).check()

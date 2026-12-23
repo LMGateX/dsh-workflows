@@ -13,12 +13,7 @@ type Props = DeliveryConnection & {
 type Scope = Props & { t: Text; workspace?: WorkspaceChoice; workspaceId: string | null; refresh: number; invalidatePeer(): void }
 const line: CSSProperties = { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', minWidth: 0 }
 
-export function InboxSettingsCard(props: Props): ReactElement {
-  const { locale, workspaces, ready } = props
-  useSyncExternalStore(cb => locale?.subscribe?.(cb) ?? (() => {}), () => locale?.getSnapshot?.().active, () => undefined)
-  const t: Text = (zh, en) => locale?.resolveText({ zh, en }) ?? zh
-  const [id, choose] = useState<string>()
-  const connection = props.deliveryGeneration
+export function useSettingsConnection(connection: DeliveryConnection['deliveryGeneration']) {
   const [online, setOnline] = useState(() => !connection || !!connection.getSnapshot())
   const [epoch, advance] = useState(0)
   useLayoutEffect(() => {
@@ -32,6 +27,15 @@ export function InboxSettingsCard(props: Props): ReactElement {
       browser?.removeEventListener('offline', offline); browser?.removeEventListener('online', refresh)
     }
   }, [connection])
+  return { online, epoch }
+}
+
+export function InboxSettingsCard(props: Props): ReactElement {
+  const { locale, workspaces, ready } = props
+  useSyncExternalStore(cb => locale?.subscribe?.(cb) ?? (() => {}), () => locale?.getSnapshot?.().active, () => undefined)
+  const t: Text = (zh, en) => locale?.resolveText({ zh, en }) ?? zh
+  const [id, choose] = useState<string>()
+  const { online, epoch } = useSettingsConnection(props.deliveryGeneration)
   // The two scopes share a CAS revision. A confirmed change makes the other view stale.
   const [globalTick, reloadGlobal] = useState(0)
   const [workspaceTick, reloadWorkspace] = useState(0)

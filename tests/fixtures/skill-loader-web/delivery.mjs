@@ -79,7 +79,7 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   assert.equal(initial.enabled, false)
   assert.equal(initial.grantRevision, 0)
   const grant = (revision, overrides) => api('configureDelivery', { operationId: 'grant-' + revision,
-    leadRef: initial.leadRef, expectedGrantRevision: revision, enabled: true, level: 'L0', grants, ...overrides })
+    leadRef: initial.leadRef, workspaceId: initial.workspaceId, expectedPolicyRevision: initial.policyRevision, confirmed: true, expectedGrantRevision: revision, enabled: true, level: 'L0', grants, ...overrides })
   // Hold the scripted peer after the native sender is acknowledged, before append.
   let startSeq
   const boundary = requests.length
@@ -193,8 +193,8 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
       await turn()
       await seedTasks(ctx, agent.id)
       await agent.whenIdle()
-      const { leadRef } = await rpc(agent.id, 'deliverySettings')
-      await rpc(agent.id, 'configureDelivery', { operationId: 'start', expectedGrantRevision: 0, enabled: true, leadRef, level, grants })
+      const { leadRef, workspaceId, policyRevision } = await rpc(agent.id, 'deliverySettings')
+      await rpc(agent.id, 'configureDelivery', { operationId: 'start', workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, expectedGrantRevision: 0, enabled: true, leadRef, level, grants })
       const { steps, entries } = await burst(takeover)
       const hints = steps.flatMap(delivery).filter(m => m.source.form === 'reminder')
       if (level === 'L1') assert.equal(hints.length, 1, JSON.stringify({ phase, level,
@@ -239,7 +239,7 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
         assert(!delivery(before).some(m => text(m).includes('A2 / new evidence')))
         if (phase === 'restore') return
         const config = await api('deliverySettings')
-        const drop = { operationId: 'remove-grants', enabled: false, leadRef: config.leadRef,
+        const drop = { operationId: 'remove-grants', enabled: false, leadRef: config.leadRef, workspaceId: config.workspaceId, expectedPolicyRevision: config.policyRevision, confirmed: true,
           level: 'L0', grants, expectedGrantRevision: config.grantRevision }
         const saved = await api('configureDelivery', drop)
         assert.equal(saved.enabled, false)

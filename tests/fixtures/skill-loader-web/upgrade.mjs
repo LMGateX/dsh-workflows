@@ -8,7 +8,7 @@ import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
-const version = '0.21.0'
+const version = '0.22.0'
 
 const workflowId = 'upgrade'
 const localTicketId = 'review-item'
@@ -92,7 +92,7 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  assert.ok(['0.16.0', '0.17.0', '0.18.0', '0.18.1', '0.19.0', '0.20.0'].includes(oldVersion))
+  assert.ok(['0.16.0', '0.17.0', '0.18.0', '0.18.1', '0.19.0', '0.20.0', '0.21.0'].includes(oldVersion))
   assert.match(ctx.webServer.getOrigin(), /^http:\/\/127\.0\.0\.1:\d+$/)
   const rpc = operatorGateway(ctx)
   let result
@@ -125,7 +125,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: true, defaults: {},
       workspaceOverrides: { [workspace]: { workspace: { enabled: true }, ticketProgress: { enabled: true },
         pendingDecisions: { enabled: true }, windows: { enabled: true, ticketWindowSize: 2, runningSubagentLimit: 2 } } } } })
-    if (['0.18.0', '0.18.1', '0.19.0', '0.20.0'].includes(oldVersion)) {
+    if (['0.18.0', '0.18.1', '0.19.0', '0.20.0', '0.21.0'].includes(oldVersion)) {
       await rpc('saveInboxSettings', { input: { workspaceId: workspace, enabled: false, expectedRevision: 0 } })
       await rpc('saveInboxSettings', { input: { workspaceId: null, enabled: true, expectedRevision: 1 } })
     }
@@ -138,7 +138,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       assert.ok(section(selection.after).includes(body('review')))
       selected = JSON.parse(selection.output).use
       assert.equal(selected.skill, 'review')
-      if (['0.19.0', '0.20.0'].includes(oldVersion)) {
+      if (['0.19.0', '0.20.0', '0.21.0'].includes(oldVersion)) {
         assert.ok(sources(selection.after, 'workflows-skill-use').some(m => m.source.formatVersion === (oldVersion === '0.19.0' ? 1 : 2)))
         const call = calls(turn, agent)
         const extra = await call(use({ action: 'select', skill: 'editor', reason: 'Archive a completed use',
@@ -164,7 +164,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     for (const workspaceId of [null, saved.workspace]) {
       const settings = await rpc('readInboxSettings', { input: { workspaceId } })
       assert.equal(settings.workspaceId, workspaceId)
-      if (['0.18.0', '0.18.1', '0.19.0', '0.20.0'].includes(oldVersion)) {
+      if (['0.18.0', '0.18.1', '0.19.0', '0.20.0', '0.21.0'].includes(oldVersion)) {
         assert.equal(settings.revision, 2)
         assert.equal(settings.source, workspaceId === null ? 'global' : 'workspace')
         assert.equal(settings.enabled, workspaceId === null)
@@ -185,7 +185,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
       assert.deepEqual(JSON.parse(prior.output).use, saved.selected)
       assert.equal(section(prior.before).split(body('review')).length, 2)
-      if (['0.19.0', '0.20.0'].includes(oldVersion)) {
+      if (['0.19.0', '0.20.0', '0.21.0'].includes(oldVersion)) {
         assert.ok(sources(prior.before, 'workflows-skill-use').every(m => m.source.formatVersion === 2))
         assert.doesNotMatch(section(prior.before), /BEGIN-editor/)
         assert.deepEqual(JSON.parse((await call(use({ action: 'list', state: 'closed' }))).output), saved.closed)

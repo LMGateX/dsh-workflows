@@ -33,8 +33,8 @@ async function grant(ctx, rpc, agent, turn) {
   await turn()
   await seedTasks(ctx, agent.id)
   await agent.whenIdle()
-  const { leadRef } = await rpc(agent.id, 'deliverySettings')
-  await rpc(agent.id, 'configureDelivery', { operationId: 'observe', expectedGrantRevision: 0,
+  const { leadRef, workspaceId, policyRevision } = await rpc(agent.id, 'deliverySettings')
+  await rpc(agent.id, 'configureDelivery', { workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, operationId: 'observe', expectedGrantRevision: 0,
     enabled: true, leadRef, level: 'L0', grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'],
       member: [], operator: ['facts', 'inboxBody'] } })
 }

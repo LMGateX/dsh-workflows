@@ -13,7 +13,7 @@ import type { TicketWindowCommand } from './windows.js';
 import type { CreateWorktree, ResourceBusiness, RetireDisposition } from './resources.js';
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export declare const REMOTE_NAMESPACE: "workflowsControls";
-export declare const REMOTE_METHODS: readonly ["workflows", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
+export declare const REMOTE_METHODS: readonly ["workflows", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "readDeliveryPolicy", "saveDeliveryPolicy", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
 export type RemoteMethod = typeof REMOTE_METHODS[number];
 export type HostJson = null | boolean | number | string | HostJson[] | {
     [key: string]: HostJson;
@@ -318,7 +318,27 @@ export interface InboxSettings extends InboxScope {
 }
 export declare function parseInboxScope(value: unknown): InboxScope;
 export declare function parseInboxEdit(value: unknown): InboxEdit;
+export interface DeliveryPolicy {
+    readonly enabled: boolean;
+    readonly level: 'L0' | 'L1';
+    readonly grants: Readonly<Record<keyof typeof DELIVERY_SUBJECT_RIGHTS, readonly DeliveryPermission[]>>;
+}
+export interface DeliveryPolicyView extends InboxScope {
+    readonly revision: number;
+    readonly policy: DeliveryPolicy | null;
+    readonly source: 'global' | 'workspace' | 'none';
+    readonly supportedRights: readonly DeliveryPermission[];
+}
+export interface DeliveryPolicyEdit extends InboxScope {
+    readonly expectedRevision: number;
+    readonly policy: DeliveryPolicy | null;
+    readonly confirmed: true;
+}
+export declare function parseDeliveryPolicy(value: unknown): DeliveryPolicy;
+export declare function parseDeliveryPolicyEdit(value: unknown): DeliveryPolicyEdit;
 export interface ControlsRemote {
+    readDeliveryPolicy(input: InboxScope): Promise<DeliveryPolicyView>;
+    saveDeliveryPolicy(input: DeliveryPolicyEdit): Promise<DeliveryPolicyView>;
     readInboxSettings(input: InboxScope): Promise<InboxSettings>;
     saveInboxSettings(input: InboxEdit): Promise<InboxSettings>;
     deliverySettings(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;

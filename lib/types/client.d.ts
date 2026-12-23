@@ -5,6 +5,7 @@ import type { PluginConfigViewProps } from '@deepseek-ai/dsh-client-ui-plugin-ma
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client';
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
 import type { InputProgressChoice } from './client-input-progress.js';
+import { type DecisionText } from './client-recommendation-policy.js';
 import type { RecommendationRemote } from './controls/recommendation-contract.js';
 import type { EffectivePolicy, PolicyField, PolicyIntent, PolicySnapshot } from './controls/policy.js';
 import type { InstrumentSnapshot } from './controls/instruments.js';
@@ -291,6 +292,10 @@ export declare function ObservedHeaderEntry(props: PropsRuntime<'conversation.se
     readonly summaryIdentity?: string;
 }): ReactElement | null;
 export declare function InputSummary(props: PropsRuntime<'conversation.input.dock'> & SummaryFace): ReactElement | null;
+declare function useInputDisclosure(): {
+    expanded: boolean;
+    toggle: () => void;
+};
 type InputDisclosure = InputProgressChoice;
 interface InputReadingPosition {
     readonly category: InputDisclosure;
@@ -309,6 +314,8 @@ interface InputOpening {
     readonly returnFocus: boolean;
 }
 interface InputReadingControl {
+    readonly disclosure: ReturnType<typeof useInputDisclosure>;
+    readonly decisionCount: number | null | undefined;
     readonly reading: InputReadingPosition | null;
     readonly setReading: InputReadingUpdate;
     readonly regionId?: string;
@@ -438,6 +445,7 @@ export declare function SupervisionSettingsPanel(props: {
     readonly remote: ControlsRemote;
     readonly workspace: string | null;
     readonly hidden?: boolean;
+    readonly text?: DecisionText;
 }): ReactElement | null;
 export declare function SupervisionHistory(props: {
     readonly remote: ControlsRemote;

@@ -32,7 +32,7 @@ async function mount(t, options = {}) {
   })
   const { createRoot } = await import('react-dom/client')
   const root = createRoot(document.body.appendChild(document.createElement('div')))
-  const access = { enabled: true, level: 'L0', grantRevision: 3, leadRef: 'verified', startSeq: 12, eligible: true,
+  const access = { source: 'session', workspaceId: 'w', policyRevision: 7, enabled: true, level: 'L0', grantRevision: 3, leadRef: 'verified', startSeq: 12, eligible: true,
     grants: { lead: [], operator: ['facts', 'inboxBody', 'inboxUpdate'], member: [] }, ...options.access }
   const reads = [], writes = [], views = { a: snapshot('a'), b: snapshot('b'), child: snapshot('child') }
   views.child.instance = views.a.instance
@@ -40,7 +40,11 @@ async function mount(t, options = {}) {
     listWorkspaces: async () => ok([{ id: 'w', title: 'Workspace', status: 'ok', sessionIds: Object.keys(views) }]),
     readSupervision: async () => ok(null), readSupervisionConfig: async () => ok({ revision: 1, schemaVersion: 1, defaults: {}, workspaceOverrides: {} }),
     deliverySettings: async arg => { reads.push(arg); return ok(access) },
-    configureDelivery: async arg => { writes.push(arg); Object.assign(access, arg.request, { grantRevision: 4 }); return ok(access) }, ...options.remote }
+    configureDelivery: async arg => {
+      writes.push(arg)
+      Object.assign(access, arg.request.inherit ? options.inherited : { ...arg.request, source: 'session' }, { grantRevision: access.grantRevision + 1 })
+      return ok(access)
+    }, ...options.remote }
   const observers = new client.SessionObserverCache(async id => ok(views[id]), 0)
   const observe = id => observers.observe(id)
   t.after(async () => {
@@ -52,6 +56,8 @@ async function mount(t, options = {}) {
     ? React.createElement(client.SettingsPage, { ...props, view: 'page', observe, refreshAll() {} })
     : React.createElement(client.Details, { ...props, sessionId: id, observer: observe(id), useTabInfo: () => ({ tab: { visible: true } }) })))
   await render('a')
+  const category = document.querySelector('[data-settings-category="delivery"]')
+  if (options.settings && category) await React.act(async () => category.click())
   const all = name => [...document.querySelectorAll('[data-delivery="' + name + '"]')]
   const get = name => all(name)[0]
   const click = (name, index = 0) => React.act(async () => all(name)[index].click())
@@ -67,10 +73,10 @@ test('session settings identify current read coverage independently of the grant
 })
 
 test('session grants distinguish inherited lead access from current takeover and explicit operator rights', async t => {
-  const f = await mount(t, { settings: true, lang: 'en', access: { grantRevision: 0, takeover: false,
+  const f = await mount(t, { settings: true, lang: 'en', access: { source: 'workspace', grantRevision: 0, takeover: false,
     grants: { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] } } })
   await f.select('session', 'a')
-  assert.match(f.get('settings').textContent, /Workspace default.*Native delivery/)
+  assert.match(f.get('settings').textContent, /Workspace override.*Native delivery/)
   assert.equal(f.get('lead-inboxBody').checked, true)
   assert.equal(f.get('operator-inboxBody').checked, false)
   f.access.takeover = true
@@ -99,12 +105,167 @@ test('delivery settings target only the selected main session and submit explici
   const [{ sessionId, request }] = f.writes
   assert.equal(sessionId, 'a')
   assert.equal(request.expectedGrantRevision, 3)
+  assert.deepEqual([request.workspaceId, request.expectedPolicyRevision, request.confirmed], ['w', 7, true])
   assert.ok(request.operationId)
   assert.equal(request.leadRef, 'verified')
   assert.equal(request.enabled, true)
   assert.equal(request.level, 'L1')
   assert.deepEqual(request.grants, { lead: ['facts', 'link'], operator: ['inboxBody', 'inboxUpdate'], member: [] })
-  assert.match(f.get('settings').textContent, /Saved/)
+  assert.match(f.get('settings').textContent, /Saved[.]/)
+  await f.click('lead-link')
+  assert.doesNotMatch(f.get('settings').textContent, /Saved[.]/)
+})
+
+test('restoring a session previews inherited rights and confirms only the selected scope and revisions', async t => {
+  const policy = { enabled: true, level: 'L1', grants: { lead: ['facts'], member: [], operator: [] } }
+  const f = await mount(t, { settings: true, inherited: { ...policy, source: 'global' }, remote: {
+    readDeliveryPolicy: async () => ok({ workspaceId: 'w', revision: 7, policy, source: 'global', supportedRights }),
+  } })
+  await f.select('session', 'a')
+  assert.match(f.get('settings').textContent, /会话例外/)
+  await f.click('inherit')
+  assert.match(f.get('settings').textContent, /全局默认.*L1.*查看事实/)
+  assert.equal(f.writes.length, 0)
+  const leadRef = f.access.leadRef
+  await f.click('save')
+  assert.match(f.get('session-source').textContent, /全局默认/)
+  assert.deepEqual(f.writes, [{ sessionId: 'a', request: { inherit: true, leadRef, confirmed: true, workspaceId: 'w',
+    operationId: f.writes[0].request.operationId, expectedGrantRevision: 3, expectedPolicyRevision: 7 } }])
+})
+
+test('workspace policy shows actual source and saves an independently confirmed role matrix', async t => {
+  const writes = []
+  const policy = { enabled: true, level: 'L1', grants: { lead: ['facts'], operator: [], member: [] } }
+  const f = await mount(t, { settings: true, lang: 'en', remote: {
+    readDeliveryPolicy: async () => ok({ workspaceId: 'w', revision: 7, source: 'global', supportedRights, policy }),
+    saveDeliveryPolicy: async input => {
+      writes.push(input)
+      return ok({ workspaceId: 'w', revision: 8, source: 'workspace', supportedRights, policy: input.policy })
+    },
+  } })
+  assert.match(f.get('policy-source')?.textContent ?? '', /Global default.*Enabled.*L1/)
+  assert.equal(f.get('policy-lead-facts').checked, true)
+  assert.equal(f.get('policy-operator-inboxUpdate').disabled, true)
+  assert.equal(f.get('policy-member-link'), undefined)
+  await f.click('policy-operator-inboxBody'); await f.click('policy-operator-inboxUpdate')
+  assert.deepEqual(writes, [])
+  await f.click('policy-save')
+  assert.deepEqual(writes, [{ workspaceId: 'w', expectedRevision: 7, confirmed: true, policy: { ...policy,
+    grants: { lead: ['facts'], operator: ['inboxBody', 'inboxUpdate'], member: [] } } }])
+  assert.match(f.get('policy-source').textContent, /Workspace override/)
+  assert.equal(f.get('policy-save').disabled, true)
+  assert.deepEqual(f.writes, [])
+})
+
+test('a session can explicitly stay off even before its parent enables delivery', async t => {
+  const f = await mount(t, { settings: true, access: { source: 'none', enabled: false, grantRevision: 0, startSeq: null,
+    grants: { lead: [], operator: [], member: [] } } })
+  await f.select('session', 'a')
+  assert.ok(f.get('override'))
+  await f.click('override')
+  assert.deepEqual(f.writes, [])
+  await f.click('save')
+  assert.equal(f.writes[0].request.enabled, false)
+  assert.equal(f.writes[0].request.expectedGrantRevision, 0)
+})
+
+test('workspace can refuse even with no parent, then preview and restore the current global grant', async t => {
+  const writes = []
+  const policy = { enabled: true, level: 'L1', grants: { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] } }
+  const f = await mount(t, { settings: true, remote: {
+    readDeliveryPolicy: async ({ workspaceId }) => ok(workspaceId === null
+      ? { workspaceId, revision: 8, source: 'global', supportedRights, policy }
+      : { workspaceId, revision: 7, source: 'none', supportedRights, policy: null }),
+    saveDeliveryPolicy: async input => {
+      writes.push(input)
+      return ok({ workspaceId: 'w', revision: input.expectedRevision + 1, supportedRights,
+        source: input.policy ? 'workspace' : 'global', policy: input.policy ?? policy })
+    },
+  } })
+  assert.equal(f.get('policy-enabled').checked, false)
+  assert.ok(f.get('policy-override'))
+  await f.click('policy-override'); await f.click('policy-save')
+  assert.equal(writes[0].policy.enabled, false)
+  await f.click('policy-inherit')
+  assert.match(f.window.document.body.textContent, /确认后跟随上级.*全局默认.*查看原文.*处置回件/)
+  assert.equal(writes.length, 1)
+  await f.click('policy-save')
+  assert.deepEqual(writes[1], { workspaceId: 'w', expectedRevision: 8, policy: null, confirmed: true })
+  assert.match(f.get('policy-source').textContent, /全局默认.*已开启/)
+  assert.equal(f.get('policy-override').checked, false)
+})
+
+test('a global policy conflict locks the draft until reload, with no workspace changes carried across', async t => {
+  const writes = []
+  let revision = 4
+  const f = await mount(t, { settings: true, remote: {
+    readDeliveryPolicy: async ({ workspaceId }) => ok({ workspaceId, revision, source: 'none', supportedRights, policy: null }),
+    saveDeliveryPolicy: async input => { writes.push(input); revision++; return { ok: false, error: 'revision-conflict' } },
+  } })
+  await f.click('policy-enabled'); await f.click('policy-member-facts')
+  await React.act(async () => {
+    const target = f.window.document.querySelector('select[aria-label="配置编辑范围"]')
+    target.value = ''; target.dispatchEvent(new f.window.Event('change', { bubbles: true }))
+  })
+  assert.equal(f.get('policy-enabled').checked, false)
+  await f.click('policy-enabled'); await f.click('policy-save')
+  assert.deepEqual(writes, [{ workspaceId: null, expectedRevision: 4, confirmed: true, policy: { enabled: true, level: 'L0',
+    grants: { lead: [], operator: [], member: [] } } }])
+  assert.equal(f.get('policy-save').disabled, true)
+  assert.match(f.get('policy-source').textContent, /未核实/)
+  await f.click('policy-reload')
+  assert.match(f.get('policy-source').textContent, /未配置.*r5/)
+  assert.equal(f.get('policy-enabled').checked, false)
+  assert.equal(writes.length, 1)
+})
+
+test('a stale session confirmation is never reported as saved and needs reload', async t => {
+  const access = { source: 'session', workspaceId: 'w', policyRevision: 7, enabled: true, level: 'L0', grantRevision: 3, leadRef: 'verified',
+    startSeq: 12, eligible: true, grants: { lead: [], operator: [], member: [] } }
+  const f = await mount(t, { settings: true, access, remote: { configureDelivery: async () => ok(access) } })
+  await f.select('session', 'a'); await f.click('lead-facts'); await f.click('save')
+  assert.doesNotMatch(f.get('settings').textContent, /已保存。/)
+  assert.match(f.get('settings').textContent, /保存未确认.*重读/)
+  await f.click('reload')
+  assert.equal(f.get('lead-facts').checked, false)
+})
+
+test('clearing the global policy warns about separate lead inbox rights before confirmation', async t => {
+  const writes = []
+  const f = await mount(t, { settings: true, lang: 'en', remote: {
+    listWorkspaces: async () => ok([]),
+    readDeliveryPolicy: async ({ workspaceId }) => ok({ workspaceId, revision: 9, source: 'global', supportedRights,
+      policy: { enabled: false, level: 'L0', grants: { lead: [], operator: [], member: [] } } }),
+    saveDeliveryPolicy: async input => {
+      writes.push(input)
+      return ok({ workspaceId: null, revision: 10, source: 'none', supportedRights, policy: null })
+    },
+  } })
+  await f.click('policy-inherit')
+  assert.ok(f.get('policy-save').closest('fieldset').textContent.includes('lead may read and update originals'))
+  assert.equal(writes.length, 0)
+  await f.click('policy-save')
+  assert.deepEqual(writes, [{ workspaceId: null, expectedRevision: 9, policy: null, confirmed: true }])
+  assert.match(f.get('policy-source').textContent, /Not configured/)
+})
+
+test('an inconsistent session grant never offers inbox updates without original access', async t => {
+  const f = await mount(t, { settings: true, access: { grants: { lead: [], member: [], operator: ['inboxUpdate'] } } })
+  await f.select('session', 'a')
+  assert.equal(!!f.get('save'), false)
+  assert.match(f.get('settings').textContent, /暂时无法确认授权/)
+})
+
+test('responses from a different workspace cannot provide a policy or session grant', async t => {
+  const f = await mount(t, { settings: true, access: { workspaceId: 'other' }, remote: {
+    readDeliveryPolicy: async () => ok({ workspaceId: 'other', revision: 5, supportedRights, source: 'none', policy: null }),
+    saveDeliveryPolicy: async () => assert.fail('must not write a misbound policy'),
+  } })
+  await f.select('session', 'a')
+  assert.ok(f.get('policy-unavailable'))
+  assert.equal(!!f.get('policy-save'), false)
+  assert.equal(!!f.get('save'), false)
+  assert.equal(!!f.get('leadRef'), false)
 })
 
 const supportedRights = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate', 'propose', 'decide', 'delivery', 'inquire']

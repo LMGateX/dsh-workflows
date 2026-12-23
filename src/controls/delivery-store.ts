@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { InboxAuthority } from './inbox-settings.js'
-import { DELIVERY_RIGHTS as rights, DELIVERY_LEGACY_RIGHTS as legacyRights, DELIVERY_SUBJECT_RIGHTS as subjectRights,
-  DELIVERY_PREREQUISITES as dependency } from './remote-contract.js'
+import { DELIVERY_RIGHTS as rights, DELIVERY_LEGACY_RIGHTS as legacyRights, parseDeliveryPolicy, type DeliveryPolicyView } from './remote-contract.js'
 import { isDeepStrictEqual } from 'node:util'
 import { canonicalJson, MODEL_RECEIPT_LIMIT } from './model-output.js'
 import { emptyResponsibilities, validateResponsibilities, type ResponsibilityState } from './delivery-responsibility.js'
@@ -37,7 +36,19 @@ interface Settings {
   readonly grants: DeliveryGrants
   readonly level: 'L0' | 'L1'
 }
-export interface DeliveryGrant extends Settings { readonly grantRevision: number }
+type PolicyStamp = Pick<DeliveryPolicyView, 'source' | 'revision'> & { readonly stamp: string }
+type Boundaries = Readonly<Record<'lead' | 'operator', number>>
+type Selection = PolicyStamp & Pick<DeliveryPolicyView, 'policy' | 'workspaceId'> & { readonly lastDenied: Boundaries & { readonly routeLead: number } }
+type Workspace = InboxAuthority & { readonly delivery?: Selection }
+export interface DeliveryGrant extends Settings {
+  readonly grantRevision: number
+  readonly inherited?: PolicyStamp
+  readonly historyStart?: Boundaries
+  /** Lead-only fallback is continuous for takeover, not ordinary history. */
+  readonly routeStart?: number
+  /** First permitted interval index: several cuts can share a sequence. */
+  readonly carryStart?: Boundaries
+}
 export interface DeliveryConfiguration extends Settings {
   readonly expectedGrantRevision: number
   readonly operationId: string
@@ -51,17 +62,11 @@ function distinctIds(value: unknown, label: string): string[] {
 }
 
 function settings(r: Record<string, unknown>, schema: DeliveryDocument['schemaVersion'] = 2): Settings {
-  const grants = record(r.grants, 'delivery grants', ['lead', 'operator', 'member'])
-  function permissions(subject: DeliverySubject) {
-    const list = distinctIds(grants[subject], 'delivery permission')
-    const allowed = (schema === 1 ? legacyRights : rights).filter(right => list.includes(right))
-    if (allowed.length !== list.length || allowed.some(right => !subjectRights[subject].includes(right))
-      || allowed.some(right => dependency[right] && !list.includes(dependency[right]))) invalid('invalid delivery permissions')
-    return allowed
+  const policy = parseDeliveryPolicy({ enabled: r.enabled, level: r.level, grants: r.grants })
+  if (schema === 1 && Object.values(policy.grants).some(list => list.some(right => !legacyRights.some(old => old === right)))) {
+    invalid('invalid legacy delivery permissions')
   }
-  if (r.level !== 'L0' && r.level !== 'L1') invalid('invalid delivery level')
-  return { enabled: boolean(r.enabled, 'enabled'), leadRef: id(r.leadRef, 'leadRef'), level: r.level,
-    grants: { lead: permissions('lead'), operator: permissions('operator'), member: permissions('member') } }
+  return { ...policy, leadRef: id(r.leadRef, 'leadRef') }
 }
 
 const settingKeys = ['enabled', 'leadRef', 'grants', 'level']
@@ -257,10 +262,17 @@ export const parseDeliveryDocument = immutableDocumentParser((value: unknown): D
     const r = record(value, 'delivery', ['schemaVersion', 'identity', 'revision', 'observationRevision', 'grant', 'intervals', 'operations',
       'responsibility', 'inbox', 'reminders', 'route'])
     const identity = parseIdentity(r.identity)
-    const g = record(r.grant, 'grant', [...settingKeys, 'grantRevision'])
+    const g = record(r.grant, 'grant', [...settingKeys, 'grantRevision', 'inherited', 'historyStart', 'carryStart', 'routeStart'])
     const { schemaVersion } = r
     if (schemaVersion !== 1 && schemaVersion !== 2) invalid('invalid delivery version')
-    const grant = { ...settings(g, schemaVersion), grantRevision: revision(g.grantRevision, 'grantRevision') }
+    const grant: DeliveryGrant = { ...settings(g, schemaVersion), grantRevision: revision(g.grantRevision, 'grantRevision'),
+      ...(g.inherited !== undefined && { inherited: policyStamp(g.inherited) }),
+      ...(g.historyStart !== undefined && { historyStart: boundaries(g.historyStart) }),
+      ...(g.routeStart !== undefined && { routeStart: revision(g.routeStart, 'route start') }),
+      ...(g.carryStart !== undefined && { carryStart: boundaries(g.carryStart) }) }
+    if (!!grant.historyStart !== (grant.routeStart !== undefined) || !!grant.historyStart !== !!grant.carryStart
+      || grant.inherited && !grant.historyStart
+      || grant.historyStart && (schemaVersion !== 2 || !grant.grantRevision)) invalid('invalid inherited grant')
     if (identity.leadRef !== grant.leadRef || !validateResponsibilities(r.responsibility, schemaVersion, identity.leadRef)
       || !validateInbox(r.inbox) || !validateReminders(r.reminders, schemaVersion)) invalid('invalid delivery document')
     const doc: Omit<DeliveryDocument, keyof Domains | 'operations'> = {
@@ -286,14 +298,71 @@ export function verifyReceiver(doc: DeliveryDocument, workspace?: InboxAuthority
   if (doc.route && (doc.route.epoch !== workspace?.epoch || doc.route.revision > workspace.revision)) denied()
 }
 
+function boundaries(value: unknown): Boundaries {
+  const row = record(value, 'delivery boundaries', ['lead', 'operator'])
+  return { lead: revision(row.lead, 'lead boundary'), operator: revision(row.operator, 'operator boundary') }
+}
+
+function policyStamp(value: unknown): PolicyStamp {
+  const row = record(value, 'delivery policy stamp', ['stamp', 'source', 'revision'])
+  const { source } = row
+  if (source !== 'none' && source !== 'global' && source !== 'workspace') denied()
+  const stamp = id(row.stamp, 'stamp'), version = revision(row.revision, 'policy revision')
+  if (stamp === 'none') {
+    if (source !== 'none') denied()
+  } else {
+    const changed = stamp.slice(stamp.lastIndexOf(':') + 1)
+    if (stamp.lastIndexOf(':') < 1 || !/^[1-9]\d*$/u.test(changed) || Number(changed) > version) denied()
+  }
+  return { stamp, source, revision: version }
+}
+
+function inheritedSettings(identity: DeliveryIdentity, delivery: Selection) {
+  const { source, stamp, revision, policy } = delivery
+  if (delivery.workspaceId !== identity.workspaceId || (source === 'none') !== (policy === null)) denied()
+  const inherited = policyStamp({ source, stamp, revision })
+  const settings = policy === null ? { enabled: false, level: 'L0' as const, grants: { lead: [], operator: [], member: [] } }
+    : parseDeliveryPolicy(policy)
+  return { ...settings, leadRef: identity.leadRef, inherited }
+}
+
+/** A pre-inheritance configuration, including a refusal, is a session override. */
+export function needsDeliverySync(doc: DeliveryDocument | undefined, delivery?: Selection): boolean {
+  const prior = doc?.grant.inherited
+  if (!delivery) {
+    if (prior) denied()
+    return false
+  }
+  if (doc && delivery.workspaceId !== doc.identity.workspaceId) denied()
+  if (!prior) return !doc?.grant.grantRevision && (delivery.policy !== null || !!doc?.route && delivery.lastDenied.routeLead > 0)
+  if (!doc) denied()
+  const next = inheritedSettings(doc.identity, delivery)
+  if (delivery.revision < prior.revision) denied()
+  if (delivery.stamp !== prior.stamp) {
+    const epoch = (stamp: string) => stamp.slice(0, stamp.lastIndexOf(':'))
+    if (delivery.stamp === 'none' || prior.stamp !== 'none' && epoch(prior.stamp) !== epoch(delivery.stamp)) denied()
+    if (Number(delivery.stamp.slice(delivery.stamp.lastIndexOf(':') + 1)) <= prior.revision) denied()
+    return true
+  }
+  const { grant } = doc
+  if (prior.source !== delivery.source || grant.enabled !== next.enabled || grant.level !== next.level
+    || !isDeepStrictEqual(grant.grants, next.grants)) denied()
+  return false
+}
+
+export function verifyDeliveryPolicy(doc: DeliveryDocument, delivery?: Selection) {
+  if (needsDeliverySync(doc, delivery)) denied()
+}
+
 /** Synchronous declaration hint only. Pending or uncertain storage is never a grant. */
-export function readDeliveryGrant(table: VersionedTable<DeliveryDocument>, owner: DeliveryOwner | DeliveryIdentity, workspace?: InboxAuthority): DeliveryGrant | undefined {
+export function readDeliveryGrant(table: VersionedTable<DeliveryDocument>, owner: DeliveryOwner | DeliveryIdentity, workspace?: Workspace): DeliveryGrant | undefined {
   try {
     const key = deliveryKey(owner)
     registerVersionedTable(table)
     if (!versionedTableProof(table, key)) return
     const doc = parseDeliveryDocument(table.get(key))
     verifyReceiver(doc, workspace)
+    verifyDeliveryPolicy(doc, workspace?.delivery)
     if (matches(doc.identity, owner)) return effectiveGrant(doc)
   } catch { /* Fail closed. The authorized read reports the fault. */ }
 }
@@ -312,11 +381,14 @@ export async function readDelivery(storage: Storage, owner: DeliveryIdentity): P
 /** A verified receiver cut, never a read or a missing/invalid row, activates the
  * default lead rights. Explicit user grants (including refusals) always win. */
 export function effectiveGrant(doc: DeliveryDocument): DeliveryGrant {
-  if (doc.grant.grantRevision || !doc.route) return doc.grant
+  if (!doc.route || !unconfigured(doc.grant)) return doc.grant
   return { ...doc.grant, enabled: true, grants: { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] } }
 }
+function unconfigured(grant: DeliveryGrant) {
+  return !grant.grantRevision || grant.inherited?.source === 'none'
+}
 export function permitsTakeover(grant: DeliveryGrant) {
-  return !grant.grantRevision || grant.enabled && grant.grants.lead.includes('inboxBody') && grant.grants.lead.includes('inboxUpdate')
+  return unconfigured(grant) || grant.enabled && grant.grants.lead.includes('inboxBody') && grant.grants.lead.includes('inboxUpdate')
 }
 
 function denied(): never { throw new ControlsError('access-denied', 'Delivery grant unavailable.') }
@@ -353,7 +425,13 @@ function nextRoute(doc: DeliveryDocument, grant: DeliveryGrant, workspace: Inbox
 
 /** Persist only the receiver's half-open sequence intervals. Switching to native
  * closes acquisition, not the right to recover already admitted work. */
-export async function switchReceiver(storage: Storage, doc: DeliveryDocument, workspace: InboxAuthority, seq: number, guard: Guard) {
+export async function switchReceiver(storage: Storage, doc: DeliveryDocument, workspace: Workspace, seq: number, guard: Guard) {
+  // A new route must checkpoint earlier withdrawals in this same write, or
+  // it would be indistinguishable from a legacy receiver that missed them.
+  if (workspace.delivery && firstReceiverAfterDenial(doc, workspace.delivery, workspace)) {
+    await syncDeliveryPolicy(storage, doc, workspace.delivery, { seq, workspace }, guard)
+    return
+  }
   const route = nextRoute(doc, doc.grant, workspace, seq)
   if (!route) return
   await commit(storage, doc, { ...doc, revision: increment(doc.revision), observationRevision: increment(doc.observationRevision), route }, guard) ?? conflict()
@@ -399,10 +477,80 @@ async function apply(storage: Storage, identity: DeliveryIdentity, intent: Inten
   return { document: next, appliedRevision, replayed: false, receipt: next.operations.at(-1)!.receipt }
 }
 
+/** Only a continuously authorized reader retains the previous cut. Include the
+ * policy's last withdrawal even if no receiver was online to observe it. */
+function transition(doc: DeliveryDocument, grant: DeliveryGrant, seq: number, carryRefs: readonly string[], workspace?: Workspace, delivery?: Selection) {
+  let split = false
+  if (grant.inherited || doc.grant.historyStart) {
+    const before = doc.grant
+    const follow = delivery && (before.inherited || !before.grantRevision)
+    const lastSeen = before.inherited?.revision ?? 0
+    const route = effectiveGrant(doc)
+    const routeStart = route.enabled && route.grants.lead.includes('inboxBody')
+      && !(follow && delivery.lastDenied.routeLead > lastSeen) ? before.routeStart ?? 0 : seq
+    if (seq < routeStart) conflict()
+    const carryStart = { lead: 0, operator: 0, ...before.carryStart }
+    function boundary(subject: keyof Boundaries) {
+      const previous = before.historyStart?.[subject] ?? 0
+      if (seq < previous) conflict()
+      const interrupted = follow && delivery.lastDenied[subject] > lastSeen
+      if (!interrupted && before.enabled && before.grants[subject].includes('inboxBody')) return previous
+      carryStart[subject] = doc.intervals.length
+      split = true
+      return seq
+    }
+    grant = { ...grant, historyStart: { lead: boundary('lead'), operator: boundary('operator') }, carryStart, routeStart }
+  }
+  const intervals = [...doc.intervals]
+  const last = intervals.at(-1)
+  if (last && seq < (last.endSeq ?? last.startSeq)) conflict()
+  if (last?.endSeq === null && split && grant.enabled) {
+    intervals[intervals.length - 1] = { ...last, endSeq: seq }
+    intervals.push({ startSeq: seq, endSeq: null, carryRefs })
+  } else if (last?.endSeq === null) {
+    intervals[intervals.length - 1] = { ...last, endSeq: grant.enabled ? null : seq,
+      carryRefs: [...new Set([...last.carryRefs, ...carryRefs])].sort() }
+  } else if (grant.enabled) intervals.push({ startSeq: seq, endSeq: null, carryRefs })
+  const route = workspace && nextRoute(doc, grant, workspace, seq)
+  return { grant, intervals, ...(route && { route }) }
+}
+
+function firstReceiverAfterDenial(doc: DeliveryDocument, delivery: Selection, workspace?: Workspace) {
+  return !doc.route && !doc.grant.grantRevision && workspace?.configured && delivery.lastDenied.routeLead > 0
+}
+
+export async function syncDeliveryPolicy(storage: Storage, doc: DeliveryDocument, delivery: Selection,
+  cut: { seq: number; workspace?: Workspace }, guard: Guard): Promise<DeliveryDocument> {
+  guard()
+  if (!needsDeliverySync(doc, delivery) && !firstReceiverAfterDenial(doc, delivery, cut.workspace)) return doc
+  const settings = inheritedSettings(doc.identity, delivery)
+  const intent = { actor: 'policy', operationId: randomUUID(), command: settings.inherited }
+  const result = await apply(storage, doc.identity, intent, async current => {
+    if (current.revision !== doc.revision) conflict()
+    const grant = { ...settings, grantRevision: increment(current.grant.grantRevision) }
+    return transition(current, grant, revision(cut.seq, 'delivery cut'), [], cut.workspace, delivery)
+  }, guard)
+  return result.document
+}
+
 /** Operator-only; cut carries resolved item/version pairs from the authorized source. */
 export async function configureDelivery(storage: Storage, identity: DeliveryIdentity, actor: string, request: unknown,
-  cut: { seq: number; carryRefs?: readonly string[]; workspace?: InboxAuthority }, guard?: Guard): Promise<Result> {
-  const command = parseDeliveryConfiguration(request)
+  cut: { seq: number; carryRefs?: readonly string[]; workspace?: Workspace }, guard?: Guard): Promise<Result> {
+  const input = record(request, 'delivery configuration')
+  if (input.inherit === true) {
+    record(input, 'restore delivery policy', ['inherit', 'leadRef', 'operationId', 'expectedGrantRevision'])
+    const delivery = cut.workspace?.delivery
+    if (!delivery || input.leadRef !== identity.leadRef || cut.carryRefs?.length) denied()
+    const expected = revision(input.expectedGrantRevision, 'expectedGrantRevision')
+    const command = { ...input, policyRevision: delivery.revision }
+    return apply(storage, identity, { actor, operationId: id(input.operationId, 'operationId'), command }, async doc => {
+      if (expected !== doc.grant.grantRevision) conflict()
+      verifyDeliveryPolicy(doc, delivery)
+      const grant = { ...inheritedSettings(identity, delivery), grantRevision: increment(expected) }
+      return transition(doc, grant, revision(cut.seq, 'delivery cut'), [], cut.workspace, delivery)
+    }, guard)
+  }
+  const command = parseDeliveryConfiguration(input)
   const seq = revision(cut.seq, 'delivery cut')
   const carryRefs = parseRefs(cut.carryRefs ?? [])
   if (command.leadRef !== identity.leadRef || carryRefs.length !== command.carryRefs.length) denied()
@@ -410,15 +558,7 @@ export async function configureDelivery(storage: Storage, identity: DeliveryIden
     if (command.expectedGrantRevision !== doc.grant.grantRevision) conflict()
     const { enabled, level, leadRef, grants } = command
     const grant = { enabled, level, leadRef, grants, grantRevision: increment(doc.grant.grantRevision) }
-    const intervals = [...doc.intervals]
-    const last = intervals.at(-1)
-    if (last && seq < (last.endSeq ?? last.startSeq)) conflict()
-    if (last?.endSeq === null) {
-      intervals[intervals.length - 1] = { ...last, endSeq: grant.enabled ? null : seq,
-        carryRefs: [...new Set([...last.carryRefs, ...carryRefs])].sort() }
-    } else if (grant.enabled) intervals.push({ startSeq: seq, endSeq: null, carryRefs })
-    const route = cut.workspace && nextRoute(doc, grant, cut.workspace, seq)
-    return { grant, intervals, ...(route && { route }) }
+    return transition(doc, grant, seq, carryRefs, cut.workspace)
   }, guard)
 }
 

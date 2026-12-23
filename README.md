@@ -1,6 +1,6 @@
 # DSH Workflows
 
-[中文](README.zh-CN.md) · [Download v0.21.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.21.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.21.0/docs/workflow-guide.md)
+[中文](README.zh-CN.md) · [Download v0.22.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.22.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.22.0/docs/workflow-guide.md)
 
 Use different Skills in different DeepSeek Harness workspaces. Keep the bundled Matt Pocock set in one project, use a local team library in another, or read a workflow from `main` while coding on a feature branch. Collaboration controls are independent.
 
@@ -10,13 +10,24 @@ For model calls to Skills or collaboration tools, start a **Standard** session. 
 
 **Access policy: `workflows_skill_use` is a separate tool.** If you restrict `skill` by name, cover both tools. Third-party dynamic approval policies that do not cover the new entry are unsupported. Visibility is not execution permission.
 
-**Web keeps the native Skill loader by default.** Installing or upgrading does not switch it. To opt in, open **Skill loader**, select **Use the Workflows Skill loader after restart**, save the choice, then restart the same Web profile when authorized. Reload and check **Current loader** per preset, not just **Next startup**. Only stock Standard, PTC and Creator on this host qualify. Custom overrides are left alone.
+**Web keeps the native Skill loader by default.** Installing or upgrading does not switch it. To opt in, open **Skill loading → Skill loader**, select **Use the Workflows Skill loader after restart**, save the choice, then restart the same Web profile when authorized. Reload and check **Current loader** per preset, not just **Next startup**. Only stock Standard, PTC and Creator on this host qualify. Custom overrides are left alone.
 
 ## Keeping request history stable
 
 Ending a Skill use stops it immediately. Settings let you choose **Smart cleanup** (balanced by default) or **Only on compaction**, globally or per workspace. Historical text is not proof of an active use. Revocation takes precedence. A bounded elastic worker pool processes large plugin-owned Inbox index batches, never DSH session files or agent scheduling. Upgrading does not turn on the loader or Inbox.
 
-## Workspace inbox (0.21.0)
+## Configure a workspace once
+
+In Web plugin settings, check **Settings scope** and **Overview**. Choose **Workflow only**, **Light collaboration**, **Full collaboration (recommended)**, **Decisions only** or **Custom**. Review the differences and select **Apply to draft** before saving. Ordinary changes stay in the draft across categories and scopes. Review all changes, then save or discard them. Restoring inheritance removes workspace overrides; copying today’s defaults does not.
+
+- **Workflow management** and **Skill loading** cover bindings and loader choices. **Collaboration & resources** covers mode, T/S and tools. Check both switches in **Overview**. Light collaboration keeps records, ticket progress, pending decisions and the input summary. Full collaboration enables all collaboration tools and features; configure T/S separately. Neither preset turns on the global collaboration or plugin master switch.
+- In **Responsibility & delivery → Delivery policy**, choose global defaults or a verified workspace. Review tracking, reminders and the entire operator, coordinator and member permission set, especially reading and acting on originals. Select **Confirm and save policy**. Only inheriting scopes follow. To pin the current values (even Off) in a workspace or session, check **Save the entire group independently even if unchanged** before confirming. To opt out in one main session, open **Session grants, responsibilities & reminders**, disable and save there. To follow again, select **Restore inheritance** and confirm the session save. Assignments, inboxes and history stay separate. No retroactive access.
+- **Inbox & follow-up** controls routing. **Decisions & authorization** covers decision interaction and separate, time-limited recommendation support. Presets and model tools cannot grant either delivery permissions or recommendation support. Check each separate save before leaving or switching targets; unsaved grant edits can be lost. After a conflict, reload and verify the effective source before editing again.
+- Use **Interface & notifications**, **Data & history** and **Advanced & diagnostics** for display, retained records and troubleshooting. The right panel shows session details.
+
+**Above the input**, use **Expand Workflows summary** or **Collapse Workflows summary**. Narrow screens start collapsed; wide screens start expanded. The browser remembers each choice separately. If storage is unavailable, you can still toggle. Collapsing keeps the pending decision indicator without changing permissions, subscriptions, counts or notifications. Expand first for the actions below.
+
+## Workspace inbox
 
 **Long sessions.** Quiet steps no longer check every past child. A selected return is revalidated by its original version and sender when possible; actual handoffs and explicit reads still check coverage. Use `list` with `excludeVersions: [{itemId, version}]` to omit originals you already hold. Omit the filter to see all open items and current status, or use `versions` to reread. Never combine the filters.
 
@@ -24,10 +35,10 @@ Repeated ordinary Skill reads keep the earlier verified text in place and fold n
 
 **Current inbox** shows the saved workspace setting and its source. Changes apply without a restart. Use **Inspect main session** in the same card to check short notices or native delivery and the reason. With no session selected, only workspace status is shown. Unverified routes are labeled as such.
 
-In Web plugin settings, open **Inbox → Let Workflows manage the inbox** next to **Skill loader**. No session or loader change is required. The global default starts **Off**. Select a workspace, choose **Inherit**, **On** or **Off**, then **Save workspace setting**. Inherit removes the override. Check the source and delivery status; reload if the save is unconfirmed. A saved preference is not proof of delivery.
+In Web plugin settings, open **Inbox & follow-up → Inbox → Let Workflows manage the inbox**. No session or loader change is required. The global default starts **Off**. Select a workspace, choose **Inherit**, **On** or **Off**, then **Save workspace setting**. Inherit removes the override. Check the source and delivery status; reload if the save is unconfirmed. A saved preference is not proof of delivery.
 
 - **Off means native delivery.** With takeover on, eligible direct-child messages and host settlements first reach the model as short notices instead of full text. DSH still handles receipts, wakeups and cancellations. Ordinary main sessions need full collaboration, full record access and the actual inbox tool. Team, decision-only and unverified cases stay native. New sessions inherit the setting; existing ones switch for new arrivals at the next safe boundary. In-flight messages keep their route.
-- **Each lead gets read and update access only to its own direct returns by default.** Existing session grants, denials and revocations take precedence. Upgrading from 0.17.0 does not enable takeover. Use **Session grants, responsibilities & reminders** for operator and member permissions and L0/L1 reminders. Use **Work & exceptions** in the right panel for existing responsibilities. Linking does not delegate. L0 does not turn off notices. Cover `workflows_inbox` and `workflows_responsibility` in tool policies.
+- **Without a delivery policy or session exception**, takeover grants the coordinator access to read and act on its own direct returns only. An explicit session exception overrides workspace and global policy. Disabling tracking or withholding either coordinator permission prevents takeover. Use **Work & exceptions** in the right panel for existing responsibilities. Linking does not delegate. L0 does not turn off notices. Cover `workflows_inbox` and `workflows_responsibility` in tool policies.
 - **Read before acting.** `workflows_inbox` → `list` retrieves current and pending originals together. Repeated views reuse the same version in a request. Only missing, authorized `current` items are automatically restored after compaction. With operator access, use **Open inbox** in the right panel to group by sender or check receive order, stop reasons and, with facts access, responsibilities at arrival. Reply through native `send_message` only with a verified `replyTo.agent`. Marking a version done does not close a separate settlement or sign off a task.
 - **After an interruption**, a persisted cancellation stands; DSH may return the original message under the same ID if the cancellation was not saved. If a step began but delivery is uncertain, the original reference remains. The next eligible native work request flags `delivery=uncertain` for manual reconciliation. A partial count covers only verified versions; missing senders remain eligible for review. Check the native record; no automatic resend or extra wakeup. To return new arrivals to native delivery, save **Off** for the workspace instead of downgrading in place. Authorized open items remain accessible.
 
@@ -39,15 +50,15 @@ Persistent methods use the available window, not the automatic compaction thresh
 
 ## Install into the intended profile
 
-Back up settings as authorized. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.21.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
+Back up settings as authorized. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.22.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
 
 ```sh
-gh release download v0.21.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.21.0.tgz' -p 'SHA256SUMS'
+gh release download v0.22.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.22.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.21.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.22.0.tgz"
 ```
 
-Follow any restart notice from the plugin manager, then reload Web. In the plugin settings expand **Workflows & Skills**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
+Follow any restart notice from the plugin manager, then reload Web. In the plugin settings open **Workflow management**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
 
 **Allow persistent loading** is a separate global or workspace policy, on by default even without collaboration. Use `skill({name:"editor", mode:"persistent"})` only when the current tool offers it. The `[mode=persistent]` description prefix requires that mode there. Otherwise follow the actual declaration. The independent `workflows_skill_use` tool manages [session uses](docs/workflow-guide.md#temporary-uses) by ID. Wait for the complete body on the next working step. `check` with a nonempty `required` list checks this step only, not business readiness. Keep mandatory calls and apply every check to new facts.
 
@@ -123,6 +134,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.21.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.21.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.21.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.21.0/CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.22.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.22.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.22.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.22.0/CHANGELOG.md).
 
 Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek, Matt Pocock or Jesse Vincent.

@@ -157,7 +157,10 @@ export async function restoreDelivery(rpc, saved) {
       observation: 'received', evidenceRef: 'another' }), error => /access-denied|denied/.test(error.message + error.code))
   }
   assert.deepEqual(await snapshot(call, archived, proxy), restored)
-  assert.equal((await call('configureDelivery', carry)).replayed, true)
+  assert.equal(settings.source, 'session')
+  assert.equal(settings.workspaceId, saved.workspace)
+  assert.equal(settings.policyRevision, 0)
+  assert.equal((await call('configureDelivery', { ...carry, confirmed: true, workspaceId: saved.workspace, expectedPolicyRevision: 0 })).replayed, true)
   assert.equal((await call('responsibility', link)).replayed, true)
   assert.equal((await call('responsibility', report)).replayed, true)
   assert.deepEqual(await call('inbox', update), { ...receipt, replayed: true })
@@ -172,6 +175,7 @@ export async function restoreDelivery(rpc, saved) {
   }
   assert.deepEqual(await snapshot(call, archived, proxy), restored)
   const other = api(rpc, revoked.session)
-  assert.deepEqual(await other('deliverySettings'), { ...revoked.settings, takeover: false, supportedRights })
+  assert.deepEqual(await other('deliverySettings'), { ...revoked.settings, takeover: false, supportedRights,
+    workspaceId: saved.workspace, policyRevision: 0, source: 'session' })
   await denied(other, revoked.version)
 }

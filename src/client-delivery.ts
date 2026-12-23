@@ -4,15 +4,20 @@ import type { ClientSessionSnapshot, ControlsRemote, DeliveryConnection, Workflo
 import { waitForAbort } from './controls/read-wait.js'
 import { DELIVERY_RIGHTS as capabilities, DELIVERY_LEGACY_RIGHTS as originalRights, DELIVERY_SUBJECT_RIGHTS as subjectRights,
   DELIVERY_PREREQUISITES as dependency } from './controls/remote-contract.js'
+import { parseDeliveryPolicy, type DeliveryPolicy, type DeliveryPolicyView } from './controls/remote-contract.js'
+import { useSettingsConnection } from './client-delivery-settings.js'
 import { DeliveryInbox } from './client-delivery-inbox.js'
 
-type Props = DeliveryConnection & { sessionId: string; remote: ControlsRemote; locale: WorkflowLocale | undefined }
+type Props = DeliveryConnection & { workspaceId: string; sessionId: string; remote: ControlsRemote; locale: WorkflowLocale | undefined }
 type Method = 'deliverySettings' | 'configureDelivery' | 'responsibility' | 'inbox'
 type Text = (zh: string, en: string) => string
 const actors = ['lead', 'operator', 'member'] as const
 type Actor = typeof actors[number]
 type Grant = typeof capabilities[number]
-type Access = { supportedRights?: readonly Grant[]; enabled: boolean; leadRef: string; grants: Record<Actor, Grant[]>; level: 'L0' | 'L1'; grantRevision: number; startSeq: number | null; eligible?: boolean; takeover?: boolean }
+type Access = DeliveryPolicy & {
+  workspaceId: string; policyRevision: number; source: 'session' | DeliveryPolicyView['source']; supportedRights?: readonly Grant[]
+  leadRef: string; grantRevision: number; startSeq: number | null; eligible?: boolean; takeover?: boolean
+}
 const field: CSSProperties = { color: 'inherit', font: 'inherit', background: 'var(--dsw-alias-bg-base, Canvas)', border: '1px solid var(--dsw-alias-border-primary, ButtonBorder)', borderRadius: 6, padding: '5px 8px', maxWidth: '100%', boxSizing: 'border-box' }
 const group: CSSProperties = { display: 'grid', gap: 10, paddingBlock: 12, minWidth: 0, overflowWrap: 'anywhere' }
 const line: CSSProperties = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }
@@ -53,14 +58,17 @@ export function operationId(): string {
   return 'ui-' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 function valid(n: unknown): n is number { return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 }
-function checkAccess(a: Access) {
+function checkAccess(a: Access, workspaceId: string) {
+  if (!valid(a.policyRevision) || typeof a.workspaceId !== 'string' || !a.workspaceId.trim()
+    || a.workspaceId !== workspaceId || !['session', 'global', 'workspace', 'none'].includes(a.source)) throw new Error()
   const rights = a.supportedRights ?? originalRights
   if (!Array.isArray(rights) || !originalRights.every(k => rights.includes(k))) throw new Error()
-  if (typeof a.enabled !== 'boolean' || typeof a.leadRef !== 'string' || !a.leadRef || !['L0', 'L1'].includes(a.level)
+  parseDeliveryPolicy({ enabled: a.enabled, level: a.level, grants: a.grants })
+  if (typeof a.leadRef !== 'string' || !a.leadRef
     || !valid(a.grantRevision) || !(valid(a.startSeq) || (!a.enabled && a.startSeq === null))
     || a.eligible !== undefined && typeof a.eligible !== 'boolean'
     || a.takeover !== undefined && typeof a.takeover !== 'boolean'
-    || actors.some(role => !Array.isArray(a.grants[role]) || a.grants[role].some(k => !subjectRights[role].includes(k) || !rights.includes(k)))) throw new Error()
+    || actors.some(role => a.grants[role].some(k => !rights.includes(k)))) throw new Error()
   return a
 }
 function useLifetime() {
@@ -71,43 +79,195 @@ function useLifetime() {
   }, [])
   return current
 }
-export function DeliverySelector({ ids, label, locale, render, style }: { ids: readonly string[]; label: (id: string) => string; locale: Props['locale']; render: (id: string) => ReactElement; style: CSSProperties }) {
+type PolicyProps = DeliveryConnection & Pick<Props, 'remote' | 'locale'> & { workspaceId: string | null; verified: boolean }
+export function DeliverySelector(props: PolicyProps & { ids: readonly string[]; label: (id: string) => string; render: (id: string) => ReactElement; style: CSSProperties }): ReactElement {
+  const { ids, label, render, style, locale, workspaceId, verified, remote } = props
+  const { online, epoch } = useSettingsConnection(props.deliveryGeneration)
   const t = useText(locale)
   const [id, choose] = useState('')
   const selected = ids.includes(id) ? id : ''
-  return h('details', { ...tag('settings'), style },
+  const [tick, reload] = useState(0)
+  return h('section', { style: { ...style, ...group } },
+    h('h3', { style: { margin: 0 } }, t('交付策略', 'Delivery policy'), ' · ', workspaceId ?? t('全局默认', 'Global default')),
+    h('small', null, t('独立确认并保存。切换范围或会话、断线或退出会丢弃相应草稿。',
+      'Confirm and save separately. Changing scope or session, disconnecting or leaving discards the affected draft.')),
+    online && verified && typeof remote.readDeliveryPolicy === 'function' && typeof remote.saveDeliveryPolicy === 'function'
+      ? h(PolicyEditor, { ...props, t, key: JSON.stringify([workspaceId, tick, epoch]) }) : unavailable(t),
+    button('policy-reload', t('重读策略并放弃草稿', 'Reload policy and discard draft'), () => reload(n => n + 1)),
+    h('details', { ...tag('settings'), key: JSON.stringify([workspaceId, epoch]) },
     h('summary', { style: { cursor: 'pointer', paddingBlock: 14, fontWeight: 600 } }, t('会话授权、责任与提醒 · 按会话单独保存', 'Session grants, responsibilities & reminders · Save per session')),
     h('div', { style: group }, h('label', null, t('主会话 ', 'Main session '), h('select', { ...tag('session'), style: field, value: selected, onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },
-      h('option', { value: '' }, t('请选择…', 'Select…')), ids.map(key => h('option', { key, value: key }, label(key))))), selected && render(selected)))
+      h('option', { value: '' }, t('请选择…', 'Select…')), ids.map(key => h('option', { key, value: key }, label(key))))), online && verified && selected && render(selected))))
+}
+function unavailable(t: Text) {
+  return h('div', { role: 'alert', ...tag('policy-unavailable') }, t('交付策略不可用，请检查连接、工作区和插件版本后重读。',
+    'Delivery policy unavailable. Check the connection, workspace and plugin version, then reload.'))
+}
+function pinChoice(t: Text, prefix: string, pin: boolean, setPin: (pin: boolean) => void, global = false) {
+  return h('label', null, h('input', { ...tag(prefix + 'override'), type: 'checkbox', checked: pin, onChange: () => setPin(!pin) }),
+    global ? t('将关闭明确保存为全局默认', 'Explicitly save Off as the global default') : t('即使值相同，也单独保存整组，不跟随上级', 'Save the entire group independently even if unchanged. Stop inheriting.'))
+}
+function differs(a: DeliveryPolicy, b: DeliveryPolicy) {
+  return a.enabled !== b.enabled || a.level !== b.level
+    || actors.some(role => capabilities.some(k => a.grants[role].includes(k) !== b.grants[role].includes(k)))
+}
+const emptyPolicy: DeliveryPolicy = { enabled: false, level: 'L0', grants: { lead: [], operator: [], member: [] } }
+function PolicyEditor({ remote, workspaceId, t }: PolicyProps & { t: Text }) {
+  const [saved, accept] = useState<DeliveryPolicyView | null>()
+  const [draft, set] = useState(emptyPolicy)
+  const [pin, setPin] = useState(false)
+  const [inherit, preview] = useState<Pick<DeliveryPolicyView, 'policy' | 'source'>>()
+  const [status, change] = useState<'ready' | 'busy' | 'saved' | 'unknown'>('ready')
+  const lifetime = useLifetime()
+  useLayoutEffect(() => {
+    const scope = new AbortController()
+    accept(undefined); change('ready'); setPin(false); preview(undefined)
+    void readPolicy(remote, workspaceId, scope.signal).then(view => {
+      if (!scope.signal.aborted) { accept(view); set(view.policy ?? emptyPolicy) }
+    }).catch(() => { if (!scope.signal.aborted) accept(null) })
+    return () => scope.abort()
+  }, [remote, workspaceId])
+  if (!saved) return saved === null ? unavailable(t) : h('progress')
+  const global = workspaceId === null
+  const local = saved.source === (global ? 'global' : 'workspace')
+  const changed = differs(draft, saved.policy ?? emptyPolicy)
+  const dirty = pin || !!inherit || changed
+  const locked = status === 'busy' || status === 'unknown'
+  async function restore() {
+    if (!saved || locked) return
+    if (inherit) { preview(undefined); change('ready'); return }
+    const signal = lifetime.current!.signal
+    change('busy')
+    try {
+      const parent = global ? { source: 'none' as const, policy: null } : await readPolicy(remote, null, signal, saved.revision)
+      if (!signal.aborted) { preview(parent); change('ready') }
+    } catch { if (!signal.aborted) change('unknown') }
+  }
+  async function save() {
+    if (!saved || locked || !dirty) return
+    const signal = lifetime.current!.signal
+    change('busy')
+    try {
+      const result = await waitForAbort(AbortSignal.any([signal, AbortSignal.timeout(10_000)]), () => remote.saveDeliveryPolicy({
+        workspaceId, expectedRevision: saved.revision, policy: inherit ? null : draft, confirmed: true,
+      }))
+      if (signal.aborted || !result.ok) throw new Error()
+      const view = checkedPolicy(result.value, workspaceId)
+      const expected = inherit ? inherit.policy : draft
+      if (view.revision <= saved.revision || view.source !== (inherit?.source ?? (global ? 'global' : 'workspace'))
+        || (expected === null ? view.policy !== null : !view.policy || differs(expected, view.policy))) throw new Error()
+      accept(view); set(view.policy ?? emptyPolicy); setPin(false); preview(undefined); change('saved')
+      for (const invalidate of invalidations) invalidate(null)
+    } catch { if (!signal.aborted) change('unknown') }
+  }
+  return h('fieldset', { disabled: locked, style: { ...group, margin: 0, border: 0, padding: 0 } },
+    h('legend', { ...tag('policy-source'), style: { fontWeight: 600 } },
+      status === 'unknown' ? t('未核实 · 上次来源：', 'Unverified · Last source: ') : t('来源：', 'Source: '), sourceName(t, saved.source),
+      saved.policy && [' · ', saved.policy.enabled ? t('已开启', 'Enabled') : t('已关闭', 'Disabled'), ' · ', saved.policy.level], ' · r', saved.revision),
+    global ? t('适用于未覆盖的工作区及其继承策略的普通主会话。', 'Applies to inheriting main sessions in ordinary mode across workspaces without overrides.')
+      : t('适用于本工作区内无会话例外的普通主会话。', 'Applies to ordinary main sessions without exceptions in this workspace.'),
+    h('strong', null, t('整组覆盖，包括关闭。权限仅限各自会话，不复制身份或历史；收件接管另设，撤销协调者原文或处置权将阻止接管。',
+      'Replaces the entire group, including Off. Original access and updates apply per session. No identity or history is copied. Inbox takeover is separate and requires lead access to originals and updates.')),
+    local && button('policy-inherit', inherit ? t('取消恢复', 'Cancel restore')
+      : global ? t('清除全局默认', 'Clear global default') : t('恢复继承', 'Restore inheritance'), restore, locked),
+    inherit ? h(Preview, { t, view: inherit, global }) : grantFields(t, draft, value => { set(value); change('ready') }, saved.supportedRights, 'policy-'),
+    !local && !changed && pinChoice(t, 'policy-', pin, value => { setPin(value); change('ready') }, global),
+    dirty && !locked && note(t('草稿 · 尚未授权', 'Draft · not applied')),
+    button('policy-save', t('确认并保存策略', 'Confirm and save policy'), save, !dirty || locked),
+    status === 'busy' ? h('progress') : status === 'saved' ? note(t('策略已保存。', 'Policy saved.'))
+      : status === 'unknown' ? h('div', { role: 'alert' }, t('冲突或保存未确认，请重读核对。', 'Conflict or save unconfirmed. Reload to verify.')) : null)
 }
 export function DeliverySettings(props: Props) {
   const t = useText(props.locale)
   const { access: saved, reload, generation } = useAccess(props)
-  const [confirmed, set] = useState<number>()
+  const [confirmed, set] = useState<Pick<Access, 'grantRevision' | 'policyRevision' | 'leadRef'>>()
   return h('div', { style: group },
-    saved ? h(DeliveryDraft, { ...props, key: JSON.stringify([generation, saved.leadRef, saved.grantRevision, saved.enabled, saved.takeover, saved.supportedRights]), saved, onSave: (value: Access) => set(value.grantRevision) })
+    saved ? h(DeliveryDraft, { ...props, key: JSON.stringify([generation, saved.workspaceId, saved.policyRevision, saved.source, saved.leadRef, saved.grantRevision, saved.enabled, saved.takeover, saved.supportedRights]), saved,
+      onSave: ({ grantRevision, policyRevision, leadRef }: Access) => set({ grantRevision, policyRevision, leadRef }),
+      confirmed: confirmed?.grantRevision === saved.grantRevision && confirmed.policyRevision === saved.policyRevision && confirmed.leadRef === saved.leadRef })
       : saved === null ? note(t('暂时无法确认授权。', 'Authorization unavailable.')) : h('progress'),
-    confirmed !== undefined && saved?.grantRevision === confirmed && note(t('已保存。', 'Saved.')),
     button('reload', t('重读并放弃草稿', 'Reload and discard draft'), () => { set(undefined); reload(n => n + 1) }))
 }
-function DeliveryDraft(props: Props & { saved: Access; onSave: (value: Access) => void }) {
-  const { saved } = props, t = useText(props.locale)
-  const [draft, set] = useState(saved)
-  const [carry, setCarry] = useState('')
-  const canCarry = saved.enabled && saved.grants.operator.includes('inboxBody') && draft.enabled && draft.grants.operator.includes('inboxBody')
-  const dirty = saved.enabled !== draft.enabled || saved.level !== draft.level || canCarry && !!carry.trim()
-    || actors.some(role => capabilities.some(k => saved.grants[role].includes(k) !== draft.grants[role].includes(k)))
-  const [status, change] = useState<'ready' | 'busy' | 'unknown'>('ready')
-  const lifetime = useLifetime()
+function sourceName(t: Text, source: Access['source']) {
+  return { session: t('会话例外', 'Session exception'), workspace: t('工作区覆盖', 'Workspace override'),
+    global: t('全局默认', 'Global default'), none: t('未配置', 'Not configured') }[source]
+}
+function vocabulary(t: Text) {
   const roles = { lead: t('协调者', 'Lead'), operator: t('本人（操作员）', 'Me (operator)'), member: t('成员（限所派范围）', 'Member (assigned scope)') }
   const labels = { facts: t('查看事实', 'Read facts'), link: t('关联、换手和结束', 'Link, transfer & end'), report: t('报告例外', 'Report exceptions'), inboxBody: t('查看原文', 'Read originals'), inboxUpdate: t('处置回件', 'Update inbox'),
     propose: t('提交申请（限负责人）', 'Propose as owner'), decide: t('记录申请处置', 'Record proposal decision'),
     delivery: t('申报本人收发', 'Report own delivery or receipt'), inquire: t('定向询证（只读，不授权）', 'Scoped inquiry (read-only, grants no authority)') }
+  return { roles, labels }
+}
+function grantFields(t: Text, draft: DeliveryPolicy, set: (value: DeliveryPolicy) => void, rights: readonly Grant[], prefix: string, blocked = false) {
+  const { roles, labels } = vocabulary(t)
   const toggle = (role: Actor, grant: Grant) => {
     const old = draft.grants[role]
     const next = old.includes(grant) ? old.filter(k => k !== grant && dependency[k] !== grant) : [...old, grant]
     set({ ...draft, grants: { ...draft.grants, [role]: next } })
   }
+  return h('div', { style: group },
+    h('label', null, h('input', { ...tag(prefix + 'enabled'), type: 'checkbox', disabled: blocked, checked: draft.enabled, onChange: () => set({ ...draft, enabled: !draft.enabled }) }),
+      prefix ? t('开启交付跟踪', 'Enable delivery tracking') : t('确认本会话已受托，开启交付跟踪', 'Confirm this session is entrusted and enable delivery')),
+    h('label', null, t('提示级别 ', 'Reminder level '), h('select', { ...tag(prefix + 'level'), style: field, value: draft.level, onChange: (e: ChangeEvent<HTMLSelectElement>) => set({ ...draft, level: e.target.value === 'L1' ? 'L1' : 'L0' }) },
+      h('option', { value: 'L0' }, t('L0 仅观察', 'L0 Observe only')), h('option', { value: 'L1' }, t('L1 仅随已有工作请求', 'L1 Existing work requests only')))),
+    draft.enabled && draft.level === 'L1' && !draft.grants.lead.includes('facts')
+      && note(t('L1 未生效：协调者未获查看事实权。', 'L1 inactive: the lead cannot read facts.')),
+    actors.map(role => h('div', { key: role, style: line, role: 'group', 'aria-label': roles[role] }, h('strong', null, roles[role]), capabilities.map(k => {
+      if (!rights.includes(k)) return null
+      if (!subjectRights[role].includes(k)) return null
+      const prerequisite = dependency[k]
+      return h('label', { key: k }, h('input', { ...tag(prefix + role + '-' + k), type: 'checkbox', checked: draft.grants[role].includes(k),
+        disabled: prerequisite !== undefined && !draft.grants[role].includes(prerequisite), onChange: () => toggle(role, k) }), labels[k])
+    }))),
+    h('span', null, t('处置回件须先允许查看原文；关联、报告和申请相关权限须先允许查看事实。收件不授责任权限。', 'Inbox updates require originals. Links, reports and follow-up permissions require facts. Inbox access grants no responsibility rights.')),
+    h('small', null, t('授权不代表工具可用或已有委派。申请和处置只读展示，不授执行权；无可用工具时请通过原渠道核实。', 'Grants do not prove tool availability or delegation. Proposals and decisions are read-only here and grant no execution rights. Verify through the original channel if tools are unavailable.')))
+}
+function Preview({ t, view, global }: { t: Text; global?: boolean; view: Pick<DeliveryPolicyView, 'policy' | 'source'> }) {
+  const { roles, labels } = vocabulary(t), { policy } = view
+  return h('div', { role: 'status', style: group },
+    h('strong', null, global ? t('确认后清除 · ', 'After clearing · ') : t('确认后跟随上级 · ', 'After confirmation, inherit · '), sourceName(t, view.source)),
+    policy ? h('div', null, policy.enabled ? t('已开启', 'Enabled') : t('已关闭', 'Disabled'), ' · ', policy.level,
+      actors.map(role => h('div', { key: role }, roles[role], ': ', policy.grants[role].map(k => labels[k]).join(' · ') || '—'))) : null,
+    !policy && h('strong', null, t('未配置不等于关闭。工作区接管生效时，主协调者可能恢复查看原文与处置回件权限。',
+      'Not configured is not Off. When workspace takeover applies, the lead may read and update originals.')),
+    t('收件接管另行核权，不补授历史。', 'Inbox takeover is checked separately. No retroactive access.'))
+}
+function checkedPolicy(view: DeliveryPolicyView, workspaceId: string | null) {
+  const rights = view.supportedRights
+  if (view.workspaceId !== workspaceId || !valid(view.revision) || !Array.isArray(rights) || !originalRights.every(k => rights.includes(k))
+    || !(workspaceId === null ? ['global', 'none'] : ['workspace', 'global', 'none']).includes(view.source)
+    || (view.policy === null) !== (view.source === 'none')) throw new Error()
+  const policy = view.policy === null ? null : parseDeliveryPolicy(view.policy)
+  if (policy && actors.some(role => policy.grants[role].some(k => !rights.includes(k)))) throw new Error()
+  return { ...view, policy }
+}
+async function readPolicy(remote: ControlsRemote, workspaceId: string | null, signal: AbortSignal, revision?: number) {
+  const result = await waitForAbort(AbortSignal.any([signal, AbortSignal.timeout(10_000)]), () => remote.readDeliveryPolicy({ workspaceId }))
+  if (!result.ok) throw result.error
+  const view = checkedPolicy(result.value, workspaceId)
+  if (revision !== undefined && view.revision !== revision) throw new Error()
+  return view
+}
+function DeliveryDraft(props: Props & { saved: Access; confirmed: boolean; onSave: (value: Access) => void }) {
+  const { saved } = props, t = useText(props.locale)
+  const [draft, set] = useState<DeliveryPolicy>(saved)
+  const [inherit, preview] = useState<DeliveryPolicyView>()
+  async function restore() {
+    if (inherit) { preview(undefined); return }
+    const signal = lifetime.current!.signal
+    change('busy')
+    try {
+      const parent = await readPolicy(props.remote, saved.workspaceId, signal, saved.policyRevision)
+      if (!signal.aborted) { preview(parent); change('ready') }
+    } catch { if (!signal.aborted) change('unknown') }
+  }
+  const [pin, setPin] = useState(false)
+  const [carry, setCarry] = useState('')
+  const canCarry = saved.enabled && saved.grants.operator.includes('inboxBody') && draft.enabled && draft.grants.operator.includes('inboxBody')
+  const dirty = pin || !!inherit || differs(saved, draft) || canCarry && !!carry.trim()
+  const [status, change] = useState<'ready' | 'busy' | 'unknown'>('ready')
+  const lifetime = useLifetime()
   const save = async () => {
     if (!dirty || status !== 'ready') return
     const signal = lifetime.current!.signal
@@ -115,49 +275,44 @@ function DeliveryDraft(props: Props & { saved: Access; onSave: (value: Access) =
     const { enabled, level, grants } = draft
     const carryRefs = carry.split('\n').map(ref => ref.trim()).filter(Boolean)
     try {
-      const value = await call<Access>(props, 'configureDelivery', { enabled, level, grants, expectedGrantRevision: saved.grantRevision,
-        leadRef: saved.leadRef, operationId: operationId(), ...(canCarry && carryRefs.length ? { carryRefs } : {}) }, signal)
+      const value = await call<Access>(props, 'configureDelivery', { ...(inherit ? { inherit: true } : { enabled, level, grants }), expectedGrantRevision: saved.grantRevision,
+        workspaceId: saved.workspaceId, expectedPolicyRevision: saved.policyRevision, confirmed: true,
+        leadRef: saved.leadRef, operationId: operationId(), ...(!inherit && canCarry && carryRefs.length ? { carryRefs } : {}) }, signal)
       // Only a confirmed save invalidates matching views in the current client.
-      if (!signal.aborted) props.onSave(checkAccess(value))
+      checkAccess(value, saved.workspaceId)
+      if (value.grantRevision <= saved.grantRevision || value.policyRevision !== saved.policyRevision || value.leadRef !== saved.leadRef
+        || value.source !== (inherit?.source ?? 'session') || (inherit ? inherit.policy && differs(inherit.policy, value) : differs(draft, value))) throw new Error()
+      if (!signal.aborted) props.onSave(value)
       for (const invalidate of invalidations) invalidate(props.sessionId)
     } catch { if (!signal.aborted) change('unknown') }
   }
   return h('fieldset', { style: { ...group, border: 0, margin: 0, padding: 0 }, disabled: status !== 'ready' },
-    h('legend', null, t('当前授权修订 ', 'Saved grant revision ') + saved.grantRevision + ' · ' + (saved.enabled ? t('已开启', 'Enabled') : t('已关闭', 'Disabled'))),
+    h('legend', null, status === 'unknown' ? t('未核实 · 上次修订 ', 'Unverified · Last revision ') + saved.grantRevision : t('当前授权修订 ', 'Saved grant revision ') + saved.grantRevision + ' · ' + (saved.enabled ? t('已开启', 'Enabled') : t('已关闭', 'Disabled'))),
+    h('strong', { ...tag('session-source') }, t('来源：', 'Source: '), sourceName(t, saved.source), ' · ', saved.workspaceId, ' / ', props.sessionId, ' · ', saved.level),
     h('div', { ...tag('takeover') },
-      saved.grantRevision === 0 && saved.enabled ? t('工作区默认授权 · ', 'Workspace default · ') : null,
+      saved.source === 'none' && saved.enabled ? t('工作区默认授权 · ', 'Workspace default · ') : null,
       t('本会话新件：', 'New arrivals in this session: '), saved.takeover === undefined ? t('接管状态未核实', 'Route unverified')
         : saved.takeover ? t('短通知（以投递时核权为准）', 'Short notices, subject to access at delivery') : t('原生投递', 'Native delivery')),
-    h('small', null, t('保存后以本会话授权为准。此处关闭或撤销主协调者的原文、处置权限将阻止接管。提醒级别不控制收件。',
+    !inherit && h('small', null, t('保存后以本会话授权为准。此处关闭或撤销主协调者的原文、处置权限将阻止接管。提醒级别不控制收件。',
       'Saving overrides default grants for this session. Disabling or revoking lead access to originals or updates blocks takeover. Reminders do not control the inbox.')),
     h('div', { ...tag('leadRef') }, t('已核主协调者：', 'Verified lead: '), saved.leadRef),
     saved.enabled ? h('span', null, t('当前读取覆盖起点：', 'Current read coverage starts at: '), saved.startSeq ?? '—',
       t('（并非会话授权起点）。接回的旧件可能更早。', ' (not the start of the session grant). Carried items may be earlier.'))
       : h('span', null, t('历史起点：', 'Historical boundary: '), saved.startSeq ?? '—', t('（读取已关闭）', ' (access disabled)')),
-    h('label', null, h('input', { ...tag('enabled'), type: 'checkbox', disabled: saved.eligible === false && !saved.enabled, checked: draft.enabled, onChange: () => set({ ...draft, enabled: !draft.enabled }) }),
-      t('确认本会话已受托，开启交付跟踪', 'Confirm this session is entrusted and enable delivery')),
-    h('label', null, t('提示级别 ', 'Reminder level '), h('select', { ...tag('level'), style: field, value: draft.level, onChange: (e: ChangeEvent<HTMLSelectElement>) => set({ ...draft, level: e.target.value === 'L1' ? 'L1' : 'L0' }) },
-      h('option', { value: 'L0' }, t('L0 仅观察', 'L0 Observe only')), h('option', { value: 'L1' }, t('L1 仅随已有工作请求', 'L1 Existing work requests only')))),
-    draft.enabled && draft.level === 'L1' && !draft.grants.lead.includes('facts')
-      && note(t('L1 未生效：协调者未获查看事实权。', 'L1 inactive: the lead cannot read facts.')),
-    actors.map(role => h('div', { key: role, style: line }, h('strong', null, roles[role]), capabilities.map(k => {
-      if (!(saved.supportedRights ?? originalRights).includes(k)) return null
-      if (!subjectRights[role].includes(k)) return null
-      const prerequisite = dependency[k]
-      return h('label', { key: k }, h('input', { ...tag(role + '-' + k), type: 'checkbox', checked: draft.grants[role].includes(k),
-        disabled: prerequisite !== undefined && !draft.grants[role].includes(prerequisite), onChange: () => toggle(role, k) }), labels[k])
-    }))),
-    h('span', null, t('处置回件须先允许查看原文；关联、报告和申请相关权限须先允许查看事实。收件不授责任权限。', 'Inbox updates require originals. Links, reports and follow-up permissions require facts. Inbox access grants no responsibility rights.')),
-    h('small', null, t('授权不代表工具可用或已有委派。申请和处置只读展示，不授执行权；无可用工具时请通过原渠道核实。', 'Grants do not prove tool availability or delegation. Proposals and decisions are read-only here and grant no execution rights. Verify through the original channel if tools are unavailable.')),
-    canCarry ? h('label', { style: group }, t('仅接回已核未办原件（可选，本会话原生 messageId，每行一个）', 'Carry verified open originals only (optional, one native messageId from this session per line)'),
+    saved.source !== 'session' && !differs(saved, draft) && pinChoice(t, '', pin, setPin),
+    dirty && !inherit && status === 'ready' && note(t('草稿 · 确认后整组覆盖，仅限此会话', 'Draft · confirmation replaces the entire group for this session only')),
+    saved.source === 'session' && button('inherit', inherit ? t('取消恢复', 'Cancel restore') : t('恢复继承', 'Restore inheritance'), restore),
+    inherit ? h(Preview, { t, view: inherit }) : grantFields(t, draft, set, saved.supportedRights ?? originalRights, '', saved.eligible === false && !saved.enabled),
+    !inherit && (canCarry ? h('label', { style: group }, t('仅接回已核未办原件（可选，本会话原生 messageId，每行一个）', 'Carry verified open originals only (optional, one native messageId from this session per line)'),
       h('textarea', { ...tag('carryRefs'), style: field, value: carry, onChange: (e: ChangeEvent<HTMLTextAreaElement>) => setCarry(e.target.value) }))
-      : h('small', null, t('先保存启用和操作员原文权限，再按原生消息 ID 接回旧件。', 'Enable and save operator access to originals before carrying earlier messages by native message ID.')),
-    button('save', t('确认并保存本会话授权', 'Confirm and save session grants'), () => void save(), !dirty || status !== 'ready' || saved.eligible === false && draft.enabled),
-    status === 'busy' ? h('progress') : status === 'unknown' ? note(t('保存未确认，请重读核对，不要重复提交。', 'Save unconfirmed. Reload and verify before resubmitting.')) : null)
+      : h('small', null, t('先保存启用和操作员原文权限，再按原生消息 ID 接回旧件。', 'Enable and save operator access to originals before carrying earlier messages by native message ID.'))),
+    props.confirmed && !dirty && status === 'ready' && note(t('已保存。', 'Saved.')),
+    button('save', inherit ? t('确认恢复本会话继承', 'Confirm session inheritance') : t('确认并保存本会话授权', 'Confirm and save session grants'), () => void save(), !dirty || status !== 'ready' || saved.eligible === false && draft.enabled),
+    status === 'busy' ? h('progress') : status === 'unknown' ? note(t('冲突或保存未确认，请重读核对，不要重复提交。', 'Conflict or save unconfirmed. Reload and verify before resubmitting.')) : null)
 }
 
 // Mounted forms and panels observe the same grant changes without caching any payload.
-const invalidations = new Set<(id: string) => void>()
+const invalidations = new Set<(id: string | null) => void>()
 function useAccess(props: Props) {
   const [access, set] = useState<Access | null>()
   const [generation, advance] = useState(0)
@@ -166,7 +321,7 @@ function useAccess(props: Props) {
     let timer: ReturnType<typeof setTimeout> | undefined, flight: AbortController | undefined
     function clear() { clearTimeout(timer); flight?.abort() }
     function offline() { clear(); set(null) }
-    function invalidate(id: string) { if (id === props.sessionId) restart() }
+    function invalidate(id: string | null) { if (id === null || id === props.sessionId) restart() }
     function restart() {
       advance(n => n + 1)
       if (props.deliveryGeneration && !props.deliveryGeneration.getSnapshot()) { offline(); return }
@@ -175,7 +330,7 @@ function useAccess(props: Props) {
     async function read() {
       const scope = flight = new AbortController()
       try {
-        const current = checkAccess(await call<Access>(props, 'deliverySettings', {}, scope.signal))
+        const current = checkAccess(await call<Access>(props, 'deliverySettings', {}, scope.signal), props.workspaceId)
         if (!scope.signal.aborted) set(current)
       } catch { if (!scope.signal.aborted) set(null) }
       if (!scope.signal.aborted) timer = setTimeout(read, 5000)
@@ -189,7 +344,7 @@ function useAccess(props: Props) {
       clear(); unsubscribe?.(); invalidations.delete(invalidate)
       browser?.removeEventListener('offline', offline); browser?.removeEventListener('online', restart)
     }
-  }, [props.sessionId, props.remote, props.deliveryGeneration, tick])
+  }, [props.sessionId, props.workspaceId, props.remote, props.deliveryGeneration, tick])
   return { access, reload, generation }
 }
 /** A positive route always requires the Host's current delivery decision, never the draft. */
@@ -200,9 +355,10 @@ export function InboxRoute(props: Props) {
   if (!access || access.eligible !== true || access.takeover === undefined)
     return h('span', null, t('接管状态未核实，请检查会话授权或重读。', 'Route unverified. Check session access or reload.'))
   if (access.takeover) return h('strong', null, t('Workflows 短通知（以投递时核权为准）', 'Workflows short notices (subject to access at delivery)'))
-  const reason = access.grantRevision && !access.enabled ? t('本会话已关闭授权', 'Session access disabled')
-    : access.grantRevision && !access.grants.lead.includes('inboxBody') ? t('主协调者缺少查看原文权限', 'Lead cannot read originals')
-    : access.grantRevision && !access.grants.lead.includes('inboxUpdate') ? t('主协调者缺少处置回件权限', 'Lead cannot update the inbox')
+  const configured = access.source !== 'none'
+  const reason = configured && !access.enabled ? t('本会话已关闭授权', 'Session access disabled')
+    : configured && !access.grants.lead.includes('inboxBody') ? t('主协调者缺少查看原文权限', 'Lead cannot read originals')
+    : configured && !access.grants.lead.includes('inboxUpdate') ? t('主协调者缺少处置回件权限', 'Lead cannot update the inbox')
     : t('接管尚未生效，请在下一步后重读工作区设置', 'Takeover not active. Reload workspace settings after the next step.')
   return h('span', null, t('原生投递', 'Native delivery'), ' · ', reason)
 }
@@ -212,7 +368,7 @@ export function DeliveryPanel(props: Props): ReactElement | null {
   const { access, reload, generation } = useAccess(props)
   if (access === null) return button('retry', t('授权未确认，重读', 'Access unconfirmed. Reload'), () => reload(n => n + 1))
   if (!access?.enabled || access.eligible === false || !access.grants.operator.some(k => k === 'facts' || k === 'inboxBody')) return null
-  return h(DeliveryView, { ...props, key: JSON.stringify([generation, access.leadRef, access.grantRevision, access.grants.operator]), access, t })
+  return h(DeliveryView, { ...props, key: JSON.stringify([generation, access.workspaceId, access.policyRevision, access.source, access.leadRef, access.grantRevision, access.grants.operator]), access, t })
 }
 function DeliveryView(props: Props & { access: Access; t: Text }) {
   const { t, access } = props, grants = access.grants.operator

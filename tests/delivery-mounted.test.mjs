@@ -8,9 +8,194 @@ async function settingsGateway(f) {
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = f.ctx.get('typertGateway') ?? new TypertGatewayService(f.ctx, {})
   const call = (method, input) => gateway.invoke({ namespace: 'workflowsControls', method, args: { input }, peer: f.peer, signal: signal() })
-  return { read: workspaceId => call('readInboxSettings', { workspaceId }),
+  return { saveDelivery: (workspaceId, policy, expectedRevision) => call('saveDeliveryPolicy', { workspaceId, policy, expectedRevision, confirmed: true }),
+    read: workspaceId => call('readInboxSettings', { workspaceId }),
     save: (workspaceId, enabled, expectedRevision) => call('saveInboxSettings', { workspaceId, enabled, expectedRevision }) }
 }
+
+const confirmed = { confirmed: true, workspaceId: 'W', expectedPolicyRevision: 0 }
+const factsPolicy = { enabled: true, level: 'L1', grants: { lead: ['facts'], member: ['facts'], operator: [] } }
+
+test('global delivery grants lead facts through the tool; a workspace refusal withdraws access', async t => {
+  const f = await setup(t)
+  const { saveDelivery } = await settingsGateway(f)
+  await saveDelivery(null, factsPolicy, 0)
+  assert.deepEqual(f.names(), ['workflows_responsibility'])
+  const capabilities = () => f.execute('workflows_responsibility', { request: { action: 'capabilities' } })
+  assert.equal((await capabilities()).value?.hintLevel, 'L1')
+  assert.equal((await f.invoke('deliverySettings')).source, 'global')
+  const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
+  await saveDelivery('W', { ...factsPolicy, enabled: false }, 1)
+  assert.deepEqual(f.names(), [])
+  assert.equal((await f.invoke('deliverySettings')).source, 'workspace')
+  const stale = await f.ctx.tools.execute({ agent: f.root, signal: signal(), toolStep, calls: [{ type: 'tool-call',
+    id: 'stale-facts', name: 'workflows_responsibility', arguments: JSON.stringify({ request: { action: 'capabilities' } }) }] })
+  assert.equal(stale.results[0].result.isError, true)
+  await assert.rejects(f.invoke('responsibility', { action: 'list' }))
+})
+
+test('session overrides require the verified workspace, current policy revision and explicit confirmation', async t => {
+  const f = await setup(t)
+  const { leadRef } = await f.invoke('deliverySettings')
+  const command = { ...confirmed, ...factsPolicy, operationId: 'session', leadRef, expectedGrantRevision: 0 }
+  const before = f.snapshotUnits().get('workflows_delivery')
+  await assert.rejects(f.invoke('configureDelivery', { ...factsPolicy, operationId: 'session', leadRef, expectedGrantRevision: 0 }))
+  for (const key of Object.keys(confirmed)) {
+    const draft = { ...command }
+    delete draft[key]
+    await assert.rejects(f.invoke('configureDelivery', draft), key)
+  }
+  for (const change of [{ workspaceId: 'other' }, { expectedPolicyRevision: 1 }, { confirmed: false }]) {
+    await assert.rejects(f.invoke('configureDelivery', { ...command, ...change }))
+  }
+  assert.deepEqual(f.snapshotUnits().get('workflows_delivery'), before)
+  assert.equal((await f.invoke('configureDelivery', command)).source, 'session')
+  assert.equal((await f.invoke('configureDelivery', command)).replayed, true)
+})
+
+function mailSender(f) {
+  const session = f.root.session
+  session.append('subagent/catalog', { version: 3, childId: 'child', childCreatedAt: f.child.session.header.createdAt,
+    mode: 'continuable', name: 'assistant', label: 'Work' })
+  return (text, turn) => {
+    const message = sdk.createUserMessage({ source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child' },
+      content: [{ type: 'text', text }] })
+    session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [message] })
+    session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [], removedCount: 1 })
+    session.append('step/start', { turn, step: 1 })
+    session.append('user/message', message, { surfaceOp: 'append' })
+    return message.id
+  }
+}
+
+test('new operator inbox rights cannot read earlier lead mail, even when takeover covered it', async t => {
+  const f = await setup(t)
+  const { saveDelivery, save } = await settingsGateway(f)
+  const mail = mailSender(f)
+  const grants = { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] }
+  await saveDelivery(null, { ...factsPolicy, grants }, 0)
+  await save('W', true, 0)
+  const earlier = mail('lead only', 1)
+  await saveDelivery('W', { ...factsPolicy, grants: { ...grants, operator: ['inboxBody'] } }, 1)
+  const later = mail('shared', 2)
+  const request = { action: 'list' }
+  const operatorList = await f.invoke('inbox', request)
+  assert.equal((await f.invoke('deliverySettings')).startSeq, operatorList.coverage.startSeq)
+  assert.deepEqual(operatorList.items.map(item => item.messageId), [later])
+  const lead = await f.execute('workflows_inbox', { request })
+  assert.deepEqual(lead.value?.items.map(item => item.messageId), [earlier, later])
+})
+
+test('a session refusal survives reopening until the operator confirms the current parent policy', async t => {
+  const f = await setup(t)
+  const { saveDelivery } = await settingsGateway(f)
+  await saveDelivery(null, factsPolicy, 0)
+  const initial = await f.invoke('deliverySettings')
+  const { leadRef, workspaceId } = initial
+  assert.equal(workspaceId, 'W')
+  const refused = await f.invoke('configureDelivery', { ...factsPolicy, enabled: false, leadRef, workspaceId, confirmed: true,
+    expectedGrantRevision: initial.grantRevision, expectedPolicyRevision: initial.policyRevision, operationId: 'refuse' })
+  const draft = { inherit: true, leadRef, workspaceId, expectedGrantRevision: refused.grantRevision, confirmed: true,
+    expectedPolicyRevision: refused.policyRevision, operationId: 'restore' }
+  await saveDelivery('W', { ...factsPolicy, level: 'L0' }, 1)
+  const cold = await setup(t, f.snapshotUnits())
+  assert.equal((await cold.invoke('deliverySettings')).source, 'session')
+  await assert.rejects(cold.invoke('configureDelivery', draft), { code: 'revision-conflict' })
+  assert.deepEqual(cold.names(), [])
+  const restore = { ...draft, expectedPolicyRevision: 2 }
+  await assert.rejects(cold.invoke('configureDelivery', { ...restore, leadRef: 'other' }))
+  const inherited = await cold.invoke('configureDelivery', restore)
+  assert.equal(inherited.source, 'workspace')
+  assert.equal(inherited.grantRevision, refused.grantRevision + 1)
+  assert.deepEqual(cold.names(), ['workflows_responsibility'])
+  await (await settingsGateway(cold)).saveDelivery('W', null, 2)
+  const current = await cold.invoke('deliverySettings')
+  assert.equal(current.source, 'global')
+  assert.equal(current.level, 'L1')
+})
+
+test('restoring inheritance at the same log offset cannot share operator-only carry references', {
+  skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the installed rc.4 Session services',
+}, async t => {
+  const { mkdtemp, realpath, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'delivery-carry-')))
+  const f = await mountedFixture(t, { async configureBeforeMount({ ctx, root, child }) {
+    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-session-data-persisted')).default)
+    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-session-store')).SessionStore)
+    await (await loadSDK('@deepseek-ai/dsh-session-persistence-jsonl')).apply(ctx, { root: dir, compression: 'none' })
+    await ctx.fiber.await()
+    root.session = await mountTestSession(ctx, ctx.sessions, root.id, { cwd: '/fixture', createdAt: 123 })
+    ctx.sessionQuery.observeSession = async () => ({ source: 'live', header: root.session.header,
+      cursor: root.session.seq - 1, inheritedEventCount: root.session.inheritedEventCount,
+      projections: { values: { agentTeam: { enabled: false }, subagentCatalog: [{ mode: 'continuable',
+        id: child.id, name: 'assistant', createdAt: child.session.header.createdAt }] } }, [Symbol.dispose]() {} })
+  } })
+  t.after(async () => {
+    assert.equal(await realpath(dir), dir)
+    assert.ok(dir.startsWith(join(await realpath(tmpdir()), 'delivery-carry-')))
+    await rm(dir, { recursive: true })
+  })
+  await f.saveEnabledFixturePolicy(policy())
+  const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
+  const gateway = new TypertGatewayService(f.ctx, {})
+  f.invoke = (method, request = {}) => gateway.invoke({ namespace: 'workflowsControls', method,
+    args: { input: { sessionId: 'root', request } }, peer: f.peer, signal: signal() })
+  f.root.session.append('subagent/catalog', { version: 3, childId: 'child', childCreatedAt: f.child.session.header.createdAt,
+    mode: 'continuable', name: 'assistant', label: 'Work' })
+  const earlier = sdk.createUserMessage({ source: { kind: 'agent-message', form: 'relay', senderSessionId: 'child' },
+    content: [{ type: 'text', text: 'operator only' }] })
+  f.root.session.append('user/message', earlier, { surfaceOp: 'append' })
+  const grants = { lead: [], operator: ['inboxBody'], member: [] }
+  const { leadRef } = await f.invoke('deliverySettings')
+  const configure = (operationId, expectedGrantRevision, carryRefs) => f.invoke('configureDelivery', { ...confirmed,
+    ...factsPolicy, grants, operationId, expectedGrantRevision, leadRef, carryRefs })
+  await configure('open', 0, [])
+  await configure('carry', 1, [earlier.id])
+  await (await settingsGateway(f)).saveDelivery(null, { ...factsPolicy, grants: { ...grants, lead: ['inboxBody'] } }, 0)
+  await f.invoke('configureDelivery', { ...confirmed, expectedPolicyRevision: 1, expectedGrantRevision: 2, leadRef,
+    inherit: true, operationId: 'inherit' })
+  const request = { action: 'list' }
+  assert.deepEqual((await f.invoke('inbox', request)).items.map(item => item.messageId), [earlier.id])
+  assert.equal((await f.execute('workflows_inbox', { request })).value?.total, 0)
+})
+
+test('revocation and restoration invalidate old inbox cursors and exclude mail during the gap', async t => {
+  const f = await setup(t)
+  const mail = mailSender(f)
+  const { saveDelivery } = await settingsGateway(f)
+  const policy = { ...factsPolicy, grants: { lead: [], operator: ['inboxBody'], member: [] } }
+  await saveDelivery('W', policy, 0)
+  mail('a'.repeat(70000), 1)
+  const request = { action: 'list' }
+  const cursor = (await f.invoke('inbox', request)).next
+  assert.ok(cursor)
+  await saveDelivery('W', { ...policy, enabled: false }, 1)
+  await assert.rejects(f.invoke('inbox', { ...request, cursor }), { code: 'access-denied' })
+  mail('not authorized', 2)
+  await saveDelivery('W', policy, 2)
+  const later = mail('visible', 3)
+  await assert.rejects(f.invoke('inbox', { ...request, cursor }), { code: 'revision-conflict' })
+  assert.deepEqual((await f.invoke('inbox', request)).items.map(item => item.messageId), [later])
+})
+
+test('returning to takeover alone restores only routed originals, not session history', async t => {
+  const f = await setup(t)
+  const mail = mailSender(f)
+  const { save, saveDelivery } = await settingsGateway(f)
+  const grants = { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] }
+  await saveDelivery(null, { ...factsPolicy, grants }, 0)
+  mail('legacy', 1)
+  await save('W', true, 0)
+  const routed = mail('routed', 2)
+  await saveDelivery(null, null, 1)
+  const current = await f.invoke('deliverySettings')
+  assert.equal(current.source, 'none')
+  assert.equal(current.takeover, true)
+  const result = await f.execute('workflows_inbox', { request: { action: 'list' } })
+  assert.deepEqual(result.value?.items.map(item => item.messageId), [routed])
+})
 
 test('workspace inbox defaults to native and inherits an operator setting without selecting a session', async t => {
   const f = await mountedFixture(t, { configureBeforeMount({ agents }) { agents.clear() } })
@@ -41,7 +226,7 @@ test('workspace takeover gives only the lead its own inbox and honors an explici
   await assert.rejects(f.invoke('inbox', { action: 'list' }))
   const list = await f.execute('workflows_inbox', { request: { action: 'list' } })
   assert.equal(list.value?.total, 0, list.error?.message)
-  await f.invoke('configureDelivery', { enabled: false, operationId: 'deny', leadRef: setting.leadRef, expectedGrantRevision: 0, level: 'L0',
+  await f.invoke('configureDelivery', { ...confirmed, enabled: false, operationId: 'deny', leadRef: setting.leadRef, expectedGrantRevision: 0, level: 'L0',
     grants: { lead: [], member: [], operator: [] } })
   await save('W', false, 1)
   await save('W', true, 2)
@@ -76,6 +261,13 @@ test('two new leads inherit only their control workspace, without an operator op
     if (cwd === '/fixture') assert.equal((await f.execute('workflows_inbox', { request: { action: 'list' } }, agent)).value?.total, 0)
   }
   assert.equal(f.snapshotUnits().get('workflows_delivery').size, 2)
+  await settings.saveDelivery('W', factsPolicy, 0)
+  await settings.saveDelivery(null, { ...factsPolicy, enabled: false }, 1)
+  for (const agent of f.agents.values()) {
+    const inside = agent.id !== 'outside'
+    assert.equal(!!f.ctx.tools.get('workflows_responsibility', agent), inside, agent.id)
+    if (inside) assert.equal((await f.execute('workflows_responsibility', { request: { action: 'capabilities' } }, agent)).value?.hintLevel, 'L1')
+  }
 })
 
 test('operator settings distinguish a saved switch from blocked model inbox access', async t => {
@@ -124,7 +316,7 @@ test('an arrival queued before activation stays native unless a previous session
     const f = await setup(t)
     if (legacy) {
       const { leadRef } = await f.invoke('deliverySettings')
-      await f.invoke('configureDelivery', { enabled: true, leadRef, operationId: 'explicit', expectedGrantRevision: 0, level: 'L0',
+      await f.invoke('configureDelivery', { ...confirmed, enabled: true, leadRef, operationId: 'explicit', expectedGrantRevision: 0, level: 'L0',
         grants: { lead: ['inboxBody', 'inboxUpdate'], member: [], operator: [] } })
     }
     const session = f.root.session
@@ -148,7 +340,7 @@ test('an arrival queued before activation stays native unless a previous session
 test('restoring an explicit lead grant publishes the same takeover status as a fresh reader', async t => {
   const f = await setup(t)
   const { leadRef } = await f.invoke('deliverySettings')
-  const set = (lead, expectedGrantRevision) => f.invoke('configureDelivery', { enabled: true, leadRef, level: 'L0',
+  const set = (lead, expectedGrantRevision) => f.invoke('configureDelivery', { ...confirmed, enabled: true, leadRef, level: 'L0',
     grants: { lead, member: [], operator: [] }, expectedGrantRevision, operationId: 'choose-' + expectedGrantRevision })
   await set(['facts'], 0)
   await (await settingsGateway(f)).save('W', true, 0)
@@ -168,6 +360,8 @@ test('a delegated model policy editor cannot grant or replace the independent in
     args: { sessionId: 'root', enabled: true, expectedRevision: 0 }, peer: f.peer, signal: signal() })
   const edit = intent => f.execute('workflows_controls', { request: { action: 'save', expectedRevision: 1, intent } })
   assert.equal((await edit({ ...policy(), inbox: true })).isError, true)
+  assert.equal((await edit({ ...policy(), delivery: factsPolicy })).isError, true)
+  assert.equal((await f.invoke('deliverySettings')).source, 'none')
   assert.equal((await read('W')).configured, false)
   const prior = await save('W', true, 0)
   assert.equal((await edit(policy(undefined, { display: { header: false } }))).value.configurationRevision, 2)
@@ -182,7 +376,7 @@ test('only the operator can open delivery for this instance; a facts grant does 
   assert.equal(before.enabled, false)
   assert.equal(before.grantRevision, 0)
   assert.equal(f.snapshotUnits().get('workflows_delivery')?.size ?? 0, 0)
-  const command = { enabled: true, operationId: 'open-facts', leadRef: before.leadRef, expectedGrantRevision: 0, level: 'L0',
+  const command = { ...confirmed, enabled: true, operationId: 'open-facts', leadRef: before.leadRef, expectedGrantRevision: 0, level: 'L0',
     grants: { lead: ['facts'], member: [], operator: [] } }
   await assert.rejects(f.invoke('configureDelivery', command, 'child'))
   await f.invoke('configureDelivery', command)
@@ -203,7 +397,7 @@ test('concurrent responsibility writes share one slot; role replacement blocks r
   await apply(1, { action: 'put-task-reference', ...handle, value: { locator: 'claim', source: { kind: 'unverified' } } })
   const { leadRef } = await f.invoke('deliverySettings')
   const grants = { lead: ['facts', 'link'], member: ['facts', 'report'], operator: ['facts', 'link'] }
-  await f.invoke('configureDelivery', { enabled: true, operationId: 'start', leadRef, expectedGrantRevision: 0, level: 'L0', grants })
+  await f.invoke('configureDelivery', { ...confirmed, enabled: true, operationId: 'start', leadRef, expectedGrantRevision: 0, level: 'L0', grants })
   const read = () => f.invoke('responsibility', { action: 'get', handle })
   const initial = await read()
   const memberRef = initial.members.find(row => row.name === 'assistant').memberRef
@@ -277,7 +471,7 @@ async function pendingObservation(t) {
   await f.runtime.created(caller('root'), signal(), f.root)
   await f.runtime.created(caller('child'), signal(), f.child)
   const { leadRef } = await f.invoke('deliverySettings')
-  await f.invoke('configureDelivery', { enabled: true, leadRef, level: 'L1', operationId: 'facts', expectedGrantRevision: 0,
+  await f.invoke('configureDelivery', { ...confirmed, enabled: true, leadRef, level: 'L1', operationId: 'facts', expectedGrantRevision: 0,
     grants: { lead: ['facts'], member: [], operator: [] } })
   assert.deepEqual(f.names(), ['workflows_responsibility'])
   hold = true
@@ -318,7 +512,7 @@ for (const revoked of [false, true]) test(revoked
     let whileWriting, change
     await f.prepare(signal(), () => {
       whileWriting = f.names()
-      if (revoked) change = f.invoke('configureDelivery', { enabled: false, leadRef: f.leadRef, level: 'L0',
+      if (revoked) change = f.invoke('configureDelivery', { ...confirmed, enabled: false, leadRef: f.leadRef, level: 'L0',
         operationId: 'revoke', expectedGrantRevision: 1, grants: { lead: [], member: [], operator: [] } })
       f.release()
     })
@@ -379,7 +573,7 @@ test('the settings and list agree on coverage after an independent later operato
   await (await settingsGateway(f)).save('W', true, 0)
   const initial = await f.invoke('deliverySettings')
   f.root.session.append('user/message', sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Before grant' }] }), { surfaceOp: 'append' })
-  const saved = await f.invoke('configureDelivery', { enabled: true, level: 'L0', leadRef: initial.leadRef,
+  const saved = await f.invoke('configureDelivery', { ...confirmed, enabled: true, level: 'L0', leadRef: initial.leadRef,
     operationId: 'operator', expectedGrantRevision: 0, grants: { lead: ['inboxBody', 'inboxUpdate'], operator: ['inboxBody'], member: [] } })
   const page = await f.invoke('inbox', { action: 'list' })
   assert.equal(page.coverage.startSeq, initial.startSeq)
@@ -390,7 +584,7 @@ test('the settings and list agree on coverage after an independent later operato
 test('revoking legacy delivery retains the prior cut for inspection but grants no read access', async t => {
   const f = await setup(t)
   const { leadRef } = await f.invoke('deliverySettings')
-  const set = (enabled, revision) => f.invoke('configureDelivery', { enabled, level: 'L0', leadRef,
+  const set = (enabled, revision) => f.invoke('configureDelivery', { ...confirmed, enabled, level: 'L0', leadRef,
     operationId: 'grant-' + revision, expectedGrantRevision: revision, grants: { lead: [], operator: ['inboxBody'], member: [] } })
   const initial = await set(true, 0)
   assert.equal(initial.startSeq, f.root.session.seq)
@@ -411,7 +605,7 @@ test('closing a takeover keeps its start rather than presenting the exclusive en
   await gateway.save('W', false, 1)
   const list = await f.execute('workflows_inbox', { request: { action: 'list' } })
   assert.equal(list.value.coverage.startSeq, startSeq)
-  const closed = await f.invoke('configureDelivery', { enabled: false, level: 'L0', leadRef, expectedGrantRevision: 0,
+  const closed = await f.invoke('configureDelivery', { ...confirmed, enabled: false, level: 'L0', leadRef, expectedGrantRevision: 0,
     grants: { lead: [], operator: [], member: [] }, operationId: 'close' })
   assert.equal(closed.startSeq, startSeq)
   assert.equal((await f.invoke('deliverySettings')).startSeq, startSeq)

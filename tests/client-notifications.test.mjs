@@ -334,6 +334,17 @@ test('unmount while Web Lock is queued prevents late sound/desktop/toast and rel
   assert.equal(f.sounds.length, 0); assert.equal(f.notices.length, 0); assert.equal(f.timers.size, 0); assert.equal(o.counts().held, o.counts().released)
 })
 
+test('English browser preferences show local save feedback and pending edits', async t => {
+  const center = new n.BrowserNotificationCenter(fakePorts().ports)
+  const { container } = await mount(t, n.BrowserNotificationPreferencesPanel, { center, text: (_, en) => en })
+  await click(named(container, 'Desktop notifications'))
+  assert.match(container.querySelector('footer').textContent, /Unsaved notification changes/)
+  await click(button(container, 'Save browser preferences'))
+  assert.match(container.querySelector('footer').textContent, /Preferences saved in this browser/)
+  await click(button(container, 'Request desktop permission'))
+  assert.doesNotMatch(container.textContent, /[\p{Script=Han}]/u)
+})
+
 test('real preferences panel requests permission only on button, uses native controls, previews and stops on unload', async t => {
   const f = fakePorts(), center = new n.BrowserNotificationCenter(f.ports), { container, unmount } = await mount(t, n.BrowserNotificationPreferencesPanel, { center }, true)
   assert.equal(named(container, '铃声持续秒数').value, '5'); assert.equal(named(container, '音量百分比').value, '50'); assert.equal(named(container, '桌面通知').checked, false)

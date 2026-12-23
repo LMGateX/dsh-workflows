@@ -71,6 +71,158 @@ function adapter(handle, instance = identity) {
   return createDomainVersionedStorage(handle, store.deliveryKey(instance), store.parseDeliveryDocument)
 }
 
+const inherited = { workspaceId: 'W', revision: 1, stamp: 'settings:1', source: 'global',
+  lastDenied: { lead: 0, operator: 0, routeLead: 0 }, policy: { enabled: true, grants, level: 'L0' } }
+const sync = (storage, doc, delivery, seq) => store.syncDeliveryPolicy(storage, doc, delivery, { seq }, () => {})
+
+test('a new session inherits only settings from its own workspace and cold discovery needs the current policy', async () => {
+  const handle = table(), storage = adapter(handle)
+  const initial = await store.readDelivery(storage, identity)
+  const doc = await sync(storage, initial, inherited, 20)
+  assert.equal(doc.grant.inherited.source, 'global')
+  assert.equal(doc.grant.leadRef, identity.leadRef)
+  assert.deepEqual(doc.intervals, [{ startSeq: 20, endSeq: null, carryRefs: [] }])
+  const cold = table(handle.rows)
+  const next = { ...inherited, revision: 2 }
+  const read = delivery => store.readDeliveryGrant(cold, identity, { delivery })
+  assert.deepEqual(read(next).grants, grants)
+  assert.equal(read(undefined), undefined)
+  assert.equal(read({ ...next, workspaceId: 'foreign' }), undefined)
+  assert.equal(read({ ...next, stamp: 'settings:2' }), undefined)
+  assert.equal(read({ ...next, policy: { ...next.policy, enabled: false } }), undefined)
+  const reopened = await store.readDelivery(adapter(cold), identity)
+  assert.deepEqual(await sync(adapter(cold), reopened, next, 25), doc)
+  for (const stamp of ['none', 'replacement:2']) {
+    await assert.rejects(sync(adapter(cold), reopened, { ...next, stamp }, 26), { code: 'access-denied' })
+  }
+  assert.equal(cold.attempts, 0)
+})
+
+// Synthetic configure rows from 0.21.0 delivery-store.js (SHA-256 fe66b097…ca9d69).
+function explicit021(enabled) {
+  return { schemaVersion: 2, identity, revision: 1, observationRevision: 0,
+    grant: { enabled, level: 'L0', leadRef: identity.leadRef, grantRevision: 1,
+      grants: { lead: ['facts', 'inquire'], operator: [], member: ['facts', 'propose'] } },
+    intervals: enabled ? [{ startSeq: 15, endSeq: null, carryRefs: [] }] : [],
+    operations: [{ operationId: 'configure', actorHash: '3190d261d186aeead3a8deec202737c7775af5c8d455a9e5ba958c48b5fd3f59',
+      commandHash: enabled ? '30e58a94c4502dba2adda396ec98aaca9a91bbfb8b6d9387464ab3c6ceeebec0' : '8f8cfdfdc016f2f55e8cde193e6d94080ce38ed465450172079eec8f03035f7a',
+      appliedRevision: 1, grantRevision: 1, receipt: null,
+      configHash: enabled ? '1c5c5bc09146b27e7a4fcd8fbf51b0bdb9805ef9e7b21635f2873096518d0cb5' : '66629028de1b57651482d0efba9aeff774b5a47c2bbcdca6ace0314ec4357daa' }],
+    responsibility: { links: [], runs: [] }, inbox: { entries: [] }, reminders: { recipients: {} } }
+}
+
+test('both 0.21 explicit states survive policy saves until the session restores inheritance', async () => {
+  for (const enabled of [false, true]) {
+    const prior = explicit021(enabled)
+    const handle = table(new Map([[store.deliveryKey(identity), prior]])), storage = adapter(handle)
+    const doc = await store.readDelivery(storage, identity)
+    assert.deepEqual(await sync(storage, doc, inherited, 20), prior)
+    assert.equal(handle.attempts, 0)
+    const command = { leadRef: identity.leadRef, inherit: true, expectedGrantRevision: 1, operationId: 'reset' }
+    const cut = { seq: 21, workspace: { configured: false, revision: 0, epoch: '', delivery: inherited } }
+    const reset = (db, input) => store.configureDelivery(db, identity, 'user', input, cut)
+    await assert.rejects(reset(storage, { ...command, expectedGrantRevision: 0 }), { code: 'revision-conflict' })
+    await assert.rejects(reset(storage, { ...command, enabled: true }), { code: 'invalid-input' })
+    const result = await reset(storage, command)
+    assert.equal(result.replayed, false)
+    const cold = table(handle.rows)
+    const replay = await reset(adapter(cold), command)
+    assert.equal(replay.replayed, true)
+    assert.equal(replay.appliedRevision, 2)
+    assert.deepEqual(replay.document.grant.grants, grants)
+    assert.deepEqual(replay.document.operations[0], prior.operations[0])
+    assert.equal(replay.document.grant.inherited.source, 'global')
+    assert.equal(handle.attempts, 1)
+    assert.equal(cold.attempts, 0)
+  }
+})
+
+test('an unobserved policy denial fences only the affected role across cold replay and a later override', async () => {
+  const handle = table(), storage = adapter(handle)
+  const doc = await sync(storage, await store.readDelivery(storage, identity), inherited, 12)
+  await store.mutateDelivery(storage, identity, operation, () => ({ inbox: { entries: [entry] }, receipt }))
+  const cold = adapter(table(handle.rows))
+  const current = await store.readDelivery(cold, identity)
+  const changed = { ...inherited, revision: 4, stamp: 'settings:4', lastDenied: { lead: 0, operator: 2, routeLead: 0 } }
+  const updated = await sync(cold, current, changed, 40)
+  assert.deepEqual(updated.grant.historyStart, { lead: 12, operator: 40 })
+  assert.deepEqual(updated.intervals, [{ startSeq: 12, endSeq: 40, carryRefs: [] }, { startSeq: 40, endSeq: null, carryRefs: [] }])
+  assert.deepEqual(updated.inbox.entries, [entry])
+  await assert.rejects(store.mutateDelivery(cold, identity, operation, assert.fail), { code: 'access-denied' })
+  const override = { ...configure, expectedGrantRevision: 2 }
+  await store.configureDelivery(cold, identity, 'user', override, { seq: 60, workspace: { configured: false, delivery: changed } })
+  const saved = await store.readDelivery(adapter(table(handle.rows)), identity)
+  assert.deepEqual(saved.grant.historyStart, { lead: 12, operator: 40 })
+  assert.equal(saved.grant.inherited, undefined)
+  assert.deepEqual(saved.inbox.entries, [entry])
+  const corrupt = structuredClone(saved)
+  corrupt.grant.historyStart.operator = 0
+  assert.throws(() => store.parseDeliveryDocument(corrupt), { code: 'invalid-state' })
+})
+
+test('restoring no policy keeps only independent takeover rights and excludes old delivery history', async () => {
+  const handle = table(), storage = adapter(handle)
+  await store.configureDelivery(storage, identity, 'user', { ...configure, enabled: false }, { seq: 20 })
+  const delivery = { ...inherited, source: 'none', policy: null, revision: 0, stamp: 'none' }
+  const workspace = { delivery, configured: true, epoch: 'inbox', revision: 1 }
+  const reset = { leadRef: identity.leadRef, inherit: true, expectedGrantRevision: 1, operationId: 'reset' }
+  const { document } = await store.configureDelivery(storage, identity, 'user', reset, { seq: 30, workspace })
+  assert.deepEqual(document.route?.ranges, [{ from: 30, end: null }])
+  const grant = store.readDeliveryGrant(table(handle.rows), identity, workspace)
+  assert.deepEqual(grant.grants, { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] })
+  assert.equal(grant.historyStart.lead, 30)
+  assert.equal(document.grant.enabled, false)
+  const revoked = { ...inherited, source: 'workspace', policy: { ...inherited.policy, enabled: false }, lastDenied: { lead: 1, operator: 1, routeLead: 1 } }
+  const saved = await store.syncDeliveryPolicy(storage, document, revoked, { seq: 50, workspace: { ...workspace, delivery: revoked } }, () => {})
+  assert.deepEqual(saved.route.ranges, [{ from: 30, end: 50 }])
+  assert.equal(store.effectiveGrant(saved).enabled, false)
+})
+
+test('restoring inheritance at the same sequence cannot give a new reader old carries', async () => {
+  const handle = table(), storage = adapter(handle)
+  const carry = 'a'.repeat(43) + '.' + 'b'.repeat(43)
+  const request = { ...configure, grants: { ...grants, lead: ['facts'] }, carryRefs: ['private'] }
+  await store.configureDelivery(storage, identity, 'user', request, { seq: 20, carryRefs: [carry] })
+  const reset = { leadRef: identity.leadRef, inherit: true, expectedGrantRevision: 1, operationId: 'reset' }
+  await store.configureDelivery(storage, identity, 'user', reset, { seq: 20, workspace: { delivery: inherited, configured: false } })
+  const saved = await store.readDelivery(adapter(table(handle.rows)), identity)
+  assert.deepEqual(saved.grant.carryStart, { lead: 1, operator: 0 })
+  assert.deepEqual(saved.intervals.map(i => i.carryRefs), [[carry], []])
+})
+
+test('a receiver-only row cannot bridge an offline policy refusal back to default takeover', async () => {
+  const handle = table(), storage = adapter(handle)
+  const workspace = { configured: true, revision: 1, epoch: 'inbox' }
+  await store.switchReceiver(storage, await store.readDelivery(storage, identity), workspace, 10, () => {})
+  const delivery = { ...inherited, source: 'none', policy: null, stamp: 'settings:2', revision: 2, lastDenied: { lead: 1, operator: 2, routeLead: 1 } }
+  assert.equal(store.readDeliveryGrant(handle, identity, { ...workspace, delivery }), undefined)
+  const saved = await sync(storage, await store.readDelivery(storage, identity), delivery, 40)
+  assert.equal(saved.grant.routeStart, 40)
+  assert.deepEqual(saved.route.ranges, [{ from: 10, end: null }])
+  assert.equal(store.readDeliveryGrant(table(handle.rows), identity, { ...workspace, delivery }).enabled, true)
+})
+
+test('takeover stays readable across a policy gap that excludes ordinary delivery history', async () => {
+  const handle = table(), storage = adapter(handle)
+  const workspace = { configured: true, epoch: 'inbox', revision: 1, delivery: inherited }
+  const initial = await store.readDelivery(storage, identity)
+  const doc = await store.syncDeliveryPolicy(storage, initial, inherited, { seq: 10, workspace }, () => {})
+  const next = { ...inherited, revision: 3, stamp: 'settings:3', lastDenied: { lead: 2, operator: 2, routeLead: 0 } }
+  const saved = await store.syncDeliveryPolicy(storage, doc, next, { seq: 40, workspace: { ...workspace, delivery: next } }, () => {})
+  assert.deepEqual(saved.grant.historyStart, { lead: 40, operator: 40 })
+  assert.equal(saved.grant.routeStart, 10)
+  assert.deepEqual(saved.route.ranges, [{ from: 10, end: null }])
+})
+
+test('a first takeover after an earlier refusal is usable at its own verified cut', async () => {
+  const handle = table(), storage = adapter(handle)
+  const delivery = { ...inherited, source: 'none', policy: null, stamp: 'settings:2', revision: 2, lastDenied: { lead: 2, operator: 2, routeLead: 1 } }
+  const workspace = { configured: true, epoch: 'inbox', revision: 1, delivery }
+  await store.switchReceiver(storage, await store.readDelivery(storage, identity), workspace, 20, () => {})
+  assert.equal(store.readDeliveryGrant(table(handle.rows), identity, workspace)?.enabled, true)
+  assert.equal(handle.attempts, 1)
+})
+
 test('missing rows are disabled without side effects; only a verified cut enables delivery', async () => {
   const handle = table(), storage = adapter(handle)
   const initial = await store.readDelivery(storage, identity)

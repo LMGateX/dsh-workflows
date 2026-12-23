@@ -109,6 +109,68 @@ async function apply(page, revision) {
   await expect(save(page)).toBeDisabled()
 }
 
+test('a preset is only a preview until confirmed; ordinary drafts survive categories and workspace changes', async ({ boot }) => {
+  const category = (page, key) => page.locator(`[data-settings-category="${key}"]`)
+  const preset = (page, key) => page.locator(`[data-settings-preset="${key}"]`)
+  await boot({}, async ({ open, command }) => {
+    const page = await open()
+    await expect(page.locator('[data-settings-category]')).toHaveText([
+      '概览', '工作流管理', 'Skill 加载', '协作与资源', '责任与交付', '收件与回流', '裁决与授权', '界面与通知', '数据与历史', '高级与诊断',
+    ])
+    await scope(page, 'Consumption')
+    await category(page, 'overview').press('Enter')
+    await expect(persistence(page)).toBeHidden()
+    const layout = page.locator('[data-settings-layout]')
+    await page.setViewportSize({ width: 390, height: 760 })
+    await expect(category(page, 'overview')).toBeVisible()
+    await expect.poll(() => layout.evaluate(node => {
+      const navigation = node.querySelector('nav')
+      return navigation.nextElementSibling.getBoundingClientRect().top >= navigation.getBoundingClientRect().bottom
+        && node.scrollWidth <= node.clientWidth
+    })).toBe(true)
+    await page.setViewportSize({ width: 1440, height: 970 })
+    await expect(page.locator('[data-settings-preset]')).toHaveText([
+      '仅工作流', '轻量协作', '完整协作（推荐）', '仅待裁决', '自定义',
+    ])
+    const diff = page.locator('[data-settings-diff]')
+    await preset(page, 'full').click()
+    await expect(diff).toBeVisible()
+    await expect(diff).toContainText(/协作/)
+    await expect(save(page)).toBeDisabled()
+    await category(page, 'skills').click()
+    await persistence(page).selectOption('off')
+    await category(page, 'overview').click()
+    await preset(page, 'decisions').click()
+    await expect(diff).toContainText(/裁决/)
+    await page.locator('[data-settings-apply]').click()
+    await scope(page, 'Project B')
+    await category(page, 'skills').click()
+    await expect(persistence(page)).toHaveValue('inherit')
+    await scope(page, 'Consumption')
+    await expect(persistence(page)).toHaveValue('off')
+    expect((await command('policy')).revision).toBe(0)
+    await apply(page, 1)
+    const id = await scopeId(page, 'Consumption')
+    const saved = await command('policy')
+    expect(saved.extensionEnabled).toBe(false)
+    expect(saved.workspaceOverrides[id]).toMatchObject({ workspace: { enabled: true, decisionOnly: true }, skills: { persistentUse: false } })
+    expect(Object.keys(saved.workspaceOverrides)).toEqual([id])
+    const reopened = await open('dark')
+    await scope(reopened, 'Consumption')
+    await expect(persistence(reopened)).toHaveValue('off')
+    await persistence(reopened).selectOption('on')
+    await reopened.getByRole('button', { name: '放弃未保存更改' }).click()
+    await expect(persistence(reopened)).toHaveValue('off')
+    expect(await command('policy')).toEqual(saved)
+    await category(reopened, 'overview').click()
+    await reopened.getByRole('button', { name: '恢复本工作区全部普通策略继承' }).click()
+    await category(reopened, 'skills').click()
+    await expect(persistence(reopened)).toHaveValue('inherit')
+    await apply(reopened, 2)
+    expect((await command('policy')).workspaceOverrides).toEqual({})
+  })
+})
+
 test('recovery inherits per workspace, hides inactive preferences and rejects stale settings without enabling collaboration', async ({ boot }) => {
   const mode = page => page.getByLabel('回收模式', { exact: true })
   const preference = page => page.getByLabel('回收偏好', { exact: true })
@@ -164,7 +226,7 @@ test('persistence follows scope with collaboration off; two stale editors cannot
     for (const editor of editors) {
       await scope(editor, editor === editors[0] ? 'Consumption' : 'Project B')
       await persistence(editor).selectOption('off')
-      await expect(preview(editor)).toContainText('修订 0 · 有未保存更改')
+      await expect(preview(editor)).toContainText('修订 0 · 共 1 项 · 有未保存更改')
     }
     await expect(page.getByRole('status', { name: '生效状态' })).toContainText('协作关闭')
     await saved(page, 'Project B', 'inherit', `开 · 安全初始值 · ${allowed}`)
@@ -187,7 +249,7 @@ test('persistence follows scope with collaboration off; two stale editors cannot
       await expect(persistence(editor)).toHaveValue('off')
       expect(await command('policy')).toEqual(snapshot)
       await editor.getByRole('button', { name: '重新读取协作配置（丢弃草稿）' }).click()
-      await expect(preview(editor)).toContainText('修订 1 · 与已保存配置一致')
+      await expect(preview(editor)).toContainText('修订 1 · 共 0 项 · 与已保存配置一致')
       await saved(editor, 'Consumption', 'inherit', '关 · 全局默认 · 禁止持久化')
       await saved(editor, 'Project B', 'on', `开 · 工作区覆盖 · ${allowed}`)
       await expect(editor.getByText(new RegExp(cleared))).toBeVisible()
@@ -208,7 +270,7 @@ test('persistence follows scope with collaboration off; two stale editors cannot
   })
   await boot({}, async ({ open }) => {
     const page = await open('dark')
-    await expect(preview(page)).toContainText('修订 4 · 与已保存配置一致')
+    await expect(preview(page)).toContainText('修订 4 · 共 0 项 · 与已保存配置一致')
     await saved(page, 'Project B', 'inherit', '关 · 全局默认 · 禁止持久化')
     await expect(page.getByText(new RegExp(cleared))).toBeVisible()
     await checkLoader(page, false)

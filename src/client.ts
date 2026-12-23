@@ -13,6 +13,7 @@ import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { WorkflowSettingsPanel } from './client-workflows.js'
+import { categories, settingLabel, settingsStyles, type Category } from './client-settings-navigation.js'
 import { DeliveryPanel, DeliverySettings, DeliverySelector, InboxRoute, deliveryEligible, hasDelivery, operationId as newOperationId } from './client-delivery.js'
 import { InboxSettingsCard } from './client-delivery-settings.js'
 import { LoaderSettings, impactOf } from './client-loader.js'
@@ -1099,6 +1100,49 @@ export function InputSummary(props: PropsRuntime<'conversation.input.dock'> & Su
   const observation = useSummaryObservation(summary, 'foreground')
   return h(InputReadingSeat, { ...props, summary, observer, observation, key: JSON.stringify([props.sessionId, summaryKey, fullKey]) })
 }
+function useInputDisclosure() {
+  const [media] = useState(() => typeof window === 'undefined' ? undefined : window.matchMedia?.('(max-width: 767px)'))
+  const [narrow, setNarrow] = useState(!!media?.matches)
+  useLayoutEffect(() => {
+    if (!media) return
+    const update = () => setNarrow(media.matches)
+    media.addEventListener('change', update)
+    update()
+    return () => media.removeEventListener('change', update)
+  }, [media])
+  const mode = narrow ? 'narrow' : 'wide'
+  const [choices, setChoices] = useState(() => {
+    const read = (size: string, fallback: boolean) => {
+      try {
+        const saved = window.localStorage.getItem('dsh-workflows.input-summary.' + size)
+        if (saved === 'expanded' || saved === 'collapsed') return saved === 'expanded'
+      } catch { /* Storage may be unavailable in this browser. */ }
+      return fallback
+    }
+    return { narrow: read('narrow', false), wide: read('wide', true) }
+  })
+  const expanded = choices[mode]
+  const toggle = () => {
+    setChoices(previous => ({ ...previous, [mode]: !expanded }))
+    try { window.localStorage.setItem('dsh-workflows.input-summary.' + mode, expanded ? 'collapsed' : 'expanded') }
+    catch { /* Keep the choice for this mount. */ }
+  }
+  return { expanded, toggle }
+}
+function inputFrame(t: DecisionText, disclosure: ReturnType<typeof useInputDisclosure>, id: string, count: number | null | undefined, content: ReactElement): ReactElement {
+  const { expanded, toggle } = disclosure
+  const label = expanded ? t('收起 Workflows 摘要', 'Collapse Workflows summary') : t('展开 Workflows 摘要', 'Expand Workflows summary')
+  const badge = !expanded && count != null && Number.isSafeInteger(count) && count > 0 ? t('待你裁决 ', 'Pending ') + count : null
+  return h('div', { 'data-workflows-input-summary': '', style: { width: '100%', minWidth: 0, maxWidth: '100%' } },
+    h('button', { type: 'button', 'data-workflows-input-toggle': '', 'aria-label': label, 'aria-expanded': expanded, 'aria-controls': id,
+      'aria-describedby': badge ? id + '-count' : undefined, onClick: toggle,
+      style: { ...inputSummaryStyle, height: '40px', padding: '0 4px', background: 'none', border: 0, borderRadius: 6, color: 'inherit',
+        cursor: 'pointer', flexDirection: 'row', justifyContent: 'center', gap: 8, whiteSpace: 'nowrap', fontFamily: 'inherit', fontSize: '13px', outlineOffset: '-2px' } },
+      h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 } }, 'Workflows'),
+      badge ? h('strong', { id: id + '-count', title: badge, style: { color: INPUT_DISCLOSURES.pending.color, overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, maxWidth: 'calc(100% - 88px)', flexShrink: 0 } }, badge) : null,
+      h('span', { style: { flexShrink: 0 } }, expanded ? t('收起', 'Collapse') + ' ▴' : t('展开', 'Expand') + ' ▾')),
+    h('div', { id, hidden: !expanded, style: { maxHeight: 'min(440px, 40dvh)', overflow: 'auto', overflowWrap: 'anywhere' } }, expanded ? content : null))
+}
 type InputDisclosure = InputProgressChoice
 interface InputReadingPosition {
   readonly category: InputDisclosure
@@ -1111,7 +1155,7 @@ interface InputReadingPosition {
 }
 type InputReadingUpdate = (update: SetStateAction<InputReadingPosition | null>) => void
 interface InputOpening { readonly category: InputDisclosure; readonly reader: string; readonly cut: string; readonly returnFocus: boolean }
-interface InputReadingControl { readonly reading: InputReadingPosition | null; readonly setReading: InputReadingUpdate; readonly regionId?: string; readonly opening?: InputOpening | null; readonly clearOpening?: () => void; readonly returnToCompact?: () => void; readonly saveCompactFocus?: (category: InputDisclosure) => void }
+interface InputReadingControl { readonly disclosure: ReturnType<typeof useInputDisclosure>; readonly decisionCount: number | null | undefined; readonly reading: InputReadingPosition | null; readonly setReading: InputReadingUpdate; readonly regionId?: string; readonly opening?: InputOpening | null; readonly clearOpening?: () => void; readonly returnToCompact?: () => void; readonly saveCompactFocus?: (category: InputDisclosure) => void }
 function inputOpeningCut(value: InputProgress | ClientSessionSnapshot): string {
   const scope = 'scope' in value ? value.scope : inputRecords(value)?.scope ?? inputWindows(value)?.scope
   return JSON.stringify([summaryReadingIdentity(value), value.policy.configurationRevision, value.policyGrants.revision,
@@ -1126,6 +1170,7 @@ function fullInputDisplayKey(value: SessionSummary, version: string | undefined)
 }
 function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & SummaryFace & { readonly observer: SessionObservation; readonly observation: Observation<SessionSummary> }): ReactElement | null {
   const t = useDecisionText(props.workflowLocale)
+  const disclosure = useInputDisclosure()
   const { summary, observer, sessionId, observation } = props
   const [reading, setReading] = useState<InputReadingPosition | null>(null)
   const [opening, setOpening] = useState<InputOpening | null>(null)
@@ -1167,20 +1212,22 @@ function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & Summa
   // even when caller, instance and countingScope did not change. Require a new
   // authorized full result before showing the previous detail again.
   const assignedProof = observation.value.records?.summary.countingScope === 'instance' ? undefined : progressProof ?? undefined
+  // An absent flag is a legacy Host; a negative proof must not fall back to stale counts.
+  const visible = observation.value.inputDecisionVisible
+  const stillPermits = () => permitsSummaryDisplay(summary.getSnapshot(), sessionId, 'inputSummary', identity)
+    && progressProof !== null && summary.getCurrentVersion() === progressProof
+  const decisionCount = visible === undefined ? undefined : visible && stillPermits()
+    ? observation.value.records?.summary.pendingUserDecisionCount ?? null : null
   if (compact && progress.state !== 'unsupported') {
-    const stillPermits = () => permitsSummaryDisplay(summary.getSnapshot(), sessionId, 'inputSummary', identity)
-      && progressProof !== null && summary.getCurrentVersion() === progressProof
     const authorized = (value: InputProgress): boolean => {
       const latest = summary.getSnapshot()
       return permitsSummaryDisplay(latest, sessionId, 'inputSummary', identity) && progressProof !== null && summary.getCurrentVersion() === progressProof
         && summaryReadingIdentity(value) === identity && value.policy.configurationRevision === latest.value.policy.configurationRevision
         && (latest.value.records === null || latest.value.records.summary.countingScope === (value.scope.kind === 'assigned' ? 'assignment' : 'instance'))
     }
-    // An absent flag is a legacy Host; a negative proof must not fall back to stale counts.
-    const visible = observation.value.inputDecisionVisible
-    const decisionCount = visible === undefined ? undefined : visible && stillPermits()
-      ? observation.value.records?.summary.pendingUserDecisionCount ?? null : null
-    return h(CompactInputProgress, { t, status: progress, decisionCount, authorized, labels: INPUT_DISCLOSURES, style: inputSummaryStyle,
+    const fallback = decisionCount === undefined && progress.state === 'ready' && authorized(progress.value)
+      && teamInputHint(progress.value.team, progress.value.policy.decisionOnly) === null ? progress.value.records?.summary.pendingUserDecisionCount : undefined
+    const content = h(CompactInputProgress, { t, status: progress, decisionCount, authorized, labels: INPUT_DISCLOSURES, style: inputSummaryStyle,
       buttonStyle: inputTextButtonStyle, regionId, openDetails: props.openDetails,
       rightPanel: observation.value.policy.display.rightPanel && progress.state === 'ready' && progress.value.policy.display.rightPanel,
       showFull: () => { if (stillPermits()) setExplicitFullKey(displayKey) },
@@ -1196,10 +1243,11 @@ function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & Summa
       select: (category: InputDisclosure, returnFocus: boolean) => {
         if (progress.state === 'ready' && authorized(progress.value)) setOpening({ category, reader: identity, cut: inputOpeningCut(progress.value), returnFocus })
       } })
+    return inputFrame(t, disclosure, regionId + '-summary', decisionCount === undefined ? fallback : decisionCount, content)
   }
   return h(InputSnapshot, { ...props, key: JSON.stringify([recheck, assignedProof]), recheck: recheck > 0 || opening !== null || explicitFull || assignedProof !== undefined,
     summaryAvailable: true, summaryIdentity: identity, assignedProof,
-    readingControl: { reading, setReading, regionId, opening, clearOpening,
+    readingControl: { disclosure, decisionCount, reading, setReading, regionId, opening, clearOpening,
       ...(explicitFull ? { returnToCompact: () => { setReading(null); setExplicitFullKey(null) } } : {}),
       ...(props.readProgress !== undefined && progress.state !== 'unsupported' && !explicitFull ? { saveCompactFocus: (category: InputDisclosure) => { compactFocus.current = category } } : {}) } })
 }
@@ -1788,14 +1836,19 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
     setReading(null)
   }
   if (!allowed && !loading && !recoveringOpening) return null
-  if (!shown || view === null || props.summaryAvailable === false) return h('section', { ref: root, tabIndex: -1, 'aria-label': '协作进度摘要', style: inputSummaryStyle },
+  const frame = (content: ReactElement, fallback?: number): ReactElement => {
+    const control = props.readingControl
+    if (!control) return content
+    return inputFrame(t, control.disclosure, regionPrefix + '-summary', control.decisionCount === undefined ? fallback : control.decisionCount, content)
+  }
+  if (!shown || view === null || props.summaryAvailable === false) return frame(h('section', { ref: root, tabIndex: -1, 'aria-label': '协作进度摘要', style: inputSummaryStyle },
     diagnostic(retrying || !allowed && loading && !recoveringOpening ? '正在加载协作进度…' : '协作状态暂不可用，正在恢复；不显示旧正文或计数。'),
     recoveringOpening ? h('div', { style: { display: 'flex', gap: 12 } },
       h('button', { type: 'button', style: inputTextButtonStyle, disabled: retrying || props.inputPending === true, onClick: retryOpening }, '重试读取详情'),
-      h('button', { type: 'button', style: inputTextButtonStyle, onClick: () => { if (mayActOnOpening()) clearOpening?.() } }, '取消打开详情')) : null)
+      h('button', { type: 'button', style: inputTextButtonStyle, onClick: () => { if (mayActOnOpening()) clearOpening?.() } }, '取消打开详情')) : null))
   const teamHint = teamInputHint(view.team, decisionOnly)
-  if (teamHint !== null) return h('section', { ref: root, tabIndex: -1, 'aria-label': '协作进度摘要', style: inputSummaryStyle },
-    h('p', { role: 'status' }, teamHint), props.readingControl?.returnToCompact ? h('button', { type: 'button', onClick: props.readingControl.returnToCompact, style: inputTextButtonStyle }, '返回轻量摘要') : null)
+  if (teamHint !== null) return frame(h('section', { ref: root, tabIndex: -1, 'aria-label': '协作进度摘要', style: inputSummaryStyle },
+    h('p', { role: 'status' }, teamHint), props.readingControl?.returnToCompact ? h('button', { type: 'button', onClick: props.readingControl.returnToCompact, style: inputTextButtonStyle }, '返回轻量摘要') : null))
   const workflowProjection = decisionOnly || records === null ? null : inputSummaryWorkflows(records)
   const workflows = workflowProjection?.workflows ?? []
   // Collapsing without an enabled details entrance would make the omitted rows unreachable.
@@ -1826,7 +1879,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
         usage.overage === 0 ? null : h('span', { style: { color: 'var(--dsw-alias-state-warn-label, #b7791f)' } }, ' · 超出 ' + countText(usage.overage)),
         h('span', { style: { color: 'inherit', fontWeight: 'normal' } }, ' · 差额 ' + signedCountText(usage.gap))))
   }
-  return h('section', { ref: root, tabIndex: -1, 'aria-label': '协作进度摘要', style: inputSummaryStyle },
+  return frame(h('section', { ref: root, tabIndex: -1, 'aria-label': '协作进度摘要', style: inputSummaryStyle },
     h('div', { 'aria-label': '常驻协作提醒', style: { flexShrink: 0, width: '100%' } },
       decisionOnly ? null : records === null ? diagnostic('任务引用与旧票报告未知') : h('span', null, '任务引用 ' + taskReferenceCount(records) + ' · 旧票 ' + countText(records.summary.totalTickets) + '（业务报告） · ' + countingScopeText(records.summary.countingScope)),
       h('div', { style: { display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '4px 12px' } },
@@ -1877,7 +1930,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
               if (!currentInput(view)) return
               setReading(previous => previous?.identity === identity && previous.category === selected && previous.expandedKeys.includes(decisionKey) !== open
                 ? { ...previous, expandedKeys: open ? [...previous.expandedKeys, decisionKey] : previous.expandedKeys.filter(key => key !== decisionKey) } : previous)
-            } })))))
+            } }))))), pending)
 }
 
 function TeamMembers({ team }: { readonly team: NonNullable<Extract<ClientSessionSnapshot['team'], { role: 'lead' }>> }): ReactElement {
@@ -2048,7 +2101,8 @@ export function Details(props: DetailsProps & { readonly summaryIdentity?: strin
   return h('section', { key: readIdentity, style: panelStyle, 'aria-label': '协作详情' },
     h('h3', null, '协作 · ' + view.instance.ownerSessionId),
     tab.tab.visible && deliveryEligible(view, props.sessionId) && hasDelivery(props.remote)
-      ? h(DeliveryPanel, { key: view.policy.configurationRevision, sessionId: props.sessionId, remote: props.remote, locale: props.workflowLocale, deliveryGeneration: props.deliveryGeneration }) : null,
+      ? h(DeliveryPanel, { key: JSON.stringify([view.policy.configurationRevision, view.instance.instrumentInstanceId, view.instance.controlWorkspaceId]),
+          workspaceId: view.instance.controlWorkspaceId, sessionId: props.sessionId, remote: props.remote, locale: props.workflowLocale, deliveryGeneration: props.deliveryGeneration }) : null,
     h(OwnerDecisionPolicyPanel, { t, view, observer, source: props.recommendationPolicy, display: 'rightPanel' }),
     diagnostic('实例 ' + view.instance.instrumentInstanceId + ' · Session ' + props.sessionId + (tab.tab.visible ? '' : ' · 非前台')),
     h('button', { type: 'button', onClick: () => { void observer.refresh() } }, '刷新已提交投影'),
@@ -2551,9 +2605,9 @@ const POLICY_FIELD_LABELS: Readonly<Record<PolicyField | 'extensionEnabled' | 'c
   'display.header': DISPLAY_LABELS.header, 'display.inputSummary': DISPLAY_LABELS.inputSummary, 'display.rightPanel': DISPLAY_LABELS.rightPanel,
   'display.sessionList': DISPLAY_LABELS.sessionList, 'display.timeline': DISPLAY_LABELS.timeline,
 }
-function policyFeatureText(value: EffectivePolicy['features'][typeof FEATURE_NAMES[number]]): string {
-  const state = ({ configured: '已配置（仅意图）', disabled: '未启用', unsupported: '条件不满足' } satisfies Record<typeof value.status, string>)[value.status]
-  const reasons = { 'extension-disabled': '全局总闸已关闭', 'workspace-disabled': '本工作区协作管理已关闭', 'skills-disabled': '插件已停用', 'decision-only': '仅待你裁决模式', 'feature-disabled': '此功能已关闭', 'workspace-unverified': '工作区未核验', 'window-capacity-unset': '参考上限未配置' } satisfies Record<Exclude<typeof value.reason, null>, string>
+function policyFeatureText(value: EffectivePolicy['features'][typeof FEATURE_NAMES[number]], t: DecisionText): string {
+  const state = ({ configured: t('已配置（仅意图）', 'Configured (intent only)'), disabled: t('未启用', 'Disabled'), unsupported: t('条件不满足', 'Unavailable') } satisfies Record<typeof value.status, string>)[value.status]
+  const reasons = { 'extension-disabled': t('全局总闸已关闭', 'Global switch off'), 'workspace-disabled': t('本工作区协作管理已关闭', 'Workspace collaboration off'), 'skills-disabled': t('插件已停用', 'Plugin disabled'), 'decision-only': t('仅待你裁决模式', 'Decisions only'), 'feature-disabled': t('此功能已关闭', 'Feature off'), 'workspace-unverified': t('工作区未核验', 'Unverified workspace'), 'window-capacity-unset': t('参考上限未配置', 'Limits unset') } satisfies Record<Exclude<typeof value.reason, null>, string>
   return state + (value.reason === null ? '' : ' · ' + reasons[value.reason])
 }
 function recoveryObservationText(view: ClientSessionSnapshot, t: DecisionText): ReactElement | null {
@@ -2590,20 +2644,20 @@ function recoverySummary(policy: EffectivePolicy, t: DecisionText): string {
 }
 function policyImpactText(value: unknown, field?: string, t: DecisionText = zh => zh): string {
   if (field?.startsWith('recovery.') && typeof value === 'string') return recoveryLabels(t)[value as RecoveryValue]
-  if (field === 'workspace.decisionOnly' && typeof value === 'boolean') return value ? '仅待你裁决' : '完整协作'
-  if (value === 'decisions') return '裁决专用'
-  if (field === 'tools.record' && value === true) return '完整记录'
-  if (typeof value === 'boolean') return value ? '启用' : '禁用'
-  if (value === null) return '未配置'
+  if (field === 'workspace.decisionOnly' && typeof value === 'boolean') return value ? t('仅待你裁决', 'Decisions only') : t('完整协作', 'Full collaboration')
+  if (value === 'decisions') return t('裁决专用', 'Decisions only')
+  if (field === 'tools.record' && value === true) return t('完整记录', 'Full records')
+  if (typeof value === 'boolean') return value ? t('启用', 'Enabled') : t('禁用', 'Disabled')
+  if (value === null) return t('未配置', 'Not set')
   if (typeof value === 'number') return String(value)
-  if (value === 'native-question') return '原生提问优先'
-  if (value === 'async-decision') return '异步裁决优先'
+  if (value === 'native-question') return t('原生提问优先', 'Prefer native questions')
+  if (value === 'async-decision') return t('异步裁决优先', 'Prefer async decisions')
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
     const row = value as { readonly value: PolicyLeafValue | null | EffectivePolicy['features'][typeof FEATURE_NAMES[number]]; readonly source: EffectivePolicy['sources'][PolicyField] }
-    const label = row.value !== null && typeof row.value === 'object' ? policyFeatureText(row.value) : policyImpactText(row.value, field, t)
+    const label = row.value !== null && typeof row.value === 'object' ? policyFeatureText(row.value, t) : policyImpactText(row.value, field, t)
     return label + policySourceText(row.source, t)
   }
-  return '未知（详见原始诊断）'
+  return t('未知（详见原始诊断）', 'Unknown (see diagnostics)')
 }
 const settingsPane = { ...settingsGroup, padding: '0 16px' }
 const settingsStack = { display: 'grid', gap: '12px', minWidth: 0 }
@@ -2614,67 +2668,68 @@ function settingsSummary(title: string, caption: string): ReactElement {
       h('strong', { style: { fontSize: '15px', fontWeight: 600, color: 'var(--dsw-alias-label-primary, CanvasText)' } }, title),
       h('span', { style: settingsCaption }, caption)))
 }
-function ModelToolsSettings(props: { readonly preview: EffectivePolicy; readonly draft: PolicyIntent; readonly workspace: string | null; readonly busy: boolean; readonly update: (changes: readonly PolicyChange[]) => void }): ReactElement {
-  const { preview, draft, workspace, busy, update } = props
+function ModelToolsSettings(props: { readonly text: DecisionText; readonly preview: EffectivePolicy; readonly draft: PolicyIntent; readonly workspace: string | null; readonly busy: boolean; readonly update: (changes: readonly PolicyChange[]) => void }): ReactElement {
+  const { text, preview, draft, workspace, busy, update } = props
   const tools = preview.tools
   const count = TOOL_NAMES.filter(name => tools[name] !== false).length
-  const recordLabel = tools.record === 'decisions' ? '裁决专用' : tools.record ? '完整记录' : '无记录工具'
-  const reset = workspace === null ? '恢复默认' : '恢复继承'
+  const recordLabel = tools.record === 'decisions' ? text('裁决专用', 'Decisions only') : tools.record ? text('完整记录', 'Full records') : text('无记录工具', 'No record tool')
+  const reset = workspace === null ? text('恢复默认', 'Restore defaults') : text('恢复继承', 'Restore inheritance')
   const all = (value: boolean | undefined): void => update(TOOL_NAMES.map(name => [toolField(name), value]))
   const row = (name: ToolName): ReactElement => {
     const field = toolField(name), explicit = ownLeaf(draft, workspace, field)
-    const [label, hint] = TOOL_LABELS[name]
+    const [label, hint] = TOOL_LABELS[name].map(value => settingLabel(text, value))
     const selected = explicit === undefined ? 'inherit' : explicit === 'decisions' ? 'decisions' : explicit ? 'on' : 'off'
     const tool = name === 'record' && tools.record === 'decisions' ? 'decision' : name
     const description = name !== 'record' ? hint : tools.record === 'decisions'
-      ? '仅向主会话提供裁决工具与裁决摘要，不改变协作模式或其他工具。'
-      : tools.record ? hint : '不提供记录工具或自动摘要，不影响其他工具。'
+      ? text('仅向主会话提供裁决工具与裁决摘要，不改变协作模式或其他工具。', 'Only the main session gets the decision tool and summary. Mode and other tools are unchanged.')
+      : tools.record ? hint : text('不提供记录工具或自动摘要，不影响其他工具。', 'No record tool or automatic summary. Other tools are unaffected.')
     return h('label', { key: name, style: { ...settingsField, alignItems: 'baseline', justifyContent: 'space-between' } },
       h('span', { style: { flex: '1 1 220px', minWidth: 0 } },
         h('strong', { style: { fontWeight: 600 } }, label),
         h('code', { style: { ...settingsCaption, marginLeft: '8px' } }, 'workflows_' + tool),
         h('span', { style: { ...settingsHint, display: 'block', margin: '2px 0 0' } }, description),
         name === 'record' && tools.record === 'decisions' && !preview.features.pendingDecisions.requested
-          ? h('span', { style: { ...settingsCaption, color: settingsWarning } }, '新增裁决需在「功能与上限」中启用「待裁决事项」。') : null),
+          ? h('span', { style: { ...settingsCaption, color: settingsWarning } }, text('新增裁决需在「功能与上限」中启用「待裁决事项」。', 'Enable Pending decisions in Features & limits to add decisions.')) : null),
       h('span', { style: { display: 'flex', gap: '6px 12px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', minWidth: 0 } },
-        h('span', { style: settingsCaption }, SOURCE_LABELS[preview.sources[field]] + ' · ', settingsState(policyImpactText(tools[name], field), tools[name] ? 'accent' : 'muted')),
-        h('select', { style: settingsSelect, 'aria-label': '模型工具：' + label, value: selected, disabled: busy,
+        h('span', { style: settingsCaption }, settingLabel(text, SOURCE_LABELS[preview.sources[field]]) + ' · ', settingsState(policyImpactText(tools[name], field, text), tools[name] ? 'accent' : 'muted')),
+        h('select', { style: settingsSelect, 'aria-label': text('模型工具：', 'Model tool: ') + label, value: selected, disabled: busy,
           onChange: (event: ChangeEvent<HTMLSelectElement>) => {
             const choice = event.target.value
             update([[field, choice === 'inherit' ? undefined : choice === 'decisions' ? 'decisions' : choice === 'on']])
           } },
-          h('option', { value: 'inherit' }, workspace === null ? '使用默认' : '继承全局'),
-          h('option', { value: 'on' }, name === 'record' ? '完整记录' : '启用'),
-          name === 'record' ? h('option', { value: 'decisions' }, '裁决专用') : null,
-          h('option', { value: 'off' }, '禁用'))))
+          h('option', { value: 'inherit' }, workspace === null ? text('使用默认', 'Use default') : text('继承全局', 'Inherit global')),
+          h('option', { value: 'on' }, name === 'record' ? text('完整记录', 'Full records') : text('启用', 'Enabled')),
+          name === 'record' ? h('option', { value: 'decisions' }, text('裁决专用', 'Decisions only')) : null,
+          h('option', { value: 'off' }, text('禁用', 'Disabled')))))
   }
-  return h('details', { 'aria-label': '模型工具', style: settingsPane },
-    settingsSummary('模型工具', '已选 ' + count + ' / ' + TOOL_NAMES.length + ' · ' + recordLabel + (preview.collaborationEnabled ? '' : ' · 协作未生效')),
+  return h('details', { 'aria-label': text('模型工具', 'Model tools'), style: settingsPane },
+    settingsSummary(text('模型工具', 'Model tools'), text('已选 ', 'Selected ') + count + ' / ' + TOOL_NAMES.length + ' · ' + recordLabel + (preview.collaborationEnabled ? '' : text(' · 协作未生效', ' · Collaboration inactive'))),
     h('div', { style: { paddingBottom: '12px' } },
-      h('p', { style: settingsHint }, '只决定提供给模型的工具，实际可用性仍取决于权限和额外开关。禁用工具不关闭观测或界面，也不阻止其他工具读取关联数据。'),
+      h('p', { style: settingsHint }, text('只决定提供给模型的工具，实际可用性仍取决于权限和额外开关。禁用工具不关闭观测或界面，也不阻止其他工具读取关联数据。', 'Availability still depends on permissions and other switches. Disabling a tool does not hide data from other tools, turn off observations or hide the interface.')),
       h('div', { style: { ...settingsActions, marginTop: 0, alignItems: 'center' } },
-        h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick: () => all(true) }, '全部启用（含完整记录）'),
-        h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick: () => all(false) }, '全部清空'),
+        h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick: () => all(true) }, text('全部启用（含完整记录）', 'Enable all (including full records)')),
+        h(Button, { type: 'button', size: 'sm', variant: 'outline', disabled: busy, onClick: () => all(false) }, text('全部清空', 'Clear all')),
         h(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: busy, onClick: () => all(undefined) }, reset),
-        h('span', { style: settingsCaption }, workspace === null ? '仅修改全局默认，初始全部选中' : '仅修改本工作区的工具选择')),
-      TOOL_GROUPS.map(({ title, names }) => h('section', { key: title, 'aria-label': title },
-        h('h4', { style: { color: settingsAccent, margin: '16px 0 0', fontSize: '13px', fontWeight: 600 } }, title),
+        h('span', { style: settingsCaption }, workspace === null ? text('仅修改全局默认，初始全部选中', 'Global defaults only; initially all selected') : text('仅修改本工作区的工具选择', 'Tools in this workspace only'))),
+      TOOL_GROUPS.map(({ title, names }) => h('section', { key: title, 'aria-label': settingLabel(text, title) },
+        h('h4', { style: { color: settingsAccent, margin: '16px 0 0', fontSize: '13px', fontWeight: 600 } }, settingLabel(text, title)),
         names.map(row)))))
 }
-function unsupportedSeatsDetails(): ReactElement {
-  return h('details', null, h('summary', null, '显示限制（宿主暂未提供对应接口）'),
-    h('ul', null, h('li', null, '独立的第二行会话标题：宿主没有可追加的全宽标题栏位置。'),
-      h('li', null, '会话列表常驻徽标：当前装饰只在空闲时显示，详情只在鼠标悬停时显示。'),
-      h('li', null, '后台打开协作面板：宿主打开标签页时会选中并展开，暂不支持不切换焦点的后台打开。')),
-    h('details', null, h('summary', null, '原始接口诊断'), pretty(UNSUPPORTED_SEATS)))
+function unsupportedSeatsDetails(text: DecisionText): ReactElement {
+  return h('details', null, h('summary', null, text('显示限制（宿主暂未提供对应接口）', 'Display limits (host interfaces unavailable)')),
+    h('ul', null, h('li', null, text('独立的第二行会话标题：宿主没有可追加的全宽标题栏位置。', 'No full-width second row in the session header.')),
+      h('li', null, text('会话列表常驻徽标：当前装饰只在空闲时显示，详情只在鼠标悬停时显示。', 'Session list badges appear only when idle; hover for details.')),
+      h('li', null, text('后台打开协作面板：宿主打开标签页时会选中并展开，暂不支持不切换焦点的后台打开。', 'Opening a panel focuses and expands it. Background opening is unavailable.'))),
+    h('details', null, h('summary', null, text('原始接口诊断', 'Raw diagnostics')), pretty(UNSUPPORTED_SEATS)))
 }
-const SUPERVISION_ROUTE_LABELS = { inherit: '继承主路由', explicit: '显式 provider / model' } satisfies Record<SupervisionSettings['reviewer']['routeMode'], string>
-const SUPERVISION_START_LABELS = { 'ticket-held': '开始处理票后', 'first-support-surge': '首次支撑写入激增' } satisfies Record<SupervisionSettings['suspicionStartMode'], string>
-const SUPERVISION_DELIVERY_LABELS = { card: '仅卡片', 'card+agent-check': '卡片 + agent 检查句' } satisfies Record<SupervisionSettings['delivery']['concern'], string>
-const SUPERVISION_SUSPICION_LABELS = { auto: '自动', off: '关闭程序嫌疑（定期审计仍运行）' } satisfies Record<SupervisionSettings['suspicionMode'], string>
 function supervisionNumber(value: unknown): number | undefined { return typeof value === 'number' ? value : undefined }
 
-export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemote; readonly workspace: string | null; readonly hidden?: boolean }): ReactElement | null {
+export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemote; readonly workspace: string | null; readonly hidden?: boolean; readonly text?: DecisionText }): ReactElement | null {
+  const t: DecisionText = props.text ?? (zh => zh)
+  const SUPERVISION_ROUTE_LABELS = { inherit: t('继承主路由', 'Inherit primary route'), explicit: t('显式 provider / model', 'Explicit provider / model') } satisfies Record<SupervisionSettings['reviewer']['routeMode'], string>
+  const SUPERVISION_START_LABELS = { 'ticket-held': t('开始处理票后', 'After holding a ticket'), 'first-support-surge': t('首次支撑写入激增', 'First surge in support writes') } satisfies Record<SupervisionSettings['suspicionStartMode'], string>
+  const SUPERVISION_DELIVERY_LABELS = { card: t('仅卡片', 'Card only'), 'card+agent-check': t('卡片 + agent 检查句', 'Card and agent reminder') } satisfies Record<SupervisionSettings['delivery']['concern'], string>
+  const SUPERVISION_SUSPICION_LABELS = { auto: t('自动', 'Automatic'), off: t('关闭程序嫌疑（定期审计仍运行）', 'Off (scheduled audits still run)') } satisfies Record<SupervisionSettings['suspicionMode'], string>
   const [saved, setSaved] = useState<SupervisionConfigSnapshot | null>(null)
   const [draft, setDraft] = useState<SupervisionConfigIntent | null>(null)
   const [busy, setBusy] = useState(false)
@@ -2690,20 +2745,20 @@ export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemot
       const snapshot = parseSupervisionConfigSnapshot(remoteValue(result))
       if (!active) return
       setSaved(snapshot); setDraft(supervisionIntentOf(snapshot))
-    }).catch(error => { if (active) setMessage('交付监督配置不可用：' + errorText(error)) })
+    }).catch(error => { if (active) setMessage(t('交付监督配置不可用：', 'Supervision settings unavailable: ') + errorText(error)) })
     return () => { active = false }
   }, [props.remote, reload, requested])
   if (props.hidden) return null
-  if (saved === null || draft === null) return h('section', { 'aria-label': '交付监督配置', style: settingsCard },
-    settingsHeading('交付监督', '进阶设置 · 独立于协作策略保存'), diagnostic('读取交付监督配置…'), message === null ? null : diagnostic(message),
-    h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取监督配置'))
-  const scope = props.workspace === null ? '全局默认' : '本工作区覆盖'
-  const inheritLabel = props.workspace === null ? '未设置（安全初始值）' : '继承全局'
+  if (saved === null || draft === null) return h('section', { 'aria-label': t('交付监督配置', 'Delivery supervision settings'), style: settingsCard },
+    settingsHeading(t('交付监督', 'Delivery supervision'), t('进阶设置 · 独立于协作策略保存', 'Advanced · saved separately from collaboration policy')), diagnostic(t('读取交付监督配置…', 'Reading supervision settings…')), message === null ? null : diagnostic(message),
+    h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, t('重新读取监督配置', 'Reload supervision settings')))
+  const scope = props.workspace === null ? t('全局默认', 'Global default') : t('本工作区覆盖', 'Workspace override')
+  const inheritLabel = props.workspace === null ? t('未设置（安全初始值）', 'Unset (safe initial value)') : t('继承全局', 'Inherit global')
   const effective = resolveSupervisionSettings(draft, props.workspace ?? 'global-preview')
   const own = (field: SupervisionField): unknown => ownSupervisionLeaf(draft, props.workspace, field)
   const update = (field: SupervisionField, value: unknown): void => {
     try { setDraft(setSupervisionLeaf(draft, props.workspace, field, value)); setMessage(null) }
-    catch (error) { setMessage('配置值无效：' + errorText(error)) }
+    catch (error) { setMessage(t('配置值无效：', 'Invalid setting: ') + errorText(error)) }
   }
   const dirty = JSON.stringify(draft) !== JSON.stringify(supervisionIntentOf(saved))
   const save = async (): Promise<void> => {
@@ -2711,8 +2766,8 @@ export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemot
     try {
       const snapshot = parseSupervisionConfigSnapshot(remoteValue(await props.remote.saveSupervisionConfig(draft, saved.revision)))
       setSaved(snapshot); setDraft(supervisionIntentOf(snapshot))
-      setMessage('已保存监督配置（修订 ' + snapshot.revision + '）。运行时将按两级总闸、监督开关、活动与预算条件读取此配置；保存不代表必定启动模型调用。')
-    } catch (error) { setMessage('保存结果未确认：' + errorText(error) + '。请重新读取并核对，草稿未作为成功回执。') }
+      setMessage(t('已保存监督配置（修订 ', 'Saved supervision settings (revision ') + snapshot.revision + t('）。运行时将按两级总闸、监督开关、活动与预算条件读取此配置；保存不代表必定启动模型调用。', '). Both gates, supervision, activity and budget still apply. Saving does not guarantee a model call.'))
+    } catch (error) { setMessage(t('保存结果未确认：', 'Save unconfirmed: ') + errorText(error) + t('。请重新读取并核对，草稿未作为成功回执。', '. Reload and verify before relying on this draft.')) }
     finally { setBusy(false) }
   }
   const boolField = (field: SupervisionField, label: string, value: boolean): ReactElement => {
@@ -2721,28 +2776,28 @@ export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemot
       h('span', { style: { flex: '1 1 180px' } }, label),
       h('select', { style: settingsSelect, 'aria-label': label, value: raw === undefined ? 'inherit' : raw === true ? 'on' : 'off', disabled: busy,
         onChange: (event: ChangeEvent<HTMLSelectElement>) => update(field, event.target.value === 'inherit' ? undefined : event.target.value === 'on') },
-        h('option', { value: 'inherit' }, inheritLabel), h('option', { value: 'on' }, '启用'), h('option', { value: 'off' }, '禁用')),
-      h('small', { style: { flexBasis: '100%' } }, '有效值：' + (value ? '启用' : '禁用')))
+        h('option', { value: 'inherit' }, inheritLabel), h('option', { value: 'on' }, t('启用', 'Enabled')), h('option', { value: 'off' }, t('禁用', 'Disabled'))),
+      h('small', { style: { flexBasis: '100%' } }, t('有效值：', 'Effective: ') + (value ? t('启用', 'Enabled') : t('禁用', 'Disabled'))))
   }
   const numberField = (field: SupervisionField, label: string, value: number, minimum: number, maximum: number, step = 1): ReactElement => {
     const raw = supervisionNumber(own(field))
     return h('label', { key: field, style: settingsField }, h('span', null, label),
       h(Input, { 'aria-label': label, type: 'number', min: minimum, max: maximum, step, value: raw === undefined ? '' : String(raw), disabled: busy,
-        placeholder: inheritLabel + '：' + value, style: { width: '130px', maxWidth: '100%' },
+        placeholder: inheritLabel + t('：', ': ') + value, style: { width: '130px', maxWidth: '100%' },
         onChange: (event: ChangeEvent<HTMLInputElement>) => {
           const text = event.target.value
           if (text === '') { update(field, undefined); return }
           const number = Number(text)
           if (Number.isFinite(number) && number >= minimum && number <= maximum) update(field, number)
         } }),
-      h('small', { style: { flexBasis: '100%' } }, '有效值：' + value))
+      h('small', { style: { flexBasis: '100%' } }, t('有效值：', 'Effective: ') + value))
   }
   const textField = (field: SupervisionField, label: string, value: string, placeholder = ''): ReactElement => {
     const raw = own(field)
     return h('label', { key: field, style: settingsField }, h('span', null, label),
-      h(Input, { 'aria-label': label, type: 'text', value: typeof raw === 'string' ? raw : '', disabled: busy, placeholder: inheritLabel + '：' + (value || placeholder || '空'), style: { width: '100%', maxWidth: '360px' },
+      h(Input, { 'aria-label': label, type: 'text', value: typeof raw === 'string' ? raw : '', disabled: busy, placeholder: inheritLabel + t('：', ': ') + (value || placeholder || t('空', 'Empty')), style: { width: '100%', maxWidth: '360px' },
         onChange: (event: ChangeEvent<HTMLInputElement>) => update(field, event.target.value === '' ? undefined : event.target.value) }),
-      h('small', { style: { flexBasis: '100%' } }, '有效值：' + (value || '空')))
+      h('small', { style: { flexBasis: '100%' } }, t('有效值：', 'Effective: ') + (value || t('空', 'Empty'))))
   }
   const selectField = (field: SupervisionField, label: string, value: string, options: readonly [string, string][]): ReactElement => {
     const raw = own(field)
@@ -2750,80 +2805,80 @@ export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemot
       h('select', { style: settingsSelect, 'aria-label': label, value: typeof raw === 'string' ? raw : '__unset__', disabled: busy,
         onChange: (event: ChangeEvent<HTMLSelectElement>) => update(field, event.target.value === '__unset__' ? undefined : event.target.value) },
         h('option', { value: '__unset__' }, inheritLabel), ...options.map(([option, text]) => h('option', { key: option, value: option }, text))),
-      h('small', { style: { flexBasis: '100%' } }, '有效值：' + (options.find(([option]) => option === value)?.[1] ?? value)))
+      h('small', { style: { flexBasis: '100%' } }, t('有效值：', 'Effective: ') + (options.find(([option]) => option === value)?.[1] ?? value)))
   }
   const listField = (field: SupervisionField, label: string, values: readonly string[], hint: string): ReactElement => {
     const raw = own(field)
     const text = Array.isArray(raw) ? (raw as readonly string[]).join('\n') : ''
     return h('label', { key: field, style: settingsField }, h('span', null, label),
-      h('textarea', { 'aria-label': label, value: text, disabled: busy, rows: 3, placeholder: inheritLabel + '：' + (values.length === 0 ? '空' : values.join(', ')), style: { width: '100%', minHeight: '64px', boxSizing: 'border-box' as const },
+      h('textarea', { 'aria-label': label, value: text, disabled: busy, rows: 3, placeholder: inheritLabel + t('：', ': ') + (values.length === 0 ? t('空', 'Empty') : values.join(', ')), style: { width: '100%', minHeight: '64px', boxSizing: 'border-box' as const },
         onChange: (event: ChangeEvent<HTMLTextAreaElement>) => {
           const rows = event.target.value.split(/[\n,]/u).map(row => row.trim()).filter(row => row.length > 0)
           update(field, rows.length === 0 ? undefined : rows)
         } }),
-      h('small', { style: { flexBasis: '100%' } }, hint + ' 有效值：' + (values.length === 0 ? '空' : values.join(', '))))
+      h('small', { style: { flexBasis: '100%' } }, hint + t(' 有效值：', ' Effective: ') + (values.length === 0 ? t('空', 'Empty') : values.join(', '))))
   }
   const route = effective.reviewer.routeMode
   const softBudget = own('softBudgetHours')
-  return h('section', { 'aria-label': '交付监督配置', style: settingsCard },
-    settingsHeading('交付监督', '进阶设置 · 独立于协作策略保存'),
-    h('p', null, '当前编辑范围：' + scope + '。监督配置由宿主运行时读取；定期/嫌疑审计与 LLM reviewer 受两级总闸、监督开关、活动和预算等条件约束，保存不代表必定启动模型调用。'),
+  return h('section', { 'aria-label': t('交付监督配置', 'Delivery supervision settings'), style: settingsCard },
+    settingsHeading(t('交付监督', 'Delivery supervision'), t('进阶设置 · 独立于协作策略保存', 'Advanced · saved separately from collaboration policy')),
+    h('p', null, t('当前编辑范围：', 'Editing: ') + scope + t('。监督配置由宿主运行时读取；定期/嫌疑审计与 LLM reviewer 受两级总闸、监督开关、活动和预算等条件约束，保存不代表必定启动模型调用。', '. The host checks both gates, supervision, activity and budget before running scheduled or signal-based audits. Saving does not guarantee a model call.')),
     h('div', { style: settingsGrid },
-      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, '开关与模型路由'), h('p', null, '父代理与子代理共用这条轻量 reviewer 路由；周期性审计和嫌疑审计共用。继承主路由时，owner 不活跃即审计不可用（失败关闭），不回退到旧路由。'), boolField('enabled', '请求启用交付监督', effective.enabled),
-        selectField('reviewer.routeMode', '模型路由', route, [['inherit', SUPERVISION_ROUTE_LABELS.inherit], ['explicit', SUPERVISION_ROUTE_LABELS.explicit]]),
-        textField('reviewer.provider', '显式 provider', effective.reviewer.provider), textField('reviewer.model', '显式 model', effective.reviewer.model),
-        textField('reviewer.reasoningEffort', 'reasoning effort（可选）', effective.reviewer.reasoningEffort),
-        numberField('reviewer.maxTokens', '单次输出上限', effective.reviewer.maxTokens, 256, 8192, 1),
-        numberField('reviewer.timeoutMs', '超时（毫秒）', effective.reviewer.timeoutMs, 5000, 120000, 1000),
-        numberField('reviewer.toolRounds', '只读工具轮数', effective.reviewer.toolRounds, 0, 2, 1),
-        route === 'explicit' ? diagnostic('显式路由会把审计所需的路径/摘要发送给指定的 provider，可能不同于主模型；请确认这是你要的隐私边界。') : null,
-        route === 'explicit' && (effective.reviewer.provider.length === 0 || effective.reviewer.model.length === 0) ? diagnostic('显式路由还缺 provider/model；保存会被拒绝，不会静默回退。') : null),
-      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, '定期审计'), h('p', null, '定期审计是底线；程序嫌疑只提前/加深。无新活动时跳过模型调用。'),
-        numberField('scheduledIntervalMinutes', '间隔（分钟）', effective.scheduledIntervalMinutes, 15, 240, 5),
-        numberField('scheduledMaxPerHour', '每小时最多调用', effective.scheduledMaxPerHour, 1, 4, 1),
-        numberField('scheduledMaxPerDay', '每日最多调用', effective.scheduledMaxPerDay, 1, 24, 1),
-        numberField('scheduledDailyTokenBudget', '每日 token 预算', effective.scheduledDailyTokenBudget, 1000, 1000000, 1000),
-        numberField('rollingSummaryHours', '滚动摘要回看（小时）', effective.rollingSummaryHours, 1, 72, 1),
-        numberField('scheduledSummaryTopLanes', 'owner 摘要活跃 lane 上限', effective.scheduledSummaryTopLanes, 1, 20, 1)),
-      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, '嫌疑与停滞巡检'), h('p', null, '程序信号只决定是否更深地看；研究/评审票可使用票级 off，定期审计仍按条件运行。'),
-        selectField('suspicionStartMode', '开始方式', effective.suspicionStartMode, [['ticket-held', SUPERVISION_START_LABELS['ticket-held']], ['first-support-surge', SUPERVISION_START_LABELS['first-support-surge']]]),
-        selectField('suspicionMode', '程序嫌疑模式', effective.suspicionMode, [['auto', SUPERVISION_SUSPICION_LABELS.auto], ['off', SUPERVISION_SUSPICION_LABELS.off]]),
-        numberField('checkIntervalMinutes', '检查间隔（分钟）', effective.checkIntervalMinutes, 5, 60, 1),
-        numberField('noProgressChecks', '连续无进展检查数（K）', effective.noProgressChecks, 2, 12, 1),
-        numberField('fastWindowMinutes', '快周期窗口（分钟）', effective.fastWindowMinutes, 15, 180, 5),
-        numberField('supportWriteThreshold', '支撑写入阈值', effective.supportWriteThreshold, 1, 100, 1),
-        numberField('supportReadBackThreshold', '支撑回读比例', effective.supportReadBackThreshold, 0, 1, 0.05),
-        numberField('cooldownMinutes', '冷却（分钟）', effective.cooldownMinutes, 15, 360, 5),
-        numberField('maxAuditsPer6h', '每 6 小时最多审计', effective.maxAuditsPer6h, 1, 12, 1),
-        numberField('backoffFactor', '退避倍数', effective.backoffFactor, 1, 4, 1),
-        boolField('lazyCheck', '懒检查（不后台唤醒）', effective.lazyCheck), boolField('dryRun', 'dry-run（只记录不投递）', effective.dryRun),
-        numberField('episodeRetentionDays', '审计 episode 保留天数', effective.episodeRetentionDays, 1, 365, 1),
-        numberField('episodeMaxEntries', '每 owner episode 上限', effective.episodeMaxEntries, 100, 10000, 100)),
-      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, '投递与预算'), h('p', null, 'info 只写日志；concern 默认只出卡片；alert 还需 noProductGap 与 supportFiles 门槛才自动注入 agent。'),
-        selectField('delivery.concern', 'concern 档', effective.delivery.concern, [['card', SUPERVISION_DELIVERY_LABELS.card], ['card+agent-check', SUPERVISION_DELIVERY_LABELS['card+agent-check']]]),
-        selectField('delivery.alert', 'alert 档', effective.delivery.alert, [['card', SUPERVISION_DELIVERY_LABELS.card], ['card+agent-check', SUPERVISION_DELIVERY_LABELS['card+agent-check']]]),
-        numberField('delivery.alertMinNoProductHours', 'alert：无产品写入小时', effective.delivery.alertMinNoProductHours, 1, 24, 1),
-        numberField('delivery.alertMinSupportFiles', 'alert：支撑文件数', effective.delivery.alertMinSupportFiles, 1, 100, 1),
-        h('label', { style: settingsField }, h('span', null, '软预算（小时）'),
-          h(Input, { 'aria-label': '软预算（小时）', type: 'number', min: 1, max: 720, value: typeof softBudget === 'number' ? String(softBudget) : '', disabled: busy, placeholder: inheritLabel + '：' + (effective.softBudgetHours === null ? '关闭' : effective.softBudgetHours), style: { width: '120px' },
+      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, t('开关与模型路由', 'Enable and route the reviewer')), h('p', null, t('父代理与子代理共用这条轻量 reviewer 路由；周期性审计和嫌疑审计共用。继承主路由时，owner 不活跃即审计不可用（失败关闭），不回退到旧路由。', 'Parent and child agents share this lightweight reviewer for both audit types. An inherited route requires an active owner. There is no fallback to an older route.')), boolField('enabled', t('请求启用交付监督', 'Request delivery supervision'), effective.enabled),
+        selectField('reviewer.routeMode', t('模型路由', 'Model route'), route, [['inherit', SUPERVISION_ROUTE_LABELS.inherit], ['explicit', SUPERVISION_ROUTE_LABELS.explicit]]),
+        textField('reviewer.provider', t('显式 provider', 'Explicit provider'), effective.reviewer.provider), textField('reviewer.model', t('显式 model', 'Explicit model'), effective.reviewer.model),
+        textField('reviewer.reasoningEffort', t('reasoning effort（可选）', 'Reasoning effort (optional)'), effective.reviewer.reasoningEffort),
+        numberField('reviewer.maxTokens', t('单次输出上限', 'Max output tokens per call'), effective.reviewer.maxTokens, 256, 8192, 1),
+        numberField('reviewer.timeoutMs', t('超时（毫秒）', 'Timeout (ms)'), effective.reviewer.timeoutMs, 5000, 120000, 1000),
+        numberField('reviewer.toolRounds', t('只读工具轮数', 'Read-only tool rounds'), effective.reviewer.toolRounds, 0, 2, 1),
+        route === 'explicit' ? diagnostic(t('显式路由会把审计所需的路径/摘要发送给指定的 provider，可能不同于主模型；请确认这是你要的隐私边界。', 'An explicit route sends audit paths and summaries to the specified provider, which may differ from the primary provider. Check your privacy requirements.')) : null,
+        route === 'explicit' && (effective.reviewer.provider.length === 0 || effective.reviewer.model.length === 0) ? diagnostic(t('显式路由还缺 provider/model；保存会被拒绝，不会静默回退。', 'An explicit route needs both provider and model. Saving will fail without them.')) : null),
+      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, t('定期审计', 'Scheduled audits')), h('p', null, t('定期审计是底线；程序嫌疑只提前/加深。无新活动时跳过模型调用。', 'Signals can advance or deepen a scheduled audit. No model call is made without new activity.')),
+        numberField('scheduledIntervalMinutes', t('间隔（分钟）', 'Interval (minutes)'), effective.scheduledIntervalMinutes, 15, 240, 5),
+        numberField('scheduledMaxPerHour', t('每小时最多调用', 'Max calls per hour'), effective.scheduledMaxPerHour, 1, 4, 1),
+        numberField('scheduledMaxPerDay', t('每日最多调用', 'Max calls per day'), effective.scheduledMaxPerDay, 1, 24, 1),
+        numberField('scheduledDailyTokenBudget', t('每日 token 预算', 'Daily token budget'), effective.scheduledDailyTokenBudget, 1000, 1000000, 1000),
+        numberField('rollingSummaryHours', t('滚动摘要回看（小时）', 'Summary lookback (hours)'), effective.rollingSummaryHours, 1, 72, 1),
+        numberField('scheduledSummaryTopLanes', t('owner 摘要活跃 lane 上限', 'Max active lanes in owner summary'), effective.scheduledSummaryTopLanes, 1, 20, 1)),
+      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, t('嫌疑与停滞巡检', 'Signals and stalls')), h('p', null, t('程序信号只决定是否更深地看；研究/评审票可使用票级 off，定期审计仍按条件运行。', 'Signals prompt closer inspection only. Research or review tickets can opt out without disabling scheduled audits.')),
+        selectField('suspicionStartMode', t('开始方式', 'Start checking'), effective.suspicionStartMode, [['ticket-held', SUPERVISION_START_LABELS['ticket-held']], ['first-support-surge', SUPERVISION_START_LABELS['first-support-surge']]]),
+        selectField('suspicionMode', t('程序嫌疑模式', 'Signal detection'), effective.suspicionMode, [['auto', SUPERVISION_SUSPICION_LABELS.auto], ['off', SUPERVISION_SUSPICION_LABELS.off]]),
+        numberField('checkIntervalMinutes', t('检查间隔（分钟）', 'Check interval (minutes)'), effective.checkIntervalMinutes, 5, 60, 1),
+        numberField('noProgressChecks', t('连续无进展检查数（K）', 'Consecutive checks without progress (K)'), effective.noProgressChecks, 2, 12, 1),
+        numberField('fastWindowMinutes', t('快周期窗口（分钟）', 'Fast window (minutes)'), effective.fastWindowMinutes, 15, 180, 5),
+        numberField('supportWriteThreshold', t('支撑写入阈值', 'Support write threshold'), effective.supportWriteThreshold, 1, 100, 1),
+        numberField('supportReadBackThreshold', t('支撑回读比例', 'Support reread ratio'), effective.supportReadBackThreshold, 0, 1, 0.05),
+        numberField('cooldownMinutes', t('冷却（分钟）', 'Cooldown (minutes)'), effective.cooldownMinutes, 15, 360, 5),
+        numberField('maxAuditsPer6h', t('每 6 小时最多审计', 'Max audits per six hours'), effective.maxAuditsPer6h, 1, 12, 1),
+        numberField('backoffFactor', t('退避倍数', 'Backoff multiplier'), effective.backoffFactor, 1, 4, 1),
+        boolField('lazyCheck', t('懒检查（不后台唤醒）', 'Lazy check (no background wake-up)'), effective.lazyCheck), boolField('dryRun', t('dry-run（只记录不投递）', 'Dry run (log only)'), effective.dryRun),
+        numberField('episodeRetentionDays', t('审计 episode 保留天数', 'Audit retention (days)'), effective.episodeRetentionDays, 1, 365, 1),
+        numberField('episodeMaxEntries', t('每 owner episode 上限', 'Max episodes per owner'), effective.episodeMaxEntries, 100, 10000, 100)),
+      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, t('投递与预算', 'Delivery and budget')), h('p', null, t('info 只写日志；concern 默认只出卡片；alert 还需 noProductGap 与 supportFiles 门槛才自动注入 agent。', 'Info is logged only; concern defaults to a card. Alerts require both the noProductGap and supportFiles thresholds to reach the agent automatically.')),
+        selectField('delivery.concern', t('concern 档', 'Concern delivery'), effective.delivery.concern, [['card', SUPERVISION_DELIVERY_LABELS.card], ['card+agent-check', SUPERVISION_DELIVERY_LABELS['card+agent-check']]]),
+        selectField('delivery.alert', t('alert 档', 'Alert delivery'), effective.delivery.alert, [['card', SUPERVISION_DELIVERY_LABELS.card], ['card+agent-check', SUPERVISION_DELIVERY_LABELS['card+agent-check']]]),
+        numberField('delivery.alertMinNoProductHours', t('alert：无产品写入小时', 'Alert: hours without product writes'), effective.delivery.alertMinNoProductHours, 1, 24, 1),
+        numberField('delivery.alertMinSupportFiles', t('alert：支撑文件数', 'Alert: support files'), effective.delivery.alertMinSupportFiles, 1, 100, 1),
+        h('label', { style: settingsField }, h('span', null, t('软预算（小时）', 'Soft budget (hours)')),
+          h(Input, { 'aria-label': t('软预算（小时）', 'Soft budget (hours)'), type: 'number', min: 1, max: 720, value: typeof softBudget === 'number' ? String(softBudget) : '', disabled: busy, placeholder: inheritLabel + t('：', ': ') + (effective.softBudgetHours === null ? t('关闭', 'Off') : effective.softBudgetHours), style: { width: '120px' },
             onChange: (event: ChangeEvent<HTMLInputElement>) => {
               const text = event.target.value
               if (text === '') { update('softBudgetHours', undefined); return }
               const number = Number(text)
               if (Number.isFinite(number) && number >= 1 && number <= 720) update('softBudgetHours', number)
             } }),
-          h('label', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, h(Input, { type: 'checkbox', checked: softBudget === null, disabled: busy, onChange: (event: ChangeEvent<HTMLInputElement>) => update('softBudgetHours', event.target.checked ? null : undefined) }), '关闭'),
-          h('small', { style: { flexBasis: '100%' } }, '有效值：' + (effective.softBudgetHours === null ? '关闭（仅人工提醒）' : effective.softBudgetHours + ' 小时')))),
-      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, '交付路径'), h('p', null, '产品/支撑根用于区分交付写入与支撑写入；空表示未配置。这里只保存，不改变任何文件或票。'),
-        listField('deliverableRoots', '产品根（每行/逗号一项）', effective.deliverableRoots, '留空继承。'),
-        listField('supportRoots', '支撑根（每行/逗号一项）', effective.supportRoots, '留空继承。'),
-        listField('excludeGlobs', '排除 glob（每行/逗号一项）', effective.excludeGlobs, '留空继承。'))),
-    h('div', { style: settingsActions }, h(Button, { type: 'button', variant: 'primary', disabled: busy || !dirty, onClick: () => { void save() } }, busy ? '正在保存…' : '保存监督配置'),
-      h(Button, { type: 'button', disabled: busy || !dirty, onClick: () => { setDraft(supervisionIntentOf(saved)); setMessage(null) } }, '放弃未保存更改'),
-      h(Button, { type: 'button', disabled: busy, onClick: () => setReload(value => value + 1) }, '重新读取监督配置')),
-    h('p', null, '配置修订 ' + saved.revision + ' · ' + (dirty ? '有未保存更改' : '与已保存配置一致') + '。保存只写独立 supervision 配置，不写入协作 PolicySnapshot。'),
+          h('label', { style: { display: 'flex', alignItems: 'center', gap: '6px' } }, h(Input, { type: 'checkbox', checked: softBudget === null, disabled: busy, onChange: (event: ChangeEvent<HTMLInputElement>) => update('softBudgetHours', event.target.checked ? null : undefined) }), t('关闭', 'Off')),
+          h('small', { style: { flexBasis: '100%' } }, t('有效值：', 'Effective: ') + (effective.softBudgetHours === null ? t('关闭（仅人工提醒）', 'Off (manual reminders only)') : effective.softBudgetHours + t(' 小时', ' hours'))))),
+      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, t('交付路径', 'Delivery paths')), h('p', null, t('产品/支撑根用于区分交付写入与支撑写入；空表示未配置。这里只保存，不改变任何文件或票。', 'Product and support roots distinguish writes. Empty means unset. This setting changes no files or tickets.')),
+        listField('deliverableRoots', t('产品根（每行/逗号一项）', 'Product roots (lines or commas)'), effective.deliverableRoots, t('留空继承。', 'Leave blank to inherit.')),
+        listField('supportRoots', t('支撑根（每行/逗号一项）', 'Support roots (lines or commas)'), effective.supportRoots, t('留空继承。', 'Leave blank to inherit.')),
+        listField('excludeGlobs', t('排除 glob（每行/逗号一项）', 'Exclude globs (lines or commas)'), effective.excludeGlobs, t('留空继承。', 'Leave blank to inherit.')))),
+    h('div', { style: settingsActions }, h(Button, { type: 'button', variant: 'primary', disabled: busy || !dirty, onClick: () => { void save() } }, busy ? t('正在保存…', 'Saving…') : t('保存监督配置', 'Save supervision settings')),
+      h(Button, { type: 'button', disabled: busy || !dirty, onClick: () => { setDraft(supervisionIntentOf(saved)); setMessage(null) } }, t('放弃未保存更改', 'Discard unsaved changes')),
+      h(Button, { type: 'button', disabled: busy, onClick: () => setReload(value => value + 1) }, t('重新读取监督配置', 'Reload supervision settings'))),
+    h('p', null, t('配置修订 ', 'Revision ') + saved.revision + ' · ' + (dirty ? t('有未保存更改', 'Unsaved changes') : t('与已保存配置一致', 'Matches saved settings')) + t('。保存只写独立 supervision 配置，不写入协作 PolicySnapshot。', '. Saving updates only supervision, not the collaboration policy.')),
     message === null ? null : diagnostic(message),
-    h('details', { style: { marginTop: '12px' } }, h('summary', null, '技术详情（有效监督配置）'), pretty(effective)))
+    h('details', { style: { marginTop: '12px' } }, h('summary', null, t('技术详情（有效监督配置）', 'Technical details (effective supervision settings)')), pretty(effective)))
 }
 
 export function SupervisionHistory(props: { readonly remote: ControlsRemote; readonly sessionId: string | null }): ReactElement {
@@ -2878,7 +2933,7 @@ function RecommendationSettingsTarget(props: { readonly t: DecisionText; readonl
   if (observation.status !== 'ready' || props.sessionId !== observer.sessionId || observation.value.sessionId !== props.sessionId) return diagnostic(t('目标会话归属/授权状态未知，暂不可配置。', 'Session ownership or permissions are unknown. Editing is unavailable.'))
   return h(OwnerDecisionPolicyPanel, { t, key, view: observation.value, observer, source: props.source })
 }
-function DeliveryTarget(props: DeliveryConnection & { inboxTarget?: { workspaceId: string; blocked: string | null }; sessionId: string; observer: SessionObservation; remote: ControlsRemote; locale: WorkflowLocale | undefined }) {
+function DeliveryTarget(props: DeliveryConnection & { targetWorkspace?: string | null; inboxTarget?: { workspaceId: string; blocked: string | null }; sessionId: string; observer: SessionObservation; remote: ControlsRemote; locale: WorkflowLocale | undefined }) {
   const { observer, key } = useStableObservation(props.observer)
   const { value, error } = useObservation(observer)
   const identity = value && JSON.stringify([key, summaryReadingIdentity(value), value.policy.configurationRevision, value.policyGrants.revision])
@@ -2897,20 +2952,40 @@ function DeliveryTarget(props: DeliveryConnection & { inboxTarget?: { workspaceI
         : t('未允许完整记录', 'Full recording disabled')
       return h('span', null, t('原生投递', 'Native delivery'), ' · ', reason)
     }
-    return h(InboxRoute, { ...props, key: identity })
+    return h(InboxRoute, { ...props, workspaceId: value.instance.controlWorkspaceId, key: identity })
   }
-  if (!value || observer.sessionId !== props.sessionId || !deliveryEligible(value, props.sessionId)) {
+  if (!value || observer.sessionId !== props.sessionId || !deliveryEligible(value, props.sessionId)
+    || (props.targetWorkspace != null && value.instance.controlWorkspaceId !== props.targetWorkspace)) {
     const message = { zh: '请选择已核实且开启完整协作的普通主会话。', en: 'Select a verified main session with full collaboration outside Team mode.' }
     return diagnostic(props.locale?.resolveText(message) ?? message.zh)
   }
-  return h(DeliverySettings, { ...props, key: identity })
+  return h(DeliverySettings, { ...props, workspaceId: value.instance.controlWorkspaceId, key: identity })
 }
 export interface WorkflowLocale {
   resolveText(text: { zh: string; en: string }): string
   getSnapshot(): { active: string }
   subscribe(fn: () => void): () => void
 }
+const presetLabels = {
+  workflow: ['仅工作流', 'Workflow only'], light: ['轻量协作', 'Light collaboration'],
+  full: ['完整协作（推荐）', 'Full collaboration (recommended)'], decisions: ['仅待裁决', 'Decisions only'],
+  custom: ['自定义', 'Custom'],
+} as const
+type Preset = keyof typeof presetLabels
+function presetLeaves(key: Preset): PolicyChange[] {
+  if (key === 'custom') return []
+  if (key === 'workflow') return [['workspace.enabled', false]]
+  if (key === 'decisions') return [['workspace.enabled', true], ['workspace.decisionOnly', true]]
+  const full = key === 'full'
+  return [['workspace.enabled', true], ['workspace.decisionOnly', false],
+    ['pendingDecisions.enabled', true], ['ticketProgress.enabled', true], ['display.inputSummary', true],
+    ['binding.enabled', full], ['lifecycle.enabled', full], ['windows.enabled', full],
+    ...TOOL_NAMES.map((name): PolicyChange => [toolField(name), full || name === 'record'])]
+}
 export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection & { readonly workflowTitles?: () => Readonly<Record<string, { title?: string; displayTitle?: string }>> | undefined; readonly workflowLocale?: WorkflowLocale | undefined } & RecommendationPolicyFace & { readonly remote: ControlsRemote; readonly refreshAll: () => void; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
+  const text = useDecisionText(props.workflowLocale)
+  const [category, setCategory] = useState<Category>('overview')
+  const [preset, choosePreset] = useState<Preset>('custom')
   const [saved, setSaved] = useState<PolicySnapshot | null>(null)
   const [draft, setDraft] = useState<PolicyIntent | null>(null)
   const [workspaces, setWorkspaces] = useState<readonly WorkspaceChoice[]>([])
@@ -2926,6 +3001,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     if (props.view === 'summary') return
     let active = true
     setNavigation('loading'); setReadingPolicy(true)
+    setSaved(null); setDraft(null); setMessage(null); choosePreset('custom')
     void props.remote.listWorkspaces().then(list => {
       const rows = decodeWorkspaces(remoteValue(list)); if (!active) return
       // Use titles already visible to the Client. No Host log reads or session opens.
@@ -2944,7 +3020,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     void props.remote.readPolicy().then(policy => {
       const snapshot = parsePolicySnapshot(remoteValue(policy)); if (!active) return
       setSaved(snapshot); setDraft(intentOf(snapshot)); setMessage(null)
-    }).catch(error => { if (active) setMessage('协作配置不可用：' + errorText(error)) })
+    }).catch(error => { if (active) setMessage(text('协作配置不可用：', 'Collaboration settings unavailable: ') + errorText(error)) })
       .finally(() => { if (active) setReadingPolicy(false) })
     return () => { active = false }
   }, [props.remote, props.view, reload])
@@ -2966,15 +3042,44 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     workspaces, ready: navigation === 'ready', revision: saved?.revision, style: settingsGroup, select: settingsSelect, hint: settingsHint })
   const recommendationSettings = h(RecommendationSettings, { key: 'recommendation-settings', workflowLocale: props.workflowLocale, workspaces, unknown: navigation !== 'ready', observe: props.observe, recommendationPolicy: props.recommendationPolicy })
   const deliverySettings = saved === null || !hasDelivery(props.remote) ? null : h(DeliverySelector, {
-    key: 'delivery', ids: settingsSessionChoices(workspaces.filter(row => row.verified), null).ids, locale: props.workflowLocale,
+    key: JSON.stringify(['delivery', workspace]), remote: props.remote, deliveryGeneration: props.deliveryGeneration, workspaceId: workspace,
+    verified: workspace === null || workspaces.some(row => row.workspaceId === workspace && row.verified),
+    ids: settingsSessionChoices(workspaces.filter(row => row.verified), workspace).ids, locale: props.workflowLocale,
     label: id => {
       const row = workspaces.find(w => w.verified && w.sessionIds?.includes(id))
       const title = row?.sessionTitles && Object.hasOwn(row.sessionTitles, id) ? row.sessionTitles[id] : undefined
       return [row?.label, title, id].filter(Boolean).join(' · ')
     },
-    render: id => h(DeliveryTarget, { key: id, deliveryGeneration: props.deliveryGeneration, sessionId: id, observer: props.observe(id), remote: props.remote, locale: props.workflowLocale }), style: settingsPane })
-  if (saved === null || draft === null) return h('section', { 'aria-label': '插件配置', style: pageStyle }, workflowSettings, loaderSettings, inboxSettings, recommendationSettings,
-    h('section', { 'aria-label': '工作区协作管理', style: settingsCard }, h('h3', null, '协作管理'), diagnostic(typeof message === 'string' ? message : '读取已保存的协作配置…'), h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取协作配置')))
+    render: id => h(DeliveryTarget, { key: id, targetWorkspace: workspace, deliveryGeneration: props.deliveryGeneration, sessionId: id, observer: props.observe(id), remote: props.remote, locale: props.workflowLocale }), style: settingsPane })
+  const categoryNames = Object.keys(categories) as Category[]
+  const title = (key: Category) => text(categories[key][0], categories[key][1])
+  const unavailable = diagnostic(text('请核实工作区与访问权限后重新读取配置。', 'Verify workspace access and reload settings.'))
+  const independent = h('p', { style: settingsHint }, text('单独保存 · 以卡片标明的目标为准。普通策略不会提交此处的独立更改；退出前请保存，遇冲突请重读。',
+    'Separate save · Check the target on each card. Ordinary policy saves exclude these changes. Save before leaving; reload on conflict.'))
+  // Keep each independent editor mounted across navigation; its own revision fences writes.
+  const layout = (scopeBar: ReactElement, panels: Partial<Record<Category, ReactElement>>, saveBar?: ReactElement) => {
+    const content = { ...panels,
+      workflows: h('div', null, independent, workflowSettings ?? unavailable),
+      skills: h('div', { style: settingsStack }, panels.skills, independent, loaderSettings),
+      inbox: h('div', null, independent, inboxSettings),
+      decisions: h('div', { style: settingsStack }, panels.decisions, independent, recommendationSettings),
+    }
+    return h('section', { 'data-workflows-settings': '', 'aria-label': text('插件配置', 'Plugin settings'), style: pageStyle },
+      h('style', null, settingsStyles),
+      h('header', null, h('h2', { style: { margin: 0, fontSize: '22px', fontWeight: 650 } }, text('协作与提醒', 'Collaboration & alerts')),
+        h('p', { style: settingsHint }, text('普通策略：切换范围保留草稿，保存会提交全部策略更改。退出将丢弃未保存项。',
+          'Ordinary policy: drafts survive scope changes. Save commits all policy edits. Unsaved edits are lost on exit.'))),
+      h('section', { 'aria-label': text('工作区协作管理', 'Workspace collaboration'), style: settingsStack }, scopeBar,
+        h('div', { 'data-settings-layout': '' },
+          h('nav', { 'aria-label': text('设置分类', 'Settings categories'), 'data-settings-nav': '' }, categoryNames.map(key =>
+            h('button', { key, type: 'button', 'aria-current': category === key ? 'page' : undefined, 'data-settings-category': key, onClick: () => setCategory(key) }, title(key)))),
+          h('div', { style: settingsStack }, categoryNames.map(key =>
+            h('section', { key, hidden: key !== category, 'data-settings-panel': key, style: settingsStack },
+              h('h3', { style: { margin: 0, fontSize: '18px', fontWeight: 650 } }, title(key)), content[key] ?? unavailable)), saveBar))))
+  }
+  if (saved === null || draft === null) return layout(h('section', { style: settingsCard },
+    diagnostic(typeof message === 'string' ? message : text('读取已保存的协作配置…', 'Reading settings…')),
+    h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, text('重新读取协作配置', 'Reload settings'))), {})
   const selected = workspaces.find(row => row.workspaceId === workspace)
   const sessionChoices = settingsSessionChoices(workspaces, workspace)
   const selectedInspection = inspection !== null && sessionChoices.ids.includes(inspection) ? inspection : null
@@ -2992,15 +3097,14 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
   const scopeReady = !readingPolicy && (navigation === 'ready' || navigation === 'global-only')
   const hideSupervision = preview.decisionOnly || !scopeReady
   const update = (changes: readonly PolicyChange[]): void => {
-    try { setDraft(setPolicyLeaves(draft, workspace, changes)); setMessage(null) } catch (error) { setMessage('配置值无效：' + errorText(error)) }
+    try { setDraft(setPolicyLeaves(draft, workspace, changes)); choosePreset('custom'); setMessage(null) } catch (error) { setMessage(text('配置值无效：', 'Invalid setting: ') + errorText(error)) }
   }
   const change = (field: PolicyField, value: PolicyLeafValue): void => update([[field, value]])
-  const text = (zh: string, en: string) => props.workflowLocale?.resolveText({ zh, en }) ?? zh
   const save = async (): Promise<void> => {
     setBusy(true); setMessage(null)
     try {
       const snapshot = await savePolicyDraft(props.remote, protectedDraft, saved.revision)
-      setSaved(snapshot); setDraft(intentOf(snapshot)); props.refreshAll()
+      setSaved(snapshot); setDraft(intentOf(snapshot)); choosePreset('custom'); props.refreshAll()
       const receipt = text('已保存配置（修订 ' + snapshot.revision + '）。', 'Policy saved (revision ' + snapshot.revision + ').')
       setMessage({ receipt })
     } catch (error) { setMessage(text('保存结果未确认：' + errorText(error) + '。草稿已保留，请重新读取配置后再编辑。',
@@ -3012,9 +3116,13 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     : cleanup.cleanup === 'pending' ? text('禁用范围内仍有未清退的用途，未确认前不能重开。', 'Outstanding uses in disabled scopes. Cannot reopen until cleared.')
     : text('未确认用途清退。重开前将复核，请检查存储状态。', 'Cleanup unverified. Check storage before reopening.')
   const globalScope = workspace === null
-  const inheritLabel = globalScope ? '使用默认' : '继承全局'
+  const inheritLabel = globalScope ? text('使用默认', 'Use default') : text('继承全局', 'Inherit global')
   const scopeLabel = text('配置编辑范围', 'Settings scope')
-  const scopeWord = globalScope ? '所有工作区默认' : '本工作区'
+  const scopeNames = new Map<string, number>()
+  for (const row of workspaces) scopeNames.set(row.label, (scopeNames.get(row.label) ?? 0) + 1)
+  const scopeTitle = (row: WorkspaceChoice) => row.verified && (scopeNames.get(row.label) ?? 0) > 1 ? `${row.label} · ${row.workspaceId}` : row.label
+  const currentTitle = selected ? scopeTitle(selected) : text('全局默认', 'Global defaults')
+  const scopeWord = globalScope ? text('所有工作区默认', 'Default ') : text('本工作区', 'Workspace ')
   const selectBoolean = (field: PolicyField) => (event: ChangeEvent<HTMLSelectElement>) => {
     const value = event.target.value
     change(field, value === 'inherit' ? undefined : value === 'on')
@@ -3024,8 +3132,8 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     return h('label', { key: field, style: { ...settingsField, justifyContent: 'space-between' } }, h('span', { style: { flex: '1 1 170px', fontWeight: 550 } }, label),
       h('select', { style: settingsSelect, 'aria-label': label, value: explicit === undefined ? 'inherit' : explicit ? 'on' : 'off', disabled: busy,
         onChange: selectBoolean(field) },
-        h('option', { value: 'inherit' }, inheritLabel), h('option', { value: 'on' }, '启用'), h('option', { value: 'off' }, '禁用')),
-      h('small', { style: { ...settingsCaption, flexBasis: '100%' } }, effective + ' · ' + SOURCE_LABELS[preview.sources[field]]))
+        h('option', { value: 'inherit' }, inheritLabel), h('option', { value: 'on' }, text('启用', 'Enabled')), h('option', { value: 'off' }, text('禁用', 'Disabled'))),
+      h('small', { style: { ...settingsCaption, flexBasis: '100%' } }, effective + ' · ' + settingLabel(text, SOURCE_LABELS[preview.sources[field]])))
   }
   const gateField = (field: PolicyField, label: string, open: boolean, effectiveText: string, disabled = false): ReactElement => {
     const explicit = ownLeaf(protectedDraft, workspace, field)
@@ -3033,8 +3141,8 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
       h('span', { style: { fontWeight: 600, flex: '1 1 134px' } }, label),
       h('select', { style: settingsSelect, 'aria-label': label, value: explicit === undefined ? 'inherit' : explicit ? 'on' : 'off', disabled: busy || disabled,
         onChange: selectBoolean(field) },
-        h('option', { value: 'inherit' }, inheritLabel), h('option', { value: 'on' }, field === 'workspace.decisionOnly' ? '仅待你裁决' : '启用'), h('option', { value: 'off' }, field === 'workspace.decisionOnly' ? '完整协作' : '禁用')),
-      h('small', { style: { ...settingsCaption, flexBasis: '100%' } }, settingsState(effectiveText, open ? 'accent' : 'muted'), ' · ' + SOURCE_LABELS[preview.sources[field]]))
+        h('option', { value: 'inherit' }, inheritLabel), h('option', { value: 'on' }, field === 'workspace.decisionOnly' ? text('仅待你裁决', 'Decisions only') : text('启用', 'Enabled')), h('option', { value: 'off' }, field === 'workspace.decisionOnly' ? text('完整协作', 'Full collaboration') : text('禁用', 'Disabled'))),
+      h('small', { style: { ...settingsCaption, flexBasis: '100%' } }, settingsState(effectiveText, open ? 'accent' : 'muted'), ' · ' + settingLabel(text, SOURCE_LABELS[preview.sources[field]])))
   }
   const persistentField = 'skills.persistentUse' as const
   const persistentLabel = text('允许持久化加载', 'Allow persistent loading')
@@ -3088,107 +3196,137 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
       : text('等 DSH 成功压缩后再清理。更少干扰缓存，但保留内容会占用窗口，可能更早触发压缩。',
         'Wait for successful DSH compaction. This protects the cache, but retained text takes up space and may trigger compaction sooner.')),
     !preview.persistentUse.allowed ? diagnostic(text('当前不能持久化加载。更改回收设置不会开启它。', 'Persistent loading is unavailable. Changing cleanup settings will not enable it.'))
-      : !preview.decisionOnly ? h('small', { style: settingsCaption }, text('在下方「会话状态查看」选择会话，可查看最近一次回收判断。',
-        'Select a session under Session status below to see the last cleanup decision.')) : null)
-  const gatePanel = h('section', { 'aria-label': '范围与总闸', style: { ...settingsGroup, background: 'var(--dsw-alias-bg-module-platform, Canvas)' } },
+      : !preview.decisionOnly ? h('small', { style: settingsCaption }, text('在「数据与历史 → 会话状态查看」选择会话，可查看最近一次回收判断。',
+        'Select a session under Data & history → Session status to see the last cleanup decision.')) : null)
+  const stateOf = (p: EffectivePolicy) => settingsState(!verified ? text('工作区未核验', 'Workspace unverified')
+    : !p.skillsEnabled ? text('插件已停用', 'Plugin disabled')
+    : !p.collaborationEnabled ? text('插件已启用，协作关闭', 'Plugin enabled, collaboration off')
+    : p.decisionOnly ? text('已启用待你裁决', 'Decisions only active') : text('已启用完整协作', 'Full collaboration active'),
+  p.collaborationEnabled ? 'accent' : 'muted')
+  const gatePanel = h('section', { 'aria-label': text('范围与总闸', 'Scope and switches'), style: { ...settingsGroup, background: 'var(--dsw-alias-bg-module-platform, Canvas)' } },
     h('div', { style: { ...settingsField, paddingTop: 0, justifyContent: 'space-between' } },
       h('label', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px 12px', alignItems: 'center', fontWeight: 600, minWidth: 0 } }, scopeLabel,
-        h('select', { 'aria-label': scopeLabel, value: workspace ?? '', disabled: busy, style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => { setWorkspace(event.target.value || null); setInspection(null) } },
-          ...workspaces.map(row => h('option', { key: row.workspaceId, value: row.workspaceId }, row.label + (row.verified ? '' : '（未核验）'))), h('option', { value: '' }, text('全局默认', 'Global defaults')))),
-      h('span', { 'aria-label': '生效状态', role: 'status', style: { fontSize: '13px' } }, '保存后：', settingsState(!preview.skillsEnabled ? '插件已停用' : !preview.collaborationEnabled ? '插件已启用，协作关闭' : preview.decisionOnly ? '已启用待你裁决' : '已启用完整协作', preview.collaborationEnabled ? 'accent' : 'muted'))),
-    h('div', { style: { ...settingsGrid, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '0 32px', alignItems: 'center', margin: '6px 0' } },
-      gateField('skills.enabled', scopeWord + '插件总开关', preview.skillsEnabled, preview.skillsEnabled ? '启用' : '禁用'),
-      h('div', { style: { minWidth: 0, padding: '8px 0' } },
-        h(Checkbox, { label: '协作管理总闸（全局）', checked: draft.extensionEnabled, disabled: busy, onChange: (checked: boolean) => { setDraft({ ...draft, extensionEnabled: checked }); setMessage(null) } }),
-        h('p', { style: { ...settingsCaption, margin: '6px 0 0' } }, '影响所有工作区，不影响插件总开关。只关闭 Skills，请在工作区绑定中选择关闭，不影响协作。')),
-      gateField('workspace.enabled', scopeWord + '协作管理', preview.collaborationEnabled, preview.collaborationEnabled ? '已生效' : preview.workspaceEnabled ? '已启用，暂未生效' : '未生效', !preview.skillsEnabled || skillsReopening),
-      gateField('workspace.decisionOnly', '协作管理模式', preview.decisionOnly, preview.decisionOnly ? '仅待你裁决' : '完整协作')),
-    h('div', { style: { ...settingsHint, borderTop: settingsBorder, paddingTop: '10px', margin: 0 } },
-      preview.decisionOnly ? '仅待你裁决：协作开启后，仅向主会话提供裁决工具。其他协作功能暂停，原配置保留。' : '完整协作可分别选择模型工具、功能与显示位置。如只需处理裁决，可切换为「仅待你裁决」。',
-      skillsReopening ? diagnostic('请先保存以重新开启插件；之后可单独开启协作管理。') : !preview.skillsEnabled ? diagnostic('插件已停用，Skills 和协作均不会生效。') : !verified ? diagnostic('工作区未核验；协作不会生效。') : !draft.extensionEnabled ? diagnostic('全局总闸已关闭。可先配置，开启总闸和工作区协作后才生效。') : null))
-  const featureField = (name: typeof FEATURE_NAMES[number]): ReactElement => booleanField((name + '.enabled') as PolicyField, FEATURE_LABELS[name], policyFeatureText(preview.features[name]))
+        h('select', { 'aria-label': scopeLabel, value: workspace ?? '', disabled: busy, style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => { choosePreset('custom'); setWorkspace(event.target.value || null); setInspection(null) } },
+          ...workspaces.map(row => h('option', { key: row.workspaceId, value: row.workspaceId }, scopeTitle(row) + (row.verified ? '' : text('（未核验）', ' (unverified)')))), h('option', { value: '' }, text('全局默认', 'Global defaults')))),
+      h('span', { 'aria-label': text('生效状态', 'Effective status'), role: 'status', style: { fontSize: '13px' } },
+        text('已保存：', 'Saved: '), stateOf(committed), text(' · 保存后：', ' · After saving: '), stateOf(preview))))
+  const featureField = (name: typeof FEATURE_NAMES[number]): ReactElement => booleanField((name + '.enabled') as PolicyField, settingLabel(text, FEATURE_LABELS[name]), policyFeatureText(preview.features[name], text))
   const interactionField = 'pendingDecisions.interactionMode' as const
   const interactionMode = preview.pendingDecisions.interactionMode
   // No public Select export on the supported baseline: use native semantic HTML.
-  const interaction = h('label', { style: settingsField }, h('span', { style: { fontWeight: 600, flex: '1 1 170px' } }, '裁决交互偏好'),
-    h('select', { style: settingsSelect, 'aria-label': '裁决交互偏好', value: ownLeaf(draft, workspace, interactionField) ?? '__unset__', disabled: busy,
+  const interaction = h('label', { style: settingsField }, h('span', { style: { fontWeight: 600, flex: '1 1 170px' } }, text('裁决交互偏好', 'Decision interaction')),
+    h('select', { style: settingsSelect, 'aria-label': text('裁决交互偏好', 'Decision interaction'), value: ownLeaf(draft, workspace, interactionField) ?? '__unset__', disabled: busy,
       onChange: (event: ChangeEvent<HTMLSelectElement>) => change(interactionField, event.target.value === '__unset__' ? undefined : event.target.value as 'native-question' | 'async-decision') },
-      h('option', { value: '__unset__' }, inheritLabel), h('option', { value: 'native-question' }, '原生提问优先'), h('option', { value: 'async-decision' }, '异步裁决优先')),
-    h('small', { style: { flexBasis: '100%', color: settingsSecondary, fontSize: '12px' } }, '草稿有效值：' + policyImpactText(interactionMode) + ' · 来源：' + (SOURCE_LABELS[preview.sources[interactionField]] ?? '安全初始值') + ' · ' + policyFeatureText(preview.features.pendingDecisions)))
-  const dirty = JSON.stringify(draft) !== JSON.stringify(savedIntent)
-  const saveLabel = busy ? '正在保存…' : saved.extensionEnabled !== draft.extensionEnabled ? draft.extensionEnabled ? '保存并启用协作管理' : '保存并关闭协作管理' : text('保存并应用配置', 'Save and apply settings')
+      h('option', { value: '__unset__' }, inheritLabel), h('option', { value: 'native-question' }, text('原生提问优先', 'Prefer native questions')), h('option', { value: 'async-decision' }, text('异步裁决优先', 'Prefer async decisions'))),
+    h('small', { style: { flexBasis: '100%', color: settingsSecondary, fontSize: '12px' } }, text('草稿有效值：', 'Draft value: ') + policyImpactText(interactionMode, interactionField, text) + text(' · 来源：', ' · Source: ') + settingLabel(text, SOURCE_LABELS[preview.sources[interactionField]]) + ' · ' + policyFeatureText(preview.features.pendingDecisions, text)))
+  const saveLabel = busy ? text('正在保存…', 'Saving…') : saved.extensionEnabled !== draft.extensionEnabled ? draft.extensionEnabled ? text('保存并启用协作管理', 'Save and enable collaboration') : text('保存并关闭协作管理', 'Save and disable collaboration') : text('保存并应用配置', 'Save and apply settings')
   const previewLabel = text('保存前预览', 'Save preview')
   const impactLine = (row: typeof changes[number]) => {
-    const label = row.field === 'recovery.mode' ? text('回收模式', 'Cleanup mode')
-      : row.field === 'recovery.preference' ? text('回收偏好', 'Cleanup preference')
-      : POLICY_FIELD_LABELS[row.field as keyof typeof POLICY_FIELD_LABELS] ?? '未知配置项'
+    const field = POLICY_FIELD_LABELS[row.field as keyof typeof POLICY_FIELD_LABELS]
+    const label = field?.startsWith('模型工具 · ') ? text('模型工具 · ', 'Model tools · ') + settingLabel(text, field.slice('模型工具 · '.length))
+      : field ? settingLabel(text, field) : text('未知配置项', 'Unknown field')
     return label + text('：', ': ') + policyImpactText(row.before, row.field, text) + ' → ' + policyImpactText(row.after, row.field, text)
   }
+  const candidate = preset === 'custom' ? null : setPolicyLeaves(draft, workspace, presetLeaves(preset))
+  const delta = candidate ? policyDraftImpact({ ...protectedDraft, revision: saved.revision }, protectSkillsTransition(savedIntent, candidate), workspace, verified).changes : []
+  const presets = h('section', { style: settingsGroup },
+    h('strong', null, text('普通策略预设', 'Ordinary policy presets')),
+    globalScope ? null : h('div', null, h(Button, { type: 'button', disabled: busy || !verified || !Object.hasOwn(draft.workspaceOverrides, workspace),
+      onClick: () => { choosePreset('custom'); update((Object.keys(preview.sources) as PolicyField[]).map(field => [field, undefined])) } },
+      text('恢复本工作区全部普通策略继承', 'Inherit all ordinary workspace settings'))),
+    h('p', { style: settingsHint }, text('预设不改工作流绑定、插件和全局总闸。工具选择不是授权，不会确认交付、接管或推荐。自定义保留当前草稿。',
+      'Presets keep workflow bindings, plugin and global switches. Tools do not grant delivery, takeover or recommendation rights. Custom keeps your draft.')),
+    h('div', { style: settingsActions }, (Object.keys(presetLabels) as Preset[]).map(key =>
+      h('button', { type: 'button', key, 'data-settings-preset': key, 'aria-pressed': preset === key, disabled: busy || !verified,
+        onClick: () => choosePreset(key) }, text(presetLabels[key][0], presetLabels[key][1])))),
+    candidate && h('div', { 'data-settings-diff': '', 'aria-label': text('预设差异', 'Preset changes'), 'aria-live': 'polite' },
+      h('p', null, h('strong', null, text('相对当前草稿 · ', 'Compared with draft · ')), globalScope ? text('影响继承这些默认值的工作区', 'Affects workspaces inheriting these defaults') : currentTitle),
+      preset === 'full' ? diagnostic(text('开放完整工具选择。窗口仍需在协作与资源中设置 T/S 上限。', 'Selects all tools. Set T/S limits under Collaboration & resources to use windows.')) : null,
+      delta.length ? h('ul', { style: { ...settingsHint, paddingInlineStart: 20 } }, delta.map(row => h('li', { key: row.field }, impactLine(row))))
+        : diagnostic(text('与当前草稿一致。', 'Matches current draft.')),
+      h('button', { type: 'button', 'data-settings-apply': '', disabled: busy || !verified || !delta.length || !preview.skillsEnabled || skillsReopening,
+        onClick: () => { setDraft(candidate); setMessage(null); choosePreset('custom') } }, text('确认加入草稿', 'Apply to draft'))))
   const featureCount = FEATURE_NAMES.filter(name => preview.features[name].requested).length
   const displayCount = DISPLAY_NAMES.filter(name => preview.display[name]).length
-  const otherScopes = [...new Set([null, ...Object.keys(savedIntent.workspaceOverrides), ...Object.keys(protectedDraft.workspaceOverrides)])].filter(id => id !== workspace && (id === null
-    ? JSON.stringify(savedIntent.defaults) !== JSON.stringify(protectedDraft.defaults)
-    : JSON.stringify(savedIntent.workspaceOverrides[id]) !== JSON.stringify(protectedDraft.workspaceOverrides[id])))
-  return h('section', { 'aria-label': '插件配置', style: pageStyle },
-    workflowSettings, loaderSettings, inboxSettings,
-    h('header', null, h('h2', { style: { margin: 0, fontSize: '22px', lineHeight: 1.4, fontWeight: 650 } }, '协作与提醒'),
-      h('p', { style: { ...settingsHint, margin: '4px 0' } }, '切换范围保留草稿，保存会提交全部策略更改。下方独立设置分别保存。')),
-    !scopeReady ? h('section', { 'aria-label': '工作区协作管理', style: settingsGroup },
-      navigation === 'failed' ? diagnostic('无法读取工作区列表。请重试，或明确选择只编辑全局默认。') : diagnostic('正在读取工作区和配置…'),
-      h('div', { style: settingsActions }, h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取协作配置'),
-        navigation === 'failed' ? h(Button, { type: 'button', onClick: () => setNavigation('global-only') }, '只编辑全局默认') : null)) :
-    h('section', { 'aria-label': '工作区协作管理', style: settingsStack },
-      gatePanel,
-      persistentSetting, recoverySetting,
-      preview.decisionOnly ? null : h(ModelToolsSettings, { preview, draft, workspace, busy, update }),
-      h('details', { key: 'features', 'aria-label': preview.decisionOnly ? '裁决偏好' : '功能与上限', style: settingsPane },
-        settingsSummary(preview.decisionOnly ? '裁决偏好' : '功能与上限', preview.decisionOnly ? policyImpactText(interactionMode) : '已选 ' + featureCount + ' / ' + FEATURE_NAMES.length + ' 项功能'),
+  const fields = Object.keys(preview.sources) as PolicyField[]
+  const scopes = new Set([null, ...Object.keys(savedIntent.workspaceOverrides), ...Object.keys(protectedDraft.workspaceOverrides)])
+  const changedScopes = Array.from(scopes, id => ({ id, count: fields.filter(field =>
+    ownLeaf(savedIntent, id, field) !== ownLeaf(protectedDraft, id, field)).length })).filter(row => row.count)
+  const otherScopes = changedScopes.filter(row => row.id !== workspace)
+  const total = changedScopes.reduce((n, row) => n + row.count, Number(saved.extensionEnabled !== draft.extensionEnabled))
+  const dirty = total > 0
+  if (!scopeReady) return layout(h('section', { 'aria-label': text('工作区协作管理', 'Workspace collaboration'), style: settingsGroup },
+      navigation === 'failed' ? diagnostic(text('无法读取工作区列表。请重试，或明确选择只编辑全局默认。', 'Cannot read workspaces. Retry or explicitly choose global defaults only.')) : diagnostic(text('正在读取工作区和配置…', 'Reading workspaces and settings…')),
+      h('div', { style: settingsActions }, h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, text('重新读取协作配置', 'Reload settings')),
+        navigation === 'failed' ? h(Button, { type: 'button', onClick: () => setNavigation('global-only') }, text('只编辑全局默认', 'Edit global defaults only')) : null)), {})
+  const paused = diagnostic(text('仅待你裁决模式下暂停。请在协作与资源切回完整协作。', 'Paused in decisions-only mode. Switch to full collaboration under Collaboration & resources.'))
+  return layout(gatePanel, {
+    overview: h('section', { style: settingsStack }, presets,
+      h('section', { style: settingsGroup },
+    h('div', { style: { ...settingsGrid, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '0 32px', alignItems: 'center', margin: '6px 0' } },
+      gateField('skills.enabled', scopeWord + text('插件总开关', 'plugin switch'), preview.skillsEnabled, preview.skillsEnabled ? text('启用', 'Enabled') : text('禁用', 'Disabled')),
+      h('div', { style: { minWidth: 0, padding: '8px 0' } },
+        h(Checkbox, { label: text('协作管理总闸（全局）', 'Global collaboration switch'), checked: draft.extensionEnabled, disabled: busy, onChange: (checked: boolean) => { setDraft({ ...draft, extensionEnabled: checked }); setMessage(null) } }),
+        h('p', { style: { ...settingsCaption, margin: '6px 0 0' } }, text('影响所有工作区，不影响插件总开关。只关闭 Skills，请在工作区绑定中选择关闭，不影响协作。', 'Affects all workspaces, not the plugin switch. To stop only Skills, turn off the workflow binding.'))),
+      gateField('workspace.enabled', scopeWord + text('协作管理', 'collaboration'), preview.collaborationEnabled, preview.collaborationEnabled ? text('已生效', 'Active') : preview.workspaceEnabled ? text('已启用，暂未生效', 'Enabled, currently inactive') : text('未生效', 'Inactive'), !preview.skillsEnabled || skillsReopening)),
+    h('div', { style: { ...settingsHint, borderTop: settingsBorder, paddingTop: '10px', margin: 0 } },
+      preview.decisionOnly ? text('仅待你裁决：协作开启后，仅向主会话提供裁决工具。其他协作功能暂停，原配置保留。', 'With collaboration on, only the main session gets decision tools. Other collaboration features pause without losing settings.') : text('完整协作可分别选择模型工具、功能与显示位置。如只需处理裁决，可切换为「仅待你裁决」。', 'Choose tools, features and display independently, or choose Decisions only in Collaboration & resources.'),
+      skillsReopening ? diagnostic(text('请先保存以重新开启插件；之后可单独开启协作管理。', 'Save to reopen the plugin first, then enable collaboration separately.')) : !preview.skillsEnabled ? diagnostic(text('插件已停用，Skills 和协作均不会生效。', 'Plugin off. Enable it first to use Skills and collaboration.')) : !verified ? diagnostic(text('工作区未核验；协作不会生效。', 'Unverified workspace. Verify it before enabling collaboration.')) : !draft.extensionEnabled ? diagnostic(text('全局总闸已关闭。可先配置，开启总闸和工作区协作后才生效。', 'Global switch off. Settings take effect only after enabling both global and workspace collaboration.')) : null))),
+    skills: h('div', { style: settingsStack }, persistentSetting, recoverySetting),
+    collaboration: h('div', { style: settingsStack },
+      gateField('workspace.decisionOnly', text('协作管理模式', 'Collaboration mode'), preview.decisionOnly, preview.decisionOnly ? text('仅待你裁决', 'Decisions only') : text('完整协作', 'Full collaboration')),
+      preview.decisionOnly ? null : h(ModelToolsSettings, { text, preview, draft, workspace, busy, update }),
+      preview.decisionOnly ? paused : h('details', { key: 'features', 'aria-label': text('功能与上限', 'Features & limits'), style: settingsPane },
+        settingsSummary(text('功能与上限', 'Features & limits'), text('已选 ', 'Selected ') + featureCount + ' / ' + FEATURE_NAMES.length + text(' 项功能', ' features')),
         h('div', { style: { ...settingsGrid, paddingBottom: '16px' } },
-          h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, preview.decisionOnly ? '待你裁决' : '协作功能'),
-            preview.decisionOnly ? null : h('p', { style: settingsHint }, '控制哪些协作功能可用，不会自动勾选对应的模型工具。'),
-            preview.decisionOnly ? null : FEATURE_NAMES.map(featureField), interaction,
-            h('p', { style: settingsHint }, '原生提问优先等待回复。异步裁决可在右栏或会话中答复，不需要等待该答复的工作可继续。')),
-          preview.decisionOnly ? null : h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, '参考上限'),
-            h('p', { style: settingsHint }, '留空继承。调整上限不会中止正在运行的子代理。'),
+          h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, text('协作功能', 'Collaboration features')),
+            h('p', { style: settingsHint }, text('控制哪些协作功能可用，不会自动勾选对应的模型工具。', 'Choose features without changing model tool selections.')),
+            FEATURE_NAMES.map(featureField)),
+          h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, text('参考上限', 'Reference limits')),
+            h('p', { style: settingsHint }, text('留空继承。调整上限不会中止正在运行的子代理。', 'Leave blank to inherit. Changing limits will not terminate running agents.')),
             (['ticketWindowSize', 'runningSubagentLimit'] as const).map(name => { const field = ('windows.' + name) as PolicyField; return h('label', { key: name, style: settingsField },
-              h('span', { style: { flex: '1 1 200px', fontWeight: 550, color: settingsAccent } }, CAPACITY_LABELS[name]), h(Input, { 'aria-label': CAPACITY_LABELS[name], type: 'number', min: 1, step: 1, style: { width: '100px', maxWidth: '100%' }, value: String(ownLeaf(draft, workspace, field) ?? ''),
+              h('span', { style: { flex: '1 1 200px', fontWeight: 550, color: settingsAccent } }, settingLabel(text, CAPACITY_LABELS[name])), h(Input, { 'aria-label': settingLabel(text, CAPACITY_LABELS[name]), type: 'number', min: 1, step: 1, style: { width: '100px', maxWidth: '100%' }, value: String(ownLeaf(draft, workspace, field) ?? ''),
                 onChange: (event: ChangeEvent<HTMLInputElement>) => change(field, event.target.value === '' ? undefined : Number(event.target.value)) }),
-              h('small', { style: { flexBasis: '100%', color: settingsSecondary, fontSize: '12px' } }, '草稿有效值：' + (preview.windows[name] ?? '未配置') + ' · 来源：' + SOURCE_LABELS[preview.sources[field]])) })))),
-      h('details', { 'aria-label': '界面显示', style: settingsPane },
-        settingsSummary('界面显示', '已选 ' + displayCount + ' / ' + DISPLAY_NAMES.length + ' 个位置'),
+              h('small', { style: { flexBasis: '100%', color: settingsSecondary, fontSize: '12px' } }, text('草稿有效值：', 'Draft value: ') + (preview.windows[name] ?? text('未配置', 'Not set')) + text(' · 来源：', ' · Source: ') + settingLabel(text, SOURCE_LABELS[preview.sources[field]]))) }))))),
+    decisions: h('section', { style: settingsGroup }, interaction,
+            h('p', { style: settingsHint }, text('原生提问优先等待回复。异步裁决可在右栏或会话中答复，不需要等待该答复的工作可继续。', 'Native questions wait for a reply. Answer async decisions in chat or the sidebar while independent work continues.'))),
+    display: h('div', { style: settingsStack },
+      h('details', { 'aria-label': text('界面显示', 'Display'), style: settingsPane },
+        settingsSummary(text('界面显示', 'Display'), text('已选 ', 'Selected ') + displayCount + ' / ' + DISPLAY_NAMES.length + text(' 个位置', ' placements')),
         h('fieldset', { disabled: busy, style: { ...settingsGroup, border: 0, padding: '0 0 12px' } },
-          h('legend', { style: settingsLegend }, '界面显示位置'),
-          h('p', { style: settingsHint }, '隐藏入口不关闭功能，不删除已有记录。个人提醒独立设置。'),
-          h('div', { style: { ...settingsGrid, gap: '0 24px' } }, DISPLAY_NAMES.map(name => booleanField(('display.' + name) as PolicyField, DISPLAY_LABELS[name], preview.display[name] ? '显示' : '隐藏')))),
-        unsupportedSeatsDetails()),
-      h('section', { 'aria-label': previewLabel, style: { ...settingsGroup, borderLeft: '3px solid ' + (dirty ? settingsWarning : settingsAccent) } },
-        h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px' } },
-          h('h4', { style: { margin: 0, fontSize: '15px' } }, previewLabel),
-          h('span', { style: settingsCaption }, '修订 ' + saved.revision + ' · ', settingsState(dirty ? '有未保存更改' : '与已保存配置一致', dirty ? 'warning' : 'muted'))),
-        changes.length === 0 ? null : h('details', null, settingsSummary(text('本范围的变更', 'Changes in this scope'), text(changes.length + ' 项', String(changes.length))),
-          h('ul', { style: { ...settingsHint, margin: 0, paddingLeft: '20px' } }, changes.map(row => h('li', { key: row.field }, impactLine(row))))),
-        otherScopes.length ? diagnostic('另有 ' + otherScopes.length + ' 个范围的更改将一并保存，可切换范围检查。') : null,
-        hiddenChanges ? diagnostic('还有隐藏的完整协作设置将一并保存，可切回「完整协作」检查。') : null,
-        h('div', { style: settingsActions }, h(Button, { type: 'button', variant: 'primary', disabled: busy || !dirty, onClick: () => { void save() } }, saveLabel),
-          h(Button, { type: 'button', disabled: busy || !dirty, onClick: () => { setDraft(savedIntent); setMessage(null) } }, '放弃未保存更改'),
-          h(Button, { type: 'button', disabled: busy, onClick: () => setReload(value => value + 1) }, text('重新读取协作配置（丢弃草稿）', 'Reload settings (discard draft)'))),
-        message === null ? null : diagnostic(typeof message === 'string' ? message
-          : message.receipt + (cleanupStatus ? text('', ' ') + cleanupStatus : '')),
-        preview.decisionOnly ? null : h('details', { style: { ...settingsHint, marginBottom: 0 } }, h('summary', { style: { cursor: 'pointer' } }, '技术详情'), pretty(preview), pretty(impact)))),
-    h('h3', { style: { fontSize: '16px', margin: '12px 0 0', fontWeight: 650 } }, '独立设置与查看'),
-    recommendationSettings,
-    deliverySettings,
-    h('details', { 'aria-label': '个人提醒', style: settingsPane }, settingsSummary('个人提醒', '仅本浏览器 · 单独保存'), h(BrowserNotificationPreferencesPanel)),
-    h('details', { key: 'supervision-settings', hidden: hideSupervision, 'aria-label': hideSupervision ? undefined : '进阶交付监督', style: settingsPane },
-      hideSupervision ? null : settingsSummary('交付监督', (selected?.label ?? '全局默认') + ' · 单独保存'),
-      h(SupervisionSettingsPanel, { remote: props.remote, workspace, hidden: hideSupervision })),
-    !scopeReady || preview.decisionOnly ? null : h('details', { 'aria-label': text('会话状态查看', 'Session status'), style: settingsPane },
+          h('legend', { style: settingsLegend }, text('界面显示位置', 'Interface placements')),
+          h('p', { style: settingsHint }, text('隐藏入口不关闭功能，不删除已有记录。个人提醒独立设置。', 'Hiding a view keeps features and records intact. Configure personal alerts separately.')),
+          h('div', { style: { ...settingsGrid, gap: '0 24px' } }, DISPLAY_NAMES.map(name => booleanField(('display.' + name) as PolicyField, settingLabel(text, DISPLAY_LABELS[name]), preview.display[name] ? text('显示', 'Shown') : text('隐藏', 'Hidden'))))),
+      ),
+    h('details', { 'aria-label': text('个人提醒', 'Personal alerts'), style: settingsPane }, settingsSummary(text('个人提醒', 'Personal alerts'), text('仅本浏览器 · 单独保存', 'This browser only · Save separately')), h(BrowserNotificationPreferencesPanel, { text }))),
+    delivery: h('div', { style: settingsStack }, independent, deliverySettings ?? unavailable, hideSupervision ? paused : null,
+    h('details', { key: 'supervision-settings', hidden: hideSupervision, 'aria-label': hideSupervision ? undefined : text('进阶交付监督', 'Advanced delivery supervision'), style: settingsPane },
+      hideSupervision ? null : settingsSummary(text('交付监督', 'Delivery supervision'), currentTitle + text(' · 单独保存', ' · Save separately')),
+      h(SupervisionSettingsPanel, { text, remote: props.remote, workspace, hidden: hideSupervision }))),
+    history: preview.decisionOnly ? paused :
+      h('details', { 'aria-label': text('会话状态查看', 'Session status'), style: settingsPane },
       settingsSummary(text('会话状态查看', 'Session status'), text('仅查询已选会话 · 不影响策略草稿', 'Read the selected session without changing the draft')),
       h('label', { style: settingsField }, text('选择会话', 'Session'), h('select', { 'aria-label': text('选择查看会话', 'Session to inspect'), value: selectedInspection ?? '', style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => setInspection(event.target.value || null) },
         h('option', { value: '' }, text('选择会话查看', 'Select a session')), ...sessionChoices.ids.map(id => h('option', { key: id, value: id }, id)))),
-      sessionChoices.unknown ? diagnostic('会话列表暂不完整。') : sessionChoices.ids.length === 0 ? h('p', null, '当前范围未列出会话。') : null,
+      sessionChoices.unknown ? diagnostic(text('会话列表暂不完整。', 'Session list incomplete. Reload settings.')) : sessionChoices.ids.length === 0 ? h('p', null, text('当前范围未列出会话。', 'No sessions listed for this scope.')) : null,
       selectedInspection === null ? null : h(SettingsInspection, { workflowLocale: props.workflowLocale, key: selectedInspection, sessionId: selectedInspection, observer: props.observe(selectedInspection), remote: props.remote }),
-      selectedInspection === null ? h(SupervisionHistory, { remote: props.remote, sessionId: null }) : null))
+      selectedInspection === null ? h(SupervisionHistory, { remote: props.remote, sessionId: null }) : null),
+    advanced: h('div', { style: settingsGroup }, unsupportedSeatsDetails(text),
+      preview.decisionOnly ? paused : h('details', null, h('summary', null, text('技术详情', 'Technical details')), pretty(preview), pretty(impact))),
+  },
+      h('section', { 'aria-label': previewLabel, style: { ...settingsGroup, borderLeft: '3px solid ' + (dirty ? settingsWarning : settingsAccent) } },
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px' } },
+          h('h4', { style: { margin: 0, fontSize: '15px' } }, previewLabel),
+          h('span', { style: settingsCaption }, text('修订 ', 'Revision ') + saved.revision + ' · ', text(`共 ${total} 项 · `, `${total} edits · `), settingsState(dirty ? text('有未保存更改', 'Unsaved changes') : text('与已保存配置一致', 'Matches saved settings'), dirty ? 'warning' : 'muted'))),
+        changes.length === 0 ? null : h('details', null, settingsSummary(text('本范围的变更', 'Changes in this scope'), text(changes.length + ' 项', String(changes.length))),
+          h('ul', { style: { ...settingsHint, margin: 0, paddingLeft: '20px' } }, changes.map(row => h('li', { key: row.field }, impactLine(row))))),
+        otherScopes.length ? diagnostic(text('另有 ', 'Also saving edits in ') + otherScopes.length + text(' 个范围的更改将一并保存，可切换范围检查。', ' other scopes. Switch scope to review.')) : null,
+        hiddenChanges ? diagnostic(text('还有隐藏的完整协作设置将一并保存，可切回「完整协作」检查。', 'Hidden full collaboration edits will also be saved. Switch back to review.')) : null,
+        h('div', { style: settingsActions }, h(Button, { type: 'button', variant: 'primary', disabled: busy || !dirty, onClick: () => { void save() } }, saveLabel),
+          h(Button, { type: 'button', disabled: busy || !dirty, onClick: () => { setDraft(savedIntent); choosePreset('custom'); setMessage(null) } }, text('放弃未保存更改', 'Discard unsaved changes')),
+          h(Button, { type: 'button', disabled: busy, onClick: () => setReload(value => value + 1) }, text('重新读取协作配置（丢弃草稿）', 'Reload settings (discard draft)'))),
+        message === null ? null : diagnostic(typeof message === 'string' ? message
+          : message.receipt + (cleanupStatus ? text('', ' ') + cleanupStatus : ''))))
 }
 
 type SourceState = 'preparing' | 'running' | 'ok' | 'error' | 'stopped'

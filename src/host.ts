@@ -4,8 +4,8 @@ import { ComputePool } from './compute/pool.js'
 import { recoveryObservation } from './workflows/recovery.js'
 import { createDeliveryService, type DeliveryService, type DeliveryAction } from './controls/delivery-service.js'
 import { parseDeliveryDocument } from './controls/delivery-store.js'
-import { inboxSettings, parseInboxConfig, type InboxConfiguration } from './controls/inbox-settings.js'
-import { parseInboxEdit, parseInboxScope, type InboxSettings } from './controls/remote-contract.js'
+import { inboxSettings, parseSettingsRow, type InboxConfiguration } from './controls/inbox-settings.js'
+import { parseDeliveryPolicyEdit, parseInboxEdit, parseInboxScope, type InboxSettings } from './controls/remote-contract.js'
 import { deliveryDirectory, deliveryOrdinary } from './controls/delivery-source.js'
 import { deliverySteps } from './controls/delivery-step.js'
 import { hasDeliverySurface } from './controls/delivery-surface.js'
@@ -1966,6 +1966,31 @@ export class MattPocockControlsService extends TypertRemoteService {
       return this.lifecycle.workflows(parseWorkflowRequest(request), signal)
     })
   }
+  private deliveryPolicy(input: unknown, write: boolean) {
+    return this.run(async (_caller, signal) => {
+      const edit = write ? parseDeliveryPolicyEdit(input) : undefined
+      const { workspaceId } = edit ?? parseInboxScope(input)
+      const config = await this.lifecycle.inboxConfig()
+      const verify = async () => {
+        if (workspaceId !== null && !await this.ports.authority.verifyWorkspace(workspaceId, signal)) {
+          throw new ControlsError('unknown-workspace', 'Cannot verify the delivery workspace.')
+        }
+        signal.throwIfAborted()
+      }
+      if (edit) {
+        if (!this.runtime.serializePolicyPermission) throw new ControlsError('feature-disabled', 'Delivery permission queue unavailable.')
+        await this.runtime.serializePolicyPermission(async () => {
+          await verify()
+          await config.saveDelivery(edit)
+        })
+        await this.lifecycle.delivery.refresh()
+      }
+      await verify()
+      return config.readDelivery(workspaceId)
+    })
+  }
+  readDeliveryPolicy(input: unknown) { return this.deliveryPolicy(input, false) }
+  saveDeliveryPolicy(input: unknown) { return this.deliveryPolicy(input, true) }
   private inboxSetting(input: unknown, write: boolean): Promise<InboxSettings> {
     return this.run(async (caller, signal) => {
       const edit = write ? parseInboxEdit(input) : undefined
@@ -2363,7 +2388,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const roleStore = retryableDomain('role_context', parseRoleDocument, table => new RoleStore(table))
     const useStore = retryableDomain('skill_uses', parseUseDocument, table => new UseStore(table))
     const deliveryTable = retryableDomain('delivery', parseDeliveryDocument, table => table)
-    const inboxConfig = retryableDomain('inbox_config', parseInboxConfig, inboxSettings)
+    const inboxConfig = retryableDomain('inbox_config', parseSettingsRow, inboxSettings)
     const revokeSelections = async (policy: PolicySnapshot, reopening?: PolicySnapshot) => {
       const roles = reopening ? restoresSkills(policy, reopening) : hasDisabledSkills(policy)
       const uses = reopening ? restoresSkillUses(policy, reopening) : hasDisabledSkillUses(policy)
@@ -2771,6 +2796,14 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       applyToolVisibility(agent, surface)
       return surface !== noTools && cut !== undefined && mayUseInstruments(agent, cut.ownerSessionId)
     }
+    // The owner materializes the grant at its own session cut. An already
+    // assigned child must read that new grant, not the previous declaration.
+    const refreshDeliveryScopes = async (agents: readonly Agent[]) => {
+      const child = (agent: Agent) => agent.session.header.origin === 'subagent'
+      const refresh = (agent: Agent) => refreshToolVisibility(agent, lifetime.signal)
+      await Promise.all(agents.filter(agent => !child(agent)).map(refresh))
+      await Promise.all(agents.filter(child).map(refresh))
+    }
     withdrawToolPolicy = () => {
       toolPolicyEpoch += 1
       toolPolicyRevision = undefined
@@ -3061,7 +3094,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       // A committed revocation invalidates the old registry before the next await.
       const agents = ctx.agents.list().filter(agent => owner === undefined || agent.id === owner || toolOwner.get(agent) === owner)
       for (const agent of agents) applyToolVisibility(agent, noTools)
-      await Promise.all(agents.map(agent => refreshToolVisibility(agent, lifetime.signal)))
+      await refreshDeliveryScopes(agents)
       options.onPolicyChanged?.()
     }, compute)
     active.setDelegateRegistered?.(options.delegate === true && active.delegate !== undefined)
@@ -4303,7 +4336,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       disposers.push(ctx.on('agent/disposed', ({ agent }) => idle(agent)))
     }
     ctx.effect(() => dispose)
-    await Promise.all(ctx.agents.list().map(agent => refreshToolVisibility(agent)))
+    await refreshDeliveryScopes(ctx.agents.list())
     resolveNotificationObserverReady()
     return { service, ports, workflows, dispose, skillsEnabledForScope: async (scope, signal) => {
       const agent = liveScope(scope)

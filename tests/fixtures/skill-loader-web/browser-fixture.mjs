@@ -61,6 +61,8 @@ export const test = base.extend({
             }
             await expect(page.getByText('已安装插件', { exact: true })).toBeVisible()
             await page.getByText(title, { exact: true }).click()
+            await expect(page.locator('[data-settings-category=overview]')).toHaveAttribute('aria-current', 'page')
+            await page.locator('[data-settings-category=skills]').click()
             await expect(page.getByLabel('允许持久化加载')).toBeVisible()
             await expect(page.locator('[data-client-sync-failure]')).toHaveCount(0)
             expect(scripts.length).toBeGreaterThan(0)

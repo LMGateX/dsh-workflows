@@ -48,6 +48,7 @@ test('a settings save invalidates an open dock confirmation and sidebar closing 
   await boot({ worker, recommendation: true }, async ({ open, current, command }) => {
     const page = await open('light', current)
     const settings = await open('dark')
+    await settings.locator('[data-settings-category=decisions]').click()
     const editor = settings.locator('details[aria-label="会话推荐支持预授权"]')
     await editor.locator(':scope > summary').click()
     const target = editor.getByLabel('选择预授权会话')

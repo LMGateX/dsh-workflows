@@ -20,7 +20,7 @@ import { array, boundedArray, boolean, freeze, id, invalid, record, revision } f
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export const REMOTE_NAMESPACE = 'workflowsControls' as const
 const deliveryMethods = ['deliverySettings', 'configureDelivery', 'responsibility', 'inbox'] as const
-export const REMOTE_METHODS = ['workflows', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', ...deliveryMethods] as const
+export const REMOTE_METHODS = ['workflows', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', ...deliveryMethods] as const
 export type RemoteMethod = typeof REMOTE_METHODS[number]
 export type HostJson = null | boolean | number | string | HostJson[] | { [key: string]: HostJson }
 export interface HostCaller { readonly kind: 'user' | 'agent'; readonly principalId: string; readonly sessionId: string | null }
@@ -437,7 +437,47 @@ export function parseInboxEdit(value: unknown): InboxEdit {
     enabled: workspaceId !== null && r.enabled === null ? null : boolean(r.enabled, 'enabled') }
 }
 
+export interface DeliveryPolicy {
+  readonly enabled: boolean
+  readonly level: 'L0' | 'L1'
+  readonly grants: Readonly<Record<keyof typeof DELIVERY_SUBJECT_RIGHTS, readonly DeliveryPermission[]>>
+}
+export interface DeliveryPolicyView extends InboxScope {
+  readonly revision: number
+  readonly policy: DeliveryPolicy | null
+  readonly source: 'global' | 'workspace' | 'none'
+  readonly supportedRights: readonly DeliveryPermission[]
+}
+export interface DeliveryPolicyEdit extends InboxScope {
+  readonly expectedRevision: number
+  readonly policy: DeliveryPolicy | null
+  readonly confirmed: true
+}
+
+export function parseDeliveryPolicy(value: unknown): DeliveryPolicy {
+  const row = record(value, 'delivery policy', ['enabled', 'level', 'grants'])
+  const grants = record(row.grants, 'delivery grants', ['lead', 'operator', 'member'])
+  function permissions(subject: keyof typeof DELIVERY_SUBJECT_RIGHTS) {
+    const list = array(grants[subject], 'delivery permissions')
+    const rights = DELIVERY_RIGHTS.filter(right => list.includes(right))
+    if (rights.length !== list.length || rights.some(right => !DELIVERY_SUBJECT_RIGHTS[subject].includes(right)
+      || DELIVERY_PREREQUISITES[right] && !list.includes(DELIVERY_PREREQUISITES[right]))) invalid('invalid delivery permissions')
+    return rights
+  }
+  if (row.level !== 'L0' && row.level !== 'L1') invalid('invalid delivery level')
+  return freeze({ enabled: boolean(row.enabled, 'enabled'), level: row.level,
+    grants: { lead: permissions('lead'), operator: permissions('operator'), member: permissions('member') } })
+}
+export function parseDeliveryPolicyEdit(value: unknown): DeliveryPolicyEdit {
+  const row = record(value, 'delivery policy edit', ['workspaceId', 'expectedRevision', 'policy', 'confirmed'])
+  if (row.confirmed !== true) invalid('explicit delivery authorization required')
+  return { workspaceId: nullableId(row.workspaceId, 'workspaceId'), expectedRevision: revision(row.expectedRevision, 'expectedRevision'),
+    policy: row.policy === null ? null : parseDeliveryPolicy(row.policy), confirmed: true }
+}
+
 export interface ControlsRemote {
+  readDeliveryPolicy(input: InboxScope): Promise<DeliveryPolicyView>
+  saveDeliveryPolicy(input: DeliveryPolicyEdit): Promise<DeliveryPolicyView>
   readInboxSettings(input: InboxScope): Promise<InboxSettings>
   saveInboxSettings(input: InboxEdit): Promise<InboxSettings>
   deliverySettings(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
@@ -603,6 +643,8 @@ export const REMOTE_CONTRIBUTION: TypertRemoteContribution = Object.freeze({
   descriptors: Object.freeze([
     descriptor('workflows', [['request', strict('WorkflowRequest', parseWorkflowRequest)]], jsonCodec),
     ...deliveryMethods.map(method => descriptor(method, [['input', strict('DeliveryInput', parseDeliveryInput)]], jsonCodec)),
+    descriptor('readDeliveryPolicy', [['input', strict('InboxScope', parseInboxScope)]], jsonCodec),
+    descriptor('saveDeliveryPolicy', [['input', strict('DeliveryPolicyEdit', parseDeliveryPolicyEdit)]], jsonCodec),
     descriptor('readInboxSettings', [['input', strict('InboxScope', parseInboxScope)]], jsonCodec),
     descriptor('saveInboxSettings', [['input', strict('InboxEdit', parseInboxEdit)]], jsonCodec),
     descriptor('readLoader', [], jsonCodec),

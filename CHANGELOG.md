@@ -1,3 +1,12 @@
+# DSH Workflows 0.22.0
+
+- 设置按用途分类。普通策略可预览预设、跨分类和范围保留草稿，再统一保存。交付授权、接管收件箱和限期推荐支持分别确认。
+- 普通主会话可继承全局或工作区的交付跟踪、角色权限和提醒，也可单独关闭或恢复继承。保留旧授权和拒绝；不共享委派、收件或历史，不补授旧原文。
+- 输入区 Workflows 摘要可整体折叠，保留待裁决提示。窄屏默认收起，宽屏默认展开，浏览器分别记住选择。
+- Browse settings by category, preview presets and save ordinary policy drafts across scopes. Delivery grants, inbox takeover and time-limited recommendation support remain separate.
+- Set delivery tracking, role permissions and reminders globally or per workspace. Main sessions can opt out or resume inheritance. Existing grants and denials remain explicit; no shared assignments, inboxes or retroactive access.
+- Collapse the entire Workflows summary without losing the pending decision indicator. Narrow and wide screens have separate browser preferences.
+
 # DSH Workflows 0.20.0
 
 - 持久 Skill 正常结束与历史回收分开；提供智能三档和仅随压缩两种方式。撤权仍立即阻断。

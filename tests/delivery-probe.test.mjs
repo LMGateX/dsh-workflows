@@ -34,7 +34,8 @@ async function fixture() {
   let row
   const table = { get: () => row, put: async (_, v) => { row = v }, update: async (_, fn) => { row = fn(row) } }
   const service = createDeliveryService(ctx, { withDeliveryContext: (c, id, s, w, fn) => fn(cut) }, async () => table,
-    async () => ({ forWorkspace: () => ({ revision: state.revision, configured: state.configured, epoch: 'test', valid: () => true }) }), async () => {})
+    async () => ({ forWorkspace: () => ({ revision: state.revision, configured: state.configured, epoch: 'test',
+      delivery: { workspaceId: 'W', revision: 0, source: 'none', stamp: 'none', policy: null, lastDenied: { lead: 0, operator: 0, routeLead: 0 } }, valid: () => true }) }), async () => {})
   const caller = { kind: 'agent', principalId: 'agent:' + id, sessionId: id }
   const sync = () => service.synchronize(caller, 'W', signal())
   const step = (...batch) => service.propose(caller, signal(), 1, true, false, batch)
@@ -158,7 +159,7 @@ test('automatic body restoration never joins the responsibility directory just b
   const { itemId, version } = (await invoke({ action: 'list' })).items[0]
   await invoke({ action: 'update', operationId: 'select', changes: [{ itemId, version, expectedStateRevision: 0, to: 'current' }] })
   await service.invoke('configureDelivery', { kind: 'user', sessionId: null, principalId: 'operator' }, session.id, {
-    operationId: 'facts', level: 'L0', enabled: true, leadRef: 'lead', expectedGrantRevision: 0,
+    operationId: 'facts', confirmed: true, expectedPolicyRevision: 0, workspaceId: 'W', level: 'L0', enabled: true, leadRef: 'lead', expectedGrantRevision: 0,
     grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'], member: [], operator: [] } }, signal())
   for (let i = 0; i < 2; i++) {
     const result = await step(user)

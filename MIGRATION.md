@@ -1,6 +1,18 @@
 # Migration · 迁移与回退
 
-## 从 0.20.0 升级｜会话交付记录和方法回执
+## 0.21.0 → 0.22.0｜交付策略与会话例外 · Delivery policy and session exceptions
+
+1. **升级前**：原版 DSH Web `0.3.0-rc.4`，每个配置档只允许一个 Host 写入。若需回退，先获准停写，保全同一时点的旧包及校验值、完整配置档、配置、存储和会话，在隔离环境验证可恢复。按管理器提示更新并刷新客户端，核对实际版本；不混用旧页面和新 Host。
+2. **核对旧态**：升级不把某次会话的授权推广到项目。原显式开关、授权、拒绝、角色和提醒保留；已有明确会话设置按例外处理，含关闭。检查工作区和会话绑定、接管来源、原件处置及证据，不要清库重建。未另配交付授权时仍按原接管规则判断。
+3. **需要复用时**：在[责任与交付](CONTROLS.md#session-delivery)单独确认全局默认或工作区覆盖。要让旧例外跟随，逐个明确恢复继承并保存。各会话从自己的核权切点起执行，不补授过去无权读取的原文，不改在途投递。检查角色、实际工具和投递状态；不要用预设代替授权。
+4. **存储**：`workflows_inbox_config` 域新增 `delivery` 键，全局和工作区共用该策略文档的修订；原接管 `state` 键与修订独立不变。`workflows_delivery` 的 `records` 保留会话边界和证据，以 `grant.inherited` 区别继承与例外。恢复继承产生新修订。不同键和域不一起提交，冲突或断线后逐项重读。摘要宽窄偏好仅在浏览器，不随配置档迁移。
+5. **回退**：只退回原生投递就关闭工作区接管；撤权另查有效策略和各级例外。不要直接换旧包：旧版无法处理含新字段的交付行。必须降级时另获授权，停写、保全后续变更和在途证据，用升级前配套备份整体隔离恢复。重核权限、撤权、未结件和处置差异后再决定是否启用，勿覆盖现场或自动恢复旧授权。
+
+**English.** Use one Host writer per DSH Web `0.3.0-rc.4` profile. Reload clients and check the running version. Verify explicit choices (including refusals), role grants, workflow bindings, original dispositions and evidence. Existing explicit session choices remain exceptions. To share a policy, confirm the whole grant in **Responsibility & delivery**, then explicitly restore inheritance and save in each exception that should follow. Each session keeps its own cutover; no retroactive access or rerouting in flight.
+
+The new `delivery` key in `workflows_inbox_config` shares one revision across global and workspace delivery policies, independent of inbox `state`. Session records in `workflows_delivery` distinguish inheritance via `grant.inherited`. Recheck each save separately after conflicts or disconnects. Summary preferences stay in the browser. Turn off takeover for native delivery; review permissions separately. **Never run the old bundle on updated records.** For a downgrade path, obtain permission to pause writes before upgrading and verify an isolated restore of the matching bundle, digest, full profile, configuration, storage and sessions. Before any authorized rollback, stop writes, preserve later changes and reconcile grants, revocations and outstanding returns against that backup. Do not overwrite live data.
+
+## 0.20.0 → 0.21.0｜会话交付记录和方法回执
 
 1. 先停止旧写者，保全匹配的整包、配置与存储。只允许一个 Host 写该 Profile，不跨进程混用版本。新版读取交付域 schema 1 不改写；每个实例第一次实际保存（包括运行观察或提示见证）在同一 CAS 内写 schema 2，保留授权、关闭代次、收件处置、报告和原操作号。未登记的申请与送达为未知；不从旧信推导批准或签收。损坏或未知格式拒绝使用，不清空重建。
 2. 原授权不增加 `propose`、`decide`、`delivery`、`inquire`。按[会话授权](CONTROLS.md#session-delivery)逐项核对；旧客户端或能力不明时保留原渠道。只有消费方本人可以报告复验，操作员不能代验。旧操作员和协调者共用作者引用，因此旧记录即使作者、消费方都为协调者且写着 `passed`，也仍待核；升级不会补造本人标记。原报告保留，仍在原有效槽的协调者本人可用新证据复验。旧异人记录显示 `legacy-review` 时，按[原断言在原任务记录正式处置依据](CONTROLS.md#session-delivery)，需要另报时在本人有效槽引用该依据；不跨槽核销。原操作按原号原参及当前权限核对。可明确归属成员本人的旧复验仍有效。旧供方运行不再单独算有效等待。用途账本不迁移；新 `body` 只描述当次请求。

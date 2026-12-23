@@ -260,11 +260,46 @@ export class MountedNotificationDelivery {
   dispose(): void { if (this.disposed) return; this.disposed = true; this.releaseSoundStop?.(); this.releaseSoundStop = undefined; this.clear() }
 }
 
-export function BrowserNotificationPreferencesPanel(props: { readonly center?: BrowserNotificationCenter } = {}): ReactElement {
+// The shared browser center has no session locale. Translate only when presenting its status.
+const preferenceStatus = new Map([
+  ['已停止本浏览器当前铃声；未改变业务或已读状态', 'Sound stopped here. Read status and business data were not changed.'],
+  ['仅本浏览器同源环境；不跨设备同步', 'This browser and origin only. Not synced.'],
+  ['开关不是送达证明', 'A switch does not confirm delivery.'],
+  ['Web Locks + 有界本地去重；仅协调尝试，不承诺送达 exactly-once', 'Web Locks and limited local deduplication coordinate attempts but cannot guarantee exactly-once delivery.'],
+  ['跨标签 best-effort：缺少 Web Locks 或持久存储，可能重复', 'Web Locks or persistent storage unavailable. Other tabs may repeat notifications.'],
+  ['设置仅保存在本浏览器同源环境；不跨设备同步', 'Settings apply to this browser and origin only, not other devices.'],
+  ['存储损坏或不可用；使用非持久安全初值，尚未保存', 'Storage damaged or unavailable. Using safe defaults in memory.'],
+  ['已保存到本浏览器同源环境（不跨设备同步）', 'Saved for this browser and origin only, not synced.'],
+  ['保存失败；当前设置仅内存生效，刷新可能丢失', 'Storage write failed. Refreshing may discard changes.'],
+  ['持久存储不可用；跨标签 best-effort，可能重复', 'No persistent storage. Other tabs may repeat notifications.'],
+  ['桌面通知不可用：需安全环境与浏览器支持', 'Desktop alerts require a secure context and browser support.'],
+  ['桌面通知权限请求失败或被拒绝', 'Desktop permission request failed or was denied.'],
+  ['去重存储损坏或不可用；仅内存 best-effort，跨标签可能重复', 'Deduplication storage unavailable. Other tabs may repeat notifications.'],
+  ['去重保存失败；仅内存 best-effort，跨标签可能重复', 'Deduplication write failed. Other tabs may repeat notifications.'],
+  ['Web Locks 失败；退化为 best-effort，跨标签可能重复', 'Web Locks failed. Other tabs may repeat notifications.'],
+  ['声音不可用：浏览器不支持 AudioContext', 'AudioContext unsupported.'],
+  ['音量为 0；本次静音，不解锁或播放声音', 'Volume is zero. Sound remains locked and silent.'],
+  ['声音已启动；浏览器/操作系统 静音仍可能阻止听见', 'Playback started but your browser or OS may be muted.'],
+  ['声音被挂起或自动播放受限；请显式试听，后台也可能节流', 'Playback suspended or blocked. Preview to enable sound. Background activity may be throttled.'],
+  ['声音已启动；不代表用户已听见', 'Playback started. Audibility is not confirmed.'],
+  ['声音仍被挂起或不可用', 'Sound suspended or unavailable.'],
+  ['声音启动失败或自动播放被拒绝', 'Playback failed or autoplay blocked.'],
+  ['声音启动失败或浏览器拒绝', 'Playback failed or the browser blocked it.'],
+  ['桌面通知未发送：需显式授权、安全环境与浏览器支持', 'Desktop alerts require permission, a secure context and browser support.'],
+  ['已尝试桌面通知；实际呈现/时长由浏览器和 OS 控制', 'Attempted desktop notification. The browser and OS control visibility and duration.'],
+  ['桌面通知构造失败；未确认送达', 'Desktop notification creation failed. Delivery unconfirmed.'],
+  ['桌面通知权限：default；权限不代表已送达', 'Desktop permission: default. Delivery unconfirmed.'],
+  ['桌面通知权限：denied；权限不代表已送达', 'Desktop permission: denied. Delivery unconfirmed.'],
+  ['桌面通知权限：granted；权限不代表已送达', 'Desktop permission: granted. Delivery unconfirmed.'],
+])
+
+export function BrowserNotificationPreferencesPanel(props: { readonly center?: BrowserNotificationCenter; readonly text?: (zh: string, en: string) => string }): ReactElement {
+  const t = props.text ?? ((zh: string) => zh)
+  const status = (message: string) => t(message, preferenceStatus.get(message) ?? message)
   const center = useMemo(() => props.center ?? defaultCenter(), [props.center])
   const saved = useSyncExternalStore(center.subscribe, center.getSnapshot, center.getSnapshot)
   const [draft, setDraft] = useState(saved.preferences)
-  const [message, setMessage] = useState('个人提醒独立保存，不修改协作策略或所有者通知配置')
+  const [message, setMessage] = useState(t('个人提醒独立保存，不修改协作策略或所有者通知配置', 'Saved separately from collaboration policy and owner notifications'))
   const preview = useMemo(() => new MountedNotificationDelivery(center), [center])
   useEffect(() => { preview.mount(); return () => preview.dispose() }, [preview])
   const accent = 'var(--dsw-alias-state-business-primary, #4176e6)'
@@ -279,53 +314,53 @@ export function BrowserNotificationPreferencesPanel(props: { readonly center?: B
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved.preferences)
   const draftColor = 'color-mix(in srgb, var(--dsw-alias-state-warn-label, #dd8629) 65%, var(--dsw-alias-label-primary, CanvasText))'
   // A later edit supersedes old success feedback, but never hides an error.
-  const feedback = dirty && (message === '本浏览器提醒已独立保存' || message === '已恢复当前本浏览器设置') ? '提醒草稿尚未保存' : message
-  return h('section', { 'aria-label': '本浏览器提醒', style: { display: 'grid', gap: 16, minWidth: 0, color: 'var(--dsw-alias-label-primary)', overflowWrap: 'anywhere' } },
+  const feedback = dirty && (message === t('本浏览器提醒已独立保存', 'Preferences saved in this browser') || message === t('已恢复当前本浏览器设置', 'Browser preferences restored')) ? t('提醒草稿尚未保存', 'Notification draft not saved') : message
+  return h('section', { 'aria-label': t('本浏览器提醒', 'Browser preferences'), style: { display: 'grid', gap: 16, minWidth: 0, color: 'var(--dsw-alias-label-primary)', overflowWrap: 'anywhere' } },
     h('header', { style: { display: 'grid', gap: 8 } },
-      h('h3', { style: { margin: 0, paddingLeft: 10, borderLeft: '3px solid ' + accent, color: accentText, fontSize: 18, fontWeight: 650 } }, '本浏览器提醒'),
-      h('p', { style: description }, '仅当前同源浏览器环境保存，不承诺账号隔离、跨设备同步。只覆盖宿主仍挂载的会话（包括保留挂载的后台标签）；未打开、取消挂载或关闭网页不覆盖。与所有显示位置开关无关。')),
+      h('h3', { style: { margin: 0, paddingLeft: 10, borderLeft: '3px solid ' + accent, color: accentText, fontSize: 18, fontWeight: 650 } }, t('本浏览器提醒', 'Browser preferences')),
+      h('p', { style: description }, t('仅当前同源浏览器环境保存，不承诺账号隔离、跨设备同步。只覆盖宿主仍挂载的会话（包括保留挂载的后台标签）；未打开、取消挂载或关闭网页不覆盖。与所有显示位置开关无关。', 'Saved for this origin in this browser, not per account or across devices. Only mounted sessions are covered, including mounted background tabs. Display switches do not control notifications.'))),
     h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', alignItems: 'start', gap: 16, minWidth: 0 } },
       h('fieldset', { style: channel },
-        h('legend', { style: legend }, '声音提醒'),
-        h(Checkbox, { label: '声音通知', checked: draft.sound, onChange: sound => setDraft({ ...draft, sound }) }),
-        h('p', { style: description }, '本地 CC0 作者音频；时长是含静音间隔的提醒预算，不拉伸或叠音。请显式试听解锁声音，浏览器/OS 仍可能静音或节流。'),
-        h('label', { style: { display: 'grid', gap: 6, maxWidth: '100%', fontSize: 13 } }, '铃声选择',
-          h('select', { 'aria-label': '铃声选择', value: draft.soundChoice, style: { maxWidth: '100%', color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-layer-1)', border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 6, padding: 8 }, onChange: (event: ChangeEvent<HTMLSelectElement>) => { preview.stopSound(); setDraft({ ...draft, soundChoice: event.target.value as BrowserNotificationPreferences['soundChoice'] }) } },
-            ...[['toast', '三音上行 · Toast（默认）'], ['modal', '五度双音 · Modal'], ['popup', '上滑音 · Pop-up'], ['bubble', '八度上滑 · Bubble']].map(([key, label]) => h('option', { key, value: key }, label)))),
+        h('legend', { style: legend }, t('声音提醒', 'Sound')),
+        h(Checkbox, { label: t('声音通知', 'Sound notifications'), checked: draft.sound, onChange: sound => setDraft({ ...draft, sound }) }),
+        h('p', { style: description }, t('本地 CC0 作者音频；时长是含静音间隔的提醒预算，不拉伸或叠音。请显式试听解锁声音，浏览器/OS 仍可能静音或节流。', 'Local CC0 audio. Duration includes pauses; sounds are not stretched or layered. Preview to enable sound. Browser and OS limits still apply.')),
+        h('label', { style: { display: 'grid', gap: 6, maxWidth: '100%', fontSize: 13 } }, t('铃声选择', 'Notification tone'),
+          h('select', { 'aria-label': t('铃声选择', 'Notification tone'), value: draft.soundChoice, style: { maxWidth: '100%', color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-layer-1)', border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 6, padding: 8 }, onChange: (event: ChangeEvent<HTMLSelectElement>) => { preview.stopSound(); setDraft({ ...draft, soundChoice: event.target.value as BrowserNotificationPreferences['soundChoice'] }) } },
+            ...[['toast', t('三音上行 · Toast（默认）', 'Rising triad · Toast (default)')], ['modal', t('五度双音 · Modal', 'Fifth · Modal')], ['popup', t('上滑音 · Pop-up', 'Glide · Pop-up')], ['bubble', t('八度上滑 · Bubble', 'Octave · Bubble')]].map(([key, label]) => h('option', { key, value: key }, label)))),
         h('div', { style: { ...actions, alignItems: 'flex-start', gap: 16 } },
           h('div', { style: { display: 'grid', gap: 8, minWidth: 0, maxWidth: '100%' } },
-            number('soundSeconds', '铃声持续秒数', 1, 60),
-            h('div', { style: actions }, ...[3, 5, 10, 30].map(soundSeconds => h(Button, { key: soundSeconds, type: 'button', variant: 'outline', size: 'sm', onClick: () => setDraft({ ...draft, soundSeconds }) }, soundSeconds + ' 秒')))),
-          number('volume', '音量百分比', 0, 100)),
-        h('p', { role: 'status', 'aria-label': '声音状态', style: description }, saved.delivery),
+            number('soundSeconds', t('铃声持续秒数', 'Duration in seconds'), 1, 60),
+            h('div', { style: actions }, ...[3, 5, 10, 30].map(soundSeconds => h(Button, { key: soundSeconds, type: 'button', variant: 'outline', size: 'sm', onClick: () => setDraft({ ...draft, soundSeconds }) }, soundSeconds + t(' 秒', ' s'))))),
+          number('volume', t('音量百分比', 'Volume (%)'), 0, 100)),
+        h('p', { role: 'status', 'aria-label': t('声音状态', 'Sound status'), style: description }, status(saved.delivery)),
         h('div', { style: actions },
-          h(Button, { type: 'button', variant: 'outline', onClick: () => { try { preview.preview(parseBrowserNotificationPreferences(draft)) } catch (error) { setMessage(String(error)) } } }, '试听'),
-          h(Button, { type: 'button', variant: 'ghost', onClick: () => center.stopAllSounds() }, '停止当前铃声'))),
+          h(Button, { type: 'button', variant: 'outline', onClick: () => { try { preview.preview(parseBrowserNotificationPreferences(draft)) } catch (error) { setMessage(String(error)) } } }, t('试听', 'Preview')),
+          h(Button, { type: 'button', variant: 'ghost', onClick: () => center.stopAllSounds() }, t('停止当前铃声', 'Stop sound')))),
       h('fieldset', { style: channel },
-        h('legend', { style: legend }, '页面内提醒'),
-        h(Checkbox, { label: '页面内通知', checked: draft.toast, onChange: toast => setDraft({ ...draft, toast }) }),
-        h('p', { style: description }, '页面内显示非模态提醒，不抢焦点；0 秒表示手动关闭。'),
-        number('toastSeconds', '页面通知关闭秒数（0 为手动）', 0, 60)),
+        h('legend', { style: legend }, t('页面内提醒', 'In-page alerts')),
+        h(Checkbox, { label: t('页面内通知', 'In-page notifications'), checked: draft.toast, onChange: toast => setDraft({ ...draft, toast }) }),
+        h('p', { style: description }, t('页面内显示非模态提醒，不抢焦点；0 秒表示手动关闭。', 'Alerts do not take focus. Use zero for manual dismissal.')),
+        number('toastSeconds', t('页面通知关闭秒数（0 为手动）', 'Dismiss after seconds (0 for manual)'), 0, 60)),
       h('fieldset', { style: channel },
-        h('legend', { style: legend }, '桌面提醒'),
-        h(Checkbox, { label: '桌面通知', checked: draft.desktop, onChange: desktop => setDraft({ ...draft, desktop }) }),
-        h('p', { style: description }, '需显式请求浏览器权限；开启开关不代表已获权限或通知已送达。'),
-        h('div', { style: actions }, h(Button, { type: 'button', variant: 'outline', onClick: () => { void center.requestDesktopPermission() } }, '请求桌面通知权限')))),
+        h('legend', { style: legend }, t('桌面提醒', 'Desktop alerts')),
+        h(Checkbox, { label: t('桌面通知', 'Desktop notifications'), checked: draft.desktop, onChange: desktop => setDraft({ ...draft, desktop }) }),
+        h('p', { style: description }, t('需显式请求浏览器权限；开启开关不代表已获权限或通知已送达。', 'Request browser permission separately. This switch does not grant permission or confirm delivery.')),
+        h('div', { style: actions }, h(Button, { type: 'button', variant: 'outline', onClick: () => { void center.requestDesktopPermission() } }, t('请求桌面通知权限', 'Request desktop permission'))))),
     h('footer', { style: { display: 'grid', gap: 8, paddingTop: 16, borderTop: '1px solid var(--dsw-alias-border-l2)' } },
-      h('p', { style: description }, '个人提醒独立保存，仅影响本浏览器，不修改协作策略或所有者通知配置。'),
+      h('p', { style: description }, t('个人提醒独立保存，仅影响本浏览器，不修改协作策略或所有者通知配置。', 'These settings affect only this browser, not collaboration policy or owner notifications.')),
       h('div', { style: actions },
-        h(Button, { type: 'button', variant: 'primary', onClick: () => { try { const persisted = center.save(draft); setMessage(persisted ? '本浏览器提醒已独立保存' : '保存失败；仅本页内存生效') } catch (error) { setMessage(String(error)) } } }, '保存本浏览器提醒'),
-        h(Button, { type: 'button', variant: 'outline', onClick: () => { setDraft(saved.preferences); setMessage('已恢复当前本浏览器设置') } }, '恢复当前提醒设置')),
+        h(Button, { type: 'button', variant: 'primary', onClick: () => { try { const persisted = center.save(draft); setMessage(persisted ? t('本浏览器提醒已独立保存', 'Preferences saved in this browser') : t('保存失败；仅本页内存生效', 'Save failed; in memory only')) } catch (error) { setMessage(String(error)) } } }, t('保存本浏览器提醒', 'Save browser preferences')),
+        h(Button, { type: 'button', variant: 'outline', onClick: () => { setDraft(saved.preferences); setMessage(t('已恢复当前本浏览器设置', 'Browser preferences restored')) } }, t('恢复当前提醒设置', 'Restore browser preferences'))),
       h('p', { role: 'status', style: { ...description, color: dirty ? draftColor : 'var(--dsw-alias-label-primary)' } },
-        dirty ? h('strong', null, '有未保存的提醒更改 · ') : null, feedback),
-      h('p', { role: 'status', style: description }, saved.storage)),
-    h('details', { style: { fontSize: 13, lineHeight: 1.6 } }, h('summary', { style: { cursor: 'pointer', color: 'var(--dsw-alias-label-secondary)' } }, '提醒能力与限制'),
+        dirty ? h('strong', null, t('有未保存的提醒更改 · ', 'Unsaved notification changes · ')) : null, feedback),
+      h('p', { role: 'status', style: description }, status(saved.storage))),
+    h('details', { style: { fontSize: 13, lineHeight: 1.6 } }, h('summary', { style: { cursor: 'pointer', color: 'var(--dsw-alias-label-secondary)' } }, t('提醒能力与限制', 'Capabilities and limits')),
       h('div', { style: { display: 'grid', gap: 12, minWidth: 0, paddingTop: 12 } },
-        h('div', { style: actions }, h(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => center.report(saved.delivery) }, '重新检查提醒能力')),
-        h('p', { style: description }, '上次检查：安全环境：' + caps.secure + '；AudioContext：' + caps.audio + '；桌面权限：' + caps.desktop + '；后台：' + caps.hidden + '（隐藏页面/OS 可能节流）'),
-        h('p', { style: description }, saved.delivery), h('p', { style: description }, saved.coordination),
-        h('p', { style: description }, '桌面通知只发送泛化标题与数量，不含裁决正文；时长由浏览器/操作系统控制。不提供关闭浏览器后的后台推送。'),
-        h('p', { style: description }, '有界去重保存最近 256 个尝试身份，最长 24 小时，不存业务正文；过期、清存储、崩溃或能力降级都不承诺 exactly-once。'))))
+        h('div', { style: actions }, h(Button, { type: 'button', variant: 'outline', size: 'sm', onClick: () => center.report(saved.delivery) }, t('重新检查提醒能力', 'Check again'))),
+        h('p', { style: description }, t('上次检查：安全环境：', 'Last check: secure context: ') + caps.secure + t('；AudioContext：', '; AudioContext: ') + caps.audio + t('；桌面权限：', '; desktop permission: ') + caps.desktop + t('；后台：', '; background: ') + caps.hidden + t('（隐藏页面/OS 可能节流）', ' (background activity may be throttled)')),
+        h('p', { style: description }, status(saved.delivery)), h('p', { style: description }, status(saved.coordination)),
+        h('p', { style: description }, t('桌面通知只发送泛化标题与数量，不含裁决正文；时长由浏览器/操作系统控制。不提供关闭浏览器后的后台推送。', 'Desktop alerts show a generic title and count only. The browser or OS controls duration. No push notifications after closing the browser.')),
+        h('p', { style: description }, t('有界去重保存最近 256 个尝试身份，最长 24 小时，不存业务正文；过期、清存储、崩溃或能力降级都不承诺 exactly-once。', 'The last 256 attempts are retained for up to 24 hours without business content. Expiry, storage loss, crashes or reduced capabilities may cause duplicates.')))))
 }
 
 /** Mount in an independent strict Session utility seat; never under display-policy gates. */

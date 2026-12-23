@@ -834,6 +834,17 @@ test('DOM saves supervision route and switch under its own revision, leaving pol
   assert.equal(f.calls.policy.length, 0)
 })
 
+test('English supervision exposes the effective route and its separate save', async t => {
+  const f = fixture()
+  const { container } = await mount(t, client.SupervisionSettingsPanel, { remote: f.remote, workspace: 'work-one', text: (_, en) => en })
+  const route = named(container, 'Model route')
+  await select(route, 'inherit')
+  assert.match(route.closest('label').textContent, /Effective: Inherit primary route/)
+  await click(button(container, 'Save supervision settings'))
+  assert.equal(f.calls.supervision.length, 1)
+  assert.equal(f.calls.policy.length, 0)
+})
+
 test('supervision route supports unset, explicit main-route inheritance, and explicit provider override independently', async t => {
   const original = { schemaVersion: 1, revision: 9, defaults: { reviewer: { routeMode: 'explicit', provider: 'global-provider', model: 'global-model' } }, workspaceOverrides: {} }
   const f = fixture({ readSupervisionConfig: async () => ok(copy(original)) })
@@ -1095,7 +1106,7 @@ test('management rejected save retains DOM draft without claiming it is applied'
   assert.match(preview.textContent, /有未保存更改/)
   assert.doesNotMatch(preview.textContent, /已保存配置（修订/)
   assert.equal(f.calls.refresh, 0)
-  await click(button(container, '放弃未保存更改'))
+  await click(button(preview, '放弃未保存更改'))
   assert.equal(named(container, '协作管理总闸（全局）').checked, false)
   assert.equal(button(container, '保存并应用配置').disabled, true)
 })
@@ -1263,7 +1274,8 @@ test('settings DOM separates Chinese configuration groups and collapsed technica
   const preview = named(container, '保存前预览')
   const inspection = named(container, '会话状态查看')
   assert(management.compareDocumentPosition(preview) & 4)
-  assert(preview.compareDocumentPosition(inspection) & 4)
+  assert.equal(inspection.closest('[data-settings-panel]').dataset.settingsPanel, 'history')
+  assert.equal(preview.closest('[data-settings-panel]'), null, 'ordinary save remains available across panels')
   for (const label of ['工作树绑定', '子代理生命周期观测', '任务与子代理参考窗口', '任务票进度', '待裁决事项', '会话标题栏', '输入区摘要', '右侧协作面板', '会话列表提醒', '工具记录标注']) {
     assert([...container.querySelectorAll('label')].some(row => row.textContent.includes(label)), 'missing Chinese field: ' + label)
   }
@@ -1286,7 +1298,10 @@ test('inbox settings work before any session exists and keep policy blocks disti
       enabled: true, source: 'workspace', configured: true, revision: 8, reason: 'decision-only' })) } })
   const { container } = await mount(t, client.SettingsPage, f.props)
   const card = named(container, '收件箱')
-  assert.equal(named(container, 'Skill 加载器').nextElementSibling, card)
+  assert.equal(named(container, 'Skill 加载器').closest('[data-settings-panel]').dataset.settingsPanel, 'skills')
+  assert.equal(card.closest('[data-settings-panel]').dataset.settingsPanel, 'inbox')
+  await click(button(named(container, '设置分类'), '收件与回流'))
+  assert.equal(card.closest('[data-settings-panel]').hidden, false)
   const current = named(card, '当前收件箱')
   assert.match(current.textContent, /审计工作区.*已关闭.*继承全局/)
   assert.match(current.textContent, /动态生效，无需重启/)
@@ -1316,7 +1331,7 @@ test('inbox settings verify only the selected main session and discard late or m
     readInboxSettings: async ({ workspaceId }) => ok(inboxState(workspaceId, workspaceId && enabled ? { configured: true, effective: true, reason: null } : {})),
     deliverySettings: async ({ sessionId }) => {
       const denied = sessionId === 'revoked'
-      const result = ok({ enabled: true, leadRef: 'lead', level: 'L0', grantRevision: 1, startSeq: 3, eligible: true, takeover: !denied,
+      const result = ok({ workspaceId: 'west', source: 'session', policyRevision: 1, enabled: true, leadRef: 'lead', level: 'L0', grantRevision: 1, startSeq: 3, eligible: true, takeover: !denied,
         grants: { lead: denied ? ['inboxBody'] : rights, member: [], operator: [] } })
       if (sessionId === 'slow') await slow.promise
       return sessionId === 'cold' ? { ok: false } : result
@@ -1378,7 +1393,7 @@ test('inbox settings disambiguate duplicate workspace names and identify the sav
   const { container } = await mount(t, client.SettingsPage, f.props)
   const card = named(container, '收件箱'), picker = card.querySelector('[data-inbox-workspace]')
   assert.deepEqual([...picker.options].map(option => option.textContent), ['同名 · west', '同名 · east'])
-  assert.deepEqual([...named(container, '配置编辑范围').options].slice(0, 2).map(option => option.textContent), ['同名', '同名'])
+  assert.deepEqual([...named(container, '配置编辑范围').options].slice(0, 2).map(option => option.textContent), ['同名 · west', '同名 · east'])
   await select(picker, 'east')
   const scope = card.querySelector('[data-inbox-scope=workspace]')
   await select(scope.querySelector('select'), 'off')
@@ -1858,12 +1873,95 @@ test('badge policy gate stays idle at the same committed revision and resumes on
   assert.equal(fullReads, 0)
 })
 
+test('settings categories expose one panel at a time without abandoning the ordinary draft', async t => {
+  const f = fixture(), { container } = await mount(t, client.SettingsPage, f.props)
+  const nav = named(container, '设置分类')
+  const names = ['概览', '工作流管理', 'Skill 加载', '协作与资源', '责任与交付', '收件与回流', '裁决与授权', '界面与通知', '数据与历史', '高级与诊断']
+  await select(named(container, '本工作区协作管理'), 'on')
+  for (const name of names) {
+    await click(button(nav, name))
+    assert.equal(nav.querySelector('[aria-current=page]').textContent, name)
+    assert.deepEqual([...container.querySelectorAll('[data-settings-panel]:not([hidden])')].map(panel => panel.querySelector('h3').textContent), [name])
+  }
+  await click(button(nav, '概览'))
+  assert.equal(named(container, '本工作区协作管理').value, 'on')
+  assert.deepEqual(f.calls.policy, [])
+})
+
+test('ordinary presets preview, confirm and save scoped edits without authorizing other transactions', async t => {
+  const f = fixture(), { container } = await mount(t, client.SettingsPage, f.props)
+  const pick = label => click(button(container, label))
+  const mode = () => named(container, '协作管理模式').value
+  await select(named(container, '允许持久化加载'), 'off')
+  for (const label of ['仅工作流', '轻量协作', '完整协作（推荐）', '仅待裁决']) {
+    await pick(label)
+    assert.match(named(container, '预设差异').textContent, /协作/)
+    assert.equal(mode(), 'inherit')
+  }
+  await pick('自定义')
+  assert.equal(container.querySelector('[data-settings-apply]'), null)
+  await pick('仅待裁决'); await pick('确认加入草稿')
+  await select(named(container, '配置编辑范围'), '')
+  assert.equal(mode(), 'inherit')
+  await select(named(container, '配置编辑范围'), 'work-one')
+  assert.equal(mode(), 'on')
+  assert.deepEqual(f.calls.policy, [])
+  await pick('保存并应用配置')
+  assert.deepEqual(f.calls.policy, [{ revision: 42, intent: { policyVersion: 2, extensionEnabled: false, defaults: {},
+    workspaceOverrides: { 'work-one': { skills: { persistentUse: false }, workspace: { enabled: true, decisionOnly: true } } } } }])
+  assert.deepEqual(f.calls.supervision, [])
+})
+
+test('scope reset removes only the selected ordinary overrides and counts outstanding edits across scopes', async t => {
+  const f = fixture({ readPolicy: async () => ok({ revision: 42, extensionEnabled: true, defaults: {},
+    workspaceOverrides: { 'work-one': { skills: { persistentUse: false }, display: { header: false } }, other: { workspace: { enabled: false } } } }) })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  await select(named(container, '配置编辑范围'), '')
+  await select(named(container, '允许持久化加载'), 'off')
+  await select(named(container, '配置编辑范围'), 'work-one')
+  await click(button(container, '恢复本工作区全部普通策略继承'))
+  assert.equal(named(container, '允许持久化加载').value, 'inherit')
+  assert.match(named(container, '保存前预览').textContent, /共 3 项/)
+  assert.equal(f.calls.policy.length, 0)
+  await click(button(container, '保存并应用配置'))
+  assert.deepEqual(f.calls.policy[0].intent.workspaceOverrides, { other: { workspace: { enabled: false } } })
+  assert.deepEqual(f.calls.policy[0].intent.defaults, { skills: { persistentUse: false } })
+})
+
+test('English ordinary policy shows saved status and readable preset tools, changes and actions', async t => {
+  const f = fixture({ listWorkspaces: async () => ok([{ id: 'alpha', title: 'Alpha', status: 'ok', sessionIds: [] }]) })
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: { resolveText: ({ en }) => en } })
+  await click(button(container, 'Full collaboration (recommended)'))
+  const overview = container.querySelector('[data-settings-panel=overview]')
+  assert.match(overview.textContent, /Model tools .*History/)
+  assert.doesNotMatch(overview.textContent, /[\p{Script=Han}]/u)
+  await click(button(container, 'Apply to draft'))
+  await click(button(container, 'Collaboration & resources'))
+  const panel = container.querySelector('[data-settings-panel=collaboration]')
+  assert.equal(named(panel, 'Collaboration mode').value, 'off')
+  assert.doesNotMatch(panel.textContent, /[\p{Script=Han}]/u)
+  assert.match(named(container, 'Effective status').textContent, /Saved.*After saving/)
+  await click(button(named(container, 'Save preview'), 'Discard unsaved changes'))
+  assert.equal(button(container, 'Save and apply settings').disabled, true)
+})
+
+test('a failed ordinary reload cannot reopen a discarded draft for a different first workspace', async t => {
+  const f = fixture(), { container } = await mount(t, client.SettingsPage, f.props)
+  await select(named(container, '本工作区协作管理'), 'on')
+  f.remote.readPolicy = async () => ({ ok: false, error: new Error('offline') })
+  f.remote.listWorkspaces = async () => ok([{ id: 'second', title: 'Second', status: 'ok', sessionIds: [] }])
+  await click(button(container, '重新读取协作配置（丢弃草稿）'))
+  assert.match(container.textContent, /协作配置不可用/)
+  assert.equal(container.querySelectorAll('[aria-label=保存前预览]').length, 0)
+  assert.deepEqual(f.calls.policy, [])
+})
+
 test('settings visual hierarchy distinguishes scope, draft, grouped controls and primary policy save', async t => {
   const f = fixture(), { container } = await mount(t, client.SettingsPage, f.props)
   assert.equal(container.querySelector('h2')?.textContent, '协作与提醒')
   const scope = named(container, '范围与总闸')
   assert(scope.contains(named(container, '配置编辑范围')))
-  assert(scope.contains(named(container, '协作管理总闸（全局）')))
+  assert.equal(named(container, '协作管理总闸（全局）').closest('[data-settings-panel]').dataset.settingsPanel, 'overview')
   assert.match(normalText(container), /切换范围保留草稿，保存会提交全部策略更改/)
   for (const label of ['模型工具', '功能与上限', '界面显示', '会话推荐支持预授权', '个人提醒', '进阶交付监督', '会话状态查看']) {
     const panel = named(container, label)

@@ -140,7 +140,7 @@ async function scenario(ctx, model, preset, toggle, { agent, turn, call, request
     assert.equal(prior.takeover, false)
     assert.equal(prior.enabled, true)
     await rpc('configureDelivery', { input: { sessionId: agent.id, request: { operationId: 'revoke',
-      enabled: false, leadRef: prior.leadRef, expectedGrantRevision: prior.grantRevision, level: 'L0', grants: prior.grants } } })
+      enabled: false, leadRef: prior.leadRef, workspaceId: prior.workspaceId, expectedPolicyRevision: prior.policyRevision, confirmed: true, expectedGrantRevision: prior.grantRevision, level: 'L0', grants: prior.grants } } })
     assert.equal((await settings()).enabled, false)
     const [revoked, denied] = await turn(listCall(preset))
     if (preset === 'ptc') assert.doesNotMatch(sdk(revoked), /  workflows_inbox: [{]/)

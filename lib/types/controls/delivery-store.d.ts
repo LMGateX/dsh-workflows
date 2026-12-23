@@ -1,5 +1,5 @@
 import type { InboxAuthority } from './inbox-settings.js';
-import { DELIVERY_RIGHTS as rights } from './remote-contract.js';
+import { DELIVERY_RIGHTS as rights, type DeliveryPolicyView } from './remote-contract.js';
 import { type ResponsibilityState } from './delivery-responsibility.js';
 import { type InboxState } from './delivery-inbox.js';
 import { type ReminderState } from './delivery-reminders.js';
@@ -23,8 +23,26 @@ interface Settings {
     readonly grants: DeliveryGrants;
     readonly level: 'L0' | 'L1';
 }
+type PolicyStamp = Pick<DeliveryPolicyView, 'source' | 'revision'> & {
+    readonly stamp: string;
+};
+type Boundaries = Readonly<Record<'lead' | 'operator', number>>;
+type Selection = PolicyStamp & Pick<DeliveryPolicyView, 'policy' | 'workspaceId'> & {
+    readonly lastDenied: Boundaries & {
+        readonly routeLead: number;
+    };
+};
+type Workspace = InboxAuthority & {
+    readonly delivery?: Selection;
+};
 export interface DeliveryGrant extends Settings {
     readonly grantRevision: number;
+    readonly inherited?: PolicyStamp;
+    readonly historyStart?: Boundaries;
+    /** Lead-only fallback is continuous for takeover, not ordinary history. */
+    readonly routeStart?: number;
+    /** First permitted interval index: several cuts can share a sequence. */
+    readonly carryStart?: Boundaries;
 }
 export interface DeliveryConfiguration extends Settings {
     readonly expectedGrantRevision: number;
@@ -83,8 +101,11 @@ interface Result {
 export declare const parseDeliveryDocument: (value: unknown) => DeliveryDocument;
 /** A recreated, rolled-back or lost settings row cannot revive a receiver. */
 export declare function verifyReceiver(doc: DeliveryDocument, workspace?: InboxAuthority): void;
+/** A pre-inheritance configuration, including a refusal, is a session override. */
+export declare function needsDeliverySync(doc: DeliveryDocument | undefined, delivery?: Selection): boolean;
+export declare function verifyDeliveryPolicy(doc: DeliveryDocument, delivery?: Selection): void;
 /** Synchronous declaration hint only. Pending or uncertain storage is never a grant. */
-export declare function readDeliveryGrant(table: VersionedTable<DeliveryDocument>, owner: DeliveryOwner | DeliveryIdentity, workspace?: InboxAuthority): DeliveryGrant | undefined;
+export declare function readDeliveryGrant(table: VersionedTable<DeliveryDocument>, owner: DeliveryOwner | DeliveryIdentity, workspace?: Workspace): DeliveryGrant | undefined;
 export declare function readDelivery(storage: Storage, owner: DeliveryIdentity): Promise<DeliveryDocument>;
 /** A verified receiver cut, never a read or a missing/invalid row, activates the
  * default lead rights. Explicit user grants (including refusals) always win. */
@@ -92,7 +113,7 @@ export declare function effectiveGrant(doc: DeliveryDocument): DeliveryGrant;
 export declare function permitsTakeover(grant: DeliveryGrant): boolean;
 /** Persist only the receiver's half-open sequence intervals. Switching to native
  * closes acquisition, not the right to recover already admitted work. */
-export declare function switchReceiver(storage: Storage, doc: DeliveryDocument, workspace: InboxAuthority, seq: number, guard: Guard): Promise<void>;
+export declare function switchReceiver(storage: Storage, doc: DeliveryDocument, workspace: Workspace, seq: number, guard: Guard): Promise<void>;
 interface Intent {
     actor: string;
     operationId: string;
@@ -103,11 +124,15 @@ interface Update extends Partial<Domains> {
     receipt?: unknown;
 }
 type Change = (doc: DeliveryDocument) => Update | Promise<Update>;
+export declare function syncDeliveryPolicy(storage: Storage, doc: DeliveryDocument, delivery: Selection, cut: {
+    seq: number;
+    workspace?: Workspace;
+}, guard: Guard): Promise<DeliveryDocument>;
 /** Operator-only; cut carries resolved item/version pairs from the authorized source. */
 export declare function configureDelivery(storage: Storage, identity: DeliveryIdentity, actor: string, request: unknown, cut: {
     seq: number;
     carryRefs?: readonly string[];
-    workspace?: InboxAuthority;
+    workspace?: Workspace;
 }, guard?: Guard): Promise<Result>;
 export declare function mutateDelivery(storage: Storage, identity: DeliveryIdentity, intent: Intent & {
     grantRevision: number;

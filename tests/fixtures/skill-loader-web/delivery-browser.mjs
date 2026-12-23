@@ -65,7 +65,7 @@ async function submit(ctx, peer, session) {
   } finally { await author.dispose() }
 }
 
-export async function exercise(ctx, { install, resume, decision, recommendation }, load) {
+export async function exercise(ctx, { install, resume, decision, recommendation, extraWorkflows = [] }, load) {
   const origin = ctx.webServer.getOrigin()
   assert.equal(new URL(origin).hostname, '127.0.0.1')
   const peer = await offline(ctx, load)
@@ -91,6 +91,9 @@ export async function exercise(ctx, { install, resume, decision, recommendation 
           command: { workflowId: 'articles', operationId: 'setup-' + expectedRevision, expectedRevision, ...command } })
         await apply(0, { action: 'put-workflow', value: { title: 'Articles', axes: [] } })
         await apply(1, { action: 'put-decision', decisionId: 'publication', value: decision })
+        for (const [i, title] of extraWorkflows.entries()) {
+          await apply(2 + i, { action: 'put-workflow', workflowId: 'appendix-' + i, value: { title, axes: [] } })
+        }
       } else if (!recommendation) await seedTasks(ctx, agent.id)
       await agent.whenIdle()
     }

@@ -21,7 +21,9 @@ try {
   const complete = fileURLToPath(new URL('../tests/fixtures/skill-loader-web/delivery-browser-report.mjs', import.meta.url))
   const result = spawnSync(process.execPath, [runtime.resolve('@playwright/test/cli'), 'test', '-c', config,
     '--reporter', `list,${complete}`], {
-    stdio: 'inherit', cwd: home, timeout: 480000, env: {
+    // Sixteen serial journeys each boot at least one private Web profile.
+    // Leave room for cold installation while retaining per-case deadlines.
+    stdio: 'inherit', cwd: home, timeout: 900000, env: {
       PATH: process.env.PATH, HOME: home, TMPDIR: home, TEMP: home, TMP: home, CI: 'true',
       PLAYWRIGHT_BROWSERS_PATH: browsers, DSH_CONTROLS_HOST_ROOT: process.env.DSH_CONTROLS_HOST_ROOT,
       DSH_CONTROLS_TARBALL: process.env.DSH_CONTROLS_TARBALL,

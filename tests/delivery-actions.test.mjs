@@ -7,8 +7,8 @@ const tool = 'workflows_responsibility'
 const handle = { workflowId: 'proof', localTicketId: 'cut' }
 async function fixture(t) {
   const f = await setup(t)
-  const { leadRef } = await f.invoke('deliverySettings')
-  const configure = (expectedGrantRevision, grants) => f.invoke('configureDelivery', { enabled: true, leadRef,
+  const { leadRef, workspaceId, policyRevision } = await f.invoke('deliverySettings')
+  const configure = (expectedGrantRevision, grants) => f.invoke('configureDelivery', { workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, enabled: true, leadRef,
     operationId: 'grant-' + expectedGrantRevision, expectedGrantRevision, level: 'L1', grants })
   const agent = async (request, child = false) => {
     const result = await f.execute(tool, { request }, child ? f.child : f.root)

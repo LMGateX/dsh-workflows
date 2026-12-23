@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { InboxEdit, InboxSettings } from './remote-contract.js'
+import { DELIVERY_RIGHTS, parseDeliveryPolicy, type DeliveryPolicy, type DeliveryPolicyEdit, type DeliveryPolicyView,
+  type InboxEdit, type InboxSettings } from './remote-contract.js'
 import { resolvePolicy, type PolicySnapshot } from './policy.js'
 import { array, boolean, ControlsError, freeze, id, increment, invalid, record, revision } from './validation.js'
 import { createDomainVersionedStorage, immutableDocumentParser, versionedTableProof, type VersionedTable } from './versioned-storage.js'
@@ -27,14 +28,87 @@ export const parseInboxConfig = immutableDocumentParser((value: unknown): InboxC
   return freeze({ schemaVersion: 1, epoch: id(row.epoch, 'epoch'), revision: version, enabled: boolean(row.enabled, 'enabled'), overrides })
 })
 
+// A distinct row and revision: changing delivery grants must not move a takeover cut.
+type Readers = { readonly lead: number; readonly operator: number; readonly routeLead: number }
+interface PolicyEntry {
+  readonly lastDenied: Readers
+  readonly workspaceId: string | null
+  readonly policy: DeliveryPolicy | null
+  readonly revision: number
+}
+interface PolicyDocument {
+  readonly schemaVersion: 2
+  readonly epoch: string
+  readonly revision: number
+  readonly entries: readonly PolicyEntry[]
+}
+const emptyPolicy: PolicyDocument = freeze({ schemaVersion: 2, epoch: '', revision: 0, entries: [] })
+const parsePolicies = immutableDocumentParser((value: unknown): PolicyDocument => {
+  const row = record(value, 'delivery policies', ['schemaVersion', 'epoch', 'revision', 'entries'])
+  const version = revision(row.revision, 'revision')
+  if (row.schemaVersion !== 2 || !version) invalid('invalid delivery policies')
+  const seen = new Set<string | null>()
+  const entries = array(row.entries, 'entries').map(value => {
+    const entry = record(value, 'delivery policy entry', ['workspaceId', 'policy', 'revision', 'lastDenied'])
+    const workspaceId = entry.workspaceId === null ? null : id(entry.workspaceId, 'workspaceId')
+    const changed = revision(entry.revision, 'revision')
+    if (seen.has(workspaceId) || !changed || changed > version) invalid('invalid delivery policy entry')
+    seen.add(workspaceId)
+    const raw = record(entry.lastDenied, 'denial watermark', ['lead', 'operator', 'routeLead'])
+    const lastDenied = { lead: revision(raw.lead, 'lead'), operator: revision(raw.operator, 'operator'),
+      routeLead: revision(raw.routeLead, 'routeLead') }
+    if (lastDenied.routeLead > lastDenied.lead || Math.max(lastDenied.lead, lastDenied.operator) > changed) invalid('future denial watermark')
+    return { workspaceId, policy: entry.policy === null ? null : parseDeliveryPolicy(entry.policy), revision: changed, lastDenied }
+  })
+  if (entries.at(-1)?.revision !== version) invalid('missing delivery policy revision')
+  return freeze({ schemaVersion: 2, epoch: id(row.epoch, 'epoch'), revision: version, entries })
+})
+type SettingsRow = InboxConfig | PolicyDocument
+export function parseSettingsRow(value: unknown): SettingsRow {
+  return record(value, 'settings').schemaVersion === 2 ? parsePolicies(value) : parseInboxConfig(value)
+}
 function selection(config: InboxConfig, workspaceId: string | null) {
   const enabled = workspaceId === null ? config.enabled : config.overrides.find(row => row.workspaceId === workspaceId)?.enabled ?? null
   return { enabled, configured: enabled ?? config.enabled }
 }
 
 /** The operator grant is separate from the model-writable policy and its revision. */
-export function inboxSettings(table: VersionedTable<InboxConfig>) {
+export function inboxSettings(table: VersionedTable<SettingsRow>) {
   const store = createDomainVersionedStorage(table, 'state', parseInboxConfig)
+  const policies = createDomainVersionedStorage(table, 'delivery', parsePolicies)
+  function delivery(workspaceId: string | null) {
+    const proof = versionedTableProof(table, 'delivery')
+    if (typeof proof !== 'number') throw new ControlsError('storage-uncertain', 'Delivery policy unavailable')
+    const doc = proof === 0 ? emptyPolicy : parsePolicies(table.get('delivery'))
+    const local = doc.entries.find(entry => entry.workspaceId === workspaceId)
+    const selected = local?.policy ? local : doc.entries.find(entry => entry.workspaceId === null)
+    const policy = selected?.policy ?? null
+    const source = !policy ? 'none' : selected?.workspaceId === null ? 'global' : 'workspace'
+    const view: DeliveryPolicyView = { workspaceId, revision: doc.revision, policy, source, supportedRights: DELIVERY_RIGHTS }
+    // Retain the local reset revision: deny → inherit between two reads is still a new cut.
+    const changed = Math.max(local?.revision ?? 0, selected?.revision ?? 0)
+    const stamp = changed ? doc.epoch + ':' + changed : 'none'
+    // A workspace reset follows only global changes since that reset, not
+    // global denials made while the workspace had its own override.
+    const denied = (reader: keyof Readers) => Math.max(local?.lastDenied[reader] ?? 0,
+      (selected?.lastDenied[reader] ?? 0) > (local?.revision ?? 0) ? selected!.lastDenied[reader] : 0)
+    const lastDenied = { lead: denied('lead'), operator: denied('operator'), routeLead: denied('routeLead') }
+    return { doc, proof, stamp, view, lastDenied }
+  }
+  async function saveDelivery({ workspaceId, policy, expectedRevision }: DeliveryPolicyEdit) {
+    const conflict = () => new ControlsError('revision-conflict', 'Delivery policy changed. Reload before confirming.')
+    const { doc, lastDenied } = delivery(workspaceId)
+    if (doc.revision !== expectedRevision) throw conflict()
+    const revision = increment(expectedRevision)
+    const entries = doc.entries.filter(row => row.workspaceId !== workspaceId)
+    const effective = policy ?? entries.find(entry => entry.workspaceId === null)?.policy
+    const denied = (reader: 'lead' | 'operator') => effective?.enabled && effective.grants[reader].includes('inboxBody')
+      ? lastDenied[reader] : revision
+    // No delivery policy is not a denial of the separate takeover right.
+    const routeLead = effective && denied('lead') === revision ? revision : lastDenied.routeLead
+    entries.push({ workspaceId, policy, revision, lastDenied: { lead: denied('lead'), operator: denied('operator'), routeLead } })
+    if (!await policies.compareAndSwap(expectedRevision, { ...doc, epoch: doc.epoch || randomUUID(), revision, entries })) throw conflict()
+  }
   function current() {
     const proof = versionedTableProof(table, 'state')
     if (typeof proof !== 'number') throw new ControlsError('storage-uncertain', 'Inbox settings unavailable')
@@ -60,11 +134,14 @@ export function inboxSettings(table: VersionedTable<InboxConfig>) {
       enabled: workspaceId === null ? boolean(enabled, 'enabled') : config.enabled }
     if (!await store.compareAndSwap(expectedRevision, next)) throw conflict()
   }
-  return { read, save, forWorkspace(workspaceId: string) {
-    const config = current()
-    const proof = versionedTableProof(table, 'state')
-    return { ...selection(config, workspaceId), epoch: config.epoch, revision: config.revision,
-      valid: () => typeof proof === 'number' && versionedTableProof(table, 'state') === proof }
+  return { read, save, saveDelivery, readDelivery: (workspaceId: string | null) => delivery(workspaceId).view,
+    forWorkspace(workspaceId: string) {
+      const { view, stamp, lastDenied, proof: policyProof } = delivery(workspaceId)
+      const config = current()
+      const proof = versionedTableProof(table, 'state')
+      return { ...selection(config, workspaceId), epoch: config.epoch, revision: config.revision,
+        delivery: { ...view, stamp, lastDenied },
+        valid: () => typeof proof === 'number' && versionedTableProof(table, 'state') === proof && versionedTableProof(table, 'delivery') === policyProof }
   } }
 }
 export type InboxConfiguration = ReturnType<typeof inboxSettings>
