@@ -12,6 +12,20 @@ export const categories = {
 } as const
 export type Category = keyof typeof categories
 
+type ScopeName = { readonly label: string; readonly workspaceId: string }
+// Native options collapse whitespace. Reserve both global labels even when the locale changes.
+export function workspaceTitles(rows: readonly ScopeName[]): (row: ScopeName) => string {
+  const key = (row: ScopeName) => row.label.trim().replace(/\s+/g, ' ')
+  const seen = new Set<string>()
+  const ambiguous = new Set(['全局默认', 'Global default', 'Global defaults'])
+  for (const row of rows) {
+    const title = key(row)
+    if (seen.has(title)) ambiguous.add(title)
+    seen.add(title)
+  }
+  return row => ambiguous.has(key(row)) ? row.label + ' · ' + row.workspaceId : row.label
+}
+
 export const settingsStyles = `
 [data-workflows-settings] { container-type:inline-size }
 [data-workflows-settings] :where(select,input,button,fieldset,pre,details) { min-width:0; max-width:100%; box-sizing:border-box }

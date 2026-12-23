@@ -2,6 +2,7 @@ import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalS
 import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
 import type { ControlsRemote, DeliveryConnection, WorkflowLocale, WorkspaceChoice } from './client.js'
 import type { InboxSettings } from './controls/remote-contract.js'
+import { workspaceTitles } from './client-settings-navigation.js'
 import { waitForAbort } from './controls/read-wait.js'
 
 type Text = (zh: string, en: string) => string
@@ -40,10 +41,7 @@ export function InboxSettingsCard(props: Props): ReactElement {
   const [globalTick, reloadGlobal] = useState(0)
   const [workspaceTick, reloadWorkspace] = useState(0)
   const selected = id === undefined ? workspaces.find(row => row.verified) : workspaces.find(row => row.workspaceId === id)
-  // Native option labels collapse whitespace. Keep the ID visible for ambiguous names.
-  const labelKey = (row: WorkspaceChoice) => row.label.trim().replace(/\s+/g, ' ')
-  const counts = new Map<string, number>()
-  for (const row of workspaces) counts.set(labelKey(row), (counts.get(labelKey(row)) ?? 0) + 1)
+  const scopeTitle = workspaceTitles(workspaces)
   const title = t('收件箱', 'Inbox')
   return h('section', { 'aria-label': title, 'data-inbox-settings': '', style: props.style },
     h('h3', { style: { margin: '0 0 8px', fontSize: 18 } }, title),
@@ -55,7 +53,7 @@ export function InboxSettingsCard(props: Props): ReactElement {
         onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },
         !selected && h('option', { value: '' }, t('请选择工作区', 'Choose a workspace')),
         workspaces.map(row => h('option', { key: row.workspaceId, value: row.workspaceId },
-          counts.get(labelKey(row)) === 1 ? row.label : row.label + ' · ' + row.workspaceId)))),
+          scopeTitle(row))))),
     !online ? h('div', { role: 'alert' }, t('连接已断开，重连后请核对设置。', 'Disconnected. Check settings after reconnecting.'))
       : ready && selected?.verified ? h(InboxScope, { ...props, t, key: JSON.stringify([epoch, selected.workspaceId]), workspaceId: selected.workspaceId,
       workspace: selected, refresh: workspaceTick, invalidatePeer: () => reloadGlobal(n => n + 1) })

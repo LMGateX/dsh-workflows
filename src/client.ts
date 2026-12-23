@@ -13,7 +13,7 @@ import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { WorkflowSettingsPanel } from './client-workflows.js'
-import { categories, settingLabel, settingsStyles, type Category } from './client-settings-navigation.js'
+import { categories, settingLabel, settingsStyles, workspaceTitles, type Category } from './client-settings-navigation.js'
 import { DeliveryPanel, DeliverySettings, DeliverySelector, InboxRoute, deliveryEligible, hasDelivery, operationId as newOperationId } from './client-delivery.js'
 import { InboxSettingsCard } from './client-delivery-settings.js'
 import { LoaderSettings, impactOf } from './client-loader.js'
@@ -896,25 +896,25 @@ function countText(value: unknown): string { return typeof value === 'number' &&
 function capacityText(value: unknown): string { return value === null ? '未配置' : typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? String(value) : '未知' }
 /** T is explicit bookkeeping; S tracking is not proof that all runtime work is known. */
 /** State the published outcome; 'unobservable' reads as unobservable, never as a cause. */
-export function nativeStopText(row: NativeStopRow): string {
-  const where = row.sessionId + (row.turn === null ? '' : ' 第' + row.turn + '回合')
+export function nativeStopText(row: NativeStopRow, t: DecisionText = zh => zh): string {
+  const where = row.sessionId + (row.turn === null ? '' : t(' 第', ' turn ') + row.turn + t('回合', ''))
   const outcome = row.outcome === 'unobservable'
-    ? '结局不可观测（无可读 turn/end' + (row.evidence !== null && row.evidence.seq !== null ? '；最后观测 seq ' + row.evidence.seq : '') + '）'
-    : row.outcome === 'error' ? '回合失败' + (row.diagnostic === null ? '' : '（' + row.diagnostic + '）')
-    : row.outcome === 'interrupted' ? '回合从未正常结束（崩溃或强制停止）'
-    : row.outcome === 'aborted' ? '回合被取消' + (row.cancelCause === null ? '（取消原因不可观测）' : '（原因 ' + row.cancelCause + '）')
-    : '结局 ' + row.outcome
-  const lane = row.lane !== null && row.lane.workflowId !== null ? '（lane ' + row.lane.workflowId + (row.lane.localTicketId === null ? '' : '/' + row.lane.localTicketId) + '）' : ''
-  return where + '：' + outcome + lane
+    ? t('结局不可观测（无可读 turn/end', 'Outcome unobservable (no readable turn/end') + (row.evidence !== null && row.evidence.seq !== null ? t('；最后观测 seq ', '; last observed seq ') + row.evidence.seq : '') + t('）', ')')
+    : row.outcome === 'error' ? t('回合失败', 'Turn failed') + (row.diagnostic === null ? '' : t('（', ' (') + row.diagnostic + t('）', ')'))
+    : row.outcome === 'interrupted' ? t('回合从未正常结束（崩溃或强制停止）', 'Turn ended abnormally (crash or force stop)')
+    : row.outcome === 'aborted' ? t('回合被取消', 'Turn cancelled') + (row.cancelCause === null ? t('（取消原因不可观测）', ' (cause unobservable)') : t('（原因 ', ' (cause ') + row.cancelCause + t('）', ')'))
+    : t('结局 ', 'Outcome ') + row.outcome
+  const lane = row.lane !== null && row.lane.workflowId !== null ? t('（lane ', ' (lane ') + row.lane.workflowId + (row.lane.localTicketId === null ? '' : '/' + row.lane.localTicketId) + t('）', ')') : ''
+  return where + t('：', ': ') + outcome + lane
 }
 /** One native execution row; observed/inferred labels never become completion proof. */
-export function nativeExecutionText(row: NativeExecutionView): string {
-  const outcome = row.outcome === null ? '' : ' · 结局 ' + row.outcome
+export function nativeExecutionText(row: NativeExecutionView, t: DecisionText = zh => zh): string {
+  const outcome = row.outcome === null ? '' : t(' · 结局 ', ' · outcome ') + row.outcome
   // The header is a recorded source value. It does not prove the effective initial directory.
-  const headerCwd = row.headerCwd === null ? '' : ' · header cwd（来源值，不证明实际初始目录）' + row.headerCwd
-  const lane = row.lane === null ? '' : ' · lane（inferred）' + String(row.lane.workflowId ?? '无工作流')
+  const headerCwd = row.headerCwd === null ? '' : t(' · header cwd（来源值，不证明实际初始目录）', ' · header cwd (reported, not proof of initial directory) ') + row.headerCwd
+  const lane = row.lane === null ? '' : t(' · lane（inferred）', ' · lane (inferred) ') + String(row.lane.workflowId ?? t('无工作流', 'No workflow'))
     + (row.lane.ticketIds.length === 0 ? '' : '/' + row.lane.ticketIds.join(','))
-  return row.sessionId + ' · ' + row.state + outcome + ' · 活动 ' + row.activity + headerCwd + lane
+  return row.sessionId + ' · ' + row.state + outcome + t(' · 活动 ', ' · activity ') + row.activity + headerCwd + lane
 }
 function hasKnownNativeRunningTotal(windows: WindowSnapshot): boolean {
   return windows.S.countKnown === true && windows.capability === 'cooperative'
@@ -950,12 +950,12 @@ export function WindowProjection(props: { readonly t?: DecisionText; readonly vi
     h('div', { key: decisionReadingIdentity(props.view), 'aria-label': t('T 占位明细', 'T occupancy details') }, h('h4', null, t('T 占位明细', 'T occupancy details')), inputTicketDetails(props.view, t)),
     diagnostic(t('S 是宿主的实时运行状态（当前 Agent.status 为 running 的后代子代理；idle 常驻子代理不算在跑）；countKnown 为 false 时它是明示下界（总数未知），available 只是参考余量，不是全机可派发数量。S.depth 按到本会话的边距分解：direct（1 级）、deeper（2 级及更深）、unknown（父链不可测量），三者恒等于 S.used；depth.levels 给出各层精确计数，depth 为 null 表示来源无法测量深度。宿主的活动子代理名额按 continuable 血缘共用一个池，孙代与直接子代消耗同一个名额。', 'S counts running descendants, not idle agents. If countKnown is false, this is a lower bound. Available capacity is a reference, not host-wide free slots. Direct, deeper and unknown depths sum to S.used. Levels gives counts by depth; null depth means unavailable. All generations share the same pool.')),
     ...(props.view.nativeCount?.reestablished === true ? [diagnostic(t('S 计数已由新 runtime 依据实时事实重建（前一个 ', 'S was rebuilt from live observations (previous runtime ') + String(props.view.nativeCount.previousRuntimeId) + t('），不是未归因的消失。', '), not an unexplained loss.'))] : []),
-    ...(stops.length > 0 ? [diagnostic(t('原生子代理结局待处理：', 'Native subagent outcomes pending: ') + stops.map(row => nativeStopText(row)).join('；') + t('。每项对应一个子代理回合的宿主公开结局或明示不可观测；子代理重新运行或其结束回执到达后清除。', '. Each outcome is host-reported or explicitly unobservable. Cleared on rerun or receipt of the end event.'))] : []),
+    ...(stops.length > 0 ? [diagnostic(t('原生子代理结局待处理：', 'Native subagent outcomes pending: ') + stops.map(row => nativeStopText(row, t)).join(t('；', '; ')) + t('。每项对应一个子代理回合的宿主公开结局或明示不可观测；子代理重新运行或其结束回执到达后清除。', '. Each outcome is host-reported or explicitly unobservable. Cleared on rerun or receipt of the end event.'))] : []),
     ...(executionHealth?.status === 'unknown' ? [diagnostic(t('原生执行事实未知：', 'Native execution data unknown: ') + (executionHealth.reason ?? t('宿主未返回该类别', 'Not returned by the host')))] : []),
     ...(executionHealth?.status === 'restricted' ? [diagnostic(t('原生执行事实受限：', 'Native execution data restricted: ') + (executionHealth.reason ?? t('仅协调者可读取', 'Coordinator only')))] : []),
     ...(executions.length > 0 ? [h('div', { 'aria-label': t('原生执行事实', 'Native execution data') },
       diagnostic(t('原生执行事实 ', 'Native executions: ') + executions.length + t(' 行（native-observed；lane=inferred；header cwd 是来源值，不证明实际初始目录；不是任务完成证明）', ' rows (native-observed; inferred lane; header cwd does not prove initial directory or task completion)')),
-      executions.map(row => diagnostic(nativeExecutionText(row))))] : []),
+      executions.map(row => h('p', { key: row.sessionId, role: 'status' }, nativeExecutionText(row, t))))] : []),
     diagnostic(windowSummary(windows, props.view.health, t).join(' · ')), pretty(windows))
 }
 /** Aggregate read health controls the count; per-resource physical inspection never erases metadata. */
@@ -1339,34 +1339,36 @@ function taskReferenceMarkersSupported(records: InstrumentSnapshot | null): bool
 function taskReferenceCount(records: InstrumentSnapshot | null, t: DecisionText = zh => zh): string {
   return records?.capabilities?.taskReferences === true ? countText(records.summary.totalTaskReferences) : t('未知', 'Unknown')
 }
-function TaskReferenceMarker(props: { readonly value: unknown }): ReactElement {
+function TaskReferenceMarker(props: { readonly t: DecisionText; readonly value: unknown }): ReactElement {
+  const { t } = props
   const marker = readTaskMarker(props.value)
-  return h('div', { role: 'group', 'aria-label': '任务标记详情' },
-    h('p', { style: decisionBodyStyle }, marker === null ? '任务标记未知' : '任务标记：' + taskMarkerLabel(marker === 'unmarked' ? marker : marker.status) + '（本地报告，不代表源状态）'),
+  return h('div', { role: 'group', 'aria-label': t('任务标记详情', 'Task marker details') },
+    h('p', { style: decisionBodyStyle }, marker === null ? t('任务标记未知', 'Task marker unknown') : t('任务标记：', 'Task marker: ') + taskMarkerLabel(marker === 'unmarked' ? marker : marker.status, t) + t('（本地报告，不代表源状态）', ' (local report, not source status)')),
     marker === null || marker === 'unmarked' ? null : h('p', { style: decisionBodyStyle },
-      '标记作者：' + marker.author.kind + ' / ' + marker.author.principalId + ' · ', decisionTime('标记时间', marker.recordedAt, '标记时间未知')),
+      t('标记作者：', 'Marker author: ') + marker.author.kind + ' / ' + marker.author.principalId + ' · ', decisionTime(t('标记时间', 'Marked at'), marker.recordedAt, t('标记时间未知', 'Marker time unknown'))),
     marker !== null && marker !== 'unmarked' && marker.status === 'blocked'
       ? h('div', null,
-        h('p', { style: decisionBodyStyle }, '阻塞原因：' + marker.blocker.reason),
-        h('p', { style: decisionBodyStyle }, '阻塞负责人：' + marker.blocker.owner),
-        h('p', { style: decisionBodyStyle }, '恢复条件：' + marker.blocker.resumeWhen)) : null)
+        h('p', { style: decisionBodyStyle }, t('阻塞原因：', 'Blocked because: ') + marker.blocker.reason),
+        h('p', { style: decisionBodyStyle }, t('阻塞负责人：', 'Blocker owner: ') + marker.blocker.owner),
+        h('p', { style: decisionBodyStyle }, t('恢复条件：', 'Resume when: ') + marker.blocker.resumeWhen)) : null)
 }
-function TaskReferenceItem(props: { readonly row: InstrumentSnapshot['taskReferences'][number] | InstrumentCurrentTaskReference; readonly showMarker: boolean }): ReactElement {
+function TaskReferenceItem(props: { readonly t: DecisionText; readonly row: InstrumentSnapshot['taskReferences'][number] | InstrumentCurrentTaskReference; readonly showMarker: boolean }): ReactElement {
+  const { t } = props
   const row = props.row, value = row.value
   const source = value.source
   const provenance = row.provenance ?? (value.progress === undefined && 'history' in row ? row.history?.find(change => change.revision === row.revision) : undefined)
   return h('details', { style: { borderTop: decisionBorder, padding: '8px 0', minWidth: 0, overflowWrap: 'anywhere' } },
     h('summary', { style: { cursor: 'pointer', whiteSpace: 'normal', lineHeight: 1.6 } }, value.label ?? row.workflowId + '/' + row.localTicketId),
     h('div', { style: { paddingInlineStart: '12px', minWidth: 0 } },
-      h('p', { style: decisionBodyStyle }, '本地引用：' + row.workflowId + '/' + row.localTicketId + ' · 修订 ' + row.revision),
-      props.showMarker ? h(TaskReferenceMarker, { value }) : null,
-      h('p', { style: decisionBodyStyle }, '来源：作者报告（authored），未核验；未观察源状态。'),
-      h('p', { style: decisionBodyStyle }, source.kind === 'external' ? '外部任务：' + source.instance + ' / ' + source.project + ' / ' + source.taskId
-        : source.kind === 'repository' ? '仓内任务：' + source.repositoryAnchor + ' / ' + source.relativePath + (source.anchor ? ' # ' + source.anchor : '') : '未核验来源（unverified）'),
-      h('p', { style: decisionBodyStyle }, '导航位置（仅文本）：' + value.locator),
-      provenance === undefined ? h('p', null, '来源报告作者与时间未知') : h('p', { style: decisionBodyStyle },
-        '报告作者：' + provenance.author.kind + ' / ' + provenance.author.principalId + ' · ', decisionTime('本地报告时间', provenance.recordedAt, '报告时间未知')),
-      h(DecisionTechnicalDetails, { label: '引用技术详情与历史（不证明来源时效）', value: row })))
+      h('p', { style: decisionBodyStyle }, t('本地引用：', 'Local reference: ') + row.workflowId + '/' + row.localTicketId + t(' · 修订 ', ' · revision ') + row.revision),
+      props.showMarker ? h(TaskReferenceMarker, { t, value }) : null,
+      h('p', { style: decisionBodyStyle }, t('来源：作者报告（authored），未核验；未观察源状态。', 'Source: authored, unverified. Source status not observed.')),
+      h('p', { style: decisionBodyStyle }, source.kind === 'external' ? t('外部任务：', 'External task: ') + source.instance + ' / ' + source.project + ' / ' + source.taskId
+        : source.kind === 'repository' ? t('仓内任务：', 'Repository task: ') + source.repositoryAnchor + ' / ' + source.relativePath + (source.anchor ? ' # ' + source.anchor : '') : t('未核验来源（unverified）', 'Unverified source')),
+      h('p', { style: decisionBodyStyle }, t('导航位置（仅文本）：', 'Location (text only): ') + value.locator),
+      provenance === undefined ? h('p', null, t('来源报告作者与时间未知', 'Report author and time unknown')) : h('p', { style: decisionBodyStyle },
+        t('报告作者：', 'Report author: ') + provenance.author.kind + ' / ' + provenance.author.principalId + ' · ', decisionTime(t('本地报告时间', 'Reported at'), provenance.recordedAt, t('报告时间未知', 'Report time unknown'))),
+      h(DecisionTechnicalDetails, { label: t('引用技术详情与历史（不证明来源时效）', 'Reference details and history (not proof of source freshness)'), value: row })))
 }
 function TaskReferences(props: { readonly t?: DecisionText; readonly view: ClientSessionSnapshot }): ReactElement {
   const t: DecisionText = props.t ?? (zh => zh)
@@ -1376,7 +1378,7 @@ function TaskReferences(props: { readonly t?: DecisionText; readonly view: Clien
     h('h4', null, t('任务引用 ', 'Task references ') + taskReferenceCount(records, t) + t(' · 旧票 ', ' · Legacy tickets ') + (records === null ? t('未知', 'Unknown') : countText(records.summary.totalTickets)) + t('（业务报告）', ' (reported)')),
     rows === null ? diagnostic(t('任务引用读取能力未知或不支持（旧端可能缺少能力标记）；不是 0，不创建替代业务票。', 'Task reference support is unknown or unavailable. This does not mean zero; no substitute tickets are created.'))
       : h('div', null, diagnostic(t(countingScopeText(records!.summary.countingScope), records!.summary.countingScope === 'assignment' ? 'Assignment scope' : records!.summary.countingScope === 'instance' ? 'Instance scope' : 'Unknown scope') + t('；仅本地引用，不是外部任务总数或完成率。', '; local references only, not an external task count or completion rate.')),
-        rows.length === 0 ? diagnostic(t('本次授权投影没有任务引用。', 'No task references in the authorized view.')) : rows.map(row => h(TaskReferenceItem, { key: JSON.stringify([row.workflowId, row.localTicketId]), row, showMarker }))))
+        rows.length === 0 ? diagnostic(t('本次授权投影没有任务引用。', 'No task references in the authorized view.')) : rows.map(row => h(TaskReferenceItem, { t, key: JSON.stringify([row.workflowId, row.localTicketId]), row, showMarker }))))
 }
 function ticketIdentity(records: InstrumentSnapshot | null, workflowId: string, ticketId: string, t: DecisionText = zh => zh): string {
   const reference = taskReferenceRows(records)?.find(row => row.workflowId === workflowId && row.localTicketId === ticketId)
@@ -1410,11 +1412,11 @@ function inputTicketDetails(view: ClientSessionSnapshot, t: DecisionText = zh =>
             (reference?.value.source.kind === 'external' ? reference.value.source.taskId : t('本地 handle：', 'Local handle: ') + row.localTicketId)
               + (reference?.value.label ? ' · ' + reference.value.label : ticket === undefined ? '' : ' · ' + ticket.value.title))),
           h('p', { style: { color: decisionSecondary, fontSize: '12px' } }, t('工作流：', 'Workflow: ') + workflowIdentity(records, row.workflowId) + t(' · held=true 占位 · ', ' · held=true · ') + ticketIdentity(records, row.workflowId, row.localTicketId, t)),
-          reference === undefined ? h('p', null, ticket === undefined || records === null ? t('票标题/状态未在当前授权账本返回。', 'No ticket title or status returned in the authorized ledger.') : ticketStatusText(records, ticket, t)) : h(TaskReferenceItem, { row: reference, showMarker }), technicalDetails(row, t))
+          reference === undefined ? h('p', null, ticket === undefined || records === null ? t('票标题/状态未在当前授权账本返回。', 'No ticket title or status returned in the authorized ledger.') : ticketStatusText(records, ticket, t)) : h(TaskReferenceItem, { t, row: reference, showMarker }), technicalDetails(row, t))
       })),
     records === null ? null : h('details', null, h('summary', null, t('全部状态定义与计数（含零值）', 'All status definitions and counts (including zero)')),
       records.summary.statusCounts.map(axis => h('div', { key: axis.workflowId + ':' + axis.axisKey },
-        h('p', null, axis.workflowId + ' / ' + axis.label + '（' + axis.counting + '） · 未报告 ' + countText(axis.unreported)),
+        h('p', null, axis.workflowId + ' / ' + axis.label + '（' + axis.counting + t('） · 未报告 ', '） · Unreported ') + countText(axis.unreported)),
         axis.statuses.map(status => h('p', { key: status.statusKey }, status.label + ' [' + status.statusKey + '] ' + countText(status.count) + (status.meaning ? ' · ' + status.meaning : '')))))))
 }
 const decisionBorder = '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.22))'
@@ -2544,8 +2546,9 @@ export function ObservedSettingsInspection(props: { readonly workflowLocale?: Wo
   if (observation.status !== 'ready') return h('section', { key, 'aria-label': t('设置页会话仪器', 'Session instruments'), style: { maxHeight: '50vh', overflow: 'auto' } }, diagnostic(props.sessionId + ' · ' + (observation.error === null ? t('仪器状态未知：读取中', 'Loading session…') : t('仪器状态未知：', 'Session status unknown: ') + observation.error)),
     h('button', { type: 'button', onClick: () => { void observer.refresh() } }, t('重新读取所选会话', 'Reload selected session')), observation.error === null ? null : supervision)
   const view = observation.value
-  const hint = teamInputHint(view.team, view.policy.decisionOnly)
-  if (hint !== null) return diagnostic(hint)
+  const hint = teamInputHint(view.team, view.policy.decisionOnly, t)
+  if (hint !== null) return h('section', { key }, diagnostic(hint),
+    h('button', { type: 'button', onClick: () => { void observer.refresh() } }, t('刷新所选会话', 'Refresh selected session')))
   if (view.policy.decisionOnly) return h('section', { key: JSON.stringify([key, decisionReadingIdentity(view)]), 'aria-label': t('设置页裁决记录', 'Session decisions'), style: { maxHeight: '50vh', overflow: 'auto' } },
     h(Button, { type: 'button', variant: 'ghost', onClick: () => { void observer.refresh() } }, t('刷新所选会话', 'Refresh selected session')), h(DecisionQueues, { t, labels: t, view }))
   return h('section', { key: JSON.stringify([key, decisionReadingIdentity(view)]), 'aria-label': t('设置页会话仪器', 'Session instruments'), style: { maxHeight: '50vh', overflow: 'auto' } },
@@ -3145,10 +3148,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
   const globalScope = workspace === null
   const inheritLabel = globalScope ? text('使用默认', 'Use default') : text('继承全局', 'Inherit global')
   const scopeLabel = text('配置编辑范围', 'Settings scope')
-  const normalizedTitle = (row: WorkspaceChoice) => row.label.trim().replace(/\s+/g, ' ')
-  const scopeNames = new Map<string, number>()
-  for (const row of workspaces) scopeNames.set(normalizedTitle(row), (scopeNames.get(normalizedTitle(row)) ?? 0) + 1)
-  const scopeTitle = (row: WorkspaceChoice) => row.verified && (scopeNames.get(normalizedTitle(row)) ?? 0) > 1 ? `${row.label} · ${row.workspaceId}` : row.label
+  const scopeTitle = workspaceTitles(workspaces)
   const currentTitle = selected ? scopeTitle(selected) : text('全局默认', 'Global defaults')
   const scopeWord = globalScope ? text('所有工作区默认', 'Default ') : text('本工作区', 'Workspace ')
   const selectBoolean = (field: PolicyField) => (event: ChangeEvent<HTMLSelectElement>) => {

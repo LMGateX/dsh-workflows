@@ -410,9 +410,30 @@ for (const english of [false, true]) test('session status language through failu
       actualCwd: null, acceptance: 'unknown', outcome: 'pending', diagnostic: null, business: { state: 'active', notes: '' } } }]
   view.records = { instance: view.instance, scope, businessRevision: 1, workflows: [], tickets: [], decisions: [],
     summary: { countingScope: 'instance', totalTickets: 0, statusCounts: [], pendingDecisionCount: 0, pendingUserDecisionCount: 0, awaitingImplementationCount: 0 } }
+  view.records.capabilities = { taskReferences: true, taskReferenceProgress: true }
+  view.records.summary.totalTaskReferences = 1
+  view.records.taskReferences = [{ workflowId: 'wf', localTicketId: 'T1', revision: 1, value: { source: { kind: 'unverified' }, locator: 'sample',
+    progress: { status: 'blocked', author: view.caller, recordedAt: 123, blocker: { reason: 'pending', owner: 'ops', resumeWhen: 'ready' } } } }]
+  view.nativeStops = [{ itemId: 'child:3', sessionId: 'child', turn: 3, outcome: 'aborted', cancelCause: null, diagnostic: null, evidence: null, observed: 'turn/end', lane: null }]
+  view.nativeExecutions = [{ executionId: 'child', sessionId: 'child', parentSessionId: sessionId, instrumentInstanceId: 'i', provider: null, runId: null,
+    state: 'ended', outcome: 'aborted', activity: 'idle', headerCwd: '/synthetic', lane: null, observed: 'subagent/end', startedAt: 100, endedAt: 120, recordedAt: 123 }]
   await click(button(panel, english ? 'Refresh selected session' : '刷新所选会话'))
+  const references = [...panel.querySelectorAll('summary')].filter(row => row.textContent === 'wf/T1')
+  assert.equal(references.length, 2)
+  for (const summary of references) await click(summary)
   assert.match(normalText(panel), english ? /Pending your decision 0.*T occupancy details.*total unknown/ : /待你裁决 0.*T 占位明细.*总数未知/)
+  assert.match(normalText(panel), english ? /Blocked.*Resume when: ready.*turn 3.*cancelled.*activity idle/ : /阻塞.*恢复条件：ready.*第3回合.*被取消.*活动 idle/)
   if (english) assert.doesNotMatch(normalText(panel), /[一-龥]/)
+  for (const role of ['member', 'unknown']) for (const decisionOnly of [true, false]) {
+    view.instance = { ...view.instance, ownerSessionId: 'team-main' }
+    view.records = null; view.windows = null; view.worktreeBindings = []; view.nativeStops = []; view.nativeExecutions = []
+    view.team = { role }; view.policy = { ...view.policy, decisionOnly }
+    await click(button(panel, english ? 'Refresh selected session' : '刷新所选会话'))
+    assert.match(normalText(panel), decisionOnly ? (english ? /Decisions are unavailable.*main session/ : /无法查看裁决.*主会话/)
+      : role === 'member' ? (english ? /Team member.*main session/ : /团队成员.*主会话/) : (english ? /role unknown.*refresh/i : /角色未知.*刷新/))
+    assert.doesNotMatch(normalText(panel), /T occupancy details|T 占位明细|create-tree/)
+    if (english) assert.doesNotMatch(normalText(panel), /[一-龥]/)
+  }
 })
 
 test('English history distinguishes source cleanup from deleting a single copy before acting', async t => {
@@ -1488,12 +1509,20 @@ test('inbox settings verify only the selected main session and discard late or m
 })
 
 test('duplicate workspace titles after whitespace collapse retain their IDs in both scope pickers', async t => {
-  const f = fixture({ listWorkspaces: async () => ok(['Team A', 'Team  A'].map((title, i) => ({
+  const f = fixture({ listWorkspaces: async () => ok(['Team A', 'Team  A', '全局默认', 'Global default', 'Global  defaults'].map((title, i) => ({
     id: 'W' + i, title, status: 'ok', sessionIds: [] }))) })
   const { container } = await mount(t, client.SettingsPage, f.props)
   for (const select of [named(container, '配置编辑范围'), container.querySelector('[data-inbox-workspace]')]) {
-    assert.deepEqual([...select.options].slice(0, 2).map(item => item.textContent.trim().replace(/\s+/g, ' ')), ['Team A · W0', 'Team A · W1'])
+    assert.deepEqual([...select.options].slice(0, 5).map(item => item.textContent.trim().replace(/\s+/g, ' ')), ['Team A · W0', 'Team A · W1', '全局默认 · W2', 'Global default · W3', 'Global defaults · W4'])
   }
+  await click(button(named(container, '设置分类'), '责任与交付'))
+  await click(named(container, '进阶交付监督').querySelector('summary'))
+  const scope = named(container, '配置编辑范围')
+  await select(scope, 'W2')
+  await select(named(container, '请求启用交付监督'), 'on')
+  await select(scope, '')
+  await select(named(container, '请求启用交付监督'), 'off')
+  assert.deepEqual([...named(container, '待保存的监督范围').querySelectorAll('li')].map(row => row.textContent).sort(), ['全局默认', '全局默认 · W2'])
 })
 
 test('inbox settings disambiguate duplicate workspace names and identify the save target outside the picker', async t => {

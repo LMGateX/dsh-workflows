@@ -266,9 +266,9 @@ interface SummaryFace extends DecisionInputFace, SubagentFace, RecommendationPol
 type HeaderProps = PropsRuntime<'conversation.session.header.utilities'> & SummaryFace;
 /** T is explicit bookkeeping; S tracking is not proof that all runtime work is known. */
 /** State the published outcome; 'unobservable' reads as unobservable, never as a cause. */
-export declare function nativeStopText(row: NativeStopRow): string;
+export declare function nativeStopText(row: NativeStopRow, t?: DecisionText): string;
 /** One native execution row; observed/inferred labels never become completion proof. */
-export declare function nativeExecutionText(row: NativeExecutionView): string;
+export declare function nativeExecutionText(row: NativeExecutionView, t?: DecisionText): string;
 export declare function windowSummary(windows: WindowSnapshot | null, health?: ClientSessionSnapshot['health'], t?: DecisionText): readonly string[];
 export declare function WindowProjection(props: {
     readonly t?: DecisionText;

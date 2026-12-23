@@ -13,10 +13,12 @@ export function teamDeliveryText(team: Extract<TeamSummary, { role: 'lead' }>): 
   return delivery === undefined ? teamMemberCountText(team) : '关联负责人 ' + (delivery.owners ?? '未知')
     + ' · 待核 ' + (delivery.review ?? '未知') + ' · 等待 ' + (delivery.waiting ?? '未知') + ' · 候选报告 ' + (delivery.candidates ?? '未知')
 }
-export function teamInputHint(team: TeamSummary | undefined, decisionOnly = false): string | null {
-  if (decisionOnly && (team?.role === 'member' || team?.role === 'unknown')) return '当前会话无法查看裁决。'
-  if (team?.role === 'member') return '团队成员：请使用原生共享任务和消息，票窗口与裁决在主会话处理。'
-  return team?.role === 'unknown' ? '团队角色未知；不显示旧窗口或裁决。' : null
+export function teamInputHint(team: TeamSummary | undefined, decisionOnly = false, t: DecisionText = zh => zh): string | null {
+  if (team?.role !== 'member' && team?.role !== 'unknown') return null
+  if (decisionOnly) return t('当前会话无法查看裁决。请切换至主会话或刷新重试。', 'Decisions are unavailable here. Switch to the main session or refresh to try again.')
+  return team.role === 'member'
+    ? t('团队成员：请使用原生共享任务和消息，票窗口与裁决在主会话处理。', 'Team member: use shared tasks and messages. Switch to the main session for ticket windows and decisions.')
+    : t('团队角色未知；不显示旧窗口或裁决。请核对主会话并刷新重试。', 'Team role unknown. Previous windows and decisions are hidden. Check the main session and refresh to try again.')
 }
 export type ReadInputProgress = (sessionId: string, signal: AbortSignal) => Promise<RemoteResult<InputProgress>>
 type ProgressStatus = { state: 'ready'; value: InputProgress } | { state: 'loading' | 'unavailable' | 'unsupported' }

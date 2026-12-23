@@ -5,7 +5,10 @@ import type { InputTaskProgressCounts } from './controls/remote-contract.js'
 
 const markerLabels = { 'not-started': '未开始', 'in-progress': '进行中', blocked: '阻塞', delivered: '已交付', unmarked: '未标记' } as const
 type MarkerStatus = Exclude<keyof typeof markerLabels, 'unmarked'>
-export function taskMarkerLabel(status: keyof typeof markerLabels): string { return markerLabels[status] }
+const englishMarkerLabels = { 'not-started': 'Not started', 'in-progress': 'In progress', blocked: 'Blocked', delivered: 'Delivered', unmarked: 'Unmarked' } as const
+export function taskMarkerLabel(status: keyof typeof markerLabels, t: (zh: string, en: string) => string = zh => zh): string {
+  return t(markerLabels[status], englishMarkerLabels[status])
+}
 interface MarkerProvenance {
   readonly author: InstrumentAuthor
   readonly recordedAt: number
