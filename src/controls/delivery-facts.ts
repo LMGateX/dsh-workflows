@@ -4,7 +4,7 @@ import { record } from './validation.js'
 import { epoch, fail, parseHandle, same, selfPassed, strict } from './delivery-responsibility.js'
 import type { DeliveryContext, Handle, Link, Member, Report, ResponsibilityState, Run } from './delivery-responsibility.js'
 
-const attention = ['review-wait', 'review-receipt', 'no-return', 'unverified', 'waiting']
+const attention = ['review-wait', 'review-receipt', 'no-return', 'unverified']
 // A member may report mid-run without access to the supplier's live identity. Only
 // an authorized reader joins the paired edges. Arrival/observation time is not end time.
 function endedDuringGap(r: Report, runId: string | undefined, start: number, end: number): boolean {
@@ -164,10 +164,14 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
       && 'stopReason' in owner && owner.stopReason === 'completed' && owner.endedAt !== undefined && owner.endedAt <= ctx.now
       && owner.runId === live?.runId && owner.endedAt === live?.endedAt && owner.stopReason === live?.stopReason
       && links.every(l => l.role === 'coordinator' || l.running === false)
-    const reason = inactive ? 'inactive' : exceptions.find(e => e.followup)?.followup ?? attention.find(item => exceptions.some(e => e.status === item))
+    // Waiting is evidence for one exception, never clearance for another slot or a missing owner.
+    const review = exceptions.find(e => e.followup)?.followup ?? attention.find(item => exceptions.some(e => e.status === item))
       ?? (checkNext ? 'check-next' : undefined)
       ?? (exceptions.some(e => e.status === 'legacy-review') ? 'legacy-review' : undefined)
-      ?? (!owner ? 'unlinked' : owner.running === null ? 'unknown' : owner.running ? 'running' : 'not-running')
+      ?? (!owner ? 'unlinked' : undefined)
+    const waiting = exceptions.some(e => e.status === 'waiting')
+    const reason = inactive ? 'inactive' : review ?? (waiting ? 'waiting'
+      : owner?.running === null ? 'unknown' : owner?.running ? 'running' : 'not-running')
     const l0 = ctx.coordinator ? { targetRef: ctx.leadRef ?? ctx.actorRef, reason } : { reason }
     const history = scoped.filter(l => !current(l)).map(l => ({ ...project(l), generation: l.epoch > 0 ? l.epoch : null,
       exceptions: exceptionsFor(l, ctx, new Map(), new Map(), state.links, details, l.role === 'owner' ? l.memberRef : undefined, true) }))

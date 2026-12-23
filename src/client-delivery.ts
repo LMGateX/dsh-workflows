@@ -300,6 +300,12 @@ const evidence = (t: Text, data: unknown) => h('details', null, h('summary', nul
   h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' } }, JSON.stringify(data, null, 2)))
 type FactsProps = Props & { t: Text; access: Access }
 type FactReceipt = { revision: number; exceptionRevision?: number; changed: boolean }
+const manualLabel = (t: Text) => t('旧例外待人工核对', 'Legacy exception needs manual review')
+function manualReview(e: ExceptionFact, t: Text) {
+  return e.recheckRoute === 'manual' && note(t('旧例外的消费方与此责任人不同。请按原复验点在原任务记录正式处置依据。若仍需处理，在消费方本人的有效责任下另报并复验；旧记录保留待核。',
+    'Legacy exception: record the disposition and original check on the source task. If still needed, verify the consumer’s delegation and report separately under their own link. The old record stays open.'))
+}
+
 function ReviewHistory(props: FactsProps & { handle: Fact['handle']; onFailure(): void }) {
   const { t, handle } = props, lifetime = useLifetime()
   const [history, set] = useState<Facts | 'loading'>()
@@ -312,9 +318,12 @@ function ReviewHistory(props: FactsProps & { handle: Fact['handle']; onFailure()
     } catch { if (!signal.aborted) props.onFailure() }
   }
   const action = { report: t('报告', 'Report'), propose: t('申请', 'Proposal'), decide: t('处置', 'Decision'), delivery: t('收发申报', 'Delivery report') }
-  function events(e: ExceptionFact) {
+  function events(e: ExceptionFact, historical: boolean) {
     return h('details', { ...tag('timeline'), key: JSON.stringify([e.slot, e.exceptionId]) },
-      h('summary', null, e.slot, ' / ', e.exceptionId, ' · r', e.revision),
+      h('summary', null, historical ? t('历史关联 · ', 'Historical link · ') : t('当前关联 · ', 'Current link · '),
+        e.slot, ' / ', e.exceptionId, ' · r', e.revision, e.recheckRoute === 'manual' && ' · ' + manualLabel(t)),
+      manualReview(e, t),
+      h('div', null, t('原复验点与依据：', 'Original check & evidence: '), e.assertionRef, ' · ', e.evidenceRef),
       e.timeline?.length ? e.timeline.map((item, i) => h('div', { ...tag('event'), key: i },
         action[item.action], ' · r', item.revision, ' · ', when(item.at), ' · ', item.authorRef ?? '—',
         item.review && h('div', null, t('比较 / 轴：', 'Comparison / axis: '), item.review.comparisonRef, ' / ', item.review.axisRef,
@@ -328,7 +337,9 @@ function ReviewHistory(props: FactsProps & { handle: Fact['handle']; onFailure()
   return h('div', { style: group },
     h('small', null, t('历史单独读取于 ', 'History read separately at '), when(history.asOf), history.coverage === 'partial' && t(' · 部分覆盖', ' · Partial coverage'),
       t('。报告条数不代表复审轮次。', '. Report count is not a review round count.')),
-    row.exceptions.map(events), row.history.map((link, i) => h('div', { key: i }, t('旧代 ', 'Previous epoch '), link.epoch, ' · ', link.slot, ' · r', link.revision, link.exceptions?.map(events))),
+    row.exceptions.map(e => events(e, false)),
+    row.history.map((link, i) => h('div', { key: i }, t('历史代次 ', 'Historical epoch '), link.epoch, ' · ', link.slot, ' · r', link.revision,
+      link.exceptions?.map(e => events(e, true)))),
     button('closeHistory', t('收起历史', 'Close history'), () => set(undefined)))
 }
 
@@ -342,8 +353,7 @@ function Followup({ e, t, name }: { e: ExceptionFact; t: Text; name(ref?: string
     h('div', tag('nextActor'), t('下一人：', 'Next actor: '), e.nextActor && actor[e.nextActor], ' · ', name(e.nextRef)),
     e.recheckRoute === 'lead' && note(t('旧例外由协调者本人在原记录复验，操作员不能代验。',
       'Legacy exception: only the lead may recheck this original record, not the operator.')),
-    e.recheckRoute === 'manual' && note(t('旧例外的消费方与此责任人不同。请按原复验点在原任务记录正式处置依据。若仍需处理，在消费方本人的有效责任下另报并复验；旧记录保留待核。',
-      'Legacy exception: record the disposition and original check on the source task. If still needed, verify the consumer’s delegation and report separately under their own link. The old record stays open.')),
+    manualReview(e, t),
     proposal && h('div', tag('followup'),
       h('strong', null, e.followup ? followupLabels(t)[e.followup] : t('申请历史（当前无申请动作）', 'Proposal history (no current proposal action)')), ' · r', e.proposalRevision ?? '?',
       h('div', null, t('申请：', 'Proposal: '), proposal.proposalRef, ' · ', proposal.roleNeed, t(' · 范围：', ' · Scope: '), proposal.scopeRef, t(' · 依据：', ' · Basis: '), proposal.basisRef),
@@ -374,7 +384,7 @@ function DeliveryFacts(props: FactsProps) {
     : t('已收到回执，刷新失败。请只刷新，不重做。', 'Receipt received, refresh failed. Refresh only.')) : h('progress')
   const { counts, rows, coverage, members } = facts
   const labels: Record<string, string> = { ...followupLabels(t), 'check-next': t('核下一动作', 'Check next action'),
-    'legacy-review': t('旧例外待人工核对', 'Legacy exception needs manual review'),
+    'legacy-review': manualLabel(t),
     'review-wait': t('原等待需复核', 'Review prior wait'), 'review-receipt': t('到件待复验或未通过', 'Received; recheck needed or failed'),
     waiting: t('已见启动及回流条件', 'Started with return path'), 'no-return': t('无回流', 'No return path'), unverified: t('启动待核', 'Start unverified'),
     rechecked: t('已报复验', 'Recheck reported'), running: t('负责人运行中', 'Owner running'), 'not-running': t('未见负责人运行', 'Owner not running'),
@@ -397,7 +407,7 @@ function DeliveryFacts(props: FactsProps) {
     h('strong', tag('counts'), ['T ' + count(counts.held), 'S ' + count(counts.running), t('运行中整票负责人 ', 'Running owners ') + count(counts.runningOwners),
       t('未关联 ', 'Unlinked ') + count(counts.unlinked), t('无回流 ', 'No return ') + count(counts.noReturn), t('已核等待 ', 'Verified waits ') + waits, t('待核 ', 'Review ') + count(counts.pending)].join(' · ')),
     h('small', null, coverage === 'complete' ? t('完整覆盖', 'Complete') : t('部分覆盖，仅列所见', 'Partial; visible only'), t(' · 取数 ', ' · Read at '), when(facts.asOf),
-      t('。等待按例外计，负责人按人去重；各列可重叠，运行不代表正在做每一票。', '. Waits count exceptions. Owners counted once. Columns overlap. A run does not prove work on each task.')),
+      t('。等待按例外计，待核按当前任务计，负责人按人去重；各列可重叠，运行不代表正在做每一票。', '. Waits count exceptions. Reviews count current tasks. Owners counted once. Columns overlap. A run does not prove work on each task.')),
     h('details', null, h('summary', null, t('成员与运行观察', 'Members & runs')), members.map(m => h('div', { key: m.memberRef }, m.name, ' · ', running(m.running), ' · ', m.memberRef, evidence(t, m)))),
     [...causes].filter(([, ids]) => ids.length > 1).map(([cause, ids]) => h('div', { key: cause }, t('共因 ', 'Shared cause '), cause, ': ', ids.join(', '))),
     !rows.length && note(coverage === 'complete' ? t('当前无在办行。', 'No active rows.') : t('覆盖不足，未见可核行。', 'No verified rows in partial coverage.')),
