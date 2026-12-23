@@ -823,3 +823,72 @@ test('legacy lead recheck is personal, stays in its original epoch and never fol
   assert.throws(() => change(previous, ctx, pass), /revision-conflict/)
   assert.throws(() => change(previous, ctx, { ...pass, expectedRevision: 2, expectedExceptionRevision: 0 }), /access-denied/)
 })
+
+function withMatchedWait(last = false) {
+  const ctx = { ...context(), leadRef: 'lead' }, state = emptyResponsibilities()
+  if (!last) change(state, ctx, link)
+  add(ctx, state, 'reviewer', 'reviewer', 'review')
+  if (last) change(state, ctx, link)
+  add(ctx, state, 'producer', 'supplier', 'build')
+  Object.assign(ctx.members[2], { runId: 'p', startedAt: 101 }); ctx.now = 102; observe(state, ctx)
+  change(state, ctx, { ...report, slot: 'review', operationId: 'new', consumerRef: 'reviewer', producerRef: 'supplier',
+    returnWhen: { kind: 'reply', ref: 'delivery' }, start: { slot: 'build', revision: 1, runId: 'p', eventRef: 'started' } })
+  return { ctx, state }
+}
+
+for (const [last, legacyConsumer] of [[false, 'reviewer'], [true, 'supplier']]) {
+  test(`a matched wait never hides another slot needing manual review (owner last: ${last}, prior consumer: ${legacyConsumer})`, async () => {
+    const { emptyReminders, planReminder, witnessReminder } = await import(new URL('delivery-reminders.js', url))
+    const { ctx, state } = withMatchedWait(last)
+    change(state, ctx, report)
+    state.links.find(l => l.slot === 'owner').reports[0].consumerRef = legacyConsumer // pre-upgrade mismatch
+    assert.equal(valid(state, 2, 'lead'), true)
+    for (const request of [list, { action: 'get', handle }]) {
+      const { rows: [row], counts } = read(state, ctx, request)
+      assert.deepEqual(row.exceptions.map(e => e.status).sort(), ['legacy-review', 'waiting'])
+      assert.equal(row.l0.reason, 'legacy-review')
+      assert.equal(row.pending, true); assert.equal(counts.pending, 1); assert.equal(counts.noReturn, 0)
+    }
+    const input = { recipient: 'lead', role: 'lead', level: 'L1', turn: '1', eligible: true, facts: facts(state, ctx) }
+    const ledger = emptyReminders(), first = planReminder(ledger, input)
+    assert.match(first.text, /flow\/A@1:legacy-review/)
+    const seen = witnessReminder(ledger, first)
+    input.turn = '2'
+    assert.equal(planReminder(seen, input).reason, 'unchanged')
+    change(state, ctx, replace)
+    const after = read(state, ctx, { action: 'get', handle })
+    assert.equal(after.rows[0].history[0].exceptions[0].recheckRoute, 'manual')
+    assert.equal(after.rows[0].l0.reason, 'waiting'); assert.equal(after.counts.pending, 0)
+    assert.match(planReminder(seen, { ...input, facts: after }).text, /flow\/A@1:waiting/)
+  })
+}
+
+test('a matched reviewer wait does not replace a missing whole-task owner', () => {
+  const { ctx, state } = withMatchedWait()
+  change(state, ctx, { ...end, expectedRevision: 1, expectedDelegationVersion: 'v1' })
+  const { rows: [row], counts } = read(state, ctx, list)
+  assert.equal(row.exceptions[0].status, 'waiting')
+  assert.equal(counts.unlinked, 1); assert.equal(row.l0.reason, 'unlinked')
+  assert.equal(row.pending, true); assert.equal(counts.pending, 1)
+})
+
+for (const [reason, detail] of [
+  ['review-receipt', { observation: 'received' }], ['no-return', {}],
+  ['unverified', { producerRef: 'supplier', returnWhen: { kind: 'reply', ref: 'unconfirmed' } }],
+  ['review-wait', { producerRef: 'lead', returnWhen: { kind: 'reply', ref: 'overdue' } }],
+  ['await-decision', {}], ['waiting', { observation: 'rechecked', versionRef: 'v2', result: 'passed' }],
+]) test(`matched waiting alongside ${detail.observation ?? reason} retains the correct ${reason} summary`, () => {
+  const { ctx, state } = withMatchedWait(true)
+  const owner = { ...ctx, actorRef: 'worker', coordinator: false }
+  change(state, owner, { ...report, ...detail })
+  if (reason === 'await-decision') change(state, owner, proposal)
+  if (reason === 'review-wait') {
+    Object.assign(ctx.members[0], { runId: 'done', startedAt: 101, endedAt: 103 })
+    ctx.now = 104; observe(state, ctx)
+  }
+  const { rows: [row], counts } = read(state, ctx, list)
+  assert.equal(row.exceptions.find(e => e.slot === 'review').startEvidence, 'matched')
+  assert.equal(row.l0.reason, reason)
+  assert.equal(counts.pending, reason === 'waiting' ? 0 : 1)
+  assert.equal(counts.noReturn, ['no-return', 'await-decision'].includes(reason) ? 1 : 0)
+})

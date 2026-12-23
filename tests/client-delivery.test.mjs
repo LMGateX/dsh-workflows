@@ -650,3 +650,41 @@ test('a revoked session displays its historical cutoff without implying current 
   assert.match(f.get('settings').textContent, /历史起点：41.*已关闭/)
   assert.doesNotMatch(f.get('settings').textContent, /当前读取覆盖起点：41/)
 })
+
+for (const lang of ['zh', 'en']) test(`current waiting never counts a superseded manual exception and history identifies its original check (${lang})`, async t => {
+  const data = facts('more'), row = data.rows[0], zh = lang === 'zh'
+  const original = { ...row.exceptions[0], status: 'legacy-review', recheckRoute: 'manual', nextRef: undefined }
+  const wait = { ...original, slot: 'review', assertionRef: 'newCheck', evidenceRef: 'newProof', status: 'waiting',
+    startEvidence: 'matched', recheckRoute: undefined, nextRef: 'p', nextActor: 'producer' }
+  Object.assign(data, { coverage: 'complete', counts: { ...data.counts, pending: 0 } })
+  Object.assign(row, { pending: false, l0: { reason: 'waiting' }, exceptions: [wait],
+    history: [{ slot: 'owner', epoch: 2, revision: 1, exceptions: [original] }] })
+  const f = await mount(t, { lang, access: { supportedRights }, remote: { responsibility: async () => ok(data) } })
+  assert.match(f.get('counts').textContent, zh ? /已核等待 1.*待核 0/ : /Verified waits 1.*Review 0/)
+  const summary = f.get('row').querySelector('summary')
+  assert.doesNotMatch(summary.textContent, /待核|manual|Review/)
+  await f.click('history')
+  const [current, past] = f.all('timeline')
+  assert.match(current.querySelector('summary').textContent, zh ? /当前.*review/ : /Current.*review/)
+  assert.match(past.querySelector('summary').textContent, zh ? /旧例外待人工核对/ : /Legacy exception needs manual review/)
+  assert.match(past.textContent, /expect7.*artifact7/)
+  assert.match(past.textContent, zh ? /原任务.*正式处置/ : /disposition.*source task/)
+  assert.doesNotMatch(current.textContent, /expect7|artifact7/)
+  assert.doesNotMatch(past.textContent, /newCheck|newProof/)
+})
+
+test('a current manual review and a verified wait both remain reachable from one collapsed task', async t => {
+  const data = facts('more'), row = data.rows[0]
+  const manual = { ...row.exceptions[0], consumerRef: 'other', status: 'legacy-review', recheckRoute: 'manual', nextRef: undefined }
+  const wait = { ...row.exceptions[0], slot: 'review', status: 'waiting', startEvidence: 'matched', nextRef: 'p' }
+  Object.assign(data, { coverage: 'complete', counts: { ...data.counts, pending: 1, noReturn: 0 } })
+  Object.assign(row, { l0: { reason: 'legacy-review' }, exceptions: [wait, manual] })
+  const f = await mount(t, { access: { supportedRights }, remote: { responsibility: async () => ok(data) } })
+  assert.match(f.get('counts').textContent, /已核等待 1.*待核 1/)
+  assert.match(f.get('row').querySelector('summary').textContent, /旧例外待人工核对.*待核/)
+  assert.deepEqual(f.all('exception').map(el => el.querySelector('strong').textContent), ['已见启动及回流条件', '旧例外待人工核对'])
+  await f.click('history')
+  const summaries = f.all('timeline').map(el => el.querySelector('summary').textContent)
+  assert.match(summaries[0], /当前关联.*review/)
+  assert.match(summaries[1], /当前关联.*owner.*旧例外待人工核对/)
+})

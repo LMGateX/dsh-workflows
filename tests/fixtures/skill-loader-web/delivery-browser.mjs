@@ -121,6 +121,10 @@ export async function exercise(ctx, { install, resume, decision }, load) {
                 delegationVersion: '1', delegationRef: slot + '-assignment', scopeRef: 'chapter' } })
           }
           process.send(true)
+        } else if (command === 'endReview') {
+          await session.call('workflows_responsibility', { action: 'end', handle: task, generation: 1, slot: 'review',
+            expectedRevision: 1, expectedDelegationVersion: '1', operationId: 'end-review' })
+          process.send(true)
         } else if (consumers.has(command)) {
           const { child, finish } = consumers.get(command)
           const get = () => gateway(agent.id, 'responsibility', { action: 'get', handle: task })
