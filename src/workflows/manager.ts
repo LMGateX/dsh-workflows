@@ -4,7 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
 import { observeSkillRead } from './skill-results.js'
-import { discoverReleases, publicationIdentity } from './loader.js'
+import { discoverReleases, publicationIdentity, usesWorkspaceRoot } from './loader.js'
 import { previousStable, sessionBinding, stableBinding, switchBinding } from './session-policy.js'
 import { applyCompanionPolicy, checkSubscriptionSave, normalizeNewSources, subscriptionRequest, syncSubscriptions } from './subscriptions.js'
 import { editOwner, ownerToken, SourceCache } from './cache.js'
@@ -67,6 +67,7 @@ export class WorkflowManager {
   private readonly nativeProbe = new AsyncLocalStorage<boolean>()
   private readonly runningOwners = new Map<string, string>()
   private readonly unbound = new Map<string, object>()
+  private readonly holds = new Map<string, string>()
   private generation = 0
   // Bind metadata privately to this Provider’s exact winning lookup. Never add it
   // to native summaries, tool results, settings previews or the shared catalog.
@@ -94,12 +95,18 @@ export class WorkflowManager {
   private releasing: object | undefined
   get idleInvalidation() { return this.releasing }
 
-  idle(id: string) {
-    const owner = this.runningOwners.get(id) ?? id
+  idle(id: string, runningFamily?: (owner: string) => readonly string[]) {
+    const owner = this.runningOwners.get(id) ?? this.holds.get(id) ?? id
     this.runningOwners.delete(id)
+    this.holds.delete(id)
     if (this.unbound.delete(id)) this.changed()
-    if ([...this.runningOwners.values()].includes(owner)) return
     const pin = this.pinned.get(owner)
+    // Do not turn a denied or not-yet-started lookup into membership. Retain
+    // only the owner ID so the last native idle/disposal can release the pin.
+    if (pin && runningFamily) {
+      for (const member of runningFamily(owner)) if (member !== id) this.holds.set(member, owner)
+    }
+    if ([...this.runningOwners.values(), ...this.holds.values()].includes(owner)) return
     this.pinned.delete(owner)
     if (pin?.snapshot.sources.some(row => row.id !== 'matt')) {
       // Mark only this synchronous notification. Reentrant invalidations
@@ -287,8 +294,7 @@ export class WorkflowManager {
     if (sessionId && scope.running) {
       const concurrent = this.pinned.get(sessionId)
       if (concurrent?.key === pinKey) return concurrent.snapshot
-      const relative = selection(settings, binding).some(item => item !== 'matt' && !isAbsolute(item.path)
-        && item.path !== '~' && !item.path.startsWith('~/'))
+      const relative = selection(settings, binding).some(item => item !== 'matt' && usesWorkspaceRoot(item.path))
       this.pinned.set(sessionId, { key: pinKey, snapshot: result, workspaceId, ...(relative && { root }) })
     }
     return result

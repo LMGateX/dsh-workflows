@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { mountedFixture } from './fixtures/runtime-host.mjs'
+import { actualAgent, mountedFixture } from './fixtures/runtime-host.mjs'
 import { WorkflowManager } from '../lib/workflows/manager.js'
 
 async function mount(t) {
@@ -21,7 +21,7 @@ async function mount(t) {
   return { f, host, invoke, pubs, workspacePath, manager }
 }
 
-test('reordered directories keep relative workflows on the owner revision until the last child is idle', async t => {
+async function relativeFamily(t) {
   const workspacePath = await mkdtemp(join(tmpdir(), 'workflow-roots-'))
   const manager = new WorkflowManager('stable', () => {}, () => {})
   t.after(async () => { await manager.close(); await rm(workspacePath, { recursive: true, force: true }) })
@@ -30,7 +30,7 @@ test('reordered directories keep relative workflows on the owner revision until 
     await mkdir(join(path, 'methods/plan'), { recursive: true })
     await writeFile(join(path, 'methods/plan/SKILL.md'), body)
   }
-  const { ctx, root, child, mounted: { workflows: host } } = await mountedFixture(t, { workspacePath, workflowManager: manager })
+  const { ctx, root, child, agents, mounted: { workflows: host } } = await mountedFixture(t, { workspacePath, workflowManager: manager })
   const local = { primary: 'local', extras: [], winners: {}, local: { id: 'methods', name: 'Methods', path: 'methods' } }
   await host.save('W', { library: (await host.read('W')).library, binding: local }, 0)
   const { environments } = ctx.workspaceRegistry
@@ -50,7 +50,25 @@ test('reordered directories keep relative workflows on the owner revision until 
   await manager.begin(host, root, signal)
   const first = await plan(root)
   assert.equal(await body(root, first), 'Plan A')
-  paths.reverse()
+  const idle = agent => {
+    agent.status = 'idle'
+    ctx.emit('agent/status', { agent, status: 'idle' })
+  }
+  const nextRun = async () => {
+    root.status = 'running'
+    await manager.begin(host, root, signal)
+    assert.equal(await body(root, await plan(root)), 'Plan B')
+    assert.equal(await body(root, first), undefined)
+  }
+  return { ctx, root, child, agents, manager, host, signal, first, body, plan, second, idle, nextRun,
+    reorder() { paths = [second, workspacePath] }, remove() { paths = [second] },
+    unavailable(value) { missing = value ? workspacePath : undefined } }
+}
+
+test('reordered directories keep relative workflows on the owner revision until the last child is idle', async t => {
+  const f = await relativeFamily(t)
+  const { root, child, manager, host, signal, first, body, plan, second, idle } = f
+  f.reorder()
   child.status = 'running'
   assert.equal((await host.scope(child)).root, second, 'only a verified pin, never discovery, can retain the former root')
   await manager.begin(host, child, signal)
@@ -58,22 +76,75 @@ test('reordered directories keep relative workflows on the owner revision until 
   assert.equal(await body(child, inherited), 'Plan A')
   assert.equal(inherited.path, first.path)
   assert.equal(await body(root, first), 'Plan A')
-  root.status = 'idle'
-  manager.idle(root.id)
+  idle(root)
   assert.equal(await body(child, inherited), 'Plan A')
-  missing = workspacePath
+  f.unavailable(true)
   assert.equal(await body(child, inherited), undefined)
-  missing = undefined
+  f.unavailable(false)
   assert.equal(await body(child, inherited), 'Plan A')
-  paths = [second]
+  f.remove()
   assert.equal(await body(child, inherited), undefined)
   assert.equal(await plan(child), undefined)
-  child.status = 'idle'
-  manager.idle(child.id)
-  root.status = 'running'
-  await manager.begin(host, root, signal)
-  assert.equal(await body(root, await plan(root)), 'Plan B')
-  assert.equal(await body(root, first), undefined)
+  idle(child)
+  await f.nextRun()
+})
+
+for (const edge of ['removed', 'unavailable', 'before lookup', 'child first', 'disposed']) {
+  test(`a running child holds the family revision without access to the original directory: ${edge}`, async t => {
+    const f = await relativeFamily(t)
+    const { ctx, root, child, manager, host, signal, plan, body, first, idle } = f
+    if (edge === 'unavailable') { f.reorder(); f.unavailable(true) }
+    else f.remove()
+    child.status = 'running'
+    if (edge !== 'before lookup') {
+      await manager.begin(host, child, signal)
+      assert.equal(await plan(child), undefined)
+    }
+    if (edge === 'child first') {
+      idle(child)
+      assert.equal(await plan(root), undefined)
+      idle(root)
+    } else {
+      idle(root)
+      await manager.begin(host, child, signal)
+      assert.equal(await plan(child), undefined, 'the next step must not switch to B')
+      assert.equal(manager.membership(child.id, root.id), undefined)
+      assert.equal(await body(child, first), undefined)
+      if (edge === 'disposed') {
+        f.agents.delete(child.id)
+        ctx.emit('agent/disposed', { agent: child })
+      } else {
+        f.reorder(); f.unavailable(false)
+        await manager.begin(host, child, signal)
+        assert.equal(await body(child, await plan(child)), 'Plan A')
+        idle(child)
+      }
+    }
+    await f.nextRun()
+  })
+}
+
+test('a denied grandchild outlives both ancestors; unrelated running sessions do not hold the pin', async t => {
+  const f = await relativeFamily(t)
+  const { ctx, agents, root, child, manager, host, signal, plan, idle } = f
+  const next = actualAgent('grandchild', { parent: child.id, managed: true })
+  const unrelated = actualAgent('unrelated')
+  f.remove()
+  for (const agent of [child, next, unrelated]) {
+    agent.status = 'running'
+    agents.set(agent.id, agent)
+  }
+  await manager.begin(host, next, signal)
+  assert.equal(await plan(next), undefined)
+  idle(root); idle(child)
+  ctx.emit('agent/disposed', { agent: actualAgent(next.id, { parent: child.id, managed: true }) })
+  await manager.begin(host, next, signal)
+  assert.equal(await plan(next), undefined)
+  f.reorder()
+  await manager.begin(host, next, signal)
+  assert.equal(await f.body(next, await plan(next)), 'Plan A')
+  idle(next)
+  await f.nextRun()
 })
 
 test('one collection prepare covers 50 bilingual Skills across ten rounds, then one explicit finish', async t => {

@@ -3142,6 +3142,23 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const assembledAdmission = new WeakMap<Agent, { readonly signal: AbortSignal; readonly surface: ToolSurface; readonly pointer: boolean }>()
     const pointerAdmission = new WeakMap<Agent, AbortSignal>()
     const onPolicyChanged = () => options.onPolicyChanged?.()
+    // Running is a lifetime observation only. A child waiting for its first
+    // lookup or denied an unavailable root still prevents a family-wide switch.
+    const runningMember = (candidate: Agent, owner: string, sessionId?: string) => {
+      if (candidate.status !== 'running') return false
+      if (candidate.id === owner || candidate.id === sessionId) return true
+      try { if (nativeRoot(candidate)?.id === owner) return true }
+      catch { /* A disposed ancestor can leave only the native Session headers. */ }
+      let cursor: Agent | undefined = candidate
+      for (let depth = 0; depth < 32 && cursor?.session.header.origin === 'subagent'; depth++) {
+        const parent: string | undefined = cursor.session.header.parentSession
+        if (!parent) return false
+        if (parent === owner) return true
+        cursor = ctx.agents.get(SessionId(parent))
+      }
+      return false
+    }
+    const runningFamily = (owner: string) => ctx.agents.list().filter(agent => runningMember(agent, owner)).map(agent => agent.id)
     const workflowScope = async (sessionId: string, signal: AbortSignal, provider: boolean): Promise<WorkflowScope | undefined> => {
       const cut = await readSessionPolicyCut(sessionId, signal, true)
       if (!cut || provider && !cut.policy.skillsEnabled || !cut.proofCurrent?.()) return undefined
@@ -3149,20 +3166,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const workspace = ctx.workspaceRegistry.get(WorkspaceId(workspaceId))
       if (!workspace || !isAbsolute(workspaceRoot(ctx, workspace))) return undefined
       const agent = ctx.agents.get(SessionId(sessionId))
-      // Native status remains running throughout tool execution. Include children even
-      // when collaboration (and therefore its native counter) is disabled.
-      const running = ctx.agents.list().some(candidate => {
-        if (candidate.status !== 'running') return false
-        if (candidate.id === owner || candidate.id === sessionId || nativeRoot(candidate)?.id === owner) return true
-        let cursor: Agent | undefined = candidate
-        for (let depth = 0; depth < 32 && cursor?.session.header.origin === 'subagent'; depth++) {
-          const parent: string | undefined = cursor.session.header.parentSession
-          if (!parent) return false
-          if (parent === owner) return true
-          cursor = ctx.agents.get(SessionId(parent))
-        }
-        return false
-      }) || Boolean(nativeCounter.state(owner).runningSessionIds?.length)
+      const running = ctx.agents.list().some(candidate => runningMember(candidate, owner, sessionId))
+        || Boolean(nativeCounter.state(owner).runningSessionIds?.length)
       const primary = workspaceRoot(ctx, workspace)
       const pinned = running && provider ? options.workflowManager?.pinnedRoot(owner, workspaceId) : undefined
       // Reordering directories must not split an active family. This is only a
@@ -4360,7 +4365,12 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         }
         return accepted
       }, { prepend: true }))
-      const idle = (agent: Agent) => { steps.end(agent); permissions.delete(agent); waiting.get(agent)?.(); manager.idle(agent.id) }
+      const idle = (agent: Agent) => {
+        steps.end(agent); permissions.delete(agent); waiting.get(agent)?.()
+        const current = ctx.agents.get(agent.id)
+        if (current !== undefined && current !== agent && current.status === 'running') return
+        manager.idle(agent.id, runningFamily)
+      }
       disposers.push(ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') idle(agent) }))
       disposers.push(ctx.on('agent/disposed', ({ agent }) => idle(agent)))
     }

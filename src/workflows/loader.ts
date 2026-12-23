@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, opendir, rename, rm, writeFile } from 'node:fs/promises'
 import { compareVersions, isVersion } from './versions.js'
 import { homedir } from 'node:os'
-import { dirname, join, posix, resolve } from 'node:path'
+import { dirname, isAbsolute, join, posix, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip, gunzip } from 'node:zlib'
 import { parse } from 'yaml'
@@ -22,9 +22,12 @@ const targets = new WeakMap<LoadedSkill[], { path: string; excluded: number | un
 const decoder = new TextDecoder('utf-8', { fatal: true })
 const watches = new WeakMap<Loaded, { key: string; verify?: Tree['verify'] }>()
 
+const fromHome = (path: string) => path === '~' || path.startsWith('~/')
+export const usesWorkspaceRoot = (path: string) => !isAbsolute(path) && !fromHome(path)
+
 function directory(path: string, root: string) {
   if (!path.trim()) throw new Error('Missing workflow path')
-  return path === '~' || path.startsWith('~/') ? resolve(homedir(), path.slice(2)) : resolve(root, path)
+  return fromHome(path) ? resolve(homedir(), path.slice(2)) : resolve(root, path)
 }
 
 // Publication identity only; never substitute this key for a validated load.

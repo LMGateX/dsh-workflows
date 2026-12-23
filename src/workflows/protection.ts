@@ -2,7 +2,7 @@ import { lstat, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { parseWorkflowDocument, WorkflowScope } from './host.js'
-import { publicationIdentity } from './loader.js'
+import { publicationIdentity, usesWorkspaceRoot } from './loader.js'
 import { selection } from './settings.js'
 import { SUPERPOWERS_ID, type Binding, type Library, type Source } from './types.js'
 
@@ -58,8 +58,7 @@ async function targetPath(root: string, path: string, directoryOnly: boolean) {
 // Compare transaction identities, not labels or physical paths. Two spellings
 // of a directory can physically overlap yet still have distinct cache guards.
 function publication(source: Source, root: string | undefined) {
-  if (!isAbsolute(source.path) && source.path !== '~' && !source.path.startsWith('~/') &&
-      (!root || !isAbsolute(root))) throw new Error('Missing binding root')
+  if (usesWorkspaceRoot(source.path) && (!root || !isAbsolute(root))) throw new Error('Missing binding root')
   return publicationIdentity(source, root ?? '')
 }
 

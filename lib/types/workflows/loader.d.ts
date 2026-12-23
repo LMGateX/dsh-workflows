@@ -1,5 +1,6 @@
 import { type FileData, type Tree } from './source-tree.js';
 import type { Loaded, LoadedSkill, Source } from './types.js';
+export declare const usesWorkspaceRoot: (path: string) => boolean;
 export declare function sourceLocation(source: Source, root: string): string;
 export declare function publicationIdentity(source: Source, root: string): {
     key: string;

@@ -31,6 +31,7 @@ export declare class WorkflowManager {
     private readonly nativeProbe;
     private readonly runningOwners;
     private readonly unbound;
+    private readonly holds;
     private generation;
     private readonly roles;
     private readonly origins;
@@ -44,7 +45,7 @@ export declare class WorkflowManager {
     pinnedRoot(owner: string, workspaceId: string): string | undefined;
     private releasing;
     get idleInvalidation(): object | undefined;
-    idle(id: string): void;
+    idle(id: string, runningFamily?: (owner: string) => readonly string[]): void;
     membership(agentId: string, owner: string): Snapshot | undefined;
     begin(host: WorkflowHost, agent: {
         id: string;
