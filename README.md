@@ -33,7 +33,7 @@ In Web plugin settings, open **Inbox → Let Workflows manage the inbox** next t
 
 **Pending decisions:** expand an item to read the full question and background before the options, recommendation and impact. No second expansion or chat history is needed. An input-area choice inserts a draft only; send it yourself or record the answer in the right panel.
 
-**Recommendation preauthorization:** open decision settings in the input summary, choose a duration, then enable and confirm. Canceling or changing the duration before confirmation does not save. The new authorization covers only eligible new decisions in this main session and its authorized descendants. It does not grant permission to execute actions. Check the effective status after saving.
+**Recommendation preauthorization:** in the input summary, open **Decision settings** (or **待你裁决 N** when there are pending items). Choose a duration, select **Enable recommendation support**, then **Confirm and enable**. Canceling or changing the duration before confirmation does not save. The new authorization covers only eligible new decisions in this main session and its authorized descendants. It does not grant permission to execute actions. Check the effective status after saving.
 
 Persistent methods use the available window, not the automatic compaction threshold. See [controls](CONTROLS.md#session-delivery) and [upgrade notes](MIGRATION.md).
 
