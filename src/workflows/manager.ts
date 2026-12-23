@@ -40,7 +40,9 @@ function snapshotKey(workspaceId: string, root: string, binding: Binding, settin
     const { hideCompanions: _filter, ...identity } = item
     return identity
   }) : selected
-  return JSON.stringify([workspaceId, root, concrete, sources])
+  // Last-good snapshots remain root-specific. Running pins compare the source
+  // grant, not the ordering of directories in the live environment.
+  return JSON.stringify([workspaceId, running ? null : root, concrete, sources])
 }
 
 function customCandidate(skill: Loaded['skills'][number], revision: string): SkillCandidate {
@@ -58,12 +60,13 @@ export class WorkflowManager {
   private readonly cache: SourceCache
   private readonly matt: SkillProvider
   private readonly bundled: Promise<readonly SkillCandidate[]>
-  private readonly pinned = new Map<string, { key: string; snapshot: Snapshot }>()
+  private readonly pinned = new Map<string, { key: string; snapshot: Snapshot; workspaceId: string; root?: string }>()
   private readonly previous = new Map<string, Snapshot>()
   private readonly upgrades = new Map<string, Binding>()
   private readonly bindings = new Map<string, Promise<{ settings: Stored; binding: Binding }>>()
   private readonly nativeProbe = new AsyncLocalStorage<boolean>()
   private readonly runningOwners = new Map<string, string>()
+  private readonly unbound = new Map<string, object>()
   private generation = 0
   // Bind metadata privately to this Provider’s exact winning lookup. Never add it
   // to native summaries, tool results, settings previews or the shared catalog.
@@ -83,12 +86,18 @@ export class WorkflowManager {
 
   async close() { await this.cache.close() }
 
+  pinnedRoot(owner: string, workspaceId: string) {
+    const pin = this.pinned.get(owner)
+    return pin?.workspaceId === workspaceId ? pin.root : undefined
+  }
+
   private releasing: object | undefined
   get idleInvalidation() { return this.releasing }
 
   idle(id: string) {
     const owner = this.runningOwners.get(id) ?? id
     this.runningOwners.delete(id)
+    if (this.unbound.delete(id)) this.changed()
     if ([...this.runningOwners.values()].includes(owner)) return
     const pin = this.pinned.get(owner)
     this.pinned.delete(owner)
@@ -113,7 +122,11 @@ export class WorkflowManager {
     if (this.runningOwners.has(agent.id)) return
     try {
       const scope = await host.scope(agent, signal)
-      if (!scope?.sessionId || !scope.running) return
+      if (!scope?.sessionId || !scope.running) {
+        this.unbound.set(agent.id, agent)
+        return
+      }
+      if (this.unbound.delete(agent.id)) this.changed()
       this.runningOwners.set(agent.id, scope.sessionId)
       await this.current(host, scope, signal, true)
     } catch (error) {
@@ -274,7 +287,9 @@ export class WorkflowManager {
     if (sessionId && scope.running) {
       const concurrent = this.pinned.get(sessionId)
       if (concurrent?.key === pinKey) return concurrent.snapshot
-      this.pinned.set(sessionId, { key: pinKey, snapshot: result })
+      const relative = selection(settings, binding).some(item => item !== 'matt' && !isAbsolute(item.path)
+        && item.path !== '~' && !item.path.startsWith('~/'))
+      this.pinned.set(sessionId, { key: pinKey, snapshot: result, workspaceId, ...(relative && { root }) })
     }
     return result
   }
@@ -299,9 +314,11 @@ export class WorkflowManager {
     return {
       name: PROVIDER_NAME,
       list: async (options: SkillViewOptions) => this.nativeProbe.getStore() ? { candidates: [], complete: false }
-        // DSH can attach a new Agent after its first catalog lookup. An unverified
-        // scope is not an authoritative empty catalog for the lifetime of that Agent.
-        : (await lookup(options, true))?.candidates ?? (options.scope ? { candidates: [], complete: false } : []),
+        // An empty contribution is authoritative for an unbound step, not for
+        // an idle Agent awaiting attachment. Invalidate on attachment or idle.
+        : (await lookup(options, true))?.candidates ?? (!options.scope || ('id' in options.scope
+          && typeof options.scope.id === 'string' && this.unbound.get(options.scope.id) === options.scope)
+          ? [] : { candidates: [], complete: false }),
       get: async (candidate, options): Promise<SkillDefinition | undefined> => {
         const snapshot = await lookup(options)
         const row = snapshot?.candidates.find(item => item.name === candidate.name)

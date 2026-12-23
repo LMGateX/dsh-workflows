@@ -21,6 +21,61 @@ async function mount(t) {
   return { f, host, invoke, pubs, workspacePath, manager }
 }
 
+test('reordered directories keep relative workflows on the owner revision until the last child is idle', async t => {
+  const workspacePath = await mkdtemp(join(tmpdir(), 'workflow-roots-'))
+  const manager = new WorkflowManager('stable', () => {}, () => {})
+  t.after(async () => { await manager.close(); await rm(workspacePath, { recursive: true, force: true }) })
+  const second = join(workspacePath, 'next')
+  for (const [path, body] of [[workspacePath, 'Plan A'], [second, 'Plan B']]) {
+    await mkdir(join(path, 'methods/plan'), { recursive: true })
+    await writeFile(join(path, 'methods/plan/SKILL.md'), body)
+  }
+  const { ctx, root, child, mounted: { workflows: host } } = await mountedFixture(t, { workspacePath, workflowManager: manager })
+  const local = { primary: 'local', extras: [], winners: {}, local: { id: 'methods', name: 'Methods', path: 'methods' } }
+  await host.save('W', { library: (await host.read('W')).library, binding: local }, 0)
+  const { environments } = ctx.workspaceRegistry
+  let paths = [workspacePath, second]
+  environments.get = () => ({ resources: paths.map(path => ({ kind: 'dir', path })) })
+  environments.mainDirectory = () => paths[0]
+  let missing
+  environments.unavailable = async rows => rows.filter(row => row.path === missing || !paths.includes(row.path))
+  const provider = manager.provider(async () => host)
+  const signal = new AbortController().signal
+  const plan = async scope => {
+    const list = await provider.list({ scope, signal })
+    return (list.candidates ?? list).find(item => item.name === 'plan')
+  }
+  const body = async (scope, candidate) => (await provider.get(candidate, { scope, signal }))?.content
+  root.status = 'running'
+  await manager.begin(host, root, signal)
+  const first = await plan(root)
+  assert.equal(await body(root, first), 'Plan A')
+  paths.reverse()
+  child.status = 'running'
+  assert.equal((await host.scope(child)).root, second, 'only a verified pin, never discovery, can retain the former root')
+  await manager.begin(host, child, signal)
+  const inherited = await plan(child)
+  assert.equal(await body(child, inherited), 'Plan A')
+  assert.equal(inherited.path, first.path)
+  assert.equal(await body(root, first), 'Plan A')
+  root.status = 'idle'
+  manager.idle(root.id)
+  assert.equal(await body(child, inherited), 'Plan A')
+  missing = workspacePath
+  assert.equal(await body(child, inherited), undefined)
+  missing = undefined
+  assert.equal(await body(child, inherited), 'Plan A')
+  paths = [second]
+  assert.equal(await body(child, inherited), undefined)
+  assert.equal(await plan(child), undefined)
+  child.status = 'idle'
+  manager.idle(child.id)
+  root.status = 'running'
+  await manager.begin(host, root, signal)
+  assert.equal(await body(root, await plan(root)), 'Plan B')
+  assert.equal(await body(root, first), undefined)
+})
+
 test('one collection prepare covers 50 bilingual Skills across ten rounds, then one explicit finish', async t => {
   const { f, host, invoke, pubs, workspacePath, manager } = await mount(t)
   const range = { path: 'engineering-workflow' }

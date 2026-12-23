@@ -290,6 +290,22 @@ test('preview resolves multiple packs without exposing body or granting inactive
   assert.equal(await get(a),undefined)
 })
 
+test('an unbound step leaves native discovery complete without caching the miss after attachment', async t => {
+  const { manager, host, signal, a, scopes, ctx, get, select } = await fixture(t)
+  await select(a, bind('a'))
+  const scope = scopes.get(a)
+  scopes.delete(a)
+  const list = () => ctx.skills.snapshot({ scope: a, cwd: scope.root, signal })
+  assert.equal((await list()).complete, false)
+  await manager.begin(host, a, signal)
+  assert.equal((await list()).complete, true)
+  assert.equal(await get(a), undefined)
+  scopes.set(a, { ...scope, running: true })
+  await manager.begin(host, a, signal)
+  assert.equal(await get(a), 'Plan a')
+  manager.idle(a.id)
+})
+
 test('running parent and child stay on one revision; malformed changes retain the last complete version', async t=>{
   const {a,scopes,select,manager,host,signal,get,paths,request} = await fixture(t)
   const child = {id:'child'}

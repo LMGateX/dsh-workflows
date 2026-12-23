@@ -30,6 +30,7 @@ export declare class WorkflowManager {
     private readonly bindings;
     private readonly nativeProbe;
     private readonly runningOwners;
+    private readonly unbound;
     private generation;
     private readonly roles;
     private readonly origins;
@@ -40,6 +41,7 @@ export declare class WorkflowManager {
     roleOf(definition: SkillDefinition): SkillRole | undefined;
     constructor(channel: string, changed: () => void, warn: (error: string) => void, nativeNames?: ((scope: WorkflowScope, signal: AbortSignal) => Promise<Set<string>>) | undefined);
     close(): Promise<void>;
+    pinnedRoot(owner: string, workspaceId: string): string | undefined;
     private releasing;
     get idleInvalidation(): object | undefined;
     idle(id: string): void;
