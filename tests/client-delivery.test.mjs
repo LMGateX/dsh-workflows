@@ -57,7 +57,14 @@ async function mount(t, options = {}) {
     : React.createElement(client.Details, { ...props, sessionId: id, observer: observe(id), useTabInfo: () => ({ tab: { visible: true } }) })))
   await render('a')
   const category = document.querySelector('[data-settings-category="delivery"]')
-  if (options.settings && category) await React.act(async () => category.click())
+  if (options.settings) {
+    assert.equal(category?.textContent, options.lang === 'en' ? 'Responsibility & delivery' : '责任与交付')
+    await React.act(async () => category.click())
+    const panel = document.querySelector('[data-settings-panel=delivery]')
+    assert.equal(panel.hidden, false)
+    const details = panel.querySelector('details[data-delivery=settings]')
+    if (details) await React.act(async () => details.querySelector('summary').click())
+  }
   const all = name => [...document.querySelectorAll('[data-delivery="' + name + '"]')]
   const get = name => all(name)[0]
   const click = (name, index = 0) => React.act(async () => all(name)[index].click())

@@ -919,56 +919,58 @@ export function nativeExecutionText(row: NativeExecutionView): string {
 function hasKnownNativeRunningTotal(windows: WindowSnapshot): boolean {
   return windows.S.countKnown === true && windows.capability === 'cooperative'
 }
-export function windowSummary(windows: WindowSnapshot | null, health: ClientSessionSnapshot['health'] = []): readonly string[] {
-  if (windows === null || health.some(row => row.scope === 'windows' && row.status === 'unknown')) return ['T 未知', 'S 未知']
-  const signed = (value: unknown): string => typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : '未知'
-  const reference = (usage: WindowSnapshot['T']): string => '/' + capacityText(usage.capacity) + ' · 超出 ' + countText(usage.overage) + ' · 差额 ' + signed(usage.gap)
+export function windowSummary(windows: WindowSnapshot | null, health: ClientSessionSnapshot['health'] = [], t: DecisionText = zh => zh): readonly string[] {
+  if (windows === null || health.some(row => row.scope === 'windows' && row.status === 'unknown')) return [t('T 未知', 'T unknown'), t('S 未知', 'S unknown')]
+  const signed = (value: unknown): string => typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : t('未知', 'Unknown')
+  const reference = (usage: WindowSnapshot['T']): string => '/' + (usage.capacity === null ? t('未配置', 'Not configured') : capacityText(usage.capacity)) + t(' · 超出 ', ' · Over by ') + countText(usage.overage) + t(' · 差额 ', ' · Gap ') + signed(usage.gap)
   const T = 'T ' + countText(windows.T.used) + reference(windows.T)
   // Depth is a structural fact of the native count, so it rides with the number it decomposes;
   // a source that cannot measure depth prints nothing rather than a fabricated 0.
   const depthText = (usage: WindowSnapshot['S']): string => {
     const depth = usage.depth
     if (depth === null || depth === undefined) return ''
-    return '（直接 ' + countText(depth.direct) + ' · 更深 ' + countText(depth.deeper)
-      + (depth.unknown === 0 ? '' : ' · 深度未知 ' + countText(depth.unknown)) + '）'
+    return t('（直接 ', ' (direct ') + countText(depth.direct) + t(' · 更深 ', ' · deeper ') + countText(depth.deeper)
+      + (depth.unknown === 0 ? '' : t(' · 深度未知 ', ' · unknown depth ') + countText(depth.unknown)) + t('）', ')')
   }
   const knownS = hasKnownNativeRunningTotal(windows)
   const S = knownS ? 'S ' + countText(windows.S.used) + depthText(windows.S) + reference(windows.S)
-    : 'S 在跑 ' + countText(windows.S.used) + depthText(windows.S) + reference(windows.S) + '（下界） · 总数未知'
+    : t('S 在跑 ', 'S running ') + countText(windows.S.used) + depthText(windows.S) + reference(windows.S) + t('（下界） · 总数未知', ' (lower bound) · total unknown')
   return [T, S]
 }
-export function WindowProjection(props: { readonly view: ClientSessionSnapshot }): ReactElement {
+export function WindowProjection(props: { readonly t?: DecisionText; readonly view: ClientSessionSnapshot }): ReactElement {
+  const t: DecisionText = props.t ?? (zh => zh)
   const failed = props.view.health.find(row => row.scope === 'windows' && row.status === 'unknown')
   const windows = props.view.windows
-  if (failed || windows === null) return diagnostic('窗口观测未知：' + (failed?.reason ?? '未返回 T/S；不是 0 或默认容量'))
+  if (failed || windows === null) return diagnostic(t('窗口观测未知：', 'Window status unknown: ') + (failed?.reason ?? t('未返回 T/S；不是 0 或默认容量', 'No T/S data; neither zero nor default capacity')))
   const stops = props.view.nativeStops ?? []
   const executions = props.view.nativeExecutions ?? []
   const executionHealth = props.view.health.find(row => row.scope === 'native-executions')
-  return h('section', { 'aria-label': '窗口观测' },
-    diagnostic('T/S 是参考值，不是硬名额；超出或统计未知不拒绝派发，也不要求额外审批。'),
-    h('div', { key: decisionReadingIdentity(props.view), 'aria-label': 'T 占位明细' }, h('h4', null, 'T 占位明细'), inputTicketDetails(props.view)),
-    diagnostic('S 是宿主的实时运行状态（当前 Agent.status 为 running 的后代子代理；idle 常驻子代理不算在跑）；countKnown 为 false 时它是明示下界（总数未知），available 只是参考余量，不是全机可派发数量。S.depth 按到本会话的边距分解：direct（1 级）、deeper（2 级及更深）、unknown（父链不可测量），三者恒等于 S.used；depth.levels 给出各层精确计数，depth 为 null 表示来源无法测量深度。宿主的活动子代理名额按 continuable 血缘共用一个池，孙代与直接子代消耗同一个名额。'),
-    ...(props.view.nativeCount?.reestablished === true ? [diagnostic('S 计数已由新 runtime 依据实时事实重建（前一个 ' + String(props.view.nativeCount.previousRuntimeId) + '），不是未归因的消失。')] : []),
-    ...(stops.length > 0 ? [diagnostic('原生子代理结局待处理：' + stops.map(row => nativeStopText(row)).join('；') + '。每项对应一个子代理回合的宿主公开结局或明示不可观测；子代理重新运行或其结束回执到达后清除。')] : []),
-    ...(executionHealth?.status === 'unknown' ? [diagnostic('原生执行事实未知：' + (executionHealth.reason ?? '宿主未返回该类别'))] : []),
-    ...(executionHealth?.status === 'restricted' ? [diagnostic('原生执行事实受限：' + (executionHealth.reason ?? '仅协调者可读取'))] : []),
-    ...(executions.length > 0 ? [h('div', { 'aria-label': '原生执行事实' },
-      diagnostic('原生执行事实 ' + executions.length + ' 行（native-observed；lane=inferred；header cwd 是来源值，不证明实际初始目录；不是任务完成证明）'),
+  return h('section', { 'aria-label': t('窗口观测', 'Window observations') },
+    diagnostic(t('T/S 是参考值，不是硬名额；超出或统计未知不拒绝派发，也不要求额外审批。', 'T/S are references, not hard limits. Exceeding them or missing counts does not block dispatch or require extra approval.')),
+    h('div', { key: decisionReadingIdentity(props.view), 'aria-label': t('T 占位明细', 'T occupancy details') }, h('h4', null, t('T 占位明细', 'T occupancy details')), inputTicketDetails(props.view, t)),
+    diagnostic(t('S 是宿主的实时运行状态（当前 Agent.status 为 running 的后代子代理；idle 常驻子代理不算在跑）；countKnown 为 false 时它是明示下界（总数未知），available 只是参考余量，不是全机可派发数量。S.depth 按到本会话的边距分解：direct（1 级）、deeper（2 级及更深）、unknown（父链不可测量），三者恒等于 S.used；depth.levels 给出各层精确计数，depth 为 null 表示来源无法测量深度。宿主的活动子代理名额按 continuable 血缘共用一个池，孙代与直接子代消耗同一个名额。', 'S counts running descendants, not idle agents. If countKnown is false, this is a lower bound. Available capacity is a reference, not host-wide free slots. Direct, deeper and unknown depths sum to S.used. Levels gives counts by depth; null depth means unavailable. All generations share the same pool.')),
+    ...(props.view.nativeCount?.reestablished === true ? [diagnostic(t('S 计数已由新 runtime 依据实时事实重建（前一个 ', 'S was rebuilt from live observations (previous runtime ') + String(props.view.nativeCount.previousRuntimeId) + t('），不是未归因的消失。', '), not an unexplained loss.'))] : []),
+    ...(stops.length > 0 ? [diagnostic(t('原生子代理结局待处理：', 'Native subagent outcomes pending: ') + stops.map(row => nativeStopText(row)).join('；') + t('。每项对应一个子代理回合的宿主公开结局或明示不可观测；子代理重新运行或其结束回执到达后清除。', '. Each outcome is host-reported or explicitly unobservable. Cleared on rerun or receipt of the end event.'))] : []),
+    ...(executionHealth?.status === 'unknown' ? [diagnostic(t('原生执行事实未知：', 'Native execution data unknown: ') + (executionHealth.reason ?? t('宿主未返回该类别', 'Not returned by the host')))] : []),
+    ...(executionHealth?.status === 'restricted' ? [diagnostic(t('原生执行事实受限：', 'Native execution data restricted: ') + (executionHealth.reason ?? t('仅协调者可读取', 'Coordinator only')))] : []),
+    ...(executions.length > 0 ? [h('div', { 'aria-label': t('原生执行事实', 'Native execution data') },
+      diagnostic(t('原生执行事实 ', 'Native executions: ') + executions.length + t(' 行（native-observed；lane=inferred；header cwd 是来源值，不证明实际初始目录；不是任务完成证明）', ' rows (native-observed; inferred lane; header cwd does not prove initial directory or task completion)')),
       executions.map(row => diagnostic(nativeExecutionText(row))))] : []),
-    diagnostic(windowSummary(windows, props.view.health).join(' · ')), pretty(windows))
+    diagnostic(windowSummary(windows, props.view.health, t).join(' · ')), pretty(windows))
 }
 /** Aggregate read health controls the count; per-resource physical inspection never erases metadata. */
-export function resourceSummary(view: ClientSessionSnapshot): { readonly label: string; readonly count: number | null; readonly reason: string | null } {
+export function resourceSummary(view: ClientSessionSnapshot, t: DecisionText = zh => zh): { readonly label: string; readonly count: number | null; readonly reason: string | null } {
   const failedRoot = view.health.find(row => row.scope === 'resources' && row.status === 'unknown')
   if (failedRoot !== undefined) return { label: '资源未知 · 程序读取提醒', count: null, reason: failedRoot.reason ?? 'Resource domain read is unavailable' }
   const reminders = view.resources.filter(resource => ['cleanup-failed', 'quarantined', 'retire-requested'].includes(resource.status)).length
-  return { label: '资源 ' + view.resources.length + (reminders > 0 ? ' · 提醒 ' + reminders : ''), count: view.resources.length, reason: null }
+  return { label: t('资源 ', 'Resources ') + view.resources.length + (reminders > 0 ? t(' · 提醒 ', ' · Alerts ') + reminders : ''), count: view.resources.length, reason: null }
 }
-export function ResourceProjection(props: { readonly view: ClientSessionSnapshot }): ReactElement {
-  const summary = resourceSummary(props.view)
-  if (summary.count === null) return h('section', { 'aria-label': '资源读取未知' }, diagnostic('资源未知：' + summary.reason),
-    props.view.resources.length > 0 ? h('div', null, diagnostic('仅展示已返回元数据；整体资源数量未知。'), pretty(props.view.resources)) : null)
-  return h('section', { 'aria-label': '资源授权投影' }, diagnostic(summary.label), pretty(props.view.resources))
+export function ResourceProjection(props: { readonly t?: DecisionText; readonly view: ClientSessionSnapshot }): ReactElement {
+  const t: DecisionText = props.t ?? (zh => zh)
+  const summary = resourceSummary(props.view, t)
+  if (summary.count === null) return h('section', { 'aria-label': t('资源读取未知', 'Resource status unknown') }, diagnostic(t('资源未知：', 'Resources unknown: ') + summary.reason),
+    props.view.resources.length > 0 ? h('div', null, diagnostic(t('仅展示已返回元数据；整体资源数量未知。', 'Only returned metadata is shown. Total resource count unknown.')), pretty(props.view.resources)) : null)
+  return h('section', { 'aria-label': t('资源授权投影', 'Authorized resources') }, diagnostic(summary.label), pretty(props.view.resources))
 }
 export function compactInstrumentSummary(view: ClientSessionSnapshot): { readonly parts: readonly string[]; readonly detail: string } {
   const hint = teamInputHint(view.team, view.policy.decisionOnly)
@@ -1320,7 +1322,7 @@ function decisionSummaryMismatch(label: string, summary: unknown, listLength: nu
   if (typeof summary !== 'number' || !Number.isSafeInteger(summary) || summary < 0 || summary === listLength) return null
   return diagnostic(label + '摘要计数 ' + summary + ' 与当前可显示列表 ' + listLength + ' 条不一致；不从列表重算计数，请刷新后核实授权快照。')
 }
-function technicalDetails(value: unknown): ReactElement { return h('details', null, h('summary', null, '技术详情'), pretty(value)) }
+function technicalDetails(value: unknown, t: DecisionText = zh => zh): ReactElement { return h('details', null, h('summary', null, t('技术详情', 'Technical details')), pretty(value)) }
 function workflowIdentity(records: InstrumentSnapshot | null, workflowId: string): string {
   const workflow = records?.workflows?.find(row => row.workflowId === workflowId)
   return workflow === undefined ? workflowId : workflow.value.title + '（' + workflowId + '）'
@@ -1334,8 +1336,8 @@ function taskReferenceMarkersSupported(records: InstrumentSnapshot | null): bool
   const capabilities: (InstrumentSnapshot['capabilities'] & { readonly taskReferenceProgress?: true }) | undefined = records?.capabilities
   return capabilities?.taskReferences === true && capabilities.taskReferenceProgress === true
 }
-function taskReferenceCount(records: InstrumentSnapshot | null): string {
-  return records?.capabilities?.taskReferences === true ? countText(records.summary.totalTaskReferences) : '未知'
+function taskReferenceCount(records: InstrumentSnapshot | null, t: DecisionText = zh => zh): string {
+  return records?.capabilities?.taskReferences === true ? countText(records.summary.totalTaskReferences) : t('未知', 'Unknown')
 }
 function TaskReferenceMarker(props: { readonly value: unknown }): ReactElement {
   const marker = readTaskMarker(props.value)
@@ -1366,50 +1368,51 @@ function TaskReferenceItem(props: { readonly row: InstrumentSnapshot['taskRefere
         '报告作者：' + provenance.author.kind + ' / ' + provenance.author.principalId + ' · ', decisionTime('本地报告时间', provenance.recordedAt, '报告时间未知')),
       h(DecisionTechnicalDetails, { label: '引用技术详情与历史（不证明来源时效）', value: row })))
 }
-function TaskReferences(props: { readonly view: ClientSessionSnapshot }): ReactElement {
+function TaskReferences(props: { readonly t?: DecisionText; readonly view: ClientSessionSnapshot }): ReactElement {
+  const t: DecisionText = props.t ?? (zh => zh)
   const records = inputRecords(props.view), rows = taskReferenceRows(records)
   const showMarker = taskReferenceMarkersSupported(records)
-  return h('section', { 'aria-label': '任务引用', style: { minWidth: 0, overflowWrap: 'anywhere' } },
-    h('h4', null, '任务引用 ' + taskReferenceCount(records) + ' · 旧票 ' + (records === null ? '未知' : countText(records.summary.totalTickets)) + '（业务报告）'),
-    rows === null ? diagnostic('任务引用读取能力未知或不支持（旧端可能缺少能力标记）；不是 0，不创建替代业务票。')
-      : h('div', null, diagnostic(countingScopeText(records!.summary.countingScope) + '；仅本地引用，不是外部任务总数或完成率。'),
-        rows.length === 0 ? diagnostic('本次授权投影没有任务引用。') : rows.map(row => h(TaskReferenceItem, { key: JSON.stringify([row.workflowId, row.localTicketId]), row, showMarker }))))
+  return h('section', { 'aria-label': t('任务引用', 'Task references'), style: { minWidth: 0, overflowWrap: 'anywhere' } },
+    h('h4', null, t('任务引用 ', 'Task references ') + taskReferenceCount(records, t) + t(' · 旧票 ', ' · Legacy tickets ') + (records === null ? t('未知', 'Unknown') : countText(records.summary.totalTickets)) + t('（业务报告）', ' (reported)')),
+    rows === null ? diagnostic(t('任务引用读取能力未知或不支持（旧端可能缺少能力标记）；不是 0，不创建替代业务票。', 'Task reference support is unknown or unavailable. This does not mean zero; no substitute tickets are created.'))
+      : h('div', null, diagnostic(t(countingScopeText(records!.summary.countingScope), records!.summary.countingScope === 'assignment' ? 'Assignment scope' : records!.summary.countingScope === 'instance' ? 'Instance scope' : 'Unknown scope') + t('；仅本地引用，不是外部任务总数或完成率。', '; local references only, not an external task count or completion rate.')),
+        rows.length === 0 ? diagnostic(t('本次授权投影没有任务引用。', 'No task references in the authorized view.')) : rows.map(row => h(TaskReferenceItem, { key: JSON.stringify([row.workflowId, row.localTicketId]), row, showMarker }))))
 }
-function ticketIdentity(records: InstrumentSnapshot | null, workflowId: string, ticketId: string): string {
+function ticketIdentity(records: InstrumentSnapshot | null, workflowId: string, ticketId: string, t: DecisionText = zh => zh): string {
   const reference = taskReferenceRows(records)?.find(row => row.workflowId === workflowId && row.localTicketId === ticketId)
   const ticket = records?.tickets?.find(row => row.workflowId === workflowId && row.localTicketId === ticketId)
-  return workflowId + '/' + ticketId + (reference !== undefined ? ' · 任务引用 · ' + (reference.value.label ?? reference.value.locator) : ticket === undefined ? '' : ' · 旧票报告 · ' + ticket.value.title)
+  return workflowId + '/' + ticketId + (reference !== undefined ? t(' · 任务引用 · ', ' · Task reference · ') + (reference.value.label ?? reference.value.locator) : ticket === undefined ? '' : t(' · 旧票报告 · ', ' · Legacy ticket · ') + ticket.value.title)
 }
-function ticketStatusText(records: InstrumentSnapshot, ticket: InstrumentSnapshot['tickets'][number]): string {
+function ticketStatusText(records: InstrumentSnapshot, ticket: InstrumentSnapshot['tickets'][number], t: DecisionText = zh => zh): string {
   const workflow = records.workflows.find(row => row.workflowId === ticket.workflowId)
   return Object.entries(ticket.value.statuses).map(([axisKey, keys]) => {
     const axis = workflow?.value.axes.find(row => row.axisKey === axisKey)
-    return (axis?.label ?? axisKey) + '：' + (keys.length === 0 ? '未报告' : keys.map(key => axis?.statuses.find(row => row.statusKey === key)?.label ?? key).join('、'))
-  }).join(' · ') || '未报告状态'
+    return (axis?.label ?? axisKey) + t('：', ': ') + (keys.length === 0 ? t('未报告', 'Not reported') : keys.map(key => axis?.statuses.find(row => row.statusKey === key)?.label ?? key).join(t('、', ', ')))
+  }).join(' · ') || t('未报告状态', 'Status not reported')
 }
-function inputTicketDetails(view: ClientSessionSnapshot): ReactElement {
+function inputTicketDetails(view: ClientSessionSnapshot, t: DecisionText = zh => zh): ReactElement {
   const windows = inputWindows(view), records = inputRecords(view)
   const showMarker = taskReferenceMarkersSupported(records)
-  if (windows === null) return diagnostic('票窗口未知：' + (inputReadFailure(view, 'windows') ?? '未返回窗口；不是空清单或 0'))
+  if (windows === null) return diagnostic(t('票窗口未知：', 'Ticket window unknown: ') + (inputReadFailure(view, 'windows') ?? t('未返回窗口；不是空清单或 0', 'No window returned; not an empty list or zero')))
   const held = Array.isArray(windows.tickets) ? windows.tickets.filter(row => row.held === true) : null
   return h('div', { style: { minWidth: 0, overflowWrap: 'anywhere' } },
-    diagnostic('实例总占用 T ' + countText(windows.T.used) + ' / 参考 ' + capacityText(windows.T.capacity) + '；仅作规模提示，不是硬名额。'),
-    diagnostic(windows.scope?.kind === 'assigned' ? '当前可见 scope：分配范围，明细只是子集，不能从子集重算实例总数。' : windows.scope?.kind === 'coordinator' ? '当前可见 scope：协调者实例范围。' : '当前可见 scope 未知，不从明细重算实例总数。'),
-    records === null ? diagnostic('票账本未知：' + (inputReadFailure(view, 'records') ?? '未返回账本') + '；保留显式占位身份。') : null,
-    taskReferenceRows(records) === null ? diagnostic('任务引用读取能力未知或不支持；未解析 handle 不视为业务票或空清单。') : null,
-    held === null ? diagnostic('占位明细未知：未返回占位记录。') : h('div', null,
-      diagnostic('本次可展示 held=true 占位 ' + held.length + ' 条。'),
+    diagnostic(t('实例总占用 T ', 'Instance T usage ') + countText(windows.T.used) + t(' / 参考 ', ' / Reference ') + (windows.T.capacity === null ? t('未配置', 'Not configured') : capacityText(windows.T.capacity)) + t('；仅作规模提示，不是硬名额。', '; for scale only, not a hard limit.')),
+    diagnostic(windows.scope?.kind === 'assigned' ? t('当前可见 scope：分配范围，明细只是子集，不能从子集重算实例总数。', 'Assignment scope: details are a subset, not an instance total.') : windows.scope?.kind === 'coordinator' ? t('当前可见 scope：协调者实例范围。', 'Scope: coordinator instance.') : t('当前可见 scope 未知，不从明细重算实例总数。', 'Scope unknown; do not infer instance totals.')),
+    records === null ? diagnostic(t('票账本未知：', 'Ticket ledger unknown: ') + (inputReadFailure(view, 'records') ?? t('未返回账本', 'Ledger not returned')) + t('；保留显式占位身份。', '; explicit occupancy IDs retained.')) : null,
+    taskReferenceRows(records) === null ? diagnostic(t('任务引用读取能力未知或不支持；未解析 handle 不视为业务票或空清单。', 'Task reference support unknown or unavailable. Unresolved handles do not imply tickets or an empty list.')) : null,
+    held === null ? diagnostic(t('占位明细未知：未返回占位记录。', 'Occupancy unknown: no records returned.')) : h('div', null,
+      diagnostic(t('本次可展示 held=true 占位 ', 'Visible held entries: ') + held.length + t(' 条。', '.')),
       held.map(row => {
         const reference = taskReferenceRows(records)?.find(reference => reference.workflowId === row.workflowId && reference.localTicketId === row.localTicketId)
         const ticket = records?.tickets?.find(ticket => ticket.workflowId === row.workflowId && ticket.localTicketId === row.localTicketId)
         return h('article', { key: row.workflowId + ':' + row.localTicketId },
           h('p', { style: { margin: '8px 0 4px' } }, h('strong', null,
-            (reference?.value.source.kind === 'external' ? reference.value.source.taskId : '本地 handle：' + row.localTicketId)
+            (reference?.value.source.kind === 'external' ? reference.value.source.taskId : t('本地 handle：', 'Local handle: ') + row.localTicketId)
               + (reference?.value.label ? ' · ' + reference.value.label : ticket === undefined ? '' : ' · ' + ticket.value.title))),
-          h('p', { style: { color: decisionSecondary, fontSize: '12px' } }, '工作流：' + workflowIdentity(records, row.workflowId) + ' · held=true 占位 · ' + ticketIdentity(records, row.workflowId, row.localTicketId)),
-          reference === undefined ? h('p', null, ticket === undefined || records === null ? '票标题/状态未在当前授权账本返回。' : ticketStatusText(records, ticket)) : h(TaskReferenceItem, { row: reference, showMarker }), technicalDetails(row))
+          h('p', { style: { color: decisionSecondary, fontSize: '12px' } }, t('工作流：', 'Workflow: ') + workflowIdentity(records, row.workflowId) + t(' · held=true 占位 · ', ' · held=true · ') + ticketIdentity(records, row.workflowId, row.localTicketId, t)),
+          reference === undefined ? h('p', null, ticket === undefined || records === null ? t('票标题/状态未在当前授权账本返回。', 'No ticket title or status returned in the authorized ledger.') : ticketStatusText(records, ticket, t)) : h(TaskReferenceItem, { row: reference, showMarker }), technicalDetails(row, t))
       })),
-    records === null ? null : h('details', null, h('summary', null, '全部状态定义与计数（含零值）'),
+    records === null ? null : h('details', null, h('summary', null, t('全部状态定义与计数（含零值）', 'All status definitions and counts (including zero)')),
       records.summary.statusCounts.map(axis => h('div', { key: axis.workflowId + ':' + axis.axisKey },
         h('p', null, axis.workflowId + ' / ' + axis.label + '（' + axis.counting + '） · 未报告 ' + countText(axis.unreported)),
         axis.statuses.map(status => h('p', { key: status.statusKey }, status.label + ' [' + status.statusKey + '] ' + countText(status.count) + (status.meaning ? ' · ' + status.meaning : '')))))))
@@ -1523,10 +1526,11 @@ function DecisionReadingItem(props: { readonly t: DecisionText; readonly decisio
       props.edit && !(props.decisionOnly && props.updated) ? h(Button, { variant: 'ghost', onClick: props.edit, size: 'sm', style: { marginTop: '8px', maxWidth: '100%', height: 'auto', whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'left' } }, props.decisionOnly ? t('答复此项', 'Reply') : t('阅读 / 编辑：', 'Read / edit: ') + preview) : null))
 }
 /** Mount with an authorization identity key. Open items retain their original region on classification changes. */
-function DecisionQueues(props: { readonly t: DecisionText; readonly view: ClientSessionSnapshot; readonly edit?: (row: DecisionRecord) => void; readonly template?: DecisionTemplateAccess }): ReactElement {
+function DecisionQueues(props: { readonly labels?: DecisionText; readonly t: DecisionText; readonly view: ClientSessionSnapshot; readonly edit?: (row: DecisionRecord) => void; readonly template?: DecisionTemplateAccess }): ReactElement {
+  const t: DecisionText = props.labels ?? (zh => zh)
   const records = inputRecords(props.view)
   const [opened, setOpened] = useState<Record<string, readonly string[]>>({ pending: [], check: [], other: [] })
-  if (records === null || !Array.isArray(records.decisions)) return diagnostic('裁决账本未知：未返回授权事项列表，不作空清单或 0。')
+  if (records === null || !Array.isArray(records.decisions)) return diagnostic(t('裁决账本未知：未返回授权事项列表，不作空清单或 0。', 'Decision ledger unknown: no authorized list returned. Do not infer an empty list or zero.'))
   const all = uniqueDecisionRecords(records.decisions)
   const matches = { pending: isPendingUserDecision, check: (row: DecisionRecord) => isAwaitingImplementation(row) || isNonUserPending(row), other: (row: DecisionRecord) => !isPendingUserDecision(row) && !isAwaitingImplementation(row) && !isNonUserPending(row) }
   const rows = (group: keyof typeof matches): readonly DecisionRecord[] => all.filter(row => matches[group](row) || opened[group]!.includes(decisionRecordKey(row)))
@@ -1534,25 +1538,25 @@ function DecisionQueues(props: { readonly t: DecisionText; readonly view: Client
     h(DecisionReadingItem, { t: props.t, decision: row, records, decisionOnly: props.view.policy.decisionOnly, template: props.template, updated: !matches[group](row), edit: props.edit === undefined ? undefined : () => props.edit!(row),
       onOpen: (open: boolean) => setOpened(current => { const key = decisionRecordKey(row), keys = current[group]!; return { ...current, [group]: open ? [...new Set([...keys, key])] : keys.filter(item => item !== key) } }) })))
   return h('div', { style: { minWidth: 0, textAlign: 'left' } },
-    h('section', { 'aria-label': '待你裁决' }, h('h4', { style: { fontSize: '14px', margin: '12px 0 6px' } }, '待你裁决 ' + countText(records.summary.pendingUserDecisionCount)),
-      decisionSummaryMismatch('待你裁决', records.summary.pendingUserDecisionCount, all.filter(isPendingUserDecision).length),
-      rows('pending').length ? items('pending') : h('p', { style: { fontSize: '12px', color: decisionSecondary } }, '本次授权账本未返回待你裁决事项；不从空明细重算摘要计数。')),
-    props.view.policy.decisionOnly ? null : h('section', { 'aria-label': '记录核对' }, h('h4', { style: { fontSize: '14px', margin: '12px 0 6px' } }, '记录核对'), recordCheckFacts(records), items('check')),
-    props.view.policy.decisionOnly ? null : h('details', { 'aria-label': '其他裁决记录' }, h('summary', { style: { fontSize: '13px', color: decisionSecondary, cursor: 'pointer' } }, '其他裁决记录（不是待你裁决） · ' + all.filter(matches.other).length + ' 条'), items('other')))
+    h('section', { 'aria-label': t('待你裁决', 'Pending your decision') }, h('h4', { style: { fontSize: '14px', margin: '12px 0 6px' } }, t('待你裁决 ', 'Pending your decision ') + countText(records.summary.pendingUserDecisionCount)),
+      decisionSummaryMismatch(t('待你裁决', 'Pending your decision'), records.summary.pendingUserDecisionCount, all.filter(isPendingUserDecision).length),
+      rows('pending').length ? items('pending') : h('p', { style: { fontSize: '12px', color: decisionSecondary } }, t('本次授权账本未返回待你裁决事项；不从空明细重算摘要计数。', 'No pending decisions returned in this authorized view. The summary count remains authoritative.'))),
+    props.view.policy.decisionOnly ? null : h('section', { 'aria-label': t('记录核对', 'Record checks') }, h('h4', { style: { fontSize: '14px', margin: '12px 0 6px' } }, t('记录核对', 'Record checks')), recordCheckFacts(records, t), items('check')),
+    props.view.policy.decisionOnly ? null : h('details', { 'aria-label': t('其他裁决记录', 'Other decisions') }, h('summary', { style: { fontSize: '13px', color: decisionSecondary, cursor: 'pointer' } }, t('其他裁决记录（不是待你裁决） · ', 'Other decisions (not awaiting you) · ') + all.filter(matches.other).length + t(' 条', '')), items('other')))
 }
 function decisionReadingIdentity(view: ClientSessionSnapshot): string {
   const scope = view.records?.scope
   const scopeIdentity = scope?.kind === 'assigned' ? [scope.kind, scope.workflowId, Array.isArray(scope.ticketIds) ? [...scope.ticketIds].sort() : null] : scope?.kind ?? null
   return JSON.stringify([summaryReadingIdentity(view), view.policyGrants.revision, scopeIdentity, inputRecords(view) !== null])
 }
-function recordCheckFacts(records: InstrumentSnapshot): ReactElement {
+function recordCheckFacts(records: InstrumentSnapshot, t: DecisionText = zh => zh): ReactElement {
   const rows = Array.isArray(records.decisions) ? uniqueDecisionRecords(records.decisions) : null
   return h('div', { style: { fontSize: '12px', color: decisionSecondary, lineHeight: 1.6 } },
-    h('p', { style: { margin: '6px 0' } }, '原待落实标记 ' + countText(records.summary.awaitingImplementationCount) + '，不等于未完成任务；保留原始兼容标记，需按任务依据核对。'),
-    h('p', { style: { margin: '6px 0' } }, '非用户 pending 记录：' + (rows === null ? '未知' : rows.filter(isNonUserPending).length) + '（当前授权列表）；与原待落实标记可重叠，不能相加。'),
-    rows === null ? diagnostic('核对清单未知：未返回授权事项列表，不作空清单或 0。') : h('div', null,
-      decisionSummaryMismatch('原待落实标记', records.summary.awaitingImplementationCount, rows.filter(isAwaitingImplementation).length),
-      decisionSummaryMismatch('待你裁决', records.summary.pendingUserDecisionCount, rows.filter(isPendingUserDecision).length)))
+    h('p', { style: { margin: '6px 0' } }, t('原待落实标记 ', 'Legacy implementation flags: ') + countText(records.summary.awaitingImplementationCount) + t('，不等于未完成任务；保留原始兼容标记，需按任务依据核对。', '. These are not unfinished task counts. Check the underlying tasks.')),
+    h('p', { style: { margin: '6px 0' } }, t('非用户 pending 记录：', 'Pending for others: ') + (rows === null ? t('未知', 'Unknown') : rows.filter(isNonUserPending).length) + t('（当前授权列表）；与原待落实标记可重叠，不能相加。', ' (authorized list). May overlap with legacy flags; do not add them.')),
+    rows === null ? diagnostic(t('核对清单未知：未返回授权事项列表，不作空清单或 0。', 'No authorized list returned. Count unknown, not zero.')) : h('div', null,
+      decisionSummaryMismatch(t('原待落实标记', 'Legacy flags'), records.summary.awaitingImplementationCount, rows.filter(isAwaitingImplementation).length),
+      decisionSummaryMismatch(t('待你裁决', 'Pending your decision'), records.summary.pendingUserDecisionCount, rows.filter(isPendingUserDecision).length)))
 }
 function inputDecisionDetails(view: ClientSessionSnapshot, category: 'pending' | 'awaiting', openedKeys: readonly string[], t: DecisionText, template?: DecisionTemplateAccess,
   disclosure?: { readonly expanded: readonly string[]; readonly toggle: (key: string, open: boolean) => void }): ReactElement {
@@ -2129,12 +2133,13 @@ export function Details(props: DetailsProps & { readonly summaryIdentity?: strin
 }
 
 /** The host owns layout; retire only our own tab occurrence after confirmed silence. */
-export function CollaborationTabTitle(props: PropsRuntime<'sidebar.right.pane.tab.title'> & { readonly summary: SummaryObserver }): ReactElement | null {
+export function CollaborationTabTitle(props: PropsRuntime<'sidebar.right.pane.tab.title'> & { readonly summary: SummaryObserver; readonly workflowLocale?: WorkflowLocale | undefined }): ReactElement | null {
+  const t = useDecisionText(props.workflowLocale)
   const observation = useSummaryObservation(props.summary)
   const tab = props.useTabInfo().tab
   const silent = observation.status === 'ready' && observation.value.sessionId === props.sessionId && observation.value.policy.collaborationEnabled === false
   useEffect(() => { if (silent && !tab.signal.aborted) tab.actions.close() }, [silent, tab.actions, tab.signal])
-  return permitsCollaboration(observation, props.sessionId) ? h('span', null, observation.value.policy.decisionOnly ? '待你裁决' : '协作') : null
+  return permitsCollaboration(observation, props.sessionId) ? h('span', null, observation.value.policy.decisionOnly ? t('待你裁决', 'Pending decisions') : t('协作', 'Collaboration')) : null
 }
 
 function bindingRows(view: ClientSessionSnapshot): readonly WorktreeBindingCurrent[] | null {
@@ -2161,16 +2166,17 @@ export function bindingSummary(view: ClientSessionSnapshot): string {
     return '工作树绑定 ' + rows.length + (reminders ? ' · 待处置 ' + reminders : '')
   } catch { return '工作树绑定未知' }
 }
-export function WorktreeBindingsPanel(props: { readonly view: ClientSessionSnapshot; readonly remote: ControlsRemote; readonly refresh: () => Promise<void> }): ReactElement {
+export function WorktreeBindingsPanel(props: { readonly t?: DecisionText; readonly view: ClientSessionSnapshot; readonly remote: ControlsRemote; readonly refresh: () => Promise<void> }): ReactElement {
+  const t: DecisionText = props.t ?? (zh => zh)
   let rows: readonly WorktreeBindingCurrent[] | null
-  try { rows = bindingRows(props.view) } catch (error) { return diagnostic('工作树绑定未知：' + errorText(error)) }
+  try { rows = bindingRows(props.view) } catch (error) { return diagnostic(t('工作树绑定未知：', 'Worktree bindings unknown: ') + errorText(error)) }
   const reason = props.view.health.find(row => ['worktree-bindings', 'worktrees'].includes(row.scope) && row.status === 'unknown')?.reason
-  return h('section', { 'aria-label': '工作树绑定仪器' }, h('h4', null, '工作树绑定（当前注入视图）'),
-    diagnostic('这里只登记业务状态，不创建、合并或删除工作树/分支，不证明已执行 Git。已清理树退出当前视图，历史需主动查询。'),
-    rows === null ? diagnostic('工作树绑定数量未知：' + (reason ?? '宿主未返回绑定投影')) : h('div', null,
-      diagnostic('当前绑定 ' + rows.length + '（不是完整历史或执行总数）'),
-      rows.map(row => h(WorktreeBindingEditor, { key: props.view.sessionId + ':' + row.bindingId, sessionId: props.view.sessionId, row, remote: props.remote, refresh: props.refresh })),
-      rows.some(row => row.value.business.state === 'discarded') ? diagnostic('废弃但未清理的工作树仍待处置，不自动隐藏或删除。') : null))
+  return h('section', { 'aria-label': t('工作树绑定仪器', 'Worktree binding status') }, h('h4', null, t('工作树绑定（当前注入视图）', 'Worktree bindings (current context)')),
+    diagnostic(t('这里只登记业务状态，不创建、合并或删除工作树/分支，不证明已执行 Git。已清理树退出当前视图，历史需主动查询。', 'Records status only. It does not create, merge or delete worktrees or branches, or prove Git ran. Query history for cleaned worktrees.')),
+    rows === null ? diagnostic(t('工作树绑定数量未知：', 'Worktree binding count unknown: ') + (reason ?? t('宿主未返回绑定投影', 'No bindings view returned by the host'))) : h('div', null,
+      diagnostic(t('当前绑定 ', 'Current bindings: ') + rows.length + t('（不是完整历史或执行总数）', ' (not full history or execution count)')),
+      rows.map(row => h(WorktreeBindingEditor, { t, key: props.view.sessionId + ':' + row.bindingId, sessionId: props.view.sessionId, row, remote: props.remote, refresh: props.refresh })),
+      rows.some(row => row.value.business.state === 'discarded') ? diagnostic(t('废弃但未清理的工作树仍待处置，不自动隐藏或删除。', 'Discarded worktrees still need cleanup. They are not hidden or deleted automatically.')) : null))
 }
 function observationRows(view: ClientSessionSnapshot): readonly WorktreeObservationView[] | null {
   const failure = view.health.find(row => row.scope === 'worktree-observations' && row.status === 'unknown')
@@ -2263,7 +2269,8 @@ export function WorktreeObservationEditor(props: { readonly sessionId: string; r
     h('button', { type: 'button', disabled: busy, onClick: () => { setBase(props.row); setState(props.row.value.business.state); setNotes(props.row.value.business.notes ?? ''); setMessage(null) } }, '重新读取观测（丢弃草稿）'),
     message === null ? null : diagnostic(message))
 }
-export function WorktreeBindingEditor(props: { readonly sessionId: string; readonly row: WorktreeBindingCurrent; readonly remote: ControlsRemote; readonly refresh: () => Promise<void> }): ReactElement {
+export function WorktreeBindingEditor(props: { readonly t?: DecisionText; readonly sessionId: string; readonly row: WorktreeBindingCurrent; readonly remote: ControlsRemote; readonly refresh: () => Promise<void> }): ReactElement {
+  const t: DecisionText = props.t ?? (zh => zh)
   const [base, setBase] = useState(props.row)
   const [state, setState] = useState(props.row.value.business.state)
   const [notes, setNotes] = useState(props.row.value.business.notes ?? '')
@@ -2280,28 +2287,28 @@ export function WorktreeBindingEditor(props: { readonly sessionId: string; reado
     try { const request = parseHostJson({ action: 'update', command: { operationId: crypto.randomUUID(), bindingId: base.bindingId, expectedRevision: base.revision, state, notes } })
       const response = object(parseHostJson(remoteValue(await props.remote.worktreeAction(props.sessionId, request))))
       if (!lifetime.active || generation !== lifetime.generation) return
-      if (response.bindingId !== base.bindingId) throw new Error('工作树更新回执归属不一致')
+      if (response.bindingId !== base.bindingId) throw new Error(t('工作树更新回执归属不一致', 'Binding receipt mismatch'))
       safeCount(response.revision)
       const saved = object(object(response.value).business)
-      if (saved.state !== state || (saved.notes ?? '') !== notes) throw new Error('工作树业务回执缺失或与登记不一致')
-      setMessage('已保存业务登记；未执行 Git 或物理删除，事实观测与业务登记分别标来源。')
+      if (saved.state !== state || (saved.notes ?? '') !== notes) throw new Error(t('工作树业务回执缺失或与登记不一致', 'Missing or inconsistent binding receipt'))
+      setMessage(t('已保存业务登记；未执行 Git 或物理删除，事实观测与业务登记分别标来源。', 'Record saved. No Git or physical deletion performed. Observations and reports have separate sources.'))
       await props.refresh()
-    } catch (error) { if (lifetime.active && generation === lifetime.generation) setMessage('登记结果未知/冲突：' + errorText(error)) }
+    } catch (error) { if (lifetime.active && generation === lifetime.generation) setMessage(t('登记结果未知/冲突：', 'Record unknown or conflicting: ') + errorText(error)) }
     finally { if (lifetime.active && generation === lifetime.generation) setBusy(false) }
   }
-  if (lifetime.sessionId !== props.sessionId || lifetime.bindingId !== props.row.bindingId) return diagnostic('工作树归属变化；登记草稿未知，等待重新读取。')
-  return h('article', { 'aria-label': '工作树绑定 ' + props.row.bindingId },
+  if (lifetime.sessionId !== props.sessionId || lifetime.bindingId !== props.row.bindingId) return diagnostic(t('工作树归属变化；登记草稿未知，等待重新读取。', 'Worktree ownership changed. Draft unknown; awaiting reload.'))
+  return h('article', { 'aria-label': t('工作树绑定 ', 'Worktree binding ') + props.row.bindingId },
     h('strong', null, props.row.bindingId + ' · ' + props.row.value.business.state),
-    diagnostic('计划子会话 ' + props.row.value.plannedChildSessionId + ' · 实际子会话 ' + (props.row.value.actualChildSessionId ?? '未知') + ' · 实际目录 ' + (props.row.value.actualCwd ?? '未知')),
-    diagnostic('原生接收观测 ' + props.row.value.acceptance + ' / ' + props.row.value.outcome + '（程序字段） · 当前登记来源 ' + props.row.source + ' · 当前登记时间 ' + props.row.recordedAt),
+    diagnostic(t('计划子会话 ', 'Planned child session ') + props.row.value.plannedChildSessionId + t(' · 实际子会话 ', ' · Actual child session ') + (props.row.value.actualChildSessionId ?? t('未知', 'Unknown')) + t(' · 实际目录 ', ' · Actual directory ') + (props.row.value.actualCwd ?? t('未知', 'Unknown'))),
+    diagnostic(t('原生接收观测 ', 'Native acceptance ') + props.row.value.acceptance + ' / ' + props.row.value.outcome + t('（程序字段） · 当前登记来源 ', ' (program data) · Record source ') + props.row.source + t(' · 当前登记时间 ', ' · Recorded at ') + props.row.recordedAt),
     pretty({ requestedCwd: props.row.value.requestedCwd, task: props.row.value.task ?? null, author: props.row.author, diagnostic: props.row.value.diagnostic }),
-    props.row.value.business.state === 'discarded' ? diagnostic('废弃但未清理：待处置提醒仍保留。') : null,
-    h('label', null, '业务状态 ', h('select', { disabled: busy, value: state, onChange: (event: ChangeEvent<HTMLSelectElement>) => { const next = event.target.value; if (next === 'active' || next === 'discarded' || next === 'cleaned') setState(next) } },
-      h('option', { value: 'active' }, '使用中'), h('option', { value: 'discarded' }, '废弃但未清理'), h('option', { value: 'cleaned' }, '登记已清理'))),
-    h('label', null, '业务说明 ', h('textarea', { disabled: busy, value: notes, onChange: (event: ChangeEvent<HTMLTextAreaElement>) => setNotes(event.target.value) })),
-    diagnostic('草稿绑定修订 ' + base.revision + '；背景刷新不会升级保存修订。已清理是业务登记，不是此界面执行 Git 的回执。'),
-    h('button', { type: 'button', disabled: busy, onClick: () => { void save() } }, '保存业务登记（不执行 Git）'),
-    h('button', { type: 'button', disabled: busy, onClick: () => { setBase(props.row); setState(props.row.value.business.state); setNotes(props.row.value.business.notes ?? ''); setMessage(null) } }, '重新读取绑定（丢弃草稿）'),
+    props.row.value.business.state === 'discarded' ? diagnostic(t('废弃但未清理：待处置提醒仍保留。', 'Discarded but not cleaned: reminder retained.')) : null,
+    h('label', null, t('业务状态 ', 'Reported status '), h('select', { disabled: busy, value: state, onChange: (event: ChangeEvent<HTMLSelectElement>) => { const next = event.target.value; if (next === 'active' || next === 'discarded' || next === 'cleaned') setState(next) } },
+      h('option', { value: 'active' }, t('使用中', 'Active')), h('option', { value: 'discarded' }, t('废弃但未清理', 'Discarded, not cleaned')), h('option', { value: 'cleaned' }, t('登记已清理', 'Reported cleaned')))),
+    h('label', null, t('业务说明 ', 'Notes '), h('textarea', { disabled: busy, value: notes, onChange: (event: ChangeEvent<HTMLTextAreaElement>) => setNotes(event.target.value) })),
+    diagnostic(t('草稿绑定修订 ', 'Draft binding revision ') + base.revision + t('；背景刷新不会升级保存修订。已清理是业务登记，不是此界面执行 Git 的回执。', '. Background refresh does not update the save revision. Cleaned is a report, not evidence of Git operations.')),
+    h('button', { type: 'button', disabled: busy, onClick: () => { void save() } }, t('保存业务登记（不执行 Git）', 'Save record (no Git operations)')),
+    h('button', { type: 'button', disabled: busy, onClick: () => { setBase(props.row); setState(props.row.value.business.state); setNotes(props.row.value.business.notes ?? ''); setMessage(null) } }, t('重新读取绑定（丢弃草稿）', 'Reload binding (discard draft)')),
     message === null ? null : diagnostic(message))
 }
 
@@ -2309,7 +2316,7 @@ interface HistorySummaryView { readonly historyId: string; readonly kind: string
 type SourceDomain = 'records' | 'windows' | 'worktrees'
 interface HistoryPageView { readonly rows: readonly HistorySummaryView[]; readonly total: number; readonly cut: number; readonly nextCursor: HostJson; readonly coverage: HostJson; readonly sourceRevisions: Readonly<Record<SourceDomain, number | null>> }
 function knownRevision(value: unknown): number | null { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null }
-function sourceCleanupPlan(row: HistorySummaryView, page: HistoryPageView, instanceId: string): { readonly domain: SourceDomain; readonly request: HostJson | null; readonly reason: string } | null {
+function sourceCleanupPlan(row: HistorySummaryView, page: HistoryPageView, instanceId: string, t: DecisionText): { readonly domain: SourceDomain; readonly request: HostJson | null; readonly reason: string } | null {
   const domain: SourceDomain | null = row.sourceDomain === 'worktree-bindings' && row.kind === 'worktree' ? 'worktrees'
     : row.sourceDomain === 'instruments' && ['workflow', 'ticket', 'decision'].includes(row.kind) ? 'records'
       : row.sourceDomain === 'windows' && ['ticket-window', 'execution', 'runtime-knowledge'].includes(row.kind) ? 'windows' : null
@@ -2326,11 +2333,11 @@ function sourceCleanupPlan(row: HistorySummaryView, page: HistoryPageView, insta
       if (row.kind === 'execution') { const generation = knownRevision(pair[1]); if (generation === null || generation < 1) throw new Error('execution generation is unknown'); selector = { targets: [{ kind: 'execution', executionId: first }] } }
       else { const second = nonempty(pair[1]); selector = { targets: [row.kind === 'decision' ? { kind: 'decision', workflowId: first, decisionId: second } : { kind: 'ticket', workflowId: first, localTicketId: second }] } }
     }
-  } catch { return { domain, request: null, reason: '源对象选择器未知或不一致，删除不可用；不猜测工作流/票/执行身份。' } }
+  } catch { return { domain, request: null, reason: t('源对象选择器未知或不一致，删除不可用；不猜测工作流/票/执行身份。', 'Deletion unavailable: the source selector is unknown or inconsistent. Verify the workflow, ticket or execution.') } }
   const expectedRevision = page.sourceRevisions[domain]; const throughRevision = knownRevision(row.version)
-  if (expectedRevision === null || throughRevision === null) return { domain, request: null, reason: '源修订或本版本未知，源旧历史删除不可用；请重新查询，不补零。' }
-  if (throughRevision > expectedRevision) return { domain, request: null, reason: '本版本超出已读取源修订，删除不可用；请重新查询。' }
-  return { domain, request: { expectedRevision, throughRevision, ...object(selector) } as HostJson, reason: '源修订 ' + expectedRevision + ' · 截至版本 ' + throughRevision + '；仅此对象的源旧历史，保留最新/当前记录。' }
+  if (expectedRevision === null || throughRevision === null) return { domain, request: null, reason: t('源修订或本版本未知，源旧历史删除不可用；请重新查询，不补零。', 'Deletion unavailable: source revision or record version unknown. Query again.') }
+  if (throughRevision > expectedRevision) return { domain, request: null, reason: t('本版本超出已读取源修订，删除不可用；请重新查询。', 'Deletion unavailable: version newer than the source revision. Query again.') }
+  return { domain, request: { expectedRevision, throughRevision, ...object(selector) } as HostJson, reason: t('源修订 ', 'Source revision ') + expectedRevision + t(' · 截至版本 ', ' · through version ') + throughRevision + t('；仅此对象的源旧历史，保留最新/当前记录。', '; older source history for this object only. Current record retained.') }
 }
 function safeCount(value: unknown): number { if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Host count is unavailable'); return value }
 function sameInstance(value: unknown, expected: ClientSessionSnapshot['instance']): void {
@@ -2358,7 +2365,8 @@ function historyPage(value: unknown, expected: ClientSessionSnapshot['instance']
   return { rows, total, cut, nextCursor, coverage, sourceRevisions }
 }
 /** Effects only fence lifetime; all history reads are initiated by explicit clicks. */
-export function HistoryPanel(props: { readonly sessionId: string; readonly instance: ClientSessionSnapshot['instance']; readonly remote: ControlsRemote; readonly refresh: () => Promise<void> }): ReactElement {
+export function HistoryPanel(props: { readonly t?: DecisionText; readonly sessionId: string; readonly instance: ClientSessionSnapshot['instance']; readonly remote: ControlsRemote; readonly refresh: () => Promise<void> }): ReactElement {
+  const t: DecisionText = props.t ?? (zh => zh)
   const [kind, setKind] = useState('')
   const [recordId, setRecordId] = useState('')
   const [page, setPage] = useState<HistoryPageView | null>(null)
@@ -2375,8 +2383,8 @@ export function HistoryPanel(props: { readonly sessionId: string; readonly insta
     try { const value = parseHostJson(remoteValue(await props.remote.historyAction(props.sessionId, parseHostJson(request), controller.signal)))
       if (lifetime.active && generation === lifetime.generation) receive(value)
     } catch (error) { if (lifetime.active && generation === lifetime.generation) {
-      const action = object(request); const operation = action.action === 'purge-source' ? ' · 操作 ' + String(object(action.request).operationId) : ''
-      setPage(null); setDetails({}); setMessage('历史状态未知：' + errorText(error) + operation)
+      const action = object(request); const operation = action.action === 'purge-source' ? t(' · 操作 ', ' · operation ') + String(object(action.request).operationId) : ''
+      setPage(null); setDetails({}); setMessage(t('历史状态未知：', 'History status unknown: ') + errorText(error) + operation)
     } }
     finally { if (lifetime.active && generation === lifetime.generation) setBusy(false) }
   }
@@ -2388,67 +2396,67 @@ export function HistoryPanel(props: { readonly sessionId: string; readonly insta
     void run({ action: 'detail', historyIds: [row.historyId] }, value => {
       const detail = object(value); safeCount(detail.revision)
       const coverage = object(detail.coverage)
-      if (typeof coverage.purged !== 'boolean' || typeof coverage.notRecorded !== 'boolean' || !Array.isArray(coverage.sources) || typeof detail.notRecorded !== 'boolean') throw new Error('历史详情覆盖范围未知')
-      if (!Array.isArray(detail.rows) || !Array.isArray(detail.missingHistoryIds)) throw new Error('历史详情未知')
-      for (const item of detail.rows) { const found = object(item); if (found.historyId !== row.historyId || !Object.hasOwn(found, 'snapshot')) throw new Error('历史详情身份不一致') }
+      if (typeof coverage.purged !== 'boolean' || typeof coverage.notRecorded !== 'boolean' || !Array.isArray(coverage.sources) || typeof detail.notRecorded !== 'boolean') throw new Error(t('历史详情覆盖范围未知', 'History detail coverage unknown'))
+      if (!Array.isArray(detail.rows) || !Array.isArray(detail.missingHistoryIds)) throw new Error(t('历史详情未知', 'History details unavailable'))
+      for (const item of detail.rows) { const found = object(item); if (found.historyId !== row.historyId || !Object.hasOwn(found, 'snapshot')) throw new Error(t('历史详情身份不一致', 'History detail identity mismatch')) }
       setDetails(previous => ({ ...previous, [row.historyId]: value }))
     })
   }
   const mutate = (request: HostJson): void => {
     void run(request, value => {
       safeCount(object(value).revision); setPage(null); setDetails({})
-      setMessage('已提交历史副本/注入操作；未执行 Git 删除或磁盘清理，未声称删除源事件或原生会话。可重新查询核对结果。')
+      setMessage(t('已提交历史副本/注入操作；未执行 Git 删除或磁盘清理，未声称删除源事件或原生会话。可重新查询核对结果。', 'History copy or context change submitted. Query again to verify. No Git or disk cleanup; this does not confirm deletion of source events or native sessions.'))
       void props.refresh()
     })
   }
   const sourceControls = (row: HistorySummaryView, page: HistoryPageView): ReactElement | null => {
-    const plan = sourceCleanupPlan(row, page, props.instance.instrumentInstanceId)
+    const plan = sourceCleanupPlan(row, page, props.instance.instrumentInstanceId, t)
     if (plan === null) return null
     const purgeSource = (): void => {
       if (plan.request === null) return
       const operationId = crypto.randomUUID()
       void run({ action: 'purge-source', domain: plan.domain, request: { ...object(plan.request), operationId } } as HostJson, value => {
         const receipt = object(value)
-        if ((receipt.operationId !== undefined && receipt.operationId !== operationId) || (receipt.domain !== undefined && receipt.domain !== plan.domain)) throw new Error('源清理回执操作身份不一致')
+        if ((receipt.operationId !== undefined && receipt.operationId !== operationId) || (receipt.domain !== undefined && receipt.domain !== plan.domain)) throw new Error(t('源清理回执操作身份不一致', 'Source cleanup receipt identity mismatch'))
         const sourceCount = receipt.sourceRemovedVersions == null ? null : safeCount(receipt.sourceRemovedVersions)
         const derivedCount = receipt.derivedPurgedRows == null ? null : safeCount(receipt.derivedPurgedRows)
         const confirmed = receipt.acknowledgedSuppressionRows == null ? 0 : safeCount(receipt.acknowledgedSuppressionRows)
-        const source = sourceCount === null ? '源旧历史删除条数未知' : sourceCount === 0 ? '源旧历史未删除（0 条）' : '已删除所选对象的源旧历史 ' + sourceCount + ' 条'
-        const derived = derivedCount === null ? (confirmed > 0 ? '衍生副本确认至少删除 ' + confirmed + ' 条，总数未知' : '衍生副本删除条数未知') : derivedCount === 0 ? '衍生副本未删除（0 条）' : '已删除衍生副本 ' + derivedCount + ' 条'
-        const evidence = source + '；' + derived + '。'
-        if (receipt.receiptRecording === 'failed-or-uncertain') throw new Error('源清理回执记录失败或不确定。' + evidence + String(receipt.error ?? ''))
-        if (receipt.phase === 'partial') throw new Error('源清理部分完成/状态未知。' + evidence + String(receipt.error ?? ''))
-        if (receipt.scope !== 'selected-source-history-only' || receipt.domain !== plan.domain || receipt.sourceOutcome !== 'completed' || receipt.derivedOutcome !== 'completed' || receipt.nativeConversationDeleted !== false || typeof receipt.replayed !== 'boolean') throw new Error('源清理回执不完整或归属不一致')
+        const source = sourceCount === null ? t('源旧历史删除条数未知', 'Older source history removal count unknown') : sourceCount === 0 ? t('源旧历史未删除（0 条）', 'No older source history removed (0)') : t('已删除所选对象的源旧历史 ', 'Older source history removed: ') + sourceCount + t(' 条', ' rows')
+        const derived = derivedCount === null ? (confirmed > 0 ? t('衍生副本确认至少删除 ', 'Derived copies removed: at least ') + confirmed + t(' 条，总数未知', ' rows; total unknown') : t('衍生副本删除条数未知', 'Derived copy removal count unknown')) : derivedCount === 0 ? t('衍生副本未删除（0 条）', 'No derived copies removed (0)') : t('已删除衍生副本 ', 'Derived copies removed: ') + derivedCount + t(' 条', ' rows')
+        const evidence = source + t('；', '; ') + derived + t('。', '. ')
+        if (receipt.receiptRecording === 'failed-or-uncertain') throw new Error(t('源清理回执记录失败或不确定。', 'Source cleanup receipt missing or uncertain. ') + evidence + String(receipt.error ?? ''))
+        if (receipt.phase === 'partial') throw new Error(t('源清理部分完成/状态未知。', 'Source cleanup incomplete or uncertain. ') + evidence + String(receipt.error ?? ''))
+        if (receipt.scope !== 'selected-source-history-only' || receipt.domain !== plan.domain || receipt.sourceOutcome !== 'completed' || receipt.derivedOutcome !== 'completed' || receipt.nativeConversationDeleted !== false || typeof receipt.replayed !== 'boolean') throw new Error(t('源清理回执不完整或归属不一致', 'Source cleanup receipt incomplete or mismatched'))
         safeCount(receipt.appliedRevision ?? receipt.revision); setPage(null); setDetails({})
-        setMessage('源清理阶段已确认：' + evidence + '保留当前/最新记录。未删除原生会话，未执行 Git 或磁盘清理。' + (receipt.replayed ? '（原操作回执重放）' : ''))
+        setMessage(t('源清理阶段已确认：', 'Source cleanup confirmed: ') + evidence + t('保留当前/最新记录。未删除原生会话，未执行 Git 或磁盘清理。', 'Current records retained. No native session deletion, Git operations or disk cleanup.') + (receipt.replayed ? t('（原操作回执重放）', ' (original receipt replayed)') : ''))
         void props.refresh()
       })
     }
-    return h('div', { 'aria-label': '源旧历史操作 ' + row.historyId }, diagnostic(plan.reason),
-      h('button', { type: 'button', disabled: busy || plan.request === null, onClick: purgeSource }, '删除此对象截至本版本的源旧历史（保当前）'))
+    return h('div', { 'aria-label': t('源旧历史操作 ', 'Source history actions for ') + row.historyId }, diagnostic(plan.reason),
+      h('button', { type: 'button', disabled: busy || plan.request === null, onClick: purgeSource }, t('删除此对象截至本版本的源旧历史（保当前）', 'Delete older source history through this version (keep current)')))
   }
   const changeFilter = (set: (value: string) => void, value: string): void => { lifetime.generation++; lifetime.controller?.abort(); set(value); setPage(null); setDetails({}); setBusy(false); setMessage(null) }
-  if (lifetime.sessionId !== props.sessionId || lifetime.instanceId !== props.instance.instrumentInstanceId) return diagnostic('所选会话 历史状态未知；等待重新选择查询。')
-  return h('section', { 'aria-label': '主动历史查询' }, h('h4', null, '会话历史（按需查询）'),
-    diagnostic('主动查询历史不等于自动注入；摘要页不包含正文，详情按行展开。已清理工作树仍可查。'),
-    diagnostic('永久删除此条历史副本不可恢复，不等于 Git 删除、工作树磁盘清理，也不声称删除源事件或原生会话历史；仅提供单条显式操作。'),
-    diagnostic('源旧历史删除是独立操作：仅删除所选对象截至本版本的源旧载荷与关联副本，保留最新/当前；不删除原生会话、Git 或磁盘，不自动清理或设置默认保留期限。源修订未知不可用。'),
-    h('label', null, '类别（留空全部） ', h('input', { 'aria-label': '历史类别', value: kind, onChange: (event: ChangeEvent<HTMLInputElement>) => changeFilter(setKind, event.target.value) })),
-    h('label', null, '记录 ID（留空全部） ', h('input', { 'aria-label': '历史记录 ID', value: recordId, onChange: (event: ChangeEvent<HTMLInputElement>) => changeFilter(setRecordId, event.target.value) })),
-    h('button', { type: 'button', disabled: busy, onClick: () => query() }, '查询历史'),
+  if (lifetime.sessionId !== props.sessionId || lifetime.instanceId !== props.instance.instrumentInstanceId) return diagnostic(t('所选会话 历史状态未知；等待重新选择查询。', 'History unknown. Select the session and query again.'))
+  return h('section', { 'aria-label': t('主动历史查询', 'History query') }, h('h4', null, t('会话历史（按需查询）', 'Session history (on demand)')),
+    diagnostic(t('主动查询历史不等于自动注入；摘要页不包含正文，详情按行展开。已清理工作树仍可查。', 'Querying history does not add it to context. Expand a summary for details. Cleaned worktrees remain searchable.')),
+    diagnostic(t('永久删除此条历史副本不可恢复，不等于 Git 删除、工作树磁盘清理，也不声称删除源事件或原生会话历史；仅提供单条显式操作。', 'Deleting a history copy is permanent and affects one copy only. It does not delete Git data, worktrees, source events or native session history.')),
+    diagnostic(t('源旧历史删除是独立操作：仅删除所选对象截至本版本的源旧载荷与关联副本，保留最新/当前；不删除原生会话、Git 或磁盘，不自动清理或设置默认保留期限。源修订未知不可用。', 'Deleting older source history separately removes only older data and linked copies through the selected version, preserving current state. It does not delete native sessions, Git data or files. No automatic cleanup or default retention period. Requires a known source revision.')),
+    h('label', null, t('类别（留空全部） ', 'Kind (blank for all) '), h('input', { 'aria-label': t('历史类别', 'History kind'), value: kind, onChange: (event: ChangeEvent<HTMLInputElement>) => changeFilter(setKind, event.target.value) })),
+    h('label', null, t('记录 ID（留空全部） ', 'Record ID (blank for all) '), h('input', { 'aria-label': t('历史记录 ID', 'History record ID'), value: recordId, onChange: (event: ChangeEvent<HTMLInputElement>) => changeFilter(setRecordId, event.target.value) })),
+    h('button', { type: 'button', disabled: busy, onClick: () => query() }, t('查询历史', 'Query history')),
     message === null ? null : diagnostic(message),
-    page === null ? diagnostic(busy ? '历史读取中…' : '历史尚未查询或状态未知；不是 0 条。') : h('div', null,
-      diagnostic('匹配总数 ' + page.total + ' · 截点 ' + page.cut + ' · 本页摘要 ' + page.rows.length),
-      diagnostic('覆盖是观测标签，不保证所有原生历史已记录。recorded-history 是已记录历史；snapshot-only 只是快照。purged 表示有已删除副本，notRecorded 表示未记录或缺失。'), pretty(page.coverage),
-      page.rows.map(row => h('article', { key: row.historyId, 'aria-label': '历史行 ' + row.historyId },
-        h('strong', null, row.kind + ' · ' + row.recordId + ' · ' + row.historyId + ' · 序号 ' + row.sequence), pretty(row),
-        h('button', { type: 'button', disabled: busy, onClick: () => { if (details[row.historyId] !== undefined) setDetails(previous => { const next = { ...previous }; delete next[row.historyId]; return next }); else expand(row) } }, details[row.historyId] === undefined ? '展开详情' : '收起详情'),
+    page === null ? diagnostic(busy ? t('历史读取中…', 'Loading history…') : t('历史尚未查询或状态未知；不是 0 条。', 'History not queried or unknown. Do not assume zero records.')) : h('div', null,
+      diagnostic(t('匹配总数 ', 'Matches: ') + page.total + t(' · 截点 ', ' · cut ') + page.cut + t(' · 本页摘要 ', ' · summaries on page: ') + page.rows.length),
+      diagnostic(t('覆盖是观测标签，不保证所有原生历史已记录。recorded-history 是已记录历史；snapshot-only 只是快照。purged 表示有已删除副本，notRecorded 表示未记录或缺失。', 'Coverage does not guarantee complete history. recorded-history means a recorded event, snapshot-only a snapshot. purged indicates deleted copies; notRecorded indicates missing history.')), pretty(page.coverage),
+      page.rows.map(row => h('article', { key: row.historyId, 'aria-label': t('历史行 ', 'History row ') + row.historyId },
+        h('strong', null, row.kind + ' · ' + row.recordId + ' · ' + row.historyId + t(' · 序号 ', ' · sequence ') + row.sequence), pretty(row),
+        h('button', { type: 'button', disabled: busy, onClick: () => { if (details[row.historyId] !== undefined) setDetails(previous => { const next = { ...previous }; delete next[row.historyId]; return next }); else expand(row) } }, details[row.historyId] === undefined ? t('展开详情', 'Expand details') : t('收起详情', 'Collapse details')),
         details[row.historyId] === undefined ? null : pretty(details[row.historyId]),
-        row.kind === 'worktree' || row.kind === 'worktrees' ? diagnostic('工作树当前注入由已清理状态决定；废弃但未清理仍提示待处置。') : h('div', null,
-          h('button', { type: 'button', disabled: busy || row.purged, onClick: () => mutate({ action: 'set-context', kind: row.kind, recordId: row.recordId, included: false }) }, '退出当前注入（保留历史）'),
-          h('button', { type: 'button', disabled: busy || row.purged, onClick: () => mutate({ action: 'set-context', kind: row.kind, recordId: row.recordId, included: true }) }, '纳入当前注入')),
-        h('button', { type: 'button', disabled: busy || row.purged, onClick: () => mutate({ action: 'purge', historyIds: [row.historyId], archivedOnly: false }) }, '永久删除此条历史副本'), sourceControls(row, page))),
-      h('button', { type: 'button', disabled: busy || page.nextCursor === null, onClick: () => { if (page.nextCursor !== null) query(page.nextCursor) } }, '下一页')))
+        row.kind === 'worktree' || row.kind === 'worktrees' ? diagnostic(t('工作树当前注入由已清理状态决定；废弃但未清理仍提示待处置。', 'Cleaned worktrees leave context; discarded worktrees still require attention.')) : h('div', null,
+          h('button', { type: 'button', disabled: busy || row.purged, onClick: () => mutate({ action: 'set-context', kind: row.kind, recordId: row.recordId, included: false }) }, t('退出当前注入（保留历史）', 'Remove from context (keep history)')),
+          h('button', { type: 'button', disabled: busy || row.purged, onClick: () => mutate({ action: 'set-context', kind: row.kind, recordId: row.recordId, included: true }) }, t('纳入当前注入', 'Include in context'))),
+        h('button', { type: 'button', disabled: busy || row.purged, onClick: () => mutate({ action: 'purge', historyIds: [row.historyId], archivedOnly: false }) }, t('永久删除此条历史副本', 'Permanently delete this history copy')), sourceControls(row, page))),
+      h('button', { type: 'button', disabled: busy || page.nextCursor === null, onClick: () => { if (page.nextCursor !== null) query(page.nextCursor) } }, t('下一页', 'Next page'))))
 }
 
 export function sessionListRequested(policy: PolicySnapshot | null): boolean {
@@ -2521,36 +2529,39 @@ export function settingsSessionChoices(workspaces: readonly WorkspaceChoice[], w
 }
 /** Explicit selected-session read projection on the settings page, independent of sidebar placement. */
 export function SettingsInspection(props: { readonly workflowLocale?: WorkflowLocale | undefined; readonly sessionId: string; readonly observer: SessionObservation; readonly remote?: ControlsRemote }): ReactElement {
-  if (props.observer.sessionId !== props.sessionId) return diagnostic('会话选择与观察归属不一致；状态未知。')
+  if (props.observer.sessionId !== props.sessionId) {
+    const zh = '会话选择与观察归属不一致；状态未知。'
+    return diagnostic(props.workflowLocale?.resolveText({ zh, en: 'Session mismatch. Status unknown.' }) ?? zh)
+  }
   return h(ObservedSettingsInspection, props)
 }
 export function ObservedSettingsInspection(props: { readonly workflowLocale?: WorkflowLocale | undefined; readonly sessionId: string; readonly observer: SessionObservation; readonly remote?: ControlsRemote }): ReactElement {
   const { observer, key } = useStableObservation(props.observer)
   const observation = useObservation(observer)
   const t = useDecisionText(props.workflowLocale)
-  if (observer.sessionId !== props.sessionId || (observation.status === 'ready' && observation.value.sessionId !== props.sessionId)) return diagnostic('会话选择与观察归属不一致；状态未知。')
-  const supervision = props.remote ? h(SupervisionHistory, { remote: props.remote, sessionId: props.sessionId }) : null
-  if (observation.status !== 'ready') return h('section', { key, 'aria-label': '设置页会话仪器', style: { maxHeight: '50vh', overflow: 'auto' } }, diagnostic(props.sessionId + ' · 仪器状态未知：' + (observation.error ?? '读取中')),
-    h('button', { type: 'button', onClick: () => { void observer.refresh() } }, '重新读取所选会话'), observation.error === null ? null : supervision)
+  if (observer.sessionId !== props.sessionId || (observation.status === 'ready' && observation.value.sessionId !== props.sessionId)) return diagnostic(t('会话选择与观察归属不一致；状态未知。', 'Session mismatch. Status unknown.'))
+  const supervision = props.remote ? h(SupervisionHistory, { t, remote: props.remote, sessionId: props.sessionId }) : null
+  if (observation.status !== 'ready') return h('section', { key, 'aria-label': t('设置页会话仪器', 'Session instruments'), style: { maxHeight: '50vh', overflow: 'auto' } }, diagnostic(props.sessionId + ' · ' + (observation.error === null ? t('仪器状态未知：读取中', 'Loading session…') : t('仪器状态未知：', 'Session status unknown: ') + observation.error)),
+    h('button', { type: 'button', onClick: () => { void observer.refresh() } }, t('重新读取所选会话', 'Reload selected session')), observation.error === null ? null : supervision)
   const view = observation.value
   const hint = teamInputHint(view.team, view.policy.decisionOnly)
   if (hint !== null) return diagnostic(hint)
-  if (view.policy.decisionOnly) return h('section', { key: JSON.stringify([key, decisionReadingIdentity(view)]), 'aria-label': '设置页裁决记录', style: { maxHeight: '50vh', overflow: 'auto' } },
-    h(Button, { type: 'button', variant: 'ghost', onClick: () => { void observer.refresh() } }, '刷新所选会话'), h(DecisionQueues, { t, view }))
-  return h('section', { key: JSON.stringify([key, decisionReadingIdentity(view)]), 'aria-label': '设置页会话仪器', style: { maxHeight: '50vh', overflow: 'auto' } },
-    h('h4', null, '所选会话 ' + props.sessionId + ' · 当前投影与显式登记'),
-    diagnostic('实例 ' + view.instance.instrumentInstanceId + ' · 主会话 ' + view.instance.ownerSessionId + ' · 真实调用者 ' + view.caller.kind + ':' + view.caller.principalId),
-    h('button', { type: 'button', onClick: () => { void observer.refresh() } }, '刷新所选会话'),
+  if (view.policy.decisionOnly) return h('section', { key: JSON.stringify([key, decisionReadingIdentity(view)]), 'aria-label': t('设置页裁决记录', 'Session decisions'), style: { maxHeight: '50vh', overflow: 'auto' } },
+    h(Button, { type: 'button', variant: 'ghost', onClick: () => { void observer.refresh() } }, t('刷新所选会话', 'Refresh selected session')), h(DecisionQueues, { t, labels: t, view }))
+  return h('section', { key: JSON.stringify([key, decisionReadingIdentity(view)]), 'aria-label': t('设置页会话仪器', 'Session instruments'), style: { maxHeight: '50vh', overflow: 'auto' } },
+    h('h4', null, t('所选会话 ', 'Selected session ') + props.sessionId + t(' · 当前投影与显式登记', ' · Current view and explicit records')),
+    diagnostic(t('实例 ', 'Instance ') + view.instance.instrumentInstanceId + t(' · 主会话 ', ' · Main session ') + view.instance.ownerSessionId + t(' · 真实调用者 ', ' · Authenticated caller ') + view.caller.kind + ':' + view.caller.principalId),
+    h('button', { type: 'button', onClick: () => { void observer.refresh() } }, t('刷新所选会话', 'Refresh selected session')),
     recoveryObservationText(view, t),
-    h('h4', null, '任务引用、旧票报告与裁决记录'),
-    h(TaskReferences, { key: decisionReadingIdentity(view) + ':references', view }),
-    h('section', { 'aria-label': '设置页裁决记录' }, h(DecisionQueues, { t, key: decisionReadingIdentity(view), view })),
-    h(DecisionTechnicalDetails, { key: decisionReadingIdentity(view) + ':raw', label: '票与事项账本技术数据', value: inputRecords(view) }),
-    h('h4', null, '独立 T/S（观测）'), h(WindowProjection, { view }),
-    props.remote ? h(WorktreeBindingsPanel, { key: props.sessionId + ':bindings', view, remote: props.remote, refresh: observer.refresh }) : null,
-    h('details', null, h('summary', null, '旧资源记录（仅只读）'), ResourceProjection({ view })),
-    props.remote ? h(HistoryPanel, { key: props.sessionId + ':history', sessionId: props.sessionId, instance: view.instance, remote: props.remote, refresh: observer.refresh }) : null,
-    h('h4', null, '能力、健康观测与有效策略'), diagnostic('能力与健康标签是宿主观测，不是操作许可或业务裁决。'), pretty({ capabilities: view.capabilities, health: view.health, policy: view.policy }), supervision)
+    h('h4', null, t('任务引用、旧票报告与裁决记录', 'Task references, legacy tickets and decisions')),
+    h(TaskReferences, { t, key: decisionReadingIdentity(view) + ':references', view }),
+    h('section', { 'aria-label': t('设置页裁决记录', 'Session decisions') }, h(DecisionQueues, { t, labels: t, key: decisionReadingIdentity(view), view })),
+    h(DecisionTechnicalDetails, { key: decisionReadingIdentity(view) + ':raw', label: t('票与事项账本技术数据', 'Ticket and decision ledger data'), value: inputRecords(view) }),
+    h('h4', null, t('独立 T/S（观测）', 'Independent T/S observations')), h(WindowProjection, { t, view }),
+    props.remote ? h(WorktreeBindingsPanel, { t, key: props.sessionId + ':bindings', view, remote: props.remote, refresh: observer.refresh }) : null,
+    h('details', null, h('summary', null, t('旧资源记录（仅只读）', 'Legacy resources (read-only)')), ResourceProjection({ t, view })),
+    props.remote ? h(HistoryPanel, { t, key: props.sessionId + ':history', sessionId: props.sessionId, instance: view.instance, remote: props.remote, refresh: observer.refresh }) : null,
+    h('h4', null, t('能力、健康观测与有效策略', 'Capabilities, health and effective policy')), diagnostic(t('能力与健康标签是宿主观测，不是操作许可或业务裁决。', 'Capability and health labels are host observations, not permissions or business decisions.')), pretty({ capabilities: view.capabilities, health: view.health, policy: view.policy }), supervision)
 }
 // Settings-only composition: public primitives keep their native control/focus styling.
 const settingsBorder = '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.22))'
@@ -2724,7 +2735,7 @@ function unsupportedSeatsDetails(text: DecisionText): ReactElement {
 }
 function supervisionNumber(value: unknown): number | undefined { return typeof value === 'number' ? value : undefined }
 
-export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemote; readonly workspace: string | null; readonly hidden?: boolean; readonly text?: DecisionText }): ReactElement | null {
+export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemote; readonly workspace: string | null; readonly workspaceTitle?: (id: string) => string; readonly hidden?: boolean; readonly text?: DecisionText }): ReactElement | null {
   const t: DecisionText = props.text ?? (zh => zh)
   const SUPERVISION_ROUTE_LABELS = { inherit: t('继承主路由', 'Inherit primary route'), explicit: t('显式 provider / model', 'Explicit provider / model') } satisfies Record<SupervisionSettings['reviewer']['routeMode'], string>
   const SUPERVISION_START_LABELS = { 'ticket-held': t('开始处理票后', 'After holding a ticket'), 'first-support-surge': t('首次支撑写入激增', 'First surge in support writes') } satisfies Record<SupervisionSettings['suspicionStartMode'], string>
@@ -2752,7 +2763,8 @@ export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemot
   if (saved === null || draft === null) return h('section', { 'aria-label': t('交付监督配置', 'Delivery supervision settings'), style: settingsCard },
     settingsHeading(t('交付监督', 'Delivery supervision'), t('进阶设置 · 独立于协作策略保存', 'Advanced · saved separately from collaboration policy')), diagnostic(t('读取交付监督配置…', 'Reading supervision settings…')), message === null ? null : diagnostic(message),
     h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, t('重新读取监督配置', 'Reload supervision settings')))
-  const scope = props.workspace === null ? t('全局默认', 'Global default') : t('本工作区覆盖', 'Workspace override')
+  const scopeTitle = (id: string | null) => id === null ? t('全局默认', 'Global default') : props.workspaceTitle?.(id) ?? id
+  const scope = scopeTitle(props.workspace)
   const inheritLabel = props.workspace === null ? t('未设置（安全初始值）', 'Unset (safe initial value)') : t('继承全局', 'Inherit global')
   const effective = resolveSupervisionSettings(draft, props.workspace ?? 'global-preview')
   const own = (field: SupervisionField): unknown => ownSupervisionLeaf(draft, props.workspace, field)
@@ -2760,7 +2772,10 @@ export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemot
     try { setDraft(setSupervisionLeaf(draft, props.workspace, field, value)); setMessage(null) }
     catch (error) { setMessage(t('配置值无效：', 'Invalid setting: ') + errorText(error)) }
   }
-  const dirty = JSON.stringify(draft) !== JSON.stringify(supervisionIntentOf(saved))
+  const ids = new Set([...Object.keys(saved.workspaceOverrides), ...Object.keys(draft.workspaceOverrides)])
+  const pending: (string | null)[] = [...ids].filter(id => JSON.stringify(saved.workspaceOverrides[id]) !== JSON.stringify(draft.workspaceOverrides[id]))
+  if (JSON.stringify(saved.defaults) !== JSON.stringify(draft.defaults)) pending.unshift(null)
+  const dirty = pending.length > 0
   const save = async (): Promise<void> => {
     setBusy(true); setMessage(null)
     try {
@@ -2873,15 +2888,24 @@ export function SupervisionSettingsPanel(props: { readonly remote: ControlsRemot
         listField('deliverableRoots', t('产品根（每行/逗号一项）', 'Product roots (lines or commas)'), effective.deliverableRoots, t('留空继承。', 'Leave blank to inherit.')),
         listField('supportRoots', t('支撑根（每行/逗号一项）', 'Support roots (lines or commas)'), effective.supportRoots, t('留空继承。', 'Leave blank to inherit.')),
         listField('excludeGlobs', t('排除 glob（每行/逗号一项）', 'Exclude globs (lines or commas)'), effective.excludeGlobs, t('留空继承。', 'Leave blank to inherit.')))),
+    h('div', { role: 'status', style: { overflowWrap: 'anywhere' } },
+      h('strong', null, t('配置修订 ', 'Revision ') + saved.revision + ' · ' + (dirty ? t('有未保存更改', 'Unsaved changes') : t('与已保存配置一致', 'Matches saved settings'))),
+      h('p', null, t('监督配置单独保存，不提交协作策略。', 'Supervision settings are saved separately from collaboration policy.')),
+      dirty ? h('div', null,
+        h('strong', null, t('保存将一起提交以下范围的监督更改，包括启用状态和模型路由等：', 'Saving submits all supervision changes in these scopes together, including enablement and model routing:')),
+        h('ul', { 'aria-label': t('待保存的监督范围', 'Pending supervision scopes') }, ...pending.map(id => h('li', { key: id === null ? 'global' : 'workspace:' + id }, scopeTitle(id)))),
+        pending.includes(null) ? h('p', null, t('全局默认更改会影响继承这些设置的工作区。', 'Global changes affect workspaces inheriting these settings.')) : null,
+        t('切换范围保留草稿。放弃或成功重读会清除所有范围的监督草稿，退出设置也会丢失未保存的更改。', 'Switching scopes keeps drafts. Discarding, successfully reloading or leaving settings clears unsaved supervision changes in every scope.')) : null),
     h('div', { style: settingsActions }, h(Button, { type: 'button', variant: 'primary', disabled: busy || !dirty, onClick: () => { void save() } }, busy ? t('正在保存…', 'Saving…') : t('保存监督配置', 'Save supervision settings')),
       h(Button, { type: 'button', disabled: busy || !dirty, onClick: () => { setDraft(supervisionIntentOf(saved)); setMessage(null) } }, t('放弃未保存更改', 'Discard unsaved changes')),
       h(Button, { type: 'button', disabled: busy, onClick: () => setReload(value => value + 1) }, t('重新读取监督配置', 'Reload supervision settings'))),
-    h('p', null, t('配置修订 ', 'Revision ') + saved.revision + ' · ' + (dirty ? t('有未保存更改', 'Unsaved changes') : t('与已保存配置一致', 'Matches saved settings')) + t('。保存只写独立 supervision 配置，不写入协作 PolicySnapshot。', '. Saving updates only supervision, not the collaboration policy.')),
     message === null ? null : diagnostic(message),
     h('details', { style: { marginTop: '12px' } }, h('summary', null, t('技术详情（有效监督配置）', 'Technical details (effective supervision settings)')), pretty(effective)))
 }
 
-export function SupervisionHistory(props: { readonly remote: ControlsRemote; readonly sessionId: string | null }): ReactElement {
+export function SupervisionHistory(props: { readonly t?: DecisionText; readonly remote: ControlsRemote; readonly sessionId: string | null }): ReactElement {
+  const t: DecisionText = props.t ?? (zh => zh)
+  const title = t('交付监督记录', 'Delivery supervision history')
   const { remote, sessionId } = props
   const [read, setRead] = useState<{ readonly remote: ControlsRemote; readonly sessionId: string; readonly reload: number; readonly result: Observation<readonly SupervisionEpisode[]> } | null>(null)
   const [reload, setReload] = useState(0)
@@ -2899,19 +2923,22 @@ export function SupervisionHistory(props: { readonly remote: ControlsRemote; rea
       const value = remoteValue(result)
       setRead({ remote, sessionId, reload, result: { status: 'ready', value: value === null ? [] : parseSupervisionDocument(value).episodes, error: null } })
     }).catch(error => {
-      if (!signal.aborted) setRead({ remote, sessionId, reload, result: { status: 'unknown', value: null, error: '监督记录不可用：' + errorText(error) } })
+      if (!signal.aborted) setRead({ remote, sessionId, reload, result: { status: 'unknown', value: null, error: errorText(error) } })
     })
     return () => request.abort()
   }, [remote, sessionId, reload])
-  return h('section', { 'aria-label': '交付监督记录', style: settingsCard },
-    h('h3', { style: { marginTop: 0 } }, '交付监督记录'),
-    h('p', null, '只读当前会话 owner 的持久化审计 episode；没有推送卡片，也不修改任何票、T/S 或工作树。'),
-    sessionId === null ? diagnostic('先选择一个会话查看监督记录。') : current === null ? diagnostic('读取监督记录…') : current.status === 'unknown' ? diagnostic(current.error ?? '监督记录不可用') : current.value.length === 0 ? diagnostic('当前没有已记录的审计 episode（可能未启用、仍是 dry-run 或尚未到点）。') :
+  return h('section', { 'aria-label': title, style: settingsCard },
+    h('h3', { style: { marginTop: 0 } }, title),
+    h('p', null, t('只读查看所属主会话已保存的监督记录。不会推送卡片，也不会修改票、T/S 或工作树。',
+      'Read-only history saved for the main session. Viewing it does not send cards or change tickets, T/S or worktrees.')),
+    sessionId === null ? diagnostic(t('先选择一个会话查看监督记录。', 'Select a session to view supervision history.')) : current === null ? diagnostic(t('读取监督记录…', 'Loading supervision history…'))
+      : current.status === 'unknown' ? diagnostic(t('监督记录不可用：', 'Supervision history unavailable: ') + (current.error ?? ''))
+      : current.value.length === 0 ? diagnostic(t('暂无监督记录。可能尚未启用、仍在试运行或未到检查时间。', 'No supervision records. Supervision may be off, in dry run, or not due yet.')) :
       h('ul', { style: { display: 'grid', gap: '8px', paddingLeft: '18px' } }, current.value.slice().reverse().map(episode => h('li', { key: episode.episodeId },
-        h('strong', null, episode.trigger + ' · ' + episode.severity + ' · ' + episode.verdict + ' · ' + episode.delivery + ' · ' + new Date(episode.at).toISOString() + (episode.ticketId === null ? '' : ' · ' + episode.ticketId) + (episode.research ? ' · 研究/评审标记' : '')),
-        h('div', null, '观察：' + episode.observed),
-        h('div', null, '可能的问题：' + episode.possibleIssue)))),
-    props.sessionId === null ? null : h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, '重新读取监督记录'))
+        h('strong', null, episode.trigger + ' · ' + episode.severity + ' · ' + episode.verdict + ' · ' + episode.delivery + ' · ' + new Date(episode.at).toISOString() + (episode.ticketId === null ? '' : ' · ' + episode.ticketId) + (episode.research ? t(' · 研究/评审标记', ' · Research/review') : '')),
+        h('div', null, t('观察：', 'Observed: ') + episode.observed),
+        h('div', null, t('可能的问题：', 'Possible issue: ') + episode.possibleIssue)))),
+    props.sessionId === null ? null : h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, t('重新读取监督记录', 'Reload supervision history')))
 }
 function RecommendationSettings(props: RecommendationPolicyFace & Pick<DecisionInputFace, 'workflowLocale'> & { readonly workspaces: readonly WorkspaceChoice[]; readonly unknown: boolean; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
   const t = useDecisionText(props.workflowLocale)
@@ -3061,7 +3088,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     const content = { ...panels,
       workflows: h('div', null, independent, workflowSettings ?? unavailable),
       skills: h('div', { style: settingsStack }, panels.skills, independent, loaderSettings),
-      inbox: h('div', null, independent, inboxSettings),
+      inbox: h('div', { style: settingsStack }, independent, inboxSettings),
       decisions: h('div', { style: settingsStack }, panels.decisions, independent, recommendationSettings),
     }
     return h('section', { 'data-workflows-settings': '', 'aria-label': text('插件配置', 'Plugin settings'), style: pageStyle },
@@ -3118,9 +3145,10 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
   const globalScope = workspace === null
   const inheritLabel = globalScope ? text('使用默认', 'Use default') : text('继承全局', 'Inherit global')
   const scopeLabel = text('配置编辑范围', 'Settings scope')
+  const normalizedTitle = (row: WorkspaceChoice) => row.label.trim().replace(/\s+/g, ' ')
   const scopeNames = new Map<string, number>()
-  for (const row of workspaces) scopeNames.set(row.label, (scopeNames.get(row.label) ?? 0) + 1)
-  const scopeTitle = (row: WorkspaceChoice) => row.verified && (scopeNames.get(row.label) ?? 0) > 1 ? `${row.label} · ${row.workspaceId}` : row.label
+  for (const row of workspaces) scopeNames.set(normalizedTitle(row), (scopeNames.get(normalizedTitle(row)) ?? 0) + 1)
+  const scopeTitle = (row: WorkspaceChoice) => row.verified && (scopeNames.get(normalizedTitle(row)) ?? 0) > 1 ? `${row.label} · ${row.workspaceId}` : row.label
   const currentTitle = selected ? scopeTitle(selected) : text('全局默认', 'Global defaults')
   const scopeWord = globalScope ? text('所有工作区默认', 'Default ') : text('本工作区', 'Workspace ')
   const selectBoolean = (field: PolicyField) => (event: ChangeEvent<HTMLSelectElement>) => {
@@ -3302,7 +3330,10 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     delivery: h('div', { style: settingsStack }, independent, deliverySettings ?? unavailable, hideSupervision ? paused : null,
     h('details', { key: 'supervision-settings', hidden: hideSupervision, 'aria-label': hideSupervision ? undefined : text('进阶交付监督', 'Advanced delivery supervision'), style: settingsPane },
       hideSupervision ? null : settingsSummary(text('交付监督', 'Delivery supervision'), currentTitle + text(' · 单独保存', ' · Save separately')),
-      h(SupervisionSettingsPanel, { text, remote: props.remote, workspace, hidden: hideSupervision }))),
+      h(SupervisionSettingsPanel, { text, remote: props.remote, workspace, hidden: hideSupervision, workspaceTitle: id => {
+        const row = workspaces.find(item => item.workspaceId === id && item.verified)
+        return row ? scopeTitle(row) : id
+      } }))),
     history: preview.decisionOnly ? paused :
       h('details', { 'aria-label': text('会话状态查看', 'Session status'), style: settingsPane },
       settingsSummary(text('会话状态查看', 'Session status'), text('仅查询已选会话 · 不影响策略草稿', 'Read the selected session without changing the draft')),
@@ -3310,7 +3341,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
         h('option', { value: '' }, text('选择会话查看', 'Select a session')), ...sessionChoices.ids.map(id => h('option', { key: id, value: id }, id)))),
       sessionChoices.unknown ? diagnostic(text('会话列表暂不完整。', 'Session list incomplete. Reload settings.')) : sessionChoices.ids.length === 0 ? h('p', null, text('当前范围未列出会话。', 'No sessions listed for this scope.')) : null,
       selectedInspection === null ? null : h(SettingsInspection, { workflowLocale: props.workflowLocale, key: selectedInspection, sessionId: selectedInspection, observer: props.observe(selectedInspection), remote: props.remote }),
-      selectedInspection === null ? h(SupervisionHistory, { remote: props.remote, sessionId: null }) : null),
+      selectedInspection === null ? h(SupervisionHistory, { t: text, remote: props.remote, sessionId: null }) : null),
     advanced: h('div', { style: settingsGroup }, unsupportedSeatsDetails(text),
       preview.decisionOnly ? paused : h('details', null, h('summary', null, text('技术详情', 'Technical details')), pretty(preview), pretty(impact))),
   },
@@ -3579,9 +3610,10 @@ export async function apply(ctx: Context): Promise<void> {
       if (snapshot.status !== 'ready' || snapshot.value.sessionId !== sessionId || snapshot.value.policy.collaborationEnabled !== true || !snapshot.value.policy.display.rightPanel) return
       ctx.sidebarRight.openTab(TAB_KIND, { preferNewPane: true })
     } })
-    const definition: SidebarRightTabDefinition = { id: TAB_ID, kind: TAB_KIND, title: () => '协作', keepMounted: false }
-    ctx.effect(() => ctx.sidebarRightTabs.register(definition), 'collaboration: tab type')
     const workflowLocale: WorkflowLocale | undefined = ctx.get?.('locale', false)
+    const definition: SidebarRightTabDefinition = { id: TAB_ID, kind: TAB_KIND, keepMounted: false,
+      title: () => workflowLocale?.resolveText({ zh: '协作', en: 'Collaboration' }) ?? '协作' }
+    ctx.effect(() => ctx.sidebarRightTabs.register(definition), 'collaboration: tab type')
     const deliveryGeneration = ctx.get?.('connection', false)?.generation
     const workflowTitles = () => {
       try { return ctx.get?.('sessions', false)?.list.getSnapshot().byId } catch { return undefined }
@@ -3601,7 +3633,7 @@ export async function apply(ctx: Context): Promise<void> {
     ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID,
       inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), openDetails: face(sessionId).openDetails, remote, recommendationPolicy, deliveryGeneration, workflowLocale }) }, SummaryGatedDetails))
     ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: TAB_ID,
-      inject: (sessionId) => ({ summary: observeSummary(sessionId) }) }, CollaborationTabTitle))
+      inject: (sessionId) => ({ summary: observeSummary(sessionId), workflowLocale }) }, CollaborationTabTitle))
     ctx.slots.inject('sidebar.session.row.leading', () => ctx.slots.register({ name: 'sidebar.session.row.leading',
       id: TAB_ID + ':row', order: 100, inject: () => ({ observeSummary, visibility }) }, WorkspaceBadge))
     ctx.slots.inject('tool.call.toolview', () => OWN_TOOL_NAMES.map(key => ctx.slots.register({ name: 'tool.call.toolview', key, inject: face }, SourceCard)))

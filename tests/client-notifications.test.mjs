@@ -334,6 +334,28 @@ test('unmount while Web Lock is queued prevents late sound/desktop/toast and rel
   assert.equal(f.sounds.length, 0); assert.equal(f.notices.length, 0); assert.equal(f.timers.size, 0); assert.equal(o.counts().held, o.counts().released)
 })
 
+test('switching languages translates browser feedback and edits supersede saved or restored status', async t => {
+  const f = fakePorts(), center = new n.BrowserNotificationCenter(f.ports)
+  const english = { center, text: (_, en) => en }
+  const { container, render } = await mount(t, n.BrowserNotificationPreferencesPanel, { center })
+  const feedback = () => container.querySelector('footer [role=status]').textContent
+  await click(button(container, '30 秒'))
+  await click(button(container, '保存本浏览器提醒'))
+  await click(button(container, '请求桌面通知权限'))
+  await render(english)
+  assert.equal(feedback(), 'Preferences saved in this browser')
+  assert.match(named(container, 'Sound status').textContent, /Desktop permission:/)
+  await click(button(container, '3 s'))
+  assert.equal(feedback(), 'Unsaved notification changes · Notification draft not saved')
+  await click(button(container, 'Restore browser preferences'))
+  await render({ center })
+  assert.equal(feedback(), '已恢复当前本浏览器设置')
+  await click(button(container, '5 秒'))
+  assert.equal(feedback(), '有未保存的提醒更改 · 提醒草稿尚未保存')
+  assert.equal(center.getSnapshot().preferences.soundSeconds, 30)
+  assert.equal(f.calls.permissions, 1)
+})
+
 test('English browser preferences show local save feedback and pending edits', async t => {
   const center = new n.BrowserNotificationCenter(fakePorts().ports)
   const { container } = await mount(t, n.BrowserNotificationPreferencesPanel, { center, text: (_, en) => en })

@@ -20,12 +20,65 @@ async function saveRoute(section, value) {
   await expect(section.getByRole('status')).toContainText('已保存')
 }
 
+test('English settings keep workflow binding, delivery grants, follow-up and supervision reachable', async ({ boot }) => {
+  await boot({ inbox: true }, async ({ open }) => {
+    const page = await open('dark', undefined, 'en-US')
+    await category(page, 'workflows')
+    await page.locator('details[aria-label="Workflows & Skills"] > summary').click()
+    await expect(page.getByLabel('Binding mode', { exact: true })).toBeEnabled()
+    await category(page, 'delivery')
+    await expect(field(page, 'policy-save')).toHaveAccessibleName('Confirm and save policy')
+    await page.locator('details[aria-label="Advanced delivery supervision"] > summary').click()
+    const picker = page.getByLabel('Settings scope', { exact: true })
+    await picker.selectOption({ label: 'Consumption' })
+    await page.getByLabel('Request delivery supervision').selectOption('on')
+    await picker.selectOption({ label: 'Project B' })
+    await expect(page.getByLabel('Pending supervision scopes')).toHaveText('Consumption')
+    await category(page, 'inbox')
+    await expect(page.getByText(/right sidebar.*Open inbox.*Work & exceptions.*proposals/)).toBeVisible()
+    await category(page, 'history')
+    await page.locator('details[aria-label="Session status"] > summary').click()
+    await expect(page.getByRole('region', { name: 'Delivery supervision history' })).toContainText('Select a session')
+  })
+})
+
+test('every settings category fits the narrow and desktop layout in both themes', async ({ boot }) => {
+  await boot({ inbox: true }, async ({ open }) => {
+    for (const theme of ['light', 'dark']) {
+      const page = await open(theme)
+      const settings = page.locator('[data-workflows-settings]')
+      const navigation = settings.locator('[data-settings-category]')
+      await expect(navigation).toHaveCount(10)
+      for (const width of [1440, 390, 320]) {
+        await page.setViewportSize({ width, height: 840 })
+        for (const category of await navigation.all()) {
+          await category.click()
+          await expect(category).toHaveAttribute('aria-current', 'page')
+          const key = await category.getAttribute('data-settings-category')
+          if (key === 'inbox') await expect(scope(page, 'workspace').locator('select[data-inbox-setting]')).toBeVisible()
+          if (key === 'workflows' && width === 1440) {
+            await page.locator('details[aria-label="工作流与 Skills"] > summary').click()
+            await expect(page.getByLabel('绑定方式', { exact: true })).toBeEnabled()
+          }
+          const overflow = await settings.evaluate(async root => {
+            await document.fonts.ready
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+            return root.scrollWidth - root.clientWidth
+          })
+          expect.soft(overflow, `${theme} ${width}px ${key}`).toBeLessThanOrEqual(1)
+        }
+      }
+    }
+  })
+})
+
 test('inbox takeover is scoped before any session exists and stale editors cannot overwrite it', async ({ boot }) => {
   await boot({ inbox: true }, async ({ open, command }) => {
     const page = await open('dark')
     await category(page, 'inbox')
     const card = inboxCard(page)
     await expect(card.getByRole('heading', { name: '收件箱' })).toBeVisible()
+    await expect(card).toContainText(/右栏.*未结回件.*在办与例外.*申请.*责任与交付.*原文.*事实/)
     await expect(card.getByRole('group', { name: '当前收件箱' })).toContainText('动态生效，无需重启')
     await expect(card).toContainText(/直属回件.*操作员权限需单独授予/)
     await workspace(page, 'Consumption')

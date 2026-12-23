@@ -104,7 +104,9 @@ test('workflow settings preview a Git library source, fence stale drafts, and ad
   })
   const workflowLocale = { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: ({ en }) => en }
   const { container, window } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale })
+  await click(button(container, 'Workflow management'))
   const panel = named(container, 'Workflows & Skills')
+  assert.equal(panel.closest('[data-settings-panel]').hidden, false)
   await click(panel.querySelector('summary'))
   await click(button(panel, 'Workflow library'))
   assert.match(normalText(panel), /Bilingual reference.*bilingual\/mattpocock\/.*bilingual\/superpowers\/.*Chinese translations are excluded from execution snapshots/)
@@ -170,7 +172,9 @@ test('workspace authoring is an independent CAS even without a binding, and pres
       authoringEnabled, authoringConflicts: binding?.primary === 'tools' ? ['tools'] : [] }))
   } })
   const { container } = await mount(t, client.SettingsPage, f.props)
+  await click(button(container, '工作流管理'))
   const panel = named(container, '工作流与 Skills')
+  assert.equal(panel.closest('[data-settings-panel]').hidden, false)
   await click(panel.querySelector('summary'))
   assert.match(normalText(panel), /首次绑定前.*预览.*生效快照.*解除绑定不会删除文件/)
   assert.match(named(panel, '工作流创作助手').textContent, /无需启用主工作流.*不写入项目文件.*不授予.*已停用/)
@@ -356,6 +360,75 @@ test('workflow globals preserve overrides, gate navigation and show only verifie
   assert.doesNotMatch(panel.textContent, /private/)
   await click(button(panel, '移除'))
   assert.equal(button(panel, '确认移除').disabled, true)
+})
+
+const inspectionEnglish = { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: text => text.en }
+for (const english of [false, true]) test('session status language before selection: ' + (english ? 'English' : 'Chinese'), async t => {
+  const f = fixture()
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: english ? inspectionEnglish : undefined })
+  const panel = named(container, english ? 'Session status' : '会话状态查看')
+  const history = named(panel, english ? 'Delivery supervision history' : '交付监督记录')
+  assert.match(history.textContent, english ? /Read-only.*main session.*Select a session/ : /只读.*主会话.*先选择一个会话/)
+  assert.doesNotMatch(history.textContent, english ? /[一-龥]/ : /owner|episode/)
+  assert.deepEqual(f.calls.observe, [])
+})
+
+for (const english of [false, true]) test('session status language through failure and reload: ' + (english ? 'English' : 'Chinese'), async t => {
+  const pending = Promise.withResolvers(), supervision = Promise.withResolvers()
+  const sessionId = 'owner-X'
+  const view = { sessionId, instance: { instrumentInstanceId: 'i', ownerSessionId: sessionId, controlWorkspaceId: 'work-one' },
+    caller: { kind: 'user', principalId: 'operator', sessionId: null }, policyGrants: { schemaVersion: 1, revision: 0, grants: [] },
+    policy: resolvePolicy({ revision: 2, extensionEnabled: true, defaults: {}, workspaceOverrides: {} }, 'work-one', true),
+    records: null, windows: null, resources: [], capabilities: [], health: [] }
+  let first = true, firstHistory = true
+  const f = fixture({ listWorkspaces: async () => ok([{ id: 'work-one', title: 'Synthetic', status: 'ok', sessionIds: [sessionId] }]),
+    readSupervision: async () => firstHistory ? supervision.promise : ok(null) })
+  const observer = new client.SessionObserver(sessionId, async () => first ? pending.promise : ok(view), 0)
+  t.after(() => observer.dispose())
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, observe: () => observer, workflowLocale: english ? inspectionEnglish : undefined })
+  const panel = named(container, english ? 'Session status' : '会话状态查看')
+  panel.open = true
+  await select(named(panel, english ? 'Session to inspect' : '选择查看会话'), sessionId)
+  assert.match(panel.textContent, english ? /Loading session/ : /读取中/)
+  await React.act(async () => pending.reject(new Error('offline')))
+  assert.match(panel.textContent, english ? /Session status unknown.*Loading supervision history/ : /仪器状态未知.*读取监督记录/)
+  await React.act(async () => supervision.reject(new Error('offline')))
+  assert.match(panel.textContent, english ? /Supervision history unavailable/ : /监督记录不可用/)
+  firstHistory = false
+  await click(button(panel, english ? 'Reload supervision history' : '重新读取监督记录'))
+  assert.match(panel.textContent, english ? /No supervision records/ : /暂无监督记录/)
+  first = false
+  await click(button(panel, english ? 'Reload selected session' : '重新读取所选会话'))
+  assert.match(panel.textContent, english ? /Selected session owner-X.*Refresh selected session.*Task references.*Worktree bindings.*Session history.*Capabilities/ : /所选会话 owner-X.*刷新所选会话.*任务引用.*工作树绑定.*会话历史.*能力、健康观测/)
+  if (english) assert.doesNotMatch(normalText(panel), /[一-龥]/)
+  const scope = { kind: 'coordinator' }
+  const usage = { used: 0, capacity: 3, available: 3, overcommitted: false, overage: 0, gap: 3 }
+  view.windows = { instance: view.instance, scope, capability: 'cooperative', tickets: [{ workflowId: 'wf', localTicketId: 'T1', held: true }],
+    T: { ...usage, used: 1, available: 2, gap: 2 }, S: { ...usage, countKnown: false, byState: { unknown: 0 } } }
+  view.worktreeBindings = [{ bindingId: 'tree', revision: 1, source: 'program', recordedAt: 123, author: view.caller,
+    value: { operationId: 'create-tree', parentSessionId: sessionId, plannedChildSessionId: 'child', requestedCwd: '/synthetic', actualChildSessionId: null,
+      actualCwd: null, acceptance: 'unknown', outcome: 'pending', diagnostic: null, business: { state: 'active', notes: '' } } }]
+  view.records = { instance: view.instance, scope, businessRevision: 1, workflows: [], tickets: [], decisions: [],
+    summary: { countingScope: 'instance', totalTickets: 0, statusCounts: [], pendingDecisionCount: 0, pendingUserDecisionCount: 0, awaitingImplementationCount: 0 } }
+  await click(button(panel, english ? 'Refresh selected session' : '刷新所选会话'))
+  assert.match(normalText(panel), english ? /Pending your decision 0.*T occupancy details.*total unknown/ : /待你裁决 0.*T 占位明细.*总数未知/)
+  if (english) assert.doesNotMatch(normalText(panel), /[一-龥]/)
+})
+
+test('English history distinguishes source cleanup from deleting a single copy before acting', async t => {
+  const instance = { instrumentInstanceId: 'instance', ownerSessionId: 'owner', controlWorkspaceId: 'work-one' }
+  const calls = []
+  const f = fixture({ historyAction: async (_, request) => {
+    calls.push(request.action)
+    return ok({ revision: 1, instance, total: 1, cut: 1, nextCursor: null, notRecorded: false, sourceRevisions: { records: 2 },
+      coverage: { purged: false, notRecorded: false, sources: [] },
+      rows: [{ historyId: 'row', kind: 'workflow', recordId: 'sample', sourceDomain: 'instruments', version: 1, sequence: 1, purged: false }] })
+  } })
+  const { container } = await mount(t, client.HistoryPanel, { sessionId: 'owner', instance, remote: f.remote, t: (_, en) => en })
+  await click(button(container, 'Query history'))
+  assert.match(normalText(container), /Permanently delete this history copy.*Source revision 2.*through version 1.*Delete older source history/)
+  assert.deepEqual(calls, ['query'])
+  assert.doesNotMatch(normalText(container), /[\p{Script=Han}]/u)
 })
 
 test('settings switches the committed supervision body and cancels an obsolete read', async t => {
@@ -834,12 +907,42 @@ test('DOM saves supervision route and switch under its own revision, leaving pol
   assert.equal(f.calls.policy.length, 0)
 })
 
+test('supervision lists all pending scopes before saving another workspace’s edits', async t => {
+  const f = fixture({ listWorkspaces: async () => ok(['甲', '乙'].map(title => ({ id: 'work-' + title, title, status: 'ok', sessionIds: [] }))) })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  await click(button(named(container, '设置分类'), '责任与交付'))
+  await click(named(container, '进阶交付监督').querySelector('summary'))
+  const panel = named(container, '交付监督配置')
+  const scope = title => select(named(container, '配置编辑范围'), title ? 'work-' + title : '')
+  const toggle = value => select(named(panel, '请求启用交付监督'), value)
+  await scope('甲'); await toggle('on')
+  await scope('乙')
+  const pending = () => [...named(panel, '待保存的监督范围').querySelectorAll('li')].map(row => row.textContent)
+  assert.deepEqual(pending(), ['甲'])
+  await scope(''); await toggle('off')
+  await scope('乙'); await toggle('off')
+  assert.deepEqual(pending().sort(), ['全局默认', '甲', '乙'].sort())
+  assert.match(normalText(panel), /放弃或成功重读会清除所有范围的监督草稿/)
+  await click(button(panel, '保存监督配置'))
+  assert.deepEqual(f.calls.supervision, [{ revision: 0, intent: { defaults: { enabled: false }, workspaceOverrides: { 'work-甲': { enabled: true }, 'work-乙': { enabled: false } } } }])
+  assert.deepEqual(f.calls.policy, [])
+  assert.match(normalText(panel), /配置修订 1/)
+  await scope('甲'); await toggle('inherit'); await scope('乙')
+  assert.deepEqual(pending(), ['甲'])
+  await click(button(panel, '放弃未保存更改'))
+  assert.equal(button(panel, '保存监督配置').disabled, true)
+  await scope('甲')
+  assert.equal(named(panel, '请求启用交付监督').value, 'on')
+})
+
 test('English supervision exposes the effective route and its separate save', async t => {
   const f = fixture()
   const { container } = await mount(t, client.SupervisionSettingsPanel, { remote: f.remote, workspace: 'work-one', text: (_, en) => en })
   const route = named(container, 'Model route')
   await select(route, 'inherit')
   assert.match(route.closest('label').textContent, /Effective: Inherit primary route/)
+  assert.equal(named(container, 'Pending supervision scopes').textContent, 'work-one')
+  assert.match(normalText(container), /Revision 0.*saved separately.*every scope/)
   await click(button(container, 'Save supervision settings'))
   assert.equal(f.calls.supervision.length, 1)
   assert.equal(f.calls.policy.length, 0)
@@ -1384,6 +1487,15 @@ test('inbox settings verify only the selected main session and discard late or m
   assert.doesNotMatch(named(container, '当前收件箱').textContent, /新件：|West/)
 })
 
+test('duplicate workspace titles after whitespace collapse retain their IDs in both scope pickers', async t => {
+  const f = fixture({ listWorkspaces: async () => ok(['Team A', 'Team  A'].map((title, i) => ({
+    id: 'W' + i, title, status: 'ok', sessionIds: [] }))) })
+  const { container } = await mount(t, client.SettingsPage, f.props)
+  for (const select of [named(container, '配置编辑范围'), container.querySelector('[data-inbox-workspace]')]) {
+    assert.deepEqual([...select.options].slice(0, 2).map(item => item.textContent.trim().replace(/\s+/g, ' ')), ['Team A · W0', 'Team A · W1'])
+  }
+})
+
 test('inbox settings disambiguate duplicate workspace names and identify the save target outside the picker', async t => {
   const saves = []
   const f = fixture({ listWorkspaces: async () => ok(['west', 'east'].map(id => ({ id, title: '同名', status: 'ok', sessionIds: [] }))),
@@ -1465,6 +1577,8 @@ test('inbox settings keep guidance in English with missing Remote methods and do
   const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: { resolveText: ({ en }) => en } })
   const card = named(container, 'Inbox')
   assert.match(card.textContent, /Operator access requires a separate grant/)
+  assert.match(card.textContent, /right sidebar.*Open inbox.*Work & exceptions.*proposals/i)
+  assert.match(card.textContent, /Responsibility & delivery.*originals.*facts/)
   const scope = card.querySelector('[data-inbox-scope=workspace]')
   assert.match(scope.textContent, /Inbox settings unavailable/)
   f.remote.readInboxSettings = async ({ workspaceId }) => ok(inboxState(workspaceId))
@@ -1748,9 +1862,11 @@ test('a restored native collaboration tab closes only after explicit silence is 
   }) : ({ sessionId, status: 'unavailable', reason: 'no-current-policy' })) }))
   t.after(() => scheduler.dispose())
   const props = { sessionId: 'tab', summary: scheduler.observe('tab'), useTabInfo: () => ({ tab: { signal: controller.signal, actions: { close: () => { closed++; controller.abort() } } } }) }
-  const { container } = await mount(t, client.CollaborationTabTitle, props)
+  const { container, root } = await mount(t, client.CollaborationTabTitle, props)
   const flush = () => React.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   await flush(); assert.equal(container.textContent, '协作')
+  await React.act(async () => root.render(React.createElement(client.CollaborationTabTitle, { ...props, workflowLocale: { resolveText: ({ en }) => en } })))
+  assert.equal(container.textContent, 'Collaboration')
   available = false; scheduler.refresh(); await flush()
   assert.equal(container.textContent, ''); assert.equal(closed, 0, 'a read outage does not erase layout')
   enabled = false; available = true; scheduler.refresh(); await flush()

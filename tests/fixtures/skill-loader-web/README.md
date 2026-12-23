@@ -86,7 +86,7 @@ node "$PW/node_modules/@playwright/test/cli.js" install chromium --only-shell
 node scripts/skill-loader-browser.mjs
 ```
 
-设置导航、预设确认和多范围草稿在 `skill-loader-settings.spec.mjs`；独立授权、会话恢复与输入区折叠在 `delivery.spec.mjs`（桌面及 320/390 CSS px，折叠高度、水平边界、偏好、待裁决与展开后操作）。`delivery-policy.test.mjs` 验证独立修订、成员工具和拒绝水位；`delivery-mounted.test.mjs` 验证实际调用与历史切点。
+设置导航、预设确认和多范围草稿在 `skill-loader-settings.spec.mjs`；中英文设置、深浅主题下十分类的宽度、监督跨范围提示、独立授权、会话恢复与输入区折叠在 `delivery.spec.mjs`（桌面及 320/390 CSS px，折叠高度、水平边界、偏好、待裁决与展开后操作）。`delivery-policy.test.mjs` 验证独立修订、成员工具和拒绝水位；`delivery-mounted.test.mjs` 验证实际调用与历史切点。
 
 实页由 Playwright Test 1.66.1 与匹配的无头 Chromium 161.0.8219.4（开启浏览器沙箱）执行 `tests/skill-loader-settings.spec.mjs`、`tests/delivery.spec.mjs` 和 `tests/recommendation-policy.spec.mjs`。保留原版 Web 的 HTTP、客户端模块、登录交接和插件管理器；每次启动仅监听独立回环端口。业务操作走实页，独立读取走原生注册表、配置与 Host 网关。不同编辑器使用各自浏览器上下文。隔离进程退出后收回临时资料，默认无截图、录像或追踪。
 

@@ -33,17 +33,18 @@ test('operator delivery defaults, workspace denial and restore survive reopening
 
 test('policy writes reject unverified workspaces, missing confirmation, identities, invalid dependencies and stale revisions', async t => {
   const { read, save } = await gateway(t)
-  await assert.rejects(read('unknown'))
-  await assert.rejects(save('unknown', 0, policy))
-  await assert.rejects(save(null, 0, policy, { confirmed: false }))
-  await assert.rejects(save(null, 0, { ...policy, leadRef: 'borrowed' }))
+  await assert.rejects(read('unknown'), { code: 'unknown-workspace' })
+  await assert.rejects(save('unknown', 0, policy), { code: 'unknown-workspace' })
+  await assert.rejects(save(null, 0, policy, { confirmed: false }), { code: 'gateway/input-invalid' })
+  await assert.rejects(save(null, 0, { ...policy, leadRef: 'borrowed' }), { code: 'gateway/input-invalid' })
   for (const grants of [{ lead: ['report'] }, { member: ['facts', 'link'] }, { operator: ['inboxUpdate'] }]) {
-    await assert.rejects(save(null, 0, { ...policy, grants: { ...policy.grants, ...grants } }))
+    await assert.rejects(save(null, 0, { ...policy, grants: { ...policy.grants, ...grants } }), { code: 'gateway/input-invalid' })
   }
   assert.equal((await read(null)).revision, 0)
   const races = await Promise.allSettled([save(null, 0, policy), save('W', 0, policy)])
   assert.equal(races.filter(r => r.status === 'fulfilled').length, 1)
-  await assert.rejects(save('W', 0, null))
+  assert.equal(races.find(r => r.status === 'rejected').reason.code, 'revision-conflict')
+  await assert.rejects(save('W', 0, null), { code: 'revision-conflict' })
   assert.equal((await read('W')).revision, 1)
 })
 

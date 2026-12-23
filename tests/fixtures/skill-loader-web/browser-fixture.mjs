@@ -28,8 +28,9 @@ export const test = base.extend({
         await profile.http(entry, { install, ...input }, async ({ url, current }, command) => {
           install = undefined
           const contexts = [], errors = []
-          async function open(colorScheme = 'light', session) {
-            const context = await browser.newContext({ colorScheme, locale: session?.locale ?? 'zh-CN' })
+          async function open(colorScheme = 'light', session, locale = session?.locale ?? 'zh-CN') {
+            const english = locale === 'en-US'
+            const context = await browser.newContext({ colorScheme, locale })
             contexts.push(context)
             const page = await context.newPage()
             page.on('pageerror', error => errors.push(error.name))
@@ -43,15 +44,13 @@ export const test = base.extend({
             })
             await page.goto(url).catch(() => { throw new Error('Web browser handoff failed') })
             await page.addLocatorHandler(page.getByText('预览版说明', { exact: true }), () => button(page, '继续').click())
+            if (english) await page.addLocatorHandler(page.getByRole('heading', { name: /preview/i }), () => button(page, 'Continue').click(), { times: 1 })
             if (session) {
-              if (session.locale === 'en-US') {
-                await page.addLocatorHandler(page.getByRole('heading', { name: /preview/i }), () => button(page, 'Continue').click())
-              }
               const row = page.getByText(session.title, { exact: true }).first()
               await row.click()
               return page
             }
-            await button(page, '插件').click()
+            await button(page, english ? 'Plugins' : '插件').click()
             if (options.removed) {
               // With no third-party bundles the Host omits the Installed section.
               await expect(page.getByText('内置插件配置', { exact: true })).toBeVisible()
@@ -59,18 +58,18 @@ export const test = base.extend({
               expect(scripts).toHaveLength(0)
               return page
             }
-            await expect(page.getByText('已安装插件', { exact: true })).toBeVisible()
-            await page.getByText(title, { exact: true }).click()
+            await expect(page.getByText(english ? 'Installed plugins' : '已安装插件', { exact: true })).toBeVisible()
+            await page.getByText(english ? 'DSH Workflows' : title, { exact: true }).click()
             await expect(page.locator('[data-settings-category=overview]')).toHaveAttribute('aria-current', 'page')
             await page.locator('[data-settings-category=skills]').click()
-            await expect(page.getByLabel('允许持久化加载')).toBeVisible()
+            await expect(page.getByLabel(english ? 'Allow persistent loading' : '允许持久化加载')).toBeVisible()
             await expect(page.locator('[data-client-sync-failure]')).toHaveCount(0)
             expect(scripts.length).toBeGreaterThan(0)
             expect((await scripts[0].text()).includes(client), 'served client matches the archive').toBe(true)
             await expect.poll(() => page.locator('body').evaluate(body => body.hasAttribute('data-ds-dark-theme')))
               .toBe(colorScheme === 'dark')
             // Both the plugin card and the native select must follow the active Host palette.
-            for (const control of [page.getByRole('region', { name: 'Skill 加载器' }), page.getByLabel('允许持久化加载')]) {
+            for (const control of [page.getByRole('region', { name: english ? 'Skill loader' : 'Skill 加载器' }), page.getByLabel(english ? 'Allow persistent loading' : '允许持久化加载')]) {
               const palette = await control.evaluate(node => {
                 const { color, backgroundColor } = getComputedStyle(node)
                 const sum = rgb => rgb.match(/\d+/g).slice(0, 3).reduce((n, v) => n + Number(v), 0)

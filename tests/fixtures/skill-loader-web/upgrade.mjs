@@ -92,7 +92,10 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  assert.ok(['0.16.0', '0.17.0', '0.18.0', '0.18.1', '0.19.0', '0.20.0', '0.21.0'].includes(oldVersion))
+  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0'].includes(oldVersion)
+  const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
+  const supportsDelivery = supportsInbox || oldVersion === '0.17.0'
+  assert.ok(supportsDelivery || oldVersion === '0.16.0')
   assert.match(ctx.webServer.getOrigin(), /^http:\/\/127\.0\.0\.1:\d+$/)
   const rpc = operatorGateway(ctx)
   let result
@@ -125,20 +128,20 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: true, defaults: {},
       workspaceOverrides: { [workspace]: { workspace: { enabled: true }, ticketProgress: { enabled: true },
         pendingDecisions: { enabled: true }, windows: { enabled: true, ticketWindowSize: 2, runningSubagentLimit: 2 } } } } })
-    if (['0.18.0', '0.18.1', '0.19.0', '0.20.0', '0.21.0'].includes(oldVersion)) {
+    if (supportsInbox) {
       await rpc('saveInboxSettings', { input: { workspaceId: workspace, enabled: false, expectedRevision: 0 } })
       await rpc('saveInboxSettings', { input: { workspaceId: null, enabled: true, expectedRevision: 1 } })
     }
     const run = await driver(ctx, load)
     let selected, child, state, delivery, closed
-    const revoked = oldVersion !== '0.16.0' ? await revokeDelivery(ctx, rpc, run) : undefined
+    const revoked = supportsDelivery ? await revokeDelivery(ctx, rpc, run) : undefined
     const session = await run('standard', undefined, async (turn, agent) => {
       const selection = await calls(turn, agent)(use({ action: 'select', skill: 'review', reason: 'Read back',
         expectedRevision: 0, operationId: 'before' }))
       assert.ok(section(selection.after).includes(body('review')))
       selected = JSON.parse(selection.output).use
       assert.equal(selected.skill, 'review')
-      if (['0.19.0', '0.20.0', '0.21.0'].includes(oldVersion)) {
+      if (supportsClosedUses) {
         assert.ok(sources(selection.after, 'workflows-skill-use').some(m => m.source.formatVersion === (oldVersion === '0.19.0' ? 1 : 2)))
         const call = calls(turn, agent)
         const extra = await call(use({ action: 'select', skill: 'editor', reason: 'Archive a completed use',
@@ -149,7 +152,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       }
       child = await seed(ctx, agent, calls(turn, agent))
       state = await observe(rpc, agent, child)
-      if (oldVersion !== '0.16.0') delivery = await seedDelivery(ctx, rpc, agent, state, child)
+      if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child)
     })
     result = { ...await install(ctx, 'workflows.tgz', version), saved: { workspace, session, selected, child, state, delivery, revoked, closed } }
     if (result.application === 'applied') {
@@ -164,7 +167,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     for (const workspaceId of [null, saved.workspace]) {
       const settings = await rpc('readInboxSettings', { input: { workspaceId } })
       assert.equal(settings.workspaceId, workspaceId)
-      if (['0.18.0', '0.18.1', '0.19.0', '0.20.0', '0.21.0'].includes(oldVersion)) {
+      if (supportsInbox) {
         assert.equal(settings.revision, 2)
         assert.equal(settings.source, workspaceId === null ? 'global' : 'workspace')
         assert.equal(settings.enabled, workspaceId === null)
@@ -180,12 +183,12 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     const run = await driver(ctx, load)
     await run('standard', saved.session, async (turn, agent) => {
       assert.deepEqual(await observe(rpc, agent, saved.child), saved.state)
-      if (oldVersion !== '0.16.0') await restoreDelivery(rpc, saved)
+      if (supportsDelivery) await restoreDelivery(rpc, saved)
       const call = calls(turn, agent)
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
       assert.deepEqual(JSON.parse(prior.output).use, saved.selected)
       assert.equal(section(prior.before).split(body('review')).length, 2)
-      if (['0.19.0', '0.20.0', '0.21.0'].includes(oldVersion)) {
+      if (supportsClosedUses) {
         assert.ok(sources(prior.before, 'workflows-skill-use').every(m => m.source.formatVersion === 2))
         assert.doesNotMatch(section(prior.before), /BEGIN-editor/)
         assert.deepEqual(JSON.parse((await call(use({ action: 'list', state: 'closed' }))).output), saved.closed)

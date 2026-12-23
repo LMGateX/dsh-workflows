@@ -131,46 +131,92 @@ export function createBrowserNotificationPorts(): BrowserNotificationPorts {
     now: () => Date.now(), later: (callback, ms) => setTimeout(callback, ms), cancel: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
   }
 }
-interface CenterState { readonly preferences: BrowserNotificationPreferences; readonly storage: string; readonly delivery: string; readonly coordination: string; readonly capabilities: NotificationCapabilities }
+// The shared center keeps bilingual entries; only the panel selects a locale.
+const preferenceStatus = {
+  stopped: ['已停止本浏览器当前铃声；未改变业务或已读状态', 'Sound stopped here. Read status and business data were not changed.'],
+  browserOnly: ['仅本浏览器同源环境；不跨设备同步', 'This browser and origin only. Not synced.'],
+  unconfirmed: ['开关不是送达证明', 'A switch does not confirm delivery.'],
+  coordinated: ['Web Locks + 有界本地去重；仅协调尝试，不承诺送达 exactly-once', 'Web Locks and limited local deduplication coordinate attempts but cannot guarantee exactly-once delivery.'],
+  bestEffort: ['跨标签 best-effort：缺少 Web Locks 或持久存储，可能重复', 'Web Locks or persistent storage unavailable. Other tabs may repeat notifications.'],
+  loaded: ['设置仅保存在本浏览器同源环境；不跨设备同步', 'Settings apply to this browser and origin only, not other devices.'],
+  readFailed: ['存储损坏或不可用；使用非持久安全初值，尚未保存', 'Storage damaged or unavailable. Using safe defaults in memory.'],
+  saved: ['已保存到本浏览器同源环境（不跨设备同步）', 'Saved for this browser and origin only, not synced.'],
+  writeFailed: ['保存失败；当前设置仅内存生效，刷新可能丢失', 'Storage write failed. Refreshing may discard changes.'],
+  memoryOnly: ['持久存储不可用；跨标签 best-effort，可能重复', 'No persistent storage. Other tabs may repeat notifications.'],
+  desktopUnavailable: ['桌面通知不可用：需安全环境与浏览器支持', 'Desktop alerts require a secure context and browser support.'],
+  permissionFailed: ['桌面通知权限请求失败或被拒绝', 'Desktop permission request failed or was denied.'],
+  ledgerReadFailed: ['去重存储损坏或不可用；仅内存 best-effort，跨标签可能重复', 'Deduplication storage unavailable. Other tabs may repeat notifications.'],
+  ledgerWriteFailed: ['去重保存失败；仅内存 best-effort，跨标签可能重复', 'Deduplication write failed. Other tabs may repeat notifications.'],
+  lockFailed: ['Web Locks 失败；退化为 best-effort，跨标签可能重复', 'Web Locks failed. Other tabs may repeat notifications.'],
+  audioUnavailable: ['声音不可用：浏览器不支持 AudioContext', 'AudioContext unsupported.'],
+  muted: ['音量为 0；本次静音，不解锁或播放声音', 'Volume is zero. Sound remains locked and silent.'],
+  starting: ['声音已启动；浏览器/操作系统 静音仍可能阻止听见', 'Playback started but your browser or OS may be muted.'],
+  blocked: ['声音被挂起或自动播放受限；请显式试听，后台也可能节流', 'Playback suspended or blocked. Preview to enable sound. Background activity may be throttled.'],
+  started: ['声音已启动；不代表用户已听见', 'Playback started. Audibility is not confirmed.'],
+  suspended: ['声音仍被挂起或不可用', 'Sound suspended or unavailable.'],
+  autoplayFailed: ['声音启动失败或自动播放被拒绝', 'Playback failed or autoplay blocked.'],
+  playbackFailed: ['声音启动失败或浏览器拒绝', 'Playback failed or the browser blocked it.'],
+  desktopSkipped: ['桌面通知未发送：需显式授权、安全环境与浏览器支持', 'Desktop alerts require permission, a secure context and browser support.'],
+  desktopAttempted: ['已尝试桌面通知；实际呈现/时长由浏览器和 OS 控制', 'Attempted desktop notification. The browser and OS control visibility and duration.'],
+  desktopFailed: ['桌面通知构造失败；未确认送达', 'Desktop notification creation failed. Delivery unconfirmed.'],
+  default: ['桌面通知权限：default；权限不代表已送达', 'Desktop permission: default. Delivery unconfirmed.'],
+  denied: ['桌面通知权限：denied；权限不代表已送达', 'Desktop permission: denied. Delivery unconfirmed.'],
+  granted: ['桌面通知权限：granted；权限不代表已送达', 'Desktop permission: granted. Delivery unconfirmed.'],
+} as const
+type StatusText = readonly [zh: string, en: string]
+interface CenterState<T = string> { readonly preferences: BrowserNotificationPreferences; readonly storage: T; readonly delivery: T; readonly coordination: T; readonly capabilities: NotificationCapabilities }
 interface Attempt { readonly id: string; readonly at: number }
 /** Shared preferences/BOUNDED attempt ledger only. It owns no Session observers or polling. */
 export class BrowserNotificationCenter {
   private state: CenterState
+  private panelState: CenterState<StatusText>
   private readonly listeners = new Set<() => void>()
   private stopStorage: (() => void) | undefined
   private memory: Attempt[] = []
   private readonly soundStops = new Set<() => void>()
   registerSoundStop(stop: () => void): () => void { this.soundStops.add(stop); return () => { this.soundStops.delete(stop) } }
-  stopAllSounds(): void { for (const stop of this.soundStops) stop(); this.report('已停止本浏览器当前铃声；未改变业务或已读状态') }
+  stopAllSounds(): void { for (const stop of this.soundStops) stop(); this.report(preferenceStatus.stopped) }
   constructor(readonly ports: BrowserNotificationPorts) {
-    this.state = { preferences: DEFAULT_BROWSER_NOTIFICATION_PREFERENCES, storage: '仅本浏览器同源环境；不跨设备同步', delivery: '开关不是送达证明', coordination: ports.withLock && ports.storage ? 'Web Locks + 有界本地去重；仅协调尝试，不承诺送达 exactly-once' : '跨标签 best-effort：缺少 Web Locks 或持久存储，可能重复', capabilities: ports.capabilities() }
+    this.panelState = { preferences: DEFAULT_BROWSER_NOTIFICATION_PREFERENCES, storage: preferenceStatus.browserOnly, delivery: preferenceStatus.unconfirmed, coordination: ports.withLock && ports.storage ? preferenceStatus.coordinated : preferenceStatus.bestEffort, capabilities: ports.capabilities() }
+    this.state = this.snapshot()
     this.load()
   }
+  private snapshot(): CenterState {
+    const { storage, delivery, coordination } = this.panelState
+    return { ...this.panelState, storage: storage[0], delivery: delivery[0], coordination: coordination[0] }
+  }
+  getPanelSnapshot = (): CenterState<StatusText> => this.panelState
   getSnapshot = (): CenterState => this.state
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     if (this.listeners.size === 1) this.stopStorage = this.ports.onStorage?.(() => this.load())
     return () => { this.listeners.delete(listener); if (!this.listeners.size) { this.stopStorage?.(); this.stopStorage = undefined } }
   }
-  private patch(patch: Partial<CenterState>): void { this.state = { ...this.state, ...patch }; for (const listener of this.listeners) listener() }
-  report(delivery: string): void { this.patch({ delivery, capabilities: this.ports.capabilities() }) }
+  private patch(patch: Partial<CenterState<StatusText>>): void {
+    this.panelState = { ...this.panelState, ...patch }
+    this.state = this.snapshot()
+    for (const listener of this.listeners) listener()
+  }
+  report(delivery: string | StatusText): void {
+    this.patch({ delivery: typeof delivery === 'string' ? [delivery, delivery] : delivery, capabilities: this.ports.capabilities() })
+  }
   private load(): void {
     try {
       if (!this.ports.storage) throw new Error('不可用')
       const raw = this.ports.storage.getItem(NOTIFICATION_PREFS_KEY)
-      this.patch({ preferences: raw === null ? DEFAULT_BROWSER_NOTIFICATION_PREFERENCES : parseBrowserNotificationPreferences(JSON.parse(raw)), storage: '设置仅保存在本浏览器同源环境；不跨设备同步' })
-    } catch { this.patch({ preferences: DEFAULT_BROWSER_NOTIFICATION_PREFERENCES, storage: '存储损坏或不可用；使用非持久安全初值，尚未保存' }) }
+      this.patch({ preferences: raw === null ? DEFAULT_BROWSER_NOTIFICATION_PREFERENCES : parseBrowserNotificationPreferences(JSON.parse(raw)), storage: preferenceStatus.loaded })
+    } catch { this.patch({ preferences: DEFAULT_BROWSER_NOTIFICATION_PREFERENCES, storage: preferenceStatus.readFailed }) }
   }
   save(raw: unknown): boolean {
     const preferences = parseBrowserNotificationPreferences(raw)
-    try { if (!this.ports.storage) throw new Error('不可用'); this.ports.storage.setItem(NOTIFICATION_PREFS_KEY, JSON.stringify(preferences)); this.patch({ preferences, storage: '已保存到本浏览器同源环境（不跨设备同步）' }); return true }
-    catch { this.patch({ preferences, storage: '保存失败；当前设置仅内存生效，刷新可能丢失', coordination: '持久存储不可用；跨标签 best-effort，可能重复' }); return false }
+    try { if (!this.ports.storage) throw new Error('不可用'); this.ports.storage.setItem(NOTIFICATION_PREFS_KEY, JSON.stringify(preferences)); this.patch({ preferences, storage: preferenceStatus.saved }); return true }
+    catch { this.patch({ preferences, storage: preferenceStatus.writeFailed, coordination: preferenceStatus.memoryOnly }); return false }
   }
   /** Call ONLY in the explicit permission button handler; mount/save/delivery never call it. */
   async requestDesktopPermission(): Promise<void> {
-    if (!this.ports.capabilities().secure || !this.ports.requestDesktopPermission) { this.report('桌面通知不可用：需安全环境与浏览器支持'); return }
-    try { const permission = await this.ports.requestDesktopPermission(); this.report('桌面通知权限：' + permission + '；权限不代表已送达') }
-    catch { this.report('桌面通知权限请求失败或被拒绝') }
+    if (!this.ports.capabilities().secure || !this.ports.requestDesktopPermission) { this.report(preferenceStatus.desktopUnavailable); return }
+    try { const permission = await this.ports.requestDesktopPermission(); this.report(preferenceStatus[permission]) }
+    catch { this.report(preferenceStatus.permissionFailed) }
   }
   async claim(id: string, current: () => boolean): Promise<boolean> {
     const operation = async (): Promise<boolean> => {
@@ -186,18 +232,18 @@ export class BrowserNotificationCenter {
           if (!Array.isArray(parsed) || parsed.length > NOTIFICATION_LEDGER_LIMIT || !parsed.every(row => row && typeof row.id === 'string' && row.id.length <= 4096 && integer(row.at, 0, Number.MAX_SAFE_INTEGER))) throw new Error('invalid attempt ledger')
           persisted = fresh(parsed as Attempt[])
         }
-      } catch { this.patch({ coordination: '去重存储损坏或不可用；仅内存 best-effort，跨标签可能重复' }) }
+      } catch { this.patch({ coordination: preferenceStatus.ledgerReadFailed }) }
       if (this.memory.some(row => row.id === id) || persisted.some(row => row.id === id)) return false
       const entry = { id, at: now }; this.memory = [...this.memory, entry].slice(-NOTIFICATION_LEDGER_LIMIT)
       try {
         if (!this.ports.storage || id.length > 4096) throw new Error('storage unavailable')
         this.ports.storage.setItem(NOTIFICATION_LEDGER_KEY, JSON.stringify([...persisted, entry].slice(-NOTIFICATION_LEDGER_LIMIT)))
-      } catch { this.patch({ coordination: '去重保存失败；仅内存 best-effort，跨标签可能重复' }) }
+      } catch { this.patch({ coordination: preferenceStatus.ledgerWriteFailed }) }
       return true
     }
     if (this.ports.withLock) {
       try { return await this.ports.withLock(LOCK_NAME, operation) }
-      catch { this.patch({ coordination: 'Web Locks 失败；退化为 best-effort，跨标签可能重复' }) }
+      catch { this.patch({ coordination: preferenceStatus.lockFailed }) }
     }
     return operation()
   }
@@ -229,14 +275,14 @@ export class MountedNotificationDelivery {
     if (this.disposed) return
     this.releaseSoundStop ??= this.center.registerSoundStop(this.stopSound)
     const ports = this.center.ports
-    if (!ports.createSound) { this.center.report('声音不可用：浏览器不支持 AudioContext'); return }
+    if (!ports.createSound) { this.center.report(preferenceStatus.audioUnavailable); return }
     try {
       const sound = ports.createSound(preferences.soundChoice, gesture); this.sound = sound
       this.soundTimer = ports.later(() => this.stopSound(), preferences.soundSeconds * 1000)
       const playing = sound.start(preferences.soundSeconds, preferences.volume)
-      this.center.report(preferences.volume === 0 ? '音量为 0；本次静音，不解锁或播放声音' : sound.state() === 'running' ? '声音已启动；浏览器/操作系统 静音仍可能阻止听见' : '声音被挂起或自动播放受限；请显式试听，后台也可能节流')
-      void playing.then(() => { if (this.sound === sound && !this.disposed) this.center.report(preferences.volume === 0 ? '音量为 0；本次静音，不解锁或播放声音' : sound.state() === 'running' ? '声音已启动；不代表用户已听见' : '声音仍被挂起或不可用') }, () => { if (this.sound === sound) { this.stopSound(); this.center.report('声音启动失败或自动播放被拒绝') } })
-    } catch { this.stopSound(); this.center.report('声音启动失败或浏览器拒绝') }
+      this.center.report(preferences.volume === 0 ? preferenceStatus.muted : sound.state() === 'running' ? preferenceStatus.starting : preferenceStatus.blocked)
+      void playing.then(() => { if (this.sound === sound && !this.disposed) this.center.report(preferences.volume === 0 ? preferenceStatus.muted : sound.state() === 'running' ? preferenceStatus.started : preferenceStatus.suspended) }, () => { if (this.sound === sound) { this.stopSound(); this.center.report(preferenceStatus.autoplayFailed) } })
+    } catch { this.stopSound(); this.center.report(preferenceStatus.playbackFailed) }
   }
   async deliver(episode: DecisionNotificationEpisode, current: () => boolean, onOpen: () => void): Promise<boolean> {
     const valid = (): boolean => !this.disposed && current()
@@ -246,60 +292,27 @@ export class MountedNotificationDelivery {
     if (preferences.sound) { this.preview(preferences, false); this.soundCurrent = valid }
     if (preferences.desktop) {
       const ports = this.center.ports, capabilities = ports.capabilities()
-      if (!capabilities.secure || capabilities.desktop !== 'granted' || !ports.showDesktop) this.center.report('桌面通知未发送：需显式授权、安全环境与浏览器支持')
+      if (!capabilities.secure || capabilities.desktop !== 'granted' || !ports.showDesktop) this.center.report(preferenceStatus.desktopSkipped)
       else try {
         const notice = ports.showDesktop('DSH 待你裁决', '检测时授权会话有 ' + episode.pendingCount + ' 项待用户裁决。请回到页面查看。', () => { if (valid()) onOpen() })
         this.desktops.set(notice, valid)
         // Bound browser handles even when the OS retains the visible notification longer.
         if (this.desktops.size > 8) { const first = this.desktops.keys().next().value!; first.close(); this.desktops.delete(first) }
-        this.center.report('已尝试桌面通知；实际呈现/时长由浏览器和 OS 控制')
-      } catch { this.center.report('桌面通知构造失败；未确认送达') }
+        this.center.report(preferenceStatus.desktopAttempted)
+      } catch { this.center.report(preferenceStatus.desktopFailed) }
     }
     return preferences.toast
   }
   dispose(): void { if (this.disposed) return; this.disposed = true; this.releaseSoundStop?.(); this.releaseSoundStop = undefined; this.clear() }
 }
 
-// The shared browser center has no session locale. Translate only when presenting its status.
-const preferenceStatus = new Map([
-  ['已停止本浏览器当前铃声；未改变业务或已读状态', 'Sound stopped here. Read status and business data were not changed.'],
-  ['仅本浏览器同源环境；不跨设备同步', 'This browser and origin only. Not synced.'],
-  ['开关不是送达证明', 'A switch does not confirm delivery.'],
-  ['Web Locks + 有界本地去重；仅协调尝试，不承诺送达 exactly-once', 'Web Locks and limited local deduplication coordinate attempts but cannot guarantee exactly-once delivery.'],
-  ['跨标签 best-effort：缺少 Web Locks 或持久存储，可能重复', 'Web Locks or persistent storage unavailable. Other tabs may repeat notifications.'],
-  ['设置仅保存在本浏览器同源环境；不跨设备同步', 'Settings apply to this browser and origin only, not other devices.'],
-  ['存储损坏或不可用；使用非持久安全初值，尚未保存', 'Storage damaged or unavailable. Using safe defaults in memory.'],
-  ['已保存到本浏览器同源环境（不跨设备同步）', 'Saved for this browser and origin only, not synced.'],
-  ['保存失败；当前设置仅内存生效，刷新可能丢失', 'Storage write failed. Refreshing may discard changes.'],
-  ['持久存储不可用；跨标签 best-effort，可能重复', 'No persistent storage. Other tabs may repeat notifications.'],
-  ['桌面通知不可用：需安全环境与浏览器支持', 'Desktop alerts require a secure context and browser support.'],
-  ['桌面通知权限请求失败或被拒绝', 'Desktop permission request failed or was denied.'],
-  ['去重存储损坏或不可用；仅内存 best-effort，跨标签可能重复', 'Deduplication storage unavailable. Other tabs may repeat notifications.'],
-  ['去重保存失败；仅内存 best-effort，跨标签可能重复', 'Deduplication write failed. Other tabs may repeat notifications.'],
-  ['Web Locks 失败；退化为 best-effort，跨标签可能重复', 'Web Locks failed. Other tabs may repeat notifications.'],
-  ['声音不可用：浏览器不支持 AudioContext', 'AudioContext unsupported.'],
-  ['音量为 0；本次静音，不解锁或播放声音', 'Volume is zero. Sound remains locked and silent.'],
-  ['声音已启动；浏览器/操作系统 静音仍可能阻止听见', 'Playback started but your browser or OS may be muted.'],
-  ['声音被挂起或自动播放受限；请显式试听，后台也可能节流', 'Playback suspended or blocked. Preview to enable sound. Background activity may be throttled.'],
-  ['声音已启动；不代表用户已听见', 'Playback started. Audibility is not confirmed.'],
-  ['声音仍被挂起或不可用', 'Sound suspended or unavailable.'],
-  ['声音启动失败或自动播放被拒绝', 'Playback failed or autoplay blocked.'],
-  ['声音启动失败或浏览器拒绝', 'Playback failed or the browser blocked it.'],
-  ['桌面通知未发送：需显式授权、安全环境与浏览器支持', 'Desktop alerts require permission, a secure context and browser support.'],
-  ['已尝试桌面通知；实际呈现/时长由浏览器和 OS 控制', 'Attempted desktop notification. The browser and OS control visibility and duration.'],
-  ['桌面通知构造失败；未确认送达', 'Desktop notification creation failed. Delivery unconfirmed.'],
-  ['桌面通知权限：default；权限不代表已送达', 'Desktop permission: default. Delivery unconfirmed.'],
-  ['桌面通知权限：denied；权限不代表已送达', 'Desktop permission: denied. Delivery unconfirmed.'],
-  ['桌面通知权限：granted；权限不代表已送达', 'Desktop permission: granted. Delivery unconfirmed.'],
-])
-
 export function BrowserNotificationPreferencesPanel(props: { readonly center?: BrowserNotificationCenter; readonly text?: (zh: string, en: string) => string }): ReactElement {
   const t = props.text ?? ((zh: string) => zh)
-  const status = (message: string) => t(message, preferenceStatus.get(message) ?? message)
+  const status = (message: StatusText) => t(...message)
   const center = useMemo(() => props.center ?? defaultCenter(), [props.center])
-  const saved = useSyncExternalStore(center.subscribe, center.getSnapshot, center.getSnapshot)
+  const saved = useSyncExternalStore(center.subscribe, center.getPanelSnapshot, center.getPanelSnapshot)
   const [draft, setDraft] = useState(saved.preferences)
-  const [message, setMessage] = useState(t('个人提醒独立保存，不修改协作策略或所有者通知配置', 'Saved separately from collaboration policy and owner notifications'))
+  const [message, setMessage] = useState<'initial' | 'saved' | 'restored' | 'failed' | 'invalid'>('initial')
   const preview = useMemo(() => new MountedNotificationDelivery(center), [center])
   useEffect(() => { preview.mount(); return () => preview.dispose() }, [preview])
   const accent = 'var(--dsw-alias-state-business-primary, #4176e6)'
@@ -314,7 +327,12 @@ export function BrowserNotificationPreferencesPanel(props: { readonly center?: B
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved.preferences)
   const draftColor = 'color-mix(in srgb, var(--dsw-alias-state-warn-label, #dd8629) 65%, var(--dsw-alias-label-primary, CanvasText))'
   // A later edit supersedes old success feedback, but never hides an error.
-  const feedback = dirty && (message === t('本浏览器提醒已独立保存', 'Preferences saved in this browser') || message === t('已恢复当前本浏览器设置', 'Browser preferences restored')) ? t('提醒草稿尚未保存', 'Notification draft not saved') : message
+  const feedback = dirty && (message === 'saved' || message === 'restored') ? t('提醒草稿尚未保存', 'Notification draft not saved')
+    : message === 'saved' ? t('本浏览器提醒已独立保存', 'Preferences saved in this browser')
+    : message === 'restored' ? t('已恢复当前本浏览器设置', 'Browser preferences restored')
+    : message === 'failed' ? t('保存失败；仅本页内存生效', 'Save failed; in memory only')
+    : message === 'invalid' ? t('Error: 声长须为 1–60 秒，音量 0–100，页面通知时长 0–60 秒（整数）', 'Use whole numbers: duration 1–60 seconds, volume 0–100, in-page alerts 0–60 seconds.')
+    : t('个人提醒独立保存，不修改协作策略或所有者通知配置', 'Saved separately from collaboration policy and owner notifications')
   return h('section', { 'aria-label': t('本浏览器提醒', 'Browser preferences'), style: { display: 'grid', gap: 16, minWidth: 0, color: 'var(--dsw-alias-label-primary)', overflowWrap: 'anywhere' } },
     h('header', { style: { display: 'grid', gap: 8 } },
       h('h3', { style: { margin: 0, paddingLeft: 10, borderLeft: '3px solid ' + accent, color: accentText, fontSize: 18, fontWeight: 650 } }, t('本浏览器提醒', 'Browser preferences')),
@@ -334,7 +352,7 @@ export function BrowserNotificationPreferencesPanel(props: { readonly center?: B
           number('volume', t('音量百分比', 'Volume (%)'), 0, 100)),
         h('p', { role: 'status', 'aria-label': t('声音状态', 'Sound status'), style: description }, status(saved.delivery)),
         h('div', { style: actions },
-          h(Button, { type: 'button', variant: 'outline', onClick: () => { try { preview.preview(parseBrowserNotificationPreferences(draft)) } catch (error) { setMessage(String(error)) } } }, t('试听', 'Preview')),
+          h(Button, { type: 'button', variant: 'outline', onClick: () => { try { preview.preview(parseBrowserNotificationPreferences(draft)) } catch { setMessage('invalid') } } }, t('试听', 'Preview')),
           h(Button, { type: 'button', variant: 'ghost', onClick: () => center.stopAllSounds() }, t('停止当前铃声', 'Stop sound')))),
       h('fieldset', { style: channel },
         h('legend', { style: legend }, t('页面内提醒', 'In-page alerts')),
@@ -349,8 +367,8 @@ export function BrowserNotificationPreferencesPanel(props: { readonly center?: B
     h('footer', { style: { display: 'grid', gap: 8, paddingTop: 16, borderTop: '1px solid var(--dsw-alias-border-l2)' } },
       h('p', { style: description }, t('个人提醒独立保存，仅影响本浏览器，不修改协作策略或所有者通知配置。', 'These settings affect only this browser, not collaboration policy or owner notifications.')),
       h('div', { style: actions },
-        h(Button, { type: 'button', variant: 'primary', onClick: () => { try { const persisted = center.save(draft); setMessage(persisted ? t('本浏览器提醒已独立保存', 'Preferences saved in this browser') : t('保存失败；仅本页内存生效', 'Save failed; in memory only')) } catch (error) { setMessage(String(error)) } } }, t('保存本浏览器提醒', 'Save browser preferences')),
-        h(Button, { type: 'button', variant: 'outline', onClick: () => { setDraft(saved.preferences); setMessage(t('已恢复当前本浏览器设置', 'Browser preferences restored')) } }, t('恢复当前提醒设置', 'Restore browser preferences'))),
+        h(Button, { type: 'button', variant: 'primary', onClick: () => { try { setMessage(center.save(draft) ? 'saved' : 'failed') } catch { setMessage('invalid') } } }, t('保存本浏览器提醒', 'Save browser preferences')),
+        h(Button, { type: 'button', variant: 'outline', onClick: () => { setDraft(saved.preferences); setMessage('restored') } }, t('恢复当前提醒设置', 'Restore browser preferences'))),
       h('p', { role: 'status', style: { ...description, color: dirty ? draftColor : 'var(--dsw-alias-label-primary)' } },
         dirty ? h('strong', null, t('有未保存的提醒更改 · ', 'Unsaved notification changes · ')) : null, feedback),
       h('p', { role: 'status', style: description }, status(saved.storage))),

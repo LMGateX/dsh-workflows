@@ -269,17 +269,19 @@ type HeaderProps = PropsRuntime<'conversation.session.header.utilities'> & Summa
 export declare function nativeStopText(row: NativeStopRow): string;
 /** One native execution row; observed/inferred labels never become completion proof. */
 export declare function nativeExecutionText(row: NativeExecutionView): string;
-export declare function windowSummary(windows: WindowSnapshot | null, health?: ClientSessionSnapshot['health']): readonly string[];
+export declare function windowSummary(windows: WindowSnapshot | null, health?: ClientSessionSnapshot['health'], t?: DecisionText): readonly string[];
 export declare function WindowProjection(props: {
+    readonly t?: DecisionText;
     readonly view: ClientSessionSnapshot;
 }): ReactElement;
 /** Aggregate read health controls the count; per-resource physical inspection never erases metadata. */
-export declare function resourceSummary(view: ClientSessionSnapshot): {
+export declare function resourceSummary(view: ClientSessionSnapshot, t?: DecisionText): {
     readonly label: string;
     readonly count: number | null;
     readonly reason: string | null;
 };
 export declare function ResourceProjection(props: {
+    readonly t?: DecisionText;
     readonly view: ClientSessionSnapshot;
 }): ReactElement;
 export declare function compactInstrumentSummary(view: ClientSessionSnapshot): {
@@ -367,9 +369,11 @@ export declare function Details(props: DetailsProps & {
 /** The host owns layout; retire only our own tab occurrence after confirmed silence. */
 export declare function CollaborationTabTitle(props: PropsRuntime<'sidebar.right.pane.tab.title'> & {
     readonly summary: SummaryObserver;
+    readonly workflowLocale?: WorkflowLocale | undefined;
 }): ReactElement | null;
 export declare function bindingSummary(view: ClientSessionSnapshot): string;
 export declare function WorktreeBindingsPanel(props: {
+    readonly t?: DecisionText;
     readonly view: ClientSessionSnapshot;
     readonly remote: ControlsRemote;
     readonly refresh: () => Promise<void>;
@@ -387,6 +391,7 @@ export declare function WorktreeObservationEditor(props: {
     readonly refresh: () => Promise<void>;
 }): ReactElement;
 export declare function WorktreeBindingEditor(props: {
+    readonly t?: DecisionText;
     readonly sessionId: string;
     readonly row: WorktreeBindingCurrent;
     readonly remote: ControlsRemote;
@@ -394,6 +399,7 @@ export declare function WorktreeBindingEditor(props: {
 }): ReactElement;
 /** Effects only fence lifetime; all history reads are initiated by explicit clicks. */
 export declare function HistoryPanel(props: {
+    readonly t?: DecisionText;
     readonly sessionId: string;
     readonly instance: ClientSessionSnapshot['instance'];
     readonly remote: ControlsRemote;
@@ -444,10 +450,12 @@ export declare function ObservedSettingsInspection(props: {
 export declare function SupervisionSettingsPanel(props: {
     readonly remote: ControlsRemote;
     readonly workspace: string | null;
+    readonly workspaceTitle?: (id: string) => string;
     readonly hidden?: boolean;
     readonly text?: DecisionText;
 }): ReactElement | null;
 export declare function SupervisionHistory(props: {
+    readonly t?: DecisionText;
     readonly remote: ControlsRemote;
     readonly sessionId: string | null;
 }): ReactElement;
