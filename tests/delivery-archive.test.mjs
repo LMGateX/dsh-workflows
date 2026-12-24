@@ -31,6 +31,13 @@ function setup() {
   return f
 }
 
+test('a directory gap cannot be mistaken for an empty all-matches preview', async () => {
+  const f = setup()
+  await assert.rejects(f.write({ action: 'archivePreview', mode: 'archive', filter: {}, reason: 'all' },
+    { gap: true }), /source-unavailable/)
+  assert.equal(f.state.archive, undefined)
+})
+
 test('preview freezes a cutoff without changing pending mail or storing bodies', async () => {
   const f = setup()
   f.deliver(2)
@@ -236,7 +243,7 @@ test('stale confirmed selection cannot be revived after manual return to pending
   assert.equal((await f.history()).enabled, false)
 })
 
-test('CAS replay across cold reads never consumes another segment or logical round', async () => {
+async function durableInbox() {
   const { configureDelivery, mutateDelivery, parseDeliveryDocument } = await import('../src/controls/delivery-store.ts')
   const { MemoryVersionedStorage } = await import('../src/controls/versioned-storage.ts')
   const f = setup()
@@ -263,6 +270,37 @@ test('CAS replay across cold reads never consumes another segment or logical rou
   }
   const preview = (operationId, mode) => apply({ action: 'archivePreview', operationId, mode, filter: {}, reason: 'ordinary' })
   const commit = (operationId, { batchId }) => apply({ action: 'archiveCommit', operationId, batchId })
+  return { f, apply, preview, commit, db: () => db, identity }
+}
+
+test('a full delivery row reserves enough room to disable automation and restore an original', async () => {
+  const { f, apply, preview, commit, db, identity } = await durableInbox()
+  const { recordDelivery } = await import('../src/controls/delivery-store.ts')
+  await commit('allow', await preview('select', 'allow'))
+  await apply({ action: 'archiveAuto', operationId: 'enable', enabled: true })
+  await commit('archive', await preview('hide', 'archive'))
+  const value = '测'.repeat(240)
+  const runs = Array.from({ length: 8000 }, (_, i) => ({ memberRef: value, runId: value + i, end: { at: 2, observedAt: 3, stopReason: value } }))
+  const base = Buffer.byteLength(JSON.stringify(await db().read()))
+  const limit = 16 * 1024 * 1024
+  const size = n => base + Buffer.byteLength(JSON.stringify(runs.slice(0, n)))
+  let low = 0, high = runs.length
+  while (high - low > 1) {
+    const mid = (high + low) >>> 1
+    if (size(mid) < limit - 128) low = mid
+    else high = mid
+  }
+  const fill = n => recordDelivery(db(), identity, 1, () => ({ responsibility: { runs: runs.slice(0, n), links: [] } }))
+  await assert.rejects(fill(low), { code: 'invalid-input', message: /row capacity/ })
+  await fill(low - 11)
+  await apply({ action: 'archiveAuto', operationId: 'off', enabled: false })
+  await commit('recover', await preview('undo', 'restore'))
+  assert.equal((await f.list()).length, 1)
+  assert.ok(Buffer.byteLength(JSON.stringify(await db().read())) <= limit)
+})
+
+test('CAS replay across cold reads never consumes another segment or logical round', async () => {
+  const { f, apply, preview, commit } = await durableInbox()
   await commit('allow', await preview('select', 'allow'))
   await apply({ action: 'archiveAuto', operationId: 'enable', enabled: true })
   for (const [i, n] of [2, 2, 1].entries()) {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { SessionLogOffset, type Session } from '@deepseek-ai/dsh-session'
+import type { SessionLogOffset, Session } from '@deepseek-ai/dsh-session'
 import { view, type InboxState, type InboxSource } from './delivery-inbox.js'
 import { groupRef, senderKey } from './delivery-inbox-source.js'
 import { canonicalJson } from './model-output.js'
@@ -203,7 +203,8 @@ export async function needsInboxSummary(session: Session, scope: string, meter: 
   const prior = quiet.get(session), end = session.seq
   if (!prior || prior.scope !== scope || prior.end > end || end - prior.end > 512) return true
   if (prior.end === end) return false
-  const events = await session.readEvents(SessionLogOffset(prior.end), end)
+  if (!Number.isSafeInteger(prior.end) || prior.end < 0 || Object.is(prior.end, -0)) return true
+  const events = await session.readEvents(prior.end as SessionLogOffset, end)
   meter.events += events.length
   if (events.length !== end - prior.end || session.seq !== end || events.some((e, i) => e.seq !== prior.end + i
     || e.type === 'agent/inbox/spliced' || e.type === 'turn/end' || e.type === 'subagent/catalog'

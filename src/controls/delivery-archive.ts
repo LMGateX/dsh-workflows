@@ -1,7 +1,7 @@
 import { type InboxItem, type InboxState, type InboxUpdate, view } from './delivery-inbox.js'
 import { digest, groupRef, natural, record, resolve, senderKey, type InboxSource } from './delivery-inbox-source.js'
 import { createModelOutput, jsonBytes, MODEL_READ_LIMIT, MODEL_RECEIPT_LIMIT } from './model-output.js'
-import { freezeBatch, key, only, progressAt, summary, text, threshold, token, type ArchiveState, type Batch, type Key, type Row } from './delivery-archive-state.js'
+import { freezeBatch, latest, key, only, progressAt, summary, text, threshold, token, type ArchiveState, type Batch, type Key, type Row } from './delivery-archive-state.js'
 export { type ArchiveState, validateArchive, parseArchiveReceipt, archiveRevisions } from './delivery-archive-state.js'
 
 function scopeOf(source: InboxSource) {
@@ -113,7 +113,11 @@ export async function archiveWrite(state: InboxState, source: InboxSource, raw: 
   if (target && (mode !== 'restore' || !archive.batches.some(b => b.batchId === target && b.scope === scope)))
     throw new Error('invalid-reference')
   const marks = latest(archive)
-  const { items } = await view(state, source)
+  const { items, gap, newer, phases } = await view(state, source)
+  // A frozen all-matches selection requires a complete directory. Explicit
+  // versions can still be recovered when unrelated history is unavailable.
+  if ((gap || newer || phases.uncommitted) && !(record(raw.filter) && Array.isArray(raw.filter.versions)))
+    throw new Error('source-unavailable')
   const busy = activeSenders(state, items)
   const rows: Row[] = []
   for (const item of selection(raw.filter, source, items)) {
@@ -180,16 +184,7 @@ export async function archiveRead(state: InboxState, source: InboxSource, raw: u
   throw new Error('output-budget-exceeded')
 }
 
-function latest(archive?: ArchiveState) {
-  const marks = new Map<string, { batch: Batch; row: Row }>()
-  for (const batch of archive?.batches ?? []) for (const row of batch.rows) {
-    if (row.status !== 'applied') continue
-    const prior = marks.get(key(row))
-    if (!prior || prior.row.revision < row.revision || prior.row.revision === row.revision && prior.batch.mode === 'allow')
-      marks.set(key(row), { batch, row })
-  }
-  return marks
-}
+
 
 function eligibility(item: InboxItem, busy: Set<string>, scope: string, marks: ReturnType<typeof latest>) {
   const mark = marks.get(key(item))

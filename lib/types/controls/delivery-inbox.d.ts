@@ -1,3 +1,4 @@
+import { token, text as textRef, only } from './delivery-archive-state.js';
 import { type ArchiveState } from './delivery-archive.js';
 import { type MailLink } from './delivery-responsibility.js';
 import { type Original, type InboxSource, type InboxPhases } from './delivery-inbox-source.js';
@@ -79,9 +80,7 @@ export interface InboxUpdate {
     refreshFailed?: true;
 }
 export declare function emptyInbox(): InboxState;
-export declare const token: (x: unknown) => x is string;
-export declare const textRef: (x: unknown) => x is string;
-export declare const only: (v: object, ...keys: string[]) => boolean;
+export { token, textRef, only };
 export declare function validateInbox(value: unknown): value is InboxState;
 export declare function view(state: InboxState, source: InboxSource, end?: number): Promise<{
     items: InboxItem[];

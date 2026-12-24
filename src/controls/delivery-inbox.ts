@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { token, text as textRef, only, key as exactKey } from './delivery-archive-state.js'
 import { archiveProjection, autoArchive, validateArchive, type ArchiveState } from './delivery-archive.js'
 import { mailResponsibilities, type MailLink } from './delivery-responsibility.js'
 import { createModelOutput, jsonBytes, MODEL_READ_LIMIT, MODEL_RECEIPT_LIMIT } from './model-output.js'
@@ -41,11 +42,8 @@ export interface InboxUpdate {
 
 export function emptyInbox(): InboxState { return { entries: [] } }
 
-export const token = (x: unknown): x is string => typeof x === 'string' && /^[A-Za-z0-9_-]{43}$/.test(x)
+export { token, textRef, only }
 const stateName = (x: unknown): x is State => x === 'pending' || x === 'current' || x === 'done'
-export const textRef = (x: unknown): x is string => typeof x === 'string' && !!x && x.length <= 256 && x.trim() === x && !x.includes('\0')
-export const only = (v: object, ...keys: string[]) => Object.keys(v).every(k => keys.includes(k))
-const exactKey = ({ itemId, version }: Key) => itemId + '.' + version
 const refs = (v: Record<string, unknown>) => (!('returnRef' in v) || textRef(v.returnRef)) && (!('basisRef' in v) || textRef(v.basisRef))
 
 export function validateInbox(value: unknown): value is InboxState {

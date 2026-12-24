@@ -176,7 +176,7 @@ export function DeliveryArchive({ t, writable, field, line, group, button, reque
       h('progress', { value: progress.total - progress.remaining, max: progress.total })) : h('progress')),
     state === 'failed' && h('div', { role: 'alert' }, t('无法核实批次，请刷新重开。', 'Cannot verify batches. Refresh and reopen.')),
     state === 'saved' && h('div', { role: 'alert' }, t('已保存，刷新失败。只重读历史，不重复提交。', 'Saved; refresh failed. Reload history only.')),
-    state === 'unknown' && h('div', { role: 'alert' }, t('提交未确认，先重读历史核对进度，勿重复提交。', 'Unconfirmed; check history before retrying.')),
+    state === 'unknown' && h('div', { role: 'alert' }, t('提交未确认，先重读历史核对进度，勿重复提交。来源不全时不能预览全部匹配。', 'Unconfirmed; check history before retrying. Incomplete coverage blocks all-match previews.')),
     history && h('div', { style: group },
       h('strong', { role: 'status' }, history.enabled ? t('自动归档设置：开', 'Auto-archive setting: on') : t('自动归档设置：关', 'Auto-archive setting: off')),
       h('small', null, t('仅限已确认圈定的普通待办，同一发送者后续至少办完 5 件、跨 3 轮。还需工作区接管及权限有效。',

@@ -27,6 +27,17 @@ export const text = (x: unknown): x is string => typeof x === 'string' && !!x &&
 export const only = (v: object, ...keys: string[]) => Object.keys(v).every(k => keys.includes(k))
 export const key = (v: Key) => v.itemId + '.' + v.version
 
+export function latest(archive?: ArchiveState) {
+  const marks = new Map<string, { batch: Batch; row: Row }>()
+  for (const batch of archive?.batches ?? []) for (const row of batch.rows) {
+    if (row.status !== 'applied') continue
+    const prior = marks.get(key(row))
+    if (!prior || prior.row.revision < row.revision || prior.row.revision === row.revision && prior.batch.mode === 'allow')
+      marks.set(key(row), { batch, row })
+  }
+  return marks
+}
+
 export function summary(batch: Batch) {
   const { rows, batchId, mode, reason } = batch
   const count = (status: Row['status']) => rows.filter(r => r.status === status).length

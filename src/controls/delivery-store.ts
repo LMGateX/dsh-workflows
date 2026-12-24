@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { archiveRevisions, parseArchiveReceipt } from './delivery-archive-state.js'
+import { archiveRevisions, latest, key, parseArchiveReceipt } from './delivery-archive-state.js'
 import type { InboxAuthority } from './inbox-settings.js'
 import { DELIVERY_RIGHTS as rights, DELIVERY_LEGACY_RIGHTS as legacyRights, parseDeliveryPolicy, type DeliveryPolicyView } from './remote-contract.js'
 import { isDeepStrictEqual } from 'node:util'
@@ -489,6 +489,27 @@ export function permitsTakeover(grant: DeliveryGrant) {
 function denied(): never { throw new ControlsError('access-denied', 'Delivery grant unavailable.') }
 function conflict(): never { throw new ControlsError('revision-conflict', 'Delivery changed. Read the current revision.') }
 
+// Reserve one bounded preview and one confirmation per outstanding version.
+// Charge only once for overlapping previews; the first valid preview can spend
+// its half, but unrelated writes can never consume the confirmation allowance.
+function recoveryReserve(inbox: InboxState) {
+  const archive = inbox.archive
+  if (!archive) return 0
+  const previews = new Map<string, number>()
+  for (const batch of archive.batches) {
+    if (batch.mode !== 'restore') continue
+    for (const row of batch.rows) {
+      if (row.status === 'ready') previews.set(key(row), Math.max(previews.get(key(row)) ?? 0, row.revision))
+    }
+  }
+  let units = archive.enabledFor ? 1 : 0 // disabling automation
+  for (const [id, { batch, row }] of latest(archive)) {
+    if (batch.mode !== 'archive' && batch.mode !== 'auto') continue
+    units += previews.get(id) === row.revision + 1 ? 1 : 2
+  }
+  return units * MODEL_RECEIPT_LIMIT
+}
+
 async function commit(storage: Storage, current: DeliveryDocument, candidate: DeliveryDocument, guard?: Guard) {
   // Change format only with a real revision in the same CAS. Old readers reject
   // v2 rather than silently replacing fields they cannot understand.
@@ -496,7 +517,7 @@ async function commit(storage: Storage, current: DeliveryDocument, candidate: De
   // Keep revocation possible even when the single-row budget is exhausted.
   const closing = current.route?.ranges.at(-1)?.end === null && next.route?.ranges.at(-1)?.end !== null
   const revoking = effectiveGrant(current).enabled && !effectiveGrant(next).enabled
-  if (!closing && !revoking && Buffer.byteLength(JSON.stringify(next)) > 16 * 1024 * 1024) {
+  if (!closing && !revoking && Buffer.byteLength(JSON.stringify(next)) + recoveryReserve(next.inbox) > 16 * 1024 * 1024) {
     invalid('delivery row capacity exceeded')
   }
   guard?.()

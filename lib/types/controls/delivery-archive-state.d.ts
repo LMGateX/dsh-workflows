@@ -34,6 +34,10 @@ export declare const token: (x: unknown) => x is string;
 export declare const text: (x: unknown) => x is string;
 export declare const only: (v: object, ...keys: string[]) => boolean;
 export declare const key: (v: Key) => string;
+export declare function latest(archive?: ArchiveState): Map<string, {
+    batch: Batch;
+    row: Row;
+}>;
 export declare function summary(batch: Batch): {
     batchId: string;
     mode: Mode;

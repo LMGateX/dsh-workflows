@@ -1,4 +1,4 @@
-import { type Session } from '@deepseek-ai/dsh-session';
+import type { Session } from '@deepseek-ai/dsh-session';
 import { type InboxState, type InboxSource } from './delivery-inbox.js';
 /** Current authorized projection only. History and inbox originals are not inputs. */
 interface FactRow {
