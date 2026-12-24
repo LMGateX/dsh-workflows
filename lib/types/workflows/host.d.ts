@@ -49,7 +49,7 @@ export interface WorkflowHost {
 }
 export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>;
 interface WorkflowDocument {
-    releaseBirths?: Record<string, number>;
+    sourceBirths?: Record<string, number>;
     authoring?: Record<string, boolean>;
     guards?: Record<string, LegacyGuard>;
     revision: number;
@@ -61,7 +61,7 @@ interface WorkflowDocument {
         binding: Binding;
     }>;
 }
-export declare function releaseBirth(source: Source): number | undefined;
+export declare function sourceBirth(source: Source): number | undefined;
 export declare const parseWorkflowDocument: (value: unknown) => WorkflowDocument;
 export declare function createWorkflowHost(open: () => Promise<VersionedStorage<WorkflowDocument>>, scope: WorkflowHost['scope'], signal: AbortSignal, beforeWrite?: () => Promise<void>, visibility?: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>, publication?: (key: string) => Promise<VersionedStorage<Guard>>): WorkflowHost;
 export {};

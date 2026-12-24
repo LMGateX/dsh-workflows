@@ -9,7 +9,7 @@ import { previousStable, sameFamily, sessionBinding, stableBinding, switchBindin
 import { applyCompanionPolicy, checkSubscriptionSave, normalizeNewSources, subscriptionRequest, syncSubscriptions } from './subscriptions.js'
 import { editOwner, ownerToken, SourceCache } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
-import { releaseBirth, type WorkflowHost, type WorkflowScope } from './host.js'
+import { sourceBirth, type WorkflowHost, type WorkflowScope } from './host.js'
 import { SUPERPOWERS_ID, type Binding, type EventReminders, type Info, type Loaded, type WorkflowRequest, type Source, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
 
 export interface SkillRole extends Readonly<EventReminders> {
@@ -31,7 +31,7 @@ interface Snapshot {
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 function sourceToken(source: Source, root: string) {
-  const birth = releaseBirth(source)
+  const birth = sourceBirth(source)
   return ownerToken(JSON.stringify([source.id, publicationIdentity(source, root).key, ...(birth ? [birth] : [])]))
 }
 
@@ -59,7 +59,7 @@ function snapshotKey(workspaceId: string, root: string, binding: Binding, settin
   }) : selected
   // Last-good snapshots remain root-specific. Running pins compare the source
   // grant, not the ordering of directories in the live environment.
-  const generations = selected.map(item => item === 'matt' ? null : releaseBirth(item))
+  const generations = selected.map(item => item === 'matt' ? null : sourceBirth(item))
   return JSON.stringify([workspaceId, running ? null : root, concrete, sources, generations])
 }
 

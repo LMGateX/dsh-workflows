@@ -68,7 +68,7 @@ export type WorkflowHandler = (host: WorkflowHost, scope: WorkflowScope, request
 // One CAS covers library removals, workspace references and revoked session pins.
 // Session pinning does not invalidate an open settings editor.
 interface WorkflowDocument {
-  releaseBirths?: Record<string, number>
+  sourceBirths?: Record<string, number>
   authoring?: Record<string, boolean>
   guards?: Record<string, LegacyGuard>
   revision: number
@@ -188,19 +188,19 @@ function checkReleaseChanges(doc: WorkflowDocument, library: Library) {
 // Bind registration identity only to trusted, parsed source objects. Never accept a
 // generation from client settings or expose internal storage metadata in a view.
 const births = new WeakMap<Source, number>()
-export function releaseBirth(source: Source) { return births.get(source) }
+export function sourceBirth(source: Source) { return births.get(source) }
 
 export const parseWorkflowDocument = immutableDocumentParser((value: unknown): WorkflowDocument => {
-  const row = record(value, 'workflow state', ['revision', 'settingsRevision', 'library', 'workspaces', 'sessions', 'guards', 'authoring', 'releaseBirths'])
+  const row = record(value, 'workflow state', ['revision', 'settingsRevision', 'library', 'workspaces', 'sessions', 'guards', 'authoring', 'sourceBirths'])
   const authoring = row.authoring === undefined ? undefined : bindings(row.authoring, item => boolean(item, 'authoring'))
   const guards = row.guards === undefined ? undefined : bindings<LegacyGuard>(row.guards, item => {
     const g = record(item, 'publication guard', ['manual', 'held', 'active'])
     if (typeof g.manual !== 'boolean' || typeof g.held !== 'boolean') invalid('invalid publication guard')
     return { manual: g.manual, held: g.held, active: g.active === null ? null : id(g.active, 'active revision') }
   })
-  const releaseBirths = row.releaseBirths === undefined ? undefined
-    : bindings(row.releaseBirths, value => revision(value, 'release birth'))
-  const doc = { ...(releaseBirths && { releaseBirths }), ...(authoring && { authoring }), ...(guards && { guards }),
+  const sourceBirths = row.sourceBirths === undefined ? undefined
+    : bindings(row.sourceBirths, value => revision(value, 'source birth'))
+  const doc = { ...(sourceBirths && { sourceBirths }), ...(authoring && { authoring }), ...(guards && { guards }),
     revision: revision(row.revision, 'revision'), settingsRevision: revision(row.settingsRevision, 'settingsRevision'),
     library: parseLibrary(row.library), workspaces: bindings(row.workspaces, parseBinding), sessions: bindings(row.sessions, item => {
       const saved = record(item, 'session workflow', ['workspaceId', 'binding'])
@@ -209,11 +209,11 @@ export const parseWorkflowDocument = immutableDocumentParser((value: unknown): W
   if (doc.settingsRevision > doc.revision) invalid('inconsistent settings revision')
   checkReferences(doc)
   checkPolicies(doc)
-  if (releaseBirths) {
-    const releases = new Map(doc.library.sources.filter(s => s.versioned).map(s => [s.id, s]))
-    for (const [key, birth] of Object.entries(releaseBirths)) {
-      const source = releases.get(key)
-      if (!source || !birth || birth > doc.settingsRevision) invalid('invalid release birth')
+  if (sourceBirths) {
+    const sources = new Map(doc.library.sources.map(s => [s.id, s]))
+    for (const [key, birth] of Object.entries(sourceBirths)) {
+      const source = sources.get(key)
+      if (!source || !birth || birth > doc.settingsRevision) invalid('invalid source birth')
       births.set(source, birth)
     }
   }
@@ -323,13 +323,13 @@ export function createWorkflowHost(open: () => Promise<VersionedStorage<Workflow
         // Existing 0.23 registrations keep their original token. Removal drops the
         // birth; a later registration of the same ID and path gets a fresh one.
         const known = new Set(doc.library.sources.map(s => s.id))
-        const entries = library.sources.filter(s => s.versioned).flatMap(({ id }) => {
+        const entries = library.sources.flatMap(({ id }) => {
           if (!known.has(id)) return [[id, next.settingsRevision] as const]
-          if (doc.releaseBirths && Object.hasOwn(doc.releaseBirths, id)) return [[id, doc.releaseBirths[id]!] as const]
+          if (doc.sourceBirths && Object.hasOwn(doc.sourceBirths, id)) return [[id, doc.sourceBirths[id]!] as const]
           return []
         })
-        if (entries.length) next.releaseBirths = Object.fromEntries(entries)
-        else delete next.releaseBirths
+        if (entries.length) next.sourceBirths = Object.fromEntries(entries)
+        else delete next.sourceBirths
         const ids = available(library)
         // Removing a legacy collision must revoke pins, never silently switch them to the built-in.
         const hadCustom = doc.library.sources.some(source => source.id === SUPERPOWERS_ID)

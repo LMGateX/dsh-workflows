@@ -3,9 +3,9 @@
 ## 0.23.0 → 0.24.0｜同一宿主 DSH 0.4.0-alpha.1
 
 - 升级前停写并一致备份完整 Profile、存储、会话、原版插件及其校验值。保持单 Host 写，使用核验过的发行包，按管理器回执安排重启。无需清库或重新选择仍有效的用途；保留旧版本登记直到有关会话完成换版。
-- 新增发行版登记时，绑定存储会写入私有登记代次，删除再登记不会继承旧用途。升级前已发生且旧摘要相同的注销重登无法事后区分；对此类来源应在切版前结束相关用途、清除提醒并重新确认。
+- 新增工作流库来源时，绑定存储会写入私有登记代次，删除再登记不会继承旧用途。升级前已发生且旧摘要相同的注销重登无法事后区分；对此类来源应在切版前结束相关用途、清除提醒并重新确认。
 - 首次自动换版将相应用途行升至 v3。回选工作流版本不降级存储。**旧插件不能读取新登记字段或 v3 用途**；如需回退插件，停写并恢复升级前的一整套副本，不直接覆盖或混写。升级后的新数据不会随旧备份恢复。
-- Back up the full profile, storage and sessions together before upgrading. Newly registered releases write private registration generations; automatic refresh writes v3 use records. Older versions cannot read either. Restore the matching pre-upgrade snapshot to downgrade. Reconfirm any IDs removed and reused at the same location before upgrading: legacy records cannot distinguish those registrations.
+- Back up the full profile, storage and sessions together before upgrading. Newly registered library sources write private registration generations; automatic refresh writes v3 use records. Older versions cannot read either. Restore the matching pre-upgrade snapshot to downgrade. Reconfirm any IDs removed and reused at the same location before upgrading: legacy records cannot distinguish those registrations.
 
 ## 0.22.0 → 0.23.0｜DSH 0.4.0-alpha.1 only
 
