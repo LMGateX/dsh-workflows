@@ -176,6 +176,11 @@ test('operator consent takes effect only on subsequent same-sender rounds and re
   await rpc({ action: 'archiveCommit', operationId: 'confirm', batchId })
   await rpc(consent)
   assert.equal((await history()).enabled, true)
+  f.ctx.workspaceRegistry.add({ id: 'other', path: '/other', sessionIds: ['outside'] })
+  await save('other', true, 1)
+  const after = await history()
+  assert.equal(after.enabled, true, 'another workspace must not reset consent')
+  assert.equal(after.batches[0].batchId, batchId)
   const list = async () => (await rpc({ action: 'list' })).items
   let turn = 1
   for (const count of [3, 1, 1]) {
@@ -193,6 +198,39 @@ test('operator consent takes effect only on subsequent same-sender rounds and re
   const restore = await rpc({ ...preview, mode: 'restore', operationId: 'undo', filter: { batchId: auto.batchId } })
   await rpc({ action: 'archiveCommit', operationId: 'recover', batchId: restore.batchId })
   assert.equal((await list())[0].messageId, first)
+})
+
+test('changing a different workspace cannot strand a partially committed archive', async t => {
+  const f = await setup(t)
+  // A disposition must witness the persisted log frontier, not just in-memory delivery.
+  f.ctx.provide('sessionPersistence', { identity: {}, async stat() {
+    return { header: f.root.session.header, revision: 'fixture', eventCount: f.root.session.seq }
+  } })
+  f.ctx.on('session/flush', () => {})
+  const { saveDelivery, save } = await settingsGateway(f)
+  const rights = ['inboxBody', 'inboxUpdate']
+  const grants = { lead: rights, operator: rights, member: [] }
+  await saveDelivery(null, { ...factsPolicy, grants }, 0)
+  await save('W', true, 0)
+  const mail = mailSender(f)
+  for (let i = 1; i <= 65; i++) mail('queued', i)
+  const rpc = request => f.invoke('inbox', request)
+  const { batchId } = await rpc({ action: 'archivePreview', mode: 'archive', operationId: 'freeze', reason: 'reviewed', filter: {} })
+  const commit = operationId => rpc({ action: 'archiveCommit', operationId, batchId })
+  let progress = await commit('first')
+  assert.ok(progress.applied && progress.remaining)
+  f.ctx.workspaceRegistry.add({ id: 'other', path: '/other', sessionIds: ['outside'] })
+  await save('other', true, 1)
+  const later = mail('not selected', 66)
+  const history = await rpc({ action: 'archiveHistory', batchId })
+  assert.equal(history.batches[0].remaining, progress.remaining)
+  while (progress.remaining) {
+    const next = await commit(`continue-${progress.remaining}`)
+    assert.ok(next.remaining < progress.remaining)
+    progress = next
+  }
+  assert.equal(progress.applied, 65)
+  assert.deepEqual((await rpc({ action: 'list' })).items.map(i => i.messageId), [later])
 })
 
 test('new operator inbox rights cannot read earlier lead mail, even when takeover covered it', async t => {

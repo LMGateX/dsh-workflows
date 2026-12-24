@@ -197,7 +197,9 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
   async function authorizedSource(cut: DeliveryRuntimeCut, b: Binding, lease: DeliveryLease, doc = b.doc) {
     if (b.group === 'member') deny()
     const source = sourceOf(doc, lease, b.stamp, b.group)
-    source.archiveScope = digest([b.identity, doc.grant.grantRevision, b.workspace.epoch, b.workspace.revision])
+    // A settings revision fences an in-flight read across the whole table. Only
+    // this receiver’s grant and takeover cuts delimit durable archive history.
+    source.archiveScope = digest([b.identity, doc.grant.grantRevision, doc.route?.proof ?? null])
     // An operator's explicit selection cannot be exercised from a different history floor.
     if (cut.modelInboxAllowed && b.workspace.configured && permitsTakeover(b.grant)
       && b.grant.grants.operator.includes('inboxUpdate') && b.grant.grants.operator.includes('inboxBody')
