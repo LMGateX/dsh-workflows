@@ -221,23 +221,24 @@ const persistence = persistentUse => ({ ...policy(undefined, { skills: { persist
 
 const pair = ['alpha', 'beta']
 const releaseBody = (skill, id) => `${id}-${skill}-start\n${id}-${skill}-middle\n${id}-${skill}-end`
-async function releases(t, omit) {
+async function releases(t, { omit, identical = false } = {}) {
   const source = await skills(t)
   const sources = []
   for (const [id, subdir] of [['one', 'v1.0.0'], ['two', 'v1.0.1']]) {
+    const marker = identical ? 'one' : id
     sources.push({ id, subdir, versioned: true, name: 'Articles', path: source.path })
     for (const name of pair) {
       if (id === 'two' && omit === name) continue
       const dir = join(source.path, subdir, name)
       await mkdir(dir, { recursive: true })
-      const meta = name === 'alpha' && !(id === 'two' && omit === 'role') ? `metadata:\n  dsh-workflows-role-context: ROLE_${id}\n` : ''
-      await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}\n${meta}---\n${releaseBody(name, id)}`)
-      await writeFile(join(dir, 'resource.txt'), `${id}-${name}`)
+      const meta = name === 'alpha' && !(id === 'two' && omit === 'role') ? `metadata:\n  dsh-workflows-role-context: ROLE_${marker}\n` : ''
+      await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}\n${meta}---\n${releaseBody(name, marker)}`)
+      await writeFile(join(dir, 'resource.txt'), `${marker}-${name}`)
     }
   }
   const library = { sources, fallback: { primary: null, extras: [], winners: {} } }
   const choose = (run, primary, revision) => run.workflows.save('W', { library, binding: { primary, extras: [], winners: {} } }, revision)
-  return { source, choose }
+  return { source, choose, library }
 }
 
 const childReader = 'child-reader'
@@ -263,7 +264,7 @@ async function resumeChild(run, childId, ...calls) {
     await run.ctx.subagents.sendMessage(run.agent, childId, [{ type: 'text', text: 'Continue.' }], { signal: signal() })
     assert.equal((await end.promise).stopReason, 'completed')
   } finally { remove() }
-  await run.agent.whenIdle()
+  // The caller may deliberately be holding its own turn open during a child wake.
   const requests = run.requests.slice(before).filter(r => r.sessionId === childId)
   assert.equal(requests.length, calls.length + 1)
   return requests
@@ -367,6 +368,149 @@ for (const cold of [false, true]) test(`first resumed child request refreshes bo
   assert.deepEqual(receipts(listing.messages).at(-1).uses, [original.uses[1]])
 })
 
+const useDomain = 'workflows_skill_uses'
+const roleDomain = 'workflows_role_context'
+async function choosePair(run, choose) {
+  await choose(run, 'one', 1)
+  const initial = await run.follow('Begin.', [useCall(openAlpha), useCall(openBeta), [role, { request: select('alpha') }], listActive])
+  await checkRelease(initial, 'one')
+  return lastReceipt(run).uses
+}
+
+for (const domain of [useDomain, roleDomain]) for (const committed of [false, true]) {
+  test(`${domain} refresh loses ${committed ? 'acknowledgement' : 'write'}: no mixed request or duplicate renewal on reopen`, installed, async t => {
+    const { source, choose } = await releases(t)
+    let armed = false, injected = false
+    const run = await loop(t, source, { async interceptPut(name, put) {
+      if (!armed || name !== domain) return put()
+      armed = false
+      if (committed) await put()
+      injected = true
+      throw new Error('Simulated storage interruption')
+    } })
+    const original = await choosePair(run, choose)
+    await choose(run, 'two', 2)
+    armed = true
+    const partial = await run.follow('Continue.')
+    assert.ok(injected)
+    await checkRelease(partial, 'two', domain === useDomain ? [] : pair, domain === roleDomain ? [] : ['ROLE_two'])
+    // I/O rejection latches the affected table until it is reopened.
+    await run.close()
+    const cold = await loop(t, source, { resume: true })
+    await cold.follow('Continue.', [checkPair, [role, { request: current }], listActive])
+    await checkRelease(cold.requests[0].messages, 'two')
+    const [check, reminder, active] = receipts(cold.requests.at(-1).messages).slice(-3)
+    assert.deepEqual(check, { status: 'complete' })
+    assert.equal(reminder.status, 'selected')
+    assert.equal(reminder.revision, 2)
+    assert.equal(active.revision, 3)
+    assert.deepEqual(active.uses.map(u => u.useId), original.map(u => u.useId))
+    assert.notEqual(active.uses[0].source, original[0].source)
+    const steady = await cold.follow('Continue.', [[role, { request: current }], listActive])
+    await checkRelease(steady, 'two')
+    assert.deepEqual(receipts(steady).slice(-2), [reminder, active])
+  })
+}
+
+for (const race of ['revoke', 'shadow']) test(`${race} after the new definition is read cancels the pending refresh before CAS`, installed, async t => {
+  const { source, choose } = await releases(t)
+  const writes = []
+  const run = await loop(t, source, { interceptPut(name, put) {
+    if (name === useDomain) writes.push(name)
+    return put()
+  } })
+  await choose(run, 'one', 1)
+  const before = await run.follow('Begin.', [useCall(openAlpha), useCall(openBeta), listActive])
+  await checkRelease(before, 'one', pair, [])
+  const original = lastReceipt(run).uses
+  assert.equal(writes.length, 2)
+  await choose(run, 'two', 2)
+  // At the native registry boundary, return the real lookup, but invalidate
+  // its authorization or winner while the lookup is still in flight.
+  const registry = run.ctx.skills
+  const get = registry.get.bind(registry)
+  let changed, remove
+  registry.get = async (name, ...args) => {
+    const definition = await get(name, ...args)
+    if (name === 'beta' && !changed) {
+      changed = definition.content
+      if (race === 'revoke') run.deny('skill')
+      else remove = run.shadow('alpha')
+    }
+    return definition
+  }
+  const interrupted = await run.follow('Continue.')
+  registry.get = get
+  assert.equal(changed, releaseBody('beta', 'two'))
+  assert.equal(writes.length, 2)
+  await checkRelease(interrupted, 'two', [], [])
+  const next = await run.follow('Continue.', [useCall({ action: 'list', state: 'closed' })])
+  await checkRelease(next, 'two', race === 'revoke' ? [] : ['beta'], [])
+  const cause = race === 'revoke' ? 'access-revoked' : 'source-changed'
+  assert.deepEqual(lastReceipt(run).uses, original.slice(0, race === 'revoke' ? 2 : 1).map(use => ({
+    ...use, state: 'invalidated', cause, closedRevision: 3,
+  })))
+  remove?.()
+})
+
+test('a child follows the new stable release only on its first request after the parent becomes idle', { ...installed, timeout: 20000 }, async t => {
+  const { source, library } = await releases(t)
+  const run = await loop(t, source, { continuable: true })
+  const binding = { primary: 'one', follow: ['one'], extras: [], winners: {} }
+  await run.workflows.save('W', { library: { ...library, sources: library.sources.slice(0, 1) }, binding }, 1)
+  await run.enableChildren()
+  await startReader(run, childReader, useCall(openAlpha), useCall(openBeta), [role, { request: select('alpha') }], listActive)
+  const initial = run.requests.at(-1).messages
+  await checkRelease(initial, 'one')
+  const original = receipts(initial).at(-1)
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  run.ctx.once('agent/request-finish', async () => { entered.resolve(); await release.promise })
+  run.agent.followup(sdk.createUserMessage({ content: [{ type: 'text', text: 'Work.' }], source: { kind: 'user' } }))
+  await entered.promise
+  try {
+    await run.workflows.save('W', { library, binding }, 2)
+    const [busy, listed] = await resumeReader(run, listActive)
+    assert.equal(run.agent.status, 'running')
+    assert.equal((await run.workflows.session(run.agent.id, 'W')).primary, 'one')
+    await checkRelease(busy.messages, 'one')
+    assert.deepEqual(receipts(listed.messages).at(-1), original)
+  } finally {
+    release.resolve()
+    await run.agent.whenIdle()
+  }
+  const [next, checked, listed] = await resumeReader(run, checkPair, listActive)
+  assert.equal((await run.workflows.session(run.agent.id, 'W')).primary, 'two')
+  await checkRelease(next.messages, 'two')
+  assert.deepEqual(receipts(checked.messages).at(-1), { status: 'complete' })
+  const active = receipts(listed.messages).at(-1)
+  assert.equal(active.revision, original.revision + 1)
+  assert.deepEqual(active.uses.map(u => u.useId), original.uses.map(u => u.useId))
+})
+
+test('byte-identical releases still renew the origin and verify the reopened resource root', installed, async t => {
+  const { source, choose } = await releases(t, { identical: true })
+  const run = await loop(t, source)
+  const original = await choosePair(run, choose)
+  const oldRoot = (await run.ctx.skills.get('alpha', { scope: run.agent, cwd: source.root })).resourceBase.path
+  await choose(run, 'two', 2)
+  await run.close()
+  const cold = await loop(t, source, { resume: true })
+  await cold.follow('Continue.', [checkPair, [role, { request: current }], listActive])
+  const [next, checked, reminder] = cold.requests
+  assert.equal((await cold.workflows.session(cold.agent.id, 'W')).primary, 'two')
+  await checkRelease(next.messages, 'one') // Both releases have exactly the same bytes.
+  assert.ok(!section(next.messages).includes(oldRoot))
+  const winner = await cold.ctx.skills.get('alpha', { scope: cold.agent, cwd: source.root })
+  assert.ok(section(next.messages).includes(`Resource base: ${JSON.stringify(winner.resourceBase)}`))
+  assert.deepEqual(receipts(checked.messages).at(-1), { status: 'complete' })
+  assert.equal(receipts(reminder.messages).at(-1).revision, 2)
+  const active = lastReceipt(cold)
+  assert.equal(active.revision, 3)
+  const origin = active.uses[0].source
+  assert.notEqual(origin, original[0].source)
+  assert.deepEqual(active.uses, original.map(use => ({ ...use, source: origin })))
+})
+
 test('a role alone follows the chosen release without opening a use and stays cleared on rollback', installed, async t => {
   const { source, choose } = await releases(t)
   const run = await loop(t, source)
@@ -394,12 +538,9 @@ test('a role alone follows the chosen release without opening a use and stays cl
 })
 
 for (const omit of ['beta', 'role']) test(`removing ${omit} in the next release retires only that reference, even after rollback`, installed, async t => {
-  const { source, choose } = await releases(t, omit)
+  const { source, choose } = await releases(t, { omit })
   const run = await loop(t, source)
-  await choose(run, 'one', 1)
-  const initial = await run.follow('Begin.', [useCall(openAlpha), useCall(openBeta), [role, { request: select('alpha') }], listActive])
-  await checkRelease(initial, 'one')
-  const original = lastReceipt(run).uses
+  const original = await choosePair(run, choose)
   const surviving = omit === 'beta' ? ['alpha'] : pair
   await choose(run, 'two', 2)
   const offset = run.requests.length
@@ -1233,7 +1374,7 @@ test('seven simultaneous uses remain available for paging, reread and exact end'
 const currentVersion = { WorkflowManager, host, createRuntime, sdk, loadSDK, hostRoot: process.env.DSH_CONTROLS_HOST_ROOT,
   workspaceRegistry: (workspace, ctx) => fakeWorkspaceRegistry([workspace], id => !!ctx.agents.get(id)) }
 
-async function loop(t, { root, path, sessions }, { resume = false, continuable = false, ptc = false, realPtc = false, eventReminders, ordinary, managed = false,
+async function loop(t, { root, path, sessions }, { resume = false, continuable = false, interceptPut, ptc = false, realPtc = false, eventReminders, ordinary, managed = false,
   window = 4_000_000, nativePressure = false, retainTokens, priced = false, outputs = [], version = currentVersion } = {}) {
   const { sdk, loadSDK } = version
   const childId = childReader, childCalls = [], childSteps = []
@@ -1327,6 +1468,15 @@ async function loop(t, { root, path, sessions }, { resume = false, continuable =
   else ctx.provide('sessionQuery', { async observeSession() { throw new Error('no other sessions') } })
   const { DomainFacility, JsonStorageBackend } = await loadStorageSdk(version.hostRoot)
   const backend = new JsonStorageBackend(join(root, 'state'))
+  if (interceptPut) {
+    const open = backend.kv.open.bind(backend.kv)
+    backend.kv.open = async descriptor => {
+      const unit = await open(descriptor)
+      const put = unit.putRecord.bind(unit)
+      unit.putRecord = (...args) => interceptPut(descriptor.name, () => put(...args))
+      return unit
+    }
+  }
   ctx.provide('storage', { backend: { get: () => backend } })
   const domain = new DomainFacility(ctx, { backend: 'json' })
   ctx.provide('storageDomain', domain)

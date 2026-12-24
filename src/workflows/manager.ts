@@ -9,7 +9,7 @@ import { previousStable, sameFamily, sessionBinding, stableBinding, switchBindin
 import { applyCompanionPolicy, checkSubscriptionSave, normalizeNewSources, subscriptionRequest, syncSubscriptions } from './subscriptions.js'
 import { editOwner, ownerToken, SourceCache } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
-import type { WorkflowHost, WorkflowScope } from './host.js'
+import { releaseBirth, type WorkflowHost, type WorkflowScope } from './host.js'
 import { SUPERPOWERS_ID, type Binding, type EventReminders, type Info, type Loaded, type WorkflowRequest, type Source, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
 
 export interface SkillRole extends Readonly<EventReminders> {
@@ -31,7 +31,8 @@ interface Snapshot {
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 function sourceToken(source: Source, root: string) {
-  return ownerToken(JSON.stringify([source.id, publicationIdentity(source, root).key]))
+  const birth = releaseBirth(source)
+  return ownerToken(JSON.stringify([source.id, publicationIdentity(source, root).key, ...(birth ? [birth] : [])]))
 }
 
 // Reconstruct legacy references from registration metadata only. Content revisions
@@ -58,7 +59,8 @@ function snapshotKey(workspaceId: string, root: string, binding: Binding, settin
   }) : selected
   // Last-good snapshots remain root-specific. Running pins compare the source
   // grant, not the ordering of directories in the live environment.
-  return JSON.stringify([workspaceId, running ? null : root, concrete, sources])
+  const generations = selected.map(item => item === 'matt' ? null : releaseBirth(item))
+  return JSON.stringify([workspaceId, running ? null : root, concrete, sources, generations])
 }
 
 function customCandidate(skill: Loaded['skills'][number], revision: string): SkillCandidate {
@@ -362,12 +364,18 @@ export class WorkflowManager {
     }
     return {
       name: PROVIDER_NAME,
-      list: async (options: SkillViewOptions) => this.nativeProbe.getStore() ? { candidates: [], complete: false }
+      list: async (options: SkillViewOptions) => {
+        if (this.nativeProbe.getStore()) return { candidates: [], complete: false }
+        const snapshot = await lookup(options, true)
+        // Only unresolved errors survive boundSnapshot's last-good fallback.
+        // An unavailable collection cannot prove that a saved method was removed.
+        if (snapshot) return snapshot.errors.length ? { candidates: snapshot.candidates, complete: false } : snapshot.candidates
         // An empty contribution is authoritative for an unbound step, not for
         // an idle Agent awaiting attachment. Invalidate on attachment or idle.
-        : (await lookup(options, true))?.candidates ?? (!options.scope || ('id' in options.scope
+        return !options.scope || ('id' in options.scope
           && typeof options.scope.id === 'string' && this.unbound.get(options.scope.id) === options.scope)
-          ? [] : { candidates: [], complete: false }),
+          ? [] : { candidates: [], complete: false }
+      },
       get: async (candidate, options): Promise<SkillDefinition | undefined> => {
         const snapshot = await lookup(options)
         const row = snapshot?.candidates.find(item => item.name === candidate.name)

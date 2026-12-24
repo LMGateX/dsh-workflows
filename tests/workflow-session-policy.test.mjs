@@ -226,6 +226,37 @@ test('an unresolved extra or native conflict retains the last valid followed rel
   assert.equal(await body(), 'plan native')
 })
 
+test('real registry: unavailable binding without a prior snapshot is incomplete until recovery', async t => {
+  const { save, agent, ctx, scope, request } = await fixture(t, true)
+  const file = join(scope.root, 'engineering', 'v1.0.0', 'skills', 'plan', 'SKILL.md')
+  await writeFile(file, '')
+  await save(bind('one'))
+  const options = { scope: agent, cwd: scope.root }
+  const unavailable = await ctx.skills.snapshot(options)
+  assert.equal(unavailable.skills.length, 0)
+  assert.equal(unavailable.complete, false)
+  await writeFile(file, 'Recovered method')
+  await request('refresh')
+  assert.equal((await ctx.skills.snapshot(options)).complete, true)
+  assert.equal((await ctx.skills.get('plan', options)).content, 'Recovered method')
+})
+
+test('real registry: an unusable update keeps the last complete composition for the same binding', async t => {
+  const { save, add, agent, child, ctx, scope, request } = await fixture(t, true)
+  await add('extra', 'v1.0.0', ['check'], 'addons')
+  await save(bind('one', { extras: ['extra'] }))
+  assert.equal((await ctx.skills.snapshot({ scope: agent, cwd: scope.root })).complete, true)
+  const duplicate = join(scope.root, 'addons', 'v1.0.0', 'skills', 'plan')
+  await mkdir(duplicate)
+  await writeFile(join(duplicate, 'SKILL.md'), 'Conflicting method')
+  assert.match((await request('refresh')).errors.join('; '), /conflict: plan/)
+  const options = { scope: child, cwd: scope.root }
+  const retained = await ctx.skills.snapshot(options)
+  assert.equal(retained.complete, true)
+  assert.equal((await ctx.skills.get('plan', options)).content, 'plan one')
+  assert.equal((await ctx.skills.get('check', options)).content, 'check extra')
+})
+
 test('real registry: native conflict probe neither recurses nor caches a partial catalog', { timeout: 8000 }, async t => {
   const { save, add, agent, ctx, scope, manager, signal, host, session } = await fixture(t, true)
   await add('two', 'v2.0.0', ['plan', 'external'])
@@ -260,4 +291,29 @@ test('an explicit pin that wins during automatic adoption is not overwritten on 
   }
   assert.equal(await body(), 'plan one')
   assert.equal((await session()).sessionMode, 'pin')
+})
+
+test('re-registering a removed ID cannot turn an ordinary selection into a release or restore an old release', async t => {
+  const { save, add, sources, body, manager, agent, ctx, scope } = await fixture(t, true)
+  await add('two', 'v2.0.0')
+  const one = sources[0]
+  sources[0] = { id: one.id, name: one.name, path: join(one.path, one.subdir) }
+  const select = async id => {
+    await save(bind(id))
+    assert.equal(await body(), `plan ${id}`)
+    return ctx.skills.get('plan', { scope: agent, cwd: scope.root })
+  }
+  let old = manager.originOf(await select('one'))
+  for (let cycle = 0; cycle < 2; cycle++) {
+    await select('two')
+    sources.shift()
+    await save(bind('two'))
+    sources.unshift(one)
+    const next = await select('two')
+    assert.equal(manager.canRefresh(next, old), false)
+    const current = manager.originOf(await select('one'))
+    assert.notEqual(old.source, current.source)
+    assert.equal(manager.canRefresh(await select('two'), current), true)
+    old = current
+  }
 })

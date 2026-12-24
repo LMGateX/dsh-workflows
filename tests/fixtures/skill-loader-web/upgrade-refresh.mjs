@@ -34,17 +34,23 @@ async function configure(ctx, rpc) {
 
 async function verify(request, id) {
   const managed = section(request)
-  const reminders = sources(request, 'runtime-context').map(text).join('\n')
   for (const name of pair) {
     assert.equal(managed.split(body(name, id)).length - 1, 1, `expected one complete ${name}-${id}: ${managed.slice(-240)}`)
     const block = sources(request, 'workflows-skill-use').map(text).find(s => s.includes(body(name, id)))
     const base = JSON.parse(block.match(/^Resource base: (.+)$/m)[1])
     assert.equal(await readFile(join(base.path, 'proof.txt'), 'utf8'), `${name}-${id}`)
   }
-  assert.equal(reminders.split(`REMINDER-${id}`).length - 1, 1)
-  if (id === 'two') {
-    assert.doesNotMatch(managed, /BEGIN-(alpha|beta)-one|invalidated/)
-    assert.doesNotMatch(reminders, /REMINDER-one/)
+  if (id === 'two') assert.doesNotMatch(managed, /BEGIN-(alpha|beta)-one|invalidated/)
+
+  // Native context updates repeat the entire snapshot. Only the last snapshot is current.
+  const snapshots = sources(request, 'runtime-context').filter(m => m.source.form === 'snapshot')
+  assert.ok(snapshots.length)
+  for (const message of snapshots) {
+    const roles = message.source.sections.filter(s => s.name === 'workflows-personal-role')
+    const expected = roles.length || message === snapshots.at(-1) ? [`REMINDER-${id}`] : []
+    assert.equal(roles.length, expected.length)
+    assert.deepEqual(text(message).match(/REMINDER-(?:one|two)/g) ?? [], expected)
+    if (roles.length) assert.ok(roles[0].text.includes(expected[0]))
   }
 }
 

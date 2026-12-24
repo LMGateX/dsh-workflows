@@ -66,3 +66,19 @@ test('automatic follow retries against the saved settings revision, not the sess
     { code: 'revision-conflict' })
   assert.equal(await host.session('S', 'W'), undefined)
 })
+
+test('release registration identity survives cold reads, stays private and rejects corrupt generations', async () => {
+  const legacy = { revision: 1, settingsRevision: 1, library: settings([one]).library, workspaces: {}, sessions: {} }
+  const store = new MemoryVersionedStorage(parseWorkflowDocument, legacy)
+  const host = connect(store)
+  const saved = await host.save('W', settings([one, two]), 1)
+  assert.equal(Object.hasOwn(saved, 'releaseBirths'), false)
+  assert.deepEqual(saved.library.sources, [one, two])
+  await host.save('W', settings([one, two], select('one')), 2)
+  const data = structuredClone(await store.read())
+  assert.deepEqual(data.releaseBirths, { two: 2 })
+  const cold = connect(new MemoryVersionedStorage(parseWorkflowDocument, data))
+  assert.deepEqual((await cold.read('W')).library, saved.library)
+  for (const releaseBirths of [{ two: 0 }, { two: 4 }, { missing: 2 }])
+    assert.throws(() => parseWorkflowDocument({ ...data, releaseBirths }), /release birth/)
+})
