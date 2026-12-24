@@ -284,15 +284,23 @@ test('a full delivery row reserves enough room to disable automation and restore
   const base = Buffer.byteLength(JSON.stringify(await db().read()))
   const limit = 16 * 1024 * 1024
   const size = n => base + Buffer.byteLength(JSON.stringify(runs.slice(0, n)))
-  let low = 0, high = runs.length
-  while (high - low > 1) {
-    const mid = (high + low) >>> 1
-    if (size(mid) < limit - 128) low = mid
-    else high = mid
+  const fit = spare => {
+    let low = 0, high = runs.length
+    while (high - low > 1) {
+      const mid = (high + low) >>> 1
+      if (size(mid) < limit - spare - 128) low = mid
+      else high = mid
+    }
+    return low
   }
-  const fill = n => recordDelivery(db(), identity, 1, () => ({ responsibility: { runs: runs.slice(0, n), links: [] } }))
-  await assert.rejects(fill(low), { code: 'invalid-input', message: /row capacity/ })
-  await fill(low - 11)
+  const fill = bytes => recordDelivery(db(), identity, 1, () => ({ responsibility: { runs: runs.slice(0, fit(bytes)), links: [] } }))
+  await assert.rejects(fill(0), { code: 'invalid-input', message: /row capacity/ })
+  await preview('old-scope', 'restore')
+  const original = f.source
+  f.source = () => ({ ...original(), archiveScope: 'revised', archiveAuthority: 'revised' })
+  // A stale preview cannot donate its reserved space to an ordinary write.
+  await assert.rejects(fill(26 * 1024), { code: 'invalid-input', message: /row capacity/ })
+  await fill(33 * 1024)
   await apply({ action: 'archiveAuto', operationId: 'off', enabled: false })
   await commit('recover', await preview('undo', 'restore'))
   assert.equal((await f.list()).length, 1)

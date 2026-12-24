@@ -8,7 +8,7 @@
 
 Back up profile, sessions and storage together with writers stopped. The old reader rejects extended delivery rows. Never mix writers. To downgrade, retain new data separately and restore the old package and the complete matching backup together. Reconcile later arrivals and actions separately.
 
-交付记录仍以 16 MiB 为普通写入上限。每个归档原件预留两份 8 KiB 预算，用于恢复预览和确认；已有可用预览时从批次历史继续，不要重复预览。自动归档另留一份停用预算。容量不足时拒绝新写入，不清除审计记录。权限变更后旧批次可能不可见，按当前授权筛选可见归档并重新预览。
+交付记录仍以 16 MiB 为普通写入上限。每个归档原件预留三份 8 KiB 预算，分别用于整批预览、独立单件预览和恢复确认；已有可用预览时从批次历史继续，不要重复预览。自动归档另留一份停用预算。容量不足时拒绝新写入，不清除审计记录。权限变更后旧批次可能不可见，按当前授权筛选可见归档并重新预览。
 
 ## 0.23.0 → 0.24.0｜同一宿主 DSH 0.4.0-alpha.1
 
