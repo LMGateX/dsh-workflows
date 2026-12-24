@@ -12,6 +12,9 @@ const pageSize = 6
 // Metadata abuse bounds, never context budgets. Count v2 openings, not changes:
 // every accepted use retains space for an end or invalidation, including old rows.
 const maxStoredActive = 256, maxNewOpenings = 8192
+const maxV2Changes = maxNewOpenings * 3 + legacyMaxActive + 1
+// Charge each moved reference, not each batch. Never charge a closure against this limit.
+const maxRefreshMoves = 8192
 export class UseStorageLimit extends ControlsError {
   constructor() { super('invalid-input', 'use storage limit reached') }
 }
@@ -19,6 +22,7 @@ type PolicyLoss = 'skills-disabled' | 'persistent-use-disabled'
 type Disabled = (workspace: string) => boolean | PolicyLoss | null
 export type Loss = 'source-changed' | 'source-unavailable' | 'access-revoked' | PolicyLoss | 'unverified'
 export type Invalidation = { useId: string; cause: Loss }
+export type RefreshMove = { useId: string; from: Origin; to: Origin }
 
 export function sameOrigin(a: Origin, b: Origin) {
   return a.kind === b.kind && a.source === b.source && a.version === b.version
@@ -28,11 +32,12 @@ export type Change = { action: 'select'; operationId: string; use: Use }
   | { action: 'add'; operationId: string; useId: string; use: Use }
   | { action: 'end'; operationId: string; useId: string; endSeq?: number }
   | { action: 'invalidate'; losses: Invalidation[] }
+  | { action: 'refresh'; moves: RefreshMove[]; losses: Invalidation[] }
   | { action: 'retire'; cause: PolicyLoss }
 export interface UseDocument {
   revision: number; workspace: string; changes: readonly Change[]
-  // The physical domain stays v1. A v2 row has a frozen, strictly v1 prefix.
-  schemaVersion?: 2; legacyRevision?: number
+  // The physical domain stays v1. Freeze each prior prefix on first use of the next format.
+  schemaVersion?: 2 | 3; legacyRevision?: number; v2Revision?: number
 }
 
 export function methodName(value: unknown): string {
@@ -71,8 +76,8 @@ type Entry = { use: Use; operationId: string; openedRevision: number }
 // bodies, meter snapshots, or a caller-owned object (even if superficially frozen).
 function emptyIndex() {
   return { active: new Map<string, Use>(), closed: new Map<string, Closure>(), operations: new Map<string, number>(),
-    entries: new Map<string, Entry>(), latestExit: new Map<string, number>(), retiredAt: 0, openings: 0, pages: { active: [] as Entry[], closed: [] as Entry[] },
-    exits: [] as [string, Closure][] }
+    entries: new Map<string, Entry>(), latestExit: new Map<string, number>(), retiredAt: 0, refreshedAt: 0, moveCount: 0, openings: 0,
+    pages: { active: [] as Entry[], closed: [] as Entry[] }, exits: [] as [string, Closure][] }
 }
 type Index = ReturnType<typeof emptyIndex>
 const indexes = new WeakMap<UseDocument, Index>()
@@ -113,15 +118,50 @@ export function prepareOpening(row: UseDocument, change: Opening) {
   return freeze(opening(change, indexOf(row), true))
 }
 
+function workflowOrigin(value: unknown): Origin {
+  const { kind, source, version } = record(value, 'refresh origin', ['kind', 'source', 'version'])
+  if (kind !== 'workflow') invalid('invalid refresh origin')
+  return { kind, source: digest(source), version: digest(version) }
+}
+
+// The caller proves release continuity. Replay proves a single coherent transition
+// for every active reference to each moving method, including identical-content releases.
+function refreshMoves(value: unknown, state: Index) {
+  const rows = array(value, 'moves')
+  if (!rows.length || rows.length > state.active.size) invalid('invalid refresh count')
+  const moved = new Set<string>(), targets = new Map<string, Origin>()
+  const moves = rows.map(raw => {
+    const item = record(raw, 'move', ['useId', 'from', 'to'])
+    const useId = reference(item.useId), from = workflowOrigin(item.from), to = workflowOrigin(item.to)
+    const entry = state.entries.get(useId)
+    if (!entry || !state.active.has(useId) || !sameOrigin(entry.use, from)) invalid('invalid refresh start')
+    const target = targets.get(entry.use.skill)
+    if (moved.has(useId) || from.source === to.source || target && !sameOrigin(target, to)) invalid('invalid refresh target')
+    moved.add(useId)
+    targets.set(entry.use.skill, to)
+    const use = freeze({ ...entry.use, ...to })
+    state.active.set(useId, use)
+    state.entries.set(useId, Object.freeze({ ...entry, use }))
+    return { useId, from, to }
+  })
+  for (const { skill, useId } of state.active.values()) {
+    if (targets.has(skill) && !moved.has(useId)) invalid('partial method refresh')
+  }
+  return { moves, moved }
+}
+
 export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocument => {
-  const row = record(raw, 'uses', ['revision', 'workspace', 'changes', 'schemaVersion', 'legacyRevision'])
+  const row = record(raw, 'uses', ['revision', 'workspace', 'changes', 'schemaVersion', 'legacyRevision', 'v2Revision'])
   const revision = capacity(row.revision, 'revision')
   const legacy = row.schemaVersion === undefined
-  if (legacy ? row.legacyRevision !== undefined : row.schemaVersion !== 2) invalid('invalid use schema')
+  const v3 = row.schemaVersion === 3
+  if (legacy ? row.legacyRevision !== undefined : !v3 && row.schemaVersion !== 2) invalid('invalid use schema')
+  const v2Boundary = v3 ? parseRevision(row.v2Revision, 'v2 boundary') : revision
   const boundary = legacy ? revision : parseRevision(row.legacyRevision, 'legacy boundary')
   if (!legacy && boundary >= revision) invalid('invalid legacy boundary')
+  if (v3 ? v2Boundary < boundary || v2Boundary >= revision : row.v2Revision !== undefined) invalid('invalid v2 boundary')
   if (!Array.isArray(row.changes) || row.changes.length !== revision) invalid('invalid use revision')
-  if (revision - boundary > maxNewOpenings * 3 + legacyMaxActive + 1) throw new UseStorageLimit()
+  if (v2Boundary - boundary > maxV2Changes || revision - boundary > maxV2Changes + maxRefreshMoves) throw new UseStorageLimit()
   const state = emptyIndex()
   const latest = new Map<string, Closure>()
   function close(value: unknown, end: Closure) {
@@ -138,6 +178,8 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
   const changes = array(row.changes, 'changes').map((entry, index): Change => {
     const v2 = index >= boundary
     const { action } = record(entry, 'change')
+    if (index === v2Boundary && action !== 'refresh') invalid('expected first refresh')
+    if (index < v2Boundary && action === 'refresh') invalid('refresh in legacy prefix')
     const closedRevision = index + 1
     if (action === 'retire') {
       const { cause } = record(entry, 'retirement', ['action', 'cause'])
@@ -145,18 +187,27 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
       state.retiredAt = closedRevision
       return { action, cause }
     }
-    if (action === 'invalidate') {
-      const { losses } = record(entry, 'invalidation', ['action', 'losses'])
+    if (action === 'invalidate' || action === 'refresh') {
+      const { moves, losses } = record(entry, action, action === 'refresh' ? ['action', 'moves', 'losses'] : ['action', 'losses'])
+      const refresh = action === 'refresh' ? refreshMoves(moves, state) : undefined
+      state.moveCount += refresh?.moves.length ?? 0
+      if (state.moveCount > maxRefreshMoves) throw new UseStorageLimit()
       const rows = array(losses, 'losses')
-      if (!rows.length) invalid('empty invalidation')
-      return { action, losses: rows.map((raw): Invalidation => {
+      const parsed = rows.map((raw): Invalidation => {
         const { useId, cause } = record(raw, 'loss', ['useId', 'cause'])
         if (cause !== 'source-changed' && cause !== 'source-unavailable' && cause !== 'access-revoked'
           && cause !== 'skills-disabled' && cause !== 'unverified'
           && !(v2 && cause === 'persistent-use-disabled')) invalid('invalid loss')
+        if (refresh && (refresh.moved.has(reference(useId)) || cause === 'unverified')) invalid('invalid refresh loss')
         if (cause === 'skills-disabled' || cause === 'persistent-use-disabled') state.retiredAt = closedRevision
         return { useId: close(useId, { state: 'invalidated', closedRevision, cause }), cause }
-      }) }
+      })
+      if (!refresh) {
+        if (!rows.length) invalid('empty invalidation')
+        return { action: 'invalidate', losses: parsed }
+      }
+      state.refreshedAt = closedRevision
+      return { action: 'refresh', moves: refresh.moves, losses: parsed }
     }
     if (action === 'end') {
       const item = record(entry, 'end', ['action', 'operationId', 'useId', ...(v2 ? ['endSeq'] : [])])
@@ -180,7 +231,8 @@ export const parseUseDocument = immutableDocumentParser((raw: unknown): UseDocum
   }
   state.exits = [...latest]
   const document = freeze({ revision, workspace: id(row.workspace, 'workspace'), changes,
-    ...(!legacy && { schemaVersion: 2 as const, legacyRevision: boundary }) })
+    ...(!legacy && { schemaVersion: v3 ? 3 as const : 2 as const, legacyRevision: boundary }),
+    ...(v3 && { v2Revision: v2Boundary }) })
   indexes.set(document, state)
   return document
 })
@@ -208,7 +260,8 @@ export function project(row: UseDocument, seen = row.revision, upcoming?: Openin
     exits.set(skill, end)
   }
   const closed = { size: state.closed.size, get: (id: string) => state.closed.get(id) }
-  return { active, closed, required, exits, opening: (id: string) => state.entries.get(id) }
+  return { active, closed, required, exits, refreshedAt: state.refreshedAt, remainingMoves: maxRefreshMoves - state.moveCount,
+    opening: (id: string) => state.entries.get(id) }
 }
 
 export type UseWrite = { operationId: string; expectedRevision: number } & (
@@ -221,7 +274,7 @@ export function useOperation(row: UseDocument, operationId: string, replay?: Use
   const { operations, entries, active, closed } = indexOf(row)
   const index = operations.get(operationId) ?? -1
   const change = row.changes[index]
-  if (!change || change.action === 'invalidate' || change.action === 'retire') return { status: 'not-found' as const, revision: row.revision }
+  if (!change || !('operationId' in change)) return { status: 'not-found' as const, revision: row.revision }
   if (replay && (replay.operationId !== operationId || replay.expectedRevision !== index || replay.action !== change.action
     || 'useId' in replay && (!('useId' in change) || replay.useId !== change.useId)
     || 'skill' in replay && (!('use' in change) || replay.skill !== change.use.skill)
@@ -264,7 +317,11 @@ export class UseStore extends PersonalStore<UseDocument> {
     return { ...proof, async write({ workspace, changes }: Omit<UseDocument, 'revision'>) {
       if (prior.revision && prior.workspace !== workspace || changes.length !== prior.revision + 1
         || !isDeepStrictEqual(changes.slice(0, -1), prior.changes)) invalid('expected one append to the current history')
-      return proof.write({ workspace, changes, schemaVersion: 2, legacyRevision: prior.legacyRevision ?? prior.revision })
+      const legacyRevision = prior.legacyRevision ?? prior.revision
+      if (prior.schemaVersion === 3 || changes.at(-1)?.action === 'refresh') {
+        return proof.write({ workspace, changes, schemaVersion: 3, legacyRevision, v2Revision: prior.v2Revision ?? prior.revision })
+      }
+      return proof.write({ workspace, changes, schemaVersion: 2, legacyRevision })
     } }
   }
 

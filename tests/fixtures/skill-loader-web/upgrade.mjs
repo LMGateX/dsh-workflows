@@ -8,7 +8,7 @@ import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
-const version = '0.23.0'
+const version = '0.24.0'
 
 const workflowId = 'upgrade'
 const localTicketId = 'review-item'
@@ -66,7 +66,7 @@ async function observe(rpc, agent, child) {
   return { instance, task: records.taskReferences[0], decision: records.decisions[0], ticket, noticeId: id }
 }
 
-async function install(ctx, file, expected) {
+export async function install(ctx, file, expected) {
   const result = await ctx.pluginManager.installBundle(join(process.cwd(), file))
   const { application, restartReason, changed } = result
   assert.equal(result.bundle, bundle, JSON.stringify({ application, restartReason, changed }))

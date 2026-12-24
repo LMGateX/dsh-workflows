@@ -3,6 +3,10 @@
 现行[创作与条件发布保护契约](authoring-protection.md)取代早期需手工添加创作包的说明。
 按[工作流编辑周期](editing-cycle.md)准备整个目标范围，交付条件由用户与 Agent 约定。
 
+## 0.24.0：工作流切版时续用已固定的 Skill
+
+[开发接续稿、源码地图和验收剧本](persistent-skill-refresh.md) · [现版基线](release-validation.md#persistent-refresh-baseline)。目标是在同家族切版后，让有资格的持久用途和角色在首次合格请求取得新内容，不依赖 Agent 重新选用。0.23.0 的旧行为仅作对照。见 [当前实现](architecture.md) 和 [迁移限制](../MIGRATION.md)。
+
 ## 持久 Skill 的上下文回收（0.20.0）
 
 [设置、回收条件与验收](context-pruning-spec.md) · [缓存回放与多核独立研究](context-pruning-research-2026-12-22.md)。使用已安装版本仍查下方指南。

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cp, mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -302,4 +302,179 @@ test('hot pages and rejected candidates on long history keep decisions current a
   assert.equal(result.status, 'admitted')
   assert.equal(api.usePage(result.value, 'active').uses.length, 2)
   await assert.rejects(admitUse(proof, 'W', select('stale'), methods, 8000, {}), { code: 'revision-conflict' })
+})
+
+const newer = { ...origin, source: 'c'.repeat(64) }
+const move = (useId, from = origin, to = newer) => ({ useId, from, to })
+const refresh = (moves, losses = []) => ({ action: 'refresh', moves, losses })
+
+test('refresh changes active origins together but keeps opening receipts and closure versions after reopen', installed, async t => {
+  const { open } = await storage(t)
+  const { store, close } = await open()
+  const first = select('alpha')
+  first.use.required = ['alpha', 'beta']
+  const second = { ...select('alpha', 'extra'), action: 'add', useId: 'alpha' }
+  for (const change of [first, second, select('beta')]) await append(await store.read(key), change)
+  const before = await store.read(key)
+  const changed = await append(before, refresh([move('alpha'), move('extra')], [{ useId: 'beta', cause: 'source-unavailable' }]))
+  assert.equal(api.project(before.value).refreshedAt, 0)
+  assert.equal(api.project(changed).refreshedAt, 4)
+  assert.equal(api.project(before.value).remainingMoves, 8192)
+  assert.equal(api.project(changed).remainingMoves, 8190)
+  assert.equal(changed.schemaVersion, 3)
+  assert.equal(changed.v2Revision, 3)
+  assert.equal(changed.legacyRevision, 0)
+  assert.deepEqual(changed.changes.slice(0, 3), before.value.changes)
+  assert.equal(api.project(changed).closed.get('beta').closedRevision, 4)
+  assert.deepEqual(api.project(changed).required, ['alpha', 'beta'])
+  await close()
+  const cold = await open()
+  const proof = await cold.store.read(key)
+  const view = api.project(proof.value)
+  assert.deepEqual(view.opening('alpha'), { operationId: 'open-alpha', openedRevision: 1, use: { ...first.use, ...newer } })
+  assert.deepEqual(view.active.get('extra'), { ...second.use, ...newer })
+  assert.deepEqual(api.usePage(proof.value, 'active').uses.map(use => use.source), [newer.source, newer.source])
+  assert.deepEqual(api.useOperation(proof.value, 'open-alpha').use, first.use)
+  assert.deepEqual(api.useOperation(proof.value, 'open-extra').use, second.use)
+  const added = { ...select('alpha', 'third'), action: 'add', useId: 'extra' }
+  await assert.rejects(append(proof, added), /not the same method/)
+  await append(proof, { ...added, use: { ...added.use, ...newer } })
+  await append(await cold.store.read(key), end('alpha'))
+  const back = await append(await cold.store.read(key), refresh(['extra', 'third'].map(id => move(id, newer, origin))))
+  assert.equal(back.v2Revision, 3)
+  assert.equal(api.usePage(back, 'closed').uses[0].source, newer.source)
+  assert.equal(api.useOperation(back, 'end-alpha').use.source, newer.source)
+  assert.equal(api.useOperation(back, 'open-third').use.source, newer.source)
+  assert.equal(api.project(back).active.get('third').source, origin.source)
+})
+
+test('refresh rejects split groups, duplicate IDs, stale starts and non-workflow changes without appending', installed, async t => {
+  const { open } = await storage(t)
+  const { store, table } = await open()
+  await append(await store.read(key), select('alpha'))
+  await append(await store.read(key), { ...select('alpha', 'extra'), action: 'add', useId: 'alpha' })
+  const ordinary = select('local')
+  ordinary.use.kind = 'ordinary'
+  await append(await store.read(key), ordinary)
+  await append(await store.read(key), select('gone'))
+  const row = await append(await store.read(key), end('gone'))
+  const proof = await store.read(key)
+  const both = [move('alpha'), move('extra')]
+  const loss = { useId: 'extra', cause: 'source-changed' }
+  for (const change of [
+    refresh([]), refresh([], [loss]), refresh([move('alpha')]), refresh([move('alpha')], [loss]),
+    refresh(both, [loss]), refresh(both, [{ ...loss, useId: 'local', cause: 'unverified' }]),
+    refresh([...both, move('alpha', newer, origin)]), refresh([...both, move('gone')]),
+    refresh([...both, move('local', { ...origin, kind: 'ordinary' })]),
+    ...[origin, { ...origin, version: 'd'.repeat(64) }, { ...newer, kind: 'ordinary' },
+      { ...newer, source: 'invalid' }, { ...newer, content: 'body' }].map(to => refresh(both.map(item => ({ ...item, to })))),
+    refresh([move('alpha', newer, origin), move('extra')]),
+    refresh([move('alpha'), move('extra', origin, { ...newer, version: 'd'.repeat(64) })]),
+  ]) {
+    await assert.rejects(append(proof, change), { code: 'invalid-input' }, JSON.stringify(change))
+    assert.deepEqual(table.get(key), row)
+  }
+})
+
+test('refresh freezes the exact legacy and v2 prefixes, including a direct v1 upgrade', installed, async t => {
+  const { open } = await storage(t)
+  const { store, table } = await open()
+  const legacy = { workspace: 'W', revision: 1, changes: [select('alpha')] }
+  await table.put(key, api.parseUseDocument(legacy))
+  const next = await append(await store.read(key), refresh([move('alpha')]))
+  assert.equal(next.legacyRevision, 1)
+  assert.equal(next.v2Revision, 1)
+  const ended = await append(await store.read(key), end('alpha'))
+  const v2 = { ...legacy, schemaVersion: 2, legacyRevision: 0 }
+  for (const bad of [
+    { ...v2, v2Revision: 0 }, { ...legacy, v2Revision: 1 },
+    { ...next, legacyRevision: 0, v2Revision: 0 }, { ...ended, v2Revision: 2 },
+    { ...next, v2Revision: 2 }, { ...v2, schemaVersion: 3, v2Revision: 0 },
+    { ...v2, revision: 2, changes: next.changes }, { ...legacy, revision: 2, changes: next.changes },
+    { ...next, revision: 3 }, { ...next, schemaVersion: 4 },
+  ]) assert.throws(() => api.parseUseDocument(bad), { code: 'invalid-input' }, JSON.stringify(bad))
+})
+
+test('refresh has a separate lifetime move limit and leaves room for exits and revocation', installed, async t => {
+  const { open } = await storage(t)
+  const { store, table } = await open()
+  const ids = Array.from({ length: 256 }, (_, i) => `s${i}`)
+  const changes = ids.map(id => select(id))
+  for (let i = 0; i < 32; i++) {
+    changes.push(refresh(ids.map(id => i % 2 ? move(id, newer, origin) : move(id))))
+  }
+  const full = api.parseUseDocument({ workspace: 'W', schemaVersion: 3, legacyRevision: 0, v2Revision: 256,
+    revision: changes.length, changes })
+  await table.put(key, full)
+  const saved = await store.read(key)
+  assert.equal(api.project(saved.value).remainingMoves, 0)
+  const losses = [{ useId: 's2', cause: 'access-revoked' }]
+  await assert.rejects(append(saved, refresh([move('s0')], losses)), api.UseStorageLimit)
+  assert.equal((await store.read(key)).value.revision, full.revision)
+  // The bound is enforced even without preflight. Confirmed losses alone still fit the same CAS.
+  const reduced = await append(saved, { action: 'invalidate', losses })
+  assert.equal(api.project(reduced).active.get('s0').source, origin.source)
+  await append(await store.read(key), end('s0'))
+  await store.revoke(() => true)
+  const retired = (await store.read(key)).value
+  assert.equal(retired.revision, full.revision + 3)
+  assert.equal(api.project(retired).closed.get('s2').cause, 'access-revoked')
+  assert.equal(api.project(retired).closed.size, 256)
+  assert.equal(api.project(retired).closed.get('s1').cause, 'skills-disabled')
+})
+
+test('refresh loses a stale CAS to end and resolves a lost acknowledgement only after reopening', installed, async t => {
+  const { open } = await storage(t)
+  const { store, table, close } = await open()
+  await append(await store.read(key), select('alpha'))
+  await append(await store.read(key), select('beta'))
+  const stale = await store.read(key)
+  await append(await store.read(key), end('beta'))
+  await assert.rejects(append(stale, refresh([move('alpha'), move('beta')])), { code: 'revision-conflict' })
+  const proof = await store.read(key)
+  assert.equal(proof.value.schemaVersion, 2)
+  assert.equal(api.project(proof.value).active.get('alpha').source, origin.source)
+  const update = table.update.bind(table)
+  table.update = async (...args) => { await update(...args); throw new Error('lost receipt') }
+  const change = refresh([move('alpha')])
+  await assert.rejects(append(proof, change), { code: 'storage-uncertain' })
+  await assert.rejects(store.read(key), { code: 'storage-uncertain' })
+  await close()
+  const cold = await open()
+  const saved = await cold.store.read(key)
+  assert.equal(saved.value.revision, 4)
+  assert.equal(api.project(saved.value).active.get('alpha').source, newer.source)
+  assert.equal(api.project(saved.value).closed.get('beta').state, 'ended')
+  await assert.rejects(append(saved, change), /invalid refresh start/)
+  assert.equal((await cold.store.read(key)).value.revision, 4)
+})
+
+const v023 = process.env.DSH_WORKFLOWS_V023_ROOT
+test('refresh upgrades a live 0.23.0 row and the old reader rejects v3 without altering it', {
+  skip: (!host || !v023) && 'requires installed DSH and separate v0.23.0 package',
+}, async t => {
+  assert.equal(JSON.parse(await readFile(join(v023, 'package.json'), 'utf8')).version, '0.23.0')
+  const previous = await import(pathToFileURL(join(v023, 'lib/workflows/use-storage.js')))
+  const { open, state, backup } = await storage(t)
+  const oldStore = await open(previous)
+  const first = select('alpha')
+  first.use.required = ['alpha']
+  const original = await append(await oldStore.store.read(key), first)
+  assert.equal(original.schemaVersion, 2)
+  await oldStore.close()
+  const upgrade = await open()
+  const saved = await upgrade.store.read(key)
+  assert.deepEqual(saved.value, original)
+  const changed = await append(saved, refresh([move('alpha')]))
+  assert.equal(changed.schemaVersion, 3)
+  assert.equal(changed.v2Revision, original.revision)
+  assert.deepEqual(changed.changes.slice(0, 1), original.changes)
+  await upgrade.close()
+  await cp(state, backup, { recursive: true })
+  await assert.rejects(open(previous, backup), { code: 'invalid-record' })
+  const cold = await open(api, backup)
+  const row = (await cold.store.read(key)).value
+  assert.deepEqual(row, changed)
+  assert.equal(api.project(row).active.get('alpha').source, newer.source)
+  assert.deepEqual(api.useOperation(row, 'open-alpha').use, first.use)
 })

@@ -220,3 +220,25 @@ test('a very long use list cannot prevent a short, precise capacity notice and f
   assert.deepEqual(plan.provided, ['small'])
   assert.match(plan.text, /large: not supplied/)
 })
+
+test('a changed release rebuilds the baseline even when the active IDs and method text have not changed', async () => {
+  const { useHistory } = await import('../src/workflows/use-history.ts')
+  const { ownerToken } = await import('../src/workflows/cache.ts')
+  const before = row('review')
+  const to = { ...origin, source: 'c'.repeat(64) }
+  const current = parseUseDocument({ ...before, schemaVersion: 3, v2Revision: 1, revision: 2,
+    changes: [...before.changes, { action: 'refresh', moves: [{ useId: 'ref-0', from: origin, to }], losses: [] }] })
+  const scope = 'scope'
+  const text = 'Baseline r1'
+  const eventKey = ownerToken(text)
+  const key = 'event:' + eventKey
+  const prior = new Map([[key, { seq: 5, id: 'old', text, source: { scope, form: 'uses', revision: 1, eventKey, useIds: ['ref-0'] } }]])
+  const previous = { state: { revision: 1, active: ['ref-0'], missing: [], unverified: [], omitted: [] },
+    checkpoint: 0, events: new Map([[key, 'old']]) }
+  const next = { ...method('SAME BODY'), ...to }
+  const history = await useHistory(current, scope, { prior }, previous, async () => next)
+  const plan = projectUses(current, new Map([['review', next]]), 1, { ...pressure, windowTokens: 12000, history })
+  assert.match(plan.text, /Baseline r2/)
+  assert.doesNotMatch(plan.text, /Baseline r1/)
+  assert.match(plan.text, /SAME BODY/)
+})

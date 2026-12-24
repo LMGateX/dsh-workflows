@@ -35,6 +35,13 @@ export declare class WorkflowManager {
     private generation;
     private readonly roles;
     private readonly origins;
+    private readonly registrations;
+    private indexed?;
+    private releases;
+    canRefresh(definition: SkillDefinition, prior: {
+        source: string;
+        version: string;
+    }): boolean;
     originOf(definition: SkillDefinition): {
         source: string;
         version: string;

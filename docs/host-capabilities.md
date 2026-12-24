@@ -1,4 +1,4 @@
-# Workflows 0.23.0 · DSH 0.4.0-alpha.1
+# Workflows 0.24.0 · DSH 0.4.0-alpha.1
 
 仅支持 [dsh-v0.4.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4)。按 0.22.0 的确切宿主 0.3.0-rc.4 对照 [离开版本的指南](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/docs/upgrade-guide/v0.3.0-rc.4)；另逐项核 [目标目录](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/docs/upgrade-guide/v0.4.0-alpha.1)，以下变化已在目标源码及发行包内。结果见[验收](release-validation.md#v0230)。
 

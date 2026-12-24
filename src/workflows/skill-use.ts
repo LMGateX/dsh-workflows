@@ -21,7 +21,10 @@ import { admitUse, projectUses, type UseMethod as Method } from './use-budget.js
 import { managedNodes, mountUsePressure, type UseExtras } from './use-pressure.js'
 import { ownerToken } from './cache.js'
 import { methodName, project, retiredAt, reason, reference, requiredMethods, sameOrigin, useOperation, usePage, UseStorageLimit,
-  type Invalidation, type Loss, type Opening, type Origin, type Use, type UseDocument } from './use-storage.js'
+  type Invalidation, type RefreshMove, type Loss, type Opening, type Origin, type Use, type UseDocument } from './use-storage.js'
+
+type ResolvedMethod = Method & { refreshFrom?: Origin }
+function originOnly({ source, version, kind }: Origin): Origin { return { source, version, kind } }
 
 class CapacityError extends Error {}
 const name = 'workflows_skill_use'
@@ -50,9 +53,10 @@ function parse(args: unknown, automatic: boolean) {
   invalid('invalid action')
 }
 
-function shortReceipt(receipt: ReturnType<typeof useOperation>, reused = false) {
+function shortReceipt(receipt: ReturnType<typeof useOperation>, reused?: Use) {
   if (receipt.status === 'not-found' || receipt.status === 'ended') invalid('missing opening')
-  const { use: { skill, useId, version }, operationId, appliedRevision, revision, current, cause } = receipt
+  const { operationId, appliedRevision, revision, current, cause } = receipt
+  const { skill, useId, version } = reused ?? receipt.use
   return { status: reused ? 'reused' : 'selected', operationId, appliedRevision, revision, current,
     use: { skill, useId, version }, ...(cause && { cause }) }
 }
@@ -152,7 +156,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   }
 
   async function resolve(agent: Agent, skill: string, signal: AbortSignal, pending: readonly UserMessage[], prior?: Origin,
-    observed?: Awaited<ReturnType<typeof directoryFor>>, retryCatalog?: ReadonlySet<string>): Promise<Method | Loss> {
+    observed?: Awaited<ReturnType<typeof directoryFor>>, retryCatalog?: ReadonlySet<string>): Promise<ResolvedMethod | Loss> {
     const declared = offered(agent, 'skill')
     if (!declared) return declared === false ? 'access-revoked' : 'unverified'
     const directory = observed ?? await directoryFor(agent, signal)
@@ -172,7 +176,14 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     if (base?.kind !== 'directory' || base.host !== undefined || !isAbsolute(base.path)) return 'unverified'
     const resources = `\nResource base: ${JSON.stringify(base)}`
     const origin = ports.manager.originOf(def)
-    if (def.provider === PROVIDER_NAME) return origin ? { ...origin, kind: 'workflow', content: def.content, resources } : 'unverified'
+    if (def.provider === PROVIDER_NAME) {
+      if (!origin) return 'unverified'
+      const method = { ...origin, kind: 'workflow' as const, content: def.content, resources }
+      // Proof belongs to this lookup only; only admission may persist a move.
+      if (prior?.kind === 'workflow' && !sameOrigin(method, prior) && ports.manager.canRefresh(def, prior))
+        return { ...method, refreshFrom: originOnly(prior) }
+      return method
+    }
     // Stock rc.4 toSummary borrows the candidate’s objects. A runtime registration
     // can label itself filesystem, but get returns those very objects. The native
     // filesystem provider reparses the winner and creates a new directoryBase and
@@ -373,25 +384,39 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       if (!automatic && request.expectedRevision !== value.revision) conflict()
     }
     const methods = new Map<string, Method>()
-    const { active, closed, opening } = project(value)
+    const { active, closed, opening, remainingMoves } = project(value)
     if (!request) {
       if (!value.revision) return
       const losses: Invalidation[] = []
-      const checked = new Map<string, Method | Loss>()
+      const moves: RefreshMove[] = []
+      const checked = new Map<string, ResolvedMethod | Loss>()
       for (const use of active.values()) {
         const method = checked.get(use.skill) ?? (entitled ? await resolve(agent, use.skill, signal, pending, use, undefined, retryCatalog) : 'access-revoked')
         checked.set(use.skill, method)
         // A partial catalog or failed lookup suspends only this step. Revocation
         // and a confirmed replacement still retire the original reference.
         if (method === 'unverified') continue
-        if (typeof method === 'string' || !sameOrigin(method, use)) {
+        if (typeof method !== 'string' && method.refreshFrom && sameOrigin(method.refreshFrom, use)) {
+          moves.push({ useId: use.useId, from: method.refreshFrom, to: originOnly(method) })
+          methods.set(use.skill, method)
+        } else if (typeof method === 'string' || !sameOrigin(method, use)) {
           losses.push({ useId: use.useId, cause: typeof method === 'string' ? method : 'source-changed' })
         } else methods.set(use.skill, method)
       }
       check()
       let proof = saved
-      if (losses.length) {
-        const next = await saved.write({ workspace: permit.workspace, changes: [...value.changes, { action: 'invalidate', losses }] })
+      // Never spend closure space on renewal. Even when a whole batch will not
+      // fit, retire confirmed losses and still admit unaffected exact matches.
+      if (moves.length > remainingMoves) {
+        moves.length = 0
+        for (const [skill, method] of checked) {
+          if (typeof method !== 'string' && method.refreshFrom) methods.delete(skill)
+        }
+      }
+      if (moves.length || losses.length) {
+        const change = moves.length ? { action: 'refresh' as const, moves, losses } : { action: 'invalidate' as const, losses }
+        const next = await saved.write({ workspace: permit.workspace, changes: [...value.changes, change] })
+        check()
         proof = await store.read(storageKey)
         if (proof.value.revision !== next.revision) conflict()
       }
@@ -476,7 +501,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
         if (!saved.current()) conflict()
         const entry = opening(existing.useId)
         if (!entry) throw unavailable()
-        return { ...shortReceipt(useOperation(value, entry.operationId), true), body: body(existing) }
+        return { ...shortReceipt(useOperation(value, entry.operationId), existing), body: body(existing) }
       }
       const { source, version, kind } = await verified(skill)
       change = { action: 'select', operationId, use: { skill, reason, source, version, kind, useId: randomUUID(), ...(required && { required }) } }

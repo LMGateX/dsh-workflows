@@ -40,6 +40,8 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 ## 实包、冷启动、实页与尾查（V02、V04–05、V10–11、V14）
 
+另设 `DSH_WORKFLOWS_023_TARBALL` 指向 GitHub Release v0.23.0 的 `lmgatex-dsh-workflows-0.23.0.tgz`（测试内校验 SHA-256），`DSH_WORKFLOWS_V023_ROOT` 指向同标签 `f0357c89a5d43b1ea86ae3e19863c72035cd6520` 的完整独立检出，保留 `lib/` 并按锁安装依赖。`skill-loader-upgrade` 用当前 CLI 在旧包建立两个真实会话，安装候选后分别核 Standard 冷切和 PTC 热切的首请求。`workflow-use-storage` 使用旧读取器证明不能降级混写。
+
 `skill-loader-consumption` 的 `direct` 用例让原版 Web Standard、Creator 普通读同一提供方加载时才给出的 可选 `whenToUse`、`path` 和 URL 定位，不访问该地址，也不据此准许持续选用。`node --test tests/skill-loader-catalog.test.mjs` 在同一宿主上与原生读对照，另核持久化关、权限变化、固定执行主机和已声明的元数据变化。
 
 `skill-loader-check` 包含 `authoring`：直装归档后从安装目录中的指南生成双语示例，单独开启作者助手。两条 PTC 会话各保留本人组合。对同一分页任务分别读正常页 11–19 和 11–20，保留业务输出、另查当步正文，比较每次调用与允许复用。脚本模型不替使用者决定补正或送审。完整归档与回归命令见[实施计划](../../../docs/skill-loading-plan.md#tests)。

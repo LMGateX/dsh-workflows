@@ -1,3 +1,9 @@
+# DSH Workflows 0.24.0
+
+- 同族换版后，原会话在首个合格请求取得新版持久 Skill 正文、资源与已选角色提醒，无需重新调用。保留用途号及独立退出。
+- Active personal uses and selected role guidance follow verified releases of the same workflow family on the first eligible request. No automatic wake or new grants.
+- DSH 0.4.0-alpha.1 only. Back up before upgrading: older plugins cannot read refreshed v3 use records. [迁移与回退 / Migration](MIGRATION.md)
+
 # DSH Workflows 0.23.0
 
 - 仅适配 DSH 0.4.0-alpha.1。按会话登记识别工作区，以默认环境主目录作为工作流根；升级前请先看[备份与回退](MIGRATION.md)。

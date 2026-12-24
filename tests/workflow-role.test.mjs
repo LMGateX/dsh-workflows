@@ -1,6 +1,6 @@
 import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { createRequire, registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -218,6 +218,248 @@ function lastReceipt(run) {
 }
 
 const persistence = persistentUse => ({ ...policy(undefined, { skills: { persistentUse } }), policyVersion: 2 })
+
+const pair = ['alpha', 'beta']
+const releaseBody = (skill, id) => `${id}-${skill}-start\n${id}-${skill}-middle\n${id}-${skill}-end`
+async function releases(t, omit) {
+  const source = await skills(t)
+  const sources = []
+  for (const [id, subdir] of [['one', 'v1.0.0'], ['two', 'v1.0.1']]) {
+    sources.push({ id, subdir, versioned: true, name: 'Articles', path: source.path })
+    for (const name of pair) {
+      if (id === 'two' && omit === name) continue
+      const dir = join(source.path, subdir, name)
+      await mkdir(dir, { recursive: true })
+      const meta = name === 'alpha' && !(id === 'two' && omit === 'role') ? `metadata:\n  dsh-workflows-role-context: ROLE_${id}\n` : ''
+      await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}\n${meta}---\n${releaseBody(name, id)}`)
+      await writeFile(join(dir, 'resource.txt'), `${id}-${name}`)
+    }
+  }
+  const library = { sources, fallback: { primary: null, extras: [], winners: {} } }
+  const choose = (run, primary, revision) => run.workflows.save('W', { library, binding: { primary, extras: [], winners: {} } }, revision)
+  return { source, choose }
+}
+
+const childReader = 'child-reader'
+async function startReader(run, childId, ...calls) {
+  run.childCalls.push(...calls)
+  const child = await run.ctx.subagents.startActivation({ provider: 'controlled', label: 'Read', childId,
+    parent: run.agent, prompt: [{ type: 'text', text: 'Begin.' }], maxDepth: 2, signal: signal(), delivery: 'caller' })
+  try {
+    assert.equal((await child.result).stopReason, 'completed')
+  } finally { await child.dispose() }
+}
+
+async function resumeReader(run, ...calls) {
+  return resumeChild(run, childReader, ...calls)
+}
+
+async function resumeChild(run, childId, ...calls) {
+  const before = run.requests.length
+  run.childCalls.push(...calls)
+  const end = Promise.withResolvers()
+  const remove = run.ctx.on('subagent/end', event => { if (event.id === childId) end.resolve(event) })
+  try {
+    await run.ctx.subagents.sendMessage(run.agent, childId, [{ type: 'text', text: 'Continue.' }], { signal: signal() })
+    assert.equal((await end.promise).stopReason, 'completed')
+  } finally { remove() }
+  await run.agent.whenIdle()
+  const requests = run.requests.slice(before).filter(r => r.sessionId === childId)
+  assert.equal(requests.length, calls.length + 1)
+  return requests
+}
+
+const receipts = messages => messages.filter(m => m.role === 'tool').map(m => JSON.parse(m.content[0].text))
+async function checkRelease(messages, id, names = pair, expectedRoles = [`ROLE_${id}`]) {
+  const methods = messages.filter(m => m.source?.kind === 'workflows-skill-use' && m.source.form === 'method')
+  assert.equal(methods.length, names.length, section(messages))
+  for (const name of names) {
+    const text = methods.find(m => m.content[0].text.startsWith(`Skill: ${name} `))?.content[0].text
+    assert.ok(text, section(messages))
+    const [, resources, ...body] = text.split('\n')
+    assert.equal(body.join('\n'), releaseBody(name, id))
+    const base = JSON.parse(resources.slice('Resource base: '.length))
+    assert.equal(await readFile(join(base.path, 'resource.txt'), 'utf8'), `${id}-${name}`)
+  }
+  assert.deepEqual(reminders(messages), expectedRoles)
+}
+
+const openAlpha = { ...pickUse('alpha', 'first'), required: pair }
+const openBeta = { ...pickUse('beta', 'second', 'second', 1), required: pair }
+const checkPair = useCall({ action: 'check', required: pair })
+const listActive = useCall({ action: 'list' })
+const reminders = messages => JSON.stringify(messages.map(m => m.content)).match(/ROLE_\w+/g) ?? []
+
+for (const cold of [false, true]) test(`first resumed child request refreshes both persistent methods and the role before tools (${cold ? 'cold' : 'warm'})`, { ...installed, timeout: 20000 }, async t => {
+  const { source, choose } = await releases(t)
+  const options = { continuable: true, managed: true }
+  let run = await loop(t, source, options)
+  await choose(run, 'one', 1)
+  await run.enableChildren()
+  await startReader(run, 'unselected-reader')
+  await startReader(run, childReader, useCall(openAlpha), useCall(openBeta))
+  const [first, second] = receipts(run.requests.at(-1).messages)
+  assert.equal(second.status, 'selected')
+  const prepared = await resumeReader(run,
+    useCall({ action: 'add', useId: first.use.useId, operationId: 'extra', reason: 'third', expectedRevision: 2 }),
+    [role, { request: select('alpha') }], listActive)
+  const prior = prepared.at(-1).messages
+  const original = receipts(prior).at(-1)
+  assert.equal(original.revision, 3)
+  assert.equal(original.uses.length, 3)
+  await checkRelease(prior, 'one')
+  const previousStep = run.childSteps.at(-1)
+  assert.ok(previousStep.createdAt)
+  await choose(run, 'two', 2)
+  if (cold) {
+    await run.close()
+    run = await loop(t, source, { ...options, resume: true })
+    await run.enableChildren()
+  }
+  const offset = run.childSteps.length
+  const [next, checked, listed] = await resumeReader(run, checkPair, listActive)
+  assert.equal((await run.workflows.session(run.agent.id, 'W')).primary, 'two')
+  const [before, after] = run.childSteps.slice(offset)
+  assert.deepEqual(before, { id: childReader, createdAt: previousStep.createdAt, turn: previousStep.turn + 1, step: 1, tools: [] })
+  assert.deepEqual(after, { ...before, step: 2, tools: [useTool] })
+  await checkRelease(next.messages, 'two')
+  assert.deepEqual(receipts(checked.messages).at(-1), { status: 'complete' })
+  const moved = receipts(listed.messages).at(-1)
+  assert.equal(moved.revision, 4)
+  assert.equal(moved.uses.length, original.uses.length)
+  const { version, source: origin } = moved.uses[0]
+  assert.notEqual(version, first.use.version)
+  assert.notEqual(origin, first.use.source)
+  assert.deepEqual(moved.uses, original.uses.map(use => ({ ...use, version, source: origin })))
+  for (const use of moved.uses) assert.ok(section(next.messages).includes(use.useId))
+  const [steady, reread, replay, reused, stable] = await resumeReader(run,
+    useCall({ action: 'reread', useId: first.use.useId }), useCall(openAlpha),
+    ['skill', { name: 'alpha', mode: 'persistent', required: pair }], listActive)
+  await checkRelease(steady.messages, 'two')
+  const currentRead = receipts(reread.messages).at(-1)
+  assert.deepEqual(currentRead.use, { ...first.use, version, source: origin })
+  assert.equal(currentRead.body.state, 'verified')
+  const historical = receipts(replay.messages).at(-1)
+  assert.deepEqual(historical.use, first.use)
+  assert.equal(historical.appliedRevision, 1)
+  assert.notEqual(historical.body.state, 'verified')
+  const compact = receipts(reused.messages).at(-1)
+  assert.equal(compact.status, 'reused')
+  assert.deepEqual(compact.use, { skill: first.use.skill, useId: first.use.useId, version })
+  assert.equal(compact.body.state, 'verified')
+  assert.deepEqual(receipts(stable.messages).at(-1), moved)
+  const [other] = await resumeChild(run, 'unselected-reader')
+  assert.deepEqual(reminders(other.messages), [])
+  assert.equal(section(other.messages), '')
+
+  const end = (useId, expectedRevision) => useCall({ action: 'end', useId, operationId: `end${expectedRevision}`, expectedRevision })
+  const [, partial, confirmed, closed, missing] = await resumeReader(run, end(first.use.useId, 4), checkPair,
+    end(moved.uses[2].useId, 5), checkPair)
+  await checkRelease(partial.messages, 'two')
+  assert.equal(receipts(partial.messages).at(-1).remainingCount, 1)
+  assert.deepEqual(receipts(confirmed.messages).at(-1), { status: 'complete' })
+  assert.equal(receipts(closed.messages).at(-1).remainingCount, 0)
+  assert.deepEqual(receipts(missing.messages).at(-1), { status: 'incomplete', missing: [{ skill: 'alpha', reason: 'not-selected' }] })
+  await choose(run, 'one', 3)
+  const [rollback, listing] = await resumeReader(run, listActive)
+  await checkRelease(rollback.messages, 'one', ['beta'])
+  assert.doesNotMatch(section(rollback.messages), /Skill: alpha|two-beta/)
+  assert.deepEqual(receipts(listing.messages).at(-1).uses, [original.uses[1]])
+})
+
+test('a role alone follows the chosen release without opening a use and stays cleared on rollback', installed, async t => {
+  const { source, choose } = await releases(t)
+  const run = await loop(t, source)
+  await choose(run, 'one', 1)
+  const before = await run.follow('Pick.', [[role, { request: select('alpha') }]])
+  assert.deepEqual(reminders(before), ['ROLE_one'])
+  await choose(run, 'two', 2)
+  const winner = await run.ctx.skills.get('alpha', { scope: run.agent, cwd: source.root })
+  assert.equal(winner.content, releaseBody('alpha', 'two'))
+  const early = await run.ctx.tools.get(role, run.agent).execute({ request: current }, { agent: run.agent, signal: signal() })
+  assert.deepEqual(early, lastReceipt(run))
+  const offset = run.requests.length
+  await run.follow('Continue.', [[role, { request: current }], listActive])
+  const [next, checked] = run.requests.slice(offset)
+  assert.deepEqual(reminders(next.messages), ['ROLE_two'])
+  assert.equal(section(next.messages), '')
+  const selected = receipts(checked.messages).at(-1)
+  assert.equal(selected.status, 'selected')
+  assert.equal(selected.revision, 2)
+  assert.deepEqual(lastReceipt(run).uses, [])
+  await run.follow('Clear.', [[role, { request: clear(selected.revision) }]])
+  assert.equal(lastReceipt(run).status, 'none')
+  await choose(run, 'one', 3)
+  assert.deepEqual(reminders(await run.follow('Continue.')), [])
+})
+
+for (const omit of ['beta', 'role']) test(`removing ${omit} in the next release retires only that reference, even after rollback`, installed, async t => {
+  const { source, choose } = await releases(t, omit)
+  const run = await loop(t, source)
+  await choose(run, 'one', 1)
+  const initial = await run.follow('Begin.', [useCall(openAlpha), useCall(openBeta), [role, { request: select('alpha') }], listActive])
+  await checkRelease(initial, 'one')
+  const original = lastReceipt(run).uses
+  const surviving = omit === 'beta' ? ['alpha'] : pair
+  await choose(run, 'two', 2)
+  const offset = run.requests.length
+  await run.follow('Continue.', [checkPair, listActive, [role, { request: current }], useCall({ action: 'list', state: 'closed' })])
+  const [next, checked, listed, reminder] = run.requests.slice(offset)
+  await checkRelease(next.messages, 'two', surviving, omit === 'role' ? [] : ['ROLE_two'])
+  const active = receipts(listed.messages).at(-1)
+  assert.equal(active.revision, 3)
+  assert.deepEqual(active.uses.map(use => use.useId), original.slice(0, surviving.length).map(use => use.useId))
+  assert.deepEqual(active.uses[0].required, pair)
+  if (omit === 'beta') {
+    assert.equal(receipts(checked.messages).at(-1).status, 'unknown')
+    assert.equal(receipts(reminder.messages).at(-1).status, 'selected')
+    assert.deepEqual(lastReceipt(run).uses, [{ ...original[1], state: 'invalidated', cause: 'source-unavailable', closedRevision: 3 }])
+  } else {
+    assert.equal(receipts(checked.messages).at(-1).status, 'complete')
+    assert.equal(receipts(reminder.messages).at(-1).status, 'invalidated')
+    assert.deepEqual(lastReceipt(run).uses, [])
+  }
+  await choose(run, 'one', 3)
+  const back = await run.follow('Continue.', [listActive])
+  await checkRelease(back, 'one', surviving, omit === 'role' ? [] : ['ROLE_one'])
+  assert.deepEqual(lastReceipt(run).uses, original.slice(0, surviving.length))
+})
+
+test('real PTC verifies only the new release after compaction and a first-step retry', installed, async t => {
+  const { source, choose } = await releases(t)
+  const run = await loop(t, source, { realPtc: true, managed: true })
+  const program = (...calls) => [['run_code', { description: 'Check active methods',
+    code: calls.map(([name, input]) => `await tools.${name}(${JSON.stringify(input)})`).join('\n') }]]
+  const dispatch = () => run.session.ownEvents().filter(e => e.type === 'tool/ptc-dispatch' && e.data.name === useTool)
+    .map(e => JSON.parse(e.data.content[0].text))
+  await choose(run, 'one', 1)
+  const first = await run.follow('Prepare.', program(useCall(openAlpha), useCall(openBeta), [role, { request: select('alpha') }], listActive))
+  await checkRelease(first, 'one')
+  const original = dispatch().at(-1)
+  await run.follow('Keep working.')
+  assert.ok(await run.compact())
+  assert.equal(section(run.compactions.at(-1).messages), '')
+  await choose(run, 'two', 2)
+  const offset = run.requests.length
+  run.retryNext()
+  await run.follow('Continue.', program(checkPair, useCall({ action: 'reread', useId: original.uses[0].useId }), listActive))
+  const [attempt, retry] = run.requests.slice(offset)
+  await checkRelease(attempt.messages, 'two')
+  // A changed peer section reissues the full native runtime-context on retry.
+  const contexts = retry.messages.filter(m => m.source?.kind === 'runtime-context' && reminders([m]).length)
+  assert.equal(contexts.length, 2)
+  assert.match(JSON.stringify(contexts[0].content), /Retain unrelated context/)
+  assert.match(JSON.stringify(contexts[1].content), /Changed on retry/)
+  for (const context of contexts) assert.deepEqual(reminders([context]), ['ROLE_two'])
+  await checkRelease(retry.messages, 'two', pair, ['ROLE_two', 'ROLE_two'])
+  const [checked, read, active] = dispatch().slice(-3)
+  assert.deepEqual(checked, { status: 'complete' })
+  assert.equal(read.body.state, 'verified')
+  assert.equal(read.use.version, active.uses[0].version)
+  assert.notEqual(read.use.version, original.uses[0].version)
+  assert.equal(active.revision, 3)
+  assert.deepEqual(active.uses.map(u => u.useId), original.uses.map(u => u.useId))
+})
 
 test('only current delivery can confirm a required set; checks do not change references', installed, async t => {
   const run = await loop(t, await skills(t))
@@ -991,10 +1233,10 @@ test('seven simultaneous uses remain available for paging, reread and exact end'
 const currentVersion = { WorkflowManager, host, createRuntime, sdk, loadSDK, hostRoot: process.env.DSH_CONTROLS_HOST_ROOT,
   workspaceRegistry: (workspace, ctx) => fakeWorkspaceRegistry([workspace], id => !!ctx.agents.get(id)) }
 
-async function loop(t, { root, path, sessions }, { resume = false, ptc = false, realPtc = false, eventReminders, ordinary, managed = false,
+async function loop(t, { root, path, sessions }, { resume = false, continuable = false, ptc = false, realPtc = false, eventReminders, ordinary, managed = false,
   window = 4_000_000, nativePressure = false, retainTokens, priced = false, outputs = [], version = currentVersion } = {}) {
   const { sdk, loadSDK } = version
-  const childId = 'child-reader', childCalls = []
+  const childId = childReader, childCalls = [], childSteps = []
   const ctx = new sdk.Context(), requests = [], calls = [], actions = [], compactions = []
   let failOnce = false, retry = false, failure = 'UNKNOWN'
   const jsonl = await loadSDK('@deepseek-ai/dsh-session-persistence-jsonl')
@@ -1045,6 +1287,13 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
         yield { type: 'finish', reason: { kind: 'stop' } }
         return
       }
+      if (continuable && request.sessionId === childId) {
+        const session = ctx.agents.get(childId).session
+        const events = session.ownEvents()
+        const { turn, step } = events.findLast(e => e.type === 'step/start').data
+        childSteps.push({ id: session.id, createdAt: session.header.createdAt, turn, step,
+          tools: events.filter(e => e.type === 'tool/call' && e.data.turn === turn).map(e => e.data.name) })
+      }
       requests.push(request)
       // Synthetic cached route at the external adapter boundary.
       if (priced) yield { type: 'usage', usage: { inputTokens: 150, outputTokens: 5,
@@ -1074,7 +1323,8 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
   ctx.provide('connection', { operator: operatorPeer(ctx), rpc: { intercept() { return async () => {} } } })
   const workspace = { id: 'W', path: root, sessionIds: ['reviewer'] }
   ctx.provide('workspaceRegistry', version.workspaceRegistry(workspace, ctx))
-  ctx.provide('sessionQuery', { async observeSession() { throw new Error('no other sessions') } })
+  if (continuable) await ctx.plugin((await loadSDK('@deepseek-ai/dsh-session-query')).SessionQueryEngine)
+  else ctx.provide('sessionQuery', { async observeSession() { throw new Error('no other sessions') } })
   const { DomainFacility, JsonStorageBackend } = await loadStorageSdk(version.hostRoot)
   const backend = new JsonStorageBackend(join(root, 'state'))
   ctx.provide('storage', { backend: { get: () => backend } })
@@ -1131,10 +1381,13 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
     return requests.at(-1).messages
   }
   const session = parent.agent.session
-  const delegate = async (delivery = 'caller') => {
+  const enableChildren = async () => {
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-subagent')).default, { maxDepth: 2, maxActiveSubagents: 2 })
     ctx.subagents.registerProvider({ name: 'controlled', continuable: true, inheritsParentContext: false,
       capabilities: { agentOptions: false, agentPreset: false, depthLimit: true } })
+  }
+  const delegate = async (delivery = 'caller') => {
+    await enableChildren()
     childCalls.push(['skill', { name: 'review' }], [role, { request: select('review') }])
     if (delivery === 'caller') {
       childCalls.push(['fixture_return', {}])
@@ -1199,7 +1452,7 @@ async function loop(t, { root, path, sessions }, { resume = false, ptc = false, 
     return remove
   }
   const refuseUse = () => ctx.tools.guard(exec => exec.name === useTool ? 'Refused temporary use' : undefined)
-  return { ctx, agent: parent.agent, session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission, shadow, shadowFile, refuseUse,
+  return { ctx, enableChildren, childCalls, childSteps, workflows: mounted.workflows, agent: parent.agent, session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission, shadow, shadowFile, refuseUse,
     async reject(message) {
       beforeCommit(() => ({ kind: 'reject' }))
       const before = requests.length

@@ -156,18 +156,24 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
   }
 
   async function resolve(agent: Agent, skill: string, pending: readonly UserMessage[], signal: AbortSignal) {
-    if (!visibleState(agent, pending).visible?.has(skill) || !offered(agent, 'skill')) return
+    const declared = offered(agent, 'skill')
+    if (declared === undefined) throw unavailable()
+    if (!declared) return
     const directory = ctx.get('workingDirectory')
-    if (!directory) return
+    if (!directory) throw unavailable()
     const remote = directory.host(agent.session)
     const location = remote ? { host: remote.id, cwd: remote.cwd, hostIsOnlyMachine: ctx.get('execHostPolicy')?.canSwitchHosts(agent.session) === false } : { cwd: await directory.ensure(agent, signal) }
     const lookup = { ...location, scope: agent, signal }
     const snapshot = await ctx.skills.snapshot(lookup)
     const winner = snapshot.skills.find(row => row.name === skill)
-    if (!snapshot.complete || winner?.provider !== PROVIDER_NAME || !winner.invocation.modelInvocable) return
+    if (!snapshot.complete) throw unavailable()
+    if (winner?.provider !== PROVIDER_NAME || !winner.invocation.modelInvocable) return
+    if (!visibleState(agent, pending).visible?.has(skill)) throw unavailable()
     const definition = await ctx.skills.get(skill, lookup)
-    if (!definition?.invocation.modelInvocable || definition.provider !== PROVIDER_NAME || definition.path !== winner.path) return
-    return { role: ports.manager.roleOf(definition) }
+    if (!definition || definition.provider !== PROVIDER_NAME || definition.path !== winner.path
+      || definition.description !== winner.description || definition.source !== winner.source) throw unavailable()
+    if (!definition.invocation.modelInvocable) return
+    return { role: ports.manager.roleOf(definition), definition, remote }
   }
 
   async function access(agent: Agent, signal: AbortSignal, request: Request, pending: readonly UserMessage[] = [], claimed?: readonly UserMessage[]) {
@@ -215,7 +221,16 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
       check()
       return receipt(next)
     }
-    const state = selected && !same ? await saved.write({ invalidated: true }) : value
+    let state = value
+    if (selected && !same) {
+      if (entry && role && selected.workspace === permit.workspace && ports.manager.canRefresh(entry.definition, selected)) {
+        // An early current reports the saved selection. Only admission can
+        // advance it, and a remote lookup cannot prove local continuity.
+        if (!admit) return receipt(value)
+        if (entry.remote) throw unavailable()
+        state = await saved.write({ selected: { ...selected, source: role.source, version: role.version } })
+      } else state = await saved.write({ invalidated: true })
+    }
     check()
     if (admit && (state.selected || state.invalidated)) {
       const proof = state === value ? saved : await store.read(key)

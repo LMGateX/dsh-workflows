@@ -5,12 +5,12 @@ import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions }
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
 import { observeSkillRead } from './skill-results.js'
 import { discoverReleases, publicationIdentity, usesWorkspaceRoot } from './loader.js'
-import { previousStable, sessionBinding, stableBinding, switchBinding } from './session-policy.js'
+import { previousStable, sameFamily, sessionBinding, stableBinding, switchBinding } from './session-policy.js'
 import { applyCompanionPolicy, checkSubscriptionSave, normalizeNewSources, subscriptionRequest, syncSubscriptions } from './subscriptions.js'
 import { editOwner, ownerToken, SourceCache } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
 import type { WorkflowHost, WorkflowScope } from './host.js'
-import { SUPERPOWERS_ID, type Binding, type EventReminders, type Info, type Loaded, type WorkflowRequest, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
+import { SUPERPOWERS_ID, type Binding, type EventReminders, type Info, type Loaded, type WorkflowRequest, type Source, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
 
 export interface SkillRole extends Readonly<EventReminders> {
   readonly source: string
@@ -29,6 +29,22 @@ interface Snapshot {
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+function sourceToken(source: Source, root: string) {
+  return ownerToken(JSON.stringify([source.id, publicationIdentity(source, root).key]))
+}
+
+// Reconstruct legacy references from registration metadata only. Content revisions
+// may be identical across releases; neither a revision nor a Skill name proves family.
+function releaseIndex(sources: Source[], root: string) {
+  const releases = new Map<string, Source | undefined>()
+  for (const source of sources) {
+    if (!source.versioned) continue
+    const token = sourceToken(source, root)
+    releases.set(token, releases.has(token) ? undefined : source)
+  }
+  return releases
+}
 
 function snapshotKey(workspaceId: string, root: string, binding: Binding, settings: WorkflowSettings, running = false) {
   const { follow: _policy, sessionMode: _mode, ...concrete } = binding
@@ -74,6 +90,28 @@ export class WorkflowManager {
   private readonly roles = new WeakMap<SkillCandidate | SkillDefinition, SkillRole>()
 
   private readonly origins = new WeakMap<SkillCandidate | SkillDefinition, { source: string; version: string }>()
+  private readonly registrations = new WeakMap<SkillDefinition, { generation: number; index: ReturnType<typeof releaseIndex> }>()
+  private indexed?: { host: WorkflowHost; workspaceId: string; root: string; revision: number; index: ReturnType<typeof releaseIndex> }
+
+  private releases(host: WorkflowHost, scope: WorkflowScope, settings: Stored) {
+    const { workspaceId, root } = scope, { revision } = settings
+    const cached = this.indexed
+    if (cached?.host === host && cached.workspaceId === workspaceId && cached.root === root && cached.revision === revision) {
+      return cached.index
+    }
+    const index = releaseIndex(settings.library.sources, root)
+    this.indexed = { host, workspaceId, root, revision, index }
+    return index
+  }
+
+  canRefresh(definition: SkillDefinition, prior: { source: string; version: string }): boolean {
+    const proof = this.registrations.get(definition)
+    const current = this.originOf(definition)
+    if (!proof || proof.generation !== this.generation || !current || current.source === prior.source) return false
+    const from = proof.index.get(prior.source), to = proof.index.get(current.source)
+    return !!from && !!to && !!sameFamily(from, to) && from.subdir !== to.subdir
+  }
+
   originOf(definition: SkillDefinition) { return this.origins.get(definition) }
   roleOf(definition: SkillDefinition) { return this.roles.get(definition) }
 
@@ -160,9 +198,10 @@ export class WorkflowManager {
       try { loaded = preview ? await this.cache.preview(source, root) : await this.cache.read(source, root, observe, force, builtin ? undefined : host, defer) }
       catch (error) { failures.push(`${source.name}: ${message(error)}`); continue }
       sources.push(describe(loaded))
+      const token = sourceToken(source, root)
       available.set(source.id, loaded.skills.map(skill => {
         const candidate = customCandidate(skill, loaded.revision)
-        const origin = { source: ownerToken(JSON.stringify([source.id, publicationIdentity(source, root).key])), version: loaded.revision }
+        const origin = { source: token, version: loaded.revision }
         this.origins.set(candidate, origin)
         if (skill.roleContext) this.roles.set(candidate, {
           ...origin, text: skill.roleContext,
@@ -253,7 +292,9 @@ export class WorkflowManager {
   private async current(host: WorkflowHost, scope: WorkflowScope, signal: AbortSignal, sync: boolean) {
     const { root } = scope
     const { settings, binding } = await this.binding(host, scope, signal, sync)
-    const snapshot = await this.boundSnapshot(host, scope, settings, binding)
+    // Pins and last-good snapshots can predate removal of a different release.
+    // Always pair them with the registry from this authorized lookup.
+    const snapshot = { ...await this.boundSnapshot(host, scope, settings, binding), settings }
     // Keep guidance outside session pins and last-good snapshots. Turning it off must
     // revoke even a cached candidate, without replacing an in-flight workflow.
     if (!settings.authoringEnabled || authoringConflicts(snapshot.sources, binding).length) return snapshot
@@ -313,7 +354,9 @@ export class WorkflowManager {
         signal?.throwIfAborted()
         const current = await host.scope(scope, signal)
         if (current?.sessionId === who.sessionId && current?.workspaceId === who.workspaceId && current?.root === who.root
-            && host === await getHost(signal) && generation === this.generation) return value
+            && host === await getHost(signal) && generation === this.generation) {
+          return { ...value, host, scope: who, generation }
+        }
       } catch (error) { signal?.throwIfAborted(); this.warn(message(error)) }
       return undefined
     }
@@ -347,6 +390,8 @@ export class WorkflowManager {
         const origin = this.origins.get(row)
         if (origin) {
           this.origins.set(definition, origin)
+          const { host, scope, settings, generation } = snapshot
+          this.registrations.set(definition, { generation, index: this.releases(host, scope, settings) })
           observeSkillRead((options as SkillViewOptions).scope, definition, { ...origin, kind: 'workflow' })
         }
         const role = this.roles.get(row)

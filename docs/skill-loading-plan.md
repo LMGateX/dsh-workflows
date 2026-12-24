@@ -83,6 +83,7 @@
 
 ```bash
 set -euo pipefail
+export DSH_WORKFLOWS_023_TARBALL="${DSH_WORKFLOWS_023_TARBALL:?v0.23.0 release tgz}" DSH_WORKFLOWS_V023_ROOT="${DSH_WORKFLOWS_V023_ROOT:?v0.23.0 source with dependencies}"
 umask 022  # RUN 已独立设为 0700；保留 Git / tar 文件模式
 mkdir "$RUN/tmp" "$RUN/old" "$RUN/extract"
 export TMPDIR="$RUN/tmp" TMP="$RUN/tmp" TEMP="$RUN/tmp"
@@ -98,7 +99,7 @@ node scripts/verify-package.mjs --prepack
 git rev-parse HEAD > "$RUN/source-commit"
 pnpm --version > "$RUN/pnpm-version"
 pnpm pack --json --skip-manifest-obfuscation --pack-destination "$RUN" > "$RUN/pack.json"
-tgz="$RUN/lmgatex-dsh-workflows-0.23.0.tgz"
+tgz="$RUN/lmgatex-dsh-workflows-0.24.0.tgz"
 sha256sum "$tgz" > "$RUN/sha256"
 stat -c %s "$tgz" > "$RUN/size"
 chmod 444 "$tgz" "$RUN"/{source-commit,pnpm-version,sha256,size,pack.json}

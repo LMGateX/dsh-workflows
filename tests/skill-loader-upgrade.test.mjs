@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { chmod, copyFile, mkdir, readFile } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { isolatedWeb } from '../scripts/skill-loader-web.mjs'
@@ -31,7 +31,7 @@ const releases = [
 
 for (const { version, commit, sha256 } of releases) {
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.23.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+  test(`Web upgrades ${version} directly to 0.24.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -43,7 +43,7 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.23.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.24.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)
@@ -78,3 +78,22 @@ async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   assert.deepEqual(await cold('reopen', saved), { restored: true })
   await check()
 }
+
+test('Web refreshes 0.23.0 active uses and roles on the first cold Standard and hot PTC requests', archiveOptions, async t => {
+  const { home, http } = await isolatedWeb(t)
+  await archive(t, home)
+  const previous = process.env.DSH_WORKFLOWS_023_TARBALL
+  assert.ok(previous && isAbsolute(previous), 'set DSH_WORKFLOWS_023_TARBALL to the published archive')
+  const file = join(home, 'previous.tgz')
+  await copyFile(previous, file)
+  assert.equal(createHash('sha256').update(await readFile(file)).digest('hex'),
+    '152818a50d275276c989b86635d2489899fd0a564f86d3f9738eb4a214325c14')
+  const refresh = new URL('./fixtures/skill-loader-web/upgrade-refresh.mjs', import.meta.url)
+  const cold = (phase, saved) => http(refresh, { phase, saved }, result => result)
+  const saved = await cold('seed', await cold('install'))
+  const updated = await cold('upgrade')
+  t.diagnostic(JSON.stringify(updated))
+  assert.equal(updated.changed, true)
+  assert.ok(['applied', 'restart-required'].includes(updated.application))
+  assert.deepEqual(await cold('refresh', saved), { restored: true })
+})

@@ -22,6 +22,11 @@ export type Invalidation = {
     useId: string;
     cause: Loss;
 };
+export type RefreshMove = {
+    useId: string;
+    from: Origin;
+    to: Origin;
+};
 export declare function sameOrigin(a: Origin, b: Origin): boolean;
 export type Change = {
     action: 'select';
@@ -41,6 +46,10 @@ export type Change = {
     action: 'invalidate';
     losses: Invalidation[];
 } | {
+    action: 'refresh';
+    moves: RefreshMove[];
+    losses: Invalidation[];
+} | {
     action: 'retire';
     cause: PolicyLoss;
 };
@@ -48,8 +57,9 @@ export interface UseDocument {
     revision: number;
     workspace: string;
     changes: readonly Change[];
-    schemaVersion?: 2;
+    schemaVersion?: 2 | 3;
     legacyRevision?: number;
+    v2Revision?: number;
 }
 export declare function methodName(value: unknown): string;
 /** A declaration belongs to exactly one use. It neither grants access nor opens the named uses. */
@@ -86,6 +96,8 @@ export declare function project(row: UseDocument, seen?: number, upcoming?: Open
     };
     required: string[];
     exits: Map<string, Closure>;
+    refreshedAt: number;
+    remainingMoves: number;
     opening: (id: string) => Entry | undefined;
 };
 export type UseWrite = {

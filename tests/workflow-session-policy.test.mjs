@@ -67,7 +67,7 @@ async function fixture(t, registry = false) {
   }), signal)
   const change = async fields => request('switch', { revision: (await read()).revision, ...fields })
   const session = () => host.session(agent.id, 'W')
-  return { host, scope, agent, child, manager, signal, save, add, body, request, change, session, native, ctx }
+  return { host, scope, agent, child, manager, signal, save, add, sources, body, request, change, session, native, ctx }
 }
 
 test('follow stable resolves registered releases by branch and preserves explicit conflict winners', () => {
@@ -81,6 +81,48 @@ test('follow stable resolves registered releases by branch and preserves explici
   assert.throws(() => switchBinding(library, bind('old'), undefined, { mode: 'pin', versionId: 'local' }), /family/)
   assert.throws(() => switchBinding(library, bind('old'), undefined, { mode: 'pin', versionId: 'other' }), /family/)
   assert.throws(() => stableBinding(library, bind('matt', { follow: ['matt'] })), /versioned/)
+})
+
+test('a winning registered release follows the previous origin even with identical content', async t => {
+  const { save, add, agent, ctx, scope, manager, change } = await fixture(t, true)
+  await add('two', 'v1.1.0')
+  await writeFile(join(scope.root, 'engineering', 'v1.1.0', 'skills', 'plan', 'SKILL.md'), 'plan one')
+  await save(bind('one'))
+  const definition = () => ctx.skills.get('plan', { scope: agent, cwd: scope.root })
+  const first = manager.originOf(await definition())
+  await change({ mode: 'pin', versionId: 'two' })
+  const second = await definition()
+  const next = manager.originOf(second)
+  assert.equal(next.version, first.version)
+  assert.notEqual(next.source, first.source)
+  assert.equal(manager.canRefresh(second, first), true)
+  assert.equal(manager.canRefresh(second, next), false)
+  assert.equal(manager.canRefresh({ ...second }, first), false)
+  await change({ mode: 'pin', versionId: 'one' })
+  assert.equal(manager.canRefresh(second, first), false) // A definition captured before the switch is stale.
+  assert.equal(manager.canRefresh(await definition(), next), true)
+})
+
+test('a pinned extra only follows a still registered release from its own family', async t => {
+  const { save, add, sources, scope, agent, ctx, manager, host, signal, body } = await fixture(t, true)
+  await add('other', 'v1.1.0', ['plan'], 'unrelated')
+  await add('two', 'v2.0.0')
+  await add('base', 'v1.0.0', ['check'], 'primary')
+  const use = async id => {
+    await save(bind('base', { extras: [id] }))
+    assert.equal(await body(), `plan ${id}`) // Adopt the binding before the registry reuses its prior candidate.
+    return ctx.skills.get('plan', { scope: agent, cwd: scope.root })
+  }
+  const other = manager.originOf(await use('other'))
+  const one = manager.originOf(await use('one'))
+  await use('two')
+  scope.running = true
+  await manager.begin(host, agent, signal)
+  const two = await use('two')
+  assert.equal(manager.canRefresh(two, other), false)
+  assert.equal(manager.canRefresh(two, one), true)
+  sources.splice(sources.findIndex(row => row.id === 'one'), 1)
+  assert.equal(manager.canRefresh(await use('two'), one), false)
 })
 
 test('new sessions follow at safe boundaries; pin, rollback and unpin affect only this owner', async t => {

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Binding, Library, Source, WorkflowRequest } from './types.js'
 import { compareVersions } from './versions.js'
 
-function sameFamily(a: Source | undefined, b: Source | undefined) {
+export function sameFamily(a: Source | undefined, b: Source | undefined) {
   return a?.versioned && b?.versioned && a.path === b.path && a.git?.branch === b.git?.branch
 }
 

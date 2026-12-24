@@ -1,5 +1,11 @@
 # Migration · 迁移与回退
 
+## 0.23.0 → 0.24.0｜同一宿主 DSH 0.4.0-alpha.1
+
+- 升级前停写并一致备份完整 Profile、存储、会话、原版插件及其校验值。保持单 Host 写，使用核验过的发行包，按管理器回执安排重启。无需清库或重新选择仍有效的用途；保留旧版本登记直到有关会话完成换版。
+- 首次自动换版才将相应用途行升至 v3。回选工作流版本不降级存储。**旧插件不能读取 v3**；如需回退插件，停写并恢复升级前的一整套副本，不直接覆盖或混写。升级后的新数据不会随旧备份恢复。
+- Back up the full profile, storage and sessions together before upgrading. The first automatic release switch writes v3 use records. To downgrade the plugin, stop writes and restore the matching pre-upgrade snapshot; switching workflows back does not downgrade storage.
+
 ## 0.22.0 → 0.23.0｜DSH 0.4.0-alpha.1 only
 
 1. 在启动新宿主前，获准停写并保全旧版宿主、插件及校验值、完整配置档、会话日志、存储（含 workspace、schedule 或对应数据库）的一致副本。宿主会将工作区和计划存储升级至 v3；旧版不识别新结构或 `environment/change` 事件。回退须停写并一起恢复旧版与升级前副本，升级后新增内容不能直接带回。

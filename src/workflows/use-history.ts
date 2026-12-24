@@ -19,7 +19,7 @@ const shapes = new WeakMap<NonNullable<UsePressure['prior']>, VerifiedShape>()
 export async function useHistory(row: UseDocument, scope: string, pressure: UsePressure, previous: Witnessed | undefined,
   resolve: (use: Use) => Promise<UseMethod | undefined>): Promise<UseHistory> {
   const history: UseHistory = { scope, blocks: [] }
-  const { opening, active, closed } = project(row)
+  const { opening, active, closed, refreshedAt } = project(row)
   const names = new Set([...active.values()].map(use => use.skill))
   const verified = new Map<string, UseMethod | undefined>()
   const checkpoint = pressure.checkpoint ?? 0
@@ -62,7 +62,8 @@ export async function useHistory(row: UseDocument, scope: string, pressure: UseP
       if (!body || body.key !== key || body.text !== text) continue
       bodies.set(use.skill, body)
     } else {
-      if (source.revision > row.revision || compacted && seq < checkpoint || source.eventKey !== ownerToken(text)) continue
+      // A stable use ID cannot carry a pre-refresh baseline into another release.
+      if (source.revision < refreshedAt || source.revision > row.revision || compacted && seq < checkpoint || source.eventKey !== ownerToken(text)) continue
       let valid = true
       for (const ref of source.useIds) if (!await allowed(ref)) { valid = false; break }
       if (!valid) continue
@@ -74,7 +75,7 @@ export async function useHistory(row: UseDocument, scope: string, pressure: UseP
   if (pressure.prior && history.blocks.length + activeBodies === pressure.prior.size)
     shapes.set(pressure.prior, { row, scope, checkpoint, blocks: history.blocks, origins, bodies })
   // A cold reopen or a lost delta requires a fresh, authoritative baseline.
-  if (previous && !compacted && previous.state.revision <= row.revision && previous.events.size === events.size
+  if (previous && !compacted && previous.state.revision >= refreshedAt && previous.state.revision <= row.revision && previous.events.size === events.size
     && [...events].every(([key, id]) => previous.events.get(key) === id)) history.state = previous.state
   return history
 }
