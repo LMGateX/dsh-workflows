@@ -48,7 +48,11 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 `skill-loader-upgrade` 在 `DSH_CONTROLS_OLD_HOST_ROOT` 指定的原版 CLI 0.3.0-rc.4 建立旧态，再用 `DSH_CONTROLS_HOST_ROOT` 指定的 0.4.0-alpha.1 打开同一隔离目录、拒绝不兼容旧包并更新。需 Git 标签 `v0.22.0` 指向 `c0eb046e6c48cba399494e232cf03023b25ae22e`、 `v0.16.0` 指向 `e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f`、`v0.17.0` 指向 `40bd3a5841ab40ef62ea251e64922ddd0269b150`、`v0.18.0` 指向 `002f0abdef950be7af8badcc288ad7528ce3da31`、`v0.18.1` 指向 `43c6db7eb10d9662445249829e61cd40990f2d75`、`v0.19.0` 指向 `fd9a3ade1bd85d5d9db03a955e827dbf1e451c75`、`v0.20.0` 指向 `4883fca1fb2453819782d404a8927b7d398c012b`、`v0.21.0` 指向 `3cce45082a0d3ed99534418fb2caa06bfcfd7284`，按同版 pnpm 从该标签归档重包、核对旧版全部散列。独立 HTTP Web 先安装旧包，冷启动建立真实用途、委派、任务引用、裁决与第 2 代票位；不禁用或卸载，直接用管理器从另一文件路径安装新归档。核安装文件、实际 `application`、冷启后的原生加载器与同一会话原引用。只针对该路径，不承诺任意目录、注册表或重复相同路径能覆盖安装。
 
-`delivery-web` 在原版 Standard 与 PTC 上走真实直属发信、结算、回件选择、当前投递、压缩重开和撤权。`delivery-interleaved` 另查同人多轮、结算及忙闲实收；`delivery-switch` 查在途切换。`delivery-web` 的进程中断只接受阶段回执与退出码 86 同时匹配，再用同一私有 HOME 冷开。`delivery.spec.mjs` 通过同一个浏览器入口直连授权、在办全表与未结原件。开发时可在同一归档环境单独运行 `node --test tests/delivery-web.test.mjs`，不要以无归档的默认跳过代替。
+`delivery-web` 在原版 Standard 与 PTC 上走真实直属发信、结算、回件选择、当前投递、压缩重开和撤权。`delivery-interleaved` 另查同人多轮、结算及忙闲实收；`delivery-switch` 查在途切换。`delivery-web` 的进程中断只接受阶段回执与退出码 86 同时匹配，再用同一私有 HOME 冷开。`delivery.spec.mjs` 通过同一个浏览器入口直连授权、在办全表与未结原件。开发时可在同一归档环境单独运行 `node --test tests/delivery-web*.test.mjs`，不要以无归档的默认跳过代替。
+
+`delivery-web-groups` 以同一位发送者的申请和撤回为对照，在真实 Standard / PTC 上核零增量、按组未办与历史、L1 随步摘要及压缩后冷重开的逐块供文。`delivery.spec.mjs` 另核只读和书签、65 件跨页预览、双窗口冲突与后到新件、冷启整批恢复、圈定后同人三轮五件及单件撤销。仅用合成输入和隔离工作区。
+
+`skill-loader-upgrade` 的 v0.24.0 起点使用同一个 0.4.0-alpha.1 CLI，无需旧引擎。需 Git 标签 `v0.24.0` 指向 `4b25fdeac61328c5a07ead40f18f11a888457ade`，与前述旧版同样校验重包散列。可单跑 `node --test --test-name-pattern="upgrades 0.24.0" tests/skill-loader-upgrade.test.mjs`。
 
 保持同一已核定提交与归档。按前述版本安装，设定 CLI 根、私有磁盘临时目录（不在 `/tmp` 或 tmpfs），以及只读归档 `DSH_CONTROLS_TARBALL` 和完整散列 `DSH_CONTROLS_TARBALL_SHA256`。强制模式不允许缺件跳过。
 
@@ -56,7 +60,7 @@ and online model adapters. No real model, GUI or other running profile is used.
 export TMP="$TMPDIR" TEMP="$TMPDIR" DSH_SKILL_LOADER_REQUIRED=1
 # Independent input: absolute release directory containing SHA256SUMS, never an active profile.
 export DSH_WORKFLOWS_ENGINEERING_ROOT="${ENGINEERING_RELEASES:?}/v0.11.0"
-node --test --test-concurrency=2 tests/skill-loader-{upgrade,check,policy,consumption,switch,recovery}.test.mjs tests/delivery-{web,interleaved,switch}.test.mjs
+node --test --test-concurrency=2 tests/skill-loader-{upgrade,check,policy,consumption,switch,recovery}.test.mjs tests/delivery-{web,web-groups,interleaved,switch}.test.mjs
 ```
 
 私有 `TMPDIR` 放在所有 Git 仓库和源码包之外，避免原生项目 Skill 向上找到外层 `.git`，或 Node 通过同名自引用解析到开发树。`skill-loader-recovery` 在同一归档输入下测试两档撤权、原生工具剪枝、摘要中断与成功替换、批量结束及未计价的模型。部分压缩在原生工作轮内调用宿主 `compactRegion`，检查摘要覆盖位置和保留尾段，不伪造摘要事件。仅未知窗口例通过 Standard 的 `compaction-basic.auto=false` 支持没有 `contextWindow` 的本地模型（否则宿主先拒绝调用）。这些测试不计量线上缓存命中或价格。

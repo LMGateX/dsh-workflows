@@ -1,5 +1,13 @@
 # Migration · 迁移与回退
 
+## 0.24.0 → 0.25.0｜DSH 0.4.0-alpha.1 不变
+
+停止同一存储的所有写者，备份整个 Profile、会话与存储的一致副本，先在隔离副本核对旧收件、授权和操作回执。无需清空或重放未办。只读旧记录不会回填逻辑轮次；旧 `list`、`update` 仍可用。自动归档默认关闭，不能从旧已办记录倒推轮次。
+
+**回退边界 / Rollback.** 新书签、批次和自动授权写入原交付文档的严格扩展与操作回执，旧版不能解析这些记录。禁止混合写入。首次使用前保留完整备份；回退先停全部写者，另存新状态，核对备份后成套恢复旧版和同一截点的数据。不得删字段降级，不把备份之后的新信和处置当作已恢复。若无法接受丢失这些变更，请保持新版并先核对差额。关闭自动归档不会撤销历史。
+
+Back up profile, sessions and storage together with writers stopped. The old reader rejects extended delivery rows. Never mix writers. To downgrade, retain new data separately and restore the old package and the complete matching backup together. Reconcile later arrivals and actions separately.
+
 ## 0.23.0 → 0.24.0｜同一宿主 DSH 0.4.0-alpha.1
 
 - 升级前停写并一致备份完整 Profile、存储、会话、原版插件及其校验值。保持单 Host 写，使用核验过的发行包，按管理器回执安排重启。无需清库或重新选择仍有效的用途；保留旧版本登记直到有关会话完成换版。

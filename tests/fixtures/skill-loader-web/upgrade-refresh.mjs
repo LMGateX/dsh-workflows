@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { calls, driver, persist, section, sources, text, use } from './consumption-agent.mjs'
 import { installArchive, operatorGateway, ready, saveNext, verifyInstalledArchive } from './switch.mjs'
-import { install } from './upgrade.mjs'
+import { install, version as target } from './upgrade.mjs'
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
@@ -77,7 +77,7 @@ async function exercisePhase(ctx, { phase, saved }, load) {
   const version = ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version
   if (phase === 'upgrade') {
     assert.equal(version, '0.23.0')
-    return install(ctx, 'workflows.tgz', '0.24.0')
+    return install(ctx, 'workflows.tgz', target)
   }
   const run = await driver(ctx, load)
   if (phase === 'seed') {
@@ -95,7 +95,7 @@ async function exercisePhase(ctx, { phase, saved }, load) {
     return { ...saved, sessions }
   }
   assert.equal(phase, 'refresh')
-  assert.equal(version, '0.24.0')
+  assert.equal(version, target)
   await verifyInstalledArchive(ctx)
   for (const { sessionId, preset, page } of saved.sessions) {
     const workflows = request => rpc('workflows', { request: { workspaceId: saved.workspaceId, sessionId, ...request } })

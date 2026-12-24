@@ -1,5 +1,14 @@
 # DSH Workflows 下一版｜交付架构与接口
 
+## 0.25.0｜发送者、书签与归档
+
+`delivery-inbox` 的 view 统一处置和归档次序，`delivery-groups` 复用原分页和 UTF-8 分片；`delivery-service` 在真实调用者边界核权，读取与回执上限分别为 64 KiB、8 KiB。持久化校验失败不视作成功。原号同参查重，批量提交每段有独立操作号。
+
+`delivery-archive` 冻结用户筛选的版本集合；`delivery-archive-state` 校验选择摘要。恢复与归档共用逐件修订，独立于 done。`delivery-store` 按已提交操作重放修订，核预览、确认、授权与书签。旧版读取器遇扩展拒绝；见 [回退](../MIGRATION.md)。
+
+自动计数只随首次成功 done 在同一 CAS 推进。按同人逆序累计后继数，记录上个有效轮的完整收件上界，新办原件晚于截点才另起一轮。N≥5 且 R≥3 后再核保护项。无时钟、无额外唤醒。
+
+
 > **后续收件箱设计**见[第 7 节](#inbox-takeover)。第 1–6 节为 0.17.0 的原始设计，按会话开通及 I2 暂缓不沿用为新目标。 [实施顺序与技术停点](inbox-takeover-plan.md#start)。
 
 [规格](delivery-spec.md) · [实施计划](delivery-plan.md) · [验证设计](delivery-verification.md)

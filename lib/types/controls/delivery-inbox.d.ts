@@ -1,3 +1,4 @@
+import { type ArchiveState } from './delivery-archive.js';
 import { type MailLink } from './delivery-responsibility.js';
 import { type Original, type InboxSource, type InboxPhases } from './delivery-inbox-source.js';
 export { InboxCache, type InboxSource, carryInbox } from './delivery-inbox-source.js';
@@ -23,8 +24,12 @@ interface Entry extends Key, Basis {
 }
 export interface InboxState {
     entries: Entry[];
+    focus?: string;
+    archive?: ArchiveState;
 }
 export interface InboxItem extends Original, Entry {
+    archived?: true;
+    focused?: true;
     responsibilities?: MailLink[];
     previousBySender?: {
         basis: 'same-sender';
@@ -74,8 +79,33 @@ export interface InboxUpdate {
     refreshFailed?: true;
 }
 export declare function emptyInbox(): InboxState;
+export declare const token: (x: unknown) => x is string;
+export declare const textRef: (x: unknown) => x is string;
+export declare const only: (v: object, ...keys: string[]) => boolean;
 export declare function validateInbox(value: unknown): value is InboxState;
+export declare function view(state: InboxState, source: InboxSource, end?: number): Promise<{
+    items: InboxItem[];
+    newer: boolean;
+    phases: {
+        entered: number;
+        returned: number;
+        canceled: number;
+        duplicates: number;
+        uncommitted: number;
+    };
+    gap: boolean;
+    missingCurrent: boolean;
+}>;
 export declare function currentInbox(state: InboxState, source: InboxSource): Promise<InboxItem[]>;
+export declare function pagination(state: InboxState, source: InboxSource, query: unknown, cursor: unknown): {
+    end: number;
+    from: number;
+    offset: number;
+    expected: string | undefined;
+    metadata: boolean;
+    fragment: boolean;
+    next: (cut: string, i: number, pos: number, supplement?: boolean) => string;
+};
 export declare function listInbox(state: InboxState, source: InboxSource, request: unknown): Promise<InboxList>;
 /** The caller owns operation replay and the single CAS. Only modify its private draft. */
 export declare function updateInbox(state: InboxState, source: InboxSource, request: unknown): Promise<InboxUpdate>;

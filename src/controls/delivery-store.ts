@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { archiveRevisions, parseArchiveReceipt } from './delivery-archive-state.js'
 import type { InboxAuthority } from './inbox-settings.js'
 import { DELIVERY_RIGHTS as rights, DELIVERY_LEGACY_RIGHTS as legacyRights, parseDeliveryPolicy, type DeliveryPolicyView } from './remote-contract.js'
 import { isDeepStrictEqual } from 'node:util'
 import { canonicalJson, MODEL_RECEIPT_LIMIT } from './model-output.js'
 import { emptyResponsibilities, validateResponsibilities, type ResponsibilityState } from './delivery-responsibility.js'
-import { emptyInbox, validateInbox, type InboxState } from './delivery-inbox.js'
+import { emptyInbox, validateInbox, type InboxState, type InboxUpdate } from './delivery-inbox.js'
 import { emptyReminders, validateReminders, type ReminderState } from './delivery-reminders.js'
 import { ControlsError, array, boolean, capacity, freeze, id, increment, invalid, record, revision } from './validation.js'
 import { immutableDocumentParser, registerVersionedTable, versionedTableProof, type VersionedStorage, type VersionedTable } from './versioned-storage.js'
@@ -185,6 +186,16 @@ function parseReceipt(value: unknown, operationId: string, schema: DeliveryDocum
       ...(r.proposalRevision === undefined ? {} : { proposalRevision: capacity(r.proposalRevision, 'proposal revision') }),
       ...(r.exceptionRevision === undefined ? {} : { exceptionRevision: revision(r.exceptionRevision, 'exception revision') }) }
   }
+  if (schema === 2 && (r.action === 'focus' || r.action === 'unfocus')) {
+    record(r, 'bookmark receipt', ['schemaVersion', 'representationVersion', 'kind', 'action', 'operationId', 'changed', 'focusKey'])
+    if (r.action === 'focus' ? typeof r.focusKey !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(r.focusKey) : 'focusKey' in r)
+      invalid('invalid bookmark identity')
+    if (r.schemaVersion !== 2 || r.representationVersion !== 2 || r.kind !== 'receipt' || r.operationId !== operationId)
+      invalid('invalid bookmark receipt')
+    return { action: r.action, operationId, kind: 'receipt', schemaVersion: 2, representationVersion: 2,
+      ...(r.action === 'focus' && { focusKey: r.focusKey }), changed: boolean(r.changed, 'changed') }
+  }
+  if (schema === 2 && typeof r.action === 'string' && r.action.startsWith('archive')) return parseArchiveReceipt(r, operationId)
   record(r, 'inbox receipt', ['schemaVersion', 'representationVersion', 'kind', 'action', 'operationId', 'results'])
   if (r.schemaVersion !== 2 || r.representationVersion !== 2 || r.kind !== 'receipt' || r.action !== 'update'
     || r.operationId !== operationId) invalid('invalid inbox receipt')
@@ -202,10 +213,84 @@ function parseReceipt(value: unknown, operationId: string, schema: DeliveryDocum
   return receipt
 }
 
+/** Validate new projections against the same append-only operation stream as dispositions. */
+function checkInboxHistory(inbox: InboxState, operations: Operation[], leadRef: string) {
+  let focus: string | undefined, enabled: string | undefined
+  const batches = new Map(inbox.archive?.batches.map(batch => [batch.batchId, batch]))
+  const previews = new Set<string>()
+  const totals = new Map<string, { applied: number; conflicts: number }>()
+  const operator = digest('operator:' + leadRef)
+  const byId = new Map(operations.map(op => [op.operationId, op]))
+  for (const batch of batches.values()) {
+    const origin = byId.get(batch.operationId)
+    if (!origin) invalid('missing batch origin')
+    if (batch.mode === 'auto') {
+      if ((origin.receipt as InboxUpdate)?.action !== 'update') invalid('missing automatic trigger')
+      continue
+    }
+    for (const row of batch.rows) {
+      if (!row.operationId) continue
+      const op = byId.get(row.operationId)
+      const receipt = op?.receipt as Record<string, unknown> | undefined
+      if (!op || op.appliedRevision <= origin.appliedRevision || receipt?.action !== 'archiveCommit'
+        || receipt.batchId !== batch.batchId) invalid('missing archive confirmation')
+      const count = totals.get(op.operationId) ?? { applied: 0, conflicts: 0 }
+      if (row.status === 'applied') count.applied++
+      else count.conflicts++
+      totals.set(op.operationId, count)
+    }
+  }
+  const progress = new Map<string, { applied: number; conflicts: number }>()
+  for (const op of operations) {
+    const r = op.receipt as Record<string, unknown> | null
+    if (!r || typeof r.action !== 'string') continue
+    if (r.action === 'focus' || r.action === 'unfocus') {
+      const next = r.focusKey as string | undefined
+      if (r.changed !== (focus !== next)) invalid('inconsistent bookmark')
+      focus = next
+    } else if (r.action.startsWith('archive')) {
+      if (op.actorHash !== operator) invalid('operator receipt required')
+      if (r.action === 'archiveAuto') {
+        enabled = r.enabled ? r.scope as string : undefined
+        continue
+      }
+      const batch = batches.get(String(r.batchId))
+      if (!batch || batch.mode !== r.mode || batch.reason !== r.reason || batch.rows.length !== r.total)
+        invalid('unmatched archive batch')
+      if (r.action === 'archivePreview') {
+        if (batch.operationId !== op.operationId || batch.rows.filter(row => row.status === 'protected').length !== r.protected)
+          invalid('inconsistent preview')
+        previews.add(batch.batchId)
+      } else {
+        const delta = totals.get(op.operationId)
+        const count = progress.get(batch.batchId) ?? { applied: 0, conflicts: 0 }
+        count.applied += delta?.applied ?? 0
+        count.conflicts += delta?.conflicts ?? 0
+        if (r.applied !== count.applied || r.conflicts !== count.conflicts) invalid('inconsistent archive progress')
+        progress.set(batch.batchId, count)
+      }
+    }
+  }
+  for (const batch of batches.values()) if (batch.mode !== 'auto' && !previews.has(batch.batchId)) invalid('missing preview')
+  if (focus !== inbox.focus || enabled !== inbox.archive?.enabledFor) invalid('inconsistent inbox selection')
+}
+
 function parseOperations(value: unknown, doc: Omit<DeliveryDocument, keyof Domains | 'operations'>, inbox: InboxState,
   responsibility: ResponsibilityState): Operation[] {
   const seen = new Set<string>()
   const dispositions = new Map<string, number>()
+  // Archive and restore advance the same CAS clock without manufacturing a disposition.
+  const clocks = new Map<string, number>()
+  const archived = new Map<string, ReturnType<typeof archiveRevisions>>()
+  for (const event of inbox.archive ? archiveRevisions(inbox.archive) : []) {
+    const events = archived.get(event.operationId) ?? []
+    events.push(event)
+    archived.set(event.operationId, events)
+  }
+  const advance = (key: string, next: number) => {
+    if ((clocks.get(key) ?? 0) + 1 !== next) invalid('broken disposition revision')
+    clocks.set(key, next)
+  }
   // Each proposal event has one operation. Tuples can repeat across slots and
   // exceptions, so compare counts without copying identifying data into receipts.
   const proposals = new Map<string, number>()
@@ -225,7 +310,8 @@ function parseOperations(value: unknown, doc: Omit<DeliveryDocument, keyof Domai
     if (configHash !== null) { config = configHash; grantRevision++ }
     if ((!grantRevision && !doc.route) || r.grantRevision !== grantRevision || (configHash !== null && r.receipt !== null)) invalid('inconsistent delivery operation')
     const receipt = configHash === null ? parseReceipt(r.receipt, operationId, doc.schemaVersion) : null
-    if (!grantRevision && (!receipt || !('results' in receipt))) invalid('invalid workspace inbox operation')
+    if (!grantRevision && (!receipt || !('action' in receipt) || !['focus', 'unfocus', 'update'].includes(receipt.action)))
+      invalid('invalid workspace inbox operation')
     if (receipt && 'proposalRevision' in receipt) {
       const key = JSON.stringify([receipt.revision, receipt.exceptionRevision, receipt.proposalRevision])
       const count = proposals.get(key)
@@ -237,12 +323,20 @@ function parseOperations(value: unknown, doc: Omit<DeliveryDocument, keyof Domai
       for (const item of receipt.results) {
         if (item.status !== 'applied') continue
         const key = item.itemId + '.' + item.version
-        if ((dispositions.get(key) ?? 0) + 1 !== item.stateRevision) invalid('broken disposition revision')
+        advance(key, item.stateRevision)
         dispositions.set(key, item.stateRevision)
       }
     }
+    const events = archived.get(operationId)
+    if (events) {
+      if (!receipt || !('action' in receipt) || !['update', 'archiveCommit'].includes(receipt.action)) invalid('invalid archive event')
+      for (const event of events) advance(event.itemId + '.' + event.version, event.stateRevision)
+      archived.delete(operationId)
+    }
     return { operationId, actorHash: hash(r.actorHash), commandHash: hash(r.commandHash), appliedRevision: next, grantRevision, configHash, receipt }
   })
+  if (archived.size) invalid('missing archive receipt')
+  checkInboxHistory(inbox, operations, doc.identity.leadRef)
   if (proposals.size) invalid('missing proposal receipt')
   if (dispositions.size !== inbox.entries.length
     || inbox.entries.some(item => dispositions.get(item.itemId + '.' + item.version) !== item.stateRevision)) invalid('missing disposition')
@@ -275,6 +369,7 @@ export const parseDeliveryDocument = immutableDocumentParser((value: unknown): D
       || grant.historyStart && (schemaVersion !== 2 || !grant.grantRevision)) invalid('invalid inherited grant')
     if (identity.leadRef !== grant.leadRef || !validateResponsibilities(r.responsibility, schemaVersion, identity.leadRef)
       || !validateInbox(r.inbox) || !validateReminders(r.reminders, schemaVersion)) invalid('invalid delivery document')
+    if (schemaVersion === 1 && (r.inbox.focus || r.inbox.archive)) invalid('legacy inbox extension')
     const doc: Omit<DeliveryDocument, keyof Domains | 'operations'> = {
       schemaVersion, identity, revision: revision(r.revision, 'revision'), grant,
       ...(r.route === undefined ? {} : { route: parseRoute(r.route, identity) }),

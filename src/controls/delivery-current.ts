@@ -19,6 +19,7 @@ interface Proof {
   catalog: string
   end: number
   rows: Map<string, Coordinate>
+  focused?: { revision: string; pending: { id: string; stateRevision: number }[] }
 }
 const coordinates = new WeakMap<InboxCache, Proof>()
 const limit = 256
@@ -56,6 +57,21 @@ export function rememberCurrent(source: InboxSource, row: Original) {
   proof.rows.set(id, coordinate)
 }
 
+// Individual coordinates alone cannot prove group completeness. Seal the
+// exact pending subset only after currentInbox's complete, gap-free read.
+export function rememberFocus(source: InboxSource, state: InboxState, selected: readonly InboxItem[]) {
+  const proof = source.cache && coordinates.get(source.cache)
+  if (!state.focus || !proof || source.gap || !source.valid?.() || source.end !== proof.end
+    || source.catalogKey !== proof.catalog || prefix(source, source.end) !== proof.prefix || selected.length > limit) return
+  const pending = []
+  for (const item of selected) {
+    const id = item.itemId + '.' + item.version
+    if (!item.blocks || !proof.rows.has(id)) return
+    if (item.focused) pending.push({ id, stateRevision: item.stateRevision })
+  }
+  proof.focused = { revision: digest(state), pending }
+}
+
 // A routine prompt or job can pass through the same native queues as mail.
 // Track only the prefix we actually saw inserted in this delta. An edit,
 // cancellation or removal that could touch an older slot still takes the full path.
@@ -89,6 +105,14 @@ export async function currentCoordinates(cache: InboxCache | undefined, cut: Cut
     || [...range.legacy, ...range.takeover].some(r => (r.end ?? r.from) > cut.end) || proof.end > cut.end
     || proof.prefix !== prefix({ ...cut, ...range }, proof.end)) return 'scope'
   const selected: InboxItem[] = []
+  if (range.state.focus) {
+    if (!proof.focused || proof.focused.revision !== digest(range.state)) return 'scope'
+    for (const { id, stateRevision } of proof.focused.pending) {
+      const row = proof.rows.get(id)
+      if (!row) return 'version'
+      selected.push({ ...row, state: 'pending', stateRevision, focused: true })
+    }
+  }
   for (const entry of range.state.entries) if (entry.state === 'current') {
     const row = proof.rows.get(entry.itemId + '.' + entry.version)
     if (!row) return 'version'
@@ -102,7 +126,7 @@ export async function currentCoordinates(cache: InboxCache | undefined, cut: Cut
   const prefixLengths: Prefix = { 'next-step': 0, 'next-turn': 0 }
   for (let seq = proof.end; seq < cut.end; seq += 512) {
     const batch = await cut.readEvents(seq, Math.min(seq + 512, cut.end))
-    if (batch.some(event => relevant(event, prefixLengths))) return 'delta'
+    if (batch.some(event => relevant(event, prefixLengths) || proof.focused && record(event) && event.type === 'turn/end')) return 'delta'
   }
   return { selected, advance() {
     if (proof.end < cut.end && coordinates.get(cache) === proof) {

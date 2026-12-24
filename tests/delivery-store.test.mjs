@@ -614,3 +614,13 @@ test('an oversized single-row observation cannot replace acknowledged facts or p
   await store.configureDelivery(storage, identity, 'user', { ...configure, expectedGrantRevision: 1, operationId: 'stop', enabled: false }, { seq: 50 })
   assert.equal(store.readDeliveryGrant(handle, identity).enabled, false)
 })
+
+test('delivery documents reject orphaned bookmarks and archive consent without operator receipts', () => {
+  const token = 'a'.repeat(43)
+  for (const schemaVersion of [1, 2]) {
+    for (const extra of [{ focus: token }, { archive: { batches: [], enabledFor: token } }]) {
+      const row = { ...legacy, schemaVersion, inbox: { ...legacy.inbox, ...extra } }
+      assert.throws(() => store.parseDeliveryDocument(row), { code: 'invalid-state' })
+    }
+  }
+})

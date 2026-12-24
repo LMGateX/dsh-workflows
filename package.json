@@ -1,6 +1,6 @@
 {
   "name": "@lmgatex/dsh-workflows",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "private": true,
   "publishConfig": {
     "executableFiles": [
@@ -147,6 +147,12 @@
     "lib/types/controls/inbox-settings.d.ts",
     "lib/controls/delivery-facts.js",
     "lib/types/controls/delivery-facts.d.ts",
+    "lib/controls/delivery-archive.js",
+    "lib/types/controls/delivery-archive.d.ts",
+    "lib/controls/delivery-archive-state.js",
+    "lib/types/controls/delivery-archive-state.d.ts",
+    "lib/controls/delivery-groups.js",
+    "lib/types/controls/delivery-groups.d.ts",
     "lib/controls/delivery-inbox.js",
     "lib/types/controls/delivery-inbox.d.ts",
     "lib/controls/delivery-inbox-source.js",

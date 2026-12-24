@@ -12,6 +12,8 @@ export const partialReviewLimit = 64
 export interface InboxSource {
   identity: string
   stamp: string
+  archiveAuthority?: string
+  archiveScope?: string
   end: number
   inheritedEventCount: number
   startSeq: number
@@ -64,6 +66,17 @@ export interface Original {
 
 export function digest(value: unknown) {
   return createHash('sha256').update(canonicalJson(value)).digest('base64url')
+}
+
+/** Never merge missing creation identities on a name or session id alone. */
+export function senderKey(item: Original) {
+  return natural(item.senderCreatedAt)
+    ? digest(['sender', item.senderSessionId, item.senderCreatedAt])
+    : digest(['original', item.itemId, item.version])
+}
+
+export function groupRef(source: InboxSource, item: Original) {
+  return digest([source.identity, source.stamp, senderKey(item)])
 }
 
 export function record(value: unknown): value is Record<string, unknown> {

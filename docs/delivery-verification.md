@@ -1,5 +1,12 @@
 # 下一版验证设计｜普通模式的责任、回件与方法送达
 
+## 0.25.0｜发送者、书签与归档
+
+从 [挂载测试](../tests/delivery-mounted.test.mjs) 查模型与用户的各自权限、旧请求与已办撤回、归档恢复、同人三轮及过期确认。`delivery-groups` 核 234 件、65 待办、169 已办，`delivery-archive` 核逻辑时钟和冲突，`delivery-conflict` 区分持久化未确认与真实竞态。
+
+`delivery-restore` 和真实 Standard / PTC 请求核正文去重、压缩、预算与 L1 被动提示；`delivery-panel` 和 Playwright 实页核跨页批次、新件排除、冷开和撤销。不能把默认跳过的安装或实页当通过。按 [整包流程](skill-loading-plan.md#tests) 核固定包与同引擎旧版升级。
+
+
 > **范围说明：** 本文保留 0.17.0 的验证设计。后续须满足[接管联合验收结果](delivery-spec.md#inbox-takeover-proof)；I1 仅作对照，不能以 I2 未启用、L0 观察或无额外请求判通过。 [本次验证路线与旧断言迁移](inbox-takeover-plan.md#proof)。
 
 [交付规格 F1–F6](delivery-spec.md) · [架构](delivery-architecture.md) · [实施计划](delivery-plan.md)

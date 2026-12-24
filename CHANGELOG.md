@@ -1,3 +1,10 @@
+# DSH Workflows 0.25.0
+
+- 普通主会话可按发送者查全部未办、回查更正、聚焦一组并补回缺失原文。L1 仅在合格请求内提示，不主动唤醒。
+- 未结回件支持跨页预览、分段确认、历史核对与恢复。可选自动归档默认关闭，需用户圈定普通件并单独启用。
+- 持久化未获确认不再一概报告修订冲突。保留逐件确认、权限与旧版读取；首次使用新增写入前请看 [迁移与回退](MIGRATION.md)。
+- Host: DSH 0.4.0-alpha.1. Sender groups, focus recovery and reversible operator archives. Back up before upgrading; do not mix writers.
+
 # DSH Workflows 0.24.0
 
 - 同族换版后，原会话在首个合格请求取得新版持久 Skill 正文、资源与已选角色提醒，无需重新调用。保留用途号及独立退出。

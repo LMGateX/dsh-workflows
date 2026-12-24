@@ -7,6 +7,63 @@ import { initialize, seedTasks } from './delivery.mjs'
 import { operatorGateway, verifyInstalledArchive } from './switch.mjs'
 export { prepare } from './browser-host.mjs'
 
+// Wake the same sender through the real lead tool, then acknowledge only the new versions.
+async function round(ctx, session, sender, number) {
+  const { agent, turn, call } = session
+  const end = Promise.withResolvers()
+  const off = ctx.on('subagent/end', info => {
+    if (info.id === sender.childId && info.parentSessionId === agent.id) end.resolve(info.stopReason)
+  })
+  try {
+    sender.child.script.push(async () => {
+      await agent.whenIdle()
+      return { name: 'send_message', args: { agent: 'lead', message: `Follow-up ${number}` } }
+    }, async () => { await agent.whenIdle(); return 'Finished.' })
+    await turn({ name: 'send_message', args: { agent: 'archive', message: `Check ${number}` } })
+    assert.equal(await end.promise, 'completed')
+    await agent.whenIdle()
+    const page = await call('workflows_inbox', { action: 'list' })
+    const later = page.items.slice(-2)
+    assert.deepEqual(later.map(i => i.senderSessionId), [sender.childId, sender.childId])
+    assert.deepEqual(later.map(i => i.kind), ['agent-message', 'subagent-settled'])
+    const changes = later.slice(0, number === 3 ? 1 : 2).map(({ itemId, version }) =>
+      ({ itemId, version, expectedStateRevision: 0, to: 'done' }))
+    const result = await call('workflows_inbox', { action: 'update', operationId: `round-${number}`, changes })
+    assert.deepEqual(result.results.map(r => r.status), changes.map(() => 'applied'))
+  } finally { off() }
+}
+
+// Drive one real child through 64 distinct sends. Its settlement is item 65.
+// Bodies alone exceed a list page; make the browser prove it assembled the cut.
+async function mailbox(ctx, peer, agent) {
+  const sender = await paused(ctx, peer.peer, agent, 'standard', 'editor', 'first', false)
+  try {
+    const message = i => ({ name: 'send_message', args: { agent: 'lead', message: `Entry ${i}: ${'文'.repeat(360)}` } })
+    for (let i = 3; i <= 64; i++) sender.child.script.push(() => message(i))
+    await sender.finish(message(2))
+    assert.equal(sender.child.requests.length, 65)
+    for (const request of sender.child.requests.slice(1)) {
+      assert.equal(request.messages.findLast(m => m.role === 'tool')?.isError, false)
+    }
+  } finally { await sender.dispose() }
+}
+
+async function openItems(gateway, sessionId) {
+  const items = []
+  let cursor, pages = 0
+  do {
+    const page = await gateway(sessionId, 'inbox', { action: 'list', ...(cursor && { cursor }) })
+    assert.equal(page.coverage.gap, false)
+    assert(++pages <= 65)
+    for (const { itemId, version, state, stateRevision, blocks } of page.items) {
+      assert.ok(blocks)
+      items.push({ itemId, version, state, stateRevision })
+    }
+    cursor = page.next
+  } while (cursor)
+  return { items, pages }
+}
+
 // Read both leads only after both received mail: neither may see the other lead’s pair.
 async function compareReceivers(ctx, peer, gateway, existing) {
   const settings = []
@@ -103,7 +160,7 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
     assert.equal(new URL(url).origin, origin)
     const commands = on(process, 'message', { close: ['disconnect'] })
     process.send({ url, current: { id: agent.id, title } })
-    let source
+    let source, archive
     const consumers = new Map()
     const task = { workflowId: 'articles', localTicketId: 'chapter-4' }
     try {
@@ -159,13 +216,24 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
           const { rows } = await session.call('workflows_responsibility', { action: 'list' })
           const { exceptions } = rows.find(row => row.handle.localTicketId === 'chapter-3')
           process.send(exceptions.map(e => e.followup))
+        } else if (command === 'mailbox') {
+          await mailbox(ctx, peer, agent)
+          process.send(await openItems(gateway, agent.id))
+        } else if (command === 'openItems') {
+          process.send(await openItems(gateway, agent.id))
+        } else if (command === 'late') {
+          await send(ctx, peer, agent, 'extra', 'New after preview')
+          process.send(true)
         } else if (command === 'deliver') {
           // Settle A after B has reported. Hold B until the operator links the assignment.
-          const archive = await paused(ctx, peer.peer, agent, 'standard', 'archive', 'Paper: 报告', false)
+          archive = await paused(ctx, peer.peer, agent, 'standard', 'archive', 'Paper: 报告', false)
           try {
             source = await paused(ctx, peer.peer, agent, 'standard', 'source', 'Report: 证据', true)
             await archive.finish()
           } finally { await archive.dispose() }
+          process.send(true)
+        } else if (command.round) {
+          await round(ctx, session, archive, command.round)
           process.send(true)
         } else if (command === 'settle') {
           await source.finish()
@@ -178,6 +246,7 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
           await session.child('native', 'Native after refusal', false)
           process.send(await gateway(agent.id, 'deliverySettings'))
         } else if (command === 'settings') process.send(await gateway(agent.id, 'deliverySettings'))
+        else if (command === 'archiveHistory') process.send(await gateway(agent.id, 'inbox', { action: 'archiveHistory' }))
         else if (command === 'inbox' || command === 'responsibility') process.send(await gateway(agent.id, command, { action: 'list' }))
         else assert.fail('Unexpected browser command')
       }

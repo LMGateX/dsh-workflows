@@ -28,6 +28,6 @@ export declare function isDeliverySurfaceMessage({ role, source, content }: Requ
 export declare function hasDeliverySurface(session: Session): boolean;
 export declare function clearDeliverySurface(session: Session, turn?: number, step?: number): boolean;
 export declare function deliverySurfaceWitness(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session, reuse?: boolean): string[];
-export declare function planDeliverySurface(session: Session, current: readonly InboxItem[], reminder?: string, forceGap?: boolean, reuse?: InboxReuse): Promise<DeliverySurfacePlan>;
+export declare function planDeliverySurface(session: Session, current: readonly InboxItem[], reminder?: string, forceGap?: boolean, reuse?: InboxReuse, repeatedRetry?: boolean): Promise<DeliverySurfacePlan>;
 export declare function applyDeliverySurface(session: Session, plan: DeliverySurfacePlan, turn?: number, step?: number): boolean;
 export {};

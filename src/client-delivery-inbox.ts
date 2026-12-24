@@ -1,7 +1,9 @@
 import { createElement as h, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, ChangeEvent, ReactElement } from 'react'
 
-type Props = {
+import { DeliveryArchive } from './client-delivery-archive.js'
+
+export type Props = {
   t(zh: string, en: string): string; writable: boolean; canReadFacts: boolean; operationId(): string
   field: CSSProperties; line: CSSProperties; group: CSSProperties
   button(name: string, label: string, click: () => void, disabled: boolean): ReactElement
@@ -11,7 +13,7 @@ type Chunk = { text: string; offset: number; totalBytes: number; digest: string;
 type Exact = { itemId: string; version: string }
 // Keep the client projection local. The service type also pulls in Host-only declarations.
 type Item = Exact & {
-  state: 'pending' | 'current'; stateRevision: number; seq: number; messageId: string; kind: 'agent-message' | 'subagent-settled'
+  state: 'pending' | 'current' | 'done'; archived?: true; stateRevision: number; seq: number; messageId: string; kind: 'agent-message' | 'subagent-settled'
   blocks?: { type: 'text'; text: string }[]; unavailable?: string; returnRef?: string; basisRef?: string
   chunk?: Chunk
   metadataDigest?: string
@@ -30,14 +32,49 @@ type Result = Exact & { stateRevision: number; status: 'applied' | 'unchanged' |
 type Receipt = { action: 'update'; operationId: string; results: Result[]; refresh?: Page; refreshFailed?: true }
 const exact = (item: Exact) => item.itemId + '@' + item.version
 const valid = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0
-function check(page: Page) {
+type Query = { action: 'list' } | { action: 'group'; groupId: string; includeHistory: boolean }
+type Sender = { groupId: string; agentName?: string; pending: number; current: number; messages: number; settlements: number; uncertain: number; oldest: number; latest: number; focused: boolean }
+type Overview = Omit<Page, 'action' | 'items'> & { action: 'groups'; groups: Sender[]; open: number; current: number }
+
+async function overview(request: Props['request'], signal: AbortSignal) {
+  const rows = new Map<string, Sender>(), seen = new Set<string>()
+  const first = await request<Overview>({ action: 'groups' }, signal)
+  const coverage = { ...first.coverage }
+  let page = first
+  for (;;) {
+    signal.throwIfAborted()
+    if (page.action !== 'groups' || !Array.isArray(page.groups) || page.complete !== (page.next === null)
+      || page.total !== first.total || page.open !== first.open || page.current !== first.current
+      || !valid(coverage.startSeq) || !valid(coverage.end) || coverage.startSeq !== page.coverage.startSeq || coverage.end !== page.coverage.end
+      || typeof page.coverage.gap !== 'boolean' || typeof page.coverage.newer !== 'boolean'
+      || (page.coverage.from !== undefined && (page.coverage.from !== rows.size || page.coverage.through !== rows.size + page.groups.length))) throw new Error()
+    coverage.gap ||= page.coverage.gap; coverage.newer ||= page.coverage.newer
+    for (const row of page.groups) {
+      if (typeof row.groupId !== 'string' || !row.groupId || rows.has(row.groupId) || typeof row.focused !== 'boolean'
+        || row.agentName !== undefined && typeof row.agentName !== 'string'
+        || ![row.pending, row.current, row.messages, row.settlements, row.uncertain, row.oldest, row.latest].every(valid)) throw new Error()
+      rows.set(row.groupId, row)
+    }
+    if (page.next === null) break
+    if (!page.groups.length || !page.next || typeof page.next !== 'string' || seen.has(page.next)) throw new Error()
+    seen.add(page.next)
+    page = await request<Overview>({ action: 'groups', cursor: page.next }, signal)
+  }
+  const groups = [...rows.values()]
+  if (rows.size !== first.total || groups.reduce((n, r) => n + r.pending + r.current, 0) !== first.open
+    || groups.reduce((n, r) => n + r.current, 0) !== first.current) throw new Error()
+  return { ...first, coverage, groups }
+}
+
+function check(page: Page, history: boolean) {
   if (page.action !== 'list' || !page.complete || page.next !== null || !Array.isArray(page.items) || page.total !== page.items.length
     || !valid(page.coverage.startSeq) || !valid(page.coverage.end) || typeof page.coverage.gap !== 'boolean'
     || new Set(page.items.map(row => row.itemId)).size !== page.items.length) throw new Error()
   for (const item of page.items) {
     if (!item.itemId || !item.version || !item.sender || !item.messageId || !valid(item.seq) || !valid(item.stateRevision)
       || item.arrivalSeq !== undefined && !valid(item.arrivalSeq) || item.arrivalIndex !== undefined && !valid(item.arrivalIndex)
-      || !['current', 'pending'].includes(item.state) || !['agent-message', 'subagent-settled'].includes(item.kind)) throw new Error()
+      || !(history ? ['current', 'pending', 'done'] : ['current', 'pending']).includes(item.state)
+      || item.archived !== undefined && (!history || item.archived !== true) || !['agent-message', 'subagent-settled'].includes(item.kind)) throw new Error()
     if (item.senderSessionId !== item.sender || item.form !== (item.kind === 'agent-message' ? 'relay' : 'notice')
       || item.delivery !== undefined && !['notice', 'uncertain'].includes(item.delivery)
       || item.replyTo !== undefined && (item.continuable !== true || !valid(item.senderCreatedAt) || typeof item.replyTo.agent !== 'string' || !item.replyTo.agent)
@@ -55,7 +92,7 @@ function check(page: Page) {
 
 // Keep the entire cut private until its last complete original. Never combine
 // a failed read with a new cut, or expose a prefix as an actionable item.
-async function assemble(first: Page, request: Props['request'], signal: AbortSignal) {
+async function assemble(first: Page, request: Props['request'], signal: AbortSignal, query: Query = { action: 'list' }) {
   const items: Item[] = [], seen = new Set<string>(), encoder = new TextEncoder()
   const coverage = { ...first.coverage }
   let waiting: { header: string; digest: string; body: Item } | undefined
@@ -110,11 +147,11 @@ async function assemble(first: Page, request: Props['request'], signal: AbortSig
     if (page.next === null) break
     if (typeof page.next !== 'string' || !page.next || seen.has(page.next)) throw new Error()
     seen.add(page.next)
-    page = await request<Page>({ action: 'list', cursor: page.next }, signal)
+    page = await request<Page>({ ...query, cursor: page.next }, signal)
   }
   signal.throwIfAborted()
   if (part || waiting) throw new Error()
-  return check({ ...first, coverage, items, next: null, complete: true })
+  return check({ ...first, coverage, items, next: null, complete: true }, query.action === 'group' && query.includeHistory)
 }
 function verified(receipt: Receipt, op: string, items: Item[]) {
   if (receipt.action !== 'update' || op !== receipt.operationId || !Array.isArray(receipt.results) || receipt.results.length !== items.length) throw new Error()
@@ -148,7 +185,10 @@ function ordered(items: Item[], bySender: boolean) {
   return [...groups.values()].flat()
 }
 
-export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, line, group, button, request }: Props) {
+export function DeliveryInbox(props: Props) {
+  const { t, canReadFacts, writable, operationId, field, line, group, button, request } = props
+  const [archive, manage] = useState<{ selected: Exact[]; groupIds: string[] }>()
+  const [checked, mark] = useState<string[]>([])
   const active = useRef<AbortController | null>(null)
   const [page, display] = useState<Page>()
   const [picked, choose] = useState<string[]>([])
@@ -156,11 +196,23 @@ export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, l
   const [returnRef, setReturn] = useState('')
   const [results, report] = useState<Result[]>()
   const [state, set] = useState<'loading' | 'ready' | 'failed' | 'writing' | 'uncertain' | 'refreshFailed'>('loading')
+  const [query, setQuery] = useState<Query>({ action: 'list' })
+  const [summary, show] = useState<Overview>()
+  const load = async (next: Query | { action: 'groups' }) => {
+    const signal = active.current!.signal
+    manage(undefined); mark([]); display(undefined); show(undefined); report(undefined); set('loading'); choose([]); setReturn('')
+    try {
+      if (next.action === 'groups') show(await overview(request, signal))
+      else {
+        setQuery(next)
+        display(await assemble(await request<Page>(next, signal), request, signal, next))
+      }
+      if (!signal.aborted) set('ready')
+    } catch { if (!signal.aborted) set('failed') }
+  }
   useLayoutEffect(() => {
     const scope = new AbortController(); active.current = scope
-    void request<Page>({ action: 'list' }, scope.signal).then(value => assemble(value, request, scope.signal)).then(value => {
-      if (!scope.signal.aborted) { display(value); set('ready') }
-    }).catch(() => { if (!scope.signal.aborted) set('failed') })
+    void load({ action: 'list' })
     return () => scope.abort()
   }, [])
   const selected = page?.items.filter(item => !item.unavailable && picked.includes(exact(item))) ?? []
@@ -179,21 +231,65 @@ export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, l
       const receipt = await request<Receipt>({ action: 'update', operationId: op, changes, refresh: true }, signal)
       if (signal.aborted) return
       report(verified(receipt, op, selected))
+      setQuery({ action: 'list' })
       if (!receipt.refresh || receipt.refreshFailed) { set('refreshFailed'); return }
       try { display(await assemble(receipt.refresh, request, signal)); set('ready') } catch { if (!signal.aborted) set('refreshFailed') }
     } catch { if (!signal.aborted) set('uncertain') }
   }
+  const [bookmark, notice] = useState<'saved' | 'unchanged'>()
+  const focus = async (groupId?: string) => {
+    const signal = active.current!.signal
+    if (!writable || signal.aborted || state !== 'ready') return
+    const op = operationId(), action = groupId ? 'focus' : 'unfocus'
+    set('writing'); show(undefined); notice(undefined)
+    try {
+      const value = await request<{ action: string; operationId: string; changed: boolean }>({ action, operationId: op, ...(groupId && { groupId }) }, signal)
+      if (signal.aborted) return
+      if (value.action !== action || value.operationId !== op || typeof value.changed !== 'boolean') throw new Error()
+      notice(value.changed ? 'saved' : 'unchanged')
+      await load({ action: 'groups' })
+    } catch { if (!signal.aborted) set('uncertain') }
+  }
   const resultLabel = { applied: t('已保存', 'Saved'), unchanged: t('未变化', 'Unchanged'), conflict: t('冲突，版本已变，请重读', 'Conflict: version changed. Reload.') }
+  if (archive) return h(DeliveryArchive, { ...props, ...archive, back: () => void load({ action: 'list' }),
+    open: groupId => void load({ action: 'group', groupId, includeHistory: true }) })
   const disabled = tooLarge || !selected.length || state !== 'ready'
   return h('div', { style: group },
+    (state === 'ready' || state === 'failed') && h('div', { style: line },
+      button('all', t('全部未结', 'All open'), () => void load({ action: 'list' }), !!page && query.action === 'list'),
+      button('archive', t('归档管理', 'Manage archives'), () => {
+        manage({ selected: selected.map(({ itemId, version }) => ({ itemId, version })),
+          groupIds: page && query.action === 'group' ? [query.groupId] : checked })
+        display(undefined); show(undefined); report(undefined); choose([]); setReturn('')
+      }, false),
+      button('groups', t('按发送者查看', 'Browse senders'), () => void load({ action: 'groups' }), !!summary)),
+    bookmark && h('span', { role: 'status' }, bookmark === 'saved' ? t('书签已保存', 'Bookmark saved') : t('书签未变化', 'Bookmark unchanged')),
+    summary && h('div', { style: group },
+      h('strong', null, t('发送者 ', 'Senders '), summary.total, t(' · 未结 ', ' · Open '), summary.open, t(' · 当前 ', ' · Current '), summary.current),
+      summary.coverage.gap && h('span', { role: 'alert' }, t('覆盖有缺口，勿按空箱处理。', 'Coverage gaps. Do not assume the inbox is empty.')),
+      summary.coverage.newer && h('span', null, t('有新件，请刷新', 'New arrivals; refresh')),
+      writable && h('div', { style: line }, button('unfocus', t('取消组聚焦', 'Clear group focus'), () => void focus(), false),
+        h('small', null, t('组书签不改变逐件状态。', 'Group bookmarks do not change item states.'))),
+      summary.groups.map(row => h('section', { key: row.groupId, style: { ...group, borderTop: field.border } },
+        h('strong', { title: row.groupId }, row.agentName, ' · ', row.groupId.slice(-8), row.focused && t(' · 聚焦中', ' · Focused')),
+        h('small', null, t('稍后 ', 'Pending '), row.pending, t(' · 当前 ', ' · Current '), row.current, t(' · 消息 ', ' · Messages '), row.messages,
+          t(' · 结算 ', ' · Settlements '), row.settlements, t(' · 存疑 ', ' · Uncertain '), row.uncertain),
+        h('small', null, t('最早未结 #', 'Oldest open #'), row.oldest, t(' · 最新入队 #', ' · Latest arrival #'), row.latest),
+        writable && h('label', null, h('input', { type: 'checkbox', 'data-delivery': 'archive-group', checked: checked.includes(row.groupId),
+          onChange: () => mark(ids => ids.includes(row.groupId) ? ids.filter(id => id !== row.groupId) : [...ids, row.groupId]) }),
+          t('选择此组后打开归档管理', 'Select group for Manage archives')),
+        h('div', { style: line },
+          writable && !row.focused && button('focus', t('聚焦此组', 'Focus group'), () => void focus(row.groupId), false),
+          button('group', t('本组未结', 'Open in group'), () => void load({ action: 'group', groupId: row.groupId, includeHistory: false }), false),
+          button('group-history', t('含已办与归档', 'Include done & archived'), () => void load({ action: 'group', groupId: row.groupId, includeHistory: true }), false))))),
     results && h('div', { 'data-delivery': 'receipt', role: 'status' }, results.map(r => h('div', { key: exact(r) }, exact(r), ' · ', resultLabel[r.status], ' · r', r.stateRevision))),
     (state === 'writing' || state === 'loading') && h('progress'),
     state === 'failed' && h('div', { role: 'alert' }, t('未取得完整原件。请刷新重读，勿按空箱处理。', 'Originals incomplete. Refresh; do not assume the inbox is empty.')),
     state === 'uncertain' && h('div', { role: 'alert' }, t('处置未确认，请先刷新核对，勿重复提交。', 'Update unconfirmed. Refresh to verify before resubmitting.')),
     state === 'refreshFailed' && h('div', { role: 'alert' }, t('已收到逐项回执，刷新失败。请只刷新，不重做处置。', 'Item receipts received, refresh failed. Refresh only; do not repeat the update.')),
     page && h('div', { style: group },
-      h('strong', null, page.coverage.gap ? t('覆盖有缺口，已见 ', 'Coverage gaps. Visible: ') : t('未结回件 ', 'Open inbox '), page.total),
-      h('small', null, t('已办仅归档回件，不关闭待办动作。', 'Done archives a reply, not the outstanding action.'),
+      h('strong', null, page.coverage.gap ? t('覆盖有缺口，已见 ', 'Coverage gaps. Visible: ') : query.action === 'group' ? t('本组回件 ', 'Group items ') : t('未结回件 ', 'Open inbox '), page.total),
+      h('small', null, t('已办与归档不同，均不关闭待办动作。', 'Done and archived are distinct. Neither closes outstanding work.'),
         canReadFacts ? t('请另查在办与例外。', ' Check Work & exceptions separately.') : t('未授权查看责任事实，请通过原渠道核实。', ' No access to responsibility facts. Check through the original channel.')),
       h('small', null, t('当前读取覆盖起点 ', 'Current read coverage starts at '), page.coverage.startSeq,
         t(' · 上界（不含）', ' · Exclusive end: '), page.coverage.end, page.coverage.newer && t(' · 有新件，请刷新', ' · New arrivals; refresh')),
@@ -210,7 +306,7 @@ export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, l
           h('option', { value: 'sender' }, t('同一发送者相邻', 'Group by sender')),
           h('option', { value: 'sequence' }, t('按全局接收序号', 'Receive sequence')))),
       ordered(page.items, bySender).map(item => h('article', { 'data-delivery': 'item', key: exact(item), 'data-item-id': item.itemId, 'data-version': item.version, style: { ...group, borderTop: field.border } },
-        h('strong', null, '#', sequenceLabel(item), ' · ', item.state === 'current' ? t('当前', 'Current') : t('稍后', 'Pending'), ' · ',
+        h('strong', null, '#', sequenceLabel(item), ' · ', item.archived ? t('已归档', 'Archived') : item.state === 'done' ? t('已办', 'Done') : item.state === 'current' ? t('当前', 'Current') : t('稍后', 'Pending'), ' · ',
           item.kind === 'agent-message' ? t('消息', 'Message') : t('宿主结算', 'Host settlement'), ' · ', item.agentName ?? item.sender),
         h('small', null, t('发送会话：', 'Sender session: '), item.senderSessionId,
           item.senderCreatedAt !== undefined && t(' · 创建时间 ', ' · Created ') + new Date(item.senderCreatedAt).toLocaleString()),
@@ -239,7 +335,7 @@ export function DeliveryInbox({ t, canReadFacts, writable, operationId, field, l
         item.basisRef && h('div', null, t('依据：', 'Basis: '), item.basisRef),
         item.unavailable ? h('span', null, t('原件不可取，请查原渠道后刷新：', 'Original unavailable. Check source and refresh: '), item.unavailable)
           : item.blocks!.map(({ text }, i) => h('pre', { key: i, 'data-delivery': 'block', style: { margin: 0, borderInlineStart: field.border, paddingInlineStart: 8, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit' } }, text)),
-        writable && !item.unavailable && h('label', null, h('input', { type: 'checkbox', 'data-delivery': 'select', checked: picked.includes(exact(item)),
+        writable && !item.archived && item.state !== 'done' && !item.unavailable && h('label', null, h('input', { type: 'checkbox', 'data-delivery': 'select', checked: picked.includes(exact(item)),
           onChange: () => choose(before => before.includes(exact(item)) ? before.filter(k => k !== exact(item)) : [...before, exact(item)]) }), t('选择此版本', 'Select this version')))),
       writable && page.total > 0 && h('div', { style: group },
         h('label', null, t('回流条件引用（可选） ', 'Return reference (optional) '), h('input', { 'data-delivery': 'returnRef', style: field, maxLength: 256, value: returnRef, onChange: (e: ChangeEvent<HTMLInputElement>) => setReturn(e.target.value) })),

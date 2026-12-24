@@ -70,6 +70,7 @@ type Location = {
     }>;
     row: Located;
 };
+export declare function nativeInboxCoordinate(session: Session, messageId: string): SessionSeq | undefined;
 export declare function reuseInboxResults(session: Session, messages: readonly Message[], options: InboxReuse, current: readonly InboxItem[], residents: ReadonlyMap<string, Message>): Promise<{
     writes: SessionEventInput[];
     pending: InboxItem[];

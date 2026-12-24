@@ -296,6 +296,10 @@ function completeCopies(session: Session, messages: readonly RequestMessage[], r
   return copies
 }
 
+export function nativeInboxCoordinate(session: Session, messageId: string) {
+  return indexes.get(session)?.originals.get(messageId)
+}
+
 function nativeCopies(session: Session, messages: readonly Message[]) {
   const positions = indexes.get(session)!.originals
   const active = new Set(session.surface.nodes)
@@ -366,7 +370,7 @@ function referenceBodies(message: Location['message'], refs: Located[]) {
 // dispatch, or a request. Prefer the first complete copy unless explicitly reread.
 export async function reuseInboxResults(session: Session, messages: readonly Message[], options: InboxReuse,
   current: readonly InboxItem[], residents: ReadonlyMap<string, Message>) {
-  const seen = new Set(current.filter(item => item.state === 'current' && item.blocks && residents.has(item.itemId))
+  const seen = new Set(current.filter(item => item.blocks && residents.has(item.itemId))
     .map(originalKey))
   const native = nativeCopies(session, messages)
   const index = indexes.get(session)!
@@ -421,7 +425,7 @@ export async function reuseInboxResults(session: Session, messages: readonly Mes
     catch { /* A failed read is a gap, never permission to replay an old result. */ }
     for (const row of needed) {
       const item = loaded.find(i => i.itemId === row.itemId && origin(i) === row.origin)
-      if (!item?.blocks || item.unavailable || item.chunk || item.state === 'done'
+      if (!item?.blocks || item.unavailable || item.chunk || item.archived || item.state === 'done'
         || hash(JSON.stringify(item.blocks)) !== row.digest) missing.push(row.itemId)
       else pending.push(item)
     }

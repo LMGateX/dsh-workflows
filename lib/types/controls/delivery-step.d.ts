@@ -44,7 +44,7 @@ export declare function requestMeter(): (messages: readonly RequestMessage[], re
 };
 /** No message is queued by this component. The plan is applied only after a real
  * step/start or the native loop’s explicit decision to retry that exact step. */
-export declare function deliverySteps(roles: Roles, offer: (position: Position, hints: boolean, claimed: readonly UserMessage[]) => Promise<DeliveryProposal | undefined>, optional: (message: UserMessage) => boolean, warn: () => void, roleEvents: boolean, report: (value: unknown) => void, estimate?: (message: Message) => number | undefined, factsOffered?: (position: Position) => boolean): {
+export declare function deliverySteps(roles: Roles, offer: (position: Position, hints: boolean, claimed: readonly UserMessage[], quiet: boolean) => Promise<DeliveryProposal | undefined>, optional: (message: UserMessage) => boolean, warn: () => void, roleEvents: boolean, report: (value: unknown) => void, estimate?: (message: Message) => number | undefined, factsOffered?: (position: Position) => boolean): {
     prepare: (position: Position, messages: UserMessage[], claimed: UserMessage[], retry?: boolean) => Promise<{
         publish: () => void;
         shed: boolean;

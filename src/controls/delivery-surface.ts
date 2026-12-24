@@ -3,7 +3,8 @@ import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Message, RequestMessage, UserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, type Session, type SessionEventInput, type SessionSeq } from '@deepseek-ai/dsh-session'
 import type { InboxItem } from './delivery-inbox.js'
-import { indexInboxReplacement, indexInboxResults, inboxResultWitness, reuseInboxResults, sealInboxResults, type InboxEdits, type InboxReuse } from './delivery-surface-results.js'
+import { indexInboxReplacement, indexInboxResults, inboxResultWitness, nativeInboxCoordinate, reuseInboxResults,
+  sealInboxResults, type InboxEdits, type InboxReuse } from './delivery-surface-results.js'
 
 const section = 'workflows-delivery'
 declare module '@deepseek-ai/dsh-llm' {
@@ -18,6 +19,10 @@ declare module '@deepseek-ai/dsh-llm' {
 function textBlock(block: unknown): block is { type: 'text'; text: string } {
   return !!block && typeof block === 'object' && 'type' in block && block.type === 'text'
     && 'text' in block && typeof block.text === 'string'
+}
+
+function selected(item: InboxItem) {
+  return !item.archived && (item.state === 'current' || item.state === 'pending' && item.focused === true)
 }
 
 function original(item: InboxItem, session?: Session) {
@@ -118,10 +123,11 @@ export function clearDeliverySurface(session: Session, turn = 0, step = 0): bool
 }
 
 function evidence(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session, reuse = false) {
-  const items = current.filter(item => item.state === 'current' && original(item, session))
-  const byMessage = new Map(items.map(item => [item.messageId, item]))
-  const byItem = new Map(items.map(item => [item.itemId, item]))
+  const items = current.filter(item => selected(item) && original(item, session))
   if (!items.length) return new Map<string, Message>()
+  const byMessage = new Map(items.map(item => [item.messageId, item]))
+  const active = session && new Set<number>(session.surface.nodes)
+  const byItem = new Map(items.map(item => [item.itemId, item]))
   const seen = session ? inboxResultWitness(session, messages, byItem, reuse) : new Map<string, Message>()
   for (const message of messages) {
     if (message.role !== 'user' || !message.source) continue
@@ -133,6 +139,7 @@ function evidence(messages: readonly RequestMessage[], current: readonly InboxIt
       continue
     }
     const item = byMessage.get(message.id)
+    if (item && session && (!active?.has(item.seq) || nativeInboxCoordinate(session, message.id) !== item.seq)) continue
     if (item && (source.kind === 'agent-message' && source.form === 'relay'
       || source.kind === 'subagent-settled' && source.form === 'notice') && source.kind === item.kind
       && source.senderSessionId === item.sender && isDeepStrictEqual(content, item.blocks)) seen.set(item.itemId, message)
@@ -142,7 +149,7 @@ function evidence(messages: readonly RequestMessage[], current: readonly InboxIt
 
 export function deliverySurfaceWitness(messages: readonly RequestMessage[], current: readonly InboxItem[], session?: Session, reuse = false): string[] {
   const seen = evidence(messages, current, session, reuse)
-  return current.filter(item => item.state === 'current' && seen.has(item.itemId)).map(item => item.itemId)
+  return current.filter(item => selected(item) && seen.has(item.itemId)).map(item => item.itemId)
 }
 
 // Method and runtime sections can legitimately move before step/start. Recheck just
@@ -156,10 +163,11 @@ const proofs = new WeakMap<DeliverySurfacePlan, {
   session: Session; messages: Message[]; remove: SessionSeq[]; proposed: UserMessage[]; writes: SessionEventInput[]; rebases: InboxEdits | undefined
 }>
 
-export async function planDeliverySurface(session: Session, current: readonly InboxItem[], reminder?: string, forceGap = false, reuse?: InboxReuse): Promise<DeliverySurfacePlan> {
+export async function planDeliverySurface(session: Session, current: readonly InboxItem[], reminder?: string, forceGap = false,
+  reuse?: InboxReuse, repeatedRetry = false): Promise<DeliverySurfacePlan> {
   const plan: DeliverySurfacePlan = { remove: [], append: [], present: [], missing: [] }
   await prime(session)
-  if (reuse || current.some(item => item.state === 'current' && original(item, session))) await indexInboxResults(session)
+  if (reuse || current.some(item => selected(item) && original(item, session))) await indexInboxResults(session)
   const messages = session.deriveMessages()
   const projected = reuse && await reuseInboxResults(session, messages, reuse, current,
     evidence(messages.filter(m => m.role === 'user'), current, session))
@@ -172,20 +180,23 @@ export async function planDeliverySurface(session: Session, current: readonly In
   if (!remove) throw new Error('view-changed')
   plan.remove = remove
   for (const item of requested) {
-    if (item.state !== 'current') continue
+    if (!selected(item)) continue
     const { itemId, version } = item
     const blocks = original(item, session)
     if (!blocks) plan.missing.push(itemId)
     else if (seen.has(itemId)) plan.present.push(itemId)
+    // On a second retry, retain surviving copies and individually selected
+    // originals, but do not refill a group the host keeps compacting away.
+    else if (repeatedRetry && item.focused && item.state === 'pending') plan.missing.push(itemId)
     else plan.append.push(createUserMessage({ source: { kind: section, formatVersion: 1, form: 'current', itemId, version },
       content: [{ type: 'text', text: prefix(item) }, ...blocks] }))
   }
   if (reminder) plan.append.push(createUserMessage({ source: { kind: section, formatVersion: 1, form: 'reminder' },
     content: [{ type: 'text', text: reminder }] }))
   const proposed = plan.append.slice()
-  if (forceGap || plan.missing.length || requested.some(item => item.state === 'current')) {
+  if (forceGap || plan.missing.length || requested.some(selected)) {
     plan.gap = createUserMessage({ source: { kind: section, formatVersion: 1, form: 'gap' },
-      content: [{ type: 'text', text: 'Workflows: Some selected inbox originals are unavailable or could not fit. Use workflows_inbox list to check before acting on those items.' }] })
+      content: [{ type: 'text', text: 'Workflows: Selected inbox originals missing or over budget. Use workflows_inbox list (versions for exact reads); follow next for body and metadata before acting.' }] })
     proposed.push(plan.gap)
   }
   proofs.set(plan, { session, writes, rebases: projected?.rebases, messages: messages.filter(relevant), remove: remove.slice(), proposed })

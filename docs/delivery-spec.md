@@ -1,5 +1,12 @@
 # DSH Workflows 下一版｜功能规格：谁还要做什么，原件在哪里
 
+## 0.25.0｜发送者、书签与归档
+
+未办概览不接受已读排除集。按接收实例和发送会话创建身份分组，名称只展示；到达按入队序和同批位置排序。逐件状态、组书签、可撤销归档和业务结论相互独立。历史纠正由读者核对，不按相邻位置推断因果。
+
+普通主会话的模型可按原授权用 `groups`、`group`、`focus`、`unfocus`；用户独有 `archiveHistory`、`archivePreview`、`archiveCommit`、`archiveAuto`。读需原文权，写另需处置权。只有用户明确圈定的确版普通消息可进入自动策略。L2 不开放；取消、停办或无合格续步都不会由插件发起新工作。
+
+
 > **后续收件箱要求**见[一次交付，按工作区开启](#inbox-takeover)。下文 F1–F6 保留 0.17.0 的规划基线，不能把当时的 I1 范围当作后续完成标准。 [本次实施计划](inbox-takeover-plan.md)。
 
 2026-12-22 · 设计基线：`@lmgatex/dsh-workflows` 0.16.0（`e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f`）与原版 DSH Web 0.3.0-rc.4。下称 **0.17.0 规划**，不是版本批准或已交付能力。本文定义结果；[架构与接口](delivery-architecture.md)定实现约束，[实施计划](delivery-plan.md)定先后与退出，[验收方案](delivery-verification.md)定独立取证。冲突时先按下列裁决核对，不能以实现方便悄改结果。

@@ -1,6 +1,6 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.24.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.24.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.24.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.25.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.25.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.25.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。模型可见主工作流和附加包的有效成员归属，不注入流程指令，也不自动加载入口。任务、待你裁决、Team、子代理和 Worktree 管理不要求使用某套工作方法。
 
@@ -35,7 +35,8 @@
 
 - **关时走原生投递。** 开启后，合格的直属消息和宿主结算首次进入模型时以短通知代替全文。回执、唤醒和取消仍归 DSH。普通主会话须启用完整协作、允许完整记录且本步收件工具实际可用。Team、仅待你裁决、无法核实的情形仍走原生。新会话沿用；已有会话从下一安全边界起切换新件，在途不改道。
 - **未配置交付策略或会话例外时**，接管默认只授予协调者读取和处置本主会话直属回件的权限。会话例外优先于工作区和全局策略。明确关闭跟踪或缺少上述任一权限都会阻止接管。右栏「在办与例外」记录已有责任，关联不派工。L0 不关闭短通知。按名称限制工具时请覆盖 `workflows_inbox`、`workflows_responsibility`。
-- **先看原件再处置。** `workflows_inbox` 的 `list` 一次查当前和待选原文；同一请求内重复查阅复用相同版本，压缩后只自动补回仍有权且缺失的 `current`。本人获权后在右栏「未结回件」按发送者或接收序号核对原文、停止原因，有事实权可查入队时责任。只有核实 `replyTo.agent` 才按该地址用原生 `send_message` 回信。办完某版不连带办结另一份结算，也不等于签收。
+- **先看原件再处置。** `workflows_inbox` 的 `list` 一次查当前和待选原文；同一请求内重复查阅复用相同版本，压缩后按预算补回仍有权且缺失的 `current` 和聚焦组未办原文。本人获权后在右栏「未结回件」按发送者或接收序号核对原文、停止原因，有事实权可查入队时责任。只有核实 `replyTo.agent` 才按该地址用原生 `send_message` 回信。办完某版不连带办结另一份结算，也不等于签收。
+- **按发送者办理。** 用 `groups` 核全部未办，`group` 加 `includeHistory:true` 查更正，`focus` / `unfocus` 只设或清除组书签。面板可预览已选版本或跨页全部匹配，确认后分段归档；可能部分成功，从批次历史核实、续办或恢复。归档不是已办。自动归档默认关，先圈定已核实的普通件再启用；同人后续至少五件办妥且跨三个新收件轮次，单纯经过时间不算。
 - **异常中断后**，已持久化的取消有效；未落盘的取消可能按原 ID 退回。已入步却交接不明的件保留原件引用，在下一次合格原生工作请求提示待核（`delivery=uncertain`）。请人工核对原生记录，不自动重发、不另唤醒。要退回原生投递，请在工作区保存「关」，不直接降级。原权限下仍可找回未结件。
 
 **待你裁决**：展开事项就能先读完整问题和全文背景，再看选项、推荐及影响，无需另开背景或翻找聊天。输入区点选只插入草稿，须亲自发送，也可在右栏登记答复。
@@ -50,12 +51,12 @@
 
 要让模型调用 Skill 或协作工具，请新建**标准模式**会话。内置**聊天模式**只向模型提供可用的网页工具；出现斜杠菜单候选不代表聊天模式能加载 Skill。
 
-以下为 **0.24.0 示例**，请在对应发行附件和校验清单可用后执行：
+以下为 **0.25.0 示例**，请在对应发行附件和校验清单可用后执行：
 
 ```sh
-gh release download v0.24.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.24.0.tgz' -p 'SHA256SUMS'
+gh release download v0.25.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.25.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.24.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.25.0.tgz"
 ```
 
 按插件管理器提示完成安装，刷新 Web 后确认加载的是对应版本。保留在用的 DSH 和资料；不要为接管编辑预设。目录位于 **DSH Host 所在机器**，仅选择模型获准读取的可信内容。
@@ -118,6 +119,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.24.0.tgz"
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.24.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.24.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.24.0/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.25.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.25.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.25.0/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

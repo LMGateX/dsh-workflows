@@ -68,6 +68,133 @@ function mailSender(f) {
   }
 }
 
+test('a seen outstanding request remains grouped beside its handled withdrawal', async t => {
+  const f = await setup(t)
+  // A disposition must witness the persisted log frontier, not just in-memory delivery.
+  f.ctx.provide('sessionPersistence', { identity: {}, async stat() {
+    return { header: f.root.session.header, revision: 'fixture', eventCount: f.root.session.seq }
+  } })
+  f.ctx.on('session/flush', () => {})
+  const { save } = await settingsGateway(f)
+  await save('W', true, 0)
+  const mail = mailSender(f)
+  const old = mail('request', 1), withdrawal = mail('withdraw', 2)
+  const call = async request => {
+    const result = await f.execute('workflows_inbox', { request })
+    assert.ok(result.value, JSON.stringify(result))
+    return result.value
+  }
+  const page = await call({ action: 'list' })
+  const keys = page.items.map(({ itemId, version }) => ({ itemId, version }))
+  const done = await call({ action: 'update', operationId: 'handle-withdrawal',
+    changes: [{ ...keys[1], expectedStateRevision: 0, to: 'done' }] })
+  assert.equal(done.results[0].status, 'applied')
+  assert.equal((await call({ action: 'list', excludeVersions: keys })).total, 0)
+  const overview = await call({ action: 'groups' })
+  assert.equal(overview.open, 1)
+  const { groupId } = overview.groups[0]
+  const read = includeHistory => call({ action: 'group', groupId, includeHistory })
+  assert.deepEqual((await read(false)).items.map(x => x.messageId), [old])
+  assert.deepEqual((await read(true)).items.map(x => x.messageId), [old, withdrawal])
+  const focus = { action: 'focus', operationId: 'focus-one', groupId }
+  assert.equal((await call(focus)).changed, true)
+  assert.equal((await call(focus)).replayed, true)
+  assert.equal((await call({ action: 'groups' })).groups[0].focused, true)
+  assert.equal((await read(false)).items[0].state, 'pending')
+  assert.equal((await call({ action: 'unfocus', operationId: 'leave-one' })).changed, true)
+  assert.equal((await call({ action: 'groups' })).groups[0].focused, false)
+})
+
+test('operator archive is reversible, scoped and distinct from a model disposition', async t => {
+  const f = await setup(t)
+  // A disposition must witness the persisted log frontier, not just in-memory delivery.
+  f.ctx.provide('sessionPersistence', { identity: {}, async stat() {
+    return { header: f.root.session.header, revision: 'fixture', eventCount: f.root.session.seq }
+  } })
+  f.ctx.on('session/flush', () => {})
+  const { saveDelivery, save } = await settingsGateway(f)
+  const rights = ['inboxBody', 'inboxUpdate']
+  const grants = { lead: rights, operator: rights, member: [] }
+  await saveDelivery(null, { ...factsPolicy, grants }, 0)
+  await save('W', true, 0)
+  const mail = mailSender(f)
+  const first = mail('original', 1)
+  const rpc = request => f.invoke('inbox', request)
+  const model = request => f.execute('workflows_inbox', { request })
+  const list = async () => (await rpc({ action: 'list' })).items
+  const [{ itemId, version }] = await list()
+  const preview = { action: 'archivePreview', filter: {}, mode: 'archive', reason: 'resolved elsewhere', operationId: 'freeze' }
+  assert.equal((await model(preview)).isError, true)
+  assert.equal((await model({ action: 'archiveHistory' })).isError, true)
+  const planned = await rpc(preview)
+  assert.equal(planned.remaining, 1)
+  const later = mail('later', 2)
+  const commit = { action: 'archiveCommit', operationId: 'confirm', batchId: planned.batchId }
+  assert.equal((await rpc(commit)).applied, 1)
+  assert.equal((await rpc(commit)).replayed, true)
+  assert.deepEqual((await list()).map(i => i.messageId), [later])
+  const history = await rpc({ action: 'archiveHistory', batchId: planned.batchId })
+  assert.equal(history.items[0].status, 'applied')
+  const exact = await rpc({ action: 'list', versions: [{ itemId, version }] })
+  assert.equal(exact.items[0].archived, true)
+  assert.equal(exact.items[0].state, 'pending')
+  const undo = await rpc({ ...preview, operationId: 'undo', mode: 'restore', filter: { batchId: planned.batchId } })
+  assert.equal((await rpc({ ...commit, operationId: 'restore', batchId: undo.batchId })).applied, 1)
+  assert.deepEqual((await list()).map(i => i.messageId), [first, later])
+  const update = async rev => (await model({ action: 'update', operationId: `done-${rev}`,
+    changes: [{ itemId, version, expectedStateRevision: rev, to: 'done' }] })).value.results[0].status
+  assert.equal(await update(0), 'conflict')
+  assert.equal(await update(2), 'applied')
+  assert.deepEqual((await list()).map(i => i.messageId), [later])
+  await saveDelivery('W', { ...factsPolicy, grants: { ...grants, operator: ['inboxBody'] } }, 1)
+  await assert.rejects(rpc(commit), { code: 'access-denied' })
+  await assert.rejects(rpc(preview), { code: 'access-denied' })
+})
+
+test('operator consent takes effect only on subsequent same-sender rounds and remains reversible', async t => {
+  const f = await setup(t)
+  // A disposition must witness the persisted log frontier, not just in-memory delivery.
+  f.ctx.provide('sessionPersistence', { identity: {}, async stat() {
+    return { header: f.root.session.header, revision: 'fixture', eventCount: f.root.session.seq }
+  } })
+  f.ctx.on('session/flush', () => {})
+  const { saveDelivery, save } = await settingsGateway(f)
+  const rights = ['inboxBody', 'inboxUpdate']
+  const grants = { lead: rights, operator: rights, member: [] }
+  await saveDelivery(null, { ...factsPolicy, grants }, 0)
+  await save('W', true, 0)
+  const mail = mailSender(f)
+  const first = mail('routine', 1)
+  const rpc = request => f.invoke('inbox', request)
+  const history = () => rpc({ action: 'archiveHistory' })
+  assert.equal((await history()).enabled, false)
+  assert.equal((await history()).canEnable, true)
+  const consent = { action: 'archiveAuto', operationId: 'enable-auto', enabled: true }
+  await assert.rejects(rpc(consent))
+  const preview = { action: 'archivePreview', filter: {}, mode: 'allow', reason: 'routine', operationId: 'allow' }
+  const { batchId } = await rpc(preview)
+  await rpc({ action: 'archiveCommit', operationId: 'confirm', batchId })
+  await rpc(consent)
+  assert.equal((await history()).enabled, true)
+  const list = async () => (await rpc({ action: 'list' })).items
+  let turn = 1
+  for (const count of [3, 1, 1]) {
+    for (let i = 0; i < count; i++) mail('new', ++turn)
+    const [original, ...pending] = await list()
+    assert.equal(original.messageId, first)
+    const request = { action: 'update', operationId: `turn-${turn}`, changes: pending.map(({ itemId, version }) => ({
+      itemId, version, expectedStateRevision: 0, to: 'done' })) }
+    const result = await f.execute('workflows_inbox', { request })
+    assert.equal(result.value?.results.length, count, JSON.stringify(result.error))
+  }
+  assert.deepEqual(await list(), [])
+  const auto = (await history()).batches.find(b => b.mode === 'auto')
+  assert.equal(auto.applied, 1)
+  const restore = await rpc({ ...preview, mode: 'restore', operationId: 'undo', filter: { batchId: auto.batchId } })
+  await rpc({ action: 'archiveCommit', operationId: 'recover', batchId: restore.batchId })
+  assert.equal((await list())[0].messageId, first)
+})
+
 test('new operator inbox rights cannot read earlier lead mail, even when takeover covered it', async t => {
   const f = await setup(t)
   const { saveDelivery, save } = await settingsGateway(f)

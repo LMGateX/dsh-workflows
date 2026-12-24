@@ -124,7 +124,7 @@ export declare function createDeliveryService(ctx: Context, runtime: RuntimeFaca
         };
     };
     invoke: (action: DeliveryAction, caller: HostCaller, sessionId: string, request: unknown, signal: AbortSignal) => Promise<HostJson>;
-    propose: (caller: HostCaller, signal: AbortSignal, turn: number, originals: boolean, hints: boolean, claimed?: readonly UserMessage[] | undefined) => Promise<DeliveryProposal | undefined>;
+    propose: (caller: HostCaller, signal: AbortSignal, turn: number, originals: boolean, hints: boolean, claimed?: readonly UserMessage[] | undefined, quiet?: boolean | undefined) => Promise<DeliveryProposal | undefined>;
 };
 export type DeliveryService = ReturnType<typeof createDeliveryService>;
 export {};

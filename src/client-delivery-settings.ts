@@ -48,6 +48,8 @@ export function InboxSettingsCard(props: Props): ReactElement {
     h('p', { style: props.hint }, t(
       '在普通主会话的右栏「协作」中，进「未结回件」查看原件，进「在办与例外」查看申请和处置。若入口不可用，请到「责任与交付」核对本人查看原文、处置回件和查看事实的权限，以及申请相关角色授权。',
       'In the main session’s right sidebar, choose Collaboration → Open inbox for replies or Work & exceptions for proposals and decisions. If unavailable, check Responsibility & delivery for operator access to originals, inbox updates and facts, and review role permissions for proposals.')),
+    h('p', { style: props.hint }, t('在「未结回件」中按发送者查看，或进「归档管理」预览、恢复。自动归档按主会话单独设置，默认关闭；须先确认圈定普通待办。',
+      'In Open inbox, browse senders or choose Manage archives to preview and restore. Auto-archive is off by default per main session. Confirm ordinary pending items first.')),
     h('label', { style: line }, t('工作区', 'Workspace'),
       h('select', { 'data-inbox-workspace': '', style: props.select, value: selected?.workspaceId ?? '', disabled: !ready || !workspaces.length,
         onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },

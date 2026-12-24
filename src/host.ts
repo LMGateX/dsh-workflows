@@ -4228,15 +4228,16 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const warn = () => ctx.logger('workflows-controls').warn('Delivery proof unavailable; no new authority inferred.')
       const optional = (m: UserMessage) => immutableSnapshots.has(m) && isOwnedSnapshot(m) && m.source.kind === 'workflows-controls'
         && m.source.sections[0]?.name === 'collaboration-instrument'
-      const steps = deliverySteps(roles, async ({ agent, signal, step, turn }, hints, claimed) => {
+      const steps = deliverySteps(roles, async ({ agent, signal, step, turn }, hints, claimed, quiet) => {
         const allowed = permissions.get(agent)
         if (allowed?.signal !== signal || !(allowed.originals || allowed.facts && hints)) return
         const cut = await readPreStepPolicy(agent, signal)
         const authorized = () => !!cut && cut.ownerSessionId === agent.id && fullCollaboration(cut.policy)
           && cut.policy.tools.record === true && cut.proofCurrent() && !teamState(agent.id, agent.id)
         if (!authorized()) return
+        const coordinator = (hints || quiet) && active.coordinatorAdmissible?.(agent, turn + ':' + step, signal) === true
         const proposal = await track(() => delivery!.propose(agentCaller(ctx, agent), signal, turn, allowed.originals,
-          hints && allowed.facts && active.coordinatorAdmissible?.(agent, turn + ':' + step, signal) === true, claimed))
+          hints && allowed.facts && coordinator, claimed, quiet && coordinator && allowed.originals))
         if (!proposal || !authorized()) return
         return { ...proposal, valid: () => authorized() && proposal.valid() }
       }, optional, warn, options.eventReminders === true, sample => {

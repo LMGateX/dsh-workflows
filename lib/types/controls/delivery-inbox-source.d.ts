@@ -5,6 +5,8 @@ export declare const partialReviewLimit = 64;
 export interface InboxSource {
     identity: string;
     stamp: string;
+    archiveAuthority?: string;
+    archiveScope?: string;
     end: number;
     inheritedEventCount: number;
     startSeq: number;
@@ -65,6 +67,9 @@ export interface Original {
     unavailable?: string;
 }
 export declare function digest(value: unknown): string;
+/** Never merge missing creation identities on a name or session id alone. */
+export declare function senderKey(item: Original): string;
+export declare function groupRef(source: InboxSource, item: Original): string;
 export declare function record(value: unknown): value is Record<string, unknown>;
 export declare function natural(value: unknown): value is number;
 type OriginalSource = Pick<InboxSource, 'identity' | 'memberCreations' | 'memberModes' | 'memberNames' | 'replyAgents'>;

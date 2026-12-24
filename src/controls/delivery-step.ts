@@ -70,7 +70,7 @@ interface Witness extends Position {
 /** No message is queued by this component. The plan is applied only after a real
  * step/start or the native loop’s explicit decision to retry that exact step. */
 export function deliverySteps(roles: Roles,
-  offer: (position: Position, hints: boolean, claimed: readonly UserMessage[]) => Promise<DeliveryProposal | undefined>,
+  offer: (position: Position, hints: boolean, claimed: readonly UserMessage[], quiet: boolean) => Promise<DeliveryProposal | undefined>,
   optional: (message: UserMessage) => boolean,
   warn: () => void, roleEvents: boolean, report: (value: unknown) => void,
   estimate?: (message: Message) => number | undefined,
@@ -81,6 +81,7 @@ export function deliverySteps(roles: Roles,
   async function prepare(position: Position, messages: UserMessage[], claimed: UserMessage[], retry = false) {
     const { agent, signal, turn, step } = position
     const { session } = agent
+    const repeatedRetry = retry && active.get(agent)?.retry === true
     active.delete(agent)
     const began = performance.now()
     let plan: DeliverySurfacePlan | undefined, proposal: DeliveryProposal | undefined
@@ -92,10 +93,13 @@ export function deliverySteps(roles: Roles,
         try { hints = !!await directReturn(session, claimed, messages) }
         catch { signal.throwIfAborted(); warn() } // No catalog evidence: keep the inbox path independent.
       }
-      proposal = await offer(position, hints, claimed)
+      const quiet = !retry && step > 1 && !claimed.length && !messages.some(m => m.source.kind === 'user'
+        || m.source.kind === 'agent-message' || m.source.kind === 'subagent-settled' || m.source.kind === 'workflows-inbox')
+      proposal = await offer(position, hints, claimed, quiet)
       if (proposal || hasDeliverySurface(session)) {
         plan = await planDeliverySurface(session, proposal?.current ?? [], proposal?.reminder?.text ?? undefined, proposal?.missing,
-          proposal?.reuse ? { turn, step, ...(estimate && { estimate }), ...(proposal.reload && { reload: proposal.reload }) } : undefined)
+          proposal?.reuse ? { turn, step, ...(estimate && { estimate }), ...(proposal.reload && { reload: proposal.reload }) } : undefined,
+          repeatedRetry)
       }
     } catch {
       signal.throwIfAborted(); warn()
