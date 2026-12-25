@@ -23,24 +23,6 @@ function reference(localTicketId = 'source-ref', source = { kind: 'external', in
   return { workflowId: 'work', localTicketId, revision: 3, value,
     history: [{ revision: 3, author, recordedAt: 1234, references: ['authored source pointer'], value }] }
 }
-test('T distinguishes identical titles and external ids by group, full local handle and generation', async t => {
-  const view = snapshot()
-  const ids = ['B07/D20', 'B08/D20', 'B07/D21']
-  view.records.taskReferences = ids.map(id => reference(id))
-  view.records.summary.totalTaskReferences = 3
-  view.windows.tickets = ids.map((localTicketId, i) => ({ workflowId: 'work', localTicketId, generation: i + 1, held: true }))
-  view.windows.T.used = 3
-  const { container } = await mount(t, 'ObservedInputSummary', view)
-  await click(named(container, '查看 T 任务占位'))
-  const rows = named(container, 'T 任务占位详情').querySelectorAll('article')
-  assert.deepEqual([...rows].map(row => row.querySelector('strong').textContent), [
-    '组 work · 本地句柄 B07/D20 · T 第 1 代',
-    '组 work · 本地句柄 B08/D20 · T 第 2 代',
-    '组 work · 本地句柄 B07/D21 · T 第 3 代',
-  ])
-  for (const row of rows) assert.match(row.querySelector('p').textContent, /External task reference.*外部任务：42/)
-})
-
 function snapshot() {
   const instance = { instrumentInstanceId: 'reference-instance', ownerSessionId: 'reference-owner', controlWorkspaceId: 'reference-workspace' }
   return { sessionId: 'reference-session', instance, caller: { kind: 'user', principalId: 'operator', sessionId: null },
@@ -60,7 +42,7 @@ function snapshot() {
       tickets: [{ workflowId: 'work', localTicketId: 'source-ref', held: true, generation: 1 }], executions: [] },
     resources: [], worktreeBindings: [], worktreeObservations: [], capabilities: [], health: [] }
 }
-async function mount(t, entry, initial = snapshot()) {
+async function mount(t, entry, initial = snapshot(), workflowLocale) {
   const window = new Window({ url: 'http://localhost/', settings: { disableCSSFileLoading: true, disableJavaScriptFileLoading: true } })
   const globals = { window, document: window.document, navigator: window.navigator, HTMLElement: window.HTMLElement,
     Node: window.Node, Event: window.Event, MouseEvent: window.MouseEvent, KeyboardEvent: window.KeyboardEvent, IS_REACT_ACT_ENVIRONMENT: true }
@@ -81,7 +63,7 @@ async function mount(t, entry, initial = snapshot()) {
   const { createRoot } = await import('react-dom/client')
   const container = window.document.createElement('div'); window.document.body.append(container)
   const root = createRoot(container)
-  const render = async () => React.act(async () => root.render(React.createElement(client[entry], { sessionId: current.sessionId, observer, remote,
+  const render = async () => React.act(async () => root.render(React.createElement(client[entry], { sessionId: current.sessionId, observer, remote, workflowLocale,
     openDetails: () => assert.fail('Read-only disclosure must not navigate'), useTabInfo: () => ({ tab: { visible: true } }) })))
   t.after(async () => {
     try { await React.act(async () => root.unmount()); for (const row of observers) row.dispose(); await window.happyDOM.close() }
@@ -98,6 +80,35 @@ async function mount(t, entry, initial = snapshot()) {
 const named = (container, label) => { const node = container.querySelector('[aria-label="' + label + '"]'); assert(node, 'Missing ' + label); return node }
 async function click(node) { await React.act(async () => node.click()) }
 async function expand(node) { await React.act(async () => { node.open = true; node.dispatchEvent(new Event('toggle')) }) }
+
+test('T distinguishes identical titles and external ids by group, full local handle and generation', async t => {
+  const view = snapshot()
+  const ids = ['B07/D20', 'B08/D20', 'B07/D21']
+  view.records.taskReferences = ids.map(id => reference(id))
+  view.records.summary.totalTaskReferences = 3
+  view.windows.tickets = ids.map((localTicketId, i) => ({ workflowId: 'work', localTicketId, generation: i + 1, held: true }))
+  view.windows.T.used = 3
+  const { container } = await mount(t, 'ObservedInputSummary', view)
+  await click(named(container, '查看 T 任务占位'))
+  const rows = named(container, 'T 任务占位详情').querySelectorAll('article')
+  assert.deepEqual([...rows].map(row => row.querySelector('strong').textContent), [
+    '组 work · 本地句柄 B07/D20 · T 第 1 代',
+    '组 work · 本地句柄 B08/D20 · T 第 2 代',
+    '组 work · 本地句柄 B07/D21 · T 第 3 代',
+  ])
+  for (const row of rows) assert.match(row.querySelector('p').textContent, /External task reference.*外部任务：42/)
+})
+
+test('English task occupancy labels expose the same handle with an unverified source', async t => {
+  const view = snapshot()
+  view.records.taskReferences[0].value.source = { kind: 'unverified' }
+  const locale = { resolveText: ({ en }) => en, subscribe: () => () => {}, getSnapshot: () => ({ active: 'en' }) }
+  const { container } = await mount(t, 'ObservedInputSummary', view, locale)
+  await click(named(container, 'View T task occupancy'))
+  const row = named(container, 'T task occupancy details').querySelector('article')
+  assert.equal(row.querySelector('strong').textContent, 'Group work · Local handle source-ref · T generation 1')
+  assert.match(row.textContent, /Source: authored, unverified.*Unverified source/)
+})
 
 test('settings reads task reference source identity, locator and authored provenance without business status', async t => {
   const { container } = await mount(t, 'SettingsInspection')

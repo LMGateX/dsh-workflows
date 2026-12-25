@@ -242,7 +242,7 @@ test('actual input chain clears selected body and actions on summary caller iden
   assert.equal(ui.container.querySelector('[aria-label="协作进度摘要"]'), null)
 })
 
-test('T foregrounds the genuine external id and bold label without deriving ids or totals from locators', async t => {
+test('T foregrounds the local handle alongside the genuine external id and label without deriving ids or totals from locators', async t => {
   const view = snapshot()
   view.records.capabilities = {taskReferences: true}; view.records.summary.totalTaskReferences = 1
   view.records.taskReferences = [{ workflowId: 'work', localTicketId: 'local-handle', revision: 1,

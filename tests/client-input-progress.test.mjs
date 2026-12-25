@@ -289,10 +289,10 @@ test('Team v2 compact and expanded views agree, then return to S without stale d
   assert.equal(section().querySelector('[data-input-entrance="S"]'), null)
   await React.act(async () => member().click())
   assert.deepEqual(count(), ['T 2/3', '关联负责人 1 · 待核 1 · 等待 1 · 候选报告 0'])
-  assert.doesNotMatch(section().textContent, /整票负责人|待集成/)
+  const rows = detail().querySelectorAll('[aria-label="逐票交付状态"] li')
   assert.match(detail()?.textContent ?? '', /甲：task-1、task-2/)
-  assert.match(detail().textContent, /flow \/ A.*助手在跑.*负责人报告：等待 独立输入/)
-  assert.match(detail().textContent, /flow \/ B.*未关联/)
+  assert.match(rows[0].textContent, /flow \/ A · task-1 · 已核实助手在跑.*负责人报告：等待 独立输入/)
+  assert.equal(rows[1].textContent, 'flow / B · 无关联 · 未关联')
   assert.match(detail().querySelector('details > summary').textContent, /S 在跑诊断/)
   const { team: _, ...ordinary } = view
   current = f.initial.view = ordinary
