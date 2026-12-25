@@ -8,6 +8,7 @@ test('record publishes typed action values and result replacement semantics with
   const f = await mountedFixture(t)
   const description = f.ctx.tools.get('workflows_record').description
   assert.ok(description.includes('references?: string[]'))
+  assert.equal(description.match(/mapped delivery handle \(e\.g\. B07\/D20\), not a requirement ID/gu)?.length, 1)
   assert.ok(description.includes('result: string | DecisionResult | null'))
   assert.match(description, /structuredDecisionResults=true/u)
   assert.match(description, /answer: string/u)

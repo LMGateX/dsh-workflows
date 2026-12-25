@@ -258,7 +258,7 @@ function proposalFacts() {
 test('a reported send leaves the approved proposal with the coordinator and preserves its owner and scope', async t => {
   const f = await mount(t, { remote: { responsibility: async () => ok(proposalFacts()) } })
   const field = name => f.get('exception')?.querySelector(`[data-delivery="${name}"]`)?.textContent
-  assert.equal(field('owner'), '整票负责人：team7')
+  assert.equal(field('owner'), '任务主责：team7')
   assert.match(field('nextActor'), /协调者.*lead/)
   assert.match(field('followup'), /处置待回传.*proposal7.*limit7.*批准.*limit7.*申报.*已发.*event7/)
   assert.match(field('followup'), /event7.*收发申报时间：.*例外 r2/)
@@ -269,8 +269,9 @@ for (const lang of ['zh', 'en']) test(`a different consumer is never labelled as
   const data = facts('more')
   Object.assign(data.rows[0].exceptions[0], { slot: 'review', responsibleOwner: 'A', consumerRef: 'B', nextActor: 'consumer', nextRef: 'B' })
   const f = await mount(t, { lang, remote: { responsibility: async () => ok(data) } })
-  assert.equal(f.get('owner').textContent, lang === 'zh' ? '整票负责人：A' : 'Responsible owner: A')
-  assert.equal(f.get('nextActor').textContent, lang === 'zh' ? '下一人：消费方 · B' : 'Next actor: Consumer · B')
+  assert.equal(f.get('owner').textContent, lang === 'zh' ? '任务主责：A' : 'Task owner: A')
+  assert.equal(f.get('nextActor').textContent, lang === 'zh' ? '下一行动者：消费方 · B' : 'Next actor: Consumer · B')
+  assert.match(f.get('exception').textContent, lang === 'zh' ? /供方 → 原消费方：p → B/ : /Producer → original consumer: p → B/)
 })
 
 test('verified waits count only matched starts and never label legacy activity as delivery work', async t => {
@@ -536,6 +537,8 @@ test('operator transfer and ending use the original delegation and release gener
       requests.push(request); return ok({ revision: 10, changed: true })
     },
   } })
+  assert.equal(f.get('row').querySelector('summary').textContent, '组 release · 本地句柄 task-7 · 无 T（已释放 T 第 7 代） · 任务主责：old · 原等待需复核 · 待核')
+  assert.match(f.get('row').textContent, /任务主责 · old · 未知 · 委派版本 approved-v1 · 槽修订 9/)
   assert.ok(f.get('action'))
   assert.equal(f.get('submit').disabled, true)
   assert.deepEqual([...f.get('action').options].map(o => o.value), ['', 'link', 'supersede', 'end'])

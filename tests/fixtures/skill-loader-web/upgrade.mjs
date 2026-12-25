@@ -8,7 +8,7 @@ import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
-export const version = '0.25.0'
+export const version = '0.25.1'
 
 const workflowId = 'upgrade'
 const localTicketId = 'review-item'
@@ -92,7 +92,7 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0'].includes(oldVersion)
+  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
   const supportsDelivery = supportsInbox || oldVersion === '0.17.0'
   assert.ok(supportsDelivery || oldVersion === '0.16.0')
@@ -156,7 +156,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     })
     result = { workspace, session, selected, child, state, delivery, revoked, closed }
   } else if (phase === 'upgrade') {
-    if (oldVersion === '0.24.0') {
+    if (['0.24.0', '0.25.0'].includes(oldVersion)) {
       await ready(ctx)
       assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, oldVersion)
     } else {

@@ -1,3 +1,8 @@
+# DSH Workflows 0.25.1
+
+- 使用交付节点计划时，按项目映射登记任务引用。例：同组 `flow` 中的 `B07/D20` 和 `B08/D20` 是两个本地句柄，即使标题相同也分别查。一个节点覆盖两张需求票，仍只占一个 T；登记本身不占位。主责看当前委派，复验看各例外原消费方，入队时的关联不随换手改写。进度标记不代表签收或交还。
+- For delivery-node plans, register the mapped handle, not a requirement ID. In group `flow`, `B07/D20` and `B08/D20` stay distinct even with identical titles. One node covering two requirements uses one T slot; registration alone uses none. Check the current task owner separately from the original consumer due to recheck each exception. An arrival snapshot does not track later handoffs. A progress mark is not acceptance or release.
+
 # DSH Workflows 0.25.0
 
 - 普通主会话可按发送者查全部未办、回查更正、聚焦一组并补回缺失原文。L1 仅在合格请求内提示，不主动唤醒。

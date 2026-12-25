@@ -3,6 +3,14 @@ import type { ReactElement } from 'react'
 import type { InstrumentAuthor } from './controls/instrument-state.js'
 import type { InputTaskProgressCounts } from './controls/remote-contract.js'
 
+type TaskText = (zh: string, en: string) => string
+export function taskHandle(t: TaskText, workflowId: string, localTicketId: string): string {
+  return t('组 ', 'Group ') + workflowId + t(' · 本地句柄 ', ' · Local handle ') + localTicketId
+}
+export function taskGeneration(t: TaskText, generation: number | null | undefined): string {
+  return generation == null ? t('T 代次未知', 'T generation unknown') : t(`T 第 ${generation} 代`, `T generation ${generation}`)
+}
+
 const markerLabels = { 'not-started': '未开始', 'in-progress': '进行中', blocked: '阻塞', delivered: '已交付', unmarked: '未标记' } as const
 type MarkerStatus = Exclude<keyof typeof markerLabels, 'unmarked'>
 const englishMarkerLabels = { 'not-started': 'Not started', 'in-progress': 'In progress', blocked: 'Blocked', delivered: 'Delivered', unmarked: 'Unmarked' } as const

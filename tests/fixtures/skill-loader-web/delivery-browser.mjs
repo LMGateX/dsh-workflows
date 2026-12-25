@@ -3,7 +3,7 @@ import { on } from 'node:events'
 import { leadSession, offline } from './delivery-agent.mjs'
 import { paused } from './delivery-interleaved.mjs'
 import { send } from './delivery-takeover.mjs'
-import { initialize, seedTasks } from './delivery.mjs'
+import { initialize, seedHandles } from './delivery.mjs'
 import { operatorGateway, verifyInstalledArchive } from './switch.mjs'
 export { prepare } from './browser-host.mjs'
 
@@ -151,7 +151,8 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
         for (const [i, title] of extraWorkflows.entries()) {
           await apply(2 + i, { action: 'put-workflow', workflowId: 'appendix-' + i, value: { title, axes: [] } })
         }
-      } else if (!recommendation) await seedTasks(ctx, agent.id)
+      } else if (!recommendation) await seedHandles(ctx, agent.id, 'articles',
+        ['B07/D20', 'B08/D20', 'chapter-3', 'chapter-4', 'chapter-5', 'chapter-6', 'chapter-7'])
       await agent.whenIdle()
     }
     const entries = []

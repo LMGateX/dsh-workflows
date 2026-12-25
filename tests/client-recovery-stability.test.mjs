@@ -20,8 +20,8 @@ const client = registration.factory(name => {
   if (name === PRIMITIVES_ID) return primitives
   throw new Error('Unexpected runtime dependency ' + name)
 })
-const labels = { T: '查看 T 票窗口', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
-const regions = { T: 'T 票窗口详情', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
+const labels = { T: '查看 T 任务占位', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
+const regions = { T: 'T 任务占位详情', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
 const author = { kind: 'user', principalId: 'user:test', sessionId: null }
 function snapshot() {
   const instance = { instrumentInstanceId: 'inline-instance', ownerSessionId: 'inline-owner', controlWorkspaceId: 'inline-workspace' }
@@ -145,7 +145,7 @@ test('a different cache with the same Session revalidates and clears old reading
   ui.setPending()
   await ui.replaceCache()
   assert.equal(ui.calls, before + 1, 'new registry is a genuine read boundary')
-  assert.equal(ui.container.querySelector('[aria-label="T 票窗口详情"]'), null)
+  assert.equal(ui.container.querySelector('[aria-label="T 任务占位详情"]'), null)
   assert.doesNotMatch(ui.container.textContent, /T 2[/]8|宿主在跑数：70/)
   await ui.finishRequests()
   assert.equal(entry(ui.container, 'T').getAttribute('aria-expanded'), 'false')

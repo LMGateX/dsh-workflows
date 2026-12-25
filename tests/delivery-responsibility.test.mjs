@@ -193,6 +193,71 @@ test('one producer, two consumers: a restart is not receipt; receipt is not a pa
 })
 
 
+const preview = { ...handle, localTicketId: 'B07/D20' }
+test('the same node number in another batch inherits neither ownership nor a passed recheck', () => {
+  const ctx = context(), state = emptyResponsibilities()
+  const next = { ...handle, localTicketId: 'B08/D20' }
+  ctx.handles = [preview, next].map(h => ({ ...h, generation: 1, held: true }))
+  add(ctx, state, 'owner', 'worker', 'owner', preview)
+  const owner = { ...ctx, coordinator: false, actorRef: 'worker' }
+  const gap = { ...report, handle: preview }
+  change(state, owner, gap)
+  assert.deepEqual(read(state, ctx, list).rows.map(r => r.l0.reason), ['no-return', 'unlinked'])
+  change(state, owner, { ...gap, operationId: 'pass', expectedExceptionRevision: 1, observation: 'rechecked',
+    result: 'passed', versionRef: 'build-7', evidenceRef: 'proof-7' })
+  const { rows, counts } = read(state, ctx, list)
+  assert.deepEqual(rows.map(r => [r.handle, r.l0.reason, r.exceptions.map(e => e.status)]), [
+    [preview, 'not-running', ['rechecked']], [next, 'unlinked', []],
+  ])
+  assert.equal(counts.held, 2); assert.equal(counts.pending, 2)
+  assert.throws(() => read(state, owner, { action: 'get', handle: next }), /access-denied/)
+})
+
+test('shared supply leaves the second node due across a restart, a new generation and a handoff', () => {
+  const ctx = context(), state = emptyResponsibilities()
+  const stock = { ...handle, localTicketId: 'B07/D30' }
+  ctx.handles = [preview, stock].map(h => ({ ...h, generation: 1, held: true }))
+  const worker = { ...ctx, coordinator: false, actorRef: 'worker' }
+  const receipt = { ...report, observation: 'received', producerRef: 'supplier', evidenceRef: 'shared-D10' }
+  for (const h of [preview, stock]) {
+    add(ctx, state, 'owner', 'worker', 'owner', h)
+    change(state, worker, { ...receipt, handle: h, operationId: 'receive-' + h.localTicketId })
+  }
+  const pass = { ...receipt, handle: preview, operationId: 'pass-preview', expectedExceptionRevision: 1,
+    observation: 'rechecked', result: 'passed', versionRef: 'build-7', evidenceRef: 'proof-preview' }
+  change(state, worker, pass)
+  const due = member => {
+    const row = read(state, ctx, { action: 'get', handle: stock }).rows[0]
+    assert.deepEqual(row.exceptions.map(e => [e.status, e.nextRef, e.revision]), [['review-receipt', member, 1]])
+    assert.equal(row.pending, true)
+    assert.equal(read(state, ctx, { action: 'get', handle: preview }).rows[0].exceptions[0].status, 'rechecked')
+  }
+  due('worker')
+  for (const [runId, startedAt] of [['original', 101], ['restart', 110]]) {
+    Object.assign(ctx.members[2], { runId, startedAt }); ctx.now = startedAt + 1; observe(state, ctx)
+    due('worker')
+  }
+  // Re-record the obligation explicitly. The same owner, slot and exception revisions collide across generations.
+  ctx.handles[1].generation = 2
+  change(state, ctx, { ...link, handle: stock, generation: 2, operationId: 'new-generation' })
+  change(state, ctx, { ...receipt, handle: stock, generation: 2, operationId: 'carry' })
+  const late = { ...pass, handle: stock, operationId: 'late', evidenceRef: 'proof-stock' }
+  assert.throws(() => change(state, worker, late), /revision-conflict/)
+  due('worker')
+  change(state, ctx, { ...replace, handle: stock, generation: 2 })
+  const current = { handle: stock, generation: 2, expectedRevision: 2, consumerRef: 'reviewer' }
+  change(state, ctx, { ...receipt, ...current, operationId: 'handoff' })
+  const before = structuredClone(state)
+  assert.throws(() => change(state, worker, { ...late, generation: 2 }), /access-denied/)
+  for (const actor of [worker, ctx]) assert.throws(() => change(state, actor, { ...late, ...current }), /access-denied/)
+  assert.deepEqual(state, before)
+  due('reviewer')
+  const row = read(state, ctx, { action: 'get', handle: stock }).rows[0]
+  assert.deepEqual(row.history.map(l => [l.generation, l.revision, l.exceptions[0].status]),
+    [[1, 1, 'review-receipt'], [2, 1, 'review-receipt']])
+  assert.equal(valid(state), true)
+})
+
 test('task owner and the next consumer are distinct across slots without disclosing another member', () => {
   const ctx = context(), state = emptyResponsibilities()
   change(state, ctx, link)

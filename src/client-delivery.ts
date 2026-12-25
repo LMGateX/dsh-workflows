@@ -1,4 +1,5 @@
 import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { taskGeneration, taskHandle } from './client-task-progress.js'
 import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
 import type { ClientSessionSnapshot, ControlsRemote, DeliveryConnection, WorkflowLocale } from './client.js'
 import { waitForAbort } from './controls/read-wait.js'
@@ -462,6 +463,18 @@ function manualReview(e: ExceptionFact, t: Text) {
     'Legacy exception: record the disposition and original check on the source task. If still needed, verify the consumer’s delegation and report separately under their own link. The old record stays open.'))
 }
 
+function occupancy(t: Text, generation: number | null, lastGeneration?: number) {
+  if (generation !== null) return taskGeneration(t, generation)
+  const none = t('无 T', 'No T')
+  return lastGeneration === undefined ? none : none + t('（已释放 ', ' (released ') + taskGeneration(t, lastGeneration) + t('）', ')')
+}
+function historicalOccupancy(t: Text, epoch: number) {
+  return occupancy(t, epoch > 0 ? epoch : null, epoch < 0 ? -epoch : undefined)
+}
+function roleName(t: Text, role: string) { return role === 'owner' ? t('任务主责', 'Task owner') : role }
+function versions(t: Text, revision: number, delegation?: string) {
+  return t('委派版本 ', 'Delegation version ') + (delegation ?? '—') + t(' · 槽修订 ', ' · Slot revision ') + revision
+}
 function ReviewHistory(props: FactsProps & { handle: Fact['handle']; onFailure(): void }) {
   const { t, handle } = props, lifetime = useLifetime()
   const [history, set] = useState<Facts | 'loading'>()
@@ -494,19 +507,19 @@ function ReviewHistory(props: FactsProps & { handle: Fact['handle']; onFailure()
     h('small', null, t('历史单独读取于 ', 'History read separately at '), when(history.asOf), history.coverage === 'partial' && t(' · 部分覆盖', ' · Partial coverage'),
       t('。报告条数不代表复审轮次。', '. Report count is not a review round count.')),
     row.exceptions.map(e => events(e, false)),
-    row.history.map((link, i) => h('div', { key: i }, t('历史代次 ', 'Historical epoch '), link.epoch, ' · ', link.slot, ' · r', link.revision,
+    row.history.map((link, i) => h('div', { key: i }, historicalOccupancy(t, link.epoch), ' · ', link.slot, ' · ', versions(t, link.revision, link.delegationVersion),
       link.exceptions?.map(e => events(e, true)))),
     button('closeHistory', t('收起历史', 'Close history'), () => set(undefined)))
 }
 
 function Followup({ e, t, name }: { e: ExceptionFact; t: Text; name(ref?: string): string }) {
   const { proposal, decision, delivery } = e
-  const actor = { owner: t('负责人', 'Owner'), consumer: t('消费方', 'Consumer'), coordinator: t('协调者', 'Coordinator'), producer: t('供方', 'Producer') }
+  const actor = { owner: t('任务主责', 'Task owner'), consumer: t('消费方', 'Consumer'), coordinator: t('协调者', 'Coordinator'), producer: t('供方', 'Producer') }
   const outcomes = { approve: t('批准', 'Approved'), return: t('退回', 'Returned'), refer: t('转呈', 'Referred') }
   const states = { sent: t('已发，未证实收到', 'Sent, receipt unverified'), received: t('已收', 'Received'), unknown: t('未知', 'Unknown') }
   return h('div', null,
-    h('div', tag('owner'), t('整票负责人：', 'Responsible owner: '), name(e.responsibleOwner)),
-    h('div', tag('nextActor'), t('下一人：', 'Next actor: '), e.nextActor && actor[e.nextActor], ' · ', name(e.nextRef)),
+    h('div', tag('owner'), t('任务主责：', 'Task owner: '), name(e.responsibleOwner)),
+    h('div', tag('nextActor'), t('下一行动者：', 'Next actor: '), e.nextActor && actor[e.nextActor], ' · ', name(e.nextRef)),
     e.recheckRoute === 'lead' && note(t('旧例外由协调者本人在原记录复验，操作员不能代验。',
       'Legacy exception: only the lead may recheck this original record, not the operator.')),
     manualReview(e, t),
@@ -522,7 +535,7 @@ function Followup({ e, t, name }: { e: ExceptionFact; t: Text; name(ref?: string
       h('small', null, t('处置不授执行权，收发申报不是送达见证。', 'A decision grants no execution rights. A report is not verified delivery.'))))
 }
 const followupLabels = (t: Text) => ({ 'await-decision': t('待审批', 'Pending decision'), 'return-due': t('处置待回传', 'Decision return due'),
-  'owner-action': t('负责人待办', 'Owner action'), referred: t('已转呈', 'Referred') })
+  'owner-action': t('任务主责待办', 'Task owner action'), referred: t('已转呈', 'Referred') })
 
 const verifiedWait = (e: ExceptionFact) => e.status === 'waiting' && e.startEvidence === 'matched'
 const statusKey = (e: ExceptionFact) => e.status === 'waiting' && !verifiedWait(e) ? 'unverified' : e.status
@@ -543,8 +556,8 @@ function DeliveryFacts(props: FactsProps) {
     'legacy-review': manualLabel(t),
     'review-wait': t('原等待需复核', 'Review prior wait'), 'review-receipt': t('到件待复验或未通过', 'Received; recheck needed or failed'),
     waiting: t('已见启动及回流条件', 'Started with return path'), 'no-return': t('无回流', 'No return path'), unverified: t('启动待核', 'Start unverified'),
-    rechecked: t('已报复验', 'Recheck reported'), running: t('负责人运行中', 'Owner running'), 'not-running': t('未见负责人运行', 'Owner not running'),
-    inactive: t('已报交付，当前无待核', 'Reported delivered; no review pending'), unknown: t('运行未知', 'Run unknown'), unlinked: t('未关联整票负责人', 'No owner link') }
+    rechecked: t('已报复验', 'Recheck reported'), running: t('任务主责运行中', 'Task owner running'), 'not-running': t('未见任务主责运行', 'Task owner not observed running'),
+    inactive: t('已报交付，当前无待核', 'Reported delivered; no review pending'), unknown: t('运行未知', 'Run unknown'), unlinked: t('未关联任务主责', 'No task owner link') }
   const name = (ref?: string) => members.find(m => m.memberRef === ref)?.name ?? ref ?? '—'
   const running = (value?: boolean | null) => value === true ? t('在跑', 'Running') : value === false ? t('未在跑', 'Not running') : t('未知', 'Unknown')
   const count = (n: number) => valid(n) ? (coverage === 'partial' ? '≥' : '') + n : '?'
@@ -554,41 +567,44 @@ function DeliveryFacts(props: FactsProps) {
   const causes = new Map<string, string[]>()
   for (const row of rows) for (const e of row.exceptions) {
     const key = e.causeRef, ids = causes.get(key) ?? []
-    ids.push(row.handle.workflowId + '/' + row.handle.localTicketId); causes.set(key, ids)
+    ids.push(taskHandle(t, row.handle.workflowId, row.handle.localTicketId)); causes.set(key, ids)
   }
   return h('div', { style: group },
     receipt && note((receipt.changed ? t('已保存，', 'Saved, ') : t('未变化，', 'Unchanged, '))
       + (receipt.exceptionRevision === undefined ? t('责任修订 ', 'responsibility revision ') + receipt.revision
         : t('例外修订 ', 'exception revision ') + receipt.exceptionRevision)),
-    h('strong', tag('counts'), ['T ' + count(counts.held), 'S ' + count(counts.running), t('运行中整票负责人 ', 'Running owners ') + count(counts.runningOwners),
+    h('strong', tag('counts'), ['T ' + count(counts.held), 'S ' + count(counts.running), t('已关联运行主责 ', 'Linked running task owners ') + count(counts.runningOwners),
       t('未关联 ', 'Unlinked ') + count(counts.unlinked), t('无回流 ', 'No return ') + count(counts.noReturn), t('已核等待 ', 'Verified waits ') + waits, t('待核 ', 'Review ') + count(counts.pending)].join(' · ')),
     h('small', null, coverage === 'complete' ? t('完整覆盖', 'Complete') : t('部分覆盖，仅列所见', 'Partial; visible only'), t(' · 取数 ', ' · Read at '), when(facts.asOf),
-      t('。等待按例外计，待核按当前任务计，负责人按人去重；各列可重叠，运行不代表正在做每一票。', '. Waits count exceptions. Reviews count current tasks. Owners counted once. Columns overlap. A run does not prove work on each task.')),
+      t('。等待按例外计，待核按当前任务计，主责按人去重；各列可重叠，运行不代表正在做每项任务。使用节点计划时，任务主责就是该节点主责。',
+        '. Waits count exceptions. Reviews count current tasks. Owners counted once. Columns overlap. A run does not prove work on each task. In a node plan, the task owner is the node owner.')),
     h('details', null, h('summary', null, t('成员与运行观察', 'Members & runs')), members.map(m => h('div', { key: m.memberRef }, m.name, ' · ', running(m.running), ' · ', m.memberRef, evidence(t, m)))),
     [...causes].filter(([, ids]) => ids.length > 1).map(([cause, ids]) => h('div', { key: cause }, t('共因 ', 'Shared cause '), cause, ': ', ids.join(', '))),
     !rows.length && note(coverage === 'complete' ? t('当前无在办行。', 'No active rows.') : t('覆盖不足，未见可核行。', 'No verified rows in partial coverage.')),
-    rows.map(row => h('details', { ...tag('row'), key: JSON.stringify(row.handle), style: { borderTop: field.border, paddingTop: 8 } },
-      h('summary', { style: { cursor: 'pointer' } }, row.handle.workflowId, ' / ', h('strong', null, row.handle.localTicketId), row.held ? ' · T ' + (row.generation ?? '?') : t(' · 无 T', ' · No T'),
+    rows.map(row => h('details', { ...tag('row'), key: JSON.stringify([row.handle.workflowId, row.handle.localTicketId]), style: { borderTop: field.border, paddingTop: 8 } },
+      h('summary', { style: { cursor: 'pointer' } }, h('strong', null, taskHandle(t, row.handle.workflowId, row.handle.localTicketId)), ' · ',
+        row.held ? taskGeneration(t, row.generation) : occupancy(t, null, row.lastGeneration),
+        t(' · 任务主责：', ' · Task owner: '), name(row.links.find(link => link.role === 'owner')?.memberRef),
         ' · ', labels[row.l0.reason === 'waiting' && !row.exceptions.some(verifiedWait) ? 'unverified' : row.l0.reason] ?? row.l0.reason, row.pending && t(' · 待核', ' · Review')),
       h('div', { style: group },
         h('div', null, t('来源报告：', 'Reported: '), row.progress?.status ?? '—', ' · ', when(row.progress?.recordedAt), row.progress?.blocker && evidence(t, row.progress.blocker)),
         h('div', null, t('观察对象：', 'Observation target: '), name(row.l0.targetRef)),
         (props.access.grants.operator.includes('link') || props.access.grants.operator.includes('report') && row.links.length > 0)
           && h(ResponsibilityEdit, { ...props, row, members, onSave: result => { saveReceipt(result); set(undefined); refresh(n => n + 1) } }),
-        row.links.map(link => h('div', { key: link.slot }, link.role, ' · ', name(link.memberRef), ' · ', running(link.running), ' · v', link.delegationVersion, ' / r', link.revision,
+        row.links.map(link => h('div', { key: link.slot }, roleName(t, link.role), ' · ', name(link.memberRef), ' · ', running(link.running), ' · ', versions(t, link.revision, link.delegationVersion),
           h('div', null, t('委派范围：', 'Delegated scope: '), link.scopeRef, ' · ', link.delegationRef),
           h('div', null, link.runConflict ? t('运行证据冲突', 'Run conflict') : [link.runId ?? '—', when(link.startedAt), when(link.endedAt), link.stopReason ?? '—'].join(' · ')),
           h('small', null, t('观察于 ', 'Observed '), when(link.observedAt)), evidence(t, link))),
         row.exceptions.map(e => h('div', { ...tag('exception'), key: JSON.stringify([e.slot, e.exceptionId]) }, h('strong', null, labels[statusKey(e)] ?? e.status), ' · ', e.actionRef, ' / ', e.causeRef,
           h(Followup, { e, t, name }),
           e.startEvidence === 'reported' && h('small', null, t('仅有启动申报，尚未匹配运行。', 'Start reported, run not matched.')),
-          h('div', null, t('供方 → 消费方：', 'Producer → consumer: '), name(e.producerRef), ' → ', name(e.consumerRef)),
+          h('div', null, t('供方 → 原消费方：', 'Producer → original consumer: '), name(e.producerRef), ' → ', name(e.consumerRef)),
           h('div', null, t('回流：', 'Return: '), e.returnWhen ? e.returnWhen.kind + ' / ' + e.returnWhen.ref : '—'),
           h('div', null, t('原复验点与依据：', 'Original check & evidence: '), e.assertionRef, ' · ', e.evidenceRef),
           h('small', null, t('首报 ', 'First reported '), when(e.firstAt), t(' · 例外报告更新 ', ' · Exception report updated '), when(e.updatedAt)), evidence(t, e))),
         props.access.supportedRights?.includes('propose') && (row.exceptions.length > 0 || row.history.length > 0)
           && h(ReviewHistory, { ...props, handle: row.handle, onFailure: () => set(null) }),
-        row.history.length > 0 && h('details', null, h('summary', null, t('旧代关联与运行', 'Previous links & runs')), row.history.map((link, i) => h('div', { key: i }, link.role, ' · ', name(link.memberRef), evidence(t, link))))))))
+        row.history.length > 0 && h('details', null, h('summary', null, t('旧代关联与运行', 'Previous links & runs')), row.history.map((link, i) => h('div', { key: i }, historicalOccupancy(t, link.epoch), ' · ', roleName(t, link.role), ' · ', name(link.memberRef), ' · ', versions(t, link.revision, link.delegationVersion), evidence(t, link))))))))
 }
 
 type EditorProps = FactsProps & { row: Fact; members: Facts['members']; onSave(receipt: FactReceipt): void }
@@ -626,7 +642,7 @@ function ResponsibilityEdit(props: EditorProps) {
     h('input', { ...tag(key), style: field, maxLength: 256, value: fields[key] ?? '', onChange: onChange(key) }))
   const actions = canLink ? [['link', t('关联', 'Link')], ...(row.links.length ? [['supersede', t('换手', 'Transfer')], ['end', t('结束关联', 'End link')]] : [])] : []
   if (canReport && row.links.length) actions.push(['report', t('报告例外', 'Report exception')])
-  const roles = [['owner', t('整票负责人', 'Owner')], ['coordinator', t('协调者', 'Coordinator')], ['producer', t('供方', 'Producer')],
+  const roles = [['owner', t('任务主责', 'Task owner')], ['coordinator', t('协调者', 'Coordinator')], ['producer', t('供方', 'Producer')],
     ['reviewer', t('审查者', 'Reviewer')], ['integrator', t('集成人', 'Integrator')], ['assistant', t('助手', 'Assistant')]]
   const reserved = ['owner', 'coordinator']
   const chosenRole = action === 'supersede' && reserved.includes(slot) ? slot : role
@@ -661,7 +677,7 @@ function ResponsibilityEdit(props: EditorProps) {
     h('fieldset', { style: { ...group, border: 0, padding: 0, margin: 0 }, disabled: state !== 'ready' },
       h('small', null, t('仅记录已有事实，不发信、不转授权、不放位。', 'Records existing facts only. No message, permission transfer or slot release.')),
       select('action', t('操作', 'Action'), actions),
-      action && action !== 'link' && select('slot', t('已有责任', 'Current link'), row.links.map(l => [l.slot, l.slot + ' · ' + l.delegationVersion + ' · ' + l.memberRef])),
+      action && action !== 'link' && select('slot', t('已有责任', 'Current link'), row.links.map(l => [l.slot, l.slot + ' · ' + versions(t, l.revision, l.delegationVersion) + ' · ' + l.memberRef])),
       (action === 'link' || action === 'supersede' && !!current) && h('div', { style: group },
         !(action === 'supersede' && reserved.includes(slot)) && select('role', t('角色', 'Role'), action === 'link' ? roles : roles.slice(2)),
         action === 'link' && role && !reserved.includes(role) && input('slot', t('具名交件', 'Named deliverable')),
@@ -681,7 +697,7 @@ function ResponsibilityEdit(props: EditorProps) {
             input('evidenceRef', t('证据引用', 'Evidence reference')),
             h('small', null, t('复验由消费方本人报告，操作员不能代验。', 'The consumer must report their own recheck.')))),
 
-      slot && h('small', null, slot, ' · r', expectedRevision, ' · ', expectedDelegationVersion ?? '—'),
+      slot && h('small', null, slot, ' · ', versions(t, expectedRevision, expectedDelegationVersion)),
       button('submit', t('确认记录此项', 'Confirm this record'), () => void save(), !canSave),
       state === 'busy' ? h('progress') : state === 'unknown' ? note(t('未确认，先刷新核对，不要重复提交。', 'Unconfirmed. Refresh and verify before resubmitting.')) : null))
 }

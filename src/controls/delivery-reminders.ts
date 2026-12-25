@@ -133,7 +133,9 @@ function groupLabels(shown: Candidate[]) {
     const groupId = causes.length ? key([reason, causes]) : id
     const group = groups.get(groupId) ?? { handles: [], reason }
     const { workflowId, localTicketId } = row.handle
-    const label = [workflowId, localTicketId].every(value => /^[a-zA-Z0-9_.-]{1,48}$/u.test(value))
+    const simple = /^[a-zA-Z0-9_.-]{1,48}$/u
+    const shortPair = localTicketId.length <= 48 && /^[A-Z][0-9]+\/[A-Z][0-9]+$/u.test(localTicketId)
+    const label = simple.test(workflowId) && (simple.test(localTicketId) || shortPair)
       ? `${workflowId}/${localTicketId}` : `ref#${id.slice(0, 12)}`
     const epoch = row.generation ?? (row.lastGeneration ? `released-${row.lastGeneration}` : 'no-T')
     group.handles.push(`${label}@${epoch}`)

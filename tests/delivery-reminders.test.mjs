@@ -362,3 +362,28 @@ test('manual legacy review is not a new lost return on each owner run', () => {
   row.links[0].revision++
   assert.match(planReminder(seen, request).text, /legacy-review/)
 })
+
+test('batch handles remain distinct in a witnessed L1 fact', () => {
+  const req = input(2)
+  req.facts.rows[0].handle.localTicketId = 'B07/D20'
+  req.facts.rows[1].handle.localTicketId = 'B08/D20'
+  const state = emptyReminders()
+  const first = planReminder(state, req)
+  assert.ok(first.text.includes('flow/B07/D20@1:unlinked'))
+  assert.ok(first.text.includes('flow/B08/D20@1:unlinked'))
+  assert.ok(Buffer.byteLength(first.text) < 1024)
+  const seen = witnessReminder(state, first)
+  assert.equal(planReminder(seen, { ...req, turn: '2' }).text, null)
+})
+
+test('short codes are display-only and never relax the group or path boundary', () => {
+  for (const localTicketId of ['B/D20', 'b07/D20', 'B07/', '/D20', 'B07//D20', 'B07/D20/X1',
+    'B07/D20\n', '../D20', 'docs/D20', 'B07/D' + '1'.repeat(44)]) {
+    const req = input(1)
+    req.facts.rows[0].handle.localTicketId = localTicketId
+    assert.match(planReminder(emptyReminders(), req).text, /ref#[a-f0-9]{12}@1:unlinked/u)
+  }
+  const req = input(1)
+  req.facts.rows[0].handle = { workflowId: 'B07/D20', localTicketId: 'B08/D20' }
+  assert.match(planReminder(emptyReminders(), req).text, /ref#[a-f0-9]{12}@1:unlinked/u)
+})

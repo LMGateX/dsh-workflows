@@ -9,8 +9,17 @@ test('mounted record machine schema accepts only one matching selector form', as
   const assembled = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
   const schema = assembled.tools.find(tool => tool.name === 'workflows_record')
   assert.ok(schema, 'the admitted record tool advertises the machine schema')
+  assert.equal(schema.description.split('B07/D20').length, 2)
+  const reference = { source: { kind: 'unverified' }, locator: 'plan' }
+  const validateReference = value => sdk.validateJsonSchemaValue(schema.parameters, { request: { action: 'apply', command: {
+    action: 'put-task-reference', workflowId: 'flow', localTicketId: 'B07/D20', expectedRevision: 1, operationId: 'ref', value,
+  } } })
+  assert.deepEqual(validateReference(reference), [])
+  for (const key of ['nodeId', 'batch', 'requirements', 'after', 'owner', 'statuses'])
+    assert.notEqual(validateReference({ ...reference, [key]: 'extra' }).length, 0, key)
   if (process.env.DSH_CONTROLS_HOST_ROOT) {
     const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
+    assert.equal(renderToolsSdk([schema]).split('B07/D20').length, 2)
     t.diagnostic('Record PTC SDK bytes: ' + Buffer.byteLength(renderToolsSdk([schema])))
     t.diagnostic('Record parameter JSON bytes: ' + Buffer.byteLength(JSON.stringify(schema.parameters)))
   }

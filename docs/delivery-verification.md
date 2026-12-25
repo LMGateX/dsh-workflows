@@ -1,5 +1,9 @@
 # 下一版验证设计｜普通模式的责任、回件与方法送达
 
+## 0.25.1｜跨批同名
+
+`task-references-runtime` 查分组与子授权，`record-query-schema` 核 Standard/PTC 单次声明和封闭值。`delivery-reminders` 和 `delivery-web` 对照短码、路径、补见和实际请求；`delivery-responsibility` 对照换手、错代、本人复验和独立未结项。`client-task-references` 和 `delivery.spec` 核可见身份，不以缺少旧标签代替成功。
+
 ## 0.25.0｜发送者、书签与归档
 
 从 [挂载测试](../tests/delivery-mounted.test.mjs) 查模型与用户的各自权限、旧请求与已办撤回、归档恢复、同人三轮及过期确认。`delivery-groups` 核 234 件、65 待办、169 已办，`delivery-archive` 核逻辑时钟和冲突，`delivery-conflict` 区分持久化未确认与真实竞态。

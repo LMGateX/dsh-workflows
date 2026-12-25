@@ -440,3 +440,41 @@ test('model current and record source never return a wider body with an earlier 
     assert.equal(fired, true)
   })
 })
+
+test('batch handles stay distinct through reference, T and child scope', async t => {
+  const f = await mountedFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  const call = async (name, request, who) => dto(await f.execute(name, { request }, who))
+  const read = (who) => call('workflows_record', { action: 'read' }, who)
+  const workflowId = 'flow'
+  const apply = async (operationId, fields) => {
+    const view = await read()
+    assert.equal(view.records.capabilities.taskReferences, true)
+    const expectedRevision = view.revisions.business
+    assert.ok(Number.isSafeInteger(expectedRevision))
+    return call('workflows_record', { action: 'apply',
+      command: { operationId, expectedRevision, workflowId, ...fields } })
+  }
+  await apply('seed', { action: 'put-workflow', value: { title: 'Catalog', axes: [] } })
+  for (const batch of ['B07', 'B08']) {
+    const localTicketId = batch + '/D20'
+    const relativePath = 'delivery/plans/' + batch + '/nodes/D20.md'
+    await apply('ref-' + batch, { action: 'put-task-reference', localTicketId, value: {
+      source: { kind: 'repository', repositoryAnchor: 'catalog', relativePath },
+      locator: relativePath, label: '价格预览' } })
+    await call('workflows_window', { action: 'reserve', operationId: 'hold-' + batch,
+      workflowId, localTicketId })
+  }
+  const view = await read()
+  assert.equal(view.collections.ticket.total, 0)
+  assert.equal(view.collections['task-reference'].total, 2)
+  assert.equal(view.windows.T.used, 2)
+  const target = { workflowId, localTicketId: 'B07/D20' }
+  await call('workflows_assign', { sessionId: 'child', workflowId, ticketIds: [target.localTicketId] })
+  assert.equal((await read(f.child)).collections['task-reference'].total, 1)
+  for (const kind of ['task-reference', 'window-ticket']) {
+    const page = await call('workflows_record', { action: 'read', query: { kind, target } }, f.child)
+    assert.equal(page.coverage, 'current')
+    assert.deepEqual(page.rows.map(r => r.localTicketId), ['B07/D20'])
+  }
+})

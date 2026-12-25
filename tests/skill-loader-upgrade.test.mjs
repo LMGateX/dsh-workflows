@@ -11,6 +11,8 @@ import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.25.0', commit: '7dcf1a991258b6e9f4c5922f5f4b9c386558da83',
+    sha256: '0a264e6604eddaf68f3c19f880dd95bbb112f9defe8aefcb31ef302a966aa1f7' },
   { version: '0.24.0', commit: '4b25fdeac61328c5a07ead40f18f11a888457ade',
     sha256: 'f79a3b22d4b8d46139025e975dfea521d2a18a5793e8eacb66b2e91b1d83385e' },
   { version: '0.22.0', commit: 'c0eb046e6c48cba399494e232cf03023b25ae22e',
@@ -33,7 +35,7 @@ const releases = [
 
 for (const { version, commit, sha256 } of releases) {
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.25.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+  test(`Web upgrades ${version} directly to 0.25.1 and restores the native reader, use, assignment, task, decision and T${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -45,7 +47,7 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.25.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.25.1')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)
@@ -58,7 +60,7 @@ async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   await chmod(file, 0o444)
   const check = async () => assert.equal(createHash('sha256').update(await readFile(file)).digest('hex'), sha256)
   await check()
-  const sameHost = oldVersion === '0.24.0'
+  const sameHost = ['0.24.0', '0.25.0'].includes(oldVersion)
   const cold = (phase, saved) => http(worker, { oldVersion, phase, saved }, result => result,
     !sameHost && ['install', 'disable', 'seed'].includes(phase))
   const installed = await cold('install')

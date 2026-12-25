@@ -146,7 +146,7 @@ test('old-only server may mount both codecs but actual read is unsupported and b
   assert.equal(remote.mounts.length, 2)
   assert.match(f.container.textContent, /gateway.invocation-unavailable/)
   assert(f.container.querySelector('[role="switch"]') === null)
-  assert(f.container.querySelector('[aria-label="查看 T 票窗口"]'))
+  assert(f.container.querySelector('[aria-label="查看 T 任务占位"]'))
   assert.equal(remote.calls.length, 0)
 })
 
@@ -267,7 +267,7 @@ test('native namespace revoke and re-add never resurrect old confirmation clicks
 test('optional mount errors leave the existing base input and zero configuration shell active', options, async t => {
   const remote = rpc.policyRemote(t, { mountFailure: true }), f = await native.mount(t, { installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
-  assert.match(f.container.textContent, /不可用或不支持/); assert(f.container.querySelector('[aria-label="查看 T 票窗口"]'))
+  assert.match(f.container.textContent, /不可用或不支持/); assert(f.container.querySelector('[aria-label="查看 T 任务占位"]'))
   assert.equal(remote.calls.length, 0)
 })
 
@@ -305,7 +305,7 @@ test('unknown server clock with finite but unrenderable epoch cannot crash the b
   const f = await native.mount(t, { installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
   assert.match(f.container.textContent, /未知/); assert(f.container.querySelector('[role="switch"]') === null)
-  assert(f.container.querySelector('[aria-label="查看 T 票窗口"]')); assert.equal(remote.calls.length, 0)
+  assert(f.container.querySelector('[aria-label="查看 T 任务占位"]')); assert.equal(remote.calls.length, 0)
 })
 
 test('historical save replay displays its original epoch separately from the current disabled snapshot', options, async t => {

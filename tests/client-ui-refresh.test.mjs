@@ -17,8 +17,8 @@ const client = registration.factory(name => {
   if (name === PRIMITIVES_ID) return primitives
   throw new Error('Unexpected runtime dependency ' + name)
 })
-const labels = { T: '查看 T 票窗口', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
-const regions = { T: 'T 票窗口详情', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
+const labels = { T: '查看 T 任务占位', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
+const regions = { T: 'T 任务占位详情', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
 const author = { kind: 'user', principalId: 'user:test', sessionId: null }
 function snapshot() {
   const instance = { instrumentInstanceId: 'inline-instance', ownerSessionId: 'inline-owner', controlWorkspaceId: 'inline-workspace' }
@@ -252,10 +252,11 @@ test('T foregrounds the genuine external id and bold label without deriving ids 
   const ui = await mount(t, view)
   await click(entry(ui.container, 'T'))
   const articles = region(ui.container, 'T').querySelectorAll('article')
-  assert.equal(articles[0].querySelector('strong').textContent, 'UI-42 · Ship readable controls')
-  assert.equal(articles[1].querySelector('strong').textContent, '本地 handle：unresolved')
+  assert.equal(articles[0].querySelector('strong').textContent, '组 work · 本地句柄 local-handle · T 第 1 代')
+  assert.equal(articles[1].querySelector('strong').textContent, '组 work · 本地句柄 unresolved · T 第 2 代')
   assert.match(region(ui.container, 'T').textContent, /实例总占用 T 9/)
-  assert.doesNotMatch(articles[0].firstElementChild.textContent, /99999|local-handle/)
+  assert.match(articles[0].firstElementChild.textContent, /Ship readable controls.*外部任务：UI-42/)
+  assert.doesNotMatch(articles[0].firstElementChild.textContent, /99999/)
 })
 
 test('detail title uses the same decision T S navigation and a secondary record-check action', async t => {

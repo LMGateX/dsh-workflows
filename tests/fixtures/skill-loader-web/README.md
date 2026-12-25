@@ -52,7 +52,7 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 `delivery-web-groups` 以同一位发送者的申请和撤回为对照，在真实 Standard / PTC 上核零增量、按组未办与历史、L1 随步摘要及压缩后冷重开的逐块供文。`delivery.spec.mjs` 另核只读和书签、65 件跨页预览、双窗口冲突与后到新件、冷启整批恢复、圈定后同人三轮五件及单件撤销。仅用合成输入和隔离工作区。
 
-`skill-loader-upgrade` 的 v0.24.0 起点使用同一个 0.4.0-alpha.1 CLI，无需旧引擎。需 Git 标签 `v0.24.0` 指向 `4b25fdeac61328c5a07ead40f18f11a888457ade`，与前述旧版同样校验重包散列。可单跑 `node --test --test-name-pattern="upgrades 0.24.0" tests/skill-loader-upgrade.test.mjs`。
+`skill-loader-upgrade` 的 v0.25.0（`7dcf1a991258b6e9f4c5922f5f4b9c386558da83`）与 v0.24.0 起点使用同一个 0.4.0-alpha.1 CLI，无需旧引擎。需 Git 标签 `v0.24.0` 指向 `4b25fdeac61328c5a07ead40f18f11a888457ade`，与前述旧版同样校验重包散列。可单跑 `node --test --test-name-pattern="upgrades 0.24.0" tests/skill-loader-upgrade.test.mjs`。
 
 保持同一已核定提交与归档。按前述版本安装，设定 CLI 根、私有磁盘临时目录（不在 `/tmp` 或 tmpfs），以及只读归档 `DSH_CONTROLS_TARBALL` 和完整散列 `DSH_CONTROLS_TARBALL_SHA256`。强制模式不允许缺件跳过。
 

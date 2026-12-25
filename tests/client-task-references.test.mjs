@@ -23,6 +23,24 @@ function reference(localTicketId = 'source-ref', source = { kind: 'external', in
   return { workflowId: 'work', localTicketId, revision: 3, value,
     history: [{ revision: 3, author, recordedAt: 1234, references: ['authored source pointer'], value }] }
 }
+test('T distinguishes identical titles and external ids by group, full local handle and generation', async t => {
+  const view = snapshot()
+  const ids = ['B07/D20', 'B08/D20', 'B07/D21']
+  view.records.taskReferences = ids.map(id => reference(id))
+  view.records.summary.totalTaskReferences = 3
+  view.windows.tickets = ids.map((localTicketId, i) => ({ workflowId: 'work', localTicketId, generation: i + 1, held: true }))
+  view.windows.T.used = 3
+  const { container } = await mount(t, 'ObservedInputSummary', view)
+  await click(named(container, '查看 T 任务占位'))
+  const rows = named(container, 'T 任务占位详情').querySelectorAll('article')
+  assert.deepEqual([...rows].map(row => row.querySelector('strong').textContent), [
+    '组 work · 本地句柄 B07/D20 · T 第 1 代',
+    '组 work · 本地句柄 B08/D20 · T 第 2 代',
+    '组 work · 本地句柄 B07/D21 · T 第 3 代',
+  ])
+  for (const row of rows) assert.match(row.querySelector('p').textContent, /External task reference.*外部任务：42/)
+})
+
 function snapshot() {
   const instance = { instrumentInstanceId: 'reference-instance', ownerSessionId: 'reference-owner', controlWorkspaceId: 'reference-workspace' }
   return { sessionId: 'reference-session', instance, caller: { kind: 'user', principalId: 'operator', sessionId: null },
@@ -112,11 +130,11 @@ test('input summary separates reference counts and legacy reports while T and de
   const { container } = await mount(t, 'ObservedInputSummary', view)
   const summary = named(container, '常驻协作提醒')
   assert.match(summary.textContent, /任务引用 1.*旧票 1/)
-  await click(named(container, '查看 T 票窗口'))
-  const T = named(container, 'T 票窗口详情')
+  await click(named(container, '查看 T 任务占位'))
+  const T = named(container, 'T 任务占位详情')
   const rows = [...T.querySelectorAll('article')]
-  const ref = rows.find(row => row.textContent.includes('work/source-ref'))
-  const legacy = rows.find(row => row.textContent.includes('work/legacy'))
+  const ref = rows.find(row => row.textContent.includes('组 work · 本地句柄 source-ref'))
+  const legacy = rows.find(row => row.textContent.includes('组 work · 本地句柄 legacy'))
   assert(ref && legacy)
   assert.match(ref.textContent, /External task reference/)
   assert.match(ref.textContent, /作者报告.*未核验.*未观察源状态/)
@@ -126,7 +144,7 @@ test('input summary separates reference counts and legacy reports while T and de
   await click(named(container, '查看待你裁决事项'))
   const pending = named(container, '待你裁决详情')
   await expand(pending.querySelector('[data-decision-item]'))
-  assert.match(pending.textContent, /关联任务.*work\/source-ref.*External task reference.*work\/legacy.*Legacy delivery report/)
+  assert.match(pending.textContent, /关联任务.*组 work · 本地句柄 source-ref.*External task reference.*组 work · 本地句柄 legacy.*Legacy delivery report/)
 })
 
 test('sidebar preserves all declared source kinds and separates legacy business reports from references', async t => {
@@ -169,11 +187,11 @@ test('old endpoint lacking explicit capability is unknown, still reads legacy T,
   view.windows.tickets.push({ workflowId: 'work', localTicketId: 'old', held: true, generation: 1 })
   const { container } = await mount(t, 'ObservedInputSummary', view)
   assert.match(named(container, '常驻协作提醒').textContent, /任务引用 未知.*旧票 1/)
-  await click(named(container, '查看 T 票窗口'))
-  const T = named(container, 'T 票窗口详情')
+  await click(named(container, '查看 T 任务占位'))
+  const T = named(container, 'T 任务占位详情')
   assert.match(T.textContent, /任务引用读取能力未知或不支持/)
   assert.match(T.textContent, /Old endpoint report/)
-  assert.match(T.textContent, /work\/source-ref/)
+  assert.match(T.textContent, /组 work · 本地句柄 source-ref/)
   assert.doesNotMatch(T.textContent, /External task reference|任务引用 0/)
 })
 
@@ -201,16 +219,16 @@ test('long authored label and locator remain complete selectable text in native 
   row.value.label = '长任务标签'.repeat(220)
   row.value.locator = 'data:text/html,<img src=https://do-not-fetch.invalid onerror=alert(1)>' + '很长位置'.repeat(220)
   const f = await mount(t, 'ObservedInputSummary', view)
-  const button = named(f.container, '查看 T 票窗口')
+  const button = named(f.container, '查看 T 任务占位')
   assert.equal(button.tagName, 'BUTTON')
   assert.equal(button.tabIndex, 0, 'native Tab/Enter/Space semantics, not a simulated clickable div')
   button.focus()
   assert.equal(f.window.document.activeElement, button)
   await click(button)
-  const T = named(f.container, 'T 票窗口详情')
+  const T = named(f.container, 'T 任务占位详情')
   assert.equal(T.id, button.getAttribute('aria-controls'))
   const item = T.querySelector('article details'), summary = item.querySelector('summary')
-  assert.equal(summary.textContent, row.value.label, 'no loss in long labels')
+  assert.equal(summary.textContent, '组 work · 本地句柄 source-ref · ' + row.value.label, 'no loss in long labels')
   await expand(item)
   assert(item.textContent.includes(row.value.locator), 'complete locator remains selectable')
   assert.equal(item.style.overflowWrap, 'anywhere')
@@ -227,7 +245,7 @@ test('long authored label and locator remain complete selectable text in native 
 
 test('known zero and recovery refresh retain local selection without using list length as an authoritative count', async t => {
   const f = await mount(t, 'ObservedInputSummary')
-  await click(named(f.container, '查看 T 票窗口'))
+  await click(named(f.container, '查看 T 任务占位'))
   const zero = snapshot()
   zero.records.taskReferences = []
   zero.records.summary.totalTaskReferences = 0
@@ -235,19 +253,19 @@ test('known zero and recovery refresh retain local selection without using list 
   await f.refresh(zero)
   assert.match(named(f.container, '常驻协作提醒').textContent, /任务引用 0/)
   assert.doesNotMatch(f.container.textContent, /External task reference/)
-  assert.equal(named(f.container, '查看 T 票窗口').getAttribute('aria-expanded'), 'true')
+  assert.equal(named(f.container, '查看 T 任务占位').getAttribute('aria-expanded'), 'true')
   const recovered = snapshot()
   recovered.records.summary.totalTaskReferences = 9 // Counts come from summary, not the one returned row.
   await f.refresh(recovered)
   assert.match(named(f.container, '常驻协作提醒').textContent, /任务引用 9/)
-  assert.match(named(f.container, 'T 票窗口详情').textContent, /External task reference/)
+  assert.match(named(f.container, 'T 任务占位详情').textContent, /External task reference/)
   const unavailable = snapshot(); unavailable.records = null; unavailable.health = [{ scope: 'records', status: 'unknown', reason: 'controlled read gap' }]
   await f.refresh(unavailable)
   assert.match(f.container.textContent, /任务引用与旧票报告未知/)
   assert.doesNotMatch(f.container.textContent, /External task reference/)
   await f.refresh(snapshot())
   assert.match(named(f.container, '常驻协作提醒').textContent, /任务引用 1/)
-  assert.equal(named(f.container, '查看 T 票窗口').getAttribute('aria-expanded'), 'false', 'read recovery does not resurrect an invalidated selection')
+  assert.equal(named(f.container, '查看 T 任务占位').getAttribute('aria-expanded'), 'false', 'read recovery does not resurrect an invalidated selection')
 })
 
 test('header treats reference totals as unknown when records coverage is restricted despite a stale body', async t => {
@@ -278,17 +296,17 @@ for (const entry of ['SettingsInspection', 'Details', 'ObservedHeaderEntry']) {
 
 test('inline reference disclosure and body are dropped on live task authorization narrowing', async t => {
   const f = await mount(t, 'ObservedInputSummary')
-  await click(named(f.container, '查看 T 票窗口'))
-  await expand(named(f.container, 'T 票窗口详情').querySelector('article details'))
+  await click(named(f.container, '查看 T 任务占位'))
+  await expand(named(f.container, 'T 任务占位详情').querySelector('article details'))
   const restricted = snapshot()
   restricted.records.scope = { kind: 'assigned', workflowId: 'work', ticketIds: [] }
   restricted.records.taskReferences = []; restricted.records.summary.totalTaskReferences = 0
   restricted.windows.tickets = []
   await f.refresh(restricted)
   assert.doesNotMatch(f.container.textContent, /External task reference|tracker.example/)
-  assert.equal(named(f.container, '查看 T 票窗口').getAttribute('aria-expanded'), 'false')
-  await click(named(f.container, '查看 T 票窗口'))
-  assert.doesNotMatch(named(f.container, 'T 票窗口详情').textContent, /External task reference|tracker.example/)
+  assert.equal(named(f.container, '查看 T 任务占位').getAttribute('aria-expanded'), 'false')
+  await click(named(f.container, '查看 T 任务占位'))
+  assert.doesNotMatch(named(f.container, 'T 任务占位详情').textContent, /External task reference|tracker.example/)
 })
 
 for (const entry of ['SettingsInspection', 'Details']) {
@@ -309,13 +327,13 @@ for (const entry of ['SettingsInspection', 'Details']) {
     const T = named(windowRegion, 'T 占位明细')
     assert.match(T.textContent, /实例总占用 T 2/)
     assert.match(T.textContent, /明细只是子集，不能从子集重算实例总数/)
-    assert(T.textContent.includes('work/source-ref'))
+    assert(T.textContent.includes('组 work · 本地句柄 source-ref'))
     assert.match(T.textContent, /任务引用.*External task reference/)
-    assert(T.textContent.includes('work/legacy-window'))
+    assert(T.textContent.includes('组 work · 本地句柄 legacy-window'))
     assert.match(T.textContent, /旧票报告.*Legacy window report/)
     assert.doesNotMatch(T.textContent, /Released reference label|released-ref/)
-    const ref = [...T.querySelectorAll('article')].find(row => row.textContent.includes('work/source-ref'))
-    const legacy = [...T.querySelectorAll('article')].find(row => row.textContent.includes('work/legacy-window'))
+    const ref = [...T.querySelectorAll('article')].find(row => row.textContent.includes('组 work · 本地句柄 source-ref'))
+    const legacy = [...T.querySelectorAll('article')].find(row => row.textContent.includes('组 work · 本地句柄 legacy-window'))
     assert.match(ref.textContent, /作者报告.*未核验.*未观察源状态/)
     assert.doesNotMatch(ref.textContent, /未报告状态|Under review/)
     assert.match(legacy.textContent, /Legacy phase：Under review/)
@@ -331,7 +349,7 @@ for (const entry of ['SettingsInspection', 'Details']) {
     revoked.health.push({ scope: 'records', status: 'restricted', reason: 'controlled authorization narrowing' })
     await f.refresh(revoked)
     const restrictedT = named(named(f.container, '窗口观测'), 'T 占位明细')
-    assert(restrictedT.textContent.includes('work/source-ref'))
+    assert(restrictedT.textContent.includes('组 work · 本地句柄 source-ref'))
     assert.doesNotMatch(restrictedT.textContent, /External task reference|Legacy window report|Under review/)
   })
 }
@@ -357,7 +375,7 @@ test('settings shared T owns long handle text wrapping instead of relying on sid
   assert.equal(Number.parseFloat(body.style.minWidth), 0)
   const articles = [...body.querySelectorAll('article')]
   assert.equal(articles.length, 2)
-  assert(articles[0].textContent.includes(handle), 'local handle remains secondary to the genuine external task id')
+  assert(articles[0].textContent.includes(handle), 'full local handle remains visible alongside the external task id')
   assert(articles[0].querySelector('p').textContent.includes(row.value.source.taskId))
   assert(articles[0].querySelector('p').textContent.includes(row.value.label))
   assert(articles[1].querySelector('p').textContent.includes(view.records.tickets[0].value.title))

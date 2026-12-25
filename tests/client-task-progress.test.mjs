@@ -37,7 +37,7 @@ test('native full input groups current reference markers separately from legacy 
   assert.match(workflowMarkers(f, 'Primary')?.textContent ?? '', /未开始 1 · 进行中 1 · 阻塞 1 · 已交付 1 · 未标记 2/)
   assert.match(workflowMarkers(f, 'Secondary')?.textContent ?? '', /^已交付 2$/)
   assert.match(f.container.querySelector('[aria-label="工作流进度"]').textContent, /旧票 1（业务报告）.*Legacy phase（互斥统计） · 阻塞 1/)
-  assert.match(f.container.querySelector('[aria-label="查看 T 票窗口"]').textContent, /T 未知/)
+  assert.match(f.container.querySelector('[aria-label="查看 T 任务占位"]').textContent, /T 未知/)
   assert.match(f.container.querySelector('[aria-label="查看 S 在跑子代理"]').textContent, /S 未知/)
   assert.equal(f.initial.fullCalls.length, 1, 'only the established full seat read was used')
 })
@@ -75,15 +75,15 @@ test('native T reference disclosure reads the exact current marker and names the
   view.windows = { instance: view.instance, scope: { kind: 'coordinator' }, T, S: { ...T, used: 0, countKnown: true },
     tickets: [secondary, blocked, blank].map(({ workflowId, localTicketId }) => ({ workflowId, localTicketId, held: true, generation: 1 })), executions: [] }
   const f = await mount(t, { view, components: [0] })
-  await React.act(async () => f.container.querySelector('[aria-label="查看 T 票窗口"]').click())
-  const held = [...f.container.querySelectorAll('[aria-label="T 票窗口详情"] article')]
+  await React.act(async () => f.container.querySelector('[aria-label="查看 T 任务占位"]').click())
+  const held = [...f.container.querySelectorAll('[aria-label="T 任务占位详情"] article')]
   async function openReference(handle) {
-    const details = held.find(item => item.textContent.includes('本地引用：' + handle + ' ·'))?.querySelector('details')
+    const details = held.find(item => item.textContent.includes(handle + ' · T 第 1 代'))?.querySelector('details')
     assert.ok(details, handle)
     await React.act(async () => { details.querySelector('summary').click() })
     return details
   }
-  const current = await openReference('Primary/same-id')
+  const current = await openReference('组 Primary · 本地句柄 same-id')
   const marker = current.querySelector('[aria-label="任务标记详情"]')
   assert.match(marker?.textContent ?? '', /任务标记：阻塞.*阻塞原因：Waiting for signed fixtures.*阻塞负责人：Release engineering.*恢复条件：Fixture signature is published/)
   assert.match(marker.textContent, /标记作者：agent \/ marker-author/)
@@ -91,9 +91,9 @@ test('native T reference disclosure reads the exact current marker and names the
   assert.doesNotMatch(marker.textContent, /locator-author|已交付/)
   assert.match(current.textContent, /作者报告（authored），未核验；未观察源状态.*报告作者：agent \/ locator-author/)
   assert.equal(current.querySelectorAll('a,button,input,textarea,select').length, 0, 'marker remains in a read-only existing disclosure')
-  assert.doesNotMatch((await openReference('Secondary/same-id')).textContent, /Waiting for signed fixtures/)
-  assert.match((await openReference('Primary/blank')).textContent, /任务标记：未标记/)
-  assert.doesNotMatch((await openReference('Primary/blank')).textContent, /任务标记：未开始/)
+  assert.doesNotMatch((await openReference('组 Secondary · 本地句柄 same-id')).textContent, /Waiting for signed fixtures/)
+  assert.match((await openReference('组 Primary · 本地句柄 blank')).textContent, /任务标记：未标记/)
+  assert.doesNotMatch((await openReference('组 Primary · 本地句柄 blank')).textContent, /任务标记：未开始/)
   assert.equal(f.initial.fullCalls.length, 1)
   const denied = structuredClone(view)
   denied.health.push({ scope: 'records', status: 'restricted', reason: 'fixture authorization withdrawn' })
@@ -111,8 +111,8 @@ test('native blocked marker without required named explanation is unknown in sum
     tickets: [{ workflowId: 'Primary', localTicketId: 'waiting', held: true, generation: 1 }], executions: [] }
   const f = await mount(t, { view, components: [0] })
   assert.equal(workflowMarkers(f, 'Primary')?.textContent, '标记未知')
-  await React.act(async () => f.container.querySelector('[aria-label="查看 T 票窗口"]').click())
-  const reference = f.container.querySelector('[aria-label="T 票窗口详情"] article details')
+  await React.act(async () => f.container.querySelector('[aria-label="查看 T 任务占位"]').click())
+  const reference = f.container.querySelector('[aria-label="T 任务占位详情"] article details')
   await React.act(async () => reference.querySelector('summary').click())
   assert.equal(reference.querySelector('[aria-label="任务标记详情"]')?.textContent, '任务标记未知')
 })

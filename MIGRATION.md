@@ -1,5 +1,11 @@
 # Migration · 迁移与回退
 
+## 0.25.0 → 0.25.1｜DSH 0.4.0-alpha.1
+
+无需迁移。旧柄、占位、授权、书签及回执原样保留，不重登、不重派、不清提示账。短双段码在合格 L1 中可见，包括同形旧柄。回退至 0.25.0 前先停全部写者、保留完整同截点备份并核对未办；不要混写。更早版本仍受下述限制。
+
+No data conversion. Existing short pairs can now appear in eligible reminders. Keep the original mapping and outstanding obligations. Stop writers and back up a consistent snapshot before reverting to 0.25.0; never mix versions.
+
 ## 0.24.0 → 0.25.0｜DSH 0.4.0-alpha.1 不变
 
 停止同一存储的所有写者，备份整个 Profile、会话与存储的一致副本，先在隔离副本核对旧收件、授权和操作回执。无需清空或重放未办。只读旧记录不会回填逻辑轮次；旧 `list`、`update` 仍可用。自动归档默认关闭，不能从旧已办记录倒推轮次。

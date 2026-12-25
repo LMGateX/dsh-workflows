@@ -1,5 +1,15 @@
 # DSH Workflows 协作仪器：设置、派发、当前状态与历史清理
 
+## 任务占位与交付节点 / Task occupancy and delivery nodes
+
+使用交付节点计划时，按项目映射登记任务引用。例：同组 `flow` 中的 `B07/D20` 和 `B08/D20` 是两个本地句柄，即使标题相同也分别查。一个节点覆盖两张需求票，仍只占一个 T；登记本身不占位。主责看当前委派，复验看各例外原消费方，入队时的关联不随换手改写。进度标记不代表签收或交还。
+
+For delivery-node plans, register the mapped handle, not a requirement ID. In group `flow`, `B07/D20` and `B08/D20` stay distinct even with identical titles. One node covering two requirements uses one T slot; registration alone uses none. Check the current task owner separately from the original consumer due to recheck each exception. An arrival snapshot does not track later handoffs. A progress mark is not acceptance or release.
+
+L1 只在已有合格请求里提示。短码可直接显示，复杂柄仍用摘要。不要拆显示串或把摘要当作写入键。获权后查 `workflows_responsibility list/get` 或 `workflows_record` 的原始两字段。
+
+L1 uses existing eligible requests only. Compact pairs can appear directly; opaque handles retain a digest. Never parse the label or write the digest. Read both fields from the authorized responsibility or record view.
+
 <a id="session-delivery"></a>
 ## 普通主会话：收件箱与交付跟踪
 
