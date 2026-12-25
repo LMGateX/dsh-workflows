@@ -418,7 +418,7 @@ for (const english of [false, true]) test('session status language through failu
   view.nativeExecutions = [{ executionId: 'child', sessionId: 'child', parentSessionId: sessionId, instrumentInstanceId: 'i', provider: null, runId: null,
     state: 'ended', outcome: 'aborted', activity: 'idle', headerCwd: '/synthetic', lane: null, observed: 'subagent/end', startedAt: 100, endedAt: 120, recordedAt: 123 }]
   await click(button(panel, english ? 'Refresh selected session' : '刷新所选会话'))
-  const references = [...panel.querySelectorAll('summary')].filter(row => row.textContent === 'wf/T1')
+  const references = [...panel.querySelectorAll('summary')].filter(row => row.textContent === (english ? 'Group wf · Local handle T1' : '组 wf · 本地句柄 T1'))
   assert.equal(references.length, 2)
   for (const summary of references) await click(summary)
   assert.match(normalText(panel), english ? /Pending your decision 0.*T occupancy details.*total unknown/ : /待你裁决 0.*T 占位明细.*总数未知/)

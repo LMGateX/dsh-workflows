@@ -123,7 +123,7 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
       waiting || props.status.state === 'unavailable' ? h('button', { type: 'button', style: props.buttonStyle, onClick: props.showFull, 'aria-label': '查看完整协作摘要' }, '查看完整协作摘要') : null))
   }
   const { value } = props.status
-  const hint = teamInputHint(value.team, value.policy.decisionOnly)
+  const hint = teamInputHint(value.team, value.policy.decisionOnly, t)
   if (hint !== null) return section(h('p', { role: 'status' }, hint))
   const decisionOnly = value.policy.decisionOnly === true
   const data = value.records, summary = data?.summary, windows = value.windows

@@ -471,7 +471,12 @@ function occupancy(t: Text, generation: number | null, lastGeneration?: number) 
 function historicalOccupancy(t: Text, epoch: number) {
   return occupancy(t, epoch > 0 ? epoch : null, epoch < 0 ? -epoch : undefined)
 }
-function roleName(t: Text, role: string) { return role === 'owner' ? t('任务主责', 'Task owner') : role }
+function roleName(t: Text, role: string) {
+  const names: Record<string, string> = { owner: t('任务主责', 'Task owner'), consumer: t('消费方', 'Consumer'),
+    coordinator: t('协调者', 'Coordinator'), producer: t('供方', 'Producer'), reviewer: t('审查者', 'Reviewer'),
+    integrator: t('集成人', 'Integrator'), assistant: t('助手', 'Assistant') }
+  return names[role] ?? role
+}
 function versions(t: Text, revision: number, delegation?: string) {
   return t('委派版本 ', 'Delegation version ') + (delegation ?? '—') + t(' · 槽修订 ', ' · Slot revision ') + revision
 }
@@ -514,12 +519,11 @@ function ReviewHistory(props: FactsProps & { handle: Fact['handle']; onFailure()
 
 function Followup({ e, t, name }: { e: ExceptionFact; t: Text; name(ref?: string): string }) {
   const { proposal, decision, delivery } = e
-  const actor = { owner: t('任务主责', 'Task owner'), consumer: t('消费方', 'Consumer'), coordinator: t('协调者', 'Coordinator'), producer: t('供方', 'Producer') }
   const outcomes = { approve: t('批准', 'Approved'), return: t('退回', 'Returned'), refer: t('转呈', 'Referred') }
   const states = { sent: t('已发，未证实收到', 'Sent, receipt unverified'), received: t('已收', 'Received'), unknown: t('未知', 'Unknown') }
   return h('div', null,
     h('div', tag('owner'), t('任务主责：', 'Task owner: '), name(e.responsibleOwner)),
-    h('div', tag('nextActor'), t('下一行动者：', 'Next actor: '), e.nextActor && actor[e.nextActor], ' · ', name(e.nextRef)),
+    h('div', tag('nextActor'), t('下一行动者：', 'Next actor: '), e.nextActor && roleName(t, e.nextActor), ' · ', name(e.nextRef)),
     e.recheckRoute === 'lead' && note(t('旧例外由协调者本人在原记录复验，操作员不能代验。',
       'Legacy exception: only the lead may recheck this original record, not the operator.')),
     manualReview(e, t),
@@ -642,8 +646,7 @@ function ResponsibilityEdit(props: EditorProps) {
     h('input', { ...tag(key), style: field, maxLength: 256, value: fields[key] ?? '', onChange: onChange(key) }))
   const actions = canLink ? [['link', t('关联', 'Link')], ...(row.links.length ? [['supersede', t('换手', 'Transfer')], ['end', t('结束关联', 'End link')]] : [])] : []
   if (canReport && row.links.length) actions.push(['report', t('报告例外', 'Report exception')])
-  const roles = [['owner', t('任务主责', 'Task owner')], ['coordinator', t('协调者', 'Coordinator')], ['producer', t('供方', 'Producer')],
-    ['reviewer', t('审查者', 'Reviewer')], ['integrator', t('集成人', 'Integrator')], ['assistant', t('助手', 'Assistant')]]
+  const roles = ['owner', 'coordinator', 'producer', 'reviewer', 'integrator', 'assistant'].map(id => [id, roleName(t, id)])
   const reserved = ['owner', 'coordinator']
   const chosenRole = action === 'supersede' && reserved.includes(slot) ? slot : role
   const has = (...keys: string[]) => keys.every(k => !!get(k))

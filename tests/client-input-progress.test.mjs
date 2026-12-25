@@ -17,6 +17,13 @@ function progress(view) {
     windows: null, health: [{ scope: 'windows', status: 'unknown', reason: 'fixture-windows-unavailable' }] }
 }
 
+test('the native compact dock names T in the active language before expansion', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  const locale = { resolveText: ({ en }) => en, subscribe: () => () => {}, getSnapshot: () => ({ active: 'en' }) }
+  const f = await mount(t, { view, locale, components: [0], readInputProgress: async () => ok(progress(view)) })
+  assert.equal(f.container.querySelector('[data-input-entrance="T"]')?.getAttribute('aria-label'), 'View T task occupancy')
+})
+
 test('narrow dock folds all progress but keeps the authorized count and an accessible toggle', { skip: !hostRoot }, async t => {
   window.localStorage.clear()
   t.after(() => window.localStorage.clear())

@@ -84,7 +84,7 @@ async function expand(node) { await React.act(async () => { node.open = true; no
 test('T distinguishes identical titles and external ids by group, full local handle and generation', async t => {
   const view = snapshot()
   const ids = ['B07/D20', 'B08/D20', 'B07/D21']
-  view.records.taskReferences = ids.map(id => reference(id))
+  view.records.taskReferences = ids.map((id, index) => reference(id, { kind: 'external', instance: 'tracker.example', project: 'catalog-' + index, taskId: '42' }))
   view.records.summary.totalTaskReferences = 3
   view.windows.tickets = ids.map((localTicketId, i) => ({ workflowId: 'work', localTicketId, generation: i + 1, held: true }))
   view.windows.T.used = 3
