@@ -375,13 +375,13 @@ const contracts: Readonly<Record<string, ToolContract>> = {
   workflows_window: {
     actions: [
       { shape: '{action:"reserve", operationId: string, workflowId: string, localTicketId: string}', example: { action: 'reserve', operationId: 'reserve-task-1', workflowId: 'flow', localTicketId: 'task-1' } },
-      { shape: '{action:"release"|"reacquire", operationId: string, workflowId: string, localTicketId: string, generation: number}', rules: 'Use the returned positive generation; stale is ignored. Omit it for reserve.' },
+      { shape: '{action:"release"|"reacquire", operationId: string, workflowId: string, localTicketId: string, generation: number}', rules: 'Use the returned positive generation; a stale generation is ignored. Omit it for reserve.' },
       { shape: '{action:"mapped",offset?:number,version?:string}', rules: 'Omit both first. Advisory document rows, not leases or dispatch.' },
       { shape: '{action:"map",operationId:string,expectedRevision:number,mapping:{workflowId:string,batch:string,source:string,section:string,rows:string,key:[batchField,nodeField],revision?:string,display:{stage:string,title?:string,owner?:string,reason?:string},occupancy:{acquire?:string[],retain?:string[],release?:string[],idle?:string[],overlay?:string[]},handles?:{[node:string]:string}}}' },
       { shape: '{action:"unmap",operationId:string,expectedRevision:number,batch:string}', rules: 'Use mapped.configuration. Bind a workspace-relative delivery.md, one ## section of fenced YAML/JSON, increasing revision. Select field or events[].kind. Default handle batch/node. No manual progress.' },
       { shape: '{action:"sync",operationId:string,expectedRevision:number,batch:string,node:string,revision:number,generation?:number}', rules: 'Explicit host effect at exact mapped.configuration and document revision: acquire reserves, release needs host generation. Never reacquires.' },
     ],
-    rules: ['Check leases via workflows_record window-ticket. Reuse operationId only for identical requests. Release ends a lease, not a task.'],
+    rules: ['Check leases via workflows_record window-ticket. Reuse operationId only for identical requests. Release is a window effect, not business authorization or task completion. Never auto-release or reacquire.'],
   },
   workflows_resource: {
     actions: [{ shape: '{action:"read", resourceId: string}', example: { action: 'read', resourceId: 'existing-resource-id' } }],

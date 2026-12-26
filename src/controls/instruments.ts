@@ -493,7 +493,7 @@ export class SessionInstruments {
 
   /** @internal Fresh authorized cut supplied and revalidated by the UI Runtime read.
    * Do not build registration proofs, decision views, policy support, or retained row histories. */
-  async readInputProgressAtCut(instance: InstrumentInstance, access: InstrumentAccess, signal: AbortSignal, decisionOnly = false, mapped?: (workflowId: string, localTicketId: string) => boolean): Promise<InputProgressRecords> {
+  async readInputProgressAtCut(instance: InstrumentInstance, access: InstrumentAccess, signal: AbortSignal, decisionOnly = false, markerMode?: (workflowId: string, localTicketId: string) => 'exclude' | 'unmarked' | undefined): Promise<InputProgressRecords> {
     if (decisionOnly) {
       const { summary } = await this.readSummaryAtCut(instance, access, signal)
       signal.throwIfAborted()
@@ -518,11 +518,13 @@ export class SessionInstruments {
     }
     const referenceOrder = new Set<string>()
     for (const reference of state.taskReferences) {
-      if (!withinTicket(reference) || mapped?.(reference.workflowId, reference.localTicketId)) continue
+      if (!withinTicket(reference)) continue
+      const mode = markerMode?.(reference.workflowId, reference.localTicketId)
+      if (mode === 'exclude') continue
       totalTaskReferences++
       const lane = group.get(reference.workflowId)!
       lane.references++; lane.lastActivity = Math.max(lane.lastActivity, reference.revision)
-      lane.progressCounts[reference.value.progress?.status ?? 'unmarked']++
+      lane.progressCounts[mode ?? reference.value.progress?.status ?? 'unmarked']++
       referenceOrder.add(reference.workflowId)
     }
     // Stable ties preserve the existing grouping order: first defined axes, then references-only workflows.

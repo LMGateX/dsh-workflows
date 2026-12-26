@@ -190,7 +190,7 @@ export declare class SessionInstruments {
     readSummaryAtCut(instance: InstrumentInstance, access: InstrumentAccess, signal?: AbortSignal): Promise<InstrumentSummary>;
     /** @internal Fresh authorized cut supplied and revalidated by the UI Runtime read.
      * Do not build registration proofs, decision views, policy support, or retained row histories. */
-    readInputProgressAtCut(instance: InstrumentInstance, access: InstrumentAccess, signal: AbortSignal, decisionOnly?: boolean, mapped?: (workflowId: string, localTicketId: string) => boolean): Promise<InputProgressRecords>;
+    readInputProgressAtCut(instance: InstrumentInstance, access: InstrumentAccess, signal: AbortSignal, decisionOnly?: boolean, markerMode?: (workflowId: string, localTicketId: string) => 'exclude' | 'unmarked' | undefined): Promise<InputProgressRecords>;
     apply(principal: string, sessionId: string, input: InstrumentCommand, signal?: AbortSignal, commit?: (write: () => Promise<boolean>) => Promise<boolean>): Promise<InstrumentApplyResult>;
     compact(principal: string, sessionId: string, input: InstrumentCompactInput, signal?: AbortSignal, progress?: CleanupWriteProgress): Promise<InstrumentCleanupResult>;
     purgeHistory(principal: string, sessionId: string, input: InstrumentPurgeHistoryInput, signal?: AbortSignal, progress?: CleanupWriteProgress): Promise<InstrumentCleanupResult>;

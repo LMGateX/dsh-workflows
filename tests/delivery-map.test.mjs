@@ -223,12 +223,14 @@ test('a running-agent overage cannot consume a mapped T claim, but an actually f
 
 test('mapped progress cannot close a responsibility or reach assigned history as a current marker', async t => {
   const f = await ready(t)
+  await f.save(policy(undefined, { display: { inputSummary: true } }))
   await f.apply('set-task-progress', { localTicketId: 'legacy', value: { status: 'delivered' } })
   await f.assign('old-child', 'flow', ['legacy'])
   const facts = () => f.runtime.withDeliveryContext(caller('root'), 'root', signal(), false, async cut => (await cut.facts()).context.handles)
   assert.equal((await facts())[0].progress.status, 'delivered')
   await f.map()
-  f.ports.readDeliverySource = async () => assert.fail('assigned or responsibility reads must not read the document')
+  let reads = 0
+  f.ports.readDeliverySource = async () => { reads++; return { root: '/test', text: original } }
   const handles = await facts()
   assert.equal(handles[0].localTicketId, 'legacy')
   assert.equal(handles[0].progress, undefined)
@@ -236,6 +238,13 @@ test('mapped progress cannot close a responsibility or reach assigned history as
   assert.equal(child.deliveryMap, undefined)
   assert.equal(child.records.taskReferences[0].value.progress, undefined)
   assert.equal(child.records.taskReferences[0].localTicketId, 'legacy')
+  const compact = await f.runtime.readInputProgress(caller('old-child'), 'old-child', signal())
+  assert.equal(compact.deliveryMap, undefined)
+  assert.equal(compact.records.summary.totalTaskReferences, 1)
+  assert.equal(compact.records.workflows[0].referenceCount, 1)
+  assert.equal(compact.records.workflows[0].progressCounts.unmarked, 1)
+  assert.equal(compact.records.workflows[0].progressCounts.delivered, 0)
+  assert.equal(reads, 0)
 })
 
 test('an unchanged observed delivery cut stays immutable and reusable even across a fresh file read', async t => {
@@ -252,4 +261,20 @@ test('an unchanged observed delivery cut stays immutable and reusable even acros
   assert.ok(missing === await observe(), 'same unavailable data retains the token')
   f.text = original
   assert.equal((await observe()).deliveryMap.used, 1)
+})
+
+test('T-only configuration permits binding, refresh, claim and detach with no invented S limit', async t => {
+  const f = await ready(t)
+  await f.save(policy({ enabled: true, ticketWindowSize: 1 }))
+  f.text = original.replace('hold', 'claimed')
+  await f.map()
+  const page = await f.map({ action: 'mapped' })
+  assert.equal(page.capacity, 1)
+  const receipt = await f.map({ action: 'sync', operationId: 'T-only', expectedRevision: 1, batch: 'B07', node: 'D01', revision: 1 })
+  assert.equal(receipt.generation, 1)
+  await f.map({ action: 'unmap', expectedRevision: 1, operationId: 'detach', batch: 'B07' })
+  const view = await f.read()
+  assert.equal(view.deliveryMap, undefined)
+  assert.equal(view.windows.T.used, 1)
+  assert.equal(view.windows.S.capacity, null)
 })

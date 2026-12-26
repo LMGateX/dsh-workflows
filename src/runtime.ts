@@ -1386,7 +1386,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(suppressed)for(const source of ['records','windows'] as const)health.push({scope:source,status:'unknown',reason:'team-summary-not-shown'})
     const maps = p.decisionOnly || suppressed ? undefined : await deliveryBindings(view.instance, signal)
     const mapped = projectionOwner(view, sessionId, permission) ? await maps?.view(p.windows.ticketWindowSize) : undefined
-    const records=suppressed?null:await covered('records',()=>instruments.readInputProgressAtCut(view.instance,{author,scope:permission},signal,p.decisionOnly,maps?.includes))
+    const markerMode = maps?.active ? (flow: string, ticket: string) => !maps.includes(flow, ticket) ? undefined
+      : mapped === undefined ? 'unmarked' as const : 'exclude' as const : undefined
+    const records=suppressed?null:await covered('records',()=>instruments.readInputProgressAtCut(view.instance,{author,scope:permission},signal,p.decisionOnly,markerMode))
     const windowUsage=p.decisionOnly||suppressed?null:await covered('windows',async()=>{
       await ports.prepareConsumptionStorage?.('windows')
       signal.throwIfAborted()
@@ -3016,7 +3018,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         const { identity: who, view: live } = await modelIdentity(caller, sessionId, signal)
         requireManagementTool(live, caller, 'window')
         if (!projectionOwner(live, sessionId, who.scope) || live.policy.tools.record !== true
-            || live.policy.features.windows.status !== 'configured' || canonical(view.instance) !== canonical(live.instance))
+            || !live.policy.features.windows.requested || canonical(view.instance) !== canonical(live.instance))
           denied('delivery mapping requires an authorized ordinary owner and active windows')
       }
       const run = async () => {
@@ -3030,7 +3032,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           const lease = before.tickets.find(t => t.workflowId === workflowId && t.localTicketId === localTicketId)
           if (command.action === 'reserve') {
             await requireRegisteredTicket(caller, sessionId, workflowId, localTicketId)
-            if (!lease && before.T.available === 0)
+            if (!lease && (before.T.available === null || before.T.available === 0))
               throw new ControlsError('feature-disabled', 'mapped claim needs a known, non-full host window')
           } else if (lease?.generation !== command.generation) {
             throw new ControlsError('revision-conflict', 'mapped release generation changed')
