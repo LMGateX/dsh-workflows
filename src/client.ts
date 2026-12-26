@@ -1387,7 +1387,7 @@ function TaskReferences(props: { readonly t?: DecisionText; readonly view: Clien
   const records = inputRecords(props.view), rows = taskReferenceRows(records)
   const showMarker = taskReferenceMarkersSupported(records)
   return h('section', { 'aria-label': t('任务引用', 'Task references'), style: { minWidth: 0, overflowWrap: 'anywhere' } },
-    props.view.deliveryMap ? h(DeliveryRows, { map: props.view.deliveryMap, t, leases: inputWindows(props.view)?.tickets, heldOnly: false }) : null,
+    props.view.deliveryMap ? h(DeliveryRows, { map: props.view.deliveryMap, t, other: rows, windowReadAt: props.view.windowReadAt, leases: inputWindows(props.view)?.tickets, heldOnly: false }) : null,
     h('h4', null, (props.view.deliveryMap ? t('其他引用 ', 'Other references ') : t('任务引用 ', 'Task references ')) + taskReferenceCount(records, t) + t(' · 旧票 ', ' · Legacy tickets ') + (records === null ? t('未知', 'Unknown') : countText(records.summary.totalTickets)) + t('（业务报告）', ' (reported)')),
     rows === null ? diagnostic(t('任务引用读取能力未知或不支持（旧端可能缺少能力标记）；不是 0，不创建替代业务票。', 'Task reference support is unknown or unavailable. This does not mean zero; no substitute tickets are created.'))
       : h('div', null, diagnostic(t(countingScopeText(records!.summary.countingScope), records!.summary.countingScope === 'assignment' ? 'Assignment scope' : records!.summary.countingScope === 'instance' ? 'Instance scope' : 'Unknown scope') + t('；仅本地引用，不是外部任务总数或完成率。', '; local references only, not an external task count or completion rate.')),
@@ -1407,7 +1407,7 @@ function ticketStatusText(records: InstrumentSnapshot, ticket: InstrumentSnapsho
   }).join(' · ') || t('未报告状态', 'Status not reported')
 }
 function inputTicketDetails(view: ClientSessionSnapshot, t: DecisionText = zh => zh): ReactElement {
-  if (view.deliveryMap) return h('div', null, h(DeliveryRows, { map: view.deliveryMap, t, leases: inputWindows(view)?.tickets, heldOnly: true }),
+  if (view.deliveryMap) return h('div', null, h(DeliveryRows, { map: view.deliveryMap, t, other: taskReferenceRows(inputRecords(view)), windowReadAt: view.windowReadAt, leases: inputWindows(view)?.tickets, heldOnly: true }),
     h('details', null, h('summary', null, t('单独查看宿主占位回执', 'Inspect separate host leases')), hostTicketDetails(view, t)))
   return hostTicketDetails(view, t)
 }

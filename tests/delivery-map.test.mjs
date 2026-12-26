@@ -200,3 +200,40 @@ test('a mapped legacy handle stays discoverable without offering its former prog
   await f.map({ action: 'unmap', operationId: 'detach', expectedRevision: 1, batch: 'B07' })
   assert.equal((await refs()).rows[0].preview.progressStatus, 'in-progress')
 })
+
+test('a running-agent overage cannot consume a mapped T claim, but an actually full T prevents it', async t => {
+  const f = await ready(t)
+  f.text = original.replace('hold', 'claimed')
+  await f.map()
+  const command = { action: 'sync', operationId: 'claim', expectedRevision: 1, batch: 'B07', node: 'D01', revision: 1 }
+  f.nativeLive.add('one'); f.nativeLive.add('two')
+  await f.save(policy({ enabled: true, ticketWindowSize: 1, runningSubagentLimit: 1 }))
+  await f.apply('put-task-reference', { localTicketId: 'other', value: { locator: 'other', source: { kind: 'unverified' } } })
+  await f.window('reserve', 'other')
+  await assert.rejects(f.map(command), { code: 'feature-disabled' })
+  await f.window('release', 'other', { generation: 1 })
+  const before = (await f.read()).windows
+  assert.equal(before.S.overcommitted, true)
+  assert.equal(before.T.available, 1)
+  assert.equal((await f.map(command)).generation, 1)
+  const after = (await f.read()).windows
+  assert.equal(after.T.used, 1)
+  assert.equal(after.S.used, 2)
+})
+
+test('mapped progress cannot close a responsibility or reach assigned history as a current marker', async t => {
+  const f = await ready(t)
+  await f.apply('set-task-progress', { localTicketId: 'legacy', value: { status: 'delivered' } })
+  await f.assign('old-child', 'flow', ['legacy'])
+  const facts = () => f.runtime.withDeliveryContext(caller('root'), 'root', signal(), false, async cut => (await cut.facts()).context.handles)
+  assert.equal((await facts())[0].progress.status, 'delivered')
+  await f.map()
+  f.ports.readDeliverySource = async () => assert.fail('assigned or responsibility reads must not read the document')
+  const handles = await facts()
+  assert.equal(handles[0].localTicketId, 'legacy')
+  assert.equal(handles[0].progress, undefined)
+  const child = await f.read('old-child')
+  assert.equal(child.deliveryMap, undefined)
+  assert.equal(child.records.taskReferences[0].value.progress, undefined)
+  assert.equal(child.records.taskReferences[0].localTicketId, 'legacy')
+})

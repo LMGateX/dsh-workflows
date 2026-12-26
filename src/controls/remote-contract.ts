@@ -124,6 +124,7 @@ export function parseTeamSummary(value: unknown, detail: boolean): TeamSummary |
 }
 export interface RuntimeSnapshot {
   readonly deliveryMap?: import('./delivery-map.js').DeliveryMapView
+  readonly windowReadAt?: number
   readonly sessionId: string
   readonly team?: TeamSummary
   readonly caller: HostCaller

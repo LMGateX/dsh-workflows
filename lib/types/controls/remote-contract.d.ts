@@ -116,6 +116,7 @@ export type TeamSummary = {
 export declare function parseTeamSummary(value: unknown, detail: boolean): TeamSummary | undefined;
 export interface RuntimeSnapshot {
     readonly deliveryMap?: import('./delivery-map.js').DeliveryMapView;
+    readonly windowReadAt?: number;
     readonly sessionId: string;
     readonly team?: TeamSummary;
     readonly caller: HostCaller;

@@ -1326,6 +1326,12 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
 
   const deliveryBindings = async (instance: InstrumentInstance, signal: AbortSignal) => ports.readDeliverySource === undefined ? undefined
     : openDeliveryMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal)
+  // Bindings may hide an obsolete marker from an already authorized reader. Only the
+  // ordinary owner can resolve any document fields; assigned readers retain just their handles.
+  const withoutMarker = <T extends InstrumentCurrentSnapshot['taskReferences'][number] | NonNullable<RuntimeSnapshot['records']>['taskReferences'][number]>(row: T) => {
+    const { progress: _progress, ...value } = row.value
+    return { ...row, value }
+  }
   const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope) =>
     sessionId === view.instance.ownerSessionId && permission.kind === 'coordinator' && view.policy.workspaceVerified
     && view.policy.collaborationEnabled && !view.policy.decisionOnly && !readTeamAt(view, sessionId)
@@ -1369,8 +1375,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     }
     const author:InstrumentAuthor=caller.kind==='user'?{kind:'user',principalId:caller.principalId,sessionId:null}:{kind:'agent',principalId:caller.principalId,sessionId}
     if(suppressed)for(const source of ['records','windows'] as const)health.push({scope:source,status:'unknown',reason:'team-summary-not-shown'})
-    const maps = projectionOwner(view, sessionId, permission) ? await deliveryBindings(view.instance, signal) : undefined
-    const mapped = await maps?.view(p.windows.ticketWindowSize)
+    const maps = p.decisionOnly || suppressed ? undefined : await deliveryBindings(view.instance, signal)
+    const mapped = projectionOwner(view, sessionId, permission) ? await maps?.view(p.windows.ticketWindowSize) : undefined
     const records=suppressed?null:await covered('records',()=>instruments.readInputProgressAtCut(view.instance,{author,scope:permission},signal,p.decisionOnly,maps?.includes))
     const windowUsage=p.decisionOnly||suppressed?null:await covered('windows',async()=>{
       await ports.prepareConsumptionStorage?.('windows')
@@ -1776,7 +1782,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       :sourceVersion([ownerDecisionPolicy,teamVersion(team)??null,team?.summary??null])+'|'+projectionBase+'|'+view.documentRevision+'|'+savedPolicy.revision+'|'+sourceVersion(permission)
     const epoch=(currentOnly?modelEpoch:project).epoch(view.instance.instrumentInstanceId)
     const sources=currentOnly?sourceProof(view.instance,permission):[]
-    const maps = projectionOwner(view, sessionId, permission) ? await deliveryBindings(view.instance, signal) : undefined
+    const maps = await deliveryBindings(view.instance, signal)
     const projection=projectionCache.get(projectionBase)
     const prior=projection?.current
     const currentProofMatches=prior!==undefined&&epoch===prior.epoch&&!stateWriting(view.instance.instrumentInstanceId)&&!sources.includes(null)&&sameSources(sources,prior.sources)
@@ -1916,14 +1922,16 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const delivery=team?.summary.role==='lead'&&permission.kind==='coordinator'&&view.policy.features.windows.status==='configured'
       ?teamDeliveryAtCut(team,view.instance,runtimeDocument,windowView?.tickets,liveCut,true):undefined
     const renderedTeam=team?.summary.role==='lead'&&delivery!==undefined?{...team.summary,delivery}:team?.summary
-    const deliveryMap = maps?.active && (!currentOnly || view.policy.windows.injectT) ? await maps.view(view.policy.windows.ticketWindowSize) : undefined
+    const showMap = maps?.active && projectionOwner(view, sessionId, permission)
+    const deliveryMap = showMap && (!currentOnly || view.policy.windows.injectT) ? await maps.view(view.policy.windows.ticketWindowSize) : undefined
     if (maps?.active && records) {
-      // The historical authored marker stays in the audit trail, never in current mapped progress.
-      const taskReferences = records.taskReferences.filter(row => !maps.includes(row.workflowId, row.localTicketId))
+      const taskReferences = showMap
+        ? records.taskReferences.filter(row => !maps.includes(row.workflowId, row.localTicketId))
+        : records.taskReferences.map(row => maps.includes(row.workflowId, row.localTicketId) ? withoutMarker(row) : row)
       records = { ...records, taskReferences, summary: { ...records.summary, totalTaskReferences: taskReferences.length } } as typeof records
     }
     const draft={sessionId,caller,delegateRegistered,ownerDecisionPolicy,policyGrants:{...grants,grants:grants.grants.filter(row=>permission.kind==='coordinator'?managed.has(row.sessionId):row.sessionId===sessionId)},instance:view.instance,policy:view.policy,...(assignment===undefined?{}:{assignment:assignmentScope?.kind==='assigned'?{workflowId:assignmentScope.workflowId,ticketIds:assignmentScope.ticketIds}:{workflowId:assignment.workflowId,ticketIds:assignment.ticketIds}}),records,windows:windowView,resources,worktreeBindings,worktreeObservations,pendingRelease:pendingReleaseFor(records,windowView),nativeStops,...(permission.kind==='coordinator'?{nativeExecutions}:{}),...(nativeCount===undefined?{}:{nativeCount}),...(ticketCloseout===undefined?{}:{ticketCloseout}),
-      ...(deliveryMap === undefined ? {} : { deliveryMap }), ...(currentOnly && windowReadAt !== undefined ? { windowReadAt } : {}),
+      ...(deliveryMap === undefined ? {} : { deliveryMap }), ...((currentOnly || deliveryMap !== undefined) && windowReadAt !== undefined ? { windowReadAt } : {}),
       ...(renderedTeam===undefined?{}:{team:renderedTeam,...(currentOnly?{teamToken:team!.token}:{})}),
       capabilities:Object.entries(ports.capabilities).map(([key,status])=>({key,status,reason:status==='unsupported'?key+'-host-seam-unavailable':null})),health}
     const value=observed?draft:freeze(draft)
@@ -2821,15 +2829,18 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       }
       try {
         const { view, coordinator, leadRef, actorRef, ownerCreatedAt, proof } = before
+        const maps = await deliveryBindings(view.instance, signal)
         const result = await effect({ instance: view.instance, coordinator, leadRef, actorRef, ownerCreatedAt, proof, verify, current,
           modelInboxAllowed: view.policy.tools.record === true,
-          injectT: coordinator && view.policy.windows.injectT && !(await deliveryBindings(view.instance, signal))?.active,
+          injectT: coordinator && view.policy.windows.injectT && !maps?.active,
           async facts(purpose) {
             await verify()
             const records = await instruments.readCurrent(caller.principalId, sessionId, signal)
             assertProjectionScope({ records, windows: null }, before.permission)
             const leases = await windowsProgram.readTicketLeasesAtCut(view, signal)
-            const handles = deliveryHandles(records, leases)
+            const handles = deliveryHandles(maps?.active ? { ...records,
+              taskReferences: records.taskReferences.map(row => maps.includes(row.workflowId, row.localTicketId) ? withoutMarker(row) : row),
+            } : records, leases)
             const executions = coordinator ? (await load(signal)).nativeExecutions : []
             const roster = await deliveryRoster({ ...before, instance: view.instance }, ports, sessionId, signal, executions, deliveryStarts)
             // The FIFO holds local writers; externally observed identity, native status and
@@ -3009,7 +3020,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           const lease = before.tickets.find(t => t.workflowId === workflowId && t.localTicketId === localTicketId)
           if (command.action === 'reserve') {
             await requireRegisteredTicket(caller, sessionId, workflowId, localTicketId)
-            if (!lease && (before.status !== 'ready' || before.T.available === 0))
+            if (!lease && before.T.available === 0)
               throw new ControlsError('feature-disabled', 'mapped claim needs a known, non-full host window')
           } else if (lease?.generation !== command.generation) {
             throw new ControlsError('revision-conflict', 'mapped release generation changed')

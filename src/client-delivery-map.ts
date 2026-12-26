@@ -13,16 +13,23 @@ export function mappedLabel(map: Pick<DeliveryMapView, 'used' | 'capacity'>, t: 
 }
 
 /** The two seats only differ by their filter. No separate UI state or writable markers. */
-export function DeliveryRows({ map, t, heldOnly, leases }: { leases: readonly TicketLease[] | undefined; map: DeliveryMapView; t: DecisionText; heldOnly: boolean }): ReactElement {
+type OtherReferences = NonNullable<import('./controls/remote-contract.js').RuntimeSnapshot['records']>['taskReferences']
+interface DeliveryProps {
+  readonly leases: readonly TicketLease[] | undefined; readonly windowReadAt: number | undefined
+  readonly other: OtherReferences | null; readonly map: DeliveryMapView; readonly t: DecisionText; readonly heldOnly: boolean
+}
+export function DeliveryRows({ map, t, heldOnly, leases, windowReadAt, other }: DeliveryProps): ReactElement {
   const key = (row: { workflowId: string; localTicketId: string }) => JSON.stringify([row.workflowId, row.localTicketId])
   const byHandle = leases && new Map(leases.map(row => [key(row), row]))
   const missing = byHandle ? map.rows.filter(row => row.held && !byHandle.get(key(row))?.held).length : 0
+  const unmapped = other?.filter(row => row.value.progress?.status === 'in-progress' || row.value.progress?.status === 'blocked') ?? []
+  const pending = map.rows.filter(row => !row.held && byHandle?.get(key(row))?.held)
   const host = (row: DeliveryMapView['rows'][number]) => {
     if (!byHandle) return h('span', null, t('宿主回执未知', 'Host receipt unknown'))
     const match = byHandle.get(key(row))
     if (row.held && !match?.held) return h('span', { 'data-host-match': 'missing' }, t('未见宿主占位', 'No matching host lease'))
     if (!match?.held) return null
-    return h('span', null, (row.held ? t('宿主第 ', 'Host generation ') : t('待核放位 · 宿主第 ', 'Check release · host generation '))
+    return h('span', null, (row.held ? t('宿主第 ', 'Host generation ') : t('待放位 · 宿主第 ', 'Check release · host generation '))
       + match.generation + t(' 代', ''))
   }
   const muted = { color: 'var(--dsw-alias-label-secondary, inherit)', fontSize: '0.92em' }
@@ -34,7 +41,17 @@ export function DeliveryRows({ map, t, heldOnly, leases }: { leases: readonly Ti
         : t(' · 全部 ' + map.rows.length + ' 个节点', ' · all ' + map.rows.length + ' nodes'))),
     h('div', { style: wrap }, h('strong', null, mappedLabel(map, t)),
       h('span', { style: muted }, t('只读快照 · 可能滞后；以最新交付文档为准。', 'Read-only snapshot · may lag. Check the current delivery document.'))),
+    byHandle ? h('div', { style: muted }, t('宿主回执 · ', 'Host leases · '),
+      windowReadAt === undefined ? t('读取时间未知', 'read time unknown') : h('time', { 'data-host-read-at': '', dateTime: new Date(windowReadAt).toISOString() },
+        t('读取于 ', 'read at ') + new Date(windowReadAt).toLocaleString())) : null,
     missing ? h('div', { role: 'status' }, missing + t(' 项未对上宿主占位。两边不相加，不能据此补派。', ' without matching host leases. Do not add these counts or infer capacity.')) : null,
+    unmapped.length ? h('div', { 'data-unmapped': '' },
+      h('strong', null, t('未映射的在办报告 · 待核，不计入文档 T', 'Unmapped active reports · check separately, excluded from document T')),
+      unmapped.map(row => h('div', { key: key(row) }, row.workflowId + ' · ' + row.localTicketId,
+        byHandle?.get(key(row))?.held ? t(' · 宿主持有', ' · host lease held') : byHandle ? t(' · 未见宿主占位', ' · no matching lease') : t(' · 宿主未知', ' · host unknown')))) : null,
+    heldOnly && pending.length ? h('div', { 'data-pending-release': '' },
+      h('strong', null, t('文档未占用 · 宿主仍持有', 'Not held in document · still held on host')),
+      pending.map(row => h('div', { key: key(row) }, row.batch + '/' + row.node + ' · ' + row.workflowId + ' · ' + row.localTicketId + ' · ', host(row)))) : null,
     map.sources.map(source => {
       const rows = map.rows.filter(row => row.batch === source.batch && (!heldOnly || row.held))
       return h('section', { key: source.batch, style: { minWidth: 0 } },

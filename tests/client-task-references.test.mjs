@@ -463,3 +463,30 @@ test('task references show all document rows and identify every missing host rec
   assert.match(task.textContent, /8 项未对上宿主占位/)
   assert.doesNotMatch(task.textContent, /空位|可派 8/)
 })
+
+test('a partial migration lists other active handles for checking, without inflating T', async t => {
+  const view = mappedView()
+  view.records.taskReferences[0].value.progress = { status: 'in-progress', author, recordedAt: 2 }
+  const [sample] = view.deliveryMap.rows
+  view.deliveryMap.rows = Array.from({ length: 7 }, (_, i) => ({ ...sample, node: `D${i}`, localTicketId: `H${i}` }))
+  view.deliveryMap.used = 7
+  const { container } = await mount(t, 'SettingsInspection', view)
+  for (const name of ['映射的任务引用', '文档占位']) {
+    const section = named(container, name)
+    assert.match(section.textContent, /T 7\/2/)
+    assert.match(section.textContent, /7 项未对上宿主占位/)
+    assert.match(section.textContent, /未映射.*work.*source-ref/s)
+  }
+})
+
+test('return recorded but original lease still held is visible on T with host observation time', async t => {
+  const view = mappedView()
+  view.windows.tickets = [{ workflowId: 'lab', localTicketId: 'Fall/N', generation: 3, held: true }]
+  view.windowReadAt = 1700000005000
+  const { container } = await mount(t, 'ObservedInputSummary', view)
+  await click(named(container, '查看 T 任务占位'))
+  const region = named(container, '文档占位')
+  assert.match(region.textContent, /T 1\/2/)
+  assert.match(region.textContent, /Fall\/N.*待放位.*3 代/s)
+  assert.equal(region.querySelector('[data-host-read-at]').getAttribute('datetime'), new Date(view.windowReadAt).toISOString())
+})
