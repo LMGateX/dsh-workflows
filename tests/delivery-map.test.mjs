@@ -237,3 +237,19 @@ test('mapped progress cannot close a responsibility or reach assigned history as
   assert.equal(child.records.taskReferences[0].value.progress, undefined)
   assert.equal(child.records.taskReferences[0].localTicketId, 'legacy')
 })
+
+test('an unchanged observed delivery cut stays immutable and reusable even across a fresh file read', async t => {
+  const f = await ready(t)
+  await f.map()
+  const observe = () => f.runtime.readObservedSession(operator, 'root', signal())
+  const first = await observe()
+  assert.ok(Object.isFrozen(first.records) && Object.isFrozen(first.records.summary) && Object.isFrozen(first.records.taskReferences))
+  const same = await observe()
+  assert.ok(first === same, 'unchanged document and host data should retain the observation token')
+  f.text = ''
+  const missing = await observe()
+  assert.notEqual(missing.deliveryMap.used, first.deliveryMap.used)
+  assert.ok(missing === await observe(), 'same unavailable data retains the token')
+  f.text = original
+  assert.equal((await observe()).deliveryMap.used, 1)
+})

@@ -242,6 +242,13 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   // still the current projection.
   type CurrentRuntimeSnapshot = Omit<RuntimeSnapshot,'records'> & { readonly records: InstrumentCurrentSnapshot | null }
   type RuntimeReadSnapshot = Omit<RuntimeSnapshot,'records'> & { readonly records: ConsumptionSnapshot['records'] }
+  // Polls revalidate the source. Keep the original observation (including its original time)
+  // when only sampling timestamps changed; never reuse a cut across a revision or coverage change.
+  function observedContent(snapshot: RuntimeReadSnapshot) {
+    if (!snapshot.deliveryMap) return snapshot
+    const { windowReadAt: _time, deliveryMap, ...rest } = snapshot
+    return { ...rest, deliveryMap: { ...deliveryMap, sources: deliveryMap.sources.map(({ readAt: _read, ...source }) => source) } }
+  }
   interface LiveProjectionProof { readonly liveToken:string; readonly dependencies:readonly string[] }
   type StorageProof = readonly (number|null|undefined)[]
   interface CurrentProof extends LiveProjectionProof {
@@ -1330,7 +1337,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   // ordinary owner can resolve any document fields; assigned readers retain just their handles.
   const withoutMarker = <T extends InstrumentCurrentSnapshot['taskReferences'][number] | NonNullable<RuntimeSnapshot['records']>['taskReferences'][number]>(row: T) => {
     const { progress: _progress, ...value } = row.value
-    return { ...row, value }
+    const masked = { ...row, value: Object.freeze(value) }
+    Object.freeze(masked)
+    return masked
   }
   const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope) =>
     sessionId === view.instance.ownerSessionId && permission.kind === 'coordinator' && view.policy.workspaceVerified
@@ -1928,7 +1937,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const taskReferences = showMap
         ? records.taskReferences.filter(row => !maps.includes(row.workflowId, row.localTicketId))
         : records.taskReferences.map(row => maps.includes(row.workflowId, row.localTicketId) ? withoutMarker(row) : row)
-      records = { ...records, taskReferences, summary: { ...records.summary, totalTaskReferences: taskReferences.length } } as typeof records
+      records = Object.freeze({ ...records, taskReferences: Object.freeze(taskReferences),
+        summary: Object.freeze({ ...records.summary, totalTaskReferences: taskReferences.length }) }) as typeof records
     }
     const draft={sessionId,caller,delegateRegistered,ownerDecisionPolicy,policyGrants:{...grants,grants:grants.grants.filter(row=>permission.kind==='coordinator'?managed.has(row.sessionId):row.sessionId===sessionId)},instance:view.instance,policy:view.policy,...(assignment===undefined?{}:{assignment:assignmentScope?.kind==='assigned'?{workflowId:assignmentScope.workflowId,ticketIds:assignmentScope.ticketIds}:{workflowId:assignment.workflowId,ticketIds:assignment.ticketIds}}),records,windows:windowView,resources,worktreeBindings,worktreeObservations,pendingRelease:pendingReleaseFor(records,windowView),nativeStops,...(permission.kind==='coordinator'?{nativeExecutions}:{}),...(nativeCount===undefined?{}:{nativeCount}),...(ticketCloseout===undefined?{}:{ticketCloseout}),
       ...(deliveryMap === undefined ? {} : { deliveryMap }), ...((currentOnly || deliveryMap !== undefined) && windowReadAt !== undefined ? { windowReadAt } : {}),
@@ -1954,7 +1964,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const prior=observedProjections.get(projectionBase)
       observedProjections.delete(projectionBase)
       const reusable=liveCut.reusable&&ownerDecisionPolicy.status!=='unknown'&&!health.some(row=>row.status==='unknown')
-      if(reusable&&prior?.key===projectionKey&&prior.liveToken===liveToken&&sameObservedBody(prior.value,value)){
+      if(reusable&&prior?.key===projectionKey&&prior.liveToken===liveToken&&sameObservedBody(observedContent(prior.value),observedContent(value))){
         observedProjections.set(projectionBase,prior)
         return prior.value
       }
