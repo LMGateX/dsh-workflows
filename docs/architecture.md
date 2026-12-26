@@ -112,6 +112,10 @@
 
 工作区创作助手由独立配置控制，沿用原生 Provider，不加入来源绑定或发布记录。`workflows_edit` 的路径操作在主会话身份校验后独立于来源 ID 分派：`protection.ts` 只读检查当前宿主绑定，`validate.ts` 只读解析工作区集合。见[条件保护契约](authoring-protection.md)。
 
+[0.27.0 创作会话](authoring-session.md)由已核实的用户通过独立 Remote 指定。`workflows_authoring_sessions` 每工作区一行，修订防过期操作。用户写操作和首次登记按工作区串行；命中和消费一次保存，已分配的身份用 ID 和创建时刻核对。与宿主登记不是同一事务，不能由页面顺序或时间戳补猜离线归属。
+
+Host 在会话策略与已准备的首步快路径核对 owner。创作分支绕过会话绑定、主包、附包、订阅同步和旧快照；角色、持久用途和协作工具不准入。用户的工作区策略、其他会话及原生约束不改。`workflows_edit` 以真实工作区有效来源核自己的编辑范围，仍检查其他来源和旧会话的保护。
+
 [需求](requirements.md) · [使用与格式](workflow-guide.md) · [宿主接口依据](host-capabilities.md) · [回归证据](release-validation.md)
 
 ## 运行路径与代码边界

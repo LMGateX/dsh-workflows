@@ -13,7 +13,7 @@ import type { TicketWindowCommand } from './windows.js';
 import type { CreateWorktree, ResourceBusiness, RetireDisposition } from './resources.js';
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export declare const REMOTE_NAMESPACE: "workflowsControls";
-export declare const REMOTE_METHODS: readonly ["workflows", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "readDeliveryPolicy", "saveDeliveryPolicy", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
+export declare const REMOTE_METHODS: readonly ["workflows", "authoringSession", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "readDeliveryPolicy", "saveDeliveryPolicy", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
 export type RemoteMethod = typeof REMOTE_METHODS[number];
 export type HostJson = null | boolean | number | string | HostJson[] | {
     [key: string]: HostJson;
@@ -296,6 +296,28 @@ export interface LoaderImpact {
     incomplete: boolean;
     uses: ActiveUseCount[];
 }
+/** Only the operator can change a workspace reservation. Session status is a separate read. */
+export type AuthoringRequest = {
+    readonly action: 'read';
+    readonly workspaceId: string;
+} | {
+    readonly action: 'arm' | 'cancel';
+    readonly workspaceId: string;
+    readonly revision: number;
+} | {
+    readonly action: 'status';
+    readonly sessionId: string;
+};
+export interface AuthoringView {
+    readonly revision: number;
+    readonly pending: boolean;
+    readonly lastSessionId?: string;
+    readonly uncertain?: true;
+    /** Only an explicit true from status identifies the requested session as an authoring session. */
+    readonly active?: boolean;
+}
+export declare function parseAuthoringRequest(value: unknown): AuthoringRequest;
+export declare function parseAuthoringView(value: unknown): AuthoringView;
 export declare const DELIVERY_LEGACY_RIGHTS: readonly ["facts", "link", "report", "inboxBody", "inboxUpdate"];
 export declare const DELIVERY_RIGHTS: readonly ["facts", "link", "report", "inboxBody", "inboxUpdate", "propose", "decide", "delivery", "inquire"];
 type DeliveryPermission = typeof DELIVERY_RIGHTS[number];
@@ -353,6 +375,7 @@ export interface ControlsRemote {
     responsibility(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
     inbox(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
     workflows(request: WorkflowRequest): Promise<WorkflowView>;
+    authoringSession(request: AuthoringRequest): Promise<AuthoringView>;
     readLoader(): Promise<LoaderState>;
     readLoaderImpact(): Promise<LoaderImpact>;
     saveLoader(next: boolean): Promise<LoaderState>;

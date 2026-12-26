@@ -1,4 +1,4 @@
-import { createElement as h, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactElement, ChangeEvent, SetStateAction, SyntheticEvent } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -12,10 +12,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { WorkflowSettingsPanel } from './client-workflows.js'
+import { useAuthoringStatus, WorkflowSettingsPanel } from './client-workflows.js'
 import { categories, settingLabel, settingsStyles, workspaceTitles, type Category } from './client-settings-navigation.js'
 import { DeliveryPanel, DeliverySettings, DeliverySelector, InboxRoute, deliveryEligible, hasDelivery, operationId as newOperationId } from './client-delivery.js'
-import { InboxSettingsCard } from './client-delivery-settings.js'
+import { InboxSettingsCard, useSettingsConnection } from './client-delivery-settings.js'
 import { LoaderSettings, impactOf } from './client-loader.js'
 import type { LoaderImpact } from './controls/remote-contract.js'
 import { NativeSubagentTree, createSubagentNavigationSource } from './client-subagents.js'
@@ -1106,11 +1106,33 @@ function workflowSummaryLine(workflowId: string, axis: InputSummaryAxis): ReactE
   const statuses = axis.statuses.filter(status => status.count !== 0)
   return h('div', { key: workflowId + ':' + axis.axisKey }, workflowId + ' / ' + axis.label + '（' + (axis.counting === 'exclusive' ? '互斥统计' : '可重叠统计') + '） · ' + (statuses.length === 0 ? '当前无非零状态计数' : statuses.map(status => status.label + ' ' + countText(status.count)).join(' · ')))
 }
-export function InputSummary(props: PropsRuntime<'conversation.input.dock'> & SummaryFace): ReactElement | null {
+const composerWidth = { width: 'calc(100% - 2 * var(--dsh-composer-side-clearance, 16px))', maxWidth: 'var(--dsh-composer-card-max-width, 952px)', marginInline: 'auto', minWidth: 0 }
+function AuthoringBadge(props: DeliveryConnection & { sessionId: string; remote: ControlsRemote; locale: WorkflowLocale | undefined }): ReactElement | null {
+  const { online, epoch } = useSettingsConnection(props.deliveryGeneration)
+  const active = useAuthoringStatus(props.remote, online ? props.sessionId : '', epoch)
+  const t = useDecisionText(props.locale)
+  if (active !== true) return null
+  return h(Fragment, null,
+    h('style', null, '@container (max-width: 560px) { [data-workflow-authoring-mode] [data-authoring-explanation] { display: none } }'),
+    h('div', { 'data-workflow-authoring-mode': '', role: 'note', style: { ...composerWidth, containerType: 'inline-size',
+      textAlign: 'center', overflowWrap: 'anywhere', paddingBlock: 4, fontSize: 13, lineHeight: 1.5, color: 'var(--dsw-alias-label-primary)' } },
+      h('strong', null, t('工作流 Skill 创作模式', 'Workflow Skill authoring mode')),
+      h('span', { 'data-authoring-explanation': '', style: { color: 'var(--dsw-alias-label-secondary)' } },
+        t(' · 本会话不加载主工作流和附加包', ' · This session skips the primary workflow and extra packs'))))
+}
+export function InputSummary(props: PropsRuntime<'conversation.input.dock'> & SummaryFace & DeliveryConnection & { readonly authoringRemote?: ControlsRemote }): ReactElement | null {
   const { observer: summary, key: summaryKey } = useStableObservation(props.summary)
   const { observer, key: fullKey } = useStableObservation(props.observe())
   const observation = useSummaryObservation(summary, 'foreground')
-  return h(InputReadingSeat, { ...props, summary, observer, observation, key: JSON.stringify([props.sessionId, summaryKey, fullKey]) })
+  const { sessionId, session, authoringRemote } = props
+  const key = JSON.stringify([sessionId, summaryKey, fullKey])
+  // The mode is a sibling, not content in the collapsible or permission-gated summary.
+  // Use the strict seat identity, including on the blank-session composer; ignore draft updates.
+  const current = sessionId && sessionId === summary.sessionId && sessionId === observer.sessionId
+    && (!session || session.sessionId === sessionId && !session.removed && session.openState !== 'error')
+  return h(Fragment, null, h(InputReadingSeat, { ...props, summary, observer, observation, key }),
+    current && authoringRemote && h(AuthoringBadge, { key: 'mode:' + key, remote: authoringRemote, sessionId,
+      deliveryGeneration: props.deliveryGeneration, locale: props.workflowLocale }))
 }
 function useInputDisclosure() {
   const [media] = useState(() => typeof window === 'undefined' ? undefined : window.matchMedia?.('(max-width: 767px)'))
@@ -1146,8 +1168,7 @@ function inputFrame(t: DecisionText, disclosure: ReturnType<typeof useInputDiscl
   const label = expanded ? t('收起 Workflows 摘要', 'Collapse Workflows summary') : t('展开 Workflows 摘要', 'Expand Workflows summary')
   const badge = !expanded && count != null && Number.isSafeInteger(count) && count > 0 ? t('待你裁决 ', 'Pending ') + count : null
   return h('div', { 'data-workflows-input-summary': '', style: {
-    display: 'grid', gridTemplateColumns: expanded ? 'minmax(0, 1fr) 36px' : 'minmax(0, 1fr)', alignItems: 'start',
-    width: 'calc(100% - 2 * var(--dsh-composer-side-clearance, 16px))', maxWidth: 'var(--dsh-composer-card-max-width, 952px)', marginInline: 'auto', minWidth: 0 } },
+    ...composerWidth, display: 'grid', gridTemplateColumns: expanded ? 'minmax(0, 1fr) 36px' : 'minmax(0, 1fr)', alignItems: 'start' } },
     h('button', { type: 'button', 'data-workflows-input-toggle': '', 'aria-label': label, 'aria-expanded': expanded, 'aria-controls': id,
       'aria-describedby': badge ? id + '-count' : undefined, onClick: toggle,
       title: label, style: { ...inputSummaryStyle, gridColumn: expanded ? 2 : 1, gridRow: 1, height: '36px', padding: '0 4px', background: 'none', border: 0, borderRadius: 6, color: 'inherit',
@@ -3100,7 +3121,8 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     return () => { active = false }
   }, [saved, props.remote])
   if (props.view === 'summary') return h('span', null, props.workflowLocale?.resolveText({ zh: '工作流、Skills、模型工具、协作与提醒。', en: 'Workflows, Skills, model tools, collaboration and alerts.' }) ?? '工作流、Skills、模型工具、协作与提醒。')
-  const workflowSettings = typeof props.remote.workflows === 'function' ? h(WorkflowSettingsPanel, { key: 'workflows', remote: props.remote, workspaces, locale: props.workflowLocale }) : null
+  const workflowSettings = typeof props.remote.workflows === 'function' ? h(WorkflowSettingsPanel, { key: 'workflows', remote: props.remote, workspaces,
+    visible: category === 'workflows', deliveryGeneration: props.deliveryGeneration, locale: props.workflowLocale }) : null
   const loaderSettings = h(LoaderSettings, { key: 'loader-settings', remote: props.remote, locale: props.workflowLocale, workspaces,
     ui: { Button, Checkbox, group: settingsGroup, hint: settingsHint, actions: settingsActions } })
   const pageStyle = { display: 'grid', gap: '12px', minWidth: 0, width: '100%', maxWidth: '960px', margin: '0 auto', color: 'var(--dsw-alias-label-primary, CanvasText)', fontSize: '14px', lineHeight: 1.6, overflowWrap: 'anywhere' as const }
@@ -3722,7 +3744,8 @@ export async function apply(ctx: Context): Promise<void> {
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock',
       id: TAB_ID + ':notification-reader', order: 110, inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), reading: notificationReading, workflowLocale }) }, DecisionNotificationReader))
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock',
-      id: TAB_ID + ':input', order: 100, inject: (sessionId) => ({ ...face(sessionId), workflowLocale }) }, InputSummary))
+      id: TAB_ID + ':input', order: 100, inject: (sessionId) => ({ ...face(sessionId), workflowLocale, deliveryGeneration,
+        ...(typeof remote.authoringSession === 'function' ? { authoringRemote: remote } : {}) }) }, InputSummary))
     ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID,
       inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), openDetails: face(sessionId).openDetails, remote, recommendationPolicy, deliveryGeneration, workflowLocale }) }, SummaryGatedDetails))
     ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: TAB_ID,

@@ -5,7 +5,9 @@ import { mountedFixture } from './fixtures/runtime-host.mjs'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createWorkflowHost } from '../lib/workflows/host.js'
 import { WorkflowManager } from '../lib/workflows/manager.js'
+import { prepareEdits } from '../lib/workflows/prepare.js'
 
 test('remounted host restores the exact transaction and snapshot without reading a missing working tree', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'workflow-remount-'))
@@ -180,4 +182,57 @@ test('authoring checks unbound files without creating a pin, then follows actual
   assert.deepEqual(await resolve('draft/new'), { protection: 'restricted' })
   await host.bind('root', before.library.fallback, 'W')
   assert.deepEqual(await resolve('draft/new'), { protection: 'not_required' })
+})
+
+test('an unpinned author can prepare and publish only current workspace sources, never bypassing other consumers', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'workflow-author-edit-'))
+  const manager = new WorkflowManager('stable', () => {}, () => {})
+  t.after(async () => { await manager.close(); await rm(root, { recursive: true, force: true }) })
+  const scope = { workspaceId: 'W', sessionId: 'author', root, running: true, authoringSession: true, agent: { id: 'author' } }
+  const signal = new AbortController().signal
+  const rows = new Map()
+  const store = async key => ({
+    read: async () => rows.get(key),
+    async compareAndSwap(revision, value) {
+      if ((rows.get(key)?.revision ?? 0) !== revision) return false
+      rows.set(key, value)
+      return true
+    },
+  })
+  const host = createWorkflowHost(() => store('settings'), async () => scope, signal, undefined, undefined, store)
+  const read = async () => rows.get('settings')
+  const file = join(root, 'draft/plan/SKILL.md')
+  await mkdir(join(root, 'draft/plan'), { recursive: true })
+  await writeFile(file, 'Old')
+  const source = { id: 'target', name: 'Target', path: join(root, 'draft') }
+  const sibling = { id: 'other', name: 'Other', path: join(root, 'other') }
+  const fallback = { ...binding('target'), extras: [sibling.id] }
+  await host.save('W', { library: { sources: [source, sibling], fallback }, binding: null }, 0)
+  const prepare = () => prepareEdits(host, scope, 'draft', new Map(), read)
+  const send = (operation, fields = {}) => manager.request(host, scope, { action: 'publication', workspaceId: 'W',
+    sessionId: scope.sessionId, fromAgent: true, sourceId: source.id, operation, ...fields }, signal)
+  const prepared = await prepare()
+  assert.equal(prepared.state, 'ready')
+  assert.equal(prepared.protection, 'required')
+  const [{ editId, baseRevision }] = prepared.edits
+  const guard = t.mock.method(host, 'guard')
+  await writeFile(file, 'New')
+  const draft = await send('preview')
+  assert.deepEqual(Object.keys(draft.publications), [source.id])
+  assert.deepEqual(draft.skills, [])
+  assert.deepEqual(draft.sources, [])
+  assert.notEqual(draft.preview.revision, baseRevision)
+  await assert.rejects(send('finish', { editId: 'stale' }))
+  await assert.rejects(send('takeover'))
+  assert.equal((await send('finish', { editId })).publications.target.revision, draft.preview.revision)
+  assert.equal((await send('status')).publications.target.state, 'active')
+  assert.equal(new Set(guard.mock.calls.map(call => call.arguments[0])).size, 1)
+  assert.equal(await host.session('author', 'W'), undefined)
+  const foreign = { ...binding('local'), local: { ...source, hideCompanions: true } }
+  await host.bind('foreign', foreign, 'B')
+  assert.equal((await prepare()).protection, 'restricted')
+  await host.save('W', { library: (await host.read('W')).library, binding: binding('other') }, 1)
+  await assert.rejects(send('begin'))
+  assert.equal((await prepare()).protection, 'restricted')
+  assert.equal(await host.session('author', 'W'), undefined)
 })

@@ -40,7 +40,7 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 ## 实包、冷启动、实页与尾查（V02、V04–05、V10–11、V14）
 
-目标为 Workflows **0.26.0**。以下三项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
+目标为 Workflows **0.27.0**。以下三项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
 
 | 变量 | 原版 CLI | 使用阶段 |
 |---|---|---|
@@ -104,6 +104,8 @@ node scripts/skill-loader-browser.mjs
 
 `skill-loader-settings.spec.mjs` 核设置导航、预设确认、多范围草稿，以及 T 摘要只对选定工作区保存、冷开和关闭。`delivery.spec.mjs` 用原生 `workflows_window.map` 绑定一次隔离项目文档，在「数据与历史 → 会话状态查看」刷新任务引用与文档占位，对照暂停、签收、归还和旧修订；另向 Host 读回配置修订、文档占位和独立宿主回执。该文件也覆盖中英文设置、深浅主题下十分类的宽度、监督跨范围提示、独立授权、会话恢复与输入区折叠（桌面及 320/390 CSS px，折叠高度、水平边界、偏好、待裁决与展开后操作）。`delivery-policy.test.mjs` 验证独立修订、成员工具和拒绝水位；`delivery-mounted.test.mjs` 验证实际调用与历史切点。
 
-实页由 Playwright Test 1.66.1 与匹配的无头 Chromium 161.0.8219.4（开启浏览器沙箱）执行 `tests/skill-loader-settings.spec.mjs`、`tests/delivery.spec.mjs` 和 `tests/recommendation-policy.spec.mjs`。保留原版 Web 的 HTTP、客户端模块、登录交接和插件管理器；每次启动仅监听独立回环端口。业务操作走实页，独立读取走原生注册表、配置与 Host 网关。不同编辑器使用各自浏览器上下文。隔离进程退出后收回临时资料，默认无截图、录像或追踪。
+`authoring-session.spec.mjs` 在两个浏览器上下文分别操作工作流设置和原生工作区侧栏，按宿主实际新增的会话 ID 对账。先核未发言时的一次性消费和输入区标记，再由隔离宿主投递相同斜杠输入推进首轮（原生「新会话」会复用空会话）。对照原生 `skills/list`、送到脚本模型的首轮目录、正文、归属与工具，复查后续普通会话、窄屏刷新、再指定后取消及冷开身份。
+
+实页由 Playwright Test 1.66.1 与匹配的无头 Chromium 161.0.8219.4（开启浏览器沙箱）执行 `tests/skill-loader-settings.spec.mjs`、`tests/delivery.spec.mjs`、`tests/recommendation-policy.spec.mjs` 和本目录的 `authoring-session.spec.mjs`。保留原版 Web 的 HTTP、客户端模块、登录交接和插件管理器；每次启动仅监听独立回环端口。业务操作走实页，独立读取走原生注册表、配置与 Host 网关。不同编辑器使用各自浏览器上下文。隔离进程退出后收回临时资料，默认无截图、录像或追踪。
 
 实页、`policy` 和 `check` 将已核散列的私有 tgz 直接交给原生管理器，校验安装文件及项目锁中的 YAML 依赖完整性。管理器可能需要从官方源解析依赖；隔离的是 Profile 和模型，不承诺整个安装过程离线。`switch` 及 `consumption` 保留从同一包解包目录安装的对照（含有意缺件试验）。`settings.mjs` 核继承、保留的预设修订及压缩后跨进程恢复；`check.mjs` 查真实 Standard/PTC 首步、更新声明、业务结果与尾查、压缩换窗、原引用退出、同名来源和工具遮蔽。仅替换模型端为确定性的本地响应，不证明外部模型遵循或纯文字离场时主动查询。

@@ -1,3 +1,10 @@
+# DSH Workflows 0.27.0
+
+- 在工作区指定[下一个新顶级会话用于创作](README.zh-CN.md#authoring-session)，创建成功即用完。输入框上方显示「工作流 Skill 创作模式」。重开仍保留，后续新会话自动恢复普通模式。
+- 创作会话及其子代理不加载主工作流和附加包，可按原权限使用内置 `workflow-authoring`。旧会话、绑定、持久用途和协作记录不变，主会话写入前仍须检查编辑保护。
+- `workflow-authoring` 新增可选的[前置 Markdown 决策图与试读方法](docs/workflow-author-guide.md#design-to-text)。适用于多分支或跨 Skill 交接，不增加必填文件或发布步骤。
+- [Designate one fresh top-level session for authoring](README.md#authoring-session). Creation uses the designation immediately. That session and its subagents skip the primary workflow and extra packs. Other sessions keep their settings and records. DSH 0.4.0-alpha.2 only. See [migration and rollback](MIGRATION.md).
+
 # DSH Workflows 0.26.0
 
 - 仅支持 DSH 0.4.0-alpha.2。按工作区选择是否注入 T 提示，未设置即关。映射任务与 T 共用最新读取的一份文档，未知不作 0；操作宿主仍须明确授权和正确代次。

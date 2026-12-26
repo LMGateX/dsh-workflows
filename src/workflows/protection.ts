@@ -91,7 +91,10 @@ export async function planProtection(doc: Bindings | undefined, scope: WorkflowS
     const sources = (binding: Binding) => selection({ library, binding }, binding).filter((item): item is Source =>
       item !== 'matt' && (item.id === 'local' || registered.has(item.id)))
 
-    const eligible = new Set(pin ? eligibleSources(effective, pin.binding, library) : [])
+    // Authors never adopt a session binding. Only this workspace’s selection
+    // grants edit eligibility; all other consumers still count for protection.
+    const editing = scope.authoringSession ? effective : pin?.binding
+    const eligible = new Set(editing ? eligibleSources(effective, editing, library) : [])
     const editable = new Map<string, Source>()
     for (const source of sources(effective)) {
       if (eligible.has(source.id)) {

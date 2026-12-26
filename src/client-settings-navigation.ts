@@ -2,7 +2,7 @@ export const categories = {
   overview: { scope: 'policy', title: ['概览', 'Overview'],
     note: ['先核对插件与协作开关，再按需试用预设。', 'Check plugin and collaboration switches before trying a preset.'] },
   workflows: { scope: 'own', title: ['工作流管理', 'Workflow management'],
-    note: ['为工作区选择工作流，或管理全局来源与默认组合。这里的更改单独保存。', 'Choose workflows for a workspace or manage the global library and defaults. Save changes here separately.'] },
+    note: ['展开下方设置，为工作区指定一次创作会话、选择工作流，或管理全局来源与默认组合。这里的更改单独保存。', 'Expand the settings below to designate one authoring session, choose workspace workflows or manage the global library and defaults. Save changes here separately.'] },
   skills: { scope: 'policy', title: ['Skill 加载', 'Skill loading'],
     note: ['加载器按配置档单独保存。持久化和回收按普通策略保存。', 'Save the loader per profile. Persistence and cleanup use the ordinary policy.'] },
   collaboration: { scope: 'policy', title: ['协作与资源', 'Collaboration & resources'],

@@ -1,6 +1,9 @@
-import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChangeEvent, ReactElement, ReactNode } from 'react'
-import type { ControlsRemote, WorkflowLocale, WorkspaceChoice } from './client.js'
+import type { ControlsRemote, DeliveryConnection, WorkflowLocale, WorkspaceChoice } from './client.js'
+import { useSettingsConnection } from './client-delivery-settings.js'
+import { waitForAbort } from './controls/read-wait.js'
+import { parseAuthoringView, type AuthoringRequest, type AuthoringView } from './controls/remote-contract.js'
 import { SUPERPOWERS_ID } from './workflows/types.js'
 import { compareVersions, isVersion } from './workflows/versions.js'
 import type { Binding, Info, Operation, Source, WorkflowRequest, WorkflowSettings, WorkflowView } from './workflows/types.js'
@@ -26,7 +29,7 @@ const choose = (label: string, value: string, items: [string, string][], change:
     items.map(([id, text]) => h('option', { key: id, value: id }, text))))
 
 type Text = (zh: string, en: string) => string
-type PanelProps = { remote: ControlsRemote; workspaces: readonly WorkspaceChoice[]; locale: WorkflowLocale | undefined }
+type PanelProps = DeliveryConnection & { visible: boolean; remote: ControlsRemote; workspaces: readonly WorkspaceChoice[]; locale: WorkflowLocale | undefined }
 const empty = (): Binding => ({ primary: null, extras: [], winners: {} })
 const location = (source: Source, t: Text) => [source.path, source.git ? 'Git: ' + source.git.branch : source.branch ? 'Git: ' + source.branch : t('工作目录', 'Working tree'), source.subdir, companionPolicy(!!source.hideCompanions, t)].filter(Boolean).join(' · ')
 function companionPolicy(hide: boolean, t: Text) {
@@ -250,7 +253,85 @@ function disambiguate(rows: [string, string][]): Map<string, string> {
   return labels
 }
 
-export function WorkflowSettingsPanel({ workspaces, remote, locale }: PanelProps): ReactElement {
+// An exact Session status is not a workspace reservation. In particular a positive
+// check must not survive an A → B → A switch, a reconnect or a replacement Host.
+export function useAuthoringStatus(remote: ControlsRemote, sessionId: string, epoch: number) {
+  const query = useMemo(() => ({ sessionId, remote }), [sessionId, remote, epoch])
+  const [answer, setAnswer] = useState<{ query: typeof query; active: boolean }>()
+  useEffect(() => {
+    if (!query.sessionId || typeof query.remote.authoringSession !== 'function') return
+    const lifetime = new AbortController()
+    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)])
+    void waitForAbort(signal, () => query.remote.authoringSession({ action: 'status', sessionId: query.sessionId })).then(result => {
+      if (!signal.aborted && result.ok === true && typeof result.value?.active === 'boolean') setAnswer({ query, active: result.value.active })
+    }).catch(() => { /* An unverified Session has no badge. */ })
+    return () => lifetime.abort()
+  }, [query])
+  return answer?.query === query ? answer.active : undefined
+}
+
+type Designation = { view: AuthoringView } | 'checking' | 'saving' | 'failed' | 'changed' | 'disabled'
+type DesignationRequest = Exclude<AuthoringRequest, { action: 'status' }>
+function AuthoringDesignation({ remote, workspace, label, t }: { remote: ControlsRemote; workspace: WorkspaceChoice; label: string; t: Text }) {
+  const { workspaceId } = workspace
+  const [state, setState] = useState<Designation>('checking')
+  const active = useRef<AbortController | null>(null)
+  // A lost acknowledgement is not permission to replay. Only a new read can
+  // restore the buttons; retain neither a stale reservation nor the last ID.
+  async function send(request: DesignationRequest) {
+    if (active.current) return
+    const lifetime = new AbortController()
+    active.current = lifetime
+    setState(request.action === 'read' ? 'checking' : 'saving')
+    try {
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)])
+      const result = await waitForAbort(signal, () => remote.authoringSession(request))
+      if (result.ok !== true) throw result.error
+      const view = parseAuthoringView(result.value)
+      if (view.active !== undefined || request.action !== 'read' && view.revision <= request.revision) throw new Error('Unconfirmed workspace designation')
+      if (!lifetime.signal.aborted) setState({ view })
+    } catch (error) {
+      if (lifetime.signal.aborted) return
+      // DSH wraps ordinary Host errors as gateway/internal and preserves only the message.
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+      const message = error && typeof error === 'object' && 'message' in error ? error.message : undefined
+      if (code === 'revision-conflict' || message === 'authoring selection changed' || message === 'reread the current authoring selection') setState('changed')
+      else if (code === 'feature-disabled' || message === 'enable Workflows in this workspace before arming') setState('disabled')
+      else setState('failed')
+    } finally { if (active.current === lifetime) active.current = null }
+  }
+  useLayoutEffect(() => {
+    void send({ action: 'read', workspaceId })
+    return () => { active.current?.abort(); active.current = null }
+  }, [remote, workspaceId])
+  const view = typeof state === 'object' ? state.view : null
+  const busy = state === 'checking' || state === 'saving'
+  const last = view?.lastSessionId
+  const title = last && workspace.sessionTitles && Object.hasOwn(workspace.sessionTitles, last) ? workspace.sessionTitles[last] : undefined
+  const button = (label: string, request: DesignationRequest) => h('button', { type: 'button', style: { ...control, cursor: busy ? 'default' : 'pointer' },
+    disabled: busy, 'data-authoring-action': request.action, onClick: () => send(request) }, label)
+  function status() {
+    if (busy) return h('progress', { 'aria-label': state === 'saving' ? t('正在保存指定', 'Saving designation') : t('正在核对指定', 'Checking designation') })
+    if (state === 'changed') return t('指定状态已变更，请重新核对。', 'The designation changed. Check again.')
+    if (state === 'disabled') return t('创作会话不可用，请检查本工作区插件总开关后重新核对。', 'Authoring is unavailable. Check the workspace plugin switch, then check again.')
+    if (!view) return t('结果待核。请检查连接和权限，重新核对指定状态。', 'Result unconfirmed. Check your connection and access, then check the designation again.')
+    if (view.uncertain) return h('strong', null, t('无法核实新建顺序；本次指定暂停。请核对后取消，再重新指定。',
+      'Creation order could not be verified. This designation is paused. Check the sessions, cancel, then designate again.'))
+    return h('strong', null, view.pending
+      ? t('等待下一个新顶级会话（仅一次）', 'Waiting for the next new top-level session (once)')
+      : t('未指定 · 后续新会话为普通模式', 'Not designated · New sessions will start normally'))
+  }
+  return h('div', { style: { ...stack, gap: 8 } },
+    h('div', { role: 'status' }, h('bdi', null, label), ' · ', status(),
+      last && h('div', { 'data-authoring-last': '' }, t('上一次已确认的创作会话：', 'Last confirmed authoring session: '),
+        title && h('bdi', null, title, ' · '), h('bdi', null, last))),
+    h('div', { style: row },
+      view && (view.pending ? button(t('取消指定', 'Cancel designation'), { action: 'cancel', workspaceId, revision: view.revision })
+        : button(t('下一个新顶级会话用于创作（仅一次）', 'Use the next new top-level session for authoring (once)'), { action: 'arm', workspaceId, revision: view.revision })),
+      button(t('核对指定状态', 'Check designation'), { action: 'read', workspaceId })))
+}
+
+export function WorkflowSettingsPanel({ workspaces, remote, locale, visible, deliveryGeneration }: PanelProps): ReactElement {
   useSyncExternalStore(fn => locale?.subscribe(fn) ?? (() => {}), () => locale?.getSnapshot().active)
   const t: Text = (zh, en) => locale?.resolveText({ zh, en }) ?? zh
   const [id, select] = useState('')
@@ -259,10 +340,10 @@ export function WorkflowSettingsPanel({ workspaces, remote, locale }: PanelProps
   return h('details', { 'data-workflow-editor': '', 'aria-label': t('工作流与 Skills', 'Workflows & Skills') },
     h('summary', { style: { ...summary, fontSize: 15, padding: '12px 0' } }, t('管理绑定与来源', 'Manage bindings and sources'),
       context && h('span', { style: { ...muted, fontWeight: 400 } }, ' · ', context)),
-    workspace ? h(Editor, { key: workspace.workspaceId, workspace, workspaces, select, remote, mark, t }) : hint(t('需要可用的工作区。', 'A workspace is required.')))
+    workspace ? h(Editor, { key: workspace.workspaceId, workspace, workspaces, select, remote, visible, deliveryGeneration, mark, t }) : hint(t('需要可用的工作区。', 'A workspace is required.')))
 }
 
-function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelProps, 'workspaces' | 'remote'> & { workspace: WorkspaceChoice; select: (id: string) => void; mark: (context: string) => void; t: Text }) {
+function Editor({ workspace, workspaces, remote, visible: panelVisible, deliveryGeneration, select, mark, t }: Omit<PanelProps, 'locale'> & { workspace: WorkspaceChoice; select: (id: string) => void; mark: (context: string) => void; t: Text }) {
   const [saved, setSaved] = useState<WorkflowView>()
   const [draft, setDraft] = useState<WorkflowSettings>()
   const [preview, setPreview] = useState<WorkflowView>()
@@ -369,9 +450,17 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const labels = disambiguate(workspaces.map(item => [item.workspaceId, item.label]))
   const sessions = disambiguate((workspace.sessionIds ?? []).map(id => [id, workspace.sessionTitles && Object.hasOwn(workspace.sessionTitles, id) ? workspace.sessionTitles[id]?.trim() || id : id]))
   const global = scope === 'global'
+  const { online, epoch } = useSettingsConnection(deliveryGeneration)
+  const showDesignation = panelVisible && scope === 'workspace' && !destination
+  // A read for an isolated target can omit the effective selection while still
+  // returning the saved workspace binding. Never infer its mode from that omission.
+  const emptyTarget = !!target && saved?.canSwitch === false && !saved.session && saved.effective.primary === null && typeof remote.authoringSession === 'function'
+  const targetMode = useAuthoringStatus(remote, showDesignation && online && workspace.verified && emptyTarget ? target : '', epoch)
+  const limited = emptyTarget && targetMode !== false
   // The closed summary names the edited scope, not the workspace used only for verification.
-  const effectiveId = saved?.effective.primary
-  const primaryName = effectiveId === 'local' ? saved?.effective.local?.name
+  const selection = limited && saved ? saved.binding ?? saved.library.fallback : saved?.effective
+  const effectiveId = selection?.primary
+  const primaryName = effectiveId === 'local' ? selection?.local?.name
     : saved?.library.sources.find(item => item.id === effectiveId)?.name
       ?? (effectiveId === 'matt' ? 'Matt Pocock' : effectiveId === SUPERPOWERS_ID ? 'Superpowers' : effectiveId)
   const context = [scope === 'workspace' ? labels.get(workspaceId) : scopes[scope],
@@ -394,9 +483,19 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
     scope === 'workspace' && choose(t('目标工作区', 'Workspace'), workspaceId, workspaces.map(item => [item.workspaceId, labels.get(item.workspaceId)! + (item.verified ? '' : t('（未核验）', ' (unverified)'))]), id => navigate({ scope, id }), !!destination),
     h('div', { style: { ...row, justifyContent: 'space-between' } },
       h('details', null, h('summary', { style: summary }, t('核验工作区：', 'Verification workspace: '), labels.get(workspaceId), workspace.verified ? t(' · 已核验', ' · Verified') : t(' · 未核验', ' · Unverified')), hint(workspaceId), target && hint(t('用于检查宿主同名项的会话：', 'Session for host name checks: ') + target)),
-      saved && !lock && action(t('重新读取', 'Reload'), () => request('read'))))
+      saved && !lock && action(t('重新读取', 'Reload'), () => request('read'))),
+    showDesignation && h('section', { 'data-workflow-authoring-session': '', 'aria-label': t('工作流创作会话', 'Workflow authoring session'), style: segment },
+      h('h4', null, t('工作流创作会话', 'Workflow authoring session')),
+      hint(t('新顶级会话创建即用完这次指定。它及其子代理不加载主工作流和附加包。已有会话、分叉和子代理不消耗指定。',
+        'The designation is used at creation. That session and its subagents skip the primary workflow and extra packs. Existing sessions, forks and subagents do not consume it.')),
+      hint(t('无需另启创作助手。指定立即保存，不改绑定或已有会话。请在新会话输入框上方核对创作模式。',
+        'No need to enable the authoring assistant separately. This saves immediately without changing bindings or existing sessions. Check the mode above the new session’s input.')),
+      !workspace.verified ? hint(t('请先选择已核验的工作区。', 'Choose a verified workspace first.'))
+        : !online ? problem(t('连接已断开，重连后请核对指定状态。', 'Disconnected. Check the designation after reconnecting.'))
+        : typeof remote.authoringSession !== 'function' ? hint(t('当前宿主不支持创作会话。', 'This host does not support authoring sessions.'))
+        : h(AuthoringDesignation, { key: epoch, remote, workspace, label: labels.get(workspaceId)!, t })))
   const feedback = () => h('div', { role: 'status', 'data-workflow-feedback': '' }, pending ? h('progress', { 'aria-label': t('处理中', 'Working') }) : error ? problem(error) : notice)
-  if (!draft || !saved) return h('div', { style: stack }, heading, feedback(), action(t('重新读取', 'Retry'), () => request('read'), pending))
+  if (!draft || !saved) return h('fieldset', { style: { ...stack, border: 0, padding: 0, margin: 0 } }, heading, feedback(), action(t('重新读取', 'Retry'), () => request('read'), pending))
   const { library, binding } = draft
   const primary = binding ?? library.fallback
   const builtIn = t('内置', 'Built-in')
@@ -637,7 +736,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
     // Keep every selector available, but hide stale validation and merged output until rechecked.
     setPreview(shown); setChoosing(true)
   }
-  const savedBinding = global ? saved.library.fallback : saved.effective
+  const savedBinding = global ? saved.library.fallback : selection ?? saved.effective
   const resultTitle = preview ? (global ? t('全局默认预览', 'Global default preview') : t('工作区预览', 'Workspace preview')) : t('已保存的工作区配置', 'Saved workspace configuration')
   const authoringWarning = (view: WorkflowView) => view.authoringConflicts?.length
     ? problem(t('workflow-authoring 同名冲突，内置助手不会替换已有选择：', 'workflow-authoring name conflict. The built-in assistant will not override: ') +
@@ -667,6 +766,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
     (saved.authoringEnabled ? t('已启用', 'Enabled') : t('已停用', 'Disabled')) + t(' · 单独保存', ' · Save separately')
       + (saved.authoringConflicts?.length ? t(' · 同名冲突', ' · Name conflict') : ''),
     hint(t('内置 workflow-authoring 提供编写、检查和更新工作流的指导。无需启用主工作流，也无需绑定目录。', 'The built-in workflow-authoring Skill guides writing, checking and updating workflows. No primary workflow or directory binding is required.')),
+    hint(t('单独启用助手不会指定创作会话，也不会隔离普通会话的工作流。', 'Enabling the assistant alone neither designates a session nor isolates ordinary sessions from workflows.')),
     hint(t('开关仅在本工作区单独保存，不写入项目文件，也不授予写入、应用、推送或发版权限。', 'Saved separately for this workspace. This does not write project files or grant permission to write, apply, push or release.')),
     h('div', { style: row }, hint(saved.authoringEnabled ? t('已启用', 'Enabled') : t('已停用（默认）', 'Disabled (default)')),
       action(saved.authoringEnabled ? t('停用创作助手', 'Disable authoring assistant') : t('启用创作助手', 'Enable authoring assistant'), () => request('authoring'), lock)),
@@ -700,18 +800,21 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const sessionFamily = familyOf(sessionBinding.primary)
   const follows = !savedSession || savedSession.sessionMode === 'follow'
   const switchLocked = lock || saved.canSwitch !== true
+  const ordinaryTarget = target && !limited
   const sameSelection = sessionBinding.primary === saved.effective.primary && JSON.stringify([sessionBinding.local, sessionBinding.extras, sessionBinding.winners]) === JSON.stringify([saved.effective.local, saved.effective.extras, saved.effective.winners])
   const sessionBlock = group(t('已有会话的工作流', 'Existing session workflows'),
     hint(t('新会话默认跟随工作区，历史绑定保持固定。切换仅影响目标主会话及共享绑定的子代理，不修改工作区。', 'New sessions follow the workspace. Legacy bindings remain pinned. Changes affect only the owning session and agents sharing its binding.')),
     choose(t('目标会话', 'Target session'), target, [['', t('选择会话', 'Choose session')], ...sessions], id => request('read', { target: id }), lock || !sessions.size),
       workspace.sessionIds === null ? hint(t('会话列表不完整，请重新打开设置。', 'Session list unavailable. Reopen settings to retry.')) : !workspace.sessionIds.length && hint(t('该工作区暂无会话。', 'No sessions in this workspace.')),
-    target && hint(t('工作区当前采用：', 'Current workspace selection: ') + describe(saved.effective)),
-    target && h('strong', null, follows ? t('跟随工作区', 'Following workspace') : t('已固定', 'Pinned'), ' · ', describe(sessionBinding)),
-    target && hint(savedSession ? (sameSelection ? t('与工作区一致', 'Matches workspace') : follows ? t('等待更新', 'Update pending') : t('与工作区不同', 'Differs from workspace')) : t('尚无会话绑定', 'No session binding yet')),
-    target && switchLocked && hint(t('请先处理草稿，待会话空闲后重新读取。', 'Resolve drafts and reload when idle.')),
-    target && h('div', { style: row }, follows ? action(t('固定当前版本', 'Pin current release'), () => request('switch', { mode: 'pin' }), switchLocked) :
+    limited && (targetMode === true ? h('strong', null, t('工作流 Skill 创作模式 · 如需执行工作流，请另开普通会话。', 'Workflow Skill authoring mode · Open a separate ordinary session to run workflows.'))
+      : hint(t('目标会话的模式尚未核实。可重新选择会话核对。', 'Target session mode not verified. Reselect the session to check again.'))),
+    ordinaryTarget && hint(t('工作区当前采用：', 'Current workspace selection: ') + describe(saved.effective)),
+    ordinaryTarget && h('strong', null, follows ? t('跟随工作区', 'Following workspace') : t('已固定', 'Pinned'), ' · ', describe(sessionBinding)),
+    ordinaryTarget && hint(savedSession ? (sameSelection ? t('与工作区一致', 'Matches workspace') : follows ? t('等待更新', 'Update pending') : t('与工作区不同', 'Differs from workspace')) : t('尚无会话绑定', 'No session binding yet')),
+    ordinaryTarget && switchLocked && hint(t('请先处理草稿，待会话空闲后重新读取。', 'Resolve drafts and reload when idle.')),
+    ordinaryTarget && h('div', { style: row }, follows ? action(t('固定当前版本', 'Pin current release'), () => request('switch', { mode: 'pin' }), switchLocked) :
       action(t('解除固定，跟随工作区', 'Unpin and follow workspace'), () => request('switch', { mode: 'follow' }), switchLocked, true)),
-    target && sessionFamily && h('div', { style: row },
+    ordinaryTarget && sessionFamily && h('div', { style: row },
       choose(t('指定主版本', 'Choose primary release'), sessionVersion, [['', t('选择版本', 'Choose release')], ...sessionFamily.map((item): [string, string] => [item.id, item.subdir!])], setSessionVersion, switchLocked),
       action(t('切换并固定此版本', 'Switch and pin release'), () => request('switch', { mode: 'pin', versionId: sessionVersion }), switchLocked || !sessionFamily.some(item => item.id === sessionVersion))))
   const scopeHint = global ? '' : saved.binding ? t('本工作区自定义 · ', 'Workspace override · ') : t('继承全局 · ', 'Inherited · ')
@@ -727,7 +830,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
         action(t('取消', 'Cancel'), () => setDestination(undefined)))),
     h('fieldset', { disabled: !!next, style: { ...stack, border: 0, padding: 0, margin: 0 } },
       scope !== 'library' && h('div', { 'data-settings-scope': '' },
-        h('strong', null, (global ? t('已保存基线：', 'Saved baseline: ') : t('当前采用：', 'Currently using: ')) + scopeHint + describe(savedBinding)),
+        h('strong', null, (global || limited ? t('已保存基线：', 'Saved baseline: ') : t('当前采用：', 'Currently using: ')) + scopeHint + describe(savedBinding)),
         h('span', { style: muted }, t('修订 ', 'Revision '), saved.revision),
         dirty && h('div', { style: { width: '100%' } }, t('未保存的草稿：', 'Unsaved draft: '), describe(resolving))),
       !!saved.warnings?.length && problem(saved.warnings.join('\n')),
@@ -735,7 +838,7 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       hint(t('仅绑定可信目录。工作流可向模型提供指令和文件。检查宿主同名项需能访问所选会话的 Agent。',
         'Only bind trusted directories. Workflows can supply instructions and files. Checking host name conflicts requires access to the selected session’s agent.')),
       scope !== 'library' && hint(t('首次绑定前，请先预览并核对内容。首次绑定会建立生效快照，之后仍可继续创作；解除绑定不会删除文件。', 'Check the preview before binding. The first binding creates the active snapshot. You can keep editing, and unbinding does not delete files.')),
-      (scope === 'workspace' || (global && !!preview)) && effective,
+      (scope === 'workspace' || (global && !!preview)) && (limited && !preview ? (saved.errors.length ? problem(saved.errors.join(' · ')) : null) : effective),
       dirty && scope !== 'library' && h('div', { style: { ...row, paddingBlock: '6px' } },
         action(saveLabel, () => request('save'), !canSave, true),
         action(t('放弃草稿并重读', 'Discard and reload'), () => request('read'))),

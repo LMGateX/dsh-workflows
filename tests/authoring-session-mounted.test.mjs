@@ -1,0 +1,440 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { operatorPeer } from './fixtures/peer.mjs'
+import { actualAgent, createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
+import { createTestSession, createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
+import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
+
+const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
+const { buildSessionHeader } = await loadSDK('@deepseek-ai/dsh-session')
+const { WorkflowManager } = await import('../src/workflows/manager.ts')
+
+// Publishing a durable workspace header and starting an Agent are distinct edges.
+// Control the workspace index, cold log and Agent metadata, never the authorization result.
+async function mount(t, { saved, workspacePath = '/fixture', loader } = {}) {
+  if (!saved) t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const headers = new Map()
+  let invalidate = () => {}
+  const manager = loader && new WorkflowManager('stable', () => invalidate(), assert.fail)
+  if (manager) t.after(() => manager.close())
+  const f = await mountedFixture(t, { workspacePath, seedUnits: saved?.units, workflowManager: manager,
+    onWorkflows: manager?.request.bind(manager),
+    async configureBeforeMount(input) {
+      const { ctx, agents } = input
+      teamFixture(input, { enabled: false })
+      createTestSessionStore(ctx)
+      ctx.workspaceRegistry.add({ id: 'B', path: '/other' })
+      for (const agent of agents.values()) headers.set(agent.id, agent.session.header)
+      for (const row of ctx.workspaceRegistry.list()) {
+        if (saved) {
+          row.sessionIds = saved.rows[row.id].map(header => header.id)
+          for (const header of saved.rows[row.id]) headers.set(header.id, header)
+        }
+        row.getSessionHeaders = () => row.sessionIds.map(id => headers.get(id))
+      }
+      ctx.sessionQuery.observeSession = async id => {
+        const header = headers.get(id)
+        if (!header) throw new Error('No such session')
+        return { header, inheritedEventCount: 0, events: agents.get(id)?.session.ownEvents() ?? [], [Symbol.dispose]() {} }
+      }
+      if (loader) {
+        ctx.provide('workingDirectory', { ensure: async agent => agent.session.header.cwd, host: () => undefined })
+        await ctx.plugin((await loadSDK('@deepseek-ai/dsh-skill')).default)
+        await ctx.plugin(loader)
+      }
+    },
+  })
+  const { ctx, agents } = f
+  if (manager) {
+    ctx.skills.registerProvider(control => {
+      invalidate = control.invalidate
+      return manager.provider(async () => f.mounted.workflows)
+    })
+    ctx.skills.register({ name: 'independent', source: 'runtime', description: 'Other provider', content: 'INDEPENDENT' })
+  }
+  const gateway = new TypertGatewayService(ctx, {})
+  const invoke = (method, args, peer = f.peer) => gateway.invoke({
+    namespace: 'workflowsControls', method, args, peer, signal: signal(),
+  })
+  const call = (request, peer) => invoke('authoringSession', { request }, peer)
+  function publish(header) {
+    const session = createTestSession(header.id, [], header, 0)
+    ctx.effect(() => ctx.sessions.enter(session), 'authoring-test-session')
+    ctx.sessions.announce(session)
+    return session
+  }
+  function attach(id, { workspaceId = 'W', ...meta } = {}) {
+    t.mock.timers.tick(1)
+    const row = ctx.workspaceRegistry.get(workspaceId)
+    const cwd = ctx.workspaceRegistry.environments.mainDirectory(row.defaultEnvironmentId)
+    assert.ok(!headers.has(id))
+    const { header } = publish(buildSessionHeader(id, { cwd, ...meta }))
+    headers.set(id, header)
+    // Like WorkspaceEntity.attachSession: the durable put precedes the entity's new projection.
+    const now = new Date().toISOString()
+    const value = { title: row.title, defaultEnvironmentId: row.defaultEnvironmentId,
+      sessionIds: [id, ...row.sessionIds], createdAt: now, updatedAt: now }
+    ctx.emit('domain/changed', { domain: 'workspace', table: 'workspaces', operation: 'put', key: workspaceId, value })
+    row.sessionIds = value.sessionIds
+    return id
+  }
+  async function start(id, source = 'startup') {
+    const header = headers.get(id)
+    const agent = actualAgent(id, { parent: header.parentSession, managed: header.origin === 'subagent' })
+    const descriptors = agent.session.ownEvents()
+    agent.session = ctx.sessions.get(id) ?? publish(header)
+    for (const event of descriptors) agent.session.append(event.type, event.data)
+    agents.set(id, agent)
+    await ctx.serial('agent/created', { agent, source, signal: signal() })
+    return agent
+  }
+  return { ...f, attach, start, call, invoke,
+    read: (workspaceId = 'W') => call({ action: 'read', workspaceId }),
+    arm: ({ revision }, workspaceId = 'W') => call({ action: 'arm', workspaceId, revision }),
+    cancel: ({ revision }) => call({ action: 'cancel', workspaceId: 'W', revision }),
+    status: sessionId => call({ action: 'status', sessionId }),
+    checkpoint: () => ({ units: f.snapshotUnits(), rows: structuredClone(Object.fromEntries(
+      ctx.workspaceRegistry.list().map(row => [row.id, row.getSessionHeaders()]))) }),
+  }
+}
+
+test('only the operator can arm a verified workspace; two pages cannot stack or cancel a stale revision', async t => {
+  const f = await mount(t)
+  await f.saveEnabledFixturePolicy(policy())
+  const initial = await f.read()
+  assert.equal(initial.pending, false)
+  const request = { action: 'arm', workspaceId: 'W', revision: initial.revision }
+  const other = operatorPeer(f.ctx, { id: 'other' })
+  await assert.rejects(f.call(request, other))
+  await assert.rejects(f.call({ action: 'status', sessionId: 'root' }, other))
+  await assert.rejects(f.arm(initial, 'missing'))
+  await assert.rejects(f.status('unknown'))
+  // Even delegated policy writes must not expose the user's one-shot choice to the model.
+  const grants = await f.mounted.ports.readPolicyGrants()
+  await f.invoke('grantPolicy', { sessionId: 'root', enabled: true, expectedRevision: grants.revision })
+  assert.ok(f.ctx.tools.get('workflows_controls', f.root))
+  assert.ok(!sdk.ToolStep.capture(f.ctx.tools, f.root).declarations.some(tool => tool.name.includes('authoring')))
+  assert.equal((await f.execute('workflows_controls', { request })).isError, true)
+  assert.deepEqual(await f.read(), initial)
+
+  const pages = await Promise.allSettled([f.arm(initial), f.arm(initial)])
+  assert.equal(pages.filter(page => page.status === 'fulfilled').length, 1)
+  assert.equal(pages.find(page => page.status === 'rejected').reason.code, 'revision-conflict')
+  const pending = await f.read()
+  assert.equal(pending.pending, true)
+  assert.ok(pending.revision > initial.revision)
+  await assert.rejects(f.cancel(initial), { code: 'revision-conflict' })
+  const cancelled = await f.cancel(pending)
+  assert.equal(cancelled.pending, false)
+  assert.ok(cancelled.revision > pending.revision)
+  await assert.rejects(f.arm(pending), { code: 'revision-conflict' })
+  await f.start(f.attach('ordinary'))
+  assert.notEqual((await f.status('ordinary')).active, true)
+  assert.deepEqual(await f.read(), cancelled)
+  await f.runtime.savePolicy(operator, policy(undefined, { skills: { enabled: false } }), 1, signal())
+  await assert.rejects(f.arm(cancelled), { code: 'feature-disabled' })
+})
+
+test('only a fresh top-level header in the selected workspace consumes, even before its first Agent', async t => {
+  const f = await mount(t)
+  f.attach('empty') // already present at the exact millisecond the user arms
+  const pending = await f.arm(await f.read())
+  await f.start('empty', 'resume')
+  await f.start(f.attach('elsewhere', { workspaceId: 'B', cwd: '/fixture' }))
+  await f.start(f.attach('nested', { origin: 'subagent', parentSession: 'root' }))
+  await f.start(f.attach('fork', { isSeeded: true })) // ordinary forks omit parentSession
+  f.attach('rewound', { origin: 'rewind', parentSession: 'root', isSeeded: true })
+  f.attach('side', { origin: 'side', parentSession: 'root', isSeeded: true })
+  f.attach('legacy-fork', { parentSession: 'root' })
+  f.attach('late-attachment', { createdAt: 1 })
+  assert.deepEqual(await f.read(), pending)
+  assert.equal((await f.read('B')).pending, false)
+  for (const id of ['root', 'empty', 'fork', 'elsewhere']) assert.notEqual((await f.status(id)).active, true)
+
+  f.attach('author')
+  // A second page cancels immediately after the put, without waiting for the assignment write.
+  const [, used] = await Promise.all([assert.rejects(f.cancel(pending), { code: 'revision-conflict' }), f.read()])
+  assert.equal(used.pending, false)
+  assert.equal(used.lastSessionId, 'author')
+  assert.ok(used.revision > pending.revision)
+  assert.equal((await f.status('author')).active, true)
+  const next = await f.arm(used)
+  const ordinary = await f.status('root')
+  assert.notEqual(ordinary.active, true)
+  assert.equal(ordinary.pending, false)
+  assert.equal(ordinary.lastSessionId, undefined)
+  const author = await f.start('author', 'resume')
+  const child = await f.start(f.attach('writer', { parentSession: author.id, origin: 'subagent', cwd: '/checkout' }))
+  const scope = await f.mounted.workflows.scope(child)
+  assert.equal(scope.sessionId, 'author')
+  assert.equal(scope.authoringSession, true)
+  assert.deepEqual(await f.read(), next)
+  await f.cancel(next)
+  for (const id of ['later', 'last']) {
+    await f.start(f.attach(id))
+    assert.notEqual((await f.status(id)).active, true)
+  }
+  assert.equal((await f.status('author')).active, true)
+  const { environments } = f.ctx.workspaceRegistry
+  environments.unavailable = async resources => resources
+  await assert.rejects(f.status('author'))
+  await assert.rejects(f.read())
+  assert.equal(await f.mounted.workflows.scope(author), undefined)
+})
+
+test('creation order wins over sidebar and activation order; pending and every consumed identity survive remount', async t => {
+  const original = await mount(t)
+  const armed = await original.arm(await original.read())
+  const other = await original.arm(await original.read('B'), 'B')
+  const f = await mount(t, { saved: original.checkpoint() })
+  assert.deepEqual(await f.read(), armed)
+  f.attach('earliest')
+  f.attach('newer')
+  const workspace = f.ctx.workspaceRegistry.get('W')
+  workspace.sessionIds = workspace.sessionIds.toReversed()
+  const [newer, earliest, outside] = await Promise.all([
+    f.start('newer'), f.start('earliest'), f.start(f.attach('outside', { workspaceId: 'B' })),
+  ])
+  assert.notEqual((await f.mounted.workflows.scope(newer)).authoringSession, true)
+  for (const agent of [earliest, outside]) assert.equal((await f.mounted.workflows.scope(agent)).authoringSession, true)
+  const first = await f.read()
+  assert.equal(first.lastSessionId, earliest.id)
+  assert.equal((await f.read('B')).lastSessionId, outside.id)
+  assert.ok((await f.read('B')).revision > other.revision)
+  await f.arm(first)
+  await f.start(f.attach('second'))
+  assert.equal((await f.read()).lastSessionId, 'second')
+
+  const restored = await mount(t, { saved: f.checkpoint() })
+  for (const id of ['earliest', 'second', 'outside']) {
+    assert.equal((await restored.status(id)).active, true)
+    const resumed = await restored.start(id, 'resume')
+    assert.equal((await restored.mounted.workflows.scope(resumed)).authoringSession, true)
+  }
+  assert.notEqual((await restored.status('newer')).active, true)
+  await restored.start(restored.attach('ordinary'))
+  assert.notEqual((await restored.status('ordinary')).active, true)
+  assert.equal((await restored.read()).pending, false)
+})
+
+test('a different creation under an old id cannot borrow the marker or any old authorization', async t => {
+  const before = await mount(t)
+  await before.arm(await before.read())
+  before.attach('author')
+  assert.equal((await before.status('author')).active, true)
+  const saved = before.checkpoint()
+  const replacement = saved.rows.W.find(header => header.id === 'author')
+  replacement.createdAt++
+  const f = await mount(t, { saved })
+  assert.equal((await f.read()).lastSessionId, undefined)
+  await assert.rejects(f.status('author'), { code: 'access-denied' })
+  const agent = await f.start('author', 'resume')
+  assert.equal(await f.mounted.workflows.scope(agent), undefined)
+})
+
+test('a cold header without creation evidence blocks supply and reassignment until the operator cancels', async t => {
+  const before = await mount(t)
+  await before.saveEnabledFixturePolicy(policy())
+  await before.arm(await before.read())
+  const saved = before.checkpoint()
+  t.mock.timers.tick(1)
+  saved.rows.W.unshift(buildSessionHeader('unwitnessed', { cwd: '/fixture' }))
+  const f = await mount(t, { saved })
+  await assert.rejects(f.status('unwitnessed'), { code: 'storage-uncertain' })
+  const uncertain = await f.read()
+  assert.equal(uncertain.pending, true)
+  assert.equal(uncertain.uncertain, true)
+  const agent = await f.start('unwitnessed', 'resume')
+  assert.equal(await f.mounted.workflows.scope(agent), undefined)
+  assert.equal(f.ctx.tools.get('workflows_record', agent), undefined)
+  await f.start(f.attach('candidate'))
+  const blocked = await f.read()
+  assert.equal(blocked.uncertain, true)
+  assert.equal(blocked.pending, true)
+  assert.equal(blocked.lastSessionId, undefined)
+  assert.equal((await f.cancel(blocked)).pending, false)
+})
+
+test('Web startup before attach: actual workspace puts decide same-tick ownership before any prompt or read',
+  { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed JSON storage' }, async t => {
+    const { WorkspaceRegistry } = await loadSDK('@deepseek-ai/dsh-workspace')
+    const { DomainFacility, JsonStorageBackend } = await loadStorageSdk(process.env.DSH_CONTROLS_HOST_ROOT)
+    const directory = await mkdtemp(join(tmpdir(), 'authoring-workspace-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    const headers = new Map()
+    // Both the workspace registry and plugin reopen their own SDK JSON domains.
+    // Only the Session store's retained header listing and live Agent registry are in memory.
+    async function withHost(check) {
+      const ctx = new sdk.Context(), agents = new Map(), peer = operatorPeer(ctx)
+      const backend = new JsonStorageBackend(join(directory, 'state'))
+      const storage = new DomainFacility(ctx, { backend: 'json' })
+      let mounted
+      try {
+        ctx.provide('storage', { backend: { get: () => backend } })
+        ctx.provide('storageDomain', storage)
+        ctx.provide('sessionPersistence', { async list() { return [...headers.values()].map(header => ({ header })) } })
+        ctx.provide('sessionQuery', { async observeSession(id) {
+          return { header: headers.get(id), events: [], inheritedEventCount: 0, [Symbol.dispose]() {} }
+        } })
+        ctx.provide('agents', { get: id => agents.get(id), list: () => [...agents.values()] })
+        ctx.provide('connection', { operator: peer, rpc: { intercept() { return async () => {} } } })
+        new sdk.TypertRegistry(ctx); new sdk.SystemPrompt(ctx, sdk.SystemPrompt.Config({})); new sdk.ToolsService(ctx)
+        ctx.tools.setRoot(new sdk.NativeToolRegistry())
+        const store = createTestSessionStore(ctx)
+        await ctx.plugin(WorkspaceRegistry)
+        const workspace = await ctx.workspaceRegistry.create(directory)
+        mounted = await host.mountHost(ctx, { createRuntime })
+        const gateway = new TypertGatewayService(ctx, {})
+        const call = request => gateway.invoke({ namespace: 'workflowsControls', method: 'authoringSession',
+          args: { request }, peer, signal: signal() })
+        const start = async (id, source = 'startup') => {
+          const agent = actualAgent(id)
+          agent.session = await mountTestSession(ctx, store, id, { cwd: directory })
+          headers.set(id, agent.session.header)
+          agents.set(id, agent)
+          await ctx.serial('agent/created', { agent, source, signal: signal() })
+        }
+        await check({ workspace, start, call, read: () => call({ action: 'read', workspaceId: workspace.id }) })
+      } finally {
+        try { await mounted?.dispose(); await ctx.fiber.dispose() }
+        finally { await storage.closeAll(); await backend.close() }
+      }
+    }
+    await withHost(async ({ workspace, start, call, read }) => {
+      const pending = await call({ action: 'arm', revision: (await read()).revision, workspaceId: workspace.id })
+      t.mock.timers.tick(1)
+      await start('not-attached')
+      assert.deepEqual(await read(), pending)
+      // Even with an empty prefix, the Agent's explicit resume source rules out a fresh start.
+      await start('resumed', 'resume')
+      await workspace.attachSession('resumed')
+      const retained = await read()
+      assert.equal(retained.pending, true)
+      assert.notEqual(retained.uncertain, true)
+      t.mock.timers.tick(1)
+      await start('first')
+      await start('second')
+      assert.equal(headers.get('first').createdAt, headers.get('second').createdAt)
+      await workspace.attachSession('first')
+      await workspace.attachSession('second')
+      // No subsequent lookup could disambiguate these header times. Unload immediately.
+    })
+    await withHost(async ({ workspace, call, read }) => {
+      assert.deepEqual(workspace.sessionIds, ['second', 'first', 'resumed'])
+      const used = await read()
+      assert.equal(used.pending, false)
+      assert.equal(used.lastSessionId, 'first')
+      assert.equal((await call({ action: 'status', sessionId: 'first' })).active, true)
+      assert.notEqual((await call({ action: 'status', sessionId: 'second' })).active, true)
+      await workspace.detachSession('first')
+      assert.equal((await read()).lastSessionId, undefined)
+      assert.equal((await read()).pending, false)
+      await assert.rejects(call({ action: 'status', sessionId: 'first' }))
+    })
+  })
+
+async function firstStep(f, agent) {
+  agent.status = 'running'
+  const control = signal()
+  // DSH captures tool declarations before pre-step; a later filter is too late.
+  const toolStep = sdk.ToolStep.capture(f.ctx.tools, agent)
+  const prompt = await f.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep, signal: control })
+  const messages = [sdk.createUserMessage({ source: { kind: 'user' },
+    content: [{ type: 'text', text: '/old-main /old-extra' }] })]
+  const decision = await f.ctx.waterfall('agent/pre-step', { agent, signal: control, turn: 1, step: 1, messages },
+    async () => ({ kind: 'enter', startsRequestSeries: true, messages }))
+  assert.equal(decision.kind, 'enter')
+  for (const message of decision.messages) agent.session.append('user/message', message, { surfaceOp: 'append' })
+  const catalog = decision.messages.find(message => message.source.kind === 'skill-catalog')
+  assert.ok(catalog)
+  assert.notEqual(catalog.source.incomplete, true)
+  return { tools: toolStep.declarations.map(tool => tool.name),
+    skillFields: Object.keys(toolStep.declarations.find(tool => tool.name === 'skill').parameters.properties),
+    names: catalog.source.entries.map(entry => entry.name).sort(),
+    contexts: prompt.contexts.filter(section => section.name.startsWith('workflows-') && section.text !== ''),
+    text: JSON.stringify(decision.messages),
+  }
+}
+
+for (const kind of ['enhanced', 'native']) {
+  test(`${kind} first step: an author and its child are isolated without changing ordinary sessions or edit protection`,
+    { skip: kind === 'native' && !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed native skill loader' }, async t => {
+      const workspacePath = await mkdtemp(join(tmpdir(), 'authoring-session-'))
+      t.after(() => rm(workspacePath, { recursive: true, force: true }))
+      const sources = []
+      for (const id of ['main', 'extra']) {
+        const path = join(workspacePath, id), name = 'old-' + id
+        await mkdir(join(path, name), { recursive: true })
+        await writeFile(join(path, name, 'SKILL.md'), [
+          '---', `name: ${name}`, `description: LEGACY_DESCRIPTION_${id}`, 'metadata:',
+          '  dsh-workflows-role-context: LEGACY_ROLE', '---', `LEGACY_BODY_${id}`,
+        ].join('\n'))
+        sources.push({ id, path, name: 'LEGACY_COLLECTION_' + id })
+      }
+      const loader = kind === 'native' ? await loadSDK('@deepseek-ai/dsh-tool-skill') : await import('../src/loader.ts')
+      const f = await mount(t, { workspacePath, loader })
+      await f.runtime.savePolicy(operator, policy(), 0, signal())
+      const host = f.mounted.workflows
+      const settings = await host.save('W', { library: { sources, fallback: { primary: null, extras: [], winners: {} } },
+        binding: { primary: 'main', extras: ['extra'], winners: {} } }, 0)
+      assert.equal(settings.authoringEnabled, false)
+      const ordinary = async agent => {
+        const step = await firstStep(f, agent)
+        assert.deepEqual(step.names, ['independent', 'old-extra', 'old-main'])
+        for (const tool of ['skill', 'workflows_controls', 'workflows_record', 'workflows_role', 'workflows_skill_use']) {
+          assert.ok(step.tools.includes(tool), tool)
+        }
+        assert.match(step.text, /LEGACY_COLLECTION_main/)
+        assert.match(step.text, /LEGACY_BODY_extra/)
+        assert.equal((await f.execute('skill', { name: 'old-main' }, agent)).value.content, 'LEGACY_BODY_main')
+      }
+      const older = await f.start(f.attach('older'))
+      await ordinary(older)
+      const selected = await f.execute('workflows_role', { request: { action: 'select', skill: 'old-main' } }, older)
+      assert.equal(selected.value.status, 'selected')
+      const pin = await host.session('older', 'W')
+      assert.equal(pin.sessionMode, 'follow')
+      await f.arm(await f.read())
+      const author = await f.start(f.attach('author'))
+      const child = await f.start(f.attach('author-child', { origin: 'subagent', parentSession: 'author' }))
+      for (const agent of [author, child]) {
+        const step = await firstStep(f, agent)
+        assert.deepEqual(step.tools.filter(name => name.startsWith('workflows_')), agent === author ? ['workflows_edit'] : [])
+        assert.ok(step.tools.includes('skill'))
+        assert.deepEqual(step.names, ['independent', 'workflow-authoring'])
+        assert.deepEqual(step.skillFields, ['name'])
+        assert.deepEqual(step.contexts, [])
+        assert.doesNotMatch(step.text, /LEGACY_|workflows-identity|workflows-controls|workflows-personal-role|workflows-skill-use/)
+        for (const name of ['old-main', 'old-extra']) {
+          const denied = await f.execute('skill', { name }, agent)
+          assert.equal(denied.isError, true)
+          assert.doesNotMatch(JSON.stringify(denied), /LEGACY_/)
+        }
+        assert.equal((await f.execute('skill', { name: 'independent' }, agent)).value.content, 'INDEPENDENT')
+        assert.equal((await f.execute('skill', { name: 'workflow-authoring' }, agent)).value.provider, 'dsh-workflows')
+        assert.deepEqual(Object.keys(f.ctx.tools.get('skill', agent).parameters.properties), ['name'])
+      }
+      const resolve = (agent, path) => f.execute('workflows_edit', { operation: 'resolve', path }, agent)
+      assert.equal((await resolve(child, 'main')).isError, true)
+      assert.equal((await resolve(author, 'draft')).value.protection, 'not_required')
+      assert.deepEqual((await resolve(author, 'main')).value, { protection: 'required', sourceIds: ['main'] })
+      assert.equal(await host.session('author', 'W'), undefined)
+      await ordinary(await f.start(f.attach('later')))
+      assert.deepEqual(await host.read('W'), settings)
+      assert.deepEqual(await host.session('older', 'W'), pin)
+      const current = await f.execute('workflows_role', { request: { action: 'current' } }, older)
+      assert.deepEqual(current.value, selected.value)
+      assert.equal((await f.status('author')).active, true)
+
+      await f.runtime.savePolicy(operator, policy(undefined, { skills: { enabled: false } }), 1, signal())
+      assert.equal((await resolve(author, 'draft')).isError, true)
+      for (const name of ['workflow-authoring', 'old-main', 'old-extra']) {
+        assert.equal((await f.execute('skill', { name }, author)).isError, true)
+      }
+      assert.equal((await f.execute('skill', { name: 'independent' }, author)).value.content, 'INDEPENDENT')
+    })
+}

@@ -9,6 +9,7 @@ import { parseWorkflowRequest } from '../lib/workflows/contract.js'
 import { createWorkflowHost, parseWorkflowDocument } from '../lib/workflows/host.js'
 import { renderMembership } from '../lib/workflows/identity.js'
 import { WorkflowManager } from '../lib/workflows/manager.js'
+import { authoringSource } from '../lib/workflows/settings.js'
 import { validateCollection } from '../lib/workflows/validate.js'
 import { writeAuthoringExample } from './fixtures/workflow-authoring-example.mjs'
 
@@ -56,7 +57,7 @@ async function fixture(t) {
   t.after(async () => { await ctx.fiber.dispose(); await manager.close(); await rm(root, { recursive: true, force: true }) })
   const request = fields => manager.request(host, scopes.get(a), parseWorkflowRequest({ workspaceId: 'A', ...fields }), signal)
   const get = scope => ctx.skills.get(name, { scope, cwd: root })
-  return { a, b, scopes, host, reopen, root, request, get, ctx, provider, manager, guards, library, state: () => doc }
+  return { a, b, scopes, host, reopen, root, request, get, ctx, provider, manager, guards, library, signal, state: () => doc }
 }
 
 test('the guide’s four marked methods are members, the discoverable authoring helper is not', async t => {
@@ -158,4 +159,142 @@ test('native winner is reported separately and keeps its body', async t => {
   assert.deepEqual(view.authoringConflicts, ['@host'])
   assert.deepEqual(view.errors, [])
   assert.equal((await get(a)).content, 'Native authoring')
+})
+
+test('authoring owner and child offer only the assistant, without binding, resolving or refreshing the workspace', async t => {
+  const { a, scopes, host, root, ctx, request, manager, signal, state } = await fixture(t)
+  const extra = { id: 'extra', name: 'Extra', path: join(root, 'extra') }
+  const local = { id: 'local', name: 'Legacy', path: 'old' }
+  const binding = { primary: 'local', local, extras: [extra.id], winners: {} }
+  await host.save('A', { library: { sources: [extra], fallback: off }, binding }, 0)
+  for (const [dir, skill] of [['old', name], ['old', 'plan'], ['extra', 'review']]) {
+    await mkdir(join(root, dir, skill), { recursive: true })
+    await writeFile(join(root, dir, skill, 'SKILL.md'), 'Old ' + skill)
+  }
+  const child = { id: 'child' }, next = { id: 'next' }
+  const scope = scopes.get(a)
+  scopes.set(next, { ...scope, agent: next, sessionId: next.id })
+  Object.assign(scope, { running: true, authoringSession: true })
+  scopes.set(child, { ...scope, agent: child })
+  const before = state()
+  const calls = ['guard', 'session', 'bind'].map(key => t.mock.method(host, key))
+  await Promise.all([a, child].map(agent => manager.begin(host, agent, signal)))
+  for (const agent of [a, child]) {
+    const lookup = { scope: agent, cwd: root }
+    const { skills, complete } = await ctx.skills.snapshot(lookup)
+    assert.equal(complete, true)
+    assert.deepEqual(skills.map(s => s.name), [name])
+    assert.equal(await ctx.skills.get('plan', lookup), undefined)
+    assert.equal(await ctx.skills.get('review', lookup), undefined)
+    const assistant = await ctx.skills.get(name, lookup)
+    assert.match(assistant.content, /workflows_edit/)
+    assert.equal(manager.roleOf(assistant), undefined)
+    assert.equal(manager.originOf(assistant), undefined)
+    assert.equal(manager.membership(agent.id, a.id), undefined)
+  }
+  assert.equal(manager.pinnedRoot(a.id, 'A'), undefined)
+  for (const action of ['read', 'refresh']) {
+    const view = await request({ action, sessionId: a.id })
+    assert.equal(view.canSwitch, false)
+    assert.equal(view.session, undefined)
+    assert.equal(view.authoringEnabled, false)
+    assert.deepEqual(view.binding, binding)
+    assert.deepEqual(view.effective, off)
+    assert.deepEqual(view.authoringConflicts, [])
+    assert.deepEqual(view.skills, [])
+    assert.deepEqual(view.sources, [])
+  }
+  manager.idle(a.id, () => [child.id])
+  manager.idle(child.id)
+  scope.running = false
+  for (const mode of [undefined, 'pin', 'follow']) {
+    await assert.rejects(request({ action: 'switch', sessionId: a.id, revision: 1, ...(mode && { mode }) }), /authoring/i)
+  }
+  assert.equal(state(), before)
+  assert.deepEqual(calls.map(call => call.mock.callCount()), [0, 0, 0])
+  assert.deepEqual((await ctx.skills.list({ scope: next, cwd: root })).map(s => s.name), ['plan', 'review', name])
+  assert.equal((await ctx.skills.get(name, { scope: next, cwd: root })).content, 'Old ' + name)
+  assert.equal(await host.session(a.id, 'A'), undefined)
+})
+
+test('an authoring lookup rejects cached membership and even an identically materialized workspace candidate', async t => {
+  const { a, scopes, host, root, get, request, ctx, manager, provider, signal, state } = await fixture(t)
+  const local = { id: 'local', name: 'Old', path: 'old' }
+  await mkdir(join(root, 'old', 'plan'), { recursive: true })
+  await writeFile(join(root, 'old', 'plan', 'SKILL.md'), 'Old member')
+  const binding = { primary: 'local', local, extras: [authoringSource.id], winners: {} }
+  await host.save('A', { library: { sources: [authoringSource], fallback: off }, binding }, 0)
+  await host.bind(a.id, { ...binding, sessionMode: 'pin' }, 'A')
+  const scope = scopes.get(a)
+  scope.running = true
+  await manager.begin(host, a, signal)
+  const lookup = { scope: a, cwd: root }
+  const old = await provider.list(lookup)
+  const same = old.find(row => row.name === name)
+  const prior = manager.originOf(await get(a))
+  assert.ok(prior && manager.membership(a.id, a.id))
+  assert.equal(manager.pinnedRoot(a.id, 'A'), root)
+  const before = state()
+  scope.authoringSession = true
+  await manager.begin(host, a, signal)
+  assert.deepEqual((await ctx.skills.list(lookup)).map(s => s.name), [name])
+  const [candidate] = await provider.list(lookup)
+  assert.equal(candidate.path, same.path)
+  assert.equal(candidate.locator, same.locator)
+  for (const stale of old) assert.equal(await provider.get(stale, lookup), undefined)
+  const current = await get(a)
+  assert.match(current.content, /workflows_edit/)
+  assert.equal(manager.canRefresh(current, prior), false)
+  assert.equal(manager.membership(a.id, a.id), undefined)
+  assert.equal(manager.pinnedRoot(a.id, 'A'), undefined)
+  assert.deepEqual((await request({ action: 'read', sessionId: a.id })).authoringConflicts, [])
+  assert.equal(state(), before)
+  manager.idle(a.id)
+})
+
+test('authoring respects native precedence and live scope authorization independently of the workspace toggle', async t => {
+  const { a, scopes, ctx, request, get, provider, host } = await fixture(t)
+  const scope = scopes.get(a)
+  scope.authoringSession = true
+  await request(toggle)
+  const [candidate] = await provider.list({ scope: a })
+  await request({ ...toggle, revision: 1, enabled: false })
+  assert.match((await get(a)).content, /workflows_edit/)
+  ctx.skills.register({ name, description: 'Host', content: 'Native authoring', source: 'runtime' })
+  assert.deepEqual((await request({ action: 'read', sessionId: a.id })).authoringConflicts, ['@host'])
+  assert.equal((await get(a)).content, 'Native authoring')
+  scopes.delete(a)
+  assert.equal(await provider.get(candidate, { scope: a }), undefined)
+  assert.deepEqual(await provider.list({ scope: a }), { candidates: [], complete: false })
+  assert.equal(await host.session(a.id, 'A'), undefined)
+})
+
+test('the authorization recheck includes the authoring mode even when the owner, workspace and root match', async t => {
+  const { a, scopes, host, provider } = await fixture(t)
+  const scope = scopes.get(a)
+  scope.authoringSession = true
+  const [candidate] = await provider.list({ scope: a })
+  assert.equal(candidate.name, name)
+  let checks = 0
+  t.mock.method(host, 'scope', async () => ({ ...scope, authoringSession: ++checks === 1 }))
+  assert.equal(await provider.get(candidate, { scope: a }), undefined)
+  assert.equal(checks, 2)
+})
+
+test('a final authoring proof retires a stale running pin before any subsequent membership lookup', async t => {
+  const { a, scopes, host, root, library, manager, provider, signal } = await fixture(t)
+  const local = { id: 'local', name: 'Old', path: 'old' }
+  await mkdir(join(root, 'old', 'plan'), { recursive: true })
+  await writeFile(join(root, 'old', 'plan', 'SKILL.md'), 'Legacy')
+  await host.save('A', { library, binding: { ...off, primary: 'local', local } }, 0)
+  const scope = scopes.get(a)
+  scope.running = true
+  await manager.begin(host, a, signal)
+  const [candidate] = await provider.list({ scope: a })
+  assert.ok(manager.membership(a.id, a.id))
+  let checks = 0
+  t.mock.method(host, 'scope', async () => ({ ...scope, authoringSession: ++checks > 1 }))
+  assert.equal(await provider.get(candidate, { scope: a }), undefined)
+  assert.equal(manager.pinnedRoot(a.id, 'A'), undefined)
+  assert.equal(manager.membership(a.id, a.id), undefined)
 })

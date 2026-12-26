@@ -213,6 +213,155 @@ test('authoring reports host conflicts and failed writes without claiming a new 
   assert.doesNotMatch(normalText(panel), /Disable authoring assistant/)
 })
 
+async function authoringPage(t, authoringSession, props = {}) {
+  const workflows = []
+  const fallback = { primary: 'matt', extras: [], winners: {} }
+  const f = fixture({ authoringSession,
+    listWorkspaces: async () => ok([
+      { id: 'A', title: 'Alpha', status: 'ok', sessionIds: ['used'] },
+      { id: 'B', title: 'Beta', status: 'ok', sessionIds: [] },
+      { id: 'C', title: 'Unknown', status: 'missing-dir' },
+    ]),
+    workflows: async request => {
+      workflows.push(copy(request))
+      const restricted = request.sessionId === 'used'
+      return ok({ revision: 72, authoringEnabled: false, library: { fallback, sources: [] }, binding: null,
+        effective: restricted ? { ...fallback, primary: null } : fallback, canSwitch: !restricted,
+        sources: [], skills: [], conflicts: {}, errors: [], refreshedAt: 1 })
+    },
+  })
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, ...props })
+  await click(container.querySelector('[data-settings-category=workflows]'))
+  const panel = container.querySelector('[data-workflow-editor]')
+  await click(panel.querySelector('summary'))
+  const section = () => panel.querySelector('[data-workflow-authoring-session]')
+  const action = name => section()?.querySelector(`[data-authoring-action=${name}]`)
+  return { panel, section, action, workflows, calls: f.calls }
+}
+
+test('one-shot authoring uses its workspace revision, not the binding draft or assistant switch', async t => {
+  const calls = []
+  let view = { revision: 0, pending: false }
+  const f = await authoringPage(t, async request => {
+    calls.push(request)
+    if (request.action !== 'read') view = { ...view, pending: request.action === 'arm', revision: view.revision + 1 }
+    return ok(view)
+  })
+  assert.match(f.section().textContent, /Alpha.*未指定/)
+  assert.match(f.section().textContent, /创作助手/)
+  assert.equal(f.action('arm').textContent, '下一个新顶级会话用于创作（仅一次）')
+  await select(named(f.panel, '绑定方式'), 'override')
+  await click(f.action('arm'))
+  assert.match(f.section().textContent, /等待下一个新顶级会话/)
+  assert.equal(f.action('arm'), null)
+  assert.equal(f.action('cancel').textContent, '取消指定')
+  view = { revision: 2, pending: false, lastSessionId: 'used' }
+  await click(f.action('read'))
+  assert.match(f.section().textContent, /后续新会话为普通模式/)
+  assert.match(f.section().querySelector('[data-authoring-last]').textContent, /used/)
+  await click(f.action('arm'))
+  assert.match(f.section().textContent, /等待下一个新顶级会话/)
+  assert.doesNotMatch(f.section().textContent, /后续新会话为普通模式/)
+  await click(f.action('cancel'))
+  assert.match(f.section().textContent, /未指定/)
+  assert.match(f.section().querySelector('[data-authoring-last]').textContent, /used/)
+  assert.deepEqual(calls, [
+    { action: 'read', workspaceId: 'A' }, { action: 'arm', workspaceId: 'A', revision: 0 },
+    { action: 'read', workspaceId: 'A' }, { action: 'arm', workspaceId: 'A', revision: 2 },
+    { action: 'cancel', workspaceId: 'A', revision: 3 },
+  ])
+  assert.equal(named(f.panel, '绑定方式').value, 'override')
+  assert.equal(button(f.panel, '启用创作助手').disabled, true)
+  assert.deepEqual(f.workflows, [{ action: 'read', workspaceId: 'A' }])
+  assert.deepEqual(f.calls.policy, [])
+  await select(named(f.panel, '目标工作区'), 'B')
+  assert.equal(f.section(), null, 'no ambiguous writes during a dirty-workspace handoff')
+})
+
+test('one-shot authoring rejects unverified and stale scopes, reconnects by read and never repeats a write', async t => {
+  const calls = [], listeners = new Set(), late = Promise.withResolvers(), write = Promise.withResolvers()
+  let generation = { id: 1 }
+  const f = await authoringPage(t, async request => {
+    calls.push(request)
+    if (request.workspaceId === 'A') return late.promise
+    if (request.action === 'arm') return write.promise
+    return ok({ revision: 5, pending: false })
+  }, { deliveryGeneration: { getSnapshot: () => generation, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) } } })
+  const connect = value => React.act(async () => { generation = value; for (const fn of listeners) fn() })
+  await select(named(f.panel, '目标工作区'), 'B')
+  await React.act(async () => late.resolve(ok({ revision: 9, pending: true, lastSessionId: 'old-A' })))
+  assert.match(f.section().textContent, /Beta.*未指定/)
+  await click(f.action('arm'))
+  assert.equal(f.section().querySelector('button:enabled'), null)
+  await connect(undefined)
+  assert.match(f.section().textContent, /连接已断开/)
+  await connect({ id: 2 })
+  await React.act(async () => write.resolve(ok({ revision: 6, pending: true, lastSessionId: 'old-B' })))
+  assert.doesNotMatch(f.section().textContent, /old-A|old-B|等待下一个新顶级会话/)
+  assert.ok(f.action('arm'))
+  await select(named(f.panel, '目标工作区'), 'C')
+  assert.equal(f.action('arm') ?? null, null)
+  assert.deepEqual(calls, [{ action: 'read', workspaceId: 'A' }, { action: 'read', workspaceId: 'B' },
+    { action: 'arm', workspaceId: 'B', revision: 5 }, { action: 'read', workspaceId: 'B' }])
+})
+
+for (const english of [false, true]) test(`one-shot authoring pauses on uncertain order until explicit cancellation (${english ? 'en' : 'zh'})`, async t => {
+  const calls = []
+  const f = await authoringPage(t, async request => {
+    calls.push(request)
+    return request.action === 'read' ? ok({ revision: 15, pending: true, uncertain: true, lastSessionId: 'earlier' })
+      : ok({ revision: 16, pending: false, lastSessionId: 'earlier' })
+  }, english ? { workflowLocale: inspectionEnglish } : {})
+  const status = () => f.section().querySelector('[role=status]').textContent
+  assert.match(status(), english ? /order could not be verified.*paused.*cancel/ : /无法核实新建顺序；本次指定暂停。请核对后取消，再重新指定。/)
+  assert.doesNotMatch(status(), /等待下一个|Waiting for|后续新会话|will start normally/)
+  assert.equal(f.action('arm'), null)
+  assert.equal(f.action('cancel').disabled, false)
+  assert.deepEqual(calls, [{ action: 'read', workspaceId: 'A' }])
+  await click(f.action('cancel'))
+  assert.deepEqual(calls[1], { action: 'cancel', workspaceId: 'A', revision: 15 })
+  assert.equal(calls.length, 2)
+  assert.ok(f.action('arm'))
+  assert.doesNotMatch(status(), /暂停|paused/)
+})
+
+test('one-shot authoring checks uncertain receipts explicitly and separates an existing authoring session from the workspace', async t => {
+  const calls = []
+  const replies = [ok({ revision: 3, pending: true, lastSessionId: 'was-visible' }),
+    { ok: false, error: { code: 'gateway/internal', message: 'reread the current authoring selection' } }, ok({ pending: false }),
+    ok({ revision: 0, pending: false, active: true }),
+    ok({ revision: 4, pending: false }), { ok: false, error: { code: 'gateway/internal', message: 'enable Workflows in this workspace before arming' } },
+    ok({ revision: 4, pending: false }), ok({ revision: 6, pending: false, lastSessionId: 'used' })]
+  const f = await authoringPage(t, async request => {
+    calls.push(request)
+    return request.action === 'status' ? ok({ active: true }) : replies.shift()
+  }, { workflowLocale: inspectionEnglish })
+  assert.equal(f.action('cancel').textContent, 'Cancel designation')
+  await click(f.action('cancel'))
+  assert.match(f.section().textContent, /changed/i)
+  assert.doesNotMatch(f.section().textContent, /was-visible/)
+  assert.equal(f.action('cancel'), null)
+  await click(f.action('read'))
+  assert.equal(f.action('arm'), null, 'missing revision is not zero')
+  await click(f.action('read'))
+  assert.equal(f.action('arm'), null, 'a Session response is not a workspace revision')
+  await click(f.action('read'))
+  assert.equal(f.action('arm').textContent, 'Use the next new top-level session for authoring (once)')
+  await click(f.action('arm'))
+  assert.match(f.section().textContent, /workspace plugin switch/i)
+  await click(f.action('read'))
+  await click(f.action('arm'))
+  assert.match(f.section().querySelector('[data-authoring-last]').textContent, /used/)
+  assert.equal(f.action('cancel'), null, 'an immediate consumption must not leave a cancel button')
+  await select(named(f.panel, 'Target session'), 'used')
+  assert.match(named(f.panel, 'Existing session workflows').textContent, /Workflow Skill authoring mode/)
+  assert.doesNotMatch(named(f.panel, 'Existing session workflows').textContent, /Following workspace|Pin current release/)
+  assert.match(f.panel.querySelector('[data-settings-scope]').textContent, /Matt Pocock/)
+  assert.deepEqual(calls.at(-1), { action: 'status', sessionId: 'used' })
+  await click(button(f.panel, 'Global default'))
+  assert.equal(f.section(), null)
+})
+
 test('workflow settings offer Superpowers as an extra or primary without changing Matt defaults', async t => {
   const id = '@dsh/superpowers'
   const fallback = { primary: 'matt', extras: [], winners: {} }

@@ -293,7 +293,9 @@ export declare function ObservedHeaderEntry(props: PropsRuntime<'conversation.se
     readonly summaryGate?: SummaryObserver;
     readonly summaryIdentity?: string;
 }): ReactElement | null;
-export declare function InputSummary(props: PropsRuntime<'conversation.input.dock'> & SummaryFace): ReactElement | null;
+export declare function InputSummary(props: PropsRuntime<'conversation.input.dock'> & SummaryFace & DeliveryConnection & {
+    readonly authoringRemote?: ControlsRemote;
+}): ReactElement | null;
 declare function useInputDisclosure(): {
     expanded: boolean;
     toggle: () => void;

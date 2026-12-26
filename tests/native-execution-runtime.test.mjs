@@ -534,6 +534,6 @@ test('C adds no model tool and no Remote method', async t => {
   for (const method of delivery.slice(0, 4)) assert.throws(() => f.mounted.service[method]({ workspaceId: 'W' }), /operator|invocation/)
   assert.deepEqual(core.REMOTE_METHODS.filter(method => delivery.includes(method)), delivery)
   assert.equal(core.REMOTE_METHODS.filter(method => !delivery.includes(method) && method !== 'readObservedSession' && method !== 'readInputProgress' && method !== 'workflows'
-    && method !== 'readLoader' && method !== 'saveLoader' && method !== 'readLoaderImpact').length, 14)
+    && method !== 'authoringSession' && method !== 'readLoader' && method !== 'saveLoader' && method !== 'readLoaderImpact').length, 14)
   assert.equal(core.REMOTE_METHODS.includes('readNativeExecutions'), false)
 })

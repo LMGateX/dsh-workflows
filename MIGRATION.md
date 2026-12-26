@@ -1,5 +1,17 @@
 # Migration · 迁移与回退
 
+## 0.26.0 → 0.27.0｜同一宿主 DSH 0.4.0-alpha.2
+
+升级前停写，一并备份完整配置档、存储、会话和原插件包。沿用同一版宿主，安装核验过的 0.27.0 归档，按插件管理器提示操作。无需迁移旧记录。升级不会自动指定创作会话，也不把现有会话改为创作模式。工作区绑定、跟随或固定选择、创作助手开关、持久用途、协作记录和编辑事务保持原状。
+
+[一次性指定](README.zh-CN.md#authoring-session)只影响目标工作区的下一个全新顶级会话。等待时可取消。创建成功即用完，已命中的会话重开仍按创作模式运行。要按原工作流执行，另开普通会话，不要关闭工作区持久化或清空旧记录。
+
+**回退：** 0.26.0 不识别待用指定和已命中的会话，不能继续保证创作隔离。不要混写或原地换回旧包。先停写，另存升级后的新稿和未结事项；成套恢复同一备份截点的旧包、配置、存储及会话，单独核对之后的变更。
+
+Stop writers and back up the complete profile, storage, sessions and original bundle together. Keep DSH 0.4.0-alpha.2 and install the verified 0.27.0 archive. No data conversion or automatic designation. Existing sessions, bindings, assistant settings, active uses, collaboration records and edit transactions stay intact.
+
+[Designating the next session](README.md#authoring-session) is optional. Cancel while pending; after creation, open a separate ordinary session to run the workflow. Version 0.26.0 cannot honor pending designations or isolate authoring sessions. Never mix writers or downgrade in place. Stop writers, preserve later drafts and outstanding work separately, restore the old bundle and matching backup together, then reconcile subsequent changes.
+
 ## 0.25.1 → 0.26.0｜DSH 0.4.0-alpha.2
 
 先停写，备份整个配置档、存储、会话以及项目原文。在副本中把宿主切到确切的 alpha.2，再安装 0.26.0 的已核实归档。旧插件被版本门禁拒绝是预期结果，勿加豁免。原有票、柄、代次、授权和书签无需迁移或补占。旧设置没有 `windows.injectT` 时不注入，按需在工作区单独启用。绑定项目文档是独立的可选步骤，不能由旧标记猜测当前占位。

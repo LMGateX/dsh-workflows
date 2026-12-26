@@ -1,10 +1,11 @@
-# Workflows 0.26.0 · DSH 0.4.0-alpha.2
+# Workflows 0.27.0 · DSH 0.4.0-alpha.2
 
 当前只支持 [dsh-v0.4.0-alpha.2](https://github.com/deepseek-ai/deepseek-harness/tree/22f5e5ba5fe4990824a6d5101e75d752763d9ac0)。对照 [升级指南](https://github.com/deepseek-ai/deepseek-harness/tree/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/docs/upgrade-guide/v0.4.0-alpha.2)。历史版本只用于升级前态和回退，不可混装。
 
 - 运行时、Web 客户端和内置工具按同一版 SDK 编译。默认预设桥同时检查宿主、Web 包、工具和原始预设，拒绝旧版本或用户改过的入口。原生 PTC 不再设置 `executionMode`。
 - 文档映射只认受控工作区 ID 和当前主环境。经真宿主文件系统和会话策略核定目录、目标与提供方；不把模型传入的根、子会话路径或其他执行世界当作本地文件。缺失、远程不等价、链接或读中变化不提供映射数。
 - 自动压力提示按该宿主阈值；摘要自身的可用预算是独立条件。降额截断后的延迟压缩由宿主先做，随后再准备本次重试可用的正文。不向真实会话补写历史，不把脚本模型的结果当成外部模型能力。
+- **创建与挂接：** `session/created` 可先于预设内的挂接，Web 的 `agent/created` 也可早于 `attachSession`。只把无继承前缀、非恢复、非分叉、无来源与父会话的真实新实例作为候选。`domain/changed` 的工作区 `put` 已持久化，旧成员投影在同步通知返回后才更新；消费以新增登记为准。`getSessionHeaders()` 只是仍在列的成员，不能重建离线次序。见[验收范围与限制](authoring-session.md#checks)。
 
 ## 历史适配基线（不代表当前受支持版本）
 

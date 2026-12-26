@@ -7,6 +7,10 @@ Even one member is in scope when working on a collection. For standalone Skills,
 
 Start from one request. Define the trigger, inputs, output and acceptance check. Do not carry out the workflow you are writing.
 
+When revising a workflow, read old versions as files. Do not load their Skills as instructions, even temporarily. Prefer a fresh session without a fork: removing a Skill cannot undo its influence on earlier decisions or summaries. To investigate past behavior, extract only necessary, authorized, redacted evidence. Do not replay old commands. For an actual trial, use a separate fresh session with permission.
+
+Where available, ask the user to designate the next new top-level session for authoring and confirm the mode above its input. This does not switch an existing session. Check the actual sources; project instructions and other providers still apply.
+
 Author, inspect, test or maintain a collection whether never bound, currently bound or unbound again. No future use or stage declaration is needed. Agree on readiness with the user. Guidance grants no permissions.
 
 ## Choose a release preset
@@ -47,6 +51,14 @@ For bilingual work, identify the authoritative language. Pair `SKILL.md` with `S
 Reuse the project glossary. For ambiguous terms or changes to obligations, consult the [terminology checks](references/terminology.md). Preserve identifiers and compare actor, timing, scope, exceptions and stopping conditions.
 
 Only for collaboration, consult the [tool guide](references/collaboration-tools.md). Examples: record tickets and progress (`workflows_record`), request a decision (`workflows_decision`), assign an existing direct child (`workflows_assign`), inspect worktree bindings (`workflows_worktree`), review history (`workflows_history`). Provide a permitted fallback; never bypass approval.
+
+### Optional: lead with a Markdown decision map
+
+For branching methods or handoffs, try a text tree, a decision table or labeled steps with explicit returns. Simple methods can just use ordered steps.
+
+1. **Confirm the design.** Trace normal and failed paths with the author. Keep any approved SVG for review. A link or caption does not deliver its branches.
+2. **Write one decision path.** After the role, scope and standing constraints (including immediate stops), put the map in the Markdown body. Show who acts, what changes the next action, when to wait or stop, and where failure or a handoff leads back. Use the same labels and order for explanations, evidence and examples. If removing an explanation changes a decision, move the missing rule into the map.
+3. **Check before packaging.** Compare the design, map with constraints, and full text independently on the same cases, language by language. Withhold the design and answers from text readers. This is a drafting check, not permission to skip required reading. Test actual behavior separately with the complete method. Package the reviewed text and resources; never derive rules from a diagram at build time.
 
 ## Check and hand back
 

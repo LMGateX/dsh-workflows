@@ -10,6 +10,8 @@ import { deliveryDirectory, deliveryOrdinary } from './controls/delivery-source.
 import { deliverySteps } from './controls/delivery-step.js'
 import { hasDeliverySurface } from './controls/delivery-surface.js'
 import { declaredBindings } from './silent-ptc-sdk.js'
+import { AuthoringSessions, parseAuthoringState } from './workflows/authoring-session.js'
+import { parseAuthoringRequest, parseAuthoringView, type AuthoringRequest, type AuthoringView } from './controls/remote-contract.js'
 import { parseWorkflowRequest } from './workflows/contract.js'
 import { withWorkflowIdentity } from './workflows/identity.js'
 import type { WorkflowManager } from './workflows/manager.js'
@@ -47,7 +49,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { Session as NativeSession } from '@deepseek-ai/dsh-session-store'
 import type { Session, SessionEvent, SessionHeader, UserMessage } from '@deepseek-ai/dsh-session'
-import { WorkspaceId, type Workspace } from '@deepseek-ai/dsh-workspace'
+import { WorkspaceId, workspaceRecord, type Workspace } from '@deepseek-ai/dsh-workspace'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import type { DomainSpec, Domain } from '@deepseek-ai/dsh-storage-domain'
 import { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
@@ -1950,7 +1952,7 @@ export class MattPocockControlsService extends TypertRemoteService {
   }
   constructor(ctx: Context, private readonly runtime: RuntimeFacade, private readonly ports: HostPorts,
     private readonly grants: VersionedStorage<PolicyGrants>, private readonly supervision: VersionedStorage<SupervisionConfigSnapshot>,
-    private readonly lifecycle: { readonly inboxConfig: () => Promise<InboxConfiguration>; readonly delivery: DeliveryService; readonly loaderImpact: (caller: HostCaller, signal: AbortSignal) => Promise<LoaderImpact>; readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>; readonly signal: AbortSignal; track<T>(work: () => Promise<T>): Promise<T>; readonly onPolicyChanged?: () => void; readonly onSupervisionChanged?: (snapshot: SupervisionConfigSnapshot) => void }) { super(ctx, REMOTE_NAMESPACE) }
+    private readonly lifecycle: { readonly inboxConfig: () => Promise<InboxConfiguration>; readonly delivery: DeliveryService; readonly loaderImpact: (caller: HostCaller, signal: AbortSignal) => Promise<LoaderImpact>; readonly authoringSession?: (request: AuthoringRequest, signal: AbortSignal) => Promise<AuthoringView>; readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>; readonly signal: AbortSignal; track<T>(work: () => Promise<T>): Promise<T>; readonly onPolicyChanged?: () => void; readonly onSupervisionChanged?: (snapshot: SupervisionConfigSnapshot) => void }) { super(ctx, REMOTE_NAMESPACE) }
   private run<T>(operation: (caller: HostCaller, signal: AbortSignal) => Promise<T>, suppliedSignal?: AbortSignal): Promise<T> {
     const caller = operatorCaller(this.ctx)
     this.lifecycle.signal.throwIfAborted()
@@ -1974,6 +1976,12 @@ export class MattPocockControlsService extends TypertRemoteService {
   }
   inbox(input: unknown, signal?: AbortSignal): Promise<HostJson> {
     return this.deliver('inbox', input, signal)
+  }
+  authoringSession(request: AuthoringRequest): Promise<AuthoringView> {
+    return this.run(async (_caller, signal) => {
+      if (!this.lifecycle.authoringSession) throw new ControlsError('feature-disabled', 'authoring sessions unavailable')
+      return parseAuthoringView(await this.lifecycle.authoringSession(parseAuthoringRequest(request), signal))
+    })
   }
   workflows(request: WorkflowRequest): Promise<WorkflowView> {
     return this.run(async (_caller, signal) => {
@@ -2524,8 +2532,39 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         return cold === undefined || coldProviders().every((source, index) => source === cold[index])
       }
     }
+    const authoring = new AuthoringSessions(await open('authoring_sessions', parseAuthoringState))
+    // Workspace attachment is a committed event. In Web it can follow agent/created;
+    // in a preset it can precede publication of the Agent. Do not wait for a prompt.
+    const births = new WeakMap<object, 'new' | 'existing'>()
+    disposers.push(ctx.on('session/created', session => {
+      // Setup may attach before the Agent is published. A restored seed already
+      // has a lifecycle marker, even if the old log itself was empty.
+      births.set(session, session.seq === 0 && session.firstLiveSeq === 0 && session.inheritedEventCount === 0 ? 'new' : 'existing')
+    }))
+    disposers.push(ctx.on('domain/changed', change => {
+      if (change.domain !== 'workspace' || change.table !== 'workspaces' || change.operation !== 'put') return
+      const workspace = ctx.workspaceRegistry.get(WorkspaceId(change.key))
+      if (!workspace) return
+      const first = workspaceRecord.parse(change.value).sessionIds[0]
+      if (first === undefined || workspace.sessionIds.includes(first)) return
+      const session = ctx.agents.get(first)?.session ?? ctx.get('sessions')?.get(first)
+      if (!session || session.header.id !== first) return
+      const birth = births.get(session)
+      births.set(session, 'existing')
+      void track(() => authoring.attached(workspace, session.header, birth))
+        .catch(error => ctx.logger('workflows-controls').warn('authoring session assignment needs verification', error))
+    }))
+    // This overlay is for the model. It never rewrites the workspace policy,
+    // ownership, or the host limits for native operations.
+    const sessionMode = async (policy: EffectivePolicy, owner: string) => {
+      const workspace = ctx.workspaceRegistry.get(WorkspaceId(policy.controlWorkspaceId))
+      if (!workspace) return deny('authoring workspace changed')
+      const active = await authoring.active(workspace, owner, ctx.agents.get(SessionId(owner))?.session.header)
+      return active ? { authoringSession: true, policy: { ...policy, collaborationEnabled: false,
+        persistentUse: { ...policy.persistentUse, allowed: false } } } : { policy }
+    }
     const readSessionPolicyCut = async (sessionId: string, signal?: AbortSignal, proveHandoff = false):
-      Promise<{ readonly policy: EffectivePolicy; readonly ownerSessionId: string; proofCurrent?(): boolean } | undefined> => {
+      Promise<{ readonly policy: EffectivePolicy; readonly authoringSession?: boolean; readonly ownerSessionId: string; proofCurrent?(): boolean } | undefined> => {
       const control = signal === undefined ? lifetime.signal : AbortSignal.any([signal, lifetime.signal])
       try {
         let cursor = sessionId
@@ -2544,9 +2583,11 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           const saved = await controlsStorage.read()
           control.throwIfAborted()
           const policy = resolvePolicy(saved === undefined ? INITIAL_POLICY : memoized(saved, parseControlsDocument).policy, resolved.controlWorkspaceId, true)
-          if (workspace === undefined) return { policy, ownerSessionId: cursor }
+          const mode = await sessionMode(policy, cursor)
+          control.throwIfAborted()
+          if (workspace === undefined) return { ...mode, ownerSessionId: cursor }
           const proofCurrent = () => workspace() && lineage.every(current => current())
-          return proofCurrent() ? { policy, ownerSessionId: cursor, proofCurrent } : undefined
+          return proofCurrent() ? { ...mode, ownerSessionId: cursor, proofCurrent } : undefined
         }
       } catch { /* Optional collaboration/Skill delivery must fail closed without failing native work. */ }
       return undefined
@@ -2706,14 +2747,19 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         return { view, proofCurrent }
       } catch { return null }
     }
-    const readPreStepPolicy = async (agent: Agent, signal?: AbortSignal): Promise<{ readonly policy: EffectivePolicy; readonly ownerSessionId: string; proofCurrent(): boolean } | undefined> => {
+    const readPreStepPolicy = async (agent: Agent, signal?: AbortSignal): Promise<{ readonly policy: EffectivePolicy; readonly authoringSession?: boolean; readonly ownerSessionId: string; proofCurrent(): boolean } | undefined> => {
       const session = agent.session
       const nativeIdentity = sessionStillRegistered(agent, session)
       const current = () => nativeIdentity() && !signal?.aborted
       if (!current()) return undefined
       const cut = await checkPreparedOwnerCut(agent, signal)
       if (!current()) return undefined
-      if (cut !== undefined) return cut !== null && cut.proofCurrent() ? { policy: cut.view.policy, ownerSessionId: cut.view.instance.ownerSessionId, proofCurrent: cut.proofCurrent } : undefined
+      if (cut === null) return undefined
+      if (cut !== undefined) {
+        const ownerSessionId = cut.view.instance.ownerSessionId
+        const mode = await sessionMode(cut.view.policy, ownerSessionId).catch(() => undefined)
+        return mode && cut.proofCurrent() ? { ...mode, ownerSessionId, proofCurrent: cut.proofCurrent } : undefined
+      }
       // Cold/unregistered, delegated, or relocated facts still take the existing
       // authoritative path; a denied or unreadable source never retries as cached ON.
       const sourceProof = versionedStorageProof(storedControls)
@@ -2726,7 +2772,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (!proofCurrent()) return undefined
       const { policy } = fallback
       if (session instanceof NativeSession && session.header.origin !== 'subagent') stepWorkspaceHints.set(agent, { session: new WeakRef(session), workspaceId: policy.controlWorkspaceId })
-      return { policy, ownerSessionId: fallback.ownerSessionId, proofCurrent }
+      return { ...fallback, proofCurrent }
     }
     const decisionTool = 'workflows_decision'
     const collaborationForAgent = async (agent: Agent | undefined, signal?: AbortSignal): Promise<boolean> => {
@@ -2808,7 +2854,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (toolPolicyEpoch !== epoch || refreshTokens.get(agent) !== token || liveScope(agent) === undefined || signal?.aborted) return false
       if (cut === undefined) toolOwner.delete(agent); else toolOwner.set(agent, cut.ownerSessionId)
       if (assigned) assignedDelivery.add(agent); else assignedDelivery.delete(agent)
-      if (cut?.policy.skillsEnabled) skillScopes.set(agent, cut.policy.controlWorkspaceId)
+      if (cut?.policy.skillsEnabled && !cut.authoringSession) skillScopes.set(agent, cut.policy.controlWorkspaceId)
       else skillScopes.delete(agent)
       if (cut?.policy.persistentUse.allowed) persistentScopes.add(agent)
       else persistentScopes.delete(agent)
@@ -3202,7 +3248,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const running = ctx.agents.list().some(candidate => runningMember(candidate, owner, sessionId))
         || Boolean(nativeCounter.state(owner).runningSessionIds?.length)
       const primary = workspaceRoot(ctx, workspace)
-      const pinned = running && provider ? options.workflowManager?.pinnedRoot(owner, workspaceId) : undefined
+      const pinned = running && provider && !cut.authoringSession ? options.workflowManager?.pinnedRoot(owner, workspaceId) : undefined
       // Reordering directories must not split an active family. This is only a
       // proof for an already loaded snapshot, never a secondary discovery root.
       if (pinned && pinned !== primary) {
@@ -3212,7 +3258,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         if (!retained() || (await waitForAbort(signal, () => environments.unavailable([{ kind: 'dir', path: pinned }]))).length
             || !cut.proofCurrent?.() || !retained() || options.workflowManager?.pinnedRoot(owner, workspaceId) !== pinned) return undefined
       }
-      return { workspaceId, root: primary, sessionId: owner, running, ...(agent ? { agent } : {}) }
+      return { workspaceId, root: primary, sessionId: owner, running, ...(cut.authoringSession && { authoringSession: true }), ...(agent ? { agent } : {}) }
     }
     const editNotices = new EditNotices()
     const { recordPrepared } = editNotices
@@ -3226,6 +3272,29 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const resolved = await workflowScope(agent.id, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal, true)
       return resolved?.agent === agent && liveScope(scope) === agent ? resolved : undefined
     }, lifetime.signal, undefined, undefined, openPublication)
+    const requestAuthoring = async (request: AuthoringRequest, signal: AbortSignal): Promise<AuthoringView> => {
+      if (request.action === 'status') {
+        const sid = SessionId(request.sessionId)
+        const workspace = ctx.workspaceRegistry.resolveBySession(sid)
+        if (!workspace) return deny('session is not registered')
+        const proof = await provePolicyWorkspace(workspace.id, signal)
+        if (!proof?.()) return deny('session workspace unavailable')
+        const active = await authoring.active(workspace, sid, ctx.agents.get(sid)?.session.header)
+        signal.throwIfAborted()
+        if (!proof() || ctx.workspaceRegistry.resolveBySession(sid) !== workspace) return deny('session workspace changed')
+        return { revision: 0, pending: false, active }
+      }
+      const current = await provePolicyWorkspace(request.workspaceId, signal)
+      const workspace = ctx.workspaceRegistry.get(WorkspaceId(request.workspaceId))
+      if (!current || !workspace) return deny('authoring workspace unavailable')
+      if (request.action === 'arm') {
+        const saved = await controlsStorage.read()
+        const policy = saved === undefined ? INITIAL_POLICY : memoized(saved, parseControlsDocument).policy
+        if (!resolvePolicy(policy, request.workspaceId, true).skillsEnabled)
+          throw new ControlsError('feature-disabled', 'enable Workflows in this workspace before arming')
+      }
+      return authoring.settings(workspace, request, () => !signal.aborted && current() && ctx.workspaceRegistry.get(workspace.id) === workspace)
+    }
     const requestWorkflows = async (request: WorkflowRequest, signal: AbortSignal): Promise<WorkflowView> => {
       if (!options.onWorkflows) throw new ControlsError('feature-disabled', 'workflow settings unavailable')
       const { workspaceId, sessionId } = request
@@ -3240,7 +3309,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const checked = createWorkflowHost(openWorkflowStorage, workflows.scope, signal, async () => {
         const latest = sessionId === undefined ? await provePolicyWorkspace(workspaceId, signal) && scope : await workflowScope(sessionId, signal, false)
         signal.throwIfAborted()
-        if (!latest || latest.workspaceId !== workspaceId || latest.sessionId !== scope.sessionId || !current())
+        if (!latest || latest.workspaceId !== workspaceId || latest.sessionId !== scope.sessionId || latest.authoringSession !== scope.authoringSession || !current())
           return deny('workflow scope changed before save')
         if (request.action === 'switch' && latest.running) return deny('switch requires an idle session')
       }, async () => {
@@ -3271,7 +3340,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       return { ...impact, revision: policy.revision, incomplete: impact.incomplete || visible.size !== proofs.length,
         cleanup: hasDisabledSkillUses(policy) ? impact.cleanup : 'none' }
     }
-    const service = new MattPocockControlsService(ctx, active, ports, grants, supervisionStorage, { delivery, inboxConfig, loaderImpact, workflows: requestWorkflows, signal: lifetime.signal, track, onPolicyChanged, onSupervisionChanged: snapshot => syncAuditTool(snapshot) })
+    const service = new MattPocockControlsService(ctx, active, ports, grants, supervisionStorage, { delivery, inboxConfig, loaderImpact, authoringSession: requestAuthoring, workflows: requestWorkflows, signal: lifetime.signal, track, onPolicyChanged, onSupervisionChanged: snapshot => syncAuditTool(snapshot) })
     disposers.push(ctx.typert.register(hostRemoteContribution()))
     // Optional enhancement failure never removes the established base namespace or tools.
     try {
@@ -3337,7 +3406,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           if (operation === 'prepare') {
             const currentDocument = async () => {
               const now = await workflows.scope(owner, signal)
-              if (now?.sessionId !== owner.id || now.workspaceId !== scope.workspaceId || now.root !== scope.root ||
+              if (now?.sessionId !== owner.id || now.workspaceId !== scope.workspaceId || now.root !== scope.root || now.authoringSession !== scope.authoringSession ||
                   proofs.some(current => current && !current())) return deny('workflow scope changed during preparation')
               const latest = await read()
               signal.throwIfAborted()
@@ -3378,7 +3447,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
                   : await checkRange(operation, agent, scope, path, signal)
                 const latest = await workflows.scope(agent, signal)
                 signal.throwIfAborted()
-                if (latest?.sessionId !== agent.id || latest.workspaceId !== scope.workspaceId || latest.root !== scope.root) return deny('workflow scope changed')
+                if (latest?.sessionId !== agent.id || latest.workspaceId !== scope.workspaceId || latest.root !== scope.root || latest.authoringSession !== scope.authoringSession) return deny('workflow scope changed')
                 return result
               })
             }
@@ -3393,20 +3462,23 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
               const scope = await workflows.scope(agent, signal)
               if (!agent || !scope || scope.sessionId !== agent.id || agent.session.header.origin === 'subagent') return deny('live workflow owner required')
               const { workspaceId, sessionId } = scope
-              const pinned = await workflows.session(sessionId, workspaceId)
-              if (!pinned) return deny('no bound workflow')
               const stored = await workflows.read(workspaceId)
               const current = stored.binding ?? stored.library.fallback
+              const pinned = scope.authoringSession ? current : await workflows.session(sessionId, workspaceId)
+              if (!pinned) return deny('no bound workflow')
               const eligible = eligibleSources(current, pinned, stored.library)
               const latest = await workflows.scope(agent, signal)
               signal.throwIfAborted()
-              if (latest?.sessionId !== sessionId || latest.workspaceId !== workspaceId || latest.root !== scope.root) return deny('workflow scope changed')
+              if (latest?.sessionId !== sessionId || latest.workspaceId !== workspaceId || latest.root !== scope.root ||
+                  latest.authoringSession !== scope.authoringSession) return deny('workflow scope changed')
               if (sourceId === undefined) return { sourceIds: eligible.slice(0, 16), total: eligible.length }
               if (!eligible.includes(sourceId)) return deny('workflow source is not bound')
               const checked = createWorkflowHost(openWorkflowStorage, workflows.scope, signal, async () => {
                 const now = await workflows.scope(agent, signal)
                 if (now?.sessionId !== sessionId || now.workspaceId !== workspaceId || now.root !== scope.root ||
-                    !isDeepStrictEqual(await workflows.session(sessionId, workspaceId), pinned)) return deny('workflow scope changed before publication')
+                    now.authoringSession !== scope.authoringSession || (scope.authoringSession
+                      ? (await workflows.read(workspaceId)).revision !== stored.revision
+                      : !isDeepStrictEqual(await workflows.session(sessionId, workspaceId), pinned))) return deny('workflow scope changed before publication')
               }, undefined, key => openPublication(key, agent))
               const view = await publish(checked, latest, { action: 'publication', workspaceId, sessionId, fromAgent: true, operation, sourceId, ...transaction }, signal)
               signal.throwIfAborted()
@@ -3852,7 +3924,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         for (const [key, pendingAttempt] of noticeAttempts) if (pendingAttempt.input.notificationId === attempt.input.notificationId && pendingAttempt.input.ownerSessionId === attempt.input.ownerSessionId) noticeAttempts.delete(key)
       }).catch(error => ctx.logger.warn('controls notification durability failed', error))
     }))
-    disposers.push(ctx.on('agent/created', async ({ agent, signal }) => {
+    disposers.push(ctx.on('agent/created', async ({ agent, source, signal }) => {
+      const session = agent.session
+      if (source !== 'startup' || session.firstLiveSeq !== 0 || session.inheritedEventCount !== 0) births.set(session, 'existing')
+      else if (!births.has(session)) births.set(session, 'new')
       nativeCounter.created(agent)
       const control = signal === undefined ? lifetime.signal : AbortSignal.any([signal, lifetime.signal])
       await track(async () => {
@@ -4252,7 +4327,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         async authorize(agent, signal) {
           const stepKey = admittedSteps.get(agent)
           const cut = await readPreStepPolicy(agent, signal)
-          if (!cut?.policy.skillsEnabled || !cut.proofCurrent()) return
+          if (!cut?.policy.skillsEnabled || cut.authoringSession || !cut.proofCurrent()) return
           return { workspace: cut.policy.controlWorkspaceId, current: cut.proofCurrent, persistent: cut.policy.persistentUse.allowed,
             recovery: cut.policy.recovery,
             events: () => options.eventReminders === true && cut.ownerSessionId === agent.id

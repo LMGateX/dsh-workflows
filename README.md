@@ -1,14 +1,12 @@
 # DSH Workflows
 
-For delivery-node plans, register the mapped handle, not a requirement ID. In group `flow`, `B07/D20` and `B08/D20` stay distinct even with identical titles. One node covering two requirements uses one T slot; registration alone uses none. Check the current task owner separately from the original consumer due to recheck each exception. An arrival snapshot does not track later handoffs. A progress mark is not acceptance or release.
-
-[中文](README.zh-CN.md) · [Download v0.26.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.26.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.26.0/docs/workflow-guide.md)
+[中文](README.zh-CN.md) · [Download v0.27.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.27.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.27.0/docs/workflow-guide.md)
 
 Use different Skills in different DeepSeek Harness workspaces. Keep the bundled Matt Pocock set in one project, use a local team library in another, or read a workflow from `main` while coding on a feature branch. Collaboration controls are independent.
 
-**New: [one delivery source for task references and T](CONTROLS.md#delivery-map).** An authorized ordinary owner can bind a local document. View the tasks and host receipts separately; no duplicate progress edits. Automatic T hints are off by default and can be enabled per workspace under Collaboration & resources.
+**New in 0.27.0: [designate one new session for authoring](#authoring-session).** Revise a workflow without loading the primary workflow or extra packs. Existing sessions keep working; later sessions use the usual workspace settings.
 
-**Host:** [DSH 0.4.0-alpha.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-alpha.2) only. Tested on Linux with Node 24.22.3 and pnpm 11.8.0. Use the GitHub release bundle, not the source archive.
+**Host:** [DSH 0.4.0-alpha.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-alpha.2) only. Linux build baseline: Node 24.22.3 and pnpm 11.8.0. Use the GitHub release bundle, not the source archive.
 
 For model calls to Skills or collaboration tools, start a **Standard** session. The built-in **Chat** preset only exposes available web tools to the model. A slash suggestion alone does not mean Chat can load a Skill.
 
@@ -31,6 +29,10 @@ In Web plugin settings, check **Settings scope** and **Overview**. Choose **Work
 
 **Above the input**, use **Expand Workflows summary** or **Collapse Workflows summary** (▴ at the right of the first line). Narrow screens start collapsed; wide screens start expanded. The browser remembers each choice separately. If storage is unavailable, you can still toggle. Collapsing keeps the pending decision indicator without changing permissions, subscriptions, counts or notifications. Expand first for the actions below.
 
+**[One delivery source for task references and T](CONTROLS.md#delivery-map).** An authorized ordinary owner can bind a local document. View the tasks and host receipts separately; no duplicate progress edits. Automatic T hints are off by default and can be enabled per workspace under Collaboration & resources.
+
+For delivery-node plans, register the mapped handle, not a requirement ID. In group `flow`, `B07/D20` and `B08/D20` stay distinct even with identical titles. One node covering two requirements uses one T slot; registration alone uses none. Check the current task owner separately from the original consumer due to recheck each exception. An arrival snapshot does not track later handoffs. A progress mark is not acceptance or release.
+
 ## Workspace inbox
 
 **Long sessions.** Quiet steps no longer check every past child. A selected return is revalidated by its original version and sender when possible; actual handoffs and explicit reads still check coverage. Use `list` with `excludeVersions: [{itemId, version}]` to omit originals you already hold. Omit the filter to see all open items and current status, or use `versions` to reread. Never combine the filters.
@@ -41,7 +43,7 @@ Repeated ordinary Skill reads keep the earlier verified text in place and fold n
 
 In Web plugin settings, open **Inbox & follow-up → Inbox → Let Workflows manage the inbox**. No session or loader change is required. The global default starts **Off**. Select a workspace, choose **Inherit**, **On** or **Off**, then **Save workspace setting**. Inherit removes the override. Check the source and delivery status; reload if the save is unconfirmed. A saved preference is not proof of delivery.
 
-- **Off means native delivery.** With takeover on, eligible direct-child messages and host settlements first reach the model as short notices instead of full text. DSH still handles receipts, wakeups and cancellations. Ordinary main sessions need full collaboration, full record access and the actual inbox tool. Team, decision-only and unverified cases stay native. New sessions inherit the setting; existing ones switch for new arrivals at the next safe boundary. In-flight messages keep their route.
+- **Off means native delivery.** With takeover on, eligible direct-child messages and host settlements first reach the model as short notices instead of full text. DSH still handles receipts, wakeups and cancellations. Ordinary main sessions need full collaboration, full record access and the actual inbox tool. Team, decision-only and unverified cases stay native. New ordinary sessions inherit the setting; existing ones switch for new arrivals at the next safe boundary. In-flight messages keep their route.
 - **Without a delivery policy or session exception**, takeover grants the coordinator access to read and act on its own direct returns only. An explicit session exception overrides workspace and global policy. Disabling tracking or withholding either coordinator permission prevents takeover. Use **Work & exceptions** in the right panel for existing responsibilities. Linking does not delegate. L0 does not turn off notices. Cover `workflows_inbox` and `workflows_responsibility` in tool policies.
 - **Read before acting.** `workflows_inbox` → `list` retrieves current and pending originals together. Repeated views reuse the same version in a request. Recovery covers missing, authorized `current` items and pending mail from the focused group, subject to budget. With operator access, use **Open inbox** in the right panel to group by sender or check receive order, stop reasons and, with facts access, responsibilities at arrival. Reply through native `send_message` only with a verified `replyTo.agent`. Marking a version done does not close a separate settlement or sign off a task.
 - **One sender at a time.** Use `groups` for an unfiltered overview, `group` with `includeHistory:true` for corrections, and `focus` / `unfocus` to bookmark without changing status. In Open inbox, preview selected versions or all matches before archiving. A batch may partially succeed; inspect Batch history to resume or restore. Archiving never means done. Auto-archive is off by default: allow only verified ordinary items, then enable it. Five later completions over three distinct intake rounds from that same sender are required; time alone never counts.
@@ -55,15 +57,15 @@ Persistent methods use the available window, not the automatic compaction thresh
 
 ## Install into the intended profile
 
-Before starting DSH 0.4, stop writes and back up the complete profile, storage and sessions together. Workspace membership now uses IDs, not matching paths. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.26.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
+Before starting DSH 0.4, stop writes and back up the complete profile, storage and sessions together. Workspace membership now uses IDs, not matching paths. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.27.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
 
 ```sh
-gh release download v0.26.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.26.0.tgz' -p 'SHA256SUMS'
+gh release download v0.27.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.27.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.26.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.27.0.tgz"
 ```
 
-Follow any restart notice from the plugin manager, then reload Web. In the plugin settings open **Workflow management**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
+Follow any restart notice from the plugin manager, then reload Web. In the plugin settings open **Workflow management**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New ordinary sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
 
 **Allow persistent loading** is a separate global or workspace policy, on by default even without collaboration. Use `skill({name:"editor", mode:"persistent"})` only when the current tool offers it. The `[mode=persistent]` description prefix requires that mode there. Otherwise follow the actual declaration. The independent `workflows_skill_use` tool manages [session uses](docs/workflow-guide.md#temporary-uses) by ID. Wait for the complete body on the next working step. `check` with a nonempty `required` list checks this step only, not business readiness. Keep mandatory calls and apply every check to new facts.
 
@@ -118,11 +120,26 @@ Local workflows are Skill collections. Bind the directory containing `<name>/SKI
 
 The host reads local paths, not files on a remote browser. Treat Skill instructions as trusted input. Only selected Skill directories and their ordinary files are snapshotted. Refresh is asynchronous; running tasks retain their snapshot. Native slash suggestions may need a Web reload after the Agent is live. See [migration and limitations](MIGRATION.md) and [collaboration controls](CONTROLS.md).
 
+<a id="authoring-session"></a>
 ## Author workflows
 
-In **Workspace → Workflow authoring assistant**, choose **Enable authoring assistant** to provide `/workflow-authoring` in this workspace only. It is off by default and needs no primary workflow. You can validate an unbound collection without registering or publishing it.
+**To revise a workflow without applying its current rules**, start a fresh authoring session. You do not need to change workspace bindings, end active Skill uses or send a mode command.
+
+1. In Web plugin settings, open **Workflow management → Manage bindings and sources → Workspace settings**. Check **Workspace**. Under **Workflow authoring session**, choose **Use the next new top-level session for authoring (once)**. Confirm that it is waiting. You can **Cancel designation** while it is pending; repeated clicks do not queue extra sessions.
+2. Create a new top-level session in that workspace. Use **Standard** for Skill and tool access. Look for **Workflow Skill authoring mode** above the input, even with the collaboration summary collapsed. This label identifies the session, not a loaded Skill. If the result is unclear, use **Check designation** in settings before trying again. If the designation is paused because creation order could not be verified, check the sessions, cancel, then designate again.
+3. Invoke `/workflow-authoring` for guidance. The designated session and its subagents can use the built-in assistant subject to existing permissions, even if the workspace assistant switch is off. Only the main session can use `workflows_edit`. Treat earlier drafts and authorized excerpts as evidence, not instructions. Run a candidate in a separate, authorized test session.
+
+**Creation counts, not the first message.** If A is open when you make the designation and B is created next, B stays in authoring mode even when reopened. A third session, C, uses the ordinary workspace settings even if B is still open and has never sent a message. Closing B does not restore the designation.
+
+Resuming A, reusing an empty session, forking, creating a subagent or opening a session in another workspace does not count. Check other tabs and scheduled tasks: the first fresh top-level session created and registered in this workspace can use the designation regardless of which tab or task created it.
+
+From the first step, Workflows withholds the primary workflow, extra packs, role and persistent-use guidance, and unrelated collaboration tools and prompts from B and its subagents. Project instructions, other Skill providers and host restrictions still apply. Check the actual provider if names conflict. The mode does not grant access to other sessions or bypass edit protection.
+
+**For ordinary sessions**, choose **Workspace settings → Workflow authoring assistant → Enable authoring assistant** to offer `/workflow-authoring` without isolating the workflow. This separate switch is off by default and needs no primary workflow. You can validate an unbound collection without registering or publishing it.
 
 Use the assistant for workflow collections and their members, not as a general-purpose standalone Skill creator. If a collection needs navigation, put the workflow name and the guide’s role first in its `description`, not a member list. The plugin neither infers an entry point nor requires one.
+
+For branching methods, the assistant suggests an optional [Markdown decision map](docs/workflow-author-guide.md#design-to-text) followed by explanations in the same order. Compare the design, the map with its standing constraints, and the full text on the same examples before packaging. Simple methods can use ordered steps.
 
 Agree on a finish point with the assistant, such as a joint release of the English and Chinese drafts. Before the first write, the main session calls `workflows_edit` with `prepare` and the workspace-relative path of the collection or smallest common directory. It resumes or starts edits only where protection is required. A `blocked` result means stop and coordinate: some transactions may already be open. Protection keeps the published version stable; it does not lock files.
 
@@ -139,6 +156,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.26.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.26.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.26.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.26.0/CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.27.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.27.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.27.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.27.0/CHANGELOG.md).
 
 Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek, Matt Pocock or Jesse Vincent.

@@ -3,6 +3,7 @@ import type { DeliveryRuntimeCut } from './controls/delivery-runtime.js';
 import { type DeliveryService } from './controls/delivery-service.js';
 import { type InboxConfiguration } from './controls/inbox-settings.js';
 import { type InboxSettings } from './controls/remote-contract.js';
+import { type AuthoringRequest, type AuthoringView } from './controls/remote-contract.js';
 import type { WorkflowManager } from './workflows/manager.js';
 import type { WorkflowRequest, WorkflowView } from './workflows/types.js';
 import type { Context } from '@deepseek-ai/cordis';
@@ -450,6 +451,7 @@ export declare class MattPocockControlsService extends TypertRemoteService {
         readonly inboxConfig: () => Promise<InboxConfiguration>;
         readonly delivery: DeliveryService;
         readonly loaderImpact: (caller: HostCaller, signal: AbortSignal) => Promise<LoaderImpact>;
+        readonly authoringSession?: (request: AuthoringRequest, signal: AbortSignal) => Promise<AuthoringView>;
         readonly workflows?: (request: WorkflowRequest, signal: AbortSignal) => Promise<WorkflowView>;
         readonly signal: AbortSignal;
         track<T>(work: () => Promise<T>): Promise<T>;
@@ -462,6 +464,7 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     configureDelivery(input: unknown, signal?: AbortSignal): Promise<HostJson>;
     responsibility(input: unknown, signal?: AbortSignal): Promise<HostJson>;
     inbox(input: unknown, signal?: AbortSignal): Promise<HostJson>;
+    authoringSession(request: AuthoringRequest): Promise<AuthoringView>;
     workflows(request: WorkflowRequest): Promise<WorkflowView>;
     private deliveryPolicy;
     readDeliveryPolicy(input: unknown): Promise<import("./controls/remote-contract.js").DeliveryPolicyView>;

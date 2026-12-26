@@ -6,6 +6,8 @@ export interface WorkflowScope {
     root: string;
     /** Trusted owner, not necessarily the requesting Agent. */
     sessionId?: string;
+    /** Verified owner mode, inherited by its children. Not a workspace setting. */
+    authoringSession?: boolean;
     agent?: Agent;
     running: boolean;
 }

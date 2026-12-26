@@ -12,7 +12,7 @@ const json = async path => JSON.parse(await readFile(new URL(path, import.meta.u
 test('the Web probe matches the release and package policy rejects stale engine or SDK pins', async () => {
   const release = await json('../package.json')
   const probe = await json('./fixtures/skill-loader-web/bundle/package.json')
-  assert.equal(validatePackagePolicy(release).version, '0.26.0')
+  assert.equal(validatePackagePolicy(release).version, '0.27.0')
   assert.equal(release.engines.dsh, '0.4.0-alpha.2')
   assert.equal(probe.engines.dsh, release.engines.dsh)
   for (const [name, version] of Object.entries(probe.peerDependencies)) {
@@ -41,7 +41,7 @@ test('silent probes and the isolated Web launcher admit the same exact CLI befor
 
 test('the upgrade worker targets the candidate release rather than its predecessor', async () => {
   const { version } = await import('./fixtures/skill-loader-web/upgrade.mjs')
-  assert.equal(version, '0.26.0')
+  assert.equal(version, '0.27.0')
 })
 
 test('upgrade sessions seed on each release’s own CLI and change engine before installing the target', async () => {

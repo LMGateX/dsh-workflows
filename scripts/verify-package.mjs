@@ -472,7 +472,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   ...['bridge', 'skill', 'loader', 'loader-catalog', 'loader-state', 'loader-access'].flatMap(name => [
     `lib/${name}.js`, `lib/types/${name}.d.ts`,
   ]),
-  ...['cache', 'contract', 'edit-notices', 'git-releases', 'host', 'identity', 'loader', 'manager', 'prepare', 'protection', 'role', 'role-storage', 'session-policy', 'settings', 'skill-results', 'skill-use', 'source-tree', 'subscriptions', 'types', 'use-budget', 'use-history', 'recovery', 'use-pressure', 'use-storage', 'validate', 'versions'].flatMap(name => [
+  ...['authoring-session', 'cache', 'contract', 'edit-notices', 'git-releases', 'host', 'identity', 'loader', 'manager', 'prepare', 'protection', 'role', 'role-storage', 'session-policy', 'settings', 'skill-results', 'skill-use', 'source-tree', 'subscriptions', 'types', 'use-budget', 'use-history', 'recovery', 'use-pressure', 'use-storage', 'validate', 'versions'].flatMap(name => [
     `lib/workflows/${name}.js`, `lib/types/workflows/${name}.d.ts`,
   ]),
   'LICENSE',
@@ -565,7 +565,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 550
+const EXPECTED_FIXED_PACKED_FILES = 552
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024

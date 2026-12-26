@@ -45,6 +45,10 @@ export const test = base.extend({
             await page.goto(url).catch(() => { throw new Error('Web browser handoff failed') })
             await page.addLocatorHandler(page.getByText('预览版说明', { exact: true }), () => button(page, '继续').click())
             if (english) await page.addLocatorHandler(page.getByRole('heading', { name: 'Preview Notice', exact: true }), () => button(page, 'Continue').click(), { times: 1 })
+            if (session === 'home') {
+              await expect(page.locator('[data-row-key^="session:"][aria-selected=true]')).toBeVisible()
+              return page
+            }
             if (session) {
               const row = page.getByText(session.title, { exact: true }).first()
               await row.click()

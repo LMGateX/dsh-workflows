@@ -20,7 +20,7 @@ import { array, boundedArray, boolean, freeze, id, invalid, record, revision } f
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export const REMOTE_NAMESPACE = 'workflowsControls' as const
 const deliveryMethods = ['deliverySettings', 'configureDelivery', 'responsibility', 'inbox'] as const
-export const REMOTE_METHODS = ['workflows', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', ...deliveryMethods] as const
+export const REMOTE_METHODS = ['workflows', 'authoringSession', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', ...deliveryMethods] as const
 export type RemoteMethod = typeof REMOTE_METHODS[number]
 export type HostJson = null | boolean | number | string | HostJson[] | { [key: string]: HostJson }
 export interface HostCaller { readonly kind: 'user' | 'agent'; readonly principalId: string; readonly sessionId: string | null }
@@ -406,6 +406,51 @@ export interface LoaderImpact {
   incomplete: boolean
   uses: ActiveUseCount[]
 }
+
+/** Only the operator can change a workspace reservation. Session status is a separate read. */
+export type AuthoringRequest =
+  | { readonly action: 'read'; readonly workspaceId: string }
+  | { readonly action: 'arm' | 'cancel'; readonly workspaceId: string; readonly revision: number }
+  | { readonly action: 'status'; readonly sessionId: string }
+export interface AuthoringView {
+  readonly revision: number
+  readonly pending: boolean
+  readonly lastSessionId?: string
+  readonly uncertain?: true
+  /** Only an explicit true from status identifies the requested session as an authoring session. */
+  readonly active?: boolean
+}
+function authoringRevision(value: unknown): number {
+  if (Object.is(value, -0)) invalid('authoring revision must be a lossless JSON number')
+  return revision(value, 'authoring revision')
+}
+export function parseAuthoringRequest(value: unknown): AuthoringRequest {
+  const row = record(value, 'authoring request')
+  const { action } = row
+  if (action === 'status') {
+    record(row, 'authoring status', ['action', 'sessionId'])
+    return freeze({ action, sessionId: id(row.sessionId, 'sessionId') })
+  }
+  if (action === 'read') {
+    record(row, 'authoring read', ['action', 'workspaceId'])
+    return freeze({ action, workspaceId: id(row.workspaceId, 'workspaceId') })
+  }
+  if (action !== 'arm' && action !== 'cancel') invalid('unsupported authoring action')
+  record(row, 'authoring change', ['action', 'workspaceId', 'revision'])
+  return freeze({ action, workspaceId: id(row.workspaceId, 'workspaceId'), revision: authoringRevision(row.revision) })
+}
+export function parseAuthoringView(value: unknown): AuthoringView {
+  const row = record(value, 'authoring view', ['revision', 'pending', 'lastSessionId', 'active', 'uncertain'])
+  if (row.active !== undefined && (row.pending !== false || row.lastSessionId !== undefined))
+    invalid('session status cannot include a workspace designation')
+  if (row.uncertain !== undefined && (row.uncertain !== true || row.pending !== true))
+    invalid('only a pending designation may be uncertain')
+  return freeze({ revision: authoringRevision(row.revision), pending: boolean(row.pending, 'pending'),
+    ...(row.uncertain === true && { uncertain: true as const }),
+    ...(row.lastSessionId === undefined ? {} : { lastSessionId: id(row.lastSessionId, 'lastSessionId') }),
+    ...(row.active === undefined ? {} : { active: boolean(row.active, 'active') }) })
+}
+
 // Keep the original canonical order: stored grant and replay hashes depend on it.
 export const DELIVERY_LEGACY_RIGHTS = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'] as const
 export const DELIVERY_RIGHTS = [...DELIVERY_LEGACY_RIGHTS, 'propose', 'decide', 'delivery', 'inquire'] as const
@@ -497,6 +542,7 @@ export interface ControlsRemote {
   responsibility(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
   inbox(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
   workflows(request: WorkflowRequest): Promise<WorkflowView>
+  authoringSession(request: AuthoringRequest): Promise<AuthoringView>
   readLoader(): Promise<LoaderState>
   readLoaderImpact(): Promise<LoaderImpact>
   saveLoader(next: boolean): Promise<LoaderState>
@@ -654,6 +700,7 @@ export const REMOTE_CONTRIBUTION: TypertRemoteContribution = Object.freeze({
   package: '@lmgatex/dsh-workflows',
   descriptors: Object.freeze([
     descriptor('workflows', [['request', strict('WorkflowRequest', parseWorkflowRequest)]], jsonCodec),
+    descriptor('authoringSession', [['request', strict('AuthoringRequest', parseAuthoringRequest)]], strict('AuthoringView', parseAuthoringView)),
     ...deliveryMethods.map(method => descriptor(method, [['input', strict('DeliveryInput', parseDeliveryInput)]], jsonCodec)),
     descriptor('readDeliveryPolicy', [['input', strict('InboxScope', parseInboxScope)]], jsonCodec),
     descriptor('saveDeliveryPolicy', [['input', strict('DeliveryPolicyEdit', parseDeliveryPolicyEdit)]], jsonCodec),

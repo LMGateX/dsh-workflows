@@ -21,6 +21,7 @@ export declare class WorkflowManager {
     private readonly warn;
     private readonly nativeNames?;
     private authoring?;
+    private readonly catalogModes;
     private readonly cache;
     private readonly matt;
     private readonly bundled;
@@ -54,6 +55,7 @@ export declare class WorkflowManager {
     get idleInvalidation(): object | undefined;
     idle(id: string, runningFamily?: (owner: string) => readonly string[]): void;
     membership(agentId: string, owner: string): Snapshot | undefined;
+    private observeMode;
     begin(host: WorkflowHost, agent: {
         id: string;
     }, signal: AbortSignal): Promise<void>;
@@ -61,6 +63,7 @@ export declare class WorkflowManager {
     private native;
     private automatic;
     private binding;
+    private loadAuthoring;
     private current;
     private boundSnapshot;
     provider(getHost: (signal?: AbortSignal) => Promise<WorkflowHost | undefined>): SkillProvider;

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { on } from 'node:events'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { body, calls, configure, driver, persist, skill } from './consumption-agent.mjs'
+import { body, calls, configure, driver, persist, skill, sources, text } from './consumption-agent.mjs'
+import { offline } from './delivery-agent.mjs'
 import { installArchive, verifyInstalledArchive, operatorGateway, ready } from './switch.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
@@ -41,10 +42,46 @@ async function remount(ctx) {
   await ctx.loader.resolve('include:preset-standard').fiber.restart()
 }
 
-export async function exercise(ctx, { install, retain, removed, inbox }, load) {
+// The browser owns designation, cancellation and creation. Observe the native slash
+// catalog before prompting; a real first turn also stops New Session reusing this blank.
+async function observeAuthoring(ctx, rpc, { peer, createUserMessage }, command) {
+  const workspace = await ctx.workspaceRegistry.resolveByPath(join(process.cwd(), 'project'))
+  if (command === 'workspace') {
+    // Do not pair a just-attached id with a read that started before it joined.
+    const sessionIds = [...workspace.sessionIds]
+    const view = await rpc('authoringSession', { request: { action: 'read', workspaceId: workspace.id } })
+    return { ...view, workspaceId: workspace.id, sessionIds }
+  }
+  const { sessionId, title } = command
+  assert(workspace.sessionIds.includes(sessionId))
+  const agent = ctx.agents.get(sessionId)
+  assert(agent)
+  assert.equal(agent.session.header.cwd, join(process.cwd(), 'project'))
+  const { active } = await rpc('authoringSession', { request: { action: 'status', sessionId } })
+  const { skills } = await ctx.typertGateway.invoke({ namespace: 'skills', method: 'list', args: { request: { sessionId } },
+    peer: ctx.connection.browserPeer, signal: new AbortController().signal })
+  const view = { active: active === true, menu: skills.map(item => item.name) }
+  if (!title) return view
+  const { requests } = peer(sessionId)
+  assert.equal(requests.length, 0, 'designation and the menu must be resolved before the first turn')
+  await ctx.sessionController.rename({ sessionId, title })
+  agent.followup(createUserMessage({ source: { kind: 'user' },
+    content: [{ type: 'text', text: '/review /workflow-authoring /local-note' }] }))
+  await agent.whenIdle()
+  assert.equal(requests.length, 1)
+  const [request] = requests
+  return { ...view, catalogs: sources(request, 'skill-catalog').map(m => m.source.entries.map(e => e.name)),
+    invocations: sources(request, 'skill-invocation').map(m => m.source.name),
+    reviewBody: request.messages.some(m => text(m).includes(body('review'))),
+    memberships: sources(request, 'workflows-identity').map(text),
+    tools: request.tools.map(t => t.name).filter(name => name.startsWith('workflows_')) }
+}
+
+export async function exercise(ctx, { install, retain, removed, inbox, authoring }, load) {
   const origin = ctx.webServer.getOrigin()
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
-  const run = await driver(ctx, load)
+  const model = authoring && await offline(ctx, load)
+  const run = !authoring && await driver(ctx, load)
   const rpc = operatorGateway(ctx)
   if (install) await installArchive(ctx, install)
   if (removed) {
@@ -85,6 +122,10 @@ export async function exercise(ctx, { install, retain, removed, inbox }, load) {
   const commands = on(process, 'message', { close: ['disconnect'] })
   process.send({ url, current: modules(ctx) })
   for await (const [command] of commands) {
+    if (model) {
+      process.send(await observeAuthoring(ctx, rpc, model, command))
+      continue
+    }
     if (command === 'remount') await remount(ctx)
     else if (command === 'remove') {
       const result = await ctx.pluginManager.removeBundle(bundle)
