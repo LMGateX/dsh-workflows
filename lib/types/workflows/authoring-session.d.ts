@@ -25,6 +25,7 @@ export declare class AuthoringSessions {
     constructor(table: VersionedTable<State> & {
         entries(): Iterable<[string, State]>;
     });
+    private candidate;
     private load;
     private save;
     private queue;

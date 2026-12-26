@@ -32,9 +32,6 @@ export const parseAuthoringState = immutableDocumentParser((value: unknown): Sta
 function ordinary(h: SessionHeader): boolean {
   return h.origin === undefined && h.parentSession === undefined && h.isSeeded === false && !h.delegationDepth
 }
-function candidate(p: Reservation, h: SessionHeader) {
-  return ordinary(h) && h.createdAt >= p.since && !p.existing.includes(h.id)
-}
 function headers(workspace: Workspace): readonly SessionHeader[] {
   const list = workspace.getSessionHeaders()
   const members = workspace.sessionIds
@@ -52,14 +49,21 @@ export class AuthoringSessions {
   private readonly attaching = new Map<string, Promise<void>>()
   // Sessions have globally unique ids. Keep an inverse index, not a scan of
   // every workspace on each policy check. Detachment never releases an identity.
-  private readonly owners = new Map<string, string>()
+  private readonly owners = new Map<string, { workspaceId: string; createdAt: number }>()
   constructor(private readonly table: VersionedTable<State> & { entries(): Iterable<[string, State]> }) {
     for (const [workspaceId, state] of table.entries()) {
       for (const session of parseAuthoringState(state).sessions) {
         if (this.owners.has(session.id)) invalid('authoring session in multiple workspaces')
-        this.owners.set(session.id, workspaceId)
+        this.owners.set(session.id, { workspaceId, createdAt: session.createdAt })
       }
     }
+  }
+
+  private candidate(p: Reservation, h: SessionHeader) {
+    // A known birth reattached to another workspace is not an unknown new
+    // Session. Refuse its own access there, but preserve the other reservation.
+    return ordinary(h) && h.createdAt >= p.since && !p.existing.includes(h.id)
+      && this.owners.get(h.id)?.createdAt !== h.createdAt
   }
 
   private async load(workspace: Workspace) {
@@ -100,9 +104,9 @@ export class AuthoringSessions {
       if (preceding) await preceding
       const state = await this.load(workspace)
       const p = state.pending
-      if (!p || p.uncertain || !candidate(p, header)) return
+      if (!p || p.uncertain || !this.candidate(p, header)) return
       const revision = increment(state.revision)
-      if (!birth || this.owners.has(header.id) || prior.some(h => candidate(p, h))) {
+      if (!birth || this.owners.has(header.id) || prior.some(h => this.candidate(p, h))) {
         // A durable header alone proves neither startup nor the first attachment.
         // Never guess from millisecond times or issue the slot to a later Session.
         await this.suspend(workspace, state)
@@ -110,7 +114,7 @@ export class AuthoringSessions {
         await this.save(workspace, state, { ...state, revision, pending: { ...p, existing: [...p.existing, header.id] } })
       } else {
         await this.save(workspace, state, { revision, sessions: [...state.sessions, { id: header.id, createdAt: header.createdAt }] })
-        this.owners.set(header.id, workspace.id)
+        this.owners.set(header.id, { workspaceId: workspace.id, createdAt: header.createdAt })
       }
     })
     this.attaching.set(header.id, operation)
@@ -126,14 +130,14 @@ export class AuthoringSessions {
     if (fence) await fence
     const state = await this.load(workspace)
     const original = this.owners.get(owner)
-    if (original && original !== workspace.id) throw new ControlsError('access-denied', 'authoring workspace mismatch')
+    if (original && original.workspaceId !== workspace.id) throw new ControlsError('access-denied', 'authoring workspace mismatch')
     const assigned = original && state.sessions.find(s => s.id === owner)
     if (original && !assigned) throw new ControlsError('storage-uncertain', 'authoring record changed')
     if (!assigned && !state.pending) return false
     const actual = live ?? headers(workspace).find(h => h.id === owner)
     if (!actual || actual.id !== owner || assigned && (!ordinary(actual) || !same(assigned, actual)))
       throw new ControlsError('access-denied', 'authoring owner is unverified')
-    if (!assigned && state.pending && candidate(state.pending, actual)) {
+    if (!assigned && state.pending && this.candidate(state.pending, actual)) {
       if (!state.pending.uncertain) await this.queue(workspace.id, async () => {
         const latest = await this.load(workspace)
         if (latest.revision === state.revision) await this.suspend(workspace, latest)
@@ -152,7 +156,7 @@ export class AuthoringSessions {
       if (!current()) throw new ControlsError('access-denied', 'workspace changed')
       let state = await this.load(workspace)
       const pending = state.pending
-      if (pending && observed.some(h => candidate(pending, h))) state = await this.suspend(workspace, state)
+      if (pending && observed.some(h => this.candidate(pending, h))) state = await this.suspend(workspace, state)
       if (request.action !== 'read') {
         if (request.revision !== state.revision || !!state.pending !== (request.action === 'cancel'))
           throw new ControlsError('revision-conflict', 'reread the current authoring selection')

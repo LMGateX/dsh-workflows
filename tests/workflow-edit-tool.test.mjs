@@ -278,6 +278,11 @@ test('authoring settings expose only a guard: explicit takeover rotates the edit
   assert.deepEqual(Object.keys((await manager.request(host, scope, modelRead, signal)).publications), [])
   await assert.rejects(manager.request(host, child, { ...childRequest, action: 'publication', operation: 'takeover',
     sourceId: source.id, takeoverToken, revision: view.revision }, signal))
+  for (const operation of ['status', 'begin', 'finish', 'cancel', 'preview', 'hold']) {
+    const change = { ...childRequest, action: 'publication', operation, sourceId: source.id, revision: view.revision }
+    await assert.rejects(manager.request(host, child, change, signal), /authoring owner/)
+    await assert.rejects(manager.request(host, { ...scope, agent: undefined }, change, signal), /authoring owner/)
+  }
   await assert.rejects(send('takeover', { takeoverToken }))
   await assert.rejects(takeover('stale', view.revision), /changed/)
   await assert.rejects(takeover(takeoverToken, view.revision - 1), /Reload/)

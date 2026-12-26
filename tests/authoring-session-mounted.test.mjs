@@ -236,6 +236,27 @@ test('a different creation under an old id cannot borrow the marker or any old a
   assert.equal(await f.mounted.workflows.scope(agent), undefined)
 })
 
+for (const cold of [false, true]) test(`a known author moved into a waiting workspace cannot consume or suspend it (cold: ${cold})`, async t => {
+  const a = await mount(t)
+  const pending = await a.arm(await a.read('B'), 'B')
+  await a.arm(await a.read())
+  await a.start(a.attach('writer'))
+  assert.equal((await a.status('writer')).active, true)
+  const from = a.ctx.workspaceRegistry.get('W'), to = a.ctx.workspaceRegistry.get('B')
+  assert.equal(from.sessionIds.shift(), 'writer')
+  const now = new Date().toISOString()
+  const value = { sessionIds: ['writer', ...to.sessionIds], defaultEnvironmentId: to.defaultEnvironmentId, title: 'B', createdAt: now, updatedAt: now }
+  if (!cold) a.ctx.emit('domain/changed', { domain: 'workspace', table: 'workspaces', operation: 'put', key: 'B', value })
+  to.sessionIds = value.sessionIds
+  const b = cold ? await mount(t, { saved: a.checkpoint() }) : a
+  await assert.rejects(b.status('writer'), { code: 'access-denied' })
+  assert.deepEqual(await b.read('B'), pending)
+  await b.start(b.attach('fresh', { workspaceId: 'B' }))
+  assert.equal((await b.read('B')).lastSessionId, 'fresh')
+  assert.equal((await b.status('fresh')).active, true)
+  await assert.rejects(b.status('writer'), { code: 'access-denied' })
+})
+
 test('an owner cannot turn ordinary during a slow assignment in another workspace', async () => {
   const saving = Promise.withResolvers(), finish = Promise.withResolvers()
   const rows = new Map()
