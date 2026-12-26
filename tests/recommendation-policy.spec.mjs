@@ -1,6 +1,9 @@
 import { expect, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
 
 const worker = new URL('./fixtures/skill-loader-web/delivery-browser.mjs', import.meta.url)
+// The toggle consumes its own save receipt. The badge and other windows instead
+// observe a session refresh: one foreground interval plus the normal Remote deadline.
+const sessionRefresh = { timeout: 5_000 + 10_000 }
 
 test('decision settings explicitly enable recommendation support without pending questions', async ({ boot }) => {
   await boot({ worker, recommendation: true }, async ({ open, current, command }) => {
@@ -31,7 +34,7 @@ test('decision settings explicitly enable recommendation support without pending
     const saved = await read()
     expect(saved).toMatchObject({ revision: 1, status: 'active', expiresAt: null })
     const badge = page.getByText('推荐支持 启用', { exact: true })
-    await expect(badge).toBeVisible()
+    await expect(badge).toBeVisible(sessionRefresh)
     await dock.getByRole('button', { name: '关闭详情' }).click()
     await page.getByRole('button', { name: '裁决设置' }).click()
     await expect(toggle).toHaveAttribute('aria-checked', 'true')
@@ -39,7 +42,7 @@ test('decision settings explicitly enable recommendation support without pending
     expect(await read()).toEqual(saved)
     await toggle.click()
     await expect(toggle).toHaveAttribute('aria-checked', 'false')
-    await expect(badge).toHaveCount(0)
+    await expect(badge).toHaveCount(0, sessionRefresh)
     expect(await read()).toMatchObject({ revision: 2, status: 'disabled' })
   })
 })
@@ -62,9 +65,7 @@ test('a settings save invalidates an open dock confirmation and sidebar closing 
     await editor.getByRole('switch').click()
     await editor.getByRole('button', { name: '确认开启' }).click()
     await expect(editor).toContainText('服务端当前有效状态：生效')
-    // The second window can save just after the dock was sampled. Allow one foreground
-    // refresh interval (5s) and the normal Remote deadline (10s); do not reload or retry the save.
-    await expect(pending).toHaveCount(0, { timeout: 15_000 })
+    await expect(pending).toHaveCount(0, sessionRefresh)
     await expect(dock.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
     const active = await command('recommendation')
     expect(active).toMatchObject({ revision: 1, status: 'active', expiresAt: expect.any(Number) })
