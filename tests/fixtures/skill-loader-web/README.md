@@ -48,6 +48,8 @@ and online model adapters. No real model, GUI or other running profile is used.
 | `DSH_CONTROLS_ALPHA1_HOST_ROOT` | `0.4.0-alpha.1` | v0.23.0、v0.24.0、v0.25.0、v0.25.1 安装旧包及建立旧态 |
 | `DSH_CONTROLS_OLD_HOST_ROOT` | `0.3.0-rc.4` | v0.16.0 至 v0.22.0 安装旧包及建立旧态；v0.18.1 停用；独立 v0.15.0 历史对照 |
 
+复现 0.4.0-alpha.1 前态时，需使用该版发布时的完整依赖树。可在新的隔离目录使用 `npm install --prefix "$OLD" --before=2026-12-24T00:00:00Z --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.4.0-alpha.1`，再以 `npm ls --prefix "$OLD" --all` 核无依赖错误。该版 HMR 注入 `timer`；若按今日范围解析出 `@deepseek-ai/cordis-plugin-timer` 1.3.2-alpha.4，提供的是 `std:timer`，旧态装配不成立。不能放宽 `applied` 断言、修改旧包或用版本豁免代替。
+
 另设 `DSH_WORKFLOWS_023_TARBALL` 指向 GitHub Release v0.23.0 的 `lmgatex-dsh-workflows-0.23.0.tgz`（测试内校验 SHA-256），`DSH_WORKFLOWS_V023_ROOT` 指向同标签 `f0357c89a5d43b1ea86ae3e19863c72035cd6520` 的完整独立检出，保留 `lib/` 并按锁安装依赖。`skill-loader-upgrade` 在 alpha.1 建立两个真实会话，换 alpha.2 安装候选后分别核 Standard 冷切和 PTC 热切的首请求。`workflow-use-storage` 使用旧读取器证明不能降级混写。
 
 `skill-loader-consumption` 的 `direct` 用例让原版 Web Standard、Creator 普通读同一提供方加载时才给出的 可选 `whenToUse`、`path` 和 URL 定位，不访问该地址，也不据此准许持续选用。`node --test tests/skill-loader-catalog.test.mjs` 在同一宿主上与原生读对照，另核持久化关、权限变化、固定执行主机和已声明的元数据变化。
