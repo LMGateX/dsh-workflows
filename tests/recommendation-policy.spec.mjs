@@ -62,7 +62,9 @@ test('a settings save invalidates an open dock confirmation and sidebar closing 
     await editor.getByRole('switch').click()
     await editor.getByRole('button', { name: '确认开启' }).click()
     await expect(editor).toContainText('服务端当前有效状态：生效')
-    await expect(pending).toHaveCount(0)
+    // The second window can save just after the dock was sampled. Allow one foreground
+    // refresh interval (5s) and the normal Remote deadline (10s); do not reload or retry the save.
+    await expect(pending).toHaveCount(0, { timeout: 15_000 })
     await expect(dock.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
     const active = await command('recommendation')
     expect(active).toMatchObject({ revision: 1, status: 'active', expiresAt: expect.any(Number) })

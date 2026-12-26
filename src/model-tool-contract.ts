@@ -385,7 +385,7 @@ const contracts: Readonly<Record<string, ToolContract>> = {
   },
   workflows_resource: {
     actions: [{ shape: '{action:"read", resourceId: string}', example: { action: 'read', resourceId: 'existing-resource-id' } }],
-    rules: ['No list or mutation. Ledger and live coverage differ; unknown never authorizes retirement.'],
+    rules: ['Single-target read only; no collection query, create, borrow or retire action. Durable ledger/references and live Git observation have distinct coverage. Unknown physical facts do not establish retirement permission.'],
   },
   workflows_assign: {
     actions: [{ shape: '{sessionId: string, workflowId?: string|null, ticketIds?: string[]}', example: { sessionId: 'actual-direct-child' } }],

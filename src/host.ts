@@ -3565,7 +3565,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       else throw new RequestError('worktree action required at request.action; expected one of {"action":"read"} | {"action":"update","command":{...}} | {"action":"update-observation","command":{...}} | {"action":"reconcile","operationId":"existing-delegation-operation-id"}')
       await ports.authorizeCaller(caller, caller.sessionId!); return active.worktreeAction!(caller, caller.sessionId!, parseHostJson(raw), exec.signal)
     })
-    tool('workflows_resource', "Read recorded Git identity, retention and retirement. Use Git/host tools for checkouts, workflows_worktree for lanes.", async (raw, caller, exec) => {
+    tool('workflows_resource', "Read one recorded resource: Git identity, retention and retirement facts. Use host worktree tools or Git for checkouts/branches and workflows_worktree (if enabled) for lane relationships.", async (raw, caller, exec) => {
       await ports.authorizeCaller(caller, caller.sessionId!)
       const parsed = toolInput(() => parseResourceAction(raw), 'request for this tool must be {action:"read", resourceId: string} using a recorded resource ID.')
       if (parsed.action !== 'read') throw new ControlsError('feature-disabled', 'this tool only reads recorded resources; pass {action:"read", resourceId}. Creating, borrowing and retiring trees is Git work you do with the host tools.')
