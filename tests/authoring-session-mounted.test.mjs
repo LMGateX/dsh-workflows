@@ -11,6 +11,7 @@ import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
 const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
 const { buildSessionHeader } = await loadSDK('@deepseek-ai/dsh-session')
 const { WorkflowManager } = await import('../src/workflows/manager.ts')
+const { AuthoringSessions } = await import('../src/workflows/authoring-session.ts')
 
 // Publishing a durable workspace header and starting an Agent are distinct edges.
 // Control the workspace index, cold log and Agent metadata, never the authorization result.
@@ -235,6 +236,73 @@ test('a different creation under an old id cannot borrow the marker or any old a
   assert.equal(await f.mounted.workflows.scope(agent), undefined)
 })
 
+test('an owner cannot turn ordinary during a slow assignment in another workspace', async () => {
+  const saving = Promise.withResolvers(), finish = Promise.withResolvers()
+  const rows = new Map()
+  const table = { entries: () => rows.entries(), get: key => rows.get(key), async put(key, value) { rows.set(key, value) },
+    async update(key, fn) {
+      const next = fn(rows.get(key))
+      saving.resolve(); await finish.promise
+      rows.set(key, next); return next
+    } }
+  const sessions = new AuthoringSessions(table)
+  const a = { id: 'A', sessionIds: [], getSessionHeaders: () => [] }
+  await sessions.settings(a, { action: 'arm', workspaceId: 'A', revision: 0 }, () => true)
+  const header = buildSessionHeader('writer')
+  const attaching = sessions.attached(a, header, 'new')
+  await saving.promise
+  const b = { id: 'B', sessionIds: ['writer'], getSessionHeaders: () => [header] }
+  const rejected = assert.rejects(sessions.active(b, 'writer', header), { code: 'access-denied' })
+  finish.resolve(); await attaching; await rejected
+})
+
+test('reattaching a designated identity in another workspace does not release it to ordinary supply', async t => {
+  const original = await mount(t)
+  await original.arm(await original.read())
+  original.attach('writer')
+  assert.equal((await original.status('writer')).active, true)
+  const saved = original.checkpoint()
+  const writer = saved.rows.W.shift()
+  assert.equal(writer.id, 'writer')
+  saved.rows.B.unshift(writer)
+  const moved = await mount(t, { saved })
+  assert.equal((await moved.read()).lastSessionId, undefined)
+  assert.equal((await moved.read('B')).lastSessionId, undefined)
+  await assert.rejects(moved.status('writer'), { code: 'access-denied' })
+  assert.equal(await moved.mounted.workflows.scope(await moved.start('writer', 'resume')), undefined)
+  saved.rows.W.unshift(saved.rows.B.shift())
+  const restored = await mount(t, { saved })
+  assert.equal((await restored.status('writer')).active, true)
+})
+
+test('author edit notice ignores unrelated pins and still reports a later takeover', async t => {
+  const workspacePath = await mkdtemp(join(tmpdir(), 'author-notice-'))
+  t.after(() => rm(workspacePath, { recursive: true, force: true }))
+  await mkdir(join(workspacePath, 'draft', 'demo'), { recursive: true })
+  await writeFile(join(workspacePath, 'draft', 'demo', 'SKILL.md'), 'Example')
+  const f = await mount(t, { workspacePath, loader: await import('../src/loader.ts') })
+  const host = f.mounted.workflows
+  const binding = { primary: 'local', extras: [], winners: {}, local: { id: 'inline', name: 'Local', path: 'draft' } }
+  await host.save('W', { library: (await host.read('W')).library, binding }, 0)
+  await f.arm(await f.read())
+  const author = await f.start(f.attach('author'))
+  const prepared = await f.execute('workflows_edit', { operation: 'prepare', path: 'draft' }, author)
+  assert.equal(prepared.value.state, 'ready')
+  assert.equal(prepared.value.protection, 'required')
+  await host.bind('root', binding, 'W')
+  const notices = async step => {
+    const decision = await f.ctx.waterfall('agent/pre-step', { agent: author, turn: 1, step, signal: signal(), messages: [] },
+      async () => ({ kind: 'enter', messages: [] }))
+    return decision.messages.filter(m => m.source?.kind === 'workflows-edit-change')
+  }
+  assert.deepEqual(await notices(1), [])
+  const publication = { workspaceId: 'W', sessionId: 'root', action: 'publication', sourceId: 'local', revision: 1 }
+  const { takeoverToken } = (await f.invoke('workflows', { request: { ...publication, operation: 'status' } })).publications.local
+  await f.invoke('workflows', { request: { ...publication, operation: 'takeover', takeoverToken } })
+  assert.equal((await notices(2)).length, 1)
+  assert.deepEqual(await notices(3), [])
+})
+
 test('a cold header without creation evidence blocks supply and reassignment until the operator cancels', async t => {
   const before = await mount(t)
   await before.saveEnabledFixturePolicy(policy())
@@ -257,6 +325,29 @@ test('a cold header without creation evidence blocks supply and reassignment unt
   assert.equal(blocked.lastSessionId, undefined)
   assert.equal((await f.cancel(blocked)).pending, false)
 })
+
+for (const probe of ['read', 'status']) {
+  test(`the ${probe} suspension survives detachment, restart and a later creation`, async t => {
+    const before = await mount(t)
+    const pending = await before.arm(await before.read())
+    const saved = before.checkpoint()
+    t.mock.timers.tick(1)
+    saved.rows.W.unshift(buildSessionHeader('unwitnessed', { cwd: '/fixture' }))
+    const f = await mount(t, { saved })
+    if (probe === 'read') assert.equal((await f.read()).uncertain, true)
+    else await assert.rejects(f.status('unwitnessed'), { code: 'storage-uncertain' })
+    const checkpoint = f.checkpoint()
+    checkpoint.rows.W = checkpoint.rows.W.filter(h => h.id !== 'unwitnessed')
+    const restored = await mount(t, { saved: checkpoint })
+    const pause = await restored.read()
+    assert.equal(pause.uncertain, true)
+    assert.ok(pause.revision > pending.revision)
+    await assert.rejects(restored.cancel(pending), { code: 'revision-conflict' })
+    await restored.start(restored.attach('too-late'))
+    assert.deepEqual(await restored.read(), pause)
+    assert.equal((await restored.cancel(pause)).pending, false)
+  })
+}
 
 test('Web startup before attach: actual workspace puts decide same-tick ownership before any prompt or read',
   { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed JSON storage' }, async t => {

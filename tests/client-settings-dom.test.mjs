@@ -221,6 +221,7 @@ async function authoringPage(t, authoringSession, props = {}) {
       { id: 'A', title: 'Alpha', status: 'ok', sessionIds: ['used'] },
       { id: 'B', title: 'Beta', status: 'ok', sessionIds: [] },
       { id: 'C', title: 'Unknown', status: 'missing-dir' },
+      { id: 'D', title: ' Alpha  ', status: 'ok', sessionIds: [] },
     ]),
     workflows: async request => {
       workflows.push(copy(request))
@@ -236,7 +237,7 @@ async function authoringPage(t, authoringSession, props = {}) {
   await click(panel.querySelector('summary'))
   const section = () => panel.querySelector('[data-workflow-authoring-session]')
   const action = name => section()?.querySelector(`[data-authoring-action=${name}]`)
-  return { panel, section, action, workflows, calls: f.calls }
+  return { panel, section, action, workflows, calls: f.calls, remote: f.remote }
 }
 
 test('one-shot authoring uses its workspace revision, not the binding draft or assistant switch', async t => {
@@ -247,8 +248,8 @@ test('one-shot authoring uses its workspace revision, not the binding draft or a
     if (request.action !== 'read') view = { ...view, pending: request.action === 'arm', revision: view.revision + 1 }
     return ok(view)
   })
-  assert.match(f.section().textContent, /Alpha.*未指定/)
-  assert.match(f.section().textContent, /创作助手/)
+  assert.match(f.section().textContent, /Alpha · A.*未指定/)
+  assert.match(f.section().textContent, /创作助手.*复用空白旧会话/)
   assert.equal(f.action('arm').textContent, '下一个新顶级会话用于创作（仅一次）')
   await select(named(f.panel, '绑定方式'), 'override')
   await click(f.action('arm'))
@@ -358,8 +359,68 @@ test('one-shot authoring checks uncertain receipts explicitly and separates an e
   assert.doesNotMatch(named(f.panel, 'Existing session workflows').textContent, /Following workspace|Pin current release/)
   assert.match(f.panel.querySelector('[data-settings-scope]').textContent, /Matt Pocock/)
   assert.deepEqual(calls.at(-1), { action: 'status', sessionId: 'used' })
+  await click(button(f.panel, 'Check edit protection'))
+  assert.match(f.panel.textContent, /Edit protection checked. Sources were not refreshed./)
   await click(button(f.panel, 'Global default'))
   assert.equal(f.section(), null)
+})
+
+test('one-shot authoring withdraws a target identity during reload and after lost access, then checks the same ID anew', async t => {
+  const denied = Promise.withResolvers(), recheck = Promise.withResolvers()
+  const checks = []
+  const f = await authoringPage(t, async request => {
+    checks.push(request)
+    if (request.action === 'read') return ok({ revision: 8, pending: true })
+    return checks.length === 2 ? ok({ active: true }) : recheck.promise
+  })
+  const mode = () => named(f.panel, '已有会话的工作流').textContent
+  const reload = () => click(button(f.panel, '重新读取'))
+  await select(named(f.panel, '目标会话'), 'used')
+  assert.match(mode(), /工作流 Skill 创作模式/)
+  const read = f.remote.workflows
+  f.remote.workflows = () => denied.promise
+  await reload()
+  assert.doesNotMatch(mode(), /创作模式/)
+  await React.act(async () => denied.resolve({ ok: false, error: new Error('access denied') }))
+  assert.doesNotMatch(mode(), /创作模式/)
+  assert.match(f.section().textContent, /等待下一个新顶级会话/)
+  assert.equal(checks.length, 2, 'no status lookup based on a failed read')
+  f.remote.workflows = read
+  await reload()
+  assert.doesNotMatch(mode(), /创作模式/)
+  await React.act(async () => recheck.resolve(ok({ active: true })))
+  assert.match(mode(), /工作流 Skill 创作模式/)
+  await click(button(f.panel, '核对编辑保护'))
+  assert.match(f.panel.textContent, /已核对编辑保护，未刷新来源/)
+  assert.doesNotMatch(f.panel.textContent, /已刷新。/)
+  assert.deepEqual(checks, [{ action: 'read', workspaceId: 'A' }, ...Array(3).fill({ action: 'status', sessionId: 'used' })])
+  await select(named(f.panel, '目标会话'), '')
+  await click(button(f.panel, '手动刷新'))
+  assert.match(f.panel.textContent, /已刷新。/)
+})
+
+test('one-shot authoring identifies a local takeover by its saved binding even when the target skips workflows', async t => {
+  const f = await authoringPage(t, async request => request.action === 'status' ? ok({ active: true }) : ok({ revision: 1, pending: false }))
+  const read = f.remote.workflows
+  f.remote.workflows = async request => {
+    const { value } = await read(request)
+    const local = { id: 'local', name: 'Saved local source', path: 'process/review' }
+    return ok({ ...value, binding: { primary: 'local', local, extras: [], winners: {} },
+      publications: { local: { mode: 'auto', state: 'editing', takeoverToken: 'confirmation' } } })
+  }
+  await select(named(f.panel, '目标会话'), 'used')
+  const updates = named(f.panel, '来源更新')
+  assert.match(updates.textContent, /Saved local source.*process\/review/)
+  assert.doesNotMatch(updates.textContent, /手动刷新会立即检查/)
+  await click(updates.querySelector('summary'))
+  await click(button(updates, '接管编辑'))
+  assert.match(updates.textContent, /由会话 used 接管编辑/)
+  await click(button(updates, '确认接管'))
+  assert.deepEqual(f.workflows.at(-1), { action: 'publication', workspaceId: 'A', sessionId: 'used', revision: 72,
+    sourceId: 'local', operation: 'takeover', takeoverToken: 'confirmation' })
+  f.remote.workflows = async () => ({ ok: false, error: new Error('access denied') })
+  await click(button(f.panel, '重新读取'))
+  assert.equal(f.panel.querySelector('[aria-label=来源更新]'), null, 'lost access cannot retain the previous takeover control')
 })
 
 test('workflow settings offer Superpowers as an extra or primary without changing Matt defaults', async t => {

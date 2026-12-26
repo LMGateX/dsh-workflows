@@ -193,6 +193,8 @@ test('authoring owner and child offer only the assistant, without binding, resol
     assert.equal(manager.membership(agent.id, a.id), undefined)
   }
   assert.equal(manager.pinnedRoot(a.id, 'A'), undefined)
+  assert.deepEqual(calls.map(call => call.mock.callCount()), [0, 0, 0])
+  const writes = t.mock.method(host, 'protect')
   for (const action of ['read', 'refresh']) {
     const view = await request({ action, sessionId: a.id })
     assert.equal(view.canSwitch, false)
@@ -211,7 +213,9 @@ test('authoring owner and child offer only the assistant, without binding, resol
     await assert.rejects(request({ action: 'switch', sessionId: a.id, revision: 1, ...(mode && { mode }) }), /authoring/i)
   }
   assert.equal(state(), before)
-  assert.deepEqual(calls.map(call => call.mock.callCount()), [0, 0, 0])
+  // Only the operator settings views inspect the two publication guards.
+  assert.deepEqual(calls.map(call => call.mock.callCount()), [4, 0, 0])
+  assert.equal(writes.mock.callCount(), 0)
   assert.deepEqual((await ctx.skills.list({ scope: next, cwd: root })).map(s => s.name), ['plan', 'review', name])
   assert.equal((await ctx.skills.get(name, { scope: next, cwd: root })).content, 'Old ' + name)
   assert.equal(await host.session(a.id, 'A'), undefined)

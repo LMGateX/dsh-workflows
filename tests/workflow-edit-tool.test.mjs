@@ -5,6 +5,8 @@ import { mountedFixture } from './fixtures/runtime-host.mjs'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { SourceCache } from '../lib/workflows/cache.js'
+import { parseWorkflowRequest } from '../lib/workflows/contract.js'
 import { createWorkflowHost } from '../lib/workflows/host.js'
 import { WorkflowManager } from '../lib/workflows/manager.js'
 import { prepareEdits } from '../lib/workflows/prepare.js'
@@ -184,7 +186,7 @@ test('authoring checks unbound files without creating a pin, then follows actual
   assert.deepEqual(await resolve('draft/new'), { protection: 'not_required' })
 })
 
-test('an unpinned author can prepare and publish only current workspace sources, never bypassing other consumers', async t => {
+async function editableAuthor(t) {
   const root = await mkdtemp(join(tmpdir(), 'workflow-author-edit-'))
   const manager = new WorkflowManager('stable', () => {}, () => {})
   t.after(async () => { await manager.close(); await rm(root, { recursive: true, force: true }) })
@@ -211,6 +213,11 @@ test('an unpinned author can prepare and publish only current workspace sources,
   const prepare = () => prepareEdits(host, scope, 'draft', new Map(), read)
   const send = (operation, fields = {}) => manager.request(host, scope, { action: 'publication', workspaceId: 'W',
     sessionId: scope.sessionId, fromAgent: true, sourceId: source.id, operation, ...fields }, signal)
+  return { host, scope, source, manager, read, signal, prepare, send, file }
+}
+
+test('an unpinned author can prepare and publish only current workspace sources, never bypassing other consumers', async t => {
+  const { host, source, prepare, send, file } = await editableAuthor(t)
   const prepared = await prepare()
   assert.equal(prepared.state, 'ready')
   assert.equal(prepared.protection, 'required')
@@ -235,4 +242,56 @@ test('an unpinned author can prepare and publish only current workspace sources,
   await assert.rejects(send('begin'))
   assert.equal((await prepare()).protection, 'restricted')
   assert.equal(await host.session('author', 'W'), undefined)
+})
+
+test('authoring settings expose only a guard: explicit takeover rotates the edit and prepare resumes it without a pin', async t => {
+  const { host, scope, source, manager, read, signal, prepare, send, file } = await editableAuthor(t)
+  const other = { ...scope, sessionId: 'previous', agent: { id: 'previous' }, authoringSession: false }
+  await host.bind(other.sessionId, binding(source.id), 'W')
+  const previous = await prepareEdits(host, other, 'draft', new Map(), read)
+  assert.equal(previous.state, 'ready')
+  const [{ editId, baseRevision }] = previous.edits
+  await writeFile(file, 'Unpublished working copy')
+  assert.equal((await prepare()).reason, 'occupied')
+  const selected = { workspaceId: 'W', sessionId: scope.sessionId }
+  const settings = fields => manager.request(host, scope, parseWorkflowRequest({ ...selected, ...fields }), signal)
+  const takeover = (takeoverToken, revision) => settings({ action: 'publication', operation: 'takeover',
+    sourceId: source.id, takeoverToken, revision })
+  const catalog = ['read', 'preview', 'operate'].map(key => t.mock.method(SourceCache.prototype, key))
+  const view = await settings({ action: 'read' })
+  const { takeoverToken, ...metadata } = view.publications.target
+  assert.deepEqual(Object.keys(view.publications), [source.id])
+  assert.ok(Number.isSafeInteger(metadata.startedAt))
+  assert.deepEqual(metadata, { mode: 'auto', state: 'editing', revision: baseRevision, baseRevision,
+    startedAt: view.publications.target.startedAt })
+  assert.ok(takeoverToken && takeoverToken !== editId)
+  assert.deepEqual((await settings({ action: 'refresh' })).publications, view.publications)
+  assert.deepEqual(view.effective, binding(null))
+  assert.deepEqual(view.sources, [])
+  assert.deepEqual(view.skills, [])
+  assert.deepEqual(view.errors, [])
+  assert.doesNotMatch(JSON.stringify(view), /Unpublished working copy|payload/)
+  const child = { ...scope, agent: { id: 'child' } }
+  const childRequest = { ...selected, sessionId: child.agent.id, action: 'read' }
+  assert.deepEqual(Object.keys((await manager.request(host, child, childRequest, signal)).publications), [])
+  const modelRead = { ...selected, action: 'read', fromAgent: true }
+  assert.deepEqual(Object.keys((await manager.request(host, scope, modelRead, signal)).publications), [])
+  await assert.rejects(manager.request(host, child, { ...childRequest, action: 'publication', operation: 'takeover',
+    sourceId: source.id, takeoverToken, revision: view.revision }, signal))
+  await assert.rejects(send('takeover', { takeoverToken }))
+  await assert.rejects(takeover('stale', view.revision), /changed/)
+  await assert.rejects(takeover(takeoverToken, view.revision - 1), /Reload/)
+  assert.equal((await prepare()).reason, 'occupied')
+  const taken = (await takeover(takeoverToken, view.revision)).publications.target
+  assert.ok(taken.editId && taken.editId !== editId)
+  assert.equal(taken.takeoverToken, undefined)
+  assert.equal(taken.baseRevision, baseRevision)
+  await assert.rejects(takeover(takeoverToken, view.revision), /changed/)
+  assert.deepEqual((await settings({ action: 'read' })).publications.target, taken)
+  assert.deepEqual(catalog.map(call => call.mock.callCount()), [0, 0, 0])
+  assert.equal((await prepareEdits(host, other, 'draft', new Map(), read)).reason, 'occupied')
+  assert.deepEqual(await prepare(), { state: 'ready', protection: 'required', created: 0, resumed: 1,
+    edits: [{ sourceId: source.id, editId: taken.editId, baseRevision }] })
+  assert.equal(await host.session(scope.sessionId, 'W'), undefined)
+  assert.deepEqual(await host.session(other.sessionId, 'W'), binding(source.id))
 })

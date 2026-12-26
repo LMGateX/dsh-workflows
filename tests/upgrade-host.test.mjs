@@ -49,6 +49,7 @@ test('upgrade sessions seed on each release’s own CLI and change engine before
   for (const [version, expected] of [
     ['0.16.0', '0.3.0-rc.4'], ['0.18.1', '0.3.0-rc.4'], ['0.22.0', '0.3.0-rc.4'],
     ['0.23.0', '0.4.0-alpha.1'], ['0.24.0', '0.4.0-alpha.1'], ['0.25.0', '0.4.0-alpha.1'], ['0.25.1', '0.4.0-alpha.1'],
+    ['0.26.0', '0.4.0-alpha.2'],
   ]) {
     for (const phase of ['install', 'seed']) assert.equal(upgradeHost(version, phase), expected)
     for (const phase of ['upgrade', 'cold', 'reopen']) assert.equal(upgradeHost(version, phase), '0.4.0-alpha.2')

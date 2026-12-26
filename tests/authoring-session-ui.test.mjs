@@ -100,6 +100,22 @@ test('the dock marks a verified blank authoring session without collaboration; d
   assert.equal(f.requests.length, 1)
 })
 
+test('a transient check can recover on the same seat without polling or leaking a late retry', async t => {
+  let attempts = 0
+  const f = await dock(t, async ({ sessionId }) => sessionId === 'A' && ++attempts > 1 ? ok({ active: true }) : { ok: false })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await f.render('A'); assert.equal(f.badge(), null)
+  await React.act(async () => t.mock.timers.tick(500))
+  assert.ok(f.badge())
+  await React.act(async () => t.mock.timers.tick(60_000))
+  assert.equal(f.requests.length, 2)
+  await f.render('B'); assert.equal(f.badge(), null)
+  await f.render('C')
+  for (let i = 0; i < 4; i++) await React.act(async () => t.mock.timers.tick(10_000))
+  assert.deepEqual(f.requests.map(row => row.sessionId), ['A', 'A', 'B', 'C', 'C', 'C'])
+  assert.equal(f.badge(), null)
+})
+
 test('only an active status on this mount counts, never pending, the last ID, failure, or a late response', async t => {
   const late = Promise.withResolvers()
   const f = await dock(t, async ({ sessionId }) => {

@@ -4058,7 +4058,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             const workspace = ctx.workspaceRegistry.get(WorkspaceId(workspaceId))
             const current = () => liveScope(agent) === agent && agent.session === session && cut.proofCurrent()
               && ctx.workspaceRegistry.get(WorkspaceId(workspaceId)) === workspace && !signal.aborted
-            if (workspace && await editNotices.take(agent, { workspaceId, root: workspaceRoot(ctx, workspace), sessionId: agent.id, running: true },
+            if (workspace && await editNotices.take(agent, { workspaceId, root: workspaceRoot(ctx, workspace), sessionId: agent.id, running: true,
+              ...(cut.authoringSession && { authoringSession: true }) },
               async () => (await resolveWorkflowRoots(signal)).roots, current) && current()) {
               const summary = 'Workflow edit protection changed (binding, takeover or transaction end). Stop affected writes. If continuing, coordinate and run workflows_edit prepare before writing again. Do not reopen completed or abandoned edits.'
               const notice = createUserMessage({ content: [{ type: 'text', text: summary }], source: { kind: 'workflows-edit-change', form: 'notice', summary } })

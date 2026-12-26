@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { ChangeEvent, ReactElement, ReactNode } from 'react'
 import type { ControlsRemote, DeliveryConnection, WorkflowLocale, WorkspaceChoice } from './client.js'
 import { useSettingsConnection } from './client-delivery-settings.js'
+import { workspaceTitles } from './client-settings-navigation.js'
 import { waitForAbort } from './controls/read-wait.js'
 import { parseAuthoringView, type AuthoringRequest, type AuthoringView } from './controls/remote-contract.js'
 import { SUPERPOWERS_ID } from './workflows/types.js'
@@ -109,17 +110,19 @@ function releaseComparison(saved: WorkflowView, source: Source, preview: Info, t
 type PublicationCommand = { sourceId: string; operation: Operation; editId?: string; takeoverToken?: string }
 type PublicationConfirmation = { sourceId: string; target: string; operation: 'takeover' | 'hold' }
 function publicationControls(saved: WorkflowView, target: string, t: Text, send: (command: PublicationCommand) => void,
-  confirming: PublicationConfirmation | undefined, confirm: (next?: PublicationConfirmation) => void) {
+  confirming: PublicationConfirmation | undefined, confirm: (next?: PublicationConfirmation) => void, limited: boolean) {
   const entries = Object.entries(saved.publications ?? {})
   if (!entries.length) return null
   const states = { active: t('已生效', 'Active'), pending: t('有待应用的变更', 'Changes pending'),
     editing: t('编辑中，已暂停更新', 'Editing · updates paused'), held: t('已暂停，等待确认', 'Held for confirmation'), failed: t('校验失败', 'Validation failed') }
   const changes = entries.filter(([, item]) => item.state !== 'active').length
   return secondary(t('来源更新', 'Source updates'), t(`${entries.length} 个来源 · ${changes} 个非生效状态`, `${entries.length} sources · ${changes} not active`),
-    hint(t('自动模式等待变更稳定；手动刷新会立即检查并应用未暂停的自动来源。手动模式需单独应用。运行中的任务保留原快照。', 'Automatic updates wait for changes to settle. Refresh sources can apply unpaused automatic sources immediately. Apply manual sources individually. Running tasks keep their snapshot.')),
+    limited ? hint(t('这里只列出已有的编辑保护。要刷新工作区来源，请先清空目标会话。', 'Only existing edit protections are listed here. Clear the target session to refresh workspace sources.'))
+      : hint(t('自动模式等待变更稳定；手动刷新会立即检查并应用未暂停的自动来源。手动模式需单独应用。运行中的任务保留原快照。', 'Automatic updates wait for changes to settle. Refresh sources can apply unpaused automatic sources immediately. Apply manual sources individually. Running tasks keep their snapshot.')),
     !target && hint(t('如要开始或接管编辑，请先在「已有会话的工作流」选择目标会话。', 'To begin or take over an edit, select a target session under Existing session workflows.')),
     ...entries.map(([sourceId, publication]) => {
-      const source = sourceId === 'local' ? saved.effective.local : saved.library.sources.find(item => item.id === sourceId)
+      const source = sourceId === 'local' ? saved.effective.local ?? (saved.binding ?? saved.library.fallback).local
+        : saved.library.sources.find(item => item.id === sourceId)
       const { state, mode, revision, error, editId, takeoverToken, startedAt, baseRevision } = publication
       const editing = state === 'editing'
       const canTakeOver = editing && target && !editId && takeoverToken
@@ -255,17 +258,29 @@ function disambiguate(rows: [string, string][]): Map<string, string> {
 
 // An exact Session status is not a workspace reservation. In particular a positive
 // check must not survive an A → B → A switch, a reconnect or a replacement Host.
-export function useAuthoringStatus(remote: ControlsRemote, sessionId: string, epoch: number) {
-  const query = useMemo(() => ({ sessionId, remote }), [sessionId, remote, epoch])
+export function useAuthoringStatus(remote: ControlsRemote, sessionId: string, epoch: number, targetRead?: number) {
+  const query = useMemo(() => ({ sessionId, remote }), [sessionId, remote, epoch, targetRead])
   const [answer, setAnswer] = useState<{ query: typeof query; active: boolean }>()
   useEffect(() => {
     if (!query.sessionId || typeof query.remote.authoringSession !== 'function') return
     const lifetime = new AbortController()
-    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)])
-    void waitForAbort(signal, () => query.remote.authoringSession({ action: 'status', sessionId: query.sessionId })).then(result => {
-      if (!signal.aborted && result.ok === true && typeof result.value?.active === 'boolean') setAnswer({ query, active: result.value.active })
-    }).catch(() => { /* An unverified Session has no badge. */ })
-    return () => lifetime.abort()
+    // Workspace registration can lag the first dock render. Retry only an
+    // unconfirmed read; never poll a verified seat or replay a write.
+    const delays = [500, 2_000]
+    let retry: ReturnType<typeof setTimeout> | undefined
+    async function check(attempt: number) {
+      const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10_000)])
+      try {
+        const result = await waitForAbort(signal, () => query.remote.authoringSession({ action: 'status', sessionId: query.sessionId }))
+        if (!signal.aborted && result.ok === true && typeof result.value?.active === 'boolean') {
+          setAnswer({ query, active: result.value.active })
+          return
+        }
+      } catch { /* Unverified means no badge. */ }
+      if (!lifetime.signal.aborted && attempt < delays.length) retry = setTimeout(() => void check(attempt + 1), delays[attempt])
+    }
+    void check(0)
+    return () => { lifetime.abort(); clearTimeout(retry) }
   }, [query])
   return answer?.query === query ? answer.active : undefined
 }
@@ -351,6 +366,7 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
   const [destination, setDestination] = useState<Destination>()
   const [choosing, setChoosing] = useState(false)
   const [session, setSession] = useState('')
+  const [targetRead, setTargetRead] = useState<number>()
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(libraryPageSize)
   const [editing, setEditing] = useState<Source>()
@@ -403,6 +419,8 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
       if (options.versionId) input.versionId = options.versionId
     }
     if (saved?.preview) { const { preview: _, ...withoutCandidate } = saved; setSaved(withoutCandidate) }
+    // Keep the draft on a failed reload, but not its proof of Session access.
+    if (action === 'read' || action === 'refresh') setTargetRead(undefined)
     setPending(true); setError(''); setNotice(''); setRemove(undefined)
     if (action === 'preview') { if (source) setSample(undefined); else { setPreview(undefined); setChoosing(false) } }
     try {
@@ -424,12 +442,14 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
         } else setPreview(view)
       } else {
         setSaved(view); update({ library: view.library, binding: view.binding }); setSession(sessionId)
+        if (action === 'read' || action === 'refresh') setTargetRead(generation)
         setSessionVersion('')
         if (action === 'subscribe' || action === 'companions' || options.sources) edit()
         if (action === 'publication' && options.publication?.operation === 'preview' && !view.preview && !view.errors.length) setError(t('无法预览来源', 'Source preview unavailable'))
         if (action === 'authoring') setNotice(t('已保存本工作区的创作助手设置。', 'Authoring assistant setting saved for this workspace.'))
         else if (action === 'companions') setNotice(t('已保存整个工作流的伴生稿策略。', 'Companion policy saved for the whole workflow.'))
         else if (action === 'subscribe') setNotice(t('工作流已登记。请在工作区配置或全局默认中选择。', 'Workflow registered. Choose it in Workspace settings or Global default.'))
+        else if (action === 'refresh' && limited && !view.errors.length) setNotice(t('已核对编辑保护，未刷新来源。', 'Edit protection checked. Sources were not refreshed.'))
         else if (action === 'save' || (action !== 'publication' && action !== 'read' && !view.errors.length)) setNotice(action === 'save' ? t('工作流设置已保存。', 'Workflow settings saved.') : action === 'switch' ? t('已更新会话绑定。', 'Session binding updated.') : t('已刷新。', 'Refreshed.'))
         if (options.next) move(options.next)
       }
@@ -447,7 +467,8 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
   const unsaved = dirty || !!editing || !!policyDraft
   const lock = unsaved || !!remove
   const scopes = { library: t('工作流库', 'Workflow library'), global: t('全局默认', 'Global default'), workspace: t('工作区配置', 'Workspace settings') }
-  const labels = disambiguate(workspaces.map(item => [item.workspaceId, item.label]))
+  const title = workspaceTitles(workspaces)
+  const labels = new Map(workspaces.map(item => [item.workspaceId, title(item)]))
   const sessions = disambiguate((workspace.sessionIds ?? []).map(id => [id, workspace.sessionTitles && Object.hasOwn(workspace.sessionTitles, id) ? workspace.sessionTitles[id]?.trim() || id : id]))
   const global = scope === 'global'
   const { online, epoch } = useSettingsConnection(deliveryGeneration)
@@ -455,7 +476,8 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
   // A read for an isolated target can omit the effective selection while still
   // returning the saved workspace binding. Never infer its mode from that omission.
   const emptyTarget = !!target && saved?.canSwitch === false && !saved.session && saved.effective.primary === null && typeof remote.authoringSession === 'function'
-  const targetMode = useAuthoringStatus(remote, showDesignation && online && workspace.verified && emptyTarget ? target : '', epoch)
+  const checkTarget = showDesignation && online && workspace.verified && emptyTarget && targetRead !== undefined
+  const targetMode = useAuthoringStatus(remote, checkTarget ? target : '', epoch, targetRead)
   const limited = emptyTarget && targetMode !== false
   // The closed summary names the edited scope, not the workspace used only for verification.
   const selection = limited && saved ? saved.binding ?? saved.library.fallback : saved?.effective
@@ -488,8 +510,8 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
       h('h4', null, t('工作流创作会话', 'Workflow authoring session')),
       hint(t('新顶级会话创建即用完这次指定。它及其子代理不加载主工作流和附加包。已有会话、分叉和子代理不消耗指定。',
         'The designation is used at creation. That session and its subagents skip the primary workflow and extra packs. Existing sessions, forks and subagents do not consume it.')),
-      hint(t('无需另启创作助手。指定立即保存，不改绑定或已有会话。请在新会话输入框上方核对创作模式。',
-        'No need to enable the authoring assistant separately. This saves immediately without changing bindings or existing sessions. Check the mode above the new session’s input.')),
+      hint(t('指定立即保存，不改绑定，无需另启创作助手。「新建」可能复用空白旧会话。若输入框上方没有创作标记，请先回此处核对。',
+        'Saves immediately without changing bindings or requiring the assistant switch. New session may reuse a blank session. If there is no authoring label above the input, check here first.')),
       !workspace.verified ? hint(t('请先选择已核验的工作区。', 'Choose a verified workspace first.'))
         : !online ? problem(t('连接已断开，重连后请核对指定状态。', 'Disconnected. Check the designation after reconnecting.'))
         : typeof remote.authoringSession !== 'function' ? hint(t('当前宿主不支持创作会话。', 'This host does not support authoring sessions.'))
@@ -778,7 +800,8 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
       binding ? action(t('恢复继承', 'Restore inheritance'), () => update({ library, binding: null })) : action(t('改为独立配置', 'Customize workspace'), () => update({ library, binding: library.fallback }))),
       binding ? bindingFields(false, binding) : hint(t('继承基线：', 'Inherited baseline: ') + describe(primary)),
       hint(t('关闭主工作流会移除附加包，不关闭创作助手或协作。启用仍受插件总开关控制。', 'Turning off the primary workflow clears extra packs, not the assistant or collaboration. The plugin master switch still applies.')),
-      h('div', { style: row }, action(t('预览组合', 'Preview selection'), () => request('preview'), !!editing), action(t('手动刷新', 'Refresh sources'), () => request('refresh'), lock)))
+      h('div', { style: row }, action(t('预览组合', 'Preview selection'), () => request('preview'), !!editing),
+        action(limited ? t('核对编辑保护', 'Check edit protection') : t('手动刷新', 'Refresh sources'), () => request('refresh'), lock || limited && targetMode !== true)))
   const librarySection = group(t('全局工作流库', 'Global library') + ' · ' + (families.size + ordinary.length),
     hint(t('按工作流登记。添加和移除直接保存；登记后请到工作区配置或全局默认选择。引用按保存的基线统计，只列可核验的关联。当前采用的版本请看工作区配置。', 'Register each workflow once. Changes save immediately. Assign it in Workspace settings or Global default. Verified references refer to saved baselines. See Workspace settings for the version in use.')),
     editor ?? h('div', { style: row }, action(t('添加工作流', 'Add workflow'), () => edit(draftSource()), lock, true)),
@@ -844,6 +867,6 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
         action(t('放弃草稿并重读', 'Discard and reload'), () => request('read'))),
       !editing && !policyDraft && feedback(),
       scope === 'workspace' && sessionBlock,
-      scope === 'workspace' && !lock && publicationControls(saved, target, t, publication => request('publication', { publication }), confirming, confirm),
+      scope === 'workspace' && !lock && (!limited || targetMode === true) && publicationControls(saved, target, t, publication => request('publication', { publication }), confirming, confirm, limited),
       scope === 'workspace' && authoring))
 }

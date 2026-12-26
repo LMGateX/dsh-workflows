@@ -20,10 +20,15 @@ export declare const parseAuthoringState: (value: unknown) => State;
 export declare class AuthoringSessions {
     private readonly table;
     private readonly writes;
-    constructor(table: VersionedTable<State>);
+    private readonly attaching;
+    private readonly owners;
+    constructor(table: VersionedTable<State> & {
+        entries(): Iterable<[string, State]>;
+    });
     private load;
     private save;
     private queue;
+    private suspend;
     attached(workspace: Workspace, header: SessionHeader, birth?: 'new' | 'existing'): Promise<void>;
     active(workspace: Workspace, owner: string, live?: SessionHeader): Promise<boolean>;
     settings(workspace: Workspace, request: Exclude<AuthoringRequest, {

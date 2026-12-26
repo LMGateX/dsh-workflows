@@ -9,7 +9,7 @@ Start from one request. Define the trigger, inputs, output and acceptance check.
 
 When revising a workflow, read old versions as files. Do not load their Skills as instructions, even temporarily. Prefer a fresh session without a fork: removing a Skill cannot undo its influence on earlier decisions or summaries. To investigate past behavior, extract only necessary, authorized, redacted evidence. Do not replay old commands. For an actual trial, use a separate fresh session with permission.
 
-Where available, ask the user to designate the next new top-level session for authoring and confirm the mode above its input. This does not switch an existing session. Check the actual sources; project instructions and other providers still apply.
+Need a clean start? If the user has not already confirmed authoring mode, suggest designating the next new top-level session where supported. Ask them to check the label above its input. This does not switch an existing session. Check the actual sources; project instructions and other providers still apply.
 
 Author, inspect, test or maintain a collection whether never bound, currently bound or unbound again. No future use or stage declaration is needed. Agree on readiness with the user. Guidance grants no permissions.
 

@@ -12,6 +12,8 @@ import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.26.0', commit: '8732541e13729ec65a96909d467f3028f251f314',
+    sha256: '16949a7dd12cc942d6acd79fe2eae5102ea5f225ca239bf28388edd4ad327524' },
   { version: '0.25.1', commit: 'd0c67296c716ce60fb9e179ab0464741fc8fb6f8',
     sha256: 'b75cc92e01b82f0b62734004473851204613e01f38a715954a522b05e043a7b6' },
   { version: '0.25.0', commit: '7dcf1a991258b6e9f4c5922f5f4b9c386558da83',
@@ -44,6 +46,11 @@ for (const { version, commit, sha256 } of releases) {
 
 test('Web can install the new archive without re-enabling a disabled 0.18.1 bundle', archiveOptions, async t => {
   const { version, commit, sha256 } = releases.find(entry => entry.version === '0.18.1')
+  await upgrade(t, version, commit, sha256, true)
+})
+
+test('a disabled 0.26.0 installation stays disabled on the same CLI', archiveOptions, async t => {
+  const { version, commit, sha256 } = releases.find(entry => entry.version === '0.26.0')
   await upgrade(t, version, commit, sha256, true)
 })
 

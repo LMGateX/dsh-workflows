@@ -7,10 +7,10 @@ import { observeSkillRead } from './skill-results.js'
 import { discoverReleases, publicationIdentity, usesWorkspaceRoot } from './loader.js'
 import { previousStable, sameFamily, sessionBinding, stableBinding, switchBinding } from './session-policy.js'
 import { applyCompanionPolicy, checkSubscriptionSave, normalizeNewSources, subscriptionRequest, syncSubscriptions } from './subscriptions.js'
-import { editOwner, ownerToken, SourceCache } from './cache.js'
+import { editOwner, ownerToken, SourceCache, startEdit } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
 import { eligibleSources } from './protection.js'
-import { sourceBirth, type WorkflowHost, type WorkflowScope } from './host.js'
+import { sourceBirth, type Guard, type WorkflowHost, type WorkflowScope } from './host.js'
 import { SUPERPOWERS_ID, type Binding, type EventReminders, type Info, type Loaded, type WorkflowRequest, type Source, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
 
 export interface SkillRole extends Readonly<EventReminders> {
@@ -477,6 +477,12 @@ export class WorkflowManager {
     // Settings metadata is still real. Do not synchronize or resolve the old
     // workspace selection merely to inspect an author or operate on one edit.
     const publication = scope.authoringSession && action === 'publication'
+    const takeover = publication && request.operation === 'takeover'
+    // Only operator settings for the verified owner may reveal transfer tokens.
+    // A child inherits isolation, not the right to acquire an edit.
+    const guardView = scope.authoringSession && !request.fromAgent && !!sessionId &&
+      (!scope.agent || scope.agent.id === sessionId) && (!request.sessionId || request.sessionId === sessionId) &&
+      (action === 'read' || action === 'refresh' || takeover)
     const isolated = scope.authoringSession && (action === 'read' || action === 'refresh' || publication || !!request.source)
     const state = !isolated && (action === 'read' || action === 'refresh')
       ? await syncSubscriptions(host, workspaceId, root, signal, this.cache)
@@ -518,11 +524,12 @@ export class WorkflowManager {
         ? stableBinding(settings.library, baseline)
         : await this.automatic(host, scope, settings, baseline, session, signal, warnings, action === 'save')
     const effective = action === 'switch' ? switchBinding(settings.library, target, session, request) : target
-    const eligible = publication ? eligibleSources(baseline, baseline, settings.library) : undefined
-    const editable = selection(settings, publication ? baseline : effective).filter(source => source !== 'matt' && !source.git &&
-      (!eligible || source.id === request.sourceId && eligible.includes(source.id)) &&
+    const eligible = publication || guardView ? eligibleSources(baseline, baseline, settings.library) : undefined
+    const editable = selection(settings, eligible ? baseline : effective).filter(source => source !== 'matt' && !source.git &&
+      (!eligible || eligible.includes(source.id) && (!publication || source.id === request.sourceId)) &&
       (source.id === 'local' || settings.library.sources.some(item => item.id === source.id)))
     const owner = sessionId && editOwner(workspaceId, sessionId)
+    let transferred: Guard | undefined
     let preview: Info | undefined
     if (action === 'publication') {
       const source = editable.find(item => item !== 'matt' && item.id === request.sourceId)
@@ -535,8 +542,20 @@ export class WorkflowManager {
             !selection(stored, binding).some(item => isDeepStrictEqual(item, source))) throw new Error('Workflow is not bound to this session')
       } else if (request.revision !== stored.revision) throw new Error('Reload workflow settings before publication')
       signal.throwIfAborted()
-      const candidate = await this.cache.operate(source, root, host, stored.revision, request.operation, owner, request.editId, request.takeoverToken)
-      if (candidate) preview = describe(candidate)
+      if (takeover) {
+        // Like prepare, commit the guard directly. Initializing the source cache
+        // here would restore the previous consumer’s entire execution snapshot.
+        if (!guardView || !owner || request.sessionId !== sessionId) throw new Error('Select the authoring owner for takeover')
+        const guard = await host.guard(publicationIdentity(source, root).key)
+        const current = ownerToken(owner)
+        if (!guard.edit || guard.edit.owner === current || ownerToken(guard.edit.id) !== request.takeoverToken)
+          throw new Error('Edit changed; confirm takeover again')
+        signal.throwIfAborted()
+        transferred = await host.protect(startEdit(guard, current), stored.revision)
+      } else {
+        const candidate = await this.cache.operate(source, root, host, stored.revision, request.operation, owner, request.editId, request.takeoverToken)
+        if (candidate) preview = describe(candidate)
+      }
     }
     const result = await this.resolve(host, settings, effective, root, false, action === 'refresh', action === 'preview' || action === 'save', request.operation === 'preview')
     const { skills, sources, conflicts, errors } = result
@@ -593,8 +612,17 @@ export class WorkflowManager {
     const publications: NonNullable<WorkflowView['publications']> = Object.create(null)
     if (action !== 'preview') for (const source of editable) {
       if (source === 'matt') continue
-      try { publications[source.id] = this.cache.status(source, root, owner, request.fromAgent) }
-      catch (error) { errors.push(message(error)) }
+      try {
+        if (guardView) {
+          // These are ongoing edits only, not a claim about the current files.
+          signal.throwIfAborted()
+          const { edit, active, manual } = transferred ?? await host.guard(publicationIdentity(source, root).key)
+          if (!edit) continue
+          publications[source.id] = { mode: manual ? 'manual' : 'auto', state: 'editing', startedAt: edit.startedAt,
+            ...(active && { revision: active }), ...(edit.baseRevision && { baseRevision: edit.baseRevision }),
+            ...(owner && ownerToken(owner) === edit.owner ? { editId: edit.id } : { takeoverToken: ownerToken(edit.id) }) }
+        } else publications[source.id] = this.cache.status(source, root, owner, request.fromAgent)
+      } catch (error) { signal.throwIfAborted(); errors.push(message(error)) }
     }
     const collisions = new Set(authoringConflicts(lastGood ?? sources, effective, nativeAuthoring))
     // Discovery can still be serving an earlier session binding. Inspect only its

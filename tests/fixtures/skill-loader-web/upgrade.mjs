@@ -106,7 +106,7 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1'].includes(oldVersion)
+  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1', '0.26.0'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
   const supportsDelivery = supportsInbox || oldVersion === '0.17.0'
   assert.ok(supportsDelivery || oldVersion === '0.16.0')
@@ -170,13 +170,31 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     })
     result = { workspace, session, selected, child, state, delivery, revoked, closed }
   } else if (phase === 'upgrade') {
-    await verifyRefusal(ctx, oldVersion)
+    if (oldVersion === '0.26.0') {
+      await ready(ctx)
+      const entry = (await ctx.pluginManager.listBundles()).find(row => row.name === bundle)
+      assert.ok(entry?.enabled && entry.installed && !entry.error)
+      assert.equal(entry.version, oldVersion)
+      assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, oldVersion)
+    } else await verifyRefusal(ctx, oldVersion)
     result = await install(ctx, 'workflows.tgz', version)
-    if (result.application === 'applied') await verifyNative(ctx, rpc)
+    if (oldVersion === '0.26.0') {
+      // An already mounted same-engine package can remain in the SDK inventory
+      // for this boot. Check disk in install(), then verify the actual product
+      // and the new endpoint on BOTH cold starts, not from this receipt.
+      result.runningInventory = ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version
+      assert.ok([oldVersion, version].includes(result.runningInventory))
+    } else if (result.application === 'applied') await verifyNative(ctx, rpc)
   } else {
     assert.ok(phase === 'cold' || phase === 'reopen')
     await verifyNative(ctx, rpc)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, version)
+    if (oldVersion === '0.26.0') {
+      const view = await rpc('authoringSession', { request: { action: 'read', workspaceId: saved.workspace } })
+      assert.deepEqual(view, { revision: 0, pending: false })
+      const status = await rpc('authoringSession', { request: { action: 'status', sessionId: saved.session } })
+      assert.equal(status.active, false)
+    }
     for (const workspaceId of [null, saved.workspace]) {
       const settings = await rpc('readInboxSettings', { input: { workspaceId } })
       assert.equal(settings.workspaceId, workspaceId)

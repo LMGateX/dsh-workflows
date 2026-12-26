@@ -49,7 +49,18 @@ function same(a: Birth, b: Birth) { return a.id === b.id && a.createdAt === b.cr
 // not an Agent announcement, first prompt, tab switch or slash command, is the edge.
 export class AuthoringSessions {
   private readonly writes = new Map<string, Promise<void>>()
-  constructor(private readonly table: VersionedTable<State>) {}
+  private readonly attaching = new Map<string, Promise<void>>()
+  // Sessions have globally unique ids. Keep an inverse index, not a scan of
+  // every workspace on each policy check. Detachment never releases an identity.
+  private readonly owners = new Map<string, string>()
+  constructor(private readonly table: VersionedTable<State> & { entries(): Iterable<[string, State]> }) {
+    for (const [workspaceId, state] of table.entries()) {
+      for (const session of parseAuthoringState(state).sessions) {
+        if (this.owners.has(session.id)) invalid('authoring session in multiple workspaces')
+        this.owners.set(session.id, workspaceId)
+      }
+    }
+  }
 
   private async load(workspace: Workspace) {
     const raw = await createDomainVersionedStorage(this.table, workspace.id, parseAuthoringState).read()
@@ -70,6 +81,11 @@ export class AuthoringSessions {
     return result
   }
 
+  private suspend(workspace: Workspace, state: State) {
+    if (!state.pending || state.pending.uncertain) return state
+    return this.save(workspace, state, { ...state, revision: increment(state.revision), pending: { ...state.pending, uncertain: true } })
+  }
+
   attached(workspace: Workspace, header: SessionHeader, birth?: 'new' | 'existing') {
     if (!ordinary(header)) return Promise.resolve()
     // During the synchronous domain/changed callback the SDK still exposes the
@@ -77,42 +93,66 @@ export class AuthoringSessions {
     const raw = this.table.get(workspace.id)
     if (!this.writes.has(workspace.id) && (raw === undefined || !parseAuthoringState(raw).pending)) return Promise.resolve()
     const prior = headers(workspace)
-    return this.queue(workspace.id, async () => {
+    // A move to another workspace is a separate FIFO. Fence by Session too,
+    // including the time its original claim waits for an earlier workspace edit.
+    const preceding = this.attaching.get(header.id)
+    const operation = this.queue(workspace.id, async () => {
+      if (preceding) await preceding
       const state = await this.load(workspace)
       const p = state.pending
       if (!p || p.uncertain || !candidate(p, header)) return
       const revision = increment(state.revision)
-      if (!birth || prior.some(h => candidate(p, h))) {
+      if (!birth || this.owners.has(header.id) || prior.some(h => candidate(p, h))) {
         // A durable header alone proves neither startup nor the first attachment.
         // Never guess from millisecond times or issue the slot to a later Session.
-        await this.save(workspace, state, { ...state, revision, pending: { ...p, uncertain: true } })
+        await this.suspend(workspace, state)
       } else if (birth === 'existing') {
         await this.save(workspace, state, { ...state, revision, pending: { ...p, existing: [...p.existing, header.id] } })
       } else {
         await this.save(workspace, state, { revision, sessions: [...state.sessions, { id: header.id, createdAt: header.createdAt }] })
+        this.owners.set(header.id, workspace.id)
       }
     })
+    this.attaching.set(header.id, operation)
+    const clear = () => { if (this.attaching.get(header.id) === operation) this.attaching.delete(header.id) }
+    void operation.then(clear, clear)
+    return operation
   }
 
   async active(workspace: Workspace, owner: string, live?: SessionHeader): Promise<boolean> {
+    const attaching = this.attaching.get(owner)
+    if (attaching) await attaching
     const fence = this.writes.get(workspace.id)
     if (fence) await fence
     const state = await this.load(workspace)
-    const assigned = state.sessions.find(s => s.id === owner)
+    const original = this.owners.get(owner)
+    if (original && original !== workspace.id) throw new ControlsError('access-denied', 'authoring workspace mismatch')
+    const assigned = original && state.sessions.find(s => s.id === owner)
+    if (original && !assigned) throw new ControlsError('storage-uncertain', 'authoring record changed')
     if (!assigned && !state.pending) return false
     const actual = live ?? headers(workspace).find(h => h.id === owner)
     if (!actual || actual.id !== owner || assigned && (!ordinary(actual) || !same(assigned, actual)))
       throw new ControlsError('access-denied', 'authoring owner is unverified')
-    if (!assigned && state.pending && candidate(state.pending, actual))
+    if (!assigned && state.pending && candidate(state.pending, actual)) {
+      if (!state.pending.uncertain) await this.queue(workspace.id, async () => {
+        const latest = await this.load(workspace)
+        if (latest.revision === state.revision) await this.suspend(workspace, latest)
+      })
       throw new ControlsError('storage-uncertain', 'unconfirmed authoring assignment')
+    }
     return !!assigned
   }
 
   settings(workspace: Workspace, request: Exclude<AuthoringRequest, { action: 'status' }>,
     current: () => boolean): Promise<AuthoringView> {
+    // Freeze the evidence before entering the FIFO. A later attach has its own
+    // ordered receipt and must not be mistaken for a missed one.
+    const observed = request.action === 'read' ? headers(workspace) : []
     return this.queue(workspace.id, async () => {
       if (!current()) throw new ControlsError('access-denied', 'workspace changed')
       let state = await this.load(workspace)
+      const pending = state.pending
+      if (pending && observed.some(h => candidate(pending, h))) state = await this.suspend(workspace, state)
       if (request.action !== 'read') {
         if (request.revision !== state.revision || !!state.pending !== (request.action === 'cancel'))
           throw new ControlsError('revision-conflict', 'reread the current authoring selection')
@@ -127,10 +167,10 @@ export class AuthoringSessions {
       }
       if (!current()) throw new ControlsError('access-denied', 'workspace changed after save')
       const last = state.sessions.at(-1), p = state.pending
-      const list = last || p ? headers(workspace) : []
+      const list = last ? headers(workspace) : []
       return { revision: state.revision, pending: !!p,
-        ...(p && (p.uncertain || list.some(h => candidate(p, h))) && { uncertain: true as const }),
-        ...(last && list.some(h => same(h, last)) ? { lastSessionId: last.id } : {}) }
+        ...(p?.uncertain && { uncertain: true as const }),
+        ...(last && list.some(h => same(h, last) && ordinary(h)) ? { lastSessionId: last.id } : {}) }
     })
   }
 }
