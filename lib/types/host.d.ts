@@ -211,6 +211,7 @@ export interface SupervisionFacts {
 }
 /** The core is supplied by the package composition, not fabricated by this adapter. */
 export interface RuntimeFacade {
+    deliveryMap(caller: HostCaller, sessionId: string, request: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
     deliveryAssigned?(sessionId: string, ownerSessionId: string, signal?: AbortSignal): Promise<boolean>;
     withDeliveryContext?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean, effect: (cut: DeliveryRuntimeCut) => Promise<T>, activateWorkspace?: string): Promise<T>;
     readSupervisionFacts?(caller: HostCaller, sessionId: string, includeTicketModes: boolean, signal: AbortSignal): Promise<SupervisionFacts>;
@@ -308,6 +309,7 @@ export interface NativeSubagentCountState {
     readonly foreignSessionIds?: ReadonlySet<string>;
 }
 export interface HostPorts {
+    readDeliverySource?: import('./controls/delivery-map.js').DeliverySourceReader;
     /** Elapsed admission wait only, excluding authority checks and original reads. */
     reportDeliveryWait?(milliseconds: number): void;
     deliveryDirectory?(owner: string, signal: AbortSignal): Promise<readonly {

@@ -48,6 +48,9 @@ export interface ConsumptionSnapshot {
   /** The automatic context view may intentionally omit authorized references. */
   readonly taskReferenceProgressCoverage?: 'partial-current'
   readonly windows: WindowSnapshot | null
+  /** Wall time of the actual host window read (ms), never presentation or cache-hit time. */
+  readonly windowReadAt?: number
+  readonly deliveryMap?: import('./delivery-map.js').DeliveryMapView
   readonly resources: readonly ResourceView[]
   /** Re-established native count provenance; null means no window facts were read. */
   readonly nativeCount?: { readonly reestablished: boolean; readonly runtimeId: string; readonly previousRuntimeId: string | null } | null
@@ -252,7 +255,8 @@ function category(rows: readonly unknown[], location: QueryLocator, counts: unkn
   // obligation even though its compatibility count is still shown. Other categories
   // retain the smaller allocation that reserves space for task references.
   const decision = kind === 'decisions' || kind === 'decision-only'
-  const textBudget = decision ? 1850 : CATEGORY_TEXT_BUDGET
+  // The host T page shares its allowance with the mandatory source and warning.
+  const textBudget = decision ? 1850 : kind === 'ticket-window' ? CATEGORY_TEXT_BUDGET - 448 : CATEGORY_TEXT_BUDGET
   const query = currentLocator(kind)
   const shown: unknown[] = []
   const currentFactsSignature = currentSignature(rows)
@@ -261,7 +265,7 @@ function category(rows: readonly unknown[], location: QueryLocator, counts: unkn
   for (let index = 0; index < rows.length; index++) {
     const raw = rows[index] as Record<string, unknown>
     const locator = currentLocator(kind, raw)
-    if (kind === 'ticket-closeout') {
+    if (kind === 'ticket-closeout' || kind === 'ticket-window') {
       // Held handles are opaque. If a row does not fit, omit it whole and keep the authorized page locator.
       shown.push({ ...raw, query: locator })
       if (canonical(envelope()).length > textBudget) shown.pop()
@@ -367,7 +371,61 @@ function nativeExecutionFacts(snapshot: ConsumptionSnapshot, important: readonly
       ? { historyQuery: { tool: 'workflows_history', action: 'query', query: { kind: 'native-execution', limit: 20 } } } : {}),
     currentFactsSignature: currentSignature(sorted(rows, row => row.sessionId)) }
 }
-function facts(snapshot: ConsumptionSnapshot, important: readonly NativeExecutionView[], tickets: TicketClaimRows, closeout: readonly TicketCloseoutRow[] | undefined, tools: GuidanceTools) {
+interface OwnerSnapshot extends ConsumptionSnapshot {
+  readonly hostTickets: boolean
+  readonly tUsage?: Pick<WindowSnapshot['T'], 'used' | 'capacity'>
+  readonly tSource?: Record<string, unknown>
+  readonly tVersions?: unknown
+}
+
+const tWarning = "Reference only: non-authoritative, not real-time, may lag. Use the lead’s latest delivery document and matching checks; respect host denials. Never dispatch, wake, reserve or release based on this hint."
+const readTime = (value?: number | null) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+
+// Project before selecting notices, linked executions and equality keys. A hidden
+// hold must not reappear as a pending release, a Team row or a reason to re-send.
+function ownerSnapshot(snapshot: ConsumptionSnapshot): OwnerSnapshot {
+  const { policy, windows, team, deliveryMap } = snapshot
+  const { pendingRelease: _release, ticketCloseout: _closeout, ...rest } = snapshot
+  const hidden: OwnerSnapshot = { ...rest, hostTickets: false, windows: windows && { ...windows, tickets: [] },
+    ...(team?.role === 'lead' && { team: { role: 'lead', used: team.used } }) }
+  if (!policy.workspaceVerified || !policy.collaborationEnabled || policy.windows.injectT !== true
+    || snapshot.authorizationScope?.kind === 'assigned' || snapshot.records?.scope.kind === 'assigned'
+    || windows?.scope.kind === 'assigned') return hidden
+  const origin = { capacity: 'host window configuration', warning: tWarning }
+  if (deliveryMap === undefined) {
+    const source = { ...origin, used: 'host window snapshot' }
+    if (!windows || windows.scope.kind !== 'coordinator' || coverage(snapshot, 'windows') !== 'current'
+      || windows.T.used !== windows.tickets.filter(row => row.held).length) {
+      return { ...hidden, tSource: { ...source, status: 'unknown' } }
+    }
+    return { ...snapshot, hostTickets: true, tUsage: windows.T,
+      tSource: { ...source, revision: windows.revision ?? null, readAtMs: readTime(snapshot.windowReadAt) } }
+  }
+  // Copy only the authorized location and observation, never document rows or diagnostics.
+  const { used, capacity } = deliveryMap
+  const sources = deliveryMap.sources.map(({ source, batch, revision, status, readAt }) =>
+    ({ source, batch, revision, status, readAt: readTime(readAt) }))
+  const source = { ...origin, used: 'delivery document mapping', timestampUnit: 'unix-ms' }
+  const tVersions = sources.map(({ source, batch, revision, status }) => [source, batch, revision, status])
+  const fits = canonical({ ...source, sources }).length <= CATEGORY_TEXT_BUDGET
+  if (!windows || windows.scope.kind !== 'coordinator' || !fits || !sources.length || used === null || !Number.isSafeInteger(used) || used < 0
+    || sources.some(row => row.status !== 'current' || !row.source || !row.batch)) {
+    return { ...hidden, tVersions, tSource: { ...source, status: 'unknown', ...(fits && { sources }) } }
+  }
+  return { ...hidden, tVersions, tSource: { ...source, sources }, tUsage: { used, capacity } }
+}
+
+function windowLimits({ hostTickets, policy, team }: OwnerSnapshot) {
+  return { ...(hostTickets && { ticketWindowSize: policy.windows.ticketWindowSize }),
+    ...(team?.role !== 'lead' && { runningSubagentLimit: policy.windows.runningSubagentLimit }) }
+}
+
+// Aggregate readiness can disclose a T overage even with the counts removed.
+function windowStatus({ windows, hostTickets }: OwnerSnapshot) {
+  return !hostTickets && (windows?.status === 'ready' || windows?.status === 'overcommitted') ? undefined : windows?.status
+}
+
+function facts(snapshot: OwnerSnapshot, important: readonly NativeExecutionView[], tickets: TicketClaimRows, closeout: readonly TicketCloseoutRow[] | undefined, tools: GuidanceTools) {
   const records = snapshot.records
   const windows = snapshot.windows
   const taskReferencesAvailable = records?.capabilities?.taskReferences === true && Array.isArray(records.taskReferences)
@@ -375,12 +433,14 @@ function facts(snapshot: ConsumptionSnapshot, important: readonly NativeExecutio
   const progress = records === null ? undefined : referenceProgressGroups(snapshot, records)
   return {
     sessionId: snapshot.sessionId,
+    // Keep the warning and provenance in the facts, not the optional guidance prefix.
+    tSource: snapshot.tSource,
     ...(snapshot.team?.role === 'lead' ? { team: { role: 'lead', used: snapshot.team.used, delivery: snapshot.team.delivery } } : {}),
     ...(closeout === undefined ? {} : { ticketCloseout: { ...category(closeout, { kind: 'ticket-closeout' }) as object, nativePendingCoverage: 'unknown' } }),
     instance: snapshot.instance, delegateRegistered: tools.delegate,
     policy: brief({ configRevision: snapshot.policy.configurationRevision, extensionEnabled: snapshot.policy.extensionEnabled, workspaceEnabled: snapshot.policy.workspaceEnabled,
       workspaceVerified: snapshot.policy.workspaceVerified, features: snapshot.policy.features,
-      windows: snapshot.team?.role === 'lead' ? { ticketWindowSize: snapshot.policy.windows.ticketWindowSize } : snapshot.policy.windows,
+      windows: windowLimits(snapshot),
       pendingDecisions: snapshot.policy.pendingDecisions, query: recordOverview,
       detailsSignature: currentSignature([snapshot.policy.sources]) }, recordOverview),
     records: records === null ? null : {
@@ -399,11 +459,12 @@ function facts(snapshot: ConsumptionSnapshot, important: readonly NativeExecutio
         .map(row => ({ workflowId: row.workflowId, localTicketId: row.localTicketId, sourceRevision: row.revision, value: row.value,
           source: provenance(row), sourceEvidence: 'authored', sourceState: 'unknown' })), { kind: 'taskReferences' }) : null },
     windows: windows === null ? null : { configRevision: windows.configurationRevision,
-      status: windows.status, reason: brief(windows.reason, recordOverview), scope: brief(windows.scope, recordOverview),
-      runtimeKnowledge: brief(windows.runtimeKnowledge, recordOverview), T: windows.T,
+      status: windowStatus(snapshot), reason: brief(windows.reason, recordOverview), scope: brief(windows.scope, recordOverview),
+      runtimeKnowledge: brief(windows.runtimeKnowledge, recordOverview), T: snapshot.tUsage,
+      ...(snapshot.hostTickets && {
+        tickets: category(sorted(windows.tickets.filter(row => row.held), ticketKey), { kind: 'ticket-window' }) }),
       ...(snapshot.team?.role === 'lead' ? { runningDiagnostic: { count: windows.S.used, countKnown: windows.S.countKnown } }
         : { S: { ...windows.S, byState: Object.fromEntries(Object.entries(windows.S.byState).filter(([state]) => state !== 'released')) } }),
-      tickets: category(sorted(windows.tickets.filter(row => row.held), row => canonical([row.workflowId, row.localTicketId])), { kind: 'ticket-window' }),
       executions: category(sorted(windows.executions.filter(row => row.state !== 'released'), row => canonical([row.executionId, row.generation])), { kind: 'executions' }) },
     resources: category(sorted(snapshot.resources.filter(resourceContributesToConsumption), row => row.resourceId).map(resource => ({ resourceId: resource.resourceId,
       ownerInstanceId: resource.ownerInstanceId, identity: { path: resource.identity.path, ownership: resource.identity.ownership }, status: resource.status,
@@ -428,8 +489,8 @@ function facts(snapshot: ConsumptionSnapshot, important: readonly NativeExecutio
       snapshot.sessionId !== snapshot.instance.ownerSessionId || records?.scope.kind === 'assigned' || windows?.scope.kind === 'assigned' ? 'restricted'
         : derivedCoverage(snapshot, 'native-stops', [['windows', windows !== null]], snapshot.nativeStops !== undefined)),
     nativeExecutions: nativeExecutionFacts(snapshot, important, tools),
-    pendingRelease: category(sorted(snapshot.pendingRelease ?? [], row => canonical([row.workflowId, row.localTicketId])), { kind: 'pending-release' }, undefined,
-      derivedCoverage(snapshot, 'pending-release', [['records', records !== null], ['windows', windows !== null]], snapshot.pendingRelease !== undefined)),
+    ...(snapshot.hostTickets && { pendingRelease: category(sorted(snapshot.pendingRelease ?? [], ticketKey), { kind: 'pending-release' }, undefined,
+      derivedCoverage(snapshot, 'pending-release', [['records', records !== null], ['windows', windows !== null]], snapshot.pendingRelease !== undefined)) }),
     capabilities: category(sorted(snapshot.capabilities, row => row.key), { kind: 'capabilities' }),
     health: category(sorted(snapshot.health, row => row.scope), { kind: 'health' }, {
       unknown: snapshot.health.filter(row => ['stale', 'unknown', 'unavailable', 'error', 'failed'].includes(row.status)).length }),
@@ -525,10 +586,10 @@ function conclusionActions(rows: readonly ContextConclusion[] | undefined, relev
 }
 
 /** Compare recipient actions, never claims that historic messages are ours or still visible. */
-function ownerActionKey(snapshot: ConsumptionSnapshot, resources: unknown, important: readonly NativeExecutionView[], tickets: TicketClaimRows,
+function ownerActionKey(snapshot: OwnerSnapshot, resources: unknown, important: readonly NativeExecutionView[], tickets: TicketClaimRows,
   closeout: readonly TicketCloseoutRow[] | undefined, tools: GuidanceTools): string {
   const { records, windows } = snapshot
-  const { extensionEnabled, workspaceEnabled, workspaceVerified, features, pendingDecisions, windows: effectiveLimits } = snapshot.policy
+  const { extensionEnabled, workspaceEnabled, workspaceVerified, features, pendingDecisions } = snapshot.policy
   const isLead = snapshot.team?.role === 'lead'
   const delivery = snapshot.team?.role === 'lead' ? snapshot.team.delivery : undefined
   const linkedGenerations = new Map(delivery?.rows?.filter(row => row.taskId !== null).map(row => [ticketKey(row), row.generation]))
@@ -542,17 +603,18 @@ function ownerActionKey(snapshot: ConsumptionSnapshot, resources: unknown, impor
         row.activity === 'owner-running' || row.activity === 'helper-running' ? 'visible-run' : row.activity,
         row.report?.value.state === 'progress' ? 'progress' : row.report]), omitted: delivery.omitted },
     policy: { extensionEnabled, workspaceEnabled, workspaceVerified, features, pendingDecisions,
-      limits: !features.windows.requested ? null : isLead ? effectiveLimits.ticketWindowSize : effectiveLimits },
+      limits: !features.windows.requested ? null : windowLimits(snapshot) },
     tools,
     records: records === null ? null : { capabilities: records.capabilities,
       workflows: sorted<ActionRecords['workflows'][number]>(records.workflows, row => row.workflowId).map(row => [row.workflowId, claim(row)]),
       ...recordActions(records, () => true, () => true, tickets) },
-    windows: windows === null ? null : { status: windows.status, reason: windows.reason,
+    windows: windows === null ? null : { status: windowStatus(snapshot), reason: windows.reason,
       runtimeKnowledge: { known: windows.runtimeKnowledge.known, reason: windows.runtimeKnowledge.reason },
-      T: windows.T, S: isLead ? { ...(linked ? {} : { used: windows.S.used }), countKnown: windows.S.countKnown }
+      T: snapshot.tUsage, tVersions: snapshot.tVersions,
+      ...(snapshot.hostTickets && { tickets: sorted(windows.tickets.filter(row => row.held), ticketKey) }),
+      S: isLead ? { ...(linked ? {} : { used: windows.S.used }), countKnown: windows.S.countKnown }
         : { capacity: windows.S.capacity, available: windows.S.available, used: windows.S.used,
           countKnown: windows.S.countKnown, countReason: windows.S.countReason },
-      tickets: sorted(windows.tickets.filter(row => row.held), ticketKey),
       executions: sorted(windows.executions.filter(row => row.state !== 'released'), row => canonical([row.executionId, row.generation])) },
     resources, contextConclusions: conclusionActions(snapshot.contextConclusions, () => true),
     worktreeRelations: snapshot.worktreeBindings === undefined ? null
@@ -636,7 +698,7 @@ function referenceGuidance(snapshot: ConsumptionSnapshot, tools: GuidanceTools):
   return sourceLimits + 'For ' + purpose + ', workflows_record put-task-reference accepts source+locator (empty workflow axes allowed). Task content and acceptance remain with the source. Ticketless native work needs no reference/T.'
 }
 
-function protocol(snapshot: ConsumptionSnapshot, closeout: boolean, tools: GuidanceTools): string {
+function protocol(snapshot: OwnerSnapshot, closeout: boolean, tools: GuidanceTools): string {
   const p = snapshot.policy
   const managementOn = p.extensionEnabled && p.workspaceEnabled !== false
   const team = snapshot.team?.role === 'lead'
@@ -647,6 +709,8 @@ function protocol(snapshot: ConsumptionSnapshot, closeout: boolean, tools: Guida
       : "Ordinary mode: when enabled, T and S are this session's configured limits. S is the host's live run status (running descendants, not idle residents). countKnown false means S.used is a stated lower bound with the total unknown. S.depth structures that count by edge distance: direct=1, deeper>=2, unknown=unmeasurable; sum=S.used, levels=exact distances, null=unavailable. S includes all depths; native activation capacity is shared and also counts idle residents. Host permissions prevail.",
     'Execution facts: native subagent lifecycle observation. Capability/health show coverage. Never infer clearance from status/count/hidden/links.',
     ...(managementOn || (snapshot.worktreeBindings?.length ?? 0) + (snapshot.worktreeObservations?.length ?? 0) + (snapshot.nativeExecutions?.length ?? 0) > 0 ? ['Worktree bindings differ from observations. A worktree observation lane is inferred from assignment/binding at read time; cleaned/notes are authored, and created-tree only proves that child created the tree. Detachment does not prove cleanup. Native execution lanes are inferred, not strong bindings or task-completion proof; header cwd is a recorded source value, not proof of the effective initial directory. Ended/completed proves neither business completion nor resource release.'] : ['A worktree observation lane is inferred; tree/cleanup reports are authored, not directory-use or physical cleanup proof.'])]
+  if (snapshot.tVersions !== undefined) lines.push('Mapped T reflects delivery document phases, not host holds or permission to act. Window commands and queries concern separate host registrations.')
+  else if (!snapshot.hostTickets) lines.push('Omitted T data does not mean zero holds.')
   if (closeout) lines.push('Held tasks: runningCoverage reports observed run associations (running, none or unknown), not assignment, completion or permission to resume. pendingDispatches counts verified managed dispatches awaiting execution; native inbox coverage is unknown.')
   lines.push(decisionGuidance(snapshot))
   if (snapshot.team?.role === 'lead' && snapshot.team.delivery !== undefined) lines.push(
@@ -690,7 +754,7 @@ function protocol(snapshot: ConsumptionSnapshot, closeout: boolean, tools: Guida
       lines.push('Windows are configured. Missing observations are unknown.')
       if (tools.assign || tools.delegate) lines.push('Reference discipline: instrument assignment requires registered task references or retained legacy tickets. Do not mirror tickets for this.')
     }
-    lines.push('T counts selected local task handles. Source completion and child outcomes do not release T or clear pending; T release is explicit, not business proof. S follows live program observations, not business labels or managed leases.')
+    lines.push('Host T counts selected local task handles. Source completion and child outcomes do not release T or clear pending; T release is explicit, not business proof. S follows live program observations, not business labels or managed leases.')
   }
   else if (p.features.windows.status === 'disabled') lines.push('Windows are OFF: preserve existing execution facts and records.')
   else lines.push('Windows are unsupported for this policy: usage coverage remains explicit in capabilities; missing facts are not known/free slots.')
@@ -834,23 +898,40 @@ function workerText(snapshot: ConsumptionSnapshot, partition: WorkerPartition) {
 const factsHeader = 'Current runtime facts (null means unavailable/unknown, not zero):\n'
 const unhealthyStatus = (status: string): boolean => ['stale', 'unknown', 'unavailable', 'error', 'failed'].includes(status)
 
-/** Auxiliary summary input must not turn a point-in-time candidate into durable permission.
+/** Reconstruct transient recommendations and T from the next authorized read,
+ * never from a summary (which could outlive this workspace or its opt-in).
  * Only call for an exact owned snapshot; original messages and authored choices are preserved. */
 export function projectDecisionSnapshotForCompaction(text: string): string | undefined {
   const header = text.lastIndexOf(factsHeader)
   if (header < 0) return undefined
   const start = header + factsHeader.length, json = text.slice(start)
-  if (!json.includes('"recommendationSupport"')) return undefined
   try {
-    const facts = JSON.parse(json) as { records?: { decisions?: { rows?: { recommendationSupport?: { status?: string } }[] } } } | null
-    const rows = facts?.records?.decisions?.rows
-    if (!Array.isArray(rows)) return undefined
+    const facts = JSON.parse(json) as {
+      records?: { decisions?: { rows?: { recommendationSupport?: { status?: string } }[] } }
+      windows?: Record<string, unknown>; policy?: { windows?: Record<string, unknown> }; team?: Record<string, unknown>
+    } | null
+    if (!facts || typeof facts !== 'object') return undefined
+    const rows = facts.records?.decisions?.rows
     let changed = false
-    for (const row of rows) if (row?.recommendationSupport?.status === 'candidate') {
+    if (Array.isArray(rows)) for (const row of rows) if (row?.recommendationSupport?.status === 'candidate') {
       delete row.recommendationSupport
       changed = true
     }
-    return changed ? text.slice(0, start) + JSON.stringify(facts) : undefined
+    // Match specific owned fields, including pre-opt-in layouts. Never search
+    // inside ticket content, answers, native observations or user prose.
+    const omit = (row: Record<string, unknown> | undefined, ...keys: string[]) => {
+      if (!row || typeof row !== 'object') return
+      for (const key of keys) if (Object.hasOwn(row, key)) { delete row[key]; changed = true }
+    }
+    omit(facts, 'tSource', 'ticketCloseout', 'pendingRelease')
+    omit(facts.policy?.windows, 'ticketWindowSize', 'injectT')
+    omit(facts.team, 'delivery')
+    omit(facts.windows, 'T', 'tickets')
+    if (facts.windows?.status === 'overcommitted' || facts.windows?.status === 'ready') omit(facts.windows, 'status')
+    if (!changed) return undefined
+    const prefix = text.slice(0, start).split('\n').filter(line => !line.startsWith('T pending release:')
+      && !line.startsWith('Team review:') && !line.startsWith('Held tasks:')).join('\n')
+    return prefix + JSON.stringify(facts)
   } catch { return undefined }
 }
 
@@ -894,13 +975,14 @@ function decisionOnlyProjection(snapshot: ConsumptionSnapshot) {
   return { ...withGuidance(decisionOnlyProtocol(snapshot), factsHeader + JSON.stringify(facts)), actionKey, unhealthy }
 }
 
-function render(snapshot: ConsumptionSnapshot, owner: boolean) {
-  if (snapshot.policy.decisionOnly) return decisionOnlyProjection(snapshot)
-  const unhealthy = snapshot.health.some(row => unhealthyStatus(row.status))
+function render(input: ConsumptionSnapshot, owner: boolean) {
+  if (input.policy.decisionOnly) return decisionOnlyProjection(input)
+  const unhealthy = input.health.some(row => unhealthyStatus(row.status))
   if (!owner) {
-    const partition = workerPartition(snapshot)
-    return { ...workerText(snapshot, partition), actionKey: workerActionKey(snapshot, partition), unhealthy }
+    const partition = workerPartition(input)
+    return { ...workerText(input, partition), actionKey: workerActionKey(input, partition), unhealthy }
   }
+  const snapshot = ownerSnapshot(input)
   const important = actionableExecutions(snapshot), tickets = ticketClaimRows(snapshot.records?.tickets ?? [])
   const closeout = closeoutRows(snapshot), tools = guidanceTools(snapshot)
   const projection = facts(snapshot, important, tickets, closeout, tools)

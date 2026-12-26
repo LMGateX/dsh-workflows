@@ -29,7 +29,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createHash, randomUUID } from 'node:crypto'
 import { waitForAbort } from './controls/read-wait.js'
 import { lstat, readlink } from 'node:fs/promises'
-import { isAbsolute, normalize } from 'node:path'
+import { isAbsolute, join, normalize } from 'node:path'
+import { MAX_SOURCE_BYTES } from './controls/delivery-map-source.js'
 import type { ConsumptionTiming } from './controls/consumption.js'
 import type {} from '@deepseek-ai/dsh-fs'
 import type {} from '@deepseek-ai/dsh-subprocess'
@@ -1467,6 +1468,7 @@ export interface SupervisionFacts {
 
 /** The core is supplied by the package composition, not fabricated by this adapter. */
 export interface RuntimeFacade {
+  deliveryMap(caller: HostCaller, sessionId: string, request: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
   deliveryAssigned?(sessionId: string, ownerSessionId: string, signal?: AbortSignal): Promise<boolean>
   withDeliveryContext?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean, effect: (cut: DeliveryRuntimeCut) => Promise<T>, activateWorkspace?: string): Promise<T>
   readSupervisionFacts?(caller: HostCaller, sessionId: string, includeTicketModes: boolean, signal: AbortSignal): Promise<SupervisionFacts>
@@ -1535,6 +1537,7 @@ export interface NativeSubagentCountState {
   readonly foreignSessionIds?: ReadonlySet<string>
 }
 export interface HostPorts {
+  readDeliverySource?: import('./controls/delivery-map.js').DeliverySourceReader
   /** Elapsed admission wait only, excluding authority checks and original reads. */
   reportDeliveryWait?(milliseconds: number): void
   deliveryDirectory?(owner: string, signal: AbortSignal): Promise<readonly { id: string; name: string; createdAt: number }[] & { readonly known?: boolean }>
@@ -2757,7 +2760,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         names.push(...delivery?.names(agent, owner, policy.controlWorkspaceId) ?? [])
       }
       const standard = !policy.decisionOnly && Object.values(policy.tools).every(value => value === true)
-      return { workspace: policy.controlWorkspaceId, key: JSON.stringify([policy.controlWorkspaceId, policy.decisionOnly, names]), names, standard }
+      return { workspace: policy.controlWorkspaceId, key: JSON.stringify([policy.controlWorkspaceId, policy.decisionOnly, policy.windows.injectT, names]), names, standard }
     }
     const requireTool = async (agent: Agent | undefined, name: string, signal: AbortSignal) => {
       if (!agent || liveScope(agent) !== agent) deny('collaboration is unavailable for this session')
@@ -3081,6 +3084,36 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       nativeSubagentStops(sessionId) { return nativeCounter.stops(sessionId) },
       nativeSubagentCountRevision(sessionId) { return nativeCounter.revision(sessionId) },
       nativeSubagentCountState(sessionId, live) { return nativeCounter.state(sessionId, live) },
+      async readDeliverySource(instance, source, signal) {
+        const owner = SessionId(instance.ownerSessionId), agent = ctx.agents.get(owner)
+        const row = ctx.workspaceRegistry.get(WorkspaceId(instance.controlWorkspaceId))
+        const fs = ctx.get('fs'), policy = ctx.get('sandboxPolicy')
+        const current = await provePolicyWorkspace(instance.controlWorkspaceId, signal)
+        if (!agent || !row || !fs || !policy || !current?.()) throw new ControlsError('access-denied', 'delivery workspace unavailable')
+        const session = agent.session, root = workspaceRoot(ctx, row)
+        const permission = policy.resolve({ session })
+        if (!['workspace-write', 'read-only', 'danger-full-access'].includes(permission.mode)) throw new ControlsError('access-denied', 'unknown file policy')
+        // Never interpret a locator, a child cwd, or remote host paths as local authority.
+        const base = await fs.resolve(root, { signal })
+        let path = root
+        for (const segment of source.split('/')) {
+          path = join(path, segment)
+          const entry = await fs.lstat(path, {}, signal)
+          if (entry?.type !== (path === join(root, source) ? 'file' : 'directory')) throw new ControlsError('access-denied', 'delivery path unavailable')
+        }
+        const target = await fs.resolve(path, { signal }), before = await fs.stat(target, signal)
+        if (fs.processPath(base) !== root || !fs.contains(base, target) || fs.processPath(target) !== path
+            || fs.processPathFromHostPath(path) !== path || before?.type !== 'file' || (before.size ?? 0) > MAX_SOURCE_BYTES
+            || permission.mode === 'workspace-write' && !fs.contains(await fs.resolve(permission.workspaceRoot, { signal }), target))
+          throw new ControlsError('access-denied', 'delivery source must be a regular local workspace file')
+        const bytes = await fs.readBytes(target, signal, MAX_SOURCE_BYTES)
+        const after = await fs.stat(await fs.resolve(path, { signal }), signal)
+        const latest = ctx.get('sandboxPolicy')?.resolve({ session })
+        if (!current() || ctx.agents.get(owner) !== agent || agent.session !== session || latest?.mode !== permission.mode
+            || latest.workspaceRoot !== permission.workspaceRoot || before.version !== after?.version || !ctx.get('fs'))
+          throw new ControlsError('revision-conflict', 'delivery authority or source changed during read')
+        return { root, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+      },
       async openRuntimeStorage(parse) { return ports.openUnitStorage('runtime_bindings', parse) },
       async openUnitStorage<T extends { readonly revision: number }>(suffix: string, parse: (value: unknown) => T) {
         if (closing) throw new ControlsError('access-denied', 'host is disposing')
@@ -3503,6 +3536,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       return active.applyInstrument(caller, caller.sessionId!, recordCommand(raw), exec.signal)
     })
     tool('workflows_window', "Explicitly reserve/release/reacquire local taskReferences or legacy ticket handles in one workflow, not duplicate business lifecycles (empty workflow axes allowed). Reserve/reacquire fail closed on unreadable handles. Explicit release ends occupancy, not the source task; it needs no source/local-ticket read. OFF permits authorized existing release only. Never auto-release on child end, source closure or hiding; legacy terminal pending-release is an authored hint.", async (raw, caller, exec) => {
+      if (raw.action === 'map' || raw.action === 'unmap' || raw.action === 'mapped' || raw.action === 'sync') {
+        await ports.authorizeCaller(caller, caller.sessionId!)
+        return active.deliveryMap(caller, caller.sessionId!, raw, exec.signal)
+      }
       await ports.authorizeCaller(caller, caller.sessionId!); return active.applyTicketWindow(caller, caller.sessionId!, toolInput(() => parseTicketWindowCommand(raw), 'request must contain action (reserve, release, or reacquire), operationId, workflowId and localTicketId. For release/reacquire, also supply the returned positive integer generation; omit it for reserve.'), exec.signal)
     })
     if (active.historyAction) tool('workflows_history', "Read retained instrument history separately from current context. Paging summaries are not full detail. Explicit source cleanup preserving current state differs from derived-copy cleanup; neither deletes Git worktrees or native conversation history.", async (raw, caller, exec) => {
@@ -4275,10 +4312,19 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       }, { prepend: true }))
       disposers.push(ctx.on('agent/request-finish', async (position, next) => {
         const result = await next()
-        if (result?.kind === 'retry' && !closing && !position.signal.aborted && liveScope(position.agent) === position.agent) {
+        if (result?.kind !== 'retry') return result
+        const refresh = async () => {
+          if (closing || position.signal.aborted || liveScope(position.agent) !== position.agent) return
           try { await timedDelivery('deliveryRetry', () => track(() => steps.retry(position))) }
           catch { position.signal.throwIfAborted(); warn() }
         }
+        // A lowered-cap retry compacts after the discarded attempt is logged.
+        // Recheck the actual post-compaction surface before the loop resends.
+        if (result.beforeResend) return { ...result, beforeResend: async () => {
+          await result.beforeResend!()
+          await refresh()
+        } }
+        await refresh()
         return result
       }, { prepend: true }))
       type RoleStep = { agent: Agent; signal: AbortSignal; turn: number; step: number }

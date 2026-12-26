@@ -47,6 +47,7 @@ export interface ReminderInput {
     turn: string;
     level: 'L0' | 'L1';
     eligible: boolean;
+    injectT?: boolean;
     limit?: number;
     existing?: boolean;
 }

@@ -537,26 +537,113 @@ test('a transport ACK does not supersede the visible actionable decision snapsho
   assert.deepEqual(f.root.session.deriveMessages().map(message => message.id), [first.id, notice.id])
 })
 
+test('T opt-out withdraws old model surface on admission, not the events, active holds or explicit reads', async t => {
+  const f = await ready(t)
+  const { createMessage } = await loadSDK('@deepseek-ai/dsh-llm')
+  const { session } = f.root
+  const owner = caller('root')
+  const write = (expectedRevision, command) => f.runtime.applyInstrument(owner, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
+  await write(0, { action: 'put-workflow', operationId: 'add-flow', value: workflow })
+  await write(1, { action: 'put-ticket', operationId: 'add-row', localTicketId: 'A', value: ticket() })
+  const act = (action, generation) => f.runtime.applyTicketWindow(owner, 'root', { operationId: action, workflowId: 'flow',
+    localTicketId: 'A', action, ...(generation === undefined ? {} : { generation }) }, signal())
+  await act('reserve')
+  const save = (injectT, revision) => f.runtime.savePolicy(operator, { ...policy(), policyVersion: 2,
+    workspaceOverrides: { W: { windows: { injectT } } } }, revision, signal())
+  session.append('turn/start', { turn: 1 })
+  const boundary = (type, step) => f.ctx.emit('session/event', session, session.append(type, { turn: 1, step }))
+  const admit = async step => {
+    const [message] = snapshots(await propose(f, signal(), [], step))
+    boundary('step/start', step)
+    await Promise.resolve()
+    if (step === 1) {
+      session.append('system/message', { turn: 1, step, message: createMessage({ role: 'system', content: [],
+        source: { kind: 'system-prompt', sections: [] } }) }, { surfaceOp: 'append' })
+    }
+    session.append('user/message', message, { surfaceOp: 'append' })
+    boundary('step/end', step)
+    return JSON.parse(body(message).split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
+  }
+  const initial = await admit(1)
+  assert.equal(initial.windows.T, undefined)
+  await save(true, 1)
+  const shown = await admit(2)
+  assert.equal(shown.windows.T.used, 1)
+  assert.equal(shown.windows.tickets.rows[0].generation, 1)
+  assert.equal(shown.tSource.used, 'host window snapshot')
+  assert.ok(Number.isSafeInteger(shown.tSource.readAtMs))
+  assert.deepEqual(shown.windows.S, initial.windows.S)
+  await save(false, 2)
+  assert.equal((await admit(3)).windows.T, undefined)
+  assert.doesNotMatch(JSON.stringify(session.deriveMessages()), /host window snapshot|ticketWindowSize/)
+  assert.match(JSON.stringify([...session.ownEvents()]), /host window snapshot/)
+  assert.equal((await f.runtime.readSession(owner, 'root', signal())).windows.T.used, 1)
+  await act('release', 1)
+  await act('reacquire', 1)
+  await save(true, 3)
+  assert.equal((await admit(4)).windows.tickets.rows[0].generation, 2)
+  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+})
+
+test('a visible mapped T refreshes on document revision or loss, not merely a new read time', async t => {
+  const owner = caller('root')
+  const source = 'plans/B12/delivery.md'
+  const document = (revision, stage) => ['## delivery', '```json', JSON.stringify({ batch: 'B12', revision,
+    nodes: [{ node: 'D01', stage }] }), '```'].join('\n')
+  let text = document(1, 'claimed')
+  const f = await ready(t, undefined, (_, ports) => {
+    ports.readDeliverySource = async () => ({ root: '/fixture', text })
+  })
+  await f.runtime.deliveryMap(owner, 'root', { action: 'map', operationId: 'bind', expectedRevision: 0,
+    mapping: { workflowId: 'flow', batch: 'B12', source, section: 'delivery', key: ['batch', 'node'], rows: 'nodes',
+      display: { stage: 'stage' }, occupancy: { acquire: ['claimed'], release: ['returned'] } } }, signal())
+  const read = async step => {
+    const [message] = snapshots(await propose(f, signal(), [], step))
+    f.root.session.append('user/message', message, { surfaceOp: 'append' })
+    return JSON.parse(body(message).split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
+  }
+  assert.equal((await read(1)).tSource, undefined)
+  await f.runtime.savePolicy(operator, { ...policy(), policyVersion: 2, workspaceOverrides: { W: { windows: { injectT: true } } } }, 1, signal())
+  const first = await read(2)
+  assert.equal(first.windows.T.used, 1)
+  assert.equal(first.tSource.sources[0].source, source)
+  assert.deepEqual(snapshots(await propose(f, signal(), [], 3)), [])
+  text = document(2, 'claimed')
+  assert.equal((await read(4)).tSource.sources[0].revision, 2)
+  text = ''
+  const missing = await read(5)
+  assert.equal(missing.windows.T, undefined)
+  assert.equal(missing.tSource.status, 'unknown')
+  text = document(3, 'returned')
+  const restored = await read(6)
+  assert.equal(restored.windows.T.used, 0)
+  assert.equal(restored.tSource.sources[0].revision, 3)
+})
+
 test('only an effective policy change in this workspace supersedes its visible snapshot', async t => {
   const f = await ready(t, ({ ctx, agents }) => {
     const other = actualAgent('other', { cwd: '/fixture-B' })
     ctx.workspaceRegistry.add({ id: 'B', path: '/fixture-B', title: 'Fixture B', sessionIds: [other.id] })
     agents.set(other.id, other)
   })
+  const overrides = { W: { windows: { injectT: true } } }
+  await f.runtime.savePolicy(operator, { ...policy(), policyVersion: 2, workspaceOverrides: overrides }, 1, signal())
   const append = message => f.root.session.append('user/message', message, { surfaceOp: 'append' })
   const [initial] = snapshots(await propose(f))
   append(initial)
   const revisions = async () => (await f.runtime.readPolicy(operator, signal())).revision
-  const save = async workspaceOverrides => f.runtime.savePolicy(operator, { ...policy(), workspaceOverrides }, await revisions(), signal())
-  const unrelated = await save({ B: { windows: { ticketWindowSize: 23 } } })
+  const save = async workspaceOverrides => f.runtime.savePolicy(operator, { ...policy(), policyVersion: 2, workspaceOverrides }, await revisions(), signal())
+  const unrelated = await save({ ...overrides, B: { windows: { ticketWindowSize: 23 } } })
   const explicit = await f.runtime.readSession(caller('root'), 'root', signal())
   assert.equal(explicit.policy.configurationRevision, unrelated.revision, 'explicit reads still expose the exact CAS revision')
   assert.equal(explicit.policy.windows.ticketWindowSize, 2)
   const other = f.agents.get('other')
-  await propose({ ...f, root: other })
+  const [otherSnapshot] = snapshots(await propose({ ...f, root: other }))
+  assert.doesNotMatch(body(otherSnapshot), /ticketWindowSize|tSource|"T":/)
+  assert.match(body(otherSnapshot), /"S":/)
   assert.equal((await f.runtime.readSession(caller('other'), 'other', signal())).policy.windows.ticketWindowSize, 23)
   assert.deepEqual(snapshots(await propose(f, signal(), [], 2)), [])
-  await save({ B: { windows: { ticketWindowSize: 23 } }, W: { windows: { ticketWindowSize: 3 } } })
+  await save({ B: { windows: { ticketWindowSize: 23 } }, W: { windows: { ticketWindowSize: 3, injectT: true } } })
   const [updated] = snapshots(await propose(f, signal(), [], 3))
   assert.match(body(updated), /"ticketWindowSize":3/)
   assert.ok(body(updated).startsWith('Instrument state:'))

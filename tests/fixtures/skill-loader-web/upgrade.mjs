@@ -2,13 +2,27 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { dshVersion, workflowsVersion } from '../../../scripts/lib/release.mjs'
+import { upgradeHost } from './upgrade-host.mjs'
 import { body, calls, configure, driver, section, sources, use } from './consumption-agent.mjs'
 import { operatorGateway, ready, verifyInstalledArchive } from './switch.mjs'
 import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade-delivery.mjs'
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
-export const version = '0.25.1'
+export const version = workflowsVersion
+
+// Absence alone could also mean a missing package or a broken profile.
+export async function verifyRefusal(ctx, oldVersion) {
+  const entry = (await ctx.pluginManager.listBundles()).find(row => row.name === bundle)
+  assert.equal(entry?.installed, true)
+  assert.equal(entry.enabled, true)
+  assert.equal(entry.version, oldVersion)
+  assert.equal(entry.error?.code, 'incompatible-version')
+  assert.deepEqual(entry.error.incompatible, [{ name: bundle, version: oldVersion, runtimeVersion: dshVersion,
+    requirements: { 'engines.dsh': upgradeHost(oldVersion, 'seed') } }])
+  assert.equal(ctx.get('workflowsControls'), undefined)
+}
 
 const workflowId = 'upgrade'
 const localTicketId = 'review-item'
@@ -92,7 +106,7 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0'].includes(oldVersion)
+  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
   const supportsDelivery = supportsInbox || oldVersion === '0.17.0'
   assert.ok(supportsDelivery || oldVersion === '0.16.0')
@@ -156,13 +170,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     })
     result = { workspace, session, selected, child, state, delivery, revoked, closed }
   } else if (phase === 'upgrade') {
-    if (['0.24.0', '0.25.0'].includes(oldVersion)) {
-      await ready(ctx)
-      assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, oldVersion)
-    } else {
-      // The target CLI refuses releases built for the previous engine.
-      assert.equal(ctx.get('workflowsControls'), undefined)
-    }
+    await verifyRefusal(ctx, oldVersion)
     result = await install(ctx, 'workflows.tgz', version)
     if (result.application === 'applied') await verifyNative(ctx, rpc)
   } else {

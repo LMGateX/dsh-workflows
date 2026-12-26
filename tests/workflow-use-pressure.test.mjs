@@ -94,8 +94,8 @@ test('credit only measured standalone snapshots still on the live surface', inst
   assert.equal(pressure(agent).replaced.size, 0)
 })
 
-test('active native compaction uses exact route overrides, not summary maxTokens or double reservation', installed, async t => {
-  const { ctx, pressure, agent } = await fixture(t)
+test('the exact route’s pressure trigger ignores both summary and request output caps', installed, async t => {
+  const { ctx, pressure, agent, session } = await fixture(t)
   await ctx.plugin(sdk.LlmRuntime)
   await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-basic')).BasicCompactionEngine, {
     headroomTokens: 5000, thresholdRatio: 0.4, maxTokens: 256,
@@ -104,7 +104,13 @@ test('active native compaction uses exact route overrides, not summary maxTokens
   })
   await ctx.fiber.await()
   assert.equal(ctx.compaction.config.auto, true)
-  assert.equal(pressure(agent).compressionTokens, 104000)
+  const original = pressure(agent)
+  assert.equal(original.compressionTokens, 112_000)
+  assert.equal(original.answerTokens, 8000)
+  session.append('request/header', { header: { config: { ...route, maxTokens: 32_000 } }, reason: 'change' })
+  const changed = pressure(agent)
+  assert.equal(changed.compressionTokens, 112_000)
+  assert.equal(changed.answerTokens, 32_000)
 })
 
 test('preparation follows the captured route and this step’s tools, never the old default cap or window', installed, async t => {
@@ -250,6 +256,61 @@ test('a resumed loop starts with current output options, not a cap from an earli
   assert.equal(pressure(agent, []).answerTokens, 12000)
 })
 
+test('the default large-window trigger rounds down without shrinking the independent answer reserve', installed, async t => {
+  const { ctx, pressure, agent, session } = await fixture(t)
+  await ctx.plugin(sdk.LlmRuntime)
+  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-basic')).BasicCompactionEngine)
+  await ctx.fiber.await()
+  session.append('request/header', { header: { config: { ...route, maxTokens: 256_000 } }, reason: 'change' })
+  session.append('request/context', { ...route, contextWindow: 1_048_576 })
+  const sample = pressure(agent)
+  assert.equal(sample.compressionTokens, 943_718)
+  assert.equal(sample.answerTokens, 256_000)
+  const { projectUses } = await import('../src/workflows/use-budget.ts')
+  const { budget } = projectUses({ revision: 0, workspace: '', changes: [] }, new Map(), 0, sample)
+  assert.equal(budget.limitTokens, 738_099)
+})
+
+test('a route rejected by native pressure validation reports no compaction threshold', installed, async t => {
+  const { ctx, pressure, agent, session } = await fixture(t)
+  await ctx.plugin(sdk.LlmRuntime)
+  ctx.llm.registerAdapter(['local'], new class extends sdk.LlmAdapter {
+    async resolveModel(provider, id) { return { provider, id, name: id, context: { contextWindow: 128_000 } } }
+  }())
+  await ctx.plugin((await loadSDK('@deepseek-ai/dsh-compaction-basic')).BasicCompactionEngine, {
+    retainTokens: 1024,
+    modelPolicies: [
+      { ...route, model: 'no-room', headroomTokens: 128_000 },
+      { ...route, model: 'too-tight', headroomTokens: 21_845 },
+      { ...route, model: 'just-enough', headroomTokens: 21_846 },
+      { ...route, model: 'separate', headroomTokens: 21_845, summarizationProvider: 'local', summarizationModel: 'summary' },
+      { ...route, model: 'ratio-tail', retainTail: true, retainRatio: 0.1 },
+      { ...route, model: 'full-tail', retainTail: true, retainTokens: 95_232 },
+      { ...route, model: 'fixed-tail', retainTail: true },
+    ],
+  })
+  await ctx.fiber.await()
+  const sample = model => {
+    session.append('request/header', { header: { config: { ...route, model, maxTokens: 128_000 } }, reason: 'change' })
+    session.append('request/context', { ...route, model, contextWindow: 128_000 })
+    agent.model.current = () => ({ ...route, model })
+    return pressure(agent)
+  }
+  for (const [model, reason] of [
+    ['no-room', /no pressure budget/], ['too-tight', /minSummaryTokens/],
+    ['ratio-tail', /no message budget/], ['full-tail', /retainTokens/],
+  ]) {
+    const p = sample(model)
+    await assert.rejects(ctx.compaction.compactIfNeeded(agent, 'pressure', signal()), reason)
+    assert.equal(p.compressionTokens, undefined)
+    assert.equal(p.windowTokens, 128_000)
+  }
+  for (const [model, trigger] of [['just-enough', 106_154], ['separate', 106_155], ['fixed-tail', 95_232]]) {
+    assert.equal(sample(model).compressionTokens, trigger)
+    assert.equal(await ctx.compaction.compactIfNeeded(agent, 'pressure', signal()), null)
+  }
+})
+
 test('Web prices on the Host but uses the active Agent preset’s automatic compaction limit', installed, async t => {
   const { ctx: host, agent, session, pressure } = await fixture(t)
   const { ctx: preset } = await fixture(t)
@@ -260,12 +321,15 @@ test('Web prices on the Host but uses the active Agent preset’s automatic comp
   host.provide('agentPresets', { serviceFor: (scope, key) => scope === agent ? preset.get(key) : undefined })
   assert.equal(host.get('compaction'), undefined)
   assert.equal(agent.ctx.get('compaction'), undefined)
-  assert.equal(host.agentPresets.serviceFor(agent, 'compaction').config.headroomTokens, 65536)
+  const config = host.agentPresets.serviceFor(agent, 'compaction').config
+  assert.equal(config.headroomTokens, 32_768)
+  assert.equal(config.thresholdRatio, 0.9)
   session.append('request/header', { header: { config: route }, reason: 'change' })
   session.append('request/context', { ...route, contextWindow: 110000 })
   const p = pressure(agent)
-  assert.equal(p.compressionTokens, 44464)
-  assert.ok(p.estimate('x'.repeat(216019)) > p.compressionTokens)
+  assert.equal(p.compressionTokens, 77_232)
+  const price = p.estimate('x'.repeat(320_000))
+  assert.ok(price > p.compressionTokens && price < p.windowTokens)
 })
 
 test('only the proposed recoverable batch may yield; current and gap messages pay their complete envelopes', installed, async t => {

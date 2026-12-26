@@ -5,10 +5,12 @@ import { join } from 'node:path'
 
 const project = join(process.cwd(), 'project')
 const provider = 'offline'
-const windows = { wide: 512_000, tight: 110_000, pair: 160_000 }
+const windows = { wide: 512_000, tight: 110_000, pair: 184_000 }
 const sample = {
   example: 'The body merely illustrates [mode=persistent].',
-  appendix: 'A 1 B 2. '.repeat(24_000),
+  // 77,640 tokens: just above alpha.2's stock 77,232-token trigger on tight.
+  // Together the two fit pair's raw window, but not its reserved headroom.
+  appendix: 'A 1 B 2. '.repeat(34_500),
   chapter: 'C 3 D 4. '.repeat(45_000),
 }
 export const body = name => `BEGIN-${name}\n${sample[name] ?? `Proof of ${name}.`}\nEND-${name}`

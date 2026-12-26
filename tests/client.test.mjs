@@ -10,6 +10,7 @@ import { buildClient, generateClientDeclaration, BASELINE_EXTERNALS } from '../s
 import { PRIMITIVES_ID, clientPrimitives } from './fixtures/client-primitives.mjs'
 
 const mockReact = {
+  useId: () => 'fixture-settings',
   createElement: (type, props, ...children) => ({ type, props: { ...(props ?? {}), children } }),
   useEffect: () => {}, useState: value => [typeof value === 'function' ? value() : value, () => {}],
   useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),

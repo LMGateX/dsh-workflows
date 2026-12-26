@@ -1,14 +1,24 @@
 export const categories = {
-  overview: ['概览', 'Overview'],
-  workflows: ['工作流管理', 'Workflow management'],
-  skills: ['Skill 加载', 'Skill loading'],
-  collaboration: ['协作与资源', 'Collaboration & resources'],
-  delivery: ['责任与交付', 'Responsibility & delivery'],
-  inbox: ['收件与回流', 'Inbox & follow-up'],
-  decisions: ['裁决与授权', 'Decisions & authorization'],
-  display: ['界面与通知', 'Interface & notifications'],
-  history: ['数据与历史', 'Data & history'],
-  advanced: ['高级与诊断', 'Advanced & diagnostics'],
+  overview: { scope: 'policy', title: ['概览', 'Overview'],
+    note: ['先核对插件与协作开关，再按需试用预设。', 'Check plugin and collaboration switches before trying a preset.'] },
+  workflows: { scope: 'own', title: ['工作流管理', 'Workflow management'],
+    note: ['为工作区选择工作流，或管理全局来源与默认组合。这里的更改单独保存。', 'Choose workflows for a workspace or manage the global library and defaults. Save changes here separately.'] },
+  skills: { scope: 'policy', title: ['Skill 加载', 'Skill loading'],
+    note: ['加载器按配置档单独保存。持久化和回收按普通策略保存。', 'Save the loader per profile. Persistence and cleanup use the ordinary policy.'] },
+  collaboration: { scope: 'policy', title: ['协作与资源', 'Collaboration & resources'],
+    note: ['选择协作模式，再配置上下文、功能和可用工具。', 'Choose a mode, then configure context, features and tools.'] },
+  delivery: { scope: 'filter', title: ['责任与交付', 'Responsibility & delivery'],
+    note: ['按范围筛选会话。会话授权和监督设置分别保存。', 'Filter sessions by scope. Save session permissions and supervision separately.'] },
+  inbox: { scope: 'own', title: ['收件与回流', 'Inbox & follow-up'],
+    note: ['在这里选择接管对象。工作区设置和全局默认分别保存。', 'Choose the inbox below. Save workspace and global routing separately.'] },
+  decisions: { scope: 'policy', title: ['裁决与授权', 'Decisions & authorization'],
+    note: ['推荐支持按会话单独授权。交互偏好按普通策略保存。', 'Authorize recommendations per session. Interaction preferences use the ordinary policy.'] },
+  display: { scope: 'policy', title: ['界面与通知', 'Interface & notifications'],
+    note: ['个人提醒仅保存在本浏览器。显示位置按普通策略保存。', 'Personal alerts apply to this browser. Interface placements use the ordinary policy.'] },
+  history: { scope: 'filter', title: ['数据与历史', 'Data & history'],
+    note: ['按范围筛选会话，选择后才读取详情。', 'Filter sessions by scope. Select one to load its details.'] },
+  advanced: { scope: 'filter', title: ['高级与诊断', 'Advanced & diagnostics'],
+    note: ['核对界面限制和当前范围的策略草稿。', 'Inspect interface limits and the policy draft for this scope.'] },
 } as const
 export type Category = keyof typeof categories
 
@@ -27,21 +37,53 @@ export function workspaceTitles(rows: readonly ScopeName[]): (row: ScopeName) =>
 }
 
 export const settingsStyles = `
-[data-workflows-settings] { container-type:inline-size }
-[data-workflows-settings] :where(select,input,button,fieldset,pre,details) { min-width:0; max-width:100%; box-sizing:border-box }
+[data-workflows-settings] { container-type:inline-size; --wf-line:1px solid var(--dsw-alias-border-l2); --wf-accent:var(--dsw-alias-state-business-primary,currentColor); --wf-tint:color-mix(in srgb,var(--wf-accent) 9%,transparent) }
+[data-workflows-settings] :where(select,input,button,fieldset,legend,pre,details,summary,section,label) { min-width:0; max-width:100%; box-sizing:border-box }
+[data-workflows-settings] :where(section,fieldset,details,header) { overflow-wrap:anywhere }
 [data-workflows-settings] button { white-space:normal; overflow-wrap:anywhere; height:auto; min-height:36px }
-[data-workflows-settings] :focus-visible { outline:2px solid currentColor; outline-offset:2px }
+[data-workflows-settings] :focus-visible { outline:2px solid var(--wf-accent); outline-offset:2px }
 [data-workflows-settings] [hidden] { display:none!important }
-[data-settings-layout] { display:grid; grid-template-columns: 12rem minmax(0,1fr); gap:16px; align-items:start }
-[data-settings-nav] { display:grid; gap:4px; position:sticky; top:4px }
-[data-settings-nav] button, [data-settings-preset], [data-settings-apply] { font:inherit; color:inherit; background:transparent; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; padding:7px 10px; cursor:pointer; text-align:start }
-[data-settings-nav] [aria-current], [data-settings-preset][aria-pressed=true], [data-settings-apply] { font-weight:650; border-inline-start:4px solid var(--dsw-alias-state-business-primary,currentColor); background:color-mix(in srgb,var(--dsw-alias-state-business-primary,currentColor) 11%,transparent) }
-[data-settings-nav] button:hover, [data-settings-preset]:hover { text-decoration:underline }
+[data-workflows-settings] :where(h4,h5) { font-size:15px; font-weight:650; line-height:1.5; margin:0 0 8px }
+[data-workflows-settings] summary { cursor:pointer; min-height:32px }
+:where([data-workflows-settings]) :is([data-settings-heading], [data-settings-scope], [data-settings-subhead]) { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; justify-content:space-between }
+:where([data-workflows-settings]) [data-settings-heading] { padding-bottom:12px; border-bottom:var(--wf-line) }
+:where([data-workflows-settings]) [data-settings-layout] { display:grid; grid-template-columns:11rem minmax(0,1fr); gap:24px; align-items:start }
+:where([data-workflows-settings]) [data-settings-nav] { display:grid; min-width:0; gap:3px; position:sticky; top:60px; border-inline-end:var(--wf-line); padding-inline-end:12px }
+:where([data-workflows-settings]) :is([data-settings-nav] button, [data-settings-preset], [data-settings-apply], [data-settings-draft]) { font:inherit; color:inherit; background:transparent; border:var(--wf-line); border-radius:8px; padding:6px 10px; cursor:pointer; text-align:start }
+:where([data-workflows-settings]) [data-settings-nav] button { border:0; color:var(--dsw-alias-label-secondary); font-size:13px }
+:where([data-workflows-settings]) :is([data-settings-nav] [aria-current], [data-settings-preset][aria-pressed=true], [data-settings-apply]) { color:var(--dsw-alias-label-primary); font-weight:650; background:var(--wf-tint); box-shadow:inset 3px 0 var(--wf-accent) }
+:where([data-workflows-settings]) button[data-settings-draft] { color:var(--dsw-alias-state-warn-label); font-size:13px }
+:where([data-workflows-settings]) [data-settings-scope] { background:var(--dsw-alias-bg-module-platform); border-radius:8px; padding:10px 12px }
+:where([data-workflows-settings]) [data-settings-segment] { padding:4px 0; min-width:0 }
+:where([data-workflows-settings]) [data-settings-segment] + [data-settings-segment] { border-top:var(--wf-line); padding-top:16px }
+:where([data-workflows-settings]) [data-settings-startup] { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr)); padding:0; margin:6px 0 14px; gap:8px; list-style:none; font-size:13px }
+:where([data-workflows-settings]) [data-settings-startup] li { min-width:0; border-inline-start:var(--wf-line); padding-inline-start:10px }
+:where([data-workflows-settings]) [data-settings-diff] { padding:12px 0 0 }
+:where([data-workflows-settings]) [data-settings-diff] p { margin:4px 0 }
 [data-workflows-settings] button:disabled { cursor:not-allowed; opacity:.65 }
+:where([data-workflows-settings]) [data-workflow-editor] > summary { border-block:var(--wf-line) }
+:where([data-workflows-settings]) [data-workflow-editor][open] > summary { border-bottom:0 }
+:where([data-workflows-settings]) [data-workflow-scopes] { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,126px),1fr)); gap:4px; padding:4px; border-radius:10px; background:var(--dsw-alias-bg-module-platform) }
+:where([data-workflows-settings]) [data-workflow-scopes] button { border:1px solid transparent; background:transparent; border-radius:7px; cursor:pointer; color:inherit; font:inherit; padding:5px }
+:where([data-workflows-settings]) [data-workflow-scopes] [aria-pressed=true] { font-weight:650; border:var(--wf-line); background:var(--dsw-alias-bg-base); box-shadow:inset 0 -2px var(--wf-accent) }
+:where([data-workflows-settings]) [data-workflow-feedback]:empty { display:none }
+:where([data-workflows-settings]) [data-workflow-feedback]:not(:empty) { background:var(--wf-tint); padding:8px 12px; border-radius:8px }
+[data-workflows-settings] [data-inbox-save]:enabled { box-shadow:inset 0 0 0 1px var(--wf-accent); cursor:pointer }
+@media (hover:hover) {
+  :where([data-workflows-settings]) :is([data-settings-nav] button:hover, [data-settings-preset]:hover, [data-settings-draft]:hover) { background:var(--wf-tint); text-decoration:underline }
+}
 @container (max-width: 700px) {
-  [data-settings-layout] { grid-template-columns:minmax(0,1fr); gap:10px }
-  [data-settings-nav] { grid-template-columns:repeat(auto-fit,minmax(min(100%,110px),1fr)); position:static }
-  [data-settings-nav] button { text-align:center; font-size:13px; padding:4px; min-height:40px }
+  :where([data-workflows-settings]) [data-settings-layout] { grid-template-columns:minmax(0,1fr); gap:16px }
+  :where([data-workflows-settings]) [data-settings-nav] { grid-template-columns:repeat(auto-fit,minmax(min(100%,110px),1fr)); position:static; padding:0 0 10px; border:0; border-bottom:var(--wf-line) }
+  :where([data-workflows-settings]) [data-settings-nav] button { text-align:center; padding:5px 4px }
+  :where([data-workflows-settings]) [data-settings-nav] [aria-current] { box-shadow:inset 0 -2px var(--wf-accent) }
+}
+@container (max-width: 440px) {
+  :where([data-workflows-settings]) :is([data-settings-scope] label, [data-settings-scope] select) { width:100% }
+  :where([data-workflows-settings]) :is([data-settings-preset], [data-settings-apply]) { flex:1 1 120px; text-align:center }
+}
+@media (pointer:coarse) {
+  [data-workflows-settings] button, [data-workflows-settings] summary { min-height:44px }
 }
 `
 
@@ -69,6 +111,7 @@ const english: Readonly<Record<string, string>> = {
   '工作树绑定': 'Worktree binding',
   '子代理生命周期观测': 'Subagent lifecycle',
   '任务与子代理参考窗口': 'Task and subagent windows',
+  '向 Agent 上下文注入 T 占位摘要': 'Inject T occupancy summary into Agent context',
   '任务票进度': 'Task progress',
   '待裁决事项': 'Pending decisions',
   '会话标题栏': 'Session header',

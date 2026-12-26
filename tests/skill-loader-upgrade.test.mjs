@@ -5,12 +5,15 @@ import { chmod, copyFile, mkdir, readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
+import { upgradeHost } from './fixtures/skill-loader-web/upgrade-host.mjs'
 import { isolatedWeb } from '../scripts/skill-loader-web.mjs'
 import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
 
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.25.1', commit: 'd0c67296c716ce60fb9e179ab0464741fc8fb6f8',
+    sha256: 'b75cc92e01b82f0b62734004473851204613e01f38a715954a522b05e043a7b6' },
   { version: '0.25.0', commit: '7dcf1a991258b6e9f4c5922f5f4b9c386558da83',
     sha256: '0a264e6604eddaf68f3c19f880dd95bbb112f9defe8aefcb31ef302a966aa1f7' },
   { version: '0.24.0', commit: '4b25fdeac61328c5a07ead40f18f11a888457ade',
@@ -35,7 +38,7 @@ const releases = [
 
 for (const { version, commit, sha256 } of releases) {
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.25.1 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+  test(`Web upgrades ${version} directly to 0.26.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -47,7 +50,7 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.25.1')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.26.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)
@@ -60,9 +63,7 @@ async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   await chmod(file, 0o444)
   const check = async () => assert.equal(createHash('sha256').update(await readFile(file)).digest('hex'), sha256)
   await check()
-  const sameHost = ['0.24.0', '0.25.0'].includes(oldVersion)
-  const cold = (phase, saved) => http(worker, { oldVersion, phase, saved }, result => result,
-    !sameHost && ['install', 'disable', 'seed'].includes(phase))
+  const cold = (phase, saved) => http(worker, { oldVersion, phase, saved }, result => result, upgradeHost(oldVersion, phase))
   const installed = await cold('install')
   assert.equal(installed.application, 'applied')
   if (disabled) {
@@ -95,7 +96,7 @@ test('Web refreshes 0.23.0 active uses and roles on the first cold Standard and 
   assert.equal(createHash('sha256').update(await readFile(file)).digest('hex'),
     '152818a50d275276c989b86635d2489899fd0a564f86d3f9738eb4a214325c14')
   const refresh = new URL('./fixtures/skill-loader-web/upgrade-refresh.mjs', import.meta.url)
-  const cold = (phase, saved) => http(refresh, { phase, saved }, result => result)
+  const cold = (phase, saved) => http(refresh, { phase, saved }, result => result, upgradeHost('0.23.0', phase))
   const saved = await cold('seed', await cold('install'))
   const updated = await cold('upgrade')
   t.diagnostic(JSON.stringify(updated))

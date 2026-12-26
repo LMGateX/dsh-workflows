@@ -8,6 +8,8 @@ export interface PendingDecisionsPatch extends FeaturePatch {
 export interface WindowPatch extends FeaturePatch {
   readonly ticketWindowSize?: number
   readonly runningSubagentLimit?: number
+  /** Explicit workspace consent, never an inherited default or an admission setting. */
+  readonly injectT?: boolean
 }
 export interface DisplayPatch {
   readonly header?: boolean
@@ -59,7 +61,7 @@ export type PolicyField =
   | 'workspace.enabled' | 'workspace.decisionOnly' | 'skills.enabled' | 'skills.persistentUse'
   | 'binding.enabled' | 'lifecycle.enabled' | 'windows.enabled'
   | 'ticketProgress.enabled' | 'pendingDecisions.enabled' | 'pendingDecisions.interactionMode'
-  | 'windows.ticketWindowSize' | 'windows.runningSubagentLimit'
+  | 'windows.ticketWindowSize' | 'windows.runningSubagentLimit' | 'windows.injectT'
   | 'display.header' | 'display.inputSummary' | 'display.rightPanel' | 'display.sessionList' | 'display.timeline'
 
 export interface EffectivePolicy {
@@ -88,7 +90,7 @@ export interface EffectivePolicy {
     readonly status: 'disabled' | 'configured' | 'unsupported'
     readonly reason: 'extension-disabled' | 'workspace-disabled' | 'skills-disabled' | 'feature-disabled' | 'workspace-unverified' | 'window-capacity-unset' | 'decision-only' | null
   }>>
-  readonly windows: { readonly ticketWindowSize: number | null; readonly runningSubagentLimit: number | null }
+  readonly windows: { readonly ticketWindowSize: number | null; readonly runningSubagentLimit: number | null; readonly injectT: boolean }
   readonly pendingDecisions: { readonly interactionMode: DecisionInteractionMode }
   readonly display: Required<DisplayPatch>
   readonly sources: Readonly<Record<PolicyField, PolicySource>>
@@ -127,18 +129,18 @@ function parseInteractionMode(value: unknown, where: string): DecisionInteractio
   return value
 }
 
-function parsePatch(value: unknown, where: string): WorkspacePolicyPatch {
+function parsePatch(value: unknown, where: string, workspaceOverride = false): WorkspacePolicyPatch {
   const raw = record(value, where, [...FEATURE_NAMES, 'workspace', 'skills', 'tools', 'display', 'recovery'])
   const result: Record<string, unknown> = {}
   for (const feature of FEATURE_NAMES) {
     if (!Object.hasOwn(raw, feature)) continue
-    const keys = feature === 'windows' ? ['enabled', 'ticketWindowSize', 'runningSubagentLimit']
+    const keys = feature === 'windows' ? ['enabled', 'ticketWindowSize', 'runningSubagentLimit', ...(workspaceOverride ? ['injectT'] : [])]
       : feature === 'pendingDecisions' ? ['enabled', 'interactionMode'] : ['enabled']
     const group = record(raw[feature], where + '.' + feature, keys)
     const parsed: Record<string, unknown> = {}
     for (const key of keys) {
       if (!Object.hasOwn(group, key)) continue
-      parsed[key] = key === 'enabled' ? boolean(group[key], where + '.' + feature + '.' + key)
+      parsed[key] = key === 'enabled' || key === 'injectT' ? boolean(group[key], where + '.' + feature + '.' + key)
         : key === 'interactionMode' ? parseInteractionMode(group[key], where + '.' + feature + '.' + key)
         : capacity(group[key], where + '.' + feature + '.' + key)
     }
@@ -189,7 +191,7 @@ export function parsePolicyIntent(value: unknown): PolicyIntent {
   if (raw.policyVersion !== undefined && raw.policyVersion !== 2) invalid('unsupported policyVersion; use 2')
   const overrides = record(raw.workspaceOverrides, 'policy.workspaceOverrides')
   const entries = Object.entries(overrides).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
-    .map(([key, patch]) => [id(key, 'workspace id'), parsePatch(patch, 'workspaceOverrides.' + key)] as const)
+    .map(([key, patch]) => [id(key, 'workspace id'), parsePatch(patch, 'workspaceOverrides.' + key, true)] as const)
     .filter(([, patch]) => Object.keys(patch).length > 0)
   return freeze({
     ...(raw.policyVersion === 2 ? { policyVersion: 2 as const } : {}),
@@ -236,8 +238,9 @@ export function protectSkillsTransition(previous: PolicyIntent, draft: PolicyInt
   return parsePolicyIntent({ ...draft, defaults, workspaceOverrides: Object.fromEntries(overrides) })
 }
 
-export function hasPersistentUseSettings(intent: PolicyIntent): boolean {
+export function requiresPolicyVersion2(intent: PolicyIntent): boolean {
   const configured = (patch: WorkspacePolicyPatch) => patch.skills?.persistentUse !== undefined || patch.recovery !== undefined
+    || patch.windows?.injectT !== undefined
   return configured(intent.defaults) || Object.values(intent.workspaceOverrides).some(configured)
 }
 
@@ -293,6 +296,7 @@ export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string
   const windows = {
     ticketWindowSize: choose('windows', 'ticketWindowSize', null) as number | null,
     runningSubagentLimit: choose('windows', 'runningSubagentLimit', null) as number | null,
+    injectT: choose('windows', 'injectT', false) === true && workspaceVerified,
   }
   const tools = Object.fromEntries(TOOL_NAMES.map(key => [key, choose('tools', key, true)])) as ToolSelection
   const decisionOnly = choose('workspace', 'decisionOnly', false) as boolean

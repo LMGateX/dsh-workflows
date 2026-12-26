@@ -72,7 +72,7 @@ async function observe(ctx, preset, rpc, { agent, call, child, turn, requests, s
 
 export async function exercise(ctx, { install }, load) {
   const peer = await offline(ctx, load)
-  const rpc = await initialize(ctx, install)
+  const rpc = await initialize(ctx, install, { injectT: true })
   const results = {}
   for (const preset of ['standard', 'ptc']) {
     await leadSession(ctx, peer, preset, undefined, async session => {

@@ -1,5 +1,7 @@
 # 任务权威与协作引用：实施前契约
 
+> **0.26.0 更新。** 本文保留旧版原始契约。显式本地文档映射的当前边界和调用见[接入说明](../CONTROLS.md#delivery-map)。映射行仅供展示，不写任务进度，也不替代需要授权或占位的已登记身份。未映射者仍按原来源契约。
+
 - 日期：2026-11-07。
 - **状态：所有者随后已授权0.16.0隔离开发、测试与push／发布；第11节为本批实施冻结，第1–10节保留前序研究推荐及当时边界，不冒称已实现；生产数据迁移与本机安装仍不包含。**
 - 上位决定：[DESIGN](<DESIGN.md>)；证据与全工具风险矩阵：[职责研究](<TASK_AUTHORITY_RESEARCH.md>)；切片状态：[实施计划](<IMPLEMENTATION_PLAN.md>)；领域词汇：[词表](<../GLOSSARY.md>)。
@@ -201,4 +203,3 @@ T1 开工前固定：新 action／字段和最小存储表示、旧 checkpoint �
 - A core：instrument-state／instruments／history／controls导出及专属领域回归；B runtime/model：runtime／model-tools／host及专属装配／权限回归；C client：真实导出client／必要Remote类型及原生只读呈现；D context/time：consumption／RefreshGate／监督文案及专属计数／时钟／消费回归。每writer一个独立工作树，主代理串行集成；D中的新引用facts接线待A/B类型后补齐，禁止并发共享生成物。
 - 领域公开Interface测新引用→decision→compact／purge／reopen与授权证明；真实Runtime／mounted工具／Remote测T／assign／父链收窄／旧locator／OFF释放／partial success；导出React测来源／未知／两类计数／身份与只读无写；现有baseline／frontier／通知／历史／监督回归全部保留。按竖切RED→GREEN，不以只测新formatter替代真实装配。
 - 集成后独立Standards／Spec复核，source完整suite／strict types／build／vendor、精确归档与隔离双宿主／原生UI门禁，再冻结唯一source／新tag／五资产Release及下载回验。生产88项和其他存量不实迁移；引用成功、T释放、来源关闭、child结局、树处置分别报告。
-

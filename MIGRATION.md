@@ -1,5 +1,13 @@
 # Migration · 迁移与回退
 
+## 0.25.1 → 0.26.0｜DSH 0.4.0-alpha.2
+
+先停写，备份整个配置档、存储、会话以及项目原文。在副本中把宿主切到确切的 alpha.2，再安装 0.26.0 的已核实归档。旧插件被版本门禁拒绝是预期结果，勿加豁免。原有票、柄、代次、授权和书签无需迁移或补占。旧设置没有 `windows.injectT` 时不注入，按需在工作区单独启用。绑定项目文档是独立的可选步骤，不能由旧标记猜测当前占位。
+
+首次写入新工作区字段后旧版的严格策略读取器可能拒绝。映射绑定和读取水位另存，旧版不懂该信息。不要并行写入、删除字段或把撤销映射当作降级。回退时先停写、单独保管新数据和未结事项，恢复同一备份截点的 0.25.1、alpha.1、配置及数据，并核对备份之后的差异。
+
+Stop writers and back up the complete profile, storage, sessions and project sources. Switch to the exact alpha.2 host and verified new archive together. No conversion of existing identities or leases. T injection defaults to off. Old readers do not know the new workspace field or map watermarks; restore the prior host, package and consistent backup as a unit. Preserve later changes separately, never mix writers.
+
 ## 0.25.0 → 0.25.1｜DSH 0.4.0-alpha.1
 
 无需迁移。旧柄、占位、授权、书签及回执原样保留，不重登、不重派、不清提示账。短双段码在合格 L1 中可见，包括同形旧柄。回退至 0.25.0 前先停全部写者、保留完整同截点备份并核对未办；不要混写。更早版本仍受下述限制。

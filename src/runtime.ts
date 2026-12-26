@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { mappedPage, openDeliveryMap } from './controls/delivery-map.js'
 import { isAbsolute, normalize } from 'node:path'
 import { deliveryHandles, deliveryMemberRef, deliveryRoster, type DeliveryRuntimeCut, type DeliveryStart } from './controls/delivery-runtime.js'
 import type { VersionedStorage } from './controls/versioned-storage.js'
@@ -1323,6 +1324,12 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       +'. workflows_team status returns the current link, generation, mode token, task revision and reportRevision for a report. Reports are authored states, not run receipts or native messages.'}:undefined
   })
 
+  const deliveryBindings = async (instance: InstrumentInstance, signal: AbortSignal) => ports.readDeliverySource === undefined ? undefined
+    : openDeliveryMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal)
+  const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope) =>
+    sessionId === view.instance.ownerSessionId && permission.kind === 'coordinator' && view.policy.workspaceVerified
+    && view.policy.collaborationEnabled && !view.policy.decisionOnly && !readTeamAt(view, sessionId)
+
   const inputProgress=(caller:HostCaller,sessionId:string,signal:AbortSignal):Promise<InputProgress>=>queue.read(signal,async()=>{
     const conflict=()=>new ControlsError('revision-conflict','input progress authorization changed during read')
     const readCut=async()=>{
@@ -1362,7 +1369,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     }
     const author:InstrumentAuthor=caller.kind==='user'?{kind:'user',principalId:caller.principalId,sessionId:null}:{kind:'agent',principalId:caller.principalId,sessionId}
     if(suppressed)for(const source of ['records','windows'] as const)health.push({scope:source,status:'unknown',reason:'team-summary-not-shown'})
-    const records=suppressed?null:await covered('records',()=>instruments.readInputProgressAtCut(view.instance,{author,scope:permission},signal,p.decisionOnly))
+    const maps = projectionOwner(view, sessionId, permission) ? await deliveryBindings(view.instance, signal) : undefined
+    const mapped = await maps?.view(p.windows.ticketWindowSize)
+    const records=suppressed?null:await covered('records',()=>instruments.readInputProgressAtCut(view.instance,{author,scope:permission},signal,p.decisionOnly,maps?.includes))
     const windowUsage=p.decisionOnly||suppressed?null:await covered('windows',async()=>{
       await ports.prepareConsumptionStorage?.('windows')
       signal.throwIfAborted()
@@ -1393,6 +1402,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const policy={configurationRevision:p.configurationRevision,controlWorkspaceId:p.controlWorkspaceId,workspaceVerified:p.workspaceVerified,
       extensionEnabled:p.extensionEnabled,workspaceEnabled:p.workspaceEnabled,collaborationEnabled:p.collaborationEnabled,...(p.decisionOnly?{decisionOnly:true}:{}),display:p.display}
     return parseInputProgress({sessionId,caller,instance:view.instance,policy,policyGrants:{revision:before.grantRevision},scope:permission,
+      ...(mapped === undefined ? {} : { deliveryMap: { used: mapped.used, capacity: mapped.capacity, total: mapped.used === null ? null : mapped.rows.length } }),
       records,windows:windowUsage,health,...(teamSummary===undefined?{}:{team:teamSummary}),...(decisionPolicy===undefined?{}:{ownerDecisionPolicy:{
         status:decisionPolicy.status==='active'&&decisionPolicy.expiresAt!==null&&decisionPolicy.expiresAt<=now()?'expired':decisionPolicy.status,expiresAt:decisionPolicy.expiresAt}})})
   }).catch(error=>{signal.throwIfAborted();throw error})
@@ -1409,11 +1419,22 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(canonical(current)!==canonical(expected))throw new ControlsError('revision-conflict','model identity or authorization changed')
   }
   const recordKinds=['workflow','ticket','task-reference','decision','status-count'] as const
-  const recordSources=(records:InstrumentCurrentSnapshot|InstrumentModelCurrent,kind?:typeof recordKinds[number]):ModelRow[]=>{
+  const recordSources=(records:InstrumentCurrentSnapshot|InstrumentModelCurrent,kind?:typeof recordKinds[number], maps?: Awaited<ReturnType<typeof deliveryBindings>>):ModelRow[]=>{
     const sources={
       workflow:()=>('workflows' in records?records.workflows:[]).map(row=>({...modelSource('records',['workflow',row.workflowId],row.revision,row),recordId:row.workflowId,workflowId:row.workflowId,durable:true,preview:{workflowId:row.workflowId,revision:row.revision,title:row.value.title}})),
       ticket:()=>('tickets' in records?records.tickets:[]).map(row=>({...modelSource('records',['ticket',row.workflowId,row.localTicketId],row.revision,row),recordId:JSON.stringify([row.workflowId,row.localTicketId]),workflowId:row.workflowId,durable:true,preview:{workflowId:row.workflowId,localTicketId:row.localTicketId,revision:row.revision,title:row.value.title,statuses:row.value.statuses}})),
-      'task-reference':()=>('taskReferences' in records?records.taskReferences:[]).map(row=>({...modelSource('records',['task-reference',row.workflowId,row.localTicketId],row.revision,row),recordId:JSON.stringify([row.workflowId,row.localTicketId]),workflowId:row.workflowId,durable:true,preview:{kind:'task-reference',workflowId:row.workflowId,localTicketId:row.localTicketId,revision:row.revision,label:row.value.label,source:row.value.source,locator:row.value.locator,sourceObservation:'authored-unverified',...(row.value.progress===undefined?{}:{progressStatus:row.value.progress.status})}})),
+      'task-reference': () => ('taskReferences' in records ? records.taskReferences : []).map(row => {
+        const { workflowId, localTicketId, revision } = row
+        const mapped = maps?.includes(workflowId, localTicketId)
+        const { progress, ...fields } = row.value
+        const value = mapped ? { ...row, value: fields, progressSource: 'delivery-map' } : row
+        const version = mapped ? sourceVersion([revision, maps!.configuration]) : revision
+        return { ...modelSource('records', ['task-reference', workflowId, localTicketId], version, value),
+          recordId: JSON.stringify([workflowId, localTicketId]), workflowId, durable: true,
+          preview: { kind: 'task-reference', workflowId, localTicketId, revision, label: fields.label, source: fields.source,
+            locator: fields.locator, sourceObservation: 'authored-unverified',
+            ...(mapped ? { progressSource: 'delivery-map' } : progress === undefined ? {} : { progressStatus: progress.status }) } }
+      }),
       decision:()=>('decisions' in records?records.decisions:[]).map(row=>({...modelSource('records',['decision',row.workflowId,row.decisionId],sourceVersion([row.revision,records.viewerRevision,modelRecommendationOutcome(row.recommendationSupport)]),row),recordId:JSON.stringify([row.workflowId,row.decisionId]),workflowId:row.workflowId,durable:true,preview:{workflowId:row.workflowId,decisionId:row.decisionId,revision:row.revision,question:row.value.question,status:row.value.status,pending:row.value.pending,awaitingImplementation:row.value.awaitingImplementation,view:row.view}})),
       'status-count':()=>('summary' in records?records.summary.statusCounts:'statusCounts' in records?records.statusCounts:[]).map(value=>({...modelSource('records',['status-count',value.workflowId,value.axisKey],records.revision,value),recordId:JSON.stringify([value.workflowId,value.axisKey]),workflowId:value.workflowId,durable:true,preview:{...value}})),
     }
@@ -1458,9 +1479,11 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         records=recordSelection===undefined?await instruments.readCurrent(caller.principalId,sessionId,signal):await instruments.readModelCurrent(caller.principalId,sessionId,recordSelection,signal)
       }catch(error){checkSourceFailure(error);health.push({scope:'records',status:'unknown',reason:modelDiagnosticCode(error,'source-unavailable')})}
       for(const kind of recordKinds)if(wants(kind)&&(!healthOnly||records===null)){
-        const rows=records===null?[]:recordSources(records,kind)
+        const maps = kind === 'task-reference' && records && 'taskReferences' in records && records.taskReferences.length
+          ? await deliveryBindings(view.instance, signal) : undefined
+        const rows=records===null?[]:recordSources(records,kind,maps)
         const version=kind==='status-count'?records?.revision??null:records===null?null:[records.revision,records.viewerRevision,...(kind==='decision'?[rows.map(row=>[row.key,row.sourceVersion])]:[])]
-        add(kind,rows,version,records===null?'unknown':'current')
+        add(kind,rows,maps?.configuration ? [version,maps.configuration] : version,records===null?'unknown':'current')
       }
     }
     const readStops=():readonly NativeSubagentStop[]|undefined=>{
@@ -1614,7 +1637,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const ownerDecisionPolicy=await readOwnerPolicy(view,signal);ownerPolicyToken=sourceVersion(ownerDecisionPolicy)
       const current=await instruments.readCurrent(caller.principalId,sessionId,signal)
       assertProjectionScope({records:current,windows:null},who.scope)
-      source=recordSources(current,view.policy.decisionOnly?'decision':undefined).find(row=>row.key===key)??null
+      const maps = !view.policy.decisionOnly && current.taskReferences.length ? await deliveryBindings(view.instance, signal) : undefined
+      source=recordSources(current,view.policy.decisionOnly?'decision':undefined,maps).find(row=>row.key===key)??null
     }
     else if(domain==='policy'&&key===sourceKey(domain,'effective',view.instance.controlWorkspaceId))source=modelSource(domain,['effective',view.instance.controlWorkspaceId],view.policy.configurationRevision,view.policy)
     else if(domain==='policy'){
@@ -1752,10 +1776,11 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       :sourceVersion([ownerDecisionPolicy,teamVersion(team)??null,team?.summary??null])+'|'+projectionBase+'|'+view.documentRevision+'|'+savedPolicy.revision+'|'+sourceVersion(permission)
     const epoch=(currentOnly?modelEpoch:project).epoch(view.instance.instrumentInstanceId)
     const sources=currentOnly?sourceProof(view.instance,permission):[]
+    const maps = projectionOwner(view, sessionId, permission) ? await deliveryBindings(view.instance, signal) : undefined
     const projection=projectionCache.get(projectionBase)
     const prior=projection?.current
     const currentProofMatches=prior!==undefined&&epoch===prior.epoch&&!stateWriting(view.instance.instrumentInstanceId)&&!sources.includes(null)&&sameSources(sources,prior.sources)
-    if(!observed&&openFailures.size===0&&!forceProjection&&projection!==undefined&&liveCut.reusable&&!historyFailures.has(view.instance.instrumentInstanceId)&&projection.key===projectionKey&&projection.liveToken===liveCut.token(projection.dependencies)
+    if(!maps?.active&&!observed&&openFailures.size===0&&!forceProjection&&projection!==undefined&&liveCut.reusable&&!historyFailures.has(view.instance.instrumentInstanceId)&&projection.key===projectionKey&&projection.liveToken===liveCut.token(projection.dependencies)
       &&(currentOnly?currentProofMatches&&(prior.eventDriven||performance.now()-prior.observedAt<reconciliationMs):!project.shouldRefresh(projectionBase,view.instance.instrumentInstanceId))){
       await validateProjection(caller,projection.value,permission,signal,currentOnly)
       if(currentOnly&&stateWriting(view.instance.instrumentInstanceId))throw yieldToQueuedWrite
@@ -1767,9 +1792,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const health: {scope:string;status:string;reason:string|null}[]=[]
     const runtimeDocument=await load()
     signal.throwIfAborted()
+    let windowReadAt: number | undefined
     let records:ConsumptionSnapshot['records']=null,windowView:RuntimeSnapshot['windows']=null,resources:RuntimeSnapshot['resources']=[]
     try{requireOpened('records');records=currentOnly?await instruments.readCurrent(caller.principalId,sessionId,signal):observed?await instruments.readObserved(caller.principalId,sessionId,signal):await instruments.read(caller.principalId,sessionId,{},signal)}catch(error){signal.throwIfAborted();health.push({scope:'records',status:'unknown',reason:String(error)})}
-    try{requireOpened('windows');windowView=await windows.read(caller.principalId,sessionId,signal)}catch(error){signal.throwIfAborted();health.push({scope:'windows',status:'unknown',reason:String(error)})}
+    try{requireOpened('windows');windowView=await windows.read(caller.principalId,sessionId,signal);windowReadAt=Date.now()}catch(error){signal.throwIfAborted();health.push({scope:'windows',status:'unknown',reason:String(error)})}
     try{requireOpened('resources');if(permission.kind==='coordinator'){const registry=resourceModule(caller,view,signal);resources=await (currentOnly?registry.listForConsumption:registry.resources.list)(caller.principalId,signal)}else health.push({scope:'resources',status:'restricted',reason:'coordinator registry is not assigned-child task data'})}catch(error){signal.throwIfAborted();health.push({scope:'resources',status:'unknown',reason:String(error)})}
     let worktreeBindings:NonNullable<RuntimeSnapshot['worktreeBindings']>=[]
     let bindingRows:readonly WorktreeBindingRow[]=[]
@@ -1890,7 +1916,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const delivery=team?.summary.role==='lead'&&permission.kind==='coordinator'&&view.policy.features.windows.status==='configured'
       ?teamDeliveryAtCut(team,view.instance,runtimeDocument,windowView?.tickets,liveCut,true):undefined
     const renderedTeam=team?.summary.role==='lead'&&delivery!==undefined?{...team.summary,delivery}:team?.summary
+    const deliveryMap = maps?.active && (!currentOnly || view.policy.windows.injectT) ? await maps.view(view.policy.windows.ticketWindowSize) : undefined
+    if (maps?.active && records) {
+      // The historical authored marker stays in the audit trail, never in current mapped progress.
+      const taskReferences = records.taskReferences.filter(row => !maps.includes(row.workflowId, row.localTicketId))
+      records = { ...records, taskReferences, summary: { ...records.summary, totalTaskReferences: taskReferences.length } } as typeof records
+    }
     const draft={sessionId,caller,delegateRegistered,ownerDecisionPolicy,policyGrants:{...grants,grants:grants.grants.filter(row=>permission.kind==='coordinator'?managed.has(row.sessionId):row.sessionId===sessionId)},instance:view.instance,policy:view.policy,...(assignment===undefined?{}:{assignment:assignmentScope?.kind==='assigned'?{workflowId:assignmentScope.workflowId,ticketIds:assignmentScope.ticketIds}:{workflowId:assignment.workflowId,ticketIds:assignment.ticketIds}}),records,windows:windowView,resources,worktreeBindings,worktreeObservations,pendingRelease:pendingReleaseFor(records,windowView),nativeStops,...(permission.kind==='coordinator'?{nativeExecutions}:{}),...(nativeCount===undefined?{}:{nativeCount}),...(ticketCloseout===undefined?{}:{ticketCloseout}),
+      ...(deliveryMap === undefined ? {} : { deliveryMap }), ...(currentOnly && windowReadAt !== undefined ? { windowReadAt } : {}),
       ...(renderedTeam===undefined?{}:{team:renderedTeam,...(currentOnly?{teamToken:team!.token}:{})}),
       capabilities:Object.entries(ports.capabilities).map(([key,status])=>({key,status,reason:status==='unsupported'?key+'-host-seam-unavailable':null})),health}
     const value=observed?draft:freeze(draft)
@@ -1970,9 +2003,12 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const rows=await history.activeContext(),included=new Set(rows.map(row=>JSON.stringify([row.kind,row.recordId])))
       if(proof!==historyProof(instanceId))throw new ControlsError('revision-conflict','active-context source changed during read')
       const decisions=records.decisions.filter(row=>row.value.pending===true||row.value.awaitingImplementation===true)
-      // Context exclusions never swallow the identity of a held T or an active obligation.
-      const required=new Set([...(current.windows?.tickets.filter(row=>row.held).map(row=>JSON.stringify([row.workflowId,row.localTicketId]))??[]),...decisions.flatMap(row=>(row.value.ticketIds??[]).map(ticket=>JSON.stringify([row.workflowId,ticket])))])
-      const requiredFlows=new Set([...(current.windows?.tickets.filter(row=>row.held).map(row=>row.workflowId)??[]),...decisions.map(row=>row.workflowId)])
+      // An opted-out (or mapped) view cannot reintroduce hidden rows via host T.
+      const held = current.sessionId === current.instance.ownerSessionId && current.policy.windows.injectT && !current.deliveryMap
+        && current.windows?.scope.kind === 'coordinator' ? current.windows.tickets.filter(row => row.held) : []
+      const required = new Set([...held.map(row => JSON.stringify([row.workflowId, row.localTicketId])),
+        ...decisions.flatMap(row => (row.value.ticketIds ?? []).map(ticket => JSON.stringify([row.workflowId, ticket])))])
+      const requiredFlows = new Set([...held.map(row => row.workflowId), ...decisions.map(row => row.workflowId)])
       const workflows=records.workflows.filter(row=>requiredFlows.has(row.workflowId)||included.has(JSON.stringify(['workflow',row.workflowId])))
       const tickets=records.tickets.filter(row=>required.has(JSON.stringify([row.workflowId,row.localTicketId]))||included.has(JSON.stringify(['ticket',JSON.stringify([row.workflowId,row.localTicketId])])) )
       const taskReferences=records.taskReferences.filter(row=>required.has(JSON.stringify([row.workflowId,row.localTicketId]))||included.has(JSON.stringify(['task-reference',JSON.stringify([row.workflowId,row.localTicketId])])) )
@@ -2643,16 +2679,17 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const team=decisionOnly?undefined:readTeamAt(view,sessionId,'compact')
     // Bind guidance to effective permissions, not a global revision, viewer settings or live usage.
     const limits=!owner||decisionOnly||!view.policy.features.windows.requested?null:
-      team?.summary.role==='lead'?view.policy.windows.ticketWindowSize:view.policy.windows
+      [view.policy.windows.injectT?view.policy.windows.ticketWindowSize:null,team?.summary.role==='lead'?null:view.policy.windows.runningSubagentLimit]
     const baselineKey=JSON.stringify([key.principalId,key.sessionId,key.instrumentInstanceId,key.ownerSessionId,view.instance.controlWorkspaceId,key.scopeFingerprint,decisionOnly,view.policy.tools,
-      owner?key.sourceToken:null,view.policy.features,view.policy.pendingDecisions,limits])
+      owner?key.sourceToken:null,view.policy.features,view.policy.pendingDecisions,limits,owner&&!decisionOnly&&view.policy.windows.injectT])
     // Source-proof cache policy is independent of whether the previous read was publishable.
     const projectionKey=currentProjectionKey(view,permission,ownerDecisionPolicy,teamVersion(team))
     const prepareEpoch=modelEpoch.epoch(instanceId)
     const initialLive=captureModelLiveCut(view.instance.ownerSessionId,decisionOnly)
     const priorCut=preparedCuts.get(identityKey)
     const initialSources=sourceProof(view.instance,permission,decisionOnly),initialHistory=decisionOnly?undefined:historyProof(instanceId)
-    const held=priorCut!==undefined&&priorCut.key===projectionKey&&priorCut.epoch===prepareEpoch&&!stateWriting(instanceId)&&(decisionOnly||!historyFailures.has(instanceId))
+    const refreshMapped = owner && !decisionOnly && view.policy.windows.injectT && (await deliveryBindings(view.instance, signal))?.active
+    const held=!refreshMapped&&priorCut!==undefined&&priorCut.key===projectionKey&&priorCut.epoch===prepareEpoch&&!stateWriting(instanceId)&&(decisionOnly||!historyFailures.has(instanceId))
       &&(priorCut.failure===true||!initialSources.includes(null)&&initialHistory!==null)
       &&sameSources(priorCut.sources,initialSources)&&initialHistory===priorCut.history
       &&priorCut.liveToken===initialLive.token(priorCut.dependencies)
@@ -2786,6 +2823,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         const { view, coordinator, leadRef, actorRef, ownerCreatedAt, proof } = before
         const result = await effect({ instance: view.instance, coordinator, leadRef, actorRef, ownerCreatedAt, proof, verify, current,
           modelInboxAllowed: view.policy.tools.record === true,
+          injectT: coordinator && view.policy.windows.injectT && !(await deliveryBindings(view.instance, signal))?.active,
           async facts(purpose) {
             await verify()
             const records = await instruments.readCurrent(caller.principalId, sessionId, signal)
@@ -2950,6 +2988,46 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       if(canonical([before.instance,before.association])!==canonical([after.instance,after.association]))throw new ControlsError('association-conflict','supervision owner changed during read')
       signal.throwIfAborted();return result
     })},
+    async deliveryMap(caller, sessionId, request, signal) {
+      const view = await identity(caller, sessionId, signal)
+      const authorize = async () => {
+        await check(caller, sessionId, signal)
+        const { identity: who, view: live } = await modelIdentity(caller, sessionId, signal)
+        requireManagementTool(live, caller, 'window')
+        if (!projectionOwner(live, sessionId, who.scope) || live.policy.tools.record !== true
+            || live.policy.features.windows.status !== 'configured' || canonical(view.instance) !== canonical(live.instance))
+          denied('delivery mapping requires an authorized ordinary owner and active windows')
+      }
+      const run = async () => {
+        await authorize()
+        const store = await deliveryBindings(view.instance, signal)
+        if (!store) denied('delivery source unsupported')
+        if (request.action === 'sync') {
+          const command = await store.sync(request)
+          const { workflowId, localTicketId } = command
+          const before = await windows.read(caller.principalId, sessionId, signal)
+          const lease = before.tickets.find(t => t.workflowId === workflowId && t.localTicketId === localTicketId)
+          if (command.action === 'reserve') {
+            await requireRegisteredTicket(caller, sessionId, workflowId, localTicketId)
+            if (!lease && (before.status !== 'ready' || before.T.available === 0))
+              throw new ControlsError('feature-disabled', 'mapped claim needs a known, non-full host window')
+          } else if (lease?.generation !== command.generation) {
+            throw new ControlsError('revision-conflict', 'mapped release generation changed')
+          }
+          await authorize()
+          const applied = await windows.apply(caller.principalId, sessionId, command)
+          const historyCapture = await captureSafely(view, () => captureOthers(view, caller))
+          const result = { ...applied, workflowId, localTicketId }
+          modelMutationOutcomes.set(result, { historyCapture })
+          return result
+        }
+        if (request.action !== 'mapped') return store.apply(request, authorize)
+        const result = mappedPage(await store.view(policyView(view).policy.windows.ticketWindowSize), store.configuration, request)
+        await authorize()
+        return result
+      }
+      return request.action === 'mapped' ? queue.run(run) : track(view.instance.instrumentInstanceId, run)
+    },
     async applyInstrument(caller,sessionId,command:InstrumentCommand,signal,decisionTool=false){
       const view=await identity(caller,sessionId,signal)
       const instanceId=view.instance.instrumentInstanceId
@@ -2967,6 +3045,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           if(command.action!=='put-decision'&&command.action!=='set-decision-view'&&command.action!=='adopt-decision-recommendation')throw new ControlsError('feature-disabled','full collaboration is unavailable for this session')
           if(command.action==='put-decision'&&(command.value.ticketIds!==undefined||command.value.awaitingImplementation!==undefined))denied('unsupported decision fields')
         }
+        if (command.action === 'set-task-progress' && (await deliveryBindings(current.instance, signal))?.includes(command.workflowId, command.localTicketId))
+          denied('mapped progress is read from the delivery document')
         const applied=await instruments.apply(caller.principalId,sessionId,command,signal,issueCommit)
         let notificationFailure:string|null=null
         const canNotify=async()=>await allowsView(view,sessionId)&&await allowsView(view,view.instance.ownerSessionId)

@@ -15,7 +15,12 @@ const summary = { cursor: 'pointer', fontWeight: 600, padding: '6px 0' }
 const action = (label: string, onClick: () => void, disabled = false, primary = false) => h('button', { type: 'button', disabled, style: { ...control, ...(primary ? { fontWeight: 600, borderColor: 'var(--dsw-alias-state-business-primary)', background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, var(--dsw-alias-bg-base))' } : {}), cursor: disabled ? 'default' : 'pointer', opacity: disabled ? .55 : 1 }, onClick }, label)
 const hint = (text: string) => h('p', { style: muted }, text)
 const problem = (text: string) => h('div', { role: 'alert', style: { borderLeft: '3px solid var(--dsw-alias-state-warn-label)', paddingLeft: 10, whiteSpace: 'pre-wrap' } }, text)
-const group = (title: string, ...children: ReactNode[]) => h('section', { 'aria-label': title, style: box }, h('strong', null, title), ...children)
+const segment = { ...stack, gap: '8px', borderTop: border, padding: '14px 0 0' }
+const group = (title: string, ...children: ReactNode[]) => h('section', { 'aria-label': title, style: segment },
+  h('h4', { style: { margin: 0 } }, title), ...children)
+const secondary = (title: string, caption: string, ...children: ReactNode[]) => h('details', { 'aria-label': title, style: { borderTop: border } },
+  h('summary', { style: summary }, title, h('span', { style: { ...muted, fontWeight: 400 } }, ' · ', caption)),
+  h('div', { style: stack }, ...children))
 const choose = (label: string, value: string, items: [string, string][], change: (id: string) => void, disabled = false) =>
   h('label', { style: row }, label, h('select', { 'aria-label': label, value, disabled, style: control, onChange: (e: ChangeEvent<HTMLSelectElement>) => change(e.target.value) },
     items.map(([id, text]) => h('option', { key: id, value: id }, text))))
@@ -106,7 +111,8 @@ function publicationControls(saved: WorkflowView, target: string, t: Text, send:
   if (!entries.length) return null
   const states = { active: t('已生效', 'Active'), pending: t('有待应用的变更', 'Changes pending'),
     editing: t('编辑中，已暂停更新', 'Editing · updates paused'), held: t('已暂停，等待确认', 'Held for confirmation'), failed: t('校验失败', 'Validation failed') }
-  return group(t('来源更新', 'Source updates'),
+  const changes = entries.filter(([, item]) => item.state !== 'active').length
+  return secondary(t('来源更新', 'Source updates'), t(`${entries.length} 个来源 · ${changes} 个非生效状态`, `${entries.length} sources · ${changes} not active`),
     hint(t('自动模式等待变更稳定；手动刷新会立即检查并应用未暂停的自动来源。手动模式需单独应用。运行中的任务保留原快照。', 'Automatic updates wait for changes to settle. Refresh sources can apply unpaused automatic sources immediately. Apply manual sources individually. Running tasks keep their snapshot.')),
     !target && hint(t('如要开始或接管编辑，请先在「已有会话的工作流」选择目标会话。', 'To begin or take over an edit, select a target session under Existing session workflows.')),
     ...entries.map(([sourceId, publication]) => {
@@ -181,6 +187,7 @@ function sourceFields(source: Source, set: (value: Source) => void, t: Text) {
 }
 
 type Inspection = NonNullable<WorkflowView['inspection']>
+const libraryPageSize = 10
 const familyKey = (source: Source) => JSON.stringify([source.path, source.git?.branch])
 const newestStable = (versions: Source[]) => versions.find(item => !item.subdir!.includes('-'))
 const byRelease = (a: Source, b: Source) => compareVersions(b.subdir!, a.subdir!)
@@ -247,15 +254,15 @@ export function WorkflowSettingsPanel({ workspaces, remote, locale }: PanelProps
   useSyncExternalStore(fn => locale?.subscribe(fn) ?? (() => {}), () => locale?.getSnapshot().active)
   const t: Text = (zh, en) => locale?.resolveText({ zh, en }) ?? zh
   const [id, select] = useState('')
-  const [unsaved, mark] = useState(false)
+  const [context, mark] = useState('')
   const workspace = workspaces.find(item => item.workspaceId === id) ?? workspaces.find(item => item.verified) ?? workspaces[0]
-  return h('details', { style: box, 'aria-label': t('工作流与 Skills', 'Workflows & Skills') },
-    h('summary', { style: { ...summary, fontSize: 18 } }, t('工作流与 Skills', 'Workflows & Skills'),
-      workspace && h('span', { style: muted }, ' · ', workspace.label, workspace.verified ? '' : t('（未核验）', ' (unverified)'), unsaved ? t(' · 未保存', ' · Unsaved') : '')),
+  return h('details', { 'data-workflow-editor': '', 'aria-label': t('工作流与 Skills', 'Workflows & Skills') },
+    h('summary', { style: { ...summary, fontSize: 15, padding: '12px 0' } }, t('管理绑定与来源', 'Manage bindings and sources'),
+      context && h('span', { style: { ...muted, fontWeight: 400 } }, ' · ', context)),
     workspace ? h(Editor, { key: workspace.workspaceId, workspace, workspaces, select, remote, mark, t }) : hint(t('需要可用的工作区。', 'A workspace is required.')))
 }
 
-function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelProps, 'workspaces' | 'remote'> & { workspace: WorkspaceChoice; select: (id: string) => void; mark: (dirty: boolean) => void; t: Text }) {
+function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelProps, 'workspaces' | 'remote'> & { workspace: WorkspaceChoice; select: (id: string) => void; mark: (context: string) => void; t: Text }) {
   const [saved, setSaved] = useState<WorkflowView>()
   const [draft, setDraft] = useState<WorkflowSettings>()
   const [preview, setPreview] = useState<WorkflowView>()
@@ -263,6 +270,8 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const [destination, setDestination] = useState<Destination>()
   const [choosing, setChoosing] = useState(false)
   const [session, setSession] = useState('')
+  const [filter, setFilter] = useState('')
+  const [limit, setLimit] = useState(libraryPageSize)
   const [editing, setEditing] = useState<Source>()
   const [policyDraft, setPolicyDraft] = useState<Source>()
   const [inspection, setInspection] = useState<Inspection>()
@@ -356,11 +365,20 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const dirty = !!draft && !!saved && (saved.library !== draft.library || saved.binding !== draft.binding)
   const unsaved = dirty || !!editing || !!policyDraft
   const lock = unsaved || !!remove
-  useEffect(() => { mark(unsaved); return () => mark(false) }, [unsaved, mark])
   const scopes = { library: t('工作流库', 'Workflow library'), global: t('全局默认', 'Global default'), workspace: t('工作区配置', 'Workspace settings') }
   const labels = disambiguate(workspaces.map(item => [item.workspaceId, item.label]))
   const sessions = disambiguate((workspace.sessionIds ?? []).map(id => [id, workspace.sessionTitles && Object.hasOwn(workspace.sessionTitles, id) ? workspace.sessionTitles[id]?.trim() || id : id]))
   const global = scope === 'global'
+  // The closed summary names the edited scope, not the workspace used only for verification.
+  const effectiveId = saved?.effective.primary
+  const primaryName = effectiveId === 'local' ? saved?.effective.local?.name
+    : saved?.library.sources.find(item => item.id === effectiveId)?.name
+      ?? (effectiveId === 'matt' ? 'Matt Pocock' : effectiveId === SUPERPOWERS_ID ? 'Superpowers' : effectiveId)
+  const context = [scope === 'workspace' ? labels.get(workspaceId) : scopes[scope],
+    scope === 'workspace' && (!workspace.verified ? t('未核验', 'Unverified') : !saved ? null
+      : saved.errors.length ? t('请检查配置', 'Check settings') : effectiveId ? primaryName ?? effectiveId : t('已关闭', 'Off')),
+    unsaved ? t('未保存', 'Unsaved') : null].filter(Boolean).join(' · ')
+  useEffect(() => { mark(context); return () => mark('') }, [context, mark])
   function move(next: Destination) {
     confirm(undefined); setDestination(undefined); setScope(next.scope); setPreview(undefined); setChoosing(false)
     if (next.id) select(next.id)
@@ -369,15 +387,15 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
     if (lock) setDestination(next)
     else { setError(''); setNotice(''); move(next) }
   }
-  const heading = h('div', { style: stack },
-    h('div', { role: 'group', 'aria-label': t('配置范围', 'Configuration scope'), style: row },
-      h('strong', null, t('配置范围', 'Configuration scope')),
+  const heading = h('div', { style: { ...stack, gap: '8px' } },
+    h('div', { role: 'group', 'aria-label': t('配置范围', 'Configuration scope'), 'data-workflow-scopes': '' },
       (['workspace', 'library', 'global'] as const).map(key => h('button', { key, type: 'button', 'aria-pressed': key === scope,
-        disabled: !saved || pending || !!destination, onClick: () => { if (scope !== key) navigate({ scope: key }) },
-        style: { ...control, cursor: 'pointer', ...(key === scope ? { fontWeight: 600, borderColor: 'var(--dsw-alias-state-business-primary)', boxShadow: 'inset 0 -2px var(--dsw-alias-state-business-primary)' } : {}) } }, scopes[key]))),
+        disabled: !saved || pending || !!destination, onClick: () => { if (scope !== key) navigate({ scope: key }) } }, scopes[key]))),
     scope === 'workspace' && choose(t('目标工作区', 'Workspace'), workspaceId, workspaces.map(item => [item.workspaceId, labels.get(item.workspaceId)! + (item.verified ? '' : t('（未核验）', ' (unverified)'))]), id => navigate({ scope, id }), !!destination),
-    h('details', null, h('summary', { style: summary }, t('核验工作区：', 'Verification workspace: '), labels.get(workspaceId), workspace.verified ? t(' · 已核验', ' · Verified') : t(' · 未核验', ' · Unverified')), hint(workspaceId), target && hint(t('用于检查宿主同名项的会话：', 'Session for host name checks: ') + target)))
-  const feedback = () => h('div', { role: 'status' }, pending ? h('progress', { 'aria-label': t('处理中', 'Working') }) : error ? problem(error) : notice)
+    h('div', { style: { ...row, justifyContent: 'space-between' } },
+      h('details', null, h('summary', { style: summary }, t('核验工作区：', 'Verification workspace: '), labels.get(workspaceId), workspace.verified ? t(' · 已核验', ' · Verified') : t(' · 未核验', ' · Unverified')), hint(workspaceId), target && hint(t('用于检查宿主同名项的会话：', 'Session for host name checks: ') + target)),
+      saved && !lock && action(t('重新读取', 'Reload'), () => request('read'))))
+  const feedback = () => h('div', { role: 'status', 'data-workflow-feedback': '' }, pending ? h('progress', { 'aria-label': t('处理中', 'Working') }) : error ? problem(error) : notice)
   if (!draft || !saved) return h('div', { style: stack }, heading, feedback(), action(t('重新读取', 'Retry'), () => request('read'), pending))
   const { library, binding } = draft
   const primary = binding ?? library.fallback
@@ -522,8 +540,15 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       info && item && companionStats(info, t), info && infoDetails(info), impact,
       item && !item.git && removeControls([item], id, !!referenced))
   }
+  // Limit the presentation only. Binding choices, impact checks and mutations always use the whole catalog.
+  const needle = filter.trim().toLowerCase()
+  const matches = (value: string) => value.toLowerCase().includes(needle)
+  const matchingFamilies = [...families].filter(([, versions]) => !needle || versions.some(source => matches(source.name) || matches(source.path)
+    || matches(source.git?.branch ?? '') || matches(source.subdir ?? '')))
+  const matchingOrdinary = ordinary.filter(([id, title]) => !needle || matches(title) || matches(sources.get(id)?.path ?? ''))
+  const matchCount = matchingFamilies.length + matchingOrdinary.length
   const libraryRows: ReactElement[] = []
-  for (const [key, versions] of families) {
+  for (const [key, versions] of matchingFamilies.slice(0, limit)) {
     const first = versions[0]!
     const stable = newestStable(versions)
     const direct = [...new Set(versions.flatMap(item => used(item.id)).filter(key => key.startsWith('workspace:')).map(key => key.slice(10)).filter(id => visible.has(id)))]
@@ -638,7 +663,9 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
       Object.entries(resolving.winners).filter(([skill]) => !Object.hasOwn(shown.conflicts, skill)).map(([skill, winner]) => h('div', { key: skill, style: row }, skill, ' → ', winner === '@host' ? t('排除此 Skill', 'Exclude this Skill') : name(winner), action(t('重置选择', 'Reset choice'), () => resolve(skill, ''))))))
   const canSave = dirty && !editing && !remove && !choosing && !preview?.errors.length && !(preview && unresolved)
   const saveLabel = global ? t('保存全局默认', 'Save global default') : t('保存工作区配置', 'Save workspace settings')
-  const authoring = group(t('工作流创作助手', 'Workflow authoring assistant'),
+  const authoring = secondary(t('工作流创作助手', 'Workflow authoring assistant'),
+    (saved.authoringEnabled ? t('已启用', 'Enabled') : t('已停用', 'Disabled')) + t(' · 单独保存', ' · Save separately')
+      + (saved.authoringConflicts?.length ? t(' · 同名冲突', ' · Name conflict') : ''),
     hint(t('内置 workflow-authoring 提供编写、检查和更新工作流的指导。无需启用主工作流，也无需绑定目录。', 'The built-in workflow-authoring Skill guides writing, checking and updating workflows. No primary workflow or directory binding is required.')),
     hint(t('开关仅在本工作区单独保存，不写入项目文件，也不授予写入、应用、推送或发版权限。', 'Saved separately for this workspace. This does not write project files or grant permission to write, apply, push or release.')),
     h('div', { style: row }, hint(saved.authoringEnabled ? t('已启用', 'Enabled') : t('已停用（默认）', 'Disabled (default)')),
@@ -655,7 +682,16 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
   const librarySection = group(t('全局工作流库', 'Global library') + ' · ' + (families.size + ordinary.length),
     hint(t('按工作流登记。添加和移除直接保存；登记后请到工作区配置或全局默认选择。引用按保存的基线统计，只列可核验的关联。当前采用的版本请看工作区配置。', 'Register each workflow once. Changes save immediately. Assign it in Workspace settings or Global default. Verified references refer to saved baselines. See Workspace settings for the version in use.')),
     editor ?? h('div', { style: row }, action(t('添加工作流', 'Add workflow'), () => edit(draftSource()), lock, true)),
-    ...libraryRows, ...ordinary.map(libraryRow))
+    (families.size + ordinary.length > libraryPageSize || filter) && h('div', { style: row },
+      h('label', { style: row }, t('筛选工作流', 'Filter workflows'),
+        h('input', { type: 'search', 'aria-label': t('筛选工作流', 'Filter workflows'), style: control, value: filter, disabled: lock,
+          placeholder: t('名称或路径', 'Name or path'), onChange: (event: ChangeEvent<HTMLInputElement>) => {
+            setFilter(event.target.value); setLimit(libraryPageSize)
+          } })),
+      h('span', { style: muted, 'aria-live': 'polite' }, matchCount ? t(`已显示 ${Math.min(limit, matchCount)} / ${matchCount}`, `Showing ${Math.min(limit, matchCount)} / ${matchCount}`)
+        : t('没有匹配的工作流', 'No matching workflows'))),
+    ...libraryRows, ...matchingOrdinary.slice(0, Math.max(0, limit - libraryRows.length)).map(libraryRow),
+    matchCount > limit && action(t('显示更多工作流', 'Show more workflows'), () => setLimit(limit + libraryPageSize), lock))
   const globalSection = group(t('全局默认组合', 'Global selection'), hint(inheritedText),
     hint(t('保存后，继承全局的工作区将对新会话和跟随工作区的会话使用此组合，固定会话不变。', 'Inheriting workspaces apply this to new and following sessions. Pinned sessions do not change.')),
     bindingFields(true, library.fallback), h('div', { style: row }, action(t('预览全局默认', 'Preview global default'), () => request('preview'))))
@@ -690,18 +726,21 @@ function Editor({ workspace, workspaces, remote, select, mark, t }: Pick<PanelPr
         action(t('放弃并继续', 'Discard and continue'), () => { edit(); update({ library: saved.library, binding: saved.binding }); move(next) }),
         action(t('取消', 'Cancel'), () => setDestination(undefined)))),
     h('fieldset', { disabled: !!next, style: { ...stack, border: 0, padding: 0, margin: 0 } },
-    hint(t('仅绑定可信目录。工作流可能向模型提供指令及文件；只有宿主可访问所选会话的代理时，才能检查宿主同名项。', 'Bind only trusted directories. Workflows may supply instructions and files to the model. Host name conflicts can only be checked when the selected session’s agent is available.')),
-      scope !== 'library' && hint(t('首次绑定前，请先预览并核对内容。首次绑定会建立生效快照，之后仍可继续创作；解除绑定不会删除文件。', 'Check the preview before binding. The first binding creates the active snapshot. You can keep editing, and unbinding does not delete files.')),
-      scope !== 'library' && hint((global ? t('已保存基线：', 'Saved baseline: ') : t('当前采用：', 'Currently using: ')) + scopeHint + describe(savedBinding)),
-      dirty && scope !== 'library' && hint(t('未保存的草稿：', 'Unsaved draft: ') + describe(resolving)),
+      scope !== 'library' && h('div', { 'data-settings-scope': '' },
+        h('strong', null, (global ? t('已保存基线：', 'Saved baseline: ') : t('当前采用：', 'Currently using: ')) + scopeHint + describe(savedBinding)),
+        h('span', { style: muted }, t('修订 ', 'Revision '), saved.revision),
+        dirty && h('div', { style: { width: '100%' } }, t('未保存的草稿：', 'Unsaved draft: '), describe(resolving))),
       !!saved.warnings?.length && problem(saved.warnings.join('\n')),
       scope === 'library' ? librarySection : global ? globalSection : workspaceSection,
-      dirty && scope !== 'library' && h('div', { style: row }, action(saveLabel, () => request('save'), !canSave, true),
+      hint(t('仅绑定可信目录。工作流可向模型提供指令和文件。检查宿主同名项需能访问所选会话的 Agent。',
+        'Only bind trusted directories. Workflows can supply instructions and files. Checking host name conflicts requires access to the selected session’s agent.')),
+      scope !== 'library' && hint(t('首次绑定前，请先预览并核对内容。首次绑定会建立生效快照，之后仍可继续创作；解除绑定不会删除文件。', 'Check the preview before binding. The first binding creates the active snapshot. You can keep editing, and unbinding does not delete files.')),
+      (scope === 'workspace' || (global && !!preview)) && effective,
+      dirty && scope !== 'library' && h('div', { style: { ...row, paddingBlock: '6px' } },
+        action(saveLabel, () => request('save'), !canSave, true),
         action(t('放弃草稿并重读', 'Discard and reload'), () => request('read'))),
       !editing && !policyDraft && feedback(),
       scope === 'workspace' && sessionBlock,
-      scope === 'workspace' && authoring,
       scope === 'workspace' && !lock && publicationControls(saved, target, t, publication => request('publication', { publication }), confirming, confirm),
-      (scope === 'workspace' || (global && !!preview)) && effective,
-      !dirty && !editing && h('div', { style: row }, action(t('重新读取', 'Reload'), () => request('read'), lock))))
+      scope === 'workspace' && authoring))
 }

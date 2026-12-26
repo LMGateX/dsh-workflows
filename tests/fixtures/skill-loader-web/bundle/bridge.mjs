@@ -4,7 +4,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { getDshRuntimeVersion, loadOverlayPatches, readProfilePatches } from '@deepseek-ai/dsh-app-boot'
 
 export const Config = Schema.object({ next: Schema.boolean().default(false).volatile() })
-const version = '0.4.0-alpha.1'
+const version = '0.4.0-alpha.2'
 const bundle = '@fixture/skill-loader-web'
 const web = '@deepseek-ai/dsh-web-app'
 const native = '@deepseek-ai/dsh-tool-skill'

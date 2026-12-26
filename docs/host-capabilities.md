@@ -1,6 +1,16 @@
-# Workflows 0.24.0 · DSH 0.4.0-alpha.1
+# Workflows 0.26.0 · DSH 0.4.0-alpha.2
 
-仅支持 [dsh-v0.4.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4)。按 0.22.0 的确切宿主 0.3.0-rc.4 对照 [离开版本的指南](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/docs/upgrade-guide/v0.3.0-rc.4)；另逐项核 [目标目录](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/docs/upgrade-guide/v0.4.0-alpha.1)，以下变化已在目标源码及发行包内。结果见[验收](release-validation.md#v0230)。
+当前只支持 [dsh-v0.4.0-alpha.2](https://github.com/deepseek-ai/deepseek-harness/tree/22f5e5ba5fe4990824a6d5101e75d752763d9ac0)。对照 [升级指南](https://github.com/deepseek-ai/deepseek-harness/tree/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/docs/upgrade-guide/v0.4.0-alpha.2)。历史版本只用于升级前态和回退，不可混装。
+
+- 运行时、Web 客户端和内置工具按同一版 SDK 编译。默认预设桥同时检查宿主、Web 包、工具和原始预设，拒绝旧版本或用户改过的入口。原生 PTC 不再设置 `executionMode`。
+- 文档映射只认受控工作区 ID 和当前主环境。经真宿主文件系统和会话策略核定目录、目标与提供方；不把模型传入的根、子会话路径或其他执行世界当作本地文件。缺失、远程不等价、链接或读中变化不提供映射数。
+- 自动压力提示按该宿主阈值；摘要自身的可用预算是独立条件。降额截断后的延迟压缩由宿主先做，随后再准备本次重试可用的正文。不向真实会话补写历史，不把脚本模型的结果当成外部模型能力。
+
+## 历史适配基线（不代表当前受支持版本）
+
+### Workflows 0.24.0 · DSH 0.4.0-alpha.1
+
+当时仅支持 [dsh-v0.4.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4)。按 0.22.0 的确切宿主 0.3.0-rc.4 对照 [离开版本的指南](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/docs/upgrade-guide/v0.3.0-rc.4)；另逐项核 [目标目录](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/docs/upgrade-guide/v0.4.0-alpha.1)，以下变化已在目标源码及发行包内。结果见[验收](release-validation.md#v0230)。
 
 - 工作区归属与环境：`workspace-environment`、`workspace-identity-by-id`、`workspace-client-environments`。新主会话由 `resolveBySession` 确定，不能用路径、工作区标题或 `environment/change` 反推。保留已绑定控制 ID 和真实父链。单根读取 `environments.mainDirectory`；`unavailable` 在发现时只核主目录，不把次目录当作回退、写权限或新工作区。Web 读取插件自身 WorkspaceRow，不消费 `workspace/follow` 增量。宿主 v3 及日志不能原地降级，见[迁移](../MIGRATION.md)。
 - 相对路径已取到快照后，主目录重排不在运行中的父子之间换版；只有旧目录仍在环境中且可用才继续使用该快照。最后一个成员空闲后再用新主目录。旧目录被移除或不可用时停供，不提前读新版本，换根也不复用旧根的失败回退。

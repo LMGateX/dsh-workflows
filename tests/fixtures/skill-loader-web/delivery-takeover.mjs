@@ -11,8 +11,8 @@ const list = { action: 'list' }
 const body = 'HEAD unique progress\n中间 "quoted" TAIL'
 const block = text => ({ type: 'text', text })
 
-export async function enable(ctx, install) {
-  await initialize(ctx, install)
+export async function enable(ctx, install, options) {
+  await initialize(ctx, install, options)
   const { id: workspaceId } = await ctx.workspaceRegistry.resolveByPath(join(process.cwd(), 'project'))
   const rpc = operatorGateway(ctx)
   const prior = await rpc('readInboxSettings', { input: { workspaceId } })

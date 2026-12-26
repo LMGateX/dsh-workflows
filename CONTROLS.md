@@ -1,5 +1,51 @@
 # DSH Workflows 协作仪器：设置、派发、当前状态与历史清理
 
+<a id="delivery-map"></a>
+## 文档映射与 T 提示 / Delivery maps and T hints
+
+从 0.26.0 开始，普通主会话可以把**一个批次的交付记录**同时放在任务引用和 T 视图里。原始记录由项目指定的写者维护。点开 T 只看在办行；在任务引用中看全部行、负责人、阶段和原因。两处取同一版，不另填进度。原有宿主回执单独列出，不与文档数相加。页头和输入栏用「文档」区分来源；数量未知不是 0。
+
+**是否告诉 Agent？** 插件设置 → 选择工作区 → 协作与资源 → 向 Agent 上下文注入 T 占位摘要。未配置即关；不能通过全局默认开启。保存后下一次组装上下文生效，不改历史消息、面板、按需查询、S、宿主限制或已有占位。开启时带来源、可得的读取时点与修订，注明非权威、非实时、可能滞后。有映射时不回退到宿主数字；无映射时标明宿主窗口。来源异常或放不下说明时不给出 T 数值。
+
+### 绑定一次，不复制任务状态
+
+在普通主会话启用协作、窗口、完整记录工具和窗口工具，经授权用 `workflows_window` 提交。先查 `{"action":"mapped"}`，首次 `configuration` 为 0。下例中的每个对象是 `request` 的内容。
+
+```json
+{
+  "action": "map", "operationId": "bind-b07", "expectedRevision": 0,
+  "mapping": {
+    "workflowId": "delivery", "batch": "B07", "source": "plans/B07/delivery.md",
+    "section": "delivery", "rows": "nodes", "key": ["batch", "node"], "revision": "revision",
+    "display": {"title": "title", "stage": "events[].kind", "owner": "events[].owner", "reason": "events[].reason"},
+    "occupancy": {
+      "idle": ["unassigned"], "acquire": ["claimed"],
+      "retain": ["dispatched", "adopted", "received", "transferred", "rejected", "submitted", "integrated", "accepted", "returning"],
+      "overlay": ["hold", "lifted", "superseded"], "release": ["return_verified"]
+    }
+  }
+}
+```
+
+示例数据片段（仅演示映射，项目的原件与事件校验仍由项目负责）：
+
+````md
+## delivery
+```yaml
+batch: "B07"
+revision: 42
+nodes: [{"node":"D01","title":"预览","events":[{"kind":"claimed"},{"kind":"dispatched","owner":"Ari"},{"kind":"hold","reason":"待核原件"}]}]
+```
+````
+
+- 只读经确认的主工作区本地相对路径 `delivery.md`，不跟随软链接、不取远端。只接受指定二级标题中的单个 YAML/JSON 围栏（文件 ≤1 MiB）；结构键按字面读取。`key` 依次是文档批次字段、行内节点字段；`rows` 是非空数组。也可以把 `display.stage` 指向单个 `phase` 字段，完全使用项目自定值。不给命令、模板、递归或脚本。
+- `events[].kind` 显示最后事件；`owner`、标题取最近提供的值，`reason` 取本次原因。`overlay` 只改变显示，不能单独确立占位。已交件、已签收、换人都不放位。插件不解释依赖、证明审批或认证交付。检查器与 lead 以项目最新原文为准。
+- 默认本地柄为 `B07/D01`，原位接续可在 `mapping` 加 `"handles":{"D01":"VT03"}`。按实例、工作区、批次和节点隔离，同实例不能重复批次、重复文件或共用一个组和柄。每实例至多 8 个来源、1,024 个节点，每个来源至多 512 行。**映射不授予工具或子级数据访问权，也不隐式创建可派发的已登记柄。** 历史报告保留供查证；绑定期间同柄 `set-task-progress` 被拒绝。
+- 维护文档时递增正整数 `revision`。刷新或重新读取生效。丢行、同版异文、文档回退、改根、重复键、未知阶段或不可读时显示待核，不推算空位、不自动释放。新增节点需用当前 `configuration` 更新绑定。`mapped` 返回来源、文档数和分页行；`next` 非空时原样传回，换版重查。`{"action":"unmap","batch":"B07","operationId":"detach-b07","expectedRevision":1}` 只撤展示，不删除原文或释放宿主位置。
+- 若项目要求宿主操作，须另有授权且实际柄已登记。例：**仅在最新阶段是 `claimed` 时**，`{"action":"sync","operationId":"claim-d01","expectedRevision":1,"batch":"B07","node":"D01","revision":42}` 申请该柄；与上例 `hold` 不同，后者不能申请。处于 `release` 集合时须带原宿主回执中的 `generation`。核对真实返回及 `workflows_record` 的 `window-ticket`；信息不明、已满或代次不合时不能推断成功。没有自动补派、旧位再占或自动释放，`map` 与显示刷新也不会操作宿主。写结果不明时用原请求、原操作号核对，不换号重发。
+
+**English.** In an enabled ordinary owner session, use `workflows_window` → `mapped`, then `map` with the returned configuration revision. Use literal fields or one flat event sequence. The default handle is `batch/node`; `handles` can retain an existing ID. Read-only document views do not grant access, register tasks, change host leases or run project code. `sync` is a separate authorized host operation for a registered handle, with the exact current source revision and (for release) host generation. `unmap` only detaches the display. Never interpret a stale source as zero or add host receipts to document counts. In workspace settings opt in to T context hints only where needed; they are off by default and may lag. Check the lead’s latest document and project checks before acting.
+
 ## 任务占位与交付节点 / Task occupancy and delivery nodes
 
 使用交付节点计划时，按项目映射登记任务引用。例：同组 `flow` 中的 `B07/D20` 和 `B08/D20` 是两个本地句柄，即使标题相同也分别查。一个节点覆盖两张需求票，仍只占一个 T；登记本身不占位。主责看当前委派，复验看各例外原消费方，入队时的关联不随换手改写。进度标记不代表签收或交还。

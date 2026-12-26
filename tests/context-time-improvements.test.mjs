@@ -11,7 +11,10 @@ function snapshot() {
   return { sessionId: 'root', instance, policy: { configurationRevision: 1, controlWorkspaceId: 'W', extensionEnabled: true,
     workspaceEnabled: true, workspaceVerified: true, pendingDecisions: { interactionMode: 'native-question' }, sources: {},
     features: Object.fromEntries(['binding', 'lifecycle', 'windows', 'ticketProgress', 'pendingDecisions'].map(key => [key, { requested: true, status: 'configured', reason: null }])),
-    windows: { ticketWindowSize: 2, runningSubagentLimit: 2 } }, records: null, windows: null,
+    collaborationEnabled: true, windows: { ticketWindowSize: 2, runningSubagentLimit: 2, injectT: true } }, records: null,
+    windows: { instance, scope: { kind: 'coordinator' }, runtimeKnowledge: { known: true },
+      tickets: ['A', 'child-A', 'child-B'].map(localTicketId => ({ workflowId: 'flow', localTicketId, generation: 1, held: true })),
+      T: { used: 3, capacity: 2 }, S: { used: 0, byState: {} }, executions: [] },
     pendingRelease: [], resources: [], capabilities: [], health: [] }
 }
 function consumption() {
@@ -231,7 +234,8 @@ test('scope-partitioned reads still wait for the same instance durability fronti
 })
 
 test('authored task references join held T and pending questions without creating business tickets', async t => {
-  const f = await fixture(t, { known: true, initialPolicy: policy() })
+  const initialPolicy = { ...policy(), policyVersion: 2, workspaceOverrides: { W: { windows: { injectT: true } } } }
+  const f = await fixture(t, { known: true, initialPolicy })
   const view = await f.read()
   const controls = new core.WorkspaceControls(f.controlsStorage, f.ports.authority)
   const authority = { async resolveAccess() { return { author: caller('root'), scope: { kind: 'coordinator' } } } }

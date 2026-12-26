@@ -1,5 +1,13 @@
 # DSH Workflows 实现说明
 
+## 0.26.0 · 同源显示与独立准入
+
+`controls/delivery-map-source.ts` 负责受限选择器、唯一节和键、已知事件归类；`host.ts` 经工作区服务和宿主 Fs 取得有界输入，不执行内容。`controls/delivery-map.ts` 按控制工作区、仪器实例和主会话隔离，独立 `delivery_map_…` 版本表只保留绑定、节点身份、根与上次可用修订摘要、幂等回执，不持久化进度或整份原文。绑定 CAS 的 `configuration` 与文件的 `revision`、内部单调水位、宿主 `generation` 互不代替。读取新修订只前移防回滚水位；不会据此写回业务、派工或改窗口。
+
+`runtime.ts` 在原授权和 FIFO 边界取同版映射，活跃绑定不沿用未感知文件变化的预组装结果；新旧展示都排除映射行的旧作者标记。输入栏只传总数/占用/上限，展开后才有原映射行。页面的两个入口共用 `client-delivery-map.ts`。历史和真实已登记记录仍在原来的查询域，不把项目文件当作子级授权。`workflows_window` 的有界 `mapped` 读和独立授权 `map`、`unmap`、`sync` 见 [协作指南](../CONTROLS.md#delivery-map)。
+
+自动提示按受控工作区的 `windows.injectT` 决定。主视图的来源修订与覆盖进入变更判断，单独的读取时刻不触发重发。恢复和压缩按当前权限重组。来源不可用时不以另一种计数补位。
+
 ## 当前增量：用途回执和例外回流
 
 [实施约定](owner-loop-plan.md) · [授权与操作](../CONTROLS.md#session-delivery) · [升级前提](../MIGRATION.md)。下文历史章节只说明当时版本；工作区接管按现行设置和投递证据生效。

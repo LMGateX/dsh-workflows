@@ -1043,7 +1043,7 @@ test('only a committed summary clears the inactive tail; a retained active body 
   // Keep the expired message outside the summary range, even after the <14k pressure filler.
   const options = { nativePressure: true, retainTokens: 24000, window: 110000, ordinary: await localSkill(source, 'invoice') }
   const run = await loop(t, source, options)
-  for (let i = 0; i < 5; i++) await run.follow('Earlier work. '.repeat(1900))
+  for (let i = 0; i < 5; i++) await run.follow('Earlier work. '.repeat(3800))
   await run.follow('Start.', [useCall(pickUse('notes', 'First'))])
   const { useId } = lastReceipt(run).use
   const before = await run.follow('Change.', [useCall(pickUse('invoice', 'Second', 'second', 1)),
@@ -1394,7 +1394,7 @@ async function loop(t, { root, path, sessions }, { resume = false, continuable =
   if (realPtc) {
     for (const name of ['fs-local', 'subprocess-local', 'sandbox-local']) await ctx.plugin((await loadSDK('@deepseek-ai/dsh-' + name)).default, {})
     await ctx.plugin((await loadSDK('@deepseek-ai/dsh-sandbox-policy')).default, { mode: 'danger-full-access', workspaceRoot: root })
-    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-ptc-runtime-node')).default, { executionMode: 'per-call', timeoutMs: 5000 })
+    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-ptc-runtime-node')).default, { timeoutMs: 5000 })
   } else if (ptc) ctx.provide('ptcRuntime', {
     language: 'typescript', programFormat: 'function-body', retainsState: false,
     resolve: request => ({ ...request, timeoutMs: 60000 }),
@@ -1441,7 +1441,8 @@ async function loop(t, { root, path, sessions }, { resume = false, continuable =
         cacheReadTokens: 56000 + requests.length * 150 } }
       if (failOnce) {
         failOnce = false
-        yield { type: 'finish', reason: { kind: 'error', failure: { code: failure, message: 'retry fixture' } } }
+        if (failure === 'max-tokens') yield { type: 'finish', reason: { kind: 'max-tokens' } }
+        else yield { type: 'finish', reason: { kind: 'error', failure: { code: failure, message: 'retry fixture' } } }
         return
       }
       const script = request.sessionId === childId ? childCalls : calls
@@ -1611,6 +1612,7 @@ async function loop(t, { root, path, sessions }, { resume = false, continuable =
       assert.equal(requests.length, before)
     },
     overflow: () => { failOnce = true; failure = 'CONTEXT_WINDOW_EXCEEDED' },
+    cut: () => { failOnce = true; failure = 'max-tokens' },
     compact: () => ctx.compaction.compactNow(parent.agent, signal()) }
 }
 
@@ -1916,7 +1918,7 @@ test('transiently unavailable catalog withdraws but does not retire a validated 
   assert.match(section(restored), /notes body/)
 })
 
-test('native automatic pressure prunes early and late 8193-point tools but not 8192 or a 10001-point method', installed, async t => {
+for (const mode of ['pressure', 'overflow', 'pruning only']) test(`native ${mode}: distinguish 8193-point tools, the 8192 edge and a 10001-point method`, installed, async t => {
   const source = await skills(t)
   const body = '原'.repeat(10001)
   await writeFile(join(source.path, 'notes', 'SKILL.md'), `---\nname: notes\ndescription: Proof\n---\n${body}`)
@@ -1929,20 +1931,32 @@ test('native automatic pressure prunes early and late 8193-point tools but not 8
   const tools = messages => messages.filter(m => m.role === 'tool').map(m => m.content[0]?.text)
   for (const value of [early, edge, late]) assert.ok(tools(first).includes(value))
   assert.equal(section(first).split(body).length, 2)
-  const { tokenMeter, compaction } = run.ctx
-  const trigger = 110000 - compaction.config.headroomTokens
-  const room = trigger - tokenMeter.measure(run.session).totalTokens
-  assert.ok(room > 8)
-  const padding = sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'P'.repeat(4 * (room - 8)) }] })
-  run.session.append('user/message', padding, { surfaceOp: 'append' })
-  assert.equal(tokenMeter.measure(run.session).totalTokens, trigger)
-  const next = await run.follow('After pruning.', [useCall({ action: 'check', required: ['notes'] })])
-  assert.equal(run.session.ownEvents().filter(e => e.type === 'compaction/prune').length, 2)
-  assert.equal(run.compactions.length, 0)
-  const marker = '\n\n[... tool result middle pruned ...]\n\n'
-  assert.ok(tools(next).includes('🐈'.repeat(4096) + marker + 'a'.repeat(1024)))
-  assert.ok(tools(next).includes('b'.repeat(4096) + marker + '🐕'.repeat(1024)))
-  assert.ok(tools(next).includes(edge))
+  // alpha.2 trims oversized tool results on overflow, not at the pressure
+  // threshold. Exercise standalone pruning too, before any summary hides it.
+  if (mode === 'pressure') {
+    const { tokenMeter, compaction } = run.ctx
+    const trigger = 110000 - compaction.config.headroomTokens
+    const room = trigger - tokenMeter.measure(run.session).totalTokens
+    assert.ok(room > 8)
+    const padding = sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'P'.repeat(4 * (room - 8)) }] })
+    run.session.append('user/message', padding, { surfaceOp: 'append' })
+    assert.equal(tokenMeter.measure(run.session).totalTokens, trigger)
+  } else if (mode === 'overflow') run.overflow()
+  else run.ctx.toolResultPruner.pruneSession(run.session)
+  const next = await run.follow('Check the method.', [useCall({ action: 'check', required: ['notes'] })])
+  const prunes = run.session.ownEvents().filter(e => e.type === 'compaction/prune')
+  assert.equal(prunes.length, mode === 'pressure' ? 0 : 2)
+  assert.equal(run.compactions.length, mode === 'pruning only' ? 0 : 1)
+  const results = tools(run.compactions[0]?.messages ?? next)
+  if (mode === 'pressure') {
+    assert.ok(results.includes(early))
+    assert.ok(results.includes(late))
+  } else {
+    const marker = '\n\n[... tool result middle pruned ...]\n\n'
+    assert.ok(results.includes('🐈'.repeat(4096) + marker + 'a'.repeat(1024)))
+    assert.ok(results.includes('b'.repeat(4096) + marker + '🐕'.repeat(1024)))
+  }
+  assert.ok(results.includes(edge))
   assert.equal(section(next).split(body).length, 2)
   assert.deepEqual(lastReceipt(run), { status: 'complete' })
 })
@@ -1966,20 +1980,27 @@ for (const ongoing of [true, false]) test(`a priced large exit ${ongoing ? 'can 
   if (!ongoing) assert.equal(quote.steps, 0)
 })
 
-test('native overflow recovery rechecks the method after a real summary and retries without replaying input', installed, async t => {
-  const run = await loop(t, await skills(t), { nativePressure: true })
+for (const cut of [false, true]) test(`native ${cut ? 'lowered-cap' : 'overflow'} recovery rechecks the method after a real summary and retries without replaying input`, installed, async t => {
+  const run = await loop(t, await skills(t), { nativePressure: true, ...(cut && { window: 128_000 }) })
+  // Let the real runtime lower the cap. The adapter reports only the finish kind.
+  if (cut) run.ctx.on('agent/request', async (_, next) => ({ ...await next(), maxTokens: 60_000 }))
   await run.follow('Start.', [useCall(pickUse('notes', 'read'))])
-  await run.follow('Prior exchanges. '.repeat(3000))
+  await run.follow('Prior exchanges. '.repeat(cut ? 12_000 : 3000))
   const before = run.requests.length
-  run.overflow()
+  if (cut) run.cut()
+  else run.overflow()
   await run.follow('Try the check.', [useCall({ action: 'check', required: ['notes'] })])
+  if (cut) {
+    assert.ok(run.requests[before].maxTokens < 60_000)
+    assert.equal(run.requests[before + 1].maxTokens, 60_000)
+  }
   assert.equal(run.compactions.length, 1)
   assert.ok(run.session.ownEvents().some(e => e.type === 'compaction/summary'))
   assert.equal(section(run.compactions[0].messages), '')
   assert.ok(run.requests[before].messages.some(m => m.source.kind === 'skill-catalog'))
   assert.ok(!run.requests[before + 1].messages.some(m => m.source.kind === 'skill-catalog'))
   for (const attempt of run.requests.slice(before, before + 2)) {
-    assert.equal(section(attempt.messages).split('notes body').length, 2)
+    assert.equal(section(attempt.messages).split('notes body').length, 2, `method on ${attempt === run.requests[before] ? 'first request' : 'retry'}`)
     assert.equal(attempt.messages.filter(m => m.content[0]?.text === 'Try the check.').length, 1)
   }
   assert.deepEqual(lastReceipt(run), { status: 'complete' })

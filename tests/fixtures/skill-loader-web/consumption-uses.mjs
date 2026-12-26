@@ -86,9 +86,10 @@ export async function capacity(ctx, run) {
     agent.model.select({ provider: 'offline', model: 'tight' })
     // On stock Web the meter is global but the pressure limit is preset-local.
     // This example fits the raw window and exceeds the compaction threshold.
-    const { auto, headroomTokens } = ctx.agentPresets.serviceFor(agent, 'compaction').config
+    const { auto, headroomTokens, thresholdRatio } = ctx.agentPresets.serviceFor(agent, 'compaction').config
     assert.equal(auto, true)
-    assert.equal(headroomTokens, 65_536)
+    assert.equal(thresholdRatio, 0.9)
+    assert.equal(headroomTokens, 32_768)
     const tight = await call(attempt)
     assert.equal(tight.before.model, 'tight')
     assert.equal(agent.session.requestContext().contextWindow, 110_000)
@@ -147,6 +148,7 @@ export async function capacity(ctx, run) {
     ].join('\n'))
     const pair = await turn(request)
     assert.equal(pair.before.model, 'pair')
+    assert.equal(agent.session.requestContext().contextWindow, 184_000)
     assert.equal(pair.result.isError, true)
     assert.match(pair.output, /headroom/i)
     const inner = agent.session.ownEvents().filter(e => e.type === 'tool/ptc-dispatch')

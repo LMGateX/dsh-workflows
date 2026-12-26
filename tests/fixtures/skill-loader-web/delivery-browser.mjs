@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { on } from 'node:events'
+import { join } from 'node:path'
+import { bindDocument } from './delivery-document.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
 import { paused } from './delivery-interleaved.mjs'
 import { send } from './delivery-takeover.mjs'
@@ -122,7 +124,7 @@ async function submit(ctx, peer, session) {
   } finally { await author.dispose() }
 }
 
-export async function exercise(ctx, { install, resume, decision, recommendation, extraWorkflows = [] }, load) {
+export async function exercise(ctx, { install, resume, decision, recommendation, documentMap, extraWorkflows = [] }, load) {
   const origin = ctx.webServer.getOrigin()
   assert.equal(new URL(origin).hostname, '127.0.0.1')
   const peer = await offline(ctx, load)
@@ -137,12 +139,17 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
   await leadSession(ctx, peer, 'standard', resume, async session => {
     const { agent, turn } = session
     const title = 'Review chapter notes'
+    let writeDocument
     if (!resume) {
       const workspace = await ctx.workspaceRegistry.resolveByPath(agent.session.header.cwd)
       await workspace.attachSession(agent.id)
       ctx.sessionTitle.rename(agent.session, title)
-      await turn(undefined, 'Read all seven articles.')
-      if (decision) {
+      await turn(undefined, documentMap ? 'Check the project schedule.' : 'Read all seven articles.')
+      if (documentMap) {
+        const root = ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)
+        assert.equal(root, join(process.cwd(), 'project'))
+        writeDocument = await bindDocument(root, session.call)
+      } else if (decision) {
         const rpc = operatorGateway(ctx)
         const apply = (expectedRevision, command) => rpc('applyInstrument', { sessionId: agent.id,
           command: { workflowId: 'articles', operationId: 'setup-' + expectedRevision, expectedRevision, ...command } })
@@ -166,7 +173,14 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
     const task = { workflowId: 'articles', localTicketId: 'chapter-4' }
     try {
       for await (const [command] of commands) {
-        if (command === 'recommendation') {
+        if (writeDocument && command.change) {
+          await writeDocument(command.change)
+          process.send(true)
+        } else if (writeDocument && command === 'map-state') {
+          const { deliveryMap, windows } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
+          const [{ revision, status }] = deliveryMap.sources
+          process.send({ revision, status, configuration: deliveryMap.configuration, used: deliveryMap.used, hostUsed: windows.T.used })
+        } else if (command === 'recommendation') {
           const { ownerDecisionPolicy } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
           process.send(ownerDecisionPolicy)
         } else if (command === 'decision') {

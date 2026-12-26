@@ -269,6 +269,60 @@ test('expanded decisions show the whole question and context before options in t
   })
 })
 
+test('one document drives both task references and T through hold, acceptance, return and stale reads', async ({ boot }) => {
+  await boot({ worker, documentMap: true }, async ({ open, current, command }) => {
+    const page = await open()
+    await page.getByLabel('配置编辑范围').selectOption({ label: 'Consumption' })
+    await category(page, 'history')
+    await page.locator('details[aria-label="会话状态查看"] > summary').click()
+    await page.getByLabel('选择查看会话', { exact: true }).selectOption(current.id)
+    const panel = page.getByRole('region', { name: '设置页会话仪器', exact: true })
+    const tasks = panel.getByRole('region', { name: '映射的任务引用', exact: true })
+    const held = panel.getByRole('region', { name: '文档占位', exact: true })
+    async function refresh(change) {
+      expect(await command({ change })).toBe(true)
+      await panel.getByRole('button', { name: '刷新所选会话', exact: true }).click()
+    }
+    async function verify(revision, stage, used) {
+      for (const view of [tasks, held]) {
+        await expect(view.getByText('修订 ' + revision, { exact: true })).toBeVisible()
+        await expect(view).toContainText(`T ${used}/7 · 文档`)
+        await expect(view).toContainText('plans/B07/delivery.md')
+        await expect(view).toContainText('可能滞后')
+        await expect(view.getByRole('article')).toHaveCount(view === tasks ? 2 : used)
+        await expect(view.locator('[data-host-match=missing]')).toHaveCount(used)
+        if (used) await expect(view.getByRole('status')).toContainText('1 项未对上宿主占位')
+        if (view === held && !used) {
+          await expect(view).toContainText('这一版没有在办节点')
+          continue
+        }
+        const row = view.getByRole('article').filter({ hasText: 'B07/D01' })
+        await expect(row).toContainText('flow · legacy')
+        await expect(row).toContainText('Layout review')
+        await expect(row).toContainText('负责人 Mina')
+        await expect(row.getByText(stage, { exact: true })).toBeVisible()
+        await expect(row).toContainText(used ? '占用 T' : '未占用')
+        await expect(row.getByText('Awaiting figures', { exact: true })).toHaveCount(stage === 'hold' ? 1 : 0)
+      }
+      await expect(tasks.getByRole('article').filter({ hasText: 'B07/D02' })).toContainText('未占用')
+      await expect(held).not.toContainText('B07/D02')
+      expect(await command('map-state')).toEqual({ revision, used, configuration: 1, hostUsed: 0, status: 'current' })
+    }
+    await verify(1, 'hold', 1)
+    await refresh('accept')
+    await verify(2, 'accepted', 1)
+    await refresh('return')
+    await verify(3, 'return_verified', 0)
+    await refresh('stale')
+    for (const view of [tasks, held]) {
+      await expect(view).toContainText('T 未知 · 文档')
+      await expect(view.getByRole('status')).toContainText('版本过期')
+      await expect(view.getByRole('article')).toHaveCount(0)
+    }
+    expect(await command('map-state')).toEqual({ revision: 1, used: null, configuration: 1, hostUsed: 0, status: 'stale' })
+  })
+})
+
 test('workspace grants need separate confirmation and a disabled session resumes only after confirmed inheritance', async ({ boot }) => {
   await boot({ worker }, async ({ open, command, current }) => {
     const page = await open()

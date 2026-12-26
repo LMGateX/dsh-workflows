@@ -9,9 +9,40 @@ function input(n = 7) {
     handle: { workflowId: 'flow', localTicketId: `T${i + 1}` }, held: true, generation: 1,
     links: [], exceptions: [], pending: true, l0: { reason: 'unlinked' },
   }))
-  return { recipient: 'root', role: 'lead', level: 'L1', turn: '1', eligible: true,
+  return { recipient: 'root', role: 'lead', level: 'L1', turn: '1', eligible: true, injectT: true,
     facts: { rows, asOf: 1, coverage: 'complete', next: null } }
 }
+
+test('without explicit T consent L1 keeps independent ownership and exceptions, never a hold or generation', () => {
+  const request = input(4), state = emptyReminders()
+  delete request.injectT
+  assert.equal(planReminder(state, request).text, null)
+  const [owned, gap] = request.facts.rows
+  owned.links.push(owner(1, true))
+  owned.l0.reason = 'running'
+  gap.exceptions.push({ slot: 'owner', exceptionId: 'e', causeRef: 'condition', revision: 1, status: 'review-wait' })
+  gap.l0.reason = 'review-wait'
+  const first = planReminder(state, request)
+  assert.match(first.text, /flow[/]T1:running/)
+  assert.match(first.text, /flow[/]T2:review-wait/)
+  assert.doesNotMatch(first.text, /@|T3|T4|total=4|active=4|host window/)
+  const seen = witnessReminder(state, first)
+  owned.generation++
+  request.turn = '2'
+  assert.equal(planReminder(seen, request).text, null)
+  request.injectT = true
+  const enabled = planReminder(seen, request)
+  assert.match(enabled.text, /flow[/]T1@2:running/)
+  assert.match(enabled.text, /T: host window snapshot; non-authoritative, not real-time, may lag.*latest delivery document.*host denials/)
+})
+
+test('withdrawing T does not report that the previously held table has become empty', () => {
+  const request = input(3), state = emptyReminders()
+  const seen = witnessReminder(state, planReminder(state, request))
+  const after = planReminder(seen, { ...request, turn: '2', injectT: false })
+  assert.equal(after.text, null)
+  assert.equal(witnessReminder(seen, after), seen)
+})
 
 test('a changed seventh holding leads the four-row summary only after a real witness', () => {
   const state = emptyReminders(), request = input()

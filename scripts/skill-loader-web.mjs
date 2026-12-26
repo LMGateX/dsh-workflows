@@ -6,9 +6,22 @@ import { mkdtemp, readFile, realpath, rm, statfs, writeFile } from 'node:fs/prom
 import { basename, isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { dshVersion, verifyCli } from './lib/release.mjs'
 
 const run = promisify(execFile)
-const version = '0.4.0-alpha.1'
+
+const cliRoots = new Map([
+  [dshVersion, 'DSH_CONTROLS_HOST_ROOT'],
+  ['0.4.0-alpha.1', 'DSH_CONTROLS_ALPHA1_HOST_ROOT'],
+  ['0.3.0-rc.4', 'DSH_CONTROLS_OLD_HOST_ROOT'],
+])
+
+export function webHostRoot(version, env = process.env) {
+  const key = cliRoots.get(version)
+  assert(key, `unexpected Web CLI: ${version}`)
+  assert(env[key], `set ${key} to the original DSH ${version} CLI root`)
+  return verifyCli(env[key], version).root
+}
 
 // One private HOME across several actual CLI processes. A worker exports
 // async function exercise(ctx, input, load) and returns JSON-safe observations.
@@ -17,10 +30,7 @@ export async function isolatedWeb(t) {
   assert(base && isAbsolute(base), 'set TMPDIR to a dedicated disk directory')
   const path = await realpath(base)
   assert(path !== '/tmp' && !path.startsWith('/tmp/') && (await statfs(path)).type !== 0x01021994)
-  const host = await realpath(process.env.DSH_CONTROLS_HOST_ROOT)
-  const manifest = JSON.parse(await readFile(join(host, 'package.json'), 'utf8'))
-  assert.equal(manifest.name, '@deepseek-ai/dsh')
-  assert.equal(manifest.version, version)
+  const host = webHostRoot(dshVersion)
   const home = await mkdtemp(join(path, 'skill-loader-web-'))
   t.after(async () => {
     assert.equal(await realpath(home), home)
@@ -46,15 +56,8 @@ export async function isolatedWeb(t) {
     assert.equal(hit.stage, input.stage)
     assert.equal(hit.preset, input.preset)
     return hit
-  }, async http(worker, input, visit, legacy = false) {
-    let launch = env
-    if (legacy) {
-      const previous = await realpath(process.env.DSH_CONTROLS_OLD_HOST_ROOT)
-      const cli = JSON.parse(await readFile(join(previous, 'package.json'), 'utf8'))
-      assert.equal(cli.name, '@deepseek-ai/dsh')
-      assert.equal(cli.version, '0.3.0-rc.4')
-      launch = { ...env, DSH_CONTROLS_HOST_ROOT: previous }
-    }
+  }, async http(worker, input, visit, version = dshVersion) {
+    const launch = version === dshVersion ? env : { ...env, DSH_CONTROLS_HOST_ROOT: webHostRoot(version) }
     const lifetime = 90_000
     const child = fork(fileURLToPath(import.meta.url), [worker.href, JSON.stringify(input)], {
       cwd: home, env: launch, timeout: lifetime, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],

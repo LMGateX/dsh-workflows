@@ -474,6 +474,10 @@ test('opaque decision identity and option keys stay exact beyond the normal text
 
 test('a held window slot whose ticket sits in a terminal status is reported for authored release', async () => {
   const f = fixture()
+  f.current.policy.collaborationEnabled = true
+  f.current.policy.windows.injectT = true
+  f.current.windows.tickets = [{ workflowId: 'flow', localTicketId: 'A', held: true, generation: 2 }]
+  Object.assign(f.current.windows.T, { used: 1, available: 1 })
   f.current = { ...f.current, pendingRelease: [{ workflowId: 'flow', localTicketId: 'A', generation: 2, label: '已交付' }] }
   const { result } = await consume(f.feed, [])
   assert.match(result.text, /T pending release: pendingRelease reflects authored terminal markers/)

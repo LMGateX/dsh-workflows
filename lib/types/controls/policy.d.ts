@@ -8,6 +8,8 @@ export interface PendingDecisionsPatch extends FeaturePatch {
 export interface WindowPatch extends FeaturePatch {
     readonly ticketWindowSize?: number;
     readonly runningSubagentLimit?: number;
+    /** Explicit workspace consent, never an inherited default or an admission setting. */
+    readonly injectT?: boolean;
 }
 export interface DisplayPatch {
     readonly header?: boolean;
@@ -58,7 +60,7 @@ export declare const FEATURE_NAMES: readonly ["binding", "lifecycle", "windows",
 export declare const DISPLAY_NAMES: readonly ["header", "inputSummary", "rightPanel", "sessionList", "timeline"];
 export type FeatureName = typeof FEATURE_NAMES[number];
 export type PolicySource = 'workspace' | 'global' | 'safe-initial';
-export type PolicyField = `tools.${ToolName}` | 'recovery.mode' | 'recovery.preference' | 'workspace.enabled' | 'workspace.decisionOnly' | 'skills.enabled' | 'skills.persistentUse' | 'binding.enabled' | 'lifecycle.enabled' | 'windows.enabled' | 'ticketProgress.enabled' | 'pendingDecisions.enabled' | 'pendingDecisions.interactionMode' | 'windows.ticketWindowSize' | 'windows.runningSubagentLimit' | 'display.header' | 'display.inputSummary' | 'display.rightPanel' | 'display.sessionList' | 'display.timeline';
+export type PolicyField = `tools.${ToolName}` | 'recovery.mode' | 'recovery.preference' | 'workspace.enabled' | 'workspace.decisionOnly' | 'skills.enabled' | 'skills.persistentUse' | 'binding.enabled' | 'lifecycle.enabled' | 'windows.enabled' | 'ticketProgress.enabled' | 'pendingDecisions.enabled' | 'pendingDecisions.interactionMode' | 'windows.ticketWindowSize' | 'windows.runningSubagentLimit' | 'windows.injectT' | 'display.header' | 'display.inputSummary' | 'display.rightPanel' | 'display.sessionList' | 'display.timeline';
 export interface EffectivePolicy {
     readonly configurationRevision: number;
     readonly recovery: RecoveryPolicy;
@@ -88,6 +90,7 @@ export interface EffectivePolicy {
     readonly windows: {
         readonly ticketWindowSize: number | null;
         readonly runningSubagentLimit: number | null;
+        readonly injectT: boolean;
     };
     readonly pendingDecisions: {
         readonly interactionMode: DecisionInteractionMode;
@@ -112,7 +115,7 @@ export declare function policyPatch(intent: PolicyIntent, workspace: string | nu
  * Keep the other leaves untouched, including inactive feature and display settings.
  */
 export declare function protectSkillsTransition(previous: PolicyIntent, draft: PolicyIntent): PolicyIntent;
-export declare function hasPersistentUseSettings(intent: PolicyIntent): boolean;
+export declare function requiresPolicyVersion2(intent: PolicyIntent): boolean;
 export type SkillUseBlock = 'skills-disabled' | 'persistent-use-disabled';
 /** For administrative cleanup of saved references only, never for admission.
  * null selects the defaults for workspaces not mentioned in either snapshot.

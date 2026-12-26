@@ -184,7 +184,7 @@ test('mounted readInputProgress sends identical current DTO across 1 and 3000 re
     assert.equal(outcome.value.records.summary.pendingUserDecisionCount, 1)
     assert.equal(outcome.value.records.summary.totalTickets, 1)
     assert.equal(writes.length, baseline, 'progress must not persist history, knowledge, notifications or associations')
-    assert(opened.slice(openBaseline).every(name => /^workflows_(?:instruments|windows|owner_decision_policy)/.test(name)), opened.slice(openBaseline).join(','))
+    assert(opened.slice(openBaseline).every(name => /^workflows_(?:instruments|windows|owner_decision_policy|delivery_map_[0-9a-f]{40}$)/.test(name)), opened.slice(openBaseline).join(','))
     assert.deepEqual(f.sessionReads, [], 'reading resident progress must not open logs or replay history')
     const json = JSON.stringify(outcome.value)
     assert(Buffer.byteLength(json) < 2048)

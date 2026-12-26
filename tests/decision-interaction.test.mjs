@@ -28,7 +28,7 @@ test('Team v2 preserves delivery order and native ownership without directing th
     await ctx.plugin(TeamService, {})
   } })
   const { root, child, runtime, ctx } = f
-  const base = modePolicy('async-decision')
+  const base = { ...modePolicy('async-decision'), policyVersion: 2, workspaceOverrides: { W: { windows: { injectT: true } } } }
   // Existing members were created while collaboration was off. Do not pre-register them.
   await runtime.savePolicy(operator, { ...base, defaults: { ...base.defaults, display: { inputSummary: true } } }, 0, signal())
   const rootCaller = caller(root.id)

@@ -217,7 +217,8 @@ test('reference source cleanup suppresses old captures across compact and reopen
 })
 
 test('held T and pending decisions retain reference and workflow identities despite context exclusion', async t => {
-  const f = await fixture(t, { initialPolicy: policy(), known: true })
+  const initialPolicy = { ...policy(), policyVersion: 2, workspaceOverrides: { W: { windows: { injectT: true } } } }
+  const f = await fixture(t, { initialPolicy, known: true })
   await f.apply('put-workflow', { value: { title: 'Required-group', axes: [] } })
   for (const id of ['Held', 'Question', 'Excluded']) await f.apply('put-task-reference', { localTicketId: id, value: { source: { kind: 'unverified' }, locator: 'task-document#' + id, label: id + '-identity' } })
   await f.window('reserve', 'Held')
@@ -233,6 +234,12 @@ test('held T and pending decisions retain reference and workflow identities desp
   assert.equal(facts.records.decisions.rows[0].decisionId, 'D')
   assert.equal(facts.windows.T.used, 1)
   assert.doesNotMatch(JSON.stringify(facts.records.taskReferences), /Excluded-identity/)
+  await f.save({ ...policy(), policyVersion: 2 })
+  const [hidden] = await f.runtime.preStep(caller('root'), signal(), [], '1:2')
+  const after = JSON.parse(hidden.content[0].text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
+  assert.deepEqual(after.records.taskReferences.rows.map(row => row.localTicketId), ['Question'])
+  assert.equal(after.windows.T, undefined)
+  assert.equal((await f.read()).windows.T.used, 1)
 })
 
 test('assignment CAS retry rechecks the effective ancestor scope of the exact old runtime document', async t => {

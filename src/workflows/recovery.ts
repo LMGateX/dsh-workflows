@@ -251,8 +251,8 @@ export function mountRecovery(ctx: Context, disposers: (() => unknown)[]) {
       if (!count(error) || !count(input.remaining ?? 0) || p.compressionTokens > p.windowTokens) return Object.freeze(decision)
       const rates = [...cycle.growth].sort((a, b) => a - b)
       const rate = Math.max(rates[Math.ceil(rates.length * .75) - 1]!, ...cycle.growth.slice(-3))
-      // T is already net of output reservation. Never project more than one
-      // observed stable run ahead or extrapolate beyond the current phase.
+      // Use the host trigger as-is, without subtracting the admission budget’s
+      // output reserve. Never project beyond one stable run or the current phase.
       const room = p.compressionTokens - m.totalTokens - p.pendingTokens - error
       const horizon = Math.min(input.remaining ?? cycle.stable, 32)
       decision.steps = Math.max(0, Math.min(Math.floor(room / rate), horizon))

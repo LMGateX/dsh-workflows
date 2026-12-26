@@ -36,9 +36,45 @@ test('safe installation: functionality off, accepted display defaults, no invent
   const policy = resolvePolicy(INITIAL_POLICY, 'W', true)
   assert.equal(policy.extensionEnabled, false)
   assert(Object.values(policy.features).every(row => row.status === 'disabled' && !row.requested))
-  assert.deepEqual(policy.windows, { ticketWindowSize: null, runningSubagentLimit: null })
+  assert.deepEqual(policy.windows, { ticketWindowSize: null, runningSubagentLimit: null, injectT: false })
+  assert.equal(policy.sources['windows.injectT'], 'safe-initial')
   assert.deepEqual(policy.display, { header: true, inputSummary: false, rightPanel: true, sessionList: false, timeline: true })
   assert(Object.isFrozen(policy.sources))
+})
+
+test('T context is an explicit per-workspace opt-in across reopen, independent of window operation and display', async () => {
+  const f = fixture()
+  const before = await f.core.savePolicy('host', enabled(), 0)
+  const optIn = { ...enabled({ W: { windows: { injectT: true } } }), policyVersion: 2 }
+  await f.core.savePolicy('host', optIn, before.revision)
+  const reopened = await f.make().readPolicy('host')
+  const w = resolvePolicy(reopened, 'W', true)
+  assert.deepEqual(w.windows, { ticketWindowSize: 3, runningSubagentLimit: 2, injectT: true })
+  assert.equal(w.sources['windows.injectT'], 'workspace')
+  assert.equal(resolvePolicy(reopened, 'other', true).windows.injectT, false)
+  assert.equal(resolvePolicy(reopened, 'W', false).windows.injectT, false)
+  assert.deepEqual(w.features, resolvePolicy(before, 'W', true).features)
+  assert.deepEqual(w.display, resolvePolicy(before, 'W', true).display)
+  const off = await f.core.savePolicy('host', { ...optIn, workspaceOverrides: { W: { windows: { injectT: false } } } }, reopened.revision)
+  assert.equal(resolvePolicy(off, 'W', true).windows.injectT, false)
+  assert.deepEqual(off.workspaceOverrides.W, { windows: { injectT: false } })
+})
+
+test('T context cannot be inherited, enabled with malformed input or edited for an unverified workspace', async () => {
+  const f = fixture()
+  const enabledT = { ...enabled({ W: { windows: { injectT: true } } }), policyVersion: 2 }
+  assert.throws(() => parsePolicyIntent({ ...enabledT, defaults: { windows: { injectT: true } } }), code('invalid-input'))
+  for (const injectT of [1, 'false', null]) {
+    assert.throws(() => parsePolicyIntent(enabled({ W: { windows: { injectT } } })), code('invalid-input'))
+  }
+  f.workspaces.delete('W')
+  await assert.rejects(f.core.savePolicy('host', enabledT, 0), code('unknown-workspace'))
+  f.workspaces.add('W')
+  const saved = await f.core.savePolicy('host', enabledT, 0)
+  await assert.rejects(f.core.savePolicy('host', enabled(), 1), code('invalid-input'))
+  f.workspaces.delete('W')
+  await assert.rejects(f.core.savePolicy('host', { ...enabled(), policyVersion: 2 }, 1), code('unknown-workspace'))
+  assert.deepEqual(await f.make().readPolicy('host'), saved)
 })
 
 test('sparse nested overrides resolve per leaf with false and independent display switches', () => {
@@ -46,7 +82,7 @@ test('sparse nested overrides resolve per leaf with false and independent displa
     display: { header: false, inputSummary: true } } }), revision: 4 }, 'W', true)
   assert.equal(policy.features.binding.requested, false)
   assert.equal(policy.features.windows.status, 'configured')
-  assert.deepEqual(policy.windows, { ticketWindowSize: 1, runningSubagentLimit: 2 })
+  assert.deepEqual(policy.windows, { ticketWindowSize: 1, runningSubagentLimit: 2, injectT: false })
   assert.equal(policy.sources['windows.ticketWindowSize'], 'workspace')
   assert.equal(policy.sources['windows.runningSubagentLimit'], 'global')
   assert.equal(policy.sources['display.rightPanel'], 'safe-initial')
@@ -161,7 +197,7 @@ test('saving a Skills toggle cannot implicitly reopen collaboration through defa
   assert.deepEqual(view.instance, instance)
   assert.equal(view.policy.skillsEnabled, true)
   assert.equal(view.policy.collaborationEnabled, false)
-  assert.deepEqual(view.policy.windows, { ticketWindowSize: 3, runningSubagentLimit: 2 })
+  assert.deepEqual(view.policy.windows, { ticketWindowSize: 3, runningSubagentLimit: 2, injectT: false })
   assert.equal(resolvePolicy(reopened, 'other', true).collaborationEnabled, true)
   const explicit = await f.core.savePolicy('host', enabled({ W: { workspace: { enabled: true }, display: { header: false } } }), reopened.revision)
   assert.equal(resolvePolicy(explicit, 'W', true).collaborationEnabled, true)

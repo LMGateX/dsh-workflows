@@ -3,6 +3,7 @@ import type { CSSProperties, ReactElement } from 'react'
 import type { DecisionText } from './client-recommendation-policy.js'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { workflowReferenceSummaryLine } from './client-task-progress.js'
+import { mappedLabel, mappedCounts } from './client-delivery-map.js'
 import { parseInputProgress } from './controls/remote-contract.js'
 import type { InputProgress, TeamSummary } from './controls/remote-contract.js'
 
@@ -130,11 +131,13 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
   const count = (n: number | undefined): string => n === undefined ? '未知' : String(n)
   const pick = (choice: InputProgressChoice, text: string, label = props.labels[choice].entrance): ReactElement =>
     h('button', { key: choice, type: 'button', 'aria-label': label, 'aria-expanded': false, 'data-input-entrance': choice,
+      'aria-description': choice === 'T' && value.deliveryMap ? text : undefined,
       'aria-controls': props.regionId, style: { ...props.buttonStyle, color: choice === 'pending' && pending === 0 ? 'var(--dsw-alias-label-secondary, #61666b)' : props.labels[choice].color },
       onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
         if (props.authorized(value)) props.select(choice, event.currentTarget.ownerDocument.activeElement === event.currentTarget)
       } }, text)
   const windowEntry = (choice: 'T' | 'S'): ReactElement => {
+    if (choice === 'T' && value.deliveryMap) return pick('T', mappedLabel(value.deliveryMap, t))
     const usage = windows?.[choice], depth = choice === 'S' ? windows?.S.depth : null
     const countKnown = choice === 'T' || windows?.S.countKnown !== false
     return h('span', { key: choice }, pick(choice, choice + ' ' + (usage === undefined ? '未知' : usage.used + '/' + (usage.capacity ?? '不设参考'))),
@@ -150,6 +153,7 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
   return section(h('div', { style: { width: '100%' } },
     h('div', { 'aria-label': '常驻协作提醒' },
       decisionOnly ? null : summary === undefined ? h('p', { role: 'status' }, '任务引用与旧票报告未知') :
+        value.deliveryMap ? h('span', null, mappedCounts(value.deliveryMap.total, summary.totalTaskReferences, summary.totalTickets, t)) :
         h('span', null, '任务引用 ' + summary.totalTaskReferences + ' · 旧票 ' + summary.totalTickets + '（业务报告） · ' + (summary.countingScope === 'assignment' ? '当前分配范围统计' : '当前实例统计')),
       h('div', { style: { display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '4px 12px' } },
         pending === null ? null : pending === 0 ? pick('pending', t('裁决设置', 'Decision settings'), t('裁决设置', 'Decision settings')) : pick('pending', '待你裁决 ' + count(pending)),

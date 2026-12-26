@@ -914,7 +914,7 @@ for (const [last, legacyConsumer] of [[false, 'reviewer'], [true, 'supplier']]) 
       assert.equal(row.l0.reason, 'legacy-review')
       assert.equal(row.pending, true); assert.equal(counts.pending, 1); assert.equal(counts.noReturn, 0)
     }
-    const input = { recipient: 'lead', role: 'lead', level: 'L1', turn: '1', eligible: true, facts: facts(state, ctx) }
+    const input = { recipient: 'lead', role: 'lead', level: 'L1', turn: '1', eligible: true, injectT: true, facts: facts(state, ctx) }
     const ledger = emptyReminders(), first = planReminder(ledger, input)
     assert.match(first.text, /flow\/A@1:legacy-review/)
     const seen = witnessReminder(ledger, first)

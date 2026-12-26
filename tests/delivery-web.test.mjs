@@ -15,7 +15,7 @@ function verifyResponsibilityHints(shown) {
   const batches = shown.map(message => {
     assert(Buffer.byteLength(message) < 1024)
     assert.doesNotMatch(message, /C09|private/)
-    const match = /^Responsibility facts coverage=(?:complete|partial) total=7 omitted=(\d+) (.+) active=7 ref=[a-f0-9]{12} workflows_responsibility\(\{request:\{action:"list"\}\}\)$/.exec(message)
+    const match = /^Responsibility facts coverage=(?:complete|partial) total=7 omitted=(\d+) (.+) active=7 ref=[a-f0-9]{12} workflows_responsibility\(\{request:\{action:"list"\}\}\) T: host window snapshot; non-authoritative, not real-time, may lag[.].*latest delivery document.*host denials[.]$/.exec(message)
     assert(match, message)
     const rows = match[2].split(' ')
     assert.equal(Number(match[1]), 7 - rows.length)

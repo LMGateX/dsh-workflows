@@ -14,6 +14,8 @@ export interface DeliveryRuntimeCut {
     readonly ownerCreatedAt: number;
     readonly coordinator: boolean;
     readonly modelInboxAllowed: boolean;
+    /** Verified workspace opt-in for host holds only; no document mapping in effect. */
+    readonly injectT?: boolean;
     readonly actorRef: string;
     readonly leadRef: string;
     readonly proof: string;

@@ -171,6 +171,54 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
   })
 })
 
+test('T summaries are off by default and persist only for the chosen workspace after a cold start', async ({ boot }) => {
+  const label = '向 Agent 上下文注入 T 占位摘要'
+  const card = page => page.getByRole('region', { name: 'Agent 上下文', exact: true })
+  const checkbox = page => card(page).getByRole('checkbox', { name: label, exact: true })
+  const settings = page => page.locator('[data-settings-category=collaboration]').click()
+  let saved
+  await boot({}, async ({ open, command }) => {
+    const page = await open()
+    await settings(page)
+    await scope(page, '全局默认')
+    await expect(card(page)).toContainText('T 占位摘要默认关闭')
+    await expect(checkbox(page)).toHaveCount(0)
+    await scope(page, 'Consumption')
+    await expect(checkbox(page)).not.toBeChecked()
+    const id = await scopeId(page, 'Consumption')
+    await card(page).getByText(label, { exact: true }).click()
+    await expect(checkbox(page)).toBeChecked()
+    await expect(card(page)).toContainText(/来源：.*非权威、非实时，可能滞后/)
+    await scope(page, 'Project B')
+    await expect(checkbox(page)).not.toBeChecked()
+    expect((await command('policy')).workspaceOverrides).toEqual({})
+    await scope(page, 'Consumption')
+    await expect(checkbox(page)).toBeChecked()
+    await apply(page, 1)
+    saved = await command('policy')
+    expect(saved).toEqual({ revision: 1, extensionEnabled: false, defaults: {},
+      workspaceOverrides: { [id]: { windows: { injectT: true } } } })
+  })
+  await boot({}, async ({ open, command }) => {
+    const page = await open('dark')
+    await settings(page)
+    await scope(page, 'Project B')
+    await expect(checkbox(page)).not.toBeChecked()
+    await scope(page, 'Consumption')
+    await expect(checkbox(page)).toBeChecked()
+    expect(await command('policy')).toEqual(saved)
+    await card(page).getByText(label, { exact: true }).click()
+    await apply(page, 2)
+    const id = await scopeId(page, 'Consumption')
+    expect(await command('policy')).toEqual({ revision: 2, extensionEnabled: false, defaults: {},
+      workspaceOverrides: { [id]: { windows: { injectT: false } } } })
+    const reopened = await open()
+    await settings(reopened)
+    await scope(reopened, 'Consumption')
+    await expect(checkbox(reopened)).not.toBeChecked()
+  })
+})
+
 test('recovery inherits per workspace, hides inactive preferences and rejects stale settings without enabling collaboration', async ({ boot }) => {
   const mode = page => page.getByLabel('回收模式', { exact: true })
   const preference = page => page.getByLabel('回收偏好', { exact: true })

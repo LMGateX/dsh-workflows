@@ -1,3 +1,9 @@
+# DSH Workflows 0.26.0
+
+- 仅支持 DSH 0.4.0-alpha.2。按工作区选择是否注入 T 提示，未设置即关。映射任务与 T 共用最新读取的一份文档，未知不作 0；操作宿主仍须明确授权和正确代次。
+- 保留概览、工作流管理、Skill 加载等入口，分离策略草稿、工作流事务、加载器和收件管理，改善窄屏与键盘导航。
+- DSH 0.4.0-alpha.2 only. Bind one local delivery document for both views; T context hints are opt-in per workspace. Updated pressure handling, PTC and retry timing. See [migration and rollback](MIGRATION.md) before upgrading.
+
 # DSH Workflows 0.25.1
 
 - 使用交付节点计划时，按项目映射登记任务引用。例：同组 `flow` 中的 `B07/D20` 和 `B08/D20` 是两个本地句柄，即使标题相同也分别查。一个节点覆盖两张需求票，仍只占一个 T；登记本身不占位。主责看当前委派，复验看各例外原消费方，入队时的关联不随换手改写。进度标记不代表签收或交还。

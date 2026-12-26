@@ -5,17 +5,23 @@ import { sdk } from './consumption-policy.mjs'
 import { installArchive, operatorGateway, ready } from './switch.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
 
-export async function initialize(ctx, install) {
+export function deliveryPolicy(workspaceId, { injectT = false } = {}) {
+  const defaults = { workspace: { enabled: true }, ticketProgress: { enabled: true },
+    windows: { enabled: true, ticketWindowSize: 7, runningSubagentLimit: 8 } }
+  // Only L1 responsibility cases require the generations. Other tests keep the stock opt-out.
+  const workspaceOverrides = injectT ? { [workspaceId]: { windows: { injectT: true } } } : {}
+  return { policyVersion: 2, extensionEnabled: true, defaults, workspaceOverrides }
+}
+
+export async function initialize(ctx, install, options) {
   const rpc = operatorGateway(ctx)
   if (install) await installArchive(ctx, install)
   await ready(ctx)
   if (install) {
-    await configure(ctx, rpc)
-    const defaults = { workspace: { enabled: true }, ticketProgress: { enabled: true },
-      windows: { enabled: true, ticketWindowSize: 7, runningSubagentLimit: 8 } }
-    const policy = await rpc('savePolicy', { expectedRevision: 0,
-      intent: { policyVersion: 2, extensionEnabled: true, defaults, workspaceOverrides: {} } })
+    const workspaceId = await configure(ctx, rpc)
+    const policy = await rpc('savePolicy', { expectedRevision: 0, intent: deliveryPolicy(workspaceId, options) })
     assert.equal(policy.revision, 1)
+    if (options?.injectT) assert.equal(policy.workspaceOverrides[workspaceId].windows.injectT, true)
   }
   return (sessionId, method, request = {}) => rpc(method, { input: { sessionId, request } })
 }
@@ -192,8 +198,9 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
   const modes = ['standard', 'ptc']
   if (phase === 'burst' || phase === 'takeover-burst') {
     const takeover = phase === 'takeover-burst'
-    if (takeover) await (await import('./delivery-takeover.mjs')).enable(ctx, install)
-    const rpc = await initialize(ctx, takeover ? undefined : install)
+    const options = { injectT: true }
+    if (takeover) await (await import('./delivery-takeover.mjs')).enable(ctx, install, options)
+    const rpc = await initialize(ctx, takeover ? undefined : install, options)
     let result
     await leadSession(ctx, peer, 'standard', undefined, async ({ agent, turn, burst, summaries, call }) => {
       await turn()
@@ -215,7 +222,7 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
     return result
   }
   if (phase === 'delivery') {
-    const rpc = await initialize(ctx, install)
+    const rpc = await initialize(ctx, install, { injectT: true })
     const result = {}
     for (const preset of modes) {
       let saved

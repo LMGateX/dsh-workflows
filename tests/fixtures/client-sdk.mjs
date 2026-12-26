@@ -4,8 +4,9 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
+import { verifyCli } from '../../scripts/lib/release.mjs'
 
-export const clientSdk = root => createRequire(join(root, 'package.json'))
+export const clientSdk = root => createRequire(join(verifyCli(root).root, 'package.json'))
 
 /** Stop the original shell at the public loader handoff before any plugin dispatch. */
 export async function readShellModules(requireHost, onBytes = async () => {}) {

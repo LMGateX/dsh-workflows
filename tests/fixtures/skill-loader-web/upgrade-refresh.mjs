@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { calls, driver, persist, section, sources, text, use } from './consumption-agent.mjs'
 import { installArchive, operatorGateway, ready, saveNext, verifyInstalledArchive } from './switch.mjs'
-import { install, version as target } from './upgrade.mjs'
+import { install, verifyRefusal, version as target } from './upgrade.mjs'
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
@@ -73,12 +73,12 @@ async function exercisePhase(ctx, { phase, saved }, load) {
     await saveNext(ctx, true)
     return { workspaceId: await configure(ctx, rpc) }
   }
-  await ready(ctx)
-  const version = ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version
   if (phase === 'upgrade') {
-    assert.equal(version, '0.23.0')
+    await verifyRefusal(ctx, '0.23.0')
     return install(ctx, 'workflows.tgz', target)
   }
+  await ready(ctx)
+  const version = ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version
   const run = await driver(ctx, load)
   if (phase === 'seed') {
     assert.equal(version, '0.23.0')

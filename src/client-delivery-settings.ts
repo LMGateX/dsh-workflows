@@ -44,7 +44,7 @@ export function InboxSettingsCard(props: Props): ReactElement {
   const scopeTitle = workspaceTitles(workspaces)
   const title = t('收件箱', 'Inbox')
   return h('section', { 'aria-label': title, 'data-inbox-settings': '', style: props.style },
-    h('h3', { style: { margin: '0 0 8px', fontSize: 18 } }, title),
+    h('h4', null, title),
     h('p', { style: props.hint }, t(
       '在普通主会话的右栏「协作」中，进「未结回件」查看原件，进「在办与例外」查看申请和处置。若入口不可用，请到「责任与交付」核对本人查看原文、处置回件和查看事实的权限，以及申请相关角色授权。',
       'In the main session’s right sidebar, choose Collaboration → Open inbox for replies or Work & exceptions for proposals and decisions. If unavailable, check Responsibility & delivery for operator access to originals, inbox updates and facts, and review role permissions for proposals.')),
@@ -61,7 +61,7 @@ export function InboxSettingsCard(props: Props): ReactElement {
       workspace: selected, refresh: workspaceTick, invalidatePeer: () => reloadGlobal(n => n + 1) })
       : h('p', { style: props.hint }, t('工作区未核实，请检查工作区列表。', 'Workspace not verified. Check the workspace list.')),
     online && h(InboxScope, { ...props, t, key: epoch, workspaceId: null, refresh: globalTick, invalidatePeer: () => reloadWorkspace(n => n + 1) }),
-    h('strong', { style: { display: 'block', marginTop: 12 } }, t('由 Workflows 接管收件箱', 'Let Workflows manage the inbox')),
+    h('h5', { style: { margin: '16px 0 0', fontSize: 14 } }, t('由 Workflows 接管收件箱', 'Let Workflows manage the inbox')),
     h('p', { style: props.hint }, t('开启后，普通模式的主协调者默认可读取和处置本会话的直属回件。原有拒绝或撤权优先，操作员权限需单独授予。接管不授予责任权限，已办不代表例外已解决。',
       'In ordinary mode, leads can read and update direct replies to their own session by default. Prior denials and revocations take precedence. Operator access requires a separate grant. Takeover grants no responsibility rights. Done does not resolve exceptions.')),
     h('p', { style: props.hint }, t('新主会话沿用此设置。已有会话从下一安全边界起对新件使用短通知，关闭后新件回到原生投递。在途消息不改道。',
@@ -128,7 +128,9 @@ function InboxScope(props: Scope): ReactElement {
   const label = global ? t('全局默认', 'Global default') : t('工作区设置', 'Workspace override')
   const on = t('开', 'On'), off = t('关', 'Off')
   const style = { ...props.select, padding: '6px 10px' }
-  return h('div', { 'data-inbox-scope': global ? 'global' : 'workspace', style: { marginTop: 12 } },
+  const dirty = status === 'ready' && saved && draft !== saved.enabled
+  const target = props.workspace ? workspaceTitles(props.workspaces)(props.workspace) : label
+  return h('div', { 'data-inbox-scope': global ? 'global' : 'workspace', style: { borderTop: '1px solid var(--dsw-alias-border-l2)', marginTop: 16, paddingTop: 16 } },
     props.workspace && h('div', { 'aria-label': t('当前收件箱', 'Current inbox'), role: 'group', style: { marginBottom: 12, overflowWrap: 'anywhere' } },
       h('strong', null, t('当前收件箱', 'Current inbox')), t(' · 动态生效，无需重启', ' · Applies without a restart'),
       h('div', { role: 'status' }, h('bdi', null, props.workspace.label), ' · ',
@@ -153,13 +155,16 @@ function InboxScope(props: Scope): ReactElement {
           : unverified ? t('接管状态未核实', 'Route unverified')
           : props.renderSession(selected, { workspaceId: props.workspace.workspaceId, blocked: saved.reason && reasons[saved.reason] })),
       h('small', { style: props.hint }, t('目标工作区 ID：', 'Target workspace ID: '), h('bdi', null, workspaceId))),
-    h('div', { style: line }, h('strong', null, label),
+    h('div', { style: line }, h('h5', { style: { fontSize: 14, margin: 0 } }, label),
       saved && h('select', { 'data-inbox-setting': '', 'aria-label': label, style: props.select, disabled: locked, value: draft === null ? 'inherit' : draft ? 'on' : 'off',
         onChange: (e: ChangeEvent<HTMLSelectElement>) => { setDraft(e.target.value === 'inherit' ? null : e.target.value === 'on'); setStatus('ready') } },
         !global && h('option', { value: 'inherit' }, t('继承全局', 'Inherit')), h('option', { value: 'on' }, on), h('option', { value: 'off' }, off)),
       h('button', { type: 'button', 'data-inbox-save': '', style, disabled: !saved || locked || draft === saved.enabled, onClick: save },
         global ? t('保存全局默认', 'Save global default') : t('保存工作区设置', 'Save workspace setting')),
       h('button', { type: 'button', 'data-inbox-reload': '', style, disabled: busy, onClick: () => reload(n => n + 1) }, t('重读', 'Reload'))),
+    dirty && h('p', { style: props.hint, 'aria-live': 'polite' },
+      t('未保存 · ', 'Unsaved · '), h('bdi', null, target), ' · ', draft === null ? t('继承全局', 'Inherit') : draft ? on : off,
+      t('。切换工作区、重读、保存普通策略或另一范围的设置，都会重置此草稿。', '. Switching workspaces, reloading, or saving general policy or another scope resets this draft.')),
     busy && h('progress'),
     saved && readOnly && h('div', null, t('只读。请检查工作区及插件版本后重读。', 'Read only. Check the workspace and plugin version, then reload.')),
     status === 'failed' && h('div', { role: 'alert' }, t('收件箱设置不可用。请检查连接和插件版本后重读。', 'Inbox settings unavailable. Check the connection and plugin version, then reload.')),

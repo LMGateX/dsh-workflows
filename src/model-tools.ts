@@ -533,6 +533,9 @@ export function createModelTools(runtime: RuntimeFacade) {
   }
   const project=async(name:string,who:ModelIdentity,raw:Record<string,unknown>,result:unknown,signal:AbortSignal):Promise<unknown>=>{
     const data=object(result)
+    if (name === 'workflows_window' && raw.action === 'mapped') return modelEnvelope('page', identityFields(who), data)
+    if (name === 'workflows_window' && (raw.action === 'map' || raw.action === 'unmap')) return modelReceipt(identityFields(who), data)
+    if (name === 'workflows_window' && raw.action === 'sync') return receipt(name, who, { ...raw, workflowId: data.workflowId, localTicketId: data.localTicketId }, data)
     const proof = (name === decisionTool || name === recordTool) && raw.action === 'apply'
       ? await recommendationProof(who, data, object(raw.command), signal) : undefined
     if (name === decisionTool && raw.action === 'apply') return decisionReceipt(who, raw, data, proof)
@@ -583,7 +586,7 @@ export function createModelTools(runtime: RuntimeFacade) {
   }
 
   const isMutation = (name: string, raw: Record<string, unknown>) =>
-    ['workflows_window', 'workflows_assign', 'workflows_delegate'].includes(name)
+    name === 'workflows_window' && raw.action !== 'mapped' || ['workflows_assign', 'workflows_delegate'].includes(name)
     || (name === recordTool || name === decisionTool) && raw.action === 'apply'
     || name === 'workflows_controls' && raw.action === 'save'
     || name === inboxTool && ['update', 'focus', 'unfocus'].includes(String(raw.action))

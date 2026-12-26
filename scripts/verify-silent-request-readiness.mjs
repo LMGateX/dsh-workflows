@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { run } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { verifyCli } from './lib/release.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const packageJson = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -15,19 +16,19 @@ const checks = new Map([
 
 export function verifyExactHost(input) {
   assert(input && isAbsolute(input), 'set DSH_CONTROLS_HOST_ROOT to the absolute path of the installed @deepseek-ai/dsh package')
-  const root = realpathSync(input)
+  const { root, manifest } = verifyCli(input)
   const manifestPath = join(root, 'package.json')
-  const manifest = packageJson(manifestPath)
   const version = packageJson(join(source, 'package.json')).engines?.dsh
   assert(typeof version === 'string' && /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version), 'engines.dsh must declare a single exact DSH version')
-  assert.equal(manifest.name, '@deepseek-ai/dsh', 'host root must contain the DSH CLI manifest')
   assert.equal(manifest.version, version, 'installed DSH must match engines.dsh exactly')
   assert(typeof manifest.bin?.dsh === 'string' && !isAbsolute(manifest.bin.dsh), 'DSH CLI manifest must name a local executable entry')
   const entry = realpathSync(resolve(root, manifest.bin.dsh))
   const path = relative(root, entry)
   assert(path && !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep) && statSync(entry).isFile(), 'missing local DSH CLI entry')
   const require = createRequire(manifestPath)
-  for (const shortName of ['agent', 'agent-loop', 'compaction-basic', 'llm', 'session', 'session-data', 'session-data-persisted', 'session-store', 'session-projection', 'system-prompt', 'tool-registry-native', 'tool-registry-ptc', 'tools']) {
+  for (const shortName of ['agent', 'agent-loop', 'compaction-basic', 'llm', 'session', 'session-data', 'session-data-persisted', 'session-store',
+    'session-projection', 'session-query', 'session-persistence-jsonl', 'system-prompt', 'token-meter',
+    'tool-registry-native', 'tool-registry-ptc', 'tools']) {
     const name = '@deepseek-ai/dsh-' + shortName
     const sdk = packageJson(require.resolve(name + '/package.json'))
     assert.equal(sdk.name, name, 'wrong package at host resolution for ' + name)

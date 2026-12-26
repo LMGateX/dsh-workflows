@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { constants, cp, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
+import { workflowsVersion } from '../../../scripts/lib/release.mjs'
 import { prepare as presetOverrides, skillBindings } from './exercise.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
@@ -24,6 +25,7 @@ export async function installArchive(ctx, install) {
 
 export async function verifyInstalledArchive(ctx) {
   const owner = ctx.pluginPackages.packageOf(bundle, ctx.baseUrl)
+  assert.equal(owner.version, workflowsVersion)
   const dir = await realpath(owner.dir)
   assert(dir.startsWith(process.cwd() + '/'))
   const lock = await readFile(join(ctx.profileContext.dir, 'pnpm-lock.yaml'), 'utf8')
@@ -32,6 +34,7 @@ export async function verifyInstalledArchive(ctx) {
   assert(yaml && lock.includes(yaml[1]), 'Profile must use the locked yaml archive')
   for (const file of ['lib/client.js', 'lib/host.js', 'lib/bridge.js', 'lib/skill.js',
     'lib/loader-state.js', 'lib/loader-access.js', 'lib/loader.js', 'lib/loader-catalog.js',
+    'lib/controls/delivery-map.js', 'lib/controls/delivery-map-source.js',
     'lib/controls/delivery-current.js', 'lib/controls/delivery-probe.js', 'lib/controls/delivery-metrics.js',
     'lib/controls/delivery-surface-inspect.js', 'lib/controls/delivery-surface-results.js', 'lib/controls/delivery-service.js',
     'lib/workflows/skill-results.js', 'lib/workflows/recovery.js', 'lib/workflows/use-history.js',
@@ -83,7 +86,9 @@ export async function archive(t, home, omit) {
   await promisify(execFile)('tar', [...exclude, '-xzf', install, '-C', home])
   const dir = join(home, 'package')
   const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
-  assert.equal(manifest.name, bundle)
+  // A valid checksum is not sufficient if the caller pinned an older release.
+  const { validatePackagePolicy } = await import('../../../scripts/verify-package.mjs')
+  validatePackagePolicy(manifest)
   const yaml = await realpath(new URL('../../../node_modules/yaml', import.meta.url))
   const version = JSON.parse(await readFile(join(yaml, 'package.json'), 'utf8')).version
   assert.deepEqual(manifest.dependencies, { yaml: version })

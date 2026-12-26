@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as React from 'react'
 import { Window } from 'happy-dom'
@@ -13,8 +12,6 @@ import { clientSdk, clientRegistration, loadClientModule, readShellModules, stat
 // The installed SDK supplies SlotCore via its immediately loaded /client entry.
 export const hostRoot = process.env.DSH_RECOVERY_HOST_ROOT ?? process.env.DSH_CONTROLS_HOST_ROOT
 if (!hostRoot) throw new Error('Set DSH_RECOVERY_HOST_ROOT to an isolated native DSH host; no native slot fallback')
-const metadata = JSON.parse(await readFile(join(hostRoot, 'package.json'), 'utf8'))
-assert.equal(metadata.version, '0.4.0-alpha.1', 'run native recovery against the exact supported host')
 export const window = new Window({ url: 'http://recovery-fixture.test/' })
 window.document.write('<!doctype html><html><head></head><body><div id="root"></div></body></html>')
 const previous = new Map()

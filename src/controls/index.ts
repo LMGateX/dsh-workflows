@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { hasPersistentUseSettings, parsePolicyIntent, policyPatch, protectSkillsTransition, resolvePolicy } from './policy.js'
+import { parsePolicyIntent, policyPatch, protectSkillsTransition, requiresPolicyVersion2, resolvePolicy } from './policy.js'
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './policy.js'
 import { INITIAL_DOCUMENT, parseControlsDocument } from './state.js'
 import type { ControlsDocument, InstrumentInstance, SessionAssociation } from './state.js'
@@ -94,8 +94,8 @@ export class WorkspaceControls {
       if (current.policy.revision !== expectedRevision) throw new ControlsError('revision-conflict', 'policy changed; reload the saved revision')
       // Check the actual CAS predecessor, including when a full legacy replacement
       // omits the entire disabled workspace. Never infer writer support from a read.
-      if (policyVersion !== 2 && (hasPersistentUseSettings(current.policy) || hasPersistentUseSettings(draft))) {
-        invalid('Reload the complete policy and save with policyVersion: 2 to preserve persistent use settings.')
+      if (policyVersion !== 2 && (requiresPolicyVersion2(current.policy) || requiresPolicyVersion2(draft))) {
+        invalid('Reload the complete policy and save with policyVersion: 2 to preserve persistent use, recovery and T context settings.')
       }
       const oldIntent = parsePolicyIntent({ extensionEnabled: current.policy.extensionEnabled,
         defaults: current.policy.defaults, workspaceOverrides: current.policy.workspaceOverrides })
@@ -108,8 +108,9 @@ export class WorkspaceControls {
         const after = policyPatch(intent, key)
         const changed = before.skills?.persistentUse !== after.skills?.persistentUse
           || before.recovery?.mode !== after.recovery?.mode || before.recovery?.preference !== after.recovery?.preference
+          || before.windows?.injectT !== after.windows?.injectT
         if (changed && !boolean(await this.authority.verifyWorkspace(key), 'workspace verification')) {
-          throw new ControlsError('unknown-workspace', 'cannot change persistent use settings for an unverified workspace')
+          throw new ControlsError('unknown-workspace', 'cannot change persistent use, recovery or T context settings for an unverified workspace')
         }
       }
       return { ...current, revision: increment(current.revision), policy: { ...intent, revision: increment(current.policy.revision) } }

@@ -493,7 +493,7 @@ export class SessionInstruments {
 
   /** @internal Fresh authorized cut supplied and revalidated by the UI Runtime read.
    * Do not build registration proofs, decision views, policy support, or retained row histories. */
-  async readInputProgressAtCut(instance: InstrumentInstance, access: InstrumentAccess, signal: AbortSignal, decisionOnly = false): Promise<InputProgressRecords> {
+  async readInputProgressAtCut(instance: InstrumentInstance, access: InstrumentAccess, signal: AbortSignal, decisionOnly = false, mapped?: (workflowId: string, localTicketId: string) => boolean): Promise<InputProgressRecords> {
     if (decisionOnly) {
       const { summary } = await this.readSummaryAtCut(instance, access, signal)
       signal.throwIfAborted()
@@ -518,7 +518,7 @@ export class SessionInstruments {
     }
     const referenceOrder = new Set<string>()
     for (const reference of state.taskReferences) {
-      if (!withinTicket(reference)) continue
+      if (!withinTicket(reference) || mapped?.(reference.workflowId, reference.localTicketId)) continue
       totalTaskReferences++
       const lane = group.get(reference.workflowId)!
       lane.references++; lane.lastActivity = Math.max(lane.lastActivity, reference.revision)

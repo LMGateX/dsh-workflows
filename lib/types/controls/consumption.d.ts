@@ -47,6 +47,9 @@ export interface ConsumptionSnapshot {
     /** The automatic context view may intentionally omit authorized references. */
     readonly taskReferenceProgressCoverage?: 'partial-current';
     readonly windows: WindowSnapshot | null;
+    /** Wall time of the actual host window read (ms), never presentation or cache-hit time. */
+    readonly windowReadAt?: number;
+    readonly deliveryMap?: import('./delivery-map.js').DeliveryMapView;
     readonly resources: readonly ResourceView[];
     /** Re-established native count provenance; null means no window facts were read. */
     readonly nativeCount?: {
@@ -141,7 +144,8 @@ export interface ConsumptionResult {
     readonly freshness: 'current' | 'stale' | 'unavailable';
     readonly reason?: string;
 }
-/** Auxiliary summary input must not turn a point-in-time candidate into durable permission.
+/** Reconstruct transient recommendations and T from the next authorized read,
+ * never from a summary (which could outlive this workspace or its opt-in).
  * Only call for an exact owned snapshot; original messages and authored choices are preserved. */
 export declare function projectDecisionSnapshotForCompaction(text: string): string | undefined;
 /** A parent consumption seam; it owns neither native admission nor message delivery. */

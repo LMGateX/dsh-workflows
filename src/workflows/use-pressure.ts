@@ -16,17 +16,25 @@ export interface UseExtras {
   missing?: boolean
 }
 
-// These services are optional in rc.4. Read the live registration, never a private copy.
+// These services are optional. Read the live registration, never a private copy.
 interface Meter {
   measure(session: Session, header: EpochHeader): NonNullable<UsePressure['measurement']>
   estimateMessage(message: Message): number
 }
 
-type Policy = { thresholdRatio: number; headroomTokens: number }
+interface Policy {
+  thresholdRatio: number
+  headroomTokens: number
+  minSummaryTokens: number
+  summarizationProvider: string
+  retainTail: boolean
+  retainTokens?: number
+  retainRatio?: number
+}
 type Compaction = { config?: Policy & { auto: boolean; modelPolicies: (Partial<Policy> & { provider: string; model: string })[] } }
 
-// rc.4 BasicCompactionEngine triggers at >= this price. Its policy.maxTokens is
-// for generating summaries, not the conversation's output reservation.
+// BasicCompactionEngine (0.4.0-alpha.2) triggers at this input pressure.
+// The output cap still reserves space in our independent admission budget.
 function compression(ctx: Context, agent: Agent, header: EpochHeader, window: number) {
   // Web isolates compaction in a preset subgroup: neither the Host nor agent.ctx
   // sees its service directly. serviceFor follows this Agent's retained revision.
@@ -34,12 +42,32 @@ function compression(ctx: Context, agent: Agent, header: EpochHeader, window: nu
   const engine = presets?.serviceFor(agent, 'compaction') ?? ctx.get('compaction') as Compaction | undefined
   const policy = engine?.config
   if (policy?.auto !== true || !Array.isArray(policy.modelPolicies)) return
-  const { provider, model, maxTokens = 0 } = header.config
+  const { provider, model } = header.config
   const override = policy.modelPolicies.find(p => p.provider === provider && p.model === model)
   const ratio = override?.thresholdRatio ?? policy.thresholdRatio
   const headroom = override?.headroomTokens ?? policy.headroomTokens
-  if (!(ratio > 0 && ratio <= 1) || !Number.isSafeInteger(headroom) || headroom < 0) return
-  return Math.max(0, Math.floor(Math.min(window * ratio, window - maxTokens - headroom)))
+  if (!Number.isSafeInteger(window) || !Number.isSafeInteger(headroom) || headroom < 0 || headroom >= window
+    || !(ratio > 0 && ratio <= 1)) return
+  const threshold = Math.floor(Math.min(window * ratio, window - headroom))
+  // The native engine skips invalid routes. Its resolved minimum already fits
+  // the summary cap, but must also fit the room after the estimation margin.
+  if (!(override?.summarizationProvider ?? policy.summarizationProvider)) {
+    const room = window - threshold
+    const available = Math.floor(room - Math.min(32_768, room / 4))
+    if (available < (override?.minSummaryTokens ?? policy.minSummaryTokens)) return
+  }
+  // Only a proportional retained tail still uses the request output cap.
+  if (override?.retainTail ?? policy.retainTail) {
+    const tail = override?.retainTokens !== undefined || override?.retainRatio !== undefined ? override : policy
+    let retained = tail.retainTokens
+    if (retained === undefined) {
+      const budget = window - (header.config.maxTokens ?? 0)
+      if (budget <= 0 || tail.retainRatio === undefined) return
+      retained = Math.floor(budget * tail.retainRatio)
+    }
+    if (retained >= threshold) return
+  }
+  return threshold
 }
 
 // measure() prices only logged nodes. For the final pre-step batch, project

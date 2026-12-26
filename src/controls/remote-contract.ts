@@ -123,6 +123,7 @@ export function parseTeamSummary(value: unknown, detail: boolean): TeamSummary |
   return { role: 'lead', used, members, omittedMembers, ...delivery }
 }
 export interface RuntimeSnapshot {
+  readonly deliveryMap?: import('./delivery-map.js').DeliveryMapView
   readonly sessionId: string
   readonly team?: TeamSummary
   readonly caller: HostCaller
@@ -272,6 +273,7 @@ export interface InputProgressRecords {
   readonly needsRecordCheck: boolean
 }
 export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'caller' | 'instance' | 'policy'> {
+  readonly deliveryMap?: { readonly used: number | null; readonly capacity: number | null; readonly total: number | null }
   readonly team?: TeamSummary
   readonly policyGrants: { readonly revision: number }
   readonly scope: InstrumentScope
@@ -293,7 +295,7 @@ function parseProgressUsage(row: Record<string, unknown>): WindowUsage {
     overcommitted: boolean(row.overcommitted, 'progress overcommitted'), overage: nonnegative(row.overage), gap }
 }
 export function parseInputProgress(value: unknown): InputProgress {
-  const raw = record(value, 'input progress', ['sessionId', 'caller', 'instance', 'policy', 'policyGrants', 'scope', 'records', 'windows', 'ownerDecisionPolicy', 'health', 'team'])
+  const raw = record(value, 'input progress', ['sessionId', 'caller', 'instance', 'policy', 'policyGrants', 'scope', 'records', 'windows', 'ownerDecisionPolicy', 'health', 'team', 'deliveryMap'])
   const identity = parseSummaryIdentity(raw)
   const team = parseTeamSummary(raw.team, false)
   if (team?.role === 'lead' && identity.sessionId !== identity.instance.ownerSessionId
@@ -373,7 +375,16 @@ export function parseInputProgress(value: unknown): InputProgress {
   if ((records === null ? 1 : 0) !== health.filter(h => h.scope === 'records').length
     || (!decisions && windows === null ? 1 : 0) !== health.filter(h => h.scope === 'windows').length) invalid('inconsistent progress coverage')
   if ((team?.role === 'member' || team?.role === 'unknown') && (records !== null || windows !== null || ownerDecisionPolicy !== undefined)) invalid('unexpected team instrument data')
-  const result: InputProgress = { ...identity, policyGrants, scope, records, windows, ...(ownerDecisionPolicy === undefined ? {} : { ownerDecisionPolicy }), health, ...(team === undefined ? {} : { team }) }
+  let deliveryMap: InputProgress['deliveryMap']
+  if (raw.deliveryMap !== undefined) {
+    if (team || decisions || scope.kind !== 'coordinator' || identity.sessionId !== identity.instance.ownerSessionId) invalid('unexpected delivery map')
+    const m = record(raw.deliveryMap, 'delivery map counts', ['used', 'capacity', 'total'])
+    const total = m.total === null ? null : num(m.total), used = m.used === null ? null : num(m.used)
+    const capacity = m.capacity === null ? null : num(m.capacity)
+    if ((total === null) !== (used === null) || used !== null && used > total! || capacity === 0) invalid('inconsistent delivery map')
+    deliveryMap = { used, capacity, total }
+  }
+  const result: InputProgress = { ...identity, ...(deliveryMap === undefined ? {} : { deliveryMap }), policyGrants, scope, records, windows, ...(ownerDecisionPolicy === undefined ? {} : { ownerDecisionPolicy }), health, ...(team === undefined ? {} : { team }) }
   // Exact JSON payload bytes, not a cap on transport framing or cold storage validation.
   const json = JSON.stringify(result)
   if (json.length > INPUT_PROGRESS_RESPONSE_LIMIT || new TextEncoder().encode(json).byteLength > INPUT_PROGRESS_RESPONSE_LIMIT) invalid('input-progress-response-budget-exceeded')

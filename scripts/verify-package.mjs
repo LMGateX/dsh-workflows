@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:p
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { parseStrictJsonBytes, verifyCommittedArtifacts } from './lib/source-ingestion.mjs'
+import { dshVersion, workflowsVersion } from './lib/release.mjs'
 
 export const repositoryRoot = fileURLToPath(new URL('../', import.meta.url))
 
@@ -244,6 +245,8 @@ const COMPUTE_FILES = Object.freeze(['pool', 'worker', 'task', 'resources'].flat
 ]))
 
 const DELIVERY_FILES = Object.freeze([
+  'delivery-map',
+  'delivery-map-source',
   'delivery-current',
   'delivery-metrics',
   'delivery-probe',
@@ -498,36 +501,36 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'assets/notification-sounds/toast.mp3',
 ])
 
-const EXPECTED_VERSION = '0.25.1'
-// Only the exact target has passed the alpha release gate. Keep prerelease matching narrow.
-export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: '0.4.0-alpha.1' })
+const EXPECTED_VERSION = workflowsVersion
+// Test the exact target only. Prerelease ranges would admit an unverified Host.
+export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: dshVersion })
 
 export const EXPECTED_PEERS = Object.freeze({
-  '@deepseek-ai/cordis': '4.2.2-alpha.3',
-  '@deepseek-ai/dsh-skill': '0.4.0-alpha.1',
-  '@deepseek-ai/schemastery': '3.20.2-alpha.3',
-  '@deepseek-ai/dsh-session': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-session-store': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-workspace': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-storage-domain': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-subagent': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-tools': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-llm': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-typert-protocol': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-sandbox': '0.4.0-alpha.1',
-  '@deepseek-ai/cordis-plugin-loader': '1.2.2-alpha.3',
-  '@deepseek-ai/dsh-agent': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-attachment': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-brand': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-chunked-list': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-util-time': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-util-values': '0.4.0-alpha.1',
+  '@deepseek-ai/cordis': '4.2.2-alpha.4',
+  '@deepseek-ai/dsh-skill': dshVersion,
+  '@deepseek-ai/schemastery': '3.20.2-alpha.4',
+  '@deepseek-ai/dsh-session': dshVersion,
+  '@deepseek-ai/dsh-session-store': dshVersion,
+  '@deepseek-ai/dsh-workspace': dshVersion,
+  '@deepseek-ai/dsh-storage-domain': dshVersion,
+  '@deepseek-ai/dsh-subagent': dshVersion,
+  '@deepseek-ai/dsh-tools': dshVersion,
+  '@deepseek-ai/dsh-llm': dshVersion,
+  '@deepseek-ai/dsh-typert-protocol': dshVersion,
+  '@deepseek-ai/dsh-sandbox': dshVersion,
+  '@deepseek-ai/cordis-plugin-loader': '1.2.2-alpha.4',
+  '@deepseek-ai/dsh-agent': dshVersion,
+  '@deepseek-ai/dsh-attachment': dshVersion,
+  '@deepseek-ai/dsh-brand': dshVersion,
+  '@deepseek-ai/dsh-chunked-list': dshVersion,
+  '@deepseek-ai/dsh-util-time': dshVersion,
+  '@deepseek-ai/dsh-util-values': dshVersion,
   'react': '^19.3.1',
   'react-dom': '^19.3.1',
   'zod': '^4.6.5',
-  '@deepseek-ai/dsh-app-boot': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-scope': '0.4.0-alpha.1',
-  '@deepseek-ai/dsh-tool-registry-ptc': '0.4.0-alpha.1',
+  '@deepseek-ai/dsh-app-boot': dshVersion,
+  '@deepseek-ai/dsh-scope': dshVersion,
+  '@deepseek-ai/dsh-tool-registry-ptc': dshVersion,
 })
 
 // Host capabilities are optional extension seams, not unconditional core support.
@@ -562,7 +565,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 546
+const EXPECTED_FIXED_PACKED_FILES = 550
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024
@@ -640,7 +643,7 @@ async function requirePackageLocales(root) {
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === 496, 'internal package allowlist count must remain exactly 496')
+  assert(PACKAGE_FILES_ALLOWLIST.length === 500, 'internal package allowlist count must remain exactly 500')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
   const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))

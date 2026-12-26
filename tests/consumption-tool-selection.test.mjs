@@ -7,7 +7,7 @@ const { resolvePolicy } = await import('../src/controls/policy.ts')
 const identity = { principalId: 'agent:root', sessionId: 'root', ownerSessionId: 'root', instrumentInstanceId: 'I' }
 const instance = { instrumentInstanceId: 'I', ownerSessionId: 'root', controlWorkspaceId: 'W' }
 const policy = tools => resolvePolicy({ revision: 9, extensionEnabled: true, defaults: {}, workspaceOverrides: {
-  W: { workspace: { enabled: true }, tools, windows: { enabled: true, ticketWindowSize: 2, runningSubagentLimit: 3 } },
+  W: { workspace: { enabled: true }, tools, windows: { enabled: true, ticketWindowSize: 2, runningSubagentLimit: 3, injectT: true } },
 } }, 'W', true)
 const marker = 'Current runtime facts (null means unavailable/unknown, not zero):\n'
 const facts = text => JSON.parse(text.split(marker)[1])

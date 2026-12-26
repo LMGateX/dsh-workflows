@@ -418,3 +418,48 @@ for (const change of ['instance', 'caller', 'scope', 'grant', 'session']) {
     assert.equal(references.querySelector('details').open, false, 'identity change resets prior disclosure')
   })
 }
+
+function mappedView(known = true) {
+  const view = snapshot()
+  view.instance.ownerSessionId = view.sessionId
+  view.windows.T.used = 0
+  view.windows.tickets = []
+  view.deliveryMap = { configuration: 1, used: known ? 1 : null, capacity: 2,
+    sources: [{ source: 'plans/Fall/delivery.md', batch: 'Fall', revision: 4, status: known ? 'current' : 'stale', readAt: 1700000000000 }],
+    rows: known ? [{ batch: 'Fall', node: 'K', localTicketId: 'T9', workflowId: 'lab', title: 'Design', stage: 'accepted', held: true, owner: 'Ari', reason: null },
+      { batch: 'Fall', node: 'N', localTicketId: 'Fall/N', workflowId: 'lab', title: 'Write', stage: 'returned', held: false, owner: 'Lee', reason: null }] : [] }
+  return view
+}
+
+test('the visible T count and tasks share one document; host receipts remain separate', async t => {
+  const { container } = await mount(t, 'ObservedInputSummary', mappedView())
+  const toggle = named(container, '查看 T 任务占位')
+  assert.match(toggle.textContent, /T 1\/2/)
+  await click(toggle)
+  const details = named(container, 'T 任务占位详情')
+  assert.match(details.textContent, /plans\/Fall\/delivery.md/)
+  assert.match(details.textContent, /Fall\/K.*T9.*Design.*accepted.*Ari/s)
+  assert.doesNotMatch(details.textContent, /Fall\/N/)
+})
+
+test('unknown delivery coverage cannot show an empty host window as unused', async t => {
+  const { container } = await mount(t, 'ObservedInputSummary', mappedView(false))
+  const toggle = named(container, '查看 T 任务占位')
+  assert.match(toggle.textContent, /T 未知/)
+  await click(toggle)
+  assert.match(named(container, 'T 任务占位详情').textContent, /过期/)
+})
+
+test('task references show all document rows and identify every missing host receipt, without conflating the totals', async t => {
+  const view = mappedView()
+  const [example, returned] = view.deliveryMap.rows
+  view.deliveryMap.rows = [...Array.from({ length: 8 }, (_, i) => ({ ...example, node: `D0${i + 1}`, localTicketId: `H${i + 1}` })), returned]
+  view.deliveryMap.used = 8
+  const { container } = await mount(t, 'SettingsInspection', view)
+  const task = named(container, '映射的任务引用')
+  assert.match(task.textContent, /文档任务引用.*全部 9 个节点/)
+  assert.match(task.textContent, /Fall\/N.*Write.*returned/s)
+  assert.equal(task.querySelectorAll('[data-host-match="missing"]').length, 8)
+  assert.match(task.textContent, /8 项未对上宿主占位/)
+  assert.doesNotMatch(task.textContent, /空位|可派 8/)
+})

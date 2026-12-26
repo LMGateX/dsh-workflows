@@ -10,12 +10,13 @@ const identity = { principalId: 'agent:root', sessionId: 'root', instrumentInsta
 const instance = { instrumentInstanceId: 'I', ownerSessionId: 'root', controlWorkspaceId: 'W' }
 const marker = 'Current runtime facts (null means unavailable/unknown, not zero):\n'
 const parse = text => JSON.parse(text.split(marker)[1])
-function fixture(on = false) {
+function fixture(on = false, injectT = false) {
   return { sessionId: 'root', instance, policy: {
     controlWorkspaceId: 'W', configurationRevision: 1, extensionEnabled: on, workspaceEnabled: on, workspaceVerified: true,
+    collaborationEnabled: on,
     features: Object.fromEntries(['binding', 'lifecycle', 'windows', 'ticketProgress', 'pendingDecisions'].map(key => [key,
       { status: on ? 'configured' : 'disabled', requested: on, reason: on ? null : 'workspace-disabled' }])),
-    windows: { ticketWindowSize: 2, runningSubagentLimit: 3 }, pendingDecisions: { interactionMode: 'native-question' },
+    windows: { ticketWindowSize: 2, runningSubagentLimit: 3, injectT }, pendingDecisions: { interactionMode: 'native-question' },
     display: { header: true }, sources: { 'display.header': 'global', 'workspace.enabled': 'workspace' },
   }, records: { instance, revision: 1, businessRevision: 1, viewerRevision: 0, scope: { kind: 'coordinator' },
     capabilities: { taskReferences: true, decisionRecommendationAdoption: true },
@@ -39,7 +40,7 @@ function execution(id, over = {}) {
     observed: 'subagent/end: completed', startedAt: 1, endedAt: 2, recordedAt: 2, activity: 'idle', lane: null, ...over }
 }
 test('ordinary ended rows become counts while live, abnormal, unknown and linked obligations take priority', async () => {
-  const snapshot = fixture(true)
+  const snapshot = fixture(true, true)
   snapshot.nativeExecutions = Array.from({ length: 8 }, (_, i) => execution('normal-' + i))
   const feed = feedFor(snapshot)
   let text = (await feed.readForConsumption(identity)).text
@@ -141,8 +142,12 @@ const decision = (id, over = {}) => ({ workflowId: 'F', decisionId: id, revision
     result: { answer: '只授权fixture', source: { kind: 'native', messageId: 'user-message' }, included: ['isolated'], excluded: ['install', 'restart'] }, ...over },
   provenance: { author: { kind: 'agent', principalId: 'agent:root', sessionId: 'root' }, references: ['spec#scope'], recordedAt: 4 } })
 
-test('OFF retains old result constraints, pending release and trees; missing coverage is not empty', async () => {
-  const snapshot = fixture()
+test('window operation OFF retains old constraints, opted-in pending release and trees; missing coverage is not empty', async () => {
+  const snapshot = fixture(true, true)
+  snapshot.policy.features.windows = { requested: false, status: 'disabled', reason: 'feature-disabled' }
+  snapshot.windows.status = 'disabled'
+  snapshot.windows.tickets.push({ workflowId: 'F', localTicketId: 'T', generation: 2, held: true })
+  Object.assign(snapshot.windows.T, { used: 1, available: null })
   snapshot.records.decisions = [decision('old')]
   snapshot.records.summary.pendingDecisionCount = 1
   snapshot.records.summary.awaitingImplementationCount = 1
@@ -157,6 +162,11 @@ test('OFF retains old result constraints, pending release and trees; missing cov
   assert.equal(facts.pendingRelease.rows[0].generation, 2)
   assert.equal(facts.worktreeObservations.counts.open, 1)
   assert.equal(facts.nativeStops.rows[0].outcome, 'unobservable')
+  const off = parse((await feedFor({ ...snapshot, policy: fixture().policy }).readForConsumption(identity)).text)
+  assert.equal(off.pendingRelease, undefined)
+  assert.deepEqual(off.records.decisions, facts.records.decisions)
+  assert.deepEqual(off.worktreeObservations, facts.worktreeObservations)
+  assert.deepEqual(off.nativeStops, facts.nativeStops)
   const notices = text.split('Current runtime notices:')[1].split(marker)[0]
   assert.doesNotMatch(notices, /stopped|交付报告/)
   assert.match(notices, /nativeStops.*unknown[/]unobservable is not a cause/)
@@ -236,7 +246,7 @@ test('frozen same fixtures measure baseline 8ff0d7e and candidate protocol/notic
 
 test('derived empty categories require readable dependencies and preserve missing/restricted coverage', async () => {
   for (const dependency of ['records', 'windows']) {
-    const snapshot = fixture()
+    const snapshot = fixture(true, true)
     snapshot.pendingRelease = []
     snapshot[dependency] = null
     snapshot.health.push({ scope: dependency, status: 'unknown', reason: 'source-read-failed' })
@@ -245,22 +255,29 @@ test('derived empty categories require readable dependencies and preserve missin
     const facts = parse(result.text)
     assert.equal(result.freshness, 'stale')
     assert.equal(feed.cachedText(identity), null)
-    assert.equal(facts.pendingRelease.coverage, 'unknown', dependency + ' is necessary to prove no release obligation')
-    assert.equal(facts.pendingRelease.query.query.kind, 'pending-release')
-    if (dependency === 'windows') assert.equal(facts.nativeStops.coverage, 'unknown')
+    if (dependency === 'windows') {
+      assert.equal(facts.nativeStops.coverage, 'unknown')
+      assert.equal(facts.tSource.status, 'unknown')
+      assert.equal(facts.pendingRelease, undefined)
+    } else {
+      assert.equal(facts.pendingRelease.coverage, 'unknown', 'records are necessary to prove no release obligation')
+      assert.equal(facts.pendingRelease.query.query.kind, 'pending-release')
+    }
   }
-  const degraded = fixture()
+  const degraded = fixture(true, true)
   degraded.health.push({ scope: 'windows', status: 'stale', reason: 'old-source' })
   const staleFacts = parse((await feedFor(degraded).readForConsumption(identity)).text)
-  assert.equal(staleFacts.pendingRelease.coverage, 'stale')
+  assert.equal(staleFacts.tSource.status, 'unknown')
+  assert.equal(staleFacts.pendingRelease, undefined)
   assert.equal(staleFacts.nativeStops.coverage, 'stale')
-  const snapshot = fixture()
+  const snapshot = fixture(true, true)
   snapshot.pendingRelease = []
   snapshot.records.scope = { kind: 'assigned', workflowId: null, ticketIds: [] }
   snapshot.windows.scope = snapshot.records.scope
   let facts = parse((await feedFor(snapshot).readForConsumption(identity)).text)
-  assert.deepEqual(facts.pendingRelease, [], 'assigned task scope can still know its own release obligations')
+  assert.equal(facts.pendingRelease, undefined, 'assigned scope cannot acquire owner T context')
   assert.equal(facts.nativeStops.coverage, 'restricted', 'assigned callers never get coordinator native-stop coverage')
+  snapshot.records.scope = snapshot.windows.scope = { kind: 'coordinator' }
   delete snapshot.pendingRelease
   facts = parse((await feedFor(snapshot).readForConsumption(identity)).text)
   assert.equal(facts.pendingRelease.coverage, 'not-recorded')

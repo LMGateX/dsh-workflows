@@ -77,6 +77,9 @@ test('task-defined status axes are not mistaken for internal history or lifecycl
 
 test('all current categories together stay within 24000 characters without hiding omitted unknown health', async () => {
   const f = fixture()
+  f.current.policy.collaborationEnabled = true
+  f.current.policy.windows.injectT = true
+  Object.assign(f.current.windows.T, { used: 40, available: 0, overcommitted: true })
   const large = 'Long task-defined summary '.repeat(2000)
   for (let n = 0; n < 40; n++) {
     const id = String(n).padStart(3, '0')
@@ -259,6 +262,9 @@ test('injected text states configured limits as facts without enforcement discla
 
 test('current projection keeps cross-workflow pending and awaiting matters but omits resolved details and released T/S', async () => {
   const f = fixture()
+  f.current.policy.collaborationEnabled = true
+  f.current.policy.windows.injectT = true
+  Object.assign(f.current.windows.T, { used: 1, available: 1 })
   f.current.records.decisions = [decision('old-pending', true), decision('old-awaiting', false, true), decision('old-resolved', false)]
   f.current.records.summary.pendingDecisionCount = 1
   f.current.records.summary.awaitingImplementationCount = 1

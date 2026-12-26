@@ -483,7 +483,8 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
           const { context } = await meter.measure('factsMs', () => cut.facts())
           const facts = responsibilityFacts(b.doc.responsibility, context)
           pending = facts.counts.pending
-          reminder = planReminder(b.doc.reminders, { facts, turn: String(turn), recipient: cut.leadRef, role: 'lead', level: grant.level, eligible: true })
+          reminder = planReminder(b.doc.reminders, { facts, turn: String(turn), recipient: cut.leadRef, role: 'lead',
+            level: grant.level, eligible: true, injectT: cut.injectT === true })
         }
         await meter.measure('authorizationMs', () => cut.verify())
         if (!valid()) return

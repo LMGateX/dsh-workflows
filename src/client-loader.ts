@@ -102,21 +102,22 @@ export function LoaderSettings({ remote, locale, workspaces, ui: { Button, Check
   const visible = new Map(workspaces.filter(row => row.verified).map(row => [row.workspaceId, row.label]))
   const items = impact?.uses.filter(item => visible.has(item.workspaceId)) ?? []
   const title = t('Skill 加载器', 'Skill loader')
+  const dirty = state?.next != null && draft !== state.next
   return h('section', { 'aria-label': title, style: group },
-    h('h3', { style: { margin: '0 0 8px', fontSize: '18px' } }, title, ' · ', t('当前配置档', 'Current profile')),
-    h('p', { style: { margin: 0 } }, t('本次启动：', 'Startup choice: '), choice(state?.startup), t(' · 下次启动：', ' · Next startup: '), choice(state?.next), ' · ',
+    h('header', { 'data-settings-subhead': '' }, h('h4', { style: { margin: 0 } }, title),
+      h('span', { style: { ...hint, margin: 0 } }, t('当前配置档 · 单独保存', 'Current profile · Save separately'))),
+    h('p', { style: { margin: '8px 0' } }, t('本次启动：', 'Startup choice: '), choice(state?.startup), t(' · 下次启动：', ' · Next startup: '), choice(state?.next), ' · ',
       state?.pending === true ? t('待重启', 'Restart required') : state?.pending === false ? t('无待重启变更', 'No pending change') : unknown),
-    h('strong', { style: { display: 'block', marginTop: '10px' } }, t('当前加载器', 'Current loader')),
-    h('ul', { style: { margin: '4px 0 12px', paddingInlineStart: '20px' } }, keys.map(key => {
+    h('ul', { 'aria-label': t('当前加载器', 'Current loader'), 'data-settings-startup': '' }, keys.map(key => {
       const row = state?.presets[key]
-      return h('li', { key }, presets[key], ' · ', row ? reader(row.current) : unknown,
+      return h('li', { key }, h('strong', null, presets[key]), ' · ', row ? reader(row.current) : unknown,
         row?.reason ? ' — ' + explain(row.reason) : null,
         row?.retained?.length ? t('；旧修订会话：', '; sessions on earlier revisions: ') + row.retained.map(reader).join(', ') : null)
     })),
     state?.next == null ? busy ? null : h('p', { style: hint }, t('选择不可用。请检查 Web 配置档与加载器插件后重新读取。', 'Selection unavailable. Check the Web profile and loader plugin, then reload.'))
       : h(Checkbox, { checked: draft, disabled: !editable, onChange: change, label: t('由 Workflows 接管 Skill 加载器（重启生效）', 'Use the Workflows Skill loader after restart') }),
-    h('p', { style: hint }, t('单独保存，不会重启 DSH。关后重启将恢复原生加载器。持久化权限在下方按范围设置。',
-      'Saving separately does not restart DSH. Turn off and restart to restore the native loader. Set persistence by scope below.')),
+    h('p', { style: hint }, t('仅更改下次启动的加载器，不会重启 DSH。关闭后重启将恢复原生加载器。',
+      'Changes the next startup only. Saving does not restart DSH. Turn off and restart to restore the native loader.')),
     reverting ? h('div', { style: { ...hint, color: 'inherit' } },
       h('strong', null, t('退回后，活动用途不会自动结束。', 'Returning to native does not end active uses.')),
       h('p', null, t('在原会话用 workflows_skill_use 查询、选用或结束，仍需核权；原生 skill 仅普通读取。',
@@ -130,5 +131,6 @@ export function LoaderSettings({ remote, locale, workspaces, ui: { Button, Check
       h(Button, { type: 'button', variant: 'primary', disabled: !editable || draft === state?.next || reverting && !confirmed, onClick: save }, t('保存加载器选择', 'Save loader choice')),
       h(Button, { type: 'button', disabled: busy, onClick: () => setReload(n => n + 1) }, t('重新读取加载器', 'Reload loader status'))),
     h('div', { role: 'status' }, busy ? t('正在核实…', 'Checking…') : notice === 'saved' ? t('已保存加载器选择。', 'Loader choice saved.')
-      : notice === 'failed' ? t('加载器选择未确认。设置可能已变更，请重新读取并核对。', 'Loader choice unconfirmed. Settings may have changed. Reload to verify.') : null))
+      : notice === 'failed' ? t('加载器选择未确认。设置可能已变更，请重新读取并核对。', 'Loader choice unconfirmed. Settings may have changed. Reload to verify.')
+      : dirty ? t('未保存 · 下次启动：', 'Unsaved · Next startup: ') + choice(draft) : null))
 }

@@ -115,6 +115,7 @@ export type TeamSummary = {
 };
 export declare function parseTeamSummary(value: unknown, detail: boolean): TeamSummary | undefined;
 export interface RuntimeSnapshot {
+    readonly deliveryMap?: import('./delivery-map.js').DeliveryMapView;
     readonly sessionId: string;
     readonly team?: TeamSummary;
     readonly caller: HostCaller;
@@ -238,6 +239,11 @@ export interface InputProgressRecords {
     readonly needsRecordCheck: boolean;
 }
 export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'caller' | 'instance' | 'policy'> {
+    readonly deliveryMap?: {
+        readonly used: number | null;
+        readonly capacity: number | null;
+        readonly total: number | null;
+    };
     readonly team?: TeamSummary;
     readonly policyGrants: {
         readonly revision: number;

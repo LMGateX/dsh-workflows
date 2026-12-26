@@ -94,6 +94,16 @@
 
 ### 去掉二次否决，不去掉窗口
 
+<a id="pressure-alpha2"></a>
+**Workflows 0.26.0 · DSH 0.4.0-alpha.2。** 下列编号中的宿主公式、剪枝次序和 `T=256464` 算例仅作 `0.3.0-rc.4` 历史对照。
+
+- [宿主自动压缩阈值](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/compaction/compaction-basic/src/config.ts#L209-L291)为 `T=floor(min(W×r,W−H))`，`W` 是当前路由窗口，比例 `r` 和预留 `H` 按提供方与模型精确覆盖，默认 `0.9`、`32768`。不扣请求输出上限 `O`；仅按比例保留尾段时才用 `W−O` 算尾段大小。窗口不大于预留、未另配摘要模型时的摘要余量达不到 `minSummaryTokens` 或尾段配置无效时，[压力采样](../src/workflows/use-pressure.ts)不报可用阈值。
+- `T` 是诊断和回收估算的参考，不是任务占位或正文准入上限。[插件保护线](../src/workflows/use-budget.ts)仍单独预留回答、工具和估差。下例同样参数在新版得到 `T=270000`，保护线仍为 `L=297452`。
+- [普通触压与溢出恢复](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/compaction/compaction-basic/src/index.ts#L355-L371)不再共用“先剪工具结果”这一步。普通触压直接判断可摘要范围；溢出恢复（包括在宿主调低的输出上限处被截断）才调用已挂载的工具剪枝器，再判断可摘要范围。独立调用剪枝器不等于已提交摘要。
+- [重试时序](https://github.com/deepseek-ai/deepseek-harness/blob/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/packages/compaction/compaction-basic/src/index.ts#L241-L300)：`agent/request-finish` 返回 `retry` 时，普通溢出已完成恢复；在调低的上限处截断则通过 `beforeResend` 延迟恢复。[插件](../src/host.ts)等宿主原回调成功后，按当时的身份、权限和压缩后实际保留内容重新核对供给。宿主决定是否重试，插件不提前执行回调，也不重放首试输入。
+
+**以下为 rc.4 原设计：**
+
 1. **宿主管压力。** `W` 是实际路由窗口，`O` 取本次输出上限、否则适配器默认、再无则宿主取 0；`T=floor(min(W×r,W−O−H))` 是自动压力阈值（此处 T 非票位，r 为路由比例，H 为额外预留），非容量。先量已记录历史，达 T 才走普通剪枝、复量，必要时摘要；切路由、手动、溢出另算（`D/compaction-basic:155–165,788–790,880–940,971–1016`）。保留标准/PTC 的 `8192/4096/1024`，只在被调用时剪每条 text 合计 **>8192 码点**的表面工具结果，非每步、非只剪末条、非方法配额（`D/compaction-tool-result-pruner:75–176`）。
 2. **插件算净增。** [压力采样](../src/workflows/use-pressure.ts#L65) 取本步路由、拟生效请求头和工具声明；`M=tokenMeter.measure(session,header).totalTokens`，校验日志修订、节点顺序和路由代次。`P=M−R+A+Q`：R 仅抵扣同截面确定移除的节点一次，A 是实际新增完整块与包装，复用原位两项都记零；Q 是未入账的原生与插件待入量，计附件、未含在 A 的已准未送用途和可知的系统/工具差额，不重复计。上次输出已在历史，本次 O 只预留一次。
 3. **新增、续用都不比较 T。** 从 [assess](../src/workflows/use-budget.ts#L25) 去掉 `min(...,T−1)`。拟保留动态保护线 `L=W−O−B−E`，B 为未计入的工具余量（初值 2048），E 为估差（初值 `ceil(5%×W)`）；`P≤L` 且满足已知路由硬限才算预计可容。保护线不是宿主溢出证据。例：`W=450000,O=128000,H=65536,r=.6`，`T=256464,L=297452`；`P=260805` 可供，`P=297453` 则超保护线。
