@@ -595,3 +595,9 @@ authoring-session-mounted authoring-session-ui authoring-remote workflow-authori
 
 - 基线 `a6b34ca`，私有检出冻结依赖、构建、严格验包；未改在用 Profile。原版 DSH 0.4.0-rc.1，`node scripts/test.mjs tests/client*.test.mjs tests/delivery-map.test.mjs tests/input-progress.test.mjs` 启用原生检查，26 组 607/607，无跳过。组件核对待裁决非零时设置与裁决分别打开，轻量与完整视图的 S、进行中、阻塞、完成顺序一致。
 - 隔离 [Web](../tests/fixtures/skill-loader-web/README.md) 同包 6/6（输入区三个场景和推荐设置三个场景）。核对零待决时的横向位置、Tab、Esc、320 px 换行、预览、裁决及设置。非零待裁决与全部状态同现由组件验证，不是全量发行验收。
+
+## 0.29.2｜绑定文档的输入区控件顺序（2026-12-27）
+
+- **输入与归档。** 从 `a6b34cad8161a6c0375ec97147b493777a0d921d` 到 `3aa705ab1243dd073c81da1dba544a8548af1539`，验收说明另提交，不进入归档。按[发行步骤](skill-loading-plan.md#tests)使用 Node 24.22.3、pnpm 11.8.0、原版 DSH 0.4.0-rc.1，在两份独立干净检出按锁安装、构建、严格验包。`lmgatex-dsh-workflows-0.29.2.tgz` 逐字节一致，1,657,769 字节，SHA-256 `5621b1bcec44cb5305673de2b1d87298fe656c8fa59bbf5eb18d1a20c8e983a4`，204 个构建产物、639 个归档文件，无软链接。原版 CLI 加载源码和解包副本的注册报告一致，stable、beta 各 27 项。
+- **全量与升级。** 四项强制检查均开启。源码与解包分别 2,891/2,891，均无跳过、失败、取消或待办，不累加。每列六项低干扰、292 项常规任务。25 项升级场景含 17 版直升、7 版停用直升及一次 0.23.0 冷热切换。新增从 0.29.1 正式标签重包核对发行摘要，在同一 RC.1 原位更新及两次冷开，另验此前停用时保持停用。规格与界面独立复核无阻断。
+- **[隔离实页](../tests/fixtures/skill-loader-web/README.md)。** Playwright Test 1.66.1、沙箱 Chromium 161 与脚本模型。首轮与解包回归并行、浏览器峰值 5；自动归档场景在第三轮回件后已观察到自动归档记录，等待关闭按钮 8 秒超时。首次单跑启动器误指旧测试目录，未执行断言；更正路径后同包原场景通过。未改代码、断言或超时设置，单独以 `DSH_TEST_MAX_JOBS=4` 完整复验 26/26（221.2 秒），每个发现的场景执行一次。首轮超时原因未确证。摘要排序、键盘回焦、320 px 与右栏预览通过；有待决时三种节点状态同现另由组件验证。
