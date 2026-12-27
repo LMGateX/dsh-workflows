@@ -88,3 +88,13 @@ test('wall-clock checks run before the general pool without competing with cold 
   }, { sample: () => quiet, log() {} })
   assert.deepEqual(observed, [files[1], files[2], files[0]])
 })
+
+test('the reserve plus less than one job cannot admit work, even when the queue is idle', () => {
+  const decide = admission({ maximum: 4, memoryMiB: 960 })
+  for (const available of [256, 257, 1215]) {
+    const sample = { ...quiet, parallelism: 4, bytes: available * 1024 ** 2 }
+    assert.equal(decide(sample, 0), 0)
+    assert.equal(decide(sample, 2), 0)
+  }
+  assert.equal(decide({ ...quiet, parallelism: 4, bytes: 1216 * 1024 ** 2 }, 0), 1)
+})

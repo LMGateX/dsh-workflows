@@ -30,7 +30,7 @@ export function admission({ maximum = process.env.DSH_TEST_MAX_JOBS ?? 48, memor
     // Leave a reserve even on small machines. PSI is percent time stalled, not bandwidth.
     const reserve = Math.min(2048, Math.max(256, cores * 64))
     const spare = Math.floor((bytes / MiB - reserve) / memoryMiB)
-    if (idle <= 0.25 || io >= 10 || memory >= 2 || spare < 0) {
+    if (idle <= 0.25 || io >= 10 || memory >= 2 || spare < 1) {
       target = 1; cool = 0
       return 0
     }
@@ -40,7 +40,7 @@ export function admission({ maximum = process.env.DSH_TEST_MAX_JOBS ?? 48, memor
       target += Math.max(1, Math.min(4, Math.floor(cores * (idle - 0.25) / 4)))
       cool = 0
     }
-    target = Math.min(target, ceiling, Math.max(1, running + spare))
+    target = Math.min(target, ceiling, running + spare)
     return target
   }
 }
