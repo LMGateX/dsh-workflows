@@ -1,5 +1,13 @@
 # Migration · 迁移与回退
 
+## 0.28.0 → 0.29.0｜同一宿主 DSH 0.4.0-rc.1
+
+无需迁移存储、重绑交付文档或补占 T。停止相关编辑，成套保留原包、配置、存储、会话与项目文档。原位更新同一配置档，不先卸载。按插件管理器的应用结果刷新 Web 或重启，核对实际版本、工作区、编辑持有者和文档状态。未完成的受保护编辑不自动结束。
+
+普通会话实际加载内置 `workflow-authoring` 后，下一次模型请求才提供编辑工具；只显示目录不算。专用创作会话首步可用。绑定、保存策略和历史清理的完整说明改由同一工具 `request.action=help` 按需提供。回退时先停写并保全新增记录，再恢复原包及配套备份；旧版不支持 `help`。
+
+Same DSH 0.4.0-rc.1 host. No data migration, remapping or new T reservations are required. Back up the profile, storage, sessions and project documents before updating in place. Follow the plugin manager’s application result. Ordinary sessions must receive the built-in authoring Skill before the next step can offer editing. To roll back, preserve new work and restore the previous bundle with its matching backup.
+
 ## 0.27.1 → 0.28.0｜切换到 DSH 0.4.0-rc.1
 
 1. 先在旧宿主停写，成套备份原版插件、配置档、存储、会话和工作区文件。在新版本确认成功前保留这份备份。

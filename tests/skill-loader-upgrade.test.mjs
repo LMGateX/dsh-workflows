@@ -14,6 +14,8 @@ export const { test, titles } = webCases(import.meta.url)
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.28.0', commit: '33bb84bc1bf7ea94516f5c257b1ef74ec7e1417a',
+    sha256: '2144e4264eb3a639bd98a13d2d746fb8886e5eb6d63f330a2d7f0b0d306daa18' },
   { version: '0.27.1', commit: '074fb8902d15fbb399efce16fb48e4914422b201',
     sha256: 'cf5bf2d851c53ff6c72baa68b3b7bc1d4b57e44f717fb856354504f6e94b5d90' },
   { version: '0.27.0', commit: 'c79259872139a43c97164fbc803e3f1e276f04e6',
@@ -46,7 +48,7 @@ const releases = [
 
 for (const { version, commit, sha256 } of releases) {
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.28.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+  test(`Web upgrades ${version} directly to 0.29.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -55,8 +57,8 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
   await upgrade(t, version, commit, sha256, true)
 })
 
-for (const prior of ['0.26.0', '0.27.0', '0.27.1']) {
-  test(`a disabled ${prior} installation stays disabled after changing CLI`, archiveOptions, async t => {
+for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0']) {
+  test(`a disabled ${prior} installation stays disabled after upgrading Workflows`, archiveOptions, async t => {
     const { version, commit, sha256 } = releases.find(entry => entry.version === prior)
     await upgrade(t, version, commit, sha256, true)
   })
@@ -65,7 +67,7 @@ for (const prior of ['0.26.0', '0.27.0', '0.27.1']) {
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.28.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.29.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)

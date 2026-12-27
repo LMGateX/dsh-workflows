@@ -40,11 +40,11 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 ## 实包、冷启动、实页与尾查（V02、V04–05、V10–11、V14）
 
-目标为 Workflows **0.28.0**。以下四项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
+目标为 Workflows **0.29.0**。以下四项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
 
 | 变量 | 原版 CLI | 使用阶段 |
 |---|---|---|
-| `DSH_CONTROLS_HOST_ROOT` | `0.4.0-rc.1` | 候选、实页及所有 `upgrade`、`cold`、`reopen`、`refresh`、`install-disabled`、`verify-disabled` |
+| `DSH_CONTROLS_HOST_ROOT` | `0.4.0-rc.1` | 候选、实页、v0.28.0 同宿主升级及所有 `upgrade`、`cold`、`reopen`、`refresh`、`install-disabled`、`verify-disabled` |
 | `DSH_CONTROLS_ALPHA2_HOST_ROOT` | `0.4.0-alpha.2` | v0.26.0、v0.27.0、v0.27.1 安装旧包、建态和停用 |
 | `DSH_CONTROLS_ALPHA1_HOST_ROOT` | `0.4.0-alpha.1` | v0.23.0、v0.24.0、v0.25.0、v0.25.1 安装旧包及建立旧态 |
 | `DSH_CONTROLS_OLD_HOST_ROOT` | `0.3.0-rc.4` | v0.16.0 至 v0.22.0 安装旧包及建立旧态；v0.18.1 停用；独立 v0.15.0 历史对照 |
@@ -57,7 +57,7 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 `skill-loader-check` 包含 `authoring`：直装归档后从安装目录中的指南生成双语示例，单独开启作者助手。两条 PTC 会话各保留本人组合。对同一分页任务分别读正常页 11–19 和 11–20，保留业务输出、另查当步正文，比较每次调用与允许复用。脚本模型不替使用者决定补正或送审。完整归档与回归命令见[实施计划](../../../docs/skill-loading-plan.md#tests)。
 
-`skill-loader-upgrade` 在原宿主建态，换目标 CLI 冷开同一隔离目录。跨引擎直接升级时核对旧包仍安装、已选择但因 `engines.dsh` 被拒，再更新；v0.26.0（`8732541e13729ec65a96909d467f3028f251f314`）和 v0.27.0（`c79259872139a43c97164fbc803e3f1e276f04e6`）以及 v0.27.1（`074fb8902d15fbb399efce16fb48e4914422b201`）均从 alpha.2 切换到 rc.1。v0.18.1、v0.26.0、v0.27.0 和 v0.27.1 另验停用直升保持停用。需 Git 标签 `v0.22.0` 指向 `c0eb046e6c48cba399494e232cf03023b25ae22e`、 `v0.16.0` 指向 `e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f`、`v0.17.0` 指向 `40bd3a5841ab40ef62ea251e64922ddd0269b150`、`v0.18.0` 指向 `002f0abdef950be7af8badcc288ad7528ce3da31`、`v0.18.1` 指向 `43c6db7eb10d9662445249829e61cd40990f2d75`、`v0.19.0` 指向 `fd9a3ade1bd85d5d9db03a955e827dbf1e451c75`、`v0.20.0` 指向 `4883fca1fb2453819782d404a8927b7d398c012b`、`v0.21.0` 指向 `3cce45082a0d3ed99534418fb2caa06bfcfd7284`，按同版 pnpm 从该标签归档重包、核对旧版全部散列。独立 HTTP Web 先安装旧包，冷启动建立真实用途、委派、任务引用、裁决与第 2 代票位；不禁用或卸载，直接用管理器从另一文件路径安装新归档。核安装文件、实际 `application`、冷启后的原生加载器与同一会话原引用。只针对该路径，不承诺任意目录、注册表或重复相同路径能覆盖安装。
+`skill-loader-upgrade` 在原宿主建态，换目标 CLI 冷开同一隔离目录。跨引擎直接升级时核对旧包仍安装、已选择但因 `engines.dsh` 被拒，再更新；v0.26.0（`8732541e13729ec65a96909d467f3028f251f314`）和 v0.27.0（`c79259872139a43c97164fbc803e3f1e276f04e6`）以及 v0.27.1（`074fb8902d15fbb399efce16fb48e4914422b201`）均从 alpha.2 切换到 rc.1。v0.28.0（`33bb84bc1bf7ea94516f5c257b1ef74ec7e1417a`）在 RC.1 同宿主上原位升级，核对两次冷开。v0.18.1、v0.26.0、v0.27.0、v0.27.1 和 v0.28.0 另验停用直升保持停用。需 Git 标签 `v0.22.0` 指向 `c0eb046e6c48cba399494e232cf03023b25ae22e`、 `v0.16.0` 指向 `e6ee6f52ea7cfb8df244b739bcbd15da64a7c91f`、`v0.17.0` 指向 `40bd3a5841ab40ef62ea251e64922ddd0269b150`、`v0.18.0` 指向 `002f0abdef950be7af8badcc288ad7528ce3da31`、`v0.18.1` 指向 `43c6db7eb10d9662445249829e61cd40990f2d75`、`v0.19.0` 指向 `fd9a3ade1bd85d5d9db03a955e827dbf1e451c75`、`v0.20.0` 指向 `4883fca1fb2453819782d404a8927b7d398c012b`、`v0.21.0` 指向 `3cce45082a0d3ed99534418fb2caa06bfcfd7284`，按同版 pnpm 从该标签归档重包、核对旧版全部散列。独立 HTTP Web 先安装旧包，冷启动建立真实用途、委派、任务引用、裁决与第 2 代票位；不禁用或卸载，直接用管理器从另一文件路径安装新归档。核安装文件、实际 `application`、冷启后的原生加载器与同一会话原引用。只针对该路径，不承诺任意目录、注册表或重复相同路径能覆盖安装。
 
 `delivery-web` 中核 L1 责任代次的用例为目标工作区显式开启 `windows.injectT`；其他路径保持缺省关闭。该组在原版 Standard 与 PTC 上走真实直属发信、结算、回件选择、当前投递、压缩重开和撤权。`delivery-interleaved` 另查同人多轮、结算及忙闲实收；`delivery-switch` 查在途切换。`delivery-web` 的进程中断只接受阶段回执与退出码 86 同时匹配，再用同一私有 HOME 冷开。`delivery.spec.mjs` 通过同一个浏览器入口直连授权、在办全表与未结原件。开发时可在同一归档环境单独运行 `node --test tests/delivery-web*.test.mjs`，不要以无归档的默认跳过代替。
 

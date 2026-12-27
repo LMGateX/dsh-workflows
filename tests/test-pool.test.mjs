@@ -50,9 +50,11 @@ test('the release plan dispatches every upgrade as an independent case, retainin
   const jobs = await plan(['tests/engine-gate.test.mjs', 'tests/skill-loader-upgrade.test.mjs'])
   assert.equal(jobs.filter(job => !job.title).length, 1)
   const upgrades = jobs.filter(job => job.title)
-  assert.equal(upgrades.length, 19)
-  assert.equal(new Set(upgrades.map(job => job.title)).size, 19)
+  assert.equal(upgrades.length, 21)
+  assert.equal(new Set(upgrades.map(job => job.title)).size, 21)
   assert.ok(upgrades.some(job => job.title.startsWith('Web upgrades 0.27.1 directly')))
+  assert.ok(upgrades.some(job => job.title.startsWith('Web upgrades 0.28.0 directly')))
+  assert.ok(upgrades.some(job => job.title.startsWith('a disabled 0.28.0 installation stays disabled')))
   await assert.rejects(plan(['tests/engine-gate.test.mjs', 'tests/engine-gate.test.mjs']), /Duplicate/)
 })
 

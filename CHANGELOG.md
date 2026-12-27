@@ -1,3 +1,10 @@
+# DSH Workflows 0.29.0
+
+- [输入区](CONTROLS.md#delivery-map)直接点「进行中」「阻塞」「完成」文字查看对应节点、负责人和原因。文档名展开来源，T 单列占位；宽屏同行，窄屏换行，无状态圆点或独立进度条。
+- 普通主会话不再常驻 `workflows_edit`。实际读到内置 `workflow-authoring` 正文后，下一次模型请求提供编辑工具；专用创作主会话保留首步入口，已有编辑按原范围恢复。
+- 记录、只裁决、窗口、策略和历史工具保留常用操作、权限限制与参数校验。发送 `{"request":{"action":"help"}}` 查看本工具的[完整说明](CONTROLS.md#按需查看工具说明)。
+- Select a status in the composer to inspect its nodes and blockers. Workflow editing appears on demand in ordinary sessions, and five tools offer a read-only `help` action. **DSH 0.4.0-rc.1 only**. See [upgrade notes](MIGRATION.md).
+
 # DSH Workflows 0.28.0
 
 - 宿主精确切换到 [DSH 0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)。更新 SDK、预设桥及六处消息来源类型声明。旧版请先读[升级与回退](MIGRATION.md)。
