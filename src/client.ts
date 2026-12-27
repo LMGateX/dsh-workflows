@@ -1275,6 +1275,7 @@ function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & Summa
         const category = compactFocus.current
         if (category === null) return
         const target = section.querySelector<HTMLElement>('[data-input-entrance="' + category + '"]')
+          ?? (category === 'pending' ? section.querySelector<HTMLElement>('[data-wf-settings]') : null)
           ?? section.querySelector<HTMLElement>('[data-wf-source]')
           ?? section.querySelector<HTMLElement>('[data-input-entrance="pending"], [data-input-entrance="T"]')
         if (target === null) return
@@ -1792,7 +1793,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
   const pending = records?.summary.pendingUserDecisionCount
   const policy = view?.ownerDecisionPolicy
   const policyActive = policy?.status === 'active'
-  const canShow = (category: InputDisclosure) => !isDeliveryFilter(category) || !!view?.deliveryMap && !decisionOnly && !view.team
+  const canShow = (category: InputDisclosure) => !isDeliveryFilter(category) && category !== 'settings' || !!view?.deliveryMap && !decisionOnly && !view.team
   const selection = reading !== null && shown && view !== null && canShow(reading.category) && reading.identity === identity
     && reading.cut === inputResumeCut(view, reading.category) ? reading : null
   const selected = selection?.category ?? null
@@ -1851,8 +1852,8 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
     const { activeElement, body } = section.ownerDocument
     if (selected !== null) {
       focusOnOpening.current = false
-      const fromStatus = isDeliveryFilter(selected) && section.contains(activeElement)
-        && activeElement?.getAttribute('data-node-status') === selected
+      const fromStatus = (isDeliveryFilter(selected) || selected === 'settings') && section.contains(activeElement)
+        && activeElement?.getAttribute('data-input-entrance') === selected
       if (fromStatus || activeElement === body || activeElement === section) region.current?.focus({ preventScroll: true })
     } else if (opening && activeElement === body) section.focus({ preventScroll: true })
   })
@@ -1876,6 +1877,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
       ? removed === identity && pending === 0 ? selected === 'pending' || selected === 'awaiting' ? '[aria-label="切换到裁决"]' : '[data-input-entrance="T"]' : null
       : '[data-input-entrance="' + (category === 'awaiting' ? 'T' : category) + '"]'
     if (target !== null) (root.current?.querySelector<HTMLElement>(target)
+      ?? (category === 'pending' ? root.current?.querySelector<HTMLElement>('[data-wf-settings]') : null)
       ?? root.current?.querySelector<HTMLElement>('[data-wf-source]')
       ?? root.current?.querySelector<HTMLElement>('[data-input-entrance="T"]'))?.focus({ preventScroll: true })
   })
@@ -1929,15 +1931,22 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
     windows === null || hasKnownNativeRunningTotal(windows))
   const status = isDeliveryFilter(selected) ? { ...deliveryStatus(selected, t), count: view.deliveryMap?.progress?.[selected] } : null
   const regionLabel = selected === null ? undefined : isDeliveryFilter(selected) ? status?.title
+    : selected === 'settings' ? t('裁决设置', 'Decision settings')
     : selected === 'T' ? t(INPUT_DISCLOSURES.T.region, 'T task occupancy details') : INPUT_DISCLOSURES[selected].region
+  const settings = view.deliveryMap ? 'settings' : 'pending'
   const closeLabel = t('关闭详情', 'Close details')
   const openSource: OpenSource = source => currentInput(view) && observer.getSnapshot() === observation
     && props.openDocument?.(view.instance.controlWorkspaceId, source) === true
   return frame(h('section', { ref: root, tabIndex: -1, 'aria-label': '协作进度摘要', style: inputSummaryStyle },
     h(InputOverview, { t, openSource, map: decisionOnly ? undefined : view.deliveryMap, regionId: regionPrefix,
       ticketWindow: decisionOnly ? null : windowEntrance('T'),
-      decision: pending === 0 ? decisionSettings(t, regionPrefix, selected === 'pending', () => selected === 'pending' ? close() : select('pending'))
-        : entrance('pending', '待你裁决 ' + countText(pending)),
+      settings: view.deliveryMap || pending === 0 ? decisionSettings(t, regionPrefix, selected === settings, focused => {
+        if (selected === settings) return close()
+        focusOnOpening.current = focused
+        select(settings)
+      }, settings) : null,
+      decision: pending === 0 ? null : entrance('pending', '待你裁决 ' + countText(pending)),
+      running: decisionOnly ? null : team === undefined ? windowEntrance('S') : entrance('M', teamDeliveryText(team, t)),
       selected: isDeliveryFilter(selected) ? selected : null, onStatus: (key, focused) => {
         if (selected === key) return close()
         if (!currentInput(view)) return
@@ -1946,7 +1955,6 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
       },
       fallback: decisionOnly ? null : records === null ? diagnostic(t('节点进度未知', 'Node progress unknown'))
         : recordCounts(t, taskReferenceCount(records, t), countText(records.summary.totalTickets), records.summary.countingScope === 'assignment') },
-        decisionOnly ? null : team === undefined ? windowEntrance('S') : entrance('M', teamDeliveryText(team, t)),
         policyActive ? h('span', { key: 'recommendation-policy', 'data-recommendation-policy': 'active', title: t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy?.expiresAt === null ? t(' · 持续生效', ' · Until turned off') : ''), 'aria-label': t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy?.expiresAt === null ? t('（持续生效）', ' (until turned off)') : ''), style: { color: 'var(--dsw-alias-state-success-primary, #2f855a)', fontWeight: 600, whiteSpace: 'nowrap' } }, t('推荐支持 启用', 'Recommendation support on')) : null,
         !decisionOnly && pending === 0 && needsRecordCheck(records) ? entrance('awaiting', '记录核对', true) : null,
         props.readingControl?.returnToCompact ? h('button', { type: 'button', onClick: props.readingControl.returnToCompact }, '返回轻量摘要') : null),
@@ -1994,7 +2002,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
         selected === 'M' ? h('details', null, h('summary', null, 'S 在跑诊断'), inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
           : inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
         : h('div', null, h(OwnerDecisionPolicyPanel, { t, view, observer: policyObserver, source: props.recommendationPolicy, display: 'inputSummary' }),
-          inputDecisionDetails(view, selected, selection!.decisionKeys, t, decisionTemplateAccess({ ...props, observer }, view, 'inputSummary', () => currentInput(view)),
+          selected === 'settings' ? null : inputDecisionDetails(view, selected, selection!.decisionKeys, t, decisionTemplateAccess({ ...props, observer }, view, 'inputSummary', () => currentInput(view)),
             { expanded: selection!.expandedKeys, toggle: (decisionKey, open) => {
               if (!currentInput(view)) return
               setReading(previous => previous?.identity === identity && previous.category === selected && previous.expandedKeys.includes(decisionKey) !== open

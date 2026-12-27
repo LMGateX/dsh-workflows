@@ -13,29 +13,31 @@ interface ProgressControls {
   readonly t: DecisionText
   readonly regionId: string
   readonly ticketWindow: ReactElement | null
+  readonly settings: ReactNode
   readonly openSource: OpenSource
   readonly selected?: DeliveryFilter | null
   readonly onStatus: (status: DeliveryFilter, focused: boolean) => void
 }
 
 // Keep the composition identical when a disclosure switches the dock to its full read.
-export function InputOverview({ map, fallback, children, decision, ...controls }: ProgressControls & {
-  map: MapSummary | undefined; fallback: ReactNode; decision: ReactNode; children?: ReactNode
+export function InputOverview({ map, fallback, children, decision, running, ...controls }: ProgressControls & {
+  map: MapSummary | undefined; fallback: ReactNode; decision: ReactNode; running: ReactNode; children?: ReactNode
 }): ReactElement {
-  const actions = h('div', { 'data-wf-controls': '' }, decision, map ? null : controls.ticketWindow, children)
+  const actions = h('div', { 'data-wf-controls': '' }, map ? null : controls.settings, decision,
+    map ? null : controls.ticketWindow, running, map ? null : children)
   return h('div', { 'aria-label': '常驻协作提醒', 'data-wf-mapped': map ? '' : undefined,
     style: { flexShrink: 0, width: '100%', minWidth: 0 } },
-    map ? h(DocumentProgress, { map, ...controls }, actions) : fallback, map ? null : actions)
+    map ? h(DocumentProgress, { map, ...controls, actions }, children) : fallback, map ? null : actions)
 }
 
-function DocumentProgress({ map, t, regionId, selected, onStatus, ticketWindow, openSource, children }: ProgressControls & {
-  map: MapSummary; children?: ReactNode
+function DocumentProgress({ map, t, regionId, selected, onStatus, ticketWindow, openSource, settings, actions, children }: ProgressControls & {
+  map: MapSummary; actions: ReactNode; children?: ReactNode
 }): ReactElement {
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const total = 'total' in map ? map.total : map.used === null ? null : map.rows.length
   const counts = map.progress
-  const parts: DeliveryFilter[] = ['completed', 'inProgress', 'blocked']
+  const parts: DeliveryFilter[] = ['inProgress', 'blocked', 'completed']
   const source = map.sources.length === 1 ? map.sources[0]!.batch + ' / delivery.md'
     : t(`${map.sources.length} 份交付文档`, `${map.sources.length} delivery files`)
   const label = t('交付文档：', 'Delivery: ') + source
@@ -43,6 +45,7 @@ function DocumentProgress({ map, t, regionId, selected, onStatus, ticketWindow, 
   // Only an explicit hold can account for the difference; not every block holds T.
   const reserved = counts && map.used !== null ? map.used - counts.inProgress : 0
   return h('div', { 'data-wf-document': '' },
+    settings && h('div', { 'data-wf-controls': '' }, settings),
     h('button', { type: 'button', ref: trigger, 'data-wf-source': '', title: label, 'aria-label': label, 'aria-expanded': open,
       'aria-controls': open ? regionId + '-sources' : undefined, onClick: () => setOpen(!open) },
       h('svg', { viewBox: '0 0 16 16', width: 15, height: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round', 'aria-hidden': true },
@@ -56,6 +59,7 @@ function DocumentProgress({ map, t, regionId, selected, onStatus, ticketWindow, 
       h('div', { 'data-wf-occupancy': '' }, ticketWindow,
         reserved > 0 ? h('span', null, t(`含 ${reserved} 个阻塞保位`, `Includes ${reserved} blocked with T held`)) : null,
         idle ? h('span', null, t(`未开始 ${idle}`, `Not started ${idle}`)) : null)) : null,
+    actions,
     h('div', { 'data-wf-counts': '' },
       counts && total !== null ? parts.map(key => {
         const value = counts[key]
@@ -70,12 +74,12 @@ function DocumentProgress({ map, t, regionId, selected, onStatus, ticketWindow, 
       }) : null,
       total === null ? h('span', { role: 'status', style: { color: warning } }, t('进度未知', 'Progress unknown'))
         : h('span', null, t(`共 ${total} 个节点`, `${total} nodes`))),
-    children)
+    h('div', { 'data-wf-controls': '' }, children))
 }
 
-export function decisionSettings(t: DecisionText, regionId: string, expanded: boolean, select: (focused: boolean) => void) {
+export function decisionSettings(t: DecisionText, regionId: string, expanded: boolean, select: (focused: boolean) => void, category: 'pending' | 'settings') {
   const label = t('裁决设置', 'Decision settings')
-  return h('button', { type: 'button', title: label, 'aria-label': label, 'data-wf-settings': '', 'data-input-entrance': 'pending',
+  return h('button', { type: 'button', title: label, 'aria-label': label, 'data-wf-settings': '', 'data-input-entrance': category,
     'aria-expanded': expanded, 'aria-controls': regionId, style: { color: secondary },
     onClick: (event: React.MouseEvent<HTMLButtonElement>) => select(event.currentTarget.ownerDocument.activeElement === event.currentTarget),
   }, h('svg', { viewBox: '0 0 24 24', width: 17, height: 17, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinejoin: 'round', 'aria-hidden': true },
@@ -139,7 +143,7 @@ export const overviewStyle = `
 [data-workflows-input-toggle]:hover { background: color-mix(in srgb, currentColor 7%, transparent) !important; }
 [data-wf-document], [data-wf-occupancy], [data-wf-counts], [data-wf-window], [data-wf-controls] { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
 [data-wf-document] { gap: 4px 10px; text-align: start; }
-[data-wf-document] [data-wf-controls] { margin-inline-start: auto; }
+[data-wf-document] [data-wf-controls]:empty { display: none; }
 [data-wf-source] { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; border: 0; border-radius: 8px; padding: 0; cursor: pointer; background: none; color: ${secondary}; }
 [data-wf-source]:is(:hover,:focus-visible,[aria-expanded=true]) { color: var(--dsw-alias-state-business-primary); background: color-mix(in srgb, currentColor 9%, transparent); }
 [data-wf-occupancy] { gap: 4px 12px; margin-block-start: 4px; }

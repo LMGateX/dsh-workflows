@@ -10,7 +10,7 @@ import { parseInputProgress } from './controls/remote-contract.js'
 import type { InputProgress, TeamSummary } from './controls/remote-contract.js'
 
 type StandardChoice = 'T' | 'S' | 'M' | 'pending' | 'awaiting'
-export type InputProgressChoice = StandardChoice | DeliveryFilter
+export type InputProgressChoice = StandardChoice | DeliveryFilter | 'settings'
 export const teamMemberCountText = (team: Extract<TeamSummary, { role: 'lead' }>): string => '成员 ' + (team.used ?? '未知')
 export function teamDeliveryText(team: Extract<TeamSummary, { role: 'lead' }>, t: DecisionText = zh => zh): string {
   const d = team.delivery
@@ -147,17 +147,19 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
   const rows = data?.workflows ?? [], visible = props.rightPanel ? rows.slice(0, 2) : rows
   const policy = value.ownerDecisionPolicy
   const pending = props.decisionCount === undefined ? summary?.pendingUserDecisionCount : props.decisionCount
+  const settings = value.deliveryMap ? 'settings' : 'pending'
   return section(h('div', { style: { width: '100%' } },
     h(InputOverview, { t, map: decisionOnly ? undefined : value.deliveryMap, regionId: props.regionId,
       onStatus: (status, focused) => { if (props.authorized(value)) props.select(status, focused) },
       openSource: source => props.authorized(value) && props.openDocument?.(value.instance.controlWorkspaceId, source) === true,
       ticketWindow: decisionOnly ? null : windowEntry('T'),
-      decision: pending === null ? null : pending === 0 ? decisionSettings(t, props.regionId, false, focused => {
-        if (props.authorized(value)) props.select('pending', focused)
-      }) : pick('pending', '待你裁决 ' + count(pending)),
+      settings: pending !== null && (value.deliveryMap || pending === 0) ? decisionSettings(t, props.regionId, false, focused => {
+        if (props.authorized(value)) props.select(settings, focused)
+      }, settings) : null,
+      decision: pending === null || pending === 0 ? null : pick('pending', '待你裁决 ' + count(pending)),
+      running: decisionOnly ? null : value.team?.role === 'lead' ? pick('M', teamDeliveryText(value.team, t)) : windowEntry('S'),
       fallback: decisionOnly ? null : !summary ? h('p', { role: 'status' }, t('节点进度未知', 'Node progress unknown'))
         : recordCounts(t, summary.totalTaskReferences, summary.totalTickets, summary.countingScope === 'assignment') },
-        decisionOnly ? null : value.team?.role === 'lead' ? pick('M', teamDeliveryText(value.team, t)) : windowEntry('S'),
         policy?.status === 'active' ? h('span', { 'data-recommendation-policy': 'active',
           title: t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy.expiresAt === null ? t(' · 持续生效', ' · Until turned off') : ''),
           'aria-label': t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy.expiresAt === null ? t('（持续生效）', ' (until turned off)') : ''),

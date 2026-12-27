@@ -590,3 +590,8 @@ authoring-session-mounted authoring-session-ui authoring-remote workflow-authori
 - **回归。** 开启四项强制检查，私盘隔离，源码、解包分别 2,888/2,888，零跳过、失败、取消或待办。每列六项低干扰和 290 项常规任务，峰值 48。重叠用例不相加。规格和界面规范独立复核无阻断。
 - **升级。** 共 23 个独立场景：16 版直升、6 版停用直升、一次 0.23.0 冷热切换。新增从 0.29.0 正式标签重包、按正式附件摘要核对，再在同一 RC.1 原位更新，连续两次冷开验证保留数据；另验证停用状态不变。未改存储格式、占位或引擎约束。
 - **[实页](../tests/fixtures/skill-loader-web/README.md)。** Playwright Test 1.66.1、沙箱 Chromium 161、隔离原版 Web 和脚本模型，26/26，每项一次，峰值 5，214.3 秒。含中英文、320 px、文档来源与右栏正文、进度与保位、齿轮及真实两代运行下的 S 样式、悬停标题和无障碍说明。深度未知非零另用组件验证。非个人浏览器或外部模型验证。
+
+## 开发验证｜文档摘要控件顺序（2026-12-27，未发布）
+
+- 基线 `a6b34ca`，私有检出冻结依赖、构建、严格验包；未改在用 Profile。原版 DSH 0.4.0-rc.1，`node scripts/test.mjs tests/client*.test.mjs tests/delivery-map.test.mjs tests/input-progress.test.mjs` 启用原生检查，26 组 607/607，无跳过。组件核对待裁决非零时设置与裁决分别打开，轻量与完整视图的 S、进行中、阻塞、完成顺序一致。
+- 隔离 [Web](../tests/fixtures/skill-loader-web/README.md) 同包 6/6（输入区三个场景和推荐设置三个场景）。核对零待决时的横向位置、Tab、Esc、320 px 换行、预览、裁决及设置。非零待裁决与全部状态同现由组件验证，不是全量发行验收。

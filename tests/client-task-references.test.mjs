@@ -443,6 +443,7 @@ test('colored progress labels open just the matching nodes and explain a block s
   const { container, refresh } = await mount(t, 'ObservedInputSummary', view)
   const overview = named(container, '常驻协作提醒')
   const button = label => [...overview.querySelectorAll('button')].find(b => b.textContent === label)
+  assert.deepEqual([...overview.querySelectorAll('[data-node-status]')].map(b => b.textContent), ['进行中 1/2', '阻塞 1', '完成 1'])
   for (const [label, title, expected] of [['完成 1', '已完成节点', 'Write'], ['进行中 1/2', '进行中节点', 'Design'], ['阻塞 1', '阻塞节点', 'Print']]) {
     const entry = button(label)
     assert(entry, 'expected the text itself to be actionable: ' + label)
@@ -478,7 +479,9 @@ test('the visible T count shares the progress entry; document details retain the
   const { container } = await mount(t, 'ObservedInputSummary', mappedView())
   const overview = named(container, '常驻协作提醒')
   assert(!overview.querySelector('[data-input-entrance=T]'), 'no duplicate T')
-  assert.match(overview.textContent, /完成 1.*进行中 1\/2.*共 2 个节点/)
+  assert.match(overview.textContent, /S 0\/4.*进行中 1\/2.*完成 1.*共 2 个节点/)
+  assert.deepEqual([...overview.querySelectorAll('button')].map(b => b.textContent || b.getAttribute('aria-label')),
+    ['裁决设置', '交付文档：Fall / delivery.md', 'S 0/4', '进行中 1/2', '完成 1'])
   assert.doesNotMatch(overview.textContent, /Fall|delivery[.]md|阻塞 0|文档节点|其他引用|旧票|业务报告|直接 0|更深 0/)
   assert.equal(overview.querySelectorAll('progress, [role=progressbar], [data-wf-track]').length, 0, 'no separate progress bar')
   assert.equal(named(overview, '查看 S 在跑子代理').textContent, 'S 0/4')

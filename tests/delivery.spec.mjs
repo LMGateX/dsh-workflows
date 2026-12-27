@@ -330,6 +330,8 @@ test('the composer reads one progress strip from the mapped document, even when 
       await expect(gear).toHaveText('')
       await expect(gear.locator('svg')).toBeVisible()
       await expect(gear).toHaveAttribute('title', '裁决设置')
+      await expect(strip.locator('[data-input-entrance=pending]')).toHaveCount(0)
+      await expect(strip.getByRole('button')).toHaveText(['', '', 'S 0/8', '进行中 8/8', '阻塞 1'])
       await expect(strip).toContainText('共 10 个节点')
       await expect(active).toBeVisible()
       await expect(blocked).toBeVisible()
@@ -351,14 +353,27 @@ test('the composer reads one progress strip from the mapped document, even when 
     // The regular desktop read should cost only one row, including the controls.
     const geometry = await dock.evaluate(el => {
       const box = selector => el.querySelector(selector).getBoundingClientRect()
-      const centers = ['[data-wf-source]', '[data-wf-counts]', '[data-wf-settings]', '[data-input-entrance=S]'].map(selector => {
+      const ordered = ['[data-wf-settings]', '[data-wf-source]', '[data-input-entrance=S]', '[data-node-status=inProgress]', '[data-node-status=blocked]', '[data-wf-counts] > span']
+      const left = ordered.map(selector => box(selector).left)
+      const centers = ordered.map(selector => {
         const { y, height } = box(selector)
         return y + height / 2
       })
-      return { height: el.getBoundingClientRect().height, spread: Math.max(...centers) - Math.min(...centers) }
+      return { left, height: el.getBoundingClientRect().height, spread: Math.max(...centers) - Math.min(...centers) }
     })
     expect(geometry.spread).toBeLessThan(2)
     expect(geometry.height).toBeLessThanOrEqual(48)
+    expect(geometry.left).toEqual([...geometry.left].sort((a, b) => a - b))
+    await gear.press('Enter')
+    await expect(dock.getByRole('region', { name: '裁决设置', exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(gear).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(heading).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(s).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(active).toBeFocused()
     await heading.press('Enter')
     await expect(path).toBeVisible()
     await expect(t).toHaveText('T 9/8')

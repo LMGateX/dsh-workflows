@@ -326,6 +326,28 @@ test('Team v2 compact and expanded views agree, then return to S without stale d
   assert.strictEqual(composer.ownerDocument.activeElement, composer)
 })
 
+test('mapped reminders keep settings first and put pending before S in compact and full views', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  const source = { batch: 'Fall', source: 'Fall/delivery.md' }
+  const counts = { progress: { inProgress: 1, blocked: 1, completed: 1 }, used: 1, capacity: 8 }
+  const rows = ['inProgress', 'blocked', 'completed'].map((status, index) => ({ batch: 'Fall', node: String(index),
+    workflowId: 'book', localTicketId: String(index), stage: ['claimed', 'blocked', 'returned'][index], held: index === 0, status }))
+  view.deliveryMap = { ...counts, configuration: 1, sources: [{ ...source, status: 'current', revision: 1, readAt: 300 }], rows }
+  const deliveryMap = { ...counts, total: 3, sources: [source] }
+  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok({ ...progress(view), deliveryMap }) })
+  const strip = () => f.container.querySelector('[data-wf-document]')
+  const buttons = () => [...strip().querySelectorAll('button')]
+  const order = () => assert.deepEqual(buttons().map(b => b.textContent || b.getAttribute('aria-label')),
+    ['裁决设置', '交付文档：Fall / delivery.md', '待你裁决 1', 'S 未知', '进行中 1/8', '阻塞 1', '完成 1'])
+  order()
+  await React.act(async () => buttons()[0].click())
+  order()
+  assert.match(f.container.textContent, /推荐支持预授权/)
+  await React.act(async () => buttons()[2].click())
+  order()
+  assert.match(f.container.textContent, /Native fixture decision/)
+})
+
 test('the document icon opens each bound file in this session’s right sidebar, never another workspace or session', { skip: !hostRoot }, async t => {
   const view = snapshot('native-owner')
   const sources = [{ batch: 'Fall', source: '.agents/worktrees/秋/Fall/delivery.md' }, { batch: 'Winter', source: 'Winter/delivery.md' }]
