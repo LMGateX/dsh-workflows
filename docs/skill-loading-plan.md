@@ -88,6 +88,7 @@ umask 022  # RUN 已独立设为 0700；保留 Git / tar 文件模式
 mkdir "$RUN/tmp" "$RUN/old" "$RUN/extract"
 export TMPDIR="$RUN/tmp" TMP="$RUN/tmp" TEMP="$RUN/tmp"
 export DSH_RECOVERY_HOST_ROOT="$DSH_CONTROLS_HOST_ROOT" DSH_NAVIGATION_HOST_ROOT="$DSH_CONTROLS_HOST_ROOT"
+export MATTPOCOCK_SKILLS_SOURCE="${MATTPOCOCK_SKILLS_SOURCE:?independent tagged input repository}" DSH_WORKFLOWS_ENGINEERING_ROOT="${DSH_WORKFLOWS_ENGINEERING_ROOT:?engineering v0.11.0 release}"
 export DSH_RECOVERY_NATIVE_REQUIRED=1 DSH_NAVIGATION_NATIVE_REQUIRED=1 DSH_SKILL_LOADER_REQUIRED=1 DSH_TEST_REQUIRE_ALL=1
 test "$(git rev-parse v0.15.0^{commit})" = 2958c6e4d9dcdfd4c67411caf135bc9b5e941a4a
 git archive v0.15.0 | tar -x -C "$RUN/old"
@@ -124,6 +125,6 @@ git diff --exit-code
 
 ### 测试如何伸缩
 
-`pnpm test` 与 `node scripts/skill-loader-browser.mjs` 共用[调度器](../scripts/lib/test-pool.mjs)。前者默认发现所有 `tests/*.test.mjs`，也可传入精确文件名，如 `node scripts/test.mjs tests/skill-loader-upgrade.test.mjs`。带硬性计时断言的套件先在单独的低干扰阶段运行，避免与本次大批冷启动争用 CPU，原时限不变。其余普通测试按文件隔离。显式登记的慢套件按顶层用例拆分；一次建态、安装、重启、复查和其中的子断言不拆分。实页先用 Playwright 原生发现，在独立目录按场景分片，最后逐项比对发现和通过的 ID。空选、错选、重复或漏跑不会报成全量通过。
+`pnpm test` 与 `node scripts/skill-loader-browser.mjs` 共用[调度器](../scripts/lib/test-pool.mjs)。前者默认发现所有 `tests/*.test.mjs`，也可传入精确文件名，如 `node scripts/test.mjs tests/skill-loader-upgrade.test.mjs`。带硬性计时断言的套件及十一名子代理集中回件的单项先在低干扰阶段运行，避免与本次大批冷启动争用 CPU，原时限不变。其余普通测试按文件隔离。显式登记的慢套件按顶层用例拆分；一次建态、安装、重启、复查和其中的子断言不拆分。实页先用 Playwright 原生发现，在独立目录按场景分片，最后逐项比对发现和通过的 ID。空选、错选、重复或漏跑不会报成全量通过。
 
 每秒采样 CPU 忙碌度、可用核数、cgroup 配额、可用内存及 Linux 的内存与 I/O 压力（可用时）。从小并发起步，连续有余量才扩容；CPU 忙碌达到 75% 或压力过高，暂停新任务，不中断在途工作。持续无余量且没有在跑的任务，超时后明确报未运行。`DSH_TEST_MAX_JOBS` 可为单次运行设正整数上限，不会强制开足。多个入口同时跑时分别设上限。日志记录限额变化、峰值、耗时与计数；检查完整结果，不按任务数代替断言数。普通开发运行可选输入缺失导致的跳过仍须单列。发行时 `DSH_TEST_REQUIRE_ALL=1` 将跳过、待办等不完整结果视为失败，须备齐上文和[实页夹具](../tests/fixtures/skill-loader-web/README.md)所列的额外输入。

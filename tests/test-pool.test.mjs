@@ -98,3 +98,14 @@ test('the reserve plus less than one job cannot admit work, even when the queue 
   }
   assert.equal(decide({ ...quiet, parallelism: 4, bytes: 1216 * 1024 ** 2 }, 0), 1)
 })
+
+test('a high fan-out Web step settles before bulk cold starts; other delivery journeys stay parallel', async () => {
+  const { plan, dispatch } = await import('../scripts/test.mjs')
+  const jobs = await plan(['tests/delivery-web.test.mjs'])
+  const log = []
+  await dispatch(jobs, async job => { log.push(job.title) }, { log() {}, sample: () => quiet })
+  assert.match(log[0], /^eleven child settlements/)
+  assert.equal(new Set(log).size, jobs.length)
+  assert.equal(log.length, jobs.length)
+  assert.equal(jobs.filter(job => job.isolated).length, 1)
+})

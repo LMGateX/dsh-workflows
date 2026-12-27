@@ -57,7 +57,11 @@ test('a bound lead receives only committed direct mail after the grant boundary'
   }
 })
 
-test('eleven child settlements enter one existing step; only L1 adds a single merged fact', archiveOptions, async t => {
+// This measurement creates eleven actual subagents in one live turn. Other
+// cold installs must not compete with the in-flight delivery proof.
+const burst = 'eleven child settlements enter one existing step; only L1 adds a single merged fact'
+export const isolatedTitles = new Set([burst])
+test(burst, archiveOptions, async t => {
   for (const phase of ['burst', 'takeover-burst']) for (const level of ['L0', 'L1']) {
     const { home, cold } = await isolatedWeb(t)
     const install = await archive(t, home)

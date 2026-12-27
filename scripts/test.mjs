@@ -16,9 +16,11 @@ export async function plan(files) {
   const jobs = []
   for (const file of files) {
     if (!separate.has(file)) { jobs.push({ name: file, file }); continue }
-    const { titles } = await import(pathToFileURL(file).href + '?plan')
+    const { titles, isolatedTitles } = await import(pathToFileURL(file).href + '?plan')
     assert.ok(titles.length && new Set(titles).size === titles.length, `Empty or duplicate Web case: ${file}`)
-    for (const [index, title] of titles.entries()) jobs.push({ name: `${file}: ${title}`, file, title, index })
+    for (const [index, title] of titles.entries()) jobs.push({
+      name: `${file}: ${title}`, file, title, index, isolated: isolatedTitles?.has(title) ?? false,
+    })
   }
   // Start long chains early, interleaving different types of setup.
   return jobs.sort((a, b) => (a.index ?? Infinity) - (b.index ?? Infinity))
@@ -41,8 +43,11 @@ const timed = new Set([
 ].map(name => `tests/${name}.test.mjs`))
 
 export async function dispatch(jobs, run, options = {}) {
-  const latency = jobs.filter(job => timed.has(job.file))
-  const general = jobs.filter(job => !timed.has(job.file))
+  const latency = [], general = []
+  for (const job of jobs) {
+    if (job.isolated || timed.has(job.file)) latency.push(job)
+    else general.push(job)
+  }
   if (!latency.length) return runPool(general, run, options)
   const failures = []
   try { await runPool(latency, run, { ...options, label: 'latency', maximum: 1 }) }

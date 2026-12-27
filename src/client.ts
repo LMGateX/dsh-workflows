@@ -3322,8 +3322,8 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
       : text('等 DSH 成功压缩后再清理。更少干扰缓存，但保留内容会占用窗口，可能更早触发压缩。',
         'Wait for successful DSH compaction. This protects the cache, but retained text takes up space and may trigger compaction sooner.')),
     !preview.persistentUse.allowed ? diagnostic(text('当前不能持久化加载。更改回收设置不会开启它。', 'Persistent loading is unavailable. Changing cleanup settings will not enable it.'))
-      : !preview.decisionOnly ? h('small', { style: settingsCaption }, text('在「数据与历史 → 会话状态查看」选择会话，可查看最近一次回收判断。',
-        'Select a session under Data & history → Session status to see the last cleanup decision.')) : null)
+      : !preview.decisionOnly ? h('small', { style: settingsCaption }, text('在「数据与历史」选择会话，可查看最近一次回收判断。',
+        'Select a session under Data & history to see the last cleanup decision.')) : null)
   const stateOf = (p: EffectivePolicy) => settingsState(!verified ? text('工作区未核验', 'Workspace unverified')
     : !p.skillsEnabled ? text('插件已停用', 'Plugin disabled')
     : !p.collaborationEnabled ? text('插件已启用，协作关闭', 'Plugin enabled, collaboration off')
