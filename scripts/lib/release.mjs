@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
 // Independent release pins: a stale candidate manifest must not select its own Host.
-export const workflowsVersion = '0.29.1'
+export const workflowsVersion = '0.29.2'
 export const dshVersion = '0.4.0-rc.1'
 
 export function verifyCli(input, version = dshVersion) {

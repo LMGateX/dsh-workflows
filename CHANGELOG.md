@@ -1,3 +1,8 @@
+# DSH Workflows 0.29.2
+
+- 绑定交付文档的输入区从左至右显示：设置齿轮、文档、待你裁决、S、进行中、阻塞、完成、节点总数。待裁决为零时不显示计数；有问题时仍可单独打开设置。
+- The mapped composer starts with settings and the document icon, followed by pending decisions, S, active, blocked and completed nodes, then the total. Settings stay accessible even with pending decisions.
+
 # DSH Workflows 0.29.1
 
 - 输入区将进行中节点数与 T 参考值合并，阻塞另列。点文档图标查看实际占位和阻塞保位，再点路径在右侧栏打开对应文档。裁决设置改用齿轮，摘要省去差额。

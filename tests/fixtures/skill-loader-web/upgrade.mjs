@@ -106,7 +106,7 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1', '0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0'].includes(oldVersion)
+  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1', '0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
   const supportsDelivery = supportsInbox || oldVersion === '0.17.0'
   assert.ok(supportsDelivery || oldVersion === '0.16.0')
@@ -189,7 +189,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     assert.ok(phase === 'cold' || phase === 'reopen')
     await verifyNative(ctx, rpc)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, version)
-    if (['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0'].includes(oldVersion)) {
+    if (['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1'].includes(oldVersion)) {
       const view = await rpc('authoringSession', { request: { action: 'read', workspaceId: saved.workspace } })
       assert.deepEqual(view, { revision: 0, pending: false })
       const status = await rpc('authoringSession', { request: { action: 'status', sessionId: saved.session } })

@@ -1,5 +1,11 @@
 # Migration · 迁移与回退
 
+## 0.29.1 → 0.29.2｜DSH 0.4.0-rc.1
+
+此版本调整输入区顺序，不改变数据格式、权限或占位。先备份配置、存储、会话和原包，原位更新并按插件管理器回执操作。回退前先停写并保全新增数据。
+
+Update in place on the same host. No data migration or remapping is required. Back up first and follow the plugin manager’s application result.
+
 ## 0.29.0 → 0.29.1｜DSH 0.4.0-rc.1
 
 无需迁移存储、重新绑定或调整 T。先备份配置、存储、会话和原包，原位更新。按管理器回执重启 DSH 或刷新 Web，避免新旧界面混用。文档合计未知时，新摘要另带各来源状态，旧客户端可能无法解析。回退前先停写、保全新增记录，再恢复原版本及配套备份。
