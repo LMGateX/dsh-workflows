@@ -33,7 +33,9 @@ export class EditScope {
   }
   get full() { return this.author || this.loaded !== undefined }
   get visible() { return this.full || this.held.size !== 0 }
-  canOffer(generation: number) { return this.author || this.loaded === generation || this.held.size !== 0 }
+  canOffer(lastProviderChange: number) {
+    return this.author || this.held.size !== 0 || (this.loaded !== undefined && this.loaded >= lastProviderChange)
+  }
 
   // One cold check per live owner, never per ordinary model step. No discovery,
   // working-tree read, Skill load or new pin just to decide tool visibility.

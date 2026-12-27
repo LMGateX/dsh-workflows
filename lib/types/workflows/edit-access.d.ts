@@ -16,7 +16,7 @@ export declare class EditScope {
     constructor(agent: Agent, workspace: string, root: string, author: boolean, current: () => boolean);
     get full(): boolean;
     get visible(): boolean;
-    canOffer(generation: number): boolean;
+    canOffer(lastProviderChange: number): boolean;
     restore(host: WorkflowHost): Promise<void>;
     bindingsChanged(doc: ReturnType<typeof parseWorkflowDocument>): void;
     publicationChanged(guard: Guard, actor?: Agent): void;

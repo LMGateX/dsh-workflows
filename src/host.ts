@@ -2808,8 +2808,19 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const toolOwner = new WeakMap<Agent, string>()
     const skillScopes = new WeakMap<Agent, string>()
     const editScopes = new Map<Agent, EditScope>()
-    let editGeneration = 0
-    if (options.onWorkflows) disposers.push(ctx.on('skills/change', () => { editGeneration++ }))
+    let editGeneration = 0, lastProviderChange = 0
+    if (options.onWorkflows) {
+      // Recheck the winner after any catalog refresh. A routine pin release
+      // at idle alone shouldn't hide the editor in the next frozen ToolStep.
+      // Count any reentrant notification as a real provider change.
+      const released = new WeakSet<object>()
+      disposers.push(ctx.on('skills/change', () => {
+        editGeneration++
+        const release = options.workflowManager?.idleInvalidation
+        if (release && !released.has(release)) released.add(release)
+        else lastProviderChange = editGeneration
+      }))
+    }
     const editScope = (agent: Agent) => {
       const entry = editScopes.get(agent)
       if (!entry) return
@@ -3592,7 +3603,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const visible = (scope?: object) => {
         const agent = liveScope(scope)
         const entry = agent && agent.session.header.origin !== 'subagent' ? editScope(agent) : undefined
-        return scope === undefined || entry?.canOffer(editGeneration) === true
+        return scope === undefined || entry?.canOffer(lastProviderChange) === true
       }
       disposers.push(ctx.tools.include({ get: (name, scope) => name === editTool.name && visible(scope) ? editTool : undefined,
         getAll: scope => visible(scope) ? [editTool] : [] }))

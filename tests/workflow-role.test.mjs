@@ -999,6 +999,11 @@ for (const managed of [false, true]) for (const realPtc of [false, true]) {
     assert.match(results[0].content[0].text, /workflows_edit/)
     assert.deepEqual(seen, realPtc ? [false, false, false, false, true, true] : [false, false, true, true])
     assert.match(results[1].content[0].text, /not_required/)
+    // The next request can be in a later turn. Releasing our own pinned
+    // workflow at idle is not evidence of a different authoring provider.
+    const next = await run.follow('Check again after idle.', [call(edit, { operation: 'resolve', path: 'draft' })])
+    assert.deepEqual(seen.slice(-2), [true, true])
+    assert.match(next.findLast(m => m.role === 'tool').content[0].text, /not_required/)
   })
 }
 
