@@ -141,6 +141,8 @@ From the first step, Workflows withholds the primary workflow, extra packs, role
 
 **For ordinary sessions**, choose **Workspace settings → Workflow authoring assistant → Enable authoring assistant** to offer `/workflow-authoring` without isolating the workflow. This separate switch is off by default and needs no primary workflow. You can validate an unbound collection without registering or publishing it.
 
+**Editing is on demand.** Ordinary main sessions get `workflows_edit` on the next model request after receiving the built-in `workflow-authoring` body. A catalog entry, the setting alone or a same-named external Skill does not count. Designated authoring sessions get the tool from the first step. Recovery of an existing protected edit is limited to its current holder and scope. Neither path grants permission to write or publish.
+
 Use the assistant for workflow collections and their members, not as a general-purpose standalone Skill creator. If a collection needs navigation, put the workflow name and the guide’s role first in its `description`, not a member list. The plugin neither infers an entry point nor requires one.
 
 For branching methods, the assistant suggests an optional [Markdown decision map](docs/workflow-author-guide.md#design-to-text) followed by explanations in the same order. Compare the design, the map with its standing constraints, and the full text on the same examples before packaging. Simple methods can use ordered steps.

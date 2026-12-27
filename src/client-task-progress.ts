@@ -68,5 +68,5 @@ export function workflowReferenceSummaryLine(workflowId: string, referenceCount:
   return h('div', { key: workflowId + ':references' }, workflowId + ' · 任务引用 ' + (referenceCount ?? '未知'),
     counts === undefined ? null : h('span', null, ' · 任务标记：', h('span', { role: 'group', 'aria-label': workflowId + ' 任务标记' },
       counts === null ? '标记未知' : statuses.filter(status => counts[status] > 0).map(status => markerLabels[status] + ' ' + counts[status]).join(' · '))),
-    ' · 旧票 ' + legacyCount + '（业务报告）')
+    legacyCount === '0' ? null : ' · 独立记录 ' + legacyCount)
 }

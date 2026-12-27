@@ -24,5 +24,5 @@ export type Preparation = {
 };
 /** The host supplies fresh authorization and a complete (not visibility-filtered)
  * binding document. There is no cross-domain lock or compensating cancel. */
-export declare function prepareEdits(host: WorkflowHost, scope: WorkflowScope, path: string, roots: ReadonlyMap<string, string>, read: () => Promise<ReturnType<typeof parseWorkflowDocument> | undefined>, onReady?: (plan: ProtectionPlan, edits: readonly PreparedEdit[]) => void, signal?: AbortSignal): Promise<Preparation>;
+export declare function prepareEdits(host: WorkflowHost, scope: WorkflowScope, path: string, roots: ReadonlyMap<string, string>, read: () => Promise<ReturnType<typeof parseWorkflowDocument> | undefined>, onReady?: (plan: ProtectionPlan, edits: readonly PreparedEdit[]) => void, signal?: AbortSignal, recovery?: ReadonlyMap<string, string>): Promise<Preparation>;
 export {};

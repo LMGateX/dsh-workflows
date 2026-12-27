@@ -105,9 +105,9 @@ node "$PW/node_modules/@playwright/test/cli.js" install chromium --only-shell
 node scripts/skill-loader-browser.mjs
 ```
 
-`skill-loader-settings.spec.mjs` 核设置导航、预设确认、多范围草稿，以及 T 摘要只对选定工作区保存、冷开和关闭。`delivery.spec.mjs` 用原生 `workflows_window.map` 绑定一次 `.agents/worktrees/` 中的隔离项目文档，在「数据与历史 → 会话状态查看」刷新任务引用与文档占位，对照 9/8 超位、暂停、签收、归还和旧修订；另向 Host 读回配置修订、文档占位和独立宿主回执。该文件也覆盖中英文设置、深浅主题下十分类的宽度、监督跨范围提示、独立授权、会话恢复与输入区折叠（桌面及 320/390 CSS px，折叠高度、水平边界、偏好、待裁决与展开后操作）。`delivery-policy.test.mjs` 验证独立修订、成员工具和拒绝水位；`delivery-mounted.test.mjs` 验证实际调用与历史切点。
+`skill-loader-settings.spec.mjs` 核设置导航、预设确认、多范围草稿，以及 T 摘要只对选定工作区保存、冷开和关闭。`delivery.spec.mjs` 用原生 `workflows_window.map` 绑定一次 `.agents/worktrees/` 中的隔离项目文档，在「数据与历史 → 会话状态查看」刷新任务引用与文档占位，对照 9/8 超位、暂停、签收、归还和旧修订；另向 Host 读回配置修订、文档占位和独立宿主回执。该文件也覆盖中英文设置、深浅主题下十分类的宽度、监督跨范围提示、独立授权、会话恢复与输入区折叠（桌面及 320/390 CSS px，折叠高度、水平边界、偏好、待裁决与展开后操作）。`delivery-policy.test.mjs` 验证独立修订、成员工具和拒绝水位；`delivery-mounted.test.mjs` 验证实际调用与历史切点。输入框的文档来源与进度文字分开操作：分别核对完成、进行中、阻塞的文字色、筛选后的节点与原因、标题和正文层次、键盘连续切换与 Esc 回焦、手机宽度及桌面单行高度。
 
-`authoring-session.spec.mjs` 在两个浏览器上下文分别操作工作流设置和原生工作区侧栏，按宿主实际新增的会话 ID 对账。先核未发言时的一次性消费和输入区标记，再由隔离宿主投递相同斜杠输入推进首轮（原生「新会话」会复用空会话）。对照原生 `skills/list`、送到脚本模型的首轮目录、正文、归属与工具，复查后续普通会话、窄屏刷新、再指定后取消及冷开身份。
+`authoring-session.spec.mjs` 在两个浏览器上下文分别操作工作流设置和原生工作区侧栏，按宿主实际新增的会话 ID 对账。先核未发言时的一次性消费和输入区标记，再由隔离宿主投递相同斜杠输入推进首轮（原生「新会话」会复用空会话）。对照原生 `skills/list`、送到脚本模型的首轮目录、正文、归属与工具，特别核对只有专用创作主会话在首次请求就有 `workflows_edit`；复查后续普通会话、窄屏刷新、再指定后取消及冷开身份。
 
 实页由 Playwright Test 1.66.1 与匹配的无头 Chromium 161.0.8219.4（开启浏览器沙箱）执行 `tests/skill-loader-settings.spec.mjs`、`tests/delivery.spec.mjs`、`tests/recommendation-policy.spec.mjs` 和本目录的 `authoring-session.spec.mjs`。保留原版 Web 的 HTTP、客户端模块、登录交接和插件管理器；每次启动仅监听独立回环端口。业务操作走实页，独立读取走原生注册表、配置与 Host 网关。不同编辑器使用各自浏览器上下文。隔离进程退出后收回临时资料，默认无截图、录像或追踪。
 

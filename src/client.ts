@@ -20,7 +20,8 @@ import { LoaderSettings, impactOf } from './client-loader.js'
 import type { LoaderImpact } from './controls/remote-contract.js'
 import { NativeSubagentTree, createSubagentNavigationSource } from './client-subagents.js'
 import { CompactInputProgress, teamDeliveryText, teamInputHint, teamMemberCountText, useInputProgress } from './client-input-progress.js'
-import { DeliveryRows, mappedLabel, mappedCounts } from './client-delivery-map.js'
+import { DeliveryRows, deliveryBlue, deliveryStatus, isDeliveryFilter, mappedLabel, mappedCounts } from './client-delivery-map.js'
+import { InputOverview, inputWindow, overviewStyle, recordCounts } from './client-input-overview.js'
 import type { InputProgressChoice } from './client-input-progress.js'
 import { countTaskMarkers, taskGeneration, taskHandle, readTaskMarker, taskMarkerLabel, workflowReferenceSummaryLine } from './client-task-progress.js'
 import { type DecisionText, OwnerDecisionPolicyPanel, installRecommendationPolicy, DecisionRecommendationProvenance } from './client-recommendation-policy.js'
@@ -992,7 +993,7 @@ function headerSummary(view: ClientSessionSnapshot, t: DecisionText): { readonly
   }))).sort((a, b) => a.priority - b.priority || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)) ?? []
   const custom = statuses.slice(0, 2).map(row => row.text).join(' · ')
   const oldTickets = records === null ? t('未知', 'unknown') : countText(records.summary.totalTickets)
-  const counts = view.deliveryMap ? mappedCounts(view.deliveryMap.used === null ? null : view.deliveryMap.rows.length, taskReferenceCount(records, t), oldTickets, t)
+  const counts = view.deliveryMap ? mappedCounts(view.deliveryMap, t)
     : t('任务引用 ', 'Task references ') + taskReferenceCount(records, t) + t(' · 旧票 ', ' · Legacy tickets ') + oldTickets + t('（业务报告）', ' (reported)')
   const ticket = counts + (custom ? ' · ' + custom : '') + (statuses.length > 2 ? t(' · 更多 ', ' · More ') + (statuses.length - 2) : '')
   const [hostT = 'T 未知', S = 'S 未知'] = windowSummary(view.windows, view.health)
@@ -1169,6 +1170,7 @@ function inputFrame(t: DecisionText, disclosure: ReturnType<typeof useInputDiscl
   const badge = !expanded && count != null && Number.isSafeInteger(count) && count > 0 ? t('待你裁决 ', 'Pending ') + count : null
   return h('div', { 'data-workflows-input-summary': '', style: {
     ...composerWidth, display: 'grid', gridTemplateColumns: expanded ? 'minmax(0, 1fr) 36px' : 'minmax(0, 1fr)', alignItems: 'start' } },
+    h('style', null, overviewStyle),
     h('button', { type: 'button', 'data-workflows-input-toggle': '', 'aria-label': label, 'aria-expanded': expanded, 'aria-controls': id,
       'aria-describedby': badge ? id + '-count' : undefined, onClick: toggle,
       title: label, style: { ...inputSummaryStyle, gridColumn: expanded ? 2 : 1, gridRow: 1, height: '36px', padding: '0 4px', background: 'none', border: 0, borderRadius: 6, color: 'inherit',
@@ -1270,7 +1272,7 @@ function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & Summa
         const category = compactFocus.current
         if (category === null) return
         const target = section.querySelector<HTMLElement>('[data-input-entrance="' + category + '"]')
-          ?? section.querySelector<HTMLElement>('[data-input-entrance="pending"]')
+          ?? section.querySelector<HTMLElement>('[data-input-entrance="pending"], [data-input-entrance="T"]')
         if (target === null) return
         compactFocus.current = null
         if (section.ownerDocument.activeElement === section.ownerDocument.body) target.focus({ preventScroll: true })
@@ -1305,16 +1307,15 @@ function InputSnapshot(props: PropsRuntime<'conversation.input.dock'> & SummaryF
   return h(ObservedInputSummary, { ...props, prior, awaitingHandoff, inputPending: proof !== undefined && provesInputTarget(pending, proof) })
 }
 const INPUT_DISCLOSURES = {
-  T: { entrance: '查看 T 任务占位', region: 'T 任务占位详情', color: 'var(--dsw-alias-state-business-primary, #2563eb)' },
+  T: { entrance: '查看 T 任务占位', region: 'T 任务占位详情', color: deliveryBlue },
   S: { entrance: '查看 S 在跑子代理', region: 'S 在跑详情', color: 'var(--dsw-alias-state-done-primary, #7460c8)' },
   M: { entrance: '查看负责中成员', region: '团队成员详情', color: 'var(--dsw-alias-state-done-primary, #7460c8)' },
   pending: { entrance: '查看待你裁决事项', region: '待你裁决详情', color: 'var(--dsw-alias-state-error-primary, #dc4444)' },
   awaiting: { entrance: '查看记录核对', region: '记录核对详情', color: 'var(--dsw-alias-label-secondary, #61666b)' },
 } as const
-const inputSummaryStyle = { boxSizing: 'border-box' as const, display: 'flex', flexDirection: 'column' as const, alignItems: 'center', textAlign: 'center' as const, width: '100%', padding: '8px 12px', minWidth: 0, overflowWrap: 'anywhere' as const, gap: '4px', lineHeight: 1.5 }
+const inputSummaryStyle = { boxSizing: 'border-box' as const, display: 'flex', flexDirection: 'column' as const, alignItems: 'center', textAlign: 'center' as const, width: '100%', fontSize: '13px', padding: '8px 4px 8px 12px', minWidth: 0, overflowWrap: 'anywhere' as const, gap: '4px', lineHeight: 1.5 }
 const inputTextButtonStyle = { background: 'none', border: 0, padding: 0, color: 'inherit', font: 'inherit', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: '2px' } as const
 let nextInputDisclosureId = 0
-function signedCountText(value: unknown): string { return typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : '未知' }
 function inputReadFailure(view: ClientSessionSnapshot, scope: string): string | null {
   const row = view.health.find(row => row.scope === scope && (row.status === 'unknown' || row.status === 'restricted'))
   return row === undefined ? null : (row.status === 'restricted' ? '受限：' : '未知：') + (row.reason ?? '未返回可读数据')
@@ -1408,7 +1409,7 @@ function TaskReferences(props: { readonly t?: DecisionText; readonly view: Clien
   const records = inputRecords(props.view), rows = taskReferenceRows(records)
   const showMarker = taskReferenceMarkersSupported(records)
   return h('section', { 'aria-label': t('任务引用', 'Task references'), style: { minWidth: 0, overflowWrap: 'anywhere' } },
-    props.view.deliveryMap ? h(DeliveryRows, { map: props.view.deliveryMap, t, other: rows, windowReadAt: props.view.windowReadAt, leases: inputWindows(props.view)?.tickets, heldOnly: false }) : null,
+    props.view.deliveryMap ? h(DeliveryRows, { map: props.view.deliveryMap, t, other: rows, windowReadAt: props.view.windowReadAt, leases: inputWindows(props.view)?.tickets, filter: 'all' }) : null,
     h('h4', null, (props.view.deliveryMap ? t('其他引用 ', 'Other references ') : t('任务引用 ', 'Task references ')) + taskReferenceCount(records, t) + t(' · 旧票 ', ' · Legacy tickets ') + (records === null ? t('未知', 'Unknown') : countText(records.summary.totalTickets)) + t('（业务报告）', ' (reported)')),
     rows === null ? diagnostic(t('任务引用读取能力未知或不支持（旧端可能缺少能力标记）；不是 0，不创建替代业务票。', 'Task reference support is unknown or unavailable. This does not mean zero; no substitute tickets are created.'))
       : h('div', null, diagnostic(t(countingScopeText(records!.summary.countingScope), records!.summary.countingScope === 'assignment' ? 'Assignment scope' : records!.summary.countingScope === 'instance' ? 'Instance scope' : 'Unknown scope') + t('；仅本地引用，不是外部任务总数或完成率。', '; local references only, not an external task count or completion rate.')),
@@ -1428,8 +1429,8 @@ function ticketStatusText(records: InstrumentSnapshot, ticket: InstrumentSnapsho
   }).join(' · ') || t('未报告状态', 'Status not reported')
 }
 function inputTicketDetails(view: ClientSessionSnapshot, t: DecisionText = zh => zh): ReactElement {
-  if (view.deliveryMap) return h('div', null, h(DeliveryRows, { map: view.deliveryMap, t, other: taskReferenceRows(inputRecords(view)), windowReadAt: view.windowReadAt, leases: inputWindows(view)?.tickets, heldOnly: true }),
-    h('details', null, h('summary', null, t('单独查看宿主占位回执', 'Inspect separate host leases')), hostTicketDetails(view, t)))
+  if (view.deliveryMap) return h('div', null, h(DeliveryRows, { map: view.deliveryMap, t, other: taskReferenceRows(inputRecords(view)), windowReadAt: view.windowReadAt, leases: inputWindows(view)?.tickets, filter: 'T' }),
+    h('details', { 'data-wf-receipts': '' }, h('summary', { style: { cursor: 'pointer' } }, t('单独查看宿主占位回执', 'Inspect separate host leases')), hostTicketDetails(view, t)))
   return hostTicketDetails(view, t)
 }
 function hostTicketDetails(view: ClientSessionSnapshot, t: DecisionText): ReactElement {
@@ -1787,7 +1788,9 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
   const pending = records?.summary.pendingUserDecisionCount
   const policy = view?.ownerDecisionPolicy
   const policyActive = policy?.status === 'active'
-  const selection = reading !== null && shown && view !== null && reading.identity === identity && reading.cut === inputResumeCut(view, reading.category) ? reading : null
+  const canShow = (category: InputDisclosure) => !isDeliveryFilter(category) || !!view?.deliveryMap && !decisionOnly && !view.team
+  const selection = reading !== null && shown && view !== null && canShow(reading.category) && reading.identity === identity
+    && reading.cut === inputResumeCut(view, reading.category) ? reading : null
   const selected = selection?.category ?? null
   const team = view?.team?.role === 'lead' ? view.team : undefined
   const temporary = isTemporaryFullRead(observation)
@@ -1796,7 +1799,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
   const fullReadFailed = hardFullLoss(observation)
   const mayResume = reading?.cut != null && currentSummaryPermits('inputSummary', reading.reader)
   const select = (category: InputDisclosure): void => {
-    if (view !== null && currentInput(view)) setReading({ identity, cut: inputResumeCut(view, category), reader: summaryReadingIdentity(view), category, expandedKeys: [], scrollTop: 0,
+    if (view !== null && canShow(category) && currentInput(view)) setReading({ identity, cut: inputResumeCut(view, category), reader: summaryReadingIdentity(view), category, expandedKeys: [], scrollTop: 0,
       decisionKeys: uniqueDecisionRecords(records?.decisions ?? []).filter(row => category === 'pending' ? isPendingUserDecision(row) : category === 'awaiting' && (isAwaitingImplementation(row) || isNonUserPending(row))).map(decisionRecordKey) })
   }
   const { opening, clearOpening } = props.readingControl ?? {}
@@ -1844,7 +1847,9 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
     const { activeElement, body } = section.ownerDocument
     if (selected !== null) {
       focusOnOpening.current = false
-      if (activeElement === body || activeElement === section) region.current?.focus({ preventScroll: true })
+      const fromStatus = isDeliveryFilter(selected) && section.contains(activeElement)
+        && activeElement?.getAttribute('data-node-status') === selected
+      if (fromStatus || activeElement === body || activeElement === section) region.current?.focus({ preventScroll: true })
     } else if (opening && activeElement === body) section.focus({ preventScroll: true })
   })
   useLayoutEffect(() => {
@@ -1866,7 +1871,8 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
     const target = decisionOnly && (category !== null || removed === identity && pending === 0) ? '[data-input-entrance="pending"]' : category === null
       ? removed === identity && pending === 0 ? selected === 'pending' || selected === 'awaiting' ? '[aria-label="切换到裁决"]' : '[data-input-entrance="T"]' : null
       : '[data-input-entrance="' + (category === 'pending' && pending === 0 || category === 'awaiting' ? 'T' : category) + '"]'
-    if (target !== null) root.current?.querySelector<HTMLElement>(target)?.focus({ preventScroll: true })
+    if (target !== null) (root.current?.querySelector<HTMLElement>(target)
+      ?? root.current?.querySelector<HTMLElement>('[data-input-entrance="T"]'))?.focus({ preventScroll: true })
   })
   const close = (): void => {
     if (view !== null && !currentInput(view)) return
@@ -1894,7 +1900,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
   const teamHint = teamInputHint(view.team, decisionOnly, t)
   if (teamHint !== null) return frame(h('section', { ref: root, tabIndex: -1, 'aria-label': '协作进度摘要', style: inputSummaryStyle },
     h('p', { role: 'status' }, teamHint), props.readingControl?.returnToCompact ? h('button', { type: 'button', onClick: props.readingControl.returnToCompact, style: inputTextButtonStyle }, '返回轻量摘要') : null))
-  const workflowProjection = decisionOnly || records === null ? null : inputSummaryWorkflows(records)
+  const workflowProjection = decisionOnly || view.deliveryMap || records === null ? null : inputSummaryWorkflows(records)
   const workflows = workflowProjection?.workflows ?? []
   // Collapsing without an enabled details entrance would make the omitted rows unreachable.
   const identityOfView = summaryReadingIdentity(view)
@@ -1907,48 +1913,49 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
       && latest.value.policy.display.inputSummary && latest.value.policy.display.rightPanel
       && (props.summary === undefined || currentSummaryPermits('inputSummary', identityOfView) && currentSummaryPermits('rightPanel', identityOfView))) props.openDetails()
   }
-  const entrance = (category: InputDisclosure, text: string, direct = false): ReactElement => h('button', {
+  const entrance = (category: keyof typeof INPUT_DISCLOSURES, text: string, direct = false): ReactElement => h('button', {
     key: category, type: 'button', ref: category === 'pending' ? pendingRef : undefined, 'data-input-entrance': category, 'aria-label': direct ? '直接查看记录核对' : category === 'T' ? t(INPUT_DISCLOSURES.T.entrance, 'View T task occupancy') : INPUT_DISCLOSURES[category].entrance, 'aria-expanded': selected === category,
-    'aria-description': category === 'T' && view.deliveryMap ? text : undefined,
-    'aria-controls': regionPrefix, style: { ...inputTextButtonStyle, color: INPUT_DISCLOSURES[category].color },
+    'aria-description': category === 'T' || category === 'S' ? text : undefined,
+    'aria-controls': regionPrefix, style: { color: INPUT_DISCLOSURES[category].color },
     onClick: () => selected === category ? close() : select(category),
   }, text)
   const windows = inputWindows(view)
-  const windowEntrance = (category: 'T' | 'S'): ReactElement => {
-    if (category === 'T' && view.deliveryMap) return entrance('T', mappedLabel(view.deliveryMap, t))
-    const usage = windows?.[category]
-    const depth = category === 'S' ? windows?.S.depth : null
-    const unknownTotal = category === 'S' && windows !== null && !(hasKnownNativeRunningTotal(windows))
-    return h('span', { key: category, style: { color: 'inherit' } }, entrance(category, category + ' ' + (usage === undefined ? '未知' : countText(usage.used) + '/' + capacityText(usage.capacity))),
-      unknownTotal ? '（下界；总数未知）' : null,
-      depth == null ? null : '（直接 ' + countText(depth.direct) + ' · 更深 ' + countText(depth.deeper) + (depth.unknown === 0 ? '' : ' · 深度未知 ' + countText(depth.unknown)) + '）',
-      usage === undefined ? null : h('span', { style: { color: 'inherit' } },
-        usage.overage === 0 ? null : h('span', { style: { color: 'var(--dsw-alias-state-warn-label, #b7791f)' } }, ' · 超出 ' + countText(usage.overage)),
-        h('span', { style: { color: 'inherit', fontWeight: 'normal' } }, ' · 差额 ' + signedCountText(usage.gap))))
-  }
+  const windowEntrance = (category: 'T' | 'S') => inputWindow(category, windows, view.deliveryMap, t, entrance,
+    windows === null || hasKnownNativeRunningTotal(windows))
+  const status = isDeliveryFilter(selected) ? { ...deliveryStatus(selected, t), count: view.deliveryMap?.progress?.[selected] } : null
+  const regionLabel = selected === null ? undefined : isDeliveryFilter(selected) ? status?.title
+    : selected === 'T' ? t(INPUT_DISCLOSURES.T.region, 'T task occupancy details') : INPUT_DISCLOSURES[selected].region
+  const closeLabel = t('关闭详情', 'Close details')
   return frame(h('section', { ref: root, tabIndex: -1, 'aria-label': '协作进度摘要', style: inputSummaryStyle },
-    h('div', { 'aria-label': '常驻协作提醒', style: { flexShrink: 0, width: '100%' } },
-      decisionOnly ? null : records === null ? diagnostic(t('任务引用与旧票报告未知', 'References and legacy reports unknown'))
-        : view.deliveryMap ? h('span', null, mappedCounts(view.deliveryMap.used === null ? null : view.deliveryMap.rows.length, taskReferenceCount(records, t), records.summary.totalTickets, t))
-        : h('span', null, '任务引用 ' + taskReferenceCount(records) + ' · 旧票 ' + countText(records.summary.totalTickets) + '（业务报告） · ' + countingScopeText(records.summary.countingScope)),
-      h('div', { style: { display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '4px 12px' } },
-        pending === 0 ? h('button', { type: 'button', 'data-input-entrance': decisionOnly ? 'pending' : undefined, 'aria-label': t('裁决设置', 'Decision settings'), 'aria-expanded': selected === 'pending', 'aria-controls': regionPrefix, style: { ...inputTextButtonStyle, color: decisionSecondary }, onClick: () => selected === 'pending' ? close() : select('pending') }, t('裁决设置', 'Decision settings')) : entrance('pending', '待你裁决 ' + countText(pending)),
-        decisionOnly ? null : windowEntrance('T'), decisionOnly ? null : team === undefined ? windowEntrance('S') : entrance('M', teamDeliveryText(team)),
+    h(InputOverview, { t, map: decisionOnly ? undefined : view.deliveryMap, regionId: regionPrefix,
+      selected: isDeliveryFilter(selected) ? selected : null, onStatus: (key, focused) => {
+        if (selected === key) return close()
+        if (!currentInput(view)) return
+        focusOnOpening.current = focused
+        select(key)
+      },
+      fallback: decisionOnly ? null : records === null ? diagnostic(t('节点进度未知', 'Node progress unknown'))
+        : recordCounts(t, taskReferenceCount(records, t), countText(records.summary.totalTickets), records.summary.countingScope === 'assignment') },
+        pending === 0 ? h('button', { type: 'button', 'data-input-entrance': decisionOnly ? 'pending' : undefined, 'aria-label': t('裁决设置', 'Decision settings'), 'aria-expanded': selected === 'pending', 'aria-controls': regionPrefix, style: { color: decisionSecondary }, onClick: () => selected === 'pending' ? close() : select('pending') }, t('裁决设置', 'Decision settings')) : entrance('pending', '待你裁决 ' + countText(pending)),
+        decisionOnly ? null : windowEntrance('T'), decisionOnly ? null : team === undefined ? windowEntrance('S') : entrance('M', teamDeliveryText(team, t)),
         policyActive ? h('span', { key: 'recommendation-policy', 'data-recommendation-policy': 'active', title: t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy?.expiresAt === null ? t(' · 持续生效', ' · Until turned off') : ''), 'aria-label': t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy?.expiresAt === null ? t('（持续生效）', ' (until turned off)') : ''), style: { color: 'var(--dsw-alias-state-success-primary, #2f855a)', fontWeight: 600, whiteSpace: 'nowrap' } }, t('推荐支持 启用', 'Recommendation support on')) : null,
         !decisionOnly && pending === 0 && needsRecordCheck(records) ? entrance('awaiting', '记录核对', true) : null,
-        props.readingControl?.returnToCompact ? h('button', { type: 'button', style: inputTextButtonStyle, onClick: props.readingControl.returnToCompact }, '返回轻量摘要') : null)),
-    decisionOnly ? null : h('div', { 'aria-label': '工作流进度', style: { maxHeight: '96px', overflowY: 'auto', width: '100%', minHeight: 0 } },
+        props.readingControl?.returnToCompact ? h('button', { type: 'button', onClick: props.readingControl.returnToCompact }, '返回轻量摘要') : null),
+    decisionOnly || view.deliveryMap ? null : h('div', { 'aria-label': '工作流进度', style: { maxHeight: '96px', overflowY: 'auto', width: '100%', minHeight: 0 } },
       workflowProjection?.markerCoverageIncomplete ? diagnostic('任务标记未知：当前授权引用覆盖不完整。') : null,
       ...visible.flatMap(workflow => workflow.markerCounts === null || workflow.referenceCount !== null && workflow.referenceCount > 0
         ? [workflowReferenceSummaryLine(workflow.workflowId, workflow.referenceCount, countText(workflow.ticketCount), workflow.markerCounts),
           ...workflow.axes.map(axis => workflowSummaryLine(workflow.workflowId, axis))]
         : workflow.ticketCount === 0
-        ? [h('div', { key: workflow.workflowId + ':no-tickets' }, workflow.workflowId + ' / ' + workflow.axes.map(axis => axis.label).join(' / ') + ' · 暂无票')]
+        ? [h('div', { key: workflow.workflowId + ':no-tickets' }, workflow.workflowId + ' / ' + workflow.axes.map(axis => axis.label).join(' / ') + ' · 暂无节点')]
         : workflow.axes.map(axis => workflowSummaryLine(workflow.workflowId, axis))),
       hidden.length === 0 ? null : h('button', { key: 'workflow-rest', type: 'button', onClick: openDetails,
         'aria-label': '查看其余 ' + hidden.length + ' 个工作流的完整详情', style: inputTextButtonStyle }, '其余 ' + hidden.length + ' 个工作流 · 查看详情')),
     h('section', {
-      ref: region, id: regionPrefix, role: 'region', tabIndex: -1, 'aria-label': selected === null ? undefined : selected === 'T' ? t(INPUT_DISCLOSURES.T.region, 'T task occupancy details') : INPUT_DISCLOSURES[selected].region,
+      ref: region, id: regionPrefix, role: 'region', tabIndex: -1, 'aria-label': regionLabel,
+      onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+        if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); close() }
+      },
       onScroll: (event: SyntheticEvent<HTMLElement>) => {
         if (event.target !== event.currentTarget || selection === null || !currentInput(view)) return
         const scrollTop = event.currentTarget.scrollTop
@@ -1956,20 +1963,24 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
           ? { ...previous, scrollTop } : previous)
       },
       hidden: selected === null, style: { width: '100%', minWidth: 0, maxHeight: 'min(320px, 35vh)', overflowY: 'auto', textAlign: 'left' },
-    }, selected === null ? null : h('div', null,
-      h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', borderBottom: decisionBorder, padding: '4px 0' } },
-        decisionOnly && rightPanel && typeof pending === 'number' && pending > 0 ? h('button', { type: 'button', onClick: openDetails, style: inputTextButtonStyle }, '在右栏查看并答复') : null,
-        decisionOnly ? null : h('nav', { 'aria-label': '协作详情导航', style: { display: 'flex', flexWrap: 'wrap', gap: '12px' } },
+    }, selected === null ? null : h('div', { 'data-wf-panel': '' },
+      h('div', { 'data-wf-toolbar': '' },
+        status ? h('h3', { style: { borderInlineStart: '3px solid ' + status.color } }, regionLabel,
+          h('span', { style: { color: status.color, marginInlineStart: 8 } }, status.count)) : null,
+        decisionOnly && rightPanel && typeof pending === 'number' && pending > 0 ? h(Button, { variant: 'ghost', size: 'sm', onClick: openDetails }, '在右栏查看并答复') : null,
+        decisionOnly || status ? null : h('nav', { 'aria-label': '协作详情导航' },
           (['pending', 'T', team === undefined ? 'S' : 'M'] as const).map(category => {
             const active = selected === category || category === 'pending' && selected === 'awaiting'
-            const label = category === 'pending' ? '裁决' : category === 'M' ? '成员' : category
-            return h('button', { key: category, type: 'button', 'aria-label': '切换到' + label, 'aria-pressed': active,
-              style: { ...inputTextButtonStyle, color: INPUT_DISCLOSURES[category].color, fontWeight: active ? 700 : 400 }, onClick: () => select(category) }, (active ? '✓ ' : '') + label)
+            const label = category === 'pending' ? t('裁决', 'Decisions') : category === 'M' ? t('成员', 'Members') : category
+            return h(Button, { key: category, variant: 'ghost', size: 'sm', 'aria-label': t('切换到', 'Switch to ') + label, 'aria-pressed': active,
+              style: { color: active ? INPUT_DISCLOSURES[category].color : decisionSecondary }, onClick: () => select(category) }, (active ? '✓ ' : '') + label)
           })),
         !decisionOnly && (selected === 'pending' || selected === 'awaiting') && needsRecordCheck(records) ? entrance('awaiting', '记录核对') : null,
-        h('span', { style: { flex: 1 } }),
-        h(Button, { variant: 'ghost', 'aria-label': '关闭详情', onClick: close }, '关闭详情')),
-      selected === 'T' ? inputTicketDetails(view, t) : selected === 'S' || selected === 'M' ? h('div', null,
+        h(Button, { variant: 'ghost', size: 'sm', 'aria-label': closeLabel, style: { marginInlineStart: 'auto' }, onClick: close }, closeLabel)),
+      status || selected === 'T' && view.deliveryMap ? null : h('h3', null, regionLabel),
+      isDeliveryFilter(selected) ? view.deliveryMap && h(DeliveryRows, { map: view.deliveryMap, t, filter: selected,
+        other: null, windowReadAt: view.windowReadAt, leases: windows?.tickets })
+        : selected === 'T' ? inputTicketDetails(view, t) : selected === 'S' || selected === 'M' ? h('div', null,
         selected === 'M' && team !== undefined ? h(TeamMembers, { team }) : null,
         selected === 'M' ? h('details', null, h('summary', null, 'S 在跑诊断'), inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
           : inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))

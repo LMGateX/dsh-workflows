@@ -274,7 +274,10 @@ export interface InputProgressRecords {
   readonly needsRecordCheck: boolean
 }
 export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'caller' | 'instance' | 'policy'> {
-  readonly deliveryMap?: { readonly used: number | null; readonly capacity: number | null; readonly total: number | null }
+  readonly deliveryMap?: Pick<import('./delivery-map.js').DeliveryMapView, 'used' | 'capacity' | 'progress'> & {
+    readonly total: number | null
+    readonly sources: readonly { readonly batch: string; readonly source: string }[]
+  }
   readonly team?: TeamSummary
   readonly policyGrants: { readonly revision: number }
   readonly scope: InstrumentScope
@@ -379,11 +382,23 @@ export function parseInputProgress(value: unknown): InputProgress {
   let deliveryMap: InputProgress['deliveryMap']
   if (raw.deliveryMap !== undefined) {
     if (team || decisions || scope.kind !== 'coordinator' || identity.sessionId !== identity.instance.ownerSessionId) invalid('unexpected delivery map')
-    const m = record(raw.deliveryMap, 'delivery map counts', ['used', 'capacity', 'total'])
+    const m = record(raw.deliveryMap, 'delivery map counts', ['used', 'capacity', 'total', 'sources', 'progress'])
     const total = m.total === null ? null : num(m.total), used = m.used === null ? null : num(m.used)
     const capacity = m.capacity === null ? null : num(m.capacity)
     if ((total === null) !== (used === null) || used !== null && used > total! || capacity === 0) invalid('inconsistent delivery map')
-    deliveryMap = { used, capacity, total }
+    const sources = summaryArray(m.sources, 'delivery sources', 8).map(value => {
+      const s = record(value, 'delivery source', ['batch', 'source'])
+      return { batch: id(s.batch, 'delivery batch'), source: id(s.source, 'delivery path') }
+    })
+    if (!sources.length || (total === null) !== (m.progress === null)) invalid('inconsistent delivery coverage')
+    let progress = null
+    if (m.progress !== null) {
+      const p = record(m.progress, 'delivery progress', ['completed', 'inProgress', 'blocked'])
+      const completed = num(p.completed), inProgress = num(p.inProgress), blocked = num(p.blocked)
+      if (inProgress > used! || used! > inProgress + blocked || completed + inProgress + blocked > total!) invalid('inconsistent delivery progress')
+      progress = { completed, inProgress, blocked }
+    }
+    deliveryMap = { used, capacity, total, sources, progress }
   }
   const result: InputProgress = { ...identity, ...(deliveryMap === undefined ? {} : { deliveryMap }), policyGrants, scope, records, windows, ...(ownerDecisionPolicy === undefined ? {} : { ownerDecisionPolicy }), health, ...(team === undefined ? {} : { team }) }
   // Exact JSON payload bytes, not a cap on transport framing or cold storage validation.

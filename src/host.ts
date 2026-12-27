@@ -21,6 +21,8 @@ import { mountRoles } from './workflows/role.js'
 import { parseUseDocument, UseStore } from './workflows/use-storage.js'
 import { hasDisabledSkills, parseRoleDocument, restoresSkills, RoleStore } from './workflows/role-storage.js'
 import { EditNotices, observeCommits } from './workflows/edit-notices.js'
+import { authoringOrigin, EditScope } from './workflows/edit-access.js'
+import { AUTHORING } from './workflows/settings.js'
 import { eligibleSources, resolveProtection } from './workflows/protection.js'
 import { prepareEdits } from './workflows/prepare.js'
 import { validateCollection } from './workflows/validate.js'
@@ -63,11 +65,11 @@ import { z } from 'zod'
 import { createModelTools, isContentTool, modelAdapterError, sourceKey } from './model-tools.js'
 import type { ModelIdentity } from './model-tools.js'
 import { isWorktreeCreationTool } from './runtime.js'
-import { decisionToolParameters, parseDecisionReadQuery, modelToolDescription, parseRecordReadQuery, parseTeamRequest, recordCommandShape, RecordRequestError, recordToolParameters, type TeamRequest } from './model-tool-contract.js'
+import { decisionToolParameters, parseDecisionReadQuery, modelToolDescription, modelToolHelp, parseRecordReadQuery, parseTeamRequest, recordCommandShape, RecordRequestError, recordToolParameters, type TeamRequest } from './model-tool-contract.js'
 import { hasCollaborationToolHistory, isOwnedCollaborationReplayMessage, stripOwnedCollaborationReplay, TEAM_ROLE_SECTION } from './silent-replay.js'
 import type { ReplayScope } from './silent-ptc-sdk.js'
 import { projectSilentCompactionInput } from './silent-compaction.js'
-import { previewText } from './controls/model-output.js'
+import { modelEnvelope, previewText } from './controls/model-output.js'
 import { createDomainControlsStorage } from './controls/storage.js'
 import type { ControlsStorage } from './controls/storage.js'
 import { parseControlsDocument } from './controls/state.js'
@@ -2551,7 +2553,20 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (!session || session.header.id !== first) return
       const birth = births.get(session)
       births.set(session, 'existing')
-      void track(() => authoring.attached(workspace, session.header, birth))
+      void track(async () => {
+        const attached = authoring.attached(workspace, session.header, birth)
+        const agent = ctx.agents.get(first)
+        if (!options.onWorkflows || agent?.session !== session) return attached
+        // A Web startup can announce the Agent before its workspace exists.
+        // Resolve only after the synchronous workspace projection catches up;
+        // sessionMode awaits this exact assignment before returning a cut.
+        const epoch = toolPolicyEpoch
+        await Promise.resolve()
+        const [cut] = await Promise.all([readSessionPolicyCut(agent.id, lifetime.signal, true), attached])
+        if (epoch === toolPolicyEpoch && cut?.authoringSession && cut.proofCurrent?.() && liveScope(agent) === agent && agent.session === session) {
+          refreshEditScope(agent, cut)
+        }
+      })
         .catch(error => ctx.logger('workflows-controls').warn('authoring session assignment needs verification', error))
     }))
     // This overlay is for the model. It never rewrites the workspace policy,
@@ -2792,6 +2807,48 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const toolNames = new Set<string>()
     const toolOwner = new WeakMap<Agent, string>()
     const skillScopes = new WeakMap<Agent, string>()
+    const editScopes = new Map<Agent, EditScope>()
+    let editGeneration = 0
+    if (options.onWorkflows) disposers.push(ctx.on('skills/change', () => { editGeneration++ }))
+    const editScope = (agent: Agent) => {
+      const entry = editScopes.get(agent)
+      if (!entry) return
+      try {
+        const row = ctx.workspaceRegistry.resolveBySession(agent.id)
+        if (entry.current() && row?.id === entry.workspace && workspaceRoot(ctx, row) === entry.root) return entry
+      } catch { /* Lost workspace registration is not an authoring grant. */ }
+      editScopes.delete(agent)
+    }
+    const refreshEditScope = (agent: Agent, cut: Awaited<ReturnType<typeof readSessionPolicyCut>>) => {
+      if (options.onWorkflows && cut?.policy.skillsEnabled && cut.ownerSessionId === agent.id && agent.session.header.origin !== 'subagent') {
+        const previous = editScope(agent), workspace = cut.policy.controlWorkspaceId, author = !!cut.authoringSession
+        if (previous?.workspace === workspace && previous.author === author) return
+        const row = ctx.workspaceRegistry.resolveBySession(agent.id)
+        if (row?.id === workspace) {
+          const entry = new EditScope(agent, workspace, workspaceRoot(ctx, row), author, sessionStillRegistered(agent, agent.session))
+          editScopes.set(agent, entry)
+          return entry
+        }
+      }
+      editScopes.delete(agent)
+    }
+    // Registry invalidations include unrelated agents. Only re-check an
+    // existing read, never activate by probing the catalog or a name.
+    const checkReader = async (entry: EditScope, signal: AbortSignal) => {
+      const { agent, loaded } = entry, generation = editGeneration
+      if (loaded === undefined || generation === loaded) return
+      const directory = ctx.get('workingDirectory')
+      if (directory) {
+        const remote = directory.host(agent.session)
+        const location = remote ? { cwd: remote.cwd, host: remote.id } : { cwd: await directory.ensure(agent, signal) }
+        const def = await ctx.skills.get(AUTHORING, { scope: agent, ...location, signal })
+        if (def && options.workflowManager?.originOf(def)?.source === authoringOrigin && entry.loaded === loaded && generation === editGeneration) {
+          entry.loaded = generation
+          return
+        }
+      }
+      if (entry.loaded === loaded) entry.loaded = undefined
+    }
     const persistentScopes = new WeakSet<Agent>()
     type ToolSurface = { readonly workspace?: string; readonly key: string; readonly names: readonly string[]; readonly standard: boolean }
     const noTools: ToolSurface = { key: 'off', names: [], standard: false }
@@ -2856,6 +2913,18 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (assigned) assignedDelivery.add(agent); else assignedDelivery.delete(agent)
       if (cut?.policy.skillsEnabled && !cut.authoringSession) skillScopes.set(agent, cut.policy.controlWorkspaceId)
       else skillScopes.delete(agent)
+      const editor = refreshEditScope(agent, cut)
+      if (editor && !editor.author) {
+        try { await editor.restore(workflows) } catch { /* No unverified recovery grant. */ }
+        if (toolPolicyEpoch !== epoch || refreshTokens.get(agent) !== token || editScope(agent) !== editor || signal?.aborted) return false
+      } else {
+        const entry = editScopes.get(agent)
+        if (entry?.loaded !== undefined && entry.loaded !== editGeneration) {
+          // A changed registry suspends advertising until this live reader's next verified step.
+          try { await checkReader(entry, signal ?? lifetime.signal) } catch { /* Keep a stale proof suspended. */ }
+          if (toolPolicyEpoch !== epoch || refreshTokens.get(agent) !== token || editScope(agent) !== entry || signal?.aborted) return false
+        }
+      }
       if (cut?.policy.persistentUse.allowed) persistentScopes.add(agent)
       else persistentScopes.delete(agent)
       refreshLoaderAccess(ctx, agent)
@@ -2874,7 +2943,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     withdrawToolPolicy = () => {
       toolPolicyEpoch += 1
       toolPolicyRevision = undefined
-      for (const agent of ctx.agents.list()) { skillScopes.delete(agent); persistentScopes.delete(agent); applyToolVisibility(agent, noTools) }
+      for (const agent of ctx.agents.list()) { editScopes.delete(agent); skillScopes.delete(agent); persistentScopes.delete(agent); applyToolVisibility(agent, noTools) }
     }
     publishToolPolicy = async policy => {
       if (closing || (toolPolicyRevision !== undefined && policy.revision <= toolPolicyRevision)) return
@@ -2885,6 +2954,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       // asynchronous workspace reads below can yield. Different workspaces keep
       // their independent permission; an unverified binding never grants one.
       for (const agent of agents) {
+        const edit = editScopes.get(agent)
+        if (edit && !resolvePolicy(policy, edit.workspace, true).skillsEnabled) editScopes.delete(agent)
         const workspace = skillScopes.get(agent)
         if (workspace && !resolvePolicy(policy, workspace, true).skillsEnabled) skillScopes.delete(agent)
         if (!workspace || skillUseBlock(policy, workspace)) persistentScopes.delete(agent)
@@ -3263,9 +3334,15 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const editNotices = new EditNotices()
     const { recordPrepared } = editNotices
     const openWorkflowStorage = async () => observeCommits(
-      await ports.openUnitStorage('source_bindings', parseWorkflowDocument), editNotices.bindingsChanged)
+      await ports.openUnitStorage('source_bindings', parseWorkflowDocument), next => {
+        editNotices.bindingsChanged(next)
+        for (const entry of editScopes.values()) entry.bindingsChanged(next)
+      })
     const openPublication = async (key: string, actor?: Agent) => observeCommits(
-      await ports.openUnitStorage('publication_' + key.slice(0, 40), parsePublication), next => editNotices.publicationChanged(next, actor))
+      await ports.openUnitStorage('publication_' + key.slice(0, 40), parsePublication), next => {
+        editNotices.publicationChanged(next, actor)
+        for (const entry of editScopes.values()) entry.publicationChanged(next, actor)
+      })
     const workflows = createWorkflowHost(openWorkflowStorage, async (scope, signal) => {
       const agent = liveScope(scope)
       if (!agent) return undefined
@@ -3393,7 +3470,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     if (publish) {
       // Query the complete binding document, not a filtered list of visible settings.
       // Neither workspace paths nor foreign source identities leave this boundary.
-      const checkRange = async (operation: 'resolve' | 'prepare', owner: Agent, scope: WorkflowScope, path: string, signal: AbortSignal) => {
+      const checkRange = async (operation: 'resolve' | 'prepare', owner: Agent, scope: WorkflowScope, path: string, signal: AbortSignal,
+        current: () => boolean, recovery?: ReadonlyMap<string, string>) => {
         const unknown = { protection: 'unknown' } as const
         try {
           const store = await openWorkflowStorage()
@@ -3406,7 +3484,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           if (operation === 'prepare') {
             const currentDocument = async () => {
               const now = await workflows.scope(owner, signal)
-              if (now?.sessionId !== owner.id || now.workspaceId !== scope.workspaceId || now.root !== scope.root || now.authoringSession !== scope.authoringSession ||
+              if (!current() || now?.sessionId !== owner.id || now.workspaceId !== scope.workspaceId || now.root !== scope.root || now.authoringSession !== scope.authoringSession ||
                   proofs.some(current => current && !current())) return deny('workflow scope changed during preparation')
               const latest = await read()
               signal.throwIfAborted()
@@ -3416,7 +3494,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             const checked = createWorkflowHost(openWorkflowStorage, workflows.scope, signal,
               async () => { await currentDocument() }, undefined, openPublication)
             return await prepareEdits(checked, scope, path, roots, currentDocument,
-              (plan, edits) => recordPrepared(owner, scope, path, plan, edits), signal)
+              (plan, edits) => recordPrepared(owner, scope, path, plan, edits), signal, recovery)
           }
           const result = await resolveProtection(doc, scope, path, roots)
           if ((await read())?.revision !== doc?.revision || proofs.some(current => current && !current())) return unknown
@@ -3427,7 +3505,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         }
       }
       const editTool = defineTool({ name: 'workflows_edit',
-        description: 'For a workflow edit cycle call prepare once with workspace-relative collection directory path, never per file, Skill or turn. Write only when ready. Repeat on scope expansion, protection change or lost context. If blocked stop and coordinate; partial edits may remain. resolve is read-only; validate checks collections at milestones. Keep edits until agreed delivery. Per sourceId: preview then finish only if authorized, cancel only on explicit abandonment (holds without reverting); both require editId. Verify with status; status with sourceId recovers own editId. Only users take over.',
+        description: 'Workflow authoring: prepare the workspace-relative collection path before writing; stop unless ready. Resolve protection or validate by path. By sourceId: status recovers your editId; preview before authorized finish. Cancel only on explicit abandonment. Both require editId; verify status.',
         parameters: { operation: { type: 'string', required: true }, path: { type: 'string' }, sourceId: { type: 'string' }, editId: { type: 'string' } },
         output: { schema: { type: 'json' }, render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },
         async execute(args, exec) {
@@ -3435,19 +3513,34 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           try {
             const agent = exec.agent
             agentCaller(ctx, agent)
+            const entry = agent && editScope(agent)
+            if (!agent || !entry?.visible || agent.session.header.origin === 'subagent') return deny('workflow authoring required')
+            if (entry.loaded !== undefined && entry.loaded !== editGeneration) await track(() => checkReader(entry, signal))
+            const full = entry.full
+            const allowed = () => editScope(agent) === entry && (full ? entry.author || entry.loaded === editGeneration : entry.visible)
+            const authorize = async () => {
+              const scope = await workflows.scope(agent, signal)
+              if (!allowed() || scope?.sessionId !== agent.id || scope.workspaceId !== entry.workspace || scope.root !== entry.root ||
+                !!scope.authoringSession !== entry.author) return deny('live workflow owner required')
+              return scope
+            }
             const { operation, path, sourceId: rawId, editId } = toolRecord(args, 'tool arguments', ['operation', 'path', 'sourceId', 'editId'])
             if (operation === 'prepare' || operation === 'resolve' || operation === 'validate') {
               if (rawId !== undefined || editId !== undefined || typeof path !== 'string' || !path.trim() ||
                   path.length > 4096 || path.includes('\0') || isAbsolute(path) || path.split(/[\\/]/).includes('..'))
                 throw new RequestError('Supply only operation and a workspace-relative path without .. segments.')
               return await track(async () => {
-                const scope = await workflows.scope(agent, signal)
-                if (!agent || !scope || scope.sessionId !== agent.id || agent.session.header.origin === 'subagent') return deny('live workflow owner required')
+                const scope = await authorize()
+                const recovery = full ? undefined : await entry.recovery(workflows, false)
+                if (recovery) {
+                  const range = await checkRange('resolve', agent, scope, path, signal, allowed)
+                  if (!('sourceIds' in range) || !range.sourceIds.every(id => recovery.has(id))) return deny('owned workflow range required')
+                  if (operation === 'resolve') { await authorize(); return range }
+                }
                 const result = operation === 'validate' ? await validateCollection(scope.root, path, signal)
-                  : await checkRange(operation, agent, scope, path, signal)
-                const latest = await workflows.scope(agent, signal)
+                  : await checkRange(operation, agent, scope, path, signal, allowed, recovery)
+                await authorize()
                 signal.throwIfAborted()
-                if (latest?.sessionId !== agent.id || latest.workspaceId !== scope.workspaceId || latest.root !== scope.root || latest.authoringSession !== scope.authoringSession) return deny('workflow scope changed')
                 return result
               })
             }
@@ -3459,24 +3552,21 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             const sourceId = rawId === undefined && operation === 'status' ? undefined : id(rawId, 'sourceId')
             const transaction = editId === undefined ? {} : { editId: id(editId, 'editId') }
             return await track(async () => {
-              const scope = await workflows.scope(agent, signal)
-              if (!agent || !scope || scope.sessionId !== agent.id || agent.session.header.origin === 'subagent') return deny('live workflow owner required')
-              const { workspaceId, sessionId } = scope
+              const scope = await authorize()
+              const { workspaceId } = scope, sessionId = agent.id
               const stored = await workflows.read(workspaceId)
               const current = stored.binding ?? stored.library.fallback
               const pinned = scope.authoringSession ? current : await workflows.session(sessionId, workspaceId)
               if (!pinned) return deny('no bound workflow')
-              const eligible = eligibleSources(current, pinned, stored.library)
-              const latest = await workflows.scope(agent, signal)
+              const recovery = full ? undefined : await entry.recovery(workflows, operation === 'status')
+              const eligible = eligibleSources(current, pinned, stored.library).filter(id => !recovery || recovery.has(id))
+              const latest = await authorize()
               signal.throwIfAborted()
-              if (latest?.sessionId !== sessionId || latest.workspaceId !== workspaceId || latest.root !== scope.root ||
-                  latest.authoringSession !== scope.authoringSession) return deny('workflow scope changed')
               if (sourceId === undefined) return { sourceIds: eligible.slice(0, 16), total: eligible.length }
               if (!eligible.includes(sourceId)) return deny('workflow source is not bound')
               const checked = createWorkflowHost(openWorkflowStorage, workflows.scope, signal, async () => {
-                const now = await workflows.scope(agent, signal)
-                if (now?.sessionId !== sessionId || now.workspaceId !== workspaceId || now.root !== scope.root ||
-                    now.authoringSession !== scope.authoringSession || (scope.authoringSession
+                await authorize()
+                if (recovery && operation === 'begin' || (scope.authoringSession
                       ? (await workflows.read(workspaceId)).revision !== stored.revision
                       : !isDeepStrictEqual(await workflows.session(sessionId, workspaceId), pinned))) return deny('workflow scope changed before publication')
               }, undefined, key => openPublication(key, agent))
@@ -3484,6 +3574,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
               signal.throwIfAborted()
               const item = view.publications && Object.hasOwn(view.publications, sourceId) ? view.publications[sourceId] : undefined
               if (!item) return deny('workflow publication unavailable')
+              if (operation === 'status') entry.verified(stored.library, current, pinned, sourceId)
               const preview = operation === 'preview' && view.preview?.id === sourceId ? view.preview : undefined
               return { sourceId, mode: item.mode, state: item.state,
                 ...(item.revision && { revision: item.revision.slice(0, 128) }),
@@ -3500,7 +3591,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       })
       const visible = (scope?: object) => {
         const agent = liveScope(scope)
-        return scope === undefined || (agent !== undefined && agent.session.header.origin !== 'subagent')
+        const entry = agent && agent.session.header.origin !== 'subagent' ? editScope(agent) : undefined
+        return scope === undefined || entry?.canOffer(editGeneration) === true
       }
       disposers.push(ctx.tools.include({ get: (name, scope) => name === editTool.name && visible(scope) ? editTool : undefined,
         getAll: scope => visible(scope) ? [editTool] : [] }))
@@ -3515,7 +3607,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           if (raw.offset != null && (typeof raw.offset !== 'number' || !Number.isSafeInteger(raw.offset) || raw.offset < 0))
             throw new RequestError('request.offset must be a nonnegative safe integer UTF-8 byte position; use the returned next.request.offset or omit it to start at 0.')
           return raw.action
-        default: throw new RequestError('request.action is required and must be read, detail, or apply.')
+        default: throw new RequestError('request.action is required and must be read, detail, apply, or help.')
       }
     }
     const recordCommand = (raw: Record<string, unknown>, decisionOnly = false) => {
@@ -3528,7 +3620,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const tool = (name: string, description: string, action: MountedAction) => {
       const decisionOnly = name === decisionTool
       const structured = decisionOnly || name === 'workflows_record'
-      const run = async (args: unknown, exec: ToolRunContext, act: MountedAction) => {
+      const run = async (args: unknown, exec: ToolRunContext, diagnose?: (raw: Record<string, unknown>, caller: HostCaller) => Promise<never>) => {
         const signal = AbortSignal.any([exec.signal, lifetime.signal])
         try {
           signal.throwIfAborted(); const caller = agentCaller(ctx, exec.agent), envelope = toolRecord(args, 'tool arguments', ['request']), raw = toolRecord(envelope.request, 'request')
@@ -3536,14 +3628,24 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           return parseHostJson(JSON.parse(JSON.stringify(await track(async () => {
             await requireTool(controlled.agent, name, signal)
             const who = await model.identity(caller, signal)
+            // Static, same-tool documentation only. Never invoke a business read (history can capture; mapped can advance its watermark).
+            const contract = !diagnose && raw.action === 'help' ? modelToolHelp(name, description) : undefined
+            if (contract !== undefined) {
+              if (name === 'workflows_history' && who.scope.kind !== 'coordinator') deny('session history requires actual owner coordinator')
+              if (name === 'workflows_controls') await ports.authority.authorizePolicy(caller.principalId, 'read')
+              else await ports.authorizeCaller(caller, caller.sessionId!, signal)
+              toolRecord(raw, 'help request', ['action'])
+            }
             const selection = await requireTool(controlled.agent, name, signal)
+            if (contract !== undefined) return modelEnvelope('detail', {}, { action: 'help', tool: name, contract })
             return model.withTools(selection, async () => {
+              if (diagnose) return diagnose(raw, caller)
               if (isContentTool(name) && raw.action === 'content') {
                 const body = await model.content(name, caller, raw, signal)
                 if (!mayUseInstruments(controlled.agent!, who.instance.ownerSessionId)) deny('collaboration is unavailable for this session')
                 return body
               }
-              const result = await act(raw, caller, controlled, who)
+              const result = await action(raw, caller, controlled, who)
               if (!mayUseInstruments(controlled.agent!, who.instance.ownerSessionId)) deny('collaboration is unavailable for this session')
               let projected
               try { projected = await model.project(name, who, raw, result, controlled.signal) }
@@ -3556,7 +3658,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       }
       const definition = defineTool({ name, description: modelToolDescription(name, description), parameters: decisionOnly ? decisionToolParameters : structured ? recordToolParameters : { request: { type: 'json', required: true } },
         output: { schema: { type: 'json' }, render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-        execute: (args, exec) => run(args, exec, action),
+        execute: (args, exec) => run(args, exec),
       })
       disposers.push(registerCollaborationTool(!structured ? definition : { ...definition,
         async execute(args, exec) {
@@ -3568,10 +3670,11 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             // after the same identity checks. This path can never dispatch a read/write.
             return run(args, exec, async (raw, caller) => {
               await ports.authorizeCaller(caller, caller.sessionId!)
+              if (raw.action === 'help') throw new RequestError('request.action=help accepts no other fields.')
               const action = recordAction(raw)
               if (action === 'read') (decisionOnly ? parseDecisionReadQuery : parseRecordReadQuery)(raw.query)
               if (action === 'apply') recordCommand(raw, decisionOnly)
-              throw new RequestError('request must match one of the published record action shapes: read, detail, or apply.')
+              throw new RequestError('request must match one of the published record action shapes: read, detail, apply, or help.')
             })
           }
         },
@@ -3588,31 +3691,31 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (action === 'detail') return model.detail(caller, raw, exec.signal, true)
       return active.applyInstrument(caller, caller.sessionId!, recordCommand(raw, true), exec.signal, true)
     })
-    tool('workflows_controls', 'Read saved workspace controls or save an explicitly delegated policy change. Extra keys are rejected and the error lists the accepted keys.', async (raw, caller, exec, who) => {
+    tool('workflows_controls', 'Read saved workspace controls or save an explicitly delegated policy change.', async (raw, caller, exec, who) => {
       if (raw.action === 'read') {
         toolRecord(raw, 'policy read', ['action', 'query']); await ports.authority.authorizePolicy(caller.principalId, 'read')
         return model.readPolicy(who, raw.query, exec.signal, () => active.readPolicy(caller, exec.signal))
       }
-      toolRecord(raw, 'policy save', ['action', 'intent', 'expectedRevision']); if (raw.action !== 'save') throw new RequestError('read/save action required')
+      toolRecord(raw, 'policy save', ['action', 'intent', 'expectedRevision']); if (raw.action !== 'save') throw new RequestError('Use read, save, content, or help.')
       await ports.authority.authorizePolicy(caller.principalId, 'write')
-      const intent = toolInput(() => parsePolicyIntent(raw.intent), 'request.intent must be a complete sparse policy intent: extensionEnabled, defaults and workspaceOverrides with only the documented policy groups and leaves.')
+      const intent = toolInput(() => parsePolicyIntent(raw.intent), 'request.intent must be a complete sparse policy intent: policyVersion: 2, extensionEnabled, defaults and workspaceOverrides. Use {action:"help"} for allowed leaves.')
       const expected = toolInput(() => revision(raw.expectedRevision, 'expectedRevision'), 'request.expectedRevision must be the nonnegative safe integer revision of the complete policy intent.')
       const saved = await active.savePolicy(caller, intent, expected, exec.signal)
       onPolicyChanged(); return saved
     })
-    tool('workflows_record', "Read the session instrument; write authored task references, lightweight task progress markers, or genuine user decisions. Full business records stay in the agreed tracker/document, not duplicate tickets. local-current certifies only local state; references are unverified author reports, with no source fetch. Require capabilities.taskReferences=true (absent means unsupported); prefer references for T/assignment/decision links, never fake tickets. Legacy tickets remain readable. New decisions: genuine unresolved user questions only, pending=true and addressee.kind=user; authored work updates are not user decisions. Record a real reply and source on the same decisionId; authenticated author stays agent. Partial/skipped/cancelled/silent replies are not approval; pending=false requires explicit real resolution. Preserve existing awaitingImplementation=true on answers; never default new await=true. Await counts are raw compatibility markers, not unfinished-task totals; preserve answer/task/source pointers; handoff is not completion, never auto-clear flags. Legacy agent/unspecified/missing-addressee updates remain legal; OFF allows old-record closeout, no new records. Never self-enable or renew recommendation authorization.", async (raw, caller, exec, who) => {
+    tool('workflows_record', "Read session instruments; record user decisions, task references and progress. Keep business records in the tracker. local-current is local only; references are unverified author reports, no source fetch. For T/assignment/decision links prefer references (require capabilities.taskReferences=true), never fake tickets. Legacy tickets remain readable. New decisions: genuine unresolved user questions only, pending=true and addressee.kind=user; authored work updates are not user decisions. Record a real reply and source on the same decisionId; authenticated author stays agent. Partial/skipped/cancelled/silent replies are not approval; pending=false requires explicit real resolution. Preserve existing awaitingImplementation=true on answers; never default new await=true. Await counts are raw compatibility markers, not unfinished-task totals; preserve answer/task/source pointers; handoff is not completion, never auto-clear flags. Legacy agent/unspecified/missing-addressee updates remain legal; OFF allows old-record closeout, no new records. Never self-enable or renew recommendation authorization.", async (raw, caller, exec, who) => {
       await ports.authorizeCaller(caller, caller.sessionId!)
       const action = recordAction(raw)
       if (action === 'read') return model.current(caller, raw.query, exec.signal, who)
       if (action === 'detail') return model.detail(caller, raw, exec.signal)
       return active.applyInstrument(caller, caller.sessionId!, recordCommand(raw), exec.signal)
     })
-    tool('workflows_window', "Host leases: registered taskReferences or legacy handles only. OFF: authorized release only (no task read). No auto-release on completion, hiding or child exit. Delivery maps: authorized ordinary owner only.", async (raw, caller, exec) => {
+    tool('workflows_window', "Host leases: registered taskReferences or legacy handles only. OFF: authorized release only (no task read). No auto-release on completion, hiding or child exit. Delivery maps: authorized ordinary owner only, with windows and full record enabled.", async (raw, caller, exec) => {
       if (raw.action === 'map' || raw.action === 'unmap' || raw.action === 'mapped' || raw.action === 'sync') {
         await ports.authorizeCaller(caller, caller.sessionId!)
         return active.deliveryMap(caller, caller.sessionId!, raw, exec.signal)
       }
-      await ports.authorizeCaller(caller, caller.sessionId!); return active.applyTicketWindow(caller, caller.sessionId!, toolInput(() => parseTicketWindowCommand(raw), 'request must contain action (reserve, release, or reacquire), operationId, workflowId and localTicketId. For release/reacquire, also supply the returned positive integer generation; omit it for reserve.'), exec.signal)
+      await ports.authorizeCaller(caller, caller.sessionId!); return active.applyTicketWindow(caller, caller.sessionId!, toolInput(() => parseTicketWindowCommand(raw), 'request must contain action (reserve, release, or reacquire), operationId, workflowId and localTicketId. For release/reacquire, also supply the returned positive integer generation; omit it for reserve. For document actions use {action:"help"}.'), exec.signal)
     })
     if (active.historyAction) tool('workflows_history', "Read retained instrument history separately from current context. Paging summaries are not full detail. Explicit source cleanup preserving current state differs from derived-copy cleanup; neither deletes Git worktrees or native conversation history.", async (raw, caller, exec) => {
       const keys: Record<string, readonly string[]> = {
@@ -3622,7 +3725,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         'purge-source': ['action','domain','request'], 'compact-source': ['action','domain','request'],
       }
       const allowed = typeof raw.action === 'string' && Object.hasOwn(keys, raw.action) ? keys[raw.action] : undefined
-      if (!allowed) throw new RequestError('action required; accepted actions: query, detail, set-context, purge, compact, purge-source, compact-source')
+      if (!allowed) throw new RequestError('action required; accepted actions: query, detail, set-context, purge, compact, purge-source, compact-source, content, help')
       toolRecord(raw, 'history request', allowed)
       await ports.authorizeCaller(caller, caller.sessionId!)
       return active.historyAction!(caller, caller.sessionId!, parseHostJson(raw), exec.signal,
@@ -4290,6 +4393,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     }))
     disposers.push(ctx.on('agent/disposed', ({ agent }) => {
       editNotices.forget(agent)
+      editScopes.delete(agent)
       nativeCounter.disposed(agent)
       teamBoards.delete(agent.session)
       skillScopes.delete(agent)
@@ -4316,6 +4420,11 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const manager = options.workflowManager
     if (manager) {
       const roles = mountRoles(ctx, { manager, store: roleStore, useStore, track, lifetime: lifetime.signal,
+        authoring: agent => {
+          const entry = editScope(agent)
+          if (entry && !entry.author) return () => { if (editScope(agent) === entry) entry.loaded = editGeneration }
+          return undefined
+        },
         persistent(scope) {
           const agent = liveScope(scope)
           return !!agent && persistentScopes.has(agent) && !!this.workspace(scope)

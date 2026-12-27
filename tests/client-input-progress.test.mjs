@@ -292,10 +292,10 @@ test('Team v2 compact and expanded views agree, then return to S without stale d
   const member = () => section().querySelector('[data-input-entrance="M"]')
   const detail = () => section().querySelector('[aria-label="团队成员详情"]')
   const count = () => [section().querySelector('[data-input-entrance="T"]').textContent, member().textContent]
-  assert.deepEqual(count(), ['T 2/3', '关联负责人 1 · 待核 1 · 等待 1 · 候选报告 0'])
+  assert.deepEqual(count(), ['T 2/3', '关联负责人 1 · 待核 1 · 等待 1'])
   assert.equal(section().querySelector('[data-input-entrance="S"]'), null)
   await React.act(async () => member().click())
-  assert.deepEqual(count(), ['T 2/3', '关联负责人 1 · 待核 1 · 等待 1 · 候选报告 0'])
+  assert.deepEqual(count(), ['T 2/3', '关联负责人 1 · 待核 1 · 等待 1'])
   const rows = detail().querySelectorAll('[aria-label="逐票交付状态"] li')
   assert.match(detail()?.textContent ?? '', /甲：task-1、task-2/)
   assert.match(rows[0].textContent, /flow \/ A · task-1 · 已核实助手在跑.*负责人报告：等待 独立输入/)
@@ -310,6 +310,35 @@ test('Team v2 compact and expanded views agree, then return to S without stale d
   assert.doesNotMatch(section().textContent, /甲|task-1|逐票交付状态|候选报告/)
   assert.equal(composer.value, '未发送草稿')
   assert.strictEqual(composer.ownerDocument.activeElement, composer)
+})
+
+test('a status opens one full read only on request and cannot show a late block after scope changes', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  const source = { batch: 'Fall', source: 'Fall/delivery.md' }
+  const counts = { progress: { completed: 0, inProgress: 0, blocked: 1 }, used: 1, capacity: 8 }
+  view.deliveryMap = { ...counts, configuration: 1, sources: [{ ...source, status: 'current', revision: 2, readAt: 300 }],
+    rows: [{ batch: 'Fall', node: 'K', workflowId: 'book', localTicketId: 'K', stage: 'hold', held: true,
+      status: 'blocked', owner: 'Pat', title: 'Private title', reason: 'Earlier private reason' }] }
+  let compact = { ...progress(view), deliveryMap: { ...counts, total: 1, sources: [source] } }
+  const f = await mount(t, { view, components: [0], fullMode: 'pending', readInputProgress: async () => ok(compact) })
+  const entry = f.container.querySelector('[data-node-status=blocked]')
+  assert.equal(entry?.textContent, '阻塞 1')
+  assert.equal(f.initial.fullCalls.length, 0)
+  await React.act(async () => entry.click())
+  assert.equal(f.initial.fullCalls.length, 1)
+  const next = snapshot('native-owner')
+  next.policy.configurationRevision++
+  next.policy.decisionOnly = true
+  compact = progress(next); compact.policy.decisionOnly = true; compact.records.workflows = []; compact.health = []
+  f.initial.view = next; f.initial.summaryMode = 'pending'
+  await f.refreshSummary()
+  const current = summary(next); current.policy.decisionOnly = true
+  await React.act(async () => f.initial.pendingSummaries.at(-1).resolve(ok({ rows: [{ sessionId: next.sessionId,
+    version: 'b'.repeat(64), status: 'current', summary: current }] })))
+  await React.act(async () => f.initial.pending[0].resolve(ok(view)))
+  assert.match(f.container.textContent, /待你裁决 1/)
+  assert.doesNotMatch(f.container.textContent, /阻塞|Fall|Private title|Earlier private reason/)
+  assert.equal(f.container.querySelectorAll('[data-node-status], article, [aria-label=阻塞节点]').length, 0)
 })
 
 test('native collapsed progress uses only the bounded current projection; explicit open and close control the full read', { skip: !hostRoot }, async t => {

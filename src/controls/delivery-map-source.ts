@@ -12,8 +12,10 @@ export interface DeliveryMapping {
 }
 export interface DeliveryRow {
   readonly batch: string; readonly node: string; readonly workflowId: string; readonly localTicketId: string
+  readonly status: keyof DeliveryProgress | 'idle'
   readonly stage: string; readonly held: boolean; readonly owner: string | null; readonly title: string | null; readonly reason: string | null
 }
+export interface DeliveryProgress { readonly completed: number; readonly inProgress: number; readonly blocked: number }
 export const MAX_SOURCE_BYTES = 1024 * 1024
 export const digest = (text: string): string => createHash('sha256').update(text).digest('hex')
 const simple = (x: unknown, name: string) => {
@@ -87,6 +89,7 @@ function label(row: Record<string, unknown>, path: string | undefined, lastOnly 
   return value
 }
 export const handleFor = (map: DeliveryMapping, node: string) => Object.hasOwn(map.handles, node) ? map.handles[node]! : map.batch + '/' + node
+const isBlocked = (stage: string) => stage === 'hold' || stage === 'blocked'
 export function extractDelivery(text: string, map: DeliveryMapping) {
   const body = sectionBody(text, map.section)
   const yaml = parseDocument(body, { schema: 'core', uniqueKeys: true, prettyErrors: false, logLevel: 'error' })
@@ -96,23 +99,34 @@ export function extractDelivery(text: string, map: DeliveryMapping) {
   const version = revision(doc[map.revision], 'delivery revision')
   if (!version) invalid('expected positive delivery revision')
   const { workflowId, batch, display, occupancy } = map
+  const progress = { completed: 0, inProgress: 0, blocked: 0 }
   const rows = boundedArray(doc[map.rows], 'delivery rows', 512).map((value): DeliveryRow => {
     const row = record(value, 'delivery row'), node = segment(row[map.key[1]])
     if (Object.hasOwn(row, map.key[0]) && row[map.key[0]] !== batch) invalid('mixed delivery batches')
     const stages = selected(row, display.stage).map(segment)
-    let held: boolean | undefined
+    let phase: 'idle' | 'inProgress' | 'completed' | undefined
+    let paused = false
     for (const stage of stages) {
-      if (occupancy.acquire.includes(stage) || occupancy.retain.includes(stage)) held = true
-      else if (occupancy.release.includes(stage)) held = false
-      else if (occupancy.idle.includes(stage) && held !== true) held = false
+      if (occupancy.acquire.includes(stage) || occupancy.retain.includes(stage)) phase = 'inProgress'
+      else if (occupancy.release.includes(stage)) phase = 'completed'
+      else if (occupancy.idle.includes(stage) && phase !== 'inProgress') phase = 'idle'
       else if (!occupancy.overlay.includes(stage)) invalid('unknown or inconsistent occupancy')
+      // A hold changes the visible progress, not the underlying T lease. Other
+      // overlays (for example superseded) are not evidence of a blockage.
+      else if (isBlocked(stage)) paused = true
+      else if (stage === 'lifted') paused = false
     }
-    if (held === undefined) invalid('missing occupancy')
-    return { workflowId, batch, node, localTicketId: handleFor(map, node), stage: stages.at(-1)!, held,
+    if (phase === undefined) invalid('missing occupancy')
+    const stage = stages.at(-1)!
+    const held = phase === 'inProgress'
+    // Use this one classification for the lightweight totals and full-view filters.
+    const status = phase !== 'completed' && (paused || isBlocked(stage)) ? 'blocked' : phase
+    if (status !== 'idle') progress[status]++
+    return { workflowId, batch, node, localTicketId: handleFor(map, node), stage, held, status,
       owner: label(row, display.owner), title: label(row, display.title), reason: label(row, display.reason, true) }
   })
   const nodes = new Set(rows.map(row => row.node))
   if (!rows.length || nodes.size !== rows.length || new Set(rows.map(row => row.localTicketId)).size !== rows.length
       || Object.keys(map.handles).some(node => !nodes.has(node))) invalid('empty, duplicate or unresolved delivery identity')
-  return { rows, revision: version, hash: digest(body) }
+  return { rows, progress, revision: version, hash: digest(body) }
 }

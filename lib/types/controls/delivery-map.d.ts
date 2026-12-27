@@ -1,4 +1,4 @@
-import type { DeliveryRow } from './delivery-map-source.js';
+import type { DeliveryProgress, DeliveryRow } from './delivery-map-source.js';
 import type { InstrumentInstance } from './state.js';
 import { type VersionedStorage } from './versioned-storage.js';
 export type DeliverySourceReader = (instance: InstrumentInstance, source: string, signal: AbortSignal) => Promise<{
@@ -9,6 +9,7 @@ export interface DeliveryMapView {
     readonly configuration: number;
     readonly used: number | null;
     readonly capacity: number | null;
+    readonly progress: DeliveryProgress | null;
     readonly sources: readonly {
         readonly batch: string;
         readonly source: string;
@@ -48,7 +49,17 @@ export declare function mappedPage(current: DeliveryMapView | undefined, configu
     used: number | null;
     capacity: number | null;
     version: string;
-    rows: DeliveryRow[];
+    rows: {
+        batch: string;
+        node: string;
+        workflowId: string;
+        localTicketId: string;
+        stage: string;
+        held: boolean;
+        owner: string | null;
+        title: string | null;
+        reason: string | null;
+    }[];
     total: number | null;
     next: {
         action: string;

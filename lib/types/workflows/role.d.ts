@@ -10,6 +10,7 @@ export interface RolePorts {
     readonly manager: WorkflowManager;
     readonly store: () => Promise<RoleStore>;
     readonly lifetime: AbortSignal;
+    authoring?(agent: Agent): (() => void) | undefined;
     workspace(scope: object): string | undefined;
     persistent(scope: object): boolean;
     authorize(agent: Agent, signal: AbortSignal): Promise<{

@@ -240,10 +240,12 @@ export interface InputProgressRecords {
     readonly needsRecordCheck: boolean;
 }
 export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'caller' | 'instance' | 'policy'> {
-    readonly deliveryMap?: {
-        readonly used: number | null;
-        readonly capacity: number | null;
+    readonly deliveryMap?: Pick<import('./delivery-map.js').DeliveryMapView, 'used' | 'capacity' | 'progress'> & {
         readonly total: number | null;
+        readonly sources: readonly {
+            readonly batch: string;
+            readonly source: string;
+        }[];
     };
     readonly team?: TeamSummary;
     readonly policyGrants: {

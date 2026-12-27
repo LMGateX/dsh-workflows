@@ -12,6 +12,8 @@ import { SKILL_USE_SECTION as section, skillUseSnapshot } from '../silent-replay
 import { isWorkflowScope } from '../loader-state.js'
 import { loaderBinding, loaderRequest, managementPosition, observeNativeReader, ownsLoader, ownsReader, publicError, registerAccess } from '../loader-access.js'
 import { filesystemOrigin, mountSkillResults } from './skill-results.js'
+import { authoringOrigin } from './edit-access.js'
+import { AUTHORING } from './settings.js'
 import { visibleState } from './identity.js'
 import type { RolePorts } from './role.js'
 import { conflict, selectionKey } from './role-storage.js'
@@ -129,7 +131,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
   const reuse = mountSkillResults(ctx, disposers, ({ agent, definition }) => {
     if (!agent || !definition || !ports.workspace(agent)) return false
     return ownsReader(ctx, definition) || nativeReader(agent, definition) === true
-  }, () => ports.manager.idleInvalidation)
+  }, () => ports.manager.idleInvalidation, ports.authoring)
   const prepared = new WeakMap<Agent, Prepared>()
   type Attempt = { session: Session; signal: AbortSignal; turn: number; step: number; proof?: Prepared
     witnessed?: Map<string, string>; verified?: { generation: number; length: number; present: Set<string> } }
@@ -220,6 +222,10 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     if ([...expected.keys()].some(key => key.startsWith('event:') && !found.has(key))) return
     attempt.witnessed = found
     if (proof && proof.plan.actual.fits && found.size === expected.size && proof.current()) {
+      // A persistent receipt is not the body. Wait for actual, exact-version
+      // delivery, just as an ordinary read waits for the committed result.
+      if (proof.plan.blocks.some(block => block.skill === AUTHORING) && proof.uses.some(use =>
+        use.skill === AUTHORING && use.kind === 'workflow' && use.source === authoringOrigin)) ports.authoring?.(agent)?.()
       if (proof.decision) recovery.witness(attempt.session, proof.decision)
       const events = new Map([...found].filter(([key]) => key.startsWith('event:')))
       // Stable index identity is a shortcut only after the frozen request

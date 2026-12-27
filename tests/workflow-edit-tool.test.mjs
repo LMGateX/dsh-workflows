@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mountedFixture } from './fixtures/runtime-host.mjs'
+import { mountedEditor } from './fixtures/workflow-editor.mjs'
 
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,9 +18,8 @@ test('remounted host restores the exact transaction and snapshot without reading
   await mkdir(join(live, 'plan'), { recursive: true })
   await writeFile(join(live, 'plan', 'SKILL.md'), 'Original')
   const mount = async seedUnits => {
-    const manager = new WorkflowManager('stable', () => {}, () => {})
-    t.after(() => manager.close())
-    const fixture = await mountedFixture(t, { workspacePath: folder, seedUnits, onWorkflows: manager.request.bind(manager) })
+    const fixture = await mountedEditor(t, { workspacePath: folder, seedUnits })
+    const { manager } = fixture
     return { manager, fixture, invoke: async (operation, fields = {}) => {
       const result = await fixture.execute('workflows_edit', { operation, sourceId: 'local', ...fields })
       assert.notEqual(result.isError, true, JSON.stringify(result.content))
@@ -30,12 +29,16 @@ test('remounted host restores the exact transaction and snapshot without reading
   const first = await mount()
   const host = first.fixture.mounted.workflows
   const current = { ...binding('local'), local: { id:'inline', name:'Inline', path:live } }
-  await host.save('W', { library, binding:current }, 0); await host.bind('root', current, 'W')
+  await host.save('W', { library, binding:current }, 1); await host.bind('root', current, 'W')
   const started = await first.invoke('begin')
+  await host.setAuthoring('W', false, 2)
   const saved = first.fixture.snapshotUnits()
   await first.manager.close()
   await rm(live, { recursive:true })
   const next = await mount(saved)
+  assert.ok(next.fixture.ctx.tools.get('workflows_edit', next.fixture.root))
+  assert.equal(next.fixture.ctx.tools.get('workflows_edit', next.fixture.child), undefined)
+  assert.equal((await next.fixture.execute('workflows_edit', { operation: 'prepare', path: 'unrelated' })).isError, true)
   const prepared = await next.fixture.execute('workflows_edit', { operation: 'prepare', path: 'live' })
   assert.deepEqual(prepared.value, { state: 'ready', protection: 'required', created: 0, resumed: 1,
     edits: [{ sourceId: 'local', editId: started.editId, baseRevision: started.revision }] })
@@ -46,19 +49,20 @@ test('remounted host restores the exact transaction and snapshot without reading
   const [candidate] = await provider.list({ scope })
   assert.equal((await provider.get(candidate, { scope })).content, 'Original')
   assert.equal((await next.invoke('cancel', { editId: started.editId })).state, 'held')
+  assert.equal((await next.invoke('status')).state, 'held')
+  assert.equal(next.fixture.ctx.tools.get('workflows_edit', next.fixture.root), undefined)
 })
 
 test('owner tool and real manager publish only after a completed edit', async t => {
-  const manager = new WorkflowManager('stable', () => {}, () => {})
   const folder = await mkdtemp(join(tmpdir(), 'workflow-edit-'))
-  t.after(async () => { await manager.close(); await rm(folder, { recursive: true, force: true }) })
-  const f = await mountedFixture(t, { onWorkflows: manager.request.bind(manager) })
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const f = await mountedEditor(t, { workspacePath: folder })
   const host = f.mounted.workflows
   const current = { ...binding('local'), local: { id: 'inline', name: 'Inline', path: folder } }
   await mkdir(join(folder, 'plan'))
   const file = join(folder, 'plan', 'SKILL.md')
   await writeFile(file, 'first')
-  await host.save('W', { library, binding: current }, 0)
+  await host.save('W', { library, binding: current }, 1)
   await host.bind('root', current, 'W')
   const invoke = async (operation, args = {}) => {
     const result = await f.execute('workflows_edit', { operation, sourceId: 'local', ...args })
@@ -93,6 +97,8 @@ test('owner tool and real manager publish only after a completed edit', async t 
   const cancelled = await invoke('status')
   assert.equal(cancelled.state, 'held')
   assert.equal(cancelled.editId, undefined)
+  await host.setAuthoring('W', false, 2)
+  assert.equal(f.ctx.tools.get('workflows_edit', f.root), undefined)
 })
 
 const binding = primary => ({ primary, extras: [], winners: {} })
@@ -100,7 +106,7 @@ const library = { sources: ['blue', 'red'].map(id => ({ id, name: id, path: '/' 
 
 test('workflows_edit dispatches only bound source operations and projects bounded results', async t => {
   const calls = []
-  const f = await mountedFixture(t, { async onWorkflows(_host, scope, request) {
+  const f = await mountedEditor(t, { async onWorkflows(_host, scope, request) {
     calls.push({ session: scope.sessionId, request })
     return { publications: { blue: { state: 'editing', mode: 'auto', editId: 'token', startedAt: 123, baseRevision: 'x'.repeat(50000),
       takeoverToken: 'ui-only', expiresAt: 321, error: 'x'.repeat(50000) } },
@@ -108,7 +114,7 @@ test('workflows_edit dispatches only bound source operations and projects bounde
   } })
   const invoke = (operation, args = {}, agent = f.root) => f.execute('workflows_edit', { operation, ...args }, agent)
   const host = f.mounted.workflows
-  await host.save('W', { library, binding: null }, 0)
+  await host.save('W', { library, binding: null }, 1)
   const blue = { sourceId: 'blue' }
   assert.equal((await invoke('begin', blue)).isError, true)
   await host.bind('root', binding('blue'), 'W')
@@ -132,21 +138,21 @@ test('workflows_edit dispatches only bound source operations and projects bounde
     assert.doesNotMatch(JSON.stringify(result), /private|[/]blue|takeoverToken|ui-only|expiresAt/)
     assert.equal(result.value.preview?.count, operation === 'preview' ? 1024 : undefined)
   }
-  await host.save('W', { library, binding: binding('red') }, 1)
+  await host.save('W', { library, binding: binding('red') }, 2)
   for (const sourceId of ['blue', 'red']) assert.equal((await invoke('begin', { sourceId })).isError, true)
   assert.equal(calls.length, 5)
 })
 
 test('workflows_edit does not treat a replaced inline directory as the pinned local source', async t => {
   let calls = 0
-  const f = await mountedFixture(t, { async onWorkflows() { calls++ } })
+  const f = await mountedEditor(t, { async onWorkflows() { calls++ } })
   const host = f.mounted.workflows
   const local = path => ({ ...binding('local'), local: { id: 'inline', name: 'Inline', path } })
-  await host.save('W', { library, binding: local('/before') }, 0)
+  await host.save('W', { library, binding: local('/before') }, 1)
   await host.bind('root', local('/before'), 'W')
   const list = async () => (await f.execute('workflows_edit', { operation: 'status' })).value.sourceIds
   assert.deepEqual(await list(), ['local'])
-  await host.save('W', { library, binding: local('/after') }, 1)
+  await host.save('W', { library, binding: local('/after') }, 2)
   assert.deepEqual(await list(), [])
   assert.equal((await f.execute('workflows_edit', { operation: 'begin', sourceId: 'local' })).isError, true)
   assert.equal(calls, 0)
@@ -155,7 +161,7 @@ test('workflows_edit does not treat a replaced inline directory as the pinned lo
 test('authoring checks unbound files without creating a pin, then follows actual publication scope', async t => {
   const workspacePath = await mkdtemp(join(tmpdir(), 'workflow-author-'))
   t.after(() => rm(workspacePath, { recursive: true, force: true }))
-  const f = await mountedFixture(t, { workspacePath, async onWorkflows() { assert.fail('unexpected publication') } })
+  const f = await mountedEditor(t, { workspacePath, async onWorkflows() { assert.fail('unexpected publication') } })
   const invoke = (operation, args = {}) => f.execute('workflows_edit', { operation, ...args })
   const resolve = async path => (await invoke('resolve', { path })).value
   const folder = join(workspacePath, 'draft')
@@ -163,13 +169,14 @@ test('authoring checks unbound files without creating a pin, then follows actual
   await writeFile(join(folder, 'plan', 'SKILL.md'), 'Private body')
   const host = f.mounted.workflows
   const before = await host.read('W')
+  const originalPin = await host.session('root', 'W')
   assert.deepEqual(await resolve('draft/new'), { protection: 'not_required' })
   const checked = await invoke('validate', { path: 'draft' })
   assert.equal(checked.value?.valid, true, JSON.stringify(checked.content))
   assert.equal(checked.value.skillCount, 1)
   assert.doesNotMatch(JSON.stringify(checked), /Private body|workflow-author-/)
   assert.deepEqual(await host.read('W'), before)
-  assert.equal(await host.session('root', 'W'), undefined)
+  assert.deepEqual(await host.session('root', 'W'), originalPin)
   for (const op of ['resolve', 'validate']) {
     for (const args of [{}, { path: '../other' }, { path: folder }, { path: '.', editId: 'a' }, { path: '.', sourceId: 'local' }])
       assert.equal((await invoke(op, args)).isError, true)

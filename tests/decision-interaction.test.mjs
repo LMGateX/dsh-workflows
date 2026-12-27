@@ -362,10 +362,8 @@ test('unassigned children are silent and assigned children get concise guidance,
   assert.equal(asyncText, text, 'owner interaction mode is not replicated in the worker brief')
 })
 
-test('actual model tool description, controls save and bounded current DTO expose the mode and source', async t => {
+test('controls help, save and bounded current DTO expose the mode and source', async t => {
   const f = await mountedFixture(t)
-  const description = f.ctx.tools.get('workflows_controls').description
-  assert.ok(description.includes('pendingDecisions {enabled?: boolean, interactionMode?: "native-question" | "async-decision"}'))
   const decode = result => {
     assert.notEqual(result.isError, true, result.error?.message)
     const parsed = JSON.parse(result.content.find(row => row.type === 'text').text)
@@ -374,6 +372,8 @@ test('actual model tool description, controls save and bounded current DTO expos
     return parsed
   }
   await f.saveEnabledFixturePolicy(policy())
+  const { contract } = decode(await f.execute('workflows_controls', { request: { action: 'help' } }))
+  assert.ok(contract.includes('pendingDecisions {enabled?: boolean, interactionMode?: "native-question" | "async-decision"}'))
   const grant = await f.mounted.ports.readPolicyGrants()
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {})

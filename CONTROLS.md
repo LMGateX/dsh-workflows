@@ -3,9 +3,23 @@
 <a id="delivery-map"></a>
 ## 文档映射与 T 提示 / Delivery maps and T hints
 
-从 0.26.0 开始，普通主会话可以把**一个批次的交付记录**同时放在任务引用和 T 视图里。原始记录由项目指定的写者维护。点开 T 只看在办行；在任务引用中看全部行、负责人、阶段和原因。两处取同一版，不另填进度。原有宿主回执单独列出，不与文档数相加。页头和输入栏用「文档」区分来源；数量未知不是 0。
+从 0.26.0 开始，普通主会话可以把**一个批次的交付记录**同时放在任务引用和 T 视图里。原始记录由项目指定的写者维护。点开 T 只看占位节点；在任务引用中看全部节点、负责人、阶段和原因。两处取同一版，不另填进度。原有宿主回执单独列出，不与文档数相加。
+
+**输入框上方。** 点批次名或文件名查看完整相对路径和未开始数。多份文档合计，展开可逐一查看来源。文档名、节点计数和操作在空间足够时同排，窄屏按组换行。
+
+直接点文字查看对应节点：**进行中**（蓝色，与 T 同色）、**阻塞**（橙色）、**完成**（绿色）。详情按批次列出节点标题、负责人、阶段与 T 占用；阻塞原因直接显示，来源路径、标识与回执按需展开。再次点击同一状态、点「关闭详情」，或在详情内按 Esc 返回。阶段计数为零时隐藏，T、S 仍显示 `0/参考值`。有来源过期或不可读时，进度和 T 显示未知，不用其他文档的小计或宿主回执代替。
+
+例如：8 个进行中、1 个冻结保位、57 个未开始，会看到「进行中 8 · 阻塞 1 · 共 66 个节点」和 `T 9/8`。`hold` 不释放 T，`lifted` 解除暂停；签收仍在办，进入 `release` 类别（例 `return_verified`）才计入完成。这里的完成是文档状态，不是插件签收或释放宿主位置。
+
+**Composer.** Expand the filename to see the mapped source paths and unstarted count. Select a colored text count to see just the matching nodes, their owners and any blockers. Open the source and receipt disclosures for technical details. Select the same count again or press Escape inside the details to return. Controls wrap on narrow screens. A hold may still occupy T. Zero groups disappear, but T and S keep zero usage. If a source is unavailable or stale, progress and T are unknown.
 
 **是否告诉 Agent？** 插件设置 → 选择工作区 → 协作与资源 → 向 Agent 上下文注入 T 占位摘要。未配置即关；不能通过全局默认开启。保存后下一次组装上下文生效，不改历史消息、面板、按需查询、S、宿主限制或已有占位。开启时带来源、可得的读取时点与修订，注明非权威、非实时、可能滞后。有映射时不回退到宿主数字；无映射时标明宿主窗口。来源异常或放不下说明时不给出 T 数值。
+
+### 按需查看工具说明
+
+普通会话保留常用动作、关键限制和可校验的参数类型。准备绑定文档、替换策略或清理历史时，先向**原工具**发送 `{"request":{"action":"help"}}`，从返回的 `contract` 查看完整字段、规则和示例。支持 `workflows_record`、`workflows_window`、`workflows_controls`、`workflows_history`；只裁决模式使用 `workflows_decision` 自己的说明。帮助只读，不代替当前数据、修订号或操作授权。
+
+**On-demand reference.** Send `{"request":{"action":"help"}}` to the available tool for its full contract. This returns static instructions, not access to another tool, current records, a revision or permission to act.
 
 ### 绑定一次，不复制任务状态
 

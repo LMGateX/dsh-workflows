@@ -140,7 +140,7 @@ test('input summary separates reference counts and legacy reports while T and de
   view.windows.tickets.push({ workflowId: 'work', localTicketId: 'legacy', held: true, generation: 1 })
   const { container } = await mount(t, 'ObservedInputSummary', view)
   const summary = named(container, '常驻协作提醒')
-  assert.match(summary.textContent, /任务引用 1.*旧票 1/)
+  assert.match(summary.textContent, /任务引用 1.*独立记录 1/)
   await click(named(container, '查看 T 任务占位'))
   const T = named(container, 'T 任务占位详情')
   const rows = [...T.querySelectorAll('article')]
@@ -197,7 +197,7 @@ test('old endpoint lacking explicit capability is unknown, still reads legacy T,
   view.records.summary.totalTickets = 1
   view.windows.tickets.push({ workflowId: 'work', localTicketId: 'old', held: true, generation: 1 })
   const { container } = await mount(t, 'ObservedInputSummary', view)
-  assert.match(named(container, '常驻协作提醒').textContent, /任务引用 未知.*旧票 1/)
+  assert.match(named(container, '常驻协作提醒').textContent, /任务引用 未知.*独立记录 1/)
   await click(named(container, '查看 T 任务占位'))
   const T = named(container, 'T 任务占位详情')
   assert.match(T.textContent, /任务引用读取能力未知或不支持/)
@@ -209,7 +209,8 @@ test('old endpoint lacking explicit capability is unknown, still reads legacy T,
 test('reference-only group with empty axes appears without demanding legacy status definitions', async t => {
   const { container } = await mount(t, 'ObservedInputSummary')
   const workflows = named(container, '工作流进度')
-  assert.match(workflows.textContent, /work · 任务引用 1 · 旧票 0/)
+  assert.match(workflows.textContent, /work · 任务引用 1/)
+  assert.doesNotMatch(workflows.textContent, /独立记录 0|旧票|业务报告/)
   assert.doesNotMatch(workflows.textContent, /未报告|暂无票|状态/)
 })
 
@@ -262,7 +263,8 @@ test('known zero and recovery refresh retain local selection without using list 
   zero.records.summary.totalTaskReferences = 0
   zero.windows.tickets = []; zero.windows.T.used = 0
   await f.refresh(zero)
-  assert.match(named(f.container, '常驻协作提醒').textContent, /任务引用 0/)
+  assert.doesNotMatch(named(f.container, '常驻协作提醒').textContent, /任务引用 0|独立记录 0/)
+  assert.equal(named(f.container, '查看 T 任务占位').textContent, 'T 0/4')
   assert.doesNotMatch(f.container.textContent, /External task reference/)
   assert.equal(named(f.container, '查看 T 任务占位').getAttribute('aria-expanded'), 'true')
   const recovered = snapshot()
@@ -272,7 +274,7 @@ test('known zero and recovery refresh retain local selection without using list 
   assert.match(named(f.container, 'T 任务占位详情').textContent, /External task reference/)
   const unavailable = snapshot(); unavailable.records = null; unavailable.health = [{ scope: 'records', status: 'unknown', reason: 'controlled read gap' }]
   await f.refresh(unavailable)
-  assert.match(f.container.textContent, /任务引用与旧票报告未知/)
+  assert.match(f.container.textContent, /节点进度未知/)
   assert.doesNotMatch(f.container.textContent, /External task reference/)
   await f.refresh(snapshot())
   assert.match(named(f.container, '常驻协作提醒').textContent, /任务引用 1/)
@@ -425,27 +427,76 @@ function mappedView(known = true) {
   view.windows.T.used = 0
   view.windows.tickets = []
   view.deliveryMap = { configuration: 1, used: known ? 1 : null, capacity: 2,
+    progress: known ? { completed: 1, inProgress: 1, blocked: 0 } : null,
     sources: [{ source: 'plans/Fall/delivery.md', batch: 'Fall', revision: 4, status: known ? 'current' : 'stale', readAt: 1700000000000 }],
-    rows: known ? [{ batch: 'Fall', node: 'K', localTicketId: 'T9', workflowId: 'lab', title: 'Design', stage: 'accepted', held: true, owner: 'Ari', reason: null },
-      { batch: 'Fall', node: 'N', localTicketId: 'Fall/N', workflowId: 'lab', title: 'Write', stage: 'returned', held: false, owner: 'Lee', reason: null }] : [] }
+    rows: known ? [{ batch: 'Fall', node: 'K', localTicketId: 'T9', workflowId: 'lab', title: 'Design', status: 'inProgress', stage: 'accepted', held: true, owner: 'Ari', reason: null },
+      { batch: 'Fall', node: 'N', localTicketId: 'Fall/N', workflowId: 'lab', title: 'Write', status: 'completed', stage: 'returned', held: false, owner: 'Lee', reason: null }] : [] }
   return view
 }
+
+test('colored progress labels open just the matching nodes and explain a block separately from T', async t => {
+  const view = mappedView()
+  const map = view.deliveryMap
+  map.progress.blocked = 1; map.used = 2
+  map.rows.push({ ...map.rows[0], node: 'B', title: 'Print', localTicketId: 'T10', owner: 'Kai',
+    status: 'blocked', stage: 'superseded', reason: 'Waiting for paper' })
+  const { container, refresh } = await mount(t, 'ObservedInputSummary', view)
+  const overview = named(container, '常驻协作提醒')
+  const button = label => [...overview.querySelectorAll('button')].find(b => b.textContent === label)
+  for (const [label, title, expected] of [['完成 1', '已完成节点', 'Write'], ['进行中 1', '进行中节点', 'Design'], ['阻塞 1', '阻塞节点', 'Print']]) {
+    const entry = button(label)
+    assert(entry, 'expected the text itself to be actionable: ' + label)
+    assert(!entry.closest('summary'), 'opening a status must not toggle source details')
+    await click(entry)
+    const region = named(container, title)
+    assert.equal(entry.getAttribute('aria-expanded'), 'true')
+    assert.equal(entry.getAttribute('aria-controls'), region.id)
+    assert.match(region.querySelector('h3').textContent, new RegExp(title + '.*1'))
+    assert.equal(region.querySelectorAll('article').length, 1)
+    assert.match(region.querySelector('article h5').textContent, new RegExp(expected))
+    assert(!overview.querySelector('details').open)
+  }
+  const blocked = named(container, '阻塞节点')
+  assert.match(blocked.textContent, /Fall\/B.*负责人 Kai.*阻塞原因.*Waiting for paper/s)
+  assert.doesNotMatch(blocked.textContent, /Fall\/N|Fall\/K|未映射/)
+  await refresh(mappedView())
+  assert.match(named(container, '阻塞节点').textContent, /当前没有阻塞节点/)
+  assert(!button('阻塞 0'))
+  await refresh(mappedView(false))
+  assert.match(named(container, '阻塞节点').textContent, /进度未知/)
+  assert.doesNotMatch(container.textContent, /Waiting for paper|当前没有阻塞节点/)
+  const close = named(container, '关闭详情'); close.focus(); await click(close)
+  assert(container.ownerDocument.activeElement === named(container, '查看 T 任务占位'))
+})
 
 test('the visible T count and tasks share one document; host receipts remain separate', async t => {
   const { container } = await mount(t, 'ObservedInputSummary', mappedView())
   const toggle = named(container, '查看 T 任务占位')
-  assert.match(toggle.textContent, /T 1\/2/)
+  const overview = named(container, '常驻协作提醒')
+  assert.equal(toggle.textContent, 'T 1/2')
+  assert.equal(toggle.getAttribute('aria-description'), 'T 1/2')
+  assert.match(overview.textContent, /Fall.*delivery[.]md.*完成 1.*进行中 1.*共 2 个节点/)
+  assert.doesNotMatch(overview.textContent, /阻塞 0|文档节点|其他引用|旧票|业务报告|直接 0|更深 0/)
+  assert.equal(overview.querySelectorAll('progress, [role=progressbar], [data-wf-track]').length, 0, 'no separate progress bar')
+  assert.equal(named(overview, '查看 S 在跑子代理').textContent, 'S 0/4')
+  assert.equal(overview.querySelector('[data-node-status=inProgress]').style.color, toggle.style.color)
   await click(toggle)
   const details = named(container, 'T 任务占位详情')
   assert.match(details.textContent, /plans\/Fall\/delivery.md/)
-  assert.match(details.textContent, /Fall\/K.*T9.*Design.*accepted.*Ari/s)
+  const node = details.querySelector('article')
+  assert.match(node.querySelector('h5').textContent, /Fall\/K.*Design/)
+  assert.match(node.textContent, /负责人 Ari.*accepted/s)
+  assert.match(node.querySelector('details').textContent, /lab · T9.*未见宿主占位/s)
   assert.doesNotMatch(details.textContent, /Fall\/N/)
 })
 
 test('unknown delivery coverage cannot show an empty host window as unused', async t => {
   const { container } = await mount(t, 'ObservedInputSummary', mappedView(false))
   const toggle = named(container, '查看 T 任务占位')
+  assert.match(container.textContent, /进度未知/)
+  assert.equal(container.querySelector('[data-node-status]'), null)
   assert.match(toggle.textContent, /T 未知/)
+  assert.equal(toggle.getAttribute('aria-description'), 'T 未知')
   await click(toggle)
   assert.match(named(container, 'T 任务占位详情').textContent, /过期/)
 })

@@ -67,21 +67,24 @@ async function mount(t, { saved, workspacePath = '/fixture', loader } = {}) {
     ctx.sessions.announce(session)
     return session
   }
-  function attach(id, { workspaceId = 'W', ...meta } = {}) {
+  function prepareAttachment(id, { workspaceId = 'W', ...meta } = {}) {
     t.mock.timers.tick(1)
     const row = ctx.workspaceRegistry.get(workspaceId)
     const cwd = ctx.workspaceRegistry.environments.mainDirectory(row.defaultEnvironmentId)
     assert.ok(!headers.has(id))
     const { header } = publish(buildSessionHeader(id, { cwd, ...meta }))
     headers.set(id, header)
-    // Like WorkspaceEntity.attachSession: the durable put precedes the entity's new projection.
-    const now = new Date().toISOString()
-    const value = { title: row.title, defaultEnvironmentId: row.defaultEnvironmentId,
-      sessionIds: [id, ...row.sessionIds], createdAt: now, updatedAt: now }
-    ctx.emit('domain/changed', { domain: 'workspace', table: 'workspaces', operation: 'put', key: workspaceId, value })
-    row.sessionIds = value.sessionIds
-    return id
+    return () => {
+      // Like WorkspaceEntity.attachSession: the durable put precedes the entity's new projection.
+      const now = new Date().toISOString()
+      const value = { title: row.title, defaultEnvironmentId: row.defaultEnvironmentId,
+        sessionIds: [id, ...row.sessionIds], createdAt: now, updatedAt: now }
+      ctx.emit('domain/changed', { domain: 'workspace', table: 'workspaces', operation: 'put', key: workspaceId, value })
+      row.sessionIds = value.sessionIds
+      return id
+    }
   }
+  const attach = (id, meta) => prepareAttachment(id, meta)()
   async function start(id, source = 'startup') {
     const header = headers.get(id)
     const agent = actualAgent(id, { parent: header.parentSession, managed: header.origin === 'subagent' })
@@ -92,7 +95,7 @@ async function mount(t, { saved, workspacePath = '/fixture', loader } = {}) {
     await ctx.serial('agent/created', { agent, source, signal: signal() })
     return agent
   }
-  return { ...f, attach, start, call, invoke,
+  return { ...f, attach, prepareAttachment, start, call, invoke,
     read: (workspaceId = 'W') => call({ action: 'read', workspaceId }),
     arm: ({ revision }, workspaceId = 'W') => call({ action: 'arm', workspaceId, revision }),
     cancel: ({ revision }) => call({ action: 'cancel', workspaceId: 'W', revision }),
@@ -399,7 +402,7 @@ test('Web startup before attach: actual workspace puts decide same-tick ownershi
         const store = createTestSessionStore(ctx)
         await ctx.plugin(WorkspaceRegistry)
         const workspace = await ctx.workspaceRegistry.create(directory)
-        mounted = await host.mountHost(ctx, { createRuntime })
+        mounted = await host.mountHost(ctx, { createRuntime, onWorkflows: () => assert.fail('unexpected publication') })
         const gateway = new TypertGatewayService(ctx, {})
         const call = request => gateway.invoke({ namespace: 'workflowsControls', method: 'authoringSession',
           args: { request }, peer, signal: signal() })
@@ -410,13 +413,14 @@ test('Web startup before attach: actual workspace puts decide same-tick ownershi
           agents.set(id, agent)
           await ctx.serial('agent/created', { agent, source, signal: signal() })
         }
-        await check({ workspace, start, call, read: () => call({ action: 'read', workspaceId: workspace.id }) })
+        await check({ workspace, start, call, read: () => call({ action: 'read', workspaceId: workspace.id }),
+          canEdit: id => !!ctx.tools.get('workflows_edit', agents.get(id)) })
       } finally {
         try { await mounted?.dispose(); await ctx.fiber.dispose() }
         finally { await storage.closeAll(); await backend.close() }
       }
     }
-    await withHost(async ({ workspace, start, call, read }) => {
+    await withHost(async ({ workspace, start, call, read, canEdit }) => {
       const pending = await call({ action: 'arm', revision: (await read()).revision, workspaceId: workspace.id })
       t.mock.timers.tick(1)
       await start('not-attached')
@@ -433,7 +437,10 @@ test('Web startup before attach: actual workspace puts decide same-tick ownershi
       assert.equal(headers.get('first').createdAt, headers.get('second').createdAt)
       await workspace.attachSession('first')
       await workspace.attachSession('second')
-      // No subsequent lookup could disambiguate these header times. Unload immediately.
+      assert.equal((await call({ action: 'status', sessionId: 'first' })).active, true)
+      assert.equal(canEdit('first'), true)
+      assert.equal(canEdit('second'), false)
+      assert.equal(canEdit('not-attached'), false)
     })
     await withHost(async ({ workspace, call, read }) => {
       assert.deepEqual(workspace.sessionIds, ['second', 'first', 'resumed'])
@@ -449,14 +456,14 @@ test('Web startup before attach: actual workspace puts decide same-tick ownershi
     })
   })
 
-async function firstStep(f, agent) {
+async function firstStep(f, agent, text = '/old-main /old-extra') {
   agent.status = 'running'
   const control = signal()
   // DSH captures tool declarations before pre-step; a later filter is too late.
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, agent)
   const prompt = await f.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep, signal: control })
   const messages = [sdk.createUserMessage({ source: { kind: 'user' },
-    content: [{ type: 'text', text: '/old-main /old-extra' }] })]
+    content: [{ type: 'text', text }] })]
   const decision = await f.ctx.waterfall('agent/pre-step', { agent, signal: control, turn: 1, step: 1, messages },
     async () => ({ kind: 'enter', startsRequestSeries: true, messages }))
   assert.equal(decision.kind, 'enter')
@@ -473,6 +480,82 @@ async function firstStep(f, agent) {
 }
 
 for (const kind of ['enhanced', 'native']) {
+  test(`${kind} first authoring invocation after Web attaches a running ordinary session opens the next step`,
+    { skip: kind === 'native' && !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed native skill loader' }, async t => {
+      const loader = kind === 'native' ? await loadSDK('@deepseek-ai/dsh-tool-skill') : await import('../src/loader.ts')
+      const workspacePath = await mkdtemp(join(tmpdir(), 'authoring-attachment-'))
+      t.after(() => rm(workspacePath, { recursive: true, force: true }))
+      const f = await mount(t, { loader, workspacePath })
+      await f.mounted.workflows.setAuthoring('W', true, 0)
+      // A Web session has no registered workspace until attach. Disable the fixture's
+      // ordinary fallback that assigns every known Agent to W, even before the put.
+      const registry = f.ctx.workspaceRegistry
+      registry.resolveBySession = id => registry.list().find(row => row.sessionIds.includes(id))
+      const attach = f.prepareAttachment('first')
+      const editor = await f.start('first')
+      assert.equal(registry.resolveBySession(editor.id), undefined)
+      attach()
+      assert.equal(registry.resolveBySession(editor.id)?.id, 'W')
+      const request = await firstStep(f, editor, '/workflow-authoring')
+      assert(!request.tools.includes('workflows_edit'))
+      assert.match(request.text, /workflows_edit/)
+      assert.ok(sdk.ToolStep.capture(f.ctx.tools, editor).declarations.some(d => d.name === 'workflows_edit'))
+      const result = await f.execute('workflows_edit', { operation: 'resolve', path: 'draft' }, editor)
+      assert.equal(result.value?.protection, 'not_required')
+    })
+
+  test(`${kind} direct authoring invocation admits just its own live editor, never the catalog or a matching shadow`,
+    { skip: kind === 'native' && !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed native skill loader' }, async t => {
+      const loader = kind === 'native' ? await loadSDK('@deepseek-ai/dsh-tool-skill') : await import('../src/loader.ts')
+      const workspacePath = await mkdtemp(join(tmpdir(), 'authoring-invocation-'))
+      t.after(() => rm(workspacePath, { recursive: true, force: true }))
+      const f = await mount(t, { loader, workspacePath })
+      const name = 'workflow-authoring', edit = 'workflows_edit'
+      const editor = await f.start(f.attach('editor')), other = await f.start(f.attach('other'))
+      await f.mounted.workflows.setAuthoring('W', true, 0)
+      const lookup = { scope: editor, cwd: workspacePath }
+      const definition = await f.ctx.skills.get(name, lookup)
+      assert.equal(definition.provider, 'dsh-workflows')
+      const visible = agent => sdk.ToolStep.capture(f.ctx.tools, agent).declarations.some(d => d.name === edit)
+      const args = { operation: 'resolve', path: 'draft' }
+      assert.equal(visible(editor), false)
+      await assert.rejects(f.ctx.tools.get(edit).execute(args, { agent: editor, signal: signal() }))
+      const remove = f.ctx.skills.register({ ...definition })
+      const shadow = await firstStep(f, other, '/' + name)
+      assert.match(shadow.text, /workflows_edit/)
+      assert.equal(visible(other), false)
+      remove()
+      const step = await firstStep(f, editor, 'Please use /workflow-authoring')
+      assert.ok(!step.tools.includes(edit))
+      assert.match(step.text, /workflows_edit/)
+      assert.equal(visible(editor), true)
+      assert.equal(visible(other), false)
+      const copied = await f.start(f.attach('copied'))
+      const original = editor.session.ownEvents().find(e => e.type === 'user/message' && e.data.source.kind === 'skill-invocation')
+      copied.session.append('user/message', original.data, { surfaceOp: 'append' })
+      assert.equal(visible(copied), false)
+      assert.equal((await f.execute(edit, args, editor)).value.protection, 'not_required')
+      const captured = f.ctx.tools.get(edit, editor)
+      const revoked = await f.start(f.attach('revoked'))
+      await firstStep(f, revoked, '/' + name)
+      assert.equal(visible(revoked), true)
+      const registry = f.ctx.workspaceRegistry, resolve = registry.resolveBySession.bind(registry)
+      registry.resolveBySession = id => id === revoked.id ? undefined : resolve(id)
+      assert.equal(visible(revoked), false)
+      await assert.rejects(captured.execute(args, { agent: revoked, signal: signal() }))
+      const replace = f.ctx.skills.register({ ...definition })
+      assert.equal(visible(editor), false, 'a new winner withdraws the declaration before any attempted call')
+      await assert.rejects(captured.execute(args, { agent: editor, signal: signal() }))
+      replace()
+      assert.equal(visible(editor), false)
+      const enabled = await f.start(f.attach('enabled'))
+      await firstStep(f, enabled, '/' + name)
+      assert.equal(visible(enabled), true)
+      await f.mounted.workflows.setAuthoring('W', false, 1)
+      assert.equal(visible(enabled), false)
+      await assert.rejects(captured.execute(args, { agent: enabled, signal: signal() }))
+    })
+
   test(`${kind} first step: an author and its child are isolated without changing ordinary sessions or edit protection`,
     { skip: kind === 'native' && !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed native skill loader' }, async t => {
       const workspacePath = await mkdtemp(join(tmpdir(), 'authoring-session-'))
@@ -496,6 +579,7 @@ for (const kind of ['enhanced', 'native']) {
       assert.equal(settings.authoringEnabled, false)
       const ordinary = async agent => {
         const step = await firstStep(f, agent)
+        assert.ok(!step.tools.includes('workflows_edit'))
         assert.deepEqual(step.names, ['independent', 'old-extra', 'old-main'])
         for (const tool of ['skill', 'workflows_controls', 'workflows_record', 'workflows_role', 'workflows_skill_use']) {
           assert.ok(step.tools.includes(tool), tool)

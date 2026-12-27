@@ -6,18 +6,20 @@ import { mountedFixture, policy } from './fixtures/runtime-host.mjs'
 
 test('record publishes typed action values and result replacement semantics without changing authority', async t => {
   const f = await mountedFixture(t)
-  const description = f.ctx.tools.get('workflows_record').description
-  assert.ok(description.includes('references?: string[]'))
+  await f.saveEnabledFixturePolicy(policy())
+  const description = f.ctx.tools.get('workflows_record', f.root).description
+  const { contract } = (await f.execute('workflows_record', { request: { action: 'help' } })).value
+  assert.ok(contract.includes('references?: string[]'))
   assert.equal(description.split('Delivery nodes: localTicketId=mapped handle (B07/D20), not requirement ID.').length, 2)
-  assert.ok(description.includes('result: string | DecisionResult | null'))
+  assert.ok(contract.includes('result: string | DecisionResult | null'))
   assert.match(description, /structuredDecisionResults=true/u)
-  assert.match(description, /answer: string/u)
-  assert.ok(description.includes('source?: {kind: string'))
-  assert.ok(description.includes('included?: string | string[]'))
-  assert.ok(description.includes('excluded?: string | string[]'))
-  assert.ok(description.includes('selectedOptionKey?: string'))
+  assert.match(contract, /answer: string/u)
+  assert.ok(contract.includes('source?: {kind: string'))
+  assert.ok(contract.includes('included?: string | string[]'))
+  assert.ok(contract.includes('excluded?: string | string[]'))
+  assert.ok(contract.includes('selectedOptionKey?: string'))
   assert.match(description, /Omitting result preserves it; a supplied result replaces it as a whole; null clears it/u)
-  assert.ok(description.includes('terminal?: boolean'))
+  assert.ok(contract.includes('terminal?: boolean'))
   assert.match(description, /Result source is authored, not an authenticated user event/u)
   assert.match(description, /selectedOptionKey does not adopt a recommendation/u)
   assert.match(description, /put-\* declares this operation’s references without merging history/u)
@@ -45,8 +47,11 @@ test('all mounted tools expose only their own action contract and share truthful
   assert.match(description('workflows_controls'), /complete sparse intent replacement, not a patch/u)
   assert.match(description('workflows_controls'), /completeIntent:false/u)
   assert.match(description('workflows_controls'), /same policy revision/u)
-  assert.match(description('workflows_controls'), /false explicitly disables/u)
-  assert.match(description('workflows_controls'), /null is not an inheritance marker/u)
+  assert.match(description('workflows_controls'), /Never .*self-grant/u)
+  await f.saveEnabledFixturePolicy(policy())
+  const { contract } = (await f.execute('workflows_controls', { request: { action: 'help' } })).value
+  assert.match(contract, /false explicitly disables/u)
+  assert.match(contract, /null is not an inheritance marker/u)
   assert.match(description('workflows_window'), /generation: number/u)
   assert.match(description('workflows_window'), /workflows_record/u)
   assert.match(description('workflows_history'), /coordinator-only/u)

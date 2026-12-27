@@ -1419,7 +1419,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const policy={configurationRevision:p.configurationRevision,controlWorkspaceId:p.controlWorkspaceId,workspaceVerified:p.workspaceVerified,
       extensionEnabled:p.extensionEnabled,workspaceEnabled:p.workspaceEnabled,collaborationEnabled:p.collaborationEnabled,...(p.decisionOnly?{decisionOnly:true}:{}),display:p.display}
     return parseInputProgress({sessionId,caller,instance:view.instance,policy,policyGrants:{revision:before.grantRevision},scope:permission,
-      ...(mapped === undefined ? {} : { deliveryMap: { used: mapped.used, capacity: mapped.capacity, total: mapped.used === null ? null : mapped.rows.length } }),
+      ...(mapped === undefined ? {} : { deliveryMap: { used: mapped.used, capacity: mapped.capacity, total: mapped.used === null ? null : mapped.rows.length,
+        progress: mapped.progress, sources: mapped.sources.map(({ batch, source }) => ({ batch, source })) } }),
       records,windows:windowUsage,health,...(teamSummary===undefined?{}:{team:teamSummary}),...(decisionPolicy===undefined?{}:{ownerDecisionPolicy:{
         status:decisionPolicy.status==='active'&&decisionPolicy.expiresAt!==null&&decisionPolicy.expiresAt<=now()?'expired':decisionPolicy.status,expiresAt:decisionPolicy.expiresAt}})})
   }).catch(error=>{signal.throwIfAborted();throw error})

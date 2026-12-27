@@ -28,7 +28,9 @@ test('admitted record action and query shapes are discoverable through the publi
   const variants = schema.parameters.properties.request.oneOf
   assert.ok(variants, 'request must not be opaque JSON')
   const actions = Object.fromEntries(variants.map(variant => [variant.properties.action.const, variant]))
-  assert.deepEqual(Object.keys(actions).sort(), ['apply', 'detail', 'read'])
+  assert.deepEqual(Object.keys(actions).sort(), ['apply', 'detail', 'help', 'read'])
+  assert.deepEqual(actions.help.required, ['action'])
+  assert.equal(actions.help.additionalProperties, false)
   const query = actions.read.properties.query.oneOf.find(variant => !Object.hasOwn(variant.properties, 'target'))
   assert.ok(query, 'the schema retains the legacy/unfiltered selector branch')
   assert.deepEqual(query.required, ['kind'])
@@ -44,6 +46,7 @@ test('admitted record action and query shapes are discoverable through the publi
     const declaration = renderToolsSdk([schema]).match(/^tools\.workflows_record: \(args: (\{[\s\S]*?)\) => Promise</mu)?.[1]
       ?.replace(/\/\*\*[\s\S]*?\*\//gu, '')
     assert.ok(declaration)
+    assert.match(declaration, /action:\s*"help"/u)
     assert.match(declaration, /action:\s*"read"/u)
     assert.match(declaration, /kind:\s*"workflow".*"window-ticket".*"window-execution"/u)
     assert.match(declaration, /locator:\s*string/u)
@@ -66,6 +69,7 @@ test('mounted record names expected fields without echoing rejected argument key
   const privateText = 'fixture-private-opaque-input'
   for (const request of [
     { action: privateText },
+    { action: 'help', [privateText]: true },
     { action: 'read', query: { kind: privateText } },
     { action: 'detail', locator: privateText, [privateText]: true },
     { action: 'apply', command: { action: 'put-workflow', operationId: 'op', workflowId: 'wf', expectedRevision: 0, value: { [privateText]: privateText } } },

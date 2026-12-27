@@ -236,7 +236,13 @@ test('mounted record description narrows new questions without rejecting legacy 
   assert.match(description, /raw compatibility markers, not unfinished-task totals/)
   assert.match(description, /handoff is not completion/)
   assert.match(description, /Legacy agent[/]unspecified[/]missing-addressee updates remain legal; OFF allows old-record closeout, no new records/)
-  assert.ok(description.includes('action:"put-decision", decisionId: string, value:{question: string, status: string, pending?: boolean, awaitingImplementation?: boolean'))
+  const request = f.ctx.tools.get('workflows_record').parameters.properties.request
+  const apply = request.oneOf.find(row => row.properties.action.const === 'apply')
+  const put = apply.properties.command.oneOf.find(row => row.properties.action.const === 'put-decision')
+  assert.equal(put.properties.decisionId.type, 'string')
+  assert.deepEqual(put.properties.value.required, ['question', 'status'])
+  for (const [name, type] of Object.entries({ question: 'string', status: 'string', pending: 'boolean', awaitingImplementation: 'boolean' }))
+    assert.equal(put.properties.value.properties[name].type, type, name)
   assert.match(description, /Output schemaVersion:2/)
 })
 

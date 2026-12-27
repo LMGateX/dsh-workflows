@@ -537,3 +537,33 @@ P0、P2 的隔离构建、专树及本地临时分支已正常清退，合入的
 - **[真实 Web](../tests/fixtures/skill-loader-web/README.md)。** Playwright Test 1.66.1、匹配的沙箱 Chromium 161.0.8219.4，原版 Web 与隔离回环脚本模型；25/25，峰值 6，270.7 秒；按 Playwright 发现的 ID 核对，无重试或漏跑。涵盖中英文、明暗主题、320/390 px 与桌面、三组十分类和页内操作，检查工作流直达、键盘、跨页草稿与独立保存。粗指针原先仅 36 px，修正后核对两个工作区选择器至少 44 px，并在 390 px 点击保存、独立读回。离线时按可见警告唯一且不可保存验证。两种主题共用一次冷启曾在长流程中失去收件控件；拆开独立建态，原宽度、断言、超时均保留。
 - **边界。** 隔离实例不证明当前用户侧安装或外部模型行为。未改变工作区身份、工作流提供方顺序、存储格式或自动迁移；旧宿主与原配置档不作现场升级。
 - **审查范围。** 独立核对引擎适配、设置、构建及调度器。UI/UX 主路径无阻断；现有客户端仍依赖宿主 `ui-primitives`，本次未引入新运行时 Client 包。会话授权断线提示沿用交付策略的提示语，重读策略需到「责任与交付 → 交付策略」。
+
+## 未发布｜输入区的交付文档摘要（2026-12-27）
+
+- **范围。** 从 `33bb84bc1bf7ea94516f5c257b1ef74ec7e1417a` 与本次工作区改动构造隔离快照，使用 Node 24.22.3、pnpm 11.8.0 和 DSH 0.4.0-rc.1；没有安装到在用配置档。交付文档映射、宿主回执、任务历史和模型提示仍分别处理，未做数据迁移。
+- **源码与归档。** 按[构建和验包步骤](skill-loading-plan.md#tests)冻结安装、重建、预检、保留清单打包和只读验包；独立复建 202 个产物一致，637 个包内文件，无软链接。开发样包沿用基线版本号，SHA-256 `ea198cbe6b8d206027fa8a77efa71cb23baeb2ad1b33ec0638cab42dbd1a93be`，不是正式发布附件。
+- **选例。** 设定 `DSH_CONTROLS_HOST_ROOT`、`DSH_RECOVERY_HOST_ROOT` 和 `DSH_NAVIGATION_HOST_ROOT` 为 RC.1，开启原生恢复和导航必测。`node --test --test-concurrency=3 tests/client*.test.mjs tests/input-progress.test.mjs tests/delivery-map.test.mjs tests/summary-remote-contract.test.mjs tests/snapshot-baseline.test.mjs` 640/640。解包按同一入口选 `client-input-*`、`client-task-*`、`input-progress`、`delivery-map`、`summary-remote-contract`，147/147。两列无跳过，重合测试不相加。
+- **实页。** [Playwright Test](../tests/fixtures/skill-loader-web/README.md) 1.66.1、沙箱 Chromium 161.0.8219.4、只读样包、隔离回环 Web，输入区和裁决相关 6/6，无重试。验证 B07 文档 10 个节点中 8 进行中、1 阻塞、T 9/8、S 0/8；展开路径和 T 详情、原生读屏描述、进行中与 T 同色、320 px、英文浅色和中文深色。签收仍占 T，归还核实后完成 9、T 0/8。另核失效来源、裁决设置、折叠和焦点。未作整版发布验收。
+- **复核。** 初次隔离准备分别因归档非只读、默认打包去掉 `packageManager`、原生导航根未指定而未执行相应用例，按原契约补齐输入后重测。独立审查发现单字段 `hold` 被误计进行中、摘要按钮的固定可访问名称覆盖数值；均已复现、修正并加入回归。
+
+### 紧凑布局复核（未发布）
+
+- 去掉整行进度条。原候选的桌面摘要中，文件名、节点计数、T 和 S 四组内容中心纵向相差 40.75 CSS px。修订后在[实页回归](../tests/delivery.spec.mjs#L308-L355)的 1440 px 视口中，同一场景四组中心差低于 2 px、摘要高度不超过 48 px。保留 320 px 自动换行、文件名展开、T 详情和读屏检查。
+- 上述源码选例 640/640、隔离真实 Web 6/6。组件测试用元素数断言不存在进度条，避免失败时递归格式化 DOM；原样包明确命中 1、修订后为 0。按相同规则重新预检、验包，202 个产物、637 个包内文件一致，样包 SHA-256 `37b4d474448e5c6a342c92fc275d96aa1eedf21cac8ed5ebe4e2760a43f1de65`。未发布、未装入在用配置档。
+- **工具声明抽样（未改工具）。** 在 DSH 0.4.0-rc.1 上用 PTC 的 `renderToolsSdk` 对比该会话可见的 11 个 Workflows 绑定和空清单。仅统计新增 SDK 声明（含类型、说明及分隔），共 32,690 字符；`workflows_record` 14,664、`workflows_window` 2,188，其中 `map` 至 `sync` 之前为 653 字符。按宿主每 4 字符估 1 token，仅用于比较；不含技能目录、会话动态通知、调用结果或实际计费。
+
+## 未发布｜可点击的节点状态和按需工具（2026-12-27）
+
+- **输入。** 在上一紧凑版快照 `5b436e62e876350a036888b43344519ff6493c85` 上合并本地改动，最终隔离验证快照 `f90bd27f8f091b01a2bca5b4e0de4bf7d2623c96`。仅作为验包输入，不是主仓提交或正式发布。Node 24.22.3、pnpm 11.8.0、DSH 0.4.0-rc.1；按[冻结安装及验包约定](skill-loading-plan.md#tests)重建并做清单和归档字节校验。新增编辑准入模块和类型，204 个构建产物、639 个归档文件（554 固定、85 vendor），无软链接。样包 SHA-256 `4409a25e004b601bf7bffbb0bad731f958263ee6c4aa9d2684d64610f4fb800b`，1,654,723 字节，沿用开发基线版本号。
+- **普通会话开销。** [真实挂载夹具](../tests/fixtures/runtime-host.mjs)启用普通工作区、窗口、收件箱、原生 Skill 与 Workflows 提供方，在未加载创作助手的主会话用 `ToolStep.capture`、`systemPrompt.assemble` 获取同一组 `workflows_*` 声明及注册输出类型。用原生 `renderToolsSdk` 减去空清单，得到含参数、返回类型和分隔符的增量。基线复算与上次一致：11 项 32,690 字符；修订版源码与解包均为 10 项 24,052 字符，减少 8,638（26.4%），按 4 字符估 1 token 约省 2,160。只计工具声明，不含后续帮助、技能正文、动态消息或实际计费。
+- **工具。** [轻量声明与按需说明](../tests/compact-guidance.test.mjs)测量记录、策略、窗口、历史四项帮助的实际 JSON 大小分别为 9,366、3,272、2,442、2,905 字节。测试同工具静态帮助、非法字段、未入场、缩权和只裁决隔离。编辑工具由专用创作主会话或内置正文实际供应触发；原生/增强、Standard/Node PTC、斜杠与持久供文分开核实。原持有人的受保护事务可按原范围恢复，不向其他会话或子代理继承。
+- **界面。** [输入区](../tests/delivery.spec.mjs#L308)在深色中文、浅色英文与 320 px 窄屏验证。常规桌面 1440 px 保持单行且摘要不超过 48 CSS px；状态为文字按钮，无球和单独进度条。分别核 8 个进行中、1 个阻塞及归还后 9 个完成；T 9/8 与 0/8 分开看。检查阻塞说明、三层字号、标识和回执折叠、连续切换、Esc 关闭与焦点返回。单独覆盖汇总不读取完整节点、旧回复迟到时缩权不泄漏、状态变空或未知。
+- **源码。** 原生恢复、导航宿主和必测开关沿用上列。客户端与文档相关选例 642/642。工具与创作使用 `node --test --test-concurrency=3` 选下列 43 个入口，458 通过、1 个旧版对照初跑跳过；使用校验后的 0.15.0 样本与官方 DSH 0.3.0-rc.4，按原名单独运行该例 1/1，通过。脚手架与归档策略 `scaffold`、`package-artifact` 33/33。
+
+```text
+model-interface-consumption-results model-interface-consumption-locators model-consumption-freshness model-interface-release model-record-domain-cut model-tool-cursor model-output model-contract model-tool-selection model-interface-output model-tool-diagnostics model-interface-consumption-client model-interface-contract-guidance compact-guidance recommendation-adoption-guidance bounded-model-tools consumption-tool-selection record-query-schema workspace-tool-selection host host-collaboration decision-interaction tool-discovery-hints workspace-decision-only workspace-silent-host silent-ptc-sdk silent-replay
+authoring-session-mounted authoring-session-ui authoring-remote workflow-authoring-skill workflow-authoring-provider workflow-edit-notices workflow-edit-tool workflow-cycle workflow-role workflow-skill-results workflow-manager workflow-host workflow-protection workflow-prepare workflow-session-policy workflow-recovery
+```
+
+- **解包与实页。** 以 `DSH_MATTPOCOCK_BUNDLE_ROOT`、`DSH_CONTROLS_CLIENT_BUNDLE` 指向严格验包副本，选 `client-input-*`、`client-task-*`、`input-progress`、`delivery-map`、`summary-remote-contract`、`authoring-session-mounted`、`workflow-edit-tool`、`workflow-cycle`、`model-interface-contract-guidance`、`model-tool-selection`、`compact-guidance`：207/207。按[实页说明](../tests/fixtures/skill-loader-web/README.md)用同一归档启用隔离回环 Web，Playwright Test 1.66.1、沙箱 Chromium 161.0.8219.4，输入区、裁决、文档、创作与普通会话首轮对照共 7/7，无重试。各列覆盖交叉，不相加。未改在用 Profile，不证明外部模型行为或整版发布验收。
+- **独立审查回归。** 原版普通首轮仍列编辑工具；初版连续切换后键盘焦点未进入详情。分别在隔离 Web 复现、修复。旧夹具默认把已知 Agent 当作工作区成员，关掉这个回退后复现先创建后挂接时第一条斜杠创作正文未激活；另复现同名来源替换后声明滞留。改为在真实提供方返回时配对当前会话，并在声明时检查目录代次；两种加载器四条正反路径均通过。保留主题回退、非颜色选中提示和精确模块清单。

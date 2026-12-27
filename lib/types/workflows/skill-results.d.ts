@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
+import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { Message } from '@deepseek-ai/dsh-llm';
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session';
 import { type SkillDefinition } from '@deepseek-ai/dsh-skill';
@@ -17,5 +18,5 @@ export declare function rebaseSkillResult(session: Session, before: ToolMessage,
     end: number;
     length: number;
 }[]): void;
-export declare function mountSkillResults(ctx: Context, disposers: (() => unknown)[], eligible: (exec: ToolDispatchExecution) => boolean, idleInvalidation?: () => object | undefined): (session: Session, blocks?: readonly MethodBlock[]) => void;
+export declare function mountSkillResults(ctx: Context, disposers: (() => unknown)[], eligible: (exec: ToolDispatchExecution) => boolean, idleInvalidation?: () => object | undefined, authoring?: (agent: Agent) => (() => void) | undefined): (session: Session, blocks?: readonly MethodBlock[]) => void;
 export {};

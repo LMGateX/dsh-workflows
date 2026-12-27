@@ -4,13 +4,14 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { actualAgent, mountedFixture } from './fixtures/runtime-host.mjs'
+import { mountedEditor } from './fixtures/workflow-editor.mjs'
 import { WorkflowManager } from '../lib/workflows/manager.js'
 
 async function mount(t) {
   const workspacePath = await mkdtemp(join(tmpdir(), 'workflow-cycle-'))
-  const manager = new WorkflowManager('stable', () => {}, () => {})
-  t.after(async () => { await manager.close(); await rm(workspacePath, { recursive: true, force: true }) })
-  const f = await mountedFixture(t, { workspacePath, onWorkflows: manager.request.bind(manager) })
+  t.after(() => rm(workspacePath, { recursive: true, force: true }))
+  const f = await mountedEditor(t, { workspacePath })
+  const { manager } = f
   const host = f.mounted.workflows
   const invoke = async (operation, fields) => {
     const result = await f.execute('workflows_edit', { operation, ...fields })
@@ -152,10 +153,11 @@ test('one collection prepare covers 50 bilingual Skills across ten rounds, then 
   const range = { path: 'engineering-workflow' }
   const prepare = () => invoke('prepare', range)
   const dir = i => join(workspacePath, range.path, 'skills', `task-${i}`)
+  const originalPin = await host.session('root', 'W')
   const initial = await prepare()
   assert.equal(initial.state, 'ready')
   assert.equal(initial.protection, 'not_required')
-  assert.equal(await host.session('root', 'W'), undefined)
+  assert.deepEqual(await host.session('root', 'W'), originalPin)
   const update = async (i, text) => {
     await mkdir(dir(i), { recursive: true })
     await writeFile(join(dir(i), 'SKILL.md'), text)
@@ -165,7 +167,7 @@ test('one collection prepare covers 50 bilingual Skills across ten rounds, then 
   assert.equal(pubs().length, 0)
   const local = { primary: 'local', extras: [], winners: {}, local: { id: 'main', name: 'Main', ...range } }
   const { library } = await host.read('W')
-  await host.save('W', { library, binding: local }, 0)
+  await host.save('W', { library, binding: local }, 1)
   await host.bind('root', local, 'W')
   const prepared = await prepare()
   assert.equal(prepared.state, 'ready', JSON.stringify(prepared))
@@ -184,7 +186,7 @@ test('one collection prepare covers 50 bilingual Skills across ten rounds, then 
     await update(0, `Round ${round}`)
     if (round === 3) await update(50, 'Added')
     const listed = await provider.list(opts)
-    assert.equal(listed.length, 50)
+    assert.deepEqual(listed.map(s => s.name).sort(), [...Array.from({ length: 50 }, (_, i) => `task-${i}`), 'workflow-authoring'].sort())
     assert.equal((await provider.get(listed.find(s => s.name === 'task-0'), opts)).content, 'Original')
     manager.idle(f.root.id)
   }
@@ -214,7 +216,7 @@ test('prepare refuses unpinned sources, resumes the same edit and never accepts 
   await writeFile(join(workspacePath, 'one', 'plan', 'SKILL.md'), 'First')
   const local = { primary: 'local', extras: [], winners: {}, local: { id: 'one', name: 'One', ...range } }
   const { library } = await host.read('W')
-  await host.save('W', { library, binding: local }, 0)
+  await host.save('W', { library, binding: local }, 1)
   assert.equal((await invoke('prepare', range)).state, 'blocked')
   await host.bind('root', local, 'W')
   const start = await invoke('prepare', range)

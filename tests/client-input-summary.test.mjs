@@ -272,8 +272,7 @@ test('three native main entries and secondary record check switch one local regi
     assert.equal(node.getAttribute('aria-expanded'), 'false')
     assert(node.getAttribute('aria-controls'), 'stable region relation is present while collapsed')
     const css = window.getComputedStyle(node)
-    assert.equal(Number.parseFloat(css.padding), 0)
-    assert.equal(Number.parseFloat(css.borderWidth), 0)
+    assert(node.closest('[data-wf-controls]'), 'summary controls use the shared touch and keyboard styles')
     assert(['none', ''].includes(css.backgroundImage))
     assert(!node.style.outline.includes('none'), 'visible native focus must not be disabled')
   }
@@ -325,13 +324,12 @@ test('T S pending and neutral record check remain distinguishable in both themes
       return window.getComputedStyle(colored[0]).color
     })
     assert.equal(new Set(colors).size, 4, 'T blue, S purple, pending red and neutral record check cannot share a color')
-    for (const text of ['差额 -2', '差额 0']) {
-      const gap = [...container.querySelectorAll('*')].find(row => row.textContent.includes(text) && ![...row.children].some(child => child.textContent.includes(text)))
-      assert(gap, 'missing signed neutral ' + text)
-      assert.equal(gap.style.color, 'inherit')
-      assert.equal(window.getComputedStyle(gap).color, neutral, 'gap must not inherit a colored T/S parent')
-      assert(!['bold', '600', '700'].includes(window.getComputedStyle(gap).fontWeight))
-    }
+    assert.doesNotMatch(container.textContent, /差额 0/)
+    const gap = [...container.querySelectorAll('[data-wf-window] > span')].find(row => row.textContent === '差额 -2')
+    assert(gap, 'missing signed negative gap')
+    assert.equal(gap.style.color, 'inherit')
+    assert.equal(window.getComputedStyle(gap).color, neutral, 'gap must not inherit a colored T/S parent')
+    assert(!['bold', '600', '700'].includes(window.getComputedStyle(gap).fontWeight))
   }
 })
 
@@ -372,7 +370,7 @@ test('ticketless and all-zero-with-tickets workflows have honest readable empty 
   assert.doesNotMatch(named(f.container, '工作流进度').textContent, /尚未分类\s*0|实施中\s*1/)
   const empty = structuredClone(view); empty.records.tickets = []; empty.records.summary.totalTickets = 0
   await f.refresh(empty)
-  assert.match(named(f.container, '工作流进度').textContent, /暂无票/)
+  assert.match(named(f.container, '工作流进度').textContent, /暂无节点/)
 })
 
 test('only definite zero hides the pending entrance while unreadable ledgers and malformed counts remain explicitly unknown', async t => {

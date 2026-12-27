@@ -24,6 +24,7 @@ function checkFirstTurn(view, authoring) {
     expect(view.tools).toEqual(['workflows_edit'])
   } else {
     expect(view.memberships.join('\n')).toContain('Primary: "Methods"')
+    expect(view.tools).not.toContain('workflows_edit')
   }
 }
 

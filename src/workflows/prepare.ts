@@ -35,7 +35,8 @@ async function baseline(guard: Guard, source: Source, root: string, signal?: Abo
  * binding document. There is no cross-domain lock or compensating cancel. */
 export async function prepareEdits(host: WorkflowHost, scope: WorkflowScope, path: string,
   roots: ReadonlyMap<string, string>, read: () => Promise<ReturnType<typeof parseWorkflowDocument> | undefined>,
-  onReady?: (plan: ProtectionPlan, edits: readonly PreparedEdit[]) => void, signal?: AbortSignal): Promise<Preparation> {
+  onReady?: (plan: ProtectionPlan, edits: readonly PreparedEdit[]) => void, signal?: AbortSignal,
+  recovery?: ReadonlyMap<string, string>): Promise<Preparation> {
   let created = 0, resumed = 0
   const blocked = (reason: Reason, protection: 'unknown' | 'restricted' | 'required' = 'required'): Preparation =>
     ({ state: 'blocked', protection, reason, created, resumed })
@@ -44,6 +45,8 @@ export async function prepareEdits(host: WorkflowHost, scope: WorkflowScope, pat
     const doc = await read()
     const revision = doc?.revision
     const plan = await planProtection(doc, scope, path, roots)
+    if (recovery && (plan.protection !== 'required' || plan.targets.some(({ key, source }) => recovery.get(source.id) !== key)))
+      return blocked('restricted', 'restricted')
     const current = async () => {
       const latest = await read()
       signal?.throwIfAborted()
@@ -64,6 +67,7 @@ export async function prepareEdits(host: WorkflowHost, scope: WorkflowScope, pat
     const rows = []
     for (const { key, source } of plan.targets) {
       const guard = await host.guard(key)
+      if (recovery && !guard.edit) return blocked('changed')
       if (guard.edit && guard.edit.owner !== owner) return blocked('occupied')
       if (!guard.active && (guard.manual || guard.held)) return blocked('unavailable')
       if (guard.payload) await decodeSnapshot(source, guard.active!, guard.payload, signal)

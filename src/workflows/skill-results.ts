@@ -10,13 +10,15 @@ import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import type { ToolDispatchExecution } from '@deepseek-ai/dsh-tools'
 import { skillUseSnapshot } from '../silent-replay.js'
 import { ownerToken } from './cache.js'
+import { authoringOrigin } from './edit-access.js'
+import { AUTHORING } from './settings.js'
 import { methodBlock, type MethodBlock } from './use-budget.js'
 import type { Origin } from './use-storage.js'
 
 // The stock reader drops the provider's version. Observe the exact provider
 // return within this dispatch, not a new lookup of a possibly different winner.
-type Observation = { agent: Agent; read?: Read; ambiguous?: boolean }
-type Read = { key: string; name: string; rendered: string; body: string }
+type Observation = { agent: Agent; read?: Read; ambiguous?: boolean; direct?: boolean; authoring?: () => (() => void) | undefined; localAlias?: string }
+type Read = { key: string; name: string; rendered: string; body: string; shown?: () => void }
 const lookup = new AsyncLocalStorage<Observation>()
 const keyOf = (block: MethodBlock) => ownerToken(JSON.stringify([block.key, block.text]))
 
@@ -31,10 +33,16 @@ export function filesystemOrigin(def: SkillDefinition): Origin | undefined {
 export function observeSkillRead(scope: object | undefined, def: SkillDefinition, origin?: Origin) {
   const pending = lookup.getStore()
   if (!pending || pending.agent !== scope || !origin || !def.content.trim()) return
+  if (pending.direct && def.name !== AUTHORING) return
   if (pending.read) { pending.ambiguous = true; return }
   const resources = `\nResource base: ${JSON.stringify(def.resourceBase)}`
   const key = keyOf(methodBlock(def.name, { ...origin, content: def.content, resources }))
-  pending.read = { key, name: def.name, rendered: renderSkillContent(def), body: def.content }
+  const authoring = def.name === AUTHORING && origin.kind === 'workflow' && origin.source === authoringOrigin
+  const base = authoring && pending.localAlias && def.resourceBase?.kind === 'directory'
+    ? { ...def.resourceBase, host: pending.localAlias } : def.resourceBase
+  const shown = authoring ? pending.authoring?.() : undefined
+  pending.read = { key, name: def.name, rendered: renderSkillContent(base ? { ...def, resourceBase: base } : def), body: def.content,
+    ...(shown && { shown }) }
 }
 
 type ToolMessage = Extract<Message, { role: 'tool' }>
@@ -143,7 +151,7 @@ function shorten(message: ToolMessage, spans: Span[], seen: Set<string>) {
 }
 
 export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], eligible: (exec: ToolDispatchExecution) => boolean,
-  idleInvalidation?: () => object | undefined) {
+  idleInvalidation?: () => object | undefined, authoring?: (agent: Agent) => (() => void) | undefined) {
   const calls = new WeakMap<Session, Map<string, Call>>()
   // Evidence is scoped to the exact immutable surface message object. A
   // fork, reload, prune, partial projection or summary must not inherit it.
@@ -158,13 +166,50 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     if (release && !released.has(release)) released.add(release)
     else generation++
   }))
+  function observeAuthoring(agent: Agent, initial: number): Observation {
+    const { session } = agent
+    const observation: Observation = { agent }
+    if (!authoring) return observation
+    const policy = ctx.get('execHostPolicy')
+    if (policy?.canSwitchHosts(session)) observation.localAlias = policy.localAlias
+    // Web may attach the workspace after Agent creation. Bind at the provider's
+    // actual return, after pre-step refreshed this owner's scope, not at entry.
+    observation.authoring = () => {
+      if (initial !== generation || session !== agent.session) return
+      const show = authoring(agent)
+      if (show) return () => { if (initial === generation && session === agent.session) show() }
+    }
+    return observation
+  }
+  // Direct /name invocations never dispatch the skill tool. Pair the real
+  // provider read inside this waterfall with its exact new, committed message.
+  const direct = new WeakMap<Session, { id: string; rendered: string; signal: AbortSignal; shown: () => void }>()
+  const invocation = (m: SessionEvent<'user/message'>['data'], text: string) => {
+    const source = m.source as { kind: string; name?: string; form?: string }
+    return source.kind === 'skill-invocation' && source.name === AUTHORING && source.form === 'instructions'
+      && m.content.length === 1 && m.content[0]?.type === 'text' && m.content[0].text === text
+  }
+  if (authoring) disposers.push(ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+    direct.delete(agent.session)
+    if (!messages?.some(m => m.source.kind === 'user' && m.content.some(b => b.type === 'text' && /(?:^|\s)\/workflow-authoring(?=\s|$)/.test(b.text)))) return next()
+    const { session } = agent
+    const observation = observeAuthoring(agent, generation)
+    observation.direct = true
+    const decision = await lookup.run(observation, next)
+    const read = observation.read
+    if (decision.kind === 'enter' && !signal.aborted && read?.shown && !observation.ambiguous) {
+      const message = decision.messages.find(m => invocation(m, read.rendered) && !messages.includes(m))
+      if (message) direct.set(session, { id: message.id, rendered: read.rendered, signal, shown: read.shown })
+    }
+    return decision
+  }, { prepend: true }))
   disposers.push(ctx.on('tools/execute', async (exec, next) => {
     const { agent, signal, callId, rootCallId } = exec
     if (!agent || exec.name !== 'skill' || exec.toolStep?.agent !== agent) return next()
     const call = calls.get(agent.session)?.get(rootCallId)
     if (!call || call.ptc !== !!exec.parent) return next()
     const initial = generation
-    const observation: Observation = { agent }
+    const observation: Observation = (exec.arguments as { name?: string })?.name === AUTHORING ? observeAuthoring(agent, initial) : { agent }
     const outcome = await lookup.run(observation, next)
     if (outcome.isError || signal.aborted || observation.ambiguous) return outcome
     try {
@@ -226,7 +271,16 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     index.evidence.set(event.data.message, { seq: event.seq, data: event.data, spans })
   }
   disposers.push(ctx.on('session/event', (session, event) => {
-    if (event.type === 'step/end' || event.type === 'turn/end') { calls.delete(session); return }
+    if (event.type === 'step/end' || event.type === 'turn/end') { calls.delete(session); direct.delete(session); return }
+    if (event.type === 'user/message' && event.surfaceOp === 'append') {
+      // Session.append snapshots its input. The issued id, source and exact
+      // rendering must all survive on this Session before the next step.
+      const proof = direct.get(session)
+      if (proof && proof.id === event.data.id) {
+        direct.delete(session)
+        if (!proof.signal.aborted && invocation(event.data, proof.rendered)) proof.shown()
+      }
+    }
     // Even when reconciliation was skipped, a request freezes the prior tail.
     if (event.type === 'request/header' || event.type === 'assistant/message') {
       const index = indexes.get(session)
@@ -245,10 +299,18 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
         && content.length === 1 && content[0]?.type === 'text' && content[0].text === read.rendered) call.confirmed.push(read)
     } else if (event.type === 'tool/result' && event.surfaceOp === 'append') {
       const message = event.data.message
-      const output = calls.get(session)?.get(message.toolCallId)?.output
+      const call = calls.get(session)?.get(message.toolCallId)
+      const output = call?.output
       calls.get(session)?.delete(message.toolCallId)
       if (output && !message.isError && message.source.callId === message.toolCallId
-        && isDeepStrictEqual(message.content, output.content)) remember(session, event, output.spans)
+        && isDeepStrictEqual(message.content, output.content)) {
+        remember(session, event, output.spans)
+        // A successful nested call alone is not a read by the model. Only the
+        // committed root output with a verified, complete body can enable edits.
+        for (const read of call.reads.values()) {
+          if (read.shown && output.spans.some(span => span.key === read.key)) read.shown()
+        }
+      }
     }
   }))
 

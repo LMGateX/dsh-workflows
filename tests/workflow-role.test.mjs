@@ -955,6 +955,53 @@ test('temporary uses share one body, reread without debt and cannot close a late
   assert.deepEqual(closed.uses.map(u => u.state), ['ended', 'ended'])
 })
 
+test('AgentLoop persistent authoring activates only after the managed body is actually supplied', installed, async t => {
+  const run = await loop(t, await skills(t), { managed: true, editing: true })
+  const name = 'workflow-authoring', edit = 'workflows_edit'
+  await run.workflows.setAuthoring('W', true, 1)
+  const seen = []
+  run.ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
+    if (agent === run.agent && toolStep) seen.push(toolStep.declarations.some(d => d.name === edit))
+    return next()
+  })
+  const messages = await run.follow('Keep authoring.', [['skill', { name, mode: 'persistent' }], ['fixture_action', {}],
+    [edit, { operation: 'resolve', path: 'draft' }]])
+  assert.ok(messages.some(m => m.source?.kind === 'workflows-skill-use' && m.source.form === 'method'
+    && m.content.some(b => b.text?.includes(edit))))
+  assert.deepEqual(seen, [false, false, true, true])
+  assert.match(messages.findLast(m => m.role === 'tool').content[0].text, /not_required/)
+})
+
+for (const managed of [false, true]) for (const realPtc of [false, true]) {
+  test(`AgentLoop ${realPtc ? 'PTC' : 'standard'} ${managed ? 'enhanced' : 'native'} offers editing only after showing the built-in authoring Skill`, installed, async t => {
+    const source = await skills(t)
+    const run = await loop(t, source, { realPtc, managed, editing: true })
+    const name = 'workflow-authoring', edit = 'workflows_edit'
+    await run.workflows.setAuthoring('W', true, 1)
+    const seen = []
+    run.ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
+      const prompt = await next()
+      if (agent === run.agent && toolStep) seen.push(realPtc
+        ? prompt.sections.some(s => s.name === 'tools:sdk' && s.text.includes('tools.workflows_edit'))
+        : toolStep.declarations.some(tool => tool.name === edit))
+      return prompt
+    })
+    const call = (tool, args) => realPtc ? ['run_code', { description: 'Inspect the authoring result',
+      code: `inspect(await tools.${tool}(${JSON.stringify(args)}))` }] : [tool, args]
+    const first = await run.follow('Check the catalog only.')
+    assert.ok(first.some(m => m.source?.kind === 'skill-catalog' && m.source.entries.some(e => e.name === name)))
+    assert.deepEqual(seen, [false])
+    if (realPtc) await run.follow('Store without showing.', [['run_code', { description: 'Load without displaying the result',
+      code: `await tools.skill({ name: "${name}" })` }]])
+    const messages = await run.follow('Read the authoring Skill and check the draft.', [call('skill', { name }),
+      call(edit, { operation: 'resolve', path: 'draft' })])
+    const results = messages.filter(m => m.role === 'tool').slice(-2)
+    assert.match(results[0].content[0].text, /workflows_edit/)
+    assert.deepEqual(seen, realPtc ? [false, false, false, false, true, true] : [false, false, true, true])
+    assert.match(results[1].content[0].text, /not_required/)
+  })
+}
+
 for (const realPtc of [false, true]) test(`AgentLoop ${realPtc ? 'PTC' : 'standard'} retains only verified Skill outputs, never replaying a revoked source`, installed, async t => {
   const source = await skills(t)
   const ordinary = join(source.root, 'ordinary')
@@ -1375,7 +1422,7 @@ const currentVersion = { WorkflowManager, host, createRuntime, sdk, loadSDK, hos
   workspaceRegistry: (workspace, ctx) => fakeWorkspaceRegistry([workspace], id => !!ctx.agents.get(id)) }
 
 async function loop(t, { root, path, sessions }, { resume = false, continuable = false, interceptPut, ptc = false, realPtc = false, eventReminders, ordinary, managed = false,
-  window = 4_000_000, nativePressure = false, retainTokens, priced = false, outputs = [], version = currentVersion } = {}) {
+  window = 4_000_000, nativePressure = false, retainTokens, priced = false, outputs = [], version = currentVersion, editing = false } = {}) {
   const { sdk, loadSDK } = version
   const childId = childReader, childCalls = [], childSteps = []
   const ctx = new sdk.Context(), requests = [], calls = [], actions = [], compactions = []
@@ -1494,7 +1541,8 @@ async function loop(t, { root, path, sessions }, { resume = false, continuable =
   }
   sessions.push(close)
   t.after(close)
-  mounted = await version.host.mountHost(ctx, { workflowManager: manager, eventReminders, async createRuntime(ports) { return runtime = await version.createRuntime(ports) } })
+  mounted = await version.host.mountHost(ctx, { workflowManager: manager, eventReminders,
+    ...(editing && { onWorkflows: manager.request.bind(manager) }), async createRuntime(ports) { return runtime = await version.createRuntime(ports) } })
   ctx.skills.registerProvider(control => { invalidate = control.invalidate; return manager.provider(async () => mounted.workflows) })
   const binding = { primary: 'local', local: { id: 'inline', name: 'Articles', path }, extras: [], winners: {} }
   const rebind = (path, version) => mounted.workflows.save('W', { library: { sources: [], fallback: { primary: null, extras: [], winners: {} } },

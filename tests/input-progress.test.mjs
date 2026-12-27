@@ -23,6 +23,19 @@ test('independent Runtime input progress reads work and T/S without returning re
 const enabling = policy(undefined, { display: { inputSummary: true } })
 const progressRead = (f, who = operator, sessionId = 'root', control = signal()) => f.runtime.readInputProgress(who, sessionId, control)
 
+test('document summary rejects partial totals, impossible window counts and unexpected detail', async t => {
+  const f = await fixture(t, { initialPolicy: enabling })
+  const { parseInputProgress } = await import('../src/controls/remote-contract.ts')
+  const base = await progressRead(f)
+  const sources = [{ batch: 'Trial', source: 'plans/trial/delivery.md' }]
+  const progress = { completed: 2, inProgress: 8, blocked: 1 }
+  const map = { total: 11, used: 9, capacity: 8, sources, progress }
+  const read = changes => parseInputProgress({ ...base, deliveryMap: { ...map, ...changes } })
+  assert.deepEqual(read({}).deliveryMap, map)
+  for (const invalid of [{ total: 10 }, { used: 7 }, { used: 10 }, { sources: [] }, { progress: null },
+    { used: null, total: null }, { sources: [{ ...sources[0], owner: 'extra' }] }]) assert.throws(() => read(invalid))
+})
+
 test('the narrow Remote projection accepts only complete counts for authorized references', async t => {
   const f = await fixture(t, { initialPolicy: enabling })
   await f.apply('put-workflow', { value: workflow })

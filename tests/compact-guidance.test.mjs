@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
-import { actualAgent, mountedFixture, policy } from './fixtures/runtime-host.mjs'
+import { actualAgent, loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
 
 const fixed = ['controls', 'record', 'window', 'resource', 'assign', 'history', 'worktree']
-// Frozen 4dbff5d mounted baseline: 26,556 UTF-8 bytes / 26,548 UTF-16 chars (seven complete descriptions).
-const baselineBytes = 26556
+// 5b436e62, seven mounted descriptions on DSH 0.4.0-rc.1 (formerly 26,556 bytes on 4dbff5d).
+const baselineBytes = 21157
 const supervisionConfig = { schemaVersion: 1, revision: 0, defaults: { enabled: true, dryRun: true }, workspaceOverrides: {} }
 
 test('mounted descriptions publish output guidance by capability, not a repeated body protocol', async t => {
@@ -35,17 +35,33 @@ test('mounted descriptions publish output guidance by capability, not a repeated
   assert.match(descriptions.record, /done.*complete reassembly/u)
   assert.match(descriptions.record, /source\/scope changes/u)
   assert.match(descriptions.record, /next:\{tool,request\}/u)
+  if (process.env.DSH_CONTROLS_HOST_ROOT) {
+    await f.saveEnabledFixturePolicy(policy())
+    const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
+    const { tools } = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
+    const defaults = fixed.map(suffix => tools.find(tool => tool.name === 'workflows_' + suffix))
+    assert.ok(defaults.every(Boolean), 'all seven definitions must reach the model')
+    const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
+    const { estimateToolsTokens, estimateSystemMessage } = await loadSDK('@deepseek-ai/dsh-token-meter/estimate')
+    const text = renderToolsSdk(defaults)
+    t.diagnostic(JSON.stringify({ nativeBytes: Buffer.byteLength(JSON.stringify(defaults)), ptcBytes: Buffer.byteLength(text),
+      nativeEstimate: estimateToolsTokens({ tools: defaults }), ptcEstimate: estimateSystemMessage({ content: [{ type: 'text', text }] }) }))
+  }
 })
 
-test('record defines shared command types once and default mounted descriptions shrink at least twenty percent', async t => {
+test('record publishes action types in the schema, not a second copy in the description', async t => {
   const f = await mountedFixture(t)
-  const record = f.ctx.tools.get('workflows_record').description
+  await f.saveEnabledFixturePolicy(policy())
+  const record = f.ctx.tools.get('workflows_record', f.root)
+  assert.doesNotMatch(record.description, /CommandFields|Apply<|DecisionResult =|operationId: string/u)
+  assert.match(record.description, /\{"request":\{"action":"help"\}\}/u)
+  const { contract } = await execute(f, 'record', { action: 'help' })
   for (const field of ['operationId: string', 'expectedRevision: number', 'workflowId: string, references?: string[]']) {
-    assert.equal(record.split(field).length - 1, 1, field + ' is defined once')
+    assert.equal(contract.split(field).length - 1, 1, field + ' is defined once in help')
   }
-  assert.match(record, /CommandFields/u)
+  assert.ok(Buffer.byteLength(record.description) < 5000, 'mounted record was 9101 bytes')
   const bytes = fixed.reduce((n, name) => n + Buffer.byteLength(f.ctx.tools.get('workflows_' + name).description), 0)
-  assert.ok(bytes <= Math.floor(baselineBytes * 0.8), JSON.stringify({ baselineBytes, bytes }))
+  assert.ok(bytes <= Math.floor(baselineBytes * 0.7), JSON.stringify({ baselineBytes, bytes }))
 })
 
 // Parse the actual mounted examples, not a second hand-maintained request copy.
@@ -74,6 +90,43 @@ async function execute(f, suffix, request) {
   return result.value
 }
 
+const helpCases = {
+  record: [/CommandFields = .*references[?]: string\[\]/u, /adopt-decision-recommendation.*policyEpochId: string/u],
+  controls: [/\{action:"save", expectedRevision: number/u, /workspaceOverrides: .*PolicyPatch/u, /windows[.]injectT/u],
+  window: [/\{action:"map".*mapping:.*occupancy:/u, /\{action:"unmap"/u, /\{action:"sync".*generation[?]:number/u],
+  history: [/\{action:"purge".*archivedOnly/u, /\{action:"compact-source"/u, /\{action:"purge-source".*throughRevision.*SourceTarget/u],
+}
+for (const suffix of Object.keys(helpCases)) {
+  test(`${suffix} advertises read-only help with the complete contract for that tool only`, async t => {
+    const f = await mountedFixture(t)
+    await f.saveEnabledFixturePolicy(policy())
+    const name = 'workflows_' + suffix
+    const { description } = f.ctx.tools.get(name, f.root)
+    const example = description.match(/\{"request":\{"action":"help"\}\}/u)?.[0]
+    assert.ok(example, 'the first call must be discoverable without guessing')
+    assert.match(description, /Never guess/u)
+    const before = f.snapshotUnits()
+    const value = await execute(f, suffix, JSON.parse(example).request)
+    assert.equal(value.kind, 'detail')
+    assert.equal(value.tool, name)
+    assert.equal(value.action, 'help')
+    const helpBytes = Buffer.byteLength(JSON.stringify(value))
+    t.diagnostic(JSON.stringify({ name, helpBytes }))
+    assert.ok(helpBytes <= 65536)
+    for (const [other, patterns] of Object.entries(helpCases)) {
+      for (const pattern of patterns) {
+        assert.doesNotMatch(description, pattern)
+        if (other === suffix) assert.match(value.contract, pattern)
+        else assert.doesNotMatch(value.contract, pattern)
+      }
+    }
+    const extra = await f.execute(name, { request: { action: 'help', tool: 'private-extra-tool' } })
+    assert.equal(extra.isError, true)
+    assert.doesNotMatch(JSON.stringify(extra.content), /private-extra-tool/u)
+    assert.deepEqual(f.snapshotUnits(), before)
+  })
+}
+
 test('published examples for all nine tools execute through real mounted tools without dropping authority', async t => {
   const f = await mountedFixture(t, { delegate: true, seedUnits: new Map([
     ['workflows_supervision_config', new Map([['state', supervisionConfig]])],
@@ -84,8 +137,9 @@ test('published examples for all nine tools execute through real mounted tools w
   await apply({ operationId: 'example-flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Reply task', axes: [] } })
   await apply({ operationId: 'example-question', expectedRevision: 1, workflowId: 'flow', action: 'put-decision', decisionId: 'question-1', value: { question: 'Which path?', status: 'open', pending: true, awaitingImplementation: true, addressee: { kind: 'user' } } })
   await apply({ operationId: 'example-reference', expectedRevision: 2, workflowId: 'flow', action: 'put-task-reference', localTicketId: 'task-1', value: { source: { kind: 'unverified' }, locator: 'task:one' } })
-  for (const suffix of ['controls', 'record', 'history', 'worktree', 'audit']) await execute(f, suffix, published(suffix)[0])
-  const reply = published('record')[1]
+  for (const suffix of ['controls', 'history', 'worktree', 'audit']) await execute(f, suffix, published(suffix)[0])
+  const [overview, reply] = examples((await execute(f, 'record', { action: 'help' })).contract)
+  await execute(f, 'record', overview)
   assert.equal(reply.command.expectedRevision, 3)
   const written = await execute(f, 'record', reply)
   assert.equal(written.appliedRevision, 4)

@@ -64,4 +64,5 @@ export declare const decisionToolParameters: ParameterSchemaSpec;
 /** Only static, recognized action and field names can enter model diagnostics. */
 export declare function recordCommandShape(command: unknown, decisionOnly?: boolean): string;
 export declare function modelToolDescription(name: string, purpose: string): string;
+export declare function modelToolHelp(name: string, purpose: string): string | undefined;
 export {};

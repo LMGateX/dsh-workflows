@@ -153,11 +153,11 @@ test('model tool descriptions publish the top-level action requests they accept'
       name + ' must not describe a nested request-key envelope')
   }
   assert.match(description('workflows_controls'), /\{action:"read"/u)
-  assert.match(description('workflows_controls'), /\{action:"save"/u)
+  assert.match(description('workflows_controls'), /save/u)
   assert.match(description('workflows_record'), /\{action:"read"/u)
   assert.match(description('workflows_record'), /\{action:"detail"/u)
   assert.match(description('workflows_record'), /\{action:"apply"/u)
   assert.match(description('workflows_history'), /\{action:"query"/u)
   assert.match(description('workflows_history'), /\{action:"detail"/u)
-  assert.match(description('workflows_history'), /\{action:"purge-source"/u)
+  assert.match(description('workflows_history'), /purge-source/u)
 })

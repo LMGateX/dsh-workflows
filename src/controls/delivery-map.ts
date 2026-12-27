@@ -1,6 +1,6 @@
 import { ControlsError, boundedArray, freeze, id, increment, invalid, record, revision } from './validation.js'
 import { digest, extractDelivery, handleFor, parseDeliveryMapping } from './delivery-map-source.js'
-import type { DeliveryMapping, DeliveryRow } from './delivery-map-source.js'
+import type { DeliveryMapping, DeliveryProgress, DeliveryRow } from './delivery-map-source.js'
 import type { InstrumentInstance } from './state.js'
 import { immutableDocumentParser, type VersionedStorage } from './versioned-storage.js'
 
@@ -12,6 +12,7 @@ interface Document { readonly schemaVersion: 1; readonly revision: number; reado
   readonly bindings: readonly Binding[]; readonly receipts: readonly Receipt[] }
 export interface DeliveryMapView {
   readonly configuration: number; readonly used: number | null; readonly capacity: number | null
+  readonly progress: DeliveryProgress | null
   readonly sources: readonly { readonly batch: string; readonly source: string; readonly revision: number | null; readonly readAt: number | null; readonly status: 'current' | 'stale' | 'unavailable' }[]
   readonly rows: readonly DeliveryRow[]
 }
@@ -71,8 +72,8 @@ export async function openDeliveryMap(instance: InstrumentInstance,
   async function load(mapping: DeliveryMapping) {
     const { root, text } = await read(instance, mapping.source, signal)
     signal.throwIfAborted()
-    const { rows, revision, hash } = extractDelivery(text, mapping)
-    return { rows, binding: { mapping, revision, hash, rootHash: digest(root), nodes: rows.map(row => row.node).sort() } }
+    const { rows, progress, revision, hash } = extractDelivery(text, mapping)
+    return { rows, progress, binding: { mapping, revision, hash, rootHash: digest(root), nodes: rows.map(row => row.node).sort() } }
   }
   async function apply(request: unknown, authorize: () => Promise<void>) {
     const input = record(request, 'map request')
@@ -106,16 +107,20 @@ export async function openDeliveryMap(instance: InstrumentInstance,
   async function view(capacity: number | null): Promise<DeliveryMapView | undefined> {
     if (!doc.bindings.length) return undefined
     const rows: DeliveryRow[] = [], sources: DeliveryMapView['sources'][number][] = [], bindings = [...doc.bindings]
+    const progress = { completed: 0, inProgress: 0, blocked: 0 }
     let changed = false
     for (const [index, old] of doc.bindings.entries()) {
       const { source, batch } = old.mapping
       try {
-        const { binding, rows: current } = await load(old.mapping)
+        const { binding, rows: current, progress: counts } = await load(old.mapping)
         const stale = binding.rootHash !== old.rootHash || binding.revision < old.revision || binding.revision === old.revision && binding.hash !== old.hash
           || JSON.stringify(binding.nodes) !== JSON.stringify(old.nodes)
         sources.push({ batch, source, revision: binding.revision, readAt: Date.now(), status: stale ? 'stale' : 'current' })
         if (!stale) {
           rows.push(...current)
+          progress.completed += counts.completed
+          progress.inProgress += counts.inProgress
+          progress.blocked += counts.blocked
           if (binding.revision > old.revision) { bindings[index] = binding; changed = true }
         }
       } catch {
@@ -125,7 +130,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     }
     if (changed) await commit({ bindings })
     const used = sources.every(row => row.status === 'current') ? rows.filter(row => row.held).length : null
-    return { configuration: doc.configuration, rows, sources, used, capacity }
+    return { configuration: doc.configuration, rows, sources, used, capacity, progress: used === null ? null : progress }
   }
   async function sync(request: unknown): Promise<import('./windows.js').TicketWindowCommand> {
     const r = record(request, 'sync', ['action', 'expectedRevision', 'operationId', 'batch', 'node', 'revision', 'generation'])
@@ -154,7 +159,8 @@ export function mappedPage(current: DeliveryMapView | undefined, configuration: 
   const { rows = [], sources = [], used = null, capacity = null } = current ?? {}
   const version = digest(JSON.stringify([configuration, sources.map(({ batch, status, revision }) => [batch, status, revision])]))
   if (offset > rows.length || (offset || raw.version !== undefined) && raw.version !== version) conflict()
-  const page = rows.slice(offset, offset + 6), end = offset + page.length
+  const page = rows.slice(offset, offset + 6).map(({ status: _displayOnly, ...row }) => row)
+  const end = offset + page.length
   return { configuration, sources, used, capacity, version, rows: page, total: used === null ? null : rows.length,
     next: end < rows.length ? { action: 'mapped', offset: end, version } : null }
 }

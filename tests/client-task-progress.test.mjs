@@ -36,7 +36,7 @@ test('native full input groups current reference markers separately from legacy 
   const f = await mount(t, { view, components: [0] })
   assert.match(workflowMarkers(f, 'Primary')?.textContent ?? '', /未开始 1 · 进行中 1 · 阻塞 1 · 已交付 1 · 未标记 2/)
   assert.match(workflowMarkers(f, 'Secondary')?.textContent ?? '', /^已交付 2$/)
-  assert.match(f.container.querySelector('[aria-label="工作流进度"]').textContent, /旧票 1（业务报告）.*Legacy phase（互斥统计） · 阻塞 1/)
+  assert.match(f.container.querySelector('[aria-label="工作流进度"]').textContent, /独立记录 1.*Legacy phase（互斥统计） · 阻塞 1/)
   assert.match(f.container.querySelector('[aria-label="查看 T 任务占位"]').textContent, /T 未知/)
   assert.match(f.container.querySelector('[aria-label="查看 S 在跑子代理"]').textContent, /S 未知/)
   assert.equal(f.initial.fullCalls.length, 1, 'only the established full seat read was used')
@@ -59,7 +59,8 @@ test('native full input exposes incomplete authorized reference coverage without
   const old = withReferences([row('Primary', 'only-visible', 2)])
   delete old.records.capabilities.taskReferenceProgress
   f.initial.view = old; await f.refresh()
-  assert.match(workflows(), /Primary · 任务引用 1 · 旧票 0（业务报告）/)
+  assert.match(workflows(), /Primary · 任务引用 1/)
+  assert.doesNotMatch(workflows(), /旧票|业务报告|独立记录 0/)
   assert.doesNotMatch(workflows(), /任务标记|未标记|未开始/)
 })
 
@@ -139,7 +140,7 @@ test('native compact input shows assigned-scope markers without loading full det
   } })
   assert.match(workflowMarkers(f, 'Assignment')?.textContent ?? '', /^阻塞 1 · 已交付 1 · 未标记 2$/)
   const reminders = f.container.querySelector('[aria-label="常驻协作提醒"]')
-  assert.match(reminders.textContent, /任务引用 4 · 旧票 1（业务报告） · 当前分配范围统计/)
+  assert.match(reminders.textContent, /任务引用 4 · 独立记录 1 · 当前分配范围统计/)
   const workflow = f.container.querySelector('[aria-label="工作流进度"]')
   assert.match(workflow.textContent, /旧报告已交付 1/)
   assert.equal(workflow.querySelector('button,a'), null, 'no extra workflow action')
@@ -153,7 +154,7 @@ test('native compact input preserves old workflow reports when marker fields are
   delete progress.records.workflows[0].progressCounts
   const f = await mount(t, { view, components: [0], readInputProgress: async () => ok(progress) })
   const workflow = f.container.querySelector('[aria-label="工作流进度"]')
-  assert.match(workflow?.textContent ?? '', /Assignment · 任务引用 4 · 旧票 1（业务报告）.*旧报告已交付 1/)
+  assert.match(workflow?.textContent ?? '', /Assignment · 任务引用 4 · 独立记录 1.*旧报告已交付 1/)
   assert.doesNotMatch(workflow.textContent, /任务标记|未标记|未开始/)
   assert.deepEqual(f.initial.fullCalls, [])
 })

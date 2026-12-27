@@ -3,23 +3,23 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { mountedFixture, sdk, signal } from './fixtures/runtime-host.mjs'
-const { WorkflowManager } = await import('../src/workflows/manager.ts')
+import { sdk, signal } from './fixtures/runtime-host.mjs'
+import { mountedEditor } from './fixtures/workflow-editor.mjs'
 
 const path = 'private-drafts'
 const binding = { primary: 'local', extras: [], winners: {}, local: { id: 'inline', name: 'Private source', path } }
 
 async function fixture(t) {
   const workspacePath = await mkdtemp(join(tmpdir(), 'edit-notices-'))
-  const manager = new WorkflowManager('stable', () => {}, () => {})
-  t.after(async () => { await manager.close(); await rm(workspacePath, { recursive: true, force: true }) })
+  t.after(() => rm(workspacePath, { recursive: true, force: true }))
   await mkdir(join(workspacePath, path, 'demo'), { recursive: true })
   await writeFile(join(workspacePath, path, 'demo', 'SKILL.md'), 'Secret example')
-  const f = await mountedFixture(t, { workspacePath, onWorkflows: manager.request.bind(manager) })
+  const f = await mountedEditor(t, { workspacePath })
+  const { manager } = f
   const host = f.mounted.workflows
   const { library } = await host.read('W')
   const bind = async () => {
-    await host.save('W', { library, binding }, 0)
+    await host.save('W', { library, binding }, 1)
     await host.bind('root', binding, 'W')
   }
   const run = async args => {
@@ -30,12 +30,12 @@ async function fixture(t) {
   const prepare = () => run({ operation: 'prepare', path })
   let step = 0
   const pre = async (agent = f.root, messages = []) => {
-    const decision = await f.ctx.waterfall('agent/pre-step', { agent, turn: 1, step: ++step, signal: signal() },
+    const decision = await f.ctx.waterfall('agent/pre-step', { agent, messages, turn: 1, step: ++step, signal: signal() },
       async () => ({ kind: 'enter', messages }))
-    return decision.messages
+    return decision.messages.filter(m => m.source.kind !== 'skill-catalog' && m.source.kind !== 'workflows-identity')
   }
   const other = async (operation, fields = {}) => manager.request(host, { sessionId: 'other', workspaceId: 'W', root: workspacePath, running: false },
-    { action: 'publication', sourceId: 'local', sessionId: 'other', workspaceId: 'W', operation, revision: 1, ...fields }, signal())
+    { action: 'publication', sourceId: 'local', sessionId: 'other', workspaceId: 'W', operation, revision: 2, ...fields }, signal())
   return { ...f, host, bind, prepare, run, pre, other }
 }
 

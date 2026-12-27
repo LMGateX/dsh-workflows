@@ -25,6 +25,21 @@ async function ready(t) {
   return f
 }
 
+test('single-field paused nodes are blocked even when retained, not active or completed', async t => {
+  const f = await ready(t)
+  const phases = { ...mapping, display: { stage: 'phase' },
+    occupancy: { retain: ['hold', 'editing'], release: ['published'], idle: ['queued'] } }
+  f.text = ['## delivery', '```json', JSON.stringify({ batch: 'B07', revision: 1,
+    nodes: [{ node: 'D01', phase: 'hold' }, { node: 'D02', phase: 'editing' },
+      { node: 'D03', phase: 'published' }, { node: 'D04', phase: 'queued' }] }), '```'].join('\n')
+  await f.map({ ...bind, mapping: phases })
+  const { deliveryMap } = await f.read()
+  assert.equal(deliveryMap.used, 2)
+  assert.deepEqual(deliveryMap.progress, { completed: 1, inProgress: 1, blocked: 1 })
+  assert.deepEqual(deliveryMap.rows.map(r => r.status), ['blocked', 'inProgress', 'completed', 'idle'])
+  assert.equal('status' in (await f.map({ action: 'mapped' })).rows[0], false, 'UI grouping is not a new tool field')
+})
+
 test('owner binds a batch once; task rows and T read the same fresh revision without reserving host tickets', async t => {
   const f = await ready(t)
   const saved = await f.map()
@@ -36,13 +51,18 @@ test('owner binds a batch once; task rows and T read the same fresh revision wit
     ['D01', 'legacy', 'hold', 'bob', 'Pending decision', true],
     ['D02', 'B07/D02', 'unassigned', null, null, false],
   ])
-  f.text = original.replace('revision: 1', 'revision: 2').replace('hold', 'accepted')
+  f.text = original.replace('revision: 1', 'revision: 2').replace('{"kind":"hold"', '{"kind":"hold"},{"kind":"superseded"')
+  const paused = (await f.read()).deliveryMap
+  assert.equal(paused.rows[0].stage, 'superseded')
+  assert.equal(paused.rows[0].status, 'blocked', 'the last event alone does not determine the group')
+  f.text = original.replace('revision: 1', 'revision: 3').replace('hold', 'accepted')
   assert.equal((await f.read()).deliveryMap.used, 1)
-  f.text = original.replace('revision: 1', 'revision: 3').replace('hold', 'return_verified')
+  assert.equal((await f.read()).deliveryMap.rows[0].status, 'inProgress')
+  f.text = original.replace('revision: 1', 'revision: 4').replace('hold', 'return_verified')
   assert.equal((await f.read()).deliveryMap.used, 0)
   await f.reopen()
   const page = await f.map({ action: 'mapped' })
-  assert.equal(page.sources[0].revision, 3)
+  assert.equal(page.sources[0].revision, 4)
   assert.equal(page.rows[0].held, false)
 })
 
@@ -98,12 +118,15 @@ test('a local .agents worktree file feeds the same compact and detailed T; moved
   assert.notEqual(result.isError, true, result.error?.message)
   assert.equal((await full()).deliveryMap.used, 1)
   assert.equal((await full()).deliveryMap.sources[0].source, source)
-  assert.deepEqual((await compact()).deliveryMap, { used: 1, capacity: 2, total: 2 })
+  assert.deepEqual((await compact()).deliveryMap, { used: 1, capacity: 2, total: 2,
+    sources: [{ batch: 'B07', source }], progress: { completed: 0, inProgress: 0, blocked: 1 } })
   await writeFile(file, original.replace('revision: 1', 'revision: 2').replace('hold', 'return_verified'))
   assert.equal((await compact()).deliveryMap.used, 0)
+  assert.deepEqual((await compact()).deliveryMap.progress, { completed: 1, inProgress: 0, blocked: 0 })
   await writeFile(file, original)
   assert.equal((await full()).deliveryMap.sources[0].status, 'stale')
   assert.equal((await compact()).deliveryMap.used, null)
+  assert.equal((await compact()).deliveryMap.progress, null)
   await rm(file)
   assert.equal((await full()).deliveryMap.sources[0].status, 'unavailable')
   await writeFile(join(root, 'other.md'), original.replace('revision: 1', 'revision: 3'))
@@ -194,12 +217,14 @@ test('custom vocabulary distinguishes batches, leaves idle rows visible and refu
   const first = await f.map({ action: 'mapped' })
   assert.equal(first.used, 2)
   assert.equal(first.total, 12)
+  assert.deepEqual((await f.read()).deliveryMap.progress, { completed: 0, inProgress: 1, blocked: 1 })
   assert.deepEqual(first.rows.filter(r => r.held).map(row => row.localTicketId), ['legacy', 'B08/D01'])
   assert.equal((await f.map(first.next)).next, null)
   sequence++
   await assert.rejects(f.map(first.next), { code: 'revision-conflict' })
   f.text = original.replace('D02', 'other')
   assert.equal((await f.read()).deliveryMap.used, null)
+  assert.equal((await f.read()).deliveryMap.progress, null, 'never show partial counts as the whole batch')
 })
 
 test('a mapped legacy handle stays discoverable without offering its former progress as current', async t => {

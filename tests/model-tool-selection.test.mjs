@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { actualAgent, caller, core, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture, ticket, workflow } from './fixtures/runtime-host.mjs'
+import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 
 const selected = tools => ({ ...policy(), workspaceOverrides: { W: { tools } } })
 const sha = text => createHash('sha256').update(text).digest('hex')
@@ -36,6 +37,51 @@ async function body(f, tool, detail, multiple = false) {
   assert.fail('content did not terminate')
 }
 
+test('help cannot create its own session association before admission', async t => {
+  const f = await mountedFixture(t)
+  // Publish tools, but do not simulate the first admitted step or seed an association.
+  await f.runtime.savePolicy(operator, policy(), 0, signal())
+  const before = f.snapshotUnits()
+  for (const name of ['workflows_record', 'workflows_window', 'workflows_history', 'workflows_controls']) {
+    assert.ok(f.ctx.tools.get(name, f.root), name)
+    const result = await f.execute(name, { request: { action: 'help' } })
+    assert.equal(result.isError, true, name)
+    assert.doesNotMatch(JSON.stringify(result.content), /Action contract:/u)
+  }
+  assert.deepEqual(f.snapshotUnits(), before)
+})
+
+test('help cannot bypass coordination or stale tool grants, and decision-only help stays narrow', async t => {
+  const f = await mountedFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  const args = { request: { action: 'help' } }
+  const step = sdk.ToolStep.capture(f.ctx.tools, f.root)
+  const tools = ['workflows_record', 'workflows_window', 'workflows_history', 'workflows_controls']
+  for (const name of tools) assert.ok(f.ctx.tools.get(name, f.root))
+  const member = await f.execute('workflows_history', args, f.child)
+  assert.equal(member.isError, true, 'the history contract requires a coordinator')
+  assert.doesNotMatch(JSON.stringify(member.content), /purge-source|throughRevision/u)
+  const records = await f.execute('workflows_record', args, f.child)
+  assert.deepEqual(records.value, await run(f, 'workflows_record', args.request), 'same static instructions, no session or task data')
+  await f.runtime.savePolicy(operator, { ...policy(), workspaceOverrides: { W: { workspace: { decisionOnly: true } } } }, 1, signal())
+  const before = f.snapshotUnits()
+  for (const name of tools) {
+    const stale = await executeRegistryTool(f.ctx, { name, toolStep: step, arguments: args, callId: 'stale-' + name, agent: f.root, signal: signal() }, loadSDK)
+    assert.equal(stale.isError, true, name)
+    assert.doesNotMatch(JSON.stringify(stale.content), /Action contract:/u)
+  }
+  const decision = 'workflows_decision'
+  assert.equal((await f.execute(decision, args, f.child)).isError, true)
+  const { description, parameters } = f.ctx.tools.get(decision, f.root)
+  assert.match(description, /help/u)
+  assert.doesNotMatch(description, /DecisionResult =|decisionId: string/u)
+  assert.deepEqual(sdk.validateJsonSchemaValue(parameters, args), [])
+  const { contract } = await run(f, decision, args.request)
+  assert.match(contract, /workflowId="decisions".*put-decision.*DecisionResult =/u)
+  assert.doesNotMatch(description + contract, /workflows_record|put-ticket|ticketIds|awaitingImplementation/u)
+  assert.deepEqual(f.snapshotUnits(), before)
+})
+
 test('delegated controls save persistent-use overrides, expose exact policy and refuse legacy replacement', async t => {
   const f = await mountedFixture(t)
   const old = policy()
@@ -66,8 +112,10 @@ test('delegated controls save persistent-use overrides, expose exact policy and 
   assert.equal(restored.revision, 3)
   assert.equal((await f.mounted.ports.readSessionPolicy('root', signal())).persistentUse.allowed, true)
   const description = f.ctx.tools.get(name, f.root).description
-  assert.match(description, /policyVersion: 2/)
-  assert.match(description, /persistentUse\?: boolean/)
+  assert.match(description, /complete sparse intent replacement, not a patch/)
+  const { contract } = await run(f, name, { action: 'help' })
+  assert.match(contract, /policyVersion: 2/)
+  assert.match(contract, /persistentUse\?: boolean/)
 })
 
 test('controls and history independently recover bounded bodies; old and cross-tool locators fail', async t => {
@@ -79,11 +127,12 @@ test('controls and history independently recover bounded bodies; old and cross-t
   const prior = (await run(f, 'workflows_history', query)).rows[0].detail
   assert.equal(prior.tool, 'workflows_record')
   assert.equal(prior.action, 'detail')
-  assert.match(f.ctx.tools.get('workflows_controls', f.root).description, /team\?: boolean/)
-  assert.match(f.ctx.tools.get('workflows_controls', f.root).description, /tools \{record\?: boolean\|"decisions"/u)
   const next = selected({ record: false })
   await f.runtime.savePolicy(operator, next, 1, signal())
   assert.equal(f.ctx.tools.get('workflows_record', f.root), undefined)
+  const { contract } = await run(f, 'workflows_controls', { action: 'help' })
+  assert.match(contract, /team\?: boolean/)
+  assert.match(contract, /tools \{record\?: boolean\|"decisions"/u)
   const controls = await run(f, 'workflows_controls', { action: 'read', query: { kind: 'workspace' } })
   assert.doesNotMatch(JSON.stringify(controls), /workflows_record|record\.detail/)
   assert.deepEqual(await body(f, 'workflows_controls', controls.rows[0].detail), next.workspaceOverrides.W)

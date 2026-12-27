@@ -1526,7 +1526,7 @@ for (const [countingScope, label, otherLabel] of [
     const summary = named(container, '协作进度摘要')
     assert(summary.textContent.includes(label))
     assert(!summary.textContent.includes(otherLabel), 'scope is translated from actual facts, not hardcoded')
-    assert.match(summary.textContent, /票 7/)
+    assert.match(summary.textContent, /独立记录 7/)
     assert.match(summary.textContent, /部分接口可评审 3/)
     assert.match(summary.textContent, /任务自定义验收/)
     assert.match(summary.textContent, /T 未知/)
@@ -1608,7 +1608,7 @@ test('input summary shows a ticketless workflow compactly and never hides rows w
   const { container } = await mount(t, client.ObservedInputSummary, { sessionId: 'dom-session', observer, openDetails: () => assert.fail('disabled details entrance must not be advertised') })
   const summary = named(container, '协作进度摘要')
   const text = summary.textContent
-  assert.match(text, /design-flow \/ 设计阶段 · 暂无票/)
+  assert.match(text, /design-flow \/ 设计阶段 · 暂无节点/)
   assert.doesNotMatch(text, /研究中 0|待讨论 0/)
   assert.match(text, /old-flow/)
   assert.match(text, /active-flow/)
@@ -2097,7 +2097,7 @@ test('input summary displays live counts only when collaboration is eligible', a
   t.after(() => observer.dispose())
   const { container } = await mount(t, client.ObservedInputSummary, { sessionId: 'dom-session', observer, openDetails: () => { throw new Error('automatic panel opening') } })
   const summary = named(container, '协作进度摘要')
-  assert.match(summary.textContent, /票 7/)
+  assert.match(summary.textContent, /独立记录 7/)
   assert.doesNotMatch(summary.textContent, /协作管理未生效/)
 })
 

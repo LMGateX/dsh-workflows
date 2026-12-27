@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
 import { observeSkillRead } from './skill-results.js'
+import { authoringOrigin } from './edit-access.js'
 import { discoverReleases, publicationIdentity, usesWorkspaceRoot } from './loader.js'
 import { previousStable, sameFamily, sessionBinding, stableBinding, switchBinding } from './session-policy.js'
 import { applyCompanionPolicy, checkSubscriptionSave, normalizeNewSources, subscriptionRequest, syncSubscriptions } from './subscriptions.js'
@@ -315,7 +316,7 @@ export class WorkflowManager {
     const skill = loaded.skills.find(row => row.name === AUTHORING)
     if (!skill) throw new Error('Missing built-in ' + AUTHORING)
     const candidate = customCandidate(skill, loaded.revision)
-    this.origins.set(candidate, { source: ownerToken(AUTHORING), version: loaded.revision })
+    this.origins.set(candidate, { source: authoringOrigin, version: loaded.revision })
     return { candidate, content: skill.content }
   }
 
@@ -428,13 +429,13 @@ export class WorkflowManager {
         }
         // Custom collections can materialize the exact same bytes and path as
         // the assistant. Only its own immutable candidate is valid in this mode.
-        if (snapshot.scope.authoringSession && candidate !== row) return
+        const origin = this.origins.get(row)
+        if (candidate !== row && (snapshot.scope.authoringSession || origin?.source === authoringOrigin)) return
         if (row.locator !== candidate.locator || row.path !== candidate.path || row.description !== candidate.description) return
         const content = snapshot.bodies.get(row)
         if (content === undefined) return
         const { rank: _rank, locator: _locator, ...summary } = row
         const definition = { ...summary, content }
-        const origin = this.origins.get(row)
         if (origin && snapshot.settings) {
           this.origins.set(definition, origin)
           const { host, scope, settings, generation } = snapshot

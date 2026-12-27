@@ -21,11 +21,17 @@ export interface DeliveryRow {
     readonly node: string;
     readonly workflowId: string;
     readonly localTicketId: string;
+    readonly status: keyof DeliveryProgress | 'idle';
     readonly stage: string;
     readonly held: boolean;
     readonly owner: string | null;
     readonly title: string | null;
     readonly reason: string | null;
+}
+export interface DeliveryProgress {
+    readonly completed: number;
+    readonly inProgress: number;
+    readonly blocked: number;
 }
 export declare const MAX_SOURCE_BYTES: number;
 export declare const digest: (text: string) => string;
@@ -33,6 +39,11 @@ export declare function parseDeliveryMapping(value: unknown): DeliveryMapping;
 export declare const handleFor: (map: DeliveryMapping, node: string) => string;
 export declare function extractDelivery(text: string, map: DeliveryMapping): {
     rows: DeliveryRow[];
+    progress: {
+        completed: number;
+        inProgress: number;
+        blocked: number;
+    };
     revision: number;
     hash: string;
 };
