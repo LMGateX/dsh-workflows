@@ -49,9 +49,9 @@ export const test = base.extend({
         await profile.http(entry, { install, ...input }, async ({ url, current }, command) => {
           install = undefined
           const contexts = [], errors = []
-          async function open(colorScheme = 'light', session, locale = session?.locale ?? 'zh-CN') {
+          async function open(colorScheme = 'light', session, locale = session?.locale ?? 'zh-CN', hasTouch = false) {
             const english = locale === 'en-US'
-            const context = await browser.newContext({ colorScheme, locale })
+            const context = await browser.newContext({ colorScheme, locale, hasTouch })
             contexts.push(context)
             const page = await context.newPage()
             page.on('pageerror', error => errors.push(error.name))

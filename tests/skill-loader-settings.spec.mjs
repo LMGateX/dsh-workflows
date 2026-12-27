@@ -112,7 +112,7 @@ async function apply(page, revision) {
 test('a preset is only a preview until confirmed; ordinary drafts survive categories and workspace changes', async ({ boot }) => {
   const preset = (page, key) => page.locator(`[data-settings-preset="${key}"]`)
   await boot({}, async ({ open, command }) => {
-    const page = await open()
+    const page = await open('light', undefined, 'zh-CN', true)
     await expect(page.locator('[data-settings-category]')).toHaveText([
       '概览', '工作流管理', 'Skill 加载', '协作与资源', '责任与交付', '收件与回流', '裁决与授权', '界面与通知', '数据与历史', '高级与诊断',
     ])
@@ -130,7 +130,12 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
     await page.setViewportSize({ width: 390, height: 760 })
     await expect(rail).toBeHidden()
     await expect(picker).toBeVisible()
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true)
     await expect(picker).toHaveValue('overview')
+    const touchHeight = control => control.evaluate(element => element.getBoundingClientRect().height)
+    expect(await touchHeight(page.getByLabel('配置编辑范围', { exact: true }))).toBeGreaterThanOrEqual(44)
+    await category(page, 'workflows')
+    expect(await touchHeight(page.getByLabel('目标工作区', { exact: true }))).toBeGreaterThanOrEqual(44)
     await category(page, 'skills')
     await expect(persistence(page)).toBeVisible()
     await category(page, 'overview')
@@ -160,6 +165,8 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
     await scope(page, 'Consumption')
     await expect(persistence(page)).toHaveValue('off')
     expect((await command('policy')).revision).toBe(0)
+    await page.setViewportSize({ width: 390, height: 760 })
+    await expect(picker).toBeVisible()
     await apply(page, 1)
     const id = await scopeId(page, 'Consumption')
     const saved = await command('policy')

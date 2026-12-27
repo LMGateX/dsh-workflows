@@ -33,6 +33,27 @@ export function validate(report, job, requireAll = process.env.DSH_TEST_REQUIRE_
   return report.counts
 }
 
+// These suites assert wall-clock budgets. Drain this small lane before launching
+// CPU-heavy cold boots or competing compilation. Never relax a deadline or retry.
+const timed = new Set([
+  'runtime-write-coalescing', 'native-catalog-bound', 'native-catalog-shape',
+  'worktree-observation-runtime', 'inbox-perf-web',
+].map(name => `tests/${name}.test.mjs`))
+
+export async function dispatch(jobs, run, options = {}) {
+  const latency = jobs.filter(job => timed.has(job.file))
+  const general = jobs.filter(job => !timed.has(job.file))
+  if (!latency.length) return runPool(general, run, options)
+  const failures = []
+  try { await runPool(latency, run, { ...options, label: 'latency', maximum: 1 }) }
+  catch (error) {
+    if (!(error instanceof AggregateError)) throw error
+    failures.push(...error.errors)
+  }
+  if (general.length) await runPool(general, run, options)
+  if (failures.length) throw new AggregateError(failures, 'Latency checks failed')
+}
+
 async function main(args) {
   const files = (await readdir('tests')).filter(file => file.endsWith('.test.mjs')).sort().map(file => 'tests/' + file)
   for (const file of args) assert.ok(files.includes(file), `Unknown test suite: ${file}`)
@@ -41,7 +62,7 @@ async function main(args) {
   const totals = { tests: 0, passed: 0, failed: 0, cancelled: 0, skipped: 0, todo: 0 }
   let next = 0
   try {
-    await runPool(jobs, async job => {
+    await dispatch(jobs, async job => {
       const receipt = join(dir, `${++next}.json`)
       const selection = job.title ? ['--test-name-pattern=^' + RegExp.escape(job.title) + '$'] : []
       await runNode(['--test', ...selection, '--test-reporter=spec', '--test-reporter-destination=stdout',

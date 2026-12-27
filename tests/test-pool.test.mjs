@@ -77,3 +77,14 @@ test('the Node summary rejects file-only passes, unrelated cases and hidden skip
   assert.equal(validate(optional, job, false).skipped, 1)
   assert.throws(() => validate(optional, job, true), /Incomplete/)
 })
+
+test('wall-clock checks run before the general pool without competing with cold Web installs', async () => {
+  const { plan, dispatch } = await import('../scripts/test.mjs')
+  const files = ['tests/engine-gate.test.mjs', 'tests/runtime-write-coalescing.test.mjs', 'tests/native-catalog-bound.test.mjs']
+  const observed = []
+  await dispatch(await plan(files), async job => {
+    observed.push(job.file)
+    if (job.file === files[0]) assert.equal(observed.length, 3)
+  }, { sample: () => quiet, log() {} })
+  assert.deepEqual(observed, [files[1], files[2], files[0]])
+})

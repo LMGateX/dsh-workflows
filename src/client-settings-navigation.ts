@@ -123,7 +123,8 @@ export const settingsStyles = `
   :where([data-workflows-settings]) :is([data-settings-preset], [data-settings-apply]) { flex:1 1 120px; text-align:center }
 }
 @media (pointer:coarse) {
-  [data-workflows-settings] :is(button, summary, select) { min-height:44px }
+  /* Touch targets must also override compact inline sizes from shared controls. */
+  [data-workflows-settings] :is(button, summary, select) { min-height:44px !important }
 }
 `
 
