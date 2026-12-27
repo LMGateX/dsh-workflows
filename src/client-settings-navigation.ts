@@ -1,26 +1,64 @@
+import { createElement as h, type ChangeEvent, type KeyboardEvent } from 'react'
+
 export const categories = {
-  overview: { scope: 'policy', title: ['概览', 'Overview'],
-    note: ['先核对插件与协作开关，再按需试用预设。', 'Check plugin and collaboration switches before trying a preset.'] },
-  workflows: { scope: 'own', title: ['工作流管理', 'Workflow management'],
-    note: ['展开下方设置，为工作区指定一次创作会话、选择工作流，或管理全局来源与默认组合。这里的更改单独保存。', 'Expand the settings below to designate one authoring session, choose workspace workflows or manage the global library and defaults. Save changes here separately.'] },
-  skills: { scope: 'policy', title: ['Skill 加载', 'Skill loading'],
-    note: ['加载器按配置档单独保存。持久化和回收按普通策略保存。', 'Save the loader per profile. Persistence and cleanup use the ordinary policy.'] },
-  collaboration: { scope: 'policy', title: ['协作与资源', 'Collaboration & resources'],
-    note: ['选择协作模式，再配置上下文、功能和可用工具。', 'Choose a mode, then configure context, features and tools.'] },
-  delivery: { scope: 'filter', title: ['责任与交付', 'Responsibility & delivery'],
-    note: ['按范围筛选会话。会话授权和监督设置分别保存。', 'Filter sessions by scope. Save session permissions and supervision separately.'] },
-  inbox: { scope: 'own', title: ['收件与回流', 'Inbox & follow-up'],
-    note: ['在这里选择接管对象。工作区设置和全局默认分别保存。', 'Choose the inbox below. Save workspace and global routing separately.'] },
-  decisions: { scope: 'policy', title: ['裁决与授权', 'Decisions & authorization'],
-    note: ['推荐支持按会话单独授权。交互偏好按普通策略保存。', 'Authorize recommendations per session. Interaction preferences use the ordinary policy.'] },
-  display: { scope: 'policy', title: ['界面与通知', 'Interface & notifications'],
-    note: ['个人提醒仅保存在本浏览器。显示位置按普通策略保存。', 'Personal alerts apply to this browser. Interface placements use the ordinary policy.'] },
-  history: { scope: 'filter', title: ['数据与历史', 'Data & history'],
-    note: ['按范围筛选会话，选择后才读取详情。', 'Filter sessions by scope. Select one to load its details.'] },
-  advanced: { scope: 'filter', title: ['高级与诊断', 'Advanced & diagnostics'],
-    note: ['核对界面限制和当前范围的策略草稿。', 'Inspect interface limits and the policy draft for this scope.'] },
+  overview: { scope: 'policy', title: ['概览', 'Overview'] },
+  workflows: { scope: 'own', title: ['工作流管理', 'Workflow management'] },
+  skills: { scope: 'policy', title: ['Skill 加载', 'Skill loading'] },
+  collaboration: { scope: 'policy', title: ['协作与资源', 'Collaboration & resources'] },
+  delivery: { scope: 'filter', title: ['责任与交付', 'Responsibility & delivery'] },
+  inbox: { scope: 'own', title: ['收件与回流', 'Inbox & follow-up'] },
+  decisions: { scope: 'policy', title: ['裁决与授权', 'Decisions & authorization'] },
+  display: { scope: 'policy', title: ['界面与通知', 'Interface & notifications'] },
+  history: { scope: 'filter', title: ['数据与历史', 'Data & history'] },
+  advanced: { scope: 'filter', title: ['高级与诊断', 'Advanced & diagnostics'] },
 } as const
 export type Category = keyof typeof categories
+
+export const categoryHints: Partial<Record<Category, readonly [string, string]>> = {
+  workflows: ['工作流设置单独保存。', 'Save workflow changes separately.'],
+  skills: ['持久化和回收按普通策略保存。', 'Persistence and cleanup use the ordinary policy.'],
+  inbox: ['工作区和全局默认分别保存。', 'Save workspace and global routing separately.'],
+  history: ['按范围筛选会话，选择后才读取详情。', 'Filter sessions by scope. Select one to load details.'],
+}
+
+const categoryGroups = [
+  { title: ['常规与工作流', 'General & workflows'], pages: ['overview', 'workflows', 'skills'] },
+  { title: ['协作管理', 'Collaboration'], pages: ['collaboration', 'delivery', 'inbox', 'decisions'] },
+  { title: ['偏好与维护', 'Preferences & maintenance'], pages: ['display', 'history', 'advanced'] },
+] as const
+
+// Keep one tab stop on the rail. Arrow keys follow reading order across group boundaries.
+export function moveInNavigation(event: KeyboardEvent<HTMLElement>): void {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+  const index = buttons.findIndex(button => button === event.target)
+  if (index < 0) return
+  const next = event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1)
+    : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? buttons.at(index - 1)
+    : event.key === 'ArrowRight' || event.key === 'ArrowDown' ? buttons[(index + 1) % buttons.length] : undefined
+  if (!next) return
+  event.preventDefault()
+  next.focus()
+  next.click()
+}
+
+export function SettingsNavigation({ active, choose, panelId, t }: {
+  active: Category; choose: (page: Category) => void; panelId: (page: Category) => string; t: (zh: string, en: string) => string
+}) {
+  const localized = ([zh, en]: readonly [string, string]) => t(zh, en)
+  const title = (page: Category) => localized(categories[page].title)
+  return h('nav', { 'aria-label': t('设置分类', 'Settings categories'), 'data-settings-nav': '' },
+    h('div', { 'data-settings-rail': '', onKeyDown: moveInNavigation }, categoryGroups.map(group =>
+      h('div', { key: group.title[1], role: 'group', 'aria-label': localized(group.title) },
+        h('span', { 'aria-hidden': true }, localized(group.title)),
+        group.pages.map(page => h('button', { key: page, type: 'button', tabIndex: active === page ? 0 : -1,
+          'aria-current': active === page ? 'page' : undefined, 'aria-controls': panelId(page),
+          'data-settings-category': page, onClick: () => choose(page) }, title(page)))))),
+    h('select', { 'aria-label': t('切换设置分类', 'Switch settings category'), 'data-settings-picker': '',
+      'aria-controls': panelId(active), value: active, onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.currentTarget.value as Category) },
+      categoryGroups.map(group => h('optgroup', { key: group.title[1], label: localized(group.title) },
+        group.pages.map(page => h('option', { key: page, value: page }, title(page)))))))
+}
 
 type ScopeName = { readonly label: string; readonly workspaceId: string }
 // Native options collapse whitespace. Reserve both global labels even when the locale changes.
@@ -47,8 +85,12 @@ export const settingsStyles = `
 [data-workflows-settings] summary { cursor:pointer; min-height:32px }
 :where([data-workflows-settings]) :is([data-settings-heading], [data-settings-scope], [data-settings-subhead]) { display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center; justify-content:space-between }
 :where([data-workflows-settings]) [data-settings-heading] { padding-bottom:12px; border-bottom:var(--wf-line) }
-:where([data-workflows-settings]) [data-settings-layout] { display:grid; grid-template-columns:11rem minmax(0,1fr); gap:24px; align-items:start }
-:where([data-workflows-settings]) [data-settings-nav] { display:grid; min-width:0; gap:3px; position:sticky; top:60px; border-inline-end:var(--wf-line); padding-inline-end:12px }
+:where([data-workflows-settings]) [data-settings-layout] { display:grid; grid-template-columns:11rem minmax(0,1fr); gap:24px; align-items:start; scroll-margin-top:64px }
+:where([data-workflows-settings]) [data-settings-nav] { min-width:0; position:sticky; top:60px }
+:where([data-workflows-settings]) [data-settings-rail] { display:grid; gap:16px; padding:3px 12px 3px 3px; border-inline-end:var(--wf-line); max-height:calc(100dvh - 76px); overflow:auto }
+:where([data-workflows-settings]) [data-settings-rail] [role=group] { display:grid; gap:2px; min-width:0 }
+:where([data-workflows-settings]) [data-settings-rail] span { color:var(--dsw-alias-label-secondary); font-size:12px; font-weight:600; padding:0 10px 2px }
+:where([data-workflows-settings]) [data-settings-picker] { display:none; width:100%; font:inherit; font-weight:600; color:inherit; background:var(--dsw-alias-bg-base); border:var(--wf-line); border-radius:8px; padding:6px 10px; min-height:40px }
 :where([data-workflows-settings]) :is([data-settings-nav] button, [data-settings-preset], [data-settings-apply], [data-settings-draft]) { font:inherit; color:inherit; background:transparent; border:var(--wf-line); border-radius:8px; padding:6px 10px; cursor:pointer; text-align:start }
 :where([data-workflows-settings]) [data-settings-nav] button { border:0; color:var(--dsw-alias-label-secondary); font-size:13px }
 :where([data-workflows-settings]) :is([data-settings-nav] [aria-current], [data-settings-preset][aria-pressed=true], [data-settings-apply]) { color:var(--dsw-alias-label-primary); font-weight:650; background:var(--wf-tint); box-shadow:inset 3px 0 var(--wf-accent) }
@@ -61,29 +103,27 @@ export const settingsStyles = `
 :where([data-workflows-settings]) [data-settings-diff] { padding:12px 0 0 }
 :where([data-workflows-settings]) [data-settings-diff] p { margin:4px 0 }
 [data-workflows-settings] button:disabled { cursor:not-allowed; opacity:.65 }
-:where([data-workflows-settings]) [data-workflow-editor] > summary { border-block:var(--wf-line) }
-:where([data-workflows-settings]) [data-workflow-editor][open] > summary { border-bottom:0 }
-:where([data-workflows-settings]) [data-workflow-scopes] { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,126px),1fr)); gap:4px; padding:4px; border-radius:10px; background:var(--dsw-alias-bg-module-platform) }
-:where([data-workflows-settings]) [data-workflow-scopes] button { border:1px solid transparent; background:transparent; border-radius:7px; cursor:pointer; color:inherit; font:inherit; padding:5px }
-:where([data-workflows-settings]) [data-workflow-scopes] [aria-pressed=true] { font-weight:650; border:var(--wf-line); background:var(--dsw-alias-bg-base); box-shadow:inset 0 -2px var(--wf-accent) }
+:where([data-workflows-settings]) :is([data-workflow-scopes], [data-settings-sections]) { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:4px; padding:4px; border-radius:10px; background:var(--dsw-alias-bg-module-platform) }
+:where([data-workflows-settings]) :is([data-workflow-scopes], [data-settings-sections]) button { border:1px solid transparent; background:transparent; border-radius:7px; cursor:pointer; color:inherit; font:inherit; padding:5px }
+:where([data-workflows-settings]) :is([data-workflow-scopes], [data-settings-sections]) [aria-pressed=true] { font-weight:650; border:var(--wf-line); background:var(--dsw-alias-bg-base); box-shadow:inset 0 -2px var(--wf-accent) }
 :where([data-workflows-settings]) [data-workflow-feedback]:empty { display:none }
 :where([data-workflows-settings]) [data-workflow-feedback]:not(:empty) { background:var(--wf-tint); padding:8px 12px; border-radius:8px }
 [data-workflows-settings] [data-inbox-save]:enabled { box-shadow:inset 0 0 0 1px var(--wf-accent); cursor:pointer }
 @media (hover:hover) {
-  :where([data-workflows-settings]) :is([data-settings-nav] button:hover, [data-settings-preset]:hover, [data-settings-draft]:hover) { background:var(--wf-tint); text-decoration:underline }
+  :where([data-workflows-settings]) :is([data-settings-nav] button:hover, [data-settings-sections] button:hover, [data-workflow-scopes] button:hover, [data-settings-preset]:hover, [data-settings-draft]:hover) { background:var(--wf-tint); text-decoration:underline }
 }
-@container (max-width: 700px) {
-  :where([data-workflows-settings]) [data-settings-layout] { grid-template-columns:minmax(0,1fr); gap:16px }
-  :where([data-workflows-settings]) [data-settings-nav] { grid-template-columns:repeat(auto-fit,minmax(min(100%,110px),1fr)); position:static; padding:0 0 10px; border:0; border-bottom:var(--wf-line) }
-  :where([data-workflows-settings]) [data-settings-nav] button { text-align:center; padding:5px 4px }
-  :where([data-workflows-settings]) [data-settings-nav] [aria-current] { box-shadow:inset 0 -2px var(--wf-accent) }
+@container (max-width: 600px) {
+  :where([data-workflows-settings]) [data-settings-layout] { grid-template-columns:minmax(0,1fr); gap:12px }
+  :where([data-workflows-settings]) [data-settings-nav] { position:static }
+  :where([data-workflows-settings]) [data-settings-rail] { display:none }
+  :where([data-workflows-settings]) [data-settings-picker] { display:block }
 }
 @container (max-width: 440px) {
   :where([data-workflows-settings]) :is([data-settings-scope] label, [data-settings-scope] select) { width:100% }
   :where([data-workflows-settings]) :is([data-settings-preset], [data-settings-apply]) { flex:1 1 120px; text-align:center }
 }
 @media (pointer:coarse) {
-  [data-workflows-settings] button, [data-workflows-settings] summary { min-height:44px }
+  [data-workflows-settings] :is(button, summary, select) { min-height:44px }
 }
 `
 

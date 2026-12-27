@@ -1,3 +1,10 @@
+# DSH Workflows 0.28.0
+
+- 宿主精确切换到 [DSH 0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)。更新 SDK、预设桥及六处消息来源类型声明。旧版请先读[升级与回退](MIGRATION.md)。
+- 设置页按用途分组。工作流管理打开即见工作区配置；大屏用侧栏、小屏用分类选择，页内顶栏切换相关内容。
+- 开发测试按可用 CPU、配额、内存与压力自动伸缩。拆分独立的升级和 Web 场景，不拆一次升级的前后步骤；严格检查分片结果。
+- DSH **0.4.0-rc.1 only**. Settings now open directly on the selected task. The test runner adapts to resource pressure while keeping each upgrade in its own isolated profile.
+
 # DSH Workflows 0.27.1
 
 - [交付文档映射](CONTROLS.md#delivery-map)支持主工作区下的 `.agents/worktrees/<名称>/…/delivery.md`，仍不跟随链接。任务引用与 T 读同一份记录，无需另填进度。

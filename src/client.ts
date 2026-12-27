@@ -13,8 +13,8 @@ import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { useAuthoringStatus, WorkflowSettingsPanel } from './client-workflows.js'
-import { categories, settingLabel, settingsStyles, workspaceTitles, type Category } from './client-settings-navigation.js'
-import { DeliveryPanel, DeliverySettings, DeliverySelector, InboxRoute, deliveryEligible, hasDelivery, operationId as newOperationId } from './client-delivery.js'
+import { categories, categoryHints, moveInNavigation, settingLabel, SettingsNavigation, settingsStyles, workspaceTitles, type Category } from './client-settings-navigation.js'
+import { DeliveryPanel, DeliveryPolicySettings, DeliverySettings, DeliverySelector, InboxRoute, deliveryEligible, hasDelivery, operationId as newOperationId } from './client-delivery.js'
 import { InboxSettingsCard, useSettingsConnection } from './client-delivery-settings.js'
 import { LoaderSettings, impactOf } from './client-loader.js'
 import type { LoaderImpact } from './controls/remote-contract.js'
@@ -2760,8 +2760,8 @@ function ModelToolsSettings(props: { readonly text: DecisionText; readonly previ
           name === 'record' ? h('option', { value: 'decisions' }, text('裁决专用', 'Decisions only')) : null,
           h('option', { value: 'off' }, text('禁用', 'Disabled')))))
   }
-  return h('details', { 'aria-label': text('模型工具', 'Model tools'), style: settingsPane },
-    settingsSummary(text('模型工具', 'Model tools'), text('已选 ', 'Selected ') + count + ' / ' + TOOL_NAMES.length + ' · ' + recordLabel + (preview.collaborationEnabled ? '' : text(' · 协作未生效', ' · Collaboration inactive'))),
+  return h('section', { 'aria-label': text('模型工具', 'Model tools'), style: settingsPane },
+    h('strong', { role: 'status' }, text('已选 ', 'Selected ') + count + ' / ' + TOOL_NAMES.length + ' · ' + recordLabel + (preview.collaborationEnabled ? '' : text(' · 协作未生效', ' · Collaboration inactive'))),
     h('div', { style: { paddingBottom: '12px' } },
       h('p', { style: settingsHint }, text('只决定提供给模型的工具，实际可用性仍取决于权限和额外开关。禁用工具不关闭观测或界面，也不阻止其他工具读取关联数据。', 'Availability still depends on permissions and other switches. Disabling a tool does not hide data from other tools, turn off observations or hide the interface.')),
       h('div', { style: { ...settingsActions, marginTop: 0, alignItems: 'center' } },
@@ -2777,7 +2777,7 @@ function ModelToolsSettings(props: { readonly text: DecisionText; readonly previ
       })))
 }
 function unsupportedSeatsDetails(text: DecisionText): ReactElement {
-  return h('details', null, h('summary', null, text('显示限制（宿主暂未提供对应接口）', 'Display limits (host interfaces unavailable)')),
+  return h('section', { 'data-settings-segment': '' }, h('h4', null, text('显示限制（宿主暂未提供对应接口）', 'Display limits (host interfaces unavailable)')),
     h('ul', null, h('li', null, text('独立的第二行会话标题：宿主没有可追加的全宽标题栏位置。', 'No full-width second row in the session header.')),
       h('li', null, text('会话列表常驻徽标：当前装饰只在空闲时显示，详情只在鼠标悬停时显示。', 'Session list badges appear only when idle; hover for details.')),
       h('li', null, text('后台打开协作面板：宿主打开标签页时会选中并展开，暂不支持不切换焦点的后台打开。', 'Opening a panel focuses and expands it. Background opening is unavailable.'))),
@@ -3005,9 +3005,8 @@ function RecommendationSettings(props: RecommendationPolicyFace & Pick<DecisionI
   const [target, setTarget] = useState<string | null>(null)
   const choices = settingsSessionChoices(props.workspaces, null)
   const selected = target !== null && choices.ids.includes(target) ? target : null
-  return h('details', { 'aria-label': t('会话推荐支持预授权', 'Session recommendation preauthorization'), style: settingsPane },
-    settingsSummary(t('推荐支持预授权', 'Recommendation preauthorization'), t('按主会话授权 · 单独保存', 'Applies to the main session · Saved separately')),
-    h('p', { style: settingsHint }, t('选择已有会话，查看或设置该主会话及其获准子会话的推荐偏好。', 'Select a session to review or change recommendation support for its main session and authorized descendants.')),
+  return h('section', { 'aria-label': t('会话推荐支持预授权', 'Session recommendation preauthorization'), style: settingsPane },
+    h('p', { style: settingsHint }, t('按主会话单独保存，适用于该主会话及其获准子会话。', 'Saved separately for the selected main session and its authorized descendants.')),
     h('label', { style: settingsField }, t('目标会话 ', 'Target session '), h('select', { 'aria-label': t('选择预授权会话', 'Select a session for preauthorization'), value: selected ?? '', style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => setTarget(event.target.value || null) },
       h('option', { value: '' }, t('请选择会话', 'Select a session')), ...choices.ids.map(id => h('option', { key: id, value: id }, id)))),
     props.unknown || choices.unknown ? diagnostic(t('会话列表暂不完整。', 'The session list is incomplete.')) : null,
@@ -3072,8 +3071,9 @@ function presetLeaves(key: Preset): PolicyChange[] {
 export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection & { readonly workflowTitles?: () => Readonly<Record<string, { title?: string; displayTitle?: string }>> | undefined; readonly workflowLocale?: WorkflowLocale | undefined } & RecommendationPolicyFace & { readonly remote: ControlsRemote; readonly refreshAll: () => void; readonly observe: (sessionId: string) => SessionObservation }): ReactElement {
   const text = useDecisionText(props.workflowLocale)
   const settingsId = useId()
-  const overviewButton = useRef<HTMLButtonElement>(null)
+  const layoutRef = useRef<HTMLDivElement>(null)
   const [category, setCategory] = useState<Category>('overview')
+  const [subpage, setSubpage] = useState<Partial<Record<Category, string>>>({})
   const [preset, choosePreset] = useState<Preset>('custom')
   const [saved, setSaved] = useState<PolicySnapshot | null>(null)
   const [draft, setDraft] = useState<PolicyIntent | null>(null)
@@ -3131,65 +3131,77 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
       deliveryGeneration: props.deliveryGeneration, remote: props.remote, locale: props.workflowLocale }),
     workspaces, ready: navigation === 'ready', revision: saved?.revision, style: settingsGroup, select: settingsSelect, hint: settingsHint })
   const recommendationSettings = h(RecommendationSettings, { key: 'recommendation-settings', workflowLocale: props.workflowLocale, workspaces, unknown: navigation !== 'ready', observe: props.observe, recommendationPolicy: props.recommendationPolicy })
-  const deliverySettings = saved === null || !hasDelivery(props.remote) ? null : h(DeliverySelector, {
+  const delivery = saved === null || !hasDelivery(props.remote) ? null : {
     key: JSON.stringify(['delivery', workspace]), remote: props.remote, deliveryGeneration: props.deliveryGeneration, workspaceId: workspace,
-    verified: workspace === null || workspaces.some(row => row.workspaceId === workspace && row.verified),
-    ids: settingsSessionChoices(workspaces.filter(row => row.verified), workspace).ids, locale: props.workflowLocale,
+    verified: workspace === null || workspaces.some(row => row.workspaceId === workspace && row.verified), locale: props.workflowLocale,
+  }
+  const deliverySettings = delivery && h(DeliverySelector, {
+    ...delivery, ids: settingsSessionChoices(workspaces.filter(row => row.verified), workspace).ids,
     label: id => {
       const row = workspaces.find(w => w.verified && w.sessionIds?.includes(id))
       const title = row?.sessionTitles && Object.hasOwn(row.sessionTitles, id) ? row.sessionTitles[id] : undefined
       return [row?.label, title, id].filter(Boolean).join(' · ')
     },
-    render: id => h(DeliveryTarget, { key: id, targetWorkspace: workspace, deliveryGeneration: props.deliveryGeneration, sessionId: id, observer: props.observe(id), remote: props.remote, locale: props.workflowLocale }), style: settingsPane })
+    render: id => h(DeliveryTarget, { key: id, targetWorkspace: workspace, deliveryGeneration: props.deliveryGeneration, sessionId: id, observer: props.observe(id), remote: props.remote, locale: props.workflowLocale }) })
   const categoryNames = Object.keys(categories) as Category[]
   const localized = ([zh, en]: readonly [string, string]) => text(zh, en)
   const title = (key: Category) => localized(categories[key].title)
   const panelId = (key: Category) => `${settingsId}-${key}`
-  const ordinary = categories[category].scope === 'policy'
+  const ordinary = categories[category].scope === 'policy' && subpage[category] !== 'alerts' && subpage[category] !== 'authorization'
+  // Hiding a page is not a reload. Keep each editor (including its original revision) mounted.
+  const sections = (key: Category, pages: readonly [id: string, label: string | null, body: ReactElement][]) => {
+    const active = pages.find(([id, label]) => label && id === subpage[key])?.[0] ?? pages[0]![0]
+    const idFor = (id: string) => panelId(key) + '-' + id
+    return h('div', { style: settingsStack },
+      h('div', { 'data-settings-sections': '', role: 'group', 'aria-label': title(key), onKeyDown: moveInNavigation },
+        pages.map(([id, label]) => label && h('button', { key: id, type: 'button', 'data-settings-view': id,
+          'aria-pressed': active === id, 'aria-controls': idFor(id), onClick: () => setSubpage(old => ({ ...old, [key]: id })) }, label))),
+      pages.map(([id, , body]) => h('div', { key: id, id: idFor(id), hidden: active !== id, style: settingsStack }, body)))
+  }
+  const openCategory = (next: Category) => {
+    setCategory(next)
+    // Switching from a long page must not land halfway down the next editor.
+    const layout = layoutRef.current
+    if (layout && layout.getBoundingClientRect().top < 0) layout.scrollIntoView({ block: 'start' })
+  }
   const unavailable = diagnostic(text('请核实工作区与访问权限后重新读取配置。', 'Verify workspace access and reload settings.'))
   // Keep independent editors mounted (with their own revisions and targets). Only the
   // active category gets a shared scope picker, directly before the fields it affects.
   const layout = (scopeBar: ReactElement, panels: Partial<Record<Category, ReactElement>>, saveBar?: ReactElement, edits = 0) => {
-    const leading: Partial<Record<Category, ReactElement>> = {
-      skills: loaderSettings, decisions: recommendationSettings,
-      display: h('details', { 'aria-label': text('个人提醒', 'Personal alerts'), style: settingsPane },
-        settingsSummary(text('个人提醒', 'Personal alerts'), text('仅本浏览器 · 单独保存', 'This browser only · Save separately')), h(BrowserNotificationPreferencesPanel, { text })),
-    }
     const content = { ...panels, workflows: workflowSettings ?? unavailable, inbox: inboxSettings }
+    const page = (key: Category) => {
+      const scope = key === category && (ordinary || categories[key].scope === 'filter') ? scopeBar : null
+      const editor = h(Fragment, null, key === 'skills' && loaderSettings, scope, content[key])
+      if (key === 'decisions') return sections(key, [
+        ['interaction', text('交互偏好', 'Interaction'), editor],
+        ['authorization', text('推荐支持预授权', 'Recommendation preauthorization'), recommendationSettings],
+      ])
+      if (key === 'display') return sections(key, [
+        ['placements', text('界面显示', 'Interface'), editor],
+        ['alerts', text('本浏览器提醒', 'Browser alerts'), h(BrowserNotificationPreferencesPanel, { text })],
+      ])
+      return editor
+    }
     return h('section', { 'data-workflows-settings': '', 'aria-label': text('插件配置', 'Plugin settings'), style: pageStyle },
       h('style', null, settingsStyles),
       h('header', { 'data-settings-heading': '' },
-        h('h2', { style: { margin: 0, fontSize: '22px', fontWeight: 650 } }, text('协作与提醒', 'Collaboration & alerts')),
+        h('h2', { style: { margin: 0, fontSize: '22px', fontWeight: 650 } }, text('Workflows 设置', 'Workflows settings')),
         !ordinary && edits > 0 && h('button', { type: 'button', 'data-settings-draft': '', 'aria-label': text('普通策略草稿', 'Ordinary policy draft'),
-          onClick: () => { setCategory('overview'); overviewButton.current?.focus() } },
+          onClick: () => {
+            openCategory('overview')
+            const overview = layoutRef.current?.querySelector<HTMLButtonElement>('[data-settings-category=overview]')
+            overview?.focus()
+            if (overview && overview.ownerDocument.activeElement !== overview) layoutRef.current?.querySelector<HTMLSelectElement>('[data-settings-picker]')?.focus()
+          } },
           text(`普通策略 · ${edits} 项未保存 · 返回概览`, `Policy · ${edits} unsaved · Back to overview`))),
       h('section', { 'aria-label': text('工作区协作管理', 'Workspace collaboration'), style: settingsStack },
-        h('div', { 'data-settings-layout': '' },
-          h('nav', { 'aria-label': text('设置分类', 'Settings categories'), 'data-settings-nav': '' }, categoryNames.map((key, index) =>
-            h('button', { key, type: 'button', ref: key === 'overview' ? overviewButton : undefined,
-              'aria-current': category === key ? 'page' : undefined, 'aria-controls': panelId(key), 'data-settings-category': key,
-              onClick: () => setCategory(key), onKeyDown: event => {
-                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-                const count = categoryNames.length
-                const buttons = Array.from(event.currentTarget.parentElement?.querySelectorAll('button') ?? [])
-                // Read the actual row break: the navigation wraps at container, not viewport, widths.
-                const columns = Math.max(1, buttons.findIndex(button => button.offsetTop !== buttons[0]?.offsetTop))
-                const column = index % columns
-                const offset = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1
-                  : event.key === 'ArrowUp' ? index >= columns ? index - columns : column + Math.floor((count - column - 1) / columns) * columns
-                  : event.key === 'ArrowDown' ? index + columns < count ? index + columns : column
-                  : event.key === 'ArrowLeft' ? (index + count - 1) % count : event.key === 'ArrowRight' ? (index + 1) % count : -1
-                const next = categoryNames[offset]
-                if (!next) return
-                event.preventDefault()
-                buttons[offset]?.focus()
-                setCategory(next)
-              } }, title(key)))),
+        h('div', { ref: layoutRef, 'data-settings-layout': '' },
+          h(SettingsNavigation, { active: category, choose: openCategory, panelId, t: text }),
           h('div', { style: settingsStack }, categoryNames.map(key =>
             h('section', { key, id: panelId(key), 'aria-labelledby': panelId(key) + '-title', hidden: key !== category, 'data-settings-panel': key, style: settingsStack },
               h('header', null, h('h3', { id: panelId(key) + '-title', style: { margin: 0, fontSize: '18px', fontWeight: 650 } }, title(key)),
-                h('p', { style: { ...settingsHint, margin: '2px 0 0' } }, localized(categories[key].note))),
-              leading[key], key === category && categories[key].scope !== 'own' ? scopeBar : null, content[key] ?? null)),
+                categoryHints[key] && h('p', { style: { ...settingsHint, margin: '2px 0 0' } }, localized(categoryHints[key]))),
+              page(key))),
             saveBar && h('div', { hidden: !ordinary }, saveBar)))))
   }
   if (saved === null || draft === null) return layout(h('section', { style: settingsCard },
@@ -3394,6 +3406,18 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
       h('div', { style: settingsActions }, h(Button, { type: 'button', onClick: () => setReload(value => value + 1) }, text('重新读取协作配置', 'Reload settings')),
         navigation === 'failed' ? h(Button, { type: 'button', onClick: () => setNavigation('global-only') }, text('只编辑全局默认', 'Edit global defaults only')) : null)), {})
   const paused = diagnostic(text('仅待你裁决模式下暂停。请在协作与资源切回完整协作。', 'Paused in decisions-only mode. Switch to full collaboration under Collaboration & resources.'))
+  const features = () => h('section', { 'aria-label': text('功能与上限', 'Features & limits'), style: settingsStack },
+    injectT,
+    h('div', { style: { ...settingsGrid, paddingBottom: '16px' } },
+      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, text('协作功能', 'Collaboration features')),
+        h('p', { style: settingsHint }, text(`已选 ${featureCount} / ${FEATURE_NAMES.length} 项功能。不会自动勾选对应的模型工具。`, `Selected ${featureCount} / ${FEATURE_NAMES.length} features. Model tools are configured separately.`)),
+        FEATURE_NAMES.map(featureField)),
+      h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, text('参考上限', 'Reference limits')),
+        h('p', { style: settingsHint }, text('留空继承。调整上限不会中止正在运行的子代理。', 'Leave blank to inherit. Changing limits will not terminate running agents.')),
+        (['ticketWindowSize', 'runningSubagentLimit'] as const).map(name => { const field = ('windows.' + name) as PolicyField; return h('label', { key: name, style: settingsField },
+          h('span', { style: { flex: '1 1 200px', fontWeight: 550, color: settingsAccent } }, settingLabel(text, CAPACITY_LABELS[name])), h(Input, { 'aria-label': settingLabel(text, CAPACITY_LABELS[name]), type: 'number', min: 1, step: 1, style: { width: '100px', maxWidth: '100%' }, value: String(ownLeaf(draft, workspace, field) ?? ''),
+            onChange: (event: ChangeEvent<HTMLInputElement>) => change(field, event.target.value === '' ? undefined : Number(event.target.value)) }),
+          h('small', { style: { flexBasis: '100%', color: settingsSecondary, fontSize: '12px' } }, text('草稿有效值：', 'Draft value: ') + (preview.windows[name] ?? text('未配置', 'Not set')) + text(' · 来源：', ' · Source: ') + settingLabel(text, SOURCE_LABELS[preview.sources[field]]))) }))))
   return layout(gatePanel, {
     overview: h('div', { style: settingsStack },
       h('section', { 'data-settings-segment': '' },
@@ -3410,46 +3434,41 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     skills: h('div', { style: settingsStack }, persistentSetting, recoverySetting),
     collaboration: h('div', { style: settingsStack },
       gateField('workspace.decisionOnly', text('协作管理模式', 'Collaboration mode'), preview.decisionOnly, preview.decisionOnly ? text('仅待你裁决', 'Decisions only') : text('完整协作', 'Full collaboration')),
-      !preview.decisionOnly && injectT,
-      preview.decisionOnly ? null : h(ModelToolsSettings, { text, preview, draft, workspace, busy, update }),
-      preview.decisionOnly ? paused : h('details', { key: 'features', 'aria-label': text('功能与上限', 'Features & limits'), style: settingsPane },
-        settingsSummary(text('功能与上限', 'Features & limits'), text('已选 ', 'Selected ') + featureCount + ' / ' + FEATURE_NAMES.length + text(' 项功能', ' features')),
-        h('div', { style: { ...settingsGrid, paddingBottom: '16px' } },
-          h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, text('协作功能', 'Collaboration features')),
-            h('p', { style: settingsHint }, text('控制哪些协作功能可用，不会自动勾选对应的模型工具。', 'Choose features without changing model tool selections.')),
-            FEATURE_NAMES.map(featureField)),
-          h('fieldset', { disabled: busy, style: settingsGroup }, h('legend', { style: settingsLegend }, text('参考上限', 'Reference limits')),
-            h('p', { style: settingsHint }, text('留空继承。调整上限不会中止正在运行的子代理。', 'Leave blank to inherit. Changing limits will not terminate running agents.')),
-            (['ticketWindowSize', 'runningSubagentLimit'] as const).map(name => { const field = ('windows.' + name) as PolicyField; return h('label', { key: name, style: settingsField },
-              h('span', { style: { flex: '1 1 200px', fontWeight: 550, color: settingsAccent } }, settingLabel(text, CAPACITY_LABELS[name])), h(Input, { 'aria-label': settingLabel(text, CAPACITY_LABELS[name]), type: 'number', min: 1, step: 1, style: { width: '100px', maxWidth: '100%' }, value: String(ownLeaf(draft, workspace, field) ?? ''),
-                onChange: (event: ChangeEvent<HTMLInputElement>) => change(field, event.target.value === '' ? undefined : Number(event.target.value)) }),
-              h('small', { style: { flexBasis: '100%', color: settingsSecondary, fontSize: '12px' } }, text('草稿有效值：', 'Draft value: ') + (preview.windows[name] ?? text('未配置', 'Not set')) + text(' · 来源：', ' · Source: ') + settingLabel(text, SOURCE_LABELS[preview.sources[field]]))) }))))),
+      preview.decisionOnly ? paused : sections('collaboration', [
+        ['features', text('功能与上限', 'Features & limits'), features()],
+        ['tools', text('模型工具', 'Model tools'), h(ModelToolsSettings, { text, preview, draft, workspace, busy, update })],
+      ])),
     decisions: h('section', { style: settingsGroup }, interaction,
             h('p', { style: settingsHint }, text('原生提问优先等待回复。异步裁决可在右栏或会话中答复，不需要等待该答复的工作可继续。', 'Native questions wait for a reply. Answer async decisions in chat or the sidebar while independent work continues.'))),
-    display: h('details', { 'aria-label': text('界面显示', 'Display'), style: settingsPane },
-      settingsSummary(text('界面显示', 'Display'), text('已选 ', 'Selected ') + displayCount + ' / ' + DISPLAY_NAMES.length + text(' 个位置', ' placements')),
+    display: h('section', { 'aria-label': text('界面显示', 'Display') },
       h('fieldset', { disabled: busy, style: { ...settingsGroup, border: 0, padding: '0 0 12px' } },
         h('legend', { style: settingsLegend }, text('界面显示位置', 'Interface placements')),
-        h('p', { style: settingsHint }, text('隐藏入口不关闭功能，不删除已有记录。个人提醒独立设置。', 'Hiding a view keeps features and records intact. Configure personal alerts separately.')),
+        h('p', { style: settingsHint }, text(`已选 ${displayCount} / ${DISPLAY_NAMES.length} 个位置。隐藏入口不关闭功能，不删除已有记录。`,
+          `${displayCount} / ${DISPLAY_NAMES.length} placements selected. Hiding a view keeps features and records intact.`)),
         h('div', { style: { ...settingsGrid, gap: '0 24px' } }, DISPLAY_NAMES.map(name => booleanField(('display.' + name) as PolicyField, settingLabel(text, DISPLAY_LABELS[name]), preview.display[name] ? text('显示', 'Shown') : text('隐藏', 'Hidden'))))),
     ),
-    delivery: h('div', { style: settingsStack }, deliverySettings ?? unavailable, hideSupervision ? paused : null,
-    h('details', { key: 'supervision-settings', hidden: hideSupervision, 'aria-label': hideSupervision ? undefined : text('进阶交付监督', 'Advanced delivery supervision'), style: settingsPane },
-      hideSupervision ? null : settingsSummary(text('交付监督', 'Delivery supervision'), currentTitle + text(' · 单独保存', ' · Save separately')),
-      h(SupervisionSettingsPanel, { text, remote: props.remote, workspace, hidden: hideSupervision, workspaceTitle: id => {
-        const row = workspaces.find(item => item.workspaceId === id && item.verified)
-        return row ? scopeTitle(row) : id
-      } }))),
+    delivery: h('div', { style: settingsStack },
+      sections('delivery', [
+        ['policy', text('交付策略', 'Delivery policy'), delivery ? h(DeliveryPolicySettings, delivery) : unavailable],
+        ['grants', text('会话授权', 'Session grants'), deliverySettings ?? unavailable],
+        ['supervision', hideSupervision ? null : text('交付监督', 'Delivery supervision'),
+          h(SupervisionSettingsPanel, { text, remote: props.remote, workspace, hidden: hideSupervision, workspaceTitle: id => {
+            const row = workspaces.find(item => item.workspaceId === id && item.verified)
+            return row ? scopeTitle(row) : id
+          } })],
+      ]), hideSupervision ? paused : null),
     history: preview.decisionOnly ? paused :
-      h('details', { 'aria-label': text('会话状态查看', 'Session status'), style: settingsPane },
-      settingsSummary(text('会话状态查看', 'Session status'), text('仅查询已选会话 · 不影响策略草稿', 'Read the selected session without changing the draft')),
+      h('section', { 'aria-label': text('会话状态查看', 'Session status'), style: settingsStack },
       h('label', { style: settingsField }, text('选择会话', 'Session'), h('select', { 'aria-label': text('选择查看会话', 'Session to inspect'), value: selectedInspection ?? '', style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => setInspection(event.target.value || null) },
         h('option', { value: '' }, text('选择会话查看', 'Select a session')), ...sessionChoices.ids.map(id => h('option', { key: id, value: id }, id)))),
       sessionChoices.unknown ? diagnostic(text('会话列表暂不完整。', 'Session list incomplete. Reload settings.')) : sessionChoices.ids.length === 0 ? h('p', null, text('当前范围未列出会话。', 'No sessions listed for this scope.')) : null,
       selectedInspection === null ? null : h(SettingsInspection, { workflowLocale: props.workflowLocale, key: selectedInspection, sessionId: selectedInspection, observer: props.observe(selectedInspection), remote: props.remote }),
       selectedInspection === null ? h(SupervisionHistory, { t: text, remote: props.remote, sessionId: null }) : null),
-    advanced: h('div', { style: settingsGroup }, unsupportedSeatsDetails(text),
-      preview.decisionOnly ? paused : h('details', null, h('summary', null, text('技术详情', 'Technical details')), pretty(preview), pretty(impact))),
+    advanced: h('div', { style: settingsStack }, unsupportedSeatsDetails(text),
+      preview.decisionOnly ? paused : h('section', { 'data-settings-segment': '' },
+        h('h4', null, text('普通策略', 'Ordinary policy'), ' · ', currentTitle),
+        h('p', { style: settingsHint }, text('已保存修订 ', 'Saved revision '), saved.revision, ' · ', stateOf(committed)),
+        h('details', null, settingsSummary(text('策略与变更原文', 'Policy and change data'), text('当前范围的草稿', 'Draft for this scope')), pretty(preview), pretty(impact)))),
   },
       h('section', { 'aria-label': previewLabel, style: { ...settingsGroup, borderLeft: '3px solid ' + (dirty ? settingsWarning : settingsAccent) } },
         h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', gap: '6px' } },

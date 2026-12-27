@@ -45,11 +45,6 @@ export function InboxSettingsCard(props: Props): ReactElement {
   const title = t('收件箱', 'Inbox')
   return h('section', { 'aria-label': title, 'data-inbox-settings': '', style: props.style },
     h('h4', null, title),
-    h('p', { style: props.hint }, t(
-      '在普通主会话的右栏「协作」中，进「未结回件」查看原件，进「在办与例外」查看申请和处置。若入口不可用，请到「责任与交付」核对本人查看原文、处置回件和查看事实的权限，以及申请相关角色授权。',
-      'In the main session’s right sidebar, choose Collaboration → Open inbox for replies or Work & exceptions for proposals and decisions. If unavailable, check Responsibility & delivery for operator access to originals, inbox updates and facts, and review role permissions for proposals.')),
-    h('p', { style: props.hint }, t('在「未结回件」中按发送者查看，或进「归档管理」预览、恢复。自动归档按主会话单独设置，默认关闭；须先确认圈定普通待办。',
-      'In Open inbox, browse senders or choose Manage archives to preview and restore. Auto-archive is off by default per main session. Confirm ordinary pending items first.')),
     h('label', { style: line }, t('工作区', 'Workspace'),
       h('select', { 'data-inbox-workspace': '', style: props.select, value: selected?.workspaceId ?? '', disabled: !ready || !workspaces.length,
         onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },
@@ -61,6 +56,12 @@ export function InboxSettingsCard(props: Props): ReactElement {
       workspace: selected, refresh: workspaceTick, invalidatePeer: () => reloadGlobal(n => n + 1) })
       : h('p', { style: props.hint }, t('工作区未核实，请检查工作区列表。', 'Workspace not verified. Check the workspace list.')),
     online && h(InboxScope, { ...props, t, key: epoch, workspaceId: null, refresh: globalTick, invalidatePeer: () => reloadWorkspace(n => n + 1) }),
+    h('h5', { style: { margin: '16px 0 0', fontSize: 14 } }, t('查阅与处理回件', 'Review and handle replies')),
+    h('p', { style: props.hint }, t(
+      '在普通主会话的右栏「协作」中，进「未结回件」查看原件，进「在办与例外」查看申请和处置。若入口不可用，请到「责任与交付」核对本人查看原文、处置回件和查看事实的权限，以及申请相关角色授权。',
+      'In the main session’s right sidebar, choose Collaboration → Open inbox for replies or Work & exceptions for proposals and decisions. If unavailable, check Responsibility & delivery for operator access to originals, inbox updates and facts, and review role permissions for proposals.')),
+    h('p', { style: props.hint }, t('在「未结回件」中按发送者查看，或进「归档管理」预览、恢复。自动归档按主会话单独设置，默认关闭；须先确认圈定普通待办。',
+      'In Open inbox, browse senders or choose Manage archives to preview and restore. Auto-archive is off by default per main session. Confirm ordinary pending items first.')),
     h('h5', { style: { margin: '16px 0 0', fontSize: 14 } }, t('接管权限与投递方式', 'Takeover permissions and routing')),
     h('p', { style: props.hint }, t('开启后，普通模式的主协调者默认可读取和处置本会话的直属回件。原有拒绝或撤权优先，操作员权限需单独授予。接管不授予责任权限，已办不代表例外已解决。',
       'In ordinary mode, leads can read and update direct replies to their own session by default. Prior denials and revocations take precedence. Operator access requires a separate grant. Takeover grants no responsibility rights. Done does not resolve exceptions.')),

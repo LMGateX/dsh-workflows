@@ -79,7 +79,7 @@
 <a id="tests"></a>
 ## 怎么跑，怎样收尾
 
-在干净的完整候选提交运行。前置：Linux，Node 24.22.3、pnpm 11.8.0，`dsh` 命令与 `DSH_CONTROLS_HOST_ROOT` 对应原版 npm CLI 0.4.0-alpha.2；另设 `DSH_CONTROLS_ALPHA1_HOST_ROOT` 为原版 npm CLI 0.4.0-alpha.1 根（0.23–0.25.1 起点）， `DSH_CONTROLS_OLD_HOST_ROOT` 为原版 npm CLI 0.3.0-rc.4 根，专用于旧态；`RUN` 为私有磁盘上的空目录绝对路径。按[实页夹具](../tests/fixtures/skill-loader-web/README.md)准备固定的 Playwright 运行时与 `PLAYWRIGHT_BROWSERS_PATH`，不复用用户 Profile。以下 Bash 命令不发布、不重启在用服务。
+在干净的完整候选提交运行。前置：Linux，Node 24.22.3、pnpm 11.8.0，`dsh` 命令与 `DSH_CONTROLS_HOST_ROOT` 对应原版 npm CLI 0.4.0-rc.1；另设 `DSH_CONTROLS_ALPHA2_HOST_ROOT` 为 0.4.0-alpha.2 根（0.26–0.27.1 起点），`DSH_CONTROLS_ALPHA1_HOST_ROOT` 为原版 npm CLI 0.4.0-alpha.1 根（0.23–0.25.1 起点）， `DSH_CONTROLS_OLD_HOST_ROOT` 为原版 npm CLI 0.3.0-rc.4 根，专用于旧态；`RUN` 为私有磁盘上的空目录绝对路径。按[实页夹具](../tests/fixtures/skill-loader-web/README.md)准备固定的 Playwright 运行时与 `PLAYWRIGHT_BROWSERS_PATH`，不复用用户 Profile。以下 Bash 命令不发布、不重启在用服务。
 
 ```bash
 set -euo pipefail
@@ -88,7 +88,7 @@ umask 022  # RUN 已独立设为 0700；保留 Git / tar 文件模式
 mkdir "$RUN/tmp" "$RUN/old" "$RUN/extract"
 export TMPDIR="$RUN/tmp" TMP="$RUN/tmp" TEMP="$RUN/tmp"
 export DSH_RECOVERY_HOST_ROOT="$DSH_CONTROLS_HOST_ROOT" DSH_NAVIGATION_HOST_ROOT="$DSH_CONTROLS_HOST_ROOT"
-export DSH_RECOVERY_NATIVE_REQUIRED=1 DSH_NAVIGATION_NATIVE_REQUIRED=1 DSH_SKILL_LOADER_REQUIRED=1
+export DSH_RECOVERY_NATIVE_REQUIRED=1 DSH_NAVIGATION_NATIVE_REQUIRED=1 DSH_SKILL_LOADER_REQUIRED=1 DSH_TEST_REQUIRE_ALL=1
 test "$(git rev-parse v0.15.0^{commit})" = 2958c6e4d9dcdfd4c67411caf135bc9b5e941a4a
 git archive v0.15.0 | tar -x -C "$RUN/old"
 pnpm --dir "$RUN/old" install --frozen-lockfile
@@ -99,7 +99,7 @@ node scripts/verify-package.mjs --prepack
 git rev-parse HEAD > "$RUN/source-commit"
 pnpm --version > "$RUN/pnpm-version"
 pnpm pack --json --skip-manifest-obfuscation --pack-destination "$RUN" > "$RUN/pack.json"
-tgz="$RUN/lmgatex-dsh-workflows-0.27.1.tgz"
+tgz="$RUN/lmgatex-dsh-workflows-0.28.0.tgz"
 sha256sum "$tgz" > "$RUN/sha256"
 stat -c %s "$tgz" > "$RUN/size"
 chmod 444 "$tgz" "$RUN"/{source-commit,pnpm-version,sha256,size,pack.json}
@@ -109,11 +109,11 @@ node scripts/verify-package.mjs "${proof[@]}"
 tar -xzf "$tgz" -C "$RUN/extract"
 export DSH_CONTROLS_TARBALL="$tgz" DSH_CONTROLS_TARBALL_SHA256="$(cut -d" " -f1 "$RUN/sha256")"
 unset DSH_MATTPOCOCK_BUNDLE_ROOT DSH_CONTROLS_CLIENT_BUNDLE
-node --test --test-concurrency=2 tests/*.test.mjs
+pnpm test
 node scripts/verify-isolated-dsh.mjs --source "$PWD" "${proof[@]}" --evidence-dir "$RUN/isolated"
 node scripts/skill-loader-browser.mjs
 export DSH_MATTPOCOCK_BUNDLE_ROOT="$RUN/extract/package" DSH_CONTROLS_CLIENT_BUNDLE="$RUN/extract/package/lib/client.js"
-node --test --test-concurrency=2 tests/*.test.mjs
+pnpm test
 sha256sum -c "$RUN/sha256"
 git diff --exit-code
 ```
@@ -121,3 +121,9 @@ git diff --exit-code
 - 源码模式仍传归档双参数，供安装和 Web 验证；第二轮用同一包的 Host、客户端和样例覆盖支持这些变量的入口。固定引用仓库的单测仍是仓库校验，不按两份独立产品证据累计。旧版需完整目录（含 catalog、vendor），不能只取 lib。外部上游源等可选输入按实际缺项报告。
 - [实包尾查](../tests/skill-loader-check.test.mjs)也覆盖 V14。`authoring` 子项在真实安装目录中取指南生成四对示例，分别启用作者助手和绑定，检查两组真实 PTC 请求。两种业务样本分别保留输出，再与技术 `complete` 对照；[文字试读](workflow-author-guide.md#handoff-lab)不是模型采纳率。Headless 不替代 Web，重包后不复用原散列。
 - 固定同一最终比较做规格与规范独立复核；补记真实测试、限制、未跑项及回退结果，不修改旧版验收数字。按授权交回候选和缺口。不得自动发布、安装到在用 Profile、修改 SDK、启动或重启真实 DSH。
+
+### 测试如何伸缩
+
+`pnpm test` 与 `node scripts/skill-loader-browser.mjs` 共用[调度器](../scripts/lib/test-pool.mjs)。前者默认发现所有 `tests/*.test.mjs`，也可传入精确文件名，如 `node scripts/test.mjs tests/skill-loader-upgrade.test.mjs`。普通测试按文件隔离。显式登记的慢套件按顶层用例拆分；一次建态、安装、重启、复查和其中的子断言不拆分。实页先用 Playwright 原生发现，在独立目录按场景分片，最后逐项比对发现和通过的 ID。空选、错选、重复或漏跑不会报成全量通过。
+
+每秒采样 CPU 忙碌度、可用核数、cgroup 配额、可用内存及 Linux 的内存与 I/O 压力（可用时）。从小并发起步，连续有余量才扩容；CPU 忙碌达到 75% 或压力过高，暂停新任务，不中断在途工作。持续无余量且没有在跑的任务，超时后明确报未运行。`DSH_TEST_MAX_JOBS` 可为单次运行设正整数上限，不会强制开足。多个入口同时跑时分别设上限。日志记录限额变化、峰值、耗时与计数；检查完整结果，不按任务数代替断言数。普通开发运行可选输入缺失导致的跳过仍须单列。发行时 `DSH_TEST_REQUIRE_ALL=1` 将跳过、待办等不完整结果视为失败，须备齐上文和[实页夹具](../tests/fixtures/skill-loader-web/README.md)所列的额外输入。

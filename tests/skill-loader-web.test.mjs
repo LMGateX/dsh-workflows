@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { webCases } from '../scripts/lib/web-cases.mjs'
 import { cp, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isolatedWeb } from '../scripts/skill-loader-web.mjs'
+
+export const { test, titles } = webCases(import.meta.url)
 
 const options = { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires original Web CLI in DSH_CONTROLS_HOST_ROOT' }
 const worker = new URL('./fixtures/skill-loader-web/exercise.mjs', import.meta.url)

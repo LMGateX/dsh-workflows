@@ -12,13 +12,13 @@ const json = async path => JSON.parse(await readFile(new URL(path, import.meta.u
 test('the Web probe matches the release and package policy rejects stale engine or SDK pins', async () => {
   const release = await json('../package.json')
   const probe = await json('./fixtures/skill-loader-web/bundle/package.json')
-  assert.equal(validatePackagePolicy(release).version, '0.27.1')
-  assert.equal(release.engines.dsh, '0.4.0-alpha.2')
+  assert.equal(validatePackagePolicy(release).version, '0.28.0')
+  assert.equal(release.engines.dsh, '0.4.0-rc.1')
   assert.equal(probe.engines.dsh, release.engines.dsh)
   for (const [name, version] of Object.entries(probe.peerDependencies)) {
     assert.equal(version, release.peerDependencies[name], name)
   }
-  const previous = '0.4.0-alpha.1'
+  const previous = '0.4.0-alpha.2'
   assert.throws(() => validatePackagePolicy({ ...release, engines: { ...release.engines, dsh: previous } }), /engine requirements/)
   const peerDependencies = { ...release.peerDependencies, '@deepseek-ai/dsh-tool-registry-ptc': previous }
   assert.throws(() => validatePackagePolicy({ ...release, peerDependencies }), /peer dependency/)
@@ -28,10 +28,10 @@ test('silent probes and the isolated Web launcher admit the same exact CLI befor
   skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires an isolated installed CLI',
 }, async t => {
   const { root, version } = verifyExactHost(process.env.DSH_CONTROLS_HOST_ROOT)
-  assert.equal(version, '0.4.0-alpha.2')
+  assert.equal(version, '0.4.0-rc.1')
   const inputs = { DSH_CONTROLS_HOST_ROOT: root }
   assert.equal(webHostRoot(version, inputs), root)
-  for (const [old, key] of [['0.3.0-rc.4', 'DSH_CONTROLS_OLD_HOST_ROOT'], ['0.4.0-alpha.1', 'DSH_CONTROLS_ALPHA1_HOST_ROOT']]) {
+  for (const [old, key] of [['0.3.0-rc.4', 'DSH_CONTROLS_OLD_HOST_ROOT'], ['0.4.0-alpha.1', 'DSH_CONTROLS_ALPHA1_HOST_ROOT'], ['0.4.0-alpha.2', 'DSH_CONTROLS_ALPHA2_HOST_ROOT']]) {
     assert.throws(() => webHostRoot(old, inputs), new RegExp(key))
     assert.throws(() => webHostRoot(old, { ...inputs, [key]: root }), /expected DSH/)
   }
@@ -41,7 +41,7 @@ test('silent probes and the isolated Web launcher admit the same exact CLI befor
 
 test('the upgrade worker targets the candidate release rather than its predecessor', async () => {
   const { version } = await import('./fixtures/skill-loader-web/upgrade.mjs')
-  assert.equal(version, '0.27.1')
+  assert.equal(version, '0.28.0')
 })
 
 test('upgrade sessions seed on each release’s own CLI and change engine before installing the target', async () => {
@@ -49,14 +49,14 @@ test('upgrade sessions seed on each release’s own CLI and change engine before
   for (const [version, expected] of [
     ['0.16.0', '0.3.0-rc.4'], ['0.18.1', '0.3.0-rc.4'], ['0.22.0', '0.3.0-rc.4'],
     ['0.23.0', '0.4.0-alpha.1'], ['0.24.0', '0.4.0-alpha.1'], ['0.25.0', '0.4.0-alpha.1'], ['0.25.1', '0.4.0-alpha.1'],
-    ['0.26.0', '0.4.0-alpha.2'], ['0.27.0', '0.4.0-alpha.2'],
+    ['0.26.0', '0.4.0-alpha.2'], ['0.27.0', '0.4.0-alpha.2'], ['0.27.1', '0.4.0-alpha.2'],
   ]) {
     for (const phase of ['install', 'seed']) assert.equal(upgradeHost(version, phase), expected)
-    for (const phase of ['upgrade', 'cold', 'reopen']) assert.equal(upgradeHost(version, phase), '0.4.0-alpha.2')
+    for (const phase of ['upgrade', 'cold', 'reopen']) assert.equal(upgradeHost(version, phase), '0.4.0-rc.1')
   }
-  assert.equal(upgradeHost('0.23.0', 'refresh'), '0.4.0-alpha.2')
+  assert.equal(upgradeHost('0.23.0', 'refresh'), '0.4.0-rc.1')
   assert.equal(upgradeHost('0.18.1', 'disable'), '0.3.0-rc.4')
-  for (const phase of ['install-disabled', 'verify-disabled']) assert.equal(upgradeHost('0.18.1', phase), '0.4.0-alpha.2')
+  for (const phase of ['install-disabled', 'verify-disabled']) assert.equal(upgradeHost('0.18.1', phase), '0.4.0-rc.1')
   assert.throws(() => upgradeHost('0.25.2', 'seed'), /unknown release/)
   assert.throws(() => upgradeHost('0.25.1', 'restart'), /unknown phase/)
 })
@@ -69,7 +69,7 @@ test('the pressure sample crosses the stock trigger but fits the plugin budget b
   const { body } = await import('./fixtures/skill-loader-web/consumption-agent.mjs')
   const estimate = skill => estimateMessage({ role: 'user', content: [{ type: 'text', text: body(skill) }] })
   const price = estimate('appendix')
-  // DSH alpha.2 defaults, on the same 110k route exercised by the Web capacity case.
+  // DSH rc.1 defaults, on the same 110k route exercised by the Web capacity case.
   assert.ok(price > 77_232 && price < 98_356, `appendix costs ${price} tokens`)
   const chapter = estimate('chapter')
   assert.ok(chapter > 98_356 && chapter < 110_000)

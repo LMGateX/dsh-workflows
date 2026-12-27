@@ -31,7 +31,7 @@ export type SkillSource = {
     eventKey: string;
     useIds: string[];
 })));
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'workflows-skill-use': SkillSource;
     }

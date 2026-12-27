@@ -81,24 +81,30 @@ function useLifetime() {
   return current
 }
 type PolicyProps = DeliveryConnection & Pick<Props, 'remote' | 'locale'> & { workspaceId: string | null; verified: boolean }
-export function DeliverySelector(props: PolicyProps & { ids: readonly string[]; label: (id: string) => string; render: (id: string) => ReactElement; style: CSSProperties }): ReactElement {
-  const { ids, label, render, style, locale, workspaceId, verified, remote } = props
+export function DeliveryPolicySettings(props: PolicyProps): ReactElement {
+  const { locale, workspaceId, verified, remote } = props
+  const { online, epoch } = useSettingsConnection(props.deliveryGeneration)
+  const t = useText(locale)
+  const [tick, reload] = useState(0)
+  return h('section', { style: group },
+    h('small', null, workspaceId ?? t('全局默认', 'Global default'), ' · ', t('独立确认并保存。切换范围、断线或退出会丢弃草稿。',
+      'Save separately. Changing scope, disconnecting or leaving discards the draft.')),
+    online && verified && typeof remote.readDeliveryPolicy === 'function' && typeof remote.saveDeliveryPolicy === 'function'
+      ? h(PolicyEditor, { ...props, t, key: JSON.stringify([workspaceId, tick, epoch]) }) : unavailable(t),
+    button('policy-reload', t('重读策略并放弃草稿', 'Reload policy and discard draft'), () => reload(n => n + 1)))
+}
+export function DeliverySelector(props: PolicyProps & { ids: readonly string[]; label: (id: string) => string; render: (id: string) => ReactElement }): ReactElement {
+  const { ids, label, render, locale, workspaceId, verified } = props
   const { online, epoch } = useSettingsConnection(props.deliveryGeneration)
   const t = useText(locale)
   const [id, choose] = useState('')
   const selected = ids.includes(id) ? id : ''
-  const [tick, reload] = useState(0)
-  return h('section', { style: { ...style, ...group } },
-    h('h3', { style: { margin: 0 } }, t('交付策略', 'Delivery policy'), ' · ', workspaceId ?? t('全局默认', 'Global default')),
-    h('small', null, t('独立确认并保存。切换范围或会话、断线或退出会丢弃相应草稿。',
-      'Confirm and save separately. Changing scope or session, disconnecting or leaving discards the affected draft.')),
-    online && verified && typeof remote.readDeliveryPolicy === 'function' && typeof remote.saveDeliveryPolicy === 'function'
-      ? h(PolicyEditor, { ...props, t, key: JSON.stringify([workspaceId, tick, epoch]) }) : unavailable(t),
-    button('policy-reload', t('重读策略并放弃草稿', 'Reload policy and discard draft'), () => reload(n => n + 1)),
-    h('details', { ...tag('settings'), key: JSON.stringify([workspaceId, epoch]) },
-    h('summary', { style: { cursor: 'pointer', paddingBlock: 14, fontWeight: 600 } }, t('会话授权、责任与提醒 · 按会话单独保存', 'Session grants, responsibilities & reminders · Save per session')),
-    h('div', { style: group }, h('label', null, t('主会话 ', 'Main session '), h('select', { ...tag('session'), style: field, value: selected, onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },
-      h('option', { value: '' }, t('请选择…', 'Select…')), ids.map(key => h('option', { key, value: key }, label(key))))), online && verified && selected && render(selected))))
+  return h('section', { ...tag('settings'), style: group, key: JSON.stringify([workspaceId, epoch]) },
+    h('small', null, t('按主会话单独保存。切换范围或会话、断线或退出会丢弃草稿。',
+      'Save per main session. Changing scope or session, disconnecting or leaving discards the draft.')),
+    h('label', null, t('主会话 ', 'Main session '), h('select', { ...tag('session'), style: field, value: selected, onChange: (event: ChangeEvent<HTMLSelectElement>) => choose(event.target.value) },
+      h('option', { value: '' }, t('请选择…', 'Select…')), ids.map(key => h('option', { key, value: key }, label(key))))),
+    !online || !verified ? unavailable(t) : selected && render(selected))
 }
 function unavailable(t: Text) {
   return h('div', { role: 'alert', ...tag('policy-unavailable') }, t('交付策略不可用，请检查连接、工作区和插件版本后重读。',

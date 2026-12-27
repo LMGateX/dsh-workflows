@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
-import test from 'node:test'
+import { webCases } from '../scripts/lib/web-cases.mjs'
 import { isolatedWeb } from '../scripts/skill-loader-web.mjs'
 import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
+
+export const { test, titles } = webCases(import.meta.url)
 
 const worker = new URL('./fixtures/skill-loader-web/recovery.mjs', import.meta.url)
 

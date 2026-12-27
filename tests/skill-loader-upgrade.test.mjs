@@ -3,15 +3,19 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmod, copyFile, mkdir, readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
-import test from 'node:test'
+import { webCases } from '../scripts/lib/web-cases.mjs'
 import { promisify } from 'node:util'
 import { upgradeHost } from './fixtures/skill-loader-web/upgrade-host.mjs'
 import { isolatedWeb } from '../scripts/skill-loader-web.mjs'
 import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
 
+export const { test, titles } = webCases(import.meta.url)
+
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.27.1', commit: '074fb8902d15fbb399efce16fb48e4914422b201',
+    sha256: 'cf5bf2d851c53ff6c72baa68b3b7bc1d4b57e44f717fb856354504f6e94b5d90' },
   { version: '0.27.0', commit: 'c79259872139a43c97164fbc803e3f1e276f04e6',
     sha256: '45bc0fb3e8fc295b5b9bc41e9d424f74b3e80101ffe3eafa91b99fb05f477eaa' },
   { version: '0.26.0', commit: '8732541e13729ec65a96909d467f3028f251f314',
@@ -42,7 +46,7 @@ const releases = [
 
 for (const { version, commit, sha256 } of releases) {
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.27.1 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+  test(`Web upgrades ${version} directly to 0.28.0 and restores the native reader, use, assignment, task, decision and T${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -51,8 +55,8 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
   await upgrade(t, version, commit, sha256, true)
 })
 
-for (const prior of ['0.26.0', '0.27.0']) {
-  test(`a disabled ${prior} installation stays disabled on the same CLI`, archiveOptions, async t => {
+for (const prior of ['0.26.0', '0.27.0', '0.27.1']) {
+  test(`a disabled ${prior} installation stays disabled after changing CLI`, archiveOptions, async t => {
     const { version, commit, sha256 } = releases.find(entry => entry.version === prior)
     await upgrade(t, version, commit, sha256, true)
   })
@@ -61,7 +65,7 @@ for (const prior of ['0.26.0', '0.27.0']) {
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.27.1')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.28.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)

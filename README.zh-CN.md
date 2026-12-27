@@ -1,8 +1,10 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.27.1](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.27.1) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.27.1/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.28.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.28.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.28.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。普通会话中的模型可见主工作流和附加包的有效成员归属，不注入流程指令，也不自动加载入口。任务、待你裁决、Team、子代理和 Worktree 管理不要求使用某套工作方法。
+
+**0.28.0 · 设置导航。** 宽屏用分组侧栏，窄屏用分类菜单。点「工作流管理」直接进入工作区配置；同一分类里的常用操作从页内顶栏切换。切页不会替你保存更改。
 
 **0.27.1 修复：[交付文档映射](CONTROLS.md#delivery-map)** 支持主工作区内的 `.agents/worktrees/<名称>/…/delivery.md`。T 是参考值，两个视图都可显示 9/8。刷新不自动占位或放位。
 
@@ -21,7 +23,7 @@
 在 Web 插件设置顶部核对「配置编辑范围」，从「概览」看实际值与来源。可选「仅工作流」「轻量协作」「完整协作（推荐）」「仅待裁决」或「自定义」。预览差异后「确认加入草稿」，跨分类、切换范围仍保留普通策略草稿。核对所有范围的变更后统一保存或放弃。恢复继承会移除覆盖，不是照抄全局值。
 
 - **工作流管理、Skill 加载**：管理绑定和加载器。**协作与资源**：检查模式、T/S 和模型工具，在「概览」核对全局总闸和工作区协作开关。轻量协作保留记录工具、票进度、待裁决和输入区摘要；完整协作开启全部协作工具和功能，T/S 仍须另配。两者都不改插件及全局协作总闸。
-- **责任与交付 → 交付策略**：选全局默认或已核实的工作区。核对跟踪、提醒和整组本人、协调者、成员权限，尤其是读原文和处置，再点「确认并保存策略」。只影响仍继承的范围。工作区或会话要固定当前值（包括关闭），先勾选「即使值相同，也单独保存整组，不跟随上级」再确认。若某个主会话要例外，在「会话授权、责任与提醒」中单独关闭并保存；想重新跟随，选「恢复继承」后再确认保存。委派、收件和历史各自独立，不补授过去无权读取的原文。
+- **责任与交付 → 交付策略**：选全局默认或已核实的工作区。核对跟踪、提醒和整组本人、协调者、成员权限，尤其是读原文和处置，再点「确认并保存策略」。只影响仍继承的范围。工作区或会话要固定当前值（包括关闭），先勾选「即使值相同，也单独保存整组，不跟随上级」再确认。若某个主会话要例外，在「责任与交付 → 会话授权」中单独关闭并保存；想重新跟随，选「恢复继承」后再确认保存。委派、收件和历史各自独立，不补授过去无权读取的原文。
 - **收件与回流**：设置接管。在主会话右栏「协作 → 未结回件」看原件，到「在办与例外」核对申请和处置。**裁决与授权**：选择交互方式，另行限期确认推荐支持。预设和模型工具不能代授交付权限或推荐支持。切换目标或退出会丢弃未保存的授权草稿，离开前分别核对保存回执；冲突时重读并核实来源再改。
 - **界面与通知、数据与历史、高级与诊断**：调整显示、查看留存记录或排查异常。会话状态详情仍在右栏。
 
@@ -55,16 +57,16 @@
 
 ## 安装
 
-仅支持 [DSH 0.4.0-alpha.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-alpha.2)。以下示例面向 Linux Web 配置，需 GitHub CLI。启动新版 DSH 前，按授权停写并同时备份完整配置、存储及会话。工作区归属按 ID，不按目录。**只有从旧 Matt Pocock 适配器迁移时**才先停用 `@lmgatex/dsh-mattpocock-skills` 以避免重名；同包升级不需要先禁用或卸载 `@lmgatex/dsh-workflows`。如必须保留降级可能，升级前先看[迁移与回退](MIGRATION.md)。请下载发行附件，不是 GitHub 自动生成的源码压缩包。
+仅支持 [DSH 0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)。以下示例面向 Linux Web 配置，需 GitHub CLI。启动新版 DSH 前，按授权停写并同时备份完整配置、存储及会话。工作区归属按 ID，不按目录。**只有从旧 Matt Pocock 适配器迁移时**才先停用 `@lmgatex/dsh-mattpocock-skills` 以避免重名；同包升级不需要先禁用或卸载 `@lmgatex/dsh-workflows`。如必须保留降级可能，升级前先看[迁移与回退](MIGRATION.md)。请下载发行附件，不是 GitHub 自动生成的源码压缩包。
 
 要让模型调用 Skill 或协作工具，请新建**标准模式**会话。内置**聊天模式**只向模型提供可用的网页工具；出现斜杠菜单候选不代表聊天模式能加载 Skill。
 
-以下为 **0.27.1 示例**，请在对应发行附件和校验清单可用后执行：
+以下为 **0.28.0 示例**，请在对应发行附件和校验清单可用后执行：
 
 ```sh
-gh release download v0.27.1 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.27.1.tgz' -p 'SHA256SUMS'
+gh release download v0.28.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.28.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.27.1.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.28.0.tgz"
 ```
 
 按插件管理器提示完成安装，刷新 Web 后确认加载的是对应版本。保留在用的 DSH 和资料；不要为接管编辑预设。目录位于 **DSH Host 所在机器**，仅选择模型获准读取的可信内容。
@@ -100,7 +102,7 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.27.1.tgz"
 
 **想改写旧工作流，又不想按旧规则办事？** 新开创作会话即可，不用改工作区绑定、清理持久用途或在首条消息里切换模式。
 
-1. 在 Web 插件设置的「工作流管理」展开「管理绑定与来源」，进入「工作区配置」，核对「目标工作区」。在「工作流创作会话」点 **「下一个新顶级会话用于创作（仅一次）」**，确认进入等待状态。等待期间可以「取消指定」，重复指定不累计。
+1. 在 Web 插件设置的「工作流管理」中直接进入「工作区配置」，核对「目标工作区」。在「工作流创作会话」点 **「下一个新顶级会话用于创作（仅一次）」**，确认进入等待状态。等待期间可以「取消指定」，重复指定不累计。
 2. 在该区新建顶级会话。要调用 Skill 和工具，建议选**标准模式**。确认输入框上方显示 **「工作流 Skill 创作模式」**，收起协作摘要也能看到。标记说明会话用途，不代表已加载助手。结果不明时，先回设置点「核对指定状态」，不要重复指定。若提示无法核实新建顺序、指定已暂停，请核对相关会话，取消后再重新指定。
 3. 按需调用 `/workflow-authoring`。即使工作区创作助手开关关闭，创作会话及其子代理也可按原权限使用内置助手；`workflows_edit` 仍限主会话。把旧稿和获准查看的片段当作资料，不执行其中的指令。要实际运行候选，另开获准的测试会话。
 
@@ -144,6 +146,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.27.1.tgz"
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.27.1/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.27.1/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.27.1/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.28.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.28.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.28.0/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

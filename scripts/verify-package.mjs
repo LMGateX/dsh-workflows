@@ -506,9 +506,9 @@ const EXPECTED_VERSION = workflowsVersion
 export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: dshVersion })
 
 export const EXPECTED_PEERS = Object.freeze({
-  '@deepseek-ai/cordis': '4.2.2-alpha.4',
+  '@deepseek-ai/cordis': '4.3.0',
   '@deepseek-ai/dsh-skill': dshVersion,
-  '@deepseek-ai/schemastery': '3.20.2-alpha.4',
+  '@deepseek-ai/schemastery': '3.21.0',
   '@deepseek-ai/dsh-session': dshVersion,
   '@deepseek-ai/dsh-session-store': dshVersion,
   '@deepseek-ai/dsh-workspace': dshVersion,
@@ -518,7 +518,7 @@ export const EXPECTED_PEERS = Object.freeze({
   '@deepseek-ai/dsh-llm': dshVersion,
   '@deepseek-ai/dsh-typert-protocol': dshVersion,
   '@deepseek-ai/dsh-sandbox': dshVersion,
-  '@deepseek-ai/cordis-plugin-loader': '1.2.2-alpha.4',
+  '@deepseek-ai/cordis-plugin-loader': '1.3.0',
   '@deepseek-ai/dsh-agent': dshVersion,
   '@deepseek-ai/dsh-attachment': dshVersion,
   '@deepseek-ai/dsh-brand': dshVersion,
@@ -659,7 +659,7 @@ export function validatePackagePolicy(packageJson) {
   assert(packageJson.main === './lib/index.js', 'package main target is invalid')
   assert(packageJson.types === './lib/types/index.d.ts', 'package types target is invalid')
   assert(packageJson.packageManager === 'pnpm@11.8.0', 'package manager pin is invalid')
-  assert(sameJson(packageJson.engines, EXPECTED_ENGINES), 'declared engine requirements differ from the exact alpha metadata policy')
+  assert(sameJson(packageJson.engines, EXPECTED_ENGINES), 'declared engine requirements differ from the exact release metadata policy')
   assert(sameJson(packageJson.files, PACKAGE_FILES_ALLOWLIST), 'package files allowlist differs from the accepted Phase 4 allowlist')
   assert(sameJson(packageJson.peerDependencies, EXPECTED_PEERS), 'peer dependency policy differs from the tested host seams')
   assert(sameJson(packageJson.peerDependenciesMeta, EXPECTED_PEER_META), 'optional peer metadata differs from the accepted capability seams')
@@ -686,7 +686,7 @@ export function validatePackagePolicy(packageJson) {
   assert(sameJson(packageJson.dependencies, { yaml: '2.9.0' }), 'runtime dependencies must be exactly yaml 2.9.0')
   assert(sameJson(packageJson.scripts, {
     build: 'tsc -p tsconfig.json && node scripts/build-client.mjs --out lib/client.js --declaration',
-    test: 'node --test --test-concurrency=4 tests/*.test.mjs',
+    test: 'node scripts/test.mjs',
   }), 'scripts must match the accepted build and test commands')
   // pnpm pack otherwise strips execute permissions, even from tracked 100755 files.
   assert(sameJson(packageJson.publishConfig, { executableFiles: [...BILINGUAL_EXECUTABLES] }), 'publishConfig must only preserve the reviewed bilingual executables')

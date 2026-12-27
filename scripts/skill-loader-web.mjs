@@ -12,6 +12,7 @@ const run = promisify(execFile)
 
 const cliRoots = new Map([
   [dshVersion, 'DSH_CONTROLS_HOST_ROOT'],
+  ['0.4.0-alpha.2', 'DSH_CONTROLS_ALPHA2_HOST_ROOT'],
   ['0.4.0-alpha.1', 'DSH_CONTROLS_ALPHA1_HOST_ROOT'],
   ['0.3.0-rc.4', 'DSH_CONTROLS_OLD_HOST_ROOT'],
 ])

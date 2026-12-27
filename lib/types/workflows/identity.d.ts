@@ -4,7 +4,7 @@ import type { UserMessage } from '@deepseek-ai/dsh-session';
 import type { SkillSummary } from '@deepseek-ai/dsh-skill';
 import type { WorkflowManager } from './manager.js';
 import type { WorkflowHost } from './host.js';
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'workflows-identity': {
             readonly kind: 'workflows-identity';

@@ -3,7 +3,7 @@ import { type Session, type SessionSeq } from '@deepseek-ai/dsh-session';
 import type { InboxItem } from './delivery-inbox.js';
 import { type InboxReuse } from './delivery-surface-results.js';
 declare const section = "workflows-delivery";
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'workflows-delivery': {
             kind: typeof section;

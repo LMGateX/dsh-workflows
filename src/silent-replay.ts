@@ -40,7 +40,7 @@ export type SkillSource = { kind: typeof SKILL_USE_SECTION } & (
   | ({ formatVersion: 2; scope: string } & (
     { form: 'method'; methodKey: string; useId: string }
     | { form: 'uses'; revision: number; eventKey: string; useIds: string[] })))
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap { 'workflows-skill-use': SkillSource }
 }
 

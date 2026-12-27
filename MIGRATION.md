@@ -1,5 +1,15 @@
 # Migration · 迁移与回退
 
+## 0.27.1 → 0.28.0｜切换到 DSH 0.4.0-rc.1
+
+1. 先在旧宿主停写，成套备份原版插件、配置档、存储、会话和工作区文件。在新版本确认成功前保留这份备份。
+2. 先将宿主切至 **0.4.0-rc.1**，再把目标配置档中的 Workflows 更新至 **0.28.0**。切换间隙旧插件因版本不符而不加载，这是预期行为；不要申请版本豁免、卸载或清空数据。
+3. 按宿主返回的应用结果操作。冷启动后确认插件版本、工作区绑定、当前 Skill 加载器、已有会话和交付数据。若原先停用则保留停用。设置导航重组不更改策略或替你保存草稿。
+
+**回退：** 停写并保全更新后新增的数据，成套恢复旧宿主、旧插件和升级前备份，核对增量后再使用；不要在同一份活动存储上交替写入两个版本。
+
+Back up the original profile, storage, sessions, workspaces and bundle together before changing hosts. Switch to DSH **0.4.0-rc.1**, then update Workflows to **0.28.0**. An older bundle being refused on the new host is expected. Do not grant an exemption. Follow the application result and verify the actual version and saved settings on a cold start. To roll back, preserve later changes and restore the complete prior set.
+
 ## 0.27.0 → 0.27.1｜同一宿主 DSH 0.4.0-alpha.2
 
 无需迁移或补占。升级前停写并成套备份原包、配置档、存储、会话及项目文档。升级后核实实际加载版本，按[交付映射](CONTROLS.md#delivery-map)绑定主工作区内的交付文档。旧的手填进度不会自动变成绑定或宿主回执。T 是参考值，不能用来限制有效的显式同步，超位不自动归还。

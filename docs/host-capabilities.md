@@ -1,6 +1,10 @@
-# Workflows 0.27.1 · DSH 0.4.0-alpha.2
+# Workflows 0.28.0 · DSH 0.4.0-rc.1
 
-当前只支持 [dsh-v0.4.0-alpha.2](https://github.com/deepseek-ai/deepseek-harness/tree/22f5e5ba5fe4990824a6d5101e75d752763d9ac0)。对照 [升级指南](https://github.com/deepseek-ai/deepseek-harness/tree/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/docs/upgrade-guide/v0.4.0-alpha.2)。历史版本只用于升级前态和回退，不可混装。
+只支持 [dsh-v0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)（[源码 a27af8b2](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc)）。引擎、Web 预设及 SDK 版本必须一致，旧 CLI 仅用于重建历史升级输入。
+
+- 对照 `0.4.0-alpha.2` 至 `rc.1`：按 [LLM 类型映射指南](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/docs/upgrade-guide/v0.4.0-alpha.3/llm-type-map-declarations/guide.zh.md)把所有消息来源声明迁到 `@deepseek-ai/dsh-llm/types`。运行时函数仍从包根导入；不改消息内容或历史存储。
+- [正文宽度变量](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/docs/upgrade-guide/v0.4.0-alpha.2/transcript-width-variables/guide.zh.md)不影响正文外的输入区。工作区仍以宿主会话归属和工作区 ID 核验，不把多目录支持当成额外的写权限。子会话继续按继承前缀区分自身事件，不重设 fork 预设。
+- 已核对其余指南：原生 PTC 不传已删除的执行模式；本插件不组装命令或输入触发服务，不提供 Computer Use、Forge、搜索、滚动标记和停止接口，也不改新会话的 Team 默认值，无相应迁移。
 
 - 运行时、Web 客户端和内置工具按同一版 SDK 编译。默认预设桥同时检查宿主、Web 包、工具和原始预设，拒绝旧版本或用户改过的入口。原生 PTC 不再设置 `executionMode`。
 - 文档映射只认受控工作区 ID 和当前主环境。经真宿主文件系统和会话策略核定目录、目标与提供方；不把模型传入的根、子会话路径或其他执行世界当作本地文件。缺失、远程不等价、链接或读中变化不提供映射数。

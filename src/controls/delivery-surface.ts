@@ -7,7 +7,7 @@ import { indexInboxReplacement, indexInboxResults, inboxResultWitness, nativeInb
   sealInboxResults, type InboxEdits, type InboxReuse } from './delivery-surface-results.js'
 
 const section = 'workflows-delivery'
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'workflows-delivery': { kind: typeof section; formatVersion: 1 } & (
       | { form: 'current'; itemId: string; version: string }

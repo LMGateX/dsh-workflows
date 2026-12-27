@@ -3,7 +3,7 @@ import type { InboxState } from './delivery-inbox.js'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { handoffCandidates, partialReviewLimit, type InboxSource, type Original } from './delivery-inbox-source.js'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'workflows-inbox': { kind: 'workflows-inbox'; formatVersion: 1 } & (
       | { form: 'notice'; messageId: string; seq: number; senderSessionId: string }

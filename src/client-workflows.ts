@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { ChangeEvent, ReactElement, ReactNode } from 'react'
 import type { ControlsRemote, DeliveryConnection, WorkflowLocale, WorkspaceChoice } from './client.js'
 import { useSettingsConnection } from './client-delivery-settings.js'
-import { workspaceTitles } from './client-settings-navigation.js'
+import { moveInNavigation, workspaceTitles } from './client-settings-navigation.js'
 import { waitForAbort } from './controls/read-wait.js'
 import { parseAuthoringView, type AuthoringRequest, type AuthoringView } from './controls/remote-contract.js'
 import { SUPERPOWERS_ID } from './workflows/types.js'
@@ -350,15 +350,12 @@ export function WorkflowSettingsPanel({ workspaces, remote, locale, visible, del
   useSyncExternalStore(fn => locale?.subscribe(fn) ?? (() => {}), () => locale?.getSnapshot().active)
   const t: Text = (zh, en) => locale?.resolveText({ zh, en }) ?? zh
   const [id, select] = useState('')
-  const [context, mark] = useState('')
   const workspace = workspaces.find(item => item.workspaceId === id) ?? workspaces.find(item => item.verified) ?? workspaces[0]
-  return h('details', { 'data-workflow-editor': '', 'aria-label': t('工作流与 Skills', 'Workflows & Skills') },
-    h('summary', { style: { ...summary, fontSize: 15, padding: '12px 0' } }, t('管理绑定与来源', 'Manage bindings and sources'),
-      context && h('span', { style: { ...muted, fontWeight: 400 } }, ' · ', context)),
-    workspace ? h(Editor, { key: workspace.workspaceId, workspace, workspaces, select, remote, visible, deliveryGeneration, mark, t }) : hint(t('需要可用的工作区。', 'A workspace is required.')))
+  return h('section', { 'data-workflow-editor': '', 'aria-label': t('工作流与 Skills', 'Workflows & Skills') },
+    workspace ? h(Editor, { key: workspace.workspaceId, workspace, workspaces, select, remote, visible, deliveryGeneration, t }) : hint(t('需要可用的工作区。', 'A workspace is required.')))
 }
 
-function Editor({ workspace, workspaces, remote, visible: panelVisible, deliveryGeneration, select, mark, t }: Omit<PanelProps, 'locale'> & { workspace: WorkspaceChoice; select: (id: string) => void; mark: (context: string) => void; t: Text }) {
+function Editor({ workspace, workspaces, remote, visible: panelVisible, deliveryGeneration, select, t }: Omit<PanelProps, 'locale'> & { workspace: WorkspaceChoice; select: (id: string) => void; t: Text }) {
   const [saved, setSaved] = useState<WorkflowView>()
   const [draft, setDraft] = useState<WorkflowSettings>()
   const [preview, setPreview] = useState<WorkflowView>()
@@ -479,17 +476,7 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
   const checkTarget = showDesignation && online && workspace.verified && emptyTarget && targetRead !== undefined
   const targetMode = useAuthoringStatus(remote, checkTarget ? target : '', epoch, targetRead)
   const limited = emptyTarget && targetMode !== false
-  // The closed summary names the edited scope, not the workspace used only for verification.
   const selection = limited && saved ? saved.binding ?? saved.library.fallback : saved?.effective
-  const effectiveId = selection?.primary
-  const primaryName = effectiveId === 'local' ? selection?.local?.name
-    : saved?.library.sources.find(item => item.id === effectiveId)?.name
-      ?? (effectiveId === 'matt' ? 'Matt Pocock' : effectiveId === SUPERPOWERS_ID ? 'Superpowers' : effectiveId)
-  const context = [scope === 'workspace' ? labels.get(workspaceId) : scopes[scope],
-    scope === 'workspace' && (!workspace.verified ? t('未核验', 'Unverified') : !saved ? null
-      : saved.errors.length ? t('请检查配置', 'Check settings') : effectiveId ? primaryName ?? effectiveId : t('已关闭', 'Off')),
-    unsaved ? t('未保存', 'Unsaved') : null].filter(Boolean).join(' · ')
-  useEffect(() => { mark(context); return () => mark('') }, [context, mark])
   function move(next: Destination) {
     confirm(undefined); setDestination(undefined); setScope(next.scope); setPreview(undefined); setChoosing(false)
     if (next.id) select(next.id)
@@ -498,14 +485,15 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
     if (lock) setDestination(next)
     else { setError(''); setNotice(''); move(next) }
   }
-  const heading = h('div', { style: { ...stack, gap: '8px' } },
-    h('div', { role: 'group', 'aria-label': t('配置范围', 'Configuration scope'), 'data-workflow-scopes': '' },
+  const heading = (status?: ReactNode) => h('div', { style: { ...stack, gap: '8px' } },
+    h('div', { role: 'group', 'aria-label': t('配置范围', 'Configuration scope'), 'data-workflow-scopes': '', onKeyDown: moveInNavigation },
       (['workspace', 'library', 'global'] as const).map(key => h('button', { key, type: 'button', 'aria-pressed': key === scope,
         disabled: !saved || pending || !!destination, onClick: () => { if (scope !== key) navigate({ scope: key }) } }, scopes[key]))),
     scope === 'workspace' && choose(t('目标工作区', 'Workspace'), workspaceId, workspaces.map(item => [item.workspaceId, labels.get(item.workspaceId)! + (item.verified ? '' : t('（未核验）', ' (unverified)'))]), id => navigate({ scope, id }), !!destination),
     h('div', { style: { ...row, justifyContent: 'space-between' } },
       h('details', null, h('summary', { style: summary }, t('核验工作区：', 'Verification workspace: '), labels.get(workspaceId), workspace.verified ? t(' · 已核验', ' · Verified') : t(' · 未核验', ' · Unverified')), hint(workspaceId), target && hint(t('用于检查宿主同名项的会话：', 'Session for host name checks: ') + target)),
       saved && !lock && action(t('重新读取', 'Reload'), () => request('read'))),
+    status,
     showDesignation && h('section', { 'data-workflow-authoring-session': '', 'aria-label': t('工作流创作会话', 'Workflow authoring session'), style: segment },
       h('h4', null, t('工作流创作会话', 'Workflow authoring session')),
       hint(t('新顶级会话创建即用完这次指定。它及其子代理不加载主工作流和附加包。已有会话、分叉和子代理不消耗指定。',
@@ -517,7 +505,7 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
         : typeof remote.authoringSession !== 'function' ? hint(t('当前宿主不支持创作会话。', 'This host does not support authoring sessions.'))
         : h(AuthoringDesignation, { key: epoch, remote, workspace, label: labels.get(workspaceId)!, t })))
   const feedback = () => h('div', { role: 'status', 'data-workflow-feedback': '' }, pending ? h('progress', { 'aria-label': t('处理中', 'Working') }) : error ? problem(error) : notice)
-  if (!draft || !saved) return h('fieldset', { style: { ...stack, border: 0, padding: 0, margin: 0 } }, heading, feedback(), action(t('重新读取', 'Retry'), () => request('read'), pending))
+  if (!draft || !saved) return h('fieldset', { style: { ...stack, border: 0, padding: 0, margin: 0 } }, heading(), feedback(), action(t('重新读取', 'Retry'), () => request('read'), pending))
   const { library, binding } = draft
   const primary = binding ?? library.fallback
   const builtIn = t('内置', 'Built-in')
@@ -842,8 +830,14 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
       action(t('切换并固定此版本', 'Switch and pin release'), () => request('switch', { mode: 'pin', versionId: sessionVersion }), switchLocked || !sessionFamily.some(item => item.id === sessionVersion))))
   const scopeHint = global ? '' : saved.binding ? t('本工作区自定义 · ', 'Workspace override · ') : t('继承全局 · ', 'Inherited · ')
   const next = destination
-  return h('fieldset', { disabled: pending, style: { ...stack, padding: '12px 0', border: 0, margin: 0 } },
-    heading,
+  return h('fieldset', { disabled: pending, style: { ...stack, padding: 0, border: 0, margin: 0 } },
+    heading(scope === 'library' ? unsaved && hint(t('有未保存的工作流库更改', 'Unsaved library changes')) :
+      h('div', { 'data-settings-scope': '' },
+        h('strong', null, !global && h('bdi', null, labels.get(workspaceId), ' · '),
+          (global || limited ? t('已保存基线：', 'Saved baseline: ') : t('当前采用：', 'Currently using: ')) + scopeHint + describe(savedBinding)),
+        h('span', { style: muted }, t('修订 ', 'Revision '), saved.revision),
+        !global && !!saved.errors.length && problem(t('请检查配置', 'Check settings')),
+        dirty && h('div', { style: { width: '100%' } }, t('未保存的草稿：', 'Unsaved draft: '), describe(resolving)))),
     next && group(t('有未保存的更改', 'Unsaved changes'),
       hint(t('即将前往：', 'Switching to: ') + (next.id ? labels.get(next.id) : scopes[next.scope])),
       scope === 'library' && hint(t('要保留修改，请取消切换并在编辑区完成确认。', 'Cancel navigation and confirm the operation to keep your changes.')),
@@ -852,10 +846,6 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
         action(t('放弃并继续', 'Discard and continue'), () => { edit(); update({ library: saved.library, binding: saved.binding }); move(next) }),
         action(t('取消', 'Cancel'), () => setDestination(undefined)))),
     h('fieldset', { disabled: !!next, style: { ...stack, border: 0, padding: 0, margin: 0 } },
-      scope !== 'library' && h('div', { 'data-settings-scope': '' },
-        h('strong', null, (global || limited ? t('已保存基线：', 'Saved baseline: ') : t('当前采用：', 'Currently using: ')) + scopeHint + describe(savedBinding)),
-        h('span', { style: muted }, t('修订 ', 'Revision '), saved.revision),
-        dirty && h('div', { style: { width: '100%' } }, t('未保存的草稿：', 'Unsaved draft: '), describe(resolving))),
       !!saved.warnings?.length && problem(saved.warnings.join('\n')),
       scope === 'library' ? librarySection : global ? globalSection : workspaceSection,
       hint(t('仅绑定可信目录。工作流可向模型提供指令和文件。检查宿主同名项需能访问所选会话的 Agent。',
