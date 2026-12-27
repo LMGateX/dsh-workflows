@@ -205,6 +205,7 @@ test('invalid selectors, alias data, ambiguous rows or missing versions fail clo
 
 test('custom vocabulary distinguishes batches, leaves idle rows visible and refuses torn pagination', async t => {
   const f = await ready(t)
+  await f.save(policy(undefined, { display: { inputSummary: true } }))
   await f.map()
   const extra = { workflowId: 'flow', batch: 'B08', source: 'B08/delivery.md', section: 'progress',
     revision: 'sequence', key: ['group', 'ref'], rows: 'essays', display: { stage: 'phase' },
@@ -225,6 +226,9 @@ test('custom vocabulary distinguishes batches, leaves idle rows visible and refu
   f.text = original.replace('D02', 'other')
   assert.equal((await f.read()).deliveryMap.used, null)
   assert.equal((await f.read()).deliveryMap.progress, null, 'never show partial counts as the whole batch')
+  const compact = (await f.runtime.readInputProgress(operator, 'root', signal())).deliveryMap
+  assert.equal(compact.total, null)
+  assert.deepEqual(compact.sources.map(({ batch, status }) => [batch, status]), [['B07', 'stale'], ['B08', 'current']])
 })
 
 test('a mapped legacy handle stays discoverable without offering its former progress as current', async t => {

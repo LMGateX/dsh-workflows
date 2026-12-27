@@ -82,11 +82,11 @@ export async function activation(initial = snapshot(), options = {}) {
   // Only transport/lifecycle are controlled; slot declaration/injection/registration
   // go through the actual native SlotRegistry and its original SlotCore.
   const ctx = { slots: nativeContext.slots, remote: { $mount: async () => {}, workflowsControls: remote },
-    get: name => name === 'locale' ? options.locale : undefined,
+    get: name => name === 'locale' ? options.locale : name === 'workspaces' ? options.workspaces : undefined,
     inject: (_deps, callback) => callback(ctx),
     effect: callback => { const cleanup = callback(); cleanups.push(cleanup); return cleanup },
     sidebarRightTabs: { register: () => () => {} },
-    sidebarRight: { mounted: { getSnapshot: () => view.sessionId }, openTab: (...args) => openedTabs.push(args) }
+    sidebarRight: options.sidebarRight ?? { mounted: { getSnapshot: () => view.sessionId }, openTab: (...args) => openedTabs.push(args) }
   }
   await client.apply(ctx)
   const entries = [...nativeContext.slots.entriesOfSlot('conversation.input.dock'), ...nativeContext.slots.entriesOfSlot('conversation.session.header.utilities')]

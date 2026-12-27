@@ -19,7 +19,11 @@ test('zero pending keeps policy configuration reachable without mounting optiona
   const view = native.snapshot(); view.records.summary.pendingUserDecisionCount = 0; view.records.summary.pendingDecisionCount = 0
   const f = await native.mount(t, { view })
   assert(f.container.querySelector('[aria-label="查看待你裁决事项"]') === null)
-  await click(button(f.container, '裁决设置'))
+  const settings = f.container.querySelector('button[aria-label=裁决设置]')
+  assert(settings?.querySelector('svg[aria-hidden=true]'))
+  assert.equal(settings.title, '裁决设置')
+  assert.equal(settings.textContent, '')
+  await click(settings)
   assert.match(f.container.textContent, /推荐支持预授权/)
   assert.match(f.container.textContent, /不可用|不支持/)
   assert.equal(f.container.querySelector('[role="switch"]'), null, 'unknown capability is not a confirmed OFF toggle')
@@ -31,7 +35,7 @@ test('zero-pending switch saves on HTTP without crypto.randomUUID', options, asy
   view.records.summary.pendingUserDecisionCount = view.records.summary.pendingDecisionCount = 0
   view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
   const f = await native.mount(t, { view, installRemote: remote.install })
-  await click(button(f.container, '裁决设置'))
+  await click(f.container.querySelector('button[aria-label=裁决设置]'))
   t.mock.property(Object.getPrototypeOf(globalThis.crypto), 'randomUUID', undefined)
   await enable(f.container)
   assert.equal(remote.calls.length, 1)

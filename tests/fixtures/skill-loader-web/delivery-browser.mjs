@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { on } from 'node:events'
 import { join } from 'node:path'
 import { bindDocument } from './delivery-document.mjs'
@@ -170,6 +171,7 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
     process.send({ url, current: { id: agent.id, title } })
     let source, archive
     const consumers = new Map()
+    const tree = []
     const task = { workflowId: 'articles', localTicketId: 'chapter-4' }
     try {
       for await (const [command] of commands) {
@@ -180,6 +182,22 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
           const { deliveryMap, windows } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
           const [{ revision, status }] = deliveryMap.sources
           process.send({ revision, status, configuration: deliveryMap.configuration, used: deliveryMap.used, hostUsed: windows.T.used })
+        } else if (writeDocument && command === 'run-tree') {
+          // Hold only model responses; both generations and the counts are owned by DSH.
+          let parent = agent
+          for (const name of ['direct', 'nested']) {
+            const childId = randomUUID(), started = Promise.withResolvers(), release = Promise.withResolvers()
+            peer.peer(childId).script.push(async () => { started.resolve(); await release.promise; return 'Finished.' })
+            const run = await ctx.subagents.startActivation({ parent, childId, provider: 'spawn', name, label: 'Check a section',
+              agentPreset: 'standard', agentOptions: { provider: 'offline', model: 'wide' }, maxDepth: 2,
+              prompt: [{ type: 'text', text: 'Check the index.' }], signal: new AbortController().signal, delivery: 'caller' })
+            tree.unshift(async () => { release.resolve(); await run.dispose() })
+            await Promise.race([started.promise, run.result.then(() => assert.fail('expected an active child'))])
+            parent = ctx.agents.get(childId)
+            assert(parent)
+          }
+          const { windows } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
+          process.send(windows.S.depth)
         } else if (command === 'recommendation') {
           const { ownerDecisionPolicy } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
           process.send(ownerDecisionPolicy)
@@ -266,6 +284,7 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
         else assert.fail('Unexpected browser command')
       }
     } finally {
+      for (const dispose of tree) await dispose()
       await source?.dispose()
       for (const item of consumers.values()) await item.dispose()
     }

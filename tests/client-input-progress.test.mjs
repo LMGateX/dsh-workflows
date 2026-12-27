@@ -178,7 +178,8 @@ test('same-scope churn keeps one narrow read, coalesces catch-up and retains war
   assert.equal(calls.length, 2, 'one trailing read for two changes')
   assert.match(f.container.textContent, /待你裁决 2.*Fixture flow/)
   await push('a', 0)
-  assert.match(f.container.textContent, /裁决设置.*Fixture flow/)
+  assert.match(f.container.textContent, /Fixture flow/)
+  assert(f.container.querySelector('button[aria-label=裁决设置]')?.querySelector('svg'))
   await push('b', 1)
   assert.equal(calls[1].signal.aborted, true)
   assert.doesNotMatch(f.container.textContent, /Fixture flow/)
@@ -265,13 +266,26 @@ test('decision-only compact and full projections hide task, Team and legacy cont
   await React.act(async () => f.container.querySelector('[aria-label="关闭详情"]').click())
   narrow.records.summary.pendingUserDecisionCount = 0; view.records.summary.pendingUserDecisionCount = 0
   await f.refreshSummary(); await authorize('b', true)
-  assert.match(f.container.textContent, /裁决设置/); noManagement()
+  assert(f.container.querySelector('button[aria-label=裁决设置]')?.querySelector('svg')); noManagement()
   delete view.policy.decisionOnly; delete narrow.policy.decisionOnly
   narrow.health = progress(view).health
   narrow.records.workflows = progress(view).records.workflows
   await f.refreshSummary(); await authorize('c', false)
   assert.match(f.container.textContent, /Fixture flow/)
   assert.ok(f.container.querySelector('[data-input-entrance="T"]'))
+})
+
+test('compact S groups both secondary counts without fetching the roster', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  const T = { used: 0, capacity: 8, available: 8, overcommitted: false, overage: 0, gap: 8 }
+  const S = { ...T, used: 6, capacity: 20, available: 14, gap: 14, countKnown: false, depth: { direct: 2, deeper: 3, unknown: 1 } }
+  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok({ ...progress(view), windows: { T, S }, health: [] }) })
+  const s = f.container.querySelector('[data-input-entrance=S]')
+  assert.equal(s?.textContent, 'S 2+3+?1/20')
+  assert.deepEqual([...s.querySelectorAll('small')].map(n => n.textContent), ['+3', '+?1'])
+  assert.equal(s.title, 'S 6/20 · 直接 2 · 更深 3 · 深度未知 1 · 下界；总数未知')
+  assert.match(s.parentElement.textContent, /下界；总数未知/)
+  assert.equal(f.initial.fullCalls.length, 0)
 })
 
 test('Team v2 compact and expanded views agree, then return to S without stale delivery details', { skip: !hostRoot }, async t => {
@@ -310,6 +324,53 @@ test('Team v2 compact and expanded views agree, then return to S without stale d
   assert.doesNotMatch(section().textContent, /甲|task-1|逐票交付状态|候选报告/)
   assert.equal(composer.value, '未发送草稿')
   assert.strictEqual(composer.ownerDocument.activeElement, composer)
+})
+
+test('the document icon opens each bound file in this session’s right sidebar, never another workspace or session', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  const sources = [{ batch: 'Fall', source: '.agents/worktrees/秋/Fall/delivery.md' }, { batch: 'Winter', source: 'Winter/delivery.md' }]
+  const deliveryMap = { sources, used: 0, total: 1, capacity: 8, progress: { completed: 0, inProgress: 0, blocked: 1 } }
+  const workspace = { workspaceId: view.instance.controlWorkspaceId, path: '/project #1', sessionIds: [view.sessionId] }
+  let mounted = view.sessionId
+  const opened = []
+  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok({ ...progress(view), deliveryMap }),
+    workspaces: { list: { getSnapshot: () => ({ items: [workspace] }) } },
+    sidebarRight: { mounted: { getSnapshot: () => mounted }, openResource: (...args) => opened.push(args) } })
+  const icon = f.container.querySelector('[data-wf-source]')
+  assert.equal(icon?.getAttribute('aria-expanded'), 'false')
+  assert.equal(f.container.querySelector('[data-node-status=inProgress]')?.textContent, '进行中 0/8')
+  await React.act(async () => icon.click())
+  assert.doesNotMatch(f.container.textContent, /阻塞保位/)
+  const path = source => [...f.container.querySelectorAll('button')].find(n => n.textContent === source)
+  for (const { source } of sources) {
+    assert(path(source), 'each source path is actionable')
+    await React.act(async () => path(source).click())
+  }
+  assert.deepEqual(opened, [
+    ['dsh-resource://file/session/native-owner//project%20%231/.agents/worktrees/%E7%A7%8B/Fall/delivery.md', { destination: 'sidebar' }],
+    ['dsh-resource://file/session/native-owner//project%20%231/Winter/delivery.md', { destination: 'sidebar' }],
+  ])
+  mounted = 'another-session'
+  await React.act(async () => path(sources[0].source).click())
+  assert.match(f.container.textContent, /无法打开文档/)
+  mounted = view.sessionId; workspace.sessionIds = ['other-owner']
+  await React.act(async () => path(sources[1].source).click())
+  assert.equal(opened.length, 2)
+  assert.equal(f.initial.fullCalls.length, 0)
+})
+
+test('the compact dock links only current sources while aggregate progress is unknown', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  const sources = [{ batch: 'Fall', source: 'Fall/delivery.md', status: 'current' },
+    { batch: 'Winter', source: 'Winter/delivery.md', status: 'stale' }]
+  const deliveryMap = { sources, used: null, total: null, capacity: 8, progress: null }
+  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok({ ...progress(view), deliveryMap }) })
+  const icon = f.container.querySelector('[data-wf-source]')
+  assert(icon, 'per-document status must survive a partial read')
+  await React.act(async () => icon.click())
+  assert.match(f.container.textContent, /进度未知/)
+  assert.deepEqual([...f.container.querySelectorAll('[data-wf-path]')].map(node => node.textContent), ['Fall/delivery.md'])
+  assert.equal(f.initial.fullCalls.length, 0)
 })
 
 test('a status opens one full read only on request and cannot show a late block after scope changes', { skip: !hostRoot }, async t => {

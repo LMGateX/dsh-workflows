@@ -245,6 +245,7 @@ export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'calle
         readonly sources: readonly {
             readonly batch: string;
             readonly source: string;
+            readonly status?: 'current' | 'stale' | 'unavailable';
         }[];
     };
     readonly team?: TeamSummary;

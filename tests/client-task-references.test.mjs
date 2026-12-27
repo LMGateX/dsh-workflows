@@ -443,7 +443,7 @@ test('colored progress labels open just the matching nodes and explain a block s
   const { container, refresh } = await mount(t, 'ObservedInputSummary', view)
   const overview = named(container, '常驻协作提醒')
   const button = label => [...overview.querySelectorAll('button')].find(b => b.textContent === label)
-  for (const [label, title, expected] of [['完成 1', '已完成节点', 'Write'], ['进行中 1', '进行中节点', 'Design'], ['阻塞 1', '阻塞节点', 'Print']]) {
+  for (const [label, title, expected] of [['完成 1', '已完成节点', 'Write'], ['进行中 1/2', '进行中节点', 'Design'], ['阻塞 1', '阻塞节点', 'Print']]) {
     const entry = button(label)
     assert(entry, 'expected the text itself to be actionable: ' + label)
     assert(!entry.closest('summary'), 'opening a status must not toggle source details')
@@ -454,11 +454,16 @@ test('colored progress labels open just the matching nodes and explain a block s
     assert.match(region.querySelector('h3').textContent, new RegExp(title + '.*1'))
     assert.equal(region.querySelectorAll('article').length, 1)
     assert.match(region.querySelector('article h5').textContent, new RegExp(expected))
-    assert(!overview.querySelector('details').open)
+    assert(!overview.querySelector('[data-wf-sources]'), 'status does not expand document details')
   }
   const blocked = named(container, '阻塞节点')
   assert.match(blocked.textContent, /Fall\/B.*负责人 Kai.*阻塞原因.*Waiting for paper/s)
   assert.doesNotMatch(blocked.textContent, /Fall\/N|Fall\/K|未映射/)
+  assert(!overview.querySelector('[data-input-entrance=T]'), 'no duplicate T')
+  await click(overview.querySelector('[data-wf-source]'))
+  assert.equal(named(overview, '查看 T 任务占位').textContent, 'T 2/2')
+  assert.match(overview.textContent, /含 1 个阻塞保位/)
+  await click(overview.querySelector('[data-wf-source]'))
   await refresh(mappedView())
   assert.match(named(container, '阻塞节点').textContent, /当前没有阻塞节点/)
   assert(!button('阻塞 0'))
@@ -466,19 +471,26 @@ test('colored progress labels open just the matching nodes and explain a block s
   assert.match(named(container, '阻塞节点').textContent, /进度未知/)
   assert.doesNotMatch(container.textContent, /Waiting for paper|当前没有阻塞节点/)
   const close = named(container, '关闭详情'); close.focus(); await click(close)
-  assert(container.ownerDocument.activeElement === named(container, '查看 T 任务占位'))
+  assert(container.ownerDocument.activeElement === overview.querySelector('[data-wf-source]'))
 })
 
-test('the visible T count and tasks share one document; host receipts remain separate', async t => {
+test('the visible T count shares the progress entry; document details retain the original occupancy', async t => {
   const { container } = await mount(t, 'ObservedInputSummary', mappedView())
-  const toggle = named(container, '查看 T 任务占位')
   const overview = named(container, '常驻协作提醒')
-  assert.equal(toggle.textContent, 'T 1/2')
-  assert.equal(toggle.getAttribute('aria-description'), 'T 1/2')
-  assert.match(overview.textContent, /Fall.*delivery[.]md.*完成 1.*进行中 1.*共 2 个节点/)
-  assert.doesNotMatch(overview.textContent, /阻塞 0|文档节点|其他引用|旧票|业务报告|直接 0|更深 0/)
+  assert(!overview.querySelector('[data-input-entrance=T]'), 'no duplicate T')
+  assert.match(overview.textContent, /完成 1.*进行中 1\/2.*共 2 个节点/)
+  assert.doesNotMatch(overview.textContent, /Fall|delivery[.]md|阻塞 0|文档节点|其他引用|旧票|业务报告|直接 0|更深 0/)
   assert.equal(overview.querySelectorAll('progress, [role=progressbar], [data-wf-track]').length, 0, 'no separate progress bar')
   assert.equal(named(overview, '查看 S 在跑子代理').textContent, 'S 0/4')
+  const source = overview.querySelector('[data-wf-source]')
+  assert.equal(source.textContent, '')
+  assert(source.querySelector('svg'))
+  assert.match(source.getAttribute('aria-label'), /Fall.*delivery[.]md/)
+  await click(source)
+  const toggle = named(container, '查看 T 任务占位')
+  assert.equal(toggle.textContent, 'T 1/2')
+  assert.equal(toggle.getAttribute('aria-description'), 'T 1/2')
+  assert.doesNotMatch(overview.textContent, /阻塞保位/)
   assert.equal(overview.querySelector('[data-node-status=inProgress]').style.color, toggle.style.color)
   await click(toggle)
   const details = named(container, 'T 任务占位详情')
@@ -490,8 +502,18 @@ test('the visible T count and tasks share one document; host receipts remain sep
   assert.doesNotMatch(details.textContent, /Fall\/N/)
 })
 
+test('unknown progress does not disable a current document when another source is stale', async t => {
+  const view = mappedView(false)
+  view.deliveryMap.sources.push({ batch: 'Winter', source: 'plans/Winter/delivery.md', revision: 7, readAt: 1700000000000, status: 'current' })
+  const { container } = await mount(t, 'ObservedInputSummary', view)
+  await click(container.querySelector('[data-wf-source]'))
+  assert.match(container.textContent, /进度未知/)
+  assert.deepEqual([...container.querySelectorAll('[data-wf-path]')].map(node => node.textContent), ['plans/Winter/delivery.md'])
+})
+
 test('unknown delivery coverage cannot show an empty host window as unused', async t => {
   const { container } = await mount(t, 'ObservedInputSummary', mappedView(false))
+  await click(container.querySelector('[data-wf-source]'))
   const toggle = named(container, '查看 T 任务占位')
   assert.match(container.textContent, /进度未知/)
   assert.equal(container.querySelector('[data-node-status]'), null)
@@ -535,6 +557,7 @@ test('return recorded but original lease still held is visible on T with host ob
   view.windows.tickets = [{ workflowId: 'lab', localTicketId: 'Fall/N', generation: 3, held: true }]
   view.windowReadAt = 1700000005000
   const { container } = await mount(t, 'ObservedInputSummary', view)
+  await click(container.querySelector('[data-wf-source]'))
   await click(named(container, '查看 T 任务占位'))
   const region = named(container, '文档占位')
   assert.match(region.textContent, /T 1\/2/)

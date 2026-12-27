@@ -33,7 +33,9 @@ test('document summary rejects partial totals, impossible window counts and unex
   const read = changes => parseInputProgress({ ...base, deliveryMap: { ...map, ...changes } })
   assert.deepEqual(read({}).deliveryMap, map)
   for (const invalid of [{ total: 10 }, { used: 7 }, { used: 10 }, { sources: [] }, { progress: null },
-    { used: null, total: null }, { sources: [{ ...sources[0], owner: 'extra' }] }]) assert.throws(() => read(invalid))
+    { used: null, total: null }, { sources: [{ ...sources[0], owner: 'extra' }] },
+    { sources: [{ ...sources[0], status: 'stale' }] },
+    { total: null, used: null, progress: null, sources: [{ ...sources[0], status: 'other' }] }]) assert.throws(() => read(invalid))
 })
 
 test('the narrow Remote projection accepts only complete counts for authorized references', async t => {

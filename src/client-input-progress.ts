@@ -3,8 +3,9 @@ import type { CSSProperties, ReactElement } from 'react'
 import type { DecisionText } from './client-recommendation-policy.js'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { workflowReferenceSummaryLine } from './client-task-progress.js'
-import { InputOverview, inputWindow, recordCounts } from './client-input-overview.js'
+import { decisionSettings, InputOverview, inputWindow, recordCounts, type WindowLabel } from './client-input-overview.js'
 import type { DeliveryFilter } from './client-delivery-map.js'
+import type { DeliveryNavigation } from './client.js'
 import { parseInputProgress } from './controls/remote-contract.js'
 import type { InputProgress, TeamSummary } from './controls/remote-contract.js'
 
@@ -100,7 +101,7 @@ export function useInputProgress(read: ReadInputProgress | undefined, sessionId:
 }
 
 type ChoiceLabels = Record<StandardChoice, { readonly entrance: string; readonly color: string }>
-interface CompactProps {
+interface CompactProps extends DeliveryNavigation {
   readonly t: DecisionText
   readonly decisionCount: number | null | undefined
   readonly status: ProgressStatus
@@ -135,13 +136,13 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
   const decisionOnly = value.policy.decisionOnly === true
   const data = value.records, summary = data?.summary, windows = value.windows
   const count = (n: number | undefined): string => n === undefined ? '未知' : String(n)
-  const pick = (choice: StandardChoice, text: string, label = props.labels[choice].entrance): ReactElement =>
+  const pick = (choice: StandardChoice, text: string | WindowLabel, label = props.labels[choice].entrance): ReactElement =>
     h('button', { key: choice, type: 'button', 'aria-label': label, 'aria-expanded': false, 'data-input-entrance': choice,
-      'aria-description': choice === 'T' || choice === 'S' ? text : undefined,
-      'aria-controls': props.regionId, style: { color: choice === 'pending' && pending === 0 ? 'var(--dsw-alias-label-secondary, inherit)' : props.labels[choice].color },
+      ...(typeof text === 'string' ? { children: text } : text),
+      'aria-controls': props.regionId, style: { color: props.labels[choice].color },
       onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
         if (props.authorized(value)) props.select(choice, event.currentTarget.ownerDocument.activeElement === event.currentTarget)
-      } }, text)
+      } })
   const windowEntry = (choice: 'T' | 'S') => inputWindow(choice, windows, value.deliveryMap, t, pick, windows?.S.countKnown !== false)
   const rows = data?.workflows ?? [], visible = props.rightPanel ? rows.slice(0, 2) : rows
   const policy = value.ownerDecisionPolicy
@@ -149,10 +150,14 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
   return section(h('div', { style: { width: '100%' } },
     h(InputOverview, { t, map: decisionOnly ? undefined : value.deliveryMap, regionId: props.regionId,
       onStatus: (status, focused) => { if (props.authorized(value)) props.select(status, focused) },
+      openSource: source => props.authorized(value) && props.openDocument?.(value.instance.controlWorkspaceId, source) === true,
+      ticketWindow: decisionOnly ? null : windowEntry('T'),
+      decision: pending === null ? null : pending === 0 ? decisionSettings(t, props.regionId, false, focused => {
+        if (props.authorized(value)) props.select('pending', focused)
+      }) : pick('pending', '待你裁决 ' + count(pending)),
       fallback: decisionOnly ? null : !summary ? h('p', { role: 'status' }, t('节点进度未知', 'Node progress unknown'))
         : recordCounts(t, summary.totalTaskReferences, summary.totalTickets, summary.countingScope === 'assignment') },
-        pending === null ? null : pending === 0 ? pick('pending', t('裁决设置', 'Decision settings'), t('裁决设置', 'Decision settings')) : pick('pending', '待你裁决 ' + count(pending)),
-        decisionOnly ? null : windowEntry('T'), decisionOnly ? null : value.team?.role === 'lead' ? pick('M', teamDeliveryText(value.team, t)) : windowEntry('S'),
+        decisionOnly ? null : value.team?.role === 'lead' ? pick('M', teamDeliveryText(value.team, t)) : windowEntry('S'),
         policy?.status === 'active' ? h('span', { 'data-recommendation-policy': 'active',
           title: t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy.expiresAt === null ? t(' · 持续生效', ' · Until turned off') : ''),
           'aria-label': t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy.expiresAt === null ? t('（持续生效）', ' (until turned off)') : ''),

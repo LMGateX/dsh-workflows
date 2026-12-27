@@ -18,7 +18,9 @@
 
 `controls/delivery-map-source.ts` 负责受限选择器、唯一节和键、已知事件归类；`host.ts` 经工作区服务和宿主 Fs 取得有界输入，不执行内容。`controls/delivery-map.ts` 按控制工作区、仪器实例和主会话隔离，独立 `delivery_map_…` 版本表只保留绑定、节点身份、根与上次可用修订摘要、幂等回执，不持久化进度或整份原文。绑定 CAS 的 `configuration` 与文件的 `revision`、内部单调水位、宿主 `generation` 互不代替。读取新修订只前移防回滚水位；不会据此写回业务、派工或改窗口。
 
-`runtime.ts` 在原授权和 FIFO 边界取同版映射，活跃绑定不沿用未感知文件变化的预组装结果；新旧展示都排除映射行的旧作者标记。`delivery-map-source.ts` 在归类占位时同时统计进度。完整视图的行分类与总数共用一次折叠，不从最后一项事件猜测，不改变占位规则或 `mapped` 工具的分页字段。`readInputProgress` 仅增加批次名、工作区相对路径和汇总数字，不传节点标题、负责人、原因、事件或旧进度。`client-input-overview.ts` 统一渲染输入区的轻量和完整视图；点状态文字才按原权限请求详情，`client-delivery-map.ts` 按同一次完整读取的分类筛选节点；未知、空结果和缩权分别处理。历史和真实已登记记录仍在原来的查询域，不把项目文件当作子级授权。`workflows_window` 的有界 `mapped` 读和独立授权 `map`、`unmap`、`sync` 见 [协作指南](../CONTROLS.md#delivery-map)。
+`runtime.ts` 在原授权和 FIFO 边界取同版映射，活跃绑定不沿用未感知文件变化的预组装结果；新旧展示都排除映射行的旧作者标记。`delivery-map-source.ts` 在归类占位时同时统计进度。完整视图的行分类与总数共用一次折叠，不从最后一项事件猜测，不改变占位规则或 `mapped` 工具的分页字段。`readInputProgress` 仅增加批次名、工作区相对路径和汇总数字，合计未知时另带各来源的有效状态，不传节点标题、负责人、原因、事件或旧进度。`client-input-overview.ts` 统一渲染输入区的轻量和完整视图；点状态文字才按原权限请求详情，`client-delivery-map.ts` 按同一次完整读取的分类筛选节点；未知、空结果和缩权分别处理。历史和真实已登记记录仍在原来的查询域，不把项目文件当作子级授权。`workflows_window` 的有界 `mapped` 读和独立授权 `map`、`unmap`、`sync` 见 [协作指南](../CONTROLS.md#delivery-map)。
+
+输入区用 `progress.inProgress` 和 `capacity` 显示在办规模。文档图标展开 `used` 和其中的阻塞保位，不改变事件归类或宿主回执。仅在用户点路径时，客户端核当前会话与工作区，用主目录和相对来源构造会话文件地址。`sidebarRight.openResource` 指定 `destination: sidebar`；文件内容和权限由原生预览处理，不用当前 cwd 猜测来源。
 
 自动提示按受控工作区的 `windows.injectT` 决定。主视图的来源修订与覆盖进入变更判断，单独的读取时刻不触发重发。恢复和压缩按当前权限重组。来源不可用时不以另一种计数补位。
 

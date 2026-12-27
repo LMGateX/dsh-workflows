@@ -5,13 +5,13 @@
 
 从 0.26.0 开始，普通主会话可以把**一个批次的交付记录**同时放在任务引用和 T 视图里。原始记录由项目指定的写者维护。点开 T 只看占位节点；在任务引用中看全部节点、负责人、阶段和原因。两处取同一版，不另填进度。原有宿主回执单独列出，不与文档数相加。
 
-**输入框上方。** 点批次名或文件名查看完整相对路径和未开始数。多份文档合计，展开可逐一查看来源。文档名、节点计数和操作在空间足够时同排，窄屏按组换行。
+**输入框上方。** 点左侧文档图标，展开批次、完整相对路径、未开始数和文档 T。点路径在 DSH 右侧栏预览原文，点 T 查看所有保位节点和单列的宿主回执。多份文档合计进度。某份过期或不可读时，合计未知，仍可点开其余有效路径。窄屏按组换行。
 
-直接点文字查看对应节点：**进行中**（蓝色，与 T 同色）、**阻塞**（橙色）、**完成**（绿色）。详情按批次列出节点标题、负责人、阶段与 T 占用；阻塞原因直接显示，来源路径、标识与回执按需展开。再次点击同一状态、点「关闭详情」，或在详情内按 Esc 返回。阶段计数为零时隐藏，T、S 仍显示 `0/参考值`。有来源过期或不可读时，进度和 T 显示未知，不用其他文档的小计或宿主回执代替。
+直接点状态文字看节点：**进行中**（蓝色，斜线后为 T 参考值，未配置时只显示数量）、**阻塞**（橙色）、**完成**（绿色）。阻塞不计入进行中。详情按批次列出标题、负责人、阶段与占位；阻塞原因直接显示，来源和回执按需展开。再点同一状态、点「关闭详情」或在详情内按 Esc 返回。阻塞和完成为零时隐藏；有参考值时保留「进行中 0/参考值」。有来源过期或不可读时进度和 T 显示未知，不用小计或宿主回执代替。
 
-例如：8 个进行中、1 个冻结保位、57 个未开始，会看到「进行中 8 · 阻塞 1 · 共 66 个节点」和 `T 9/8`。`hold` 不释放 T，`lifted` 解除暂停；签收仍在办，进入 `release` 类别（例 `return_verified`）才计入完成。这里的完成是文档状态，不是插件签收或释放宿主位置。
+例如：8 个进行中、1 个冻结保位、57 个未开始，常驻行显示「进行中 8/8 · 阻塞 1 · 共 66 个节点」。展开文档可看到「T 9/8 · 含 1 个阻塞保位」。`hold` 本身不新增或释放 T，`lifted` 解除暂停；签收仍在办，进入 `release` 类别（例 `return_verified`）才计入完成。这里的完成是文档状态，不是插件签收或释放宿主位置。
 
-**Composer.** Expand the filename to see the mapped source paths and unstarted count. Select a colored text count to see just the matching nodes, their owners and any blockers. Open the source and receipt disclosures for technical details. Select the same count again or press Escape inside the details to return. Controls wrap on narrow screens. A hold may still occupy T. Zero groups disappear, but T and S keep zero usage. If a source is unavailable or stale, progress and T are unknown.
+**Composer.** In progress counts active nodes against the T target, excluding blocked nodes. Select a colored count for its nodes, owners and reasons. The document icon reveals the paths, unstarted count and actual T occupancy, including any blocked nodes still holding a place. Select a path for the native right-sidebar preview or T for occupancy details. Press Escape in the details to return. Stale or unavailable sources make progress and T unknown.
 
 **是否告诉 Agent？** 插件设置 → 选择工作区 → 协作与资源 → 向 Agent 上下文注入 T 占位摘要。未配置即关；不能通过全局默认开启。保存后下一次组装上下文生效，不改历史消息、面板、按需查询、S、宿主限制或已有占位。开启时带来源、可得的读取时点与修订，注明非权威、非实时、可能滞后。有映射时不回退到宿主数字；无映射时标明宿主窗口。来源异常或放不下说明时不给出 T 数值。
 
@@ -207,7 +207,7 @@ inspect(page)
 
 在插件设置中选择本工作区，在「概览」保持「本工作区插件总开关」开启，打开全局协作总闸和「本工作区协作管理」，再到「协作与资源」将「协作管理模式」设为「仅待你裁决」并保存。全局总闸已开时，只需要更改该工作区。原有配置未选择此模式的，仍按「完整协作」运行。
 
-- 有待答问题时，在输入框上方点「待你裁决 N」展开，在右栏点「答复此项」保存。默认移出待决列表；如果只是部分答复，可勾选「保存后仍待你裁决」。没有问题时，输入区保留「裁决设置」。也可以直接在会话中回复，由模型登记。
+- 有待答问题时，在输入框上方点「待你裁决 N」展开，在右栏点「答复此项」保存。默认移出待决列表；如果只是部分答复，可勾选「保存后仍待你裁决」。没有问题时，点输入区的齿轮打开「裁决设置」。也可以直接在会话中回复，由模型登记。
 - 此模式自动启用裁决，未指定偏好时默认异步裁决、显示输入区摘要。若之前明确关闭了摘要或右栏，请在「界面与通知」开启。原生提问优先、浏览器提醒与推荐支持仍按各自设置生效。
 - 协作工具中主会话只获得 `workflows_decision` 和裁决提示。子代理不获得本插件的协作工具或摘要。票、任务引用、T/S、子代理管理、工作树观察和监督暂停；不影响 DSH 原生能力，也不删除旧数据或释放已有占位。切回「完整协作」恢复原配置。
 
@@ -500,6 +500,7 @@ workflow 自定义进度轴、状态键、含义和互斥/重叠计数。仪器�
 
 - **T** 记录显式票占位、释放与按代次重新占位，独立于 S。无票研究无需虚构票。
 - **S** 是宿主的实时运行状态：属于该 owner 子树、在成员资格内、且当前 `Agent.status` 为 running 的子代理数；目录行的 `activity` 是会话驻留而非执行，常驻 idle 子代理不计入。本插件自己的执行租约只作为派发审计，不再参与计数。作者的完成报告不是程序结束回执。 S 同时给出结构：`S.depth` 按到 owner 的边距分为 `direct`（直接子代理）、`deeper`（2 级及更深）与 `unknown`（live 父链不可测量），三者恒等于 `used`，`levels` 列出各层精确计数，来源无法测量深度时 `depth` 为 null；宿主的活动名额按 continuable 血缘共池，孙代与直接子代占同一名额，因此各深度同等计入。
+- 输入区的 `S 2+3+?1/20` 表示直接 2、更深 3、深度未知 1，合计 6，容量 20。后两项用相同的较小字号显示，零值省略；悬停查看完整分项，点击查看在跑详情。没有深度数据时只显示总数和容量，不猜层级。
 - 成员资格只在成员变更节点从原生目录刷新，状态翻转零遍历更新计数；普通读取是 O(live agents) 内存投影，不重复产生目录 IO。基线读取、插件热重载与 DSH 重启由 durable runtimeId 归因为 re-establishment，只重建计数，不产生 item、不唤醒。
 - 展示 used、capacity、overage、gap 与统计覆盖程度。宿主枚举完整且无 diagnostic 行时 countKnown=true，数字精确；服务缺失、查询被拒或存在 diagnostic 行时 countKnown=false、countReason 给出机械原因，used 是明示下界、总数未知；unknown 既不是零占用，也不是派发禁令。
 - 被计为 running 的 run 既无 `subagent/end` 也无 idle 转换却消失时，只读该 child 自身日志的最后一个 `turn/end`（或 `subagent/end` 的 stopReason），按公开词表在快照的 `nativeStops` 报告真实结局或明示 `unobservable`（附证据指针），并沿用 notification 通道唤醒主代理；同一失败 turn 以 `itemId=sessionId[:runId]:turn` 与既有 durable notification 行去重，后续 turn 再次失败是新 item，重新观测到 running、start 边或迟到 end 后清除。目录不可读时不宣称任何结局。

@@ -253,11 +253,14 @@ interface DecisionInputFace {
     readonly inputActions?: unknown;
     readonly workflowLocale?: WorkflowLocale | undefined;
 }
-interface SessionFace extends DecisionInputFace, SubagentFace, RecommendationPolicyFace {
+export interface DeliveryNavigation {
+    readonly openDocument?: ((workspaceId: string, source: string) => boolean) | undefined;
+}
+interface SessionFace extends DeliveryNavigation, DecisionInputFace, SubagentFace, RecommendationPolicyFace {
     readonly observer: SessionObservation;
     readonly openDetails: () => void;
 }
-interface SummaryFace extends DecisionInputFace, SubagentFace, RecommendationPolicyFace {
+interface SummaryFace extends DeliveryNavigation, DecisionInputFace, SubagentFace, RecommendationPolicyFace {
     readonly summary: SummaryObserver;
     readonly observe: () => SessionObservation;
     readonly openDetails: () => void;

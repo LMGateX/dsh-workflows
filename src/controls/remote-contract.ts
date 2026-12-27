@@ -276,7 +276,7 @@ export interface InputProgressRecords {
 export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'caller' | 'instance' | 'policy'> {
   readonly deliveryMap?: Pick<import('./delivery-map.js').DeliveryMapView, 'used' | 'capacity' | 'progress'> & {
     readonly total: number | null
-    readonly sources: readonly { readonly batch: string; readonly source: string }[]
+    readonly sources: readonly { readonly batch: string; readonly source: string; readonly status?: 'current' | 'stale' | 'unavailable' }[]
   }
   readonly team?: TeamSummary
   readonly policyGrants: { readonly revision: number }
@@ -386,9 +386,12 @@ export function parseInputProgress(value: unknown): InputProgress {
     const total = m.total === null ? null : num(m.total), used = m.used === null ? null : num(m.used)
     const capacity = m.capacity === null ? null : num(m.capacity)
     if ((total === null) !== (used === null) || used !== null && used > total! || capacity === 0) invalid('inconsistent delivery map')
-    const sources = summaryArray(m.sources, 'delivery sources', 8).map(value => {
-      const s = record(value, 'delivery source', ['batch', 'source'])
-      return { batch: id(s.batch, 'delivery batch'), source: id(s.source, 'delivery path') }
+    const sources = summaryArray(m.sources, 'delivery sources', 8).map((value): NonNullable<InputProgress['deliveryMap']>['sources'][number] => {
+      const s = record(value, 'delivery source', ['batch', 'source', 'status'])
+      const source = { batch: id(s.batch, 'delivery batch'), source: id(s.source, 'delivery path') }
+      if (s.status === undefined) return source
+      if (total !== null || s.status !== 'current' && s.status !== 'stale' && s.status !== 'unavailable') invalid('invalid partial source status')
+      return { ...source, status: s.status }
     })
     if (!sources.length || (total === null) !== (m.progress === null)) invalid('inconsistent delivery coverage')
     let progress = null

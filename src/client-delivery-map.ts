@@ -1,4 +1,5 @@
-import { createElement as h, type ReactElement } from 'react'
+import { createElement as h, useState, type ReactElement } from 'react'
+import type { Context } from '@deepseek-ai/cordis'
 import type { DeliveryMapView } from './controls/delivery-map.js'
 import type { TicketLease } from './controls/windows.js'
 import type { DecisionText } from './client-recommendation-policy.js'
@@ -39,6 +40,39 @@ const grid = { display: 'grid', gap: 8, minWidth: 0, overflowWrap: 'anywhere' as
 const summary = { ...meta, cursor: 'pointer', width: 'fit-content', maxWidth: '100%' }
 type NodeRow = DeliveryMapView['rows'][number]
 
+export type OpenSource = (source: string) => boolean
+
+interface WorkspaceList {
+  readonly list: { getSnapshot(): { items: readonly { workspaceId: string; path: string; sessionIds: readonly string[] }[] } }
+}
+
+// Mappings are relative to the workspace's main folder, not a session's moving cwd.
+// Use DSH's session file address grammar: the native viewer authorizes the read.
+export function openDeliveryDocument(ctx: Context, sessionId: string, workspaceId: string, source: string): boolean {
+  try {
+    if (ctx.sidebarRight.mounted.getSnapshot() !== sessionId) return false
+    const workspaces: WorkspaceList | undefined = ctx.get('workspaces', false)
+    const workspace = workspaces?.list.getSnapshot().items.find(row => row.workspaceId === workspaceId)
+    if (!workspace?.sessionIds.some(id => id === sessionId) || !workspace.path) return false
+    const parts = source.split('/')
+    if (parts.at(-1) !== 'delivery.md' || parts.some(part => !part || part === '.' || part === '..' || part.includes('\\'))) return false
+    const root = workspace.path.replaceAll('\\', '/').replace(/\/+$/, '')
+    const encode = (segment: string) => encodeURIComponent(segment).replace(/%3A/gi, ':')
+    const path = [...root.split('/'), ...parts].map(encode).join('/')
+    ctx.sidebarRight.openResource(`dsh-resource://file/session/${encode(sessionId)}/${path}`, { destination: 'sidebar' })
+    return true
+  } catch { return false }
+}
+
+export function DeliveryPath({ source, open, t }: { source: string; open: OpenSource | undefined; t: DecisionText }) {
+  const [failed, setFailed] = useState(false)
+  if (!open) return h('code', { style: meta }, source)
+  return h('span', null, h('button', { type: 'button', 'data-wf-path': '',
+    title: t('在右侧栏打开文档', 'Open document in the right sidebar'), onClick: () => setFailed(!open(source)),
+  }, h('code', null, source)),
+  failed ? h('span', { role: 'status' }, t('无法打开文档，请检查当前会话和工作区。', 'Cannot open document. Check the session and workspace.')) : null)
+}
+
 function NodeCard({ row, t, receipt }: { row: NodeRow; t: DecisionText; receipt: ReactElement | null }): ReactElement {
   const state = isDeliveryFilter(row.status) ? deliveryStatus(row.status, t) : { label: t('未开始', 'Not started'), color: muted }
   const blocked = row.status === 'blocked'
@@ -58,7 +92,7 @@ function NodeCard({ row, t, receipt }: { row: NodeRow; t: DecisionText; receipt:
       h('div', { style: { ...wrap, ...meta } }, h('code', null, row.workflowId + ' · ' + row.localTicketId), receipt)))
 }
 
-function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFilter | 'T' | 'all', host: (row: NodeRow) => ReactElement | null) {
+function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFilter | 'T' | 'all', host: (row: NodeRow) => ReactElement | null, openSource?: OpenSource) {
   return map.sources.map(source => {
     const rows = map.rows.filter(row => row.batch === source.batch && (filter === 'all' || (filter === 'T' ? row.held : row.status === filter)))
     if (isDeliveryFilter(filter) && !rows.length && source.status === 'current') return null
@@ -67,7 +101,7 @@ function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFi
         h('h4', { style: { margin: 0, fontWeight: 650, fontSize: '14px' } }, source.batch),
         source.revision !== null ? h('span', { style: meta }, t('修订 ', 'Rev. ') + source.revision) : null,
         h('details', { style: { minWidth: 0 } }, h('summary', { style: summary }, t('文档来源', 'Document source')),
-          h('code', { style: meta }, source.source),
+          h(DeliveryPath, { key: source.source, source: source.source, open: source.status === 'current' ? openSource : undefined, t }),
           source.readAt !== null ? h('div', { style: meta }, h('time', { dateTime: new Date(source.readAt).toISOString() },
             t('读取于 ', 'Read at ') + new Date(source.readAt).toLocaleString())) : null)),
       source.status !== 'current' ? h('p', { role: 'status' }, source.status === 'stale'
@@ -87,10 +121,11 @@ function heading(title: string, hint: string, color: string) {
 /** All seats read the same authorized revision. Status views never substitute host counts. */
 type OtherReferences = NonNullable<import('./controls/remote-contract.js').RuntimeSnapshot['records']>['taskReferences']
 interface DeliveryProps {
+  readonly openSource?: OpenSource | undefined
   readonly leases: readonly TicketLease[] | undefined; readonly windowReadAt: number | undefined
   readonly other: OtherReferences | null; readonly map: DeliveryMapView; readonly t: DecisionText; readonly filter: DeliveryFilter | 'T' | 'all'
 }
-export function DeliveryRows({ map, t, filter, leases, windowReadAt, other }: DeliveryProps): ReactElement {
+export function DeliveryRows({ map, t, filter, openSource, leases, windowReadAt, other }: DeliveryProps): ReactElement {
   const key = (row: { workflowId: string; localTicketId: string }) => JSON.stringify([row.workflowId, row.localTicketId])
   const byHandle = leases && new Map(leases.map(row => [key(row), row]))
   const missing = byHandle ? map.rows.filter(row => row.held && !byHandle.get(key(row))?.held).length : 0
@@ -110,7 +145,7 @@ export function DeliveryRows({ map, t, filter, leases, windowReadAt, other }: De
     return h('div', { style: grid }, h('p', { style: { ...meta, margin: 0 } }, hint),
       count === undefined ? h('p', { role: 'status' }, t('进度未知，请核对交付文档及绑定。', 'Progress unknown. Check the document and binding.'))
         : count === 0 ? h('p', { role: 'status' }, t(`当前没有${title}。`, 'No matching nodes in the current revision.'))
-        : deliveryNodes(map, t, filter, host))
+        : deliveryNodes(map, t, filter, host, openSource))
   }
   const heldOnly = filter === 'T'
   return h('section', { 'aria-label': heldOnly ? t('文档占位', 'Document occupancy') : t('映射的任务引用', 'Mapped references'), style: grid },
@@ -130,5 +165,5 @@ export function DeliveryRows({ map, t, filter, leases, windowReadAt, other }: De
     heldOnly && pending.length ? h('div', { 'data-pending-release': '' },
       h('strong', null, t('文档未占用 · 宿主仍持有', 'Not held in document · still held on host')),
       pending.map(row => h('div', { key: key(row) }, row.batch + '/' + row.node + ' · ' + row.workflowId + ' · ' + row.localTicketId + ' · ', host(row)))) : null,
-    deliveryNodes(map, t, filter, host))
+    deliveryNodes(map, t, filter, host, openSource))
 }

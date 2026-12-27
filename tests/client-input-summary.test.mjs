@@ -309,8 +309,8 @@ test('sticky reminders, 96px workflow progress and independently scrolling detai
   assert.match(progress.textContent, /工作进行\s*1/)
 })
 
-test('T S pending and neutral record check remain distinguishable in both themes while every signed gap inherits neutral body color', async t => {
-  const view = snapshot(); view.windows.T.gap = -2; view.windows.S.gap = 0
+test('T S pending and record checks retain distinct colors without spare capacity arithmetic', async t => {
+  const view = snapshot(); view.windows.T.gap = -2; view.windows.S.gap = 30
   const { container, window } = await mount(t, view)
   await click(entry(container, 'pending'))
   // Resolve author CSS in the DOM, rather than accepting four unequal helper strings.
@@ -324,12 +324,7 @@ test('T S pending and neutral record check remain distinguishable in both themes
       return window.getComputedStyle(colored[0]).color
     })
     assert.equal(new Set(colors).size, 4, 'T blue, S purple, pending red and neutral record check cannot share a color')
-    assert.doesNotMatch(container.textContent, /差额 0/)
-    const gap = [...container.querySelectorAll('[data-wf-window] > span')].find(row => row.textContent === '差额 -2')
-    assert(gap, 'missing signed negative gap')
-    assert.equal(gap.style.color, 'inherit')
-    assert.equal(window.getComputedStyle(gap).color, neutral, 'gap must not inherit a colored T/S parent')
-    assert(!['bold', '600', '700'].includes(window.getComputedStyle(gap).fontWeight))
+    assert.doesNotMatch(named(container, '常驻协作提醒').textContent, /差额|Gap/)
   }
 })
 
@@ -416,6 +411,15 @@ test('zero summary with contradictory authorized pending rows remains reachable 
   assert.match(region(f.container, 'awaiting').textContent, /待你裁决.*摘要计数 0.*列表 1.*不一致/)
 })
 
+test('closing decision settings returns keyboard focus to the gear in the full summary', async t => {
+  const view = snapshot(); view.records.summary.pendingUserDecisionCount = 0
+  const { container, window } = await mount(t, view)
+  const gear = named(container, '裁决设置')
+  gear.focus(); await click(gear)
+  const close = named(container, '关闭详情'); close.focus(); await click(close)
+  assert(window.document.activeElement === gear)
+})
+
 for (const opened of [false, true]) test('1 to 0 repairs only the removed focused pending trigger with reading ' + opened, async t => {
   const view = snapshot(); view.records.summary.pendingUserDecisionCount = 1
   view.records.decisions = [decision('kept', { pending: true, addressee: { kind: 'user' } })]
@@ -432,7 +436,7 @@ for (const opened of [false, true]) test('1 to 0 repairs only the removed focuse
     assert.equal(region(f.container, 'pending') === reader, true)
     assert.match(reader.textContent, /事项-kept.*已更新/)
     const close = named(f.container, '关闭详情'); close.focus(); await click(close)
-    assert.equal(f.window.document.activeElement === entry(f.container, 'T'), true, 'closing does not focus detached old trigger')
+    assert.equal(f.window.document.activeElement === named(f.container, '裁决设置'), true, 'closing returns to the replacement gear')
   }
 })
 
@@ -518,7 +522,8 @@ test('S uses activity rather than durable state or lease byState, preserves host
   const { container } = await mount(t, view)
   await click(entry(container, 'S'))
   const detail = region(container, 'S')
-  assert.match(entry(container, 'S').textContent, /S\s*(?:在跑\s*)?70/)
+  assert.equal(entry(container, 'S').textContent, 'S 2+68/100')
+  assert.equal(entry(container, 'S').title, 'S 70/100 · 直接 2 · 更深 68 · 深度未知 0')
   assert.match(detail.textContent, /70/)
   assert.match(detail.textContent, /(?:可展示|可观测|本次|明细).*2|2.*(?:可展示|可观测|明细)/)
   assert.match(detail.textContent, /可能不完整|不保证完整|不完整/)
@@ -530,6 +535,35 @@ test('S uses activity rather than durable state or lease byState, preserves host
   assert.match(detail.textContent, /\/source\/header-only/)
   assert.match(detail.textContent, /来源值|不证明|不是.*目录证明/)
   assert.doesNotMatch(detail.textContent, /idle-or-gone-|audit-only-running|999|全部在跑|完整名册|业务失败/)
+})
+
+test('S shows direct, deeper and unknown depth inside one control without understating the total', async t => {
+  const view = snapshot()
+  view.windows.S.depth = { direct: 2, deeper: 65, unknown: 3, levels: { 1: 2, 2: 65 } }
+  const f = await mount(t, view)
+  const s = () => entry(f.container, 'S')
+  assert.equal(s().textContent, 'S 2+65+?3/100')
+  assert.equal(s().parentElement.textContent, s().textContent)
+  assert.equal(s().getAttribute('aria-description'), 'S 70/100 · 直接 2 · 更深 65 · 深度未知 3')
+  assert.equal(s().title, s().getAttribute('aria-description'))
+  assert.deepEqual([...s().querySelectorAll('small')].map(part => part.textContent), ['+65', '+?3'])
+  const parts = [...s().querySelectorAll('small')]
+  assert(parts.every(n => n.style.fontSize === '0.85em' && n.style.opacity === '0.82'))
+  await click(s())
+  assert.match(region(f.container, 'S').textContent, /直接 2 · 更深 65 · 深度未知 3/)
+  for (const [depth, label] of [
+    [{ direct: 0, deeper: 70, unknown: 0 }, 'S 0+70/100'],
+    [{ direct: 67, deeper: 0, unknown: 3 }, 'S 67+?3/100'],
+    [{ direct: 70, deeper: 0, unknown: 0 }, 'S 70/100'],
+    [null, 'S 70/100'],
+  ]) {
+    const next = structuredClone(view)
+    next.windows.S.depth = depth && { ...depth, levels: { 1: depth.direct, 2: depth.deeper } }
+    await f.refresh(next)
+    assert.equal(s().textContent, label)
+    if (depth) assert.equal(s().title, `S 70/100 · 直接 ${depth.direct} · 更深 ${depth.deeper} · 深度未知 ${depth.unknown}`)
+    else assert.equal(s().title, 'S 70/100 · 深度不可用')
+  }
 })
 
 for (const status of ['restricted', 'unknown', 'absent']) {

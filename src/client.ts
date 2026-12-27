@@ -20,8 +20,8 @@ import { LoaderSettings, impactOf } from './client-loader.js'
 import type { LoaderImpact } from './controls/remote-contract.js'
 import { NativeSubagentTree, createSubagentNavigationSource } from './client-subagents.js'
 import { CompactInputProgress, teamDeliveryText, teamInputHint, teamMemberCountText, useInputProgress } from './client-input-progress.js'
-import { DeliveryRows, deliveryBlue, deliveryStatus, isDeliveryFilter, mappedLabel, mappedCounts } from './client-delivery-map.js'
-import { InputOverview, inputWindow, overviewStyle, recordCounts } from './client-input-overview.js'
+import { DeliveryRows, deliveryBlue, deliveryStatus, isDeliveryFilter, mappedLabel, mappedCounts, openDeliveryDocument, type OpenSource } from './client-delivery-map.js'
+import { decisionSettings, InputOverview, inputWindow, overviewStyle, recordCounts, type WindowLabel } from './client-input-overview.js'
 import type { InputProgressChoice } from './client-input-progress.js'
 import { countTaskMarkers, taskGeneration, taskHandle, readTaskMarker, taskMarkerLabel, workflowReferenceSummaryLine } from './client-task-progress.js'
 import { type DecisionText, OwnerDecisionPolicyPanel, installRecommendationPolicy, DecisionRecommendationProvenance } from './client-recommendation-policy.js'
@@ -875,8 +875,11 @@ function decisionTemplateAccess(props: DecisionInputFace & { readonly sessionId:
     return current !== undefined && current.revision === row.revision && isPendingUserDecision(current)
   } }
 }
-interface SessionFace extends DecisionInputFace, SubagentFace, RecommendationPolicyFace { readonly observer: SessionObservation; readonly openDetails: () => void }
-interface SummaryFace extends DecisionInputFace, SubagentFace, RecommendationPolicyFace { readonly summary: SummaryObserver; readonly observe: () => SessionObservation; readonly openDetails: () => void; readonly readProgress?: NonNullable<ControlsRemote['readInputProgress']> }
+export interface DeliveryNavigation {
+  readonly openDocument?: ((workspaceId: string, source: string) => boolean) | undefined
+}
+interface SessionFace extends DeliveryNavigation, DecisionInputFace, SubagentFace, RecommendationPolicyFace { readonly observer: SessionObservation; readonly openDetails: () => void }
+interface SummaryFace extends DeliveryNavigation, DecisionInputFace, SubagentFace, RecommendationPolicyFace { readonly summary: SummaryObserver; readonly observe: () => SessionObservation; readonly openDetails: () => void; readonly readProgress?: NonNullable<ControlsRemote['readInputProgress']> }
 type HeaderProps = PropsRuntime<'conversation.session.header.utilities'> & SummaryFace
 function useSummaryObservation(incoming: SummaryObserver, priority: SummaryPriority = 'background'): Observation<SessionSummary> {
   const { observer } = useStableObservation(incoming)
@@ -1264,7 +1267,7 @@ function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & Summa
     }
     const fallback = decisionCount === undefined && progress.state === 'ready' && authorized(progress.value)
       && teamInputHint(progress.value.team, progress.value.policy.decisionOnly) === null ? progress.value.records?.summary.pendingUserDecisionCount : undefined
-    const content = h(CompactInputProgress, { t, status: progress, decisionCount, authorized, labels: { ...INPUT_DISCLOSURES, T: { ...INPUT_DISCLOSURES.T, entrance: t(INPUT_DISCLOSURES.T.entrance, 'View T task occupancy') } }, style: inputSummaryStyle,
+    const content = h(CompactInputProgress, { t, openDocument: props.openDocument, status: progress, decisionCount, authorized, labels: { ...INPUT_DISCLOSURES, T: { ...INPUT_DISCLOSURES.T, entrance: t(INPUT_DISCLOSURES.T.entrance, 'View T task occupancy') } }, style: inputSummaryStyle,
       buttonStyle: inputTextButtonStyle, regionId, openDetails: props.openDetails,
       rightPanel: observation.value.policy.display.rightPanel && progress.state === 'ready' && progress.value.policy.display.rightPanel,
       showFull: () => { if (stillPermits()) setExplicitFullKey(displayKey) },
@@ -1272,6 +1275,7 @@ function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & Summa
         const category = compactFocus.current
         if (category === null) return
         const target = section.querySelector<HTMLElement>('[data-input-entrance="' + category + '"]')
+          ?? section.querySelector<HTMLElement>('[data-wf-source]')
           ?? section.querySelector<HTMLElement>('[data-input-entrance="pending"], [data-input-entrance="T"]')
         if (target === null) return
         compactFocus.current = null
@@ -1428,8 +1432,8 @@ function ticketStatusText(records: InstrumentSnapshot, ticket: InstrumentSnapsho
     return (axis?.label ?? axisKey) + t('：', ': ') + (keys.length === 0 ? t('未报告', 'Not reported') : keys.map(key => axis?.statuses.find(row => row.statusKey === key)?.label ?? key).join(t('、', ', ')))
   }).join(' · ') || t('未报告状态', 'Status not reported')
 }
-function inputTicketDetails(view: ClientSessionSnapshot, t: DecisionText = zh => zh): ReactElement {
-  if (view.deliveryMap) return h('div', null, h(DeliveryRows, { map: view.deliveryMap, t, other: taskReferenceRows(inputRecords(view)), windowReadAt: view.windowReadAt, leases: inputWindows(view)?.tickets, filter: 'T' }),
+function inputTicketDetails(view: ClientSessionSnapshot, t: DecisionText = zh => zh, openSource?: OpenSource): ReactElement {
+  if (view.deliveryMap) return h('div', null, h(DeliveryRows, { map: view.deliveryMap, t, other: taskReferenceRows(inputRecords(view)), windowReadAt: view.windowReadAt, leases: inputWindows(view)?.tickets, filter: 'T', openSource }),
     h('details', { 'data-wf-receipts': '' }, h('summary', { style: { cursor: 'pointer' } }, t('单独查看宿主占位回执', 'Inspect separate host leases')), hostTicketDetails(view, t)))
   return hostTicketDetails(view, t)
 }
@@ -1870,8 +1874,9 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
     const category = closing?.identity === identity ? closing.category : null
     const target = decisionOnly && (category !== null || removed === identity && pending === 0) ? '[data-input-entrance="pending"]' : category === null
       ? removed === identity && pending === 0 ? selected === 'pending' || selected === 'awaiting' ? '[aria-label="切换到裁决"]' : '[data-input-entrance="T"]' : null
-      : '[data-input-entrance="' + (category === 'pending' && pending === 0 || category === 'awaiting' ? 'T' : category) + '"]'
+      : '[data-input-entrance="' + (category === 'awaiting' ? 'T' : category) + '"]'
     if (target !== null) (root.current?.querySelector<HTMLElement>(target)
+      ?? root.current?.querySelector<HTMLElement>('[data-wf-source]')
       ?? root.current?.querySelector<HTMLElement>('[data-input-entrance="T"]'))?.focus({ preventScroll: true })
   })
   const close = (): void => {
@@ -1913,12 +1918,12 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
       && latest.value.policy.display.inputSummary && latest.value.policy.display.rightPanel
       && (props.summary === undefined || currentSummaryPermits('inputSummary', identityOfView) && currentSummaryPermits('rightPanel', identityOfView))) props.openDetails()
   }
-  const entrance = (category: keyof typeof INPUT_DISCLOSURES, text: string, direct = false): ReactElement => h('button', {
+  const entrance = (category: keyof typeof INPUT_DISCLOSURES, text: string | WindowLabel, direct = false): ReactElement => h('button', {
     key: category, type: 'button', ref: category === 'pending' ? pendingRef : undefined, 'data-input-entrance': category, 'aria-label': direct ? '直接查看记录核对' : category === 'T' ? t(INPUT_DISCLOSURES.T.entrance, 'View T task occupancy') : INPUT_DISCLOSURES[category].entrance, 'aria-expanded': selected === category,
-    'aria-description': category === 'T' || category === 'S' ? text : undefined,
+    ...(typeof text === 'string' ? { children: text } : text),
     'aria-controls': regionPrefix, style: { color: INPUT_DISCLOSURES[category].color },
     onClick: () => selected === category ? close() : select(category),
-  }, text)
+  })
   const windows = inputWindows(view)
   const windowEntrance = (category: 'T' | 'S') => inputWindow(category, windows, view.deliveryMap, t, entrance,
     windows === null || hasKnownNativeRunningTotal(windows))
@@ -1926,8 +1931,13 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
   const regionLabel = selected === null ? undefined : isDeliveryFilter(selected) ? status?.title
     : selected === 'T' ? t(INPUT_DISCLOSURES.T.region, 'T task occupancy details') : INPUT_DISCLOSURES[selected].region
   const closeLabel = t('关闭详情', 'Close details')
+  const openSource: OpenSource = source => currentInput(view) && observer.getSnapshot() === observation
+    && props.openDocument?.(view.instance.controlWorkspaceId, source) === true
   return frame(h('section', { ref: root, tabIndex: -1, 'aria-label': '协作进度摘要', style: inputSummaryStyle },
-    h(InputOverview, { t, map: decisionOnly ? undefined : view.deliveryMap, regionId: regionPrefix,
+    h(InputOverview, { t, openSource, map: decisionOnly ? undefined : view.deliveryMap, regionId: regionPrefix,
+      ticketWindow: decisionOnly ? null : windowEntrance('T'),
+      decision: pending === 0 ? decisionSettings(t, regionPrefix, selected === 'pending', () => selected === 'pending' ? close() : select('pending'))
+        : entrance('pending', '待你裁决 ' + countText(pending)),
       selected: isDeliveryFilter(selected) ? selected : null, onStatus: (key, focused) => {
         if (selected === key) return close()
         if (!currentInput(view)) return
@@ -1936,8 +1946,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
       },
       fallback: decisionOnly ? null : records === null ? diagnostic(t('节点进度未知', 'Node progress unknown'))
         : recordCounts(t, taskReferenceCount(records, t), countText(records.summary.totalTickets), records.summary.countingScope === 'assignment') },
-        pending === 0 ? h('button', { type: 'button', 'data-input-entrance': decisionOnly ? 'pending' : undefined, 'aria-label': t('裁决设置', 'Decision settings'), 'aria-expanded': selected === 'pending', 'aria-controls': regionPrefix, style: { color: decisionSecondary }, onClick: () => selected === 'pending' ? close() : select('pending') }, t('裁决设置', 'Decision settings')) : entrance('pending', '待你裁决 ' + countText(pending)),
-        decisionOnly ? null : windowEntrance('T'), decisionOnly ? null : team === undefined ? windowEntrance('S') : entrance('M', teamDeliveryText(team, t)),
+        decisionOnly ? null : team === undefined ? windowEntrance('S') : entrance('M', teamDeliveryText(team, t)),
         policyActive ? h('span', { key: 'recommendation-policy', 'data-recommendation-policy': 'active', title: t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy?.expiresAt === null ? t(' · 持续生效', ' · Until turned off') : ''), 'aria-label': t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy?.expiresAt === null ? t('（持续生效）', ' (until turned off)') : ''), style: { color: 'var(--dsw-alias-state-success-primary, #2f855a)', fontWeight: 600, whiteSpace: 'nowrap' } }, t('推荐支持 启用', 'Recommendation support on')) : null,
         !decisionOnly && pending === 0 && needsRecordCheck(records) ? entrance('awaiting', '记录核对', true) : null,
         props.readingControl?.returnToCompact ? h('button', { type: 'button', onClick: props.readingControl.returnToCompact }, '返回轻量摘要') : null),
@@ -1978,9 +1987,9 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
         !decisionOnly && (selected === 'pending' || selected === 'awaiting') && needsRecordCheck(records) ? entrance('awaiting', '记录核对') : null,
         h(Button, { variant: 'ghost', size: 'sm', 'aria-label': closeLabel, style: { marginInlineStart: 'auto' }, onClick: close }, closeLabel)),
       status || selected === 'T' && view.deliveryMap ? null : h('h3', null, regionLabel),
-      isDeliveryFilter(selected) ? view.deliveryMap && h(DeliveryRows, { map: view.deliveryMap, t, filter: selected,
+      isDeliveryFilter(selected) ? view.deliveryMap && h(DeliveryRows, { map: view.deliveryMap, t, filter: selected, openSource,
         other: null, windowReadAt: view.windowReadAt, leases: windows?.tickets })
-        : selected === 'T' ? inputTicketDetails(view, t) : selected === 'S' || selected === 'M' ? h('div', null,
+        : selected === 'T' ? inputTicketDetails(view, t, openSource) : selected === 'S' || selected === 'M' ? h('div', null,
         selected === 'M' && team !== undefined ? h(TeamMembers, { team }) : null,
         selected === 'M' ? h('details', null, h('summary', null, 'S 在跑诊断'), inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
           : inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
@@ -3775,6 +3784,7 @@ export async function apply(ctx: Context): Promise<void> {
       id: TAB_ID + ':notification-reader', order: 110, inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), reading: notificationReading, workflowLocale }) }, DecisionNotificationReader))
     ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({ name: 'conversation.input.dock',
       id: TAB_ID + ':input', order: 100, inject: (sessionId) => ({ ...face(sessionId), workflowLocale, deliveryGeneration,
+        openDocument: (workspaceId: string, source: string) => openDeliveryDocument(ctx, sessionId, workspaceId, source),
         ...(typeof remote.authoringSession === 'function' ? { authoringRemote: remote } : {}) }) }, InputSummary))
     ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID,
       inject: (sessionId) => ({ summary: observeSummary(sessionId), observer: observe(sessionId), openDetails: face(sessionId).openDetails, remote, recommendationPolicy, deliveryGeneration, workflowLocale }) }, SummaryGatedDetails))
