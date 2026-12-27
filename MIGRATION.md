@@ -1,5 +1,11 @@
 # Migration · 迁移与回退
 
+## 0.29.0 → 0.29.1｜DSH 0.4.0-rc.1
+
+无需迁移存储、重新绑定或调整 T。先备份配置、存储、会话和原包，原位更新。按管理器回执重启 DSH 或刷新 Web，避免新旧界面混用。文档合计未知时，新摘要另带各来源状态，旧客户端可能无法解析。回退前先停写、保全新增记录，再恢复原版本及配套备份。
+
+No storage migration or remapping. Back up before updating in place. Follow the plugin manager’s restart or refresh instruction. Reload old clients: partial coverage can now include per-source status.
+
 ## 0.28.0 → 0.29.0｜同一宿主 DSH 0.4.0-rc.1
 
 无需迁移存储、重绑交付文档或补占 T。停止相关编辑，成套保留原包、配置、存储、会话与项目文档。原位更新同一配置档，不先卸载。按插件管理器的应用结果刷新 Web 或重启，核对实际版本、工作区、编辑持有者和文档状态。未完成的受保护编辑不自动结束。

@@ -5,7 +5,7 @@ const rc4 = ['0.16.0', '0.17.0', '0.18.0', '0.18.1', '0.19.0', '0.20.0', '0.21.0
 const alpha1 = ['0.23.0', '0.24.0', '0.25.0', '0.25.1']
 
 const alpha2 = ['0.26.0', '0.27.0', '0.27.1']
-const rc1 = ['0.28.0']
+const rc1 = ['0.28.0', '0.29.0']
 
 // Only the original CLI may seed old state.
 export const sameEngine = version => upgradeHost(version, 'seed') === dshVersion

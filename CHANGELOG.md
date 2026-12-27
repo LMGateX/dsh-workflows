@@ -1,3 +1,9 @@
+# DSH Workflows 0.29.1
+
+- 输入区将进行中节点数与 T 参考值合并，阻塞另列。点文档图标查看实际占位和阻塞保位，再点路径在右侧栏打开对应文档。裁决设置改用齿轮，摘要省去差额。
+- `S 2+3+?1/20` 表示直接 2、更深 3、深度未知 1，合计 6。附加项为零时省略；悬停查看完整分解，点击查看在跑详情。
+- The composer shows active nodes against the T target, with blocked nodes separate. Open mapped files in the right sidebar via the document icon. Hover over S for the total and depth breakdown. No changes to reservations or stored data.
+
 # DSH Workflows 0.29.0
 
 - [输入区](CONTROLS.md#delivery-map)直接点「进行中」「阻塞」「完成」文字查看对应节点、负责人和原因。文档名展开来源，T 单列占位；宽屏同行，窄屏换行，无状态圆点或独立进度条。
