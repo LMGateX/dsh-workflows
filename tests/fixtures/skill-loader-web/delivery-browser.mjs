@@ -128,7 +128,7 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
   const origin = ctx.webServer.getOrigin()
   assert.equal(new URL(origin).hostname, '127.0.0.1')
   const peer = await offline(ctx, load)
-  const gateway = await initialize(ctx, install)
+  const gateway = await initialize(ctx, install, documentMap ? { ticketWindowSize: 8 } : undefined)
   await verifyInstalledArchive(ctx)
   if (decision || recommendation) {
     const defaults = { workspace: { enabled: true }, display: { inputSummary: true },

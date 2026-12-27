@@ -3028,14 +3028,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         if (request.action === 'sync') {
           const command = await store.sync(request)
           const { workflowId, localTicketId } = command
-          const before = await windows.read(caller.principalId, sessionId, signal)
-          const lease = before.tickets.find(t => t.workflowId === workflowId && t.localTicketId === localTicketId)
           if (command.action === 'reserve') {
+            // As for direct reservations, the configured T reference is not an admission limit.
             await requireRegisteredTicket(caller, sessionId, workflowId, localTicketId)
-            if (!lease && (before.T.available === null || before.T.available === 0))
-              throw new ControlsError('feature-disabled', 'mapped claim needs a known, non-full host window')
-          } else if (lease?.generation !== command.generation) {
-            throw new ControlsError('revision-conflict', 'mapped release generation changed')
+          } else {
+            const before = await windows.read(caller.principalId, sessionId, signal)
+            const lease = before.tickets.find(t => t.workflowId === workflowId && t.localTicketId === localTicketId)
+            if (lease?.generation !== command.generation)
+              throw new ControlsError('revision-conflict', 'mapped release generation changed')
           }
           await authorize()
           const applied = await windows.apply(caller.principalId, sessionId, command)

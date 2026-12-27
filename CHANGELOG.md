@@ -1,3 +1,9 @@
+# DSH Workflows 0.27.1
+
+- [交付文档映射](CONTROLS.md#delivery-map)支持主工作区下的 `.agents/worktrees/<名称>/…/delivery.md`，仍不跟随链接。任务引用与 T 读同一份记录，无需另填进度。
+- 修复映射 `sync` 将 T 参考值误作硬上限的问题。调小参考值或实际超位不截断显示、不自动放位。绑定不代办宿主操作，原有权限、登记、修订和代次检查保留。
+- Map a local delivery document inside a workspace worktree. Explicit mapped claims now use the same advisory T reference as direct claims. DSH 0.4.0-alpha.2 only. See [upgrade and rollback](MIGRATION.md).
+
 # DSH Workflows 0.27.0
 
 - 在工作区指定[下一个新顶级会话用于创作](README.zh-CN.md#authoring-session)，创建成功即用完。输入框上方显示「工作流 Skill 创作模式」。重开仍保留，后续新会话自动恢复普通模式。

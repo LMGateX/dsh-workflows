@@ -1,5 +1,9 @@
 # dsh-workflows：设计约定与实施计划
 
+## 0.27.1 · 交付映射与 T 参考值
+
+工作区主目录下可明确绑定 `.agents/worktrees/<名称>/` 内的本地交付记录，不扫描其他工作树。绑定与刷新只读，任务引用和文档 T 同源。T 为建议规模，达到、超过或调低参考值都不截断观察、不拒绝本来有效的占位、不强退；显式宿主操作另核权限和原柄。详见[映射约定](../CONTROLS.md#delivery-map)。
+
 ## 0.27.0 · 下一次新建顶级会话用于创作
 
 [创作会话设计与验收](authoring-session.md)：一次只指定本工作区下一个全新顶级会话，创建即用完。命中的会话有[输入区常驻标记](authoring-session.md#mode-indicator)，它及其子代理从首步隔离旧方法；之后新会话自动按普通模式开始。区别于[普通工作区助手开关](workflow-author-guide.md#clean-start)和[可选的决策图创作方法](workflow-author-guide.md#design-to-text)。

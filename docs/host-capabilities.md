@@ -1,4 +1,4 @@
-# Workflows 0.27.0 · DSH 0.4.0-alpha.2
+# Workflows 0.27.1 · DSH 0.4.0-alpha.2
 
 当前只支持 [dsh-v0.4.0-alpha.2](https://github.com/deepseek-ai/deepseek-harness/tree/22f5e5ba5fe4990824a6d5101e75d752763d9ac0)。对照 [升级指南](https://github.com/deepseek-ai/deepseek-harness/tree/22f5e5ba5fe4990824a6d5101e75d752763d9ac0/docs/upgrade-guide/v0.4.0-alpha.2)。历史版本只用于升级前态和回退，不可混装。
 

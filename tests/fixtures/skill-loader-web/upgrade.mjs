@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { dshVersion, workflowsVersion } from '../../../scripts/lib/release.mjs'
-import { upgradeHost } from './upgrade-host.mjs'
+import { sameEngine, upgradeHost } from './upgrade-host.mjs'
 import { body, calls, configure, driver, section, sources, use } from './consumption-agent.mjs'
 import { operatorGateway, ready, verifyInstalledArchive } from './switch.mjs'
 import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade-delivery.mjs'
@@ -106,7 +106,7 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1', '0.26.0'].includes(oldVersion)
+  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1'].includes(oldVersion) || sameEngine(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
   const supportsDelivery = supportsInbox || oldVersion === '0.17.0'
   assert.ok(supportsDelivery || oldVersion === '0.16.0')
@@ -170,7 +170,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     })
     result = { workspace, session, selected, child, state, delivery, revoked, closed }
   } else if (phase === 'upgrade') {
-    if (oldVersion === '0.26.0') {
+    if (sameEngine(oldVersion)) {
       await ready(ctx)
       const entry = (await ctx.pluginManager.listBundles()).find(row => row.name === bundle)
       assert.ok(entry?.enabled && entry.installed && !entry.error)
@@ -178,7 +178,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, oldVersion)
     } else await verifyRefusal(ctx, oldVersion)
     result = await install(ctx, 'workflows.tgz', version)
-    if (oldVersion === '0.26.0') {
+    if (sameEngine(oldVersion)) {
       // An already mounted same-engine package can remain in the SDK inventory
       // for this boot. Check disk in install(), then verify the actual product
       // and the new endpoint on BOTH cold starts, not from this receipt.
@@ -189,7 +189,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     assert.ok(phase === 'cold' || phase === 'reopen')
     await verifyNative(ctx, rpc)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, version)
-    if (oldVersion === '0.26.0') {
+    if (sameEngine(oldVersion)) {
       const view = await rpc('authoringSession', { request: { action: 'read', workspaceId: saved.workspace } })
       assert.deepEqual(view, { revision: 0, pending: false })
       const status = await rpc('authoringSession', { request: { action: 'status', sessionId: saved.session } })

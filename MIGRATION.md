@@ -1,5 +1,13 @@
 # Migration · 迁移与回退
 
+## 0.27.0 → 0.27.1｜同一宿主 DSH 0.4.0-alpha.2
+
+无需迁移或补占。升级前停写并成套备份原包、配置档、存储、会话及项目文档。升级后核实实际加载版本，按[交付映射](CONTROLS.md#delivery-map)绑定主工作区内的交付文档。旧的手填进度不会自动变成绑定或宿主回执。T 是参考值，不能用来限制有效的显式同步，超位不自动归还。
+
+**回退：** 0.27.0 不能读取 `.agents/worktrees/` 来源的绑定。不要在有新绑定的存储上直接降版或混写；停写，保全后续记录，成套恢复旧包和升级前备份，核对其后交付事实和宿主回执。
+
+No migration or new reservation is needed. Stop writers and back up the bundle, profile, storage, sessions and project documents together. Check the active version before binding. Version 0.27.0 cannot read worktree bindings under `.agents/worktrees/`; do not downgrade in place. Preserve later work, restore the matching backup and reconcile later changes.
+
 ## 0.26.0 → 0.27.0｜同一宿主 DSH 0.4.0-alpha.2
 
 升级前停写，一并备份完整配置档、存储、会话和原插件包。沿用同一版宿主，安装核验过的 0.27.0 归档，按插件管理器提示操作。无需迁移旧记录。升级不会自动指定创作会话，也不把现有会话改为创作模式。工作区绑定、跟随或固定选择、创作助手开关、持久用途、协作记录和编辑事务保持原状。

@@ -70,20 +70,21 @@ test('mounted window tool returns a bounded live map, denies child access and ne
   assert.deepEqual((await run({ action: 'mapped' })).value.sources, [])
 })
 
-test('local workspace file feeds the same compact and detailed T; moved, stale and missing data are unknown', {
+test('a local .agents worktree file feeds the same compact and detailed T; moved, stale and missing data are unknown', {
   skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the real SDK filesystem',
 }, async t => {
   const { createRequire } = await import('node:module')
   const { pathToFileURL } = await import('node:url')
   const { mkdtemp, mkdir, writeFile, symlink, rm } = await import('node:fs/promises')
-  const { join } = await import('node:path')
+  const { dirname, join } = await import('node:path')
   const { tmpdir } = await import('node:os')
   const load = createRequire(join(process.env.DSH_CONTROLS_HOST_ROOT, 'package.json'))
   const { default: LocalFs } = await import(pathToFileURL(load.resolve('@deepseek-ai/dsh-fs-local')).href)
   const root = await mkdtemp(join(tmpdir(), 'delivery-map-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const file = join(root, mapping.source)
-  await mkdir(join(root, 'plans/B07'), { recursive: true })
+  const source = '.agents/worktrees/integration/docs/' + mapping.source
+  const file = join(root, source)
+  await mkdir(dirname(file), { recursive: true })
   await writeFile(file, original)
   const f = await mountedFixture(t, { workspacePath: root, async configureBeforeMount({ ctx }) {
     await ctx.plugin(LocalFs, { cwd: root, diffBasisMaxBytes: 10485760 })
@@ -93,9 +94,10 @@ test('local workspace file feeds the same compact and detailed T; moved, stale a
   const run = request => f.execute('workflows_window', { request })
   const full = () => f.runtime.readObservedSession(operator, 'root', signal())
   const compact = () => f.runtime.readInputProgress(operator, 'root', signal())
-  const result = await run(bind)
+  const result = await run({ ...bind, mapping: { ...mapping, source } })
   assert.notEqual(result.isError, true, result.error?.message)
   assert.equal((await full()).deliveryMap.used, 1)
+  assert.equal((await full()).deliveryMap.sources[0].source, source)
   assert.deepEqual((await compact()).deliveryMap, { used: 1, capacity: 2, total: 2 })
   await writeFile(file, original.replace('revision: 1', 'revision: 2').replace('hold', 'return_verified'))
   assert.equal((await compact()).deliveryMap.used, 0)
@@ -132,6 +134,21 @@ test('one explicit mapped claim uses the original registered host handle; releas
   await f.window('reacquire', 'legacy', { generation: 1 })
   await assert.rejects(f.map({ ...close, revision: 3, operationId: 'late' }), { code: 'revision-conflict' })
   assert.equal((await f.read()).windows.T.used, 1)
+})
+
+test('the worktree prefix does not admit other hidden directories or ambiguous paths', async t => {
+  const f = await ready(t)
+  let reads = 0
+  f.ports.readDeliverySource = async () => { reads++; return { root: '/test', text: original } }
+  for (const source of [
+    '.agents/delivery.md', '.agents/worktrees/delivery.md', 'other/.agents/worktrees/name/delivery.md',
+    '.agents/worktrees/.hidden/delivery.md', '.agents/worktrees/name/.git/delivery.md',
+    '.agents/worktrees/../delivery.md', '.agents/worktrees/name/./delivery.md',
+    '.agents/worktrees//delivery.md', '.agents/worktrees/name/other.md',
+    '.agents/worktrees/' + 'd/'.repeat(22) + 'delivery.md',
+  ]) await assert.rejects(f.map({ ...bind, mapping: { ...mapping, source } }), { code: 'invalid-input' })
+  assert.equal(reads, 0)
+  assert.equal((await f.map({ action: 'mapped' })).configuration, 0)
 })
 
 test('invalid selectors, alias data, ambiguous rows or missing versions fail closed without replacing the prior map', async t => {
@@ -201,7 +218,7 @@ test('a mapped legacy handle stays discoverable without offering its former prog
   assert.equal((await refs()).rows[0].preview.progressStatus, 'in-progress')
 })
 
-test('a running-agent overage cannot consume a mapped T claim, but an actually full T prevents it', async t => {
+test('an explicit mapped claim may exceed the T reference even when S is over its reference', async t => {
   const f = await ready(t)
   f.text = original.replace('hold', 'claimed')
   await f.map()
@@ -210,15 +227,36 @@ test('a running-agent overage cannot consume a mapped T claim, but an actually f
   await f.save(policy({ enabled: true, ticketWindowSize: 1, runningSubagentLimit: 1 }))
   await f.apply('put-task-reference', { localTicketId: 'other', value: { locator: 'other', source: { kind: 'unverified' } } })
   await f.window('reserve', 'other')
-  await assert.rejects(f.map(command), { code: 'feature-disabled' })
-  await f.window('release', 'other', { generation: 1 })
   const before = (await f.read()).windows
   assert.equal(before.S.overcommitted, true)
-  assert.equal(before.T.available, 1)
+  assert.equal(before.T.available, 0)
   assert.equal((await f.map(command)).generation, 1)
+  assert.equal((await f.map(command)).replayed, true)
   const after = (await f.read()).windows
-  assert.equal(after.T.used, 1)
+  assert.deepEqual(after.T, { capacity: 1, used: 2, available: 0, overcommitted: true, overage: 1, gap: -1 })
   assert.equal(after.S.used, 2)
+  assert.equal((await f.map({ action: 'mapped' })).used, 1, 'host-only claims do not add to document T')
+  await f.window('release', 'other', { generation: 1 })
+  assert.equal((await f.read()).windows.T.used, 1)
+})
+
+test('shrinking the T reference preserves claims and never authorizes an unregistered mapped handle', async t => {
+  const f = await ready(t)
+  f.text = ['## delivery', '```json', JSON.stringify({ batch: 'B07', revision: 1,
+    nodes: ['D01', 'D02'].map(node => ({ node, events: [{ kind: 'claimed' }] })) }), '```'].join('\n')
+  await f.map()
+  const sync = { action: 'sync', operationId: 'sync-original', expectedRevision: 1, batch: 'B07', node: 'D01', revision: 1 }
+  await f.apply('put-task-reference', { localTicketId: 'other', value: { locator: 'other', source: { kind: 'unverified' } } })
+  await f.window('reserve', 'other')
+  assert.equal((await f.map(sync)).generation, 1)
+  await f.save(policy({ enabled: true, ticketWindowSize: 1 }))
+  const state = await f.map({ action: 'mapped' })
+  assert.deepEqual([state.used, state.capacity], [2, 1])
+  await assert.rejects(f.map({ ...sync, node: 'D02', operationId: 'unregistered' }), /B07\/D02.*not registered/)
+  const after = (await f.read()).windows
+  assert.equal(after.T.used, 2)
+  assert.equal(after.T.gap, -1)
+  assert.equal((await f.map(sync)).replayed, true)
 })
 
 test('mapped progress cannot close a responsibility or reach assigned history as a current marker', async t => {

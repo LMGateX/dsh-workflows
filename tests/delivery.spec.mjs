@@ -286,12 +286,12 @@ test('one document drives both task references and T through hold, acceptance, r
     async function verify(revision, stage, used) {
       for (const view of [tasks, held]) {
         await expect(view.getByText('修订 ' + revision, { exact: true })).toBeVisible()
-        await expect(view).toContainText(`T ${used}/7 · 文档`)
-        await expect(view).toContainText('plans/B07/delivery.md')
+        await expect(view).toContainText(`T ${used}/8 · 文档`)
+        await expect(view).toContainText('.agents/worktrees/integration/plans/B07/delivery.md')
         await expect(view).toContainText('可能滞后')
-        await expect(view.getByRole('article')).toHaveCount(view === tasks ? 2 : used)
+        await expect(view.getByRole('article')).toHaveCount(view === tasks ? 10 : used)
         await expect(view.locator('[data-host-match=missing]')).toHaveCount(used)
-        if (used) await expect(view.getByRole('status')).toContainText('1 项未对上宿主占位')
+        if (used) await expect(view.getByRole('status')).toContainText(`${used} 项未对上宿主占位`)
         if (view === held && !used) {
           await expect(view).toContainText('这一版没有在办节点')
           continue
@@ -308,9 +308,9 @@ test('one document drives both task references and T through hold, acceptance, r
       await expect(held).not.toContainText('B07/D02')
       expect(await command('map-state')).toEqual({ revision, used, configuration: 1, hostUsed: 0, status: 'current' })
     }
-    await verify(1, 'hold', 1)
+    await verify(1, 'hold', 9)
     await refresh('accept')
-    await verify(2, 'accepted', 1)
+    await verify(2, 'accepted', 9)
     await refresh('return')
     await verify(3, 'return_verified', 0)
     await refresh('stale')

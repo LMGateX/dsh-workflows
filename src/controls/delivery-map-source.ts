@@ -34,7 +34,10 @@ function selector(value: unknown) {
 export function parseDeliveryMapping(value: unknown): DeliveryMapping {
   const raw = record(value, 'delivery mapping', ['workflowId', 'batch', 'source', 'section', 'revision', 'key', 'rows', 'handles', 'display', 'occupancy'])
   const source = id(raw.source, 'source'), parts = source.split('/')
-  if (parts.length > 24 || parts.at(-1) !== 'delivery.md' || parts.some(p => !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(p))) invalid('expected a workspace-relative delivery.md')
+  // The only hidden directory allowed is the leading worktree container.
+  const worktree = parts[0] === '.agents' && parts[1] === 'worktrees' && parts.length >= 4
+  const segments = worktree ? parts.slice(2) : parts
+  if (parts.length > 24 || parts.at(-1) !== 'delivery.md' || segments.some(p => !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(p))) invalid('expected a workspace-relative delivery.md')
   const key = boundedArray(raw.key, 'key', 2)
   if (key.length !== 2 || key[0] === key[1]) invalid('expected distinct batch and node keys')
   const display = record(raw.display, 'display', ['stage', 'title', 'owner', 'reason'])

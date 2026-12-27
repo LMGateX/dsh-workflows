@@ -5,9 +5,9 @@ import { sdk } from './consumption-policy.mjs'
 import { installArchive, operatorGateway, ready } from './switch.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
 
-export function deliveryPolicy(workspaceId, { injectT = false } = {}) {
+export function deliveryPolicy(workspaceId, { injectT = false, ticketWindowSize = 7 } = {}) {
   const defaults = { workspace: { enabled: true }, ticketProgress: { enabled: true },
-    windows: { enabled: true, ticketWindowSize: 7, runningSubagentLimit: 8 } }
+    windows: { enabled: true, ticketWindowSize, runningSubagentLimit: 8 } }
   // Only L1 responsibility cases require the generations. Other tests keep the stock opt-out.
   const workspaceOverrides = injectT ? { [workspaceId]: { windows: { injectT: true } } } : {}
   return { policyVersion: 2, extensionEnabled: true, defaults, workspaceOverrides }
