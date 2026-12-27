@@ -45,9 +45,10 @@ test('English settings keep workflow binding, delivery grants, follow-up and sup
   })
 })
 
-test('every settings category fits the narrow and desktop layout in both themes', async ({ boot }) => {
-  await boot({ inbox: true }, async ({ open }) => {
-    for (const theme of ['light', 'dark']) {
+// Keep each theme within one cold Web profile's lifetime, including under load.
+for (const theme of ['light', 'dark']) {
+  test(`every settings category fits the narrow and desktop layout in ${theme} mode`, async ({ boot }) => {
+    await boot({ inbox: true }, async ({ open }) => {
       const page = await open(theme)
       const settings = page.locator('[data-workflows-settings]')
       const navigation = settings.locator('[data-settings-category]')
@@ -103,9 +104,9 @@ test('every settings category fits the narrow and desktop layout in both themes'
         }
       }
       expect(sawRail, `${theme}: desktop navigation was exercised`).toBe(true)
-    }
+    })
   })
-})
+}
 
 test('inbox takeover is scoped before any session exists and stale editors cannot overwrite it', async ({ boot }) => {
   await boot({ inbox: true }, async ({ open, command }) => {
