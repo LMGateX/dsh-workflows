@@ -567,3 +567,12 @@ authoring-session-mounted authoring-session-ui authoring-remote workflow-authori
 
 - **解包与实页。** 以 `DSH_MATTPOCOCK_BUNDLE_ROOT`、`DSH_CONTROLS_CLIENT_BUNDLE` 指向严格验包副本，选 `client-input-*`、`client-task-*`、`input-progress`、`delivery-map`、`summary-remote-contract`、`authoring-session-mounted`、`workflow-edit-tool`、`workflow-cycle`、`model-interface-contract-guidance`、`model-tool-selection`、`compact-guidance`：207/207。按[实页说明](../tests/fixtures/skill-loader-web/README.md)用同一归档启用隔离回环 Web，Playwright Test 1.66.1、沙箱 Chromium 161.0.8219.4，输入区、裁决、文档、创作与普通会话首轮对照共 7/7，无重试。各列覆盖交叉，不相加。未改在用 Profile，不证明外部模型行为或整版发布验收。
 - **独立审查回归。** 原版普通首轮仍列编辑工具；初版连续切换后键盘焦点未进入详情。分别在隔离 Web 复现、修复。旧夹具默认把已知 Agent 当作工作区成员，关掉这个回退后复现先创建后挂接时第一条斜杠创作正文未激活；另复现同名来源替换后声明滞留。改为在真实提供方返回时配对当前会话，并在声明时检查目录代次；两种加载器四条正反路径均通过。保留主题回退、非颜色选中提示和精确模块清单。
+
+## 0.29.0｜可点击的节点进度与工具按需供应（2026-12-27）
+
+- **发行输入。** 从 `33bb84bc1bf7ea94516f5c257b1ef74ec7e1417a` 到 `dcfd0a95ecf24bf93893213c04ffded6cea948ef`。发布记录另提交，未进入安装包。Node 24.22.3、pnpm 11.8.0、原版 DSH 0.4.0-rc.1；按[发行验证步骤](skill-loading-plan.md#tests)在两个干净检出独立冻结安装、复建、预检、打包和严格验包。两份 `lmgatex-dsh-workflows-0.29.0.tgz` 字节一致：1,655,659 字节，SHA-256 `ab81d678d4df26bfb159a50c49d3562d0eada9588cb18649e5f7a2ebe455bace`；204 个构建产物、639 个归档文件，无软链接。隔离 CLI 从检出和归档生成的注册报告逐字节一致，stable、beta 各 27 项。
+- **升级。** 同宿主由 v0.28.0 的真实发布包建态、原位更新，重新打开两次核对持久数据；此前停用的安装不被重新启用。保留原有跨宿主验证，共 15 版直升、5 版停用直升及 v0.23.0 冷热切换。没有修改引擎约束、工作流内容、数据格式或绑定。
+- **复核与修订。** `18414400971852b4bc27aa519ac43c4187f48299` 的独立复核发现：本地工作流正常空闲时释放快照，下一轮第一步错误隐藏编辑工具。真实 AgentLoop 的标准/Node PTC × 原生/增强四种组合均复现。现在只在声明阶段区分释放通知，实际执行仍按完整代次核验。四组均通过跨轮可见与真实只读操作，保留同名替换撤销、跨会话和受保护编辑回归。规格和规范增量复核均通过。
+- **固定源。** 早期试跑仅取了分发仓的标签，`v1.3.2` 同名但指向分发提交，来源校验正确拒绝。最终分别从锁定的分发仓取 `v0.3.1`、上游仓取原始 `v1.3.2`，核注释标签、提交和校验脚本；源码采集 12/12 后按原入口全量复验。没有修改标签或绕过验证。
+- **[全量验证](skill-loading-plan.md#tests)。** 同一正式附件、四项强制开关、隔离目录：源码 2,880/2,880，解包 2,880/2,880，无跳过、失败、取消或待办。每列先执行六项低干扰任务，再执行 288 项常规任务；源码 98.8 + 261.3 秒、峰值 45，解包 90.0 + 229.0 秒、峰值 48。两列共用的断言不累加。
+- **实页与上下文。** [Playwright Test](../tests/fixtures/skill-loader-web/README.md) 1.66.1、沙箱 Chromium 161、原版 DSH 与隔离脚本模型；26/26，峰值 5，236.1 秒，每个发现的场景执行一次。核对主题、320 px、状态文字颜色和筛选、回执和阻塞原因、Esc 回焦、裁决及普通/创作首轮。用最终包复算普通会话 Workflows PTC 声明为 24,052 字符，基线 32,690，减少 26.4%，不是实际计费。隔离验证不代表在用实例已安装或外部模型行为。
