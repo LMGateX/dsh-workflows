@@ -95,8 +95,10 @@ async function open(t, sources = [], inspect = () => inspection, initial = {}, r
   }
   const workflowLocale = { getSnapshot: () => ({ active: language }), subscribe: () => () => {}, resolveText: messages => messages[language] }
   const { container, window } = await mount(t, client.SettingsPage, { view: 'page', remote, workflowLocale, refreshAll() {} })
+  await click(container.querySelector('[data-settings-category=workflows]'))
   const panel = named(container, language === 'zh' ? '工作流与 Skills' : 'Workflows & Skills')
-  await click(panel.querySelector('summary'))
+  assert.ok(!panel.closest('details, [hidden]'))
+  assert.equal(panel.querySelector('[data-workflow-scopes] [aria-pressed=true]').textContent, language === 'zh' ? '工作区配置' : 'Workspace settings')
   const press = label => click(button(panel, label))
   await press(language === 'zh' ? '工作流库' : 'Workflow library')
   return { panel, calls, press, pick: (label, value) => select(named(panel, label), value),

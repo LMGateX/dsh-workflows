@@ -11,6 +11,27 @@ const worker = new URL('./browser-host.mjs', import.meta.url)
 const title = 'DSH Workflows 工作流'
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
+// The plugin manager can give a wide viewport a narrow detail column.
+export async function category(page, key) {
+  const navigation = page.locator('[data-settings-nav]')
+  const picker = navigation.locator('[data-settings-picker]')
+  const target = navigation.locator(`[data-settings-category="${key}"]`)
+  await expect(navigation).toBeVisible()
+  if (await picker.isVisible()) await picker.selectOption(key)
+  else await target.click()
+  await expect(target).toHaveAttribute('aria-current', 'page')
+  await expect(picker).toHaveValue(key)
+  await expect(page.locator(`[data-settings-panel="${key}"]`)).toBeVisible()
+}
+
+export async function settingsView(page, key) {
+  const target = page.locator(`[data-settings-panel]:not([hidden]) [data-settings-view="${key}"]`)
+  await target.click()
+  await expect(target).toHaveAttribute('aria-pressed', 'true')
+  const panel = await target.getAttribute('aria-controls')
+  await expect(page.locator(`[id="${panel}"]`)).toBeVisible()
+}
+
 // One private profile per case, one process per start, one browser context per editor.
 export const test = base.extend({
   boot: async ({ browser }, use) => {
@@ -66,7 +87,8 @@ export const test = base.extend({
             await expect(installed.getByRole('heading', { name: english ? 'Installed' : '已安装', exact: true })).toBeVisible()
             await installed.locator('[data-plugin-package="@lmgatex/dsh-workflows"]').getByRole('button', { name: english ? 'DSH Workflows' : title, exact: true }).click()
             await expect(page.locator('[data-settings-category=overview]')).toHaveAttribute('aria-current', 'page')
-            await page.locator('[data-settings-category=skills]').click()
+            await expect(page.locator('[data-settings-panel=overview]')).toBeVisible()
+            await category(page, 'skills')
             await expect(page.getByLabel(english ? 'Allow persistent loading' : '允许持久化加载')).toBeVisible()
             await expect(page.locator('[data-client-sync-failure]')).toHaveCount(0)
             expect(scripts.length).toBeGreaterThan(0)

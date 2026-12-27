@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
+import { category, expect, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
 
 const loader = page => page.getByRole('region', { name: 'Skill 加载器' })
 const saveChoice = page => loader(page).getByRole('button', { name: '保存加载器选择' })
@@ -110,7 +110,6 @@ async function apply(page, revision) {
 }
 
 test('a preset is only a preview until confirmed; ordinary drafts survive categories and workspace changes', async ({ boot }) => {
-  const category = (page, key) => page.locator(`[data-settings-category="${key}"]`)
   const preset = (page, key) => page.locator(`[data-settings-preset="${key}"]`)
   await boot({}, async ({ open, command }) => {
     const page = await open()
@@ -118,11 +117,23 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
       '概览', '工作流管理', 'Skill 加载', '协作与资源', '责任与交付', '收件与回流', '裁决与授权', '界面与通知', '数据与历史', '高级与诊断',
     ])
     await scope(page, 'Consumption')
-    await category(page, 'overview').press('Enter')
+    const rail = page.locator('[data-settings-rail]')
+    const picker = page.locator('[data-settings-picker]')
+    if (await rail.isVisible()) {
+      await page.locator('[data-settings-category=skills]').press('Home')
+      await expect(page.locator('[data-settings-category=overview]')).toBeFocused()
+      await page.locator('[data-settings-category=overview]').press('Enter')
+    } else await category(page, 'overview')
+    await expect(picker).toHaveValue('overview')
     await expect(persistence(page)).toBeHidden()
     const layout = page.locator('[data-settings-layout]')
     await page.setViewportSize({ width: 390, height: 760 })
-    await expect(category(page, 'overview')).toBeVisible()
+    await expect(rail).toBeHidden()
+    await expect(picker).toBeVisible()
+    await expect(picker).toHaveValue('overview')
+    await category(page, 'skills')
+    await expect(persistence(page)).toBeVisible()
+    await category(page, 'overview')
     await expect.poll(() => layout.evaluate(node => {
       const navigation = node.querySelector('nav')
       return navigation.nextElementSibling.getBoundingClientRect().top >= navigation.getBoundingClientRect().bottom
@@ -137,14 +148,14 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
     await expect(diff).toBeVisible()
     await expect(diff).toContainText(/协作/)
     await expect(save(page)).toBeDisabled()
-    await category(page, 'skills').click()
+    await category(page, 'skills')
     await persistence(page).selectOption('off')
-    await category(page, 'overview').click()
+    await category(page, 'overview')
     await preset(page, 'decisions').click()
     await expect(diff).toContainText(/裁决/)
     await page.locator('[data-settings-apply]').click()
     await scope(page, 'Project B')
-    await category(page, 'skills').click()
+    await category(page, 'skills')
     await expect(persistence(page)).toHaveValue('inherit')
     await scope(page, 'Consumption')
     await expect(persistence(page)).toHaveValue('off')
@@ -162,9 +173,9 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
     await reopened.getByRole('button', { name: '放弃未保存更改' }).click()
     await expect(persistence(reopened)).toHaveValue('off')
     expect(await command('policy')).toEqual(saved)
-    await category(reopened, 'overview').click()
+    await category(reopened, 'overview')
     await reopened.getByRole('button', { name: '恢复本工作区全部普通策略继承' }).click()
-    await category(reopened, 'skills').click()
+    await category(reopened, 'skills')
     await expect(persistence(reopened)).toHaveValue('inherit')
     await apply(reopened, 2)
     expect((await command('policy')).workspaceOverrides).toEqual({})
@@ -175,7 +186,7 @@ test('T summaries are off by default and persist only for the chosen workspace a
   const label = '向 Agent 上下文注入 T 占位摘要'
   const card = page => page.getByRole('region', { name: 'Agent 上下文', exact: true })
   const checkbox = page => card(page).getByRole('checkbox', { name: label, exact: true })
-  const settings = page => page.locator('[data-settings-category=collaboration]').click()
+  const settings = page => category(page, 'collaboration')
   let saved
   await boot({}, async ({ open, command }) => {
     const page = await open()

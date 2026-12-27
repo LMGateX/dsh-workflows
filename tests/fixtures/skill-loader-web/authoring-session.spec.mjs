@@ -1,4 +1,4 @@
-import { expect, test } from './browser-fixture.mjs'
+import { category, expect, test } from './browser-fixture.mjs'
 
 const methods = ['appendix', 'chapter', 'editor', 'example', 'review']
 const assistant = 'workflow-authoring'
@@ -41,10 +41,13 @@ test('one designation takes only the next new top-level session; revisiting and 
   await boot({ authoring: true }, async ({ open, command }) => {
     const settings = await open()
     const page = await open('dark', 'home')
-    await settings.locator('[data-settings-category=workflows]').click()
-    await settings.locator('[data-workflow-editor] > summary').click()
+    await category(settings, 'workflows')
+    await expect(settings.locator('[data-workflow-scopes] button')).toHaveText(['工作区配置', '工作流库', '全局默认'])
+    await expect(settings.locator('[data-workflow-scopes] [aria-pressed=true]')).toHaveText('工作区配置')
     const target = settings.getByLabel('目标工作区', { exact: true })
+    await expect(target).toBeVisible()
     const card = settings.locator('[data-workflow-authoring-session]')
+    await expect(card).toBeVisible()
     const status = card.getByRole('status')
     const arm = card.locator('[data-authoring-action=arm]')
     const cancel = card.locator('[data-authoring-action=cancel]')

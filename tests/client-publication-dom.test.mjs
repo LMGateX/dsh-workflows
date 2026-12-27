@@ -84,8 +84,10 @@ async function setup(t, en = false) {
   }
   const workflowLocale = en ? { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: ({ en }) => en } : undefined
   const { container } = await mount(t, client.SettingsPage, { view: 'page', remote, workflowLocale, refreshAll() {} })
+  await click(container.querySelector('[data-settings-category=workflows]'))
   const panel = named(container, en ? 'Workflows & Skills' : '工作流与 Skills')
-  await click(panel.querySelector('summary'))
+  assert.ok(!panel.closest('details, [hidden]'))
+  assert.equal(panel.querySelector('[data-workflow-scopes] [aria-pressed=true]').textContent, en ? 'Workspace settings' : '工作区配置')
   return { panel, calls, publication }
 }
 

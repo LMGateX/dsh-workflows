@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
+import { category, expect, settingsView, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
 
 const worker = new URL('./fixtures/skill-loader-web/delivery-browser.mjs', import.meta.url)
 // The toggle consumes its own save receipt. The badge and other windows instead
@@ -51,9 +51,13 @@ test('a settings save invalidates an open dock confirmation and sidebar closing 
   await boot({ worker, recommendation: true }, async ({ open, current, command }) => {
     const page = await open('light', current)
     const settings = await open('dark')
-    await settings.locator('[data-settings-category=decisions]').click()
-    const editor = settings.locator('details[aria-label="会话推荐支持预授权"]')
-    await editor.locator(':scope > summary').click()
+    await category(settings, 'decisions')
+    await expect(settings.getByLabel('裁决交互偏好', { exact: true })).toBeVisible()
+    await settingsView(settings, 'authorization')
+    const editor = settings.getByRole('region', { name: '会话推荐支持预授权', exact: true })
+    await expect(editor).toBeVisible()
+    await expect(settings.getByLabel('配置编辑范围')).toHaveCount(0)
+    await expect(settings.getByRole('button', { name: '保存并应用配置' })).toHaveCount(0)
     const target = editor.getByLabel('选择预授权会话')
     await expect(target).toHaveValue('')
     await target.selectOption(current.id)

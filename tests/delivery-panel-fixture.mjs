@@ -61,13 +61,18 @@ async function mount(t, options = {}) {
     await React.act(async () => category.click())
     const panel = document.querySelector('[data-settings-panel=delivery]')
     assert.equal(panel.hidden, false)
-    const details = panel.querySelector('details[data-delivery=settings]')
-    if (details) await React.act(async () => details.querySelector('summary').click())
+    assert.equal(panel.querySelector('[aria-pressed=true][data-settings-view]').dataset.settingsView, 'policy')
   }
   const all = name => [...document.querySelectorAll('[data-delivery="' + name + '"]')]
   const get = name => all(name)[0]
   const click = (name, index = 0) => React.act(async () => all(name)[index].click())
-  const select = (name, value) => React.act(async () => { const node = get(name); node.value = value; node.dispatchEvent(new window.Event('change', { bubbles: true })) })
+  const select = async (name, value) => {
+    if (options.settings && name === 'session') {
+      await React.act(async () => document.querySelector('[data-settings-view=grants]').click())
+      assert.ok(!get(name).closest('details, [hidden]'))
+    }
+    await React.act(async () => { const node = get(name); node.value = value; node.dispatchEvent(new window.Event('change', { bubbles: true })) })
+  }
   return { get, all, reads, writes, access, views, render, click, select, window, observe }
 }
 function original(itemId, version, stateRevision = 0) {

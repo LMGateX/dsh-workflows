@@ -1,11 +1,11 @@
-import { expect, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
+import { category, expect, settingsView, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
 
 const worker = new URL('./fixtures/skill-loader-web/delivery-browser.mjs', import.meta.url)
 const field = (page, name) => page.locator(`[data-delivery="${name}"]`)
-const category = (page, name) => page.locator(`[data-settings-category="${name}"]`).click()
 async function sessionEditor(page, id) {
   await category(page, 'delivery')
-  await field(page, 'settings').locator(':scope > summary').click()
+  await settingsView(page, 'grants')
+  await expect(field(page, 'session')).toBeVisible()
   await field(page, 'session').selectOption(id)
 }
 const collaboration = page => page.getByText('协作', { exact: true }).first()
@@ -24,11 +24,14 @@ test('English settings keep workflow binding, delivery grants, follow-up and sup
   await boot({ inbox: true }, async ({ open }) => {
     const page = await open('dark', undefined, 'en-US')
     await category(page, 'workflows')
-    await page.locator('details[aria-label="Workflows & Skills"] > summary').click()
+    await expect(page.locator('[data-workflow-editor]').getByLabel('Workspace', { exact: true })).toBeVisible()
+    await expect(page.locator('[data-workflow-scopes] button:visible')).toHaveText(['Workspace settings', 'Workflow library', 'Global default'])
+    await expect(page.getByLabel('Binding mode', { exact: true })).toBeVisible()
     await expect(page.getByLabel('Binding mode', { exact: true })).toBeEnabled()
     await category(page, 'delivery')
     await expect(field(page, 'policy-save')).toHaveAccessibleName('Confirm and save policy')
-    await page.locator('details[aria-label="Advanced delivery supervision"] > summary').click()
+    await settingsView(page, 'supervision')
+    await expect(field(page, 'policy-save')).toBeHidden()
     const picker = page.getByLabel('Settings scope', { exact: true })
     await picker.selectOption({ label: 'Consumption' })
     await page.getByLabel('Request delivery supervision').selectOption('on')
@@ -37,7 +40,7 @@ test('English settings keep workflow binding, delivery grants, follow-up and sup
     await category(page, 'inbox')
     await expect(page.getByText(/right sidebar.*Open inbox.*Work & exceptions.*proposals/)).toBeVisible()
     await category(page, 'history')
-    await page.locator('details[aria-label="Session status"] > summary').click()
+    await expect(page.getByLabel('Session to inspect', { exact: true })).toBeVisible()
     await expect(page.getByRole('region', { name: 'Delivery supervision history' })).toContainText('Select a session')
   })
 })
@@ -49,25 +52,57 @@ test('every settings category fits the narrow and desktop layout in both themes'
       const settings = page.locator('[data-workflows-settings]')
       const navigation = settings.locator('[data-settings-category]')
       await expect(navigation).toHaveCount(10)
-      for (const width of [1440, 390, 320]) {
+      const rail = settings.locator('[data-settings-rail]')
+      const picker = settings.locator('[data-settings-picker]')
+      await expect(rail.locator('[role=group]')).toHaveCount(3)
+      await expect(picker.locator('optgroup')).toHaveCount(3)
+      const views = { collaboration: ['features', 'tools'], delivery: ['policy', 'grants', 'supervision'],
+        decisions: ['interaction', 'authorization'], display: ['placements', 'alerts'] }
+      let sawRail = false
+      const sizes = await rail.isVisible() ? [1440, 390, 320] : [1920, 1440, 390, 320]
+      for (const width of sizes) {
         await page.setViewportSize({ width, height: 840 })
-        for (const category of await navigation.all()) {
-          await category.click()
-          await expect(category).toHaveAttribute('aria-current', 'page')
-          const key = await category.getAttribute('data-settings-category')
+        if (width <= 390 || await picker.isVisible()) {
+          await expect(rail).toBeHidden()
+          await expect(picker).toBeVisible()
+          expect(await settings.locator('nav').evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(56)
+        } else {
+          await expect(rail).toBeVisible()
+          await expect(picker).toBeHidden()
+          await expect(rail.locator('button:visible')).toHaveCount(10)
+          sawRail = true
+        }
+        for (const item of await navigation.all()) {
+          const key = await item.getAttribute('data-settings-category')
+          await category(page, key)
+          await expect(settings.locator('[data-settings-panel]:visible')).toHaveCount(1)
           if (key === 'inbox') await expect(scope(page, 'workspace').locator('select[data-inbox-setting]')).toBeVisible()
-          if (key === 'workflows' && width === 1440) {
-            await page.locator('details[aria-label="工作流与 Skills"] > summary').click()
+          if (key === 'workflows') {
+            await expect(page.getByLabel('目标工作区', { exact: true })).toBeVisible()
+            await expect(page.locator('[data-workflow-scopes] button:visible')).toHaveText(['工作区配置', '工作流库', '全局默认'])
+            await expect(page.getByLabel('绑定方式', { exact: true })).toBeVisible()
             await expect(page.getByLabel('绑定方式', { exact: true })).toBeEnabled()
           }
-          const overflow = await settings.evaluate(async root => {
-            await document.fonts.ready
-            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-            return root.scrollWidth - root.clientWidth
-          })
-          expect.soft(overflow, `${theme} ${width}px ${key}`).toBeLessThanOrEqual(1)
+          if (key === 'history') await expect(page.getByLabel('选择查看会话', { exact: true })).toBeVisible()
+          if (key === 'advanced') await expect(settings.getByText(/独立的第二行会话标题/)).toBeVisible()
+          for (const view of views[key] ?? [null]) {
+            if (view) await settingsView(page, view)
+            if (view === 'tools') await expect(page.getByLabel('模型工具：协作记录', { exact: true })).toBeVisible()
+            if (view === 'features') await expect(page.getByLabel('任务票参考上限（T）', { exact: true })).toBeVisible()
+            if (view === 'grants') await expect(field(page, 'session')).toBeVisible()
+            if (view === 'supervision') await expect(page.getByLabel('请求启用交付监督', { exact: true })).toBeVisible()
+            if (view === 'authorization') await expect(page.getByLabel('选择预授权会话')).toBeVisible()
+            if (view === 'alerts') await expect(page.getByRole('button', { name: '保存本浏览器提醒' })).toBeVisible()
+            const overflow = await settings.evaluate(async root => {
+              await document.fonts.ready
+              await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+              return root.scrollWidth - root.clientWidth
+            })
+            expect.soft(overflow, `${theme} ${width}px ${key} ${view ?? ''}`).toBeLessThanOrEqual(1)
+          }
         }
       }
+      expect(sawRail, `${theme}: desktop navigation was exercised`).toBe(true)
     }
   })
 })
@@ -274,7 +309,7 @@ test('one document drives both task references and T through hold, acceptance, r
     const page = await open()
     await page.getByLabel('配置编辑范围').selectOption({ label: 'Consumption' })
     await category(page, 'history')
-    await page.locator('details[aria-label="会话状态查看"] > summary').click()
+    await expect(page.getByLabel('选择查看会话', { exact: true })).toBeVisible()
     await page.getByLabel('选择查看会话', { exact: true }).selectOption(current.id)
     const panel = page.getByRole('region', { name: '设置页会话仪器', exact: true })
     const tasks = panel.getByRole('region', { name: '映射的任务引用', exact: true })
@@ -348,7 +383,11 @@ test('workspace grants need separate confirmation and a disabled session resumes
     await sessionEditor(reopened, current.id)
     const source = field(reopened, 'session-source')
     await expect(source).toContainText('工作区覆盖')
+    await settingsView(reopened, 'policy')
     await expect(field(reopened, 'policy-lead-link')).toBeChecked()
+    await settingsView(reopened, 'grants')
+    await expect(field(reopened, 'session')).toHaveValue(current.id)
+    await expect(source).toContainText('工作区覆盖')
     await field(reopened, 'enabled').uncheck()
     await field(reopened, 'save').click()
     await expect(source).toContainText('会话例外', { timeout: 12_000 })
