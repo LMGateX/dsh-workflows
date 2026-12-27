@@ -401,7 +401,10 @@ test('workspace grants need separate confirmation and a disabled session resumes
     expect(await command('settings')).toMatchObject({ source: 'workspace', enabled: true, level: 'L1' })
     await page.context().setOffline(true)
     try {
-      await expect(field(page, 'policy-unavailable')).toContainText(/请检查连接、工作区和插件版本后重读/)
+      // The hidden grants page keeps its own state. Only the current page may show the warning.
+      const warning = field(page, 'policy-unavailable').filter({ visible: true })
+      await expect(warning).toHaveCount(1)
+      await expect(warning).toContainText(/请检查连接、工作区和插件版本后重读/)
       await expect(field(page, 'policy-save')).toHaveCount(0)
     } finally { await page.context().setOffline(false) }
     await expect(field(page, 'policy-source')).toContainText('工作区覆盖')
