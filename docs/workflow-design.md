@@ -1,8 +1,8 @@
 # dsh-workflows：设计约定与实施计划
 
-## 后续设计 · 项目裁决集合（尚未实施）
+## 0.31.0 · 项目裁决集合
 
-[ADR-0004](adr/0004-decision-collections.md) · [跨分支提报与答复](decision-collections.md#handoff) · [查询、性能与待验场景](decision-collections.md#performance)。一题一份原件，按集合映射，不按 owner 分支汇总。当前使用方式仍见下节。
+[ADR-0004](adr/0004-decision-collections.md) · [跨分支提报与答复](decision-collections.md#handoff) · [查询、性能与待验场景](decision-collections.md#performance)。一题一份原件，按集合映射，不按 owner 分支汇总。见[集合接入](../CONTROLS.md#decision-collection)。
 
 ## 0.30.0 · 文档单写，插件只读映射
 

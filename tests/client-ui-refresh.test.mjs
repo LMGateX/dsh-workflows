@@ -37,7 +37,7 @@ function snapshot() {
         depth: { direct: 2, deeper: 68, unknown: 0, levels: { '1': 2, '2': 68 } } }, tickets: [], executions: [] },
     nativeExecutions: [], resources: [], capabilities: [], health: [] }
 }
-async function mount(t, initial = snapshot(), actions, component = 'InputSummary', initialFailure = null) {
+async function mount(t, initial = snapshot(), actions, component = 'InputSummary', initialFailure = null, workflowLocale) {
   const window = new Window({ url: 'http://localhost/', settings: { disableCSSFileLoading: true, disableJavaScriptFileLoading: true } })
   const globals = { window, document: window.document, navigator: window.navigator, HTMLElement: window.HTMLElement,
     HTMLInputElement: window.HTMLInputElement, Node: window.Node, Event: window.Event, MouseEvent: window.MouseEvent, IS_REACT_ACT_ENVIRONMENT: true }
@@ -76,7 +76,7 @@ async function mount(t, initial = snapshot(), actions, component = 'InputSummary
   const { createRoot } = await import('react-dom/client')
   const container = window.document.createElement('div'); window.document.body.append(container)
   const root = createRoot(container)
-  const render = async (sessionId = current.sessionId) => React.act(async () => root.render(React.createElement(client[component], { sessionId, summary, observer, observe: () => observer, openDetails, remote, inputActions: actions, useTabInfo: () => ({tab: {visible: true}}) })))
+  const render = async (sessionId = current.sessionId) => React.act(async () => root.render(React.createElement(client[component], { sessionId, summary, observer, workflowLocale, observe: () => observer, openDetails, remote, inputActions: actions, useTabInfo: () => ({tab: {visible: true}}) })))
   t.after(async () => {
     try { await React.act(async () => root.unmount()); for (const row of observers) row.dispose(); scheduler.dispose(); await window.happyDOM.close() }
     finally {
@@ -121,6 +121,126 @@ function decisionView(recommendation = 'B') {
       options: [{key: 'A', label: '保持现状\n完整的第二行'}, {key: 'B', label: '隔离发布'}, {key: 'C', label: '稍后决定'}], recommendation } }]
   return view
 }
+function collectionView(count) {
+  const view = decisionView(), [example] = view.records.decisions
+  view.instance.ownerSessionId = view.sessionId
+  view.policy.workspaceVerified = true
+  Object.assign(view.records.summary, { decisionSource: 'current', pendingUserDecisionCount: count, pendingDecisionCount: count })
+  view.records.decisions = Array.from({ length: count }, (_, index) => {
+    const decisionId = 'DEC-20261228-' + String(index + 1).padStart(4, '0')
+    return { ...example, decisionId, revision: 2, documentRevision: 70 + index, episode: decisionId + ':p2',
+      source: 'docs/decisions/2026-12/' + decisionId + '.yaml', value: { ...example.value, question: '范围 ' + (index + 1) + '？' } }
+  })
+  return view
+}
+for (const seat of ['InputSummary', 'Details']) test('pending decision pages render a bounded list and draft only the chosen file: ' + seat, async t => {
+  const view = collectionView(21), inserts = []
+  const ui = await mount(t, view, { captureInsertion: () => ({ start: 2, end: 2, draftRev: 3 }),
+    insertText: text => { inserts.push(text); return true } }, seat)
+  if (seat === 'InputSummary') await click(entry(ui.container, 'pending'))
+  const queue = seat === 'InputSummary' ? region(ui.container, 'pending') : named(ui.container, '待你裁决')
+  const items = () => [...queue.querySelectorAll('[data-decision-item]')]
+  assert.equal(items().length, 10)
+  assert.equal(queue.querySelectorAll('[data-decision-option]').length, 0, 'collapsed page does not mount reply bodies')
+  assert.match(visibleText(ui.container), /待你裁决 21/)
+  assert.equal(named(queue, '上一页').disabled, true)
+  assert.doesNotMatch(queue.textContent, /DEC-20261228-0011|不一致/)
+  await click(named(queue, '下一页'))
+  assert.equal(items().length, 10)
+  assert.match(visibleText(items()[0]), /DEC-20261228-0011.*题面版本 2.*文档修订 80.*来源：docs\/decisions\/2026-12\/DEC-20261228-0011.yaml/s)
+  assert.doesNotMatch(queue.textContent, /范围 1？|范围 21？/)
+  await click(items()[0].querySelector('summary'))
+  assert.equal(queue.querySelectorAll('[data-decision-option]').length, 3, 'only the selected body mounts')
+  await click(named(items()[0], '插入选项：隔离发布'))
+  assert.deepEqual(inserts, ['关于待裁决项：docs/decisions/2026-12/DEC-20261228-0011.yaml · work/DEC-20261228-0011 @2 “范围 11？”\n我认可 “隔离发布”'])
+  await click(named(queue, '下一页'))
+  assert.equal(items().length, 1)
+  assert.match(visibleText(queue), /范围 21？/)
+  assert.equal(named(queue, '下一页').disabled, true)
+  await click(named(queue, '上一页'))
+  assert.match(visibleText(queue), /范围 11？/)
+})
+
+for (const seat of ['InputSummary', 'Details']) test('a new decision snapshot restarts paging without reusing an old question or draft: ' + seat, async t => {
+  const view = collectionView(12), inserts = []
+  const ui = await mount(t, view, { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }),
+    insertText: text => { inserts.push(text); return true } }, seat)
+  if (seat === 'InputSummary') await click(entry(ui.container, 'pending'))
+  const queue = () => seat === 'InputSummary' ? region(ui.container, 'pending') : named(ui.container, '待你裁决')
+  const first = () => queue().querySelector('[data-decision-item]')
+  await click(named(queue(), '下一页'))
+  await click(first().querySelector('summary'))
+  const stale = named(first(), '插入选项：隔离发布')
+  await ui.refresh(structuredClone(view))
+  assert.match(visibleText(first()), /范围 11？.*隔离发布/s, 'unchanged refresh preserves the open question')
+  const changed = structuredClone(view)
+  changed.records.decisions[0].documentRevision++
+  await ui.refresh(changed)
+  assert.match(visibleText(first()), /范围 1？.*文档修订 71/s, 'even an off-page file revision invalidates the cut')
+  await click(stale)
+  assert.deepEqual(inserts, [])
+  await click(named(queue(), '下一页'))
+  const reordered = structuredClone(changed)
+  reordered.records.decisions.reverse()
+  await ui.refresh(reordered)
+  assert.match(visibleText(first()), /范围 12？/)
+  await click(first().querySelector('summary'))
+  const replaced = structuredClone(reordered)
+  const row = replaced.records.decisions[0]
+  row.source = 'moved/' + row.source
+  row.value.question = '改用新来源？'
+  await ui.refresh(replaced)
+  assert.equal(first().open, false, 'same number in a different source must not inherit a disclosure')
+  assert.match(visibleText(first()), /改用新来源？.*来源：moved\//s)
+  await click(first().querySelector('summary'))
+  const reopened = structuredClone(replaced)
+  reopened.records.decisions[0].episode = 'reopened'
+  await ui.refresh(reopened)
+  assert.equal(first().open, false, 'a new proposal is not the previous open question')
+  assert.deepEqual(inserts, [])
+})
+
+for (const seat of ['InputSummary', 'Details']) test('missing or unknown decision results never claim an empty queue: ' + seat, async t => {
+  const view = collectionView(11)
+  const locale = { subscribe: () => () => {}, getSnapshot: () => ({ active: 'en' }), resolveText: text => text.en }
+  const ui = await mount(t, view, undefined, seat, null, locale)
+  if (seat === 'InputSummary') await click(named(ui.container, 'View pending decisions'))
+  await click(named(ui.container, 'Next page'))
+  const pages = named(ui.container, 'Decision pages')
+  assert.equal(pages.style.flexWrap, 'wrap')
+  assert.equal(named(pages, 'Previous page').disabled, false)
+  assert.match(visibleText(ui.container), /Page 2 of 2.*Question revision 2.*Document revision 80.*Source: docs\/decisions/s)
+  const missing = structuredClone(view)
+  missing.records.decisions = []
+  await ui.refresh(missing)
+  assert.match(ui.container.textContent, /summary.*11.*list.*0/i)
+  assert.doesNotMatch(ui.container.textContent, /No pending|范围 11？|Next page/)
+  const unknown = structuredClone(view)
+  Object.assign(unknown.records.summary, { decisionSource: 'unknown', pendingUserDecisionCount: 0 })
+  if (seat === 'InputSummary') await ui.summaryRefresh(unknown)
+  await ui.refresh(unknown)
+  assert.match(ui.container.textContent, /Decision source unknown/)
+  assert.doesNotMatch(ui.container.textContent, /No pending|Pending your decision 0|DEC-20261228|范围 11？/)
+  assert.equal(ui.container.querySelector('[data-decision-item], [aria-label="Decision pages"]'), null)
+})
+
+for (const seat of ['InputSummary', 'Details']) test('a removed question never reopens on its own when the same number returns: ' + seat, async t => {
+  const view = collectionView(11)
+  const ui = await mount(t, view, undefined, seat)
+  if (seat === 'InputSummary') await click(entry(ui.container, 'pending'))
+  const first = () => ui.container.querySelector('[data-decision-item]')
+  await click(first().querySelector('summary'))
+  assert.equal(first().open, true)
+  const missing = structuredClone(view)
+  missing.records.decisions.shift()
+  missing.records.summary.pendingUserDecisionCount--
+  await ui.refresh(missing)
+  assert.doesNotMatch(ui.container.textContent, /范围 1？/)
+  await ui.refresh(view)
+  assert.match(visibleText(first()), /范围 1？/)
+  assert.equal(first().open, false)
+})
+
 test('decision options uniquely recommend first and insert exactly two plain-text lines without submitting', async t => {
   const calls = [], span = { start: 4, end: 4, draftRev: 8 }
   const actions = { captureInsertion: () => span, insertText: (text, captured) => { calls.push({text, captured}); return true },

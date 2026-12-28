@@ -24,9 +24,9 @@ export function documentRecords(records: Snapshot, view?: DecisionMapView,
   exclude?: (workflowId: string, localTicketId: string) => boolean) {
   const counts = decisionCounts(view)
   const decisionIssues = view?.sources.filter(source => source.status !== 'current').map(source => source.source)
-  const decisions = (view?.rows ?? []).map(({ workflowId, decisionId, source, revision, value, episode }) => ({
+  const decisions = (view?.rows ?? []).map(({ workflowId, decisionId, source, revision, value, episode, documentRevision }) => ({
     workflowId, decisionId, source, revision, value, episode, history: [], view: { read: false, hidden: false },
-    documentRevision: view?.sources.find(s => s.workflowId === workflowId)?.revision ?? null,
+    documentRevision: documentRevision ?? view?.sources.find(s => s.workflowId === workflowId)?.revision ?? null,
   }))
   const taskReferences = records.taskReferences.filter(row => !exclude?.(row.workflowId, row.localTicketId)).map(row => {
     const { progress: _, ...value } = row.value

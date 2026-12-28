@@ -87,7 +87,7 @@ export declare function planInboxReminder(state: ReminderState, inbox: InboxStat
     receipt: {
         recipient: string;
         ledger: {
-            coverage: "complete" | "partial";
+            coverage: "partial" | "complete";
             rows: {
                 [x: string]: Entry | {
                     version: string;

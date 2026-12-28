@@ -2,7 +2,7 @@
 
 ## 0.30.0 · 映射不写业务状态
 
-[操作与阳性示例](../CONTROLS.md#delivery-map) · [设计依据](adr/0003-document-projections.md) · [切换边界](../MIGRATION.md#projection-cutover) · [后续：裁决集合的读取与性能约束（未实施）](decision-collections.md#performance)
+[操作与阳性示例](../CONTROLS.md#delivery-map) · [设计依据](adr/0003-document-projections.md) · [切换边界](../MIGRATION.md#projection-cutover) · [0.31.0：裁决集合的读取与性能约束](decision-collections.md#performance)
 
 - 授权普通主会话用 `workflows_mapping` 分开绑定交付与裁决。工作区内受限原件经 `delivery-map-source`、`decision-map-source` 解析，分别按稳定键、事件、修订和历史校验。绑定配置修订不是原文版本。失效不换源，撤权不借缓存。
 - GUI 按节点折叠基础事件与尚未解除的各项暂停，进行中加阻塞保位才是 T；题单按原题合并，部分答复仍待决。模型面仅核绑定与来源健康，不复用 GUI 行或合计；裁决推荐凭据只服务确版采用，不是问题镜像。

@@ -280,3 +280,41 @@ test('neither task assignment nor a copied owner challenge gives a child documen
   }
   assert.equal((await request(f, command)).replayed, false)
 })
+
+test('collection adoption proves the initial file even after reopening and never adopts from a stale index', async t => {
+  const f = await enabledRuntime(t)
+  await request(f, {action:'unmap', operationId:'detach', workflowId:'flow', expectedRevision:1})
+  let text, reads = 0, stopped = 0
+  const day = '2026-12-08T15:00:00Z', decisionId = 'DEC-20261208-0001', path = `2026-12/${decisionId}.yaml`
+  f.ports.readDecisionDirectory = async (_instance, _mapping, _signal, token) => {
+    const version = text ? 'v2' : 'v1'
+    return { root:'/fixture', identity:'project', token:version, verify:async () => true,
+      ...(version === token ? {changed:[]} : {files:text ? [path] : []}) }
+  }
+  f.ports.stopDecisionDirectory = () => { stopped++ }
+  f.ports.readDeliverySource = async (_instance, source) => {
+    assert.equal(source, 'library/' + path)
+    reads++
+    return {root:'/fixture', text}
+  }
+  await request(f, {action:'map', operationId:'bind-folder', expectedRevision:2,
+    mapping:{workflowId:'flow',source:'library',collection:{id:'reports',branch:'main'}}})
+  const [grant] = await offers(f)
+  text = JSON.stringify({ ...matter(decisionId), schema:1, revision:1, createdAt:day,
+    events:[{kind:'proposed',ref:'p',at:day,challenge:grant.challenge}] })
+  const row = (await observed(f)).decisions[0]
+  assert.equal(row.documentRevision, 1)
+  assert.equal(row.source, 'library/' + path)
+  const cmd = {action:'adopt', operationId:'choose-file', ...grant, decisionId, optionKey:'A', questionRevision:1, documentRevision:1}
+  const before = reads
+  const reply = await request(f, cmd)
+  assert.equal(reply.status, 'adopted')
+  assert.equal(reply.receipt.documentRevision, 1)
+  assert.equal(reads - before, 2, 'both critical reads independently see the original')
+  await f.reopen()
+  assert.equal((await request(f, cmd)).replayed, true)
+  text += ' '
+  await assert.rejects(request(f, cmd), conflict)
+  await request(f, {action:'unmap', operationId:'retire', workflowId:'flow', expectedRevision:3})
+  assert.equal(stopped, 1)
+})

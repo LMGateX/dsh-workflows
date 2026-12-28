@@ -4,9 +4,12 @@ import type { InstrumentInstance } from './state.js'
 import type { DeliverySourceReader } from './delivery-map.js'
 import { digest } from './delivery-map-source.js'
 import { extractDecisions, parseMapping, type DecisionMapping, type DecisionMapRow } from './decision-map-source.js'
+import { loadCollection, forgetCollection, parseCollectionBarrier, type CollectionBarrier } from './decision-collection.js'
+import type { DecisionDirectoryReader } from './decision-directory.js'
 export type { DecisionMapping, DecisionMapRow } from './decision-map-source.js'
 
 interface Source {
+  readonly collectionId?: string
   readonly workflowId: string; readonly source: string; readonly revision: number | null; readonly hash: string | null
   readonly status: 'current' | 'stale' | 'unavailable'; readonly readAt: number | null
 }
@@ -15,12 +18,14 @@ export interface DecisionMapView {
 }
 type Receipt = { operationId: string; hash: string }
 type Session = { key: string; bindings: readonly DecisionMapping[]; receipts: readonly Receipt[] }
-type Barrier = { key: string; root: string; selectors: string; revision: number; hash: string; marks: readonly import('./decision-map-source.js').Mark[] }
+type Barrier = CollectionBarrier | { key: string; root: string; selectors: string; revision: number; hash: string; marks: readonly import('./decision-map-source.js').Mark[] }
+function isCollection(barrier: Barrier): barrier is CollectionBarrier { return 'collection' in barrier }
 type Document = { schemaVersion: 1; revision: number; key: string; sessions: readonly Session[]; barriers: readonly Barrier[] }
 const barrierKey = (mapping: DecisionMapping) => digest(JSON.stringify([mapping.source, mapping.section]))
 // parseMapping expands defaults and orders every field. Handoffs may rename the workflow,
 // but changing how the same bytes are interpreted must not create another watermark.
-const selectorHash = ({ rows, revision, fields }: DecisionMapping) => digest(JSON.stringify([rows, revision, fields]))
+const selectorHash = ({ rows, revision, fields, collection }: DecisionMapping) =>
+  digest(JSON.stringify(collection ? [rows, revision, fields, collection.id, collection.layout, collection.prefix, collection.extension] : [rows, revision, fields]))
 const conflict = (): never => { throw new ControlsError('revision-conflict', 'decision source or configuration changed; read mapped again') }
 const parse = immutableDocumentParser<Document>(value => {
   const raw = record(value, 'decision bindings', ['schemaVersion', 'key', 'revision', 'sessions', 'barriers'])
@@ -37,7 +42,8 @@ const parse = immutableDocumentParser<Document>(value => {
     return { key: id(session.key, 'session key'), bindings, receipts }
   })
   if (new Set(sessions.map(s => s.key)).size !== sessions.length) invalid('duplicate decision scope')
-  const barriers = boundedArray(raw.barriers, 'barriers', 256).map(item => {
+  const barriers: Barrier[] = boundedArray(raw.barriers, 'barriers', 256).map(item => {
+    if (item && typeof item === 'object' && Object.hasOwn(item, 'collection')) return parseCollectionBarrier(item)
     const b = record(item, 'barrier', ['key', 'root', 'selectors', 'revision', 'hash', 'marks'])
     const marks = boundedArray(b.marks, 'marks', 256).map(entry => {
       const mark = record(entry, 'question mark', ['key', 'length', 'hash'])
@@ -47,15 +53,23 @@ const parse = immutableDocumentParser<Document>(value => {
     return { key: id(b.key, 'key'), root: id(b.root, 'root'), selectors: id(b.selectors, 'selectors'),
       hash: id(b.hash, 'hash'), revision: revision(b.revision, 'revision'), marks }
   })
-  const selectors = new Map(barriers.map(b => [b.key, b.selectors]))
-  if (selectors.size !== barriers.length || sessions.some(s => s.bindings.some(m => selectors.get(barrierKey(m)) !== selectorHash(m))))
+  const selectors = new Map(barriers.map(b => [b.key, b]))
+  const paths = barriers.flatMap(b => 'collection' in b ? [b.key, ...b.retired] : [b.key])
+  if (new Set(paths).size !== paths.length) invalid('reused decision source')
+  const collections = barriers.flatMap(b => 'collection' in b ? [b.collection] : [])
+  if (new Set(collections).size !== collections.length) invalid('duplicate collection identity')
+  if (selectors.size !== barriers.length || sessions.some(s => s.bindings.some(m => {
+    const b = selectors.get(barrierKey(m))
+    return !b || b.selectors !== selectorHash(m) || ('collection' in b
+      ? m.collection?.id !== b.collection || m.collection.branch !== b.branch : !!m.collection)
+  })))
     invalid('inconsistent source watermarks')
   return freeze({ schemaVersion: 1 as const, revision: revision(raw.revision, 'revision'), key: id(raw.key, 'workspace key'), sessions, barriers })
 })
 
 export async function openDecisionMap(instance: InstrumentInstance,
   open: <T extends { revision: number }>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>,
-  read: DeliverySourceReader, signal: AbortSignal) {
+  read: DeliverySourceReader, signal: AbortSignal, directory?: DecisionDirectoryReader) {
   const key = digest(instance.controlWorkspaceId), scope = digest(JSON.stringify([instance.instrumentInstanceId, instance.ownerSessionId]))
   const store = await open('decision_map_' + key.slice(0, 40), parse)
   const initial = await store.read()
@@ -74,16 +88,26 @@ export async function openDecisionMap(instance: InstrumentInstance,
     doc = next
   }
   // An explicit handoff binds independently, but cannot escape an observed source watermark.
-  async function load(mapping: DecisionMapping, barriers: readonly Barrier[]) {
-    const { root, text } = await read(instance, mapping.source, signal)
-    signal.throwIfAborted()
-    const key = barrierKey(mapping), old = barriers.find(b => b.key === key)
+  async function load(mapping: DecisionMapping, barriers: readonly Barrier[], force: boolean, transfer?: CollectionBarrier) {
+    const key = barrierKey(mapping)
+    const old: Barrier | undefined = transfer ?? barriers.find(b => b.key === key)
     const selectors = selectorHash(mapping)
     if (old && old.selectors !== selectors) conflict()
+    if (mapping.collection) {
+      if (!directory || old && !isCollection(old)) invalid('directory reader or proof missing')
+      const current = await loadCollection(instance, mapping, key, selectors, old, directory, read, signal, force, !!transfer)
+      return { ...current, stale: false }
+    }
+    const { root, text } = await read(instance, mapping.source, signal)
+    signal.throwIfAborted()
     const { revision, hash, marks, rows, diverged } = extractDecisions(text, mapping, old?.marks ?? [])
     const stale = diverged || !!old && (old.root !== digest(root) || old.revision > revision || old.revision === revision && old.hash !== hash)
     const next = !stale && old?.revision !== revision ? { key, root: digest(root), selectors, revision, hash, marks } : undefined
-    return { root, text, revision, hash, rows, stale, next }
+    const verify = async () => {
+      const latest = await read(instance, mapping.source, signal)
+      return latest.root === root && latest.text === text
+    }
+    return { revision, hash, rows, stale, next, verify, publish: undefined }
   }
   function advance(barriers: Barrier[], next: Barrier | undefined) {
     if (!next) return
@@ -95,11 +119,14 @@ export async function openDecisionMap(instance: InstrumentInstance,
     const input = record(request, 'decision map request')
     const action = input.action
     if (action !== 'map' && action !== 'unmap') invalid('expected map or unmap')
-    record(input, 'decision map request', ['action', 'operationId', 'expectedRevision', action === 'map' ? 'mapping' : 'workflowId'])
+    record(input, 'decision map request', ['action', 'operationId', 'expectedRevision', action === 'map' ? 'mapping' : 'workflowId', ...(action === 'map' ? ['handoff'] : [])])
     const operationId = id(input.operationId, 'operationId'), expected = revision(input.expectedRevision, 'expectedRevision')
     const mapping = action === 'map' ? parseMapping(input.mapping) : undefined
     const workflowId = mapping?.workflowId ?? id(input.workflowId, 'workflowId')
-    const hash = digest(JSON.stringify([action, expected, workflowId, mapping]))
+    const from = input.handoff === undefined ? undefined : record(input.handoff, 'handoff', ['source','revision'])
+    const transfer = from ? { source: id(from.source, 'old source'), revision: revision(from.revision, 'source revision') } : undefined
+    if (transfer && !mapping?.collection) invalid('handoff requires a collection')
+    const hash = digest(JSON.stringify([action, expected, workflowId, mapping, ...(transfer ? [transfer] : [])]))
     const snapshot = doc, { receipts, bindings } = session()
     const prior = receipts.findIndex(r => r.operationId === operationId)
     await authorize()
@@ -111,9 +138,23 @@ export async function openDecisionMap(instance: InstrumentInstance,
     if (expected !== receipts.length) conflict()
     const old = bindings.find(b => b.workflowId === workflowId)
     const updated = bindings.filter(b => b !== old), barriers = [...doc.barriers]
+    let loaded: Awaited<ReturnType<typeof load>> | undefined
     if (mapping) {
       if (old && JSON.stringify(old) !== JSON.stringify(mapping)) conflict()
-      const current = await load(mapping, barriers)
+      let previous: CollectionBarrier | undefined
+      if (transfer) {
+        // No other session may still read from the old location. Preserve old address claims
+        // and first-seen proofs; a fresh directory must contain precisely the detached cut.
+        const previousKey = digest(JSON.stringify([transfer.source, null]))
+        const at = barriers.findIndex(b => b.key === previousKey)
+        const retained = barriers[at]
+        if (!retained || !('collection' in retained) || retained.collection !== mapping.collection!.id
+          || retained.revision !== transfer.revision || snapshot.sessions.some(s => s.bindings.some(b => barrierKey(b) === previousKey))) return conflict()
+        previous = retained
+        barriers.splice(at, 1)
+        if (barriers.some(b => b.key === barrierKey(mapping))) return conflict()
+      }
+      const current = loaded = await load(mapping, barriers, true, previous)
       if (current.stale) conflict()
       advance(barriers, current.next)
       updated.push(mapping)
@@ -121,10 +162,13 @@ export async function openDecisionMap(instance: InstrumentInstance,
     const next = { key: scope, bindings: updated, receipts: [...receipts, { operationId, hash }] }
     const candidate = parse({ ...doc, barriers, revision: increment(doc.revision), sessions: [...doc.sessions.filter(s => s.key !== scope), next] })
     await authorize()
+    if (loaded?.publish && !await loaded.verify()) conflict()
     await commit(snapshot, candidate)
+    loaded?.publish?.()
+    if (!mapping && old?.collection) forgetCollection(directory, instance, old)
     return { action, operationId, appliedRevision: next.receipts.length, configuration: next.receipts.length, replayed: false }
   }
-  async function view(): Promise<DecisionMapView | undefined> {
+  async function project(force: boolean): Promise<DecisionMapView | undefined> {
     const snapshot = doc, { bindings, receipts } = session()
     await verify(snapshot)
     if (!bindings.length) return undefined
@@ -134,36 +178,32 @@ export async function openDecisionMap(instance: InstrumentInstance,
     for (const mapping of bindings) {
       const { workflowId, source } = mapping
       try {
-        const current = await load(mapping, barriers)
+        const current = await load(mapping, barriers, force)
         if (current.stale) {
           sources.push({ workflowId, source, revision: current.revision, hash: null, status: 'stale', readAt: Date.now() })
           continue
         }
         candidates.push({ index: sources.length, current })
-        sources.push({ workflowId, source, revision: current.revision, hash: current.hash, status: 'current', readAt: Date.now() })
+        sources.push({ workflowId, source, ...(mapping.collection && { collectionId: mapping.collection.id }), revision: current.revision, hash: current.hash, status: 'current', readAt: Date.now() })
       } catch {
         signal.throwIfAborted()
         sources.push({ workflowId, source, revision: null, hash: null, status: 'unavailable', readAt: null })
       }
     }
-    // The host checks one file per read. Fence the entire first pass before exposing
-    // rows or advancing any affected watermark, without a second YAML parse.
+    // Recheck the directory cut even for a single source. Only publish indices after the
+    // matching durable watermark is confirmed; a failed final read advances nothing.
+    const publish: (() => void)[] = []
     for (const { index, current } of candidates) {
-      if (bindings.length > 1) {
-        const { workflowId, source } = sources[index]!
-        try {
-          const latest = await read(instance, source, signal)
-          signal.throwIfAborted()
-          if (latest.root !== current.root || latest.text !== current.text) {
-            sources[index] = { workflowId, source, revision: null, hash: null, status: 'stale', readAt: Date.now() }
-            continue
-          }
-        } catch {
-          signal.throwIfAborted()
-          sources[index] = { workflowId, source, revision: null, hash: null, status: 'unavailable', readAt: null }
+      if (bindings.length > 1 || current.publish) {
+        let confirmed = false
+        try { confirmed = await current.verify() } catch { signal.throwIfAborted() }
+        signal.throwIfAborted()
+        if (!confirmed) {
+          sources[index] = { ...sources[index]!, revision: null, hash: null, status: 'stale', readAt: null }
           continue
         }
       }
+      if (current.publish) publish.push(current.publish)
       advance(barriers, current.next)
       rows.push(...current.rows)
     }
@@ -171,8 +211,18 @@ export async function openDecisionMap(instance: InstrumentInstance,
       await commit(snapshot, parse({ ...snapshot, revision: increment(snapshot.revision), barriers }))
     } else await verify(snapshot)
     signal.throwIfAborted()
+    for (const save of publish) save()
     const pending = sources.every(s => s.status === 'current') ? rows.filter(row => row.value.pending).length : null
     return freeze({ configuration: receipts.length, sources, rows, pending })
+  }
+  // Concurrent callers of this handle share the same principal, signal and snapshot.
+  let flight: { force: boolean; value: Promise<DecisionMapView | undefined> } | undefined
+  function view(force = false): Promise<DecisionMapView | undefined> {
+    if (!session().bindings.some(b => b.collection)) return project(force)
+    if (flight) return !force || flight.force ? flight.value : flight.value.then(() => view(true))
+    const value = project(force).finally(() => { flight = undefined })
+    flight = { force, value }
+    return value
   }
   return { get active() { return !!session().bindings.length }, get configuration() { return session().receipts.length }, apply, view }
 }

@@ -1,4 +1,4 @@
-# Workflows 0.30.0 · DSH 0.4.0-rc.1
+# Workflows 0.31.0 · DSH 0.4.0-rc.1
 
 只支持 [dsh-v0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)（[源码 a27af8b2](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc)）。引擎、Web 预设及 SDK 版本必须一致，旧 CLI 仅用于重建历史升级输入。
 

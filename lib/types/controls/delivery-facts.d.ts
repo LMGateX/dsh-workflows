@@ -971,7 +971,7 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
         running: boolean | null;
     })[];
     asOf: number;
-    coverage: "complete" | "partial";
+    coverage: "partial" | "complete";
     counts: {
         running: number;
         runningOwners: number;

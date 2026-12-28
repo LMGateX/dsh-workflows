@@ -4,8 +4,9 @@ import { immutableDocumentParser, type VersionedStorage } from './versioned-stor
 import { evaluateOwnerDecisionPolicy, parseOwnerDecisionPolicyState, parseRecommendationInstance, parseOwnerDecisionPolicyEpoch, type OwnerDecisionPolicyState } from './recommendation-contract.js'
 import type { InstrumentInstance } from './state.js'
 
-type Source = { workflowId: string; source: string; revision: number | null; hash: string | null; status: string }
+type Source = { workflowId: string; source: string; collectionId?: string; revision: number | null; hash: string | null; status: string }
 type Row = { workflowId: string; decisionId: string; revision: number; source: string; challenge?: string; personalConfirmation?: boolean; recommendedEligible: boolean;
+  firstSeen?: number; documentRevision?: number; documentHash?: string
   proposal: { hash: string }; value: { status: string; pending: boolean; recommendation?: string | null; options?: readonly {key:string;label:string}[] | null; addressee?: {kind:string} | null } }
 export interface DocumentRecommendationInput {
   /** Trusted committed-input watermark from the owner Session. Missing evidence permits replay only. */
@@ -35,11 +36,13 @@ function parseCommand(value: unknown) {
 }
 type Command = ReturnType<typeof parseCommand>
 function parseReceipt(value: unknown) {
-  const r = record(value, 'adoption receipt', ['command','actorSessionId','policy','binding','documentHash','proposalHash','adoptedAt'])
+  const r = record(value, 'adoption receipt', ['command','actorSessionId','policy','binding','documentHash','proposalHash','adoptedAt','collectionId'])
   const command = parseCommand(r.command), policy = parseOwnerDecisionPolicyEpoch(r.policy), adoptedAt = revision(r.adoptedAt,'adoptedAt')
   if (command.policyEpochId !== policy.epochId || command.policyRevision !== policy.policyRevision || command.questionRevision !== 1
     || adoptedAt < policy.enabledAt || policy.expiresAt !== null && adoptedAt >= policy.expiresAt) invalid('inconsistent adoption')
-  return { command, actorSessionId: id(r.actorSessionId,'actor'), policy, binding: hex(r.binding), documentHash: hex(r.documentHash), proposalHash: hex(r.proposalHash), adoptedAt }
+  if (r.collectionId !== undefined && command.documentRevision !== 1) invalid('inconsistent collection adoption')
+  return { command, actorSessionId: id(r.actorSessionId,'actor'), policy, binding: hex(r.binding), documentHash: hex(r.documentHash), proposalHash: hex(r.proposalHash), adoptedAt,
+    ...(r.collectionId === undefined ? {} : { collectionId: id(r.collectionId, 'collectionId') }) }
 }
 type Receipt = ReturnType<typeof parseReceipt>
 function parseState(value: unknown) {
@@ -77,25 +80,39 @@ async function commit(store: Store, state: DocumentReceiptState, input: Document
   if (!input.userInput?.current()) return conflict()
   if (!await store.compareAndSwap(state.revision, next)) conflict()
 }
+function bindingOf(configuration: number, source: Source) {
+  const key = [configuration, source.source, source.workflowId]
+  // Preserve the exact single-document binding for existing grants and replays.
+  return digest(source.collectionId === undefined ? key : [...key, source.collectionId])
+}
 // A nonce is good for one immediately following edition, not for a later edit.
 // Keep only identity and exact proposal fingerprints, never a copy of the questions.
 function advance(input: DocumentRecommendationInput, source: Source, epoch: string, old?: Grant): Grant {
   const { workflowId, revision: version, hash } = source
   if (source.status !== 'current' || version === null || hash === null) return conflict()
-  const binding = digest([input.view.configuration, source.source, workflowId])
+  const binding = bindingOf(input.view.configuration, source)
   if (old?.binding === binding && (version < old.version || version === old.version && old.hash !== hash)) return conflict()
   const same = old && old.binding === binding && old.epoch === epoch
   if (same && version === old.version) return old
   const seen = new Set(old?.seen), eligible: string[] = []
+  const next = same && version === old.version + 1
   for (const row of input.view.rows) {
     if (row.workflowId !== workflowId) continue
-    const key = digest(row.decisionId)
-    if (same && version === old.version + 1 && !seen.has(key) && row.challenge === old.challenge && row.recommendedEligible) eligible.push(proof(row))
-    seen.add(key)
+    // Collection history lives in the root watermark, not this pending-only view.
+    // Preserve legacy seen keys across rebindings without adding collection members.
+    if (source.collectionId === undefined) {
+      const key = digest(row.decisionId)
+      if (seen.has(key)) continue
+      seen.add(key)
+    } else if (row.firstSeen !== version || row.documentRevision !== 1) continue
+    if (next && row.challenge === old.challenge && row.recommendedEligible) eligible.push(proof(row))
   }
   return { workflowId, binding, epoch, version, hash, challenge: randomBytes(16).toString('hex'), seen: [...seen], eligible }
 }
-const proof = (row: Row) => digest([row.decisionId, row.revision, row.proposal.hash, row.challenge, row.value.options, row.value.recommendation])
+function proof(row: Row) {
+  const proposal = [row.decisionId, row.revision, row.proposal.hash, row.challenge, row.value.options, row.value.recommendation]
+  return digest(row.documentRevision === undefined ? proposal : [...proposal, row.source, row.firstSeen, row.documentRevision, row.documentHash])
+}
 export async function documentRecommendation(store: Store, input: DocumentRecommendationInput) {
   const state = await load(store, input), policy = active(input, (input.now ?? Date.now)())
   if (!policy || !input.userInput?.current()) return []
@@ -117,18 +134,28 @@ function candidate(state: DocumentReceiptState, input: DocumentRecommendationInp
   if (!policy || policy.epochId !== command.policyEpochId || policy.policyRevision !== command.policyRevision) return conflict()
   const source = input.view.sources.find(s => s.workflowId === command.workflowId)
   const old = state.grants.find(g => g.workflowId === command.workflowId)
-  if (!old || !source || source.revision !== command.documentRevision) return conflict()
+  if (!old || !source) return conflict()
+  // A workflow alias can change at handoff; a collection question keeps its identity.
+  if (state.receipts.some(r => r.command.decisionId === command.decisionId && r.collectionId === source.collectionId
+    && (source.collectionId !== undefined || r.command.workflowId === command.workflowId))) return conflict()
   if (!input.userInput?.current()) return conflict()
   const grant = advance(input, source, digest([policy, input.userInput.stamp]), old)
   const rows = input.view.rows.filter(r => r.workflowId === command.workflowId && r.decisionId === command.decisionId)
   const row = rows[0]
-  if (!row || rows.length !== 1 || row.source !== source.source || row.revision !== 1 || row.revision !== command.questionRevision
+  if (!row || rows.length !== 1 || row.revision !== 1 || row.revision !== command.questionRevision
     || !row.recommendedEligible || row.challenge !== command.challenge || row.personalConfirmation || !grant.eligible.includes(proof(row))) return conflict()
+  let documentHash = grant.hash
+  if (source.collectionId !== undefined) {
+    if (row.firstSeen !== source.revision || row.documentRevision !== 1 || command.documentRevision !== row.documentRevision
+      || !row.source.startsWith(source.source + '/') || !row.documentHash) return conflict()
+    documentHash = row.documentHash
+  } else if (row.source !== source.source || source.revision !== command.documentRevision) return conflict()
   const { value } = row
   if (value.status !== 'proposed' || !value.pending || value.addressee?.kind !== 'user' || value.recommendation !== command.optionKey
     || value.options?.filter(o => o.key === command.optionKey).length !== 1
     || value.options.some(o => o.key !== command.optionKey && o.label === command.optionKey)) return conflict()
-  const receipt = { command, actorSessionId: input.actorSessionId, policy, binding: grant.binding, documentHash: grant.hash, proposalHash: row.proposal.hash, adoptedAt }
+  const receipt = { command, actorSessionId: input.actorSessionId, policy, binding: grant.binding, documentHash, proposalHash: row.proposal.hash, adoptedAt,
+    ...(source.collectionId === undefined ? {} : { collectionId: source.collectionId }) }
   return { grant, receipt, fingerprint: digest([grant.binding, grant.hash, proof(row), policy]) }
 }
 function result(receipt: Receipt, replayed: boolean) {
@@ -145,10 +172,9 @@ export async function adoptDocumentRecommendation(store: Store, input: DocumentR
   if (previous) {
     if (digest(previous.command) !== digest(command)) throw new ControlsError('operation-conflict','adoption operation reused')
     if (!input.view.sources.some(s => s.workflowId === command.workflowId && s.status === 'current'
-      && digest([input.view.configuration, s.source, s.workflowId]) === previous.binding)) return conflict()
+      && bindingOf(input.view.configuration, s) === previous.binding)) return conflict()
     return result(previous, true)
   }
-  if (state.receipts.some(r => r.command.workflowId === command.workflowId && r.command.decisionId === command.decisionId)) return conflict()
   const before = candidate(state, input, command)
   const fresh = await input.recheck()
   const { receipt, grant, fingerprint } = candidate(state, fresh, command)

@@ -344,6 +344,58 @@ test('mapped questions follow additions, partial answers, resolution and loss of
   })
 })
 
+test('a mapped decision collection pages across months, keeps partial replies pending and flags missing originals', async ({ boot }) => {
+  const collection = new URL('./fixtures/skill-loader-web/decision-collection.mjs', import.meta.url)
+  await boot({ worker: collection }, async ({ open, current, command }) => {
+    const page = await open('light', current, 'en-US')
+    const summary = page.locator('[data-workflows-input-summary]')
+    const pending = summary.locator('[data-input-entrance=pending]')
+    const items = summary.locator('[data-decision-item]')
+    const refresh = { timeout: 15_000 }
+    await expect(pending).toHaveText('Pending your decision 1')
+    expect(await command('decision-state')).toEqual({ source: 'current', count: 1, ids: ['DEC-20261231-0001'] })
+    await command('new-month')
+    await expect(pending).toHaveText('Pending your decision 2', refresh)
+    await pending.click()
+    await expect(items).toHaveCount(2)
+    await expect(items.filter({ hasText: 'Translate chapter 1?' }).locator(':scope > summary')).toContainText('DEC-20270101-0001')
+
+    const original = items.filter({ hasText: 'Publish the index and the appendix?' })
+    const heading = original.locator(':scope > summary')
+    await expect(heading).toContainText('Document revision 1')
+    await command('partial')
+    await expect(heading).toContainText('Document revision 2', refresh)
+    await expect(heading).toContainText('Question revision 1')
+    await expect(heading).toContainText('docs/decisions/2026-12/DEC-20261231-0001.yaml')
+    await expect(pending).toHaveText('Pending your decision 2')
+    await heading.click()
+    await expect(original.getByText('Still to answer: Include the appendix?', { exact: true })).toBeVisible()
+    await original.getByText('Recorded result', { exact: true }).click()
+    await expect(original.getByText('Publish the index.')).toBeVisible()
+    await pending.click()
+
+    await command('more')
+    await expect(pending).toHaveText('Pending your decision 11', refresh)
+    await pending.click()
+    const pageIds = async () => (await items.locator(':scope > summary').allInnerTexts())
+      .map(text => text.match(/DEC-[0-9]{8}-[0-9]{4}/)?.[0])
+    await expect(items).toHaveCount(10)
+    const firstPage = await pageIds()
+    await summary.getByRole('button', { name: 'Next page', exact: true }).click()
+    await expect(items).toHaveCount(1)
+    await expect(items.locator(':scope > summary')).toBeVisible()
+    const expected = ['DEC-20261231-0001', ...Array.from({ length: 10 }, (_, i) => `DEC-20270101-${String(i + 1).padStart(4, '0')}`)]
+    expect([...firstPage, ...await pageIds()].sort()).toEqual(expected)
+    expect(await command('decision-state')).toEqual({ source: 'current', count: 11, ids: expected })
+
+    await command('missing')
+    await expect(summary.getByText(/Decision source unknown/).first()).toBeVisible(refresh)
+    await expect(summary).not.toContainText(/Pending your decision\s*\d|No pending questions/)
+    await expect(items).toHaveCount(0)
+    expect((await command('decision-state')).source).toBe('unknown')
+  })
+})
+
 test('the composer distinguishes document occupancy, in-progress nodes and live execution', async ({ boot }) => {
   await boot({ worker, documentMap: true }, async ({ open, current, command }) => {
     const page = await open('dark', current)

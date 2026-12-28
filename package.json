@@ -1,6 +1,6 @@
 {
   "name": "@lmgatex/dsh-workflows",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "private": true,
   "publishConfig": {
     "executableFiles": [
@@ -90,6 +90,7 @@
     "lib/types/controls/instruments.d.ts",
     "lib/types/controls/versioned-storage.d.ts",
     "lib/host.js",
+    "lib/decision-directory-host.js",
     "lib/runtime.js",
     "lib/silent-replay.js",
     "lib/types/silent-replay.d.ts",
@@ -105,6 +106,7 @@
     "lib/types/controls/model-output.d.ts",
     "lib/client.js",
     "lib/types/host.d.ts",
+    "lib/types/decision-directory-host.d.ts",
     "lib/types/runtime.d.ts",
     "lib/types/client.d.ts",
     "lib/controls/windows.js",
@@ -141,6 +143,10 @@
     "lib/types/controls/decision-map.d.ts",
     "lib/controls/decision-map-source.js",
     "lib/types/controls/decision-map-source.d.ts",
+    "lib/controls/decision-directory.js",
+    "lib/types/controls/decision-directory.d.ts",
+    "lib/controls/decision-collection.js",
+    "lib/types/controls/decision-collection.d.ts",
     "lib/controls/document-receipts.js",
     "lib/types/controls/document-receipts.d.ts",
     "lib/controls/document-view.js",

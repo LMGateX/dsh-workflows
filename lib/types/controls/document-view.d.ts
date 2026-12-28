@@ -86,7 +86,7 @@ export declare function documentRecords(records: Snapshot, view?: DecisionMapVie
         structuredDecisionResults: true;
     };
     summary: {
-        countingScope: "assignment" | "instance";
+        countingScope: "instance" | "assignment";
         totalTaskReferences: number;
         totalTickets: number;
         statusCounts: never[];
@@ -184,7 +184,7 @@ export declare function documentRecords(records: Snapshot, view?: DecisionMapVie
         structuredDecisionResults: true;
     };
     summary: {
-        countingScope: "assignment" | "instance";
+        countingScope: "instance" | "assignment";
         totalTaskReferences: number;
         totalTickets: number;
         statusCounts: never[];
@@ -196,8 +196,8 @@ export declare function documentRecords(records: Snapshot, view?: DecisionMapVie
         pendingUserDecisionCount: number;
     };
     revision: number;
-    scope: import("./instruments.js").InstrumentScope;
     instance: import("./state.js").InstrumentInstance;
+    scope: import("./instruments.js").InstrumentScope;
     businessRevision: number;
     viewerRevision: number;
     focusedWorkflowId: string | null;

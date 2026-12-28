@@ -55,7 +55,8 @@ async function denied(call, version) {
   }
 }
 
-async function snapshot(call, archived, proxy, historical = false) {
+async function snapshot(call, archived, proxy, mode) {
+  const historical = mode === 'historical'
   const { leadRef, grantRevision, enabled, level, grants, startSeq } = await call('deliverySettings')
   const { items, complete, coverage } = await call('inbox', list)
   assert.equal(complete, true)
@@ -72,6 +73,8 @@ async function snapshot(call, archived, proxy, historical = false) {
     assert.equal(row.l0.reason, 'unlinked')
     assert.equal(links[0].legacy, true)
     assert.equal(links[0].historyId, '0')
+  }
+  if (mode !== 'lease') {
     for (const field of ['epoch', 'held', 'generation', 'lastGeneration']) {
       assert.equal(Object.hasOwn(row, field) || Object.hasOwn(links[0], field), false, field)
     }
@@ -80,11 +83,11 @@ async function snapshot(call, archived, proxy, historical = false) {
   assert.equal(exceptions.length, proxy ? 3 : 1)
   const { memberRef, delegationRef, delegationVersion, revision, slot, linkedAt } = links[0]
   return { settings: { leadRef, grantRevision, enabled, level, grants, startSeq },
-    inbox: items.map(item), archived: done.items.map(item), ...(!historical && { generation: row.generation }), exceptions,
+    inbox: items.map(item), archived: done.items.map(item), ...(mode === 'lease' && { generation: row.generation }), exceptions,
     link: { memberRef, delegationRef, delegationVersion, revision, slot, linkedAt } }
 }
 
-export async function seedDelivery(ctx, rpc, agent, state, child) {
+export async function seedDelivery(ctx, rpc, agent, state, child, documents) {
   const call = api(rpc, agent.id)
   const enabled = await enable(call)
   assert.deepEqual((await call('inbox', list)).items, [])
@@ -94,7 +97,7 @@ export async function seedDelivery(ctx, rpc, agent, state, child) {
   const { rows, members } = await call('responsibility', list)
   const memberRef = members.find(row => row.name === 'reviewer')?.memberRef
   assert.ok(memberRef)
-  const target = { handle: rows[0].handle, generation: 2, slot: 'owner' }
+  const target = { handle: rows[0].handle, ...(!documents && { generation: 2 }), slot: 'owner' }
   const link = { ...target, action: 'link', operationId: 'delegate', expectedRevision: 0,
     value: { role: 'owner', memberRef, delegationRef: 'review', delegationVersion: '1', scopeRef: 'whole' } }
   assert.equal((await call('responsibility', link)).revision, 1)
@@ -134,19 +137,19 @@ export async function seedDelivery(ctx, rpc, agent, state, child) {
   const receipt = await call('inbox', update)
   assert.deepEqual(receipt.results.map(row => row.status), ['applied', 'applied'])
   const archived = key(items[1])
-  const before = await snapshot(call, archived, proxy)
+  const before = await snapshot(call, archived, proxy, documents ? 'current' : 'lease')
   if (proxy) assert.equal(before.exceptions[1].status, 'rechecked')
   assert.deepEqual(before.inbox, [
     { ...item(items[2]), state: 'current', stateRevision: 1 }, { ...item(items[0]), state: 'pending', stateRevision: 0 },
   ])
   assert.deepEqual(before.archived, [{ ...item(items[1]), state: 'done', stateRevision: 1 }])
   assert.equal(before.link.memberRef, memberRef)
-  assert.equal(before.generation, 2)
+  if (!documents) assert.equal(before.generation, 2)
   assert.equal(before.exceptions[0].status, 'no-return')
   return { archived, before, update, receipt, carry, link, report, ...(proxy && { proxy, mismatch }) }
 }
 
-export async function restoreDelivery(rpc, saved) {
+export async function restoreDelivery(rpc, saved, documents) {
   const { revoked, session, delivery } = saved
   const { before, archived, update, receipt, carry, proxy, mismatch } = delivery
   const call = api(rpc, session)
@@ -154,20 +157,23 @@ export async function restoreDelivery(rpc, saved) {
   assert.equal(settings.takeover, false)
   const supportedRights = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate', 'propose', 'decide', 'delivery', 'inquire']
   assert.deepEqual(settings.supportedRights, supportedRights)
-  // Old links remain evidence, never a current assignment. No historical report can
-  // direct a next actor or turn an operator's claim into a consumer recheck.
-  const { generation, ...prior } = before
-  assert.equal(generation, 2)
-  const restored = { ...prior, exceptions: before.exceptions.map(entry => {
-    const { nextRef, nextActor, ...original } = entry
-    return { ...original, proposalRevision: 0, startEvidence: 'unknown', responsibleOwner: before.link.memberRef,
-      ...(original.consumerRef !== before.link.memberRef && { status: 'legacy-review', recheckRoute: 'manual' }) }
-  }) }
+  // 0.30.0 links are current. Only lease-bound links from earlier versions become history.
+  const mode = documents ? 'current' : 'historical'
+  let restored = before
+  if (!documents) {
+    const { generation, ...prior } = before
+    assert.equal(generation, 2)
+    restored = { ...prior, exceptions: before.exceptions.map(entry => {
+      const { nextRef, nextActor, ...original } = entry
+      return { ...original, proposalRevision: 0, startEvidence: 'unknown', responsibleOwner: before.link.memberRef,
+        ...(original.consumerRef !== before.link.memberRef && { status: 'legacy-review', recheckRoute: 'manual' }) }
+    }) }
+  }
   if (proxy) {
     assert.equal(before.exceptions[1].consumerRef, settings.leadRef)
     assert.equal(before.exceptions[2].nextRef, mismatch.consumerRef)
   }
-  assert.deepEqual(await snapshot(call, archived, proxy, true), restored)
+  assert.deepEqual(await snapshot(call, archived, proxy, mode), restored)
   assert.equal(settings.source, 'session')
   assert.equal(settings.workspaceId, saved.workspace)
   assert.equal(settings.policyRevision, 0)
@@ -182,7 +188,7 @@ export async function restoreDelivery(rpc, saved) {
     assert.equal(keep.results[0].status, 'unchanged')
     assert.equal(keep.appliedRevision > receipt.appliedRevision, true)
   }
-  assert.deepEqual(await snapshot(call, archived, proxy, true), restored)
+  assert.deepEqual(await snapshot(call, archived, proxy, mode), restored)
   const other = api(rpc, revoked.session)
   assert.deepEqual(await other('deliverySettings'), { ...revoked.settings, takeover: false, supportedRights,
     workspaceId: saved.workspace, policyRevision: 0, source: 'session' })

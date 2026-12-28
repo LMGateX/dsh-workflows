@@ -4,6 +4,7 @@ import type { InstrumentInstance } from './state.js';
 type Source = {
     workflowId: string;
     source: string;
+    collectionId?: string;
     revision: number | null;
     hash: string | null;
     status: string;
@@ -16,6 +17,9 @@ type Row = {
     challenge?: string;
     personalConfirmation?: boolean;
     recommendedEligible: boolean;
+    firstSeen?: number;
+    documentRevision?: number;
+    documentHash?: string;
     proposal: {
         hash: string;
     };
@@ -64,6 +68,7 @@ declare function parseState(value: unknown): {
         eligible: string[];
     }[];
     receipts: {
+        collectionId?: string;
         command: {
             kind: "decisions";
             action: "adopt";
@@ -101,6 +106,7 @@ export declare const parseDocumentReceiptState: (value: unknown) => {
         eligible: string[];
     }[];
     receipts: {
+        collectionId?: string;
         command: {
             kind: "decisions";
             action: "adopt";

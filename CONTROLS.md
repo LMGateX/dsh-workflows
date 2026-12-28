@@ -1,4 +1,4 @@
-# DSH Workflows 0.30.0 · 协作指南 / Collaboration guide
+# DSH Workflows 0.31.0 · 协作指南 / Collaboration guide
 
 <a id="delivery-map"></a>
 ## 文档映射 / Document mappings
@@ -104,7 +104,7 @@ decisions:
     impact: A smaller pilot reduces errors. Both groups would give earlier feedback.
     events:
       - {kind: proposed, ref: p1}
-      - {kind: partial, target: p1, sourceRef: reply-17, answer: A can start, remaining: Include B now?}
+      - {kind: partial, target: p1, sourceRef: reply-17, answer: A can start, remaining: "Include B now?"}
 ```
 
 - 工作区相对 `.md`、`.yaml` 或 `.yml`。可用裸 YAML 或唯一围栏；指定 `section` 时用唯一同名二级标题下的单个围栏。`rows`、`revision` 缺省分别取 `decisions`、`revision`；`fields` 可按需改同名字段，如 `{"id":"issue"}` 对应原文 `issue`。
@@ -117,15 +117,54 @@ Q-7 is one pending question: A can start, B remains undecided. Expand it for con
 
 The writer checks the actual message against the question, increments the document revision and appends to the original proposal. `partial` keeps `remaining`; `resolved` requires `target`, `sourceRef` and `answer`, optionally `selectedOptionKey`. Withdrawal (`withdrawn`) needs target and source and is not approval; `reopened` also needs a fresh `ref`. For a changed question, option or scope, keep the ID and complete prior rows in flat `history`, increment `questionRevision` and start a fresh proposal reference. Do not apply late answers to a new version.
 
+<a id="decision-collection"></a>
+### 权威树的一题一档 / Decision collection
+
+也可以用一个专用目录代替上面的单文件。由项目指定唯一获权写者和权威工作树。以下示例假定普通主会话对当前主工作区有权，目录已存在、检出分支确为 `main`，裁决配置修订为 0。用你核实的值替换，勿按示例猜测。
+
+Instead of a single file, map one dedicated directory in the designated writer’s checkout. Verify the local root, actual branch and current `mapped.configuration` first. The example assumes an empty mapping configuration, an existing directory and branch `main`. Send the inner request shown below.
+
+```json
+{"action":"map","kind":"decisions","operationId":"bind-reports","expectedRevision":0,
+ "mapping":{"workflowId":"reports","source":"docs/decisions","collection":{"id":"pilot","branch":"main"}}}
+```
+
+`docs/decisions/2026-12/DEC-20261228-0001.yaml`:
+
+```yaml
+schema: 1
+id: DEC-20261228-0001
+revision: 2
+questionRevision: 1
+createdAt: "2026-12-28T14:30:25Z"
+addressee: user
+question: Which groups should receive export access?
+options: [{key: A, label: Group A}, {key: B, label: Both groups}]
+recommendation: A
+recommendationReason: Only A has completed training.
+events:
+  - {kind: proposed, ref: p1, at: "2026-12-28T14:30:25Z"}
+  - {kind: partial, target: p1, at: "2027-01-03T10:00:00Z", sourceRef: reply-27, answer: A can start, remaining: "Include B too?"}
+```
+
+- 读本地工作版（含未提交文件），不等业务合并。只看指定主树或其同仓 `.agents/worktrees/<名称>/…` 下获准的检出，核分支，不替你换树。默认 `layout: monthly`，按 UTC 建题月 `YYYY-MM` 分目录；`flat` 不分月。`prefix` 默认 `DEC`，`extension` 为 `yaml`（默认）或 `yml`。根内不放 README、草稿、链接或额外文件，先在范围外校验，再完整投放。每题单个 UTF-8 对象，编号日与 `createdAt` 一致，四位序号从 0001 起。文件和题面修订从 1 起，事件 `at` 与 `createdAt` 用 UTC 到秒。原文只追加证据；同题各版不能重用提议或答复引用。
+- The source is the working copy, including uncommitted files, in the authorized main checkout or its registered `.agents/worktrees/<name>/…` checkout. Never follow a child’s cwd. Under `collection`, choose `layout: monthly` (default, UTC creation month) or `flat`, `prefix` (default `DEC`) and `extension: yaml` (default) or `yml`. Only matching directories and regular single-link members are allowed. Prepare drafts outside. Use one UTF-8 object per file; match ID and creation day, serial 0001–9999. Start both revisions at 1. Use UTC seconds ending in `Z`. Never reuse proposal or reply references across versions of a question.
+- `intake` 可追加 `{ref,sourceRef}` 提报；`topics`、`relatesTo` 供检索，`dependsOn` 和 `supersedes` 分别引用集合中的其他题，各自无环。改题将原题面、ID、题面版本、选项等题面字段及事件存入平铺 `history`，不含文件元数据、提报、关联及嵌套历史，题面版本连续加一。撤回不是批准。旧题消失、同版异文、历史缺失、权限或来源不明均不视为已解决。
+- Optional `intake` holds distinct `{ref,sourceRef}` requests. `topics` and `relatesTo` are labels and references. `dependsOn` and `supersedes` each require existing questions and no cycles. Preserve earlier faces (ID, question revision, question, addressee, options, applicable recommendation fields and events) in flat `history`, without file metadata, intake or links. Increment question revision by one for a changed question. Withdrawal is not approval. A missing file, revised history, ambiguous access or stale source never means all questions are closed.
+- 展示只列集合待答题，每页 10 题。`mapped` 强核来源，不返回题单；`sources[].revision` 是集合观察修订，不是单题文件修订。若已获真实预授权，只能在下一观察修订首次出现的初版题使用事前挑战，`adopt.documentRevision` 传成员文件的 `1`。换树前见[交接说明](MIGRATION.md#collection-cutover)。
+- Only pending collection rows appear, ten per page. `mapped` rechecks the source; it does not list questions. `sources[].revision` is the collection observation revision. For authorized adoption only, the initial file must first appear at the next observed revision after the challenge. Use the member revision `1` for `adopt.documentRevision`. See [handoff](MIGRATION.md#collection-cutover) before moving the source.
+
+**读取边界 / Limits.** 每集合 / per collection: 512 months, 100,000 directory entries, 1 MiB/file, 128 MiB total, 4,096 pending files up to 16 MiB combined. 读取不完整、超过限制或监听失效时核源，不靠旧计数派工。Watches are hints, not a cross-file transaction. Use `mapped` for an explicit recheck after external changes.
+
 ### 推荐支持 / Recommendation support
 
-仅用户可另行授权。获权主会话在写新题**之前**按 `kind: "decisions"` 主动查 `mapped`，从 `recommendations` 取对应 `workflowId` 的 `challenge` 和 `policyEpochId`、`policyRevision`。只在此来源紧接的下一修订为同批新题首个 `proposed` 事件附原 `challenge`。仅首版、无历史、仅有提议且推荐键唯一匹配的题可考虑采用。先核在先真人答复、本人确认要求及授权有效性；上例已部分答复，不合格。
+仅用户可另行授权。获权主会话在写新题**之前**按 `kind: "decisions"` 主动查 `mapped`，从 `recommendations` 取对应 `workflowId` 的 `challenge` 和 `policyEpochId`、`policyRevision`。集合规则另见上节。单文档只在此来源紧接的下一修订为同批新题首个 `proposed` 事件附原 `challenge`。仅首版、无历史、仅有提议且推荐键唯一匹配的题可考虑采用。先核在先真人答复、本人确认要求及授权有效性；上例已部分答复，不合格。
 
 确有资格才向 `workflows_mapping` 提交 `kind: "decisions"`、`action: "adopt"`、`operationId`、`workflowId`、`decisionId`、`questionRevision`、`documentRevision`、`optionKey` 和上述三项凭据。仅 `adopted` 成功回执可作采用依据；写者核原题后据此记回原文。缺证、过期、冲突或 `personalConfirmation: true` 时不采用，直接核问用户。采用不是新的真人答复或施工许可。
 
 发放凭据后，主会话有新的真人输入提交到 DSH（含入队）即使原文未更新也要重新核对，旧凭据不能用于新采用。以提交存储操作前最后一次核验为界；原生日志与插件写入不具备共同事务。草稿、未提交输入、其他会话及此后到达的消息仍由写者核对。
 
-Only users can authorize support. **Before writing a new question**, an authorized main session requests `mapped` for `decisions` and matches `recommendations` by `workflowId`. Put its exact `challenge` on the initial `proposed` event only for new questions in that source’s next consecutive revision. Only first versions with no history, just the proposal and a unique matching recommended key qualify for consideration. Check prior human replies, personal confirmation requirements and current authority first. The partly answered example is ineligible.
+Only users can authorize support. **Before writing a new question**, an authorized main session requests `mapped` for `decisions` and matches `recommendations` by `workflowId`. For collections, see above. For a single document put its exact `challenge` on the initial `proposed` event only for new questions in that source’s next consecutive revision. Only first versions with no history, just the proposal and a unique matching recommended key qualify for consideration. Check prior human replies, personal confirmation requirements and current authority first. The partly answered example is ineligible.
 
 Use the `adopt` fields above with that challenge, policy epoch and revision. Only an `adopted` receipt proves adoption. The writer verifies and records it against the original question. If proof is missing, expired, conflicting or `personalConfirmation: true`, do not adopt; consult the user. Adoption is not a new human reply or permission to execute.
 

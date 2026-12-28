@@ -206,3 +206,139 @@ test('a pending user input also blocks refreshing grants until the writer sees i
   assert.equal((await call({ action: 'mapped' })).recommendations.length, 1)
   await assert.rejects(adopt(), { code: 'revision-conflict' })
 })
+
+const memberId = 'DEC-20261228-0001'
+function collection(generation, rows = [], configuration = 1, collectionId = 'project') {
+  const current = input(generation, rows, configuration)
+  Object.assign(current.view.sources[0], { source: 'docs/decisions', collectionId })
+  return current
+}
+function member(challenge, firstSeen = 5, decisionId = memberId) {
+  return { ...row(challenge, decisionId), source: `docs/decisions/2026-12/${decisionId}.yaml`,
+    firstSeen, documentRevision: 1, documentHash: hash(['file', decisionId, challenge]) }
+}
+async function proposedMember(db = store(), initial = collection(4)) {
+  const [token] = await documentRecommendation(db, initial)
+  const current = collection(5, [member(token.challenge)], initial.view.configuration, initial.view.sources[0].collectionId)
+  const request = { ...token, kind: 'decisions', action: 'adopt', operationId: 'pick', optionKey: 'A',
+    decisionId: memberId, questionRevision: 1, documentRevision: 1 }
+  return { db, current, request }
+}
+test('collection adoption after mapped and cold reopen certifies the member file, not the observation generation', async () => {
+  const { db, current, request } = await proposedMember()
+  await documentRecommendation(db, current)
+  const reopened = new MemoryVersionedStorage(parseDocumentReceiptState, structuredClone(await db.read()))
+  const result = await adoptDocumentRecommendation(reopened, { ...current, recheck: async () => current }, request)
+  assert.equal(result.status, 'adopted')
+  assert.equal(result.replayed, false)
+  assert.equal(result.receipt.documentRevision, 1)
+  assert.equal(result.receipt.documentHash, current.view.rows[0].documentHash)
+  assert.equal(result.receipt.proposalHash, current.view.rows[0].proposal.hash)
+})
+
+test('collection creation needs the next generation, first observation, first file and question, and trusted proposal', async () => {
+  const { db, request } = await proposedMember()
+  const before = await db.read()
+  for (const [change, command = {}, generation = 5] of [
+    [{ firstSeen: 2 }], // an old member, even when it was absent from the pending rows
+    [{ firstSeen: undefined }],
+    [{ firstSeen: 6 }, {}, 6],
+    [{ documentRevision: 2 }, { documentRevision: 2 }],
+    [{}, { documentRevision: 5 }],
+    [{ revision: 2 }, { questionRevision: 2 }],
+    [{ recommendedEligible: false }],
+    [{ personalConfirmation: true }],
+    [{ source: 'docs/decisions-other/2026-12/DEC-20261228-0001.yaml' }],
+    [{ challenge: '0'.repeat(32) }, { challenge: '0'.repeat(32) }],
+  ]) {
+    const current = collection(generation, [{ ...member(request.challenge), ...change }])
+    await assert.rejects(adoptDocumentRecommendation(db, { ...current, recheck: async () => current }, { ...request, ...command }),
+      { code: 'revision-conflict' }, JSON.stringify([change, command, generation]))
+    assert.deepEqual(await db.read(), before)
+  }
+})
+
+test('collection challenge storage does not mirror ten thousand pending member identities', async () => {
+  const db = store()
+  const rows = Array.from({ length: 10_000 }, (_, i) => member(undefined, 1,
+    `DEC-2026122${i % 2 + 7}-${String(1 + Math.floor(i / 2)).padStart(4, '0')}`))
+  const [token] = await documentRecommendation(db, collection(4, rows))
+  assert.match(token.challenge, /^[0-9a-f]{32}$/u)
+  assert.ok(JSON.stringify(await db.read()).length < 1024)
+})
+
+test('collection adoption rechecks the exact member, binding and human input before committing', async () => {
+  const { db, request, current } = await proposedMember()
+  const before = await db.read()
+  for (const change of [
+    (i, r) => { r.documentHash = hash('replacement') },
+    (i, r) => { r.source = `docs/decisions/${memberId}.yaml` },
+    i => { i.view.sources[0].collectionId = 'other' },
+    i => { i.view.configuration++ },
+    i => { i.view.sources[0].hash = hash('different collection') },
+    i => { i.view.rows = [] },
+    i => { i.userInput.stamp = hash('human answer') },
+    i => { i.userInput.current = () => false },
+    i => { i.policy = null },
+  ]) {
+    const next = collection(5, [member(request.challenge)])
+    change(next, next.view.rows[0])
+    await assert.rejects(adoptDocumentRecommendation(db, { ...current, recheck: async () => next }, request), { code: 'revision-conflict' }, String(change))
+    assert.deepEqual(await db.read(), before)
+  }
+})
+
+test('collection receipt replay survives closure without a row but never creates an effect under a new binding', async () => {
+  const { db, request, current } = await proposedMember()
+  const result = await adoptDocumentRecommendation(db, { ...current, recheck: async () => current }, request)
+  const before = await db.read()
+  const reopened = new MemoryVersionedStorage(parseDocumentReceiptState, structuredClone(before))
+  const replay = view => adoptDocumentRecommendation(reopened, { ...view, policy: null, recheck: async () => assert.fail('replayed a new effect') }, request)
+  assert.deepEqual(await replay(collection(6)), { ...result, replayed: true })
+  await assert.rejects(replay(collection(6, [], 1, 'other')), { code: 'revision-conflict' })
+  await assert.rejects(replay(collection(6, [], 3)), { code: 'revision-conflict' })
+  assert.deepEqual(await reopened.read(), before)
+})
+
+test('collection adoptions are distinct from a single document and from another collection with the same workflow and question IDs', async () => {
+  const db = store(), [token] = await documentRecommendation(db, input(2))
+  const single = input(3, [row(token.challenge, memberId)])
+  await adoptDocumentRecommendation(db, { ...single, recheck: async () => single }, { ...token, kind: 'decisions', action: 'adopt',
+    operationId: 'file', optionKey: 'A', decisionId: memberId, questionRevision: 1, documentRevision: 3 })
+  for (const [configuration, collectionId] of [[3, 'project'], [5, 'another']]) {
+    const { current, request } = await proposedMember(db, collection(4, [], configuration, collectionId))
+    const result = await adoptDocumentRecommendation(db, { ...current, recheck: async () => current }, { ...request, operationId: collectionId })
+    assert.equal(result.replayed, false)
+  }
+  assert.equal((await db.read()).receipts.length, 3)
+})
+
+test('a new workflow alias and challenge cannot adopt the same collection question twice', async () => {
+  const { db, current, request } = await proposedMember()
+  await adoptDocumentRecommendation(db, { ...current, recheck: async () => current }, request)
+  const reopened = new MemoryVersionedStorage(parseDocumentReceiptState, structuredClone(await db.read()))
+  const initial = collection(6, [], 3)
+  initial.view.sources[0].workflowId = 'alias'
+  const [token] = await documentRecommendation(reopened, initial)
+  const before = await reopened.read()
+  // Even a second apparent creation proof cannot undo a durable adoption.
+  const next = collection(7, [{ ...member(token.challenge, 7), workflowId: 'alias' }], 3)
+  next.view.sources[0].workflowId = 'alias'
+  await assert.rejects(adoptDocumentRecommendation(reopened, { ...next, recheck: async () => next },
+    { ...request, ...token, operationId: 'again' }), { code: 'revision-conflict' })
+  assert.deepEqual(await reopened.read(), before)
+})
+
+test('a collection first discovered with a proposal cannot borrow a challenge or create one retroactively', async () => {
+  const { current, request } = await proposedMember()
+  const db = store()
+  const adopt = () => adoptDocumentRecommendation(db, { ...current, recheck: async () => current }, request)
+  assert.deepEqual(await documentRecommendation(db, { ...collection(4), policy: null }), [])
+  assert.deepEqual(await documentRecommendation(db, { ...collection(4), userInput: null }), [])
+  await assert.rejects(adopt(), { code: 'revision-conflict' })
+  assert.equal(await db.read(), undefined)
+  await documentRecommendation(db, current)
+  const before = await db.read()
+  await assert.rejects(adopt(), { code: 'revision-conflict' })
+  assert.deepEqual(await db.read(), before)
+})

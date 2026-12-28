@@ -1,5 +1,7 @@
 import { createWorkflowHost, parsePublication, parseWorkflowDocument, type WorkflowHandler, type WorkflowHost, type WorkflowScope } from './workflows/host.js'
 import type { DeliveryRuntimeCut } from './controls/delivery-runtime.js'
+import { DecisionDirectoryHost } from './decision-directory-host.js'
+import type { InstrumentInstance } from './controls/state.js'
 import { ComputePool } from './compute/pool.js'
 import { recoveryObservation } from './workflows/recovery.js'
 import { createDeliveryService, type DeliveryService, type DeliveryAction } from './controls/delivery-service.js'
@@ -1543,6 +1545,8 @@ export interface NativeSubagentCountState {
   readonly foreignSessionIds?: ReadonlySet<string>
 }
 export interface HostPorts {
+  readDecisionDirectory?: import('./controls/decision-directory.js').DecisionDirectoryReader
+  stopDecisionDirectory?: (instance: InstrumentInstance) => void
   readDeliverySource?: import('./controls/delivery-map.js').DeliverySourceReader
   /** Elapsed admission wait only, excluding authority checks and original reads. */
   reportDeliveryWait?(milliseconds: number): void
@@ -2588,8 +2592,21 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const readSessionPolicy = async (sessionId: string, signal?: AbortSignal): Promise<EffectivePolicy | undefined> =>
       (await readSessionPolicyCut(sessionId, signal))?.policy
     const nativeCounter = new NativeRunningCounter({ liveAgents: () => ctx.agents.list(), liveAgent: sessionId => ctx.agents.get(SessionId(sessionId)), lister: () => nativeSubagentLister(ctx), directChildren, signal: lifetime.signal, onStop: (event, admission) => forwardNativeStop(event, admission), turnReader: readNativeTurn, readPolicy: readSessionPolicy })
-    onNativePolicyCommitted = policy => nativeCounter.policyCommitted(policy)
-    onNativePolicyUnavailable = () => nativeCounter.policyUnavailable()
+    const directories = new DecisionDirectoryHost(ctx, lifetime.signal, async (instance, signal) => {
+      const cut = await readSessionPolicyCut(instance.ownerSessionId, signal, true)
+      signal.throwIfAborted()
+      const raw = await controlsStorage.read()
+      signal.throwIfAborted()
+      const saved = raw === undefined ? undefined : memoized(raw, parseControlsDocument)
+      const match = saved?.instances.find(row => row.instrumentInstanceId === instance.instrumentInstanceId)
+      if (!cut?.proofCurrent?.() || cut.ownerSessionId !== instance.ownerSessionId || !fullCollaboration(cut.policy)
+        || cut.policy.features.pendingDecisions.status !== 'configured' || cut.policy.controlWorkspaceId !== instance.controlWorkspaceId
+        || match?.ownerSessionId !== instance.ownerSessionId || match.controlWorkspaceId !== instance.controlWorkspaceId
+        || saved?.policy.revision !== cut.policy.configurationRevision) return deny('decision workspace unavailable')
+      return cut.proofCurrent
+    })
+    onNativePolicyCommitted = policy => { nativeCounter.policyCommitted(policy); directories.policyChanged(policy.revision) }
+    onNativePolicyUnavailable = () => { nativeCounter.policyUnavailable(); directories.stop() }
     const readNativeActivity = async (sessionId: string, signal?: AbortSignal): Promise<NativeSubagentActivity> => {
       const ownerSessionId = id(sessionId, 'sessionId')
       const control = signal === undefined ? lifetime.signal : AbortSignal.any([signal, lifetime.signal])
@@ -3195,6 +3212,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       nativeSubagentStops(sessionId) { return nativeCounter.stops(sessionId) },
       nativeSubagentCountRevision(sessionId) { return nativeCounter.revision(sessionId) },
       nativeSubagentCountState(sessionId, live) { return nativeCounter.state(sessionId, live) },
+      stopDecisionDirectory: instance => directories.stop(instance.ownerSessionId, instance.instrumentInstanceId),
+      readDecisionDirectory: directories.read,
       async readDeliverySource(instance, source, signal) {
         const owner = SessionId(instance.ownerSessionId), agent = ctx.agents.get(owner)
         const row = ctx.workspaceRegistry.get(WorkspaceId(instance.controlWorkspaceId))
@@ -4362,6 +4381,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     disposers.push(ctx.on('agent/disposed', ({ agent }) => {
       editNotices.forget(agent)
       editScopes.delete(agent)
+      directories.stop(agent.id)
       nativeCounter.disposed(agent)
       teamBoards.delete(agent.session)
       skillScopes.delete(agent)

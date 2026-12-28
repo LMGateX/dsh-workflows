@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { dshVersion, workflowsVersion } from '../../../scripts/lib/release.mjs'
 import { sameEngine, upgradeHost } from './upgrade-host.mjs'
@@ -34,34 +34,76 @@ const decision = { ticketIds: grant.ticketIds, question: 'Use the revised sample
 const windowAction = (action, operationId, generation) => ({ name: 'workflows_window',
   args: { request: { action, operationId, workflowId, localTicketId, generation } } })
 
+// 0.30.0 retired session decisions and ticket leases. Use a real single-file
+// binding and distinguish its configuration, document and question revisions.
+const bind = { action: 'map', kind: 'decisions', operationId: 'bind-question', expectedRevision: 0,
+  mapping: { workflowId, source: 'questions.yaml', fields: { id: 'issue' } } }
+const document = JSON.stringify({ revision: 7, decisions: [
+  { issue: 'choice', questionRevision: 2, addressee: 'user', question: decision.question, events: [
+    { kind: 'proposed', ref: 'proposal' },
+    { kind: 'partial', target: 'proposal', sourceRef: 'reply', answer: 'Use page one', remaining: 'Use page two?' },
+  ] },
+] })
+
+async function mapQuestion(call, replayed) {
+  const { output } = await call({ name: 'workflows_mapping', args: { request: bind } })
+  const receipt = JSON.parse(output)
+  assert.equal(receipt.appliedRevision, 1)
+  assert.equal(receipt.configuration, 1)
+  assert.equal(receipt.replayed, replayed)
+}
+
 // Seed through the previous release and the stock subagent service, with only the model peer scripted.
-async function seed(ctx, agent, call) {
+async function seed(ctx, agent, call, documents) {
   const apply = (expectedRevision, command) => call({ name: 'workflows_record', args: { request: { action: 'apply',
     command: { workflowId, expectedRevision, operationId: command.action, ...command } } } })
   await apply(0, { action: 'put-workflow', value: { title: 'Upgrade', axes: [] } })
   await apply(1, { action: 'put-task-reference', localTicketId, value: reference })
-  await apply(2, { action: 'put-decision', decisionId: 'choice', value: decision })
-  await call(windowAction('reserve', 'hold'))
-  await call(windowAction('release', 'release', 1))
-  await call(windowAction('reacquire', 'next', 1))
+  if (documents) {
+    await writeFile(join('project', bind.mapping.source), document, { flag: 'wx' })
+    await mapQuestion(call, false)
+  } else {
+    await apply(2, { action: 'put-decision', decisionId: 'choice', value: decision })
+    await call(windowAction('reserve', 'hold'))
+    await call(windowAction('release', 'release', 1))
+    await call(windowAction('reacquire', 'next', 1))
+  }
   const child = await settle(ctx, agent, 'reviewer')
   await call({ name: 'workflows_assign', args: { request: { sessionId: child, ...grant } } })
   return child
 }
 
 // Independent operator reads must succeed before installation and on cold restart.
-async function observe(rpc, agent, child, previous) {
+async function observe(rpc, agent, child, documents, previous) {
   const sessionId = agent.id
   const { records, windows, instance } = await rpc('readSession', { sessionId })
-  assert.equal(records.businessRevision, 3)
+  assert.equal(records.businessRevision, documents ? 2 : 3)
   assert.equal(records.tickets.length, 0)
   assert.equal(records.taskReferences.length, 1)
   assert.equal(records.taskReferences[0].localTicketId, localTicketId)
   assert.deepEqual(records.taskReferences[0].value, reference)
-  if (previous) {
-    assert.deepEqual(instance, previous.instance)
-    assert.deepEqual(records.decisions, [])
-    assert.equal(JSON.stringify(records).includes(decision.question), false)
+  if (previous) assert.deepEqual(instance, previous.instance)
+  if (documents || previous) {
+    if (documents) {
+      assert.equal(records.summary.decisionSource, 'current')
+      assert.equal(records.summary.pendingUserDecisionCount, 1)
+      assert.equal(records.decisions.length, 1)
+      const [row] = records.decisions
+      assert.equal(row.decisionId, 'choice')
+      assert.equal(row.workflowId, workflowId)
+      assert.equal(row.source, bind.mapping.source)
+      assert.equal(row.documentRevision, 7)
+      assert.equal(row.revision, 2)
+      assert.equal(row.value.question, decision.question)
+      assert.equal(row.value.status, 'partial')
+      assert.equal(row.value.pending, true)
+      assert.equal(row.value.result.excluded, 'Use page two?')
+      assert.ok(row.episode)
+      if (previous) assert.deepEqual(row, previous.decision)
+    } else {
+      assert.deepEqual(records.decisions, [])
+      assert.equal(JSON.stringify(records).includes(decision.question), false)
+    }
     assert.ok(windows.S)
     assert.equal(Object.hasOwn(windows, 'T'), false)
     assert.deepEqual(windows.tickets ?? [], [])
@@ -91,7 +133,7 @@ async function observe(rpc, agent, child, previous) {
     assert.equal(id, previous.noticeId)
     return
   }
-  return { instance, task: records.taskReferences[0], decision: records.decisions[0], ticket: windows.tickets[0], noticeId: id }
+  return { instance, task: records.taskReferences[0], decision: records.decisions[0], ticket: windows.tickets?.[0], noticeId: id }
 }
 
 export async function install(ctx, file, expected) {
@@ -120,7 +162,9 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1', '0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2'].includes(oldVersion)
+  const documents = oldVersion === '0.30.0'
+  const checksAuthoring = documents || ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2'].includes(oldVersion)
+  const supportsClosedUses = checksAuthoring || ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
   const supportsDelivery = supportsInbox || oldVersion === '0.17.0'
   assert.ok(supportsDelivery || oldVersion === '0.16.0')
@@ -178,9 +222,9 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
         closed = JSON.parse((await call(use({ action: 'list', state: 'closed' }))).output)
         assert.deepEqual(closed.uses.map(row => row.skill), ['editor'])
       }
-      child = await seed(ctx, agent, calls(turn, agent))
-      state = await observe(rpc, agent, child)
-      if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child)
+      child = await seed(ctx, agent, calls(turn, agent), documents)
+      state = await observe(rpc, agent, child, documents)
+      if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child, documents)
     })
     result = { workspace, session, selected, child, state, delivery, revoked, closed }
   } else if (phase === 'upgrade') {
@@ -203,7 +247,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     assert.ok(phase === 'cold' || phase === 'reopen')
     await verifyNative(ctx, rpc)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, version)
-    if (['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2'].includes(oldVersion)) {
+    if (checksAuthoring) {
       const view = await rpc('authoringSession', { request: { action: 'read', workspaceId: saved.workspace } })
       assert.deepEqual(view, { revision: 0, pending: false })
       const status = await rpc('authoringSession', { request: { action: 'status', sessionId: saved.session } })
@@ -227,8 +271,8 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     }
     const run = await driver(ctx, load)
     await run('standard', saved.session, async (turn, agent) => {
-      await observe(rpc, agent, saved.child, saved.state)
-      if (supportsDelivery) await restoreDelivery(rpc, saved)
+      await observe(rpc, agent, saved.child, documents, saved.state)
+      if (supportsDelivery) await restoreDelivery(rpc, saved, documents)
       const call = calls(turn, agent)
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
       assert.deepEqual(JSON.parse(prior.output).use, saved.selected)
@@ -244,6 +288,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       for (const retired of ['workflows_window', 'workflows_decision', 'workflows_resource', 'workflows_worktree']) {
         assert.equal(names.includes(retired), false, retired)
       }
+      if (documents) await mapQuestion(call, true)
       if (phase === 'cold') return
       const ended = await call(use({ action: 'end', useId: saved.selected.useId, expectedRevision: saved.closed?.revision ?? 1, operationId: 'after' }))
       assert.equal(JSON.parse(ended.output).status, 'ended')

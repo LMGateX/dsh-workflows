@@ -35,6 +35,8 @@ export async function verifyInstalledArchive(ctx) {
   for (const file of ['lib/client.js', 'lib/host.js', 'lib/bridge.js', 'lib/skill.js',
     'lib/loader-state.js', 'lib/loader-access.js', 'lib/loader.js', 'lib/loader-catalog.js',
     'lib/controls/delivery-map.js', 'lib/controls/delivery-map-source.js',
+    'lib/controls/decision-map.js', 'lib/controls/decision-map-source.js',
+    'lib/controls/decision-directory.js', 'lib/controls/decision-collection.js', 'lib/decision-directory-host.js',
     'lib/controls/delivery-current.js', 'lib/controls/delivery-probe.js', 'lib/controls/delivery-metrics.js',
     'lib/controls/delivery-surface-inspect.js', 'lib/controls/delivery-surface-results.js', 'lib/controls/delivery-service.js',
     'lib/workflows/skill-results.js', 'lib/workflows/recovery.js', 'lib/workflows/use-history.js',

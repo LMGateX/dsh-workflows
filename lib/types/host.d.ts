@@ -1,5 +1,6 @@
 import { type WorkflowHandler, type WorkflowHost } from './workflows/host.js';
 import type { DeliveryRuntimeCut } from './controls/delivery-runtime.js';
+import type { InstrumentInstance } from './controls/state.js';
 import { type DeliveryService } from './controls/delivery-service.js';
 import { type InboxConfiguration } from './controls/inbox-settings.js';
 import { type InboxSettings } from './controls/remote-contract.js';
@@ -307,6 +308,8 @@ export interface NativeSubagentCountState {
     readonly foreignSessionIds?: ReadonlySet<string>;
 }
 export interface HostPorts {
+    readDecisionDirectory?: import('./controls/decision-directory.js').DecisionDirectoryReader;
+    stopDecisionDirectory?: (instance: InstrumentInstance) => void;
     readDeliverySource?: import('./controls/delivery-map.js').DeliverySourceReader;
     /** Elapsed admission wait only, excluding authority checks and original reads. */
     reportDeliveryWait?(milliseconds: number): void;

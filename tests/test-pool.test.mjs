@@ -50,17 +50,14 @@ test('the release plan dispatches every upgrade as an independent case, retainin
   const jobs = await plan(['tests/engine-gate.test.mjs', 'tests/skill-loader-upgrade.test.mjs'])
   assert.equal(jobs.filter(job => !job.title).length, 1)
   const upgrades = jobs.filter(job => job.title)
-  assert.equal(upgrades.length, 27)
-  assert.equal(new Set(upgrades.map(job => job.title)).size, 27)
-  assert.ok(upgrades.some(job => job.title.startsWith('Web upgrades 0.27.1 directly')))
-  assert.ok(upgrades.some(job => job.title.startsWith('Web upgrades 0.28.0 directly')))
-  assert.ok(upgrades.some(job => job.title.startsWith('a disabled 0.28.0 installation stays disabled')))
-  assert.ok(upgrades.some(job => job.title.startsWith('Web upgrades 0.29.0 directly to 0.30.0')))
-  assert.ok(upgrades.some(job => job.title.startsWith('a disabled 0.29.0 installation stays disabled')))
-  assert.ok(upgrades.some(job => job.title.startsWith('Web upgrades 0.29.1 directly to 0.30.0')))
-  assert.ok(upgrades.some(job => job.title.startsWith('a disabled 0.29.1 installation stays disabled')))
-  assert.ok(upgrades.some(job => job.title.startsWith('Web upgrades 0.29.2 directly to 0.30.0')))
-  assert.ok(upgrades.some(job => job.title.startsWith('a disabled 0.29.2 installation stays disabled')))
+  assert.equal(upgrades.length, 29)
+  assert.equal(new Set(upgrades.map(job => job.title)).size, 29)
+  for (const version of ['0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0']) {
+    assert.ok(upgrades.some(job => job.title.startsWith(`Web upgrades ${version} directly to 0.31.0`)))
+  }
+  for (const version of ['0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0']) {
+    assert.ok(upgrades.some(job => job.title.startsWith(`a disabled ${version} installation stays disabled`)))
+  }
   await assert.rejects(plan(['tests/engine-gate.test.mjs', 'tests/engine-gate.test.mjs']), /Duplicate/)
 })
 

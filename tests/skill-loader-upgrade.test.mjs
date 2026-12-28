@@ -14,6 +14,8 @@ export const { test, titles } = webCases(import.meta.url)
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.30.0', commit: '0b27d5ffda967f4f61d380289f1a62ce42eec648',
+    sha256: '69863d9fd1a259a42f0545d6e2e5a048eb86e2ec8ff65ad00fffaa5ad89d0d09' },
   { version: '0.29.2', commit: '048388dbedb6c8aec3a96ae39597f9794435e71d',
     sha256: '5621b1bcec44cb5305673de2b1d87298fe656c8fa59bbf5eb18d1a20c8e983a4' },
   { version: '0.29.1', commit: 'a6b34cad8161a6c0375ec97147b493777a0d921d',
@@ -54,7 +56,8 @@ const releases = [
 
 for (const { version, commit, sha256 } of releases) {
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.30.0 and restores the native reader, use, assignment, task identity and read-only legacy evidence${delivery}`,
+  const evidence = version === '0.30.0' ? 'single-document decisions' : 'read-only legacy evidence'
+  test(`Web upgrades ${version} directly to 0.31.0 and restores the native reader, use, assignment, task identity and ${evidence}${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -63,7 +66,7 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
   await upgrade(t, version, commit, sha256, true)
 })
 
-for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2']) {
+for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0']) {
   test(`a disabled ${prior} installation stays disabled after upgrading Workflows`, archiveOptions, async t => {
     const { version, commit, sha256 } = releases.find(entry => entry.version === prior)
     await upgrade(t, version, commit, sha256, true)
@@ -71,16 +74,30 @@ for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1',
 }
 
 // Read after the stock HTTP worker has exited. S knowledge may legitimately change
-// on startup; the instrument row, prior ticket leases and their receipts may not.
-async function legacyEvidence(home, saved) {
+// on startup; instrument rows, binding evidence and lease receipts may not.
+async function persistedEvidence(home, saved, oldVersion) {
   const id = saved.state.instance.instrumentInstanceId
-  async function read(name) {
+  async function table(name) {
     const bytes = await readFile(join(home, '.dsh', 'storages', `workflows_${name}.json`))
-    const row = JSON.parse(bytes).tables.records[id]
+    return JSON.parse(bytes).tables.records
+  }
+  async function read(name) {
+    const row = (await table(name))[id]
     assert.equal(row.instrumentInstanceId, id)
     return row
   }
   const instruments = await read('instruments')
+  if (oldVersion === '0.30.0') {
+    assert.deepEqual(instruments.events.map(event => event.command.action), ['put-workflow', 'put-task-reference'])
+    const key = createHash('sha256').update(saved.state.instance.controlWorkspaceId).digest('hex')
+    const { state } = await table('decision_map_' + key.slice(0, 40))
+    assert.equal(state.key, key)
+    assert.deepEqual(state.sessions.map(s => s.receipts.map(r => r.operationId)), [['bind-question']])
+    assert.deepEqual(state.barriers.map(b => b.revision), [7])
+    const source = await readFile(join(home, 'project', 'questions.yaml'), 'utf8')
+    assert.equal(state.barriers[0].hash, createHash('sha256').update(source).digest('hex'))
+    return { instruments, state, source }
+  }
   assert.deepEqual(instruments.events.map(event => event.command.action),
     ['put-workflow', 'put-task-reference', 'put-decision'])
   assert.equal(instruments.events[2].command.value.question, saved.state.decision.value.question)
@@ -96,7 +113,7 @@ async function legacyEvidence(home, saved) {
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.30.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.31.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)
@@ -113,8 +130,9 @@ async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const installed = await cold('install')
   assert.equal(installed.application, 'applied')
   const saved = await cold('seed')
-  const original = await legacyEvidence(home, saved)
-  const preserved = async () => assert.deepEqual(await legacyEvidence(home, saved), original)
+  const evidence = () => persistedEvidence(home, saved, oldVersion)
+  const original = await evidence()
+  const preserved = async () => assert.deepEqual(await evidence(), original)
   if (disabled) {
     const stopped = await cold('disable')
     assert.ok(['applied', 'restart-required'].includes(stopped.application))

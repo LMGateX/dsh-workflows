@@ -1183,14 +1183,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   async function decisionBindings(instance: InstrumentInstance, signal: AbortSignal, consumption?: (storage: object) => void) {
     const read = ports.readDeliverySource
     if (!read) return undefined
-    if (!consumption) return openDecisionMap(instance, ports.openUnitStorage.bind(ports), read, signal)
+    if (!consumption) return openDecisionMap(instance, ports.openUnitStorage.bind(ports), read, signal, ports.readDecisionDirectory)
     // Keep the lazy open and any issued watermark CAS on the effect FIFO. Only the
     // already-open adapter read and the document read can abandon their wait on abort.
     return openDecisionMap(instance, async (name, parse) => {
       const store = await ports.openUnitStorage(name, parse)
       consumption(store)
       return { read: () => waitForAbort(signal, () => store.read()), compareAndSwap: store.compareAndSwap.bind(store) }
-    }, (owner, path, control) => waitForAbort(control, () => read(owner, path, control)), signal)
+    }, (owner, path, control) => waitForAbort(control, () => read(owner, path, control)), signal, ports.readDecisionDirectory)
   }
   const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope) =>
     sessionId === view.instance.ownerSessionId && permission.kind === 'coordinator' && view.policy.workspaceVerified
@@ -2510,11 +2510,15 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         if (!recommendationConfigured(view)) denied('decision mapping disabled')
         const decisions = await decisionBindings(view.instance, signal)
         if (!decisions) denied('decision source unsupported')
-        if (input.action === 'map' || input.action === 'unmap') return decisions.apply(input, authorize)
+        if (input.action === 'map' || input.action === 'unmap') {
+          const result = await decisions.apply(input, authorize)
+          if (input.action === 'unmap') ports.stopDecisionDirectory?.(view.instance)
+          return result
+        }
         const read = async () => {
           await authorize()
           const current = await decisionBindings(view.instance, signal)
-          const projected = await current?.view()
+          const projected = await current?.view(true)
           if (!projected) throw new ControlsError('revision-conflict','decision document is no longer bound')
           const userInput = await decisionInputCut(ports, sessionId, signal)
           const policy = await ownerPolicies.read(view.instance).catch(() => null)
@@ -2525,7 +2529,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         if (input.action === 'adopt') {
           return adoptDocumentRecommendation(await storage(), {...await read(), recheck:read}, request)
         }
-        const projected = await decisions.view()
+        const projected = await decisions.view(true)
         const page = mappedDecisionsPage(projected, decisions.configuration, input)
         await authorize()
         if (!projected || projected.pending === null) return { ...page, recommendations: [] }

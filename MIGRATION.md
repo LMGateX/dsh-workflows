@@ -1,5 +1,18 @@
 # Migration · 迁移与回退
 
+<a id="collection-cutover"></a>
+## 0.30.0 → 0.31.0｜裁决集合 / Decision collections
+
+既有单文件映射、原件、授权限制及回执继续保留。升级不转录、移动、解绑或开启新功能。可只升级插件，不换工作流。首次采用[集合](CONTROLS.md#decision-collection)前确定唯一写者、根、分支和正式切换点。停旧写，保全项目、会话、存储和配置，逐题核旧新 ID、历史、未决范围、原答与在途消息。只按授权切换，不双写双计，不把转录的旧题当作新题采用。
+
+Existing single-file mappings stay intact; upgrading does not migrate data or switch workflows. Before a separately authorized cutover, stop writes and preserve the original files, profile, storage and sessions. Reconcile IDs, versions, outstanding questions, original answers and messages in flight. Use a single writer; never bind two active copies or treat an import as new consent.
+
+**同一工作区迁移既有集合。** 换人不换位置时优先沿用核实的原件。必须换目录、物理根或分支时，先在旧位置用 `mapped` 核对完整集合，记下来源相对路径及观察修订，再由各获权会话逐一解绑旧映射。核实新位置是同一集合的完整副本，文件逐字节一致。用新的 `map` 请求，保留集合 ID、字段及布局，更换目标 `mapping.source` 和 `collection.branch`，在 `mapping` 外同级增加 `"handoff":{"source":"docs/decisions","revision":7}`（替换为刚核实的旧值），`expectedRevision` 仍取接收会话的配置修订。回读一致才恢复写入。权限、答复和责任不会自动转移。
+
+**Moving a bound collection within the same workspace.** Keep the original location when possible. Stop the old writer, verify the final `mapped` source path and observation revision, detach every reader, then verify a byte-identical copy. Use `map` with the new location/branch and unchanged collection ID, layout and selectors. Supply `handoff` alongside `mapping` with the old source and revision as above. Use the receiving configuration revision for `expectedRevision`. Verify readback before resuming. No permission or assignment transfers automatically.
+
+回退前停写、保全新增事实，另获授权恢复匹配的备份，勿用旧插件直接打开已写入集合的新存储。For rollback, stop writes and preserve new facts before an authorized restore of a matching backup. Do not open collection storage with an older plugin.
+
 <a id="projection-cutover"></a>
 ## 0.29.2 → 0.30.0｜DSH 0.4.0-rc.1 · 切换到文档映射 / Document cutover
 

@@ -224,3 +224,104 @@ test('a single bound source still needs only one read per view', async () => {
   assert.equal((await map.view()).pending, 1)
   assert.equal(reads - before, 1)
 })
+
+const setMapping = { workflowId: 'project', source: 'docs/decisions', collection: { id: 'pilot', branch: 'main' } }
+function collectionFixture() {
+  const files = new Map(), stores = new Map(), changes = [], reads = []
+  const open = async (key, parse) => {
+    if (!stores.has(key)) stores.set(key, new MemoryVersionedStorage(parse))
+    return stores.get(key)
+  }
+  const root = '/workspace'
+  const directory = async (_instance, _mapping, _signal, previous) => {
+    const token = String(changes.length)
+    const list = previous === undefined ? { files: [...files.keys()] } : { changed: [...new Set(changes.slice(Number(previous)))] }
+    return { root, identity: 'worktree', token, ...list, verify: async () => token === String(changes.length) }
+  }
+  const read = async (_instance, source) => {
+    const relative = source.slice(setMapping.source.length + 1)
+    reads.push(relative)
+    if (!files.has(relative)) throw Error('missing')
+    return { root, text: files.get(relative) }
+  }
+  const session = (name = 'main', dir = directory) => openDecisionMap(
+    { ownerSessionId: name, instrumentInstanceId: 'i-' + name, controlWorkspaceId: 'workspace' }, open, read, new AbortController().signal, dir)
+  const put = (day, extra = {}) => {
+    const id = `DEC-${day.replaceAll("-", "")}-0001`, path = `${day.slice(0,7)}/${id}.yaml`, at = day + "T01:00:00Z"
+    files.set(path, JSON.stringify({ schema: 1, id, createdAt: at, revision: 1, questionRevision: 1,
+      addressee: 'user', question: 'Export?', events: [{ kind: 'proposed', ref: 'p', at }], ...extra }))
+    changes.push(path)
+    return path
+  }
+  return { put, files, reads, changes, stores, session, directory }
+}
+
+test('one directory binding discovers new months and retains open questions from prior months', async () => {
+  const f = collectionFixture(), map = await f.session()
+  const path = f.put('2026-12-28')
+  await map.apply(bind(setMapping), allow)
+  f.put('2027-01-02')
+  const view = await map.view()
+  assert.equal(view.pending, 2)
+  assert.equal(view.sources[0].collectionId, 'pilot')
+  assert.equal(view.rows.find(r => r.source === setMapping.source + "/" + path).documentRevision, 1)
+  assert.equal(view.configuration, 1)
+})
+
+test('a closed file cannot disappear or lose its prefix on cold handoff and a failed read consumes no file revision', async () => {
+  const f = collectionFixture(), map = await f.session()
+  const date = '2026-12-15', path = f.put(date)
+  await map.apply(bind(setMapping), allow)
+  const data = JSON.parse(f.files.get(path))
+  const answer = { kind: 'resolved', target: 'p', sourceRef: 'r', answer: 'Yes', at: '2027-02-01T11:00:00Z' }
+  f.put(date, { revision: 2, events: [...data.events, answer] })
+  assert.equal((await map.view()).pending, 0)
+  await map.apply({ action: 'unmap', workflowId: 'project', operationId: 'detach', expectedRevision: 1 }, allow)
+  const other = await f.session('handoff')
+  f.files.delete(path)
+  await assert.rejects(other.apply(bind(setMapping), allow))
+  f.put(date, { revision: 3 })
+  await assert.rejects(other.apply(bind(setMapping), allow))
+  const reopen = {kind:'reopened',target:'p',sourceRef:'r2', ref:'p2', at:'2027-02-03T11:00:00Z'}
+  f.put(date, { revision: 3, events: [...data.events, answer, reopen] })
+  await other.apply(bind(setMapping), allow)
+  const view = await other.view()
+  assert.equal(view.pending, 1)
+  assert.equal(view.rows[0].documentRevision, 3)
+  assert.equal(view.rows[0].firstSeen, 1)
+  assert.equal(view.rows[0].proposal.ref, 'p2')
+  f.files.set(path, f.files.get(path) + " ")
+  assert.equal((await other.view(true)).pending, null)
+})
+
+test('moving a collection requires an explicit detached handoff of exactly the same questions and answers', async () => {
+  const f = collectionFixture(), map = await f.session()
+  const date = '2026-12-01', file = f.put(date), original = f.files.get(file)
+  await map.apply(bind(setMapping), allow)
+  const moved = { ...setMapping, source: 'work/decisions', collection: { id: 'pilot', branch: 'new-lead' } }
+  const load = async (instance, path) => {
+    const text = f.files.get(path.slice(moved.source.length + 1))
+    if (!text) throw Error('missing')
+    return {root:'/workspace', text}
+  }
+  const open = () => openDecisionMap({ownerSessionId:'new',instrumentInstanceId:'new-instance',controlWorkspaceId:'workspace'},
+    async key => f.stores.get(key), load, new AbortController().signal, async (...args) => ({
+      ...await f.directory(...args), identity:'new-directory' }))
+  const other = await open()
+  const move = { ...bind(moved), handoff: { source: setMapping.source, revision: 1 } }
+  await assert.rejects(other.apply(move, allow))
+  await map.apply({ action:'unmap',workflowId:'project',operationId:'detach',expectedRevision:1 }, allow)
+  const next = await open()
+  await assert.rejects(next.apply(bind(moved), allow))
+  f.put(date, {revision:2,topics:['not the same bytes']})
+  await assert.rejects(next.apply(move, allow))
+  f.files.set(file, original)
+  await next.apply(move, allow)
+  const view = await next.view()
+  assert.equal(view.rows[0].firstSeen, 1)
+  assert.equal(view.sources[0].source, 'work/decisions')
+  const again = await f.session()
+  await assert.rejects(again.apply(bind({...setMapping,collection:{id:'alias',branch:'main'}},2), allow))
+  f.files.delete(file)
+  assert.equal((await next.view(true)).pending, null)
+})
