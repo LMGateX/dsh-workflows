@@ -21,8 +21,8 @@ export function mappedDescription(map: DeliveryMapView | NonNullable<InputProgre
     `T usage unknown / target ${reference}. Check the delivery document and binding.`)
   const { inProgress, blocked, completed } = map.progress
   const idle = total - inProgress - blocked - completed
-  return t(`T 仅统计进行中节点（含已签收待归还）：占用 ${inProgress} / 参考值 ${reference}。阻塞 ${blocked}、未开始 ${idle}、已完成 ${completed}，均不计入 T。以最新交付文档为准。`,
-    `T counts only nodes in progress, including accepted nodes awaiting return: ${inProgress} in use / target ${reference}. Blocked ${blocked}, Not started ${idle}, Completed ${completed} do not count. Check the latest delivery document.`)
+  return t(`T 仅统计进行中节点（含已签收待归还）：占用 ${inProgress} / 参考值 ${reference}。阻塞 ${blocked}、未开始 ${idle}、已完成 ${completed}，均不计入 T。快照可能滞后，以最新交付文档为准。`,
+    `T counts only nodes in progress, including accepted nodes awaiting return: ${inProgress} in use / target ${reference}. Blocked ${blocked}, Not started ${idle}, Completed ${completed} do not count. This snapshot may lag. Check the latest delivery document.`)
 }
 
 export type DeliveryFilter = keyof NonNullable<DeliveryMapView['progress']>
