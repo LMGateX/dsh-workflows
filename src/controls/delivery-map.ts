@@ -258,7 +258,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     }
     if (bindings.some((b, i) => b !== doc.bindings[i])) await commit(snapshot, { bindings })
     else await verify(snapshot)
-    const used = sources.every(row => row.status === 'current') ? rows.filter(row => row.held).length : null
+    const used = sources.every(row => row.status === 'current') ? progress.inProgress : null
     return { configuration: doc.configuration, rows, sources, used, capacity, progress: used === null ? null : progress }
   }
   return { get active() { return !!doc.bindings.length }, get configuration() { return doc.configuration }, apply, view,

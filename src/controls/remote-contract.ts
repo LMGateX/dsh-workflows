@@ -387,7 +387,7 @@ export function parseInputProgress(value: unknown): InputProgress {
     if (m.progress !== null) {
       const p = record(m.progress, 'delivery progress', ['completed', 'inProgress', 'blocked'])
       const completed = num(p.completed), inProgress = num(p.inProgress), blocked = num(p.blocked)
-      if (inProgress > used! || used! > inProgress + blocked || completed + inProgress + blocked > total!) invalid('inconsistent delivery progress')
+      if (used !== inProgress || completed + inProgress + blocked > total!) invalid('inconsistent delivery progress')
       progress = { completed, inProgress, blocked }
     }
     deliveryMap = { used, capacity, total, sources, progress }

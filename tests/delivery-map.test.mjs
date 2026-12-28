@@ -174,7 +174,7 @@ test('revocation while binding cannot advance a source mark; replay and detach a
   const bound = await openDeliveryMap(instance, f.ports.openUnitStorage, f.ports.readDeliverySource, signal())
   await assert.rejects(bound.apply(bind, authorize), /revoked/)
   await assert.rejects(bound.apply(detach, authorize), /revoked/)
-  assert.equal((await f.observe()).deliveryMap.used, 1)
+  assert.equal((await f.observe()).deliveryMap.used, 0)
 })
 
 test('source barriers are scoped by workspace and section but cannot be reset by replacing the root', async t => {
@@ -333,7 +333,7 @@ test('every active pause remains identifiable with duplicate or absent reasons',
   assert.equal((await f.observe()).deliveryMap.rows[0].reason, null)
 })
 
-test('lifting one pause keeps the other reason, while a paused unclaimed node does not hold T', async t => {
+test('claimed and unclaimed nodes use no T while paused; only the final lift resumes claimed work', async t => {
   const f = await ready(t)
   const events = [
     { kind: 'claimed' }, { kind: 'hold', ref: 'a', reason: 'first' }, { kind: 'hold', ref: 'b', reason: 'second' },
@@ -343,21 +343,30 @@ test('lifting one pause keeps the other reason, while a paused unclaimed node do
   update(1)
   await f.map()
   const both = (await f.observe()).deliveryMap
-  assert.equal(both.used, 1)
+  assert.equal(both.used, 0)
   assert.deepEqual(both.progress, { completed: 0, inProgress: 0, blocked: 2 })
   assert.equal(both.rows[0].reason, '[a] first · [b] second')
   events.push({ kind: 'lifted', event_ref: 'a' }, { kind: 'transferred', owner: 'eve' })
   update(2)
   const partial = (await f.observe()).deliveryMap
-  assert.deepEqual(partial.rows.map(r => [r.status, r.reason, r.held]), [['blocked', '[b] second', true], ['blocked', '[c] waiting', false]])
-  events.push({ kind: 'lifted', event_ref: 'b' }, { kind: 'accepted' })
+  assert.equal(partial.used, 0)
+  assert.deepEqual(partial.rows.map(r => [r.status, r.reason]), [['blocked', '[b] second'], ['blocked', '[c] waiting']])
+  assert.ok(partial.rows.every(row => !('held' in row)))
+  // The blocker is resolved, but the workflow keeps the last pause until resume is approved.
+  events.push({ kind: 'superseded', reason: 'Awaiting resume approval' })
   update(3)
+  await f.reopen()
+  const waiting = (await f.observe()).deliveryMap
+  assert.equal(waiting.used, 0)
+  assert.equal(waiting.rows[0].status, 'blocked')
+  events.push({ kind: 'lifted', event_ref: 'b' })
+  update(4)
   const lifted = (await f.observe()).deliveryMap
   assert.equal(lifted.used, 1)
   assert.equal(lifted.rows[0].reason, null)
   assert.deepEqual(lifted.progress, { completed: 0, inProgress: 1, blocked: 1 })
   events.push({ kind: 'return_verified' })
-  update(4)
+  update(5)
   assert.equal((await f.observe()).deliveryMap.used, 0)
 })
 
@@ -389,14 +398,17 @@ test('pre-upgrade single-field pauses retain their historical meaning after migr
   const prior = { ...mapping, display: { stage: 'phase' },
     occupancy: { acquire: [], retain: ['hold'], release: [], idle: ['blocked'], overlay: [] } }
   const nodes = [{ node: 'D01', phase: 'hold' }, { node: 'D02', phase: 'blocked' }]
-  const { text } = await legacyBinding(f, 1, prior, nodes)
+  const { legacy, seed, text } = await legacyBinding(f, 1, prior, nodes)
   f.text = text
   assert.deepEqual((await f.observe()).deliveryMap.rows.map(r => r.status), ['blocked', 'blocked'])
   f.text = document(2, nodes)
   assert.equal((await f.observe()).deliveryMap.progress.blocked, 2)
   await f.reopen()
   assert.equal((await f.map({ ...bind, mapping: prior })).replayed, true)
-  assert.deepEqual((await f.observe()).deliveryMap.rows.map(r => [r.status, r.held]), [['blocked', true], ['blocked', false]])
+  const { deliveryMap } = await f.observe()
+  assert.deepEqual(deliveryMap.rows.map(r => r.status), ['blocked', 'blocked'])
+  assert.equal(deliveryMap.used, 0)
+  assert.deepEqual(await legacy.read(), seed)
 })
 
 test('unconfigured pause names in base classes are ordinary values for new mappings', async t => {
@@ -420,7 +432,7 @@ test('single-field paused nodes are blocked even when retained, not active or co
       { node: 'D03', phase: 'published' }, { node: 'D04', phase: 'queued' }] }), '```'].join('\n')
   await f.map({ ...bind, mapping: phases })
   const { deliveryMap } = await f.observe()
-  assert.equal(deliveryMap.used, 2)
+  assert.equal(deliveryMap.used, 1)
   assert.deepEqual(deliveryMap.progress, { completed: 1, inProgress: 1, blocked: 1 })
   assert.deepEqual(deliveryMap.rows.map(r => r.status), ['blocked', 'inProgress', 'completed', 'idle'])
   const page = await f.map({ action: 'mapped' })
@@ -433,10 +445,10 @@ test('owner binds a batch once; task rows and T read the same fresh revision wit
   const saved = await f.map()
   assert.equal(saved.appliedRevision, 1)
   const view = await f.observe()
-  assert.equal(view.deliveryMap.used, 1)
-  assert.deepEqual(view.deliveryMap.rows.map(r => [r.node, r.localTicketId, r.stage, r.owner, r.reason, r.held]), [
-    ['D01', 'legacy', 'hold', 'bob', '[D01:6] Pending decision', true],
-    ['D02', 'B07/D02', 'unassigned', null, null, false],
+  assert.equal(view.deliveryMap.used, 0)
+  assert.deepEqual(view.deliveryMap.rows.map(r => [r.node, r.localTicketId, r.stage, r.owner, r.reason, r.status]), [
+    ['D01', 'legacy', 'hold', 'bob', '[D01:6] Pending decision', 'blocked'],
+    ['D02', 'B07/D02', 'unassigned', null, null, 'idle'],
   ])
   f.text = original.replace('revision: 1', 'revision: 2').replace('"ref":"D01:6"}', '"ref":"D01:6"},{"kind":"superseded","ref":"D01:7"}')
   const paused = (await f.observe()).deliveryMap
@@ -452,7 +464,7 @@ test('owner binds a batch once; task rows and T read the same fresh revision wit
   const page = await f.map({ action: 'mapped' })
   assert.equal(page.sources[0].revision, 4)
   assert.equal(page.sources[0].status, 'current')
-  assert.equal((await f.observe()).deliveryMap.rows[0].held, false)
+  assert.equal((await f.observe()).deliveryMap.rows[0].status, 'completed')
 })
 
 test('mounted mapping tool returns only source health, denies child access and rejects retired commands', async t => {
@@ -484,7 +496,7 @@ test('a local .agents worktree file feeds the same compact and detailed T; moved
 }, async t => {
   const { createRequire } = await import('node:module')
   const { pathToFileURL } = await import('node:url')
-  const { mkdtemp, mkdir, writeFile, symlink, rm } = await import('node:fs/promises')
+  const { mkdtemp, mkdir, readFile, writeFile, symlink, rm } = await import('node:fs/promises')
   const { dirname, join } = await import('node:path')
   const { tmpdir } = await import('node:os')
   const load = createRequire(join(process.env.DSH_CONTROLS_HOST_ROOT, 'package.json'))
@@ -494,7 +506,10 @@ test('a local .agents worktree file feeds the same compact and detailed T; moved
   const source = '.agents/worktrees/integration/docs/' + mapping.source
   const file = join(root, source)
   await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, original)
+  const events = [{ kind: 'claimed' }, { kind: 'hold', ref: 'D01:6' }]
+  const nodes = [{ node: 'D01', events }, { node: 'D02', events: [{ kind: 'unassigned' }] }]
+  const paused = document(1, nodes)
+  await writeFile(file, paused)
   const f = await mountedFixture(t, { workspacePath: root, async configureBeforeMount({ ctx }) {
     await ctx.plugin(LocalFs, { cwd: root, diffBasisMaxBytes: 10485760 })
     ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write', workspaceRoot: root }) })
@@ -505,20 +520,26 @@ test('a local .agents worktree file feeds the same compact and detailed T; moved
   const compact = () => f.runtime.readInputProgress(operator, 'root', signal())
   const result = await run({ ...bind, mapping: { ...mapping, source } })
   assert.notEqual(result.isError, true, result.error?.message)
-  assert.equal((await full()).deliveryMap.used, 1)
+  assert.equal((await full()).deliveryMap.used, 0)
   assert.equal((await full()).deliveryMap.sources[0].source, source)
-  assert.deepEqual((await compact()).deliveryMap, { used: 1, capacity: 2, total: 2,
+  assert.deepEqual((await compact()).deliveryMap, { used: 0, capacity: 2, total: 2,
     sources: [{ batch: 'B07', source }], progress: { completed: 0, inProgress: 0, blocked: 1 } })
-  await writeFile(file, original.replace('revision: 1', 'revision: 2').replace('hold', 'return_verified'))
+  assert.equal(await readFile(file, 'utf8'), paused)
+  events.push({ kind: 'lifted', event_ref: 'D01:6' })
+  await writeFile(file, document(2, nodes))
+  assert.equal((await compact()).deliveryMap.used, 1)
+  assert.equal((await full()).deliveryMap.used, 1)
+  events.push({ kind: 'return_verified' })
+  await writeFile(file, document(3, nodes))
   assert.equal((await compact()).deliveryMap.used, 0)
   assert.deepEqual((await compact()).deliveryMap.progress, { completed: 1, inProgress: 0, blocked: 0 })
-  await writeFile(file, original)
+  await writeFile(file, paused)
   assert.equal((await full()).deliveryMap.sources[0].status, 'stale')
   assert.equal((await compact()).deliveryMap.used, null)
   assert.equal((await compact()).deliveryMap.progress, null)
   await rm(file)
   assert.equal((await full()).deliveryMap.sources[0].status, 'unavailable')
-  await writeFile(join(root, 'other.md'), original.replace('revision: 1', 'revision: 3'))
+  await writeFile(join(root, 'other.md'), document(4, nodes))
   await symlink(join(root, 'other.md'), file)
   assert.equal((await full()).deliveryMap.used, null)
 })
@@ -582,7 +603,7 @@ test('invalid selectors, alias data, ambiguous rows or missing versions fail clo
     assert.equal(result.configuration, 1)
   }
   f.text = original
-  assert.equal((await f.observe()).deliveryMap.used, 1)
+  assert.equal((await f.observe()).deliveryMap.used, 0)
   await assert.rejects(f.map({ ...bind, operationId: 'replace' }), { code: 'revision-conflict' })
   await assert.rejects(f.map({ ...bind, expectedRevision: 1 }), { code: 'operation-conflict' })
 })
@@ -603,10 +624,11 @@ test('custom vocabulary distinguishes batches, leaves idle rows visible and refu
   assert.deepEqual(first.sources.map(s => s.batch), ['B07'])
   assert.deepEqual((await f.map(first.next)).sources.map(s => s.batch), ['B08'])
   const { deliveryMap } = await f.observe()
-  assert.equal(deliveryMap.used, 2)
+  assert.equal(deliveryMap.used, 1)
   assert.equal(deliveryMap.rows.length, 12)
-  assert.deepEqual((await f.observe()).deliveryMap.progress, { completed: 0, inProgress: 1, blocked: 1 })
-  assert.deepEqual(deliveryMap.rows.filter(r => r.held).map(row => row.localTicketId), ['legacy', 'B08/D01'])
+  assert.deepEqual(deliveryMap.progress, { completed: 0, inProgress: 1, blocked: 1 })
+  assert.deepEqual(deliveryMap.rows.filter(r => r.status !== 'idle').map(r => [r.localTicketId, r.status]),
+    [['legacy', 'blocked'], ['B08/D01', 'inProgress']])
   assert.equal((await f.map(first.next)).next, null)
   sequence++
   await assert.rejects(f.map(first.next), { code: 'revision-conflict' })
@@ -688,7 +710,7 @@ test('an unchanged observed delivery cut stays immutable and reusable even acros
   assert.notEqual(missing.deliveryMap.used, first.deliveryMap.used)
   assert.ok(missing === await observe(), 'same unavailable data retains the token')
   f.text = original
-  assert.equal((await observe()).deliveryMap.used, 1)
+  assert.equal((await observe()).deliveryMap.used, 0)
 })
 
 test('T-only configuration permits binding, refresh and detach without inventing S or a fallback T', async t => {
@@ -697,7 +719,7 @@ test('T-only configuration permits binding, refresh and detach without inventing
   await f.map()
   const { deliveryMap } = await f.observe()
   assert.equal(deliveryMap.capacity, 1)
-  assert.equal(deliveryMap.used, 1)
+  assert.equal(deliveryMap.used, 0)
   await f.map({ action: 'unmap', expectedRevision: 1, operationId: 'detach', batch: 'B07' })
   const view = await f.observe()
   assert.equal(view.deliveryMap, undefined)

@@ -43,10 +43,10 @@ test('document summary rejects partial totals, impossible window counts and unex
   const base = await progressRead(f)
   const sources = [{ batch: 'Trial', source: 'plans/trial/delivery.md' }]
   const progress = { completed: 2, inProgress: 8, blocked: 1 }
-  const map = { total: 11, used: 9, capacity: 8, sources, progress }
+  const map = { total: 11, used: 8, capacity: 7, sources, progress }
   const read = changes => parseInputProgress({ ...base, deliveryMap: { ...map, ...changes } })
   assert.deepEqual(read({}).deliveryMap, map)
-  for (const invalid of [{ total: 10 }, { used: 7 }, { used: 10 }, { sources: [] }, { progress: null },
+  for (const invalid of [{ total: 10 }, { used: 7 }, { used: 9 }, { used: 10 }, { sources: [] }, { progress: null },
     { used: null, total: null }, { sources: [{ ...sources[0], owner: 'extra' }] },
     { sources: [{ ...sources[0], status: 'stale' }] },
     { total: null, used: null, progress: null, sources: [{ ...sources[0], status: 'other' }] }]) assert.throws(() => read(invalid))

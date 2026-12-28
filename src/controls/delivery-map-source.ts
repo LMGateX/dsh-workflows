@@ -14,7 +14,7 @@ export interface DeliveryMapping {
 export interface DeliveryRow {
   readonly batch: string; readonly node: string; readonly workflowId: string; readonly localTicketId: string
   readonly status: keyof DeliveryProgress | 'idle'
-  readonly stage: string; readonly held: boolean; readonly owner: string | null; readonly title: string | null; readonly reason: string | null
+  readonly stage: string; readonly owner: string | null; readonly title: string | null; readonly reason: string | null
 }
 export interface DeliveryProgress { readonly completed: number; readonly inProgress: number; readonly blocked: number }
 export const MAX_SOURCE_BYTES = 1024 * 1024
@@ -157,13 +157,12 @@ export function extractDelivery(text: string, map: DeliveryMapping, legacy = fal
     }
     if (phase === undefined) invalid('missing occupancy')
     const stage = stages.at(-1)!
-    const held = phase === 'inProgress'
     const status = phase !== 'completed' && active.size ? 'blocked' : phase
     const reason = status === 'blocked'
       ? [...active].map(([ref, why]) => ref ? `[${ref}] ${why || '—'}` : why).filter(Boolean).join(' · ') || null
       : label(row, display.reason, true)
     if (status !== 'idle') progress[status]++
-    return { workflowId, batch, node, localTicketId: handleFor(map, node), stage, held, status,
+    return { workflowId, batch, node, localTicketId: handleFor(map, node), stage, status,
       owner: label(row, display.owner), title: label(row, display.title), reason }
   })
   const nodes = new Set(rows.map(row => row.node))
