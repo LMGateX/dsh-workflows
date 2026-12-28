@@ -50,7 +50,7 @@ async function seed(ctx, agent, call) {
 }
 
 // Independent operator reads must succeed before installation and on cold restart.
-async function observe(rpc, agent, child) {
+async function observe(rpc, agent, child, previous) {
   const sessionId = agent.id
   const { records, windows, instance } = await rpc('readSession', { sessionId })
   assert.equal(records.businessRevision, 3)
@@ -58,16 +58,25 @@ async function observe(rpc, agent, child) {
   assert.equal(records.taskReferences.length, 1)
   assert.equal(records.taskReferences[0].localTicketId, localTicketId)
   assert.deepEqual(records.taskReferences[0].value, reference)
-  assert.equal(records.decisions.length, 1)
-  assert.equal(records.decisions[0].decisionId, 'choice')
-  assert.deepEqual(records.decisions[0].value, decision)
-  assert.equal(windows.T.used, 1)
-  assert.equal(windows.tickets.length, 1)
-  const [ticket] = windows.tickets
-  assert.equal(ticket.workflowId, workflowId)
-  assert.equal(ticket.localTicketId, localTicketId)
-  assert.equal(ticket.held, true)
-  assert.equal(ticket.generation, 2)
+  if (previous) {
+    assert.deepEqual(instance, previous.instance)
+    assert.deepEqual(records.decisions, [])
+    assert.equal(JSON.stringify(records).includes(decision.question), false)
+    assert.ok(windows.S)
+    assert.equal(Object.hasOwn(windows, 'T'), false)
+    assert.deepEqual(windows.tickets ?? [], [])
+  } else {
+    assert.equal(records.decisions.length, 1)
+    assert.equal(records.decisions[0].decisionId, 'choice')
+    assert.deepEqual(records.decisions[0].value, decision)
+    assert.equal(windows.T.used, 1)
+    assert.equal(windows.tickets.length, 1)
+    const [ticket] = windows.tickets
+    assert.equal(ticket.workflowId, workflowId)
+    assert.equal(ticket.localTicketId, localTicketId)
+    assert.equal(ticket.held, true)
+    assert.equal(ticket.generation, 2)
+  }
   const view = await rpc('readSession', { sessionId: child })
   assert.deepEqual(view.instance, instance)
   assert.deepEqual(view.assignment, grant)
@@ -77,7 +86,12 @@ async function observe(rpc, agent, child) {
   const { id, source, content } = notices[0].data
   assert.equal(source.stopReason, 'completed')
   assert.equal(content.at(-1).text, 'done')
-  return { instance, task: records.taskReferences[0], decision: records.decisions[0], ticket, noticeId: id }
+  if (previous) {
+    assert.deepEqual(records.taskReferences[0], previous.task)
+    assert.equal(id, previous.noticeId)
+    return
+  }
+  return { instance, task: records.taskReferences[0], decision: records.decisions[0], ticket: windows.tickets[0], noticeId: id }
 }
 
 export async function install(ctx, file, expected) {
@@ -106,7 +120,7 @@ async function verifyNative(ctx, rpc) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1', '0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1'].includes(oldVersion)
+  const supportsClosedUses = ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1', '0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
   const supportsDelivery = supportsInbox || oldVersion === '0.17.0'
   assert.ok(supportsDelivery || oldVersion === '0.16.0')
@@ -189,7 +203,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     assert.ok(phase === 'cold' || phase === 'reopen')
     await verifyNative(ctx, rpc)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, version)
-    if (['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1'].includes(oldVersion)) {
+    if (['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2'].includes(oldVersion)) {
       const view = await rpc('authoringSession', { request: { action: 'read', workspaceId: saved.workspace } })
       assert.deepEqual(view, { revision: 0, pending: false })
       const status = await rpc('authoringSession', { request: { action: 'status', sessionId: saved.session } })
@@ -213,7 +227,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     }
     const run = await driver(ctx, load)
     await run('standard', saved.session, async (turn, agent) => {
-      assert.deepEqual(await observe(rpc, agent, saved.child), saved.state)
+      await observe(rpc, agent, saved.child, saved.state)
       if (supportsDelivery) await restoreDelivery(rpc, saved)
       const call = calls(turn, agent)
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
@@ -225,12 +239,12 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
         assert.deepEqual(JSON.parse((await call(use({ action: 'list', state: 'closed' }))).output), saved.closed)
         assert.deepEqual(JSON.parse((await call(use({ action: 'check', required: ['review'] }))).output), { status: 'complete' })
       }
-      if (phase === 'cold') {
-        const stale = await call(windowAction('release', 'late', 1))
-        assert.equal(JSON.parse(stale.output).ignored, true)
-        assert.deepEqual(await observe(rpc, agent, saved.child), saved.state)
-        return
+      const names = prior.before.tools.map(tool => tool.name)
+      assert.ok(names.includes('workflows_skill_use'))
+      for (const retired of ['workflows_window', 'workflows_decision', 'workflows_resource', 'workflows_worktree']) {
+        assert.equal(names.includes(retired), false, retired)
       }
+      if (phase === 'cold') return
       const ended = await call(use({ action: 'end', useId: saved.selected.useId, expectedRevision: saved.closed?.revision ?? 1, operationId: 'after' }))
       assert.equal(JSON.parse(ended.output).status, 'ended')
       assert.ok(section(ended.after).includes(body('review')))

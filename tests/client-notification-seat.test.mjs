@@ -57,20 +57,18 @@ function snapshot() {
     policy: { controlWorkspaceId: instance.controlWorkspaceId, extensionEnabled: true, workspaceEnabled: true, collaborationEnabled: true, features: {},
       windows: { ticketWindowSize: null, runningSubagentLimit: null }, display: { header: false, inputSummary: false, rightPanel: false, sessionList: false, timeline: false } },
     records: { instance, scope: { kind: 'coordinator' }, revision: 0, businessRevision: 0, viewerRevision: 0, workflows: [], tickets: [], decisions: [], decisionViews: [], changes: [],
-      summary: { countingScope: 'instance', pendingDecisionCount: 0, pendingUserDecisionCount: 0, awaitingImplementationCount: 0 } },
+      summary: { decisionSource: 'current', countingScope: 'instance', pendingDecisionCount: 0, pendingUserDecisionCount: 0, awaitingImplementationCount: 0 } },
     windows: null, nativeExecutions: [], resources: [], capabilities: [], health: [] }
 }
 function put(view, id, patch = {}) {
   const next = structuredClone(view), records = next.records, old = records.decisions.find(row => row.decisionId === id)
   const value = { question: 'Question ' + id, status: 'open', pending: true, addressee: { kind: 'user' }, ...old?.value, ...patch }
   const revision = ++records.revision; records.businessRevision++
-  const history = [...old?.history ?? [], { revision, value, author, recordedAt: revision, references: [] }]
-  records.decisions = [...records.decisions.filter(row => row.decisionId !== id), { workflowId: 'workflow', decisionId: id, value, revision, history, creator: author }]
-  records.changes.push({ revision, command: { action: 'put-decision', workflowId: 'workflow', decisionId: id, value } })
+  records.decisions = [...records.decisions.filter(row => row.decisionId !== id), { workflowId: 'workflow', decisionId: id, value, revision, documentRevision: revision, source: 'questions.md', history: [] }]
   records.summary.pendingUserDecisionCount = records.decisions.filter(row => row.value.pending === true).length
   return next
 }
-for (const decisionOnly of [false, true]) test((decisionOnly ? 'decision-only ' : '') + 'notification opens persistent native-dock reading even with every display flag off, without replacing composer focus', async t => {
+test('notification opens persistent native-dock reading even with every display flag off, without replacing composer focus', async t => {
   const window = new Window({ url: 'http://localhost/' })
   const globals = { window, document: window.document, navigator: window.navigator, HTMLElement: window.HTMLElement, Node: window.Node, Event: window.Event, MouseEvent: window.MouseEvent, IS_REACT_ACT_ENVIRONMENT: true }
   const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
@@ -82,7 +80,6 @@ for (const decisionOnly of [false, true]) test((decisionOnly ? 'decision-only ' 
   vm.runInThisContext('(function(window){' + built.code + '\n})')(window)
   const client = realRegistration.factory(name => { if (name === 'react') return React; if (name === PRIMITIVES_ID) return clientPrimitives(React); throw new Error(name) })
   let root, current = snapshot(), unavailable = false
-  if (decisionOnly) current.policy.decisionOnly = true
   t.after(async () => {
     try { if (root) await React.act(async () => root.unmount()); await window.happyDOM.close() } finally {
       console.error = originalError
@@ -95,7 +92,7 @@ for (const decisionOnly of [false, true]) test((decisionOnly ? 'decision-only ' 
       const enabled = current.policy.collaborationEnabled
       return { sessionId, status: 'current', version: (enabled ? 'a' : 'b').repeat(64), summary: { sessionId, caller: current.caller, instance: current.instance,
         policy: { configurationRevision: enabled ? 1 : 2, controlWorkspaceId: current.instance.controlWorkspaceId, workspaceVerified: true,
-          extensionEnabled: true, workspaceEnabled: true, collaborationEnabled: enabled, ...(decisionOnly ? { decisionOnly } : {}), display: current.policy.display },
+          extensionEnabled: true, workspaceEnabled: true, collaborationEnabled: enabled, display: current.policy.display },
         records: enabled ? { businessRevision: 0, viewerRevision: 0, summary: { countingScope: 'instance', pendingUserDecisionCount: 0 } } : null, health: [] } }
     }) } }))
   const seat = entries.find(row => row.component === client.DecisionNotificationSeat), reader = entries.find(row => row.component === client.DecisionNotificationReader)
@@ -120,8 +117,8 @@ for (const decisionOnly of [false, true]) test((decisionOnly ? 'decision-only ' 
   const visible = item.cloneNode(true)
   for (const closed of visible.querySelectorAll('details:not([open])')) closed.remove()
   assert.match(visible.textContent, /Question A.*通知的完整背景.*推荐 · B：本次处理.*A：稍后处理.*建议：B.*延迟一天/)
-  if (decisionOnly) assert.doesNotMatch(region().textContent, /待落实|关联任务|记录核对|旧票/)
-  else assert.match(region().textContent, /关联任务/)
+  assert.doesNotMatch(region().textContent, /待落实|记录核对|旧票/)
+  assert.match(region().textContent, /关联任务/)
   assert.equal(window.document.activeElement, composer); assert.equal(composer.value, 'native answer draft')
   await click('关闭提醒'); assert.ok(region(), 'transient dismissal never closes deliberate reading')
   await refresh(put(current, 'B')); assert.match(region().textContent, /Question A/); assert(!region().textContent.includes('Question B'))

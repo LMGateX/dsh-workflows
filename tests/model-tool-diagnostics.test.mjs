@@ -5,7 +5,7 @@ import { loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mj
 const record = 'workflows_record'
 for (const [kind, repair] of [
   ['policy.detail', /response field.*locator.*action:"detail"/u],
-  ['window-summary', /action:"read".*windows summary.*window-ticket or window-execution/u],
+  ['window-summary', /action:"read".*overview.*window-execution for execution details/u],
 ]) {
   test(`mounted record explains how to repair an invalid ${kind} query`, async t => {
     const f = await mountedFixture(t)
@@ -34,7 +34,10 @@ test('admitted record action and query shapes are discoverable through the publi
   const query = actions.read.properties.query.oneOf.find(variant => !Object.hasOwn(variant.properties, 'target'))
   assert.ok(query, 'the schema retains the legacy/unfiltered selector branch')
   assert.deepEqual(query.required, ['kind'])
-  assert.ok(query.properties.kind.enum.includes('window-ticket'))
+  assert.deepEqual(query.properties.kind.enum, ['workflow', 'task-reference', 'window-execution',
+    'native-execution', 'native-stop', 'capability', 'health'])
+  assert.deepEqual(actions.apply.properties.command.oneOf.map(row => row.properties.action.const).sort(),
+    ['put-task-reference', 'put-workflow'])
   assert.ok(query.properties.kind.enum.includes('window-execution'))
   assert.ok(!query.properties.kind.enum.includes('window-summary'))
   assert.ok(!query.properties.kind.enum.includes('policy.detail'))
@@ -48,9 +51,10 @@ test('admitted record action and query shapes are discoverable through the publi
     assert.ok(declaration)
     assert.match(declaration, /action:\s*"help"/u)
     assert.match(declaration, /action:\s*"read"/u)
-    assert.match(declaration, /kind:\s*"workflow".*"window-ticket".*"window-execution"/u)
+    assert.match(declaration, /kind:\s*"workflow".*"task-reference".*"window-execution"/u)
     assert.match(declaration, /locator:\s*string/u)
-    assert.match(declaration, /action:\s*"put-decision"/u)
+    assert.match(declaration, /action:\s*"put-task-reference"/u)
+    assert.doesNotMatch(declaration, /"(?:put-decision|put-ticket|window-ticket|worktree-binding|set-task-progress|pending-release)"/u)
     const { stripSilentPtcSdk } = await import('../src/silent-ptc-sdk.ts')
     const native = { name: 'native_fixture', description: 'Non-plugin tool', parameters: { type: 'object' }, output: { type: 'string' } }
     const switchedOff = stripSilentPtcSdk(renderToolsSdk([schema, native]))
@@ -91,7 +95,8 @@ test('mounted structured schema preserves null defaults, opaque locators, and re
     return result.value
   }
   const overview = await invoke({ action: 'read' })
-  assert.ok(overview.windows, 'omit query for the windows summary')
+  assert.ok(overview.windows.S, 'omit query for live S')
+  assert.equal(overview.windows.T, undefined)
   const locator = overview.policy.detail.locator
   const detail = await invoke({ action: 'detail', locator, offset: null })
   assert.equal(detail.offset, 0)

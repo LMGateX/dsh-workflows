@@ -12,9 +12,8 @@ const original = "## delivery\n```yaml\nrecord_schema: 3\nbatch: \"B07\"\nplan_r
 
 async function ready(t) {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
-  await f.apply('put-workflow', { value: workflow })
+  await f.apply('put-workflow', { value: { title:workflow.title, axes:[] } })
   await f.apply('put-task-reference', { localTicketId: 'legacy', value: { locator: 'D01', source: { kind: 'unverified' } } })
-  await f.apply('set-task-progress', { localTicketId: 'legacy', value: { status: 'in-progress' } })
   f.text = original
   f.ports.readDeliverySource = async (instance, path) => {
     assert.equal(instance.controlWorkspaceId, 'W')
@@ -22,8 +21,97 @@ async function ready(t) {
     return { root: '/test', text: f.text }
   }
   f.map = (request = bind, id = 'root') => f.runtime.deliveryMap(caller(id), id, request, signal())
+  f.observe = () => f.runtime.readObservedSession(operator, 'root', signal())
   return f
 }
+
+const document = (revision, nodes, batch = 'B07') => ['## delivery', '```json', JSON.stringify({ batch, revision, nodes }), '```'].join('\n')
+const claimed = node => ({ node, events: [{ kind: 'claimed' }] })
+
+test('new nodes appear once without rebinding and remain protected against removal across restarts', async t => {
+  const f = await ready(t)
+  await f.map()
+  f.text = document(2, ['D01', 'D02', 'D03'].map(claimed))
+  const { deliveryMap } = await f.observe()
+  assert.equal(deliveryMap.configuration, 1)
+  assert.equal(deliveryMap.used, 3)
+  assert.deepEqual(deliveryMap.rows.map(r => r.localTicketId), ['legacy', 'B07/D02', 'B07/D03'])
+  await f.reopen()
+  f.text = document(3, ['D01', 'D02'].map(claimed))
+  assert.equal((await f.map({ action: 'mapped' })).sources[0].status, 'stale')
+  assert.equal((await f.observe()).deliveryMap.used, null)
+  await assert.rejects(f.map({ ...bind, expectedRevision: 1, operationId: 'drop' }), { code: 'revision-conflict' })
+  f.text = document(4, ['D03', 'D02', 'D01'].map(claimed))
+  assert.equal((await f.observe()).deliveryMap.used, 3)
+})
+
+test('a new handle colliding with another binding invalidates the cut without committing either identity', async t => {
+  const f = await ready(t)
+  await f.map()
+  const other = { ...mapping, batch: 'B08', source: 'B08/delivery.md', handles: { D04: 'B07/D03' } }
+  f.ports.readDeliverySource = async (_, source) => ({ root: '/test', text: source === mapping.source ? f.text :
+    document(1, [claimed('D04')], 'B08') })
+  await f.map({ ...bind, operationId: 'other', mapping: other, expectedRevision: 1 })
+  f.text = document(2, ['D01', 'D02', 'D03'].map(claimed))
+  const { deliveryMap } = await f.observe()
+  assert.equal(deliveryMap.used, null)
+  assert.equal(deliveryMap.progress, null)
+  assert.ok(deliveryMap.sources.every(s => s.status === 'stale'))
+  assert.deepEqual(deliveryMap.rows, [])
+  f.text = document(3, ['D01', 'D02', 'D05'].map(claimed))
+  assert.equal((await f.observe()).deliveryMap.used, 4)
+})
+
+test('lifting one pause keeps the other reason, while a paused unclaimed node does not hold T', async t => {
+  const f = await ready(t)
+  const events = [
+    { kind: 'claimed' }, { kind: 'hold', ref: 'a', reason: 'first' }, { kind: 'hold', ref: 'b', reason: 'second' },
+  ]
+  const update = revision => { f.text = document(revision, [{ node: 'D01', events },
+    { node: 'D02', events: [{ kind: 'unassigned' }, { kind: 'hold', ref: 'c', reason: 'waiting' }] }]) }
+  update(1)
+  await f.map()
+  const both = (await f.observe()).deliveryMap
+  assert.equal(both.used, 1)
+  assert.deepEqual(both.progress, { completed: 0, inProgress: 0, blocked: 2 })
+  assert.match(both.rows[0].reason, /first.*second/)
+  events.push({ kind: 'lifted', event_ref: 'a' }, { kind: 'transferred', owner: 'eve' })
+  update(2)
+  const partial = (await f.observe()).deliveryMap
+  assert.deepEqual(partial.rows.map(r => [r.status, r.reason, r.held]), [['blocked', 'second', true], ['blocked', 'waiting', false]])
+  events.push({ kind: 'lifted', event_ref: 'b' }, { kind: 'accepted' })
+  update(3)
+  const lifted = (await f.observe()).deliveryMap
+  assert.equal(lifted.used, 1)
+  assert.equal(lifted.rows[0].reason, null)
+  assert.deepEqual(lifted.progress, { completed: 0, inProgress: 1, blocked: 1 })
+  events.push({ kind: 'return_verified' })
+  update(4)
+  assert.equal((await f.observe()).deliveryMap.used, 0)
+})
+
+test('custom pause and resume fields survive replay and reject ambiguous or dangling references', async t => {
+  const f = await ready(t)
+  const custom = { ...mapping, display: { stage: 'log[].step', reason: 'log[].why' },
+    occupancy: { acquire: ['work'], overlay: ['stop', 'go', 'hold'] },
+    pause: { start: ['stop'], end: ['go'], ref: 'key', target: 'link' } }
+  const log = [{ step: 'work' }, { step: 'stop', key: 'A', why: 'wait' }, { step: 'stop', key: 'B', why: 'still waiting' },
+    { step: 'go', link: 'A' }]
+  const update = (...extra) => { f.text = document(1 + extra.length, [{ node: 'D01', log: [...log, ...extra] }]) }
+  update()
+  const request = { ...bind, mapping: custom }
+  await f.map(request)
+  await f.reopen()
+  assert.equal((await f.map(request)).replayed, true)
+  assert.equal((await f.observe()).deliveryMap.rows[0].reason, 'still waiting')
+  for (const bad of [{ step: 'go', link: 'A' }, { step: 'go', link: 'unknown' }, { step: 'go' },
+    { step: 'stop', key: 'A' }, { step: 'stop' }]) {
+    update(bad)
+    assert.equal((await f.observe()).deliveryMap.progress, null)
+  }
+  update({ step: 'go', link: 'B' }, { step: 'hold' })
+  assert.equal((await f.observe()).deliveryMap.rows[0].status, 'inProgress', 'only declared terms are pauses')
+})
 
 test('single-field paused nodes are blocked even when retained, not active or completed', async t => {
   const f = await ready(t)
@@ -33,55 +121,57 @@ test('single-field paused nodes are blocked even when retained, not active or co
     nodes: [{ node: 'D01', phase: 'hold' }, { node: 'D02', phase: 'editing' },
       { node: 'D03', phase: 'published' }, { node: 'D04', phase: 'queued' }] }), '```'].join('\n')
   await f.map({ ...bind, mapping: phases })
-  const { deliveryMap } = await f.read()
+  const { deliveryMap } = await f.observe()
   assert.equal(deliveryMap.used, 2)
   assert.deepEqual(deliveryMap.progress, { completed: 1, inProgress: 1, blocked: 1 })
   assert.deepEqual(deliveryMap.rows.map(r => r.status), ['blocked', 'inProgress', 'completed', 'idle'])
-  assert.equal('status' in (await f.map({ action: 'mapped' })).rows[0], false, 'UI grouping is not a new tool field')
+  const page = await f.map({ action: 'mapped' })
+  assert.deepEqual(Object.keys(page).sort(), ['configuration', 'next', 'sources', 'version'])
+  assert.deepEqual(Object.keys(page.sources[0]).sort(), ['batch', 'readAt', 'revision', 'source', 'status'])
 })
 
 test('owner binds a batch once; task rows and T read the same fresh revision without reserving host tickets', async t => {
   const f = await ready(t)
   const saved = await f.map()
   assert.equal(saved.appliedRevision, 1)
-  const view = await f.read('root', operator)
-  assert.equal(view.windows.T.used, 0)
+  const view = await f.observe()
   assert.equal(view.deliveryMap.used, 1)
   assert.deepEqual(view.deliveryMap.rows.map(r => [r.node, r.localTicketId, r.stage, r.owner, r.reason, r.held]), [
     ['D01', 'legacy', 'hold', 'bob', 'Pending decision', true],
     ['D02', 'B07/D02', 'unassigned', null, null, false],
   ])
   f.text = original.replace('revision: 1', 'revision: 2').replace('{"kind":"hold"', '{"kind":"hold"},{"kind":"superseded"')
-  const paused = (await f.read()).deliveryMap
+  const paused = (await f.observe()).deliveryMap
   assert.equal(paused.rows[0].stage, 'superseded')
   assert.equal(paused.rows[0].status, 'blocked', 'the last event alone does not determine the group')
   f.text = original.replace('revision: 1', 'revision: 3').replace('hold', 'accepted')
-  assert.equal((await f.read()).deliveryMap.used, 1)
-  assert.equal((await f.read()).deliveryMap.rows[0].status, 'inProgress')
+  assert.equal((await f.observe()).deliveryMap.used, 1)
+  assert.equal((await f.observe()).deliveryMap.rows[0].status, 'inProgress')
   f.text = original.replace('revision: 1', 'revision: 4').replace('hold', 'return_verified')
-  assert.equal((await f.read()).deliveryMap.used, 0)
+  assert.equal((await f.observe()).deliveryMap.used, 0)
   await f.reopen()
   const page = await f.map({ action: 'mapped' })
   assert.equal(page.sources[0].revision, 4)
-  assert.equal(page.rows[0].held, false)
+  assert.equal(page.sources[0].status, 'current')
+  assert.equal((await f.observe()).deliveryMap.rows[0].held, false)
 })
 
-test('mounted window tool returns a bounded live map, denies child access and never mistakes a release for document proof', async t => {
+test('mounted mapping tool returns only source health, denies child access and rejects retired commands', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   f.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text: original })
-  const run = (request, agent) => f.execute('workflows_window', { request }, agent)
+  const run = (request, agent) => f.execute('workflows_mapping', { request }, agent)
   const result = await run(bind)
   assert.notEqual(result.isError, true, result.error?.message)
   assert.equal(result.value.appliedRevision, 1)
   assert.equal((await run(bind)).value.replayed, true)
   assert.equal((await run({ ...bind, action: 'unmap' })).isError, true)
-  const page = (await run({ action: 'mapped' })).value
+  const page = (await run({ action: 'mapped', kind: 'delivery' })).value
   assert.equal(page.kind, 'page')
-  assert.equal(page.rows[0].owner, 'bob')
+  assert.equal(page.sources[0].status, 'current')
   assert.equal(page.configuration, 1)
-  assert.equal(page.used, 1)
-  assert.ok(!JSON.stringify(page).includes('handoff1'))
+  assert.doesNotMatch(JSON.stringify(page), /handoff1|bob|D01|Pending decision|"(used|capacity|rows|total|stage|held|progress|available)"/)
+  for (const action of ['reserve', 'release', 'reacquire', 'sync']) assert.equal((await run({ action })).isError, true)
   assert.equal((await run({ action: 'mapped' }, f.child)).isError, true)
   const removed = await run({ action: 'unmap', operationId: 'stop', batch: 'B07', expectedRevision: 1 })
   assert.equal(removed.value.appliedRevision, 2)
@@ -111,7 +201,7 @@ test('a local .agents worktree file feeds the same compact and detailed T; moved
     ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write', workspaceRoot: root }) })
   } })
   await f.saveEnabledFixturePolicy(policy(undefined, { display: { inputSummary: true } }))
-  const run = request => f.execute('workflows_window', { request })
+  const run = request => f.execute('workflows_mapping', { request })
   const full = () => f.runtime.readObservedSession(operator, 'root', signal())
   const compact = () => f.runtime.readInputProgress(operator, 'root', signal())
   const result = await run({ ...bind, mapping: { ...mapping, source } })
@@ -134,29 +224,20 @@ test('a local .agents worktree file feeds the same compact and detailed T; moved
   assert.equal((await full()).deliveryMap.used, null)
 })
 
-test('one explicit mapped claim uses the original registered host handle; release needs the verified stage and exact generation', async t => {
+test('no explicit sync or reacquisition can override a returned node', async t => {
   const f = await ready(t)
   f.text = original.replace('hold', 'claimed')
   await f.map()
   const command = { action: 'sync', operationId: 'start', expectedRevision: 1, batch: 'B07', node: 'D01', revision: 1 }
-  const claimed = await f.map(command)
-  assert.equal(claimed.localTicketId, 'legacy')
-  assert.equal(claimed.generation, 1)
-  assert.equal((await f.map(command)).replayed, true)
-  assert.equal((await f.read()).windows.T.used, 1)
-  await assert.rejects(f.apply('set-task-progress', { localTicketId: 'legacy', value: { status: 'delivered' } }), { code: 'access-denied' })
-  const close = { ...command, operationId: 'end', revision: 2, generation: 1 }
-  f.text = original.replace('revision: 1', 'revision: 2').replace('hold', 'accepted')
-  await assert.rejects(f.map(close), { code: 'invalid-input' })
-  f.text = original.replace('revision: 1', 'revision: 3').replace('hold', 'return_verified')
-  await assert.rejects(f.map(close), { code: 'revision-conflict' })
-  assert.equal((await f.read()).windows.T.used, 1)
-  await assert.rejects(f.map({ ...command, revision: 3 }), { code: 'invalid-input' })
-  await f.map({ ...close, revision: 3 })
-  assert.equal((await f.read()).windows.T.used, 0)
-  await f.window('reacquire', 'legacy', { generation: 1 })
-  await assert.rejects(f.map({ ...close, revision: 3, operationId: 'late' }), { code: 'revision-conflict' })
-  assert.equal((await f.read()).windows.T.used, 1)
+  await assert.rejects(f.map(command), { code: 'invalid-input' })
+  assert.equal(f.runtime.applyTicketWindow, undefined)
+  await assert.rejects(f.apply('set-task-progress', { localTicketId: 'legacy', value: { status: 'delivered' } }))
+  assert.equal((await f.observe()).deliveryMap.used, 1)
+  f.text = original.replace('revision: 1', 'revision: 2').replace('hold', 'return_verified')
+  await assert.rejects(f.map({ ...command, revision: 2, generation: 1 }), { code: 'invalid-input' })
+  assert.equal((await f.observe()).deliveryMap.used, 0)
+  await assert.rejects(f.map({ ...command, action: 'reacquire', generation: 1 }), { code: 'invalid-input' })
+  assert.equal((await f.observe()).deliveryMap.used, 0)
 })
 
 test('the worktree prefix does not admit other hidden directories or ambiguous paths', async t => {
@@ -181,6 +262,8 @@ test('invalid selectors, alias data, ambiguous rows or missing versions fail clo
     { display: { stage: 'events[].kind.toString' } }, { key: ['node', 'node'] }, { script: 'command' },
     { occupancy: { acquire: ['claimed'], release: ['claimed'] } }, { handles: { D01: 'same', D02: 'same' } },
     { handles: { D99: 'missing' } }, { batch: 'wrong' },
+    { pause: { start: ['hold'], end: ['hold'] } }, { pause: { start: ['claimed'], end: ['lifted'] } },
+    { pause: { start: ['hold'], end: ['lifted'], ref: '__proto__' } },
   ]) await assert.rejects(f.map({ ...bind, mapping: { ...mapping, ...fields } }))
   assert.equal((await f.map({ action: 'mapped' })).configuration, 0)
   await f.map()
@@ -193,12 +276,14 @@ test('invalid selectors, alias data, ambiguous rows or missing versions fail clo
   ]) {
     f.text = text
     const result = await f.map({ action: 'mapped' })
-    assert.equal(result.used, null)
-    assert.deepEqual(result.rows, [])
+    assert.notEqual(result.sources[0].status, 'current')
+    const { deliveryMap } = await f.observe()
+    assert.equal(deliveryMap.used, null)
+    assert.deepEqual(deliveryMap.rows, [])
     assert.equal(result.configuration, 1)
   }
   f.text = original
-  assert.equal((await f.read()).deliveryMap.used, 1)
+  assert.equal((await f.observe()).deliveryMap.used, 1)
   await assert.rejects(f.map({ ...bind, operationId: 'replace' }), { code: 'revision-conflict' })
   await assert.rejects(f.map({ ...bind, expectedRevision: 1 }), { code: 'operation-conflict' })
 })
@@ -216,85 +301,63 @@ test('custom vocabulary distinguishes batches, leaves idle rows visible and refu
       ({ ref: 'D0' + index, phase: index === 1 ? 'editing' : 'pending' })) }), '```'].join('\n') })
   await f.map({ ...bind, operationId: 'second', expectedRevision: 1, mapping: extra })
   const first = await f.map({ action: 'mapped' })
-  assert.equal(first.used, 2)
-  assert.equal(first.total, 12)
-  assert.deepEqual((await f.read()).deliveryMap.progress, { completed: 0, inProgress: 1, blocked: 1 })
-  assert.deepEqual(first.rows.filter(r => r.held).map(row => row.localTicketId), ['legacy', 'B08/D01'])
+  assert.deepEqual(first.sources.map(s => s.batch), ['B07'])
+  assert.deepEqual((await f.map(first.next)).sources.map(s => s.batch), ['B08'])
+  const { deliveryMap } = await f.observe()
+  assert.equal(deliveryMap.used, 2)
+  assert.equal(deliveryMap.rows.length, 12)
+  assert.deepEqual((await f.observe()).deliveryMap.progress, { completed: 0, inProgress: 1, blocked: 1 })
+  assert.deepEqual(deliveryMap.rows.filter(r => r.held).map(row => row.localTicketId), ['legacy', 'B08/D01'])
   assert.equal((await f.map(first.next)).next, null)
   sequence++
   await assert.rejects(f.map(first.next), { code: 'revision-conflict' })
   f.text = original.replace('D02', 'other')
-  assert.equal((await f.read()).deliveryMap.used, null)
-  assert.equal((await f.read()).deliveryMap.progress, null, 'never show partial counts as the whole batch')
+  assert.equal((await f.observe()).deliveryMap.used, null)
+  assert.equal((await f.observe()).deliveryMap.progress, null, 'never show partial counts as the whole batch')
   const compact = (await f.runtime.readInputProgress(operator, 'root', signal())).deliveryMap
   assert.equal(compact.total, null)
   assert.deepEqual(compact.sources.map(({ batch, status }) => [batch, status]), [['B07', 'stale'], ['B08', 'current']])
 })
 
-test('a mapped legacy handle stays discoverable without offering its former progress as current', async t => {
+test('binding and unbinding keep registered identity without exposing or restoring progress', async t => {
   const f = await ready(t)
   const refs = async () => (await f.runtime.readModelCurrent(caller('root'), 'root', signal(), 'task-reference')).collections['task-reference']
-  const before = await refs()
-  assert.equal(before.rows[0].preview.progressStatus, 'in-progress')
+  const identityOnly = async () => {
+    const { rows } = await refs()
+    assert.deepEqual(rows.map(row => row.preview.localTicketId), ['legacy'])
+    assert.equal(rows[0].preview.progressStatus, undefined)
+    assert.equal(rows[0].value.value.progress, undefined)
+  }
+  await identityOnly()
   await f.map()
-  const current = await refs()
-  assert.notEqual(current.version, before.version)
-  assert.equal(current.rows[0].preview.progressStatus, undefined)
-  assert.equal(current.rows[0].preview.progressSource, 'delivery-map')
-  assert.equal(current.rows[0].preview.localTicketId, 'legacy')
-  assert.equal(current.rows[0].value.value.progress, undefined)
+  await identityOnly()
   await f.map({ action: 'unmap', operationId: 'detach', expectedRevision: 1, batch: 'B07' })
-  assert.equal((await refs()).rows[0].preview.progressStatus, 'in-progress')
+  await identityOnly()
+  assert.equal((await f.observe()).deliveryMap, undefined)
 })
 
-test('an explicit mapped claim may exceed the T reference even when S is over its reference', async t => {
+test('shrinking T below occupancy preserves all rows even with S over its reference', async t => {
   const f = await ready(t)
-  f.text = original.replace('hold', 'claimed')
+  f.text = document(1, ['D01', 'D02'].map(claimed))
   await f.map()
-  const command = { action: 'sync', operationId: 'claim', expectedRevision: 1, batch: 'B07', node: 'D01', revision: 1 }
   f.nativeLive.add('one'); f.nativeLive.add('two')
   await f.save(policy({ enabled: true, ticketWindowSize: 1, runningSubagentLimit: 1 }))
-  await f.apply('put-task-reference', { localTicketId: 'other', value: { locator: 'other', source: { kind: 'unverified' } } })
-  await f.window('reserve', 'other')
-  const before = (await f.read()).windows
-  assert.equal(before.S.overcommitted, true)
-  assert.equal(before.T.available, 0)
-  assert.equal((await f.map(command)).generation, 1)
-  assert.equal((await f.map(command)).replayed, true)
-  const after = (await f.read()).windows
-  assert.deepEqual(after.T, { capacity: 1, used: 2, available: 0, overcommitted: true, overage: 1, gap: -1 })
-  assert.equal(after.S.used, 2)
-  assert.equal((await f.map({ action: 'mapped' })).used, 1, 'host-only claims do not add to document T')
-  await f.window('release', 'other', { generation: 1 })
-  assert.equal((await f.read()).windows.T.used, 1)
-})
-
-test('shrinking the T reference preserves claims and never authorizes an unregistered mapped handle', async t => {
-  const f = await ready(t)
-  f.text = ['## delivery', '```json', JSON.stringify({ batch: 'B07', revision: 1,
-    nodes: ['D01', 'D02'].map(node => ({ node, events: [{ kind: 'claimed' }] })) }), '```'].join('\n')
-  await f.map()
-  const sync = { action: 'sync', operationId: 'sync-original', expectedRevision: 1, batch: 'B07', node: 'D01', revision: 1 }
-  await f.apply('put-task-reference', { localTicketId: 'other', value: { locator: 'other', source: { kind: 'unverified' } } })
-  await f.window('reserve', 'other')
-  assert.equal((await f.map(sync)).generation, 1)
-  await f.save(policy({ enabled: true, ticketWindowSize: 1 }))
-  const state = await f.map({ action: 'mapped' })
-  assert.deepEqual([state.used, state.capacity], [2, 1])
-  await assert.rejects(f.map({ ...sync, node: 'D02', operationId: 'unregistered' }), /B07\/D02.*not registered/)
-  const after = (await f.read()).windows
-  assert.equal(after.T.used, 2)
-  assert.equal(after.T.gap, -1)
-  assert.equal((await f.map(sync)).replayed, true)
+  const { deliveryMap, windows } = await f.observe()
+  assert.equal(windows.S.overcommitted, true)
+  assert.equal(windows.S.used, 2)
+  assert.deepEqual([deliveryMap.used, deliveryMap.capacity], [2, 1])
+  assert.deepEqual(deliveryMap.rows.map(row => row.localTicketId), ['legacy', 'B07/D02'])
+  await assert.rejects(f.assign('old-child', 'flow', ['B07/D02']))
+  await assert.rejects(f.map({ action: 'mapped' }, 'old-child'), { code: 'access-denied' })
+  assert.equal((await f.observe()).deliveryMap.used, 2)
 })
 
 test('mapped progress cannot close a responsibility or reach assigned history as a current marker', async t => {
   const f = await ready(t)
   await f.save(policy(undefined, { display: { inputSummary: true } }))
-  await f.apply('set-task-progress', { localTicketId: 'legacy', value: { status: 'delivered' } })
   await f.assign('old-child', 'flow', ['legacy'])
   const facts = () => f.runtime.withDeliveryContext(caller('root'), 'root', signal(), false, async cut => (await cut.facts()).context.handles)
-  assert.equal((await facts())[0].progress.status, 'delivered')
+  assert.equal((await facts())[0].progress, undefined)
   await f.map()
   let reads = 0
   f.ports.readDeliverySource = async () => { reads++; return { root: '/test', text: original } }
@@ -309,8 +372,7 @@ test('mapped progress cannot close a responsibility or reach assigned history as
   assert.equal(compact.deliveryMap, undefined)
   assert.equal(compact.records.summary.totalTaskReferences, 1)
   assert.equal(compact.records.workflows[0].referenceCount, 1)
-  assert.equal(compact.records.workflows[0].progressCounts.unmarked, 1)
-  assert.equal(compact.records.workflows[0].progressCounts.delivered, 0)
+  assert.equal(compact.records.workflows[0].progressCounts, undefined)
   assert.equal(reads, 0)
 })
 
@@ -330,18 +392,16 @@ test('an unchanged observed delivery cut stays immutable and reusable even acros
   assert.equal((await observe()).deliveryMap.used, 1)
 })
 
-test('T-only configuration permits binding, refresh, claim and detach with no invented S limit', async t => {
+test('T-only configuration permits binding, refresh and detach without inventing S or a fallback T', async t => {
   const f = await ready(t)
   await f.save(policy({ enabled: true, ticketWindowSize: 1 }))
-  f.text = original.replace('hold', 'claimed')
   await f.map()
-  const page = await f.map({ action: 'mapped' })
-  assert.equal(page.capacity, 1)
-  const receipt = await f.map({ action: 'sync', operationId: 'T-only', expectedRevision: 1, batch: 'B07', node: 'D01', revision: 1 })
-  assert.equal(receipt.generation, 1)
+  const { deliveryMap } = await f.observe()
+  assert.equal(deliveryMap.capacity, 1)
+  assert.equal(deliveryMap.used, 1)
   await f.map({ action: 'unmap', expectedRevision: 1, operationId: 'detach', batch: 'B07' })
-  const view = await f.read()
+  const view = await f.observe()
   assert.equal(view.deliveryMap, undefined)
-  assert.equal(view.windows.T.used, 1)
   assert.equal(view.windows.S.capacity, null)
+  assert.deepEqual((await f.map({ action: 'mapped' })).sources, [])
 })

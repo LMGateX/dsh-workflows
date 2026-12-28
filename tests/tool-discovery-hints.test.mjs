@@ -1,20 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseTicketWindowCommand } from '../lib/controls/windows.js'
+import * as windows from '../lib/controls/windows.js'
 import { parseInstrumentCommand } from '../lib/controls/instrument-state.js'
 
-test('window command rejects a guessed ticket key and names the accepted keys', () => {
-  const base = { operationId: 'op-1', workflowId: 'wf-1', localTicketId: 'T183', action: 'reserve' }
-  assert.doesNotThrow(() => parseTicketWindowCommand(base))
-  for (const wrong of ['ticket', 'ticketId', 'ticket_ids', 'id', 'tickets', 'key']) {
-    assert.throws(() => parseTicketWindowCommand({ ...base, [wrong]: 'T183' }),
-      /unknown key .*accepted keys: operationId, workflowId, localTicketId, action/)
-  }
+test('compiled window core exposes no ticket command parser or writer', () => {
+  assert.equal('parseTicketWindowCommand' in windows, false)
+  assert.deepEqual(Object.getOwnPropertyNames(windows.SessionWindows.prototype).sort(), ['constructor', 'read'])
 })
 
-test('window command without an action states the required explicit action', () => {
-  assert.throws(() => parseTicketWindowCommand({ operationId: 'op-1', workflowId: 'wf-1', localTicketId: 'T183' }),
-    /must declare action "reserve", "release" or "reacquire"; there is no read action/)
+test('archived journal parsing never suggests live lease actions as a recovery path', () => {
+  const instance = { instrumentInstanceId: 'instance', ownerSessionId: 'root', controlWorkspaceId: 'W' }
+  const blank = windows.initialWindowDocument(instance)
+  const operation = { operationId: 'legacy', kind: 'ticket', caller: JSON.stringify(['owner', 'root']),
+    fingerprint: JSON.stringify({ operationId: 'legacy', workflowId: 'flow', localTicketId: 'A' }),
+    runtimeId: null, revision: 1, generation: 1, leaseId: null, ignored: false }
+  assert.throws(() => windows.parseWindowDocument({ ...blank, revision: 1, operations: [operation] }), error => {
+    assert.equal(error.code, 'invalid-state')
+    assert.doesNotMatch(error.message, /workflows_window|workflows_history|read T\/S|must declare action/)
+    return true
+  })
 })
 
 test('instrument command errors list the accepted command keys', () => {

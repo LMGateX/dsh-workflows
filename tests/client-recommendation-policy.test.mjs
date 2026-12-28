@@ -9,6 +9,11 @@ if (enabled) test.after(host.closeHost)
 const options = { skip: enabled ? false : 'Explicit native policy test requires DSH_NAVIGATION_HOST_ROOT' }
 async function click(element) { assert(element, 'expected accessible control'); await host.React.act(async () => { element.click(); await host.settle() }) }
 function button(container, text) { return [...container.querySelectorAll('button')].find(node => node.textContent === text) }
+function assertUnboundBase(container) {
+  assert.equal(container.querySelector('[aria-label="查看 T 任务占位"]'), null, 'a legacy T counter is not a delivery binding')
+  assert.equal(container.querySelector('[aria-label="查看 S 在跑子代理"]')?.textContent, 'S 1/8')
+  assert.equal(container.querySelector('[aria-label="查看待你裁决事项"]')?.getAttribute('aria-expanded'), 'true')
+}
 async function enable(container) {
   await click(container.querySelector('[role="switch"]'))
   await click(button(container, '确认开启'))
@@ -150,7 +155,7 @@ test('old-only server may mount both codecs but actual read is unsupported and b
   assert.equal(remote.mounts.length, 2)
   assert.match(f.container.textContent, /gateway.invocation-unavailable/)
   assert(f.container.querySelector('[role="switch"]') === null)
-  assert(f.container.querySelector('[aria-label="查看 T 任务占位"]'))
+  assertUnboundBase(f.container)
   assert.equal(remote.calls.length, 0)
 })
 
@@ -268,10 +273,18 @@ test('native namespace revoke and re-add never resurrect old confirmation clicks
   await enable(f.container); assert.equal(remote.calls.length, 1)
 })
 
-test('optional mount errors leave the existing base input and zero configuration shell active', options, async t => {
-  const remote = rpc.policyRemote(t, { mountFailure: true }), f = await native.mount(t, { installRemote: remote.install })
+test('optional mount errors leave both the decision reader and mapped delivery counts usable', options, async t => {
+  const remote = rpc.policyRemote(t, { mountFailure: true }), view = native.snapshot()
+  view.deliveryMap = { used: 1, capacity: 4, progress: { inProgress: 1, blocked: 0, completed: 0 },
+    sources: [{ batch: 'trial', source: 'trial/delivery.md', status: 'current', revision: 3, readAt: 1000 }],
+    rows: [{ batch: 'trial', workflowId: 'trial', node: 'node-a', localTicketId: 'node-a', status: 'inProgress', stage: 'claimed', held: true }] }
+  const f = await native.mount(t, { view, installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
-  assert.match(f.container.textContent, /不可用或不支持/); assert(f.container.querySelector('[aria-label="查看 T 任务占位"]'))
+  assert.match(f.container.textContent, /不可用或不支持/)
+  const occupancy = f.container.querySelector('[aria-label="查看 T 任务占位"]')
+  assert.equal(occupancy?.textContent, 'T 1/4')
+  await click(occupancy)
+  assert.match(f.container.querySelector('[aria-label="文档占位"]').textContent, /trial\/node-a/)
   assert.equal(remote.calls.length, 0)
 })
 
@@ -309,7 +322,7 @@ test('unknown server clock with finite but unrenderable epoch cannot crash the b
   const f = await native.mount(t, { installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
   assert.match(f.container.textContent, /未知/); assert(f.container.querySelector('[role="switch"]') === null)
-  assert(f.container.querySelector('[aria-label="查看 T 任务占位"]')); assert.equal(remote.calls.length, 0)
+  assertUnboundBase(f.container); assert.equal(remote.calls.length, 0)
 })
 
 test('historical save replay displays its original epoch separately from the current disabled snapshot', options, async t => {

@@ -18,19 +18,27 @@ export interface DeliveryMapView {
 }
 const keyOf = (workflowId: string, localTicketId: string) => JSON.stringify([workflowId, localTicketId])
 const conflict = (): never => { throw new ControlsError('revision-conflict', 'delivery mapping changed; read mapped again') }
-function identities(bindings: readonly Binding[]) {
-  const keys = new Set<string>(), batches = new Set<string>(), sources = new Set<string>()
+function identityIndex(bindings: readonly Binding[]) {
+  const keys = new Map<string, string>(), batches = new Set<string>(), sources = new Set<string>()
+  const conflicts = new Set<string>()
   for (const { mapping, nodes } of bindings) {
     if (batches.has(mapping.batch) || sources.has(mapping.source)) invalid('duplicate batch or source')
     batches.add(mapping.batch); sources.add(mapping.source)
     for (const node of nodes) {
       const key = keyOf(mapping.workflowId, handleFor(mapping, node))
-      if (keys.has(key)) invalid('duplicate mapped handle')
-      keys.add(key)
+      const prior = keys.get(key)
+      if (prior !== undefined) { conflicts.add(prior); conflicts.add(mapping.batch) }
+      keys.set(key, mapping.batch)
     }
   }
-  if (keys.size > 1024) invalid('too many mapped nodes')
-  return keys
+  if (keys.size > 1024) for (const batch of batches) conflicts.add(batch)
+  return { keys, conflicts }
+}
+function follows(old: Binding, next: Binding): boolean {
+  const nodes = new Set(next.nodes)
+  return old.rootHash === next.rootHash && old.mapping.source === next.mapping.source && old.mapping.workflowId === next.mapping.workflowId
+    && (next.revision > old.revision || next.revision === old.revision && next.hash === old.hash && nodes.size === old.nodes.length)
+    && old.nodes.every(node => nodes.has(node) && handleFor(next.mapping, node) === handleFor(old.mapping, node))
 }
 const parse = immutableDocumentParser<Document>(value => {
   const raw = record(value, 'delivery bindings', ['schemaVersion', 'revision', 'key', 'configuration', 'bindings', 'receipts'])
@@ -41,7 +49,7 @@ const parse = immutableDocumentParser<Document>(value => {
     if (!nodes.length) invalid('missing bound nodes')
     return { mapping: parseDeliveryMapping(b.mapping), rootHash: id(b.rootHash, 'root'), nodes, revision: revision(b.revision, 'revision'), hash: id(b.hash, 'hash') }
   })
-  identities(bindings)
+  if (identityIndex(bindings).conflicts.size) invalid('duplicate or excessive mapped identities')
   const configuration = revision(raw.configuration, 'delivery configuration')
   const receipts = boundedArray(raw.receipts, 'receipts', 4096).map(v => {
     const r = record(v, 'receipt', ['operationId', 'hash', 'appliedRevision'])
@@ -63,7 +71,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
   signal.throwIfAborted()
   const doc: Document = raw === undefined ? { schemaVersion: 1, revision: 0, key, configuration: 0, bindings: [], receipts: [] } : parse(raw)
   if (doc.key !== key) throw new ControlsError('invalid-state', 'wrong delivery map scope')
-  const handles = identities(doc.bindings)
+  const { keys: handles } = identityIndex(doc.bindings)
   async function commit(changes: Partial<Pick<Document, 'configuration' | 'bindings' | 'receipts'>>) {
     const next = parse({ ...doc, ...changes, revision: increment(doc.revision) })
     signal.throwIfAborted()
@@ -94,9 +102,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     const bindings = doc.bindings.filter(b => b !== old)
     if (mapping) {
       const { binding } = await load(mapping)
-      if (old && (old.rootHash !== binding.rootHash || old.mapping.source !== mapping.source || old.mapping.workflowId !== mapping.workflowId
-          || old.nodes.some(node => !binding.nodes.includes(node) || handleFor(mapping, node) !== handleFor(old.mapping, node))
-          || old.revision > binding.revision || old.revision === binding.revision && old.hash !== binding.hash)) conflict()
+      if (old && !follows(old, binding)) conflict()
       bindings.push(binding)
     } else if (!old) conflict()
     const appliedRevision = increment(expected)
@@ -106,61 +112,55 @@ export async function openDeliveryMap(instance: InstrumentInstance,
   }
   async function view(capacity: number | null): Promise<DeliveryMapView | undefined> {
     if (!doc.bindings.length) return undefined
-    const rows: DeliveryRow[] = [], sources: DeliveryMapView['sources'][number][] = [], bindings = [...doc.bindings]
-    const progress = { completed: 0, inProgress: 0, blocked: 0 }
-    let changed = false
+    const sources: DeliveryMapView['sources'][number][] = [], bindings = [...doc.bindings]
+    const loaded = new Map<string, Awaited<ReturnType<typeof load>>>()
     for (const [index, old] of doc.bindings.entries()) {
       const { source, batch } = old.mapping
       try {
-        const { binding, rows: current, progress: counts } = await load(old.mapping)
-        const stale = binding.rootHash !== old.rootHash || binding.revision < old.revision || binding.revision === old.revision && binding.hash !== old.hash
-          || JSON.stringify(binding.nodes) !== JSON.stringify(old.nodes)
-        sources.push({ batch, source, revision: binding.revision, readAt: Date.now(), status: stale ? 'stale' : 'current' })
-        if (!stale) {
-          rows.push(...current)
-          progress.completed += counts.completed
-          progress.inProgress += counts.inProgress
-          progress.blocked += counts.blocked
-          if (binding.revision > old.revision) { bindings[index] = binding; changed = true }
+        const result = await load(old.mapping)
+        const current = follows(old, result.binding)
+        sources.push({ batch, source, revision: result.binding.revision, readAt: Date.now(), status: current ? 'current' : 'stale' })
+        if (current) {
+          loaded.set(batch, result)
+          if (result.binding.revision > old.revision) bindings[index] = result.binding
         }
       } catch {
         signal.throwIfAborted()
         sources.push({ batch, source, revision: null, readAt: null, status: 'unavailable' })
       }
     }
-    if (changed) await commit({ bindings })
+    // Test proposed additions together, retaining the reserved identities of unavailable sources.
+    const { conflicts } = identityIndex(bindings)
+    const rows: DeliveryRow[] = [], progress = { completed: 0, inProgress: 0, blocked: 0 }
+    for (const [index, source] of sources.entries()) {
+      const result = loaded.get(source.batch)
+      if (!result) continue
+      if (conflicts.has(source.batch)) {
+        sources[index] = { ...source, status: 'stale' }
+        bindings[index] = doc.bindings[index]!
+        continue
+      }
+      rows.push(...result.rows)
+      progress.completed += result.progress.completed
+      progress.inProgress += result.progress.inProgress
+      progress.blocked += result.progress.blocked
+    }
+    if (bindings.some((b, i) => b !== doc.bindings[i])) await commit({ bindings })
     const used = sources.every(row => row.status === 'current') ? rows.filter(row => row.held).length : null
     return { configuration: doc.configuration, rows, sources, used, capacity, progress: used === null ? null : progress }
   }
-  async function sync(request: unknown): Promise<import('./windows.js').TicketWindowCommand> {
-    const r = record(request, 'sync', ['action', 'expectedRevision', 'operationId', 'batch', 'node', 'revision', 'generation'])
-    const batch = id(r.batch, 'batch'), node = id(r.node, 'node'), operationId = id(r.operationId, 'operationId')
-    if (revision(r.expectedRevision, 'expectedRevision') !== doc.configuration) conflict()
-    const current = await view(null)
-    const source = current?.sources.find(row => row.batch === batch)
-    const row = current?.rows.find(row => row.batch === batch && row.node === node)
-    const map = doc.bindings.find(b => b.mapping.batch === batch)?.mapping
-    if (!row || !map || source?.status !== 'current' || source.revision !== revision(r.revision, 'revision')) return conflict()
-    const handle = { operationId, workflowId: row.workflowId, localTicketId: row.localTicketId }
-    if (row.held && map.occupancy.acquire.includes(row.stage) && r.generation === undefined) return { ...handle, action: 'reserve' }
-    if (!row.held && map.occupancy.release.includes(row.stage) && r.generation !== undefined) {
-      const generation = revision(r.generation, 'generation')
-      if (generation > 0) return { ...handle, action: 'release', generation }
-    }
-    return invalid('sync requires a mapped acquisition or a verified release with the exact generation')
-  }
-  return { active: handles.size > 0, configuration: doc.configuration, apply, view, sync,
+  return { active: handles.size > 0, configuration: doc.configuration, apply, view,
     includes: (workflowId: string, localTicketId: string) => handles.has(keyOf(workflowId, localTicketId)) }
 }
 
+/** Agent-facing pages describe only bindings and source health, never GUI facts. */
 export function mappedPage(current: DeliveryMapView | undefined, configuration: number, request: unknown) {
   const raw = record(request, 'mapped', ['action', 'offset', 'version'])
   const offset = revision(raw.offset === undefined ? 0 : raw.offset, 'offset')
-  const { rows = [], sources = [], used = null, capacity = null } = current ?? {}
-  const version = digest(JSON.stringify([configuration, sources.map(({ batch, status, revision }) => [batch, status, revision])]))
-  if (offset > rows.length || (offset || raw.version !== undefined) && raw.version !== version) conflict()
-  const page = rows.slice(offset, offset + 6).map(({ status: _displayOnly, ...row }) => row)
+  const sources = current?.sources ?? []
+  const version = digest(JSON.stringify([configuration, sources.map(({ batch, source, status, revision }) => [batch, source, status, revision])]))
+  if (offset > sources.length || (offset || raw.version !== undefined) && raw.version !== version) conflict()
+  const page = sources.slice(offset, offset + 1).map(({ batch, source, status, revision, readAt }) => ({ batch, source, status, revision, readAt }))
   const end = offset + page.length
-  return { configuration, sources, used, capacity, version, rows: page, total: used === null ? null : rows.length,
-    next: end < rows.length ? { action: 'mapped', offset: end, version } : null }
+  return { configuration, sources: page, version, next: end < sources.length ? { action: 'mapped', offset: end, version } : null }
 }

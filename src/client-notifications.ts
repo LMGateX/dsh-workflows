@@ -30,12 +30,13 @@ export function parseBrowserNotificationPreferences(raw: unknown): BrowserNotifi
 }
 const pendingUser = (value: DecisionValue): boolean => value.pending === true && value.addressee?.kind === 'user'
 const rowKey = (row: { workflowId: string; decisionId: string }): string => JSON.stringify([row.workflowId, row.decisionId])
-const notificationIdentity = (view: ClientSessionSnapshot): string => JSON.stringify([view.caller.kind, view.caller.principalId, view.caller.sessionId, view.instance.instrumentInstanceId, view.instance.ownerSessionId, view.instance.controlWorkspaceId])
+const notificationIdentity = (view: ClientSessionSnapshot): string => JSON.stringify([view.caller.kind, view.caller.principalId, view.caller.sessionId, view.instance.controlWorkspaceId])
 /** Actual authenticated caller/instance only; neither policy display nor business text is identity. */
 export function notificationScope(view: ClientSessionSnapshot): string | null {
   if (view.policy?.collaborationEnabled !== true) return null
   const r = view.records, i = view.instance, c = view.caller
-  if (!r || !Array.isArray(r.decisions) || !Array.isArray(r.changes) || !r.scope || (r.scope.kind !== 'coordinator' && (r.scope.kind !== 'assigned' || !Array.isArray(r.scope.ticketIds))) || !view.policyGrants || !integer(view.policyGrants.revision, 0, Number.MAX_SAFE_INTEGER)) return null
+  if (r?.summary && 'decisionSource' in r.summary && r.summary.decisionSource !== 'current') return null
+  if (!r?.summary || !Array.isArray(r.decisions) || !r.scope || (r.scope.kind !== 'coordinator' && (r.scope.kind !== 'assigned' || !Array.isArray(r.scope.ticketIds))) || !view.policyGrants || !integer(view.policyGrants.revision, 0, Number.MAX_SAFE_INTEGER)) return null
   if (!i || !r.instance || !c || (c.kind === 'user' ? c.sessionId !== null : c.kind !== 'agent' || c.sessionId !== view.sessionId) || !c.principalId || !i.instrumentInstanceId || !i.ownerSessionId || !i.controlWorkspaceId || r.instance.instrumentInstanceId !== i.instrumentInstanceId || r.instance.ownerSessionId !== i.ownerSessionId || r.instance.controlWorkspaceId !== i.controlWorkspaceId || !integer(r.revision, 0, Number.MAX_SAFE_INTEGER)) return null
   return JSON.stringify([view.sessionId, c.kind, c.principalId, c.sessionId, i.instrumentInstanceId, i.ownerSessionId, i.controlWorkspaceId,
     r.scope.kind === 'coordinator' ? ['coordinator'] : ['assigned', r.scope.workflowId, [...r.scope.ticketIds].sort()],
@@ -51,51 +52,33 @@ export interface DecisionNotificationEpisode {
 }
 interface RowBaseline { readonly pending: boolean; readonly version: number; readonly entry: number | null }
 export interface DecisionEpisodeUpdate { readonly episodes: readonly DecisionNotificationEpisode[]; readonly pendingCount: number | null; readonly diagnostic: string }
-/** Fold from the last confirmed source DOCUMENT revision, never businessRevision or current row revision.
- * Unknown does not become an empty set. Rebaseline when continuity cannot be established. */
+/** Only compare observations in the same authorized scope. Document history is not a notification queue. */
 export class DecisionEpisodeTracker {
   private scope: string | null = null
-  private revision = 0
   private rows = new Map<string, RowBaseline>()
   private current = false
   isCurrent(episode: DecisionNotificationEpisode): boolean { const row = this.rows.get(rowKey(episode)); return this.current && episode.scope === this.scope && row?.pending === true && row.entry === episode.entryRevision }
   update(view: ClientSessionSnapshot | null): DecisionEpisodeUpdate {
     const scope = view && notificationScope(view), r = view?.records
-    if (!scope || !r || !r.decisions.every(row => row && typeof row.workflowId === 'string' && typeof row.decisionId === 'string' && row.value && integer(row.revision, 0, r.revision) && Array.isArray(row.history) && row.history.every(change => change && change.value && integer(change.revision, 0, row.revision))) || new Set(r.decisions.map(rowKey)).size !== r.decisions.length) { this.current = false; return { episodes: [], pendingCount: null, diagnostic: '读取或授权未知；未当作零项，暂停提醒' } }
-    const pendingCount = r.decisions.filter(row => pendingUser(row.value)).length
-    const baseline = (diagnostic: string): DecisionEpisodeUpdate => {
-      this.scope = scope; this.revision = r.revision; this.current = true
-      this.rows = new Map(r.decisions.map(row => [rowKey(row), { pending: pendingUser(row.value), version: row.revision, entry: null }]))
-      return { episodes: [], pendingCount, diagnostic }
+    if (!view || !scope || !r || !r.decisions.every(row => row && row.value && typeof row.workflowId === 'string' && typeof row.decisionId === 'string' && integer(row.revision, 0, Number.MAX_SAFE_INTEGER))
+      || new Set(r.decisions.map(rowKey)).size !== r.decisions.length || r.summary.pendingUserDecisionCount !== r.decisions.filter(row => pendingUser(row.value)).length) {
+      this.current = false
+      if (view && !scope) { this.scope = null; this.rows.clear() }
+      return { episodes: [], pendingCount: null, diagnostic: '读取或授权未知；未当作零项，暂停提醒' }
     }
-    if (this.scope !== scope) return baseline(this.scope === null ? '初见积压 ' + pendingCount + ' 项；仅建立基线，不逐条补响' : 'Session、实例或授权范围已变化；重新建立基线，不补响旧事项')
-    if (r.revision < this.revision) return baseline('源修订回退；连续性未知，重新建立基线')
-    if (r.historyCoverage?.purged && r.historyCoverage.checkpointRevision > this.revision) return baseline('历史已清理且 checkpoint 跨过观察基线；无法证明阶段连续，重新建立基线')
-    // Assigned snapshots filter EVERY historical version by authorization. A gap in the
-    // document event sequence could hide an unauthorized transition, not just an idle tick.
-    if (r.scope.kind === 'assigned' && r.revision > this.revision) {
-      const revisions = new Set(r.changes.filter(e => e.revision > this.revision).map(e => e.revision))
-      if (revisions.size !== r.revision - this.revision) return baseline('授权历史可能缺版本；无法证明连续，重新建立基线')
-    }
-    const episodes: DecisionNotificationEpisode[] = [], next = new Map<string, RowBaseline>()
-    let incomplete = false
+    const pendingCount = r.summary.pendingUserDecisionCount
+    const baseline = this.scope !== scope
+    const next = new Map<string, RowBaseline>(), episodes: DecisionNotificationEpisode[] = []
     for (const row of r.decisions) {
-      const key = rowKey(row), old = this.rows.get(key), changes = row.history.filter(change => change.revision > this.revision).sort((a, b) => a.revision - b.revision)
-      // A newly visible assigned row is NOT proof of creation; its first true may
-      // be a ticket-scope update to a previously unauthorized pending decision.
-      let pending: boolean | null = old?.pending ?? (r.scope.kind === 'coordinator' && !row.history.some(change => change.revision <= this.revision) ? false : null)
-      let entry = old?.entry ?? null
-      const anchor = row.history.find(change => change.revision === old?.version)
-      const valid = row.revision <= this.revision ? !!old && old.version === row.revision :
-        changes.length > 0 && changes[changes.length - 1]!.revision === row.revision && (!old || !!anchor && pendingUser(anchor.value) === old.pending || !!r.historyCoverage && r.historyCoverage.checkpointRevision <= this.revision)
-      if (!valid) { incomplete = true; next.set(key, { pending: pendingUser(row.value), version: row.revision, entry: null }); continue }
-      for (const change of changes) { const p = pendingUser(change.value); if (pending === null && p) incomplete = true; if (p && pending === false) entry = change.revision; if (!p) entry = null; pending = p }
-      if (pending !== pendingUser(row.value)) { incomplete = true; entry = null }
-      next.set(key, { pending: pendingUser(row.value), version: row.revision, entry })
-      if (pendingUser(row.value) && entry !== null && entry > this.revision) episodes.push({ id: JSON.stringify([notificationIdentity(view!), row.workflowId, row.decisionId, entry]), scope, workflowId: row.workflowId, decisionId: row.decisionId, entryRevision: entry, pendingCount })
+      const { source, documentRevision } = row
+      const key = rowKey(row), pending = pendingUser(row.value), prior = baseline ? undefined : this.rows.get(key)
+      const fresh = !baseline && r.scope.kind === 'coordinator' && pending && !prior?.pending
+      const entry = fresh ? documentRevision ?? row.revision : pending && prior?.version === row.revision ? prior.entry : null
+      if (fresh && entry !== null) episodes.push({ id: JSON.stringify([notificationIdentity(view), source, row.workflowId, row.decisionId, row.revision, entry]), scope, workflowId: row.workflowId, decisionId: row.decisionId, entryRevision: entry, pendingCount })
+      next.set(key, { pending, version: row.revision, entry })
     }
-    this.rows = next; this.revision = r.revision; this.current = true
-    return { episodes, pendingCount, diagnostic: incomplete ? '部分事项历史不足；仅对可证明的新阶段提醒，其余重新建立基线' : '仅覆盖已挂载会话；当前授权历史已核验，后台可能节流' }
+    this.rows = next; this.scope = scope; this.current = true
+    return { episodes, pendingCount, diagnostic: baseline ? '初见积压 ' + pendingCount + ' 项；仅建立基线，不逐条补响' : '仅按已挂载会话的文档待答事项提醒' }
   }
 }
 

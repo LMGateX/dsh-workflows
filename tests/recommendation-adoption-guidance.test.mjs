@@ -12,69 +12,69 @@ const value = result => {
   return result.value
 }
 const constraints = 'Wait for the maintainer to supply a qualified read-only runtime; no installation, download or SDK modification by this session.'
+const mapping = 'workflows_mapping'
 const question = {
-  question: 'Who supplies the read-only runtime?', status: 'open', pending: true,
-  addressee: { kind: 'user', principalId: operator.principalId },
+  id: 'runtime-path', questionRevision: 1, addressee: 'user', question: 'Who supplies the read-only runtime?',
   options: [{ key: 'maintainer-runtime', label: 'Maintainer supplies a read-only runtime' }, { key: 'defer', label: 'Defer this path' }],
-  recommendation: 'maintainer-runtime', context: constraints, awaitingImplementation: true,
+  recommendation: 'maintainer-runtime', context: constraints, impact: 'Wait for a trusted source rather than installing one.',
 }
 
-test('admitted put-decision explains how to mark one real option without granting adoption', async t => {
+test('admitted mapping guidance explains new-question proof and verification without granting adoption', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const ownerPolicy = await f.runtime.readOwnerDecisionPolicy(operator, 'root', signal())
   assert.equal(ownerPolicy.effective.status, 'disabled', 'writing guidance is also needed without preauthorization')
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
   const { tools } = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
-  const schema = tools.find(tool => tool.name === 'workflows_record')
-  assert.ok(schema, 'the real model request advertises the tool')
-  assert.match(schema.description, /stand alone.*question.*context.*options.*cost.*risk/u)
-  const apply = schema.parameters.properties.request.oneOf.find(branch => branch.properties.action.const === 'apply')
-  const put = apply.properties.command.oneOf.find(branch => branch.properties.action.const === 'put-decision')
-  const fields = put.properties.value
-  const { description, oneOf } = fields.properties.recommendation
-  assert.deepEqual(oneOf.map(branch => branch.type), ['string', 'null'])
-  assert.ok(!fields.required.includes('recommendation'))
-  assert.equal(typeof description, 'string', 'the admitted field must explain how to mark an option')
-  assert.match(schema.description, /mark a recommended option.*recommendation field guidance/u)
-  assert.match(description, /without preauthorization.*recommend exactly one real option.*exact options\.key/u)
-  assert.match(description, /unique keys.*do not match another option[’']s label/u)
-  assert.match(description, /not the label.*reason.*context or impact/u)
-  assert.match(description, /omit.*no single recommended option.*null to clear/u)
-  assert.match(description, /not adoption or authorization/u)
+  const schema = tools.find(tool => tool.name === mapping)
+  assert.ok(schema, 'mapping is visible in the real model request')
+  assert.ok(!tools.some(tool => tool.name === 'workflows_decision'))
+  assert.match(schema.description, /see help before proposing a recommendation or using adopt/)
+  assert.match(schema.description, /personal confirmation requirement takes priority/i)
+  assert.match(schema.description, /Adoption is not a user reply or permission to execute/)
+  const { contract } = value(await f.execute(mapping, { request: { action: 'help' } }))
+  assert.match(contract, /action:"adopt".*questionRevision.*documentRevision.*optionKey.*policyEpochId.*policyRevision.*challenge/)
+  assert.match(contract, /new questions in the next consecutive document revision.*only proposed with that challenge/)
+  assert.match(contract, /prior human replies.*Never adopt if a reply exists.*personalConfirmation.*eligibility is uncertain/)
+  assert.match(contract, /Verify the receipt against the exact question before recording it in the original/)
+  assert.doesNotMatch(contract, /maintainer-provided read-only runtime|put-decision|adopt-decision-recommendation/)
   if (process.env.DSH_CONTROLS_HOST_ROOT) {
     const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
-    const sdkDeclaration = renderToolsSdk([schema])
-    assert.ok(sdkDeclaration.includes('/** ' + description + ' */'), 'PTC presents this same field guidance')
+    const declaration = renderToolsSdk([schema])
+    assert.match(declaration, /tools[.]workflows_mapping/)
+    assert.match(declaration, /see help before proposing a recommendation or using adopt/)
+    assert.match(declaration, /not a user reply or permission to execute/)
   }
 })
 
-test('mounted guidance adopts the same path explicitly without re-confirmation or external operation permission', async t => {
+test('an explicit nested adoption binds the exact document question without granting external permission or recording a reply', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const initial = await f.runtime.readOwnerDecisionPolicy(operator, 'root', signal())
   await f.runtime.saveOwnerDecisionPolicy(operator, 'root', { operationId: 'enable', expectedRevision: 0, expectedScope: initial.instance, action: 'enable', durationMs: null }, signal())
-  const apply = async command => value(await f.execute('workflows_record', { request: { action: 'apply', command } }))
-  const read = async () => value(await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'decision' } } }))
-  await apply({ operationId: 'flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Read-only runtime path', axes: [] } })
-  const put = await apply({ operationId: 'question', expectedRevision: 1, workflowId: 'flow', decisionId: 'runtime-path', action: 'put-decision', references: ['task:runtime-input'], value: question })
-  assert.equal(put.recommendation.status, 'candidate')
-  const candidate = put.recommendation.candidate
-  const pending = (await read()).rows[0]
-  assert.equal(pending.pending, true)
-  assert.equal(pending.policySelection, undefined, 'support and current reads never select automatically')
-  assert.deepEqual(pending.recommendationSupport.candidate, candidate)
-
-  // This is the G regression: the mounted model-facing instruction must positively direct
-  // adoption, rather than let missing follow-through inputs imply another human choice.
-  const description = f.ctx.tools.get('workflows_record').description
-  assert.match(description, /explicitly adopt it rather than reconfirm the same authorized path/)
-  assert.match(description, /same decisionId/)
-  assert.match(description, /current business revision .* as expectedRevision, not decisionRevision/)
-  assert.match(description, /Only a successful adopted receipt records selection/)
-  assert.match(description, /grants no execution permission or external inputs/)
-  assert.doesNotMatch(description, /maintainer-provided read-only runtime/, 'the plugin does not prescribe this fixture as business policy')
-  assert.match(description, /explicit requirement for personal confirmation takes precedence/)
+  const invoke = async request => value(await f.execute(mapping, { request }))
+  const document = { revision: 1, decisions: [] }
+  f.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text: JSON.stringify(document) })
+  const bound = await invoke({ action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
+    mapping: { workflowId: 'flow', source: 'decisions.yaml' } })
+  assert.equal(bound.configuration, 1)
+  const before = await invoke({ action: 'mapped', kind: 'decisions' })
+  assert.equal(before.recommendations.length, 1)
+  const grant = before.recommendations[0]
+  assert.equal(grant.workflowId, 'flow')
+  assert.match(grant.challenge, /^[0-9a-f]{32}$/)
+  document.revision++
+  document.decisions.push({ ...question, events: [{ kind: 'proposed', ref: 'p1', challenge: grant.challenge }] })
+  const published = structuredClone(document)
+  const mapped = await invoke({ action: 'mapped', kind: 'decisions' })
+  assert.equal(mapped.configuration, 1)
+  assert.equal(mapped.sources[0].revision, 2)
+  assert.equal(mapped.sources[0].status, 'current')
+  assert.doesNotMatch(JSON.stringify(mapped), /runtime-path|maintainer-runtime|Who supplies|pending/)
+  const pending = (await f.runtime.readSession(caller('root'), 'root', signal())).records.decisions[0]
+  assert.equal(pending.value.pending, true)
+  assert.equal(pending.policySelection, undefined)
+  assert.equal(pending.value.recommendation, 'maintainer-runtime')
 
   // A native permission boundary, not a plugin business-risk classifier. The simulator's
   // bodies would only count dispatches; they never install, download or change any files.
@@ -90,49 +90,47 @@ test('mounted guidance adopts the same path explicitly without re-confirmation o
     }
   }
   await checkPermissions()
-  // Unrelated business progress separates global CAS from the candidate's source revision.
-  const progressed = await apply({ operationId: 'progress', expectedRevision: put.businessRevision, workflowId: 'other', action: 'put-workflow', value: { title: 'Independent progress', axes: [] } })
-  const command = { operationId: 'adopt', expectedRevision: candidate.decisionRevision, workflowId: 'flow', decisionId: 'runtime-path', action: 'adopt-decision-recommendation', references: ['decision:path-selection-only'], value: { optionKey: candidate.optionKey, decisionRevision: candidate.decisionRevision, policyEpochId: candidate.policyEpochId, policyRevision: candidate.policyRevision } }
-  const stale = await f.execute('workflows_record', { request: { action: 'apply', command } })
-  assert.equal(stale.isError, true)
-  assert.match(stale.error.message, /revision/i)
-  const current = await read()
-  assert.equal(current.revisions.business, progressed.businessRevision)
-  assert.notEqual(current.revisions.business, candidate.decisionRevision)
-  assert.deepEqual(current.rows[0].recommendationSupport.candidate, candidate)
-  command.expectedRevision = current.revisions.business
+  const command = { action: 'adopt', kind: 'decisions', operationId: 'adopt', ...grant, decisionId: question.id,
+    questionRevision: 1, documentRevision: 2, optionKey: question.recommendation }
+  // Current binding revision, previous document revision and question revision are not interchangeable.
+  for (const change of [{ documentRevision: 1 }, { questionRevision: 2 }, { optionKey: 'defer' },
+    { policyRevision: grant.policyRevision + 1 }, { challenge: mapped.recommendations[0].challenge }]) {
+    const stale = await f.execute(mapping, { request: { ...command, ...change } })
+    assert.equal(stale.isError, true)
+    assert.match(stale.error.message, /revision/i)
+  }
 
   // PTC uses this same typed nested dispatch boundary. This is an explicit test invocation,
   // not an automatic adopter, scanner, or a claim that a full PTC program/model ran.
   let parent, nestedParent
   f.ctx.on('tools/post-execute', async (exec, result, next) => {
-    if (exec.name === 'workflows_record' && exec.parent !== undefined) nestedParent = exec.parent
+    if (exec.name === mapping && exec.parent !== undefined) nestedParent = exec.parent
     return next()
   })
   f.ctx.tools.register(sdk.defineTool({ name: 'fixture_adopt_path', description: 'explicit nested adoption probe', parameters: {}, output: { schema: { type: 'json' }, render: (_, result) => [{ type: 'text', text: JSON.stringify(result) }] }, async execute(_, exec) {
     parent = { token: exec.token, host: exec.host }
-    return value(await executeRegistryTool(f.ctx, { name: 'workflows_record', arguments: { request: { action: 'apply', command } }, callId: 'nested-path-adopt', rootCallId: exec.rootCallId, parent, agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep }, loadSDK))
+    return value(await executeRegistryTool(f.ctx, { name: mapping, arguments: { request: command }, callId: 'nested-path-adopt', rootCallId: exec.rootCallId, parent, agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep }, loadSDK))
   } }))
   const adopted = value(await f.execute('fixture_adopt_path'))
   assert.equal(nestedParent?.token, parent.token)
   assert.equal(nestedParent.host, parent.host)
   assert.equal(adopted.kind, 'receipt')
-  assert.equal(adopted.appliedRevision, progressed.businessRevision + 1)
+  assert.equal(adopted.status, 'adopted')
   assert.equal(adopted.replayed, false)
-  assert.equal(adopted.recommendation.status, 'adopted')
-  assert.equal(adopted.recommendation.selection.selectedOptionKey, 'maintainer-runtime')
-  assert.equal(adopted.recommendation.selection.decisionSourceRevision, candidate.decisionRevision)
-  const selected = (await read()).rows[0]
-  assert.equal(selected.pending, false)
-  assert.equal(selected.awaitingImplementation, true, 'path selection is not task completion')
-  assert.equal(selected.recommendationSupport.status, 'adopted')
-  assert.equal(selected.policySelection.selectedOptionKey, 'maintainer-runtime')
+  for (const key of ['operationId', 'workflowId', 'decisionId', 'optionKey', 'questionRevision', 'documentRevision', 'policyEpochId', 'policyRevision'])
+    assert.equal(adopted.receipt[key], command[key], key)
+  assert.match(adopted.receipt.documentHash, /^[a-f0-9]{64}$/)
+  assert.match(adopted.receipt.proposalHash, /^[a-f0-9]{64}$/)
+  const replay = await invoke(command)
+  assert.equal(replay.replayed, true)
+  assert.deepEqual(replay.receipt, adopted.receipt)
+  assert.deepEqual(document, published)
   const full = await f.runtime.readSession(caller('root'), 'root', signal())
   const row = full.records.decisions[0]
   assert.equal(row.value.context, constraints)
   assert.equal(row.value.result, undefined, 'do not invent a human reply or completed runtime input')
-  assert.equal(row.history.at(-1).author.kind, 'agent')
-  assert.deepEqual(row.history.at(-1).references, ['task:runtime-input', 'decision:path-selection-only'])
+  assert.equal(row.value.pending, true, 'only recording a conclusion in the source can close the question')
+  assert.deepEqual(row.history, [])
   await checkPermissions()
   assert.equal(effects, 0, 'adopting a path neither executes nor authorizes external effects')
   const forbiddenPolicy = await f.execute('workflows_controls', { request: { action: 'save', intent: policy(), expectedRevision: 1 } })

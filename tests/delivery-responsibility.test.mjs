@@ -8,11 +8,13 @@ const { emptyResponsibilities, changeResponsibility: change, readResponsibilitie
   observeResponsibilityRuns: observe, assertReportScope, validateResponsibilities: valid } = await import(url)
 const handle = { workflowId: 'flow', localTicketId: 'A' }
 const context = () => ({ actorRef: 'lead', coordinator: true, now: 100, known: true, running: 1,
-  handles: [{ ...handle, generation: 1, held: true }],
+  handles: [{ ...handle }],
   members: ['lead', 'worker', 'supplier', 'reviewer'].map(memberRef => ({ memberRef, name: memberRef, running: memberRef === 'supplier' })) })
 const value = { role: 'owner', memberRef: 'worker', delegationRef: 'd1', delegationVersion: 'v1', scopeRef: 'scope-A' }
-const link = { action: 'link', operationId: 'link', handle, slot: 'owner', generation: 1, expectedRevision: 0, value }
+const link = { action: 'link', operationId: 'link', handle, slot: 'owner', expectedRevision: 0, value }
 const list = { action: 'list' }
+// Schema 1 stored numeric partitions, never the new delegation discriminator.
+const legacyState = state => ({ ...state, links: state.links.map(l => ({ ...l, epoch: 1 })) })
 
 test('assignment candidates are not owners; explicit link is local, versioned and does not change T or S', () => {
   const ctx = context(), state = emptyResponsibilities(), before = structuredClone(ctx)
@@ -27,8 +29,8 @@ test('assignment candidates are not owners; explicit link is local, versioned an
 
 const replace = { ...link, action: 'supersede', operationId: 'switch', expectedRevision: 1, expectedDelegationVersion: 'v1',
   value: { ...value, memberRef: 'reviewer', delegationVersion: 'v2' } }
-const end = { action: 'end', operationId: 'end', slot: 'owner', expectedRevision: 2, handle, generation: 1, expectedDelegationVersion: 'v2' }
-test('slot CAS compares the exact delegation and never changes another person or generation', () => {
+const end = { action: 'end', operationId: 'end', slot: 'owner', expectedRevision: 2, handle, expectedDelegationVersion: 'v2' }
+test('slot CAS compares the exact delegation and never resets after an end', () => {
   const ctx = context(), state = emptyResponsibilities()
   change(state, ctx, link)
   for (const command of [link, { ...replace, expectedDelegationVersion: 'wrong' }, { ...link, slot: 'second' },
@@ -42,20 +44,34 @@ test('slot CAS compares the exact delegation and never changes another person or
   assert.throws(() => change(state, ctx, { ...end, expectedDelegationVersion: 'v1' }))
   assert.equal(change(state, ctx, end).revision, 3)
   assert.equal(change(state, ctx, { ...link, operationId: 'relink', expectedRevision: 3 }).revision, 4)
-  ctx.handles[0].generation = 2
-  assert.throws(() => change(state, ctx, { ...end, expectedRevision: 4, expectedDelegationVersion: 'v1' }))
-  assert.equal(change(state, ctx, { ...link, operationId: 'new', generation: 2 }).revision, 1)
+  assert.throws(() => change(state, ctx, { ...end, expectedDelegationVersion: 'v1' }), /revision-conflict/)
+  assert.throws(() => change(state, ctx, { ...link, generation: 2 }), /invalid-input/)
   const row = facts(state, ctx).rows[0]
-  assert.equal(row.links.length, 1)
-  assert.deepEqual(row.history.map(l => [l.revision, l.generation]), [[1, 1], [2, 1], [4, 1]])
+  assert.equal(row.links[0].revision, 4)
+  assert.deepEqual(row.history.map(l => l.revision), [1, 2])
 })
 
-test('a release does not resurrect a previous no-T slot', () => {
+test('numeric legacy slots retain open evidence without granting current membership or resetting a new delegation', () => {
   const ctx = context(), state = emptyResponsibilities()
-  ctx.handles[0] = { ...handle, generation: null, held: false }
-  change(state, ctx, { ...link, generation: null })
-  ctx.handles[0].lastGeneration = 1
-  assert.deepEqual(read(state, ctx, list).rows[0].links, [])
+  const child = { ...ctx, coordinator: false, actorRef: 'worker' }
+  for (const epoch of [1, -1, 0]) {
+    change(state, ctx, link); change(state, ctx, report)
+    state.links.at(-1).epoch = epoch
+  }
+  const prior = structuredClone(state)
+  assert.equal(valid(prior, 1), true); assert.equal(valid(prior, 2), true)
+  const row = read(state, ctx, { action: 'get', handle }).rows[0]
+  assert.deepEqual(row.links, []); assert.deepEqual(row.exceptions, [])
+  assert.deepEqual(row.history.map(l => [l.legacy, l.historyId, l.exceptions[0].timeline[0].evidenceRef]),
+    ['0', '1', '2'].map(id => [true, id, 'gap-ref']))
+  assert.doesNotMatch(JSON.stringify(row), /epoch|generation|held/iu)
+  assert.deepEqual(read(state, child, list).rows, [])
+  assert.throws(() => assertReportScope(state, child, report), /access-denied/)
+  assert.deepEqual(state, prior)
+  change(state, ctx, link)
+  assert.deepEqual(read(state, child, list).rows[0].history, [])
+  assert.deepEqual(state.links.slice(0, 3), prior.links)
+  assert.equal(valid(state), true)
 })
 
 
@@ -72,7 +88,7 @@ test('reopening accepts real revisions only, not injected fields, getters, holes
 })
 
 
-test('the new generation never inherits a late outcome; duplicate edges coalesce, conflicting ones are quarantined', () => {
+test('the new delegation never inherits a late outcome; duplicate edges coalesce, conflicting ones are quarantined', () => {
   const ctx = context(), state = emptyResponsibilities()
   const worker = ctx.members[1]
   change(state, ctx, link)
@@ -81,8 +97,7 @@ test('the new generation never inherits a late outcome; duplicate edges coalesce
   assert.equal(observe(state, ctx), true)
   assert.equal(observe(state, ctx), false)
   assert.equal(facts(state, ctx).rows[0].links[0].startedAt, 110)
-  ctx.handles[0].generation = 2
-  change(state, ctx, { ...link, operationId: 'new', generation: 2 })
+  change(state, ctx, { ...replace, value: { ...value, delegationVersion: 'v2' } })
   Object.assign(worker, { running: false, endedAt: 140, stopReason: 'completed' })
   ctx.now = 150
   observe(state, ctx)
@@ -113,7 +128,7 @@ test('seven rows remain visible; running assistants do not count as owners and p
   add(ctx, state, 'owner', 'worker', 'owner', last)
   const view = () => read(state, ctx, list)
   assert.equal(view().rows.length, 7)
-  assert.deepEqual(view().counts, { held: 7, running: 1, runningOwners: 0, unlinked: 5, noReturn: 0, pending: 7 })
+  assert.deepEqual(view().counts, { running: 1, runningOwners: 0, unlinked: 5, noReturn: 0, pending: 7 })
   assert.deepEqual(view().rows[6].l0, { targetRef: 'lead', reason: 'not-running' })
   ctx.members[1].running = true; ctx.members[2].running = false
   assert.equal(view().counts.runningOwners, 1)
@@ -128,7 +143,7 @@ test('seven rows remain visible; running assistants do not count as owners and p
 })
 
 
-const report = { action: 'report', operationId: 'gap', handle, slot: 'owner', generation: 1, expectedRevision: 1,
+const report = { action: 'report', operationId: 'gap', handle, slot: 'owner', expectedRevision: 1,
   exceptionId: 'missing', expectedExceptionRevision: 0, actionRef: 'test', causeRef: 'supply', consumerRef: 'worker',
   assertionRef: 'a1', evidenceRef: 'gap-ref', observation: 'gap' }
 test('an unsupported gap has no return; repeat reports keep the initial evidence time and cannot forge observations', () => {
@@ -155,7 +170,7 @@ test('an unsupported gap has no return; repeat reports keep the initial evidence
 test('one producer, two consumers: a restart is not receipt; receipt is not a passed recheck', () => {
   const ctx = context(), state = emptyResponsibilities()
   const b = { ...handle, localTicketId: 'B' }
-  ctx.handles.push({ ...b, held: true, generation: 1 })
+  ctx.handles.push({ ...b })
   const supply = { ...report, producerRef: 'supplier', returnWhen: { kind: 'delivery', ref: 'shared-result' } }
   ctx.members[2].running = false
   for (const h of [handle, b]) {
@@ -197,7 +212,7 @@ const preview = { ...handle, localTicketId: 'B07/D20' }
 test('the same node number in another batch inherits neither ownership nor a passed recheck', () => {
   const ctx = context(), state = emptyResponsibilities()
   const next = { ...handle, localTicketId: 'B08/D20' }
-  ctx.handles = [preview, next].map(h => ({ ...h, generation: 1, held: true }))
+  ctx.handles = [preview, next].map(h => ({ ...h }))
   add(ctx, state, 'owner', 'worker', 'owner', preview)
   const owner = { ...ctx, coordinator: false, actorRef: 'worker' }
   const gap = { ...report, handle: preview }
@@ -209,14 +224,14 @@ test('the same node number in another batch inherits neither ownership nor a pas
   assert.deepEqual(rows.map(r => [r.handle, r.l0.reason, r.exceptions.map(e => e.status)]), [
     [preview, 'not-running', ['rechecked']], [next, 'unlinked', []],
   ])
-  assert.equal(counts.held, 2); assert.equal(counts.pending, 2)
+  assert.ok(!('held' in counts)); assert.equal(counts.pending, 2)
   assert.throws(() => read(state, owner, { action: 'get', handle: next }), /access-denied/)
 })
 
-test('shared supply leaves the second node due across a restart, a new generation and a handoff', () => {
+test('shared supply leaves the second node due across a restart, a new delegation and a handoff', () => {
   const ctx = context(), state = emptyResponsibilities()
   const stock = { ...handle, localTicketId: 'B07/D30' }
-  ctx.handles = [preview, stock].map(h => ({ ...h, generation: 1, held: true }))
+  ctx.handles = [preview, stock].map(h => ({ ...h }))
   const worker = { ...ctx, coordinator: false, actorRef: 'worker' }
   const receipt = { ...report, observation: 'received', producerRef: 'supplier', evidenceRef: 'shared-D10' }
   for (const h of [preview, stock]) {
@@ -237,24 +252,22 @@ test('shared supply leaves the second node due across a restart, a new generatio
     Object.assign(ctx.members[2], { runId, startedAt }); ctx.now = startedAt + 1; observe(state, ctx)
     due('worker')
   }
-  // Re-record the obligation explicitly. The same owner, slot and exception revisions collide across generations.
-  ctx.handles[1].generation = 2
-  change(state, ctx, { ...link, handle: stock, generation: 2, operationId: 'new-generation' })
-  change(state, ctx, { ...receipt, handle: stock, generation: 2, operationId: 'carry' })
+  change(state, ctx, { ...replace, handle: stock, value: { ...value, delegationVersion: 'renewed' } })
+  change(state, ctx, { ...receipt, handle: stock, expectedRevision: 2, operationId: 'carry' })
   const late = { ...pass, handle: stock, operationId: 'late', evidenceRef: 'proof-stock' }
   assert.throws(() => change(state, worker, late), /revision-conflict/)
   due('worker')
-  change(state, ctx, { ...replace, handle: stock, generation: 2 })
-  const current = { handle: stock, generation: 2, expectedRevision: 2, consumerRef: 'reviewer' }
+  change(state, ctx, { ...replace, handle: stock, expectedRevision: 2, expectedDelegationVersion: 'renewed' })
+  const current = { handle: stock, expectedRevision: 3, consumerRef: 'reviewer' }
   change(state, ctx, { ...receipt, ...current, operationId: 'handoff' })
   const before = structuredClone(state)
-  assert.throws(() => change(state, worker, { ...late, generation: 2 }), /access-denied/)
+  assert.throws(() => change(state, worker, late), /access-denied/)
   for (const actor of [worker, ctx]) assert.throws(() => change(state, actor, { ...late, ...current }), /access-denied/)
   assert.deepEqual(state, before)
   due('reviewer')
   const row = read(state, ctx, { action: 'get', handle: stock }).rows[0]
-  assert.deepEqual(row.history.map(l => [l.generation, l.revision, l.exceptions[0].status]),
-    [[1, 1, 'review-receipt'], [2, 1, 'review-receipt']])
+  assert.deepEqual(row.history.map(l => [l.revision, l.exceptions[0].status]),
+    [[1, 'review-receipt'], [2, 'review-receipt']])
   assert.equal(valid(state), true)
 })
 
@@ -268,7 +281,7 @@ test('task owner and the next consumer are distinct across slots without disclos
   // consumer the original link, or let a check in another slot erase it.
   change(state, ctx, report)
   state.links[0].reports[0].consumerRef = 'reviewer'
-  assert.equal(valid(state, 1, 'lead'), true)
+  assert.equal(valid(legacyState(state), 1, 'lead'), true)
   change(state, ctx, { ...report, operationId: 'review', slot: 'review', consumerRef: 'reviewer' })
   const [old, active] = facts(state, ctx).rows[0].exceptions
   assert.equal(old.responsibleOwner, 'worker')
@@ -298,19 +311,19 @@ test('task owner and the next consumer are distinct across slots without disclos
 test('authorization precedes slot conflicts and row visibility; a contributor cannot read or revise another slot', () => {
   const state = emptyResponsibilities(), ctx = context()
   const other = { ...handle, localTicketId: 'B' }
-  ctx.handles.push({ ...other, generation: 1, held: true })
+  ctx.handles.push({ ...other })
   change(state, ctx, link); add(ctx, state, 'reviewer', 'reviewer', 'review'); add(ctx, state, 'owner', 'supplier', 'owner', other)
   const child = { ...ctx, actorRef: 'worker', coordinator: false }
   change(state, child, report)
   const before = structuredClone(state)
-  for (const cmd of [replace, link, end, { ...report, slot: 'review' }, { ...report, slot: 'review', generation: 2 }]) {
+  for (const cmd of [replace, link, end, { ...report, slot: 'review' }]) {
     assert.throws(() => change(state, child, cmd), /access-denied/)
   }
   assert.deepEqual(state, before)
   const rows = read(state, child, list)
   assert.equal(rows.rows.length, 1)
   assert.equal(rows.counts.running, 0)
-  assert.equal(rows.counts.held, 1)
+  assert.ok(!('held' in rows.counts))
   assert.doesNotMatch(JSON.stringify(rows), /reviewer|supplier/)
   assert.throws(() => read(state, child, { action: 'get', handle: other }), /access-denied/)
   change(state, ctx, replace)
@@ -345,7 +358,7 @@ test('UTF-8 pages cover the entire directory and tail, bind the scope and preser
   const full = facts(state, ctx)
   assert.deepEqual(rows, full.rows)
   assert.deepEqual(members, full.members)
-  ctx.handles.at(-1).generation++
+  ctx.handles.pop()
   assert.throws(() => read(state, ctx, follow), /view-changed/)
 })
 
@@ -464,23 +477,19 @@ test('a confirmed in-flight producer can end after the gap; a stale run or unrel
 })
 
 
-test('old no-T commands cannot collide with an equal-revision no-T slot after release', () => {
+test('old command shapes cannot replay against an equally revised new slot', () => {
   const ctx = context(), state = emptyResponsibilities()
-  ctx.handles[0] = { ...handle, generation: null, held: false }
-  const unheld = { ...link, generation: null }
-  change(state, ctx, unheld)
-  ctx.handles[0].lastGeneration = 1
-  const row = read(state, ctx, list).rows[0]
-  assert.equal(row.lastGeneration, 1)
-  assert.throws(() => change(state, ctx, unheld), /revision-conflict/)
-  change(state, ctx, { ...unheld, lastGeneration: 1, operationId: 'after-release' })
-  const stale = { ...report, generation: null }
-  assert.throws(() => change(state, ctx, stale), /revision-conflict/)
-  change(state, ctx, { ...stale, lastGeneration: 1 })
+  change(state, ctx, link)
   const member = { ...ctx, coordinator: false, actorRef: 'worker' }
-  const check = () => assertReportScope(state, member, { ...stale, lastGeneration: 1 })
+  const before = structuredClone(state)
+  for (const fields of [{ generation: null }, { generation: 1 }, { lastGeneration: 1 }]) {
+    assert.throws(() => change(state, ctx, { ...report, ...fields }), /invalid-input/)
+    assert.throws(() => assertReportScope(state, member, { ...report, ...fields }), /invalid-input/)
+  }
+  assert.deepEqual(state, before)
+  const check = () => assertReportScope(state, member, report)
   check()
-  change(state, ctx, { ...replace, generation: null, lastGeneration: 1 })
+  change(state, ctx, replace)
   assert.throws(check, /access-denied/)
 })
 
@@ -497,24 +506,21 @@ test('a verbatim handoff is not a new delegation and cannot erase uncovered work
 })
 
 
-test('no-T creation uses a JSON-stable zero epoch; corruption cannot mask a negative zero', () => {
+test('a new slot is JSON stable and invalid legacy epochs fail closed', () => {
   const state = emptyResponsibilities(), ctx = context()
-  ctx.handles[0] = { ...handle, generation: null, held: false }
-  change(state, ctx, { ...link, generation: null })
+  change(state, ctx, link)
   assert.deepEqual(state, JSON.parse(JSON.stringify(state)))
   state.links[0].epoch = -0
   assert.equal(valid(state), false)
 })
 
-test('delivered inactive references remain candidates without inventing pending work; a real hold still matters', () => {
+test('legacy progress and lease data do not alter responsibility candidates', () => {
   const state = emptyResponsibilities(), ctx = context()
+  const before = read(state, ctx, list)
   ctx.handles[0] = { ...handle, generation: null, held: false, progress: { status: 'delivered' } }
-  const view = () => read(state, ctx, list)
-  assert.equal(view().rows[0].l0.reason, 'inactive')
-  assert.equal(view().counts.unlinked, 0)
-  assert.equal(view().counts.pending, 0)
+  assert.deepEqual(read(state, ctx, list), before)
   Object.assign(ctx.handles[0], { held: true, generation: 1 })
-  assert.equal(view().rows[0].l0.reason, 'unlinked')
+  assert.deepEqual(read(state, ctx, list), before)
 })
 
 
@@ -595,7 +601,7 @@ test('a reported supply start waits only on this active producer delegation, wit
   const view = () => facts(state, ctx).rows[0].exceptions[0]
   assert.equal(view().status, 'waiting'); assert.equal(view().startEvidence, 'matched')
   assert.doesNotMatch(JSON.stringify(read(state, child, { action: 'get', handle })), /supplier|started|build/)
-  assert.equal(valid(state, 1), false); assert.equal(valid(state, 2), true)
+  assert.equal(valid(legacyState(state), 1), false); assert.equal(valid(state, 2), true)
   ctx.known = false; assert.equal(view().status, 'unverified'); ctx.known = true
   ctx.members[2].runId = 'elsewhere'; assert.equal(view().status, 'unverified'); ctx.members[2].runId = 'p'
   change(state, ctx, { ...end, slot: 'build', expectedRevision: 1, expectedDelegationVersion: 'v1' })
@@ -611,11 +617,11 @@ test('only a current completed owner with no known follow-up invites a manual ne
   assert.equal(check(), false, 'assistant still active')
   ctx.members[2].running = false; assert.equal(check(), true)
   ctx.known = false; assert.equal(check(), false); ctx.known = true
-  ctx.handles[0].progress = { status: 'delivered' }; assert.equal(check(), false); delete ctx.handles[0].progress
+  ctx.handles[0].progress = { status: 'delivered' }; assert.equal(check(), true); delete ctx.handles[0].progress
   ctx.members[1].stopReason = 'cancelled'; observe(state, ctx); assert.equal(check(), false)
 })
 
-const target = { handle, slot: 'owner', generation: 1, expectedRevision: 1, exceptionId: 'missing', expectedExceptionRevision: 1 }
+const target = { handle, slot: 'owner', expectedRevision: 1, exceptionId: 'missing', expectedExceptionRevision: 1 }
 const proposal = { ...target, action: 'propose', operationId: 'ask', expectedProposalRevision: 0, proposalRef: 'P',
   scopeRef: 'scope', basisRef: 'proof', roleNeed: 'producer', returnWhen: { kind: 'reply', ref: 'R' }, recheckRef: 'test' }
 function setup() {
@@ -632,7 +638,7 @@ test('only the assigned owner can propose against an open, current exception and
   assert.equal(current().proposal.proposalRef, 'P'); assert.equal(current().followup, 'await-decision')
   assert.equal(current().nextActor, 'coordinator'); assert.equal(current().responsibleOwner, 'worker')
   assert.equal(current().proposalRevision, 1); assert.equal(current().nextRef, undefined)
-  assert.equal(valid(state, 1), false); assert.equal(valid(JSON.parse(JSON.stringify(state))), true)
+  assert.equal(valid(legacyState(state), 1), false); assert.equal(valid(JSON.parse(JSON.stringify(state))), true)
   const before = structuredClone(state)
   assert.throws(() => change(state, lead, proposal), /access-denied/)
   for (const bad of [{}, { expectedProposalRevision: 1, expectedExceptionRevision: 0 }, { roleNeed: '' }, { source: 'host' }]) {
@@ -695,7 +701,7 @@ test('sender cannot acknowledge receipt; a returned decision remains reported un
 
 test('a partial directory on another current link withholds recovery even after a trusted completion', () => {
   const { state, lead } = setup()
-  const b = { ...handle, localTicketId: 'B' }; lead.handles.push({ ...b, held: true, generation: 1 })
+  const b = { ...handle, localTicketId: 'B' }; lead.handles.push({ ...b })
   add(lead, state, 'owner', 'reviewer', 'owner', b)
   Object.assign(lead.members[3], { runId: 'review', startedAt: 101, endedAt: 102, stopReason: 'completed' })
   lead.now = 103; observe(state, lead); lead.members.splice(1, 1)
@@ -704,7 +710,7 @@ test('a partial directory on another current link withholds recovery even after 
   const focused = read(state, lead, { action: 'get', handle: b })
   assert.equal(focused.coverage, 'partial')
   assert.equal(focused.rows.length, 1)
-  assert.equal(focused.counts.held, 1)
+  assert.ok(!('held' in focused.counts))
   assert.equal(focused.rows[0].l0.reason, view.rows[1].l0.reason)
   lead.members.push({ memberRef: 'worker', name: 'worker', running: false })
   const complete = read(state, lead, { action: 'get', handle: b })
@@ -725,7 +731,7 @@ test('two review axes and a corrected cause keep the original comparison and ver
   }
   assert.equal(current().causeRef, 'supply'); assert.equal(current().review.causeRef, 'corrected')
   assert.equal(current().revision, 6); assert.equal(current().status, 'no-return')
-  assert.equal(current().timeline, undefined); assert.equal(valid(state, 1), false); assert.equal(valid(state), true)
+  assert.equal(current().timeline, undefined); assert.equal(valid(legacyState(state), 1), false); assert.equal(valid(state), true)
   const detail = read(state, owner, { action: 'get', handle }).rows[0].exceptions[0]
   assert.deepEqual(detail.timeline.map(e => e.action), ['report', 'propose', 'decide', ...Array(5).fill('report')])
   const reviews = detail.timeline.filter(e => e.review).map(e => e.review)
@@ -766,9 +772,9 @@ test('an ambiguous old lead pass remains open for a proposal until the lead pers
   change(state, lead, pass)
   const item = state.links[0].reports[0]
   assert.equal(item.leadRecheck, true)
-  assert.equal(valid(state, 1, 'lead'), false)
+  assert.equal(valid(legacyState(state), 1, 'lead'), false)
   delete item.leadRecheck // schema 1 could be authored by the operator or the agent
-  assert.equal(valid(state, 1, 'lead'), true)
+  assert.equal(valid(legacyState(state), 1, 'lead'), true)
   const current = () => read(state, lead, { action: 'get', handle }).rows[0].exceptions[0]
   assert.equal(current().status, 'review-receipt')
   assert.equal(current().timeline[0].result, 'passed')
@@ -789,11 +795,11 @@ test('replay checks the current reporter identity; old proxy rechecks stay reada
   const pass = { ...report, operationId: 'passed', expectedExceptionRevision: 1, observation: 'rechecked',
     versionRef: 'v', result: 'passed', evidenceRef: 'checked' }
   change(state, owner, pass)
-  assert.equal(valid(state, 1, 'lead'), true)
+  assert.equal(valid(legacyState(state), 1, 'lead'), true)
   assert.equal(current().status, 'rechecked', 'legacy member self-recheck remains unambiguous')
   assert.throws(() => assertReportScope(state, lead, pass), /access-denied/)
   state.links[0].reports[1].authorRef = 'lead'
-  assert.equal(valid(state, 1, 'lead'), true)
+  assert.equal(valid(legacyState(state), 1, 'lead'), true)
   assert.equal(current().status, 'review-receipt')
 })
 
@@ -840,7 +846,7 @@ test('one authorized cut separates pending approval, unrelated work, receipt, ma
   const lead = { ...context(), leadRef: 'lead' }, state = emptyResponsibilities()
   const owner = { ...lead, actorRef: 'worker', coordinator: false }
   const handles = Array.from('ABCDE', localTicketId => ({ ...handle, localTicketId }))
-  lead.handles.splice(0, 1, ...handles.map(h => ({ ...h, generation: 1, held: true })))
+  lead.handles.splice(0, 1, ...handles.map(h => ({ ...h })))
   for (const h of handles) add(lead, state, 'owner', h.localTicketId === 'E' ? 'reviewer' : 'worker', 'owner', h)
   add(lead, state, 'producer', 'supplier', 'build', handles[3])
   Object.assign(lead.members[2], { runId: 'p', startedAt: 101 })
@@ -863,25 +869,23 @@ test('one authorized cut separates pending approval, unrelated work, receipt, ma
   assert.deepEqual(reopened, state)
 })
 
-test('legacy lead recheck is personal, stays in its original epoch and never follows a replacement', () => {
+test('legacy lead recheck is personal, stays in its original slot and never follows a replacement', () => {
   const ctx = { ...context(), leadRef: 'lead' }, state = emptyResponsibilities()
-  ctx.handles[0] = { ...handle, generation: null, held: false, lastGeneration: 3 }
-  const slot = { generation: null, lastGeneration: 3 }
-  change(state, ctx, { ...link, ...slot })
-  change(state, ctx, { ...report, ...slot })
+  change(state, ctx, link)
+  change(state, ctx, report)
   const original = state.links[0].reports[0]
   original.consumerRef = 'lead' // permitted when the legacy record was written
   const readOne = () => read(state, ctx, { action: 'get', handle }).rows[0]
   assert.equal(readOne().exceptions[0].recheckRoute, 'lead')
-  const pass = { ...report, ...slot, consumerRef: 'lead', observation: 'rechecked', result: 'passed', versionRef: 'v2',
+  const pass = { ...report, consumerRef: 'lead', observation: 'rechecked', result: 'passed', versionRef: 'v2',
     evidenceRef: 'fresh', operationId: 'recheck', expectedExceptionRevision: 1 }
-  assert.throws(() => change(state, ctx, { ...pass, lastGeneration: 2 }), /revision-conflict/)
+  assert.throws(() => change(state, ctx, { ...pass, lastGeneration: 2 }), /invalid-input/)
   assert.throws(() => change(state, ctx, { ...pass, consumerRef: 'worker' }), /access-denied/)
   const previous = structuredClone(state)
   change(state, ctx, pass)
   assert.equal(readOne().exceptions[0].status, 'rechecked')
   assert.equal(valid(state, 2, 'lead'), true)
-  change(previous, ctx, { ...replace, ...slot })
+  change(previous, ctx, replace)
   const old = read(previous, ctx, { action: 'get', handle }).rows[0].history[0].exceptions[0]
   assert.equal(old.recheckRoute, 'manual')
   assert.equal(old.nextActor, undefined)
@@ -916,7 +920,7 @@ for (const [last, legacyConsumer] of [[false, 'reviewer'], [true, 'supplier']]) 
     }
     const input = { recipient: 'lead', role: 'lead', level: 'L1', turn: '1', eligible: true, injectT: true, facts: facts(state, ctx) }
     const ledger = emptyReminders(), first = planReminder(ledger, input)
-    assert.match(first.text, /flow\/A@1:legacy-review/)
+    assert.match(first.text, /flow\/A:legacy-review/)
     const seen = witnessReminder(ledger, first)
     input.turn = '2'
     assert.equal(planReminder(seen, input).reason, 'unchanged')
@@ -924,7 +928,7 @@ for (const [last, legacyConsumer] of [[false, 'reviewer'], [true, 'supplier']]) 
     const after = read(state, ctx, { action: 'get', handle })
     assert.equal(after.rows[0].history[0].exceptions[0].recheckRoute, 'manual')
     assert.equal(after.rows[0].l0.reason, 'waiting'); assert.equal(after.counts.pending, 0)
-    assert.match(planReminder(seen, { ...input, facts: after }).text, /flow\/A@1:waiting/)
+    assert.match(planReminder(seen, { ...input, facts: after }).text, /flow\/A:waiting/)
   })
 }
 

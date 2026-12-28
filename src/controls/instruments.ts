@@ -23,6 +23,8 @@ export interface InstrumentAuthority {
 export interface InstrumentFilter { readonly workflowId?: string; readonly afterRevision?: number }
 /** Optional additive READ metadata; absent on older hosts, null when first-version proof/access is unavailable. */
 export interface InstrumentDecisionTime {
+  readonly source?: string
+  readonly documentRevision?: number | null
   /** First put: epoch milliseconds and source revision (not a business CAS token). */
   readonly registration?: { readonly recordedAt: number; readonly revision: number } | null
   /** Latest business update, never a viewer update or idempotent replay. */
@@ -39,13 +41,14 @@ export interface InstrumentSnapshot {
   readonly workflows: readonly WorkflowRecord[]
   readonly tickets: readonly TicketRecord[]
   readonly taskReferences: readonly (TaskReferenceRecord & { readonly provenance?: Pick<InstrumentCurrentProvenance, 'author' | 'recordedAt'> })[]
-  readonly capabilities: { readonly taskReferences: true; readonly taskReferenceProgress: true; readonly storageVersions: readonly [1, 2, 3, 4, 5, 6]; readonly structuredDecisionResults: true; readonly decisionRecommendationAdoption: boolean }
+  readonly capabilities: { readonly taskReferences: true; readonly taskReferenceProgress: boolean; readonly storageVersions: readonly [1, 2, 3, 4, 5, 6]; readonly structuredDecisionResults: true; readonly decisionRecommendationAdoption: boolean }
   /** Unfiltered authorized obligations; focusing a new workflow never erases old matters. */
   readonly decisions: readonly (DecisionRecord & InstrumentDecisionTime & { readonly view: DecisionViewValue })[]
   readonly changes: readonly InstrumentEvent[]
   readonly historyCoverage?: {readonly checkpointRevision:number;readonly purged:boolean}
   readonly summary: {
     readonly countingScope: 'instance' | 'assignment'
+    readonly decisionSource?: 'unbound' | 'current' | 'unknown'
     readonly totalTickets: number
     readonly totalTaskReferences: number
     readonly statusCounts: readonly { readonly workflowId: string; readonly axisKey: string; readonly label: string; readonly counting: 'exclusive' | 'overlapping'; readonly unreported: number; readonly statuses: readonly { readonly statusKey: string; readonly label: string; readonly count: number; readonly meaning: string | null; readonly summaryPriority?: number }[] }[]

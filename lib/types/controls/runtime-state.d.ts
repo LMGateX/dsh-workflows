@@ -9,7 +9,6 @@ export interface TeamLink {
     readonly taskId: string;
     readonly workflowId: string;
     readonly localTicketId: string;
-    readonly generation: number;
     readonly report?: {
         readonly revision: number;
         readonly taskRevision: number;
@@ -18,6 +17,9 @@ export interface TeamLink {
         readonly value: TeamReport;
     };
 }
+type LegacyTeamLink = TeamLink & {
+    readonly generation: number;
+};
 /** Host-produced task permissions and exact execution associations; never model receipts. */
 export interface TaskAssignment {
     readonly sessionId: string;
@@ -50,7 +52,9 @@ export interface RuntimeDocument {
     /** Native-observed lifecycle facts, one row per native child session; never a strong binding. */
     readonly nativeExecutions: readonly NativeExecutionFact[];
     readonly teamLinks?: readonly TeamLink[];
+    readonly legacyTeamLinks?: readonly LegacyTeamLink[];
 }
 export type RuntimeStorage = VersionedStorage<RuntimeDocument>;
 export declare const INITIAL_RUNTIME_DOCUMENT: RuntimeDocument;
 export declare const parseRuntimeDocument: (value: unknown) => RuntimeDocument;
+export {};

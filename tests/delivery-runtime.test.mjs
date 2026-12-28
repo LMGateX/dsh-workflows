@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { actualAgent, caller, fixture, operator, policy, signal, ticket, workflow } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, fixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
 
+const workflow = { title: 'Delivery', axes: [] }
 const context = (f, who, session, read, write = false, control = signal()) =>
   f.runtime.withDeliveryContext(who, session, control, write, read)
 
@@ -27,27 +28,19 @@ test('only a verified ordinary reader reaches delivery; checking eligibility nev
   assert.deepEqual({ effects, tables }, { effects: 2, tables: 0 })
 })
 
-test('all seven handles, exact release epochs and task reports stay scoped to the reader', async t => {
+test('authorized handles stay scoped to the reader without lease or progress fields', async t => {
   const f = await fixture(t, { initialPolicy: policy({ enabled: true, ticketWindowSize: 8 }) })
   await f.apply('put-workflow', { value: workflow })
-  for (const localTicketId of ['1', '2', '3', '4', '5', '6']) {
-    await f.apply('put-ticket', { localTicketId, value: ticket() })
-    await f.window('reserve', localTicketId)
+  for (const localTicketId of ['1', '2', '3', '4', '5', '6', '7']) {
+    await f.apply('put-task-reference', { localTicketId, value: { locator: 'task', source: { kind: 'unverified' } } })
   }
-  await f.apply('put-task-reference', { localTicketId: '7', value: { locator: 'seventh', source: { kind: 'unverified' } } })
-  await f.apply('set-task-progress', { localTicketId: '7', value: { status: 'in-progress' } })
-  await f.window('reserve', '7')
   await f.assign('old-child', 'flow', ['7'])
   const read = id => context(f, caller(id), id, async cut => (await cut.facts()).context)
   const all = await read('root')
   assert.equal(all.handles.length, 7)
-  assert.ok(all.handles.every(h => h.held && h.generation === 1))
-  await f.window('release', '7', { generation: 1 })
-  const child = await read('old-child')
-  assert.deepEqual(child.handles.map(h => [h.localTicketId, h.generation, h.held, h.lastGeneration, h.progress.status]),
-    [['7', null, false, 1, 'in-progress']])
-  await f.window('reacquire', '7', { generation: 1 })
-  assert.equal((await read('old-child')).handles[0].generation, 2)
+  assert.deepEqual([...all.handles].sort((a, b) => a.localTicketId.localeCompare(b.localTicketId)),
+    [...'1234567'].map(localTicketId => ({ workflowId: 'flow', localTicketId })))
+  assert.deepEqual((await read('old-child')).handles, [{ workflowId: 'flow', localTicketId: '7' }])
   await f.assign('old-child', null)
   await assert.rejects(read('old-child'))
 })
@@ -55,7 +48,7 @@ test('all seven handles, exact release epochs and task reports stay scoped to th
 test('direct creation identity binds run edges; S counts all running descendants without exposing siblings to a member', async t => {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
   await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-ticket', { localTicketId: '1', value: ticket() })
+  await f.apply('put-task-reference', { localTicketId: '1', value: { locator: 'task', source: { kind: 'unverified' } } })
   await f.assign('old-child', 'flow', ['1'])
   const a = f.agents.get('old-child')
   const b = actualAgent('new-child', { parent: 'root', managed: true })
@@ -120,14 +113,14 @@ test('an unavailable native count keeps positive direct evidence but never prove
   assert.ok(view.members.some(m => m.running))
 })
 
-test('a delayed publication is valid after returning from the queue but not after T or authority changes', async t => {
+test('a delayed publication is valid after returning from the queue but not after identity or authority changes', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
   await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-ticket', { localTicketId: 'A', value: ticket() })
+  await f.apply('put-task-reference', { localTicketId: 'A', value: { locator: 'task', source: { kind: 'unverified' } } })
   const publish = () => context(f, caller('root'), 'root', async cut => { await cut.facts(); return cut.current })
   const first = await publish()
   assert.equal(first(), true)
-  await f.window('reserve', 'A')
+  await f.apply('put-task-reference', { localTicketId: 'B', value: { locator: 'task', source: { kind: 'unverified' } } })
   assert.equal(first(), false)
   const next = await publish()
   assert.equal(next(), true)

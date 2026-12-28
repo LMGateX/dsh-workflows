@@ -143,7 +143,11 @@ test('model overview and health page retain unknown coverage without raw source 
   const overview = await modelRead(f)
   assert.equal(overview.isError, false)
   assert.equal(overview.value.records, null)
-  assert.equal(overview.value.collections.ticket.coverage, 'unknown')
+  assert.equal(overview.value.collections.ticket, undefined)
+  for (const kind of ['workflow', 'task-reference']) {
+    assert.equal(overview.value.collections[kind].coverage, 'unknown')
+    assert.equal(overview.value.collections[kind].total, null)
+  }
   assert.equal(JSON.stringify(overview).includes(marker), false)
   const page = await modelRead(f, { kind: 'health', limit: 100 })
   assert.equal(page.isError, false)

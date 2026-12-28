@@ -146,7 +146,7 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
     })).toBe(true)
     await page.setViewportSize({ width: 1440, height: 970 })
     await expect(page.locator('[data-settings-preset]')).toHaveText([
-      '仅工作流', '轻量协作', '完整协作（推荐）', '仅待裁决', '自定义',
+      '仅工作流', '轻量协作', '完整协作（推荐）', '自定义',
     ])
     const diff = page.locator('[data-settings-diff]')
     await preset(page, 'full').click()
@@ -156,7 +156,7 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
     await category(page, 'skills')
     await persistence(page).selectOption('off')
     await category(page, 'overview')
-    await preset(page, 'decisions').click()
+    await preset(page, 'light').click()
     await expect(diff).toContainText(/裁决/)
     await page.locator('[data-settings-apply]').click()
     await scope(page, 'Project B')
@@ -171,7 +171,9 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
     const id = await scopeId(page, 'Consumption')
     const saved = await command('policy')
     expect(saved.extensionEnabled).toBe(false)
-    expect(saved.workspaceOverrides[id]).toMatchObject({ workspace: { enabled: true, decisionOnly: true }, skills: { persistentUse: false } })
+    expect(saved.workspaceOverrides[id]).toMatchObject({ workspace: { enabled: true }, pendingDecisions: { enabled: true },
+      skills: { persistentUse: false } })
+    expect(saved.workspaceOverrides[id].workspace).not.toHaveProperty('decisionOnly')
     expect(Object.keys(saved.workspaceOverrides)).toEqual([id])
     const reopened = await open('dark')
     await scope(reopened, 'Consumption')
@@ -189,8 +191,8 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
   })
 })
 
-test('T summaries are off by default and persist only for the chosen workspace after a cold start', async ({ boot }) => {
-  const label = '向 Agent 上下文注入 T 占位摘要'
+test('T references are off by default and persist only for the chosen workspace after a cold start', async ({ boot }) => {
+  const label = '向 Agent 提供 T 参考值'
   const card = page => page.getByRole('region', { name: 'Agent 上下文', exact: true })
   const checkbox = page => card(page).getByRole('checkbox', { name: label, exact: true })
   const settings = page => category(page, 'collaboration')
@@ -199,14 +201,14 @@ test('T summaries are off by default and persist only for the chosen workspace a
     const page = await open()
     await settings(page)
     await scope(page, '全局默认')
-    await expect(card(page)).toContainText('T 占位摘要默认关闭')
+    await expect(card(page)).toContainText('T 参考值默认不注入')
     await expect(checkbox(page)).toHaveCount(0)
     await scope(page, 'Consumption')
     await expect(checkbox(page)).not.toBeChecked()
     const id = await scopeId(page, 'Consumption')
     await card(page).getByText(label, { exact: true }).click()
     await expect(checkbox(page)).toBeChecked()
-    await expect(card(page)).toContainText(/来源：.*非权威、非实时，可能滞后/)
+    await expect(card(page)).toContainText('仅提供配置的参考值，不提供占位、进度或余量。')
     await scope(page, 'Project B')
     await expect(checkbox(page)).not.toBeChecked()
     expect((await command('policy')).workspaceOverrides).toEqual({})

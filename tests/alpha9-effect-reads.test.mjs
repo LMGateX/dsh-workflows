@@ -5,36 +5,43 @@ import { setImmediate as tick } from 'node:timers/promises'
 import { actualAgent, caller, core, deferred, fixture, loadSDK, mountedFixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
-test('an ordinary legacy resource lookup failure does not claim a failed durability commit', async t => {
+const { sourceKey } = await import('../src/model-tools.ts')
+const workflow = { title: 'Reader', axes: [] }
+const selector = { domain: 'records', key: sourceKey('records', 'workflow', 'flow') }
+
+test('an ordinary identity lookup failure does not claim a failed durability commit', async t => {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
   const who = caller('root')
+  await f.apply('put-workflow', { value: workflow })
   const samples = []
   f.ports.reportConsumptionTiming = sample => samples.push(sample)
   const first = await f.runtime.preStep(who, signal())
   assert.match(first[0]?.content[0]?.text, /Current runtime facts/)
-  const read = f.resourceStorage.read.bind(f.resourceStorage)
-  const compareAndSwap = f.resourceStorage.compareAndSwap.bind(f.resourceStorage)
-  const outage = new Error('ordinary fixture resource read failure')
+  const read = f.instrumentStorage.read.bind(f.instrumentStorage)
+  const compareAndSwap = f.instrumentStorage.compareAndSwap.bind(f.instrumentStorage)
+  const outage = new Error('ordinary fixture identity read failure')
   let failed = false, writes = 0
-  f.resourceStorage.read = async () => { if (!failed) { failed = true; throw outage } return read() }
-  f.resourceStorage.compareAndSwap = (...args) => { writes++; return compareAndSwap(...args) }
-  await assert.rejects(f.runtime.resourceAction(who, 'root', { action: 'read', resourceId: 'fixture-resource' }, signal()), error => error === outage)
+  f.instrumentStorage.read = async (...args) => { if (!failed) { failed = true; throw outage } return read(...args) }
+  f.instrumentStorage.compareAndSwap = (...args) => { writes++; return compareAndSwap(...args) }
+  await assert.rejects(f.runtime.readModelSource(who, 'root', selector, signal()), error => error === outage)
+  assert.equal(failed, true)
   samples.length = 0
   const next = await f.runtime.preStep(who, signal())
   assert.deepEqual(samples.map(sample => sample.outcome), ['current'])
   assert.doesNotMatch(next.map(message => message.content[0].text).join(''), /durability-commit-failed/)
+  const recovered = await f.runtime.readModelSource(who, 'root', selector, signal())
+  assert.deepEqual(recovered.source.value.value, workflow)
   assert.equal(writes, 0)
 })
 
-test('an aborted opened resource read releases only its read wait', async t => {
+test('an aborted opened identity read releases only its read wait', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
   const who = caller('root'), control = new AbortController()
-  await f.read()
+  await f.apply('put-workflow', { value: workflow })
   const entered = deferred(), release = deferred()
-  const storage = f.resourceStorage
-  const opened = { ...storage, async read() { entered.resolve(); await release.promise; return storage.read() } }
-  f.ports.captureResourceStorage = () => ({ opened })
-  const reading = f.runtime.resourceAction(who, 'root', { action: 'read', resourceId: 'fixture-resource' }, control.signal)
+  const read = f.instrumentStorage.read.bind(f.instrumentStorage)
+  f.instrumentStorage.read = async id => { entered.resolve(); await release.promise; return read(id) }
+  const reading = f.runtime.readModelSource(who, 'root', selector, control.signal)
   const reason = new Error('operator abandoned fixture read')
   const rejected = assert.rejects(reading, error => error === reason)
   let next
@@ -49,6 +56,8 @@ test('an aborted opened resource read releases only its read wait', async t => {
     release.resolve()
     await Promise.allSettled([reading, next])
   }
+  const recovered = await f.runtime.readModelSource(who, 'root', selector, signal())
+  assert.deepEqual(recovered.source.value.value, workflow)
 })
 
 test('aborting a history query cannot release an already-issued backfill CAS', { timeout: 4_000 }, async t => {

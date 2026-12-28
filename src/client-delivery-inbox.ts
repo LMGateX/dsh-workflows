@@ -22,7 +22,7 @@ type Item = Exact & {
   form: 'relay' | 'notice'; sender: string; senderSessionId: string; senderCreatedAt?: number; agentName?: string; continuable?: boolean; replyTo?: { agent: string }
   stopReason?: string; summary?: string; delivery?: 'uncertain' | 'notice'; enqueuedAt?: number; receivedAt?: number
   previousBySender?: { basis: 'same-sender'; seq: number; arrivalIndex?: number; messageId: string }
-  responsibilities?: { workflowId: string; localTicketId: string; generation: number | null; lastGeneration?: number
+  responsibilities?: { workflowId: string; localTicketId: string
     role: string; slot: string; delegationVersion: string; revision: number }[]
 }
 type Page = { action: 'list'; items: Item[]; total: number; next: string | null; complete: boolean;
@@ -82,7 +82,7 @@ function check(page: Page, history: boolean) {
         || item.previousBySender.arrivalIndex !== undefined && !valid(item.previousBySender.arrivalIndex) || typeof item.previousBySender.messageId !== 'string')
       || [item.agentName, item.summary, item.stopReason].some(text => text !== undefined && typeof text !== 'string')
       || item.responsibilities !== undefined && (!Array.isArray(item.responsibilities) || item.responsibilities.some(link =>
-        !(link.generation === null || valid(link.generation)) || !valid(link.revision)
+        !valid(link.revision)
         || [link.workflowId, link.localTicketId, link.role, link.slot, link.delegationVersion].some(v => typeof v !== 'string')))) throw new Error()
     if (item.unavailable) continue
     if (!Array.isArray(item.blocks) || !item.blocks.length || item.blocks.some(block => block.type !== 'text' || typeof block.text !== 'string')) throw new Error()
@@ -325,9 +325,7 @@ export function DeliveryInbox(props: Props) {
           item.receivedAt !== undefined && h('div', null, t('接收：', 'Received: '), new Date(item.receivedAt).toLocaleString())),
         canReadFacts && !!item.responsibilities?.length && h('div', null, h('strong', null, t('入队时责任', 'At arrival')),
           item.responsibilities.map((link, index) => h('div', { key: index }, link.workflowId, ' / ', link.localTicketId, ' · ',
-            link.generation !== null ? 'T ' + link.generation : t('无 T', 'No T'),
-            link.lastGeneration !== undefined && t('（上次代次 ', ' (last generation ') + link.lastGeneration + t('）', ')'),
-            ' · ', link.role, link.slot !== link.role && ' / ' + link.slot, t(' · 委派版本 ', ' · Delegation '), link.delegationVersion, ' · r', link.revision))),
+            link.role, link.slot !== link.role && ' / ' + link.slot, t(' · 委派版本 ', ' · Delegation '), link.delegationVersion, ' · r', link.revision))),
         item.previousBySender?.basis === 'same-sender' && h('small', null, t('同一发送者的上一件：#', 'Previous from same sender: #'),
           sequenceLabel(item.previousBySender), ' · ', item.previousBySender.messageId,
           t('。仅同一发送者，不证明同次运行或回复关系。', '. Same sender only; not proof of the same run or a reply.')),

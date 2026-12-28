@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, normalize } from 'node:path'
-import { resourceContributesToConsumption } from './consumption.js'
+function resourceContributesToConsumption(row: ResourceRecord): boolean {
+  return row.status !== 'retired' || row.identity.ownership !== 'owned'
+}
 import { array, boolean, freeze, id, increment, memoized, record, revision } from './validation.js'
 import { createDomainVersionedStorage, immutableDocumentParser, MemoryVersionedStorage, versionedTableProof } from './versioned-storage.js'
 import type { VersionedStorage, VersionedTable } from './versioned-storage.js'

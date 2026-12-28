@@ -1,6 +1,5 @@
-import type { CurrentHandle, DeliveryContext, Member } from './delivery-responsibility.js';
+import type { Handle, DeliveryContext, Member } from './delivery-responsibility.js';
 import type { InstrumentCurrentSnapshot } from './instruments.js';
-import type { TicketLease } from './windows.js';
 import type { RuntimeSnapshot } from './remote-contract.js';
 import type { HostPorts } from '../host.js';
 import type { NativeExecutionFact } from './native-executions.js';
@@ -14,7 +13,6 @@ export interface DeliveryRuntimeCut {
     readonly ownerCreatedAt: number;
     readonly coordinator: boolean;
     readonly modelInboxAllowed: boolean;
-    /** Verified workspace opt-in for host holds only; no document mapping in effect. */
     readonly injectT?: boolean;
     readonly actorRef: string;
     readonly leadRef: string;
@@ -26,8 +24,8 @@ export interface DeliveryRuntimeCut {
     commit<V>(write: () => Promise<V>): Promise<V>;
 }
 export declare function deliveryMemberRef(instanceId: string, sessionId: string, createdAt: number): string;
-/** The window program sees all leases. Never use that collection as authority for a row. */
-export declare function deliveryHandles(records: InstrumentCurrentSnapshot, leases: readonly TicketLease[]): CurrentHandle[];
+/** This is an identity projection of the caller’s authorized records, never document rows. */
+export declare function deliveryHandles(records: InstrumentCurrentSnapshot, _unused?: readonly unknown[]): Handle[];
 /** The old native table has no creation identity. Never graft a pre-restart or
  * unpaired native row onto a reused id. Confirmed associations are separately
  * persisted by the delivery service, not rebuilt here from the latest 64 rows. */

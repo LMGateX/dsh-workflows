@@ -4,7 +4,6 @@ import './fixtures/instrument-source.mjs'
 
 // Accepted public seam: complete owned InstrumentConsumption text, not private caches.
 // The source-only loader emits no artifacts or shared dependency changes.
-const { parseInstrumentCommand } = await import('../src/controls/instrument-state.ts')
 const { InstrumentConsumption } = await import('../src/controls/consumption.ts')
 const identity = { principalId: 'agent:root', sessionId: 'root', instrumentInstanceId: 'I', ownerSessionId: 'root' }
 const instance = { instrumentInstanceId: 'I', ownerSessionId: 'root', controlWorkspaceId: 'W' }
@@ -21,7 +20,7 @@ function fixture(on = false, injectT = false) {
   }, records: { instance, revision: 1, businessRevision: 1, viewerRevision: 0, scope: { kind: 'coordinator' },
     capabilities: { taskReferences: true, decisionRecommendationAdoption: true },
     workflows: [], tickets: [], taskReferences: [], decisions: [], summary: {
-      countingScope: 'instance', totalTickets: 0, totalTaskReferences: 0, statusCounts: [], pendingDecisionCount: 0,
+      decisionSource: 'current', countingScope: 'instance', totalTickets: 0, totalTaskReferences: 0, statusCounts: [], pendingDecisionCount: 0,
       pendingUserDecisionCount: 0, pendingForPrincipalCount: 0, awaitingImplementationCount: 0,
     } }, windows: { instance, configurationRevision: 1, status: 'ready', reason: null, scope: { kind: 'coordinator' },
       runtimeKnowledge: { known: true, runtimeId: 'R', reason: null }, tickets: [], executions: [],
@@ -64,12 +63,6 @@ test('ordinary ended rows become counts while live, abnormal, unknown and linked
   // Even an honest budget omission retains the exact current query and whole-source signature.
   assert.equal(facts.nativeExecutions.total, 11)
   snapshot.nativeExecutions = [execution('linked', { lane: { workflowId: 'F', ticketIds: ['T'], task: null, source: 'inferred' } })]
-  snapshot.pendingRelease = [{ workflowId: 'F', localTicketId: 'T', generation: 4, label: null }]
-  facts = parse((await feed.readForConsumption(identity)).text)
-  assert.equal(facts.nativeExecutions.ordinaryEnded, 0)
-  assert.equal(facts.nativeExecutions.rows[0].sessionId, 'linked')
-  assert.equal(facts.pendingRelease.rows[0].generation, 4)
-  snapshot.pendingRelease = []
   snapshot.records.decisions = [decision('pending-linked')]
   facts = parse((await feed.readForConsumption(identity)).text)
   assert.equal(facts.nativeExecutions.ordinaryEnded, 0, 'same workflow unresolved decision retains execution visibility')
@@ -87,19 +80,15 @@ function tree(over = {}) {
         gitCommonDir: '/repo/.git', gitDir: '/repo/.git/worktrees/one', branchRef: 'refs/heads/one', branchOid: 'a', headOid: 'a' } },
       business: { state: 'open' } }, ...over }
 }
-test('downshifted Git details and configuration sources remain recoverable and invalidate even same-digest tails', async () => {
+test('retired Git changes are ignored but configuration provenance still invalidates', async () => {
   const snapshot = fixture()
   snapshot.worktreeObservations = [tree()]
   const feed = feedFor(snapshot)
   const first = await feed.readForConsumption(identity)
   const facts = parse(first.text)
-  const row = facts.worktreeObservations.rows[0]
-  assert.equal(row.check.facts, undefined)
-  assert.equal(row.check.state, 'verified')
-  assert.equal(row.query.query.kind, 'worktree-observation')
-  assert.equal(row.query.query.recordId, 'tree-1')
+  assert.equal(facts.worktreeObservations, undefined)
   snapshot.worktreeObservations[0].value.check.facts.branchOid = 'b'
-  assert.notEqual((await feed.readForConsumption(identity)).text, null)
+  assert.equal((await feed.readForConsumption(identity)).text, null)
   snapshot.policy.sources['workspace.enabled'] = 'global'
   assert.notEqual((await feed.readForConsumption(identity)).text, null)
   assert.equal((await feed.readForConsumption(identity)).text, null)
@@ -138,11 +127,11 @@ test('clipped record and window scopes point to the overview scope and optional 
 })
 
 const decision = (id, over = {}) => ({ workflowId: 'F', decisionId: id, revision: 3,
-  value: { question: 'Qualified input?', status: 'partial', pending: true, awaitingImplementation: true,
+  value: { question: 'Qualified input?', status: 'partial', pending: true, addressee: { kind: 'user' },
     result: { answer: '只授权fixture', source: { kind: 'native', messageId: 'user-message' }, included: ['isolated'], excluded: ['install', 'restart'] }, ...over },
   provenance: { author: { kind: 'agent', principalId: 'agent:root', sessionId: 'root' }, references: ['spec#scope'], recordedAt: 4 } })
 
-test('window operation OFF retains old constraints, opted-in pending release and trees; missing coverage is not empty', async () => {
+test('window OFF retains only native stops and source-backed decision signals', async () => {
   const snapshot = fixture(true, true)
   snapshot.policy.features.windows = { requested: false, status: 'disabled', reason: 'feature-disabled' }
   snapshot.windows.status = 'disabled'
@@ -156,17 +145,10 @@ test('window operation OFF retains old constraints, opted-in pending release and
   snapshot.nativeStops = [{ sessionId: 'stopped', turn: 2, outcome: 'unobservable', lane: null, evidence: null }]
   const text = (await feedFor(snapshot).readForConsumption(identity)).text
   const facts = parse(text)
-  assert.equal(facts.records.decisions.rows[0].decisionId, 'old')
-  assert.deepEqual(facts.records.decisions.rows[0].value.result.excluded, ['install', 'restart'])
-  assert.equal(facts.records.decisions.rows[0].value.awaitingImplementation, true)
-  assert.equal(facts.pendingRelease.rows[0].generation, 2)
-  assert.equal(facts.worktreeObservations.counts.open, 1)
-  assert.equal(facts.nativeStops.rows[0].outcome, 'unobservable')
+  assert.equal(facts.records.summary.pendingUserDecisionCount, 1)
+  assert.doesNotMatch(text, /Qualified input|交付报告|worktreeObservations|pendingRelease/)
   const off = parse((await feedFor({ ...snapshot, policy: fixture().policy }).readForConsumption(identity)).text)
   assert.equal(off.pendingRelease, undefined)
-  assert.deepEqual(off.records.decisions, facts.records.decisions)
-  assert.deepEqual(off.worktreeObservations, facts.worktreeObservations)
-  assert.deepEqual(off.nativeStops, facts.nativeStops)
   const notices = text.split('Current runtime notices:')[1].split(marker)[0]
   assert.doesNotMatch(notices, /stopped|交付报告/)
   assert.match(notices, /nativeStops.*unknown[/]unobservable is not a cause/)
@@ -175,7 +157,6 @@ test('window operation OFF retains old constraints, opted-in pending release and
   delete snapshot.worktreeObservations
   const missing = parse((await feedFor(snapshot).readForConsumption(identity)).text)
   assert.equal(missing.nativeExecutions.coverage, 'not-recorded')
-  assert.equal(missing.worktreeObservations.coverage, 'not-recorded')
 })
 
 test('frozen same fixtures measure baseline 8ff0d7e and candidate protocol/notices/JSON bytes and characters', async t => {
@@ -228,12 +209,7 @@ test('frozen same fixtures measure baseline 8ff0d7e and candidate protocol/notic
     Object.assign(snapshot.windows.S, { used: live, available: 3 - live, byState: { running: live, released: 0 },
       depth: { direct: live, deeper: 0, unknown: 0, levels: live ? { 1: live } : {} } })
     const who = snapshot.sessionId === 'root' ? identity : { ...identity, sessionId: 'child' }
-    for (const [kind, rows] of [['workflow', snapshot.records.workflows], ['ticket', snapshot.records.tickets], ['decision', snapshot.records.decisions]]) {
-      for (const [index, row] of rows.entries()) assert.doesNotThrow(() => parseInstrumentCommand({
-        action: 'put-' + kind, operationId: 'measure-' + kind + index, expectedRevision: 0, workflowId: row.workflowId,
-        ...(kind === 'ticket' ? { localTicketId: row.localTicketId } : kind === 'decision' ? { decisionId: row.decisionId } : {}), value: row.value,
-      }), name + ' must be accepted by the public command parser')
-    }
+    assert.ok(snapshot.records.decisions.every(row => typeof row.value.question === 'string'))
     const frozen = structuredClone(snapshot)
     const newText = (await feedFor(frozen).readForConsumption(who)).text
     const baseline = baselineMeasurements[name], candidate = parts(newText)
@@ -257,17 +233,11 @@ test('derived empty categories require readable dependencies and preserve missin
     assert.equal(feed.cachedText(identity), null)
     if (dependency === 'windows') {
       assert.equal(facts.nativeStops.coverage, 'unknown')
-      assert.equal(facts.tSource.status, 'unknown')
-      assert.equal(facts.pendingRelease, undefined)
-    } else {
-      assert.equal(facts.pendingRelease.coverage, 'unknown', 'records are necessary to prove no release obligation')
-      assert.equal(facts.pendingRelease.query.query.kind, 'pending-release')
-    }
+    } else assert.equal(facts.records, null)
   }
   const degraded = fixture(true, true)
   degraded.health.push({ scope: 'windows', status: 'stale', reason: 'old-source' })
   const staleFacts = parse((await feedFor(degraded).readForConsumption(identity)).text)
-  assert.equal(staleFacts.tSource.status, 'unknown')
   assert.equal(staleFacts.pendingRelease, undefined)
   assert.equal(staleFacts.nativeStops.coverage, 'stale')
   const snapshot = fixture(true, true)
@@ -280,28 +250,27 @@ test('derived empty categories require readable dependencies and preserve missin
   snapshot.records.scope = snapshot.windows.scope = { kind: 'coordinator' }
   delete snapshot.pendingRelease
   facts = parse((await feedFor(snapshot).readForConsumption(identity)).text)
-  assert.equal(facts.pendingRelease.coverage, 'not-recorded')
+  assert.equal(facts.pendingRelease, undefined)
 })
 
 test('OFF known-empty categories share [] without confusing restricted or unknown coverage', async () => {
   const snapshot = fixture()
   const text = (await feedFor(snapshot).readForConsumption(identity)).text
   const facts = parse(text)
-  assert.deepEqual(facts.records.decisions, [])
   assert.deepEqual(facts.nativeExecutions, [])
-  assert.deepEqual(facts.worktreeObservations, [])
+  assert.equal(facts.worktreeObservations, undefined)
   assert.match(text, /\[\] means known empty/)
   assert.match(text, /OFF.*no new|OFF.*do not initiate/)
   assert.equal(facts.policy.sources, undefined)
   assert.deepEqual(facts.policy.query, { tool: 'workflows_record', action: 'read' })
-  snapshot.health.push({ scope: 'resources', status: 'restricted', reason: 'coordinator-only' })
+  snapshot.health.push({ scope: 'native-stops', status: 'restricted', reason: 'coordinator-only' })
   const restricted = parse((await feedFor(snapshot).readForConsumption(identity)).text)
-  assert.equal(restricted.resources.coverage, 'restricted')
-  snapshot.health[1] = { scope: 'resources', status: 'unknown', reason: 'read failed' }
-  assert.equal(parse((await feedFor(snapshot).readForConsumption(identity)).text).resources.coverage, 'unknown')
+  assert.equal(restricted.nativeStops.coverage, 'restricted')
+  snapshot.health[1] = { scope: 'native-stops', status: 'unknown', reason: 'read failed' }
+  assert.equal(parse((await feedFor(snapshot).readForConsumption(identity)).text).nativeStops.coverage, 'unknown')
 })
 
-test('lightweight task markers reflect authorized groups, exact evidence and not a second ticket ledger', async () => {
+test('task references provide scoped identity without resurrecting progress markers', async () => {
   const snapshot = fixture(true)
   const author = { kind: 'agent', principalId: 'agent:child', sessionId: 'child' }
   const blocker = { reason: 'Await upstream schema', owner: 'maintainer', resumeWhen: 'Schema is published' }
@@ -314,14 +283,8 @@ test('lightweight task markers reflect authorized groups, exact evidence and not
   snapshot.records.summary.totalTaskReferences = 3
   const feed = feedFor(snapshot)
   const first = await feed.readForConsumption(identity)
-  const { records } = parse(first.text)
-  assert.deepEqual(records.taskReferenceProgress.groups.rows.map(row => [row.workflowId, row.counts]),
-    [['F', { unmarked: 1, 'not-started': 0, 'in-progress': 0, blocked: 1, delivered: 0 }],
-      ['G', { unmarked: 0, 'not-started': 0, 'in-progress': 0, blocked: 0, delivered: 1 }]])
-  assert.deepEqual(records.taskReferences.rows.find(row => row.localTicketId === 'A').value.progress, { status: 'blocked', blocker, author, recordedAt: 42 })
-  assert.equal(records.tickets.length, 0)
-  const fieldMeaning = /set-task-progress.*blocked.*delivered.*entire referenced task.*not proof/i
-  assert.match(first.text, fieldMeaning)
+  assert.doesNotMatch(first.text, /set-task-progress|Await upstream schema|taskReferenceProgress|delivered/)
+  assert.equal(parse(first.text).records.taskReferences.total, 3)
   assert.doesNotMatch(first.text, /only at key transitions|whole-ticket block[/]unblock/)
   snapshot.records.taskReferences[0].value.progress.recordedAt = 44
   assert.equal((await feed.readForConsumption(identity)).actionKey, first.actionKey, 'no action changed when only the report time did')
@@ -330,10 +293,6 @@ test('lightweight task markers reflect authorized groups, exact evidence and not
   snapshot.sessionId = 'child'
   snapshot.records.scope = snapshot.windows.scope = snapshot.authorizationScope = assigned
   const worker = (await feed.readForConsumption({ ...identity, sessionId: 'child', principalId: 'agent:child' })).text
-  const workerFacts = JSON.parse(worker.split('\n')[1])
-  assert.deepEqual(workerFacts.records.taskReferenceProgress.counts, { unmarked: 0, 'not-started': 0, 'in-progress': 0, blocked: 1, delivered: 0 })
-  assert.equal(workerFacts.records.taskReferences.rows[0].progress.status, 'blocked')
-  assert.match(worker, fieldMeaning)
-  assert.doesNotMatch(worker, /not-assigned|Root closeout|only at key transitions/)
+  assert.doesNotMatch(worker, /set-task-progress|Await upstream schema|taskReferenceProgress|delivered|not-assigned/)
   assert.ok(Buffer.byteLength(worker) <= 4096)
 })

@@ -1,5 +1,5 @@
 import { createElement as h, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { taskGeneration, taskHandle } from './client-task-progress.js'
+import { taskHandle } from './client-task-progress.js'
 import type { ChangeEvent, CSSProperties, ReactElement } from 'react'
 import type { ClientSessionSnapshot, ControlsRemote, DeliveryConnection, WorkflowLocale } from './client.js'
 import { waitForAbort } from './controls/read-wait.js'
@@ -390,11 +390,10 @@ function DeliveryView(props: Props & { access: Access; t: Text }) {
       request: (request, signal) => call(props, 'inbox', request, signal) }) : h(DeliveryFacts, { ...props, key: revision }))
 }
 
-type Fact = { handle: { workflowId: string; localTicketId: string }; generation: number | null; lastGeneration?: number; held: boolean; partialRow?: true; pending: boolean;
-  progress?: { status: string; recordedAt: number; blocker?: { owner: string; reason: string; resumeWhen: string } };
+type Fact = { handle: { workflowId: string; localTicketId: string }; partialRow?: true; pending: boolean;
   links: Link[]; history: Link[]; exceptions: ExceptionFact[]; l0: { targetRef?: string; reason: string } }
 type Link = { slot: string; revision: number; role: string; memberRef: string; delegationVersion: string; delegationRef: string; scopeRef: string;
-  epoch: number; partialLink?: true; exceptions?: ExceptionFact[]; closed?: { action: 'end' | 'supersede' };
+  historyId: string; legacy?: true; partialLink?: true; exceptions?: ExceptionFact[]; closed?: { action: 'end' | 'supersede' };
   running?: boolean | null; runId?: string; startedAt?: number; endedAt?: number; observedAt?: number; stopReason?: string; runConflict?: boolean }
 type HistoryEvent = { action: 'report' | 'propose' | 'decide' | 'delivery'; revision: number; at: number; authorRef?: string
   review?: { comparisonRef: string; axisRef: string; causeRef: string; impactRef: string; dispositionRef: string } }
@@ -409,7 +408,7 @@ type ExceptionFact = { slot: string; revision: number; exceptionId: string; stat
   delivery?: { stage: 'proposal' | 'decision'; state: 'sent' | 'received' | 'unknown'; eventRef: string; at: number; exceptionRevision: number }
   assertionRef: string; evidenceRef: string; nextRef?: string; firstAt: number; updatedAt: number; returnWhen?: { kind: string; ref: string } }
 type Facts = { rows: Fact[]; asOf: number; coverage: 'complete' | 'partial'; next: string | null; members: { name: string; memberRef: string; running: boolean | null }[];
-  counts: { held: number; running: number; runningOwners: number; unlinked: number; noReturn: number; pending: number } }
+  counts: { running: number; runningOwners: number; unlinked: number; noReturn: number; pending: number } }
 function joinTimeline(parts: ExceptionFact[]) {
   const joined: ExceptionFact[] = []
   for (const part of parts) {
@@ -441,11 +440,10 @@ async function readFacts(props: Props, signal: AbortSignal, handle?: Fact['handl
     if (!last || !part.partialRow || !last.partialRow || part.handle.workflowId !== last.handle.workflowId || part.handle.localTicketId !== last.handle.localTicketId) {
       joined.push({ ...part, links: [...part.links], exceptions: [...part.exceptions], history: [...part.history] }); continue
     }
-    if (last.generation !== part.generation || last.lastGeneration !== part.lastGeneration) throw new Error()
     last.links.push(...part.links); last.exceptions.push(...part.exceptions)
     for (const link of part.history) {
       const prior = last.history.at(-1)
-      if (link.partialLink && prior?.partialLink && link.slot === prior.slot && link.revision === prior.revision && link.epoch === prior.epoch) {
+      if (link.partialLink && prior?.partialLink && link.slot === prior.slot && link.revision === prior.revision && typeof link.historyId === 'string' && link.historyId === prior.historyId) {
         prior.exceptions = [...prior.exceptions!, ...link.exceptions!]
       } else last.history.push(link)
     }
@@ -469,14 +467,6 @@ function manualReview(e: ExceptionFact, t: Text) {
     'Legacy exception: record the disposition and original check on the source task. If still needed, verify the consumer’s delegation and report separately under their own link. The old record stays open.'))
 }
 
-function occupancy(t: Text, generation: number | null, lastGeneration?: number) {
-  if (generation !== null) return taskGeneration(t, generation)
-  const none = t('无 T', 'No T')
-  return lastGeneration === undefined ? none : none + t('（已释放 ', ' (released ') + taskGeneration(t, lastGeneration) + t('）', ')')
-}
-function historicalOccupancy(t: Text, epoch: number) {
-  return occupancy(t, epoch > 0 ? epoch : null, epoch < 0 ? -epoch : undefined)
-}
 function roleName(t: Text, role: string) {
   const names: Record<string, string> = { owner: t('任务主责', 'Task owner'), consumer: t('消费方', 'Consumer'),
     coordinator: t('协调者', 'Coordinator'), producer: t('供方', 'Producer'), reviewer: t('审查者', 'Reviewer'),
@@ -518,7 +508,7 @@ function ReviewHistory(props: FactsProps & { handle: Fact['handle']; onFailure()
     h('small', null, t('历史单独读取于 ', 'History read separately at '), when(history.asOf), history.coverage === 'partial' && t(' · 部分覆盖', ' · Partial coverage'),
       t('。报告条数不代表复审轮次。', '. Report count is not a review round count.')),
     row.exceptions.map(e => events(e, false)),
-    row.history.map((link, i) => h('div', { key: i }, historicalOccupancy(t, link.epoch), ' · ', link.slot, ' · ', versions(t, link.revision, link.delegationVersion),
+    row.history.map((link, i) => h('div', { key: i }, link.slot, ' · ', versions(t, link.revision, link.delegationVersion),
       link.exceptions?.map(e => events(e, true)))),
     button('closeHistory', t('收起历史', 'Close history'), () => set(undefined)))
 }
@@ -583,7 +573,7 @@ function DeliveryFacts(props: FactsProps) {
     receipt && note((receipt.changed ? t('已保存，', 'Saved, ') : t('未变化，', 'Unchanged, '))
       + (receipt.exceptionRevision === undefined ? t('责任修订 ', 'responsibility revision ') + receipt.revision
         : t('例外修订 ', 'exception revision ') + receipt.exceptionRevision)),
-    h('strong', tag('counts'), ['T ' + count(counts.held), 'S ' + count(counts.running), t('已关联运行主责 ', 'Linked running task owners ') + count(counts.runningOwners),
+    h('strong', tag('counts'), ['S ' + count(counts.running), t('已关联运行主责 ', 'Linked running task owners ') + count(counts.runningOwners),
       t('未关联 ', 'Unlinked ') + count(counts.unlinked), t('无回流 ', 'No return ') + count(counts.noReturn), t('已核等待 ', 'Verified waits ') + waits, t('待核 ', 'Review ') + count(counts.pending)].join(' · ')),
     h('small', null, coverage === 'complete' ? t('完整覆盖', 'Complete') : t('部分覆盖，仅列所见', 'Partial; visible only'), t(' · 取数 ', ' · Read at '), when(facts.asOf),
       t('。等待按例外计，待核按当前任务计，主责按人去重；各列可重叠，运行不代表正在做每项任务。使用节点计划时，任务主责就是该节点主责。',
@@ -592,12 +582,10 @@ function DeliveryFacts(props: FactsProps) {
     [...causes].filter(([, ids]) => ids.length > 1).map(([cause, ids]) => h('div', { key: cause }, t('共因 ', 'Shared cause '), cause, ': ', ids.join(', '))),
     !rows.length && note(coverage === 'complete' ? t('当前无在办行。', 'No active rows.') : t('覆盖不足，未见可核行。', 'No verified rows in partial coverage.')),
     rows.map(row => h('details', { ...tag('row'), key: JSON.stringify([row.handle.workflowId, row.handle.localTicketId]), style: { borderTop: field.border, paddingTop: 8 } },
-      h('summary', { style: { cursor: 'pointer' } }, h('strong', null, taskHandle(t, row.handle.workflowId, row.handle.localTicketId)), ' · ',
-        row.held ? taskGeneration(t, row.generation) : occupancy(t, null, row.lastGeneration),
+      h('summary', { style: { cursor: 'pointer' } }, h('strong', null, taskHandle(t, row.handle.workflowId, row.handle.localTicketId)),
         t(' · 任务主责：', ' · Task owner: '), name(row.links.find(link => link.role === 'owner')?.memberRef),
         ' · ', labels[row.l0.reason === 'waiting' && !row.exceptions.some(verifiedWait) ? 'unverified' : row.l0.reason] ?? row.l0.reason, row.pending && t(' · 待核', ' · Review')),
       h('div', { style: group },
-        h('div', null, t('来源报告：', 'Reported: '), row.progress?.status ?? '—', ' · ', when(row.progress?.recordedAt), row.progress?.blocker && evidence(t, row.progress.blocker)),
         h('div', null, t('观察对象：', 'Observation target: '), name(row.l0.targetRef)),
         (props.access.grants.operator.includes('link') || props.access.grants.operator.includes('report') && row.links.length > 0)
           && h(ResponsibilityEdit, { ...props, row, members, onSave: result => { saveReceipt(result); set(undefined); refresh(n => n + 1) } }),
@@ -614,7 +602,7 @@ function DeliveryFacts(props: FactsProps) {
           h('small', null, t('首报 ', 'First reported '), when(e.firstAt), t(' · 例外报告更新 ', ' · Exception report updated '), when(e.updatedAt)), evidence(t, e))),
         props.access.supportedRights?.includes('propose') && (row.exceptions.length > 0 || row.history.length > 0)
           && h(ReviewHistory, { ...props, handle: row.handle, onFailure: () => set(null) }),
-        row.history.length > 0 && h('details', null, h('summary', null, t('旧代关联与运行', 'Previous links & runs')), row.history.map((link, i) => h('div', { key: i }, historicalOccupancy(t, link.epoch), ' · ', roleName(t, link.role), ' · ', name(link.memberRef), ' · ', versions(t, link.revision, link.delegationVersion), evidence(t, link))))))))
+        row.history.length > 0 && h('details', null, h('summary', null, t('历史关联与运行', 'Previous links & runs')), row.history.map((link, i) => h('div', { key: i }, roleName(t, link.role), ' · ', name(link.memberRef), ' · ', versions(t, link.revision, link.delegationVersion), evidence(t, link))))))))
 }
 
 type EditorProps = FactsProps & { row: Fact; members: Facts['members']; onSave(receipt: FactReceipt): void }
@@ -630,8 +618,7 @@ function ResponsibilityEdit(props: EditorProps) {
   const current = row.links.find(link => link.slot === slot)
   const exceptions = row.exceptions.filter(e => e.slot === slot)
   const original = exceptions.find(e => e.exceptionId === get('existing'))
-  const epoch = row.held ? row.generation : -(row.lastGeneration ?? 0)
-  const prior = row.history.filter(link => link.epoch === epoch && link.slot === slot && link.closed?.action === 'end').at(-1)
+  const prior = row.history.filter(link => !link.legacy && link.slot === slot && link.closed?.action === 'end').at(-1)
   const expectedRevision = current?.revision ?? (prior ? prior.revision + 1 : 0)
   const expectedDelegationVersion = current?.delegationVersion
   const onChange = (key: string) => (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
@@ -672,8 +659,7 @@ function ResponsibilityEdit(props: EditorProps) {
       assertionRef: original?.assertionRef ?? get('assertionRef'), evidenceRef: get('evidenceRef'), observation: get('observation'),
       ...(get('producerRef') && { producerRef: get('producerRef') }), ...(get('kind') && { returnWhen: { kind: get('kind'), ref: get('ref') } }) }
 
-    const command = { action, operationId: operationId(), handle: row.handle, generation: row.generation, slot, expectedRevision,
-      ...(row.lastGeneration === undefined ? {} : { lastGeneration: row.lastGeneration }),
+    const command = { action, operationId: operationId(), handle: row.handle, slot, expectedRevision,
       ...(action === 'report' ? report : { ...(action === 'link' ? {} : { expectedDelegationVersion }), ...(action === 'end' ? {} : { value }) }) }
     change('busy')
     try {
@@ -684,7 +670,7 @@ function ResponsibilityEdit(props: EditorProps) {
   }
   return h('details', null, h('summary', null, t('记录责任与例外', 'Record responsibility & exceptions')),
     h('fieldset', { style: { ...group, border: 0, padding: 0, margin: 0 }, disabled: state !== 'ready' },
-      h('small', null, t('仅记录已有事实，不发信、不转授权、不放位。', 'Records existing facts only. No message, permission transfer or slot release.')),
+      h('small', null, t('仅记录已有事实，不发信、不转授权。', 'Records existing facts only. No message, or permission transfer.')),
       select('action', t('操作', 'Action'), actions),
       action && action !== 'link' && select('slot', t('已有责任', 'Current link'), row.links.map(l => [l.slot, l.slot + ' · ' + versions(t, l.revision, l.delegationVersion) + ' · ' + l.memberRef])),
       (action === 'link' || action === 'supersede' && !!current) && h('div', { style: group },

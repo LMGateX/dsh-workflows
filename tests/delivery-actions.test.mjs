@@ -45,7 +45,7 @@ async function assigned(t, grants) {
   await f.configure(0, grants)
   const { members } = await f.agent({ action: 'get', handle })
   const memberRef = members.find(row => row.name === 'assistant').memberRef
-  const target = { handle, generation: null, slot: 'owner', expectedRevision: 1 }
+  const target = { handle, slot: 'owner', expectedRevision: 1 }
   const value = { role: 'owner', memberRef, delegationRef: 'private-reference', delegationVersion: '1', scopeRef: 'panel' }
   await f.agent({ ...target, action: 'link', operationId: 'link', expectedRevision: 0, value })
   const assigned = await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'proof', ticketIds: ['cut'] } })
@@ -62,7 +62,7 @@ test('directed inquiries return only a unique current scope, never the directory
   for (const result of [self, await f.agent({ action: 'inquire', handle }), await f.invoke('responsibility', request)]) {
     assert.equal(result.status, 'matched')
     assert.deepEqual(result.summary, { role: 'owner', slot: 'owner', scopeRef: 'panel', delegationVersion: '1', revision: 1,
-      generation: null, contact: result === self ? 'self' : 'directory' })
+      contact: result === self ? 'self' : 'directory' })
     assert.doesNotMatch(JSON.stringify(result), /private-reference|memberRef|assistant/)
   }
   for (const selector of [{ scopeRef: 'absent' }, { handle: { ...handle, localTicketId: 'outside' } }]) {
@@ -123,7 +123,7 @@ test('proposal and decision require separate actors and current grants even on r
 test('the operator shares the directory cut, never the lead identity for personal assertions', async t => {
   const f = await assigned(t, { lead: ['facts', 'link'], operator: ['facts', 'report', 'inquire'], member: [] })
   const call = request => f.invoke('responsibility', request)
-  await f.agent({ action: 'link', handle, generation: null, expectedRevision: 0, slot: 'coordinator', operationId: 'coordinate',
+  await f.agent({ action: 'link', handle, expectedRevision: 0, slot: 'coordinator', operationId: 'coordinate',
     value: { ...f.value, role: 'coordinator', memberRef: f.leadRef } })
   const before = f.snapshotUnits().get('workflows_delivery')
   assert.equal((await call({ action: 'capabilities' })).linked, false)

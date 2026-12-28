@@ -11,8 +11,6 @@ function selected(tools, defaults = allOff) {
 const shown = (f, agent = f.root) => f.ctx.tools.getAll(agent).map(row => row.name).filter(name => name.startsWith('workflows_')).sort()
 const save = (f, intent, revision) => f.runtime.savePolicy(operator, intent, revision, signal())
 const step = (f, n) => f.runtime.preStep(caller('root'), signal(), [], '1:' + n)
-const ask = { action: 'put-decision', operationId: 'new', expectedRevision: 0, workflowId: 'decisions', decisionId: 'colour',
-  value: { question: 'Which colour?', status: 'open', pending: true, addressee: { kind: 'user' } } }
 
 test('tool choices inherit by key and reject unknown names, values and combinations', () => {
   const intent = selected({ record: 'decisions', controls: true }, { record: false, history: false })
@@ -36,13 +34,13 @@ test('tool choices inherit by key and reject unknown names, values and combinati
   }
 })
 
-test('each tool is selectable alone; application, children and operator reads keep their own gates', async t => {
+test('retired or coupled choices alone never publish a tool; application, children and operator reads keep their own gates', async t => {
   const audit = new Map([['state', { schemaVersion: 1, revision: 0, defaults: { enabled: true }, workspaceOverrides: {} }]])
   const f = await mountedFixture(t, { delegate: true, seedUnits: new Map([['workflows_supervision_config', audit]]) })
   let rev = 0
   for (const key of core.TOOL_NAMES) {
     await save(f, selected({ [key]: true }), rev++)
-    const expected = key === 'team' ? [] : ['workflows_' + key] // No native Team in this fixture.
+    const expected = ['team', 'window', 'worktree', 'resource'].includes(key) ? [] : ['workflows_' + key] // No native Team in this fixture.
     assert.deepEqual(shown(f), expected)
     assert.deepEqual(shown(f, f.child), expected)
     const messages = await step(f, rev)
@@ -58,36 +56,28 @@ test('each tool is selectable alone; application, children and operator reads ke
   assert.ok(view.records)
   const quick = selected({})
   quick.workspaceOverrides.W.workspace = { decisionOnly: true }
-  await save(f, quick, rev++)
-  assert.deepEqual(shown(f), ['workflows_decision'])
+  const restricted = await save(f, quick, rev++)
+  assert.deepEqual(restricted.workspaceOverrides.W.workspace, { enabled: false })
+  assert.deepEqual(shown(f), [])
   assert.deepEqual(shown(f, f.child), [])
   await save(f, selected({}), rev++)
   assert.deepEqual(shown(f), [])
 })
 
-test('custom decisions coexist with worktree only; switching removes the old writer and does not lose answers', async t => {
+test('only an ordinary owner with both record and window can inspect mapping configuration', async t => {
   const f = await mountedFixture(t)
-  await save(f, selected({ record: 'decisions', worktree: true }), 0)
-  assert.deepEqual(shown(f), ['workflows_decision', 'workflows_worktree'])
-  assert.deepEqual(shown(f, f.child), ['workflows_worktree'])
-  const [initial] = await step(f, 1)
-  assert.match(initial.content[0].text, /workflows_decision/)
-  assert.doesNotMatch(initial.content[0].text, /workflows_record|worktree|windows|ticket/i)
+  await f.saveEnabledFixturePolicy(selected({ record: true, window: true }))
+  assert.deepEqual(shown(f), ['workflows_mapping', 'workflows_record'])
+  assert.deepEqual(shown(f, f.child), ['workflows_record'])
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
-  const saved = await f.execute('workflows_decision', { request: { action: 'apply', command: ask } })
-  assert.notEqual(saved.isError, true, JSON.stringify(saved.error))
-  const view = await f.runtime.readSession(operator, 'root', signal())
-  assert.equal(view.policy.decisionOnly, false)
-  assert.equal(view.records.summary.pendingUserDecisionCount, 1)
-  assert.ok(view.windows, 'model tool choices do not disable the operator UI')
-  await save(f, selected({ worktree: true }), 1)
-  const reply = { ...ask, operationId: 'reply', expectedRevision: view.records.businessRevision, value: { ...ask.value, result: 'Cyan', pending: false } }
-  const stale = await executeRegistryTool(f.ctx, { name: 'workflows_decision', toolStep, arguments: { request: { action: 'apply', command: reply } }, callId: 'stale', agent: f.root, signal: signal() }, loadSDK)
+  await save(f, selected({ record: 'decisions', window: true, worktree: true, resource: true }), 1)
+  assert.deepEqual(shown(f), [])
+  assert.deepEqual(shown(f, f.child), [])
+  const before = f.snapshotUnits()
+  const stale = await executeRegistryTool(f.ctx, { name: 'workflows_mapping', toolStep, arguments: { request: { action: 'mapped' } }, callId: 'stale', agent: f.root, signal: signal() }, loadSDK)
   assert.equal(stale.isError, true)
+  assert.deepEqual(f.snapshotUnits(), before)
   assert.deepEqual(await step(f, 2), [])
-  await f.runtime.applyInstrument(operator, 'root', reply, signal())
-  await save(f, selected({ record: 'decisions' }), 2)
-  assert.match((await step(f, 3))[0].content[0].text, /Cyan/)
 })
 
 test('disabling individual tools denies stale mutations without withdrawing full record access', async t => {
@@ -101,20 +91,16 @@ test('disabling individual tools denies stale mutations without withdrawing full
   assert.doesNotMatch(f.runtime.context(caller('root')), /workflows_history|workflows_worktree/)
   await assert.rejects(f.runtime.assign(caller('root'), { sessionId: 'child', ticketIds: [] }, signal()), { code: 'access-denied' })
   await assert.rejects(f.runtime.historyAction(caller('root'), 'root', { action: 'query', query: {} }, signal()), { code: 'access-denied' })
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', workflowId: 'work', operationId: 'setup', expectedRevision: 0, value: workflow }, signal())
+  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', workflowId: 'work', operationId: 'setup', expectedRevision: 0, value: { ...workflow, axes: [] } }, signal())
   await save(f, selected({ history: true }), 2)
-  await assert.rejects(f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', workflowId: 'work', operationId: 'mutate', expectedRevision: 1, value: workflow }, signal()), { code: 'access-denied' })
+  await assert.rejects(f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', workflowId: 'work', operationId: 'mutate', expectedRevision: 1, value: { ...workflow, axes: [] } }, signal()), { code: 'access-denied' })
   assert.equal((await f.runtime.readSession(operator, 'root', signal())).records.businessRevision, 1)
 })
 
-test('choosing the decision reader does not grant new decisions when the feature is disabled', async t => {
+test('disabled window feature cannot be reopened by tool preferences', async t => {
   const f = await mountedFixture(t)
-  const intent = selected({ record: 'decisions' })
-  intent.defaults.pendingDecisions.enabled = false
+  const intent = selected({ record: true, window: true })
+  intent.defaults.windows.enabled = false
   await save(f, intent, 0)
-  const text = (await step(f, 1))[0].content[0].text
-  assert.doesNotMatch(text, /New question:|workflows_record/)
-  const failed = await f.execute('workflows_decision', { request: { action: 'apply', command: ask } })
-  assert.equal(failed.isError, true)
-  assert.equal((await f.runtime.readSession(operator, 'root', signal())).records.businessRevision, 0)
+  assert.deepEqual(shown(f), ['workflows_record'])
 })

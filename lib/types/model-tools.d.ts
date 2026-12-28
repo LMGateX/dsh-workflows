@@ -5,10 +5,9 @@ import type { InstrumentInstance } from './controls/state.js';
 import { type HostCaller } from './controls/remote-contract.js';
 import type { HistoryRow } from './controls/history.js';
 import type { ToolSelection } from './controls/policy.js';
-declare const decisionTool = "workflows_decision";
 declare const recordTool = "workflows_record";
 type BodyTool = NonNullable<ModelBinding['detailTool']> | typeof recordTool;
-type ContentTool = Exclude<BodyTool, typeof recordTool | typeof decisionTool>;
+type ContentTool = Exclude<BodyTool, typeof recordTool>;
 export declare function isContentTool(name: string): name is ContentTool;
 export declare function modelDiagnosticCode(error: unknown, fallback: string): string;
 /** Only use for errors crossing a plugin model tool boundary, after checking the exact signal. */
@@ -54,22 +53,12 @@ export declare function modelSource(domain: string, ids: readonly unknown[], ver
 /** A persisted program diagnostic can contain arbitrary backend text; do not inspect its
  * wording or redact authored fields on the surrounding record. */
 export declare function modelBackendDiagnostic<T extends object>(value: T): T;
-export declare function modelObservationDiagnostic<T extends object>(value: T): T;
 /** One model adapter per Host mount; all tools share these stateless authenticated selectors. */
 export declare function createModelTools(runtime: RuntimeFacade): {
     withTools: <T>(tools: ToolSelection, run: () => Promise<T>) => Promise<T>;
     content: (name: string, caller: HostCaller, request: Record<string, unknown>, signal: AbortSignal) => Promise<Record<string, unknown>>;
     identity: (caller: HostCaller, signal: AbortSignal) => Promise<ModelIdentity>;
-    current: (caller: HostCaller, rawQuery: unknown, signal: AbortSignal, admitted?: ModelIdentity) => Promise<(({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } | {
+    current: (caller: HostCaller, rawQuery: unknown, signal: AbortSignal, admitted?: ModelIdentity) => Promise<({
         instance: InstrumentInstance;
         sessionId: string;
         scope: {
@@ -80,7 +69,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             ticketCount: number;
             fingerprint: string;
         };
-    }) & {
+    } & {
         sourceVersion: string;
         rows: ({
             detail: {
@@ -127,16 +116,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
         schemaVersion: 2;
         representationVersion: number;
         kind: import("./controls/model-output.js").ModelKind;
-    }) | (({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } | {
+    }) | ({
         instance: InstrumentInstance;
         sessionId: string;
         scope: {
@@ -147,7 +127,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             ticketCount: number;
             fingerprint: string;
         };
-    }) & (({
+    } & (({
         revisions: Readonly<Record<string, number | null>>;
         policy: {
             configurationRevision: unknown;
@@ -165,7 +145,9 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             };
         };
         records: Readonly<Record<string, unknown>> | null;
-        windows: Readonly<Record<string, unknown>> | null;
+        windows: {
+            [k: string]: unknown;
+        } | null;
         nativeCount: unknown;
         collections: {
             [k: string]: {
@@ -208,7 +190,9 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             };
         };
         records: Readonly<Record<string, unknown>> | null;
-        windows: Readonly<Record<string, unknown>> | null;
+        windows: {
+            [k: string]: unknown;
+        } | null;
         nativeCount: unknown;
         collections: {
             [k: string]: {
@@ -242,16 +226,8 @@ export declare function createModelTools(runtime: RuntimeFacade): {
         representationVersion: number;
         kind: import("./controls/model-output.js").ModelKind;
     }))>;
-    decisions: (caller: HostCaller, rawQuery: unknown, signal: AbortSignal, admitted?: ModelIdentity) => Promise<({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } | {
+    detail: (caller: HostCaller, request: Record<string, unknown>, signal: AbortSignal) => Promise<Record<string, unknown>>;
+    readPolicy: (admitted: ModelIdentity, rawQuery: unknown, signal: AbortSignal, read: () => Promise<unknown>) => Promise<({
         instance: InstrumentInstance;
         sessionId: string;
         scope: {
@@ -262,7 +238,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             ticketCount: number;
             fingerprint: string;
         };
-    }) & {
+    } & {
         sourceVersion: string;
         rows: ({
             detail: {
@@ -309,18 +285,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
         schemaVersion: 2;
         representationVersion: number;
         kind: import("./controls/model-output.js").ModelKind;
-    }>;
-    detail: (caller: HostCaller, request: Record<string, unknown>, signal: AbortSignal, decisionOnly?: boolean) => Promise<Record<string, unknown>>;
-    worktrees: (admitted: ModelIdentity, rawQuery: unknown, signal: AbortSignal) => Promise<(({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } | {
+    }) | ({
         instance: InstrumentInstance;
         sessionId: string;
         scope: {
@@ -331,184 +296,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             ticketCount: number;
             fingerprint: string;
         };
-    }) & {
-        sourceVersion: string;
-        rows: ({
-            detail: {
-                tool: string;
-                action: string;
-                locator: string;
-            };
-            sourceVersion: string;
-            workflowId?: string;
-            recordId: string;
-        } | {
-            observation: {
-                recordId: string;
-                coverage: string;
-            };
-            sourceVersion: string;
-            workflowId?: string;
-            recordId: string;
-        })[];
-        shown: number;
-        total: number | null;
-        more: boolean | null;
-        nextCursor: string | null;
-        next: {
-            tool: string;
-            request: {
-                action: string;
-                query: {
-                    limit: number;
-                    cursor: string;
-                    recordId?: string;
-                    workflowId?: string;
-                    kind: string;
-                };
-            };
-        } | null;
-        query: {
-            recordId?: string;
-            workflowId?: string;
-            kind: string;
-        };
-        coverage: "unknown" | "current" | "not-recorded" | "restricted";
     } & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | (({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } | {
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            readonly kind: "coordinator";
-        } | {
-            kind: "assigned";
-            workflowId: string | null;
-            ticketCount: number;
-            fingerprint: string;
-        };
-    }) & {
-        collections: {
-            [k: string]: {
-                shown: number;
-                total: number | null;
-                more: boolean;
-                coverage: "unknown" | "current" | "not-recorded" | "restricted";
-                query: {
-                    tool: string;
-                    action: string;
-                    query: {
-                        kind: string;
-                        limit: number;
-                    };
-                };
-            };
-        };
-        note: string;
-    } & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    })>;
-    readPolicy: (admitted: ModelIdentity, rawQuery: unknown, signal: AbortSignal, read: () => Promise<unknown>) => Promise<(({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } | {
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            readonly kind: "coordinator";
-        } | {
-            kind: "assigned";
-            workflowId: string | null;
-            ticketCount: number;
-            fingerprint: string;
-        };
-    }) & {
-        sourceVersion: string;
-        rows: ({
-            detail: {
-                tool: string;
-                action: string;
-                locator: string;
-            };
-            sourceVersion: string;
-            workflowId?: string;
-            recordId: string;
-        } | {
-            observation: {
-                recordId: string;
-                coverage: string;
-            };
-            sourceVersion: string;
-            workflowId?: string;
-            recordId: string;
-        })[];
-        shown: number;
-        total: number | null;
-        more: boolean | null;
-        nextCursor: string | null;
-        next: {
-            tool: string;
-            request: {
-                action: string;
-                query: {
-                    limit: number;
-                    cursor: string;
-                    recordId?: string;
-                    workflowId?: string;
-                    kind: string;
-                };
-            };
-        } | null;
-        query: {
-            recordId?: string;
-            workflowId?: string;
-            kind: string;
-        };
-        coverage: "unknown" | "current" | "not-recorded" | "restricted";
-    } & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | (({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } | {
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            readonly kind: "coordinator";
-        } | {
-            kind: "assigned";
-            workflowId: string | null;
-            ticketCount: number;
-            fingerprint: string;
-        };
-    }) & {
         collections: {
             [k: string]: {
                 shown: number;
@@ -537,84 +325,6 @@ export declare function createModelTools(runtime: RuntimeFacade): {
         kind: import("./controls/model-output.js").ModelKind;
     })>;
     history: (who: ModelIdentity, raw: Record<string, unknown>, result: unknown, sources: readonly HistoryRow[], signal: AbortSignal) => {
-        rows: Record<string, unknown>[];
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-        cut: unknown;
-        total: unknown;
-        more: boolean;
-        nextCursor: {} | null;
-        revision: unknown;
-        coverage: unknown;
-        notRecorded: unknown;
-        sourceRevisions: unknown;
-        sourceRefresh: Record<string, unknown>;
-        shown: number;
-        next: {
-            tool: string;
-            request: {
-                action: string;
-                query: {
-                    cursor: {};
-                };
-                historyIds?: never;
-            };
-        } | {
-            tool: string;
-            request: {
-                action: string;
-                historyIds: unknown[];
-                query?: never;
-            };
-        } | null;
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    } | {
-        rows: Record<string, unknown>[];
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-        missingHistoryIds: unknown;
-        remainingHistoryIds: unknown[];
-        revision: unknown;
-        coverage: unknown;
-        notRecorded: unknown;
-        sourceRevisions: unknown;
-        sourceRefresh: Record<string, unknown>;
-        shown: number;
-        next: {
-            tool: string;
-            request: {
-                action: string;
-                query: {
-                    cursor: {};
-                };
-                historyIds?: never;
-            };
-        } | {
-            tool: string;
-            request: {
-                action: string;
-                historyIds: unknown[];
-                query?: never;
-            };
-        } | null;
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    } | {
         rows: Record<string, unknown>[];
         instance: InstrumentInstance;
         sessionId: string;
@@ -698,16 +408,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
         kind: import("./controls/model-output.js").ModelKind;
     };
     project: (name: string, who: ModelIdentity, raw: Record<string, unknown>, result: unknown, signal: AbortSignal) => Promise<unknown>;
-    audit: (admitted: ModelIdentity, rawQuery: unknown, signal: AbortSignal, read: () => Promise<unknown>) => Promise<(({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } | {
+    audit: (admitted: ModelIdentity, rawQuery: unknown, signal: AbortSignal, read: () => Promise<unknown>) => Promise<({
         instance: InstrumentInstance;
         sessionId: string;
         scope: {
@@ -718,7 +419,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             ticketCount: number;
             fingerprint: string;
         };
-    }) & {
+    } & {
         sourceVersion: string;
         rows: ({
             detail: {
@@ -765,16 +466,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
         schemaVersion: 2;
         representationVersion: number;
         kind: import("./controls/model-output.js").ModelKind;
-    }) | (({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } | {
+    }) | ({
         instance: InstrumentInstance;
         sessionId: string;
         scope: {
@@ -785,7 +477,7 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             ticketCount: number;
             fingerprint: string;
         };
-    }) & {
+    } & {
         generatedAt: unknown;
         coverage: Record<string, unknown>;
         summary: {
@@ -835,10 +527,27 @@ export declare function createModelTools(runtime: RuntimeFacade): {
         instance: InstrumentInstance;
         sessionId: string;
         scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
+            readonly kind: "coordinator";
+        } | {
+            kind: "assigned";
+            workflowId: string | null;
+            ticketCount: number;
+            fingerprint: string;
+        };
+    } & Record<string, unknown> & {
+        schemaVersion: 2;
+        representationVersion: number;
+        kind: import("./controls/model-output.js").ModelKind;
+    }) | ({
+        instance: InstrumentInstance;
+        sessionId: string;
+        scope: {
+            readonly kind: "coordinator";
+        } | {
+            kind: "assigned";
+            workflowId: string | null;
+            ticketCount: number;
+            fingerprint: string;
         };
     } & {
         omittedOptional: boolean;
@@ -859,160 +568,15 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             fingerprint: string;
         };
     } & {
-        omittedOptional: boolean;
-        projected: boolean;
-    } & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | ({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } & {
-        historyCapture: {
-            status: "failed" | "recorded";
-            diagnostic: string | null;
-        };
-        action: string;
-        operationId: unknown;
-    } & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | ({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } & {
-        historyCapture?: never;
-        action: string;
-        operationId: unknown;
-    } & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | ({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            readonly kind: "coordinator";
-        } | {
-            kind: "assigned";
-            workflowId: string | null;
-            ticketCount: number;
-            fingerprint: string;
-        };
-    } & {
-        historyCapture: {
-            status: "failed" | "recorded";
-            diagnostic: string | null;
-        };
-        action: string;
-        operationId: unknown;
-    } & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | ({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            readonly kind: "coordinator";
-        } | {
-            kind: "assigned";
-            workflowId: string | null;
-            ticketCount: number;
-            fingerprint: string;
-        };
-    } & {
-        historyCapture?: never;
-        action: string;
-        operationId: unknown;
-    } & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | ({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } & Record<string, unknown> & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | ({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            readonly kind: "coordinator";
-        } | {
-            kind: "assigned";
-            workflowId: string | null;
-            ticketCount: number;
-            fingerprint: string;
-        };
-    } & Record<string, unknown> & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | ({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-            workflowId?: never;
-            ticketCount?: never;
-            fingerprint?: never;
-        };
-    } & {
         diagnostic: string;
         replayed?: boolean;
         appliedRevision?: number;
-        action: unknown;
-        operationId: unknown;
         projection: string;
         effect: string;
         commit: string;
-    } & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | ({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            readonly kind: "coordinator";
-        } | {
-            kind: "assigned";
-            workflowId: string | null;
-            ticketCount: number;
-            fingerprint: string;
-        };
-    } & {
-        diagnostic: string;
-        replayed?: boolean;
-        appliedRevision?: number;
+        status?: string;
         action: unknown;
         operationId: unknown;
-        projection: string;
-        effect: string;
-        commit: string;
     } & {
         schemaVersion: 2;
         representationVersion: number;

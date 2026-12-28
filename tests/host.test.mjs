@@ -179,8 +179,6 @@ async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map
     async readModelCurrent(caller, sessionId) { return { ...await this.readModelIdentity(caller, sessionId), policy: { configurationRevision: 0 }, revisions: {}, records: null, windows: null, nativeCount: null, collections: {} } },
     async readModelSource(caller, sessionId, selector) { const current = await this.readSession(caller, sessionId); return { identity: await this.readModelIdentity(caller, sessionId), source: { ...selector, sourceVersion: '0', value: current.policy ?? { extensionEnabled: true, workspaceEnabled: true } } } },
     async applyInstrument(caller, sessionId, command) { return { sessionId, author: caller, command } },
-    async applyTicketWindow(caller, sessionId, command) { return { sessionId, command } },
-    async resourceAction(caller, sessionId, request) { return { sessionId, request } },
     async created() {}, async observe(event) { events.push(event) }, async preStep() { return [owned] },
     async postExecute() {}, context() { return '' }, async dispose() { events.push({ kind: 'runtime-dispose' }) }, ...runtimeExtras,
   }
@@ -223,26 +221,18 @@ test('mounted Remote accepts a distinct owner credential and observes its revoca
   assert.ok((await outcome).error)
 })
 
-test('mounted record description narrows new questions without rejecting legacy closeout', options, async t => {
+test('mounted record declares only identity writes and keeps progress in documents', options, async t => {
   const f = await assembly(t)
   const description = f.ctx.tools.get('workflows_record').description
-  assert.match(description, /New decisions: genuine unresolved user questions only, pending=true and addressee.kind=user/)
-  assert.doesNotMatch(description, /spec[/]ADR|maintainer-provided read-only runtime/)
-  assert.match(description, /same decisionId/)
-  assert.match(description, /authenticated author stays agent/)
-  assert.match(description, /Partial[/]skipped[/]cancelled[/]silent replies are not approval/)
-  assert.match(description, /pending=false requires explicit real resolution/)
-  assert.match(description, /Preserve existing awaitingImplementation=true/)
-  assert.match(description, /raw compatibility markers, not unfinished-task totals/)
-  assert.match(description, /handoff is not completion/)
-  assert.match(description, /Legacy agent[/]unspecified[/]missing-addressee updates remain legal; OFF allows old-record closeout, no new records/)
+  assert.match(description, /put-workflow.*axes:\[\].*put-task-reference/)
+  assert.doesNotMatch(description, /put-decision|put-ticket|set-task-progress|set-decision-view|adopt-decision-recommendation/)
   const request = f.ctx.tools.get('workflows_record').parameters.properties.request
   const apply = request.oneOf.find(row => row.properties.action.const === 'apply')
-  const put = apply.properties.command.oneOf.find(row => row.properties.action.const === 'put-decision')
-  assert.equal(put.properties.decisionId.type, 'string')
-  assert.deepEqual(put.properties.value.required, ['question', 'status'])
-  for (const [name, type] of Object.entries({ question: 'string', status: 'string', pending: 'boolean', awaitingImplementation: 'boolean' }))
-    assert.equal(put.properties.value.properties[name].type, type, name)
+  const commands = apply.properties.command.oneOf
+  assert.deepEqual(commands.map(row => row.properties.action.const), ['put-workflow', 'put-task-reference'])
+  assert.deepEqual(commands[0].properties.value.required, ['title', 'axes'])
+  assert.deepEqual(commands[1].properties.value.required, ['source', 'locator'])
+  assert.equal(commands[1].properties.value.additionalProperties, false)
   assert.match(description, /Output schemaVersion:2/)
 })
 
@@ -267,7 +257,7 @@ test('actual Cordis/Typert gateway dispatches strict bound Remote and rejects fo
   assert.equal(await f.mounted.ports.resourceLifecycle.verifyInitialBinding(), false)
   assert.deepEqual(await f.mounted.ports.resourceLifecycle.closeEntrypoints(), { closed: false, nativeColdResumeClosed: false })
 })
-test('a failing post-execute observation never replaces the native tool result', options, async t => {
+test('native tree results and peer contexts bypass even an available old observer', options, async t => {
   const observed = []
   const f = await collaborationAssembly(t, { async postExecute(caller, exec, result) {
     observed.push([caller.sessionId, exec.name, result.value])
@@ -286,8 +276,7 @@ test('a failing post-execute observation never replaces the native tool result',
     assert.deepEqual(result.content, [{ type: 'text', text: value }])
     assert.deepEqual(result.additionalContexts, [peer])
   }
-  assert.deepEqual(observed, ['create_worktree', 'enter_worktree'].map(name => [f.owner.id, name, `native result of ${name}`]),
-    'both native worktree results actually reached the throwing runtime observer')
+  assert.deepEqual(observed, [])
 })
 
 test('PTC-style post-execute passes peer contexts through without publishing or observing unrelated tools', options, async t => {
@@ -354,9 +343,12 @@ test('shared Client contribution is browser-safe strict schema data and rejects 
     assert.equal(descriptor.result.mode, 'strict')
     for (const parameter of descriptor.parameters) assert.equal(parameter.codec.mode, 'strict')
   }
-  const ticket = contract.REMOTE_CONTRIBUTION.descriptors.find(d => d.method === 'applyTicketWindow').parameters[1].codec.create()
-  assert.throws(() => ticket.parse({ action: 'receipt', operationId: 'O', state: 'released' }))
-  assert.throws(() => contract.parseResourceAction({ action: 'request-retire', resourceId: 'R', disposition: { kind: 'discard', branch: 'keep', authorId: 'forged' } }))
+  for (const name of ['applyTicketWindow', 'resourceAction', 'worktreeAction']) assert.equal(contract.REMOTE_METHODS.includes(name), false)
+  const codec = contract.REMOTE_CONTRIBUTION.descriptors.find(d => d.method === 'applyInstrument').parameters[1].codec.create()
+  const command = { action: 'put-workflow', workflowId: 'flow', operationId: 'O', expectedRevision: 0, value: { title: 'Catalog', axes: [] } }
+  assert.equal(codec.parse(command).workflowId, 'flow')
+  assert.throws(() => codec.parse({ ...command, author: 'forged' }))
+  assert.throws(() => codec.parse({ ...command, action: 'put-decision' }))
   assert.throws(() => contract.parseHostJson({ value: undefined }))
   assert.throws(() => contract.parseHostJson(-0))
   const sparse = []; sparse.length = 1; assert.throws(() => contract.parseHostJson(sparse))
@@ -500,10 +492,12 @@ test('mounted full observation at browser cadence transfers 3000 versions once, 
   const instance = { instrumentInstanceId: 'I', ownerSessionId: 'owner', controlWorkspaceId: 'W' }
   const author = { kind: 'agent', principalId: 'agent:owner', sessionId: 'owner' }
   const events = [{ revision: 1, recordedAt: 1, author, command: { action: 'put-workflow', operationId: 'flow', workflowId: 'flow', expectedRevision: 0, value: { title: 'Observed flow', axes: [] } } }]
-  for (let i = 1; i <= 3000; i++) events.push({ revision: i + 1, recordedAt: i + 1, author, command: { action: 'put-decision', operationId: 'decision-' + i, workflowId: 'flow', decisionId: 'one', expectedRevision: i, value: { question: 'Question ' + i, context: 'historical context '.repeat(16), status: 'task-defined', pending: true, addressee: { kind: 'user', principalId: 'user:operator' } } } })
+  const { upgradeInstrumentDocument, initialInstrumentDocument } = await import('../src/controls/instrument-state.ts')
+  const initial = upgradeInstrumentDocument(initialInstrumentDocument(instance), true)
+  for (let i = 1; i <= 3000; i++) events.push({ revision: i + 1, recordedAt: i + 1, author, command: { action: 'put-task-reference', operationId: 'ref-' + i, workflowId: 'flow', localTicketId: 'one', expectedRevision: i, value: { source: { kind: 'unverified' }, locator: 'fixture-' + i, label: 'historical label '.repeat(20) } } })
   const units = new Map([
     ['workflows_controls', new Map([['state', { schemaVersion: 1, revision: 0, policy: collaborationPolicy, instances: [instance], associations: [{ sessionId: 'owner', instrumentInstanceId: 'I', parentSessionId: null }] }]])],
-    ['workflows_instruments', new Map([['I', { schemaVersion: 1, ...instance, revision: events.length, events }]])],
+    ['workflows_instruments', new Map([['I', { ...initial, revision: events.length, events }]])],
   ])
   let elapsed = 0, reads = 0, brokenRecords = false, queueRuntime
   t.mock.method(performance, 'now', () => elapsed)
@@ -518,7 +512,8 @@ test('mounted full observation at browser cadence transfers 3000 versions once, 
   const first = await observe()
   assert.equal(first.status, 'current')
   assert(first.snapshot.records, JSON.stringify(first.snapshot.health))
-  assert.equal(first.snapshot.records.decisions[0].history.length, 3000)
+  assert.equal(first.snapshot.records.taskReferences[0].history.length, 3000)
+  assert.equal(first.snapshot.records.taskReferences[0].value.locator, 'fixture-3000')
   assert.deepEqual(first.snapshot, await f.invoke('readSession', { sessionId: 'owner' }), 'legacy read remains complete and unwrapped')
   const before = reads
   elapsed = 5000

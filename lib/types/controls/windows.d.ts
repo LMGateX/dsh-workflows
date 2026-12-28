@@ -5,22 +5,13 @@ import type { CleanupWriteProgress, VersionedTable } from './versioned-storage.j
 /** Actual host execution observation coverage; never an advisory reservation gate. */
 export type WindowCapability = 'unsupported' | 'cooperative';
 export type ExecutionState = 'reserved' | 'accepted' | 'scheduled' | 'running' | 'stopping' | 'unknown' | 'released';
-export interface TicketLease {
+/** Storage only: historical ticket state must round-trip, never drive a live projection. */
+interface TicketLease {
     readonly workflowId: string;
     readonly localTicketId: string;
     readonly generation: number;
     readonly held: boolean;
 }
-export type TicketWindowCommand = {
-    readonly operationId: string;
-    readonly workflowId: string;
-    readonly localTicketId: string;
-} & ({
-    readonly action: 'reserve';
-} | {
-    readonly action: 'release' | 'reacquire';
-    readonly generation: number;
-});
 export interface ExecutionRequest {
     readonly operationId: string;
     /** Stable host task/activation identity, not a message or historical child count. */
@@ -141,7 +132,9 @@ export interface WindowCompactRequest {
 }
 export interface WindowPurgeRequest extends WindowCompactRequest {
     readonly throughRevision: number;
-    readonly targets: readonly WindowHistoryTarget[];
+    readonly targets: readonly Exclude<WindowHistoryTarget, {
+        kind: 'ticket';
+    }>[];
 }
 export interface WindowStorage {
     read(instanceId: string): Promise<unknown | undefined>;
@@ -150,7 +143,7 @@ export interface WindowStorage {
 export interface WindowUsage {
     /** Saved advisory reference, never an execution authorization limit. */
     readonly capacity: number | null;
-    /** T: held tickets. S: the native host's live run status (live Agent.status), not catalog residency. */
+    /** The native host's live run status (live Agent.status), not catalog residency. */
     readonly used: number;
     /** Headroom against the reference; null means disabled/unconfigured. Never gates dispatch. */
     readonly available: number | null;
@@ -202,10 +195,8 @@ export interface WindowSnapshot {
     readonly runtimeKnowledge: RuntimeKnowledge;
     /** Whether this runtime re-established a count a prior runtime observed, and which runtime. */
     readonly nativeBaseline: NativeCountBaseline;
-    readonly tickets: readonly TicketLease[];
     readonly executions: readonly ExecutionWindowView[];
     /** Always instance totals, even when detail is assignment-filtered. */
-    readonly T: WindowUsage;
     readonly S: WindowUsage & {
         /** True only when the host enumerated every descendant without diagnostics; then used is exact. */
         readonly countKnown: boolean;
@@ -222,7 +213,6 @@ export interface WindowSnapshot {
     };
 }
 export interface WindowModelRowSelection {
-    readonly tickets?: boolean;
     readonly executions?: boolean;
 }
 /** Authorized durable ledger cut. Unselected rows and live window summaries are absent. */
@@ -230,15 +220,7 @@ export interface WindowModelRows {
     readonly instance: InstrumentInstance;
     readonly revision: number;
     readonly scope: InstrumentScope;
-    readonly tickets?: readonly TicketLease[];
     readonly executions?: readonly ExecutionWindowView[];
-}
-export interface TicketWindowResult {
-    readonly appliedRevision: number;
-    readonly replayed: boolean;
-    readonly ignored: boolean;
-    readonly generation: number;
-    readonly snapshot: WindowSnapshot;
 }
 export interface ExecutionReservation {
     readonly appliedRevision: number;
@@ -254,7 +236,6 @@ export interface ReceiptResult {
     readonly ignored: boolean;
 }
 export interface WindowUsageProjection {
-    readonly T: WindowUsage;
     readonly S: WindowUsage & {
         readonly countKnown: boolean;
         readonly depth: Pick<NativeRunningDepth, 'direct' | 'deeper' | 'unknown'> | null;
@@ -262,8 +243,6 @@ export interface WindowUsageProjection {
 }
 /** Object capability captured only by trusted construction; never serialize as a tool. */
 export interface WindowProgramPort {
-    /** Internal current T read on an already authorized plugin cut. Never exported as a tool or Remote. */
-    readTicketLeasesAtCut(view: SessionControlsView, signal: AbortSignal): Promise<readonly TicketLease[]>;
     readUsageAtCut(view: SessionControlsView, activity: NativeSubagentActivity | undefined, signal: AbortSignal): Promise<WindowUsageProjection>;
     readModelRows(principal: string, sessionId: string, selection: WindowModelRowSelection, signal?: AbortSignal): Promise<WindowModelRows>;
     reserveExecution(principal: string, sessionId: string, request: ExecutionRequest): Promise<ExecutionReservation>;
@@ -283,7 +262,6 @@ export interface WindowOptions {
     readonly bindProgram: (port: WindowProgramPort) => void;
     readonly newLeaseId?: () => string;
 }
-export declare function parseTicketWindowCommand(value: unknown): TicketWindowCommand;
 export declare const parseWindowDocument: (value: unknown) => WindowDocument;
 export declare function initialWindowDocument(instance: InstrumentInstance): WindowDocument;
 /** Explicit non-durable helper, NEVER a fallback for storage errors. */
@@ -294,10 +272,10 @@ export declare class MemoryWindowStorage implements WindowStorage {
 }
 /** Dedicated SINGLE-TABLE domain/handle. No cross-process or sibling-table CAS. */
 export declare function createDomainWindowStorage(table: VersionedTable<WindowDocument>): WindowStorage;
-/** Two-operation BUSINESS interface. Program operations live in private closures. */
+/** Public reads only. Program operations live in private closures. */
 export declare class SessionWindows {
     #private;
     constructor(controls: WorkspaceControls, storage: WindowStorage, authority: InstrumentAuthority, options: WindowOptions);
     read(principal: string, sessionId: string, signal?: AbortSignal): Promise<WindowSnapshot>;
-    apply(principal: string, sessionId: string, input: TicketWindowCommand): Promise<TicketWindowResult>;
 }
+export {};

@@ -1,5 +1,33 @@
 # Migration · 迁移与回退
 
+<a id="projection-cutover"></a>
+## 0.29.2 → 0.30.0｜DSH 0.4.0-rc.1 · 切换到文档映射 / Document cutover
+
+**安装不等于切换。** 本版保全旧数据，不把旧会话账变成新文档，也不再通过普通工具、历史、设置、提示或面板继续提供旧业务账。请先完成清点。以下步骤只适用于获准的操作者和写者。
+
+1. **停写并定界。** 约定切换时点、唯一写者、工作区和主会话。升级前清点在途写者和未结回件、每个在办或暂停保位节点、未决题及部分答复、确版交互凭据和旧树保管人。保全原件与对应关系；停写后一起备份配置档、存储、会话、原包和项目文档，核验可恢复性。缺原件或有冲突，保留现场并先核清。
+2. **按授权交接。** 转录或处置须另获授权。由指定写者核对真实委派、暂停引用与已核归还，核对每道原题、题面版本、答复来源和未决范围；历史预授权不作本次采用凭据。旧工具调用方先按下表迁移，不双写，不因升级删库、补占、代放、补答、清树或恢复停工。
+3. **核对生效。** 按插件管理器回执应用同一配置档的版本，刷新 Web，重核工作区、工具和实际权限。旧「仅待裁决」配置不是新模式，也不授权扩大协作。按[示例](CONTROLS.md#delivery-map)分开检查并按需绑定交付和裁决来源。不要重新登记整批任务。换会话先核权、核源，不复制权限。
+4. **对照后再切换。** 用原文逐项比对界面，特别核对保位、多个暂停仅解除一项、部分答复、未决原题、责任与收件；另核 Git 现场、保管和原生运行。未知不是零；旧接口仍能读写、原证未保全或交接未清不得宣称已切换。回退先停写并保全切换后新增数据，另获授权恢复同版完整备份；不可用旧包直接覆盖新版存储。
+
+| 退役 / Retired | 0.30.0 |
+|---|---|
+| `workflows_window`（`reserve`, `release`, `reacquire`, `sync`）、`applyTicketWindow`、`window-ticket`、`pending-release`、`windows.T` | `workflows_mapping` 只管理映射与核源；交付进度和占用由 GUI 读原件派生。No lease, generation or availability query; read the delivery document. |
+| `put-ticket`, `set-task-progress` | 原文单写。任务引用只供身份关联。Write progress only at source; register references only for identity. |
+| `workflows_decision`, `put-decision`, `set-decision-view`, `adopt-decision-recommendation`、会话裁决读写 / session decision ledger | `kind: "decisions"` 映射裁决原文；无映射直接问。Map the decision document or ask directly. A verified adoption receipt is not another ledger. |
+| `workflows_worktree`, `workflows_resource`, `worktree-binding`, `worktree-observation`, `resource`、`workflows_delegate` 树绑定 / tree binding | 工作流定责，按权限核 Git、目录与原生运行。Use the workflow and native tools; no plugin registry, probing or cleanup. |
+
+**Installing does not complete the cutover.** Old data stays preserved, not imported as documents or served as a live ledger through ordinary tools, history, settings, prompts or panels. Only authorized operators and writers should proceed.
+
+1. **Set a boundary and stop writes.** Identify the workspace, main session, cutover point and sole writer. Before upgrading, inventory in-flight writers, outstanding mail, active and blocked-held nodes, pending questions, partial answers, exact interaction receipts and worktree custodians. Keep the originals and links. Back up the profile, storage, sessions, old package and source documents together. Verify recovery and resolve discrepancies first.
+2. **Reconcile with permission.** Transcription and disposal need separate approval. Verify assignments, holds and returns; check each original question, version, answer source and remaining scope. Earlier preauthorization is not proof of adoption. Migrate callers per the table. Do not dual-write, wipe data, reconcile by creating or releasing leases, answer by inference, clean trees or resume stopped work.
+3. **Check activation.** Follow the plugin manager result for the same profile, reload Web and check workspace, tools and permissions. A legacy Decisions only setting neither selects a new mode nor grants wider access. [Check and bind](CONTROLS.md#delivery-map) each source separately as needed. Do not register every task. On handoff, verify sources and rights again; do not copy grants.
+4. **Compare before switching.** Match the UI to the originals, including held nodes, one of several holds lifted, partial replies, open questions, responsibilities and inbox. Verify native execution, Git state and custody separately. Unknown is not zero. Do not claim cutover with old interfaces still accessible, missing evidence or an incomplete handoff. Before rollback, stop writes, preserve subsequent data and obtain approval to restore the complete matching backup. Never run the old package against newer storage.
+
+---
+
+**以下仅为各旧版本的迁移记录，不能作为 0.30.0 的操作说明。 / Historical transitions only. Do not follow the steps below as 0.30.0 operating instructions.**
+
 ## 0.29.1 → 0.29.2｜DSH 0.4.0-rc.1
 
 此版本调整输入区顺序，不改变数据格式、权限或占位。先备份配置、存储、会话和原包，原位更新并按插件管理器回执操作。回退前先停写并保全新增数据。

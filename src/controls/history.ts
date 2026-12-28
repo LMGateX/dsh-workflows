@@ -162,8 +162,15 @@ function latest(rows: readonly HistoryRow[]): readonly HistoryRow[] {
   for(const row of rows) {const prior=map.get(entity(row));if(!prior || prior.sourceDomain!==row.sourceDomain || row.version>=prior.version) map.set(entity(row),row)}
   return [...map.values()]
 }
+// Keep the original sequence space and opaque IDs on disk. Only the live domains
+// may participate in reads, context, locator resolution or user-directed cleanup.
+const retiredKinds = new Set(['ticket', 'decision', 'viewer', 'ticket-window', 'window-ticket', 'pending-release', 'task-progress',
+  'worktree', 'worktrees', 'worktree-binding', 'worktree-observation', 'resource', 'resources'])
+function visible(row: HistoryRow): boolean {
+  return !retiredKinds.has(row.kind) && row.sourceDomain !== 'worktree-bindings' && row.sourceDomain !== 'worktree-observations'
+    && row.sourceDomain !== 'resources' && !(row.kind === 'task-reference' && fields(row.snapshot)?.progress !== undefined)
+}
 function inContext(row: HistoryRow, included: (key: string) => boolean | undefined): boolean {
-  if(row.kind==='worktree' || row.kind==='worktrees') return !row.flags?.cleanedWorktree
   if(row.purged) return false
   return included(entity(row)) ?? !row.flags?.done
 }
@@ -346,7 +353,7 @@ export class SessionHistory {
     if(cached!==undefined)return cached
     const contexts=new Map(d.contexts.map(context=>[entity(context),context.included]))
     const included=(key:string)=>contexts.get(key)
-    const current=freeze(latest(d.rows).filter(row=>inContext(row,included))
+    const current=freeze(latest(d.rows.filter(visible)).filter(row=>inContext(row,included))
       .map(({snapshot:_snapshot,...summary})=>summary))
     activeContexts.set(d,current)
     return current
@@ -377,16 +384,16 @@ export class SessionHistory {
       let contexts=d.contexts, rows=d.rows, suppression=d.suppression
       let recordedAction=action
       if(action.action==='set-context') {
-        if(!d.rows.some(row=>entity(row)===entity(action))) invalid('context record is not recorded')
+        if(!d.rows.some(row=>visible(row)&&entity(row)===entity(action))) invalid('context record is not recorded')
         const prior=d.contexts.find(c=>entity(c)===entity(action))
         if(prior?.included===action.included) return freeze({revision:d.revision,operation:null})
         contexts=[...d.contexts.filter(c=>entity(c)!==entity(action)),{kind:action.kind,recordId:action.recordId,included:action.included}]
       } else {
-        if(action.historyIds?.some(historyId=>!d.rows.some(row=>row.historyId===historyId))) invalid('purge explicit historyId is not recorded')
+        if(action.historyIds?.some(historyId=>!d.rows.some(row=>visible(row)&&row.historyId===historyId))) invalid('purge explicit historyId is not recorded')
         if(action.range && action.range.toSequence>d.rows.length) invalid('purge range exceeds recorded history')
         const included=(key:string)=>d.contexts.find(context=>entity(context)===key)?.included
-        const active=new Set(latest(d.rows).filter(row=>inContext({...row,purged:false},included)).map(entity))
-        const targets=d.rows.filter(row=>!row.purged && (action.historyIds?.includes(row.historyId) || action.range && row.sequence>=action.range.fromSequence && row.sequence<=action.range.toSequence) && (!action.archivedOnly || !active.has(entity(row))))
+        const active=new Set(latest(d.rows.filter(visible)).filter(row=>inContext({...row,purged:false},included)).map(entity))
+        const targets=d.rows.filter(row=>visible(row)&&!row.purged && (action.historyIds?.includes(row.historyId) || action.range && row.sequence>=action.range.fromSequence && row.sequence<=action.range.toSequence) && (!action.archivedOnly || !active.has(entity(row))))
         if(targets.length===0) return freeze({revision:d.revision,operation:null})
         const ids=new Set(targets.map(row=>row.historyId)), high=new Map(d.suppression.map(s=>[suppressionKey(s),s]))
         if(cleanupBatchId!==undefined) recordedAction={action:'purge',historyIds:[...ids],archivedOnly:false}
@@ -423,7 +430,7 @@ export class SessionHistory {
       cut=revision(c.cut,'cursor cut'); after=revision(c.after,'cursor after')
       if(cut>d.rows.length || after>cut) invalid('history cursor exceeds stored cut')
     }
-    const selected=d.rows.filter(row=>row.sequence<=cut && (kind===null || row.kind===kind) && (recordId===null || row.recordId===recordId))
+    const selected=d.rows.filter(row=>visible(row)&&row.sequence<=cut && (kind===null || row.kind===kind) && (recordId===null || row.recordId===recordId))
     const rows=selected.filter(row=>row.sequence>after).slice(0,limit)
     const last=rows.at(-1)
     const nextCursor=last && selected.some(row=>row.sequence>last.sequence) ? {...this.instance,cut,after:last.sequence,kind,recordId} : null
@@ -434,7 +441,7 @@ export class SessionHistory {
   /** Current body selection only, from the scoped validated store; tombstones are not bodies. */
   async selectBody(matches: (row: HistoryRow) => boolean): Promise<HistoryRow | null> {
     const cut=await this.load()
-    return cut.rows.find(row=>!row.purged&&matches(row))??null
+    return cut.rows.find(row=>visible(row)&&!row.purged&&matches(row))??null
   }
   async detail(historyIds: readonly string[]): Promise<HistoryDetail> {
     const ids=array(historyIds,'historyIds').map(value=>id(value,'historyId'))
@@ -446,7 +453,7 @@ export class SessionHistory {
       // Treat the number only as an index hint; aliases must still be reported missing.
       const sequence=historyId.startsWith('h:')?Number(historyId.slice(2)):NaN
       const row=Number.isSafeInteger(sequence)&&sequence>0&&sequence<=d.rows.length?d.rows[sequence-1]:undefined
-      if(row?.historyId===historyId)rows.push(row)
+      if(row?.historyId===historyId&&visible(row))rows.push(row)
       else missingHistoryIds.push(historyId)
     }
     const cov=coverage(rows,missingHistoryIds.length>0)

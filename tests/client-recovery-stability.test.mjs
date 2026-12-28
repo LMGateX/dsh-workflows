@@ -29,12 +29,15 @@ function snapshot() {
     policy: { controlWorkspaceId: instance.controlWorkspaceId, extensionEnabled: true, workspaceEnabled: true, collaborationEnabled: true, features: {},
       windows: { ticketWindowSize: 8, runningSubagentLimit: 100 },
       display: { header: true, inputSummary: true, rightPanel: true, sessionList: false, timeline: true } },
+    deliveryMap: { used: 2, capacity: 8, progress: { inProgress: 1, blocked: 1, completed: 0 },
+      sources: [{ batch: 'batch', source: 'plan/delivery.md', status: 'current', revision: 3, readAt: 1000 }],
+      rows: ['inProgress', 'blocked'].map((status, index) => ({ batch: 'batch', workflowId: 'work', node: 'node-' + index,
+        localTicketId: 'node-' + index, status, stage: 'claimed', held: true })) },
     records: { instance, scope: { kind: 'coordinator' }, businessRevision: 7, viewerRevision: 0, workflows: [], tickets: [], decisions: [], decisionViews: [],
       summary: { countingScope: 'instance', totalTickets: 0, statusCounts: [], pendingDecisionCount: 5,
         pendingUserDecisionCount: 3, pendingForPrincipalCount: 3, awaitingImplementationCount: 2 } },
     windows: { instance, revision: 3, configurationRevision: 1, capability: 'cooperative', scope: { kind: 'coordinator' }, status: 'ready', reason: null,
       runtimeKnowledge: { known: true, reason: null, runtimeId: 'inline-runtime' },
-      T: { capacity: 8, used: 2, available: 6, gap: 6, overage: 0, overcommitted: false },
       S: { capacity: 100, used: 70, available: 30, gap: 30, overage: 0, overcommitted: false, countKnown: true, countReason: null,
         byState: { reserved: 0, accepted: 0, scheduled: 0, running: 1, stopping: 0, unknown: 0 },
         depth: { direct: 2, deeper: 68, unknown: 0, levels: { '1': 2, '2': 68 } } }, tickets: [], executions: [] },
@@ -188,7 +191,11 @@ async function mountWarmInspection(t, component = 'Details', sharedRemote = fals
     const view = snapshot()
     view.records.decisions = [{workflowId: 'work', decisionId: 'decision', revision: 7, history: [],
       value: {question, status: 'open', pending: true, addressee: {kind: 'user'}, options: [{key: 'choice', label: option}]}}]
-    const row = {view, reads: 0}
+    view.records.summary.decisionSource = 'current'
+    view.records.summary.pendingUserDecisionCount = 1
+    const row = {view, reads: 0, inserts: []}
+    row.inputActions = { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }),
+      insertText: text => { row.inserts.push(text); return true } }
     row.remote = {readSupervision: async () => ({ok: true, value: null}),
       applyInstrument: async (sessionId, command) => { calls.push({question, sessionId, command: structuredClone(command)}); return {ok: true, value: {}} },
       historyAction: (sessionId, request, signal) => new Promise(resolve => historyPending.push({sessionId, request, signal, resolve}))}
@@ -203,7 +210,7 @@ async function mountWarmInspection(t, component = 'Details', sharedRemote = fals
   const container = window.document.createElement('div'); window.document.body.append(container)
   const root = createRoot(container)
   const render = async () => React.act(async () => root.render(React.createElement(client[component], {
-    sessionId: active.view.sessionId, observer: active.cache.observe(active.view.sessionId), remote: active.remote,
+    sessionId: active.view.sessionId, observer: active.cache.observe(active.view.sessionId), remote: active.remote, inputActions: active.inputActions,
     useTabInfo: () => ({tab: {visible: true}}), openDetails: () => assert.fail('no navigation')})))
   t.after(async () => {
     try { await React.act(async () => root.unmount()); for (const row of registries) {row.release(); row.cache.dispose()} await window.happyDOM.close() }
@@ -218,56 +225,53 @@ function textButton(container, text) {
   const node = [...container.querySelectorAll('button')].find(node => node.textContent === text)
   assert(node, 'missing button: ' + text); return node
 }
-async function openEditor(ui) {
-  const edit = [...ui.container.querySelectorAll('button')].find(node => node.textContent.startsWith('阅读 / 编辑：'))
-  assert(edit, 'missing public decision editor entry')
-  const disclosure = edit.closest('details')
-  if (disclosure && !disclosure.open) await click(disclosure.querySelector('summary'))
-  await click(edit)
-  return named(ui.container, '裁决阅读与编辑')
+async function openQuestion(ui) {
+  const question = ui.container.querySelector('details[data-decision-item]')
+  assert.ok(question)
+  assert.equal(question.open, false)
+  await click(question.querySelector('summary'))
+  assert.equal(question.open, true)
+  assert.equal(question.querySelector('textarea'), null)
+  return question
 }
 
-test('Details warm registry handoff discards old reader and cannot submit A draft through B', async t => {
+test('Details warm registry handoff closes the old disclosure and fences template insertion', async t => {
   const ui = await mountWarmInspection(t)
-  const oldReader = await openEditor(ui)
-  await click(textButton(oldReader, 'OLD DRAFT'))
-  assert.equal(named(oldReader, '用户答复').value, 'OLD DRAFT')
+  const oldReader = await openQuestion(ui)
+  const old = named(oldReader, '插入选项：OLD DRAFT')
   await ui.switchRegistry()
-  assert.equal(ui.container.querySelector('[aria-label="裁决阅读与编辑"]') === null, true, 'different authority must close even an equal-wire-identity ready reader')
-  const newReader = await openEditor(ui)
-  assert.notStrictEqual(newReader, oldReader)
+  assert.equal(oldReader.isConnected, false)
+  await click(old)
+  const newReader = await openQuestion(ui)
   assert.match(newReader.textContent, /NEW QUESTION/)
   assert.doesNotMatch(newReader.textContent, /OLD QUESTION/)
-  assert.equal(named(newReader, '用户答复').value, '', 'new authority starts with an empty draft')
-  await click(textButton(newReader, 'NEW ANSWER'))
-  await click(textButton(newReader, '按明确选择记录裁决'))
-  assert.equal(ui.calls.length, 1)
-  assert.equal(ui.calls[0].question, 'NEW QUESTION', 'only the controlled B port is called')
-  assert.equal(ui.calls[0].command.value.question, 'NEW QUESTION')
-  assert.equal(ui.calls[0].command.value.result, 'NEW ANSWER')
+  await click(named(newReader, '插入选项：NEW ANSWER'))
+  assert.deepEqual(ui.A.inserts, [])
+  assert.deepEqual(ui.B.inserts, ['关于待裁决项：work/decision @7 “NEW QUESTION”\n我认可 “NEW ANSWER”'])
+  assert.deepEqual(ui.calls, [])
 })
 
-test('Details same-domain lazy handles and successful refresh preserve reader draft and opening CAS', async t => {
+test('Details same-domain reinjection preserves focus and inserts the refreshed question revision', async t => {
   const ui = await mountWarmInspection(t)
-  const reader = await openEditor(ui)
-  await click(textButton(reader, 'OLD DRAFT'))
-  const textarea = named(reader, '用户答复'); textarea.focus()
+  const reader = await openQuestion(ui)
+  const option = named(reader, '插入选项：OLD DRAFT'); option.focus()
   const reads = ui.A.reads
   await ui.render()
   assert.equal(ui.A.reads, reads, 'same-domain reinjection does not read again')
   ui.A.view.records.businessRevision = 8
   ui.A.view.records.viewerRevision = 1
-  ui.A.view.records.decisions[0].revision = 8
   await ui.refresh()
-  assert.strictEqual(named(ui.container, '裁决阅读与编辑'), reader)
-  assert.strictEqual(named(reader, '用户答复'), textarea)
-  assert.equal(textarea.value, 'OLD DRAFT')
-  assert.strictEqual(ui.window.document.activeElement, textarea)
-  await click(textButton(reader, '按明确选择记录裁决'))
-  assert.equal(ui.calls.length, 1)
-  assert.equal(ui.calls[0].question, 'OLD QUESTION')
-  assert.equal(ui.calls[0].command.expectedRevision, 7, 'background refresh never silently upgrades the draft CAS')
-  assert.equal(ui.calls[0].command.value.result, 'OLD DRAFT')
+  assert.equal(ui.window.document.activeElement === option, true, 'same question keeps focus')
+  ui.A.view.records.decisions[0].revision = 8
+  ui.A.view.records.decisions[0].value.question = 'EDITED QUESTION'
+  await ui.refresh()
+  assert.equal(reader.isConnected && reader.open, true)
+  assert.equal(option.isConnected, false, 'old template is withdrawn when the question changes')
+  await click(option)
+  assert.deepEqual(ui.A.inserts, [])
+  await click(named(reader, '插入选项：OLD DRAFT'))
+  assert.deepEqual(ui.A.inserts, ['关于待裁决项：work/decision @8 “EDITED QUESTION”\n我认可 “OLD DRAFT”'])
+  assert.deepEqual(ui.calls, [])
 })
 
 for (const component of ['Details', 'SettingsInspection']) test(component + ' fences pending history by registry domain even when the Remote object is reused', async t => {

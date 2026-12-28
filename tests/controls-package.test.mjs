@@ -65,20 +65,25 @@ test('development pack has exact closed inventory and a dependency-free controls
     } }
     const instruments = new controls.SessionInstruments(core, new controls.MemoryInstrumentStorage(), authority)
     await instruments.apply('user', 'S', { operationId: 'pack-1', expectedRevision: 0, workflowId: 'task', action: 'put-workflow', value: { title: 'Packed task', axes: [] } })
-    await instruments.apply('user', 'S', { operationId: 'pack-2', expectedRevision: 1, workflowId: 'task', action: 'put-decision', decisionId: 'D', value: { question: 'Persist this matter', status: 'Task-defined', pending: true, addressee: { kind: 'user', principalId: 'user' } } })
+    const reference = { locator: 'board:sample', source: { kind: 'unverified' }, label: 'Packed identity' }
+    await instruments.apply('user', 'S', { operationId: 'pack-2', expectedRevision: 1, workflowId: 'task',
+      action: 'put-task-reference', localTicketId: 'sample', value: reference })
     const records = await instruments.read('user', 'S')
-    assert.equal(records.summary.pendingDecisionCount, 1)
+    assert.deepEqual(records.taskReferences[0].value, reference)
+    assert.deepEqual(records.decisions, [])
     const instrumentSummary = await instruments.readSummary('user', 'S')
-    assert.equal(instrumentSummary.summary.pendingUserDecisionCount, 1)
+    assert.equal(instrumentSummary.summary.pendingUserDecisionCount, 0)
     assert.equal(instrumentSummary.businessRevision, records.businessRevision)
     const current = await instruments.readCurrent('user', 'S')
-    assert.equal(current.summary.pendingDecisionCount, 1)
     assert.equal(current.businessRevision, records.businessRevision)
-    assert.equal(current.decisions[0].value.question, 'Persist this matter')
-    assert.equal(current.decisions[0].history, undefined)
+    assert.deepEqual(current.taskReferences[0].value, reference)
+    assert.equal(current.taskReferences[0].history, undefined)
     assert.equal(current.changes, undefined)
-    assert.ok(records.decisions[0].history.length > 0, 'internal full read contract is preserved')
-    assert.equal(JSON.stringify(instrumentSummary).includes('Persist this matter'), false)
+    assert.ok(records.taskReferences[0].history.length > 0, 'internal identity history is preserved')
+    assert.equal(JSON.stringify(instrumentSummary).includes(reference.label), false)
+    for (const retired of ['applyTicketWindow', 'worktreeAction', 'resourceAction']) {
+      assert.equal(controls.REMOTE_METHODS.includes(retired), false, retired)
+    }
     assert.equal(typeof controls.parseSessionSummaryRequest, 'function')
     assert.equal(typeof controls.parseSessionSummaryBatch, 'function')
     assert.ok(controls.REMOTE_METHODS.includes('readSummaries'))
@@ -90,18 +95,10 @@ test('development pack has exact closed inventory and a dependency-free controls
     // No native capability is implied just because the packed core can be constructed.
     assert.equal(windowSnapshot.capability, 'unsupported')
     const session = await core.readSession('user', 'S')
-    const noPhysicalEffect = async () => { throw new Error('packed smoke must not perform physical resource effects') }
-    const resource = controls.createResourceModule({
-      storage: new controls.MemoryResourceStorage(),
-      authority: { async authorize() { return { controlWorkspaceId: 'W', instrumentInstanceId: session.instance.instrumentInstanceId, authorId: 'user' } } },
-      git: { planCreate: noPhysicalEffect, create: noPhysicalEffect, borrow: noPhysicalEffect, inspect: noPhysicalEffect, retire: noPhysicalEffect },
-      lifecycle: { closeEntrypoints: noPhysicalEffect, verifyInitialBinding: noPhysicalEffect },
-    })
-    const resources = await resource.resources.list('user')
-    assert.deepEqual(resources, [])
+    assert.ok(windowSnapshot.S)
     const consumption = new controls.InstrumentConsumption({ async readSnapshot() {
       return { sessionId: 'S', instance: session.instance, policy: session.policy, records, windows: windowSnapshot,
-        resources, capabilities: [{ key: 'native-admission', status: 'unsupported', reason: 'standalone-core' }], health: [] }
+        capabilities: [{ key: 'native-admission', status: 'unsupported', reason: 'standalone-core' }], health: [] }
     } })
     const consumed = await consumption.readForConsumption({ principalId: 'user', sessionId: 'S',
       instrumentInstanceId: session.instance.instrumentInstanceId, ownerSessionId: 'S' })
@@ -110,7 +107,7 @@ test('development pack has exact closed inventory and a dependency-free controls
     assert.equal(typeof controls.parseHostJson, 'function')
     assert.equal(typeof controls.parseRuntimeDocument, 'function')
     const output = execFileSync(process.execPath, ['--input-type=module', '-e',
-      'import { WorkspaceControls, MemoryControlsStorage, SessionInstruments, SessionWindows, createResourceModule, InstrumentConsumption } from "@lmgatex/dsh-workflows/controls"; console.log(typeof WorkspaceControls, typeof MemoryControlsStorage, typeof SessionInstruments, typeof SessionWindows, typeof createResourceModule, typeof InstrumentConsumption)'],
+      'import { WorkspaceControls, MemoryControlsStorage, SessionInstruments, SessionWindows, parseSessionSummaryRequest, InstrumentConsumption } from "@lmgatex/dsh-workflows/controls"; console.log(typeof WorkspaceControls, typeof MemoryControlsStorage, typeof SessionInstruments, typeof SessionWindows, typeof parseSessionSummaryRequest, typeof InstrumentConsumption)'],
       { cwd: packed, encoding: 'utf8' })
     assert.equal(output.trim(), 'function function function function function function')
   } finally {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mountedFixture, fixture, caller, operator, policy, signal, workflow, ticket, actualAgent, deferred } from './fixtures/runtime-host.mjs'
+import { mountedFixture, fixture, caller, operator, policy, signal, actualAgent, deferred } from './fixtures/runtime-host.mjs'
 
+const workflow = { title: 'Flow', axes: [] }
 // Recovery uses the authorized Runtime source-read seams or the SDK tool pipeline's typed value
 // and rendered content. No preStep/model-step assembly is invoked and no automatic
 // additionalContexts are consumed. Production postExecute hooks remain enabled.
@@ -22,7 +23,6 @@ function observeRecordSources(f, failures = new Set()) {
   }
   watch(f.instrumentStorage, 'records')
   watch(f.windowStorage, 'windows')
-  watch(f.resourceStorage, 'resources')
   for (const [name, store] of f.units) watch(store, name.split(/_[a-f0-9]{32,}$/)[0])
   const open = f.ports.openUnitStorage.bind(f.ports)
   f.ports.openUnitStorage = async (name, parse) => watch(await open(name, parse), name.split(/_[a-f0-9]{32,}$/)[0])
@@ -49,7 +49,7 @@ test('fixed invalid record query shapes do not trigger business reads', async t 
   await f.runtime.readModelIdentity(caller('root'), 'root', signal())
   const { createModelTools } = await import('../src/model-tools.ts')
   const model = createModelTools(f.runtime), calls = observeRecordSources(f)
-  for (const query of [null, {}, { kind: 'policy.detail' }, { kind: 'window-summary' }, { kind: 'workflow', limit: 0 }, { kind: 'workflow', cursor: [] }, { kind: 'ticket', target: { workflowId: 'flow' } }]) {
+  for (const query of [null, {}, { kind: 'policy.detail' }, { kind: 'window-summary' }, { kind: 'workflow', limit: 0 }, { kind: 'workflow', cursor: [] }, { kind: 'task-reference', target: { workflowId: 'flow' } }]) {
     await assert.rejects(model.current(caller('root'), query, signal()), error => error.code === 'invalid-input')
   }
   assert.deepEqual(calls, [], 'fixed protocol errors must not construct a business projection')
@@ -58,11 +58,11 @@ test('fixed invalid record query shapes do not trigger business reads', async t 
 test('a queued selected read sees assignment revocation, and cancelled reads publish nothing', { timeout: 10000 }, async t => {
   const f = await fixture(t, { initialPolicy: policy() })
   await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-ticket', { localTicketId: 'T1', value: ticket() })
+  await f.apply('put-task-reference', { localTicketId: 'T1', value: { source: { kind: 'unverified' }, locator: 'task' } })
   await f.assign('old-child', 'flow', ['T1'])
   const child = caller('old-child')
   const { createModelTools } = await import('../src/model-tools.ts')
-  const model = createModelTools(f.runtime), query = { kind: 'ticket' }
+  const model = createModelTools(f.runtime), query = { kind: 'task-reference' }
   assert.equal((await model.current(child, query, signal())).rows[0].localTicketId, 'T1')
 
   const store = f.units.get('runtime_bindings'), compareAndSwap = store.compareAndSwap.bind(store)
@@ -96,13 +96,13 @@ test('a native-stop page keeps witnessed outcomes when worktree enrichment is un
   f.stop({ itemId: 'stop-1', sessionId: 'worker', turn: 1, outcome: 'error', observed: 'subagent/end: error', cancelCause: null, diagnostic: null, evidence: null })
   const page = await model.current(caller('root'), { kind: 'native-stop' }, signal())
   assert.equal(page.coverage, 'current')
-  assert.equal(page.reason, 'worktree-observation-source-unavailable')
+  assert.equal(page.reason, null)
   assert.equal(page.total, 1)
   assert.equal(page.nextCursor, null)
   assert.equal(page.rows[0].outcome, 'error')
   assert.equal(page.rows[0].createdWorktrees, undefined, 'unreadable tree enrichment must not claim none')
   assert.doesNotMatch(JSON.stringify(page), /synthetic backend diagnostic/)
-  assert.deepEqual(calls.filter(name => !name.startsWith('runtime_')), ['windows', 'worktree_observations'])
+  assert(!calls.includes('worktree_observations'))
 })
 
 async function modelRead(f, query, agent = f.root) {
@@ -203,7 +203,7 @@ test('mounted record pages skip unrelated owner decision policy and live occupan
   await f.saveEnabledFixturePolicy(policy())
   await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'no-broadcast', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
   await t.test('record rows', async () => {
-    for (const kind of ['workflow', 'ticket', 'task-reference', 'status-count']) {
+    for (const kind of ['workflow', 'task-reference']) {
       decisionPolicyReads = 0; nativeActivityReads = 0
       const page = await modelRead(f, { kind })
       assert.equal(page.coverage, 'current')
@@ -211,21 +211,15 @@ test('mounted record pages skip unrelated owner decision policy and live occupan
       assert.equal(nativeActivityReads, 0, kind + ' must not sample native S occupancy')
     }
   })
-  await t.test('window rows and release obligations', async () => {
-    for (const kind of ['window-ticket', 'window-execution', 'pending-release']) {
+  await t.test('execution rows', async () => {
+    for (const kind of ['window-execution']) {
       decisionPolicyReads = 0; nativeActivityReads = 0
       const page = await modelRead(f, { kind })
       assert.equal(page.coverage, 'current')
       assert.equal(nativeActivityReads, 0, kind + ' must not sample native S occupancy')
       assert.equal(decisionPolicyReads, 0, kind + ' must not load owner decision policy')
-      if (kind === 'pending-release') {
-        assert.equal(page.revisions.business, 1)
-        assert.equal(typeof page.revisions.windows, 'number')
-      }
     }
   })
-  await modelRead(f, { kind: 'decision' })
-  assert(decisionPolicyReads > 0, 'decision reads must retain their actual policy source')
   await modelRead(f)
   assert(nativeActivityReads > 0, 'the full overview still observes live S occupancy')
 })
@@ -248,20 +242,16 @@ test('mounted health checks source faults and exact revisions without consulting
   await f.saveEnabledFixturePolicy(policy())
   await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'health-source', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
   const overview = await modelRead(f)
-  assert(policyReads > 0, 'the normal overview retains real recommendation policy facts')
-  const { resourceStorage, instrumentStorage } = f.mounted.ports
-  resourceStorage.read = async () => { throw new Error('private resource backend fault') }
+  const { instrumentStorage } = f.mounted.ports
   policyReads = 0
   const query = { kind: 'health', limit: 100 }
   const degraded = await modelRead(f, query)
-  assert(degraded.rows.some(row => row.scope === 'resource' && row.status === 'unknown' && row.reason === 'source-unavailable'))
-  assert(!degraded.rows.some(row => row.scope === 'pending-release' && row.status === 'unknown'), 'a working records source must not look unavailable because health omits business bodies')
   assert.deepEqual(degraded.revisions, overview.revisions)
   assert.equal(policyReads, 0, 'a health page must not authorize or project an unrelated recommendation source')
 
   instrumentStorage.read = async () => { throw new Error('private records backend fault') }
   const unavailable = await modelRead(f, query)
-  for (const scope of ['records', 'workflow', 'ticket', 'task-reference', 'decision', 'status-count', 'pending-release']) {
+  for (const scope of ['records', 'workflow', 'task-reference']) {
     assert(unavailable.rows.some(row => row.scope === scope && row.status === 'unknown'), scope)
   }
   assert.equal(unavailable.revisions.business, null)
@@ -275,8 +265,7 @@ test('record model read alone recovers current window knowledge without preStep 
   await f.saveEnabledFixturePolicy(policy())
   const current = await modelRead(f)
   assert.equal(current.kind, 'current')
-  assert.equal(current.windows.T.used, 0)
-  assert.equal(current.windows.T.capacity, 2)
+  assert.equal(current.windows.T, undefined)
   assert.equal(current.windows.S.used, 0)
   assert.equal(current.windows.S.countKnown, true)
   assert.equal(current.windows.S.countReason, null)
@@ -307,7 +296,7 @@ let operation = 0
 async function apply(f, action, fields, agent = f.root) {
   const current = await modelRead(f, undefined, agent)
   const result = await f.execute('workflows_record', { request: { action: 'apply', command: {
-    operationId: 'recovery-op-' + ++operation, expectedRevision: action === 'set-decision-view' ? current.revisions.viewer : current.revisions.business,
+    operationId: 'recovery-op-' + ++operation, expectedRevision: current.revisions.business,
     workflowId: 'flow', action, ...fields,
   } } }, agent)
   assert.equal(result.error, undefined)
@@ -335,73 +324,6 @@ async function pages(f, kind, filter = {}, agent = f.root) {
   assert.equal(new Set(rows.map(row => row.recordId)).size, rows.length, 'stable pagination neither duplicates nor omits rows')
   return rows
 }
-
-test('model read and query recover every terminal held slot as pending release without releasing it', async t => {
-  const f = await mountedFixture(t, { futureNativeActivityKnown: true })
-  await f.saveEnabledFixturePolicy(policy())
-  const terminal = { title: 'Delivery', axes: [{ axisKey: 'delivery', label: 'Delivery', counting: 'exclusive',
-    statuses: [{ statusKey: 'partial', label: 'Partial' }, { statusKey: 'delivered', label: 'Delivered', terminal: true }] }] }
-  await apply(f, 'put-workflow', { value: terminal })
-  for (const localTicketId of ['T1', 'T2', 'T3']) {
-    await apply(f, 'put-ticket', { localTicketId, value: ticket() })
-    const held = await f.execute('workflows_window', { request: { action: 'reserve', operationId: 'hold-' + localTicketId, workflowId: 'flow', localTicketId } })
-    assert.equal(held.error, undefined)
-    await apply(f, 'put-ticket', { localTicketId, value: ticket('delivered') })
-  }
-  const overview = await modelRead(f)
-  assert.equal(overview.windows.T.used, 3)
-  assert.equal(overview.windows.T.overcommitted, true)
-  const obligations = overview.collections['pending-release']
-  assert.equal(obligations.total, 3)
-  assert.equal(obligations.more, true)
-  assert.equal(obligations.shown, 2)
-  assert.deepEqual(obligations.query, { tool: 'workflows_record', action: 'read', query: { kind: 'pending-release', limit: 20 } })
-  const rows = await pages(f, 'pending-release')
-  assert.deepEqual(rows.map(row => row.localTicketId).sort(), ['T1', 'T2', 'T3'])
-  for (const row of rows) {
-    assert.equal(row.generation, 1)
-    assert.equal(row.label, 'Delivered')
-    assert.equal(row.workflowId, 'flow')
-  }
-  assert.equal((await modelRead(f)).windows.T.used, 3, 'recovery reads never author a release')
-  assert.deepEqual((await pages(f, 'window-ticket')).map(row => row.recordId).sort(), rows.map(row => row.recordId).sort())
-})
-
-test('hidden matters survive management OFF, and a later focused query does not clear them', async t => {
-  const f = await mountedFixture(t)
-  await f.saveEnabledFixturePolicy(policy())
-  await apply(f, 'put-workflow', { value: workflow })
-  for (const decisionId of ['D1', 'D2', 'D3']) {
-    await apply(f, 'put-decision', { decisionId, value: { question: 'Old workflow obligation ' + decisionId, status: 'pending-user', pending: true,
-      awaitingImplementation: true, addressee: { kind: 'user', principalId: 'user:operator' } } })
-    await apply(f, 'set-decision-view', { decisionId, value: { read: true, hidden: true } })
-  }
-  await apply(f, 'put-workflow', { workflowId: 'new-focus', value: workflow })
-  const before = await modelRead(f)
-  const instruments = f.mounted.ports.instrumentStorage
-  const persisted = await instruments.read(before.instance.instrumentInstanceId)
-  assert(persisted)
-  const policyState = await f.runtime.readPolicy(operator, signal())
-  const off = await f.runtime.savePolicy(operator, { extensionEnabled: false, defaults: {}, workspaceOverrides: {} }, policyState.revision, signal())
-  const denied = await f.execute('workflows_record', { request: { action: 'read' } })
-  assert.equal(denied.isError, true)
-  assert.equal(denied.error.info.code, 'UNKNOWN_TOOL')
-  assert.equal((await f.runtime.readPolicy(operator, signal())).extensionEnabled, false)
-  assert.deepEqual(await instruments.read(before.instance.instrumentInstanceId), persisted, 'silence preserves the existing durable record exactly')
-
-  await f.runtime.savePolicy(operator, policy(), off.revision, signal())
-  const focused = await pages(f, 'decision', { workflowId: 'new-focus' })
-  assert.deepEqual(focused, [], 'a new workflow query narrows rows but does not resolve old matters')
-  const rows = await pages(f, 'decision')
-  assert.deepEqual(rows.map(row => row.decisionId).sort(), ['D1', 'D2', 'D3'])
-  assert(rows.every(row => row.pending === true && row.awaitingImplementation === true))
-  for (const row of rows) assert.deepEqual(row.view, { hidden: true, read: true })
-  const latest = await modelRead(f)
-  assert.equal(latest.records.summary.pendingDecisionCount, 3)
-  assert.equal(latest.records.summary.pendingUserDecisionCount, 3)
-  assert.equal(latest.records.summary.awaitingImplementationCount, 3)
-  assert.equal(latest.revisions.viewer, 3)
-})
 
 const catalog = id => ({ kind: 'child', id, mode: 'continuable', activity: 'running', hasChildren: false })
 for (const outcome of ['error', 'unobservable']) {
@@ -455,39 +377,24 @@ for (const outcome of ['error', 'unobservable']) {
 }
 
 test('mounted native stops preserve witnessed facts across enrichment failures but not authority loss', { timeout: 15000 }, async t => {
-  let observationFailed = false, bindingFailed = false
   const f = await mountedFixture(t, { configureBeforeMount({ ctx, agents, child }) {
     child.status = 'running'
     const second = actualAgent('second-worker', { parent: 'root', managed: true })
     second.status = 'running'
     agents.set(second.id, second)
     ctx.provide('subagents', { async listDescendants() { return [catalog(child.id), catalog(second.id)] } })
-  }, runtimeCreated(_runtime, ports) {
-    const open = ports.openUnitStorage.bind(ports)
-    ports.openUnitStorage = async (name, parse) => {
-      const store = await open(name, parse)
-      const observations = name.startsWith('worktree_observations_'), bindings = name.startsWith('worktrees_')
-      if (observations || bindings) {
-        const read = store.read.bind(store)
-        store.read = async (...args) => {
-          if (observations && observationFailed || bindings && bindingFailed) throw new Error('private fixture worktree fault')
-          return read(...args)
-        }
-      }
-      return store
-    }
   } })
   const noticed = deferred()
   f.mounted.ports.notifyOwner = async input => { noticed.resolve(); return { status: 'accepted', messageId: 'stop-fault-wake' } }
   await f.saveEnabledFixturePolicy(policy())
   await modelRead(f)
-  await f.runtime.postExecute(caller(f.child.id), { name: 'create_worktree', arguments: { name: 'stop-tree' }, callId: 'stop-tree-call', rootCallId: 'stop-tree-call', token: {}, agent: f.child, signal: signal(), deferContext() {}, concludeTurn() {} }, { isError: false, value: { path: '/trees/stop-tree', branch: 'stop-tree', baseCommit: 'b'.repeat(40), repositoryRoot: '/repo' } }, '1:1')
+  await f.ctx.waterfall('tools/post-execute', { name: 'create_worktree', arguments: { name: 'stop-tree' }, callId: 'stop-tree-call', rootCallId: 'stop-tree-call', token: {}, agent: f.child, signal: signal(), deferContext() {}, concludeTurn() {} }, { isError: false, value: { path: '/trees/stop-tree', branch: 'stop-tree', baseCommit: 'b'.repeat(40), repositoryRoot: '/repo' } }, async () => ({ kind: 'accept' }))
   f.ctx.emit('subagent/end', { id: f.child.id, runId: 'stop-fault-run', provider: 'spawn', local: true, stopReason: 'error' })
   await noticed.promise
   const query = { kind: 'native-stop' }
   const healthy = await modelRead(f, query)
   assert.equal(healthy.total, 1)
-  assert.equal(healthy.rows[0].createdWorktrees[0].branch, 'stop-tree')
+  assert.equal(healthy.rows[0].createdWorktrees, undefined)
 
   const assigned = await modelRead(f, undefined, f.child)
   assert.equal(assigned.collections['native-stop'].coverage, 'restricted')
@@ -496,19 +403,6 @@ test('mounted native stops preserve witnessed facts across enrichment failures b
   const assignedHealth = await modelRead(f, { kind: 'health', limit: 100 }, f.child)
   assert(assignedHealth.rows.some(row => row.scope === 'native-stop' && row.status === 'restricted'))
   assert(!assignedHealth.rows.some(row => row.scope === 'native-subagent-outcome'))
-
-  bindingFailed = true
-  try {
-    const partial = await modelRead(f)
-    for (const kind of ['worktree-observation', 'native-execution']) {
-      assert.equal(partial.collections[kind].coverage, 'current', 'the primary source remains readable')
-      assert.equal(partial.collections[kind].total, 1)
-      assert.equal(partial.collections[kind].reason, 'worktree-binding-source-unavailable')
-      const detail = await modelRead(f, { kind })
-      assert.equal(detail.rows[0].lane, undefined, 'the unrelated binding outage prevents complete lane inference')
-    }
-    assert.equal(partial.collections['native-stop'].reason, null, 'the separate binding ledger is not a native stop source')
-  } finally { bindingFailed = false }
 
   const windows = f.mounted.ports.windowStorage, readWindows = windows.read.bind(windows)
   const runtime = f.runtimeStorage, readRuntime = runtime.read.bind(runtime)
@@ -523,10 +417,9 @@ test('mounted native stops preserve witnessed facts across enrichment failures b
     if (runtimeFailures > 0) { runtimeFailures--; throw new Error('private fixture runtime fault') }
     return readRuntime(...args)
   }
-  for (const [failure, reason] of [['windows', 'windows-source-unavailable'], ['runtime-once', 'runtime-source-unavailable'], ['observations', 'worktree-observation-source-unavailable']]) {
+  for (const [failure, reason] of [['windows', 'windows-source-unavailable'], ['runtime-once', 'runtime-source-unavailable']]) {
     await t.test(failure, async () => {
       fault = failure
-      observationFailed = failure === 'observations'
       try {
         const page = await modelRead(f, query)
         assert.equal(page.rows[0]?.outcome, 'error', 'still emit the actual observed outcome')
@@ -535,11 +428,7 @@ test('mounted native stops preserve witnessed facts across enrichment failures b
         assert.equal(page.total, 1)
         assert.equal(page.more, false)
         assert.equal(page.nextCursor, null)
-        if (observationFailed) assert.equal(page.rows[0].createdWorktrees, undefined)
-        else {
-          assert.equal(page.rows[0].lane, undefined)
-          assert.equal(page.rows[0].createdWorktrees[0].branch, 'stop-tree')
-        }
+        assert.equal(page.rows[0].createdWorktrees, undefined)
         const overview = await modelRead(f)
         assert.equal(overview.collections['native-stop'].rows[0]?.outcome, 'error')
         assert.equal(overview.collections['native-stop'].coverage, 'current')
@@ -549,32 +438,21 @@ test('mounted native stops preserve witnessed facts across enrichment failures b
         assert(health.rows.some(row => row.scope === 'native-stop' && row.reason === reason))
         assert(health.rows.some(row => row.scope === 'native-subagent-outcome'))
         assert.doesNotMatch(JSON.stringify({ overview, health, page }), /private fixture/)
-      } finally { fault = undefined; observationFailed = false; runtimeFailures = 0 }
+      } finally { fault = undefined; runtimeFailures = 0 }
     })
   }
   const appeared = deferred()
   f.mounted.ports.notifyOwner = async () => { appeared.resolve(); return { status: 'accepted', messageId: 'second-stop-wake' } }
   f.ctx.emit('subagent/end', { id: 'second-worker', runId: 'stop-second-run', provider: 'spawn', local: true, stopReason: 'error' })
   await appeared.promise
-  observationFailed = true
-  try {
-    const first = await modelRead(f, { ...query, limit: 1 })
-    assert.equal(first.total, 2)
-    assert.equal(first.shown, 1)
-    assert.equal(first.more, true)
-    assert.equal(first.reason, 'worktree-observation-source-unavailable')
-    const second = await modelRead(f, first.next.request.query)
-    assert.equal(second.rows.length, 1)
-    assert.notEqual(second.rows[0].sessionId, first.rows[0].sessionId)
-    assert.equal(second.nextCursor, null)
-    observationFailed = false
-    const stale = await f.execute(first.next.tool, { request: first.next.request })
-    assert.equal(stale.isError, true, 'restored enrichment invalidates the pagination cut')
-    assert.match(stale.error.message, /changed/i)
-    const recovered = await modelRead(f, { ...query, limit: 1 })
-    assert.equal(recovered.reason, null)
-    assert.equal(recovered.total, 2)
-  } finally { observationFailed = false }
+  const first = await modelRead(f, { ...query, limit: 1 })
+  assert.equal(first.total, 2)
+  assert.equal(first.shown, 1)
+  assert.equal(first.more, true)
+  const second = await modelRead(f, first.next.request.query)
+  assert.equal(second.rows.length, 1)
+  assert.notEqual(second.rows[0].sessionId, first.rows[0].sessionId)
+  assert.equal(second.nextCursor, null)
 
   fault = 'runtime-unverified'
   try {
@@ -584,57 +462,35 @@ test('mounted native stops preserve witnessed facts across enrichment failures b
   } finally { fault = undefined; runtimeFailures = 0 }
 })
 
-test('record recovery exposes a native worktree creation observation for disposition without claiming physical verification', async t => {
+test('record recovery does not create tree navigation after native tool events', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   await modelRead(f, undefined, f.child)
   // This is a controlled native tool-result event, not an authored business record or
   // proof that this test created a real tree. The unavailable Git seam must stay unknown.
-  await f.runtime.postExecute(caller('child'), { name: 'create_worktree', arguments: { name: 'recovery-tree' },
+  await f.ctx.waterfall('tools/post-execute', { name: 'create_worktree', arguments: { name: 'recovery-tree' },
     callId: 'native-recovery-tree', rootCallId: 'native-recovery-tree', token: {}, agent: f.child, signal: signal(),
     deferContext() {}, concludeTurn() {} }, { isError: false, value: { path: '/trees/recovery', branch: 'recovery-tree',
-      baseCommit: 'a'.repeat(40), repositoryRoot: '/repo' } }, '1:1')
+      baseCommit: 'a'.repeat(40), repositoryRoot: '/repo' } }, async () => ({ kind: 'accept' }))
   f.agents.delete('child')
   f.ctx.emit('agent/disposed', { agent: f.child })
   const current = await modelRead(f)
-  assert.equal(current.collections['worktree-observation'].total, 1)
-  const rows = await pages(f, 'worktree-observation')
-  assert.equal(rows[0].path, '/trees/recovery')
-  assert.equal(rows[0].branch, 'recovery-tree')
-  assert.equal(rows[0].creatorSessionId, 'child')
-  assert.equal(rows[0].businessState, 'open')
-  assert.equal(rows[0].businessSource, 'authored')
-  assert.equal(rows[0].source, 'program')
-  assert.notEqual(rows[0].checkState, 'verified')
-  assert.equal(rows[0].lane, null)
-  assert.equal(rows[0].creatorActivity, 'gone', 'the observed tree remains open for disposition after its creator is gone')
-  assert.equal(rows[0].detail.action, 'detail')
+  assert.doesNotMatch(JSON.stringify(current), /recovery-tree|worktree-observation|worktree-binding/)
 })
 
-test('assigned model recovery preserves all-ticket and creator scope without opening coordinator history or registries', async t => {
+test('assigned model recovery preserves task-reference scope without opening coordinator history or registries', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   await apply(f, 'put-workflow', { value: workflow })
-  for (const localTicketId of ['T1', 'T2']) await apply(f, 'put-ticket', { localTicketId, value: ticket() })
+  for (const localTicketId of ['T1', 'T2']) await apply(f, 'put-task-reference', { localTicketId, value: { source: { kind: 'unverified' }, locator: 'task' } })
   const assign = await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['T1'] } })
   assert.equal(assign.error, undefined)
-  const matter = (question, ticketIds) => ({ question, status: 'pending', pending: true, awaitingImplementation: true, ...(ticketIds ? { ticketIds } : {}) })
-  await apply(f, 'put-decision', { decisionId: 'assigned', value: matter('Assigned visible matter', ['T1']) })
-  await apply(f, 'put-decision', { decisionId: 'mixed', value: matter('coordinator-private-mixed-marker', ['T1', 'T2']) })
-  await apply(f, 'put-decision', { decisionId: 'owner-ticketless', value: matter('coordinator-private-ticketless-marker') })
-  await apply(f, 'put-decision', { decisionId: 'own-ticketless', value: matter('Creator visible matter') }, f.child)
   const current = await modelRead(f, undefined, f.child)
   assert.equal(current.scope.kind, 'assigned')
   assert.equal(current.scope.workflowId, 'flow')
   assert.equal(current.scope.ticketCount, 1)
-  assert.equal(current.records.summary.totalTickets, 1)
-  assert.equal(current.records.summary.pendingDecisionCount, 2)
-  assert.equal(current.records.summary.awaitingImplementationCount, 2)
-  const visible = await pages(f, 'decision', {}, f.child)
-  assert.deepEqual(visible.map(row => row.decisionId).sort(), ['assigned', 'own-ticketless'])
-  assert(!JSON.stringify(visible).includes('coordinator-private'))
-  assert.deepEqual((await pages(f, 'ticket', {}, f.child)).map(row => row.localTicketId), ['T1'])
-  for (const kind of ['resource', 'worktree-binding', 'worktree-observation', 'native-execution']) {
+  assert.deepEqual((await pages(f, 'task-reference', {}, f.child)).map(row => row.localTicketId), ['T1'])
+  for (const kind of ['native-execution']) {
     const restricted = current.collections[kind]
     assert.equal(restricted.coverage, 'restricted')
     assert.equal(restricted.total, null, 'unavailable registry size is not a zero claim')
@@ -643,7 +499,7 @@ test('assigned model recovery preserves all-ticket and creator scope without ope
     assert.equal(query.coverage, 'restricted')
     assert.deepEqual(query.rows, [])
   }
-  const history = await f.execute('workflows_history', { request: { action: 'query', query: { kind: 'decision', limit: 20 } } }, f.child)
+  const history = await f.execute('workflows_history', { request: { action: 'query', query: { kind: 'task-reference', limit: 20 } } }, f.child)
   assert(history.error || history.isError)
   assert.match(JSON.stringify(history.error ?? history.value), /coordinator|access-denied/)
   assert(Buffer.byteLength(JSON.stringify(history.error ?? history.value)) <= 8192)
@@ -653,6 +509,5 @@ test('assigned model recovery preserves all-ticket and creator scope without ope
   assert.equal(empty.scope.kind, 'assigned')
   assert.equal(empty.scope.workflowId, null)
   assert.equal(empty.scope.ticketCount, 0)
-  assert.equal(empty.records.summary.pendingDecisionCount, 0)
-  assert.deepEqual(await pages(f, 'decision', {}, f.child), [])
+  assert.deepEqual(await pages(f, 'task-reference', {}, f.child), [])
 })

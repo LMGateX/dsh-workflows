@@ -1,3 +1,10 @@
+# DSH Workflows 0.30.0
+
+- 交付与待裁决各自映射项目文档。进度和 T 占用只在界面展示，独立暂停逐项解除；Agent 可按工作区选择收到 T 参考值，直接读原文。轮内 T/S 调值随下一次自然请求更新，不额外唤醒。
+- Delivery and decisions use independent document mappings. The UI derives progress and T occupancy, tracking overlapping holds separately. Agents read the source; workspaces can share the T target only. Mid-turn T/S changes travel with the next natural request, without a wake-up.
+- `workflows_mapping` 取代窗口操作。退役手填进度、票据镜像、会话裁决账和插件工作树管理；保留原生 Git、收件、责任和授权边界。升级不清旧数据，先按[迁移步骤](MIGRATION.md#projection-cutover)清点交接。
+- `workflows_mapping` replaces window operations. Manual progress, ticket mirrors, the session decision ledger and plugin worktree tracking are retired. Native Git, inbox, responsibility and permission boundaries remain. Preserve existing data and [reconcile before switching](MIGRATION.md#projection-cutover).
+
 # DSH Workflows 0.29.2
 
 - 绑定交付文档的输入区从左至右显示：设置齿轮、文档、待你裁决、S、进行中、阻塞、完成、节点总数。待裁决为零时不显示计数；有问题时仍可单独打开设置。

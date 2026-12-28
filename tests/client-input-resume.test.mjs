@@ -179,7 +179,8 @@ test('an unavailable decision is removed from the resumed position and does not 
     instance.view = next
     await f.advance(10_000 + i * 10_000); await f.reply()
     assert.equal(f.region()?.getAttribute('aria-label'), '待你裁决详情')
-    assert.equal(f.region().querySelector('[data-decision-item]'), null)
+    const current = f.region().querySelector('[data-decision-item]')
+    assert.equal(current?.open, i === 0 ? undefined : false, 'returning questions are discoverable but never auto-expanded')
     f.checkComposer()
   }
 })

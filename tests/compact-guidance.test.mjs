@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { createHash } from 'node:crypto'
 import { actualAgent, loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
 
-const fixed = ['controls', 'record', 'window', 'resource', 'assign', 'history', 'worktree']
+const fixed = ['controls', 'record', 'mapping', 'assign', 'history']
 // 5b436e62, seven mounted descriptions on DSH 0.4.0-rc.1 (formerly 26,556 bytes on 4dbff5d).
 const baselineBytes = 21157
 const supervisionConfig = { schemaVersion: 1, revision: 0, defaults: { enabled: true, dryRun: true }, workspaceOverrides: {} }
@@ -18,19 +18,17 @@ test('mounted descriptions publish output guidance by capability, not a repeated
     [name, { bytes: Buffer.byteLength(text), chars: text.length }]))
   t.diagnostic(JSON.stringify({ sizes, defaultBytes: fixed.reduce((n, name) => n + sizes[name].bytes, 0),
     defaultChars: fixed.reduce((n, name) => n + sizes[name].chars, 0) }))
-  for (const name of ['window', 'assign', 'delegate']) {
+  for (const name of ['mapping', 'assign', 'delegate']) {
     assert.doesNotMatch(descriptions[name], /canonical JSON|complete reassembly|nextOffset/u, name + ' has receipts, not body chunks')
     assert.match(descriptions[name], /receipt/u)
   }
-  for (const name of ['controls', 'resource', 'history', 'worktree', 'audit']) {
+  for (const name of ['controls', 'history', 'audit']) {
     assert.match(descriptions[name], /workflows_record.*detail/u, name + ' points to the real body reader')
     assert.match(descriptions[name], /not (?:an? )?(?:authorization )?credential/u)
     assert.doesNotMatch(descriptions[name], /canonical JSON|complete reassembly/u)
     assert.match(descriptions[name], /next:\{tool,request\}/u)
   }
-  assert.match(descriptions.worktree, /nativeChildren observed from creator identity/u)
-  assert.ok(descriptions.worktree.includes('lane is inferred from assignment/binding'))
-  assert.doesNotMatch(descriptions.worktree, /nativeChildren inferred/u)
+  for (const name of ['window', 'worktree', 'resource', 'decision']) assert.equal(f.ctx.tools.get('workflows_' + name), undefined)
   assert.match(descriptions.record, /canonical JSON.*UTF-8/u)
   assert.match(descriptions.record, /done.*complete reassembly/u)
   assert.match(descriptions.record, /source\/scope changes/u)
@@ -40,7 +38,7 @@ test('mounted descriptions publish output guidance by capability, not a repeated
     const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
     const { tools } = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
     const defaults = fixed.map(suffix => tools.find(tool => tool.name === 'workflows_' + suffix))
-    assert.ok(defaults.every(Boolean), 'all seven definitions must reach the model')
+    assert.ok(defaults.every(Boolean), 'all default definitions must reach the model')
     const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
     const { estimateToolsTokens, estimateSystemMessage } = await loadSDK('@deepseek-ai/dsh-token-meter/estimate')
     const text = renderToolsSdk(defaults)
@@ -91,9 +89,9 @@ async function execute(f, suffix, request) {
 }
 
 const helpCases = {
-  record: [/CommandFields = .*references[?]: string\[\]/u, /adopt-decision-recommendation.*policyEpochId: string/u],
+  record: [/CommandFields = .*references[?]: string\[\]/u, /Apply<.*put-task-reference/u],
   controls: [/\{action:"save", expectedRevision: number/u, /workspaceOverrides: .*PolicyPatch/u, /windows[.]injectT/u],
-  window: [/\{action:"map".*mapping:.*occupancy:/u, /\{action:"unmap"/u, /\{action:"sync".*generation[?]:number/u],
+  mapping: [/\{action:"map".*mapping:.*occupancy:/u, /\{action:"unmap"/u, /\{action:"adopt"/u],
   history: [/\{action:"purge".*archivedOnly/u, /\{action:"compact-source"/u, /\{action:"purge-source".*throughRevision.*SourceTarget/u],
 }
 for (const suffix of Object.keys(helpCases)) {
@@ -127,7 +125,7 @@ for (const suffix of Object.keys(helpCases)) {
   })
 }
 
-test('published examples for all nine tools execute through real mounted tools without dropping authority', async t => {
+test('published examples for current tools execute through real mounted tools without dropping authority', async t => {
   const f = await mountedFixture(t, { delegate: true, seedUnits: new Map([
     ['workflows_supervision_config', new Map([['state', supervisionConfig]])],
   ]) })
@@ -135,23 +133,16 @@ test('published examples for all nine tools execute through real mounted tools w
   const published = suffix => examples(f.ctx.tools.get('workflows_' + suffix).description)
   const apply = command => execute(f, 'record', { action: 'apply', command })
   await apply({ operationId: 'example-flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Reply task', axes: [] } })
-  await apply({ operationId: 'example-question', expectedRevision: 1, workflowId: 'flow', action: 'put-decision', decisionId: 'question-1', value: { question: 'Which path?', status: 'open', pending: true, awaitingImplementation: true, addressee: { kind: 'user' } } })
-  await apply({ operationId: 'example-reference', expectedRevision: 2, workflowId: 'flow', action: 'put-task-reference', localTicketId: 'task-1', value: { source: { kind: 'unverified' }, locator: 'task:one' } })
-  for (const suffix of ['controls', 'history', 'worktree', 'audit']) await execute(f, suffix, published(suffix)[0])
-  const [overview, reply] = examples((await execute(f, 'record', { action: 'help' })).contract)
+  await apply({ operationId: 'example-reference', expectedRevision: 1, workflowId: 'flow', action: 'put-task-reference', localTicketId: 'task-1', value: { source: { kind: 'unverified' }, locator: 'task:one' } })
+  for (const suffix of ['controls', 'history', 'mapping', 'audit']) await execute(f, suffix, published(suffix)[0])
+  const [overview] = examples((await execute(f, 'record', { action: 'help' })).contract)
   await execute(f, 'record', overview)
-  assert.equal(reply.command.expectedRevision, 3)
-  const written = await execute(f, 'record', reply)
-  assert.equal(written.appliedRevision, 4)
-  const current = await execute(f, 'record', { action: 'read', query: { kind: 'decision', target: { workflowId: 'flow', decisionId: 'question-1' } } })
-  assert.equal(current.rows[0].awaitingImplementation, true, 'a real reply does not erase existing follow-through')
+  const current = await execute(f, 'record', { action: 'read', query: { kind: 'task-reference' } })
   const body = await execute(f, 'record', { action: 'detail', locator: current.rows[0].detail.locator })
   assert.equal(body.done, true)
   assert.equal(Buffer.byteLength(body.data), body.totalBytes)
   assert.equal(createHash('sha256').update(body.data).digest('hex'), body.contentHash)
-  assert.deepEqual(JSON.parse(body.data).value.result, reply.command.value.result)
-  const reserved = await execute(f, 'window', published('window')[0])
-  assert.equal(reserved.generation, 1)
+  assert.equal(JSON.parse(body.data).value.locator, 'task:one')
   f.agents.set('actual-direct-child', actualAgent('actual-direct-child', { parent: 'root', managed: true }))
   await execute(f, 'assign', published('assign')[0])
   let creations = 0
@@ -164,25 +155,4 @@ test('published examples for all nine tools execute through real mounted tools w
   const replayed = await execute(f, 'delegate', published('delegate')[0])
   assert.equal(delegated.childId, replayed.childId)
   assert.equal(creations, 1, 'the exact published operation never creates twice')
-  // A reconcile example names an existing intent, not a new creation operation.
-  const reconcile = published('worktree')[1]
-  f.mounted.ports.flushSession = async () => true
-  await execute(f, 'delegate', { ...published('delegate')[0], operationId: reconcile.operationId })
-  const starts = creations
-  await execute(f, 'worktree', reconcile)
-  assert.equal(creations, starts, 'reconcile does not redispatch')
-  const { parseResourceDocument } = await import('../src/controls/resources.ts')
-  const resource = {
-    resourceId: published('resource')[0].resourceId, controlWorkspaceId: 'W', ownerInstanceId: current.instance.instrumentInstanceId,
-    identity: { repositoryPath: '/fixture/repo', root: '/fixture', path: '/fixture/tree', gitCommonDir: '/fixture/repo/.git',
-      gitCommonDirIdentity: 'common', gitDir: '/fixture/repo/.git/worktrees/tree', gitDirIdentity: 'private',
-      pathIdentity: 'tree', rootIdentity: 'root', branchRef: 'refs/heads/tree', branchOwned: true, ownership: 'owned', baseOid: 'a'.repeat(40) },
-    status: 'retained', business: { status: 'unknown physical state' }, businessAuthorId: 'agent:root', references: [],
-    retireRequest: null, entrancesClosed: false, nativeColdResumeClosed: false, diagnostic: null,
-  }
-  assert.equal(await f.mounted.ports.resourceStorage.compareAndSwap(0, parseResourceDocument({ schemaVersion: 1, revision: 1, resources: [resource], leases: [] })), true)
-  const readResource = await execute(f, 'resource', published('resource')[0])
-  assert.equal(readResource.actualCanRetire.allowed, false, 'read success does not turn unknown physical facts into retirement permission')
-  const absent = await f.execute('workflows_resource', { request: { action: 'read', resourceId: 'absent-resource' } })
-  assert.equal(absent.isError, true, 'a well-typed read cannot fabricate an existing resource')
 })

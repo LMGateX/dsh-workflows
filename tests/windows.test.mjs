@@ -70,43 +70,65 @@ async function fixture({ T = 3, S = 2, capability = 'cooperative', runtimeId = '
   const opened = open()
   let operationSerial = 0
   const op = () => 'op-' + serial + '-' + ++operationSerial
-  const reserveTicket = (ticket, session = 'root', workflowId = 'flow') => opened.windows.apply('owner', session, { operationId: op(), workflowId, localTicketId: ticket, action: 'reserve' })
   const reserve = (executionId, localTicketId = null, session = 'root', workflowId = 'flow') => opened.port.reserveExecution('owner', session, { operationId: op(), executionId, workflowId, localTicketId })
   const receipt = (reservation, state, port = opened.port) => port.receipt({ ...reservation.token, operationId: op(), state })
-  return { ...opened, controls, authority, storage, op, reserveTicket, reserve, receipt, configure, open,
+  return { ...opened, controls, authority, storage, op, reserve, receipt, configure, open,
     setNativeActivity(fn) { nativeFor = fn } }
 }
 const rejectsCode = (promise, code) => assert.rejects(promise, error => error.code === code)
 
-test('T advisory limit permits overage; explicit release updates T independently of S', async () => {
-  const f = await fixture({ T: 3, S: 2 })
-  for (const ticket of ['A', 'B', 'C']) await f.reserveTicket(ticket)
-  const A = await f.reserve('worker-A', 'A'); await f.reserve('worker-B', 'B')
-  f.setNativeActivity(native(2))
-  const over = await f.reserveTicket('D')
-  assert.equal(over.snapshot.T.capacity, 3); assert.equal(over.snapshot.T.used, 4)
-  assert.equal(over.snapshot.T.available, 0); assert.equal(over.snapshot.T.overcommitted, true)
-  await f.receipt(A, 'released')
-  f.setNativeActivity(native(1)) // the host reports that child gone; our receipt is never the source
-  let snap = await f.windows.read('owner', 'root')
-  assert.equal(snap.T.used, 4); assert.equal(snap.S.used, 1)
-  const merge = await f.reserve('merger-A', 'A')
-  await f.windows.apply('owner', 'root', { operationId: f.op(), action: 'release', workflowId: 'flow', localTicketId: 'A', generation: 1 })
-  await f.reserveTicket('D')
-  snap = await f.windows.read('owner', 'root')
-  assert.equal(snap.T.used, 3); assert.equal(snap.S.used, 1, 'a new reservation is not a running subagent')
-  assert.deepEqual(snap.tickets.filter(t => t.held).map(t => t.localTicketId).sort(), ['B', 'C', 'D'])
-  assert.equal(snap.executions.find(e => e.leaseId === merge.token.leaseId).state, 'reserved')
+// Schema 1 fixture: two held leases were saved before the document projection upgrade.
+async function seedLegacy(f) {
+  const { instance } = await f.controls.readSession('owner', 'root')
+  const tickets = [], operations = []
+  for (const localTicketId of ['A', 'B']) {
+    const operationId = 'legacy-' + localTicketId
+    tickets.push({ workflowId: 'flow', localTicketId, generation: 1, held: true })
+    operations.push({ operationId, kind: 'ticket', caller: JSON.stringify(['owner', 'root']),
+      fingerprint: JSON.stringify({ operationId, workflowId: 'flow', localTicketId, action: 'reserve' }),
+      runtimeId: null, revision: tickets.length, generation: 1, leaseId: null, ignored: false })
+    assert.equal(await f.storage.compareAndSwap(instance.instrumentInstanceId, tickets.length - 1, {
+      ...instance, schemaVersion: 1, revision: tickets.length, tickets: [...tickets], operations: [...operations],
+      executions: [], knowledge: { runtimeId: null, known: false, reason: 'runtime-not-reconciled' },
+    }), true)
+  }
+  return { tickets, operations, instanceId: instance.instrumentInstanceId }
+}
+
+function assertNoTicketProjection(value) {
+  assert.equal('T' in value, false)
+  assert.equal('tickets' in value, false)
+}
+
+test('historical held leases do not influence native status or appear in any window projection', async () => {
+  const f = await fixture({ T: 1, S: 2, nativeActivity: native(1) })
+  const legacy = await seedLegacy(f)
+  const snap = await f.windows.read('owner', 'root')
+  assert.equal(snap.status, 'ready')
+  assert.equal(snap.S.used, 1)
+  assertNoTicketProjection(snap)
+  const view = await f.controls.readSession('owner', 'root')
+  const usage = await f.port.readUsageAtCut(view, await native(1)(), new AbortController().signal)
+  assert.equal(usage.S.used, 1)
+  assertNoTicketProjection(usage)
+  assertNoTicketProjection(await f.port.readModelRows('owner', 'root', { tickets: true, executions: true }))
+  const worker = await f.reserve('linked', 'A')
+  assertNoTicketProjection(worker.snapshot)
+  await f.receipt(worker, 'released')
+  assertNoTicketProjection(await f.open('boot-2').windows.read('owner', 'child'))
+  const raw = await f.storage.read(legacy.instanceId)
+  assert.deepEqual(raw.tickets, legacy.tickets)
+  assert.deepEqual(raw.operations.filter(op => op.kind === 'ticket'), legacy.operations)
 })
 
-test('S=1 remains advisory throughout trusted execution states; ticketless research never occupies T', async () => {
+test('S=1 remains advisory throughout trusted ticketless execution states', async () => {
   const f = await fixture({ T: 4, S: 1 })
   const A = await f.reserve('research')
   for (const state of ['accepted', 'scheduled', 'running', 'stopping']) {
     await f.receipt(A, state)
     f.setNativeActivity(native(1))
     const snap = await f.windows.read('owner', 'root')
-    assert.equal(snap.S.used, 1); assert.equal(snap.S.byState[state], 1); assert.equal(snap.T.used, 0)
+    assert.equal(snap.S.used, 1); assert.equal(snap.S.byState[state], 1)
     f.setNativeActivity(native(2)) // the host now reports the second child running
     const extra = await f.reserve('next')
     assert.equal(extra.dispatchable, true); assert.equal(extra.snapshot.S.used, 2)
@@ -117,45 +139,41 @@ test('S=1 remains advisory throughout trusted execution states; ticketless resea
   f.setNativeActivity(native(1))
   await f.reserve('next')
   const snap = await f.windows.read('owner', 'root')
-  assert.equal(snap.S.used, 1); assert.equal(snap.S.available, 0); assert.equal(snap.T.used, 0)
+  assert.equal(snap.S.used, 1); assert.equal(snap.S.available, 0)
   assert.equal(snap.executions.find(e => e.executionId === 'next').localTicketId, null)
   assert.equal(snap.executions.find(e => e.executionId === 'next').ticketApplicable, false)
   assert.equal(snap.executions.find(e => e.executionId === 'next').ticketReason, 'no-ticket-assignment')
 })
 
-test('same ticket and same live execution are not double counted; operation replay is durable and payload scoped', async () => {
+test('same live execution is not double counted; operation replay is durable and caller scoped', async () => {
   const f = await fixture({ T: 1, S: 1 })
-  const command = { operationId: f.op(), action: 'reserve', workflowId: 'flow', localTicketId: 'A' }
-  const first = await f.windows.apply('owner', 'root', command)
-  const replay = await f.windows.apply('owner', 'root', command)
-  assert.equal(replay.replayed, true); assert.equal(replay.appliedRevision, first.appliedRevision)
-  await f.reserveTicket('A', 'grandchild')
   const request = { operationId: f.op(), executionId: 'activation', workflowId: 'flow', localTicketId: 'A' }
   const execution = await f.port.reserveExecution('owner', 'root', request)
   const second = await f.reserve('activation', 'A', 'grandchild')
   assert.deepEqual(second.token, execution.token); assert.equal(second.dispatchable, false)
   const replayExecution = await f.port.reserveExecution('owner', 'root', request)
   assert.equal(replayExecution.replayed, true); assert.equal(replayExecution.dispatchable, false)
-  await rejectsCode(f.windows.apply('someone-else', 'root', command), 'operation-conflict')
+  await rejectsCode(f.port.reserveExecution('someone-else', 'root', request), 'operation-conflict')
   await rejectsCode(f.port.reserveExecution('owner', 'root', { ...request, localTicketId: null }), 'operation-conflict')
   f.setNativeActivity(native(1))
   const snap = await f.windows.read('owner', 'root')
-  assert.equal(snap.T.used, 1); assert.equal(snap.S.used, 1)
+  assert.equal(snap.S.used, 1)
 })
 
-test('ticket release/reacquire generations fence late release and stale reacquire intents', async () => {
-  const f = await fixture({ T: 1 })
-  await f.reserveTicket('A')
-  const release = { operationId: f.op(), action: 'release', workflowId: 'flow', localTicketId: 'A', generation: 1 }
-  await f.windows.apply('owner', 'root', release)
-  await rejectsCode(f.reserveTicket('A'), 'operation-conflict')
-  const reacquire = { operationId: f.op(), action: 'reacquire', workflowId: 'flow', localTicketId: 'A', generation: 1 }
-  const restored = await f.windows.apply('owner', 'root', reacquire)
-  assert.equal(restored.generation, 2)
-  assert.equal((await f.windows.apply('owner', 'root', release)).replayed, true)
-  assert.equal((await f.windows.apply('owner', 'root', { ...release, operationId: f.op() })).ignored, true)
-  assert.equal((await f.windows.apply('owner', 'root', { ...reacquire, operationId: f.op() })).ignored, true)
-  assert.equal((await f.windows.read('owner', 'root')).T.used, 1)
+test('historical late release and reacquire intents remain strictly fenced on replay', async () => {
+  const f = await fixture()
+  const { instanceId } = await seedLegacy(f)
+  const older = await f.storage.read(instanceId)
+  const operations = [...older.operations]
+  for (const [action, generation, ignored] of [['release', 1, false], ['reacquire', 2, false], ['release', 1, true], ['reacquire', 1, true]]) {
+    const operationId = 'old-' + operations.length
+    operations.push({ ...older.operations[0], operationId, revision: operations.length + 1, generation, ignored,
+      fingerprint: JSON.stringify({ operationId, workflowId: 'flow', localTicketId: 'A', action, generation: 1 }) })
+  }
+  const archived = { ...older, revision: operations.length, operations, tickets: [{ ...older.tickets[0], generation: 2 }, older.tickets[1]] }
+  assert.deepEqual(parseWindowDocument(archived).tickets, archived.tickets)
+  operations.at(-1).ignored = false
+  assert.throws(() => parseWindowDocument(archived), error => error.code === 'invalid-state')
 })
 
 test('late/duplicate old S release never releases cold-wake generation; token four-part matching', async () => {
@@ -174,60 +192,54 @@ test('late/duplicate old S release never releases cold-wake generation; token fo
   }
 })
 
-test('parallel reservations preserve all valid over-reference T and S facts, including managed descendants', async () => {
+test('parallel execution reservations preserve over-reference S facts, including managed descendants', async () => {
   const f = await fixture({ T: 1, S: 1 })
-  const tickets = await Promise.allSettled([f.reserveTicket('A', 'root'), f.reserveTicket('B', 'root')])
-  assert.equal(tickets.filter(r => r.status === 'fulfilled').length, 2)
   const executions = await Promise.allSettled([f.reserve('nested-research', null, 'grandchild'), f.reserve('root-research')])
   assert.equal(executions.filter(r => r.status === 'fulfilled').length, 2)
   assert.equal(executions.every(r => r.value.dispatchable), true)
   f.setNativeActivity(native(2))
   const snap = await f.windows.read('owner', 'root')
-  assert.equal(snap.T.used, 2); assert.equal(snap.S.used, 2)
-  assert.equal(snap.T.overage, 1); assert.equal(snap.S.overage, 1)
+  assert.equal(snap.S.used, 2)
+  assert.equal(snap.S.overage, 1)
 })
 
-test('root workflows share advisory usage; independent owners in same workspace do not', async () => {
+test('descendants share native usage; independent owners in the same workspace do not', async () => {
   const f = await fixture({ T: 1, S: 1 })
   // S is per owner: descendants of the root owner share the root instance, an
   // independent owner session gets only its own native count.
   f.setNativeActivity(async owner => await (owner === 'other' ? native(1) : native(2))())
-  await f.reserveTicket('A')
-  await f.reserveTicket('A', 'root', 'another-flow')
   const root = await f.reserve('root-execution')
   await f.reserve('child-execution', null, 'child')
-  await f.reserveTicket('A', 'other')
   const independent = await f.reserve('other-execution', null, 'other')
   assert.notEqual(root.token.instrumentInstanceId, independent.token.instrumentInstanceId)
   const child = await f.windows.read('owner', 'grandchild')
   assert.equal(child.instance.instrumentInstanceId, root.token.instrumentInstanceId)
-  assert.equal(child.T.used, 2); assert.equal(child.S.used, 2)
-  assert.equal(independent.snapshot.T.used, 1); assert.equal(independent.snapshot.S.used, 1)
+  assert.equal(child.S.used, 2)
+  assert.equal(independent.snapshot.S.used, 1)
 })
 
 test('assigned scopes cannot borrow another ticket or workflow; filtered details retain full instance totals', async () => {
   const f = await fixture()
-  await f.reserveTicket('A'); await f.reserveTicket('B'); await f.reserve('B-worker', 'B')
+  await f.reserve('B-worker', 'B')
   f.setNativeActivity(native(1))
   const child = await f.windows.read('owner', 'child')
-  assert.equal(child.T.used, 2); assert.equal(child.S.used, 1)
-  assert.equal(child.tickets.length, 1); assert.equal(child.executions.length, 0)
-  await rejectsCode(f.reserveTicket('B', 'child'), 'access-denied')
+  assert.equal(child.S.used, 1)
+  assertNoTicketProjection(child); assert.equal(child.executions.length, 0)
+  await rejectsCode(f.reserve('B-as-child', 'B', 'child'), 'access-denied')
   await rejectsCode(f.reserve('foreign', null, 'child', 'foreign-flow'), 'access-denied')
   await rejectsCode(f.windows.read('intruder', 'root'), 'access-denied')
-  await rejectsCode(f.windows.apply('reader', 'root', { operationId: f.op(), action: 'reserve', workflowId: 'flow', localTicketId: 'A' }), 'access-denied')
+  await rejectsCode(f.port.reserveExecution('reader', 'root', { operationId: f.op(), executionId: 'reader-work', workflowId: 'flow', localTicketId: 'A' }), 'access-denied')
 })
 
-test('restart recovery retains T and all S holds; replay cannot authorize dispatch until reconciliation', async () => {
+test('restart retains execution history and reconciles old S generations without redispatch', async () => {
   const f = await fixture({ S: 3 })
-  await f.reserveTicket('A')
   const request = { operationId: f.op(), executionId: 'worker', workflowId: 'flow', localTicketId: 'A' }
   const reservation = await f.port.reserveExecution('owner', 'root', request)
   await f.receipt(reservation, 'running')
   f.setNativeActivity(native(1)) // the child keeps running across the plugin restart
   const restarted = f.open('boot-2')
   let snap = await restarted.windows.read('owner', 'root')
-  assert.equal(snap.status, 'reconciling'); assert.equal(snap.S.used, 1); assert.equal(snap.S.available, 2); assert.equal(snap.T.used, 1)
+  assert.equal(snap.status, 'reconciling'); assert.equal(snap.S.used, 1); assert.equal(snap.S.available, 2)
   assert.equal(snap.S.countKnown, true); assert.equal(snap.S.byState.unknown, 1, 'the old-runtime ledger row stays visible as audit')
   assert.equal(snap.S.countReason, null)
   const replay = await restarted.port.reserveExecution('owner', 'root', request)
@@ -262,14 +274,13 @@ test('unknown retains registered usage including config off; new dispatch stays 
 
 test('hot shrink is overcommitted without killing; display off changes no accounting or capability', async () => {
   const f = await fixture({ T: 3, S: 3 })
-  for (const ticket of ['A', 'B', 'C']) await f.reserveTicket(ticket)
   const executions = []
   for (const ticket of ['A', 'B', 'C']) executions.push(await f.reserve('worker-' + ticket, ticket))
   f.setNativeActivity(native(3))
   await f.configure({ windows: { ticketWindowSize: 1, runningSubagentLimit: 1 }, display: { header: false, inputSummary: false, rightPanel: false, sessionList: false, timeline: false } })
   let snap = await f.windows.read('owner', 'root')
-  assert.equal(snap.status, 'overcommitted'); assert.equal(snap.T.used, 3); assert.equal(snap.S.used, 3)
-  assert.equal(snap.T.overcommitted, true); assert.equal(snap.S.overcommitted, true)
+  assert.equal(snap.status, 'overcommitted'); assert.equal(snap.S.used, 3)
+  assert.equal(snap.S.overcommitted, true)
   f.setNativeActivity(native(4)) // the host reports the newly dispatched child running too
   const over = await f.reserve('new')
   assert.equal(over.dispatchable, true); assert.equal(over.snapshot.S.overage, 3)
@@ -279,19 +290,17 @@ test('hot shrink is overcommitted without killing; display off changes no accoun
   assert.equal(snap.S.used, 3); assert.equal(snap.S.available, 0); assert.equal(snap.S.overage, 2)
 })
 
-test('config off preserves leases, permits trusted release, disables new T and explicitly lifts S cap', async () => {
+test('config off preserves executions, permits trusted release and explicitly lifts S cap', async () => {
   const f = await fixture({ T: 1, S: 1 })
-  await f.reserveTicket('A'); const held = await f.reserve('existing', 'A')
+  const held = await f.reserve('existing', 'A')
   f.setNativeActivity(native(1))
   await f.configure({ windows: { enabled: false } })
   let snap = await f.windows.read('owner', 'root')
-  assert.equal(snap.status, 'disabled'); assert.equal(snap.T.used, 1); assert.equal(snap.S.used, 1); assert.equal(snap.S.available, null)
-  await rejectsCode(f.reserveTicket('B'), 'feature-disabled')
+  assert.equal(snap.status, 'disabled'); assert.equal(snap.S.used, 1); assert.equal(snap.S.available, null)
   await f.reserve('unlimited-research')
   await f.receipt(held, 'released')
-  await f.windows.apply('owner', 'root', { operationId: f.op(), workflowId: 'flow', localTicketId: 'A', action: 'release', generation: 1 })
   snap = await f.windows.read('owner', 'root')
-  assert.equal(snap.T.used, 0); assert.equal(snap.S.used, 1)
+  assert.equal(snap.S.used, 1)
   await f.configure({ windows: { enabled: true } })
   f.setNativeActivity(native(2))
   const reenabled = await f.reserve('re-enabled-full')
@@ -302,12 +311,10 @@ test('unset capacity and unsupported host capabilities never guess a default or 
   const unset = await fixture({ unset: true })
   unset.setNativeActivity(native(1))
   const snap = await unset.windows.read('owner', 'root')
-  assert.equal(snap.status, 'unsupported'); assert.equal(snap.T.capacity, null); assert.equal(snap.S.capacity, null)
+  assert.equal(snap.status, 'unsupported'); assert.equal(snap.S.capacity, null)
   const unconfigured = await unset.reserve('research')
   assert.equal(unconfigured.dispatchable, true); assert.equal(unconfigured.snapshot.S.used, 1)
   assert.equal(unconfigured.snapshot.S.capacity, null); assert.equal(unconfigured.snapshot.S.available, null)
-  const ticket = await unset.reserveTicket('A')
-  assert.equal(ticket.snapshot.T.used, 1); assert.equal(ticket.snapshot.T.available, null)
   const unsupported = await fixture({ capability: 'unsupported' })
   unsupported.setNativeActivity(native(1))
   const noCoverage = await unsupported.windows.read('owner', 'root')
@@ -322,15 +329,17 @@ test('unset capacity and unsupported host capabilities never guess a default or 
 
 test('business interface is closed: no receipt tool, text, labels, model release or forged caller fields', async () => {
   const f = await fixture()
-  assert.deepEqual(Object.getOwnPropertyNames(SessionWindows.prototype).sort(), ['apply', 'constructor', 'read'])
+  assert.deepEqual(Object.getOwnPropertyNames(SessionWindows.prototype).sort(), ['constructor', 'read'])
+  assert.equal('readTicketLeasesAtCut' in f.port, false)
+  assert.equal('parseTicketWindowCommand' in await import('../src/controls/windows.ts'), false)
   assert.deepEqual(Object.keys(f.windows), [])
   assert.equal(Object.isFrozen(f.port), true)
   f.setNativeActivity(native(1))
   const reservation = await f.reserve('worker')
   for (const extra of [{ receipt: { ...reservation.token, state: 'released' } }, { state: 'released' }, { label: 'done' }, { principal: 'owner' }, { silenceMs: 1000000 }, { message: 'I finished' }]) {
-    await rejectsCode(f.windows.apply('owner', 'root', { operationId: f.op(), action: 'reserve', workflowId: 'flow', localTicketId: 'A', ...extra }), 'invalid-input')
+    await rejectsCode(f.port.reserveExecution('owner', 'root', { operationId: f.op(), executionId: 'forged', workflowId: 'flow', localTicketId: 'A', ...extra }), 'invalid-input')
   }
-  await rejectsCode(f.windows.apply('owner', 'root', { ...reservation.token, operationId: f.op(), action: 'released' }), 'invalid-input')
+  await rejectsCode(f.port.reserveExecution('owner', 'root', { ...reservation.token, operationId: f.op(), action: 'released' }), 'invalid-input')
   assert.equal((await f.windows.read('owner', 'root')).S.used, 1)
 })
 
@@ -339,9 +348,11 @@ test('ticket-linked execution does not require T occupancy; execution assignment
   f.setNativeActivity(native(1))
   const linked = await f.reserve('linked', 'A')
   assert.equal(linked.dispatchable, true)
-  assert.equal(linked.snapshot.T.used, 0); assert.equal(linked.snapshot.S.used, 1)
+  assert.equal(linked.snapshot.S.used, 1)
+  const stored = await f.storage.read(linked.token.instrumentInstanceId)
+  assert.deepEqual(stored.tickets, [])
+  assert.deepEqual(stored.operations.map(op => op.kind), ['execution'])
   assert.equal(linked.snapshot.executions[0].ticketApplicable, true)
-  await f.reserveTicket('A')
   await rejectsCode(f.reserve('linked', null), 'association-conflict')
   await f.receipt(linked, 'released')
   await rejectsCode(f.reserve('linked', null), 'association-conflict')
@@ -349,7 +360,8 @@ test('ticket-linked execution does not require T occupancy; execution assignment
 
 test('strict persisted parsing rejects corruption rather than resetting accounting', async () => {
   const f = await fixture()
-  await f.reserveTicket('A'); await f.reserve('worker', 'A')
+  await seedLegacy(f)
+  await f.reserve('worker', 'A')
   const instanceId = (await f.windows.read('owner', 'root')).instance.instrumentInstanceId
   const valid = await f.storage.read(instanceId)
   const changes = [
@@ -411,14 +423,13 @@ test('single-table adapter shares first-write serialization and indeterminate fa
   assert.equal((await reopened.read('owner', 'root')).S.used, 0)
 })
 
-test('concurrent same execution reservations converge on one slot; ticketless assignment preserves other T', async () => {
+test('concurrent reservations of the same execution converge on one slot', async () => {
   const f = await fixture({ T: 1, S: 1 })
-  await f.reserveTicket('A')
   f.setNativeActivity(native(1))
   const results = await Promise.all([f.reserve('shared'), f.reserve('shared', null, 'child')])
   assert.deepEqual(results[0].token, results[1].token)
   const snapshot = await f.windows.read('owner', 'root')
-  assert.equal(snapshot.T.used, 1); assert.equal(snapshot.S.used, 1)
+  assert.equal(snapshot.S.used, 1)
 })
 
 test('CAS retry refreshes saved controls policy rather than using an old capacity snapshot', async () => {
@@ -458,12 +469,12 @@ test('all nonterminal restart states hold S; terminal tombstones remain released
 
 test('command detachment and actual-author checks prevent mutable intent and identity spoofing', async () => {
   const f = await fixture()
-  const command = { operationId: f.op(), action: 'reserve', workflowId: 'flow', localTicketId: 'A' }
-  const applying = f.windows.apply('owner', 'root', command)
+  const command = { operationId: f.op(), executionId: 'original', workflowId: 'flow', localTicketId: 'A' }
+  const applying = f.port.reserveExecution('owner', 'root', command)
   command.localTicketId = 'B'
   const committed = await applying
-  assert.equal(committed.snapshot.tickets[0].localTicketId, 'A')
-  assert.throws(() => { committed.snapshot.tickets[0].held = false }, TypeError)
+  assert.equal(committed.snapshot.executions[0].localTicketId, 'A')
+  assert.throws(() => { committed.snapshot.executions[0].state = 'released' }, TypeError)
   let port
   const forged = new SessionWindows(f.controls, f.storage, {
     async resolveAccess() { return { author: { kind: 'agent', principalId: 'someone-else', sessionId: 'root' }, scope: { kind: 'coordinator' } } },
@@ -516,9 +527,8 @@ test('runtime knowledge remains factual and advisory; unknown never blocks new e
   assert.equal(duringGap.dispatchable, true)
   assert.equal(duringGap.snapshot.runtimeKnowledge.known, false)
   await f.receipt(duringGap, 'released')
-  assert.equal((await f.reserveTicket('A')).snapshot.T.used, 1) // T intent never needs S/native program proof
   await rejectsCode(f.port.reconcileKnowledge('owner', 'child', { operationId: f.op(), state: 'known', reason: null }), 'access-denied')
-  await rejectsCode(f.windows.apply('owner', 'root', { operationId: f.op(), action: 'reserve', workflowId: 'flow', localTicketId: 'A', knowledge: 'known' }), 'invalid-input')
+  await rejectsCode(f.port.reserveExecution('owner', 'root', { operationId: f.op(), executionId: 'fake-proof', workflowId: 'flow', localTicketId: 'A', knowledge: 'known' }), 'invalid-input')
   await f.port.reconcileKnowledge('owner', 'root', { operationId: f.op(), state: 'known', reason: null })
   await f.receipt(held, 'unknown')
   await f.port.reconcileKnowledge('owner', 'root', { operationId: f.op(), state: 'known', reason: null })
@@ -558,24 +568,22 @@ test('pre-workflow research reserves only S; null-scoped descendants inherit no 
   f.setNativeActivity(native(3)) // three dispatched children are running on the host
   const rootResearch = await f.reserve('pre-workflow-root', null, 'root', null)
   const childResearch = await f.reserve('pre-workflow-child', null, 'grandchild', null)
-  await f.reserveTicket('A')
   await f.reserve('real-ticket-worker', 'A')
   const childSnapshot = await f.windows.read('owner', 'grandchild')
   assert.equal(childSnapshot.scope.workflowId, null)
-  assert.equal(childSnapshot.T.used, 1); assert.equal(childSnapshot.S.used, 3)
-  assert.deepEqual(childSnapshot.tickets, [])
+  assert.equal(childSnapshot.S.used, 3)
+  assertNoTicketProjection(childSnapshot)
   assert.deepEqual(childSnapshot.executions.map(row => row.executionId).sort(), ['pre-workflow-child', 'pre-workflow-root'])
   assert.equal(childSnapshot.executions.every(row => row.workflowId === null && row.localTicketId === null && !row.ticketApplicable), true)
-  await rejectsCode(f.reserveTicket('A', 'grandchild'), 'access-denied')
+  await rejectsCode(f.reserve('private-A', 'A', 'grandchild'), 'access-denied')
   await rejectsCode(f.reserve('other-workflow', null, 'grandchild', 'flow'), 'access-denied')
   await rejectsCode(f.reserve('invalid-null-workflow-ticket', 'A', 'root', null), 'invalid-input')
-  await rejectsCode(f.windows.apply('owner', 'root', { operationId: f.op(), workflowId: null, localTicketId: 'A', action: 'reserve' }), 'invalid-input')
   await rejectsCode(f.reserve('pre-workflow-child', null, 'grandchild', 'flow'), 'access-denied')
   await f.receipt(rootResearch, 'released')
   const cold = await f.reserve('pre-workflow-root', null, 'root', null)
   assert.equal(cold.token.generation, 2)
   await f.receipt(childResearch, 'released')
-  assert.equal((await f.windows.read('owner', 'root')).T.used, 1)
+  assertNoTicketProjection(await f.windows.read('owner', 'root'))
   const persisted = await f.storage.read(cold.token.instrumentInstanceId)
   assert.equal(parseWindowDocument(persisted).executions.find(row => row.leaseId === cold.token.leaseId).workflowId, null)
 })
@@ -583,20 +591,19 @@ test('pre-workflow research reserves only S; null-scoped descendants inherit no 
 test('null assignment reads actual business module empty and cannot write real workflow records', async () => {
   const f = await fixture({ childWorkflowId: null })
   const instruments = new SessionInstruments(f.controls, new MemoryInstrumentStorage(), f.authority)
-  await f.controls.savePolicy('owner', { extensionEnabled: true, defaults: { workspace: { enabled: true }, windows: { enabled: true, ticketWindowSize: 3, runningSubagentLimit: 2 }, ticketProgress: { enabled: true }, pendingDecisions: { enabled: true } }, workspaceOverrides: {} }, 1)
   await instruments.apply('owner', 'root', { operationId: f.op(), expectedRevision: 0, workflowId: 'real-flow', action: 'put-workflow', value: { title: 'Real task', axes: [] } })
-  await instruments.apply('owner', 'root', { operationId: f.op(), expectedRevision: 1, workflowId: 'real-flow', action: 'put-ticket', localTicketId: 'A', value: { title: 'Real ticket', statuses: {} } })
+  const reference = { action: 'put-task-reference', workflowId: 'real-flow', localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'local:real' } }
+  await instruments.apply('owner', 'root', { ...reference, operationId: f.op(), expectedRevision: 1 })
   const childBusiness = await instruments.read('owner', 'child')
-  assert.deepEqual(childBusiness.workflows, []); assert.deepEqual(childBusiness.tickets, []); assert.deepEqual(childBusiness.decisions, [])
-  await rejectsCode(instruments.apply('owner', 'child', { operationId: f.op(), expectedRevision: 2, workflowId: 'real-flow', action: 'put-ticket', localTicketId: 'A', value: { title: 'Not assigned', statuses: {} } }), 'access-denied')
+  assert.deepEqual(childBusiness.workflows, []); assert.deepEqual(childBusiness.taskReferences, [])
+  await rejectsCode(instruments.apply('owner', 'child', { ...reference, operationId: f.op(), expectedRevision: 2 }), 'access-denied')
   const research = await f.reserve('no-business-workflow-needed', null, 'child', null)
   assert.equal(research.dispatchable, true)
-  assert.equal(research.snapshot.T.used, 0)
+  assertNoTicketProjection(research.snapshot)
 })
 
 test('nullable execution workflow remains strict in persisted leases and trusted assignment parsing', async () => {
   const f = await fixture()
-  await f.reserveTicket('A')
   const linked = await f.reserve('linked', 'A')
   const document = structuredClone(await f.storage.read(linked.token.instrumentInstanceId))
   document.executions[0].workflowId = null
@@ -609,111 +616,91 @@ test('nullable execution workflow remains strict in persisted leases and trusted
   await rejectsCode(port.reserveExecution('owner', 'child', { operationId: f.op(), executionId: 'contradiction', workflowId: null, localTicketId: null }), 'invalid-input')
 })
 
-test('unknown execution facts remain counted; T and new S reservations stay independent', async () => {
+test('unknown execution facts remain counted alongside new S reservations', async () => {
   const f = await fixture({ T: 1, S: 2 })
   f.setNativeActivity(native(1))
   const unknown = await f.reserve('uncertain-native-proof', null, 'root', null)
   await f.receipt(unknown, 'unknown')
-  let snapshot = await f.windows.read('owner', 'root')
-  assert.equal(snapshot.S.available, 1); assert.equal(snapshot.T.available, 1)
+  const snapshot = await f.windows.read('owner', 'root')
+  assert.equal(snapshot.S.available, 1)
   assert.equal(snapshot.S.countKnown, true); assert.equal(snapshot.S.byState.unknown, 1)
-  await f.reserveTicket('A')
-  await f.windows.apply('owner', 'root', { operationId: f.op(), action: 'release', workflowId: 'flow', localTicketId: 'A', generation: 1 })
-  await f.reserveTicket('B')
-  snapshot = await f.windows.read('owner', 'root')
-  assert.equal(snapshot.T.used, 1); assert.equal(snapshot.S.used, 1); assert.equal(snapshot.S.byState.unknown, 1)
-  await f.windows.apply('owner', 'root', { operationId: f.op(), action: 'release', workflowId: 'flow', localTicketId: 'B', generation: 1 })
-  const reacquired = await f.windows.apply('owner', 'root', { operationId: f.op(), action: 'reacquire', workflowId: 'flow', localTicketId: 'A', generation: 1 })
-  assert.equal(reacquired.generation, 2); assert.equal(reacquired.snapshot.T.used, 1)
   f.setNativeActivity(native(2))
   const fresh = await f.reserve('new-independent-execution')
   assert.equal(fresh.dispatchable, true); assert.equal(fresh.snapshot.S.used, 2)
   assert.equal(fresh.snapshot.S.byState.unknown, 1)
 })
 
-test('S hot-shrink overcommit never consumes or blocks T availability/refill', async () => {
+test('S hot-shrink overcommit does not alter historical ticket evidence', async () => {
   const f = await fixture({ T: 1, S: 3 })
+  const legacy = await seedLegacy(f)
   f.setNativeActivity(native(3)) // the host reports three running children
   for (const id of ['one', 'two', 'three']) await f.reserve(id, null, 'root', null)
   await f.configure({ windows: { runningSubagentLimit: 1 } })
-  let snapshot = await f.windows.read('owner', 'root')
-  assert.equal(snapshot.S.overcommitted, true); assert.equal(snapshot.S.available, 0); assert.equal(snapshot.T.available, 1)
-  await f.reserveTicket('A')
-  await f.windows.apply('owner', 'root', { operationId: f.op(), action: 'release', workflowId: 'flow', localTicketId: 'A', generation: 1 })
-  await f.reserveTicket('B')
-  snapshot = await f.windows.read('owner', 'root')
-  assert.equal(snapshot.T.used, 1); assert.equal(snapshot.S.used, 3)
+  const snapshot = await f.windows.read('owner', 'root')
+  assert.equal(snapshot.S.overcommitted, true); assert.equal(snapshot.S.available, 0)
+  assert.equal(snapshot.S.used, 3)
+  assert.deepEqual((await f.storage.read(legacy.instanceId)).tickets, legacy.tickets)
 })
 
-test('T full and hot-shrink overcommit never block ticketless S reserve-run-receipt-refill', async () => {
+test('shrinking T below historical usage never blocks ticketless S reserve-run-receipt-refill', async () => {
   const f = await fixture({ T: 2, S: 1 })
-  await f.reserveTicket('A'); await f.reserveTicket('B')
+  const legacy = await seedLegacy(f)
   let snapshot = await f.windows.read('owner', 'root')
-  assert.equal(snapshot.T.available, 0); assert.equal(snapshot.S.available, 1)
+  assert.equal(snapshot.S.available, 1)
   const first = await f.reserve('research-while-T-full', null, 'root', null)
   await f.receipt(first, 'running'); await f.receipt(first, 'released')
-  assert.equal((await f.windows.read('owner', 'root')).T.used, 2)
+  assertNoTicketProjection(await f.windows.read('owner', 'root'))
   await f.configure({ windows: { ticketWindowSize: 1 } })
   snapshot = await f.windows.read('owner', 'root')
-  assert.equal(snapshot.T.overcommitted, true); assert.equal(snapshot.S.available, 1)
+  assert.equal(snapshot.S.available, 1)
+  assert.equal(snapshot.status, 'ready')
   const next = await f.reserve('research-while-T-overcommitted', null, 'root', null)
   await f.receipt(next, 'running'); await f.receipt(next, 'released')
-  assert.equal((await f.windows.read('owner', 'root')).T.used, 2)
+  assert.deepEqual((await f.storage.read(legacy.instanceId)).tickets, legacy.tickets)
 })
 
-test('unsupported S/native knowledge does not require fake known proof for T bookkeeping', async () => {
+test('unsupported ledger coverage does not override native S knowledge', async () => {
   const f = await fixture({ T: 1, capability: 'unsupported', requireKnownRuntime: true })
   const initial = await f.windows.read('owner', 'root')
-  assert.equal(initial.runtimeKnowledge.known, false); assert.equal(initial.S.available, 2); assert.equal(initial.T.available, 1)
+  assert.equal(initial.runtimeKnowledge.known, false); assert.equal(initial.S.available, 2)
   assert.equal(initial.S.countKnown, true, 'the native count is independent of the legacy window capability flag')
-  await f.reserveTicket('A')
-  await f.windows.apply('owner', 'root', { operationId: f.op(), action: 'release', workflowId: 'flow', localTicketId: 'A', generation: 1 })
-  await f.reserveTicket('B')
-  const snapshot = await f.windows.read('owner', 'root')
-  assert.equal(snapshot.T.used, 1); assert.equal(snapshot.runtimeKnowledge.known, false)
   f.setNativeActivity(native(1))
   const unobserved = await f.reserve('unsupported-S', null, 'root', null)
   assert.equal(unobserved.dispatchable, true); assert.equal(unobserved.snapshot.S.used, 1)
   assert.equal(unobserved.snapshot.S.countKnown, true)
 })
 
-test('each configured axis is usable without guessing the other unset capacity', async () => {
+test('S is usable independently of the T reference, without guessing an unset S capacity', async () => {
   const onlyT = await fixture({ unset: true })
   await onlyT.configure({ windows: { ticketWindowSize: 1 } })
   let snapshot = await onlyT.windows.read('owner', 'root')
-  assert.equal(snapshot.T.available, 1); assert.equal(snapshot.S.capacity, null); assert.equal(snapshot.S.available, null)
-  await onlyT.reserveTicket('A')
+  assert.equal(snapshot.S.capacity, null); assert.equal(snapshot.S.available, null)
   const unconfiguredS = await onlyT.reserve('unset-S', null, 'root', null)
   assert.equal(unconfiguredS.dispatchable, true); assert.equal(unconfiguredS.snapshot.S.capacity, null)
   const onlyS = await fixture({ unset: true })
   await onlyS.configure({ windows: { runningSubagentLimit: 1 } })
   snapshot = await onlyS.windows.read('owner', 'root')
-  assert.equal(snapshot.T.capacity, null); assert.equal(snapshot.T.available, null); assert.equal(snapshot.S.available, 1)
+  assert.equal(snapshot.S.available, 1)
   const research = await onlyS.reserve('configured-S-no-T-needed', null, 'root', null)
   assert.equal(research.dispatchable, true)
   await onlyS.receipt(research, 'released')
-  const unconfiguredT = await onlyS.reserveTicket('A')
-  assert.equal(unconfiguredT.snapshot.T.used, 1); assert.equal(unconfiguredT.snapshot.T.capacity, null)
 })
 
 test('advisory snapshot reports reference gap and overage independently of unknown tracked execution counts', async () => {
   const f = await fixture({ T: 2, S: 2, requireKnownRuntime: true })
   let snap = await f.windows.read('owner', 'root')
-  assert.deepEqual(snap.T, { capacity: 2, used: 0, available: 2, overcommitted: false, overage: 0, gap: 2 })
+  assertNoTicketProjection(snap)
   assert.equal(snap.S.used, 0); assert.equal(snap.S.countKnown, true)
   assert.equal(snap.S.available, 2); assert.equal(snap.S.gap, 2); assert.equal(snap.S.overage, 0)
-  await f.reserveTicket('A'); await f.reserveTicket('B')
   f.setNativeActivity(native(2))
   await f.reserve('one'); await f.reserve('two')
   snap = await f.windows.read('owner', 'root')
-  assert.equal(snap.T.available, 0); assert.equal(snap.T.gap, 0); assert.equal(snap.T.overage, 0); assert.equal(snap.T.overcommitted, false)
   assert.equal(snap.S.available, 0); assert.equal(snap.S.gap, 0); assert.equal(snap.S.overage, 0); assert.equal(snap.S.overcommitted, false)
-  await f.reserveTicket('C'); f.setNativeActivity(native(3)); const third = await f.reserve('three')
+  f.setNativeActivity(native(3)); const third = await f.reserve('three')
   snap = third.snapshot
   assert.equal(third.dispatchable, true)
-  assert.equal(snap.T.gap, -1); assert.equal(snap.T.overage, 1); assert.equal(snap.T.available, 0)
   assert.equal(snap.S.gap, -1); assert.equal(snap.S.overage, 1); assert.equal(snap.S.available, 0)
-  assert.equal(snap.T.overcommitted, true); assert.equal(snap.S.overcommitted, true); assert.equal(snap.S.countKnown, true)
+  assert.equal(snap.S.overcommitted, true); assert.equal(snap.S.countKnown, true)
   await f.port.reconcileKnowledge('owner', 'root', { operationId: f.op(), state: 'known', reason: null })
   assert.equal((await f.windows.read('owner', 'root')).S.countKnown, true)
   await f.receipt(third, 'unknown')
@@ -721,7 +708,6 @@ test('advisory snapshot reports reference gap and overage independently of unkno
   assert.equal(snap.S.used, 3); assert.equal(snap.S.byState.unknown, 1); assert.equal(snap.S.countKnown, true)
   const unset = await fixture({ unset: true })
   snap = await unset.windows.read('owner', 'root')
-  assert.equal(snap.T.gap, null); assert.equal(snap.T.overage, null)
   assert.equal(snap.S.gap, null); assert.equal(snap.S.overage, null)
 })
 
@@ -797,4 +783,3 @@ test('S.depth publishes the running count by edge distance and rejects an incons
     assert.equal(rejected.S.depth, null)
   }
 })
-

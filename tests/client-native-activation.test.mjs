@@ -45,6 +45,21 @@ const pluginId = '@lmgatex/dsh-workflows'
 const clientSource = async () => process.env.DSH_CONTROLS_CLIENT_BUNDLE
   ? readFile(process.env.DSH_CONTROLS_CLIENT_BUNDLE, 'utf8') : (await buildClient()).code
 
+function assertRegistered(f, seats) {
+  for (const seat of seats) {
+    const entries = f.ctx.slots.entriesOfSlot(seat)
+    if (seat === 'tool.call.toolview') {
+      assert.deepEqual(entries.map(row => row.options.key).sort(), [
+        'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_delegate',
+        'workflows_history', 'workflows_mapping', 'workflows_record', 'workflows_team',
+      ])
+    } else {
+      assert.equal(entries.length, ['conversation.session.header.utilities', 'conversation.input.dock'].includes(seat) ? 2 : 1, seat)
+    }
+  }
+  assert.equal(f.tabs.length, 1)
+}
+
 function assertUnmounted(f) {
   for (const namespace of ['remote:workflowsControls', 'remote:workflowsRecommendationSupport'])
     assert.equal(f.ctx.get(namespace), undefined, namespace)
@@ -110,8 +125,7 @@ test('native Client teardown removes all namespace-owned UI and permits a clean 
   for (let turn = 0; turn < 3; turn++) {
     const fiber = f.ctx.plugin(f.plugin); await fiber
     assert.equal(fiber.state, 2)
-    for (const seat of seats) assert.equal(f.ctx.slots.entriesOfSlot(seat).length, seat === 'tool.call.toolview' ? 11 : ['conversation.session.header.utilities', 'conversation.input.dock'].includes(seat) ? 2 : 1, seat)
-    assert.equal(f.tabs.length, 1)
+    assertRegistered(f, seats)
     assert.ok(f.ctx.get('remote:workflowsControls'))
     assert.ok(f.ctx.get('remote:workflowsRecommendationSupport'))
     await fiber.dispose()
@@ -253,11 +267,7 @@ test('native browser graph removal and re-add replace the fiber without leaked o
   const originalFiber = entry.fiber
   const seats = ['plugins.bundle.config', 'plugins.row.config', 'conversation.session.header.utilities',
     'conversation.input.dock', 'sidebar.right.pane.tab', 'sidebar.right.pane.tab.title', 'sidebar.session.row.leading', 'tool.call.toolview']
-  const registered = () => {
-    for (const seat of seats) assert.equal(f.ctx.slots.entriesOfSlot(seat).length, seat === 'tool.call.toolview' ? 11 : ['conversation.session.header.utilities', 'conversation.input.dock'].includes(seat) ? 2 : 1, seat)
-    assert.equal(f.tabs.length, 1)
-  }
-  registered()
+  assertRegistered(f, seats)
   await modules.entries.sync({ rev: 'synthetic-without-target', entries: [], batches: [] })
   await f.ctx.loader.await()
   assert.equal([...f.ctx.loader.entries()].some(row => row.options.name === id), false)
@@ -276,7 +286,7 @@ test('native browser graph removal and re-add replace the fiber without leaked o
   assert.equal(next.fiber.state, 2)
   assert.notStrictEqual(next.fiber, originalFiber)
   assert.deepEqual(modules.entries.state.getSnapshot().failures, [])
-  registered()
+  assertRegistered(f, seats)
   await next.fiber.dispose()
   assert.equal(next.fiber.state, 4)
   assertUnmounted(f)

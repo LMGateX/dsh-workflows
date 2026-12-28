@@ -8,10 +8,6 @@ import { array, record, revision } from './validation.js'
 /** Current authorized projection only. History and inbox originals are not inputs. */
 interface FactRow {
   handle: { workflowId: string; localTicketId: string }
-  generation: number | null
-  lastGeneration?: number
-  held: boolean
-  progress?: unknown
   links: readonly {
     role: string; slot: string; memberRef: string; revision: number; running: boolean | null
     runId?: string; runConflict?: boolean; endedAt?: number; stopReason?: string
@@ -35,7 +31,6 @@ export interface ReminderInput {
   turn: string
   level: 'L0' | 'L1'
   eligible: boolean
-  injectT?: boolean
   limit?: number
   existing?: boolean
 }
@@ -92,18 +87,15 @@ function key(value: unknown) {
   return createHash('sha256').update(canonicalJson(value)).digest('hex')
 }
 
-// Compare current bindings and exception versions, not observation times or old generations.
+// Compare current bindings and exception versions, not observation times.
 // A helper ending by itself is not a new owner fact. Supplier outcomes enter via status.
-function rowVersion(row: FactRow, injectT: boolean) {
+function rowVersion(row: FactRow) {
   const links = row.links.map(link => key([link.slot, link.role, link.memberRef, link.revision,
     link.role === 'owner' && row.l0.reason !== 'legacy-review' ? [link.running, link.runId, !!link.runConflict, link.endedAt !== undefined, link.stopReason] : null])).sort()
-  // Preserve the exact legacy digest until a proposal exists; a handoff can change
-  // without a new exception report or a new top-level reason.
+  // A handoff can change without a new exception report or a new top-level reason.
   const exceptions = row.exceptions.map(e => key([e.slot, e.exceptionId, e.causeRef, e.revision, e.status,
     ...(e.proposalRevision ? [e.proposalRevision, e.followup] : [])])).sort()
-  const progress = row.progress && typeof row.progress === 'object' && 'status' in row.progress
-    ? [row.progress.status, 'blocker' in row.progress ? row.progress.blocker : null] : row.progress
-  return key([...(injectT ? [row.generation, row.lastGeneration, row.held] : []), row.pending, row.l0.reason, links, exceptions, progress])
+  return key([row.pending, row.l0.reason, links, exceptions])
 }
 
 interface Candidate { id: string; row: FactRow; entry: Entry; changed: boolean; urgent: boolean }
@@ -126,7 +118,7 @@ function select(candidates: Candidate[], limit: number, supplement: boolean) {
   return { shown, supplement }
 }
 
-function groupLabels(shown: Candidate[], injectT: boolean) {
+function groupLabels(shown: Candidate[]) {
   const groups = new Map<string, { handles: string[]; reason: string }>()
   for (const { id, row } of shown) {
     const reason = row.l0.reason
@@ -138,8 +130,7 @@ function groupLabels(shown: Candidate[], injectT: boolean) {
     const shortPair = localTicketId.length <= 48 && /^[A-Z][0-9]+\/[A-Z][0-9]+$/u.test(localTicketId)
     const label = simple.test(workflowId) && (simple.test(localTicketId) || shortPair)
       ? `${workflowId}/${localTicketId}` : `ref#${id.slice(0, 12)}`
-    const epoch = row.generation ?? (row.lastGeneration ? `released-${row.lastGeneration}` : 'no-T')
-    group.handles.push(injectT ? `${label}@${epoch}` : label)
+    group.handles.push(label)
     groups.set(groupId, group)
   }
   return Array.from(groups.values(), g => `${g.handles.join(',')}:${g.reason}`)
@@ -148,11 +139,9 @@ function groupLabels(shown: Candidate[], injectT: boolean) {
 export function planReminder(state: ReminderState, input: ReminderInput): ReminderPlan {
   const { facts } = input
   const limit = Math.min(input.limit ?? 4, 4)
-  const injectT = input.injectT === true
-  // A held handle alone is not an independent responsibility. Do not include
-  // such rows even in the omitted/active counts without the workspace opt-in.
-  const active = facts.rows.filter(r => (injectT && r.held) || r.exceptions.length || r.links.some(l => l.role === 'owner'))
-  const total = injectT ? facts.rows.length : active.length
+  // An authorized identity is not by itself a responsibility.
+  const active = facts.rows.filter(r => r.exceptions.length || r.links.some(l => l.role === 'owner'))
+  const total = active.length
   const skip = (reason: string): ReminderPlan => ({ text: null, reason, total, omitted: total })
   if (input.level !== 'L1') return skip('observe')
   if (input.eligible !== true) return skip('ineligible')
@@ -163,13 +152,12 @@ export function planReminder(state: ReminderState, input: ReminderInput): Remind
   const recipient = key(input.recipient), previous = state.recipients[recipient]
   const turn = key([input.role, input.turn])
   if (reminded(state, input.recipient, input.turn, input.role)) return skip('turn-used')
-  // A prior witness may have included holds. With no independent rows left,
-  // loss of permission is not evidence of an empty responsibility table.
-  if (!injectT && !active.length) return skip('unchanged')
+  // Loss of access or an old ledger entry is not evidence that the table was cleared.
+  if (!active.length) return skip('unchanged')
   const rows: Record<string, Entry> = {}
   const candidates = active.map(row => {
     const id = key(row.handle), prior = previous?.rows[id]
-    const version = rowVersion(row, injectT)
+    const version = rowVersion(row)
     const changed = version !== prior?.version
     const missed = changed || prior.missed
     // Older ledgers lack the first omission ordinal. Keep their debt ahead of fresh rows.
@@ -179,7 +167,7 @@ export function planReminder(state: ReminderState, input: ReminderInput): Remind
     return { id, row, changed, urgent, entry: rows[id] }
   })
   const removed = previous && Object.keys(previous.rows).length !== active.length
-  const coverageChanged = previous && active.length > 0 && previous.coverage !== facts.coverage
+  const coverageChanged = previous && previous.coverage !== facts.coverage
   if (!removed && !coverageChanged && !candidates.some(x => x.entry.missed)) return skip('unchanged')
   const { shown, supplement } = select(candidates, limit, previous?.supplement ?? false)
   const turns = [...(previous?.turns ?? []), turn]
@@ -188,12 +176,11 @@ export function planReminder(state: ReminderState, input: ReminderInput): Remind
     entry.missed = false
     delete entry.missedSince
   }
-  const labels = groupLabels(shown, injectT)
+  const labels = groupLabels(shown)
   const omitted = total - shown.length
   const change = key(shown.map(x => [x.id, x.entry.version])).slice(0, 12)
   const text = `Responsibility facts coverage=${facts.coverage} total=${total} omitted=${omitted} ${labels.join(' ')}`
     + ` active=${active.length} ref=${change} workflows_responsibility({request:{action:"list"}})`
-    + (injectT ? ' T: host window snapshot; non-authoritative, not real-time, may lag. Check the lead’s latest delivery document and matching checks; respect host denials.' : '')
   return { text, reason: 'change', total, omitted, receipt: { recipient, ledger: { coverage: facts.coverage, rows, turns, supplement } } }
 }
 

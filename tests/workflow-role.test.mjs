@@ -176,7 +176,11 @@ test('a restored role rechecks provider, execution version and policy independen
   assert.equal(second.ctx.tools.get('workflows_controls', child), undefined)
   await second.runtime.savePolicy(operator, decisions, 1, signal())
   assert.match(await reminder(), /REVIEW_R1/)
-  assert.equal(second.ctx.tools.get('workflows_decision', child), undefined)
+  for (const agent of [second.root, child]) {
+    for (const name of ['workflows_decision', 'workflows_window', 'workflows_mapping', 'workflows_record']) {
+      assert.equal(second.ctx.tools.get(name, agent), undefined, 'legacy decision-only settings must not grant ' + name)
+    }
+  }
   await second.runtime.savePolicy(operator, { ...full, extensionEnabled: false }, 2, signal())
   assert.match(await reminder(), /REVIEW_R1/)
   assert.deepEqual(await second.call(current, child), picked)
@@ -1669,7 +1673,7 @@ async function loop(t, { root, path, sessions }, { resume = false, continuable =
     compact: () => ctx.compaction.compactNow(parent.agent, signal()) }
 }
 
-test('real PTC can print only a receipt summary while the next admitted request recovers decision-scoped support', installed, async t => {
+test('real PTC binds questions and adopts an exact recommendation without copying the question or grant into context', installed, async t => {
   const source = await skills(t, { cleanup: false })
   let run
   t.after(async () => {
@@ -1685,49 +1689,75 @@ test('real PTC can print only a receipt summary while the next admitted request 
     expectedScope: instance, action: 'enable', durationMs: null }, signal())
   await run.runtime.applyInstrument(caller(sessionId), sessionId, { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
     action: 'put-workflow', value: { title: 'Choose a format', axes: [] } }, signal())
-  const command = { operationId: 'format-choice', expectedRevision: 1, workflowId: 'flow', decisionId: 'format', action: 'put-decision',
-    value: { question: 'Which format?', status: 'open', pending: true, addressee: { kind: 'user' },
-      options: [{ key: 'md', label: 'Markdown' }, { key: 'text', label: 'Plain text' }], recommendation: 'md' } }
-  const code = ['const value = await tools.workflows_record(' + JSON.stringify({ request: { action: 'apply', command } }) + ');',
-    'inspect({ kind: value.kind, decisionId: value.decisionId, revision: value.appliedRevision });'].join('\n')
-  const messages = await run.follow('Register a real format question.', [['run_code', { code, description: 'Register and print only identifiers' }]])
-  const events = run.session.ownEvents()
-  const dispatch = events.find(row => row.type === 'tool/ptc-dispatch' && row.data.name === 'workflows_record')
-  assert.ok(dispatch && !dispatch.data.isError, JSON.stringify(dispatch?.data.content))
-  const inner = JSON.parse(dispatch.data.content.find(part => part.type === 'text').text)
-  assert.equal(inner.recommendation.candidate.optionKey, 'md')
-  assert.match(inner.recommendation.notice, /preauthorized this recommended option for this decision.*Not yet adopted/)
-  assert.doesNotMatch(JSON.stringify(inner), /ownerDecisionPolicy|expiresAt/)
-  const outer = events.find(row => row.type === 'tool/result')?.data.message
+  const file = join(source.root, 'decisions.md')
+  const document = (revision, decisions) => ['## Questions', '```yaml', JSON.stringify({ revision, decisions }), '```'].join('\n')
+  await writeFile(file, document(1, []))
+  const bind = { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
+    mapping: { workflowId: 'flow', source: 'decisions.md', section: 'Questions' } }
+  const call = (description, ...lines) => run.follow(description, [['run_code', { description, code: lines.join('\n') }]])
+  const dispatches = () => run.session.ownEvents().filter(row => row.type === 'tool/ptc-dispatch' && row.data.name === 'workflows_mapping')
+    .map(({ data }) => {
+      assert.ok(!data.isError, JSON.stringify(data.content))
+      return JSON.parse(data.content.find(part => part.type === 'text').text)
+    })
+  await call('Bind the question source and check preauthorization.',
+    `await tools.workflows_mapping(${JSON.stringify({ request: bind })})`,
+    'const page = await tools.workflows_mapping({ request: { action: "mapped", kind: "decisions" } })',
+    'const grant = page.recommendations[0]',
+    'inspect({ configuration: page.configuration, status: page.sources[0].status })')
+  const [bound, page] = dispatches()
+  assert.equal(bound.appliedRevision, 1)
+  assert.equal(page.configuration, 1)
+  assert.equal(page.sources[0].status, 'current')
+  const [grant] = page.recommendations
+  assert.equal(grant.workflowId, 'flow')
+  assert.match(grant.challenge, /^[a-f0-9]{32}$/)
+  const proposal = document(2, [{ id: 'format', questionRevision: 1, addressee: 'user', question: 'Which format?',
+    context: 'Choose an export format.', impact: 'Markdown preserves headings.', recommendation: 'md',
+    options: [{ key: 'md', label: 'Markdown' }, { key: 'text', label: 'Plain text' }],
+    events: [{ kind: 'proposed', ref: 'p1', challenge: grant.challenge }] }])
+  await writeFile(file, proposal)
+  const messages = await call('Adopt the exact recommendation and print only its status.',
+    'const result = await tools.workflows_mapping({ request: { ...grant, action: "adopt", kind: "decisions",',
+    '  operationId: "adopt-format", decisionId: "format", questionRevision: 1, documentRevision: 2, optionKey: "md" } })',
+    'inspect({ status: result.status })')
+  const adopted = dispatches().at(-1)
+  assert.equal(adopted.status, 'adopted')
+  assert.equal(adopted.receipt.optionKey, 'md')
+  assert.equal(adopted.receipt.policyEpochId, grant.policyEpochId)
+  assert.equal(adopted.receipt.documentRevision, 2)
+  assert.equal(await readFile(file, 'utf8'), proposal, 'adoption is not a write to the source')
+  const outer = run.session.ownEvents().findLast(row => row.type === 'tool/result')?.data.message
   assert.ok(outer && !outer.isError, JSON.stringify(outer))
-  const output = JSON.stringify(outer.content)
-  assert.match(output, /format/)
-  assert.doesNotMatch(output, /candidate|preauthorized|policyEpochId/)
+  assert.match(JSON.stringify(outer.content), /adopted/)
   const marker = 'Current runtime facts (null means unavailable/unknown, not zero):\n'
-  const texts = messages.flatMap(message => message.content ?? []).flatMap(part => part.type === 'text' ? [part.text] : [])
-  const recovery = texts.findLast(text => text.includes(marker) && text.includes('"decisionId":"format"'))
-  assert.ok(recovery, 'recovers on the next model request without requiring inspect to carry the candidate')
+  const snapshots = messages.filter(m => m.source?.kind === 'workflows-controls').flatMap(m => m.content.map(part => part.text))
+  const recovery = snapshots.findLast(text => text.includes(marker))
+  assert.ok(recovery)
   const { records } = JSON.parse(recovery.split(marker)[1])
-  const decision = records.decisions.rows.find(row => row.decisionId === 'format')
-  assert.equal(decision.value.pending, true)
-  assert.match(decision.recommendationSupport.notice, /preauthorized this recommended option for this decision.*Not yet adopted/)
-  assert.deepEqual(decision.recommendationSupport.candidate, inner.recommendation.candidate)
-  assert.doesNotMatch(recovery, /ownerDecisionPolicy|expiresAt|Recommendation support: active/)
-
+  assert.equal(records.summary.decisionSource, 'current')
+  assert.equal(records.summary.pendingUserDecisionCount, 1, 'only the writer closes the original question')
+  assert.equal(records.decisions, undefined)
+  assert.doesNotMatch(recovery, /Which format|policyEpochId|recommendationSupport/)
   await run.runtime.saveOwnerDecisionPolicy(operator, sessionId, { operationId: 'fixture-disable', expectedRevision: revision + 1,
     expectedScope: instance, action: 'disable' }, signal())
-  await run.follow('Keep the question pending, without choosing a format.')
+  await call('Check source health after revocation.',
+    'const current = await tools.workflows_mapping({ request: { action: "mapped", kind: "decisions" } })',
+    'inspect({ status: current.sources[0].status })')
+  const revoked = dispatches().at(-1)
+  assert.equal(revoked.sources[0].status, 'current')
+  assert.equal(revoked.sources[0].revision, 2)
+  assert.deepEqual(revoked.recommendations ?? [], [])
+  assert.doesNotMatch(JSON.stringify(revoked), /Which format|policyEpochId|"(?:rows|question|options|pending|counts|challenge)":/)
+  await run.follow('Keep the question pending until recorded in the original.')
   assert.ok(await run.compact())
   assert.equal(run.compactions.length, 1)
-  const compactorInput = JSON.stringify(run.compactions[0].messages)
-  assert.match(compactorInput, /Which format/)
-  assert.ok(!compactorInput.includes('preauthorized this recommended option'), 'old actionable text must not be summarized')
-  const compactedSnapshots = run.compactions[0].messages.filter(message => message.role === 'user' && message.source?.kind === 'workflows-controls')
-  assert.ok(compactedSnapshots.some(message => JSON.stringify(message.content).includes('Which format?')))
-  assert.ok(!JSON.stringify(compactedSnapshots).includes('policyEpochId'), 'opaque adoption inputs are not summary data')
-  const historical = run.session.ownEvents().find(row => row.type === 'user/message'
-    && row.data.source.kind === 'workflows-controls' && JSON.stringify(row.data.content).includes('preauthorized this recommended option'))
-  assert.ok(historical, 'transient compaction projection must not change the durable original')
+  for (const input of [messages, run.compactions[0].messages]) {
+    const text = JSON.stringify(input)
+    for (const opaque of [grant.challenge, grant.policyEpochId, adopted.receipt.proposalHash]) assert.ok(!text.includes(opaque))
+    assert.doesNotMatch(text, /Which format[?]/)
+  }
+  assert.deepEqual(dispatches(), [bound, page, adopted, revoked], 'compaction must not rewrite the durable dispatches')
 })
 
 test('AgentLoop delivers before scripted work; restores, withdraws and isolates the full request without erasing history', installed, async t => {
@@ -2213,10 +2243,12 @@ test('PTC lookup carries only a receipt and clears reminder text independently o
     const full = JSON.stringify(await run.follow('Full collaboration.'))
     assert.match(full, /REVIEW_R1/)
     assert.match(full, /tools\.workflows_record: \(args: /)
+    assert.match(full, /tools\.workflows_mapping: \(args: /)
+    assert.doesNotMatch(full, /tools\.workflows_(?:window|decision|resource|worktree):/)
     await run.runtime.savePolicy(operator, { ...policy(), extensionEnabled: false }, 1, signal())
     const silent = JSON.stringify(await run.follow('Skills only.'))
     assert.match(silent, /REVIEW_R1/)
-    assert.doesNotMatch(silent, /workflows_record:|workflows-controls/)
+    assert.doesNotMatch(silent, /workflows_(?:record|mapping):|workflows-controls/)
     const cleared = await run.follow('Clear.', [[role, { request: clear(1) }]])
     assert.doesNotMatch(JSON.stringify(cleared), /REVIEW_R1/)
     assert.match(JSON.stringify(cleared), /Retain unrelated context/)

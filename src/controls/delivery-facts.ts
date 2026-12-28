@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { proposalFacts, type ProposalEvent } from './delivery-proposals.js'
 import { record } from './validation.js'
-import { epoch, fail, parseHandle, same, selfPassed, strict } from './delivery-responsibility.js'
+import { currentLink, fail, parseHandle, same, selfPassed, strict } from './delivery-responsibility.js'
 import type { DeliveryContext, Handle, Link, Member, Report, ResponsibilityState, Run } from './delivery-responsibility.js'
 
 const attention = ['review-wait', 'review-receipt', 'no-return', 'unverified']
@@ -71,8 +71,8 @@ function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, 
     const producer = directory.get(ref), start = r.start
     const run = start && history.find(item => item.runId === start.runId)
     const source = run?.start?.linkIndex === undefined ? undefined : links[run.start.linkIndex]
-    const matched = !!(ctx.coordinator && ctx.known && start && source && !source.closed && !link.closed
-      && source.role === 'producer' && same(link.handle, source.handle) && source.epoch === link.epoch
+    const matched = !!(ctx.coordinator && ctx.known && start && source && currentLink(source) && currentLink(link)
+      && source.role === 'producer' && same(link.handle, source.handle)
       && source.memberRef === ref && source.slot === start.slot && source.revision === start.revision
       && producer?.running && producer.runId === start.runId && producer.endedAt === undefined
       && !run?.end && !run?.conflict && run?.start && run.start.at === producer.startedAt && run.start.at <= r.at
@@ -101,7 +101,7 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
   const handleKey = (h: Handle) => JSON.stringify([h.workflowId, h.localTicketId])
   const byHandle = new Map<string, Link[]>()
   for (const link of state.links) {
-    if (!ctx.coordinator && link.memberRef !== ctx.actorRef) continue
+    if (!ctx.coordinator && (link.epoch !== 'delegation' || link.memberRef !== ctx.actorRef)) continue
     const key = handleKey(link.handle), slots = byHandle.get(key) ?? []
     slots.push(link); byHandle.set(key, slots)
   }
@@ -123,7 +123,7 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
   }
   const project = (link: Link) => {
     const observed = observation(byLink.get(link))
-    const { reports: _reports, proposals: _proposals, ...fields } = link
+    const { epoch: _epoch, reports: _reports, proposals: _proposals, ...fields } = link
     return { ...fields, ...observed }
   }
   const visible = ctx.members.filter(m => ctx.coordinator || m.memberRef === ctx.actorRef)
@@ -140,27 +140,22 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
   const runningOwners = new Set<string>()
   let unlinked = 0
   // A focused lookup narrows the output, not the evidence needed for recovery.
-  const complete = ctx.known && ctx.coordinator && ctx.handles.every(h => {
-    const generation = epoch(h)
-    return byHandle.get(handleKey(h))?.every(l => l.closed || l.epoch !== generation || running(l.memberRef) !== null) ?? true
-  })
+  const complete = ctx.known && ctx.coordinator && ctx.handles.every(h =>
+    byHandle.get(handleKey(h))?.every(l => !currentLink(l) || running(l.memberRef) !== null) ?? true)
   const rows = ctx.handles.flatMap(h => {
     if (focus && !same(h, focus)) return []
     const handle = { workflowId: h.workflowId, localTicketId: h.localTicketId }
-    const scoped = byHandle.get(handleKey(h)) ?? [], key = epoch(h)
-    const current = (l: Link) => !l.closed && l.epoch === key
-    const active = scoped.filter(current)
+    const scoped = byHandle.get(handleKey(h)) ?? []
+    const active = scoped.filter(currentLink)
     const links = active.map(l => ({ ...project(l), running: running(l.memberRef) }))
     if (!ctx.coordinator && !links.length) return []
     const owner = links.find(l => l.role === 'owner')
     if (owner?.running) runningOwners.add(owner.memberRef)
     const exceptions = active.flatMap(link => exceptionsFor(link, ctx, directory, byMember, state.links, details, owner?.memberRef))
-    const delivered = h.progress && typeof h.progress === 'object' && 'status' in h.progress && h.progress.status === 'delivered'
-    const inactive = !!delivered && !h.held && !owner && exceptions.every(e => e.status === 'rechecked')
-    if (!owner && !inactive) unlinked++
+    if (!owner) unlinked++
     const live = owner && directory.get(owner.memberRef)
     // A completion is not a release. Ask for a manual check, never infer absence of jobs.
-    const checkNext = complete && !delivered && owner?.running === false
+    const checkNext = complete && owner?.running === false
       && 'stopReason' in owner && owner.stopReason === 'completed' && owner.endedAt !== undefined && owner.endedAt <= ctx.now
       && owner.runId === live?.runId && owner.endedAt === live?.endedAt && owner.stopReason === live?.stopReason
       && links.every(l => l.role === 'coordinator' || l.running === false)
@@ -170,16 +165,16 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
       ?? (exceptions.some(e => e.status === 'legacy-review') ? 'legacy-review' : undefined)
       ?? (!owner ? 'unlinked' : undefined)
     const waiting = exceptions.some(e => e.status === 'waiting')
-    const reason = inactive ? 'inactive' : review ?? (waiting ? 'waiting'
+    const reason = review ?? (waiting ? 'waiting'
       : owner?.running === null ? 'unknown' : owner?.running ? 'running' : 'not-running')
     const l0 = ctx.coordinator ? { targetRef: ctx.leadRef ?? ctx.actorRef, reason } : { reason }
-    const history = scoped.filter(l => !current(l)).map(l => ({ ...project(l), generation: l.epoch > 0 ? l.epoch : null,
+    // A local ordinal distinguishes equally revised historical slots across page fragments.
+    const history = scoped.filter(l => !currentLink(l)).map((l, index) => ({ ...project(l), historyId: String(index),
+      ...(l.epoch !== 'delegation' && { legacy: true }),
       exceptions: exceptionsFor(l, ctx, new Map(), new Map(), state.links, details, l.role === 'owner' ? l.memberRef : undefined, true) }))
-    return [{ handle, generation: h.held ? h.generation : null, held: h.held, links, history, l0, exceptions,
-      ...(key < 0 ? { lastGeneration: -key } : {}),
-      pending: !inactive && reason !== 'running' && reason !== 'waiting', ...(h.progress === undefined ? {} : { progress: h.progress }) }]
+    return [{ handle, links, history, l0, exceptions, pending: reason !== 'running' && reason !== 'waiting' }]
   })
-  const counts = { held: rows.filter(r => r.held).length, running: ctx.coordinator ? ctx.running : members.filter(m => m.running).length,
+  const counts = { running: ctx.coordinator ? ctx.running : members.filter(m => m.running).length,
     runningOwners: runningOwners.size, unlinked, noReturn: rows.filter(r => r.exceptions.some(e => e.status === 'no-return')).length,
     pending: rows.filter(r => r.pending).length }
   return structuredClone({ rows, members, asOf: ctx.now, coverage: complete ? 'complete' as const : 'partial' as const, counts, next: null })

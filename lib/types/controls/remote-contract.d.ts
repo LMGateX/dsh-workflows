@@ -9,11 +9,9 @@ import type { ResourceView } from './resources.js';
 import type { InstrumentInstance } from './state.js';
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol';
 import type { InstrumentCommand } from './instrument-state.js';
-import type { TicketWindowCommand } from './windows.js';
-import type { CreateWorktree, ResourceBusiness, RetireDisposition } from './resources.js';
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export declare const REMOTE_NAMESPACE: "workflowsControls";
-export declare const REMOTE_METHODS: readonly ["workflows", "authoringSession", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "applyTicketWindow", "resourceAction", "grantPolicy", "historyAction", "worktreeAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "readDeliveryPolicy", "saveDeliveryPolicy", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
+export declare const REMOTE_METHODS: readonly ["workflows", "authoringSession", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "grantPolicy", "historyAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "readDeliveryPolicy", "saveDeliveryPolicy", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
 export type RemoteMethod = typeof REMOTE_METHODS[number];
 export type HostJson = null | boolean | number | string | HostJson[] | {
     [key: string]: HostJson;
@@ -80,7 +78,6 @@ export type TeamActivity = (typeof teamActivity)[number];
 export interface TeamDeliveryRow {
     readonly workflowId: string;
     readonly localTicketId: string;
-    readonly generation: number;
     readonly taskId: string | null;
     readonly ownerId: string | null;
     readonly activity: TeamActivity;
@@ -167,6 +164,7 @@ export interface SessionSummaryRequest {
         readonly version?: string;
     }[];
 }
+type DecisionSource = 'current' | 'unbound' | 'unknown';
 export interface SessionSummary {
     /** Only a current Host proof may expose the input count before progress arrives. */
     readonly inputDecisionVisible?: boolean;
@@ -184,6 +182,7 @@ export interface SessionSummary {
         readonly summary: {
             readonly countingScope: 'instance' | 'assignment';
             readonly pendingUserDecisionCount: number;
+            readonly decisionSource?: DecisionSource;
         };
     };
     /** Coverage only for fields this read model actually provides, not full runtime health. */
@@ -228,7 +227,9 @@ export interface InputProgressAxis {
 declare const taskProgressKeys: readonly ["unmarked", "not-started", "in-progress", "blocked", "delivered"];
 export type InputTaskProgressCounts = Readonly<Record<(typeof taskProgressKeys)[number], number>>;
 export interface InputProgressRecords {
-    readonly summary: Pick<InstrumentSnapshot['summary'], 'countingScope' | 'totalTickets' | 'totalTaskReferences' | 'pendingUserDecisionCount' | 'awaitingImplementationCount'>;
+    readonly summary: Pick<InstrumentSnapshot['summary'], 'countingScope' | 'totalTickets' | 'totalTaskReferences' | 'pendingUserDecisionCount' | 'awaitingImplementationCount'> & {
+        readonly decisionSource?: DecisionSource;
+    };
     readonly workflows: readonly {
         readonly workflowId: string;
         readonly lastActivity: number;
@@ -254,7 +255,7 @@ export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'calle
     };
     readonly scope: InstrumentScope;
     readonly records: InputProgressRecords | null;
-    readonly windows: WindowUsageProjection | null;
+    readonly windows: Pick<WindowUsageProjection, 'S'> | null;
     readonly ownerDecisionPolicy?: {
         readonly status: OwnerDecisionPolicyStatus;
         readonly expiresAt: number | null;
@@ -275,24 +276,11 @@ export interface PolicyGrants {
     readonly revision: number;
     readonly grants: readonly PolicyGrant[];
 }
-export type ResourceAction = {
-    readonly action: 'create';
-    readonly spec: CreateWorktree;
-} | {
-    readonly action: 'borrow';
-    readonly path: string;
-} | {
-    readonly action: 'read' | 'retain' | 'actual-retire';
-    readonly resourceId: string;
-} | {
-    readonly action: 'update-business';
-    readonly resourceId: string;
-    readonly business: ResourceBusiness;
-} | {
-    readonly action: 'request-retire';
-    readonly resourceId: string;
-    readonly disposition: RetireDisposition;
-};
+export type IdentityCommand = Extract<InstrumentCommand, {
+    action: 'put-workflow' | 'put-task-reference';
+}>;
+/** Keep the durable event decoder broad; live callers can only declare identity. */
+export declare function parseIdentityCommand(value: unknown): IdentityCommand;
 export interface LoaderImpact {
     revision: number;
     cleanup: 'none' | 'confirmed' | 'pending' | 'unknown';
@@ -392,12 +380,9 @@ export interface ControlsRemote {
     readObservedSession(request: ObservedSessionRequest, signal?: AbortSignal): Promise<ObservedSessionResult>;
     readSummaries(request: SessionSummaryRequest, signal?: AbortSignal): Promise<SessionSummaryBatch>;
     readInputProgress?(sessionId: string, signal?: AbortSignal): Promise<InputProgress>;
-    applyInstrument(sessionId: string, command: InstrumentCommand): Promise<HostJson>;
-    applyTicketWindow(sessionId: string, command: TicketWindowCommand): Promise<HostJson>;
-    resourceAction(sessionId: string, request: ResourceAction): Promise<HostJson>;
+    applyInstrument(sessionId: string, command: IdentityCommand): Promise<HostJson>;
     grantPolicy(sessionId: string, enabled: boolean, expectedRevision: number): Promise<PolicyGrants>;
     historyAction(sessionId: string, request: HostJson, signal?: AbortSignal): Promise<HostJson>;
-    worktreeAction(sessionId: string, request: HostJson): Promise<HostJson>;
 }
 /** A transfer hint only. Neither the request nor receipt grants access or carries a reader identity. */
 export interface ObservedSessionRequest {
@@ -424,9 +409,6 @@ export declare function parseHostJson(value: unknown): HostJson;
  * Ordinary parseHostJson calls deliberately retain their validate-and-detach semantics. */
 export declare function createHostJsonRepresentation(): (value: unknown) => HostJson;
 export declare function parsePolicyGrants(value: unknown): PolicyGrants;
-/** Browser-safe equivalent of the window business command boundary, never execution receipts. */
-export declare function parseRemoteTicketWindow(value: unknown): TicketWindowCommand;
-export declare function parseResourceAction(value: unknown): ResourceAction;
 /** The same strict contract is registered on Host and selected by Client $mount. */
 export declare const REMOTE_CONTRIBUTION: TypertRemoteContribution;
 export {};

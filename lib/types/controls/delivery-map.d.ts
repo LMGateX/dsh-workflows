@@ -34,33 +34,19 @@ export declare function openDeliveryMap(instance: InstrumentInstance, open: <T e
         replayed: boolean;
     }>;
     view: (capacity: number | null) => Promise<DeliveryMapView | undefined>;
-    sync: (request: unknown) => Promise<import("./windows.js").TicketWindowCommand>;
     includes: (workflowId: string, localTicketId: string) => boolean;
 }>;
+/** Agent-facing pages describe only bindings and source health, never GUI facts. */
 export declare function mappedPage(current: DeliveryMapView | undefined, configuration: number, request: unknown): {
     configuration: number;
-    sources: readonly {
-        readonly batch: string;
-        readonly source: string;
-        readonly revision: number | null;
-        readonly readAt: number | null;
-        readonly status: "current" | "stale" | "unavailable";
-    }[];
-    used: number | null;
-    capacity: number | null;
-    version: string;
-    rows: {
+    sources: {
         batch: string;
-        node: string;
-        workflowId: string;
-        localTicketId: string;
-        stage: string;
-        held: boolean;
-        owner: string | null;
-        title: string | null;
-        reason: string | null;
+        source: string;
+        status: "current" | "unavailable" | "stale";
+        revision: number | null;
+        readAt: number | null;
     }[];
-    total: number | null;
+    version: string;
     next: {
         action: string;
         offset: number;

@@ -6,12 +6,13 @@ const settle = () => new Promise(resolve => setImmediate(resolve))
 
 test('input decision visibility follows policy and Team role even with an unchanged Team token', async t => {
   const f = await fixture(t, { initialPolicy: policy(undefined, { display: { inputSummary: true } }) })
-  await pendingMatter(f)
+  const document = await pendingMatter(f)
   const get = async version => (await f.runtime.readSummaries(operator, request('root', version), signal())).rows[0]
   const solo = await get()
   assert.equal(solo.summary.inputDecisionVisible, true)
   assert.match(solo.summary.inputProgressScope, /^[a-f0-9]{64}$/)
-  await f.apply('put-decision', { decisionId: 'D2', value: { question: 'Second', status: 'pending', pending: true, addressee: { kind: 'user' } } })
+  document.revision++
+  document.decisions.push(matter('D2', 'Second'))
   const updated = await get(solo.version)
   assert.equal(updated.status, 'current')
   assert.equal(updated.summary.records.summary.pendingUserDecisionCount, 2)
@@ -34,18 +35,17 @@ test('input decision visibility follows policy and Team role even with an unchan
 test('summary reads count authorized pending-user matters without building full runtime detail', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
   await f.apply('put-workflow', { value: { title: 'Summary task', axes: [] } })
-  await f.apply('put-decision', { decisionId: 'D', value: { question: 'Do not transfer the decision body', status: 'waiting', pending: true, addressee: { kind: 'user', principalId: 'user:operator' } } })
+  await bindQuestions(f, [matter('D', 'Do not transfer the decision body')])
   await settle()
   assert.equal(typeof f.runtime.readSummaries, 'function')
   f.runtime.readSession = async () => assert.fail('summary must not call the full facade')
   f.windowStorage.read = async () => assert.fail('summary must not read windows')
-  f.resourceStorage.read = async () => assert.fail('summary must not read resources')
   f.ports.sessionFacts = async () => assert.fail('summary must not replay session logs')
   f.ports.gitRunnerForSession = () => assert.fail('summary must not run Git')
   for (const [name, store] of f.units) {
     if (/^(history_|worktree)/u.test(name)) store.read = async () => assert.fail('summary must not read ' + name)
   }
-  const response = await f.runtime.readSummaries(caller('root'), { sessions: [{ sessionId: 'root' }] }, signal())
+  const response = await f.runtime.readSummaries(operator, { sessions: [{ sessionId: 'root' }] }, signal())
   const row = response.rows[0]
   assert.equal(row.status, 'current')
   assert.equal(row.summary.records.summary.pendingUserDecisionCount, 1)
@@ -55,13 +55,14 @@ test('summary reads count authorized pending-user matters without building full 
   assert.match(row.version, /^[a-f0-9]{64}$/u)
   assert.equal(JSON.stringify(response).includes('Do not transfer'), false)
   assert.ok(Buffer.byteLength(JSON.stringify(response)) < 2_048)
-  const unchanged = await f.runtime.readSummaries(caller('root'), { sessions: [{ sessionId: 'root', version: row.version }] }, signal())
+  const unchanged = await f.runtime.readSummaries(operator, { sessions: [{ sessionId: 'root', version: row.version }] }, signal())
   assert.deepEqual(unchanged.rows, [{ sessionId: 'root', status: 'unchanged', version: row.version }])
+  assert.equal(row.summary.records.summary.decisionSource, 'current')
 })
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 const request = (sessionId, version) => ({ sessions: [{ sessionId, ...(version === undefined ? {} : { version }) }] })
-const read = (f, sessionId = 'root', version) => f.runtime.readSummaries(caller(sessionId), request(sessionId, version), signal())
+const read = (f, sessionId = 'root', version) => f.runtime.readSummaries(sessionId === 'root' ? operator : caller(sessionId), request(sessionId, version), signal())
 async function mountedSummary(t) {
   const f = await mountedFixture(t, { enabledNativeCounter: true })
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
@@ -69,12 +70,47 @@ async function mountedSummary(t) {
   const readRemote = async version => (await gateway.invoke({ namespace: 'workflowsControls', method: 'readSummaries', args: { request: request('root', version) }, peer: f.peer, signal: signal() })).rows[0]
   return { ...f, ports, readRemote }
 }
+const matter = (id = 'D', question = 'Private matter body') => ({
+  id, questionRevision: 1, addressee: 'user', question, context: 'Choose the rollout scope',
+  options: [{ key: 'A', label: 'Pilot' }, { key: 'B', label: 'Everyone' }],
+  impact: 'Pilot limits risk, full rollout is faster', recommendation: 'A', events: [{ kind: 'proposed', ref: 'p1' }],
+})
+async function bindQuestions(f, decisions = [matter()]) {
+  const document = { revision: 1, decisions }
+  const ports = f.ports ?? f.mounted.ports
+  ports.readDeliverySource = async () => ({ root: '/fixture', text: ['## decisions', '```yaml', JSON.stringify(document), '```'].join('\n') })
+  await f.runtime.deliveryMap(caller('root'), 'root', { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
+    mapping: { workflowId: 'flow', source: 'decisions.md', section: 'decisions' } }, signal())
+  return document
+}
+
 async function pendingMatter(f, ticketIds = []) {
   await f.apply('put-workflow', { value: { title: 'Task', axes: [] } })
-  for (const localTicketId of ticketIds) await f.apply('put-ticket', { localTicketId, value: { title: localTicketId, statuses: {} } })
-  await f.apply('put-decision', { decisionId: 'D', value: { question: 'Private matter body', status: 'pending', pending: true,
-    ticketIds: ticketIds.slice(0, 1), addressee: { kind: 'user', principalId: 'user:operator' } } })
+  for (const localTicketId of ticketIds) await f.apply('put-task-reference', { localTicketId, value: { source: { kind: 'unverified' }, locator: 'task:' + localTicketId } })
+  return bindQuestions(f)
 }
+
+test('unreadable question source invalidates a known summary without switching to an empty or cached source', async t => {
+  const f = await fixture(t, { initialPolicy: policy() })
+  await f.apply('put-workflow', { value: { title: 'Task', axes: [] } })
+  const [unbound] = (await read(f)).rows
+  assert.equal(unbound.summary.records.summary.decisionSource, 'unbound')
+  const doc = await bindQuestions(f)
+  const [current] = (await read(f, 'root', unbound.version)).rows
+  assert.equal(current.summary.records.summary.pendingUserDecisionCount, 1)
+  const source = f.ports.readDeliverySource
+  f.ports.readDeliverySource = async () => { throw new Error('private source error') }
+  const [failed] = (await read(f, 'root', current.version)).rows
+  assert.equal(failed.status, 'current')
+  assert.equal(failed.summary.records.summary.decisionSource, 'unknown')
+  assert.doesNotMatch(JSON.stringify(failed), /private source error|Private matter body/)
+  f.ports.readDeliverySource = source
+  doc.revision++
+  doc.decisions[0].events.push({ kind: 'resolved', target: 'p1', sourceRef: 'reply-1', answer: 'Pilot' })
+  const [recovered] = (await read(f, 'root', failed.version)).rows
+  assert.equal(recovered.summary.records.summary.decisionSource, 'current')
+  assert.equal(recovered.summary.records.summary.pendingUserDecisionCount, 0)
+})
 
 test('summary batches use actual callers and do not ensure unknown cold identities or wake registered cold sessions', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
@@ -220,7 +256,8 @@ test('summary known-version lookup waits for queued assignment revocation and ha
   const f = await fixture(t, { initialPolicy: policy() }); await pendingMatter(f, ['A', 'B'])
   await f.assign('old-child', 'flow', ['A'])
   const before = (await read(f, 'old-child')).rows[0]
-  assert.equal(before.summary.records.summary.pendingUserDecisionCount, 1)
+  assert.equal(before.summary.records.summary.pendingUserDecisionCount, 0)
+  assert.equal(before.summary.records.summary.countingScope, 'assignment')
   const storage = f.units.get('runtime_bindings'), cas = storage.compareAndSwap.bind(storage), entered = deferred(), permit = deferred()
   storage.compareAndSwap = async (revision, next) => { if (next.assignments.some(row => row.sessionId === 'old-child' && row.ticketIds[0] === 'B')) { entered.resolve(); await permit.promise } return cas(revision, next) }
   const revoke = f.assign('old-child', 'flow', ['B']); await entered.promise
@@ -235,6 +272,7 @@ test('summary known-version lookup waits for queued assignment revocation and ha
   const sameCountNewScope = (await read(f, 'old-child', after.version)).rows[0]
   assert.equal(sameCountNewScope.status, 'current')
   assert.equal(sameCountNewScope.summary.records.summary.pendingUserDecisionCount, 0)
+  assert.doesNotMatch(JSON.stringify([before, after, sameCountNewScope]), /Private matter body/)
   assert.notEqual(sameCountNewScope.version, after.version, 'different permissions are not an unchanged count-only cache hit')
 })
 
@@ -464,7 +502,7 @@ test('operator Remote summaries are silent while collaboration is OFF and recove
   const remoteRead = async version => (await invoke('readSummaries', { request: request('root', version) })).rows[0]
   const who = caller('root')
   await f.runtime.applyInstrument(who, 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Task', axes: [] } }, signal())
-  await f.runtime.applyInstrument(who, 'root', { operationId: 'pending', expectedRevision: 1, workflowId: 'flow', action: 'put-decision', decisionId: 'D', value: { question: 'Private matter body', status: 'pending', pending: true, addressee: { kind: 'user', principalId: operator.principalId } } }, signal())
+  await bindQuestions(f)
   const before = await remoteRead()
   assert.equal(before.status, 'current')
   assert.deepEqual(before.summary.caller, operator)

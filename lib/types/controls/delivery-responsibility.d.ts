@@ -6,12 +6,6 @@ export interface Handle {
     workflowId: string;
     localTicketId: string;
 }
-export interface CurrentHandle extends Handle {
-    generation: number | null;
-    held: boolean;
-    lastGeneration?: number;
-    progress?: unknown;
-}
 export interface Member {
     memberRef: string;
     name: string;
@@ -27,7 +21,7 @@ export interface DeliveryContext {
     coordinator: boolean;
     leadRef?: string;
     scopeToken?: string;
-    handles: readonly CurrentHandle[];
+    handles: readonly Handle[];
     members: readonly Member[];
     known: boolean;
     running: number;
@@ -80,7 +74,7 @@ export interface Report extends Observation {
 export declare function selfPassed(report: Report, leadRef?: string): boolean;
 export interface Link extends Delegation {
     handle: Handle;
-    epoch: number;
+    epoch: number | 'delegation';
     slot: string;
     revision: number;
     authorRef: string;
@@ -118,23 +112,20 @@ export interface InboxResponsibility extends DeliveryRuntimeFacts {
     readonly state: ResponsibilityState;
 }
 export interface MailLink extends Handle {
-    generation: number | null;
-    lastGeneration?: number;
     slot: string;
     role: Link['role'];
     revision: number;
     delegationVersion: string;
 }
-/** Join only independently authorized handles. A replacement/end in the same epoch
- * proves the old interval through that boundary. Without it, a later generation
- * cannot date a release. Neither receipt time nor an adjacent run proves authorship. */
+/** Only explicit delegation intervals on independently authorized handles can be joined.
+ * Neither receipt time nor an adjacent run proves authorship. */
 export declare function mailResponsibilities({ state, context, members, instanceId }: InboxResponsibility): (row: Original) => MailLink[] | undefined;
 /** Links are append-only. Bind a start once, not when a possibly late end arrives. */
 export declare function observeResponsibilityRuns(state: ResponsibilityState, ctx: DeliveryContext): boolean;
 export declare function fail(code?: string): never;
 export declare function parseHandle(input: unknown): Handle;
 export declare function same(a: Handle, b: Handle): boolean;
-export declare function epoch(h: CurrentHandle): number;
+export declare function currentLink(link: Link): boolean;
 export declare function strict<T>(work: () => T): T;
 /** A replay skips changeResponsibility, but must not skip current member authorization. */
 export declare function assertReportScope(state: ResponsibilityState, ctx: DeliveryContext, request: unknown): void;

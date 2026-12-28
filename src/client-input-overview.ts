@@ -24,13 +24,13 @@ export function InputOverview({ map, fallback, children, decision, running, ...c
   map: MapSummary | undefined; fallback: ReactNode; decision: ReactNode; running: ReactNode; children?: ReactNode
 }): ReactElement {
   const actions = h('div', { 'data-wf-controls': '' }, map ? null : controls.settings, decision,
-    map ? null : controls.ticketWindow, running, map ? null : children)
-  return h('div', { 'aria-label': '常驻协作提醒', 'data-wf-mapped': map ? '' : undefined,
+    running, map ? controls.ticketWindow : null, map ? null : children)
+  return h('div', { role: 'group', 'aria-label': controls.t('常驻协作提醒', 'Collaboration reminders'), 'data-wf-mapped': map ? '' : undefined,
     style: { flexShrink: 0, width: '100%', minWidth: 0 } },
     map ? h(DocumentProgress, { map, ...controls, actions }, children) : fallback, map ? null : actions)
 }
 
-function DocumentProgress({ map, t, regionId, selected, onStatus, ticketWindow, openSource, settings, actions, children }: ProgressControls & {
+function DocumentProgress({ map, t, regionId, selected, onStatus, openSource, settings, actions, children }: ProgressControls & {
   map: MapSummary; actions: ReactNode; children?: ReactNode
 }): ReactElement {
   const [open, setOpen] = useState(false)
@@ -56,21 +56,20 @@ function DocumentProgress({ map, t, regionId, selected, onStatus, ticketWindow, 
     } }, map.sources.map(item => h('div', { key: item.batch },
       h('strong', null, item.batch), ' · ', h(DeliveryPath, { key: item.source, source: item.source, t,
         open: total !== null || item.status === 'current' ? openSource : undefined }))),
-      h('div', { 'data-wf-occupancy': '' }, ticketWindow,
+      h('div', { 'data-wf-occupancy': '' },
         reserved > 0 ? h('span', null, t(`含 ${reserved} 个阻塞保位`, `Includes ${reserved} blocked with T held`)) : null,
         idle ? h('span', null, t(`未开始 ${idle}`, `Not started ${idle}`)) : null)) : null,
     actions,
     h('div', { 'data-wf-counts': '' },
       counts && total !== null ? parts.map(key => {
         const value = counts[key]
-        const withCapacity = key === 'inProgress' && map.capacity !== null
-        if (!value && !withCapacity) return null
+        if (!value && key !== 'inProgress') return null
         const { color, label } = deliveryStatus(key, t)
         return h('button', { key, type: 'button', 'data-input-entrance': key, 'data-node-status': key, style: { color },
-          title: withCapacity ? t('进行中节点数 / T 参考值（不含阻塞）', 'In progress / T target, excluding blocked nodes') : undefined,
+          title: deliveryStatus(key, t).hint,
           'aria-expanded': selected === key, 'aria-controls': regionId,
           onClick: (event: React.MouseEvent<HTMLButtonElement>) => onStatus(key, event.currentTarget.ownerDocument.activeElement === event.currentTarget),
-        }, label + ' ' + value + (withCapacity ? '/' + map.capacity : ''))
+        }, label + ' ' + value)
       }) : null,
       total === null ? h('span', { role: 'status', style: { color: warning } }, t('进度未知', 'Progress unknown'))
         : h('span', null, t(`共 ${total} 个节点`, `${total} nodes`))),
@@ -87,14 +86,18 @@ export function decisionSettings(t: DecisionText, regionId: string, expanded: bo
     h('circle', { cx: 12, cy: 12, r: 3.5 })))
 }
 
-/** Independent records never contribute to a mapped document's progress. */
-export function recordCounts(t: DecisionText, references: string | number, tasks: string | number, assignment: boolean): string {
-  const counts = [String(references) !== '0' && t('任务引用 ', 'References ') + references,
-    String(tasks) !== '0' && t('独立记录 ', 'Separate records ') + tasks].filter(Boolean)
-  if (counts.length) counts.push(assignment ? t('当前分配范围统计', 'Assignment scope') : t('当前实例统计', 'Instance scope'))
-  return counts.join(' · ')
+export function decisionSource(summary: unknown): 'current' | 'unbound' | 'unknown' {
+  if (!summary || typeof summary !== 'object') return 'unknown'
+  const source = 'decisionSource' in summary ? summary.decisionSource : 'current'
+  return source === 'unbound' || source === 'current' ? source : 'unknown'
 }
-
+export function sourceNotice(summary: unknown, t: DecisionText): string | null {
+  switch (decisionSource(summary)) {
+    case 'unbound': return t('裁决文档未绑定，可使用原生提问。', 'No decision document bound. Use native questions.')
+    case 'unknown': return t('裁决来源未知，请核对文档、绑定与权限。', 'Decision source unknown. Check the document, binding and permissions.')
+    case 'current': return null
+  }
+}
 export interface WindowLabel {
   readonly children: ReactNode
   readonly 'aria-description': string
@@ -104,26 +107,27 @@ export interface WindowLabel {
 const secondaryCount = { fontSize: '0.85em', opacity: 0.82 }
 
 export function inputWindow(kind: 'T' | 'S', windows: WindowUsageProjection | null, map: MapSummary | undefined,
-  t: DecisionText, button: (kind: 'T' | 'S', label: WindowLabel) => ReactElement, known: boolean): ReactElement {
-  if (kind === 'T' && map) {
+  t: DecisionText, button: (kind: 'T' | 'S', label: WindowLabel) => ReactElement, known: boolean): ReactElement | null {
+  if (kind === 'T') {
+    if (!map) return null
     const text = mappedLabel(map, t)
     return button(kind, { children: text, 'aria-description': text })
   }
   const usage = windows?.[kind]
   const unknown = t('未知', 'Unknown')
-  const depth = kind === 'S' ? windows?.S.depth : null
+  const depth = windows?.S.depth
   const capacity = usage?.capacity ?? t('未配置', 'Not set')
   const total = kind + ' ' + (usage ? usage.used + '/' + capacity : unknown)
-  const lowerBound = kind === 'S' && !known ? t('下界；总数未知', 'Lower bound; total unknown') : null
+  const lowerBound = !known ? t('下界；总数未知', 'Lower bound; total unknown') : null
   const detail = depth ? t(`直接 ${depth.direct} · 更深 ${depth.deeper} · 深度未知 ${depth.unknown}`,
     `Direct ${depth.direct} · Deeper ${depth.deeper} · Unknown depth ${depth.unknown}`) : t('深度不可用', 'Depth unavailable')
-  const description = kind === 'S' ? [total, detail, lowerBound].filter(Boolean).join(' · ') : total
+  const description = [total, detail, lowerBound].filter(Boolean).join(' · ')
   const children = depth ? h('span', { style: { whiteSpace: 'nowrap' } }, 'S ' + depth.direct,
     depth.deeper ? h('small', { style: secondaryCount }, '+' + depth.deeper) : null,
     depth.unknown ? h('small', { style: secondaryCount }, '+?' + depth.unknown) : null,
     '/' + capacity) : total
   return h('span', { 'data-wf-window': kind },
-    button(kind, { children, 'aria-description': description, ...(kind === 'S' ? { title: description } : {}) }),
+    button(kind, { children, 'aria-description': description, title: description }),
     lowerBound && h('span', null, lowerBound),
     usage && usage.overage !== 0 ? h('span', { style: { color: warning } }, t('超出 ', 'Over by ') + (usage.overage ?? unknown)) : null)
 }
@@ -176,7 +180,7 @@ export const overviewStyle = `
 [data-wf-panel] [role=status] { margin-block: 5px; }
 [data-wf-panel] [data-decision-item] > summary { font-size: 14px; }
 [data-wf-panel] [data-decision-item][open] { padding-inline: 10px; background: var(--dsw-alias-bg-base); border-radius: 10px; }
-[data-wf-receipts] { margin-block-start: 10px; padding: 8px 0; border-top: 1px solid var(--dsw-alias-border-l2); }
+[data-wf-document] button { max-width: 100%; overflow-wrap: anywhere; }
 [data-wf-panel] :is(button,summary):focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
 @container (max-width: 520px) { [data-wf-counts], [data-wf-controls] { gap: 4px 8px; } [data-wf-controls] button { padding-inline: 7px; } }
 @media (pointer: coarse) { :is([data-wf-occupancy], [data-wf-toolbar], [data-wf-controls], [data-wf-counts]) button, [data-wf-source], [data-wf-path] { min-height: 44px; } [data-wf-source], [data-wf-controls] button[data-wf-settings] { width: 44px; } }

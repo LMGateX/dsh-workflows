@@ -56,7 +56,6 @@ test('selected model window rows retain the authorized ledger cut without observ
     return { windows, program }
   }
   const before = open('before-restart'), { windows, program } = open('after-restart')
-  for (const localTicketId of ['A', 'B']) await before.windows.apply('root', 'root', { operationId: nextId(), action: 'reserve', workflowId: 'flow', localTicketId })
   const reserve = (source, executionId, localTicketId, workflowId = 'flow') => source.reserveExecution('root', 'root', { operationId: nextId(), executionId, localTicketId, workflowId })
   const running = await reserve(before.program, 'active-A', 'A')
   await before.program.receipt({ ...running.token, operationId: nextId(), state: 'running' })
@@ -69,10 +68,9 @@ test('selected model window rows retain the authorized ledger cut without observ
   const sourceCalls = (session, activeSignal) => [...authCalls(session, activeSignal), ['ledger', instance.instrumentInstanceId]]
 
   calls.length = 0
-  const tickets = await program.readModelRows('child', 'child', { tickets: true }, signal)
-  assert.deepEqual(calls, sourceCalls('child'), 'ticket rows must not consult native live occupancy')
-  assert.deepEqual(tickets, { instance, revision: research.appliedRevision, scope: assigned,
-    tickets: [{ workflowId: 'flow', localTicketId: 'A', generation: 1, held: true }] })
+  const retired = await program.readModelRows('child', 'child', { tickets: true }, signal)
+  assert.deepEqual(calls, sourceCalls('child'), 'an obsolete selector cannot bypass authorization or trigger live reads')
+  assert.deepEqual(retired, { instance, revision: research.appliedRevision, scope: assigned })
 
   calls.length = 0
   const executions = await program.readModelRows('child', 'child', { executions: true }, signal)
@@ -84,25 +82,25 @@ test('selected model window rows retain the authorized ledger cut without observ
   ] })
 
   calls.length = 0
-  const all = await program.readModelRows('root', 'root', { tickets: true, executions: true }, signal)
-  assert.deepEqual(calls, sourceCalls('root'), 'both row collections share one authorized source read')
-  assert.deepEqual(all.tickets.map(row => row.localTicketId), ['A', 'B'])
+  const all = await program.readModelRows('root', 'root', { executions: true }, signal)
+  assert.deepEqual(calls, sourceCalls('root'), 'execution rows use one authorized source read')
+  assert.equal('tickets' in all, false)
   assert.deepEqual(all.executions.map(row => row.executionId), ['active-A', 'ended-A', 'private-B', 'research'])
   const full = await windows.read('root', 'root', signal)
   assert(calls.some(([source]) => source === 'native'), 'the full overview still consults native live occupancy')
   assert.equal(full.S.used, 7)
-  assert.deepEqual(all, { instance: full.instance, revision: full.revision, scope: full.scope, tickets: full.tickets, executions: full.executions })
+  assert.deepEqual(all, { instance: full.instance, revision: full.revision, scope: full.scope, executions: full.executions })
 
   calls.length = 0
   sourceError = unreadable
-  await assert.rejects(program.readModelRows('child', 'child', { tickets: true }, signal), error => error === unreadable)
+  await assert.rejects(program.readModelRows('child', 'child', { executions: true }, signal), error => error === unreadable)
   assert.deepEqual(calls, sourceCalls('child'), 'source failure is not an empty ledger')
   calls.length = 0
   sourceError = undefined
   const controller = new AbortController()
   const abort = new Error('cancelled window read')
   duringRead = () => controller.abort(abort)
-  await assert.rejects(program.readModelRows('child', 'child', { tickets: true }, controller.signal), error => error === abort)
+  await assert.rejects(program.readModelRows('child', 'child', { executions: true }, controller.signal), error => error === abort)
   assert.deepEqual(calls, sourceCalls('child', controller.signal), 'cancellation during read prevents publication')
   calls.length = 0
   revoked = true

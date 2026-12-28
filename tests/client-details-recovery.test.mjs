@@ -8,22 +8,19 @@ const { mount, React, window, settle, snapshot, ok, client, closeFixture } = hos
 if (closeFixture) after(closeFixture)
 
 const detailSection = '[aria-label="协作详情"]'
-const editor = '[aria-label="裁决阅读与编辑"]'
-const draftField = 'textarea[aria-label="用户答复"]'
+const item = 'details[data-decision-item]'
+const template = '[aria-label="插入选项：Option A"]'
 const inputSection = '[aria-label="协作进度摘要"]'
 const headerEntry = '[aria-label^="实例 "]'
-const draftText = 'Unsent decision answer'
-
-function button(container, label) {
-  const node = [...container.querySelectorAll('button')].find(item => item.textContent.startsWith(label))
-  assert.ok(node, 'Missing button: ' + label)
-  return node
-}
 
 async function mountAlongsideDetails(t, displayInput) {
   const view = snapshot()
   view.policy.display.inputSummary = displayInput
-  view.records.decisions[0].value.options = [{ key: 'draft', label: draftText }]
+  view.records.summary.decisionSource = 'current'
+  Object.assign(view.records.decisions[0], { source: 'plan/questions.md', documentRevision: 5 })
+  view.records.decisions[0].value.options = [{ key: 'a', label: 'Option A' }]
+  const inserts = []
+  const inputActions = { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }), insertText: text => { inserts.push(text); return true } }
   const f = await mount(t, { components: [0, 3], view })
   const { createRoot } = await import('react-dom/client')
   const details = window.document.createElement('div'); window.document.body.append(details)
@@ -32,22 +29,22 @@ async function mountAlongsideDetails(t, displayInput) {
   // Input and Header come through native registration. Mount the compiled Details
   // body on another root with a lazy handle from that same mounted registry.
   await React.act(async () => root.render(React.createElement(client.Details, {
-    sessionId: view.sessionId, observer: f.props()[3].observe(), remote: {},
+    sessionId: view.sessionId, observer: f.props()[3].observe(), remote: {}, inputActions,
     useTabInfo: () => ({ tab: { visible: true } }),
   })))
   assert.equal(f.initial.fullCalls.length, 1, 'the seats share one complete read')
-  await React.act(async () => button(details, '阅读 / 编辑：').click())
-  const reading = details.querySelector(editor)
+  const reading = details.querySelector(item)
   assert.ok(reading)
-  await React.act(async () => button(reading, draftText).click())
-  const draft = reading.querySelector(draftField)
-  draft.focus()
-  assert.equal(draft.value, draftText)
-  return { f, view, details, reading, draft }
+  await React.act(async () => reading.querySelector('summary').click())
+  assert.equal(reading.open, true)
+  const option = reading.querySelector(template)
+  option.focus()
+  assert.equal(option.disabled, false)
+  return { f, view, details, reading, option, inserts }
 }
 
-test('input-only enablement preserves the open same-reader Details draft while a full read is pending', native, async t => {
-  const { f, view, details, reading, draft } = await mountAlongsideDetails(t, false)
+test('input-only enablement preserves the open Details projection while a full read is pending', native, async t => {
+  const { f, view, details, reading, option, inserts } = await mountAlongsideDetails(t, false)
   const panel = details.querySelector(detailSection), header = f.container.querySelector(headerEntry)
   assert.ok(panel && header)
   assert.equal(f.container.querySelector(inputSection), null)
@@ -64,10 +61,10 @@ test('input-only enablement preserves the open same-reader Details draft while a
   assert.equal(section.querySelector('button,a'), null)
   const assertUnchanged = () => {
     assert.equal(details.querySelector(detailSection) === panel, true, 'the independently authorized panel remains mounted')
-    assert.equal(details.querySelector(editor) === reading, true, 'the existing editor remains open')
-    assert.equal(reading.querySelector(draftField) === draft, true, 'the existing editor field remains mounted')
-    assert.equal(draft.value, draftText)
-    assert.equal(window.document.activeElement === draft, true, 'the editor keeps focus')
+    assert.equal(details.querySelector(item) === reading && reading.open, true)
+    assert.equal(reading.querySelector(template) === option, true)
+    assert.equal(window.document.activeElement === option, true, 'the same template retains focus')
+    assert.deepEqual(inserts, [], 'refresh never inserts an answer')
     assert.equal(f.container.querySelector(headerEntry) === header, true, 'the independently authorized Header remains mounted')
   }
   try { assertUnchanged() } finally {
@@ -83,8 +80,8 @@ test('input-only enablement preserves the open same-reader Details draft while a
   assertUnchanged()
 })
 
-test('a verified new reader clears the prior Details draft, even if the decision key matches', native, async t => {
-  const { f, view, details } = await mountAlongsideDetails(t, true)
+test('a verified new reader clears the prior Details disclosure even if the decision key matches', native, async t => {
+  const { f, view, details, reading: old, option, inserts } = await mountAlongsideDetails(t, true)
   const next = structuredClone(view)
   next.caller.principalId = 'new-native-reader'
   next.policy.configurationRevision++
@@ -94,14 +91,20 @@ test('a verified new reader clears the prior Details draft, even if the decision
   const [pending] = f.initial.pending
   assert.ok(pending && !pending.signal.aborted)
   assert.equal(f.initial.fullCalls.length, 2)
-  assert.equal(details.querySelector(editor), null, 'a real reader handoff clears the previous editor while waiting')
+  assert.equal(details.querySelector(item), null, 'reader handoff hides the old projection during loading')
+  await React.act(async () => option.click())
+  assert.deepEqual(inserts, [])
   assert.equal(f.container.querySelector(headerEntry), null)
   await React.act(async () => { pending.resolve(ok(next)); await settle() })
   assert.ok(details.querySelector(detailSection))
-  assert.equal(details.querySelector(editor), null)
-  await React.act(async () => button(details, '阅读 / 编辑：').click())
-  const reading = details.querySelector(editor)
+  const reading = details.querySelector(item)
+  assert.equal(reading === old, false)
+  assert.equal(reading.open, false, 'reader B does not inherit reader A’s disclosure')
+  await React.act(async () => reading.querySelector('summary').click())
   assert.match(reading.textContent, /Current reader decision/)
   assert.doesNotMatch(reading.textContent, /Native fixture decision/)
-  assert.equal(reading.querySelector(draftField).value, '', 'a new reader cannot inherit the old draft')
+  assert.equal(reading.querySelector('textarea'), null)
+  await React.act(async () => reading.querySelector(template).click())
+  assert.equal(inserts.length, 1)
+  assert.match(inserts[0], /Current reader decision/)
 })

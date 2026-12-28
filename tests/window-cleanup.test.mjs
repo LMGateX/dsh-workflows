@@ -74,6 +74,26 @@ function blankV2() {
   return { ...legacy, schemaVersion: 2, checkpoint: { throughRevision: 0, ...materialized, stateDigest: createHash('sha256').update(JSON.stringify(materialized)).digest('hex') }, dedup: [], retainedOperations: [], historyActions: [] }
 }
 
+// A single archived lane varied across old journals. Seed storage directly so no
+// current command can create, release or reacquire it. Each row names its original
+// operation ID, including IDs retained as dedup fences after explicit cleanup.
+async function seedArchivedLane(f, { reserve, release, reacquire }) {
+  const key = instance.instrumentInstanceId
+  let base = await f.storage.read(key) ?? initialWindowDocument(instance)
+  const identity = { workflowId: 'flow', localTicketId: 'A' }
+  for (const [action, operationId, generation, held] of [
+    ['reserve', reserve, 1, true], ['release', release, 1, false], ['reacquire', reacquire, 2, true],
+  ]) {
+    if (!operationId) continue
+    const fingerprint = JSON.stringify({ operationId, ...identity, action, ...(action === 'reserve' ? {} : { generation: 1 }) })
+    const op = { operationId, kind: 'ticket', caller: JSON.stringify(['owner', 'root']), fingerprint,
+      runtimeId: null, revision: base.revision + 1, generation, leaseId: null, ignored: false }
+    const next = { ...base, revision: op.revision, tickets: [{ ...identity, held, generation }], operations: [...base.operations, op] }
+    assert.equal(await f.storage.compareAndSwap(key, base.revision, next), true)
+    base = next
+  }
+}
+
 registerTest('schema 1 remains readable; v2 zero-cut checkpoint accepts current state without fabricated command history', async () => {
   const legacy = initialWindowDocument(instance)
   assert.equal(parseWindowDocument(legacy).schemaVersion, 1)
@@ -82,14 +102,13 @@ registerTest('schema 1 remains readable; v2 zero-cut checkpoint accepts current 
   assert.deepEqual(v2.operations, []); assert.deepEqual(v2.dedup, [])
   const f = await fixture({ storage: { async read() { return v2 }, async compareAndSwap() { throw new Error('read must not write') } } })
   const snapshot = await f.windows.read('owner', 'root')
-  assert.equal(snapshot.T.used, 0); assert.equal(snapshot.S.used, 0)
+  assert.equal('T' in snapshot, false); assert.equal('tickets' in snapshot, false); assert.equal(snapshot.S.used, 0)
   assert.equal(snapshot.runtimeKnowledge.known, false)
 })
 
 registerTest('explicit source compaction checkpoints current state, keeps full historical bodies and reservation origin fencing', async () => {
   const f = await fixture()
-  const ticket = { operationId: 'ticket-first', action: 'reserve', workflowId: 'flow', localTicketId: 'A' }
-  await f.windows.apply('owner', 'root', ticket)
+  await seedArchivedLane(f, { reserve: 'ticket-first' })
   const request = { operationId: 'execution-first', executionId: 'worker', workflowId: 'flow', localTicketId: 'A' }
   const held = await f.port.reserveExecution('owner', 'root', request)
   const oldKnowledge = { operationId: 'knowledge-old', state: 'unknown', reason: 'keep-history-old-reason' }
@@ -110,7 +129,8 @@ registerTest('explicit source compaction checkpoints current state, keeps full h
   assert.deepEqual(after, { ...before, revision: compact.appliedRevision })
   assert.equal((await f.port.compactHistory('owner', 'root', command)).replayed, true)
   assert.equal((await f.port.reconcileKnowledge('owner', 'root', oldKnowledge)).replayed, true)
-  assert.equal((await f.windows.apply('owner', 'root', ticket)).appliedRevision, 1)
+  assert.equal(stored.dedup.find(op => op.operationId === 'ticket-first').revision, 1)
+  await rejectsCode(f.port.reserveExecution('owner', 'root', { ...request, operationId: 'ticket-first' }), 'operation-conflict')
   const replay = await f.port.reserveExecution('owner', 'root', request)
   assert.deepEqual(replay.token, held.token); assert.equal(replay.dispatchable, false)
   f.setNativeRunning(2) // the host now reports both workers running
@@ -124,8 +144,7 @@ registerTest('purge removes one selected old source body, retains latest and uns
   const old = { operationId: 'source-old-knowledge', state: 'unknown', reason: 'unique-source-only-old-reason-marker' }
   await f.port.reconcileKnowledge('owner', 'root', old)
   await f.port.reconcileKnowledge('owner', 'root', { operationId: 'source-current-knowledge', state: 'unknown', reason: 'latest-required-reason-marker' })
-  await f.windows.apply('owner', 'root', { operationId: 'unselected-ticket-reserve', action: 'reserve', workflowId: 'flow', localTicketId: 'A' })
-  await f.windows.apply('owner', 'root', { operationId: 'unselected-ticket-release', action: 'release', workflowId: 'flow', localTicketId: 'A', generation: 1 })
+  await seedArchivedLane(f, { reserve: 'unselected-ticket-reserve', release: 'unselected-ticket-release' })
   const compact = await f.port.compactHistory('owner', 'root', { operationId: 'compact-before-purge', expectedRevision: 4 })
   const before = await f.windows.read('owner', 'root')
   const request = { operationId: 'purge-one-target', expectedRevision: compact.appliedRevision, throughRevision: 4, targets: [{ kind: 'knowledge' }] }
@@ -148,12 +167,9 @@ registerTest('purge removes one selected old source body, retains latest and uns
   assert.equal(fresh.snapshot.runtimeKnowledge.reason, 'latest-required-reason-marker')
 })
 
-registerTest('ticket and execution history GC keeps every generation token, first-reservation revision and late receipt fence', async () => {
+registerTest('execution GC preserves archived tickets and keeps every generation token, first-reservation revision and late receipt fence', async () => {
   const f = await fixture()
-  const ticket = { operationId: 'T-reserve', action: 'reserve', workflowId: 'flow', localTicketId: 'A' }
-  await f.windows.apply('owner', 'root', ticket)
-  await f.windows.apply('owner', 'root', { ...ticket, operationId: 'T-release', action: 'release', generation: 1 })
-  await f.windows.apply('owner', 'root', { ...ticket, operationId: 'T-reacquire', action: 'reacquire', generation: 1 })
+  await seedArchivedLane(f, { reserve: 'T-reserve', release: 'T-release', reacquire: 'T-reacquire' })
   const oldRequest = { operationId: 'S-old-reserve', executionId: 'reusable', workflowId: 'flow', localTicketId: 'A' }
   const old = await f.port.reserveExecution('owner', 'root', oldRequest)
   const oldRelease = { ...old.token, operationId: 'S-old-release', state: 'released' }
@@ -164,22 +180,23 @@ registerTest('ticket and execution history GC keeps every generation token, firs
   const before = await f.windows.read('owner', 'root')
   const compact = await f.port.compactHistory('owner', 'root', { operationId: 'compact-token-history', expectedRevision: before.revision })
   const purge = await f.port.purgeHistory('owner', 'root', { operationId: 'purge-token-history', expectedRevision: compact.appliedRevision, throughRevision: before.revision,
-    targets: [{ kind: 'execution', executionId: 'reusable' }, { kind: 'ticket', workflowId: 'flow', localTicketId: 'A' }] })
-  assert.deepEqual(purge.purgedOperationIds, ['T-reserve', 'T-release', 'S-old-reserve', 'S-old-release', 'S-current-reserve'])
+    targets: [{ kind: 'execution', executionId: 'reusable' }] })
+  assert.deepEqual(purge.purgedOperationIds, ['S-old-reserve', 'S-old-release', 'S-current-reserve'])
   const stored = parseWindowDocument(await f.storage.read(instance.instrumentInstanceId))
   assert.deepEqual(stored.checkpoint.reservationOrigins, [{ leaseId: old.token.leaseId, revision: 4 }, { leaseId: current.token.leaseId, revision: 6 }])
+  assert.deepEqual(stored.retainedOperations.filter(op => op.kind === 'ticket').map(op => op.operationId), ['T-reserve', 'T-release', 'T-reacquire'])
   assert.equal(stored.executions[0].state, 'released'); assert.equal(stored.executions[1].state, 'running')
-  assert.equal((await f.windows.apply('owner', 'root', ticket)).replayed, true)
+  await rejectsCode(f.port.reserveExecution('owner', 'root', { ...oldRequest, operationId: 'T-reserve' }), 'operation-conflict')
   assert.equal((await f.port.receipt(oldRelease)).replayed, true)
   assert.equal((await f.port.receipt({ ...oldRelease, operationId: 'late-old-release' })).ignored, true)
   const replay = await f.port.reserveExecution('owner', 'root', oldRequest)
   assert.deepEqual(replay.token, old.token); assert.equal(replay.dispatchable, false)
   const currentReplay = await f.port.reserveExecution('owner', 'root', currentRequest)
   assert.deepEqual(currentReplay.token, current.token); assert.equal(currentReplay.dispatchable, false)
-  assert.equal((await f.windows.apply('owner', 'root', { ...ticket, operationId: 'late-T-release', action: 'release', generation: 1 })).ignored, true)
+  assert.deepEqual(stored.tickets, [{ workflowId: 'flow', localTicketId: 'A', generation: 2, held: true }])
   f.setNativeRunning(1) // one native child remains resident after the old run ended
   const after = await f.windows.read('owner', 'root')
-  assert.equal(after.T.used, 1); assert.equal(after.tickets[0].generation, 2)
+  assert.equal('T' in after, false); assert.equal('tickets' in after, false)
   assert.equal(after.S.used, 1); assert.equal(after.executions[1].generation, 2)
   await rejectsCode(f.port.receipt({ ...current.token, leaseId: 'forged-lease', operationId: 'forged-release', state: 'released' }), 'association-conflict')
   await f.port.receipt({ ...current.token, operationId: 'current-real-release', state: 'released' })
@@ -209,7 +226,7 @@ registerTest('cleanup reuses actual owner write authority, closed commands, revi
   await rejectsCode(f.port.purgeHistory('owner', 'root', { ...purge, throughRevision: 1 }), 'invalid-input')
   await rejectsCode(f.port.purgeHistory('owner', 'root', { ...purge, targets: [] }), 'invalid-input')
   await rejectsCode(f.port.purgeHistory('owner', 'root', { ...purge, targets: [{ kind: 'execution', executionId: 'worker', forgedState: 'released' }] }), 'invalid-input')
-  assert.deepEqual(Object.getOwnPropertyNames(SessionWindows.prototype).sort(), ['apply', 'constructor', 'read'])
+  assert.deepEqual(Object.getOwnPropertyNames(SessionWindows.prototype).sort(), ['constructor', 'read'])
   assert.equal(Object.isFrozen(f.port), true)
   const applied = await f.port.purgeHistory('owner', 'root', purge)
   assert.deepEqual(applied.purgedOperationIds, [])
@@ -218,7 +235,7 @@ registerTest('cleanup reuses actual owner write authority, closed commands, revi
 
 registerTest('v2 parser rejects checkpoint state drift, lost origin fencing, altered retained bodies and journal gaps', async () => {
   const f = await fixture()
-  await f.windows.apply('owner', 'root', { operationId: 'corrupt-ticket', workflowId: 'flow', localTicketId: 'A', action: 'reserve' })
+  await seedArchivedLane(f, { reserve: 'corrupt-ticket' })
   await f.port.reserveExecution('owner', 'root', { operationId: 'corrupt-execution', executionId: 'worker', workflowId: 'flow', localTicketId: 'A' })
   await f.port.compactHistory('owner', 'root', { operationId: 'corrupt-compact', expectedRevision: 2 })
   const valid = parseWindowDocument(await f.storage.read(instance.instrumentInstanceId))
@@ -242,10 +259,19 @@ registerTest('v2 parser rejects checkpoint state drift, lost origin fencing, alt
   assert.equal(Object.isFrozen(parseWindowDocument(valid).checkpoint), true)
 })
 
+registerTest('even trusted cleanup cannot select archived tickets or delete their evidence', async () => {
+  const f = await fixture()
+  await seedArchivedLane(f, { reserve: 'retired-reserve', release: 'retired-release' })
+  const compact = await f.port.compactHistory('owner', 'root', { operationId: 'retired-compact', expectedRevision: 2 })
+  const before = await f.storage.read(instance.instrumentInstanceId)
+  await rejectsCode(f.port.purgeHistory('owner', 'root', { operationId: 'retired-purge', expectedRevision: compact.appliedRevision,
+    throughRevision: 2, targets: [{ kind: 'knowledge' }, { kind: 'ticket', workflowId: 'flow', localTicketId: 'A' }] }), 'invalid-input')
+  assert.deepEqual(await f.storage.read(instance.instrumentInstanceId), before)
+})
+
 registerTest('v2 codec rejects silent loss of an old historical body without an explicit purge receipt', async () => {
   const f = await fixture()
-  await f.windows.apply('owner', 'root', { operationId: 'gap-ticket-reserve', workflowId: 'flow', localTicketId: 'A', action: 'reserve' })
-  await f.windows.apply('owner', 'root', { operationId: 'gap-ticket-release', workflowId: 'flow', localTicketId: 'A', action: 'release', generation: 1 })
+  await seedArchivedLane(f, { reserve: 'gap-ticket-reserve', release: 'gap-ticket-release' })
   await f.port.compactHistory('owner', 'root', { operationId: 'gap-compact', expectedRevision: 2 })
   const valid = parseWindowDocument(await f.storage.read(instance.instrumentInstanceId))
   assert.equal(valid.dedup.length, 2); assert.equal(valid.retainedOperations.length, 2)
@@ -259,11 +285,17 @@ registerTest('v2 codec rejects silent loss of an old historical body without an 
 
 registerTest('v2 codec rejects a purge receipt that claims a body beyond its recorded checkpoint cut', async () => {
   const f = await fixture()
-  await f.windows.apply('owner', 'root', { operationId: 'cut-reserve', workflowId: 'flow', localTicketId: 'A', action: 'reserve' })
-  await f.windows.apply('owner', 'root', { operationId: 'cut-release', workflowId: 'flow', localTicketId: 'A', action: 'release', generation: 1 })
+  await seedArchivedLane(f, { reserve: 'cut-reserve', release: 'cut-release' })
   const compact = await f.port.compactHistory('owner', 'root', { operationId: 'cut-compact', expectedRevision: 2 })
-  await f.port.purgeHistory('owner', 'root', { operationId: 'cut-purge', expectedRevision: compact.appliedRevision, throughRevision: 2, targets: [{ kind: 'ticket', workflowId: 'flow', localTicketId: 'A' }] })
-  const valid = parseWindowDocument(await f.storage.read(instance.instrumentInstanceId))
+  // Input left by a pre-upgrade purge. Today ticket purges are not accepted.
+  const base = await f.storage.read(instance.instrumentInstanceId)
+  const request = { operationId: 'cut-purge', expectedRevision: compact.appliedRevision, throughRevision: 2, targets: [{ kind: 'ticket', workflowId: 'flow', localTicketId: 'A' }] }
+  const caller = JSON.stringify(['owner', 'root'])
+  const digest = createHash('sha256').update(JSON.stringify(['purge', caller, request])).digest('hex')
+  const receipt = { operationId: request.operationId, kind: 'purge', caller, runtimeId: 'cleanup-runtime', digest,
+    revision: 4, compactedThroughRevision: 2, purgedOperationIds: ['cut-reserve'] }
+  const valid = parseWindowDocument({ ...base, revision: 4, historyActions: [...base.historyActions, receipt],
+    retainedOperations: base.retainedOperations.filter(op => op.operationId !== 'cut-reserve') })
   assert.deepEqual(valid.historyActions.at(-1).purgedOperationIds, ['cut-reserve'])
   const corrupt = structuredClone(valid)
   corrupt.historyActions.at(-1).compactedThroughRevision = 0
@@ -272,12 +304,12 @@ registerTest('v2 codec rejects a purge receipt that claims a body beyond its rec
 
 registerTest('v2 codec protects a target latest body at the historical purge cut even after later state updates', async () => {
   const f = await fixture()
-  await f.windows.apply('owner', 'root', { operationId: 'historical-latest-reserve', workflowId: 'flow', localTicketId: 'A', action: 'reserve' })
+  const held = await f.port.reserveExecution('owner', 'root', { operationId: 'historical-latest-reserve', executionId: 'worker', workflowId: null, localTicketId: null })
   const compact = await f.port.compactHistory('owner', 'root', { operationId: 'historical-first-compact', expectedRevision: 1 })
-  const purge = await f.port.purgeHistory('owner', 'root', { operationId: 'historical-noop-purge', expectedRevision: compact.appliedRevision, throughRevision: 1, targets: [{ kind: 'ticket', workflowId: 'flow', localTicketId: 'A' }] })
+  const purge = await f.port.purgeHistory('owner', 'root', { operationId: 'historical-noop-purge', expectedRevision: compact.appliedRevision, throughRevision: 1, targets: [{ kind: 'execution', executionId: 'worker' }] })
   assert.deepEqual(purge.purgedOperationIds, [])
-  const released = await f.windows.apply('owner', 'root', { operationId: 'historical-newer-release', workflowId: 'flow', localTicketId: 'A', action: 'release', generation: 1 })
-  await f.port.compactHistory('owner', 'root', { operationId: 'historical-later-compact', expectedRevision: released.snapshot.revision })
+  const released = await f.port.receipt({ ...held.token, operationId: 'historical-newer-release', state: 'released' })
+  await f.port.compactHistory('owner', 'root', { operationId: 'historical-later-compact', expectedRevision: released.appliedRevision })
   const valid = parseWindowDocument(await f.storage.read(instance.instrumentInstanceId))
   const corrupt = structuredClone(valid)
   corrupt.historyActions.find(action => action.operationId === 'historical-noop-purge').purgedOperationIds = ['historical-latest-reserve']
@@ -287,11 +319,11 @@ registerTest('v2 codec protects a target latest body at the historical purge cut
 
 registerTest('v2 codec rejects multiple purge receipts claiming the same already removed historical body', async () => {
   const f = await fixture()
-  await f.windows.apply('owner', 'root', { operationId: 'repeat-reserve', workflowId: 'flow', localTicketId: 'A', action: 'reserve' })
-  await f.windows.apply('owner', 'root', { operationId: 'repeat-release', workflowId: 'flow', localTicketId: 'A', action: 'release', generation: 1 })
+  const held = await f.port.reserveExecution('owner', 'root', { operationId: 'repeat-reserve', executionId: 'worker', workflowId: null, localTicketId: null })
+  await f.port.receipt({ ...held.token, operationId: 'repeat-release', state: 'released' })
   const compact = await f.port.compactHistory('owner', 'root', { operationId: 'repeat-compact', expectedRevision: 2 })
-  const first = await f.port.purgeHistory('owner', 'root', { operationId: 'repeat-first-purge', expectedRevision: compact.appliedRevision, throughRevision: 2, targets: [{ kind: 'ticket', workflowId: 'flow', localTicketId: 'A' }] })
-  const second = await f.port.purgeHistory('owner', 'root', { operationId: 'repeat-second-purge', expectedRevision: first.appliedRevision, throughRevision: 2, targets: [{ kind: 'ticket', workflowId: 'flow', localTicketId: 'A' }] })
+  const first = await f.port.purgeHistory('owner', 'root', { operationId: 'repeat-first-purge', expectedRevision: compact.appliedRevision, throughRevision: 2, targets: [{ kind: 'execution', executionId: 'worker' }] })
+  const second = await f.port.purgeHistory('owner', 'root', { operationId: 'repeat-second-purge', expectedRevision: first.appliedRevision, throughRevision: 2, targets: [{ kind: 'execution', executionId: 'worker' }] })
   assert.deepEqual(first.purgedOperationIds, ['repeat-reserve']); assert.deepEqual(second.purgedOperationIds, [])
   const corrupt = structuredClone(parseWindowDocument(await f.storage.read(instance.instrumentInstanceId)))
   corrupt.historyActions.at(-1).purgedOperationIds = ['repeat-reserve']
@@ -310,7 +342,7 @@ registerTest('trusted cancellation during the core second storage read prevents 
   const f = await fixture({ storage })
   await f.port.reconcileKnowledge('owner', 'root', { operationId: 'cancel-old-knowledge', state: 'unknown', reason: 'cancel-source-old-marker' })
   await f.port.reconcileKnowledge('owner', 'root', { operationId: 'cancel-current-knowledge', state: 'unknown', reason: 'cancel-source-current-marker' })
-  await f.windows.apply('owner', 'root', { operationId: 'cancel-held-ticket', workflowId: 'flow', localTicketId: 'A', action: 'reserve' })
+  await seedArchivedLane(f, { reserve: 'cancel-held-ticket' })
   const request = { operationId: 'cancel-held-execution', executionId: 'worker', workflowId: 'flow', localTicketId: 'A' }
   const held = await f.port.reserveExecution('owner', 'root', request)
   await f.port.receipt({ ...held.token, operationId: 'cancel-unknown-execution', state: 'unknown' })
@@ -334,7 +366,8 @@ registerTest('trusted cancellation during the core second storage read prevents 
   const replay = await f.port.reserveExecution('owner', 'root', request)
   assert.deepEqual(replay.token, held.token); assert.equal(replay.dispatchable, false)
   const fresh = await f.port.reserveExecution('owner', 'root', { ...request, operationId: 'uncancelled-next-reserve', executionId: 'next-work' })
-  assert.equal(fresh.dispatchable, true); assert.equal(fresh.snapshot.T.used, 1)
+  assert.equal(fresh.dispatchable, true); assert.equal('T' in fresh.snapshot, false)
+  assert.deepEqual((await base.read(instance.instrumentInstanceId)).tickets, original.tickets)
 })
 
 registerTest('trusted compact cancellation after owner authority await prevents source reads and CAS', async () => {
@@ -344,7 +377,7 @@ registerTest('trusted compact cancellation after owner authority await prevents 
   const f = await fixture({ storage: { async read(id) { reads++; return base.read(id) }, async compareAndSwap(id, revision, next) { writes++; return base.compareAndSwap(id, revision, next) } },
     async beforeResolveAccess() { if (armed) { entered.resolve(); await release.promise } },
   })
-  await f.windows.apply('owner', 'root', { operationId: 'compact-cancel-current-ticket', workflowId: 'flow', localTicketId: 'A', action: 'reserve' })
+  await seedArchivedLane(f, { reserve: 'compact-cancel-current-ticket' })
   const original = await base.read(instance.instrumentInstanceId)
   const beforeReads = reads, beforeWrites = writes
   const controller = new AbortController(), reason = new Error('cancel owner-authority wait')
@@ -515,10 +548,7 @@ registerTest('native JSON source GC removes old plaintext across an independent 
     f = await openNativeWindowDomain(root)
     await f.port.reconcileKnowledge('owner', 'root', { operationId: 'native-old-knowledge', state: 'unknown', reason: 'native-unique-old-reason-marker' })
     await f.port.reconcileKnowledge('owner', 'root', { operationId: 'native-current-knowledge', state: 'unknown', reason: 'native-current-required-marker' })
-    const ticket = { operationId: 'native-ticket-first', workflowId: 'flow', localTicketId: 'A', action: 'reserve' }
-    await f.windows.apply('owner', 'root', ticket)
-    await f.windows.apply('owner', 'root', { ...ticket, operationId: 'native-ticket-release', action: 'release', generation: 1 })
-    await f.windows.apply('owner', 'root', { ...ticket, operationId: 'native-ticket-current', action: 'reacquire', generation: 1 })
+    await seedArchivedLane(f, { reserve: 'native-ticket-first', release: 'native-ticket-release', reacquire: 'native-ticket-current' })
     const request = { operationId: 'native-execution-first', executionId: 'native-worker', workflowId: 'flow', localTicketId: 'A' }
     const old = await f.port.reserveExecution('owner', 'root', request)
     await f.port.receipt({ ...old.token, operationId: 'native-released-first', state: 'released' })
@@ -527,7 +557,7 @@ registerTest('native JSON source GC removes old plaintext across an independent 
     const before = await f.windows.read('owner', 'root')
     const compact = await f.port.compactHistory('owner', 'root', { operationId: 'native-compact', expectedRevision: before.revision })
     await f.port.purgeHistory('owner', 'root', { operationId: 'native-purge', expectedRevision: compact.appliedRevision, throughRevision: before.revision,
-      targets: [{ kind: 'knowledge' }, { kind: 'ticket', workflowId: 'flow', localTicketId: 'A' }, { kind: 'execution', executionId: 'native-worker' }] })
+      targets: [{ kind: 'knowledge' }, { kind: 'execution', executionId: 'native-worker' }] })
     await f.close()
     let raw = await readFile(join(root, 'window_source_cleanup.json'), 'utf8')
     assert.equal(raw.includes('native-unique-old-reason-marker'), false)
@@ -537,7 +567,11 @@ registerTest('native JSON source GC removes old plaintext across an independent 
     assert.equal(restored.oldKnowledgeReplay.replayed, true); assert.equal(restored.oldKnowledgeReplay.appliedRevision, 1)
     assert.equal(restored.oldReceiptReplay.replayed, true); assert.equal(restored.lateOldReceipt.ignored, true)
     assert.equal(restored.currentReplay.dispatchable, false); assert.deepEqual(restored.currentReplay.token, current.token)
-    assert.equal(restored.before.T.used, 1); assert.equal(restored.before.S.used, 1)
+    assert.equal('T' in restored.before, false); assert.equal('tickets' in restored.before, false)
+    assert.deepEqual(JSON.parse(restored.rawSource).tickets, [{ workflowId: 'flow', localTicketId: 'A', generation: 2, held: true }])
+    assert.deepEqual(JSON.parse(restored.rawSource).retainedOperations.filter(op => op.kind === 'ticket').map(op => op.operationId),
+      ['native-ticket-first', 'native-ticket-release', 'native-ticket-current'])
+    assert.equal(restored.before.S.used, 1)
     assert.equal(restored.before.executions[0].state, 'released'); assert.equal(restored.before.executions[1].generation, 2)
     assert.equal(restored.afterLate.S.used, 1); assert.equal(restored.afterLate.executions[1].state, 'unknown')
     assert.equal(restored.fresh.dispatchable, true); assert.equal(restored.fresh.snapshot.S.used, 2)

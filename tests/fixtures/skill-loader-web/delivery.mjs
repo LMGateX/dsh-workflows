@@ -1,5 +1,6 @@
 import { withoutRecent } from './checkpoint.mjs'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { configure, sources, text } from './consumption-agent.mjs'
 import { sdk } from './consumption-policy.mjs'
 import { installArchive, operatorGateway, ready } from './switch.mjs'
@@ -9,7 +10,7 @@ export function deliveryPolicy(workspaceId, { injectT = false, ticketWindowSize 
   const defaults = { workspace: { enabled: true }, ticketProgress: { enabled: true },
     ...(inputSummary ? { display: { inputSummary: true } } : {}),
     windows: { enabled: true, ticketWindowSize, runningSubagentLimit: 8 } }
-  // Only L1 responsibility cases require the generations. Other tests keep the stock opt-out.
+  // T is an optional reference value, independent of responsibility reminders.
   const workspaceOverrides = injectT ? { [workspaceId]: { windows: { injectT: true } } } : {}
   return { policyVersion: 2, extensionEnabled: true, defaults, workspaceOverrides }
 }
@@ -40,7 +41,6 @@ export async function seedHandles(ctx, sessionId, workflowId, localTicketIds) {
     const n = index + 1
     await apply(n, { action: 'put-task-reference', localTicketId,
       value: { source: { kind: 'unverified' }, locator: 'Title ' + n, ...(localTicketId.includes('/') ? { label: '价格预览' } : {}) } })
-    await rpc('applyTicketWindow', { sessionId, command: { action: 'reserve', operationId: 'hold-' + n, workflowId, localTicketId } })
   }
 }
 
@@ -60,7 +60,9 @@ function tools(request, preset, expected) {
   const names = preset === 'ptc' ? sdk(request).split('\n').map(line => /^tools\.(workflows_\w+): \(args: [{]/.exec(line)?.[1])
     : request.tools.map(t => t.name)
   assert(names.includes('workflows_record'))
-  assert(!names.includes('workflows_configureDelivery'))
+  for (const retired of ['workflows_configureDelivery', 'workflows_window', 'workflows_decision', 'workflows_worktree', 'workflows_resource']) {
+    assert(!names.includes(retired), retired)
+  }
   assert.equal(names.includes('workflows_inbox'), expected)
   assert.equal(offersResponsibility(request, preset), expected)
 }
@@ -85,7 +87,7 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   tools((await turn())[0], preset, false)
   const handles = ['B07/D20', 'B08/D20', 'C09/../private', 'chapter-4', 'chapter-5', 'chapter-6', 'chapter-7']
   await seedHandles(ctx, agent.id, 'flow', handles)
-  await agent.whenIdle() // Keep existing reservation notifications outside the delivery comparison.
+  await agent.whenIdle()
   const old = await child('before', 'Before cut', false)
   const initial = await api('deliverySettings')
   assert.equal(initial.enabled, false)
@@ -131,12 +133,22 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   assert.equal(currentA.state, 'current')
   assert.equal(currentC.state, 'current')
   const facts = await call('workflows_responsibility', list)
-  assert.equal(facts.counts.held, 7)
+  assert.equal(facts.counts.unlinked, 7)
+  assert.doesNotMatch(JSON.stringify(facts), /"(?:generation|lastGeneration|epoch|held|progress)":/)
   assert.deepEqual(facts.rows.map(row => row.handle), handles.map(localTicketId => ({ workflowId: 'flow', localTicketId })))
   assert(facts.rows.every(row => !row.links.length), 'a child or return does not assign an owner')
   const seventh = facts.rows.find(row => row.handle.localTicketId === 'chapter-7')
   const author = facts.members.find(m => m.name === 'alpha')
   assert(author?.memberRef)
+  // References alone are not responsibilities. Seed seven real owner links before L1.
+  const earlier = facts.members.find(m => m.name === 'charlie')
+  assert(earlier?.memberRef)
+  for (const [i, { handle }] of facts.rows.entries()) {
+    const receipt = await call('workflows_responsibility', { action: 'link', handle, slot: 'owner',
+      operationId: 'prior-' + i, expectedRevision: 0, value: { role: 'owner', memberRef: earlier.memberRef,
+        delegationVersion: '1', delegationRef: 'draft-' + i, scopeRef: 'draft' } })
+    assert.equal(receipt.revision, 1)
+  }
   await grant(2, { level: 'L1' })
   const b = await child('bravo', 'B original', false)
   const reminders = () => agent.session.ownEvents().filter(e => e.type === 'user/message'
@@ -152,11 +164,11 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
     assert.equal(hint?.id, initialHints[i].data.id)
     return text(hint)
   })
-  const link = { action: 'link', handle: seventh.handle, generation: seventh.generation, operationId: 'owner-seven',
-    slot: 'owner', expectedRevision: 0, value: { role: 'owner', memberRef: author.memberRef,
-      delegationVersion: '1', delegationRef: 'proposal-7', scopeRef: 'whole-chapter' } }
+  const link = { action: 'supersede', handle: seventh.handle, expectedDelegationVersion: '1', operationId: 'owner-seven',
+    slot: 'owner', expectedRevision: 1, value: { role: 'owner', memberRef: author.memberRef,
+      delegationVersion: '2', delegationRef: 'proposal-7', scopeRef: 'whole-chapter' } }
   const linked = await call('workflows_responsibility', link)
-  assert.equal(linked.revision, 1)
+  assert.equal(linked.revision, 2)
   // Scripted consumer: the verified owner link, not an earlier bookmark,
   // is the task action responding to alpha. Do not infer actions for other mail.
   const responseMs = Date.now() - firstA.receivedAt
@@ -182,7 +194,7 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   const final = await inbox()
   verifyOriginals(final.items, remaining)
   assert.deepEqual(final.items.map(i => i.state), remaining.map((_, i) => i ? 'pending' : 'current'))
-  const expectedRequests = 1 + 8 + 4 * 2 // in-flight + native inputs + four two-step tool calls
+  const expectedRequests = 1 + 8 + (4 + handles.length) * 2 // in-flight + native inputs + four actions and seven setup calls
   assert.equal(requests.length - boundary, expectedRequests)
   assert.equal(summaries.length, 0)
   const compaction = ctx.agentPresets.serviceFor(agent, 'compaction')
@@ -209,6 +221,17 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
       await agent.whenIdle()
       const { leadRef, workspaceId, policyRevision } = await rpc(agent.id, 'deliverySettings')
       await rpc(agent.id, 'configureDelivery', { operationId: 'start', workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, expectedGrantRevision: 0, enabled: true, leadRef, level, grants })
+      // A caller-delivered child supplies a real member without adding mail to the burst.
+      const run = await ctx.subagents.startActivation({ parent: agent, provider: 'spawn', name: 'editor',
+        childId: randomUUID(), label: 'Check the introduction', agentPreset: 'standard',
+        agentOptions: { provider: 'offline', model: 'wide' }, prompt: [{ type: 'text', text: 'Check the introduction.' }],
+        signal: new AbortController().signal, delivery: 'caller' })
+      try { assert.equal((await run.result).stopReason, 'completed') } finally { await run.dispose() }
+      const { members, rows } = await call('workflows_responsibility', list)
+      const { memberRef } = members.find(m => m.name === 'editor')
+      await call('workflows_responsibility', { action: 'link', handle: rows[0].handle, slot: 'owner',
+        operationId: 'editor', expectedRevision: 0, value: { role: 'owner', memberRef,
+          delegationRef: 'intro', delegationVersion: '1', scopeRef: 'draft' } })
       const { steps, entries } = await burst(takeover)
       const hints = steps.flatMap(delivery).filter(m => m.source.form === 'reminder')
       if (level === 'L1') assert.equal(hints.length, 1, JSON.stringify({ phase, level,

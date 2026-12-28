@@ -13,14 +13,12 @@ import type { ResourceView } from './resources.js'
 import type { InstrumentInstance } from './state.js'
 import type { InvocationDescriptor, TypertCodec, TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
 import type { InstrumentCommand } from './instrument-state.js'
-import type { TicketWindowCommand } from './windows.js'
-import type { CreateWorktree, ResourceBusiness, RetireDisposition } from './resources.js'
 import { array, boundedArray, boolean, freeze, id, invalid, record, revision } from './validation.js'
 
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export const REMOTE_NAMESPACE = 'workflowsControls' as const
 const deliveryMethods = ['deliverySettings', 'configureDelivery', 'responsibility', 'inbox'] as const
-export const REMOTE_METHODS = ['workflows', 'authoringSession', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'applyTicketWindow', 'resourceAction', 'grantPolicy', 'historyAction', 'worktreeAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', ...deliveryMethods] as const
+export const REMOTE_METHODS = ['workflows', 'authoringSession', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'grantPolicy', 'historyAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', ...deliveryMethods] as const
 export type RemoteMethod = typeof REMOTE_METHODS[number]
 export type HostJson = null | boolean | number | string | HostJson[] | { [key: string]: HostJson }
 export interface HostCaller { readonly kind: 'user' | 'agent'; readonly principalId: string; readonly sessionId: string | null }
@@ -64,7 +62,7 @@ export type TeamActivity = (typeof teamActivity)[number]
 const nullableId = (v: unknown, name: string) => v === null ? null : id(v, name)
 
 export interface TeamDeliveryRow {
-  readonly workflowId: string; readonly localTicketId: string; readonly generation: number
+  readonly workflowId: string; readonly localTicketId: string
   readonly taskId: string | null; readonly ownerId: string | null; readonly activity: TeamActivity
   readonly report: { readonly authorSessionId: string; readonly value: TeamReport } | null
 }
@@ -80,13 +78,13 @@ function parseTeamDelivery(value: unknown, detail: boolean): TeamDelivery {
   if (r.rows === undefined && r.omitted === undefined) return summary
   if (!detail) invalid('unexpected Team delivery details')
   const rows = summaryArray(r.rows, 'Team delivery rows', TEAM_DELIVERY_ROW_LIMIT).map((value): TeamDeliveryRow => {
-    const row = record(value, 'Team delivery row', ['workflowId', 'localTicketId', 'generation', 'taskId', 'ownerId', 'activity', 'report'])
+    const row = record(value, 'Team delivery row', ['workflowId', 'localTicketId', 'taskId', 'ownerId', 'activity', 'report'])
     if (!teamActivity.some(activity => activity === row.activity)) invalid('invalid Team activity')
     const ownerId = nullableId(row.ownerId, 'Team delivery owner')
     const report = row.report === null ? null : record(row.report, 'Team delivery report', ['authorSessionId', 'value'])
     if (report !== null && (ownerId === null || ownerId !== report.authorSessionId)) invalid('Team report author differs from owner')
     return { workflowId: id(row.workflowId, 'workflowId'), localTicketId: id(row.localTicketId, 'localTicketId'),
-      generation: revision(row.generation, 'Team delivery generation'), taskId: nullableId(row.taskId, 'Team task ID'), ownerId,
+      taskId: nullableId(row.taskId, 'Team task ID'), ownerId,
       activity: row.activity as TeamActivity, report: report === null ? null : { authorSessionId: ownerId!, value: parseTeamReport(report.value) } }
   })
   return { ...summary, rows, omitted: revision(r.omitted, 'omitted Team delivery rows') }
@@ -157,6 +155,12 @@ export const SUMMARY_RESPONSE_LIMIT = 256 * 1024
 export interface SessionSummaryRequest {
   readonly sessions: readonly { readonly sessionId: string; readonly version?: string }[]
 }
+type DecisionSource = 'current' | 'unbound' | 'unknown'
+function decisionSource(value: unknown): { decisionSource?: DecisionSource } {
+  if (value === undefined) return {}
+  if (value !== 'current' && value !== 'unbound' && value !== 'unknown') invalid('invalid decision source')
+  return { decisionSource: value }
+}
 export interface SessionSummary {
   /** Only a current Host proof may expose the input count before progress arrives. */
   readonly inputDecisionVisible?: boolean
@@ -169,7 +173,7 @@ export interface SessionSummary {
   readonly records: null | {
     readonly businessRevision: number
     readonly viewerRevision: number
-    readonly summary: { readonly countingScope: 'instance' | 'assignment'; readonly pendingUserDecisionCount: number }
+    readonly summary: { readonly countingScope: 'instance' | 'assignment'; readonly pendingUserDecisionCount: number; readonly decisionSource?: DecisionSource }
   }
   /** Coverage only for fields this read model actually provides, not full runtime health. */
   readonly health: readonly { readonly scope: 'records'; readonly status: 'unknown'; readonly reason: string }[]
@@ -218,10 +222,10 @@ function parseSessionSummary(value: unknown): SessionSummary {
   let records: SessionSummary['records'] = null
   if (raw.records !== null) {
     const r = record(raw.records, 'summary records', ['businessRevision', 'viewerRevision', 'summary'])
-    const s = record(r.summary, 'summary counts', ['countingScope', 'pendingUserDecisionCount'])
+    const s = record(r.summary, 'summary counts', ['countingScope', 'pendingUserDecisionCount', 'decisionSource'])
     if (s.countingScope !== 'instance' && s.countingScope !== 'assignment') invalid('summary counting scope is unavailable')
     records = { businessRevision: revision(r.businessRevision, 'summary business revision'), viewerRevision: revision(r.viewerRevision, 'summary viewer revision'),
-      summary: { countingScope: s.countingScope, pendingUserDecisionCount: revision(s.pendingUserDecisionCount, 'summary pending count') } }
+      summary: { ...decisionSource(s.decisionSource), countingScope: s.countingScope, pendingUserDecisionCount: revision(s.pendingUserDecisionCount, 'summary pending count') } }
   }
   const health = summaryArray(raw.health, 'summary health', 1).map(value => {
     const h = record(value, 'summary health row', ['scope', 'status', 'reason'])
@@ -269,7 +273,7 @@ export interface InputProgressAxis {
 const taskProgressKeys = ['unmarked', 'not-started', 'in-progress', 'blocked', 'delivered'] as const
 export type InputTaskProgressCounts = Readonly<Record<(typeof taskProgressKeys)[number], number>>
 export interface InputProgressRecords {
-  readonly summary: Pick<InstrumentSnapshot['summary'], 'countingScope' | 'totalTickets' | 'totalTaskReferences' | 'pendingUserDecisionCount' | 'awaitingImplementationCount'>
+  readonly summary: Pick<InstrumentSnapshot['summary'], 'countingScope' | 'totalTickets' | 'totalTaskReferences' | 'pendingUserDecisionCount' | 'awaitingImplementationCount'> & { readonly decisionSource?: DecisionSource }
   readonly workflows: readonly { readonly workflowId: string; readonly lastActivity: number; readonly ticketCount: number; readonly referenceCount: number; readonly axes: readonly InputProgressAxis[]; readonly progressCounts?: InputTaskProgressCounts }[]
   readonly needsRecordCheck: boolean
 }
@@ -282,7 +286,7 @@ export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'calle
   readonly policyGrants: { readonly revision: number }
   readonly scope: InstrumentScope
   readonly records: InputProgressRecords | null
-  readonly windows: WindowUsageProjection | null
+  readonly windows: Pick<WindowUsageProjection, 'S'> | null
   readonly ownerDecisionPolicy?: { readonly status: OwnerDecisionPolicyStatus; readonly expiresAt: number | null }
   readonly health: readonly { readonly scope: 'records' | 'windows'; readonly status: 'unknown'; readonly reason: string }[]
 }
@@ -323,45 +327,30 @@ export function parseInputProgress(value: unknown): InputProgress {
   let records: InputProgressRecords | null = null
   if (raw.records !== null) {
     const r = record(raw.records, 'progress records', ['summary', 'workflows', 'needsRecordCheck'])
-    const summary = record(r.summary, 'progress counts', ['countingScope', 'totalTickets', 'totalTaskReferences', 'pendingUserDecisionCount', 'awaitingImplementationCount'])
+    const summary = record(r.summary, 'progress counts', ['countingScope', 'totalTickets', 'totalTaskReferences', 'pendingUserDecisionCount', 'decisionSource', 'awaitingImplementationCount'])
     const countingScope = scope.kind === 'coordinator' ? 'instance' : 'assignment'
     if (summary.countingScope !== countingScope) invalid('progress counts do not belong to the authorized scope')
+    if (summary.totalTickets !== 0 || summary.awaitingImplementationCount !== 0) invalid('legacy progress counts are not supported')
     const workflows = summaryArray(r.workflows, 'progress workflows', INPUT_PROGRESS_RESPONSE_LIMIT).map(value => {
-      const w = record(value, 'progress workflow', ['workflowId', 'lastActivity', 'ticketCount', 'referenceCount', 'axes', 'progressCounts'])
+      const w = record(value, 'progress workflow', ['workflowId', 'lastActivity', 'ticketCount', 'referenceCount', 'axes'])
       const workflowId = id(w.workflowId, 'progress workflow')
       if (scope.kind === 'assigned' && workflowId !== scope.workflowId) invalid('progress workflow exceeds the authorized scope')
-      const axes = summaryArray(w.axes, 'progress axes', 64).map((value): InputProgressAxis => {
-        const a = record(value, 'progress axis', ['axisKey', 'label', 'counting', 'unreported', 'statuses'])
-        if (a.counting !== 'exclusive' && a.counting !== 'overlapping') invalid('invalid progress axis counting')
-        const statuses = summaryArray(a.statuses, 'progress statuses', 64).map(value => {
-          const status = record(value, 'progress status', ['statusKey', 'label', 'count'])
-          return { statusKey: id(status.statusKey, 'progress status'), label: progressLabel(status.label), count: num(status.count) }
-        })
-        return { axisKey: id(a.axisKey, 'progress axis'), label: progressLabel(a.label), counting: a.counting, unreported: num(a.unreported), statuses }
-      })
-      const referenceCount = num(w.referenceCount)
-      let progressCounts: InputTaskProgressCounts | undefined
-      if (w.progressCounts !== undefined) {
-        const c = record(w.progressCounts, 'task reference progress counts', taskProgressKeys)
-        progressCounts = { unmarked: num(c.unmarked), 'not-started': num(c['not-started']), 'in-progress': num(c['in-progress']), blocked: num(c.blocked), delivered: num(c.delivered) }
-        if (taskProgressKeys.reduce((sum, key) => sum + progressCounts![key], 0) !== referenceCount) invalid('inconsistent task reference progress counts')
-      }
-      return { workflowId, lastActivity: num(w.lastActivity), ticketCount: num(w.ticketCount), referenceCount, axes, ...(progressCounts === undefined ? {} : { progressCounts }) }
+      if (!Array.isArray(w.axes) || w.axes.length || w.ticketCount !== 0) invalid('legacy ticket progress is not supported')
+      return { workflowId, lastActivity: num(w.lastActivity), ticketCount: 0, referenceCount:num(w.referenceCount), axes: [] }
     })
-    records = { summary: { countingScope, totalTickets: num(summary.totalTickets), totalTaskReferences: num(summary.totalTaskReferences),
+    records = { summary: { ...decisionSource(summary.decisionSource), countingScope, totalTickets: num(summary.totalTickets), totalTaskReferences: num(summary.totalTaskReferences),
       pendingUserDecisionCount: num(summary.pendingUserDecisionCount), awaitingImplementationCount: num(summary.awaitingImplementationCount) },
     workflows, needsRecordCheck: boolean(r.needsRecordCheck, 'progress record check') }
   }
   let windows: InputProgress['windows'] = null
   if (raw.windows !== null) {
-    const w = record(raw.windows, 'progress windows', ['T', 'S'])
-    const T = parseProgressUsage(record(w.T, 'progress T', usageKeys))
+    const w = record(raw.windows, 'progress windows', ['S'])
     const s = record(w.S, 'progress S', [...usageKeys, 'countKnown', 'depth'])
     const usage = parseProgressUsage(s)
     const d = s.depth === null ? null : record(s.depth, 'progress depth', ['direct', 'deeper', 'unknown'])
     const depth = d === null ? null : { direct: num(d.direct), deeper: num(d.deeper), unknown: num(d.unknown) }
     if (depth !== null && depth.direct + depth.deeper + depth.unknown !== usage.used) invalid('inconsistent progress S depth')
-    windows = { T, S: { ...usage, countKnown: boolean(s.countKnown, 'progress native count known'), depth } }
+    windows = { S: { ...usage, countKnown: boolean(s.countKnown, 'progress native count known'), depth } }
   }
   let ownerDecisionPolicy: InputProgress['ownerDecisionPolicy']
   if (raw.ownerDecisionPolicy !== undefined) {
@@ -411,12 +400,13 @@ export function parseInputProgress(value: unknown): InputProgress {
 }
 export interface PolicyGrant { readonly sessionId: string; readonly enabled: boolean }
 export interface PolicyGrants { readonly schemaVersion: 1; readonly revision: number; readonly grants: readonly PolicyGrant[] }
-export type ResourceAction =
-  | { readonly action: 'create'; readonly spec: CreateWorktree }
-  | { readonly action: 'borrow'; readonly path: string }
-  | { readonly action: 'read' | 'retain' | 'actual-retire'; readonly resourceId: string }
-  | { readonly action: 'update-business'; readonly resourceId: string; readonly business: ResourceBusiness }
-  | { readonly action: 'request-retire'; readonly resourceId: string; readonly disposition: RetireDisposition }
+export type IdentityCommand = Extract<InstrumentCommand, { action: 'put-workflow' | 'put-task-reference' }>
+/** Keep the durable event decoder broad; live callers can only declare identity. */
+export function parseIdentityCommand(value: unknown): IdentityCommand {
+  const command = parseInstrumentCommand(value)
+  if (command.action === 'put-task-reference' || command.action === 'put-workflow' && command.value.axes.length === 0) return command
+  return invalid('expected put-task-reference or put-workflow with empty axes')
+}
 
 export interface LoaderImpact {
   revision: number
@@ -574,12 +564,9 @@ export interface ControlsRemote {
   readObservedSession(request: ObservedSessionRequest, signal?: AbortSignal): Promise<ObservedSessionResult>
   readSummaries(request: SessionSummaryRequest, signal?: AbortSignal): Promise<SessionSummaryBatch>
   readInputProgress?(sessionId: string, signal?: AbortSignal): Promise<InputProgress>
-  applyInstrument(sessionId: string, command: InstrumentCommand): Promise<HostJson>
-  applyTicketWindow(sessionId: string, command: TicketWindowCommand): Promise<HostJson>
-  resourceAction(sessionId: string, request: ResourceAction): Promise<HostJson>
+  applyInstrument(sessionId: string, command: IdentityCommand): Promise<HostJson>
   grantPolicy(sessionId: string, enabled: boolean, expectedRevision: number): Promise<PolicyGrants>
   historyAction(sessionId: string, request: HostJson, signal?: AbortSignal): Promise<HostJson>
-  worktreeAction(sessionId: string, request: HostJson): Promise<HostJson>
 }
 
 /** A transfer hint only. Neither the request nor receipt grants access or carries a reader identity. */
@@ -660,50 +647,6 @@ export function parsePolicyGrants(value: unknown): PolicyGrants {
   if (new Set(grants.map(row => row.sessionId)).size !== grants.length) invalid('duplicate policy grant')
   return freeze({ schemaVersion: 1, revision: revision(raw.revision, 'grant revision'), grants })
 }
-/** Browser-safe equivalent of the window business command boundary, never execution receipts. */
-export function parseRemoteTicketWindow(value: unknown): TicketWindowCommand {
-  const r = record(value, 'ticket window command')
-  if (r.action !== 'reserve' && r.action !== 'release' && r.action !== 'reacquire') invalid('ticket window commands must declare action "reserve", "release" or "reacquire"; there is no read action')
-  record(r, 'ticket window command', ['action', 'operationId', 'workflowId', 'localTicketId', ...(r.action === 'reserve' ? [] : ['generation'])])
-  const base = { operationId: id(r.operationId, 'operationId'), workflowId: id(r.workflowId, 'workflowId'), localTicketId: id(r.localTicketId, 'localTicketId') }
-  if (r.action === 'reserve') return freeze({ ...base, action: 'reserve' })
-  const generation = revision(r.generation, 'generation'); if (generation < 1) invalid('generation must be positive')
-  return freeze({ ...base, action: r.action, generation })
-}
-export function parseResourceAction(value: unknown): ResourceAction {
-  const raw = record(parseHostJson(value), 'resource action')
-  const target = (): string => id(raw.resourceId, 'resourceId')
-  const text = (value: unknown, where: string): string => { if (typeof value !== 'string' || value.length > 16384 || value.includes('\0')) invalid(where + ' must be bounded text'); return value }
-  const absolute = (value: unknown): string => { const path = text(value, 'resource path'); if (!(path.startsWith('/') || /^[A-Za-z]:/u.test(path) && (path[2] === '/' || path.charCodeAt(2) === 92))) invalid('resource path must be absolute'); return path }
-  switch (raw.action) {
-    case 'create': {
-      record(raw, 'create resource', ['action', 'spec'])
-      const spec = record(raw.spec, 'worktree spec', ['repositoryPath', 'root', 'name', 'startPoint'])
-      return freeze({ action: 'create', spec: { repositoryPath: absolute(spec.repositoryPath), root: absolute(spec.root), name: id(spec.name, 'name'), startPoint: id(spec.startPoint, 'startPoint') } })
-    }
-    case 'borrow': record(raw, 'borrow resource', ['action', 'path']); return freeze({ action: 'borrow', path: absolute(raw.path) })
-    case 'read': case 'retain': case 'actual-retire':
-      record(raw, 'resource target', ['action', 'resourceId']); return freeze({ action: raw.action, resourceId: target() })
-    case 'update-business': {
-      record(raw, 'resource business', ['action', 'resourceId', 'business'])
-      const business = record(raw.business, 'resource business value', ['status', 'disposition', 'followup'])
-      return freeze({ action: 'update-business', resourceId: target(), business: Object.fromEntries(Object.entries(business).map(([key, value]) => [key, text(value, key)])) })
-    }
-    case 'request-retire': {
-      record(raw, 'retire resource', ['action', 'resourceId', 'disposition'])
-      const d = record(raw.disposition, 'retire disposition', ['kind', 'branch', 'expectedFactsDigest', 'explanation', 'expectedBranchOid'])
-      if (d.kind !== 'remove-clean' && d.kind !== 'discard') invalid('explicit retire disposition required')
-      if (d.branch !== 'keep' && d.branch !== 'delete-owned') invalid('explicit branch disposition required')
-      if (d.expectedBranchOid !== undefined && (typeof d.expectedBranchOid !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(d.expectedBranchOid))) invalid('invalid expected branch OID')
-      return freeze({ action: 'request-retire', resourceId: target(), disposition: { kind: d.kind, branch: d.branch,
-        ...(d.expectedFactsDigest === undefined ? {} : { expectedFactsDigest: id(d.expectedFactsDigest, 'expectedFactsDigest') }),
-        ...(d.explanation === undefined ? {} : { explanation: text(d.explanation, 'explanation') }),
-        ...(d.expectedBranchOid === undefined ? {} : { expectedBranchOid: d.expectedBranchOid as string }) } })
-    }
-    default: return invalid('unsupported resource action; program receipts are not wire operations')
-  }
-}
-
 function strict(name: string, parse: (value: unknown) => unknown): TypertCodec { return { mode: 'strict', typeSymbol: REMOTE_NAMESPACE + '#' + name, create: () => ({ parse }) } }
 const sessionCodec = strict('SessionId', value => id(value, 'sessionId'))
 const jsonCodec = strict('Json', parseHostJson)
@@ -735,11 +678,8 @@ export const REMOTE_CONTRIBUTION: TypertRemoteContribution = Object.freeze({
     descriptor('listWorkspaces', [], jsonCodec), descriptor('readSession', [['sessionId', sessionCodec]], jsonCodec),
     descriptor('readSummaries', [['request', strict('SessionSummaryRequest', parseSessionSummaryRequest)]], strict('SessionSummaryBatch', parseSessionSummaryBatch)),
     descriptor('readInputProgress', [['sessionId', sessionCodec]], strict('InputProgress', parseInputProgress)),
-    descriptor('applyInstrument', [['sessionId', sessionCodec], ['command', strict('InstrumentCommand', parseInstrumentCommand)]], jsonCodec),
-    descriptor('applyTicketWindow', [['sessionId', sessionCodec], ['command', strict('TicketWindowCommand', parseRemoteTicketWindow)]], jsonCodec),
-    descriptor('resourceAction', [['sessionId', sessionCodec], ['request', strict('ResourceAction', parseResourceAction)]], jsonCodec),
+    descriptor('applyInstrument', [['sessionId', sessionCodec], ['command', strict('IdentityCommand', parseIdentityCommand)]], jsonCodec),
     descriptor('historyAction', [['sessionId', sessionCodec], ['request', jsonCodec]], jsonCodec),
-    descriptor('worktreeAction', [['sessionId', sessionCodec], ['request', jsonCodec]], jsonCodec),
     descriptor('readObservedSession', [['request', strict('ObservedSessionRequest', parseObservedSessionRequest)]], strict('ObservedSessionResult', parseObservedSessionResult)),
     descriptor('grantPolicy', [['sessionId', sessionCodec], ['enabled', strict('Boolean', value => boolean(value, 'enabled'))], ['expectedRevision', revisionCodec]], strict('PolicyGrants', parsePolicyGrants)),
   ]),

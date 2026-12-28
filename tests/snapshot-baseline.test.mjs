@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { actualAgent, fixture, mountedFixture, loadSDK, caller, operator, signal, policy, workflow, ticket } from './fixtures/runtime-host.mjs'
+import { actualAgent, fixture, mountedFixture, loadSDK, caller, operator, signal, policy } from './fixtures/runtime-host.mjs'
 import { createTestSession, createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
+
+const workflow = { title: 'Assignment identities', axes: [] }
 
 const { createUserMessage } = await loadSDK('@deepseek-ai/dsh-llm')
 async function ready(t, configure = () => {}, runtimeCreated) {
@@ -65,7 +67,7 @@ test('changed facts omit only visible guidance and restore it when the original 
   const [second] = snapshots(await propose(f, signal(), [], 2))
   assert.ok(body(second).startsWith('Current runtime notices:'))
   f.root.session.append('user/message', second, { surfaceOp: 'append' })
-  await write(1, { action: 'put-ticket', operationId: 'add-row', localTicketId: 'A', value: ticket('repair', 'updated-fact') })
+  await write(1, { action: 'put-task-reference', operationId: 'add-row', localTicketId: 'A', value: { locator: 'updated-fact', source: { kind: 'unverified' } } })
   const [third] = snapshots(await propose(f, signal(), [], 3))
   assert.ok(body(third).startsWith('Current runtime notices:'))
   assert.match(body(third), /updated-fact/)
@@ -77,21 +79,13 @@ test('changed facts omit only visible guidance and restore it when the original 
   assert.equal(body(restored), body(first).split('Current runtime notices:')[0] + body(third))
 })
 
-test('decision-only updates retain current questions without repeating a visible decision protocol', async t => {
+test('a mounted owner can only inspect mappings, not reopen a session question bank', async t => {
   const f = await ready(t)
-  await f.runtime.savePolicy(operator, { ...policy(), workspaceOverrides: { W: { workspace: { decisionOnly: true } } } }, 1, signal())
+  assert.equal(f.ctx.tools.get('workflows_decision', f.root), undefined)
   const [first] = snapshots(await propose(f))
-  assert.match(body(first), /workflows_decision/)
-  f.root.session.append('user/message', first, { surfaceOp: 'append' })
-  const result = await f.execute('workflows_decision', { request: { action: 'apply', command: { action: 'put-decision',
-    workflowId: 'decisions', decisionId: 'colour', operationId: 'ask', expectedRevision: 0,
-    value: { question: 'Which colour?', status: 'open', pending: true, addressee: { kind: 'user' } } } } })
-  assert.notEqual(result.isError, true)
-  const [changed] = snapshots(await propose(f, signal(), [], 2))
-  assert.match(body(changed), /Which colour/)
-  assert.ok(body(changed).startsWith('Current runtime facts'))
+  assert.match(body(first), /workflows_mapping/)
+  assert.doesNotMatch(body(first), /workflows_decision|put-decision/)
 })
-
 test('handoff restores full current facts if the visible protocol disappears after preparation', async t => {
   const f = await ready(t)
   const [first] = snapshots(await propose(f))
@@ -171,7 +165,7 @@ test('a child whose assignment is revoked after prepare cannot receive its forme
     await f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision: current.records.businessRevision, workflowId: 'flow', ...command }, signal())
   }
   await create({ action: 'put-workflow', operationId: 'revoke-flow', value: workflow })
-  await create({ action: 'put-ticket', operationId: 'revoke-ticket', localTicketId: 'A', value: ticket('repair', 'FORMER-SCOPE-ONLY') })
+  await create({ action: 'put-task-reference', operationId: 'revoke-ticket', localTicketId: 'A', value: { locator: 'FORMER-SCOPE-ONLY', source: { kind: 'unverified' } } })
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const pre = f.runtime.preStep.bind(f.runtime)
   f.runtime.preStep = async (...args) => {
@@ -189,7 +183,7 @@ test('revocation outside the plugin waterfall also fences the exact native messa
   const f = await ready(t)
   const write = (expectedRevision, command) => f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
   await write(0, { action: 'put-workflow', operationId: 'outer-revoke-flow', value: workflow })
-  await write(1, { action: 'put-ticket', operationId: 'outer-revoke-ticket', localTicketId: 'A', value: ticket('repair', 'outer scope fixture') })
+  await write(1, { action: 'put-task-reference', operationId: 'outer-revoke-ticket', localTicketId: 'A', value: { locator: 'outer scope fixture', source: { kind: 'unverified' } } })
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const peer = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'unrelated peer input' }] })
   let messagesBeforeRevocation
@@ -306,8 +300,8 @@ test('fresh child snapshots never reuse owner payload and assignment changes rep
       expectedRevision: view.records.businessRevision, workflowId: 'flow', ...fields }, signal())
   }
   await apply({ action: 'put-workflow', value: workflow })
-  await apply({ action: 'put-ticket', localTicketId: 'A', value: ticket('partial', 'synthetic-alpha-details') })
-  await apply({ action: 'put-ticket', localTicketId: 'B', value: ticket('repair', 'synthetic-beta-owner-details') })
+  await apply({ action: 'put-task-reference', localTicketId: 'A', value: { locator: 'synthetic-alpha-details', source: { kind: 'unverified' } } })
+  await apply({ action: 'put-task-reference', localTicketId: 'B', value: { locator: 'synthetic-beta-owner-details', source: { kind: 'unverified' } } })
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const owner = snapshots(await propose(f))[0]
   f.root.session.append('user/message', owner, { surfaceOp: 'append' })
@@ -319,7 +313,7 @@ test('fresh child snapshots never reuse owner payload and assignment changes rep
   assert.equal(f.mounted.ports.snapshotVisible(caller('child'), f.child, owner), false)
   f.child.session.append('user/message', child[0], { surfaceOp: 'append' })
   assert.equal(snapshots(await propose({ ...f, root: f.child })).length, 0)
-  await apply({ action: 'put-ticket', localTicketId: 'A', value: ticket('repair', 'same-scope-update') })
+  await apply({ action: 'put-task-reference', localTicketId: 'A', value: { locator: 'same-scope-update', source: { kind: 'unverified' } } })
   const [updated] = snapshots(await propose({ ...f, root: f.child }, signal(), [], 3))
   assert.match(body(updated), /same-scope-update/)
   assert.ok(body(updated).startsWith('{"assignment":'))
@@ -494,8 +488,8 @@ test('a new obligation is sent on the first successful read after timeout', asyn
   append(initial)
   const root = caller('root')
   await f.runtime.applyInstrument(root, 'root', { action: 'put-workflow', expectedRevision: 0, operationId: 'timeout-flow', workflowId: 'flow', value: workflow }, signal())
-  await f.runtime.applyInstrument(root, 'root', { action: 'put-decision', expectedRevision: 1, operationId: 'timeout-obligation', workflowId: 'flow', decisionId: 'D',
-    value: { question: 'NEW-OBLIGATION-AFTER-TIMEOUT', status: 'undecided', pending: true } }, signal())
+  await f.runtime.applyInstrument(root, 'root', { action: 'put-task-reference', expectedRevision: 1, operationId: 'timeout-reference', workflowId: 'flow', localTicketId: 'D',
+    value: { locator: 'NEW-OBLIGATION-AFTER-TIMEOUT', source: { kind: 'unverified' } } }, signal())
   await source(false)
   assert.deepEqual(await step(2), [], 'a timeout neither asserts unknown obligations nor clears the pending item')
   await source(true)
@@ -506,7 +500,7 @@ test('a new obligation is sent on the first successful read after timeout', asyn
   assert.deepEqual(await step(4), [])
 })
 
-test('a transport ACK does not supersede the visible actionable decision snapshot', async t => {
+test('a transport ACK never replaces verified reference details or repeats a visible snapshot', async t => {
   const notices = []
   const f = await ready(t, async ({ ctx, root }) => {
     const sessions = createTestSessionStore(ctx)
@@ -516,38 +510,84 @@ test('a transport ACK does not supersede the visible actionable decision snapsho
   })
   const fence = async () => { await new Promise(setImmediate); await f.runtime.serializePolicyPermission(async () => {}) }
   const append = message => f.root.session.append('user/message', message, { surfaceOp: 'append' })
-  const write = (who, expectedRevision, command) => f.runtime.applyInstrument(who, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
-  await write(caller('root'), 0, { action: 'put-workflow', operationId: 'ack-flow', value: workflow })
-  await write(operator, 1, { action: 'put-decision', operationId: 'ack-D', decisionId: 'D',
-    value: { question: 'Distinct actionable detail', status: 'undecided', pending: true } })
+  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'ack-flow',
+    workflowId: 'flow', expectedRevision: 0, value: workflow }, signal())
+  await f.runtime.applyInstrument(operator, 'root', { action: 'put-task-reference', operationId: 'ack-reference',
+    workflowId: 'flow', localTicketId: 'A', expectedRevision: 1, value: { source: { kind: 'unverified' }, locator: 'Distinct actionable detail' } }, signal())
   await fence()
   const [notice] = notices
   assert.equal(notice.source.kind, 'workflows-controls-notification')
   assert.equal((await f.runtimeStorage.read()).notifications[0].state, 'accepted')
   const [first] = snapshots(await propose(f, signal(), [notice]))
-  assert.match(body(first), /Distinct actionable detail/, 'a generic notice cannot stand in for verified decision detail')
+  assert.match(body(first), /Distinct actionable detail/)
   append(first)
   append(notice)
   await fence()
   assert.equal((await f.runtimeStorage.read()).notifications[0].state, 'consumed')
   const explicit = await f.runtime.readSession(caller('root'), 'root', signal())
-  assert.equal(explicit.records.decisions[0].value.pending, true)
+  assert.equal(explicit.records.taskReferences[0].value.locator, 'Distinct actionable detail')
   assert.deepEqual(explicit.health.find(row => row.scope === 'notifications'), { scope: 'notifications', status: 'current', reason: null })
-  for (const message of snapshots(await propose(f, signal(), [], 2))) append(message)
+  assert.deepEqual(snapshots(await propose(f, signal(), [], 2)), [])
   assert.deepEqual(f.root.session.deriveMessages().map(message => message.id), [first.id, notice.id])
 })
 
-test('T opt-out withdraws old model surface on admission, not the events, active holds or explicit reads', async t => {
+test('same-count document replacements refresh a committed baseline without replaying question bodies', async t => {
+  const question = id => ({ id, questionRevision: 1, addressee: 'user', question: 'Private question ' + id,
+    events: [{ kind: 'proposed', ref: 'p1' }] })
+  const first = question('A')
+  const document = { revision: 1, decisions: [first] }
+  const f = await ready(t, undefined, (_, ports) => {
+    ports.readDeliverySource = async (_, source) => {
+      assert.equal(source, 'decisions.md')
+      return { root: '/fixture', text: JSON.stringify(document) }
+    }
+  })
+  const mapping = await f.execute('workflows_mapping', { request: { kind: 'decisions', action: 'map', operationId: 'bind',
+    expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.md' } } })
+  assert.notEqual(mapping.isError, true, mapping.error?.message)
+  const read = async step => {
+    const messages = snapshots(await propose(f, signal(), [], step))
+    assert.equal(messages.length, 1)
+    const [message] = messages
+    const text = body(message)
+    assert.doesNotMatch(text, /Private question|Private reply|put-decision|workflows_decision/)
+    f.root.session.append('user/message', message, { surfaceOp: 'append' })
+    return JSON.parse(text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1]).records.summary
+  }
+  const initial = await read(1)
+  assert.equal(initial.pendingUserDecisionCount, 1)
+  assert.equal(initial.decisionSource, 'current')
+  assert.deepEqual(snapshots(await propose(f, signal(), [], 2)), [])
+  first.events.push({ kind: 'resolved', target: 'p1', sourceRef: 'reply-1', answer: 'Private reply' })
+  document.revision++
+  document.decisions.push(question('B'))
+  const changed = await read(3)
+  assert.equal(changed.pendingUserDecisionCount, 1)
+  assert.notEqual(changed.pendingSignature, initial.pendingSignature)
+  assert.deepEqual(snapshots(await propose(f, signal(), [], 4)), [])
+  document.decisions.push(question('B'))
+  const stale = await read(5)
+  assert.equal(stale.decisionSource, 'unknown')
+  assert.equal(stale.pendingUserDecisionCount, null)
+  assert.equal(stale.pendingSignature, undefined)
+  document.decisions.pop()
+  assert.deepEqual(await read(6), changed)
+  assert.deepEqual(snapshots(await propose(f, signal(), [], 7)), [])
+  const unmap = await f.execute('workflows_mapping', { request: { kind: 'decisions', action: 'unmap', operationId: 'unbind',
+    expectedRevision: 1, workflowId: 'flow' } })
+  assert.notEqual(unmap.isError, true, unmap.error?.message)
+  const unbound = await read(8)
+  assert.equal(unbound.decisionSource, 'unbound')
+  assert.equal(unbound.pendingUserDecisionCount, null)
+  assert.equal(unbound.pendingSignature, undefined)
+  assert.deepEqual(snapshots(await propose(f, signal(), [], 9)), [])
+})
+
+test('T opt-out withdraws configuration from the model, not original events', async t => {
   const f = await ready(t)
   const { createMessage } = await loadSDK('@deepseek-ai/dsh-llm')
   const { session } = f.root
   const owner = caller('root')
-  const write = (expectedRevision, command) => f.runtime.applyInstrument(owner, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
-  await write(0, { action: 'put-workflow', operationId: 'add-flow', value: workflow })
-  await write(1, { action: 'put-ticket', operationId: 'add-row', localTicketId: 'A', value: ticket() })
-  const act = (action, generation) => f.runtime.applyTicketWindow(owner, 'root', { operationId: action, workflowId: 'flow',
-    localTicketId: 'A', action, ...(generation === undefined ? {} : { generation }) }, signal())
-  await act('reserve')
   const save = (injectT, revision) => f.runtime.savePolicy(operator, { ...policy(), policyVersion: 2,
     workspaceOverrides: { W: { windows: { injectT } } } }, revision, signal())
   session.append('turn/start', { turn: 1 })
@@ -568,56 +608,15 @@ test('T opt-out withdraws old model surface on admission, not the events, active
   assert.equal(initial.windows.T, undefined)
   await save(true, 1)
   const shown = await admit(2)
-  assert.equal(shown.windows.T.used, 1)
-  assert.equal(shown.windows.tickets.rows[0].generation, 1)
-  assert.equal(shown.tSource.used, 'host window snapshot')
-  assert.ok(Number.isSafeInteger(shown.tSource.readAtMs))
+  assert.equal(shown.references.T, 2)
+  assert.equal(shown.windows.T, undefined)
   assert.deepEqual(shown.windows.S, initial.windows.S)
   await save(false, 2)
-  assert.equal((await admit(3)).windows.T, undefined)
-  assert.doesNotMatch(JSON.stringify(session.deriveMessages()), /host window snapshot|ticketWindowSize/)
-  assert.match(JSON.stringify([...session.ownEvents()]), /host window snapshot/)
-  assert.equal((await f.runtime.readSession(owner, 'root', signal())).windows.T.used, 1)
-  await act('release', 1)
-  await act('reacquire', 1)
+  assert.equal((await admit(3)).references.T, undefined)
+  assert.match(JSON.stringify([...session.ownEvents()]), /references/)
   await save(true, 3)
-  assert.equal((await admit(4)).windows.tickets.rows[0].generation, 2)
+  assert.equal((await admit(4)).references.T, 2)
   session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-})
-
-test('a visible mapped T refreshes on document revision or loss, not merely a new read time', async t => {
-  const owner = caller('root')
-  const source = 'plans/B12/delivery.md'
-  const document = (revision, stage) => ['## delivery', '```json', JSON.stringify({ batch: 'B12', revision,
-    nodes: [{ node: 'D01', stage }] }), '```'].join('\n')
-  let text = document(1, 'claimed')
-  const f = await ready(t, undefined, (_, ports) => {
-    ports.readDeliverySource = async () => ({ root: '/fixture', text })
-  })
-  await f.runtime.deliveryMap(owner, 'root', { action: 'map', operationId: 'bind', expectedRevision: 0,
-    mapping: { workflowId: 'flow', batch: 'B12', source, section: 'delivery', key: ['batch', 'node'], rows: 'nodes',
-      display: { stage: 'stage' }, occupancy: { acquire: ['claimed'], release: ['returned'] } } }, signal())
-  const read = async step => {
-    const [message] = snapshots(await propose(f, signal(), [], step))
-    f.root.session.append('user/message', message, { surfaceOp: 'append' })
-    return JSON.parse(body(message).split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
-  }
-  assert.equal((await read(1)).tSource, undefined)
-  await f.runtime.savePolicy(operator, { ...policy(), policyVersion: 2, workspaceOverrides: { W: { windows: { injectT: true } } } }, 1, signal())
-  const first = await read(2)
-  assert.equal(first.windows.T.used, 1)
-  assert.equal(first.tSource.sources[0].source, source)
-  assert.deepEqual(snapshots(await propose(f, signal(), [], 3)), [])
-  text = document(2, 'claimed')
-  assert.equal((await read(4)).tSource.sources[0].revision, 2)
-  text = ''
-  const missing = await read(5)
-  assert.equal(missing.windows.T, undefined)
-  assert.equal(missing.tSource.status, 'unknown')
-  text = document(3, 'returned')
-  const restored = await read(6)
-  assert.equal(restored.windows.T.used, 0)
-  assert.equal(restored.tSource.sources[0].revision, 3)
 })
 
 test('only an effective policy change in this workspace supersedes its visible snapshot', async t => {
@@ -645,8 +644,7 @@ test('only an effective policy change in this workspace supersedes its visible s
   assert.deepEqual(snapshots(await propose(f, signal(), [], 2)), [])
   await save({ B: { windows: { ticketWindowSize: 23 } }, W: { windows: { ticketWindowSize: 3, injectT: true } } })
   const [updated] = snapshots(await propose(f, signal(), [], 3))
-  assert.match(body(updated), /"ticketWindowSize":3/)
-  assert.ok(body(updated).startsWith('Instrument state:'))
+  assert.equal(body(updated), 'Workflows reference update (replaces the named values; null means cleared): {"T":3}')
   append(updated)
   assert.deepEqual(snapshots(await propose(f, signal(), [], 4)), [])
 })
@@ -659,7 +657,7 @@ test('role-specific guidance never asks an unassigned child to recover a missing
   assert.equal(f.runtime.context(childCaller), '')
   const write = (expectedRevision, command) => f.runtime.applyInstrument(rootCaller, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
   await write(0, { action: 'put-workflow', operationId: 'pointer-flow', value: workflow })
-  await write(1, { action: 'put-ticket', operationId: 'pointer-ticket', localTicketId: 'A', value: ticket() })
+  await write(1, { action: 'put-task-reference', operationId: 'pointer-ticket', localTicketId: 'A', value: { locator: 'task-A', source: { kind: 'unverified' } } })
   await f.runtime.assign(rootCaller, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const [assigned] = snapshots(await propose(child, signal(), [], 2))
   assert.match(body(assigned), /workflows_record/)
@@ -679,7 +677,7 @@ test('a restored assigned child is silent on its first timed-out read', async t 
   const root = caller('root')
   const write = (expectedRevision, command) => f.runtime.applyInstrument(root, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
   await write(0, { action: 'put-workflow', operationId: 'cold-child-flow', value: workflow })
-  await write(1, { action: 'put-ticket', operationId: 'cold-child-A', localTicketId: 'A', value: ticket('partial', 'COLD-ASSIGNED-DETAIL') })
+  await write(1, { action: 'put-task-reference', operationId: 'cold-child-A', localTicketId: 'A', value: { locator: 'COLD-ASSIGNED-DETAIL', source: { kind: 'unverified' } } })
   await f.runtime.assign(root, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const descriptor = f.child.session.ownEvents()[0]
   const former = createTestSession(f.child.id, [], f.child.session.header)
@@ -704,7 +702,7 @@ test('inherited visible history never replaces a fresh assigned-child baseline',
   const root = caller('root')
   const write = (expectedRevision, command) => f.runtime.applyInstrument(root, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
   await write(0, { action: 'put-workflow', operationId: 'inherited-flow', value: workflow })
-  await write(1, { action: 'put-ticket', operationId: 'inherited-ticket', localTicketId: 'A', value: ticket('partial', 'Assigned now') })
+  await write(1, { action: 'put-task-reference', operationId: 'inherited-ticket', localTicketId: 'A', value: { locator: 'Assigned now', source: { kind: 'unverified' } } })
   const [parent] = snapshots(await propose(f))
   const inherited = f.root.session.append('user/message', parent, { surfaceOp: 'append' })
   const descriptor = f.child.session.ownEvents()[0]
@@ -729,14 +727,14 @@ test('same-author ticket re-observation is silent for both owner and assigned ch
   f.child.session = createTestSession(f.child.id, [], f.child.session.header)
   f.child.session.append(descriptor.type, descriptor.data)
   const write = (who, expectedRevision, command) => f.runtime.applyInstrument(who, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
-  const report = (who, previous, operationId, value) => write(who, previous, { action: 'put-ticket', localTicketId: 'A', operationId, value })
+  const report = (who, previous, operationId, value) => write(who, previous, { action: 'put-task-reference', localTicketId: 'A', operationId, value })
   const both = async step => Promise.all([propose(f, signal(), [], step), propose(child, signal(), [], step)].map(async decision => snapshots(await decision)))
   const append = ([owner, assigned]) => {
     for (const message of owner) f.root.session.append('user/message', message, { surfaceOp: 'append' })
     for (const message of assigned) f.child.session.append('user/message', message, { surfaceOp: 'append' })
   }
   const sharedPrefix = 'x'.repeat(500)
-  const same = ticket('partial', sharedPrefix + 'visible only through detail A')
+  const same = { locator: sharedPrefix + 'visible only through detail A', source: { kind: 'unverified' } }
   await write(root, 0, { action: 'put-workflow', operationId: 'semantic-flow', value: workflow })
   await report(root, 1, 'semantic-original', same)
   await f.runtime.assign(root, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
@@ -746,7 +744,7 @@ test('same-author ticket re-observation is silent for both owner and assigned ch
   const repeated = await report(root, 2, 'semantic-repeat', same)
   assert.equal(repeated.snapshot.businessRevision, 3, 'audit/CAS revision still advances on a legal new observation')
   assert.deepEqual((await both(2)).map(messages => messages.length), [0, 0], 'the same authored claim is not a new action')
-  const changed = ticket('partial', sharedPrefix + 'visible only through detail B')
+  const changed = { locator: sharedPrefix + 'visible only through detail B', source: { kind: 'unverified' } }
   await report(root, 3, 'semantic-tail-change', changed)
   const newValue = await both(3)
   assert.deepEqual(newValue.map(messages => messages.length), [1, 1], 'preserve a change beyond each display limit')
@@ -756,34 +754,7 @@ test('same-author ticket re-observation is silent for both owner and assigned ch
   assert.deepEqual(newAuthor.map(messages => messages.length), [1, 1], 'a different actual source of the claim is meaningful')
   append(newAuthor)
   assert.deepEqual((await both(5)).map(messages => messages.length), [0, 0])
-  const decision = operationId => ({ action: 'put-decision', operationId, decisionId: 'D',
-    value: { question: 'Authorized follow-through?', status: 'awaiting', awaitingImplementation: true, ticketIds: ['A'] } })
-  await write(root, 5, decision('semantic-decision-initial'))
-  const obligation = await both(6)
-  assert.deepEqual(obligation.map(messages => messages.length), [1, 1])
-  append(obligation)
-  await write(root, 6, decision('semantic-decision-version'))
-  assert.deepEqual((await both(7)).map(messages => messages.length), [1, 1], 'the exact outstanding decision version changes the action')
 })
-
-test('a different pending decision is actionable even when the count stays at one', async t => {
-  const f = await ready(t), root = caller('root')
-  const write = (expectedRevision, command) => f.runtime.applyInstrument(root, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
-  await write(0, { action: 'put-workflow', operationId: 'swap-flow', value: workflow })
-  const decision = (id, question, pending) => ({ action: 'put-decision', operationId: `swap-${id}-${pending}`, decisionId: id,
-    value: { question, status: pending ? 'undecided' : 'closed', pending } })
-  await write(1, decision('A', 'OLD-PENDING-ITEM', true))
-  const [first] = snapshots(await propose(f))
-  f.root.session.append('user/message', first, { surfaceOp: 'append' })
-  await write(2, decision('A', 'OLD-PENDING-ITEM', false))
-  await write(3, decision('B', 'NEW-PENDING-ITEM', true))
-  const [second] = snapshots(await propose(f, signal(), [], 2))
-  assert.match(body(first), /"pendingDecisionCount":1/)
-  assert.match(body(second), /"pendingDecisionCount":1/)
-  assert.match(body(second), /NEW-PENDING-ITEM/)
-  assert.doesNotMatch(body(second), /OLD-PENDING-ITEM/)
-})
-
 test('a rejected recovery in another presentation scope retains the admitted fact-free owner warning', async t => {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
   const root = caller('root'), agent = f.agents.get('root')

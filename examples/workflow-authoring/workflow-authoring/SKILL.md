@@ -50,7 +50,7 @@ For bilingual work, identify the authoritative language. Pair `SKILL.md` with `S
 
 Reuse the project glossary. For ambiguous terms or changes to obligations, consult the [terminology checks](references/terminology.md). Preserve identifiers and compare actor, timing, scope, exceptions and stopping conditions.
 
-Only for collaboration, consult the [tool guide](references/collaboration-tools.md). Examples: record tickets and progress (`workflows_record`), request a decision (`workflows_decision`), assign an existing direct child (`workflows_assign`), inspect worktree bindings (`workflows_worktree`), review history (`workflows_history`). Provide a permitted fallback; never bypass approval.
+For collaboration, consult the [tool guide](references/collaboration-tools.md). Describe the outcome and its authoritative source. Do not hard-code optional plugins or repeat document facts in a separate tracker. Explain what to do when an integration is unavailable; never bypass authority.
 
 ### Optional: lead with a Markdown decision map
 

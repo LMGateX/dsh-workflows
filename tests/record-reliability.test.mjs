@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate as nextImmediate } from 'node:timers/promises'
-import { caller, deferred, mountedFixture, operator, policy, signal, workflow } from './fixtures/runtime-host.mjs'
+import { caller, deferred, mountedFixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
-const decision = {
-  action: 'put-decision', operationId: 'decision-write', expectedRevision: 1, workflowId: 'flow', decisionId: 'D',
-  value: { question: 'Which documented option should we use?', status: 'open', pending: true },
+const workflow = { title: 'Task identities', axes: [] }
+
+const reference = {
+  action: 'put-task-reference', operationId: 'reference-write', expectedRevision: 1, workflowId: 'flow', localTicketId: 'A',
+  value: { source: { kind: 'unverified' }, locator: 'tasks:A', label: 'Identity only' },
 }
 
 async function mountedRecords(t, definition = workflow, options = {}) {
@@ -22,7 +24,7 @@ async function flushEffects(f) {
   await f.runtime.serializePolicyPermission(async () => undefined)
 }
 
-test('cancelling an ordinary decision while its opened record read is held does not commit or notify', async t => {
+test('cancelling an ordinary reference while its opened record read is held does not commit or notify', async t => {
   const f = await mountedRecords(t)
   const notices = []
   f.root.steer = message => { notices.push(message) }
@@ -36,11 +38,11 @@ test('cancelling an ordinary decision while its opened record read is held does 
   t.mock.method(store, 'compareAndSwap', (...args) => { calls++; return cas(...args) })
   const stop = new AbortController(), reason = new Error('cancel before record dispatch')
   let disposition = 'pending'
-  const write = f.runtime.applyInstrument(operator, 'root', decision, stop.signal).then(
+  const write = f.runtime.applyInstrument(operator, 'root', reference, stop.signal).then(
     () => { disposition = 'fulfilled' }, error => { disposition = error })
   let whileHeld, laterEffectPassed = false
   try {
-    await reading.promise
+    await Promise.race([reading.promise, write.then(() => { throw disposition instanceof Error ? disposition : new Error('write bypassed record read') })])
     assert.equal(calls, 0)
     stop.abort(reason)
     const next = f.runtime.serializePolicyPermission(async () => { laterEffectPassed = true })
@@ -52,18 +54,18 @@ test('cancelling an ordinary decision while its opened record read is held does 
   await flushEffects(f)
   const cancelledView = await f.runtime.readSession(operator, 'root', signal())
   assert.deepEqual({ outcome: disposition instanceof Error ? disposition.message : disposition, casCalls: calls,
-    decisions: cancelledView.records.decisions.length, notices: notices.length, intents: (await f.runtimeStorage.read())?.notifications.length ?? 0 },
-  { outcome: reason.message, casCalls: 0, decisions: 0, notices: 0, intents: 0 })
+    taskReferences: cancelledView.records.taskReferences.length, notices: notices.length, intents: (await f.runtimeStorage.read())?.notifications.length ?? 0 },
+  { outcome: reason.message, casCalls: 0, taskReferences: 0, notices: 0, intents: 0 })
   assert.equal(whileHeld[0], reason, 'preserve the exact caller reason before the original read settles')
   assert.equal(whileHeld[1], true, 'the already-open pure read no longer holds the policy FIFO')
 
-  const committed = await f.runtime.applyInstrument(operator, 'root', decision, signal())
-  const replay = await f.runtime.applyInstrument(operator, 'root', decision, signal())
+  const committed = await f.runtime.applyInstrument(operator, 'root', reference, signal())
+  const replay = await f.runtime.applyInstrument(operator, 'root', reference, signal())
   await flushEffects(f)
   assert.equal(committed.replayed, false, 'same operationId can now really submit')
   assert.equal(replay.replayed, true)
   assert.equal(replay.appliedRevision, committed.appliedRevision)
-  assert.equal(replay.snapshot.decisions.length, 1)
+  assert.equal(replay.snapshot.taskReferences.length, 1)
   assert.equal(calls, 1)
   assert.equal(notices.length, 1)
 })
@@ -72,12 +74,12 @@ async function cancelDuringPolicyPreparation(f, command, entering, permit) {
   const store = f.mounted.ports.instrumentStorage, cas = store.compareAndSwap
   let calls = 0
   store.compareAndSwap = (...args) => { calls++; return cas.call(store, ...args) }
-  const stop = new AbortController(), reason = new Error('cancel while preparing decision policy')
+  const stop = new AbortController(), reason = new Error('cancel while preparing owner policy')
   let result, laterEffectPassed = false, whileHeld
   const operation = f.runtime.applyInstrument(operator, 'root', command, stop.signal).then(
     value => { result = value }, error => { result = error })
   try {
-    await entering.promise
+    await Promise.race([entering.promise, operation.then(() => { throw result instanceof Error ? result : new Error('write bypassed policy preparation') })])
     stop.abort(reason)
     const next = f.runtime.serializePolicyPermission(async () => { laterEffectPassed = true })
     await nextImmediate()
@@ -105,12 +107,12 @@ for (const mode of ['new write', 'event replay', 'checkpoint replay']) {
       })
     } })
     if (mode !== 'new write') {
-      await f.runtime.applyInstrument(operator, 'root', decision, signal())
+      await f.runtime.applyInstrument(operator, 'root', reference, signal())
       await flushEffects(f)
     }
     if (mode === 'checkpoint replay') {
       await f.runtime.historyAction(caller('root'), 'root', { action: 'compact-source', domain: 'records',
-        request: { operationId: 'checkpoint-decisions', expectedRevision: 2 } }, signal())
+        request: { operationId: 'checkpoint-references', expectedRevision: 2 } }, signal())
       const records = (await f.runtime.readSession(operator, 'root', signal())).records
       assert.equal(records.revision, 3)
       assert.deepEqual(records.changes, [], 'the original operation now replays through its checkpoint receipt')
@@ -124,11 +126,11 @@ for (const mode of ['new write', 'event replay', 'checkpoint replay']) {
     })
     const notices = []
     f.root.steer = message => { notices.push(message) }
-    const { whileHeld, reason } = await cancelDuringPolicyPreparation(f, decision, entering, permit)
+    const { whileHeld, reason } = await cancelDuringPolicyPreparation(f, reference, entering, permit)
     assert.deepEqual(whileHeld, [reason, true, 0], 'cancel before the leaf read completes, preserving the policy FIFO')
     await flushEffects(f)
     assert.equal(notices.length, 0)
-    const retry = await f.runtime.applyInstrument(operator, 'root', decision, signal())
+    const retry = await f.runtime.applyInstrument(operator, 'root', reference, signal())
     assert.equal(retry.replayed, mode !== 'new write')
     assert.equal(retry.appliedRevision, 2)
   })
@@ -159,7 +161,7 @@ test('ordinary record preparation waits on a cold policy open without starting a
 })
 
 for (const outcome of ['committed', 'receipt lost', 'conflict']) {
-  test(`cancelling with a decision CAS in flight waits for its actual ${outcome} outcome`, async t => {
+  test(`cancelling with a reference CAS in flight waits for its actual ${outcome} outcome`, async t => {
     const f = await mountedRecords(t)
     const notices = []
     f.root.steer = message => { notices.push(message) }
@@ -178,10 +180,10 @@ for (const outcome of ['committed', 'receipt lost', 'conflict']) {
     })
     const stop = new AbortController(), reason = new Error('cancel after record dispatch')
     let settled = false, laterEffectPassed = false
-    const operation = f.runtime.applyInstrument(operator, 'root', decision, stop.signal).then(
+    const operation = f.runtime.applyInstrument(operator, 'root', reference, stop.signal).then(
       value => { settled = true; return { value } }, error => { settled = true; return { error } })
     try {
-      await entered.promise
+      await Promise.race([entered.promise, operation.then(result => { throw result.error ?? new Error('write bypassed storage CAS') })])
       stop.abort(reason)
       const next = f.runtime.serializePolicyPermission(async () => { laterEffectPassed = true })
       await nextImmediate()
@@ -194,7 +196,7 @@ for (const outcome of ['committed', 'receipt lost', 'conflict']) {
     await flushEffects(f)
     const view = await f.runtime.readSession(operator, 'root', signal())
     assert.equal(calls, 1, 'an aborted CAS conflict must not retry')
-    assert.equal(view.records.decisions.length, outcome === 'conflict' ? 0 : 1)
+    assert.equal(view.records.taskReferences.length, outcome === 'conflict' ? 0 : 1)
     assert.equal(notices.length, outcome === 'committed' ? 1 : 0)
     if (outcome === 'committed') {
       assert.equal(result.value.replayed, false)
@@ -203,7 +205,7 @@ for (const outcome of ['committed', 'receipt lost', 'conflict']) {
       assert.equal(result.error, outcome === 'conflict' ? reason : receiptError)
     }
 
-    const recovery = await f.runtime.applyInstrument(operator, 'root', decision, signal())
+    const recovery = await f.runtime.applyInstrument(operator, 'root', reference, signal())
     assert.equal(recovery.replayed, outcome !== 'conflict')
     assert.equal(recovery.appliedRevision, 2)
     await flushEffects(f)
@@ -219,7 +221,7 @@ test('settled record replay and revision rejection keep a proven model cut warm 
     runtimeCreated(_runtime, ports) { ports.reportConsumptionTiming = sample => { timings.push(sample) } },
   })
   const apply = command => f.runtime.applyInstrument(caller('root'), 'root', command, signal())
-  assert.equal((await apply(decision)).replayed, false)
+  assert.equal((await apply(reference)).replayed, false)
   await flushEffects(f)
   const store = f.mounted.ports.instrumentStorage, cas = store.compareAndSwap.bind(store)
   const write = t.mock.method(store, 'compareAndSwap', (...args) => cas(...args))
@@ -234,11 +236,11 @@ test('settled record replay and revision rejection keep a proven model cut warm 
   assert.equal(await step(2), 0)
   assert.equal(timings.at(-1)?.mode, 'prepared-cache', 'positive control: the mounted cut is reusable')
   const start = timings.length
-  const replay = await apply(decision)
+  const replay = await apply(reference)
   assert.equal(replay.replayed, true)
   assert.equal(replay.appliedRevision, 2)
   assert.equal(await step(3), 0)
-  await assert.rejects(apply({ ...decision, operationId: 'stale-decision-update', expectedRevision: 0 }), { code: 'revision-conflict' })
+  await assert.rejects(apply({ ...reference, operationId: 'stale-reference-update', expectedRevision: 0 }), { code: 'revision-conflict' })
   assert.equal(await step(4), 0)
   assert.equal(write.mock.callCount(), 0)
   assert.deepEqual(timings.slice(start).map(({ mode, outcome }) => [mode, outcome]), [
@@ -246,51 +248,33 @@ test('settled record replay and revision rejection keep a proven model cut warm 
   ])
 })
 
-test('held T reports terminal status and label only from the selected workflow axis', async t => {
-  const definition = { title: 'Readiness', axes: [
-    { axisKey: 'delivery', label: 'Delivery', counting: 'exclusive', statuses: [
-      { statusKey: 'ready', label: 'Delivered', terminal: true },
-    ] },
-    { axisKey: 'review', label: 'Review', counting: 'overlapping', statuses: [
-      { statusKey: 'ready', label: 'Ready for review' }, { statusKey: 'queued', label: 'Queued for review' },
-    ] },
-  ] }
-  const f = await mountedRecords(t, definition)
-  const apply = (command, flow = 'flow') => f.runtime.applyInstrument(caller('root'), 'root', { workflowId: flow, ...command }, signal())
-  const window = (action, localTicketId, operationId, generation, workflowId = 'flow') => f.runtime.applyTicketWindow(caller('root'), 'root',
-    { action, operationId, workflowId, localTicketId, ...(generation === undefined ? {} : { generation }) }, signal())
-  async function current() {
-    const result = await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'pending-release' } } })
-    assert.equal(result.isError, false, result.error?.message)
-    assert.equal(result.value.coverage, 'current')
-    return result.value.rows.map(({ workflowId, localTicketId, generation, label }) => ({ workflowId, localTicketId, generation, label }))
+test('task references retain workflow identity without exposing a ticket, a T lease or a release query', async t => {
+  const f = await mountedRecords(t)
+  const apply = command => f.runtime.applyInstrument(caller('root'), 'root', command, signal())
+  await apply(reference)
+  await apply({ action: 'put-workflow', operationId: 'other-flow', expectedRevision: 2, workflowId: 'other', value: workflow })
+  await apply({ ...reference, operationId: 'other-A', expectedRevision: 3, workflowId: 'other',
+    value: { ...reference.value, locator: 'other:A', label: 'Independent identity' } })
+  const read = () => f.runtime.readSession(operator, 'root', signal())
+  const before = await read()
+  assert.deepEqual(before.records.taskReferences.map(row => [row.workflowId, row.localTicketId, row.value.locator]).sort(),
+    [['flow', 'A', 'tasks:A'], ['other', 'A', 'other:A']])
+  assert.equal(before.windows.T, undefined)
+  assert.equal(before.pendingRelease, undefined)
+  assert.equal(f.runtime.applyTicketWindow, undefined)
+  for (const kind of ['pending-release', 'window-ticket', 'ticket']) {
+    const reply = await f.execute('workflows_record', { request: { action: 'read', query: { kind } } })
+    assert.equal(reply.isError, true, kind)
+    assert.doesNotMatch(JSON.stringify(reply), /Independent identity|tasks:A/)
   }
-  await apply({ action: 'put-ticket', operationId: 'report-A', expectedRevision: 1, localTicketId: 'A',
-    value: { title: 'A', statuses: { review: ['ready', 'queued'] } } })
-  await apply({ action: 'put-ticket', operationId: 'report-B', expectedRevision: 2, localTicketId: 'B',
-    value: { title: 'B', statuses: { delivery: ['ready'], review: ['ready'] } } })
-  await window('reserve', 'A', 'hold-A')
-  await window('reserve', 'B', 'hold-B')
-
-  const open = await f.runtime.readSession(operator, 'root', signal())
-  assert.equal(open.windows.T.used, 2, 'release advice does not release T')
-  const expected = [{ workflowId: 'flow', localTicketId: 'B', generation: 1, label: 'Delivered' }]
-  assert.deepEqual({ full: open.pendingRelease, current: await current() }, { full: expected, current: expected })
-
-  await window('release', 'B', 'release-B', 1)
-  assert.equal((await f.runtime.readSession(operator, 'root', signal())).windows.T.used, 1)
-  assert.deepEqual(await current(), [])
-  await window('reacquire', 'B', 'hold-B-again', 1)
-  await window('release', 'B', 'late-release-B', 1)
-  assert.equal((await f.runtime.readSession(operator, 'root', signal())).windows.T.used, 2)
-  assert.deepEqual(await current(), [{ ...expected[0], generation: 2 }], 'a stale release generation does not free the current hold')
-
-  await window('release', 'B', 'release-B-again', 2)
-  await apply({ action: 'put-workflow', operationId: 'define-nonterminal', expectedRevision: 3,
-    value: { title: 'No terminal states', axes: [{ ...definition.axes[0], statuses: [{ statusKey: 'ready', label: 'Ready only' }] }] } }, 'other')
-  await apply({ action: 'put-ticket', operationId: 'report-C', expectedRevision: 4, localTicketId: 'C',
-    value: { title: 'C', statuses: { delivery: ['ready'] } } }, 'other')
-  await window('reserve', 'C', 'hold-C', undefined, 'other')
-  assert.equal((await f.runtime.readSession(operator, 'root', signal())).windows.T.used, 2)
-  assert.deepEqual(await current(), [], 'another workflow cannot borrow a terminal definition')
+  for (const [action, value] of [['put-ticket', { title: 'Legacy', statuses: { delivery: ['repair'] } }],
+    ['set-task-progress', { status: 'in-progress' }]]) {
+    const command = { action, operationId: 'invalid-' + action, workflowId: 'flow', localTicketId: 'A', expectedRevision: 4, value }
+    const reply = await f.execute('workflows_record', { request: { action: 'apply', command } })
+    assert.equal(reply.isError, true, action)
+    await assert.rejects(apply(command), { code: 'invalid-input' })
+  }
+  const after = await read()
+  assert.equal(after.records.businessRevision, 4)
+  assert.deepEqual(after.records.taskReferences, before.records.taskReferences)
 })

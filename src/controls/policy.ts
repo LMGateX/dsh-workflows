@@ -101,19 +101,19 @@ export function fullCollaboration(policy: EffectivePolicy | undefined): policy i
 }
 
 export function recordTool(policy: EffectivePolicy): ToolSelection['record'] {
-  return policy.decisionOnly ? 'decisions' : policy.tools.record
+  return !policy.decisionOnly && policy.tools.record === true
 }
 
 /** Select names, not authority. Actual registration and caller authorization are still mandatory. */
 export function selectedTools(policy: EffectivePolicy, owner: boolean): string[] {
-  if (!policy.collaborationEnabled) return []
+  if (!fullCollaboration(policy)) return []
   const result: string[] = []
   for (const key of TOOL_NAMES) {
-    if (key === 'record') {
-      const mode = recordTool(policy)
-      if (mode === true) result.push('workflows_record')
-      else if (mode === 'decisions' && owner) result.push('workflows_decision')
-    } else if (!policy.decisionOnly && policy.tools[key]) result.push('workflows_' + key)
+    // Preserve old sparse preferences for round-trips, never as a new grant.
+    if (key === 'worktree' || key === 'resource' || policy.tools[key] !== true) continue
+    if (key === 'window') {
+      if (owner && recordTool(policy) && policy.features.windows.requested) result.push('workflows_mapping')
+    } else result.push('workflows_' + key)
   }
   return result
 }
@@ -185,8 +185,9 @@ function parsePatch(value: unknown, where: string, workspaceOverride = false): W
   return result as WorkspacePolicyPatch
 }
 
-/** A save replaces a complete sparse intent; removing a field restores inheritance. */
-export function parsePolicyIntent(value: unknown): PolicyIntent {
+// Decode stored preferences losslessly, including retired gates. Session registration
+// also round-trips snapshots and must not rewrite policy as a side effect.
+function parsePolicyFields(value: unknown): PolicyIntent {
   const raw = record(value, 'policy', ['policyVersion', 'extensionEnabled', 'defaults', 'workspaceOverrides'])
   if (raw.policyVersion !== undefined && raw.policyVersion !== 2) invalid('unsupported policyVersion; use 2')
   const overrides = record(raw.workspaceOverrides, 'policy.workspaceOverrides')
@@ -201,9 +202,27 @@ export function parsePolicyIntent(value: unknown): PolicyIntent {
   })
 }
 
+// A retired restriction is never consent to broader access. Materialize the old
+// gate as OFF in editable drafts so the user can explicitly enable collaboration.
+function collaborationPatch(patch: WorkspacePolicyPatch, defaults?: WorkspacePolicyPatch): WorkspacePolicyPatch {
+  const gate = patch.workspace
+  if (!gate || !gate.decisionOnly && !defaults?.workspace?.decisionOnly) return patch
+  // An explicit full-mode exception to a restricted default retains exactly its old gate.
+  const enabled = gate.decisionOnly === false && (gate.enabled ?? defaults?.workspace?.enabled ?? false)
+  return { ...patch, workspace: { enabled } }
+}
+
+/** A save replaces a complete sparse intent; removing a field restores inheritance. */
+export function parsePolicyIntent(value: unknown): PolicyIntent {
+  const parsed = parsePolicyFields(value)
+  return freeze({ ...parsed, defaults: collaborationPatch(parsed.defaults),
+    workspaceOverrides: Object.fromEntries(Object.entries(parsed.workspaceOverrides)
+      .map(([key, patch]) => [key, collaborationPatch(patch, parsed.defaults)])) })
+}
+
 export function parsePolicySnapshot(value: unknown): PolicySnapshot {
   const raw = record(value, 'policy snapshot', ['revision', 'extensionEnabled', 'defaults', 'workspaceOverrides'])
-  return freeze({ ...parsePolicyIntent({ extensionEnabled: raw.extensionEnabled, defaults: raw.defaults,
+  return freeze({ ...parsePolicyFields({ extensionEnabled: raw.extensionEnabled, defaults: raw.defaults,
     workspaceOverrides: raw.workspaceOverrides }), revision: revision(raw.revision, 'policy revision') })
 }
 
@@ -277,12 +296,13 @@ export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string
   const parsed = parsePolicySnapshot(policy)
   const workspaceId = id(controlWorkspaceId, 'controlWorkspaceId')
   boolean(workspaceVerified, 'workspaceVerified')
-  const override = policyPatch(parsed, workspaceId)
+  const override = collaborationPatch(policyPatch(parsed, workspaceId), parsed.defaults)
+  const defaults = collaborationPatch(parsed.defaults)
   const sources = {} as Record<PolicyField, PolicySource>
   type Leaf = RecoveryPolicy[keyof RecoveryPolicy] | boolean | number | DecisionInteractionMode | 'decisions' | null
   const choose = (group: keyof WorkspacePolicyPatch, key: string, initial: Leaf): Leaf => {
     const workspace = override[group] as Record<string, unknown> | undefined
-    const global = parsed.defaults[group] as Record<string, unknown> | undefined
+    const global = defaults[group] as Record<string, unknown> | undefined
     const field = (group + '.' + key) as PolicyField
     if (workspace && Object.hasOwn(workspace, key)) { sources[field] = 'workspace'; return workspace[key] as Leaf }
     if (global && Object.hasOwn(global, key)) { sources[field] = 'global'; return global[key] as Leaf }
@@ -299,8 +319,8 @@ export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string
     injectT: choose('windows', 'injectT', false) === true && workspaceVerified,
   }
   const tools = Object.fromEntries(TOOL_NAMES.map(key => [key, choose('tools', key, true)])) as ToolSelection
-  const decisionOnly = choose('workspace', 'decisionOnly', false) as boolean
-  const pendingDecisions = { interactionMode: choose('pendingDecisions', 'interactionMode', decisionOnly ? 'async-decision' : 'native-question') as DecisionInteractionMode }
+  sources['workspace.decisionOnly'] = 'safe-initial'
+  const pendingDecisions = { interactionMode: choose('pendingDecisions', 'interactionMode', 'native-question') as DecisionInteractionMode }
   const workspaceEnabled = choose('workspace', 'enabled', false) as boolean
   const skillsEnabled = choose('skills', 'enabled', true) as boolean
   const requestedUse = choose('skills', 'persistentUse', true) as boolean
@@ -309,15 +329,14 @@ export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string
   const collaborationEnabled = parsed.extensionEnabled && workspaceEnabled && skillsEnabled && workspaceVerified
   const features = {} as Record<FeatureName, EffectivePolicy['features'][FeatureName]>
   for (const feature of FEATURE_NAMES) {
-    const configured = choose(feature, 'enabled', false) as boolean
-    const requested = decisionOnly ? feature === 'pendingDecisions' : configured
-    const reason = !skillsEnabled ? 'skills-disabled' : !parsed.extensionEnabled ? 'extension-disabled' : !workspaceEnabled ? 'workspace-disabled' : decisionOnly && !requested ? 'decision-only' : !requested ? 'feature-disabled'
+    const requested = choose(feature, 'enabled', false) as boolean
+    const reason = !skillsEnabled ? 'skills-disabled' : !parsed.extensionEnabled ? 'extension-disabled' : !workspaceEnabled ? 'workspace-disabled' : !requested ? 'feature-disabled'
       : !workspaceVerified ? 'workspace-unverified'
       : feature === 'windows' && (windows.ticketWindowSize === null || windows.runningSubagentLimit === null) ? 'window-capacity-unset' : null
     features[feature] = { requested, status: reason === null ? 'configured'
       : reason === 'workspace-unverified' || reason === 'window-capacity-unset' ? 'unsupported' : 'disabled', reason }
   }
-  const display = Object.fromEntries(DISPLAY_NAMES.map(key => [key, choose('display', key, decisionOnly && key === 'inputSummary' || DISPLAY_INITIAL[key])])) as Required<DisplayPatch>
+  const display = Object.fromEntries(DISPLAY_NAMES.map(key => [key, choose('display', key, DISPLAY_INITIAL[key])])) as Required<DisplayPatch>
   return freeze({ configurationRevision: parsed.revision, controlWorkspaceId: workspaceId, workspaceVerified,
-    extensionEnabled: parsed.extensionEnabled, workspaceEnabled, decisionOnly, tools, skillsEnabled, persistentUse, recovery, collaborationEnabled, features, windows, pendingDecisions, display, sources })
+    extensionEnabled: parsed.extensionEnabled, workspaceEnabled, decisionOnly: false, tools, skillsEnabled, persistentUse, recovery, collaborationEnabled, features, windows, pendingDecisions, display, sources })
 }

@@ -15,6 +15,12 @@ export interface DeliveryMapping {
         readonly reason?: string;
     };
     readonly occupancy: Readonly<Record<'acquire' | 'retain' | 'release' | 'idle' | 'overlay', readonly string[]>>;
+    readonly pause?: {
+        readonly start: readonly string[];
+        readonly end: readonly string[];
+        readonly ref: string;
+        readonly target: string;
+    };
 }
 export interface DeliveryRow {
     readonly batch: string;

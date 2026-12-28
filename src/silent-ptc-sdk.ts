@@ -1,9 +1,11 @@
 // Historical DSH 0.2.3-alpha.2 `tools:sdk` projection only. The Host must
 // identify the structured section before calling this helper.
 const collaborationTools = new Set([
-  'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_decision', 'workflows_delegate',
-  'workflows_history', 'workflows_record', 'workflows_resource', 'workflows_window', 'workflows_worktree',
+  'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_delegate',
+  'workflows_history', 'workflows_mapping', 'workflows_record',
   'workflows_team', 'workflows_responsibility', 'workflows_inbox',
+  // Strip retired names from historical SDKs too. This is not a registration list.
+  'workflows_window', 'workflows_resource', 'workflows_worktree', 'workflows_decision',
 ])
 
 /** Match only names owned by this bundle's verified collaboration surface. */

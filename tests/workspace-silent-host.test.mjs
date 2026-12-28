@@ -1,7 +1,7 @@
 import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { actualAgent, caller, createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture, ticket, workflow } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
 import { operatorPeer } from './fixtures/peer.mjs'
 import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
@@ -31,9 +31,9 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   const intent = policy(undefined, { display: { inputSummary: true } })
   await f.saveEnabledFixturePolicy(intent)
   await runtime.created(caller(fork.id), signal(), fork)
-  await runtime.applyInstrument(caller(root.id), root.id, { action: 'put-workflow', workflowId: 'flow', expectedRevision: 0, operationId: 'flow', value: workflow }, signal())
-  await runtime.applyInstrument(caller(root.id), root.id, { action: 'put-ticket', workflowId: 'flow', localTicketId: 'A', expectedRevision: 1, operationId: 'ticket', value: ticket() }, signal())
-  await runtime.applyTicketWindow(caller(root.id), root.id, { action: 'reserve', workflowId: 'flow', localTicketId: 'A', operationId: 'hold-A' }, signal())
+  await runtime.applyInstrument(caller(root.id), root.id, { action: 'put-workflow', workflowId: 'flow', expectedRevision: 0, operationId: 'flow', value: { title: 'Team', axes: [] } }, signal())
+  const reference = { source: { kind: 'unverified' }, locator: 'fixture-A' }
+  await runtime.applyInstrument(caller(root.id), root.id, { action: 'put-task-reference', workflowId: 'flow', localTicketId: 'A', expectedRevision: 1, operationId: 'ticket', value: reference }, signal())
   await runtime.assign(caller(root.id), { sessionId: child.id, workflowId: 'flow', ticketIds: ['A'] }, signal())
   await runtime.assign(caller(child.id), { sessionId: nested.id, workflowId: 'flow', ticketIds: ['A'] }, signal())
   const pre = (agent, step, messages = []) => ctx.waterfall('agent/pre-step', { agent, turn: 1, step, signal: signal() }, async () => ({ kind: 'enter', messages }))
@@ -64,8 +64,8 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   }
   const capturedRead = await executeRegistryTool(ctx, { name: 'workflows_record', arguments: { request: { action: 'read' } }, callId: 'team-stale-record', agent: child, signal: signal(), toolStep: old }, loadSDK)
   assert.equal(capturedRead.isError, true, 'pinned record overview must not leak T/S')
-  const writes = await executeRegistryTool(ctx, { name: 'workflows_window', arguments: { request: { action: 'release', workflowId: 'flow', localTicketId: 'A', generation: 1, operationId: 'stale-release' } }, callId: 'team-stale-window', agent: child, signal: signal(), toolStep: old }, loadSDK)
-  assert.equal(writes.isError, true, 'captured plugin window surface is not authority')
+  const writes = await executeRegistryTool(ctx, { name: 'workflows_record', arguments: { request: { action: 'apply', command: { action: 'put-task-reference', workflowId: 'flow', localTicketId: 'A', expectedRevision: 2, operationId: 'stale-reference', value: { ...reference, locator: 'stale-update' } } } }, callId: 'team-stale-reference', agent: child, signal: signal(), toolStep: old }, loadSDK)
+  assert.equal(writes.isError, true, 'captured plugin record surface is not authority')
   const userRead = await runtime.readSession(operator, child.id, signal())
   assert.equal(userRead.team.role, 'member'); assert.ok(userRead.records, 'operator keeps the existing authorized read')
   const compact = await runtime.readInputProgress(operator, child.id, signal())
@@ -99,7 +99,9 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   assert.doesNotMatch(await promptFor(fork), /Team direct member|Team helper/)
   assert.ok(owned(capture(ctx, root)).includes('workflows_record'))
   const lead = await runtime.readSession(operator, root.id, signal())
-  assert.equal(lead.windows.T.used, 1, 'the captured release did not mutate T')
+  assert.equal(lead.records.taskReferences[0].value.locator, 'fixture-A')
+  assert.equal(lead.windows.T, undefined)
+  assert.ok(!owned(capture(ctx, root)).includes('workflows_mapping'))
   assert.equal(lead.windows.S.used, 1, 'native running observation remains available to Lead')
   board.rootUnavailable = true
   assert.doesNotMatch(await promptFor(child), /Team direct member/)
@@ -387,12 +389,10 @@ for (const { executor, held } of requestProbes) test(
       const current = requests.at(-1)
       assertUnrelated(current, text)
       const { nativeTools, historyTools, snapshot } = ownedContent(current)
-      assert.equal(snapshot, true)
-      assert.deepEqual(nativeTools, executor === 'native' ? ['workflows_decision'] : [])
-      assert.ok(historyTools.every(name => name === 'workflows_decision'))
-      const messages = JSON.stringify(current.messages)
-      assert.doesNotMatch(messages, /workflows_(?!decision)|collaboration-instrument/)
-      if (executor === 'ptc') assert.match(messages, /tools\.workflows_decision: \(args: /)
+      assert.equal(snapshot, false)
+      assert.deepEqual(nativeTools, [])
+      assert.deepEqual(historyTools, [])
+      assert.doesNotMatch(JSON.stringify(current.messages), /workflows_(decision|record|mapping|window|resource|worktree)|collaboration-instrument/)
     }
     await runtime.savePolicy(operator, enabled, 4, signal())
     await follow('back to full')
@@ -403,9 +403,10 @@ for (const { executor, held } of requestProbes) test(
     for (const [selection, names, quick = false] of [
       [{ record: true, history: true }, ['history', 'record']],
       [{ record: true }, ['record']],
-      [{ record: 'decisions', worktree: true }, ['decision', 'worktree']],
-      [{}, ['decision'], true],
-      [{ worktree: true }, ['worktree']],
+      [{ record: true, window: true }, ['mapping', 'record']],
+      [{ record: 'decisions', worktree: true }, []],
+      [{}, [], true],
+      [{ worktree: true, resource: true, window: true }, []],
       [{}, []],
     ]) {
       const text = 'custom tools ' + revision
@@ -419,7 +420,7 @@ for (const { executor, held } of requestProbes) test(
       const bindings = current.messages.filter(m => m.role === 'system').flatMap(m => [...JSON.stringify(m.content).matchAll(/tools\.(workflows_[a-z]+): \(args: /g)].map(match => match[1]))
       assert.deepEqual(executor === 'native' ? nativeTools : [...new Set(bindings)].sort(), expected, text)
       assert.ok(historyTools.every(name => expected.includes(name)), text)
-      assert.equal(snapshot, quick || !!selection.record, text)
+      assert.equal(snapshot, selection.record === true, text)
       const prompts = current.messages.filter(m => m.role === 'user').map(m => JSON.stringify(m.content)).join(' ')
       for (const ref of prompts.matchAll(/workflows_[a-z]+/g)) assert.ok(expected.includes(ref[0]), text + ': stale guidance ' + ref[0])
     }

@@ -8,18 +8,14 @@ import type { InputProgressChoice } from './client-input-progress.js';
 import { type DecisionText } from './client-recommendation-policy.js';
 import type { RecommendationRemote } from './controls/recommendation-contract.js';
 import type { EffectivePolicy, PolicyField, PolicyIntent, PolicySnapshot } from './controls/policy.js';
-import type { InstrumentSnapshot } from './controls/instruments.js';
-import type { DecisionRecord, InstrumentCommand } from './controls/instrument-state.js';
 import type { WindowSnapshot } from './controls/windows.js';
-import type { WorktreeBindingCurrent } from './controls/worktree-bindings.js';
-import type { WorktreeObservationView } from './controls/worktree-observations.js';
 import type { NativeExecutionView } from './controls/native-executions.js';
 import type { ControlsRemote as HostControlsRemote, HostCaller, NativeStopRow, PolicyGrants, RuntimeSnapshot, SessionSummary, SessionSummaryBatch, ObservedSessionRequest } from './controls/remote-contract.js';
 export declare const PACKAGE_NAME = "@lmgatex/dsh-workflows";
 export declare const TAB_KIND = "workflows-collaboration";
 export declare const TAB_ID: string;
 export declare const ROW_KEY: string;
-export declare const OWN_TOOL_NAMES: readonly ["workflows_record", "workflows_window", "workflows_resource", "workflows_controls", "workflows_assign", "workflows_history", "workflows_worktree", "workflows_delegate", "workflows_audit", "workflows_decision", "workflows_team"];
+export declare const OWN_TOOL_NAMES: readonly ["workflows_record", "workflows_mapping", "workflows_controls", "workflows_assign", "workflows_history", "workflows_delegate", "workflows_audit", "workflows_team"];
 export declare const UNSUPPORTED_SEATS: readonly {
     key: string;
     reason: string;
@@ -267,23 +263,12 @@ interface SummaryFace extends DeliveryNavigation, DecisionInputFace, SubagentFac
     readonly readProgress?: NonNullable<ControlsRemote['readInputProgress']>;
 }
 type HeaderProps = PropsRuntime<'conversation.session.header.utilities'> & SummaryFace;
-/** T is explicit bookkeeping; S tracking is not proof that all runtime work is known. */
 /** State the published outcome; 'unobservable' reads as unobservable, never as a cause. */
 export declare function nativeStopText(row: NativeStopRow, t?: DecisionText): string;
 /** One native execution row; observed/inferred labels never become completion proof. */
 export declare function nativeExecutionText(row: NativeExecutionView, t?: DecisionText): string;
 export declare function windowSummary(windows: WindowSnapshot | null, health?: ClientSessionSnapshot['health'], t?: DecisionText): readonly string[];
 export declare function WindowProjection(props: {
-    readonly t?: DecisionText;
-    readonly view: ClientSessionSnapshot;
-}): ReactElement;
-/** Aggregate read health controls the count; per-resource physical inspection never erases metadata. */
-export declare function resourceSummary(view: ClientSessionSnapshot, t?: DecisionText): {
-    readonly label: string;
-    readonly count: number | null;
-    readonly reason: string | null;
-};
-export declare function ResourceProjection(props: {
     readonly t?: DecisionText;
     readonly view: ClientSessionSnapshot;
 }): ReactElement;
@@ -363,8 +348,6 @@ export declare function ObservedInputSummary(props: PropsRuntime<'conversation.i
     readonly prior?: WeakSet<Observation<ClientSessionSnapshot>> | undefined;
     readonly readingControl?: InputReadingControl;
 }): ReactElement | null;
-/** Explicit user answer; the Host RPC derives the real author, never the command. */
-export declare function decisionAnswerCommand(records: InstrumentSnapshot, decision: DecisionRecord, answer: string, status: string, pending: boolean, awaitingImplementation: boolean | undefined, operationId: string): InstrumentCommand;
 type DetailsProps = PropsRuntime<'sidebar.right.pane.tab'> & SessionFace & DeliveryConnection & {
     readonly remote: ControlsRemote;
 };
@@ -376,32 +359,6 @@ export declare function CollaborationTabTitle(props: PropsRuntime<'sidebar.right
     readonly summary: SummaryObserver;
     readonly workflowLocale?: WorkflowLocale | undefined;
 }): ReactElement | null;
-export declare function bindingSummary(view: ClientSessionSnapshot): string;
-export declare function WorktreeBindingsPanel(props: {
-    readonly t?: DecisionText;
-    readonly view: ClientSessionSnapshot;
-    readonly remote: ControlsRemote;
-    readonly refresh: () => Promise<void>;
-}): ReactElement;
-export declare function observationSummary(view: ClientSessionSnapshot): string;
-export declare function WorktreeObservationsPanel(props: {
-    readonly view: ClientSessionSnapshot;
-    readonly remote: ControlsRemote;
-    readonly refresh: () => Promise<void>;
-}): ReactElement;
-export declare function WorktreeObservationEditor(props: {
-    readonly sessionId: string;
-    readonly row: WorktreeObservationView;
-    readonly remote: ControlsRemote;
-    readonly refresh: () => Promise<void>;
-}): ReactElement;
-export declare function WorktreeBindingEditor(props: {
-    readonly t?: DecisionText;
-    readonly sessionId: string;
-    readonly row: WorktreeBindingCurrent;
-    readonly remote: ControlsRemote;
-    readonly refresh: () => Promise<void>;
-}): ReactElement;
 /** Effects only fence lifetime; all history reads are initiated by explicit clicks. */
 export declare function HistoryPanel(props: {
     readonly t?: DecisionText;

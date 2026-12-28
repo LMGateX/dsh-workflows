@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
-import { caller, deferred, fixture, mountedFixture, policy, signal, ticket, workflow } from './fixtures/runtime-host.mjs'
+import { caller, deferred, fixture, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
+
+const workflow = { title: 'History identities', axes: [] }
 
 const root = caller('root'), other = caller('other')
 const text = messages => messages.map(message => message.content[0].text).join('')
@@ -37,12 +39,12 @@ function interceptCaptureRead(storage, lateFailure) {
 async function assertOtherProgress(f, independent) {
   const writing = f.runtime.applyInstrument(other, 'other', {
     operationId: 'independent-mutation', workflowId: 'flow', localTicketId: 'OTHER',
-    action: 'put-ticket', expectedRevision: independent.records.businessRevision, value: ticket(),
+    action: 'put-task-reference', expectedRevision: independent.records.businessRevision, value: { source: { kind: 'unverified' }, locator: 'OTHER' },
   }, signal())
   const consuming = f.runtime.preStep(other, signal(), [], 'other:1')
   try {
     assert.match(text(await consuming), /Current runtime facts/, 'the independently registered owner is current before release')
-    assert.equal((await writing).snapshot.tickets[0].localTicketId, 'OTHER')
+    assert.equal((await writing).snapshot.taskReferences[0].localTicketId, 'OTHER')
   } catch (error) {
     void writing.catch(() => {})
     throw error
@@ -51,12 +53,13 @@ async function assertOtherProgress(f, independent) {
 
 test('window capture timeout releases the effects queue and leaves the source operation retryable', { timeout: 8000 }, async t => {
   const { f, independent, history } = await prepareOwners(t, { consumptionTimeoutMs: 350 })
-  await f.apply('put-ticket', { localTicketId: 'WINDOW', value: ticket() })
   const swap = history.compareAndSwap.bind(history)
   const baseline = (await history.read()).revision
   history.compareAndSwap = async () => { throw new Error('derived window history missing before the test') }
-  const reserved = await f.window('reserve', 'WINDOW')
-  assert.equal(f.runtime.modelMutationOutcome(reserved).historyCapture.status, 'failed')
+  f.ports.nativeActivity = async () => ({ known: false, reason: 'new-knowledge', liveAgents: [...f.agents.values()] })
+  await f.reopen()
+  const current = await f.read()
+  assert.ok(current.health.some(row => row.scope === 'history' && row.status === 'unknown'))
   assert.equal((await history.read()).revision, baseline)
 
   let writes = 0
@@ -84,12 +87,13 @@ test('window capture timeout releases the effects queue and leaves the source op
   assert.equal(writes, 0, 'the abandoned capture must not start a late history write')
   assert.match(text(await f.runtime.preStep(root, signal(), [], 'root:2')), /Current runtime facts/)
   assert.equal(writes, 1)
-  const captured = await f.runtime.historyAction(root, 'root', { action: 'query', query: { kind: 'ticket-window' } }, signal())
-  assert.equal(captured.rows.filter(row => row.recordId.includes('WINDOW')).length, 1)
+  const captured = await f.runtime.historyAction(root, 'root', { action: 'query', query: { kind: 'runtime-knowledge' } }, signal())
+  const detail = await f.runtime.historyAction(root, 'root', { action: 'detail', historyIds: captured.rows.map(row => row.historyId) }, signal())
+  assert.equal(detail.rows.filter(row => JSON.stringify(row.snapshot).includes('new-knowledge')).length, 1)
   assert.equal(writes, 1)
 })
 
-test('aborted resource capture releases the effects queue before a late read rejection and retries once', { timeout: 8000 }, async t => {
+test('legacy resource storage is not opened for projection, history or consumption', async t => {
   const { f, first, independent, history } = await prepareOwners(t, { consumptionTimeoutMs: 500 })
   const resource = {
     resourceId: 'uncaptured-resource', controlWorkspaceId: first.instance.controlWorkspaceId, ownerInstanceId: first.instance.instrumentInstanceId,
@@ -103,37 +107,20 @@ test('aborted resource capture releases the effects queue before a late read rej
     references: [], retireRequest: null, entrancesClosed: false, nativeColdResumeClosed: false, diagnostic: null,
   }
   assert.equal(await f.resourceStorage.compareAndSwap(0, { schemaVersion: 1, revision: 1, resources: [resource], leases: [] }), true)
-  const swap = history.compareAndSwap.bind(history)
-  const baseline = (await history.read()).revision
-  let writes = 0
-  history.compareAndSwap = (...args) => { writes++; return swap(...args) }
-  const gated = interceptCaptureRead(f.resourceStorage, new Error('private late physical read fault'))
-  f.ports.captureResourceStorage = () => ({ opened: f.resourceStorage })
-  const control = new AbortController(), reason = new Error('stop waiting for history resource read')
-  const preparing = f.runtime.preStep(root, control.signal, [], 'root:1')
-  try {
-    await Promise.race([gated.entered.promise, preparing.then(() => assert.fail('no preparation read entered'))])
-    const rejected = assert.rejects(preparing, error => error === reason)
-    control.abort(reason)
-    await rejected
-    await assertOtherProgress(f, independent)
-    assert.equal(writes, 0)
-  } finally {
-    gated.release.resolve()
-    if (gated.reads >= 2) await gated.settled.promise
-    await Promise.allSettled([preparing])
-    await f.runtime.serializePolicyPermission(async () => {})
-  }
-  assert.equal((await history.read()).revision, baseline)
-  const retry = await f.runtime.preStep(root, signal(), [], 'root:2')
-  assert.match(text(retry), /Current runtime facts/)
-  assert.doesNotMatch(text(retry), /private late physical read fault|history-capture-unavailable/)
-  const captured = await f.runtime.historyAction(root, 'root', { action: 'query', query: { kind: 'resource' } }, signal())
-  assert.deepEqual(captured.rows.map(row => row.recordId), [resource.resourceId])
-  assert.equal(writes, 1)
+  const read = f.resourceStorage.read.bind(f.resourceStorage)
+  let reads = 0
+  f.resourceStorage.read = async () => { reads++; return read() }
+  await f.reopen()
+  await f.read()
+  await f.runtime.preStep(root, signal(), [], 'root:1')
+  await f.runtime.historyAction(root, 'root', { action: 'query', query: {} }, signal())
+  assert.equal(reads, 0)
+  assert.deepEqual((await read()).resources, [resource])
+  assert.doesNotMatch(JSON.stringify(await history.read()), /uncaptured-resource/)
 })
 
-for (const [name, port] of [['windows', 'captureWindowStorage'], ['resources', 'captureResourceStorage']]) {
+{
+  const name = 'windows', port = 'captureWindowStorage'
   test(`mounted cold ${name} open retains the effects queue and aborts before the first journal read`, { timeout: 8000 }, async t => {
     const entered = deferred(), release = deferred()
     let opens = 0, journalReads = 0

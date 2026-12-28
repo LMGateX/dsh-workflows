@@ -50,7 +50,7 @@ description: 设计、修改、测试或发布工作流集合及其成员 Skill�
 
 复用项目术语库。遇到歧义或约束变化时，查阅[术语检查](references/terminology.zh-CN.md)。保留标识符，对照执行者、时机、范围、例外与停止条件。
 
-仅在涉及协作时查阅[工具参考](references/collaboration-tools.zh-CN.md)。例如记录票据和进度（`workflows_record`）、提请裁决（`workflows_decision`）、分配给已有直属子代理（`workflows_assign`）、查看工作树绑定（`workflows_worktree`）、查阅历史（`workflows_history`）。说明获准的替代方案，不绕过审批。
+涉及协作时查阅[工具参考](references/collaboration-tools.zh-CN.md)。写明结果与权威来源，不把可选插件写成前提，不另建跟踪器重复登记文档事实。说明集成不可用时的做法，不得绕过授权。
 
 ### 可选：先给 Markdown 决策图，再逐步解释
 

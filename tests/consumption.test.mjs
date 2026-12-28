@@ -79,6 +79,7 @@ function snapshot() {
   return {
     sessionId: identity.sessionId, instance: { ...instance },
     policy: { configurationRevision: 1, controlWorkspaceId: 'workspace', workspaceVerified: true, extensionEnabled: true,
+      collaborationEnabled: true, tools: { window: true, record: true },
       features: Object.fromEntries(['binding', 'lifecycle', 'windows', 'ticketProgress', 'pendingDecisions'].map(key => [key, { requested: true, status: 'configured', reason: null }])),
       windows: { ticketWindowSize: 2, runningSubagentLimit: 2 }, pendingDecisions: { interactionMode: 'native-question' },
       display: { header: true, inputSummary: true, rightPanel: true, sessionList: true, timeline: true }, sources: {} },
@@ -87,7 +88,7 @@ function snapshot() {
       workflows: [{ workflowId: 'flow', revision: 1, value: { title: 'Task', axes: [{ axisKey: 'progress', label: 'Progress', counting: 'exclusive', statuses: [{ statusKey: 'partial', label: 'Partially complete', meaning: 'Task-defined partial delivery' }] }] }, history: [] }],
       tickets: [{ workflowId: 'flow', localTicketId: 'A', revision: 1, value, history }],
       decisions: [{ workflowId: 'old-flow', decisionId: 'old-obligation', revision: 1, value: { question: 'Choose follow-up', status: 'awaiting response', pending: true }, history: [], view: { read: false, hidden: false } }],
-      changes: [], summary: { countingScope: 'instance', totalTickets: 1, statusCounts: [], pendingDecisionCount: 1, pendingUserDecisionCount: 0, pendingForPrincipalCount: 0, awaitingImplementationCount: 0 } },
+      changes: [], summary: { decisionSource: 'current', countingScope: 'instance', totalTickets: 1, statusCounts: [], pendingDecisionCount: 1, pendingUserDecisionCount: 0, pendingForPrincipalCount: 0, awaitingImplementationCount: 0 } },
     windows: { instance: { ...instance }, revision: 1, configurationRevision: 1, capability: 'cooperative', status: 'ready', reason: null,
       scope: { kind: 'coordinator' }, runtimeKnowledge: { runtimeId: 'boot-A', known: true, reason: null },
       tickets: [], executions: [{ ...instance, executionId: 'research', generation: 1, leaseId: 'lease-A', workflowId: 'flow', localTicketId: null,
@@ -135,31 +136,6 @@ async function consume(feed, nativeMessages, signal) {
   return { result, messages }
 }
 
-test('legacy consumption without owner policy retains ordinary decision flow without reporting authorization', async () => {
-  const f = fixture()
-  const { result } = await consume(f.feed, [])
-  assert.match(result.text, /Ordinary flow applies/)
-  assert.doesNotMatch(result.text, /Recommendation support:|ownerDecisionPolicy|preauthorized this recommended option/)
-})
-
-test('static guidance explains adoption without advertising or pulsing on changes to an empty policy', async () => {
-  const f = fixture()
-  f.current = { ...f.current, ownerDecisionPolicy: { revision: 2, status: 'active', epochId: 'epoch-2', expiresAt: 5000, scope: 'new-decisions', reason: null } }
-  let { result } = await consume(f.feed, [])
-  assert.match(result.text, /Ordinary flow applies unless the recommendation is currently adoptable:/)
-  assert.match(result.text, /Recommend an exact option key/)
-  assert.match(result.text, /adopt-decision-recommendation/)
-  assert.match(result.text, /SAME decisionId/)
-  assert.match(result.text, /A candidate is not a choice; ask again only if explicitly required/)
-  assert.match(result.text, /not a user reply or execution permission/)
-  assert.match(result.text, /business revision, not sourceRevision/)
-  assert.match(result.text, /Never reuse stale authority/)
-  assert.doesNotMatch(result.text, /Recommendation support:|ownerDecisionPolicy|epoch-2|expiresAt/)
-  f.current = { ...f.current, ownerDecisionPolicy: { ...f.current.ownerDecisionPolicy, status: 'expired' } }
-  ;({ result } = await consume(f.feed, []))
-  assert.equal(result.text, null)
-})
-
 function consumptionFacts(result) {
   assert.equal(result.freshness, 'current')
   return JSON.parse(result.text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
@@ -206,8 +182,9 @@ test('an assigned worker receives only current facts for their task, not coordin
   current.nativeExecutions = [nativeExecution({ headerCwd: '/tree/private-execution' })]
   current.health.push({ scope: 'history', status: 'current', reason: 'Private full health material' })
   const { text, freshness } = await f.read()
-  assert.equal(freshness, 'current')
-  for (const expected of [/Assigned worker/, /Ticket A/, /Assigned task reference/, /Pending assigned question/, /Apply assigned decision/, /Effective assigned conclusion/, /Production/, /workflows_record/]) assert.match(text, expected)
+  assert.match(text, /Assigned task reference/)
+  assert.match(text, /"pendingUserDecisionCount":1/)
+  assert.doesNotMatch(text, /Pending assigned question|Apply assigned decision|Effective assigned conclusion|Ticket A/)
   assert.doesNotMatch(text, /Private |\/tree\/|old-obligation|nativeExecutions|"T"|"S"|coordinator registry|Management feature|Recommendation support:/)
 })
 
@@ -240,7 +217,7 @@ test('worker summaries stay within 4 KiB and track changes only to relevant curr
   assert.equal((await f.read()).text, null, 'a global or sibling change is not a new worker snapshot')
   current.records.decisions[0].value.ticketIds = ['B']
   assert.notEqual((await f.read()).text, null, 'the same decision now applies to a different assigned task')
-  current.records.tickets.at(-2).value.summary += 'meaningful tail edit'
+  current.records.taskReferences.at(-1).value.label += 'meaningful tail edit'
   assert.notEqual((await f.read()).text, null, 'an omitted but relevant change invalidates the prior snapshot')
 })
 
@@ -268,231 +245,9 @@ test('a worker with missing ledgers uses only verified assignment and never fall
   assert.match(disagrees.text, /"assignment":null,"records":null/)
   assert.doesNotMatch(disagrees.text, /Ticket A|old-obligation|Current runtime facts/)
 })
-
-const candidateSupport = () => ({ status: 'candidate', candidate: { optionKey: 'read-only', decisionRevision: 7,
-  policyEpochId: 'epoch-current', policyRevision: 2, expiresAt: null } })
-function assertCurrentSupport(projected, expected) {
-  assert.equal(projected.status, expected.status)
-  if (expected.status !== 'candidate') return assert.deepEqual(projected, { status: expected.status })
-  const { expiresAt: _, ...candidate } = expected.candidate
-  assert.deepEqual(projected.candidate, candidate)
-  assert.match(projected.notice, /preauthorized this recommended option for this decision.*Not yet adopted/)
-}
-
-test('recovery describes authorization on the current decision, not the owner policy or its duration', async () => {
-  async function project(expiresAt, status = 'candidate') {
-    const f = fixture()
-    f.current.ownerDecisionPolicy = { revision: 2, status: status === 'candidate' ? 'active' : 'expired',
-      epochId: 'epoch-current', expiresAt, scope: 'new-decisions', reason: null }
-    const support = status === 'candidate' ? candidateSupport() : { status, reason: 'policy-expired' }
-    if (support.candidate) support.candidate.expiresAt = expiresAt
-    f.current.records.decisions = [currentDecision('current-question', {}, support)]
-    return f.feed.readForConsumption(identity)
-  }
-  const persistent = await project(null)
-  const timed = await project(5000)
-  for (const { text } of [persistent, timed]) {
-    const row = consumptionFacts({ freshness: 'current', text }).records.decisions.rows[0]
-    assert.match(row.recommendationSupport.notice, /preauthorized this recommended option for this decision.*Not yet adopted/)
-    assert.equal(row.recommendationSupport.candidate.optionKey, 'read-only')
-    assert.doesNotMatch(text, /ownerDecisionPolicy|expiresAt|Recommendation support: active/)
-  }
-  assert.equal(persistent.text, timed.text, 'the duration must not affect the rendered snapshot')
-  const expired = await project(5000, 'not-eligible')
-  assert.doesNotMatch(expired.text, /preauthorized this recommended option|policy-expired|expiresAt/)
-  assert.deepEqual(consumptionFacts(expired).records.decisions.rows[0].recommendationSupport, { status: 'not-eligible' })
-})
-
-test('pending-user candidate survives four older awaiting obligations within the existing decision budget', async () => {
-  const f = fixture()
-  const old = Array.from({ length: 4 }, (_, i) => currentDecision('a-old-' + i, { pending: false, awaitingImplementation: true,
-    result: 'Old commitment and constraints '.repeat(30) }))
-  const candidate = currentDecision('z-new-question', { options: [{ key: 'read-only', label: 'Wait for a read-only runtime' }],
-    recommendation: 'read-only' }, candidateSupport())
-  f.current.records.decisions = [...old, candidate]
-  Object.assign(f.current.records.summary, { pendingDecisionCount: 1, pendingUserDecisionCount: 1, awaitingImplementationCount: 4 })
-  const before = structuredClone(f.current)
-  const facts = consumptionFacts(await f.feed.readForConsumption(identity))
-  const category = facts.records.decisions
-  assert.equal(category.rows[0].decisionId, 'z-new-question')
-  assertCurrentSupport(category.rows[0].recommendationSupport, candidateSupport())
-  assert.deepEqual(category.rows[0].query, { tool: 'workflows_record', action: 'read', query: { kind: 'decision', recordId: '["flow","z-new-question"]', limit: 20 } })
-  assert.equal(category.query.tool, 'workflows_record')
-  assert.equal(category.total, 5)
-  assert.equal(category.shown, category.rows.length)
-  assert.equal(category.more, category.shown < 5)
-  assert.ok(JSON.stringify(category).length <= 1850)
-  assert.equal(facts.records.summary.awaitingImplementationCount, 4)
-  assert.deepEqual(f.current, before)
-})
-
-test('long decision bodies retain exact candidate and pending addressee with current read recovery', async () => {
-  const f = fixture()
-  f.current.records.scope = { kind: 'assigned', workflowId: 'flow', ticketIds: [] }
-  const support = candidateSupport()
-  support.candidate.optionKey = 'opaque-option-'.repeat(35)
-  support.candidate.policyEpochId = 'opaque-epoch-'.repeat(35)
-  f.current.records.decisions = [currentDecision('long-body', { question: 'Question '.repeat(1000), context: 'Background '.repeat(1000),
-    result: 'Existing constraints '.repeat(1000), options: [{ key: support.candidate.optionKey, label: 'Label '.repeat(1000) }],
-    recommendation: support.candidate.optionKey }, support)]
-  const category = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions
-  assert.equal(category.shown, 1)
-  const row = category.rows[0]
-  assert.equal(row.value.pending, true)
-  assert.deepEqual(row.value.addressee, { kind: 'user' })
-  assertCurrentSupport(row.recommendationSupport, support)
-  assert.equal(row.sourceRevision, 7)
-  assert.equal(row.query.tool, 'workflows_record')
-  assert.equal(row.query.query.recordId, '["flow","long-body"]')
-  assert.ok(JSON.stringify(category).length <= 1850)
-})
-
-test('oversized candidate tokens use status plus current locator without starving later short pending rows', async () => {
-  const f = fixture()
-  const support = candidateSupport()
-  support.candidate.optionKey = 'opaque-key-'.repeat(300)
-  support.candidate.policyEpochId = 'opaque-epoch-'.repeat(300)
-  const impossible = currentDecision('a-'.repeat(2000), {}, candidateSupport())
-  const oversized = currentDecision('b-large-token', { recommendation: support.candidate.optionKey,
-    options: [{ key: support.candidate.optionKey, label: 'Read only' }] }, support)
-  f.current.records.decisions = [impossible, oversized, currentDecision('c-short', {}, candidateSupport())]
-  const category = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions
-  assert.equal(category.total, 3)
-  assert.equal(category.more, true)
-  assert.equal(category.shown, 2)
-  assert.deepEqual(category.rows.map(row => row.decisionId), ['b-large-token', 'c-short'])
-  const row = category.rows[0]
-  assert.deepEqual(row.recommendationSupport, { status: 'candidate' })
-  assert.equal(row.query.query.recordId, '["flow","b-large-token"]')
-  assert.equal(row.value.recommendation, undefined)
-  assert.equal(row.value.options, undefined)
-  assert.ok(!JSON.stringify(category).includes('opaque-key-'))
-  assert.ok(!JSON.stringify(category).includes('opaque-epoch-'))
-  assert.ok(JSON.stringify(category).length <= 1850)
-})
-
-test('adopted selection without result survives compact recovery and OFF without replaying full policy', async () => {
-  const f = fixture()
-  const selection = { kind: 'owner-policy', selectedOptionKey: 'read-only', decisionSourceRevision: 7, authorizedAt: 20,
-    policy: { epochId: 'epoch-current', policyRevision: 2, scope: 'new-decisions', enabledAt: 10, expiresAt: null,
-      authorizedBy: { kind: 'user', principalId: 'operator-'.repeat(300), sessionId: null } } }
-  const row = currentDecision('adopted-no-result', { pending: false, awaitingImplementation: true, question: 'Context '.repeat(1000) },
-    { status: 'adopted', selection })
-  row.policySelection = selection
-  f.current.records.decisions = [row]
-  f.current.contextConclusions = [{ workflowId: 'flow', decisionId: 'retained-adoption', sourceRevision: 8,
-    result: null, policySelection: selection, source: row.provenance }]
-  f.current.policy.extensionEnabled = false
-  const result = await f.feed.readForConsumption(identity)
-  const facts = consumptionFacts(result)
-  const projected = facts.records.decisions.rows[0]
-  assert.ok(projected, 'large historical policy must not erase an adopted source')
-  assert.equal(projected.recommendationSupport.status, 'adopted')
-  for (const compact of [projected.recommendationSupport.selection, projected.policySelection, facts.contextConclusions.rows[0].policySelection]) {
-    assert.equal(compact.kind, 'owner-policy')
-    assert.equal(compact.selectedOptionKey, 'read-only')
-    assert.equal(compact.decisionSourceRevision, 7)
-    assert.deepEqual(compact.policy, { epochId: 'epoch-current', policyRevision: 2 })
-  }
-  assert.equal(projected.value.awaitingImplementation, true)
-  assert.ok(!JSON.stringify(facts.records.decisions).includes('operator-'))
-  assert.ok(JSON.stringify(facts.records.decisions).length <= 1850)
-  assert.match(result.text, /Management feature is OFF/)
-  assert.doesNotMatch(result.text, /Recommendation support: active/)
-})
-
-test('decision priority uses current row support then pending addressee and stable composite identity, never labels', async () => {
-  const f = fixture()
-  const rows = [
-    currentDecision('a-await', { pending: false, awaitingImplementation: true, status: 'urgent candidate' }),
-    currentDecision('b-agent', { addressee: { kind: 'agent' } }),
-    currentDecision('c-user', { status: 'closed', recommendationSupport: candidateSupport() }, { status: 'unknown', reason: 'policy-unavailable' }),
-    currentDecision('z-candidate', {}, candidateSupport()),
-  ]
-  f.current.records.decisions = rows
-  const first = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions
-  assert.deepEqual(first.rows.slice(0, 3).map(row => row.decisionId), ['z-candidate', 'c-user', 'b-agent'])
-  assert.equal(first.total, 4)
-  assert.equal(first.more, first.shown < 4)
-  f.current.records.decisions = rows.toReversed()
-  assert.equal((await f.feed.readForConsumption(identity)).text, null, 'input order must not change the canonical projection')
-  f.current.records.decisions = [rows[0], rows[1]]
-  assert.deepEqual(consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions.rows.map(row => row.decisionId), ['b-agent', 'a-await'])
-  // Within a priority class, use workflow plus decision ID, not insertion or free status.
-  f.current.records.decisions = [currentDecision('B'), { ...currentDecision('Z'), workflowId: 'a-flow' }, currentDecision('A')]
-  const tied = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions
-  assert.deepEqual(tied.rows.map(row => [row.workflowId, row.decisionId]), [['a-flow', 'Z'], ['flow', 'A'], ['flow', 'B']])
-})
-
-test('complete decision signature sees omitted bodies and support changes and retains honest zero removal', async () => {
-  const f = fixture()
-  const first = currentDecision('first', { context: 'Background '.repeat(1000) }, candidateSupport())
-  const hidden = currentDecision('z-hidden', { pending: false, awaitingImplementation: true, result: 'Constraint '.repeat(1000) })
-  const oversized = currentDecision('a-'.repeat(2000), {}, candidateSupport())
-  f.current.records.decisions = [oversized, first, hidden]
-  let category = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions
-  const signature = category.currentFactsSignature
-  assert.equal(category.total, 3)
-  assert.equal(category.more, true)
-  oversized.value.context = 'Changed entirely outside the shown rows'
-  category = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions
-  assert.notEqual(category.currentFactsSignature, signature)
-  const tailSignature = category.currentFactsSignature
-  first.value.context += 'Changed tail'
-  category = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions
-  assert.notEqual(category.currentFactsSignature, tailSignature)
-  for (const support of [{ status: 'not-eligible', reason: 'feature-disabled' }, { status: 'unknown', reason: 'policy-unavailable' }, candidateSupport()]) {
-    first.recommendationSupport = support
-    category = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions
-    assertCurrentSupport(category.rows.find(row => row.decisionId === 'first').recommendationSupport, support)
-  }
-  f.current.records.decisions = []
-  Object.assign(f.current.records.summary, { pendingDecisionCount: 0, pendingUserDecisionCount: 0, awaitingImplementationCount: 0 })
-  const facts = consumptionFacts(await f.feed.readForConsumption(identity))
-  assert.deepEqual(facts.records.decisions, [], 'known-empty means shown=total=0 and more=false')
-  assert.equal(facts.records.summary.pendingUserDecisionCount, 0)
-})
-
-test('opaque decision identity and option keys stay exact beyond the normal text briefing limit', async () => {
-  const f = fixture()
-  const id = 'decision-'.repeat(50)
-  const support = candidateSupport()
-  const row = currentDecision(id, { options: [{ key: support.candidate.optionKey, label: 'read only' }], recommendation: support.candidate.optionKey }, support)
-  f.current.records.decisions = [row]
-  const category = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions
-  assert.equal(category.rows[0].decisionId, id)
-  assert.equal(category.rows[0].query.query.recordId, JSON.stringify(['flow', id]))
-  assert.equal(category.rows[0].recommendationSupport.candidate.optionKey, support.candidate.optionKey)
-  assert.ok(JSON.stringify(category).length <= 1850)
-  support.candidate.optionKey = 'option-'.repeat(60)
-  f.current.records.decisions = [currentDecision('short-id', { options: [{ key: support.candidate.optionKey, label: 'read only' }], recommendation: support.candidate.optionKey }, { status: 'not-eligible', reason: 'no-creation-binding' })]
-  const keyed = consumptionFacts(await f.feed.readForConsumption(identity)).records.decisions.rows[0]
-  assert.equal(keyed.value.options[0].key, support.candidate.optionKey)
-  assert.equal(keyed.value.recommendation, support.candidate.optionKey)
-  assert.equal(keyed.recommendationSupport.status, 'not-eligible')
-})
-
-test('a held window slot whose ticket sits in a terminal status is reported for authored release', async () => {
-  const f = fixture()
-  f.current.policy.collaborationEnabled = true
-  f.current.policy.windows.injectT = true
-  f.current.windows.tickets = [{ workflowId: 'flow', localTicketId: 'A', held: true, generation: 2 }]
-  Object.assign(f.current.windows.T, { used: 1, available: 1 })
-  f.current = { ...f.current, pendingRelease: [{ workflowId: 'flow', localTicketId: 'A', generation: 2, label: '已交付' }] }
-  const { result } = await consume(f.feed, [])
-  assert.match(result.text, /T pending release: pendingRelease reflects authored terminal markers/)
-  assert.match(result.text, /workflows_window release requires the exact workflowId[/]localTicketId[/]generation/)
-  assert.doesNotMatch(result.text, /use workflows_window release|verify integration and acceptance first/)
-  const release = consumptionFacts(result).pendingRelease.rows[0]
-  assert.equal(release.localTicketId, 'A')
-  assert.equal(release.label, '已交付')
-  assert.equal(release.generation, 2)
-})
-
-test('pure emitted module only shares the browser-pure recommendation projection', () => {
+test('formatter does not import runtime modules', () => {
   const imports = output.split('\n').filter(line => /^import .+ from /.test(line))
-  assert.equal(imports.length, 1)
-  assert.ok(imports[0].includes("from './recommendation-contract.js'"))
+  assert.deepEqual(imports, [])
   assert.match(output, /export class InstrumentConsumption/)
   assert.doesNotMatch(output, /job_output|lastAssistantMessage|step-reject|monkeypatch/)
 })
@@ -503,37 +258,10 @@ test('current records and minimal protocol append independently without touching
   const { result, messages } = await consume(f.feed, input)
   assert.equal(result.freshness, 'current'); assert.equal(messages[0], native); assert.equal(input.length, 1)
   assert.equal(messages[1].source.kind, 'host-plugin')
-  assert.match(result.text, /author reports, not program execution/)
-  assert.match(result.text, /Skills, user agreements and task documents/)
-  assert.match(result.text, /New decisions: genuine unresolved user questions only, pending=true[/]addressee.kind=user/)
-  assert.match(result.text, /workflows_record/); assert.match(result.text, /native subagent lifecycle observation/); assert.doesNotMatch(result.text, /workflows_execute/); assert.match(result.text, /workflows_window/)
-  assert.match(result.text, /Native enter_worktree[/]exit_worktree.*when available/)
-  assert.doesNotMatch(result.text, /for write isolation|read-only work may share|inherit the current checkout/)
+  assert.match(result.text, /workflows_mapping.*mapped/)
   assert.match(result.text, /workflows_assign.*direct child/)
-  assert.match(result.text, /This instrument neither creates nor deletes trees; an observation never becomes a strong binding/)
-  assert.match(result.text, /A worktree observation lane is inferred from assignment\/binding at read time; cleaned\/notes are authored, and created-tree only proves that child created the tree/)
-  assert.doesNotMatch(result.text, /Let each lane create its own tree|workflows_delegate|strong ticket↔worktree binding entry/)
-  assert.match(result.text, /explicit T reserve\/release\/reacquire/); assert.match(result.text, /T and S are this session's configured limits/)
-  assert.match(result.text, /S is the host's live run status/)
-  assert.match(result.text, /countKnown false means S\.used is a stated lower bound with the total unknown/)
-  assert.match(result.text, /S\.depth structures that count by edge distance/)
-  assert.match(result.text, /S includes all depths.*native activation capacity.*idle residents/)
-  assert.match(result.text, /must already exist in this instrument/)
-  assert.match(result.text, /Task-reference capability is unknown or unsupported/)
-  assert.doesNotMatch(result.text, /Record it first with workflows_record put-ticket/)
-  assert.match(result.text, /Partially complete/); assert.match(result.text, /child-author/); assert.match(result.text, /old-obligation/)
-  assert.match(result.text, /native-admission/); assert.match(result.text, /unsupported/)
-  assert.doesNotMatch(result.text, /development version|unvalidated|not model-validated|未验证|开发版本/i)
-  assert.doesNotMatch(result.text, /advisory|admission gate|does not prohibit|approval gate|does not require approval|no forced cancellation|without requiring all work/i)
-  assert.doesNotMatch(result.text, /"capability":/)
-  assert.match(result.text, /Reference discipline: every handle used for T reserve\/reacquire or instrument assignment/)
-  assert.doesNotMatch(result.text, /work one held ticket to convergence before admitting another|one at a time/i)
-  assert.match(result.text, /T counts selected local task handles/)
-  assert.match(result.text, /release and reacquire require the current generation/)
-  assert.doesNotMatch(result.text, /child end never releases T[/]S/)
-  assert.match(result.text, /T release is explicit, not business proof/)
-  assert.doesNotMatch(result.text, /explicit release may mean pause or handoff/)
-  assert.doesNotMatch(result.text, /never split one ticket|shall not be released/i)
+  assert.doesNotMatch(result.text, /workflows_window|workflows_worktree|workflows_resource|put-ticket|put-decision|old-obligation/)
+  assert.match(result.text, /S.depth.*direct=1/)
   assert.equal(result.snapshot.windows.S.used, 1)
   assert.equal(f.feed.cachedText(identity), result.text)
 })
@@ -548,7 +276,7 @@ test('native execution facts are a current category with inferred lanes and head
   assert.match(result.text, /Native execution lanes are inferred/)
   assert.match(result.text, /header cwd is a recorded source value, not proof of the effective initial directory/)
   assert.doesNotMatch(result.text, /worktree observed|exact initial cwd match|worktree=observed|initial cwd match/)
-  assert.match(result.text, /not strong bindings or task-completion proof/)
+  assert.match(result.text, /not task-completion proof/)
   assert.doesNotMatch(result.text, /completed task|task completed/i)
   const view = JSON.parse(result.text.slice(result.text.indexOf(String.fromCharCode(10, 123)) + 1))
   assert.equal(view.nativeExecutions.total, 1)
@@ -570,15 +298,10 @@ test('delegate guidance and ticket rejection appear only for trusted delegateReg
   const f = fixture()
   let result = await f.feed.readForConsumption(identity)
   assert.doesNotMatch(result.text, /workflows_delegate/)
-  assert.match(result.text, /workflows_window reserve rejects an unregistered handle; the rejection names it\./)
   f.current.delegateRegistered = true
   result = await f.feed.readForConsumption(identity)
-  assert.match(result.text, /Explicit worktree binding requires nativeInitialChildCwd support and Host permission/)
-  assert.doesNotMatch(result.text, /DSH [0-9]|default dispatch path/)
-  assert.match(result.text, /accepted or its result is uncertain, do not create another child/)
-  assert.match(result.text, /keep the existing child/)
-  assert.match(result.text, /explicit workflows_assign/)
-  assert.match(result.text, /workflows_window reserve rejects an unregistered handle, and an opted-in workflows_delegate does too; the rejection names it\./)
+  assert.match(result.text, /workflows_delegate.*do not create another child/)
+  assert.doesNotMatch(result.text, /worktree binding/)
   f.current.delegateRegistered = false
   result = await f.feed.readForConsumption(identity)
   assert.doesNotMatch(result.text, /workflows_delegate/)
@@ -593,46 +316,9 @@ test('management OFF keeps recorded facts and source limits but adds no new mana
   const text = result.text
   assert.match(text, /Management feature is OFF/)
   assert.doesNotMatch(text, /Native-observed executions:/) // no fact rows repeated in notices
-  assert.match(text, /A worktree observation lane is inferred from assignment\/binding at read time; cleaned\/notes are authored, and created-tree only proves that child created the tree/)
-  assert.match(text, /Detachment does not prove cleanup/)
-  assert.doesNotMatch(text, /Only prepare a tree with the host's create_worktree/)
-  assert.doesNotMatch(text, /Ordinary lanes use native subagent/)
-  assert.doesNotMatch(text, /workflows_worktree update-observation|Native enter_worktree/)
-  assert.doesNotMatch(text, /workflows_delegate/)
-  const view = JSON.parse(text.slice(text.indexOf(String.fromCharCode(10, 123)) + 1))
-  assert.equal(view.records.tickets.total, 1)
-  assert.equal(view.nativeExecutions.total, 1)
-  assert.equal(view.nativeExecutions.rows[0].headerCwd, '/trees/A')
-  assert.equal(view.worktreeObservations.total, 1)
-  assert.equal(view.worktreeObservations.rows[0].lane.source, 'inferred')
+  assert.doesNotMatch(text, /workflows_mapping|workflows_delegate|worktreeObservations|obs-1/)
+  assert.equal(consumptionFacts(result).nativeExecutions.total, 1)
 })
-
-test('decision usage guidance preserves raw flags, hidden obligations and retained conclusions without mutation', async () => {
-  const f = fixture()
-  const row = (decisionId, value) => ({ workflowId: 'old-flow', decisionId, revision: 1, value: { question: decisionId, status: 'custom', ...value }, history: [], view: { read: true, hidden: true } })
-  f.current.records.decisions = [
-    row('agent-pending', { pending: true, addressee: { kind: 'agent' } }),
-    row('await-only', { pending: false, awaitingImplementation: true }),
-    row('both', { pending: true, awaitingImplementation: true, addressee: { kind: 'user' } }),
-    row('ordinary-closed', { pending: false, awaitingImplementation: false, result: 'Not automatically a user conclusion' }),
-  ]
-  Object.assign(f.current.records.summary, { pendingDecisionCount: 2, pendingUserDecisionCount: 1, awaitingImplementationCount: 2 })
-  f.current.contextConclusions = [{ workflowId: 'old-flow', decisionId: 'retained-agent-conclusion', result: 'Explicitly included old conclusion', sourceRevision: 2, source: { author: { kind: 'agent', principalId: 'old-author', sessionId: 'old-agent' } } }]
-  f.current.policy.display = Object.fromEntries(Object.keys(f.current.policy.display).map(key => [key, false]))
-  const before = structuredClone(f.current)
-  const result = await f.feed.readForConsumption(identity)
-  const facts = JSON.parse(result.text.split('Current runtime facts (null means unavailable/unknown, not zero):')[1])
-  assert.match(result.text, /awaitingImplementationCount: raw compatibility markers, not unfinished tasks/)
-  assert.match(result.text, /Handoff is not completion/)
-  assert.deepEqual(facts.records.decisions.rows.map(row => row.decisionId), ['both', 'agent-pending', 'await-only'])
-  assert.equal(facts.records.summary.pendingUserDecisionCount, 1)
-  assert.equal(facts.records.summary.pendingDecisionCount, 2)
-  assert.equal(facts.records.summary.awaitingImplementationCount, 2)
-  assert.equal(facts.contextConclusions.rows[0].result, 'Explicitly included old conclusion')
-  assert.equal(facts.contextConclusions.rows[0].source.author.kind, 'agent')
-  assert.deepEqual(f.current, before, 'guidance does not classify business outcomes or clear flags')
-})
-
 test('synchronous producer commit fence reads latest durable state without waiting for running child', async () => {
   const f = fixture()
   const persistence = deferred()
@@ -703,14 +389,14 @@ test('reader failure reports one short stale notice without replaying the body, 
   assert.equal(repeated.text, result.text, 'repeated failures do not stack stale headers')
   // A new obligation created while refresh fails is not smuggled into the notice.
   current.records.decisions.push({ workflowId: 'flow', decisionId: 'new-obligation', revision: 1,
-    value: { question: 'New obligation', status: 'awaiting response', pending: true }, history: [], view: { read: false, hidden: false } })
+    value: { question: 'New obligation', addressee: { kind: 'user' }, status: 'awaiting response', pending: true }, history: [], view: { read: false, hidden: false } })
   const stillStale = await f.feed.readForConsumption(identity)
   assert.equal(stillStale.text, result.text, 'new facts wait for a successful current read')
   assert.doesNotMatch(stillStale.text, /new-obligation/)
   fail = false
   const recovered = await f.feed.readForConsumption(identity)
   assert.equal(recovered.freshness, 'current'); assert.notEqual(recovered.text, null)
-  assert.match(recovered.text, /new-obligation/)
+  assert.equal(consumptionFacts(recovered).records.summary.pendingUserDecisionCount, 1)
   assert.doesNotMatch(recovered.text, /state stale/)
   assert.equal((await f.feed.readForConsumption(identity)).text, null)
   // A later stale period repeats the short notice, never the newly verified body.
@@ -724,7 +410,7 @@ test('reader failure reports one short stale notice without replaying the body, 
   assert.equal(off.freshness, 'current')
   assert.match(off.text, /Management feature is OFF/)
   assert.doesNotMatch(off.text, /Windows explicitly enabled|Only prepare a tree with the host's create_worktree|Mark an observed tree cleaned/)
-  assert.match(off.text, /new-obligation/)
+  assert.doesNotMatch(off.text, /new-obligation/)
 })
 test('a change past the briefed array head is detected, not served as unchanged', async () => {
   const f = fixture()
@@ -779,18 +465,13 @@ test('caller abort propagates the exact reason before/during durability and snap
 test('identity checks reject cross-session, cross-instance, cross-owner and nested ledger leakage', async () => {
   const mutations = [s => { s.sessionId = 'other' }, s => { s.instance.instrumentInstanceId = 'instance-B' },
     s => { s.instance.ownerSessionId = 'other' }, s => { s.records.instance.ownerSessionId = 'other' },
-    s => { s.windows.instance.instrumentInstanceId = 'instance-B' }, s => { s.policy.controlWorkspaceId = 'other-workspace' },
-    s => { const r = resource(); r.ownerInstanceId = 'instance-B'; s.resources = [r] }]
+    s => { s.windows.instance.instrumentInstanceId = 'instance-B' }, s => { s.policy.controlWorkspaceId = 'other-workspace' }]
   for (const mutate of mutations) {
     const f = fixture(); mutate(f.current)
     const result = await f.feed.readForConsumption(identity)
     assert.equal(result.reason, 'identity-mismatch'); assert.equal(result.snapshot, undefined); assert.equal(f.feed.cachedText(identity), null)
     assert.doesNotMatch(result.text, /instance-B|other-workspace/)
   }
-  const f = fixture(), r = resource(); r.ownerInstanceId = 'instance-B'
-  r.references = [{ bindingId: 'authorized-shared', instrumentInstanceId: identity.instrumentInstanceId, sessionId: identity.sessionId, state: 'idle', reusable: true, entryOpen: true }]
-  f.current.resources = [r]
-  assert.equal((await f.feed.readForConsumption(identity)).freshness, 'current')
 })
 test('cache is principal/session/instance/owner keyed and cannot cross owners', async () => {
   const f = fixture(); await f.feed.readForConsumption(identity)
@@ -811,52 +492,43 @@ test('history-only business/window revisions do not refresh; current source and 
   const f = fixture(); await f.feed.readForConsumption(identity)
   f.current.records.businessRevision++; f.current.windows.revision++
   assert.equal((await f.feed.readForConsumption(identity)).text, null)
-  f.current.records.tickets[0].revision++
+  f.current.records.workflows[0].revision++
   assert.notEqual((await f.feed.readForConsumption(identity)).text, null)
   f.current.policy.configurationRevision++
   assert.notEqual((await f.feed.readForConsumption(identity)).text, null)
 })
-test('physical facts changes refresh below identical ledger/config watermarks', async () => {
+test('legacy physical observations are neither rendered nor used for invalidation', async () => {
   const f = fixture(); f.current.resources = [resource()]
   await f.feed.readForConsumption(identity)
   f.current.resources[0].actualCanRetire.facts.digest = 'physical-B'
-  assert.notEqual((await f.feed.readForConsumption(identity)).text, null)
-  f.current.resources[0].actualCanRetire.facts.untracked = ['new-file'] // even a defective adapter's unchanged digest cannot mask facts
-  const physicalChange = await f.feed.readForConsumption(identity)
-  assert.notEqual(physicalChange.text, null, 'the whole physical fact, not just its adapter digest, invalidates')
-  assert.match(physicalChange.text, /new-file/)
-  const observation = consumptionFacts(physicalChange).resources.rows[0]
-  assert.equal(observation.observation.factsDigest, 'physical-B')
-  assert.equal(observation.query.query.kind, 'resource')
-  assert.equal(observation.query.query.recordId, 'tree-A')
-  f.current.resources[0].retireRequest = { kind: 'remove-clean', branch: 'keep', authorId: 'parent-agent' }
-  assert.equal((await f.feed.readForConsumption(identity)).text, null)
-  assert.doesNotMatch(f.feed.cachedText(identity), /retireRequest|actualCanRetire|nativeColdResumeClosed/)
+  const after = await f.feed.readForConsumption(identity)
+  assert.equal(after.text, null)
+  assert.doesNotMatch(f.feed.cachedText(identity), /physical-|tree-A|actualCanRetire/)
 })
 test('display-off preserves consumption and obligations; feature-off replaces old protocol', async () => {
   const f = fixture(); await f.feed.readForConsumption(identity)
   for (const key of Object.keys(f.current.policy.display)) f.current.policy.display[key] = false
   const unchanged = await f.feed.readForConsumption(identity)
-  assert.equal(unchanged.text, null); assert.match(f.feed.cachedText(identity), /old-obligation/)
+  assert.equal(unchanged.text, null); assert.match(f.feed.cachedText(identity), /pendingUserDecisionCount/)
   f.current.records.businessRevision++
   assert.equal((await f.feed.readForConsumption(identity)).text, null)
-  assert.match(f.feed.cachedText(identity), /old-obligation/)
+  assert.match(f.feed.cachedText(identity), /pendingUserDecisionCount/)
   f.current.policy.configurationRevision++; f.current.policy.extensionEnabled = false
   const disabled = await f.feed.readForConsumption(identity)
   assert.match(disabled.text, /Management feature is OFF/); assert.doesNotMatch(disabled.text, /Windows explicitly enabled/)
-  assert.match(disabled.text, /old-obligation/); assert.equal(disabled.snapshot.windows.S.used, 1)
+  assert.match(disabled.text, /pendingUserDecisionCount/); assert.equal(disabled.snapshot.windows.S.used, 1)
   assert.equal(f.feed.cachedText(identity), disabled.text)
   f.current.policy.extensionEnabled = true; f.current.policy.configurationRevision++
   f.current.policy.features.windows = { requested: false, status: 'disabled', reason: 'feature-disabled' }
-  assert.match((await f.feed.readForConsumption(identity)).text, /Windows are OFF/)
+  assert.deepEqual(consumptionFacts(await f.feed.readForConsumption(identity)).references, {})
 })
 test('null scopes/capacity/physical facts stay unknown, degraded health is not fresh', async () => {
   const f = fixture(); f.current.records = null; f.current.windows = null
   const r = resource(); r.actualCanRetire.facts = null; r.actualCanRetire.allowed = false; r.actualCanRetire.reasons = ['physical-observation-unavailable']
-  f.current.resources = [r]; f.current.health = [{ scope: 'resource', status: 'unknown', reason: 'cannot inspect' }]
+  f.current.resources = [r]; f.current.health = [{ scope: 'records', status: 'unknown', reason: 'cannot inspect' }]
   const result = await f.feed.readForConsumption(identity)
   assert.equal(result.freshness, 'stale'); assert.equal(result.reason, 'snapshot-health-degraded')
-  assert.match(result.text, /"records":null/); assert.match(result.text, /"windows":null/); assert.equal(JSON.parse(result.text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1]).resources.rows[0].observation.facts, null)
+  assert.match(result.text, /"records":null/); assert.match(result.text, /"windows":null/)
   assert.doesNotMatch(result.text, /"totalTickets":0/)
 })
 test('bounded options reject unbounded values and overflow stays unknown until untracked durability settles', async () => {
@@ -912,20 +584,20 @@ test('both gates report their own off state in the injected protocol', async () 
   assert.doesNotMatch(workspaceText, /Management feature is OFF: existing records/)
   assert.doesNotMatch(workspaceText, /Only prepare a tree with the host's create_worktree/)
   assert.doesNotMatch(workspaceText, /workflows_worktree update-observation|Native enter_worktree/)
-  assert.match(workspaceText, /worktree observation lane is inferred/)
+  assert.doesNotMatch(workspaceText, /worktree observation lane is inferred/)
 
   const globalClosed = fixture()
   globalClosed.current = { ...globalClosed.current, policy: { ...globalClosed.current.policy, extensionEnabled: false, workspaceEnabled: true } }
   const globalText = (await globalClosed.feed.readForConsumption(identity)).text
-  assert.match(globalText, /Management feature is OFF: existing records/)
+  assert.match(globalText, /Management feature is OFF/)
   assert.doesNotMatch(globalText, /OFF for this workspace/)
   assert.doesNotMatch(globalText, /Only prepare a tree with the host's create_worktree/)
   assert.doesNotMatch(globalText, /workflows_worktree update-observation|Native enter_worktree/)
-  assert.match(globalText, /A worktree observation lane is inferred/)
+  assert.doesNotMatch(globalText, /A worktree observation lane is inferred/)
 
   const gateUnknown = fixture()
   const unknownText = (await gateUnknown.feed.readForConsumption(identity)).text
   assert.doesNotMatch(unknownText, /Management feature is OFF/)
-  assert.match(unknownText, /Native enter_worktree[/]exit_worktree.*when available/)
-  assert.match(unknownText, /workflows_worktree update-observation.*authored/)
+  assert.doesNotMatch(unknownText, /Native enter_worktree[/]exit_worktree.*when available/)
+  assert.doesNotMatch(unknownText, /workflows_worktree update-observation.*authored/)
 })

@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, policy, workflow, ticket, caller, signal } from './fixtures/runtime-host.mjs'
+import { fixture, policy, caller, signal } from './fixtures/runtime-host.mjs'
+
+const workflow = { title: 'Identity', axes: [] }
+const reference = locator => ({ source: { kind: 'unverified' }, locator })
 
 // Agreed seam: RuntimeFacade.historyAction, real production source cores, and
 // controlled VersionedStorage transport barriers. No live SDK/Profile/model.
 async function ready(t) {
   const f = await fixture(t, { initialPolicy: policy() })
   await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-ticket', { localTicketId: 'A', value: ticket('partial', 'cancel-old-source-secret') })
-  await f.apply('put-ticket', { localTicketId: 'A', value: ticket('repair', 'current-report') })
+  await f.apply('put-task-reference', { localTicketId: 'A', value: reference('cancel-old-source-secret') })
+  await f.apply('put-task-reference', { localTicketId: 'A', value: reference('current-report') })
   const before = await f.read()
   const request = { action: 'purge-source', domain: 'records', request: {
     operationId: 'cancelled-source-cleanup', expectedRevision: before.records.revision,
-    throughRevision: before.records.revision, targets: [{ kind: 'ticket', workflowId: 'flow', localTicketId: 'A' }],
+    throughRevision: before.records.revision, targets: [{ kind: 'task-reference', workflowId: 'flow', localTicketId: 'A' }],
   } }
   return { f, before, request }
 }
@@ -77,10 +80,10 @@ test('abort after durable derived suppression reports partial, preserves source 
   assert.equal(result.value.nativeConversationDeleted, false)
   assert.deepEqual(await f.instrumentStorage.read(before.instance.instrumentInstanceId), sourceBefore, 'source CAS must not start after cancellation')
   const retained = await history.read()
-  assert(retained.rows.some(row => row.kind === 'ticket' && row.purged))
+  assert(retained.rows.some(row => row.kind === 'task-reference' && row.purged))
   assert(!JSON.stringify(retained).includes('cancel-old-source-secret'), 'suppression must not be rolled back or its body resurrected')
   assert(retained.suppression.length > 0)
-  const page = await f.runtime.historyAction(caller('root'), 'root', { action: 'query', query: { kind: 'ticket' } }, signal())
+  const page = await f.runtime.historyAction(caller('root'), 'root', { action: 'query', query: { kind: 'task-reference' } }, signal())
   const detail = await f.runtime.historyAction(caller('root'), 'root', { action: 'detail', historyIds: page.rows.map(row => row.historyId) }, signal())
   assert(!JSON.stringify(detail).includes('cancel-old-source-secret'), 'a later source refresh must honor the committed suppression')
   const finished = await f.runtime.historyAction(caller('root'), 'root', request, signal())
@@ -107,7 +110,7 @@ test('abort during source core load still fences the not-yet-started source CAS 
     const derived = await history.read()
     // Initial refresh reads have no suppression; the mutation's own source
     // load occurs only after the derived domain has actually committed.
-    if (pause && derived.rows.some(row => row.kind === 'ticket' && row.purged)) {
+    if (pause && derived.rows.some(row => row.kind === 'task-reference' && row.purged)) {
       pause = false; entered.resolve(); await resume.promise
     }
     return read(...args)

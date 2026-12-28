@@ -1,20 +1,14 @@
 import type { DeliveryContext, Handle, ResponsibilityState } from './delivery-responsibility.js';
 export declare function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryContext, details?: boolean, focus?: Handle): {
     rows: {
-        progress?: {} | null;
-        pending: boolean;
-        lastGeneration?: number;
         handle: {
             workflowId: string;
             localTicketId: string;
         };
-        generation: number | null;
-        held: boolean;
         links: ({
             running: boolean | null;
             runConflict?: never;
             handle: Handle;
-            epoch: number;
             slot: string;
             revision: number;
             authorRef: string;
@@ -33,7 +27,6 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
             running: boolean | null;
             runConflict: boolean;
             handle: Handle;
-            epoch: number;
             slot: string;
             revision: number;
             authorRef: string;
@@ -57,7 +50,6 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
             observedAt: number;
             runConflict?: never;
             handle: Handle;
-            epoch: number;
             slot: string;
             revision: number;
             authorRef: string;
@@ -74,7 +66,6 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
             scopeRef: string;
         })[];
         history: ({
-            generation: number | null;
             exceptions: {
                 nextRef?: string;
                 startEvidence: string;
@@ -278,9 +269,10 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
                     dispositionRef: string;
                 };
             }[];
+            legacy?: boolean;
+            historyId: string;
             runConflict?: never;
             handle: Handle;
-            epoch: number;
             slot: string;
             revision: number;
             authorRef: string;
@@ -296,7 +288,6 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
             delegationVersion: string;
             scopeRef: string;
         } | {
-            generation: number | null;
             exceptions: {
                 nextRef?: string;
                 startEvidence: string;
@@ -500,9 +491,10 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
                     dispositionRef: string;
                 };
             }[];
+            legacy?: boolean;
+            historyId: string;
             runConflict: boolean;
             handle: Handle;
-            epoch: number;
             slot: string;
             revision: number;
             authorRef: string;
@@ -518,7 +510,6 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
             delegationVersion: string;
             scopeRef: string;
         } | {
-            generation: number | null;
             exceptions: {
                 nextRef?: string;
                 startEvidence: string;
@@ -722,6 +713,8 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
                     dispositionRef: string;
                 };
             }[];
+            legacy?: boolean;
+            historyId: string;
             stopReason?: string;
             endedAt?: number;
             startedAt?: number;
@@ -729,7 +722,6 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
             observedAt: number;
             runConflict?: never;
             handle: Handle;
-            epoch: number;
             slot: string;
             revision: number;
             authorRef: string;
@@ -955,6 +947,7 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
                 dispositionRef: string;
             };
         }[];
+        pending: boolean;
     }[];
     members: ({
         runConflict?: never;
@@ -980,7 +973,6 @@ export declare function responsibilityFacts(state: ResponsibilityState, ctx: Del
     asOf: number;
     coverage: "complete" | "partial";
     counts: {
-        held: number;
         running: number;
         runningOwners: number;
         unlinked: number;

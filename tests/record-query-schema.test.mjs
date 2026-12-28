@@ -26,20 +26,20 @@ test('mounted record machine schema accepts only one matching selector form', as
   const validate = query => sdk.validateJsonSchemaValue(schema.parameters, { request: { action: 'read', query } })
   for (const query of [
     { kind: 'workflow' },
-    { kind: 'resource', workflowId: 'flow', recordId: 'legacy-reference', limit: null },
-    { kind: 'ticket', workflowId: 'flow', recordId: '["flow","ticket"]', cursor: 'opaque' },
+    { kind: 'window-execution', limit: null },
+    { kind: 'task-reference', workflowId: 'flow', recordId: '["flow","ticket"]', cursor: 'opaque' },
     { kind: 'workflow', target: { workflowId: 'flow' } },
-    ...['ticket', 'task-reference', 'window-ticket', 'pending-release'].map(kind => ({ kind, target: { workflowId: 'flow', localTicketId: 'ticket' } })),
-    { kind: 'decision', limit: null, target: { workflowId: 'flow', decisionId: 'decision' } },
-    { kind: 'status-count', limit: 20, cursor: 'opaque', target: { workflowId: 'flow', axisKey: 'axis' } },
+    { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'ticket' } },
   ]) assert.deepEqual(validate(query), [], JSON.stringify(query))
 
   for (const [query, repair] of [
-    [{ kind: 'decision', recordId: 'legacy', target: { workflowId: 'flow', decisionId: 'decision' } }, /cannot be combined/u],
+    ...['ticket', 'decision', 'status-count', 'window-ticket', 'pending-release', 'worktree-binding', 'worktree-observation', 'resource']
+      .map(kind => [{ kind }, /request[.]query[.]kind must be one of/u]),
+    [{ kind: 'task-reference', recordId: 'legacy', target: { workflowId: 'flow', localTicketId: 'decision' } }, /cannot be combined/u],
     [{ kind: 'workflow', workflowId: 'legacy', target: { workflowId: 'flow' } }, /cannot be combined/u],
-    [{ kind: 'decision', target: { workflowId: 'flow', localTicketId: 'ticket' } }, /matching kind-specific field/u],
+    [{ kind: 'task-reference', target: { workflowId: 'flow', decisionId: 'ticket' } }, /matching kind-specific field/u],
     [{ kind: 'workflow', target: { workflowId: 'flow', axisKey: 'axis' } }, /matching kind-specific field/u],
-    [{ kind: 'ticket', target: { workflowId: 'flow' } }, /request[.]query[.]target[.]localTicketId/u],
+    [{ kind: 'task-reference', target: { workflowId: 'flow' } }, /request[.]query[.]target[.]localTicketId/u],
     [{ kind: 'window-execution', target: { workflowId: 'flow' } }, /target is supported for/u],
   ]) {
     assert.notEqual(validate(query).length, 0, JSON.stringify(query))
@@ -49,20 +49,10 @@ test('mounted record machine schema accepts only one matching selector form', as
   }
 })
 
-test('the admitted schema advertises a narrow progress marker, not a second ticket', async t => {
-  const f = await mountedFixture(t)
-  await f.saveEnabledFixturePolicy(policy())
-  const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
-  const assembled = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
-  const tool = assembled.tools.find(tool => tool.name === 'workflows_record')
-  assert.ok(tool)
-  const validate = value => sdk.validateJsonSchemaValue(tool.parameters, { request: { action: 'apply', command: {
-    action: 'set-task-progress', workflowId: 'flow', localTicketId: 'task-1', expectedRevision: 2, operationId: 'marker-1', value,
-  } } })
-  const blocker = { reason: 'Fixture unavailable', owner: 'Maintainer', resumeWhen: 'Open the test source' }
-  for (const status of ['not-started', 'in-progress', 'delivered']) assert.deepEqual(validate({ status }), [])
-  assert.deepEqual(validate({ status: 'blocked', blocker }), [])
-  for (const value of [{ status: 'blocked' }, { status: 'paused' }, { status: 'delivered', blocker },
-    { status: 'in-progress', title: 'Duplicate task' }, { status: 'in-progress', author: {} }])
-    assert.notEqual(validate(value).length, 0, JSON.stringify(value))
+test('Team requests use a positive task revision without any lease generation', async () => {
+  const { parseTeamRequest } = await import('../src/model-tool-contract.ts')
+  const link = { action: 'link', workflowId: 'flow', localTicketId: 'task', taskId: 'id', taskRevision: 1 }
+  assert.deepEqual(parseTeamRequest(link), link)
+  assert.throws(() => parseTeamRequest({ ...link, generation: 1 }), { code: 'invalid-input' })
+  assert.throws(() => parseTeamRequest({ ...link, taskRevision: 0 }), { code: 'invalid-input' })
 })

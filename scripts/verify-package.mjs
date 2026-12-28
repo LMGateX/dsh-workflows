@@ -247,6 +247,10 @@ const COMPUTE_FILES = Object.freeze(['pool', 'worker', 'task', 'resources'].flat
 const DELIVERY_FILES = Object.freeze([
   'delivery-map',
   'delivery-map-source',
+  'decision-map',
+  'decision-map-source',
+  'document-receipts',
+  'document-view',
   'delivery-current',
   'delivery-metrics',
   'delivery-probe',
@@ -565,7 +569,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 554
+const EXPECTED_FIXED_PACKED_FILES = 562
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024
@@ -643,7 +647,7 @@ async function requirePackageLocales(root) {
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === 500, 'internal package allowlist count must remain exactly 500')
+  assert(PACKAGE_FILES_ALLOWLIST.length === 508, 'internal package allowlist count must remain exactly 508')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
   const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))

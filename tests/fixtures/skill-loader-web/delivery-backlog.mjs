@@ -21,9 +21,9 @@ async function observe(ctx, preset, rpc, { agent, call, child, turn, requests, s
   const initial = await record(list)
   assert.equal(initial.rows.length, 5)
   for (let n = 1; n <= 5; n++) {
-    const { handle, generation } = initial.rows.find(row => row.handle.localTicketId === 'chapter-' + n)
+    const { handle } = initial.rows.find(row => row.handle.localTicketId === 'chapter-' + n)
     const { memberRef } = initial.members.find(member => member.name === 'writer-' + n)
-    const target = { handle, generation, slot: 'owner' }
+    const target = { handle, slot: 'owner' }
     await record({ ...target, action: 'link', operationId: 'bind-' + n, expectedRevision: 0, value: { role: 'owner',
       memberRef, delegationVersion: '1', delegationRef: 'assignment-' + n, scopeRef: 'chapter' } })
     await record({ ...target, action: 'report', operationId: 'gap-' + n, expectedRevision: 1,
@@ -61,7 +61,7 @@ async function observe(ctx, preset, rpc, { agent, call, child, turn, requests, s
     assert(fresh[0].id)
     seen.add(fresh[0].id)
     const message = text(fresh[0])
-    const ids = [...message.matchAll(/articles[/]chapter-([0-9]+)@1/g)].map(m => Number(m[1]))
+    const ids = [...message.matchAll(/articles[/]chapter-([0-9]+):/g)].map(m => Number(m[1]))
     assert(message.includes('total=5 omitted=' + (5 - ids.length)))
     assert(message.includes('workflows_responsibility'))
     return ids
@@ -72,7 +72,7 @@ async function observe(ctx, preset, rpc, { agent, call, child, turn, requests, s
 
 export async function exercise(ctx, { install }, load) {
   const peer = await offline(ctx, load)
-  const rpc = await initialize(ctx, install, { injectT: true })
+  const rpc = await initialize(ctx, install)
   const results = {}
   for (const preset of ['standard', 'ptc']) {
     await leadSession(ctx, peer, preset, undefined, async session => {

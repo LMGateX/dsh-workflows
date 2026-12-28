@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { on } from 'node:events'
 import { join } from 'node:path'
-import { bindDocument } from './delivery-document.mjs'
+import { bindDecisions, bindDocument } from './delivery-document.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
 import { paused } from './delivery-interleaved.mjs'
 import { send } from './delivery-takeover.mjs'
@@ -105,7 +105,7 @@ async function submit(ctx, peer, session) {
     const facts = request => call('workflows_responsibility', request)
     const { members } = await facts({ action: 'list' })
     const { memberRef } = members.find(m => m.name === 'writer')
-    const target = { handle, generation: 1, slot: 'owner' }
+    const target = { handle, slot: 'owner' }
     await facts({ ...target, action: 'link', operationId: 'appoint', expectedRevision: 0, value: { role: 'owner',
       memberRef, delegationVersion: '1', delegationRef: 'chapter-edit', scopeRef: 'chapter' } })
     const issue = { ...target, expectedRevision: 1, exceptionId: 'missing-figure' }
@@ -133,31 +133,36 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
   await verifyInstalledArchive(ctx)
   if (decision || recommendation) {
     const defaults = { workspace: { enabled: true }, display: { inputSummary: true },
-      pendingDecisions: { enabled: true, interactionMode: 'async-decision' } }
+      pendingDecisions: { enabled: true },
+      ...(decision ? { windows: { enabled: true, ticketWindowSize: 8, runningSubagentLimit: 8 } } : {}) }
     await operatorGateway(ctx)('savePolicy', { expectedRevision: 1,
       intent: { policyVersion: 2, extensionEnabled: true, defaults, workspaceOverrides: {} } })
   }
   await leadSession(ctx, peer, 'standard', resume, async session => {
     const { agent, turn } = session
     const title = 'Review chapter notes'
-    let writeDocument
+    let writeDocument, writeDecisions
     if (!resume) {
       const workspace = await ctx.workspaceRegistry.resolveByPath(agent.session.header.cwd)
       await workspace.attachSession(agent.id)
       ctx.sessionTitle.rename(agent.session, title)
-      await turn(undefined, documentMap ? 'Check the project schedule.' : 'Read all seven articles.')
+      const [request] = await turn(undefined, documentMap ? 'Check the project schedule.' : 'Read all seven articles.')
+      const names = request.tools.map(tool => tool.name)
+      for (const retired of ['workflows_window', 'workflows_decision', 'workflows_resource', 'workflows_worktree']) {
+        assert(!names.includes(retired), retired)
+      }
+      if (documentMap || decision) assert(names.includes('workflows_mapping'))
       if (documentMap) {
         const root = ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)
         assert.equal(root, join(process.cwd(), 'project'))
         writeDocument = await bindDocument(root, session.call)
       } else if (decision) {
-        const rpc = operatorGateway(ctx)
-        const apply = (expectedRevision, command) => rpc('applyInstrument', { sessionId: agent.id,
-          command: { workflowId: 'articles', operationId: 'setup-' + expectedRevision, expectedRevision, ...command } })
-        await apply(0, { action: 'put-workflow', value: { title: 'Articles', axes: [] } })
-        await apply(1, { action: 'put-decision', decisionId: 'publication', value: decision })
+        const root = ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)
+        assert.equal(root, join(process.cwd(), 'project'))
+        writeDecisions = await bindDecisions(root, session.call, decision)
         for (const [i, title] of extraWorkflows.entries()) {
-          await apply(2 + i, { action: 'put-workflow', workflowId: 'appendix-' + i, value: { title, axes: [] } })
+          await operatorGateway(ctx)('applyInstrument', { sessionId: agent.id, command: { action: 'put-workflow',
+            workflowId: 'appendix-' + i, operationId: 'setup-' + i, expectedRevision: i, value: { title, axes: [] } } })
         }
       } else if (!recommendation) await seedHandles(ctx, agent.id, 'articles',
         ['B07/D20', 'B08/D20', 'chapter-3', 'chapter-4', 'chapter-5', 'chapter-6', 'chapter-7'])
@@ -175,13 +180,17 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
     const task = { workflowId: 'articles', localTicketId: 'chapter-4' }
     try {
       for await (const [command] of commands) {
-        if (writeDocument && command.change) {
+        if (writeDecisions && command.change) {
+          await writeDecisions(command.change)
+          process.send(true)
+        } else if (writeDocument && command.change) {
           await writeDocument(command.change)
           process.send(true)
         } else if (writeDocument && command === 'map-state') {
           const { deliveryMap, windows } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
           const [{ revision, status }] = deliveryMap.sources
-          process.send({ revision, status, configuration: deliveryMap.configuration, used: deliveryMap.used, hostUsed: windows.T.used })
+          assert(!Object.hasOwn(windows, 'T'))
+          process.send({ revision, status, configuration: deliveryMap.configuration, used: deliveryMap.used })
         } else if (writeDocument && command === 'run-tree') {
           // Hold only model responses; both generations and the counts are owned by DSH.
           let parent = agent
@@ -201,10 +210,11 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
         } else if (command === 'recommendation') {
           const { ownerDecisionPolicy } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
           process.send(ownerDecisionPolicy)
-        } else if (command === 'decision') {
+        } else if (command === 'decision-state') {
           const { records } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
-          const row = records.decisions.find(d => d.decisionId === 'publication')
-          process.send({ answer: row.value.result, pending: row.value.pending, sameContext: row.value.context === decision.context })
+          const { decisionSource, pendingUserDecisionCount } = records.summary
+          process.send({ source: decisionSource, count: pendingUserDecisionCount,
+            pending: records.decisions.filter(row => row.value.pending).map(row => row.decisionId).sort() })
         } else if (command === 'prepareConsumers') {
           for (const slot of ['owner', 'review']) {
             const child = await paused(ctx, peer.peer, agent, 'standard', slot, slot, false)
@@ -212,13 +222,13 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
             await session.call('workflows_assign', { sessionId: child.childId, workflowId: task.workflowId, ticketIds: [task.localTicketId] })
             const { members } = await session.call('workflows_responsibility', { action: 'list' })
             const { memberRef } = members.find(m => m.name === slot)
-            await session.call('workflows_responsibility', { action: 'link', handle: task, generation: 1, slot, expectedRevision: 0,
+            await session.call('workflows_responsibility', { action: 'link', handle: task, slot, expectedRevision: 0,
               operationId: 'link-' + slot, value: { role: slot === 'owner' ? 'owner' : 'reviewer', memberRef,
                 delegationVersion: '1', delegationRef: slot + '-assignment', scopeRef: 'chapter' } })
           }
           process.send(true)
         } else if (command === 'endReview') {
-          await session.call('workflows_responsibility', { action: 'end', handle: task, generation: 1, slot: 'review',
+          await session.call('workflows_responsibility', { action: 'end', handle: task, slot: 'review',
             expectedRevision: 1, expectedDelegationVersion: '1', operationId: 'end-review' })
           process.send(true)
         } else if (consumers.has(command)) {
@@ -227,7 +237,7 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
           const { links, exceptions } = (await get()).rows[0]
           const { memberRef } = links.find(l => l.slot === command)
           assert.equal(exceptions.find(e => e.slot === command).consumerRef, memberRef)
-          const request = { action: 'report', handle: task, generation: 1, slot: command, expectedRevision: 1,
+          const request = { action: 'report', handle: task, slot: command, expectedRevision: 1,
             operationId: 'check-' + command, exceptionId: 'fix', expectedExceptionRevision: 1, consumerRef: memberRef,
             observation: 'rechecked', actionRef: 'draw', causeRef: 'figure', assertionRef: 'shape',
             versionRef: 'v2', evidenceRef: 'verified', result: 'passed' }
@@ -240,7 +250,7 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
           process.send(true)
         } else if (command === 'approve') {
           const decision = await session.call('workflows_responsibility', { action: 'decide', operationId: 'approve',
-            handle: { workflowId: 'articles', localTicketId: 'chapter-3' }, generation: 1, slot: 'owner',
+            handle: { workflowId: 'articles', localTicketId: 'chapter-3' }, slot: 'owner',
             expectedRevision: 1, expectedExceptionRevision: 1, expectedProposalRevision: 1, exceptionId: 'missing-figure',
             decision: 'approve', scopeRef: 'image', basisRef: 'draft', conditionRef: 'redraw-only' })
           process.send(decision.proposalRevision)

@@ -10,9 +10,9 @@ export interface ModelBinding {
   principal: string
   scopeFingerprint: string
   /** The authenticated binding prevents reuse between distinct body readers. */
-  detailTool?: 'workflows_decision' | 'workflows_controls' | 'workflows_history' | 'workflows_worktree' | 'workflows_resource' | 'workflows_audit'
+  detailTool?: 'workflows_controls' | 'workflows_history' | 'workflows_audit'
 }
-export type ModelSourceDomain = 'records' | 'windows' | 'assignment' | 'worktree-binding' | 'observation' | 'policy' | 'resource' | 'audit' | 'history'
+export type ModelSourceDomain = 'records' | 'windows' | 'assignment' | 'policy' | 'audit' | 'history'
 export interface ModelSource {
   domain: ModelSourceDomain
   /** Stable bounded key from sourceKey(), not an arbitrary storage key or JSONPath. */
@@ -236,7 +236,7 @@ export function sourceKey(domain: string, recordId: string): string {
   return createHash('sha256').update(canonicalJson([domain, recordId])).digest('hex')
 }
 
-const SOURCE_DOMAINS: readonly string[] = ['records', 'windows', 'assignment', 'worktree-binding', 'observation', 'policy', 'resource', 'audit', 'history']
+const SOURCE_DOMAINS: readonly string[] = ['records', 'windows', 'assignment', 'policy', 'audit', 'history']
 const TOKEN_LIMIT = 4096
 const REPRESENTATION_VERSION = 2
 function digest(value: unknown): string { return createHash('sha256').update(canonicalJson(value)).digest('hex') }
@@ -402,7 +402,7 @@ export function createModelOutput(options: { secret?: Uint8Array; mountEpoch?: s
       signal?.throwIfAborted()
       if (offset < totalBytes && (bytes[0]! & 0xc0) === 0x80) throw invalidOffset()
       const { detailTool = 'workflows_record', ...identity } = binding
-      const action = detailTool === 'workflows_record' || detailTool === 'workflows_decision' ? 'detail' : 'content'
+      const action = detailTool === 'workflows_record' ? 'detail' : 'content'
       const envelope = (end: number) => ({ ...identity, schemaVersion: 2 as const, representationVersion: representation, kind: 'content' as const, contentType: 'application/json' as const, encoding: 'utf-8' as const, next: end === totalBytes ? null : { tool: detailTool, request: { action, locator: request.locator, offset: end } }, locator: request.locator, sourceVersion: source.sourceVersion, contentHash, totalBytes, offset, nextOffset: end, done: end === totalBytes, data: bytes.toString('utf8', 0, end - offset), ...(source.coverage === undefined ? {} : { coverage: source.coverage }) })
       // Upper bound by raw bytes first, then account for all JSON string escaping and metadata.
       let low = offset

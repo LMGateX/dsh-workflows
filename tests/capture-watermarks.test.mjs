@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, caller, signal, policy, workflow, ticket } from './fixtures/runtime-host.mjs'
+import { fixture, caller, signal, policy } from './fixtures/runtime-host.mjs'
+
+const workflow = { title: 'History identities', axes: [] }
 
 // Capture is a projection side effect. Without a source watermark the dedupe index and the
 // observation replay run on every rebuild even when no document moved. The projection itself
@@ -23,8 +25,11 @@ test('an unchanged projection does not re-enter history capture', async t => {
   await f.runtime.preStep(c, s, [], '1:2')
   assert.ok(reads - before <= 1, 'only the projection context read; no capture re-read (got ' + (reads - before) + ')')
 
-  await f.apply('put-ticket', { localTicketId: 'T1', value: ticket() })
+  await f.apply('put-task-reference', { localTicketId: 'T1', value: { source: { kind: 'unverified' }, locator: 'T1' } })
+  const recorded = (await read()).rows.filter(row => row.kind === 'task-reference')
+  assert.deepEqual(recorded.map(row => row.recordId), [JSON.stringify(['flow', 'T1'])])
   const afterApply = reads
   await f.runtime.preStep(c, s, [], '1:3')
-  assert.ok(reads >= afterApply, 'the new business version is captured without losing history')
+  assert.ok(reads - afterApply <= 1, 'the new watermark prevents redundant capture')
+  assert.deepEqual((await read()).rows.filter(row => row.kind === 'task-reference'), recorded)
 })

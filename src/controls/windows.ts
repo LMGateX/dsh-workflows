@@ -10,13 +10,14 @@ import type { CleanupWriteProgress, VersionedStorage, VersionedTable } from './v
 /** Actual host execution observation coverage; never an advisory reservation gate. */
 export type WindowCapability = 'unsupported' | 'cooperative'
 export type ExecutionState = 'reserved' | 'accepted' | 'scheduled' | 'running' | 'stopping' | 'unknown' | 'released'
-export interface TicketLease {
+/** Storage only: historical ticket state must round-trip, never drive a live projection. */
+interface TicketLease {
   readonly workflowId: string
   readonly localTicketId: string
   readonly generation: number
   readonly held: boolean
 }
-export type TicketWindowCommand = {
+type LegacyTicketIntent = {
   readonly operationId: string; readonly workflowId: string; readonly localTicketId: string
 } & ({ readonly action: 'reserve' } | { readonly action: 'release' | 'reacquire'; readonly generation: number })
 export interface ExecutionRequest {
@@ -126,7 +127,7 @@ export type WindowDocument = LegacyWindowDocument | CheckpointWindowDocument
 export interface WindowCompactRequest { readonly operationId: string; readonly expectedRevision: number }
 export interface WindowPurgeRequest extends WindowCompactRequest {
   readonly throughRevision: number
-  readonly targets: readonly WindowHistoryTarget[]
+  readonly targets: readonly Exclude<WindowHistoryTarget, { kind: 'ticket' }>[]
 }
 export interface WindowStorage {
   read(instanceId: string): Promise<unknown | undefined>
@@ -135,7 +136,7 @@ export interface WindowStorage {
 export interface WindowUsage {
   /** Saved advisory reference, never an execution authorization limit. */
   readonly capacity: number | null
-  /** T: held tickets. S: the native host's live run status (live Agent.status), not catalog residency. */
+  /** The native host's live run status (live Agent.status), not catalog residency. */
   readonly used: number
   /** Headroom against the reference; null means disabled/unconfigured. Never gates dispatch. */
   readonly available: number | null
@@ -187,10 +188,8 @@ export interface WindowSnapshot {
   readonly runtimeKnowledge: RuntimeKnowledge
   /** Whether this runtime re-established a count a prior runtime observed, and which runtime. */
   readonly nativeBaseline: NativeCountBaseline
-  readonly tickets: readonly TicketLease[]
   readonly executions: readonly ExecutionWindowView[]
   /** Always instance totals, even when detail is assignment-filtered. */
-  readonly T: WindowUsage
   readonly S: WindowUsage & {
     /** True only when the host enumerated every descendant without diagnostics; then used is exact. */
     readonly countKnown: boolean
@@ -207,7 +206,6 @@ export interface WindowSnapshot {
   }
 }
 export interface WindowModelRowSelection {
-  readonly tickets?: boolean
   readonly executions?: boolean
 }
 /** Authorized durable ledger cut. Unselected rows and live window summaries are absent. */
@@ -215,15 +213,7 @@ export interface WindowModelRows {
   readonly instance: InstrumentInstance
   readonly revision: number
   readonly scope: InstrumentScope
-  readonly tickets?: readonly TicketLease[]
   readonly executions?: readonly ExecutionWindowView[]
-}
-export interface TicketWindowResult {
-  readonly appliedRevision: number
-  readonly replayed: boolean
-  readonly ignored: boolean
-  readonly generation: number
-  readonly snapshot: WindowSnapshot
 }
 export interface ExecutionReservation {
   readonly appliedRevision: number
@@ -239,14 +229,11 @@ export interface ReceiptResult {
   readonly ignored: boolean
 }
 export interface WindowUsageProjection {
-  readonly T: WindowUsage
   readonly S: WindowUsage & { readonly countKnown: boolean; readonly depth: Pick<NativeRunningDepth, 'direct' | 'deeper' | 'unknown'> | null }
 }
 
 /** Object capability captured only by trusted construction; never serialize as a tool. */
 export interface WindowProgramPort {
-  /** Internal current T read on an already authorized plugin cut. Never exported as a tool or Remote. */
-  readTicketLeasesAtCut(view: SessionControlsView, signal: AbortSignal): Promise<readonly TicketLease[]>
   readUsageAtCut(view: SessionControlsView, activity: NativeSubagentActivity | undefined, signal: AbortSignal): Promise<WindowUsageProjection>
   readModelRows(principal: string, sessionId: string, selection: WindowModelRowSelection, signal?: AbortSignal): Promise<WindowModelRows>
   reserveExecution(principal: string, sessionId: string, request: ExecutionRequest): Promise<ExecutionReservation>
@@ -284,9 +271,9 @@ function generation(value: unknown): number {
 function ticketIdentity(raw: Record<string, unknown>): { workflowId: string; localTicketId: string } {
   return { workflowId: id(raw.workflowId, 'workflowId'), localTicketId: id(raw.localTicketId, 'localTicketId') }
 }
-export function parseTicketWindowCommand(value: unknown): TicketWindowCommand {
+function parseLegacyTicketIntent(value: unknown): LegacyTicketIntent {
   const raw = record(value, 'ticket window command')
-  if (raw.action !== 'reserve' && raw.action !== 'release' && raw.action !== 'reacquire') invalid('ticket window commands must declare action "reserve", "release" or "reacquire"; there is no read action — read T/S from the injected snapshot or query workflows_history')
+  if (raw.action !== 'reserve' && raw.action !== 'release' && raw.action !== 'reacquire') invalid('invalid historical ticket intent')
   record(raw, 'ticket window command', ['operationId', 'workflowId', 'localTicketId', 'action', ...(raw.action === 'reserve' ? [] : ['generation'])])
   const base = { operationId: id(raw.operationId, 'operationId'), ...ticketIdentity(raw) }
   return freeze(raw.action === 'reserve' ? { ...base, action: 'reserve' } : { ...base, action: raw.action, generation: generation(raw.generation) })
@@ -376,7 +363,7 @@ function ticketKey(row: Pick<TicketLease, 'workflowId' | 'localTicketId'>): stri
 }
 function generationKey(key: string, generation: number): string { return JSON.stringify([key, generation]) }
 type WindowOperationPayload =
-  | { kind: 'ticket'; payload: TicketWindowCommand }
+  | { kind: 'ticket'; payload: LegacyTicketIntent }
   | { kind: 'execution'; payload: ExecutionRequest }
   | { kind: 'receipt'; payload: ExecutionReceipt }
   | { kind: 'knowledge'; payload: RuntimeObservation }
@@ -412,7 +399,7 @@ function parseDocument(value: unknown): WindowDocument {
     if (typeof op.fingerprint !== 'string') invalid('invalid operation fingerprint')
     const payload: unknown = JSON.parse(op.fingerprint)
     const decoded: WindowOperationPayload =
-      op.kind === 'ticket' ? { kind: op.kind, payload: parseTicketWindowCommand(payload) }
+      op.kind === 'ticket' ? { kind: op.kind, payload: parseLegacyTicketIntent(payload) }
       : op.kind === 'execution' ? { kind: op.kind, payload: parseRequest(payload) }
       : op.kind === 'receipt' ? { kind: op.kind, payload: parseReceipt(payload) }
       : { kind: op.kind, payload: parseObservation(payload) }
@@ -705,7 +692,11 @@ function parseCompactRequest(value: unknown): WindowCompactRequest {
 }
 function parsePurgeRequest(value: unknown): WindowPurgeRequest {
   const raw = record(value, 'window purge request', ['operationId', 'expectedRevision', 'throughRevision', 'targets'])
-  const targets = array(raw.targets, 'source purge targets').map(parseHistoryTarget).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+  const targets = array(raw.targets, 'source purge targets').map(value => {
+    const target = parseHistoryTarget(value)
+    if (target.kind === 'ticket') invalid('archived ticket history cannot be selected for cleanup')
+    return target
+  }).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
   if (!targets.length || new Set(targets.map(target => JSON.stringify(target))).size !== targets.length) invalid('explicit distinct source purge targets required')
   return freeze({ operationId: id(raw.operationId, 'operationId'), expectedRevision: revision(raw.expectedRevision, 'expectedRevision'), throughRevision: revision(raw.throughRevision, 'throughRevision'), targets })
 }
@@ -781,9 +772,7 @@ function parseScope(value: unknown): InstrumentScope {
 }
 function allowed(scope: InstrumentScope, value: { workflowId: string | null; localTicketId: string | null }): boolean {
   if (scope.kind === 'coordinator') return true
-  // A ticketless execution is research outside every ticket scope: it claims no ticket and holds no T
-  // slot, so an assigned lane may run it in its own, an inherited or a new worktree. Ticketed work
-  // stays strictly inside the assignment's workflow and tickets.
+  // Research claims no task. Linked executions remain inside the assigned workflow and tickets.
   if (value.workflowId === null && value.localTicketId === null) return true
   return scope.workflowId === value.workflowId && (value.localTicketId === null || scope.ticketIds.includes(value.localTicketId))
 }
@@ -798,7 +787,7 @@ function projectExecution(row: ExecutionLease, runtimeId: string): ExecutionWind
 function token(lease: ExecutionLease): ExecutionToken {
   return { instrumentInstanceId: lease.instrumentInstanceId, executionId: lease.executionId, generation: lease.generation, leaseId: lease.leaseId }
 }
-/** Two-operation BUSINESS interface. Program operations live in private closures. */
+/** Public reads only. Program operations live in private closures. */
 export class SessionWindows {
   #runtimeId: string
   #capability: WindowCapability
@@ -821,7 +810,6 @@ export class SessionWindows {
       compactHistory: (principal: string, sessionId: string, request: WindowCompactRequest, signal?: AbortSignal, progress?: CleanupWriteProgress) => this.#compact(principal, sessionId, request, signal, progress),
       purgeHistory: (principal: string, sessionId: string, request: WindowPurgeRequest, signal?: AbortSignal, progress?: CleanupWriteProgress) => this.#purge(principal, sessionId, request, signal, progress),
       readUsageAtCut: (view: SessionControlsView, activity: NativeSubagentActivity | undefined, signal: AbortSignal) => this.#readUsageAtCut(view, activity, signal),
-      readTicketLeasesAtCut: async (view: SessionControlsView, signal: AbortSignal) => (await this.#load(view.instance, signal)).tickets,
       readModelRows: (principal: string, sessionId: string, selection: WindowModelRowSelection, signal?: AbortSignal) => this.#readModelRows(principal, sessionId, selection, signal) }))
   }
   async read(principal: string, sessionId: string, signal?: AbortSignal): Promise<WindowSnapshot> {
@@ -833,51 +821,18 @@ export class SessionWindows {
    * a ticket, execution or window history row. */
   async #readUsageAtCut(view: SessionControlsView, activity: NativeSubagentActivity | undefined, signal: AbortSignal): Promise<WindowUsageProjection> {
     const native = activity === undefined ? { known: false, running: 0, total: 0, reason: 'native-subagent-activity-unavailable', depth: null } : parseNativeActivity(activity)
-    const document = await this.#load(view.instance, signal)
-    const { T, S } = this.#usage(document, view.policy, native)
+    await this.#load(view.instance, signal) // Preserve owner and storage integrity checks at the cut.
+    const S = this.#usage(view.policy, native)
     const depth = S.depth === null ? null : { direct: S.depth.direct, deeper: S.depth.deeper, unknown: S.depth.unknown }
-    return { T, S: { ...S, depth } }
+    return { S: { ...S, depth } }
   }
   async #readModelRows(principal: string, sessionId: string, selection: WindowModelRowSelection, signal?: AbortSignal): Promise<WindowModelRows> {
     const { controls: { instance }, scope } = await this.#context(principal, sessionId, 'read', signal)
     const document = await this.#load(instance, signal)
     signal?.throwIfAborted()
     return freeze({ instance, revision: document.revision, scope,
-      ...(selection.tickets ? { tickets: document.tickets.filter(row => allowed(scope, row)) } : {}),
       ...(selection.executions ? { executions: document.executions.filter(row => allowed(scope, row)).map(row => projectExecution(row, this.#runtimeId)) } : {}),
     })
-  }
-  async apply(principal: string, sessionId: string, input: TicketWindowCommand): Promise<TicketWindowResult> {
-    const command = parseTicketWindowCommand(input)
-    let native: NativeSubagentActivity | undefined
-    for (let attempt = 0; attempt < 32; attempt += 1) {
-      const context = await this.#context(principal, sessionId, 'write')
-      native ??= await this.#nativeCount(context.controls.instance.ownerSessionId)
-      checkScope(context.scope, command)
-      const current = await this.#load(context.controls.instance)
-      const prior = this.#prior(current, 'ticket', context.caller, command)
-      if (prior) return freeze({ appliedRevision: prior.revision, replayed: true, ignored: prior.ignored, generation: prior.generation, snapshot: this.#snapshot(current, context, native) })
-      const existing = current.tickets.find(row => sameTicket(row, command))
-      let nextLease: TicketLease; let ignored = false
-      if (command.action === 'reserve') {
-        if (existing && !existing.held) throw new ControlsError('operation-conflict', 'released ticket requires explicit reacquire')
-        if (!existing) this.#admit(context, 'T')
-        nextLease = existing ?? { ...ticketIdentity({ ...command }), generation: 1, held: true }
-      } else {
-        if (!existing || command.generation > existing.generation) throw new ControlsError('association-conflict', 'ticket generation is not registered')
-        if (command.generation < existing.generation) { nextLease = existing; ignored = true }
-        else if (command.action === 'release') nextLease = { ...existing, held: false }
-        else {
-          if (existing.held) throw new ControlsError('operation-conflict', 'reacquire requires a released ticket generation')
-          this.#admit(context, 'T')
-          nextLease = { ...existing, held: true, generation: increment(existing.generation) }
-        }
-      }
-      const op = this.#operation(current, 'ticket', context.caller, command, ignored ? command.action === 'reserve' ? nextLease.generation : command.generation : nextLease.generation, null, ignored)
-      const next = parseWindowDocument({ ...current, revision: op.revision, tickets: [...current.tickets.filter(row => !sameTicket(row, command)), nextLease], operations: [...current.operations, op] })
-      if (await this.#storage.compareAndSwap(current.instrumentInstanceId, current.revision, next)) return freeze({ appliedRevision: op.revision, replayed: false, ignored, generation: op.generation, snapshot: this.#snapshot(next, context, native) })
-    }
-    return this.#contention()
   }
   async #reserve(principal: string, sessionId: string, input: ExecutionRequest): Promise<ExecutionReservation> {
     const request = parseRequest(input)
@@ -898,7 +853,7 @@ export class SessionWindows {
       if (latest && !sameTicket(latest, request)) throw new ControlsError('association-conflict', 'execution cannot be relabeled as another ticket or ticketless')
       let lease = latest
       if (!lease || lease.state === 'released') {
-        this.#admit(context, 'S')
+        this.#admit(context)
         if (current.executions.some(row => row.leaseId === leaseId)) throw new ControlsError('association-conflict', 'new leaseId is not unique')
         lease = { instrumentInstanceId: current.instrumentInstanceId, executionId: request.executionId, generation: increment(latest?.generation ?? 0), leaseId,
           workflowId: request.workflowId, localTicketId: request.localTicketId, runtimeId: this.#runtimeId, state: 'reserved' }
@@ -1046,23 +1001,17 @@ export class SessionWindows {
     if (document.ownerSessionId !== instance.ownerSessionId || document.controlWorkspaceId !== instance.controlWorkspaceId) throw new ControlsError('association-conflict', 'window owner/control workspace differs from trusted controls')
     return document
   }
-  #prior(document: WindowDocument, kind: WindowOperation['kind'], caller: string | null, payload: TicketWindowCommand | ExecutionRequest | ExecutionReceipt | RuntimeObservation): WindowOperation | WindowDedupOperation | undefined {
+  #prior(document: WindowDocument, kind: Exclude<WindowOperation['kind'], 'ticket'>, caller: string | null, payload: ExecutionRequest | ExecutionReceipt | RuntimeObservation): WindowOperation | WindowDedupOperation | undefined {
     if (document.schemaVersion === 2 && document.historyActions.some(op => op.operationId === payload.operationId)) throw new ControlsError('operation-conflict', 'operationId belongs to source cleanup')
     const prior = document.operations.find(op => op.operationId === payload.operationId) ?? (document.schemaVersion === 2 ? document.dedup.find(op => op.operationId === payload.operationId) : undefined)
     if (prior && (prior.kind !== kind || prior.caller !== caller || ('digest' in prior ? prior.digest !== operationDigest(kind, caller, payload) : prior.fingerprint !== JSON.stringify(payload)))) throw new ControlsError('operation-conflict', 'operationId belongs to another caller or payload')
     return prior
   }
-  #operation(document: WindowDocument, kind: WindowOperation['kind'], caller: string | null, payload: TicketWindowCommand | ExecutionRequest | ExecutionReceipt | RuntimeObservation, gen: number, leaseId: string | null, ignored: boolean): WindowOperation {
-    return { operationId: payload.operationId, kind, caller, fingerprint: JSON.stringify(payload), runtimeId: kind === 'ticket' ? null : this.#runtimeId, revision: increment(document.revision), generation: gen, leaseId, ignored }
+  #operation(document: WindowDocument, kind: Exclude<WindowOperation['kind'], 'ticket'>, caller: string | null, payload: ExecutionRequest | ExecutionReceipt | RuntimeObservation, gen: number, leaseId: string | null, ignored: boolean): WindowOperation {
+    return { operationId: payload.operationId, kind, caller, fingerprint: JSON.stringify(payload), runtimeId: this.#runtimeId, revision: increment(document.revision), generation: gen, leaseId, ignored }
   }
-  #admit(context: Context, axis: 'T' | 'S'): void {
+  #admit(context: Context): void {
     const policy = context.controls.policy; const feature = policy.features.windows
-    if (axis === 'T') {
-      // T is model-declared business bookkeeping, not proof of native S facts.
-      if (feature.status === 'disabled') throw new ControlsError('feature-disabled', 'new ticket reservations disabled; existing releases remain available')
-      if (!policy.workspaceVerified) throw new ControlsError('feature-disabled', 'ticket window workspace unverified')
-      return
-    }
     if (feature.status === 'disabled') return // off never clears registered execution facts or knowledge
     if (!policy.workspaceVerified) throw new ControlsError('feature-disabled', 'execution window workspace unverified')
   }
@@ -1079,17 +1028,14 @@ export class SessionWindows {
     try { const native = await this.#nativeActivity(ownerSessionId, signal); signal?.throwIfAborted(); return parseNativeActivity(native) }
     catch { signal?.throwIfAborted(); return { known: false, running: 0, total: 0, reason: 'native-subagent-activity-unreadable', depth: null } }
   }
-  #usage(document: WindowDocument, policy: SessionControlsView['policy'], native: NativeSubagentActivity) {
+  #usage(policy: SessionControlsView['policy'], native: NativeSubagentActivity) {
     const requested = policy.extensionEnabled && policy.features.windows.requested && policy.workspaceVerified
-    const usage = (capacity: number | null, used: number): WindowUsage => ({ capacity, used,
+    const capacity = policy.windows.runningSubagentLimit, used = native.running
+    return { capacity, used, countKnown: native.known, depth: native.depth,
       available: !requested || capacity === null ? null : Math.max(0, capacity - used),
       overcommitted: capacity !== null && used > capacity,
       overage: capacity === null ? null : Math.max(0, used - capacity),
-      gap: capacity === null ? null : capacity - used })
-    let held = 0
-    for (const ticket of document.tickets) if (ticket.held) held++
-    return { T: usage(policy.windows.ticketWindowSize, held),
-      S: { ...usage(policy.windows.runningSubagentLimit, native.running), countKnown: native.known, depth: native.depth } }
+      gap: capacity === null ? null : capacity - used }
   }
   #snapshot(document: WindowDocument, context: Context, native: NativeSubagentActivity): WindowSnapshot {
     const policy = context.controls.policy; const feature = policy.features.windows
@@ -1103,14 +1049,13 @@ export class SessionWindows {
       ?? (document.knowledge.runtimeId !== null && document.knowledge.runtimeId !== this.#runtimeId ? document.knowledge.runtimeId : null)
     const nativeBaseline: NativeCountBaseline = { reestablished: previousRuntimeId !== null, runtimeId: this.#runtimeId, previousRuntimeId }
     const unknown = byState.unknown > 0 || knowledgeUnknown
-    const { T, S: { depth, ...running } } = this.#usage(document, policy, native)
     // The running count is the host's live-run fact (idle resident children excluded); reservations and re-admission never feed it.
-    const S = { ...running, countReason: native.known ? null : native.reason, byState, depth }
-    const status = unknown ? 'reconciling' : feature.status === 'disabled' ? 'disabled' : feature.status === 'unsupported' || this.#capability === 'unsupported' ? 'unsupported' : T.overcommitted || S.overcommitted ? 'overcommitted' : 'ready'
+    const S = { ...this.#usage(policy, native), countReason: native.known ? null : native.reason, byState }
+    const status = unknown ? 'reconciling' : feature.status === 'disabled' ? 'disabled' : feature.status === 'unsupported' || this.#capability === 'unsupported' ? 'unsupported' : S.overcommitted ? 'overcommitted' : 'ready'
     return freeze({ instance: { instrumentInstanceId: document.instrumentInstanceId, ownerSessionId: document.ownerSessionId, controlWorkspaceId: document.controlWorkspaceId },
       revision: document.revision, configurationRevision: policy.configurationRevision, capability: this.#capability, status,
       reason: unknown ? (knowledgeUnknown ? runtimeKnowledge.reason : 'execution-reconciliation-required') : this.#capability === 'unsupported' ? 'host-admission-unsupported' : feature.reason,
-      scope: context.scope, runtimeKnowledge, nativeBaseline, tickets: document.tickets.filter(row => allowed(context.scope, row)), executions: executions.filter(row => allowed(context.scope, row)), T, S })
+      scope: context.scope, runtimeKnowledge, nativeBaseline, executions: executions.filter(row => allowed(context.scope, row)), S })
   }
   #contention(): never { throw new ControlsError('concurrent-update', 'window changed repeatedly; retry against durable state') }
 }

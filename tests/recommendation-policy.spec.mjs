@@ -52,7 +52,7 @@ test('a settings save invalidates an open dock confirmation and sidebar closing 
     const page = await open('light', current)
     const settings = await open('dark')
     await category(settings, 'decisions')
-    await expect(settings.getByLabel('裁决交互偏好', { exact: true })).toBeVisible()
+    await expect(settings.getByLabel('裁决交互偏好', { exact: true })).toHaveCount(0)
     await settingsView(settings, 'authorization')
     const editor = settings.getByRole('region', { name: '会话推荐支持预授权', exact: true })
     await expect(editor).toBeVisible()
@@ -86,6 +86,7 @@ test('a settings save invalidates an open dock confirmation and sidebar closing 
 test('English decision settings explain scope, duration and failed authorization before retry', async ({ boot }) => {
   await boot({ worker, recommendation: true }, async ({ open, current, command }) => {
     const page = await open('light', { ...current, locale: 'en-US' })
+    await expect(page.locator('[data-workflows-input-summary]')).toContainText('No decision document bound')
     await page.getByRole('button', { name: 'Decision settings' }).click()
     const panel = page.getByRole('region', { name: 'Recommendation preauthorization', exact: true })
     const toggle = panel.getByRole('switch', { name: /Recommendation preauthorization/ })

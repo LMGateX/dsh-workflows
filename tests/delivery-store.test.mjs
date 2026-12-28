@@ -296,13 +296,13 @@ test('proposal replay preserves only the revision tuple; lost history and stale 
   const request = { ...configure, grants: { ...grants, lead: [...grants.lead, 'decide'], member: ['facts', 'propose'] } }
   await store.configureDelivery(storage, identity, 'user', request, { seq: 40 })
   const task = { workflowId: 'flow', localTicketId: 'a' }
-  const base = { handle: task, generation: 1, slot: 'owner', expectedRevision: 1 }
+  const base = { handle: task, slot: 'owner', expectedRevision: 1 }
   const gap = { ...base, exceptionId: 'gap', expectedExceptionRevision: 1 }
   const lead = identity.leadRef
   function save(actor, action, fields) {
     const command = { ...fields, action, operationId: action }
     const context = { actorRef: actor, leadRef: lead, coordinator: actor === lead, now: 100,
-      handles: [{ ...task, generation: 1, held: true }], members: [{ memberRef: 'worker', running: true }] }
+      handles: [{ ...task }], members: [{ memberRef: 'worker', running: true }] }
     return store.mutateDelivery(storage, identity, { actor, operationId: action, grantRevision: 1, command }, doc => {
       const responsibility = structuredClone(doc.responsibility)
       return { responsibility, receipt: changeResponsibility(responsibility, context, command) }
@@ -581,9 +581,9 @@ test('responsibility link and original slot receipt survive same-id races withou
   const handle = table(), storage = adapter(handle)
   await store.configureDelivery(storage, identity, 'user', configure, { seq: 40 })
   const task = { workflowId: 'flow', localTicketId: 'a' }
-  const context = { actorRef: 'lead', coordinator: true, now: 100, handles: [{ ...task, generation: 1, held: true }],
+  const context = { actorRef: 'lead', coordinator: true, now: 100, handles: [{ ...task }],
     members: [{ memberRef: 'worker', running: true }] }
-  const command = { action: 'link', handle: task, generation: 1, slot: 'owner', expectedRevision: 0, operationId: 'link',
+  const command = { action: 'link', handle: task, slot: 'owner', expectedRevision: 0, operationId: 'link',
     value: { role: 'owner', memberRef: 'worker', delegationRef: 'd', delegationVersion: 'v', scopeRef: 'a' } }
   const intent = { actor: 'lead', operationId: 'link', command, grantRevision: 1 }
   const link = () => store.mutateDelivery(storage, identity, intent, doc => {

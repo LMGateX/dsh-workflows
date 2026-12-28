@@ -2,14 +2,13 @@ import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import type { CSSProperties, ReactElement } from 'react'
 import type { DecisionText } from './client-recommendation-policy.js'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import { workflowReferenceSummaryLine } from './client-task-progress.js'
-import { decisionSettings, InputOverview, inputWindow, recordCounts, type WindowLabel } from './client-input-overview.js'
+import { decisionSettings, InputOverview, inputWindow, sourceNotice, type WindowLabel } from './client-input-overview.js'
 import type { DeliveryFilter } from './client-delivery-map.js'
 import type { DeliveryNavigation } from './client.js'
 import { parseInputProgress } from './controls/remote-contract.js'
 import type { InputProgress, TeamSummary } from './controls/remote-contract.js'
 
-type StandardChoice = 'T' | 'S' | 'M' | 'pending' | 'awaiting'
+type StandardChoice = 'T' | 'S' | 'M' | 'pending'
 export type InputProgressChoice = StandardChoice | DeliveryFilter | 'settings'
 export const teamMemberCountText = (team: Extract<TeamSummary, { role: 'lead' }>): string => '成员 ' + (team.used ?? '未知')
 export function teamDeliveryText(team: Extract<TeamSummary, { role: 'lead' }>, t: DecisionText = zh => zh): string {
@@ -21,9 +20,8 @@ export function teamDeliveryText(team: Extract<TeamSummary, { role: 'lead' }>, t
   ]
   return values.filter(Boolean).join(' · ') || t('团队成员', 'Team members')
 }
-export function teamInputHint(team: TeamSummary | undefined, decisionOnly = false, t: DecisionText = zh => zh): string | null {
+export function teamInputHint(team: TeamSummary | undefined, t: DecisionText = zh => zh): string | null {
   if (team?.role !== 'member' && team?.role !== 'unknown') return null
-  if (decisionOnly) return t('当前会话无法查看裁决。请切换至主会话或刷新重试。', 'Decisions are unavailable here. Switch to the main session or refresh to try again.')
   return team.role === 'member'
     ? t('团队成员：请使用原生共享任务和消息，任务占位与裁决在主会话处理。', 'Team member: use shared tasks and messages. Switch to the main session for task occupancy and decisions.')
     : t('团队角色未知；不显示旧窗口或裁决。请核对主会话并刷新重试。', 'Team role unknown. Previous windows and decisions are hidden. Check the main session and refresh to try again.')
@@ -109,8 +107,6 @@ interface CompactProps extends DeliveryNavigation {
   readonly select: (choice: InputProgressChoice, returnFocus: boolean) => void
   readonly showFull: () => void
   readonly restoreFocus: (section: HTMLElement) => void
-  readonly openDetails: () => void
-  readonly rightPanel: boolean
   readonly regionId: string
   readonly labels: ChoiceLabels
   readonly style: CSSProperties
@@ -121,21 +117,20 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
   const { t } = props
   const element = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => { if (element.current !== null) props.restoreFocus(element.current) })
-  const section = (children: ReactElement): ReactElement => h('section', { ref: element, 'aria-label': '协作进度摘要', style: props.style }, children)
+  const section = (children: ReactElement): ReactElement => h('section', { ref: element, 'aria-label': t('协作进度摘要', 'Collaboration progress'), style: props.style }, children)
   if (props.status.state !== 'ready' || !props.authorized(props.status.value)) {
     const count = props.decisionCount
     const waiting = count != null && count > 0
     return section(h('div', null,
-      waiting ? h('strong', { role: 'status', style: { color: props.labels.pending.color } }, '待你裁决 ' + count) : null,
-      h('p', { role: 'status' }, props.status.state === 'loading' ? '正在加载协作进度…' : '协作进度暂不可用，正在恢复。'),
-      waiting || props.status.state === 'unavailable' ? h('button', { type: 'button', style: props.buttonStyle, onClick: props.showFull, 'aria-label': '查看完整协作摘要' }, '查看完整协作摘要') : null))
+      waiting ? h('strong', { role: 'status', style: { color: props.labels.pending.color } }, t('待你裁决 ', 'Pending your decision ') + count) : null,
+      h('p', { role: 'status' }, props.status.state === 'loading' ? t('正在加载协作进度…', 'Loading collaboration progress…') : t('协作进度暂不可用，正在恢复。', 'Recovering collaboration progress.')),
+      waiting || props.status.state === 'unavailable' ? h('button', { type: 'button', style: props.buttonStyle, onClick: props.showFull, 'aria-label': t('查看完整协作摘要', 'View full collaboration summary') }, t('查看完整协作摘要', 'View full collaboration summary')) : null))
   }
   const { value } = props.status
-  const hint = teamInputHint(value.team, value.policy.decisionOnly, t)
+  const hint = teamInputHint(value.team, t)
   if (hint !== null) return section(h('p', { role: 'status' }, hint))
-  const decisionOnly = value.policy.decisionOnly === true
   const data = value.records, summary = data?.summary, windows = value.windows
-  const count = (n: number | undefined): string => n === undefined ? '未知' : String(n)
+  const count = (n: number | undefined): string => n === undefined ? t('未知', 'Unknown') : String(n)
   const pick = (choice: StandardChoice, text: string | WindowLabel, label = props.labels[choice].entrance): ReactElement =>
     h('button', { key: choice, type: 'button', 'aria-label': label, 'aria-expanded': false, 'data-input-entrance': choice,
       ...(typeof text === 'string' ? { children: text } : text),
@@ -144,39 +139,25 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
         if (props.authorized(value)) props.select(choice, event.currentTarget.ownerDocument.activeElement === event.currentTarget)
       } })
   const windowEntry = (choice: 'T' | 'S') => inputWindow(choice, windows, value.deliveryMap, t, pick, windows?.S.countKnown !== false)
-  const rows = data?.workflows ?? [], visible = props.rightPanel ? rows.slice(0, 2) : rows
   const policy = value.ownerDecisionPolicy
-  const pending = props.decisionCount === undefined ? summary?.pendingUserDecisionCount : props.decisionCount
+  const notice = sourceNotice(summary, t)
+  const pending = notice ? null : props.decisionCount === undefined ? summary?.pendingUserDecisionCount : props.decisionCount
   const settings = value.deliveryMap ? 'settings' : 'pending'
   return section(h('div', { style: { width: '100%' } },
-    h(InputOverview, { t, map: decisionOnly ? undefined : value.deliveryMap, regionId: props.regionId,
+    h(InputOverview, { t, map: value.deliveryMap, regionId: props.regionId,
       onStatus: (status, focused) => { if (props.authorized(value)) props.select(status, focused) },
       openSource: source => props.authorized(value) && props.openDocument?.(value.instance.controlWorkspaceId, source) === true,
-      ticketWindow: decisionOnly ? null : windowEntry('T'),
-      settings: pending !== null && (value.deliveryMap || pending === 0) ? decisionSettings(t, props.regionId, false, focused => {
+      ticketWindow: windowEntry('T'),
+      settings: value.deliveryMap || !pending ? decisionSettings(t, props.regionId, false, focused => {
         if (props.authorized(value)) props.select(settings, focused)
       }, settings) : null,
-      decision: pending === null || pending === 0 ? null : pick('pending', '待你裁决 ' + count(pending)),
-      running: decisionOnly ? null : value.team?.role === 'lead' ? pick('M', teamDeliveryText(value.team, t)) : windowEntry('S'),
-      fallback: decisionOnly ? null : !summary ? h('p', { role: 'status' }, t('节点进度未知', 'Node progress unknown'))
-        : recordCounts(t, summary.totalTaskReferences, summary.totalTickets, summary.countingScope === 'assignment') },
+      decision: pending === null || pending === 0 ? null : pick('pending', t('待你裁决 ', 'Pending your decision ') + count(pending)),
+      running: value.team?.role === 'lead' ? pick('M', teamDeliveryText(value.team, t)) : windowEntry('S'),
+      fallback: notice && h('span', { role: 'status' }, notice) },
+        value.deliveryMap && notice ? h('span', { role: 'status' }, notice) : null,
         policy?.status === 'active' ? h('span', { 'data-recommendation-policy': 'active',
           title: t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy.expiresAt === null ? t(' · 持续生效', ' · Until turned off') : ''),
           'aria-label': t('推荐支持预授权已启用', 'Recommendation preauthorization enabled') + (policy.expiresAt === null ? t('（持续生效）', ' (until turned off)') : ''),
-          style: { color: 'var(--dsw-alias-state-success-primary)' } }, t('推荐支持 启用', 'Recommendation support on')) : null,
-        !decisionOnly && pending === 0 && data?.needsRecordCheck ? pick('awaiting', '记录核对', '直接查看记录核对') : null),
-    decisionOnly || value.deliveryMap ? null : h('div', { 'aria-label': '工作流进度', style: { maxHeight: '96px', overflowY: 'auto', width: '100%' } },
-      ...visible.flatMap(row => {
-        const lines = row.axes.map(axis => {
-          const counts = axis.statuses.filter(item => item.count !== 0).map(item => item.label + ' ' + item.count)
-          return h('div', { key: row.workflowId + ':' + axis.axisKey }, row.workflowId + ' / ' + axis.label + (axis.counting === 'exclusive' ? '（互斥统计）' : '（可重叠统计）') + ' · ' + (counts.join(' · ') || '当前无非零状态计数'))
-        })
-        if (row.referenceCount > 0) return [workflowReferenceSummaryLine(row.workflowId, row.referenceCount, String(row.ticketCount), row.progressCounts), ...lines]
-        if (row.ticketCount === 0) return [h('div', { key: row.workflowId + ':no-tickets' }, row.workflowId + ' / ' + row.axes.map(axis => axis.label).join(' / ') + ' · 暂无节点')]
-        return lines
-      }),
-      visible.length === rows.length ? null : h('button', { type: 'button', style: props.buttonStyle,
-        'aria-label': '查看其余 ' + (rows.length - visible.length) + ' 个工作流的完整详情',
-        onClick: () => { if (props.authorized(value)) props.openDetails() } }, '其余 ' + (rows.length - visible.length) + ' 个工作流 · 查看详情')),
+          style: { color: 'var(--dsw-alias-state-success-primary)' } }, t('推荐支持 启用', 'Recommendation support on')) : null),
     h('div', { id: props.regionId, hidden: true })))
 }

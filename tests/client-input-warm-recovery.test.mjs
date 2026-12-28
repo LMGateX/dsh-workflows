@@ -244,8 +244,7 @@ async function mountedInputFixture(t) {
   const sessionId = host.root.id
   await remote('applyInstrument', { sessionId, command: { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
     action: 'put-workflow', value: { title: 'Fixture workflow', axes: [] } } })
-  await remote('applyInstrument', { sessionId, command: { operationId: 'matter', expectedRevision: 1, workflowId: 'flow', decisionId: 'D',
-    action: 'put-decision', value: { question: 'Fixture decision', status: 'pending', pending: true, addressee: { kind: 'user' } } } })
+  // Exercise the actual authorized S action; no decision ledger needs seeding.
   const f = await inputFixture(t, await remote('readSession', { sessionId }))
   const query = call => remote('readSummaries', { request: call.request }, call.signal)
   function queueOff() {
@@ -266,7 +265,7 @@ test('native input renewal and a versionless read both honor a policy write queu
   const initial = await query(pending[0]), [{ version: known }] = initial.rows
   await React.act(async () => pending[0].resolve(ok(initial)))
   const section = f.section()
-  assert.ok(section?.querySelector(entrySelector))
+  assert.ok(section?.querySelector('[data-input-entrance=S]'))
   assert.deepEqual((await remote('readSummaries', { request: { sessions: [{ sessionId, version: known }] } })).rows,
     [{ sessionId, status: 'unchanged', version: known }], 'a healthy known version would ordinarily be unchanged')
 
@@ -308,10 +307,10 @@ test('the mounted input’s actual no-version recovery waits behind a policy CAS
   const unchanged = await query(conditional)
   assert.deepEqual(unchanged.rows, [{ sessionId, status: 'unchanged', version: known }])
   const checkComposer = await f.mount()
-  const section = f.section(), action = section?.querySelector(entrySelector)
+  const section = f.section(), action = section?.querySelector('[data-input-entrance=S]')
   assert.ok(action, 'the mounted input shared the verified lightweight result')
   await React.act(async () => action.click())
-  assert.match(section.textContent, /Fixture decision/, 'the old action opened an authorized decision')
+  assert.ok(section.querySelector('[aria-label="S 在跑详情"]'), 'the old action opened an authorized running-agent view')
   await f.advance(15_000)
   assert.equal(f.section(), null, 'expired confirmation withdraws both old body and actions')
   assert.equal(action.isConnected, false)

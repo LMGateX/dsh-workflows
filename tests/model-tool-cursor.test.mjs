@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { caller, mountedFixture, policy, signal, ticket, workflow } from './fixtures/runtime-host.mjs'
+import { caller, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
 
+const workflow = { title: 'Flow', axes: [] }
 const record = 'workflows_record'
 const invoke = (f, request, agent) => f.execute(record, { request }, agent)
 const value = result => { assert.notEqual(result.isError, true, result.error?.message); return result.value }
@@ -9,7 +10,7 @@ const put = async (f, action, expectedRevision, fields) => value(await invoke(f,
 
 function observeReads(ports) {
   const reads = []
-  for (const [domain, storage] of [['records', ports.instrumentStorage], ['windows', ports.windowStorage], ['resources', ports.resourceStorage]]) {
+  for (const [domain, storage] of [['records', ports.instrumentStorage], ['windows', ports.windowStorage]]) {
     const read = storage.read.bind(storage)
     storage.read = (...args) => { reads.push(domain); return read(...args) }
   }
@@ -77,11 +78,11 @@ test('mounted record rechecks the cursor scope if a grant narrows before the run
   await f.saveEnabledFixturePolicy(policy())
   await put(f, 'put-workflow', 0, { workflowId: 'flow', value: workflow })
   for (const [index, localTicketId] of ['A', 'B'].entries()) {
-    await put(f, 'put-ticket', index + 1, { workflowId: 'flow', localTicketId, value: ticket() })
+    await put(f, 'put-task-reference', index + 1, { workflowId: 'flow', localTicketId, value: { source: { kind: 'unverified' }, locator: 'task:' + localTicketId } })
   }
   const grant = ticketIds => f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds }, signal())
   await grant(['A', 'B'])
-  const request = { action: 'read', query: { kind: 'ticket', limit: 1 } }
+  const request = { action: 'read', query: { kind: 'task-reference', limit: 1 } }
   const first = value(await invoke(f, request, f.child))
   const original = f.runtime.readModelCurrent.bind(f.runtime)
   f.runtime.readModelCurrent = async (...args) => {
@@ -98,51 +99,17 @@ test('mounted record rechecks the cursor scope if a grant narrows before the run
   assert.deepEqual(fresh.rows.map(row => row.localTicketId), ['A'])
 })
 
-test('standalone worktree rejects its malformed cursor before projecting the registry', async t => {
-  const f = await mountedFixture(t)
-  await f.saveEnabledFixturePolicy(policy())
-  const reads = observeReads(f.mounted.ports)
-  const request = { action: 'read', query: { kind: 'binding', cursor: 'not-a-cursor' } }
-  const denied = await f.execute('workflows_worktree', { request }, f.child)
-  assert.equal(denied.isError, true)
-  assert.match(denied.error.message, /Access denied/u)
-  const invalid = await f.execute('workflows_worktree', { request })
-  assert.equal(invalid.isError, true)
-  assert.match(invalid.error.message, /Page cursor is invalid/u)
-  assert.deepEqual(reads, [])
-})
-
-test('mounted standalone worktree reads only needed registries in one authorized cut', async t => {
-  const f = await mountedFixture(t)
-  await f.saveEnabledFixturePolicy(policy())
-  const ports = f.mounted.ports, reads = observeReads(ports)
-  const open = ports.openUnitStorage.bind(ports), watched = new WeakSet()
-  ports.openUnitStorage = async (name, parse) => {
-    const store = await open(name, parse)
-    const domain = name.startsWith('worktrees_') ? 'bindings' : name.startsWith('worktree_observations_') ? 'observations' : null
-    if (domain !== null && !watched.has(store)) {
-      watched.add(store)
-      const read = store.read.bind(store)
-      store.read = (...args) => { reads.push(domain); return read(...args) }
-    }
-    return store
+test('retired locator domains and standalone readers cannot recover old business or tree content', async () => {
+  const { createModelOutput } = await import('../src/controls/model-output.ts')
+  const { isContentTool } = await import('../src/model-tools.ts')
+  const output = createModelOutput()
+  const identity = { instanceId: 'i', workspaceId: 'w', callerSessionId: 's', principal: 'a', scopeFingerprint: 'f' }
+  for (const domain of ['resource', 'observation', 'worktree-binding']) {
+    const source = { domain, key: 'k', sourceVersion: '1', value: { private: true } }
+    assert.throws(() => output.locator(identity, source), { code: 'invalid-source' })
+    assert.throws(() => output.locatorPlaceholder(identity, source), { code: 'invalid-source' })
   }
-  for (const [kind, expected] of [['binding', ['bindings']], ['observation', ['bindings', 'observations']]]) {
-    const page = value(await f.execute('workflows_worktree', { request: { action: 'read', query: { kind } } }))
-    assert.equal(page.coverage, 'current')
-    assert.equal(page.query.kind, kind)
-    assert.deepEqual(reads, expected)
-    reads.length = 0
-  }
-
-  const project = f.runtime.readModelCurrent.bind(f.runtime)
-  let cuts = 0
-  f.runtime.readModelCurrent = (...args) => { cuts++; return project(...args) }
-  const overview = value(await f.execute('workflows_worktree', { request: { action: 'read' } }))
-  assert.equal(overview.kind, 'current')
-  assert.deepEqual(Object.keys(overview.collections).sort(), ['binding', 'observation'])
-  assert.equal(cuts, 1, 'both registries share one authorized current cut')
-  assert.deepEqual(reads, ['bindings', 'observations'])
+  for (const name of ['workflows_worktree', 'workflows_resource', 'workflows_decision']) assert.equal(isContentTool(name), false)
 })
 
 test('controls rejects its malformed cursor before requesting the complete saved policy', async t => {

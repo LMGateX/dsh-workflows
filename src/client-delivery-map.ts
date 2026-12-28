@@ -1,7 +1,6 @@
 import { createElement as h, useState, type ReactElement } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { DeliveryMapView } from './controls/delivery-map.js'
-import type { TicketLease } from './controls/windows.js'
 import type { DecisionText } from './client-recommendation-policy.js'
 
 export function mappedCounts(map: DeliveryMapView, t: DecisionText): string {
@@ -73,7 +72,7 @@ export function DeliveryPath({ source, open, t }: { source: string; open: OpenSo
   failed ? h('span', { role: 'status' }, t('无法打开文档，请检查当前会话和工作区。', 'Cannot open document. Check the session and workspace.')) : null)
 }
 
-function NodeCard({ row, t, receipt }: { row: NodeRow; t: DecisionText; receipt: ReactElement | null }): ReactElement {
+function NodeCard({ row, t }: { row: NodeRow; t: DecisionText }): ReactElement {
   const state = isDeliveryFilter(row.status) ? deliveryStatus(row.status, t) : { label: t('未开始', 'Not started'), color: muted }
   const blocked = row.status === 'blocked'
   return h('article', { style: card },
@@ -88,11 +87,11 @@ function NodeCard({ row, t, receipt }: { row: NodeRow; t: DecisionText; receipt:
     row.reason || blocked ? h('p', { style: { margin: '7px 0 0', fontSize: '13px', lineHeight: 1.6 } },
       h('strong', { style: { color: blocked ? warning : muted, marginInlineEnd: 8 } }, blocked ? t('阻塞原因', 'Blocker') : t('说明', 'Note')),
       h('span', null, row.reason || t('文档未注明', 'Not recorded in the document'))) : null,
-    h('details', { style: { marginTop: 5 } }, h('summary', { style: summary }, t('标识与回执', 'Identifiers and receipt')),
-      h('div', { style: { ...wrap, ...meta } }, h('code', null, row.workflowId + ' · ' + row.localTicketId), receipt)))
+    h('details', { style: { marginTop: 5 } }, h('summary', { style: summary }, t('节点标识', 'Node identifiers')),
+      h('div', { style: { ...wrap, ...meta } }, h('code', null, row.workflowId + ' · ' + row.localTicketId))))
 }
 
-function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFilter | 'T' | 'all', host: (row: NodeRow) => ReactElement | null, openSource?: OpenSource) {
+function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFilter | 'T' | 'all', openSource?: OpenSource) {
   return map.sources.map(source => {
     const rows = map.rows.filter(row => row.batch === source.batch && (filter === 'all' || (filter === 'T' ? row.held : row.status === filter)))
     if (isDeliveryFilter(filter) && !rows.length && source.status === 'current') return null
@@ -108,7 +107,7 @@ function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFi
         ? t('版本过期或节点清单变化，占位未知。请核对文档和绑定。', 'Stale revision or a changed roster. Occupancy unknown; check the binding.')
         : t('未能读取有效记录，占位未知。请检查路径、格式与权限。', 'Occupancy unknown. Check the file, format and permissions.'))
         : rows.length === 0 ? h('p', { style: meta }, t('这一版没有在办节点。', 'No held nodes in this revision.'))
-        : rows.map(row => h(NodeCard, { key: row.node, row, t, receipt: host(row) })))
+        : rows.map(row => h(NodeCard, { key: row.node, row, t })))
   })
 }
 
@@ -119,33 +118,18 @@ function heading(title: string, hint: string, color: string) {
 }
 
 /** All seats read the same authorized revision. Status views never substitute host counts. */
-type OtherReferences = NonNullable<import('./controls/remote-contract.js').RuntimeSnapshot['records']>['taskReferences']
 interface DeliveryProps {
   readonly openSource?: OpenSource | undefined
-  readonly leases: readonly TicketLease[] | undefined; readonly windowReadAt: number | undefined
-  readonly other: OtherReferences | null; readonly map: DeliveryMapView; readonly t: DecisionText; readonly filter: DeliveryFilter | 'T' | 'all'
+  readonly map: DeliveryMapView; readonly t: DecisionText; readonly filter: DeliveryFilter | 'T' | 'all'
 }
-export function DeliveryRows({ map, t, filter, openSource, leases, windowReadAt, other }: DeliveryProps): ReactElement {
-  const key = (row: { workflowId: string; localTicketId: string }) => JSON.stringify([row.workflowId, row.localTicketId])
-  const byHandle = leases && new Map(leases.map(row => [key(row), row]))
-  const missing = byHandle ? map.rows.filter(row => row.held && !byHandle.get(key(row))?.held).length : 0
-  const unmapped = other?.filter(row => row.value.progress?.status === 'in-progress' || row.value.progress?.status === 'blocked') ?? []
-  const pending = map.rows.filter(row => !row.held && byHandle?.get(key(row))?.held)
-  const host = (row: DeliveryMapView['rows'][number]) => {
-    if (!byHandle) return h('span', null, t('宿主回执未知', 'Host receipt unknown'))
-    const match = byHandle.get(key(row))
-    if (row.held && !match?.held) return h('span', { 'data-host-match': 'missing' }, t('未见宿主占位', 'No matching host lease'))
-    if (!match?.held) return null
-    return h('span', null, (row.held ? t('宿主第 ', 'Host generation ') : t('待放位 · 宿主第 ', 'Check release · host generation '))
-      + match.generation + t(' 代', ''))
-  }
+export function DeliveryRows({ map, t, filter, openSource }: DeliveryProps): ReactElement {
   if (isDeliveryFilter(filter)) {
     const { hint, title } = deliveryStatus(filter, t)
     const count = map.progress?.[filter]
     return h('div', { style: grid }, h('p', { style: { ...meta, margin: 0 } }, hint),
       count === undefined ? h('p', { role: 'status' }, t('进度未知，请核对交付文档及绑定。', 'Progress unknown. Check the document and binding.'))
         : count === 0 ? h('p', { role: 'status' }, t(`当前没有${title}。`, 'No matching nodes in the current revision.'))
-        : deliveryNodes(map, t, filter, host, openSource))
+        : deliveryNodes(map, t, filter, openSource))
   }
   const heldOnly = filter === 'T'
   return h('section', { 'aria-label': heldOnly ? t('文档占位', 'Document occupancy') : t('映射的任务引用', 'Mapped references'), style: grid },
@@ -153,17 +137,6 @@ export function DeliveryRows({ map, t, filter, openSource, leases, windowReadAt,
       : t('文档任务引用', 'Document references') + (map.used === null ? t(' · 覆盖未知', ' · coverage unknown')
         : t(' · 全部 ' + map.rows.length + ' 个节点', ' · all ' + map.rows.length + ' nodes')),
       t('只读快照 · 可能滞后；以最新交付文档为准。', 'Read-only snapshot · may lag. Check the current delivery document.'), deliveryBlue),
-    h('div', { style: wrap }, h('strong', { style: { color: deliveryBlue } }, mappedLabel(map, t)),
-      byHandle ? h('span', { style: meta }, t('宿主回执 · ', 'Host leases · '),
-        windowReadAt === undefined ? t('读取时间未知', 'read time unknown') : h('time', { 'data-host-read-at': '', dateTime: new Date(windowReadAt).toISOString() },
-          t('读取于 ', 'read at ') + new Date(windowReadAt).toLocaleString())) : null),
-    missing ? h('div', { role: 'status', style: { fontSize: '12px', color: warning } }, missing + t(' 项未对上宿主占位。两边不相加，不能据此补派。', ' without matching host leases. Do not add these counts or infer capacity.')) : null,
-    unmapped.length ? h('div', { 'data-unmapped': '' },
-      h('strong', null, t('未映射的在办报告 · 待核，不计入文档 T', 'Unmapped active reports · check separately, excluded from document T')),
-      unmapped.map(row => h('div', { key: key(row) }, row.workflowId + ' · ' + row.localTicketId,
-        byHandle?.get(key(row))?.held ? t(' · 宿主持有', ' · host lease held') : byHandle ? t(' · 未见宿主占位', ' · no matching lease') : t(' · 宿主未知', ' · host unknown')))) : null,
-    heldOnly && pending.length ? h('div', { 'data-pending-release': '' },
-      h('strong', null, t('文档未占用 · 宿主仍持有', 'Not held in document · still held on host')),
-      pending.map(row => h('div', { key: key(row) }, row.batch + '/' + row.node + ' · ' + row.workflowId + ' · ' + row.localTicketId + ' · ', host(row)))) : null,
-    deliveryNodes(map, t, filter, host, openSource))
+    h('strong', { style: { color: deliveryBlue } }, mappedLabel(map, t)),
+    deliveryNodes(map, t, filter, openSource))
 }

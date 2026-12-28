@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
-import { actualAgent, caller, core, mountedFixture, policy, signal, workflow } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, core, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
+const workflow = { title: 'Cooperation', axes: [] }
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
 const installedHost = { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'set DSH_CONTROLS_HOST_ROOT for installed-host probes' }
@@ -66,49 +67,19 @@ test('proven unchanged mounted model sources do not rebuild at elapsed deadlines
   }
 })
 
-test('a native worktree observation identity fault reaches the warm owner as redacted health', installedHost, async t => {
-  let failure, failed = 0
-  const f = await ownerFixture(t, ports => {
-    const authorize = ports.authorizeCaller.bind(ports)
-    ports.authorizeCaller = (...args) => {
-      if (failure && args[1] === 'root') {
-        const error = failure; failure = undefined; failed++
-        throw error
-      }
-      return authorize(...args)
-    }
-  })
+test('native tree creation results do not dirty a warm owner proof or expose creator state', installedHost, async t => {
+  const f = await ownerFixture(t)
   await f.next(); await setImmediate(); await f.next()
   const before = f.reads()
-  failure = new Error('private fixture failing before tracked observation')
-  await f.runtime.postExecute(caller('root'), { agent: f.root, name: 'create_worktree', callId: 'obs-fault', rootCallId: 'obs-fault' },
-    { isError: false, value: { path: '/fixture/new-observation', branch: 'pending', baseCommit: 'a'.repeat(40), repositoryRoot: '/fixture/repo' } }, '1:2')
-  assert.equal(failed, 1, 'composing the identity fault must not require a durable CAS or native change')
-  const [text] = await f.next()
-  assert.match(text, /worktree-observations-unavailable/)
-  assert.doesNotMatch(text, /private fixture|new-observation/)
-  assert(f.reads() > before, 'the new owner health reaches a real model projection in the same elapsed interval')
-})
-
-test('an unattributed observation failure enters the owner cut only after its creator is verified', installedHost, async t => {
-  let failCreator = false
-  const f = await ownerFixture(t, ports => {
-    const authorize = ports.authorizeCaller.bind(ports)
-    ports.authorizeCaller = (...args) => {
-      if (failCreator && args[1] === 'child') { failCreator = false; throw new Error('private attribution fixture') }
-      return authorize(...args)
-    }
-  })
-  await f.next(); await setImmediate(); await f.next()
-  failCreator = true
-  await f.runtime.postExecute(caller('child'), { agent: f.child, name: 'create_worktree', callId: 'unattributed', rootCallId: 'unattributed' },
-    { isError: false, value: { path: '/fixture/unattributed', branch: 'pending', baseCommit: 'a'.repeat(40), repositoryRoot: '/fixture/repo' } }, '1:2')
-  assert.equal(failCreator, false)
-  assert.deepEqual(await f.next(), [], 'the owner cannot claim failure coverage from an unrelated source hint')
-  await f.runtime.readSession(caller('child'), 'child', signal())
-  const [text] = await f.next()
-  assert.match(text, /worktree-observations-unavailable/)
-  assert.doesNotMatch(text, /private attribution fixture/)
+  for (const agent of [f.root, f.child]) {
+    const receipt = { isError: false, value: { created: true, path: '/fixture/private-' + agent.id, branch: 'private', baseCommit: 'a'.repeat(40), repositoryRoot: '/fixture' } }
+    const result = await f.ctx.waterfall('tools/post-execute', { agent, name: 'enter_worktree', callId: 'native-' + agent.id, rootCallId: 'native-' + agent.id, signal: signal() }, receipt, async () => ({ kind: 'accept' }))
+    assert.equal(result.kind, 'accept')
+    assert.deepEqual(await f.next(), [])
+  }
+  assert.equal(f.reads(), before)
+  const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+  assert.doesNotMatch(JSON.stringify(snapshot), /private-root|private-child|worktree-observations-unavailable/)
 })
 
 test('a different owner registering and writing does not dirty the current model proof', installedHost, async t => {
@@ -177,29 +148,12 @@ test('an uncertain write in a shared mounted table withdraws another owner’s w
   assert.doesNotMatch(text, /Current runtime facts|synthetic failure/)
 })
 
-test('retained resources still observe unversioned Git on the original non-sliding deadline', installedHost, async t => {
+test('historical resources neither trigger physical Git probes nor reappear at elapsed deadlines', installedHost, async t => {
   const dir = '/fixture', path = dir + '/tree', repositoryPath = dir + '/repo', gitCommonDir = repositoryPath + '/.git',
     gitDir = gitCommonDir + '/worktrees/tree', branchRef = 'refs/heads/tree', baseOid = 'a'.repeat(40)
-  let missing = false, checks = 0
+  let checks = 0
   const f = await ownerFixture(t, ports => {
-    ports.gitRunnerForSession = () => ({
-      async authorize({ paths }) { if (paths.length === 5) checks++ },
-      async lstat(name) { if (name === path && missing) throw Object.assign(new Error('absent'), { code: 'ENOENT' }); return { kind: 'directory', identity: name } },
-      async realpath(name) { return name },
-      async run(argv, cwd) {
-        const args = argv.slice(5).join(' ')
-        const outputs = {
-          'rev-parse --show-toplevel': cwd,
-          'rev-parse --path-format=absolute --git-common-dir': gitCommonDir,
-          'rev-parse --absolute-git-dir': cwd === path ? gitDir : gitCommonDir,
-          'symbolic-ref --quiet HEAD': cwd === path ? branchRef : 'refs/heads/main',
-          'rev-parse --verify HEAD^{commit}': baseOid,
-          ['rev-parse --verify ' + branchRef]: baseOid,
-          'worktree list --porcelain -z': 'worktree ' + path + '\0branch ' + branchRef + '\0\0',
-        }
-        return { stdout: outputs[args] ?? '', stderr: '', exitCode: 0 }
-      },
-    })
+    ports.gitRunnerForSession = () => { checks++; throw new Error('no resource probe permitted') }
   })
   const { instance } = await f.runtime.readSession(caller(f.root.id), f.root.id, signal())
   await f.mounted.ports.resourceStorage.compareAndSwap(0, core.parseResourceDocument({ schemaVersion: 1, revision: 1, leases: [], resources: [{
@@ -209,15 +163,14 @@ test('retained resources still observe unversioned Git on the original non-slidi
     status: 'retained', business: {}, businessAuthorId: 'agent:root', references: [],
     retireRequest: null, entrancesClosed: false, nativeColdResumeClosed: false, diagnostic: null,
   }] }))
+  const retained = await f.mounted.ports.resourceStorage.read()
   const [before] = await f.next()
-  assert.match(before, /"identityVerified":true/)
-  const initialChecks = checks
-  missing = true
-  f.advance(1_000)
-  assert.deepEqual(await f.next(), [])
-  assert.equal(checks, initialChecks)
-  f.advance(1_000)
-  const [after] = await f.next()
-  assert.match(after, /"observation":{"facts":null,"factsDigest":null}/)
-  assert.equal(checks, initialChecks + 1, 'only a real physical observation discovers the disappeared checkout')
+  assert.match(before, /Current runtime facts/)
+  assert.doesNotMatch(before, /git-live-tree|fixture\/tree|identityVerified/)
+  for (const delay of [1_000, 1_000, 60_000]) {
+    f.advance(delay)
+    assert.deepEqual(await f.next(), [])
+  }
+  assert.equal(checks, 0)
+  assert.deepEqual(await f.mounted.ports.resourceStorage.read(), retained)
 })

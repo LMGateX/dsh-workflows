@@ -1,23 +1,37 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, mountedFixture, loadSDK, sdk, core, caller, operator, signal, deferred, policy, workflow, ticket } from './fixtures/runtime-host.mjs'
+import { fixture, mountedFixture, loadSDK, sdk, core, caller, operator, signal, deferred, policy, workflow as legacyWorkflow, ticket } from './fixtures/runtime-host.mjs'
 
-test('independent Runtime input progress reads work and T/S without returning record bodies', async t => {
+const workflow = { title: 'Task identities', axes: [] }
+
+test('only the GUI document summary reports T; references grant identity, not work or occupancy', async t => {
   const f = await fixture(t, { initialPolicy: policy(undefined, { display: { inputSummary: true } }) })
   await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-ticket', { localTicketId: 'A', value: ticket('partial', 'ticket-body-only') })
-  await f.window('reserve', 'A')
+  await f.apply('put-task-reference', { localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'private:reference' } })
+  const before = await progressRead(f)
+  assert.equal(before.deliveryMap, undefined)
+  assert.equal(before.windows.T, undefined)
+  const document = { batch: 'B', revision: 1, nodes: [{ id: 'new', phase: 'work' }] }
+  f.ports.readDeliverySource = async () => ({ root: '/fixture', text: ['## delivery', '```json', JSON.stringify(document), '```'].join('\n') })
+  await f.runtime.deliveryMap(caller('root'), 'root', { action: 'map', operationId: 'bind', expectedRevision: 0,
+    mapping: { workflowId: 'flow', batch: 'B', source: 'delivery.md', section: 'delivery', rows: 'nodes', key: ['batch', 'id'],
+      display: { stage: 'phase' }, occupancy: { acquire: ['work'] } } }, signal())
   const progress = await f.runtime.readInputProgress(operator, 'root', signal())
   assert.deepEqual(progress.caller, operator)
   assert.deepEqual(progress.scope, { kind: 'coordinator' })
-  assert.deepEqual(progress.records.summary, { countingScope: 'instance', totalTickets: 1, totalTaskReferences: 0, pendingUserDecisionCount: 0, awaitingImplementationCount: 0 })
-  assert.equal(progress.records.workflows[0].ticketCount, 1)
-  assert.deepEqual(progress.records.workflows[0].axes[0].statuses, [{ statusKey: 'partial', label: '部分', count: 1 }, { statusKey: 'repair', label: '回访', count: 0 }])
-  assert.equal(progress.windows.T.used, 1)
+  assert.equal(progress.records.summary.totalTaskReferences, 1)
+  assert.equal(progress.records.summary.totalTickets, 0)
+  assert.equal(progress.records.summary.decisionSource, 'unbound')
+  assert.equal(progress.windows.T, undefined)
+  assert.deepEqual(progress.deliveryMap, { total: 1, used: 1, capacity: 2, sources: [{ batch: 'B', source: 'delivery.md' }],
+    progress: { completed: 0, inProgress: 1, blocked: 0 } })
   assert.equal(progress.windows.S.used, 0)
   assert.equal(progress.windows.S.countKnown, false, 'zero observed is not a known zero total')
   assert.deepEqual(progress.health, [])
-  assert(!JSON.stringify(progress).includes('ticket-body-only'))
+  assert.doesNotMatch(JSON.stringify(progress), /private:reference|"phase"|"new"/)
+  const agent = await progressRead(f, caller('root'))
+  assert.equal(agent.deliveryMap, undefined)
+  assert.equal(agent.windows.T, undefined)
 })
 
 const enabling = policy(undefined, { display: { inputSummary: true } })
@@ -38,33 +52,44 @@ test('document summary rejects partial totals, impossible window counts and unex
     { total: null, used: null, progress: null, sources: [{ ...sources[0], status: 'other' }] }]) assert.throws(() => read(invalid))
 })
 
-test('the narrow Remote projection accepts only complete counts for authorized references', async t => {
+test('the narrow Remote projection returns identity counts only and rejects invalid counts or scope', async t => {
   const f = await fixture(t, { initialPolicy: enabling })
   await f.apply('put-workflow', { value: workflow })
   await f.apply('put-task-reference', { localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'task:A' } })
+  await f.assign('old-child', 'flow', ['A'])
   const { parseInputProgress } = await import('../src/controls/remote-contract.ts')
-  const withCounts = structuredClone(await progressRead(f))
-  const counts = { unmarked: 1, 'not-started': 0, 'in-progress': 0, blocked: 0, delivered: 0 }
-  withCounts.records.workflows[0].progressCounts = counts
-  assert.deepEqual(parseInputProgress(withCounts).records.workflows[0].progressCounts, counts)
-  withCounts.records.workflows[0].progressCounts = { ...counts, blocked: 1 }
-  assert.throws(() => parseInputProgress(withCounts), /inconsistent task reference progress counts/)
-  delete withCounts.records.workflows[0].progressCounts
-  assert.equal(parseInputProgress(withCounts).records.workflows[0].progressCounts, undefined, 'older hosts may omit the field')
+  const progress = await progressRead(f, caller('old-child'), 'old-child')
+  const [group] = parseInputProgress(progress).records.workflows
+  assert.deepEqual(group, { workflowId: 'flow', lastActivity: 2, ticketCount: 0, referenceCount: 1, axes: [] })
+  const read = changes => parseInputProgress({ ...progress, records: { ...progress.records, workflows: [{ ...group, ...changes }] } })
+  for (const referenceCount of [-1, 1.5, null, '1', Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => read({ referenceCount }), { code: 'invalid-input' })
+  assert.throws(() => read({ workflowId: 'different' }), /exceeds the authorized scope/)
+  assert.throws(() => read({ locator: 'not part of progress' }), { code: 'invalid-input' })
+  // Internally consistent old DTOs cannot restore a second source of progress.
+  const progressCounts = { unmarked: 1, 'not-started': 0, 'in-progress': 0, blocked: 0, delivered: 0 }
+  assert.throws(() => read({ progressCounts }), { code: 'invalid-input' })
+  const axes = [{ axisKey: 'status', label: 'Stage', counting: 'exclusive', unreported: 0, statuses: [{ statusKey: 'done', label: 'Complete', count: 0 }] }]
+  assert.throws(() => read({ axes }), { code: 'invalid-input' })
+  assert.throws(() => read({ ticketCount: 1 }), { code: 'invalid-input' })
+  for (const key of ['totalTickets', 'awaitingImplementationCount']) {
+    const records = { ...progress.records, summary: { ...progress.records.summary, [key]: 1 } }
+    assert.throws(() => parseInputProgress({ ...progress, records }), { code: 'invalid-input' })
+  }
 })
 
-test('lightweight progress groups only authorized marked and unmarked references', async t => {
+test('lightweight progress scopes identity counts and never infers work from a task reference', async t => {
   const f = await fixture(t, { initialPolicy: enabling })
   await f.apply('put-workflow', { value: workflow })
   for (const localTicketId of ['A', 'B', 'C']) await f.apply('put-task-reference', { localTicketId, value: { source: { kind: 'unverified' }, locator: `task:${localTicketId}` } })
-  await f.apply('set-task-progress', { localTicketId: 'A', value: { status: 'in-progress' } })
-  await f.apply('set-task-progress', { localTicketId: 'B', value: { status: 'blocked', blocker: { reason: 'withheld test flag', owner: 'deploy operator', resumeWhen: 'new fixture approved' } } })
   await f.assign('old-child', 'flow', ['A', 'C'])
   const scoped = await progressRead(f, caller('old-child'), 'old-child')
   assert.equal(scoped.records.workflows[0].referenceCount, 2)
-  assert.deepEqual(scoped.records.workflows[0].progressCounts, { unmarked: 1, 'not-started': 0, 'in-progress': 1, blocked: 0, delivered: 0 })
+  assert.equal(scoped.records.summary.totalTaskReferences, 2)
+  assert.equal(scoped.deliveryMap, undefined)
   const global = await progressRead(f)
-  assert.deepEqual(global.records.workflows[0].progressCounts, { unmarked: 1, 'not-started': 0, 'in-progress': 1, blocked: 1, delivered: 0 })
+  assert.equal(global.records.workflows[0].referenceCount, 3)
+  assert.equal(global.records.summary.totalTaskReferences, 3)
+  assert.equal(global.deliveryMap, undefined)
   assert.doesNotMatch(JSON.stringify(global), /withheld test flag|task:[ABC]/, 'input projection returns counts, not marker or source bodies')
   assert.equal(global.records.summary.totalTickets, 0)
 })
@@ -72,20 +97,20 @@ test('lightweight progress groups only authorized marked and unmarked references
 test('progress scopes counts to the actual caller, retains the reference grouping, and refuses display OFF', async t => {
   const f = await fixture(t, { initialPolicy: enabling })
   await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-ticket', { localTicketId: 'A', value: ticket() })
-  await f.apply('put-ticket', { localTicketId: 'B', value: ticket('repair') })
+  for (const localTicketId of ['A', 'B']) await f.apply('put-task-reference', { localTicketId, value: { source: { kind: 'unverified' }, locator: 'task:' + localTicketId } })
   await f.apply('put-workflow', { workflowId: 'references', value: { title: 'private workflow title', axes: [] } })
   await f.apply('put-task-reference', { workflowId: 'references', localTicketId: 'R', value: { source: { kind: 'unverified' }, locator: 'private reference locator' } })
   await f.assign('old-child', 'flow', ['A'])
   const child = await progressRead(f, caller('old-child'), 'old-child')
   assert.deepEqual(child.scope, { kind: 'assigned', workflowId: 'flow', ticketIds: ['A'] })
-  assert.equal(child.records.summary.totalTickets, 1)
+  assert.equal(child.records.summary.totalTaskReferences, 1)
   assert.equal(child.records.summary.countingScope, 'assignment')
   assert.deepEqual(child.records.workflows.map(row => row.workflowId), ['flow'])
-  assert.deepEqual(child.records.workflows[0].axes[0].statuses.map(row => row.count), [1, 0])
+  assert.deepEqual(child.records.workflows[0].axes, [])
+  assert.equal(child.records.workflows[0].progressCounts, undefined)
   await assert.rejects(progressRead(f, caller('old-child'), 'root'), { code: 'access-denied' })
   const root = await progressRead(f)
-  assert.deepEqual(root.records.workflows.map(({ workflowId, ticketCount, referenceCount }) => [workflowId, ticketCount, referenceCount]), [['references', 0, 1], ['flow', 2, 0]])
+  assert.deepEqual(root.records.workflows.map(({ workflowId, ticketCount, referenceCount }) => [workflowId, ticketCount, referenceCount]), [['references', 0, 1], ['flow', 0, 2]])
   assert(!JSON.stringify(root).includes('private reference locator'))
   await f.save({ ...enabling, defaults: { ...enabling.defaults, display: { inputSummary: false } } })
   await assert.rejects(progressRead(f), { code: 'feature-disabled' })
@@ -101,7 +126,8 @@ test('unreadable aggregates stay unknown; a changed grant or missing proof fence
   const partial = await progressRead(f)
   assert.equal(partial.records, null)
   assert.deepEqual(partial.health, [{ scope: 'records', status: 'unknown', reason: 'records-unavailable' }])
-  assert.equal(partial.windows.T.used, 0)
+  assert.equal(partial.windows.T, undefined)
+  assert.equal(partial.windows.S.countKnown, false)
   f.instrumentStorage.read = originalRead
   const originalWindow = f.windowStorage.read.bind(f.windowStorage)
   f.windowStorage.read = async () => { throw new Error('private window diagnostic') }
@@ -160,17 +186,21 @@ async function openClientRemote(t, f) {
 }
 
 async function historyFixture(t, versions) {
-  const instance = { instrumentInstanceId: 'I', ownerSessionId: 'root', controlWorkspaceId: 'W' }
-  const controls = { schemaVersion: 1, revision: 1, policy: { ...enabling, revision: 1 }, instances: [instance],
-    associations: [{ sessionId: 'root', parentSessionId: null, instrumentInstanceId: 'I' }, { sessionId: 'child', parentSessionId: 'root', instrumentInstanceId: 'I' }] }
   const events = []
   const add = (action, fields) => events.push({ revision: events.length + 1, recordedAt: 12345, author: operator,
     command: { operationId: 'history-' + (events.length + 1), expectedRevision: events.length, workflowId: 'flow', action, ...fields } })
-  add('put-workflow', { value: workflow })
+  add('put-workflow', { value: legacyWorkflow })
   add('put-ticket', { localTicketId: 'A', value: ticket('partial', 'current-ticket-private') })
   for (let i = 0; i < versions; i++) add('put-decision', { decisionId: 'D', value: { question: 'historical-question-only ' + '年'.repeat(150), status: 'historical' } })
   add('put-decision', { decisionId: 'D', value: { question: 'current-decision-private', status: 'pending', pending: true, addressee: { kind: 'user' } } })
-  const instruments = { ...instance, schemaVersion: 1, revision: events.length, events }
+  return mountedRecords(t, { schemaVersion: 1, revision: events.length, events })
+}
+
+async function mountedRecords(t, records) {
+  const instance = { instrumentInstanceId: 'I', ownerSessionId: 'root', controlWorkspaceId: 'W' }
+  const controls = { schemaVersion: 1, revision: 1, policy: { ...enabling, revision: 1 }, instances: [instance],
+    associations: [{ sessionId: 'root', parentSessionId: null, instrumentInstanceId: 'I' }, { sessionId: 'child', parentSessionId: 'root', instrumentInstanceId: 'I' }] }
+  const instruments = { ...instance, ...records }
   const seedUnits = new Map([['workflows_controls', new Map([['state', controls]])], ['workflows_instruments', new Map([['I', instruments]])]])
   const opened = [], writes = []
   const f = await mountedFixture(t, { seedUnits, configureBeforeMount({ ctx }) {
@@ -196,10 +226,14 @@ test('mounted readInputProgress sends identical current DTO across 1 and 3000 re
     assert.equal(outcome.ok, true, JSON.stringify(outcome))
     assert.deepEqual(Object.keys(wire[0].args), ['sessionId'])
     assert.deepEqual(outcome.value.caller, operator)
-    assert.equal(outcome.value.records.summary.pendingUserDecisionCount, 1)
-    assert.equal(outcome.value.records.summary.totalTickets, 1)
+    assert.equal(outcome.value.records.summary.decisionSource, 'unbound')
+    assert.equal(outcome.value.records.summary.pendingUserDecisionCount, 0)
+    assert.equal(outcome.value.records.summary.totalTickets, 0)
+    assert.equal(outcome.value.windows.T, undefined)
+    assert.equal(outcome.value.deliveryMap, undefined)
+    assert.deepEqual(outcome.value.records.workflows, [])
     assert.equal(writes.length, baseline, 'progress must not persist history, knowledge, notifications or associations')
-    assert(opened.slice(openBaseline).every(name => /^workflows_(?:instruments|windows|owner_decision_policy|delivery_map_[0-9a-f]{40}$)/.test(name)), opened.slice(openBaseline).join(','))
+    assert(opened.slice(openBaseline).every(name => /^workflows_(?:instruments|windows|owner_decision_policy|(?:delivery|decision)_map_[0-9a-f]{40}$)/.test(name)), opened.slice(openBaseline).join(','))
     assert.deepEqual(f.sessionReads, [], 'reading resident progress must not open logs or replay history')
     const json = JSON.stringify(outcome.value)
     assert(Buffer.byteLength(json) < 2048)
@@ -209,6 +243,34 @@ test('mounted readInputProgress sends identical current DTO across 1 and 3000 re
     await assert.rejects(invoke('readInputProgress', { sessionId: 'root' }, { id: 'foreign' }))
   }
   assert.equal(values[1], values[0], 'only the history length changed')
+})
+
+test('writing an identity preserves prior stored evidence without republishing the legacy ledger', exactHost, async t => {
+  const { f } = await historyFixture(t, 1)
+  const storage = f.mounted.ports.instrumentStorage
+  const prior = await storage.read('I')
+  assert.equal(prior.events.at(-1).command.value.question, 'current-decision-private')
+  const write = () => f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-task-reference', operationId: 'add-ref',
+    expectedRevision: prior.revision, workflowId: 'flow', localTicketId: 'R', value: { source: { kind: 'unverified' }, locator: 'task:R' } }, signal())
+  const result = await write()
+  assert.equal(result.appliedRevision, prior.revision + 1)
+  assert.equal(result.replayed, false)
+  const persisted = await storage.read('I')
+  assert.deepEqual(persisted.events.slice(0, prior.events.length), prior.events)
+  const replay = await write()
+  assert.equal(replay.replayed, true)
+  assert.equal(replay.appliedRevision, result.appliedRevision)
+  assert.deepEqual(await storage.read('I'), persisted)
+  const observed = await f.runtime.readObservedSession(operator, 'root', signal())
+  for (const records of [result.snapshot, replay.snapshot, observed.records]) {
+    assert.equal(records.taskReferences[0].value.locator, 'task:R')
+    assert.doesNotMatch(JSON.stringify(records), /current-ticket-private|historical-question-only|current-decision-private/)
+    assert.deepEqual(records.tickets, [])
+    assert.deepEqual(records.decisions, [])
+    assert.deepEqual(records.workflows[0].history[0].value.axes, [])
+    assert.equal(records.workflows[0].history[0].revision, 1)
+    assert.equal(records.capabilities.taskReferenceProgress, false)
+  }
 })
 
 test('mounted final cancellation remains outside JSON and stops progress publication', exactHost, async t => {
@@ -248,14 +310,24 @@ test('progress never starts native membership walks to reconcile stopped or unkn
   assert.equal(result.value.windows.S.countKnown, false, 'a passive read makes no missing catalog proof')
 })
 
-test('oversized legal current labels exceed the progress UTF-8 payload budget without any full-read fallback', async t => {
-  const f = await fixture(t, { initialPolicy: enabling })
-  const oversized = { ...workflow, axes: [{ ...workflow.axes[0], label: '年'.repeat(23000) }] }
-  await f.apply('put-workflow', { value: oversized })
+test('legal multibyte group identities exceed the progress UTF-8 budget without a full-read fallback', async t => {
+  // Identity groups have no business axes. Each of these IDs is under 256 characters;
+  // their combined DTO fits the character limit, but not the 64 KiB wire limit.
+  const events = []
+  const ids = Array.from({ length: 90 }, (_, index) => '年'.repeat(250) + index)
+  for (const workflowId of ids) {
+    const add = command => events.push({ revision: events.length + 1, recordedAt: 12345, author: operator,
+      command: { operationId: 'group-' + events.length, expectedRevision: events.length, workflowId, ...command } })
+    add({ action: 'put-workflow', value: workflow })
+    add({ action: 'put-task-reference', localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'task:A' } })
+  }
+  const document = { schemaVersion: 3, revision: events.length, events, dedup: [], coverage: [],
+    checkpoint: { throughRevision: 0, state: { businessRevision: 0, viewerRevisions: {}, workflows: [], tickets: [], taskReferences: [], decisions: [], decisionViews: [] } } }
+  const { f } = await mountedRecords(t, document)
   await assert.rejects(progressRead(f), { code: 'invalid-input', message: 'input-progress-response-budget-exceeded' })
   const summary = await f.runtime.readSummaries(operator, { sessions: [{ sessionId: 'root' }] }, signal())
   assert.equal(summary.rows[0].status, 'current')
-  assert.equal(summary.rows[0].summary.records.summary.pendingUserDecisionCount, 0)
+  assert.equal(summary.rows[0].summary.records.summary.decisionSource, 'unbound')
   const full = await f.runtime.readSession(operator, 'root', signal())
-  assert.equal(full.records.workflows[0].value.axes[0].label.length, 23000, 'lossless full read remains available')
+  assert.deepEqual(full.records.taskReferences.map(row => row.workflowId).sort(), [...ids].sort())
 })

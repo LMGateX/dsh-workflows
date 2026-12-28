@@ -168,7 +168,7 @@ test('mounted Remote forwards combined transport signal into its first cold auth
   assert.equal(stats, 1)
 })
 
-for (const method of ['readSession', 'readModelCurrent']) test(method + ' stops before new registry work after an awaited read aborts', async t => {
+for (const method of ['readSession', 'readModelCurrent']) test(method + ' stops before new storage work after an awaited reference read aborts', async t => {
   const f = await coldFixture(t)
   let intercepted = false, afterAbortReads = 0
   const wrapped = new WeakSet()
@@ -179,11 +179,13 @@ for (const method of ['readSession', 'readModelCurrent']) test(method + ' stops 
     store.read = async (...args) => {
       if (f.control.signal.aborted) afterAbortReads++
       const result = await read(...args)
-      if (!intercepted && name.startsWith('worktrees_')) { intercepted = true; f.control.abort(f.reason) }
+      if (!intercepted && name === 'records') { intercepted = true; f.control.abort(f.reason) }
       return result
     }
     return store
   }
+  wrap('records', f.instrumentStorage)
+  wrap('windows', f.windowStorage)
   for (const [name, store] of f.units) wrap(name, store)
   const open = f.ports.openUnitStorage.bind(f.ports)
   f.ports.openUnitStorage = async (name, parser) => wrap(name, await open(name, parser))
@@ -310,7 +312,7 @@ test('preStep stops captureOthers preparation before the next independent source
   f.windowStorage.read = async (...args) => { const result = await readWindow(...args); if (++windows === 2) control.abort(reason); return result }
   const wrap = store => { const read = store.read.bind(store); store.read = async (...args) => { if (control.signal.aborted) afterAbortReads++; return read(...args) } }
   for (const store of f.units.values()) wrap(store)
-  wrap(f.controlsStorage); wrap(f.resourceStorage)
+  wrap(f.controlsStorage); wrap(f.instrumentStorage)
   await assert.rejects(f.runtime.preStep(caller('root'), control.signal, [], 'other-capture-cancel'), error => error === reason)
   await f.runtime.serializePolicyPermission(async () => {})
   assert.equal(windows, 2)
@@ -351,7 +353,7 @@ test('accepted history CAS settles after consumer abort, preserves capture marks
   const fullRead = core.SessionInstruments.prototype.read
   core.SessionInstruments.prototype.read = async function(...args) { retainedCalls++; return fullRead.apply(this, args) }
   t.after(() => { core.SessionInstruments.prototype.read = fullRead; release.resolve() })
-  for (const source of [f.controlsStorage, f.windowStorage, f.resourceStorage]) {
+  for (const source of [f.controlsStorage, f.windowStorage, f.instrumentStorage]) {
     const read = source.read.bind(source)
     source.read = async (...args) => { if (control.signal.aborted) afterAbortReads++; return read(...args) }
   }
@@ -378,12 +380,12 @@ for (const abort of [false, true]) test('scope preparation rejection ' + (abort 
   const control = new AbortController(), reason = new Error('abort pure capture scope'), fault = new Error('late scope storage fault')
   const entered = deferred(), release = deferred()
   const runtimeStore = f.units.get('runtime_bindings'), read = runtimeStore.read.bind(runtimeStore)
-  const worktreeStore = [...f.units].find(([name]) => name.startsWith('worktrees_'))[1], readWorktrees = worktreeStore.read.bind(worktreeStore)
+  const readWindows = f.windowStorage.read.bind(f.windowStorage)
   const historyStore = [...f.units].find(([name]) => name.startsWith('history_'))[1], swap = historyStore.compareAndSwap.bind(historyStore)
-  let afterRegistry = false, blocked = false, writes = 0
-  worktreeStore.read = async (...args) => { const result = await readWorktrees(...args); afterRegistry = true; return result }
+  let afterWindowRead = false, blocked = false, writes = 0
+  f.windowStorage.read = async (...args) => { const result = await readWindows(...args); afterWindowRead = true; return result }
   historyStore.compareAndSwap = async (...args) => { writes++; return swap(...args) }
-  runtimeStore.read = async (...args) => { if (afterRegistry && !blocked) { blocked = true; entered.resolve(); await release.promise; throw fault } return read(...args) }
+  runtimeStore.read = async (...args) => { if (afterWindowRead && !blocked) { blocked = true; entered.resolve(); await release.promise; throw fault } return read(...args) }
   const pending = f.runtime.preStep(caller('root'), control.signal, [], 'pure-scope-reject')
   const result = abort ? assert.rejects(pending, error => error === reason) : pending
   await entered.promise; if (abort) control.abort(reason); release.resolve(); await result

@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { CurrentHandle, DeliveryContext, Member } from './delivery-responsibility.js'
+import type { Handle, DeliveryContext, Member } from './delivery-responsibility.js'
 import type { InstrumentCurrentSnapshot } from './instruments.js'
-import type { TicketLease } from './windows.js'
 import type { RuntimeSnapshot } from './remote-contract.js'
 import type { HostPorts } from '../host.js'
 import type { NativeExecutionFact } from './native-executions.js'
@@ -18,7 +17,6 @@ export interface DeliveryRuntimeCut {
   readonly ownerCreatedAt: number
   readonly coordinator: boolean
   readonly modelInboxAllowed: boolean
-  /** Verified workspace opt-in for host holds only; no document mapping in effect. */
   readonly injectT?: boolean
   readonly actorRef: string
   readonly leadRef: string
@@ -35,20 +33,9 @@ export function deliveryMemberRef(instanceId: string, sessionId: string, created
   return createHash('sha256').update(JSON.stringify([instanceId, sessionId, createdAt])).digest('hex')
 }
 
-const handleKey = (row: Pick<CurrentHandle, 'workflowId' | 'localTicketId'>) => JSON.stringify([row.workflowId, row.localTicketId])
-
-/** The window program sees all leases. Never use that collection as authority for a row. */
-export function deliveryHandles(records: InstrumentCurrentSnapshot, leases: readonly TicketLease[]): CurrentHandle[] {
-  const byHandle = new Map(leases.map(row => [handleKey(row), row]))
-  return [...records.tickets, ...records.taskReferences].map(row => {
-    const { workflowId, localTicketId } = row, lease = byHandle.get(handleKey(row))
-    const marker = 'progress' in row.value ? row.value.progress : undefined
-    return { workflowId, localTicketId, held: lease?.held ?? false, generation: lease?.held ? lease.generation : null,
-      ...(lease && !lease.held ? { lastGeneration: lease.generation } : {}),
-      ...(marker && { progress: { status: marker.status, recordedAt: marker.recordedAt,
-        ...(marker.blocker && { blocker: marker.blocker }) } }),
-    }
-  })
+/** This is an identity projection of the caller’s authorized records, never document rows. */
+export function deliveryHandles(records: InstrumentCurrentSnapshot, _unused?: readonly unknown[]): Handle[] {
+  return [...records.tickets, ...records.taskReferences].map(({ workflowId, localTicketId }) => ({ workflowId, localTicketId }))
 }
 
 /** The old native table has no creation identity. Never graft a pre-restart or

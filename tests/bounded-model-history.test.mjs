@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHash, Hash } from 'node:crypto'
 import { test } from 'node:test'
-import { caller, mountedFixture, operator, policy, signal, workflow } from './fixtures/runtime-host.mjs'
+import { caller, mountedFixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
+
+const workflow = { title: 'History identities', axes: [] }
 
 // Approved public seam: mounted SDK execution/render plus RuntimeFacade's authorized full detail.
 // Counters at the retained storage and crypto boundaries; only synthetic bodies are observed.
@@ -70,12 +72,12 @@ test('large history pages advance from the emitted row; detail distinguishes mis
     workflowId: 'flow', action: 'put-workflow', value: workflow }, signal())
   const count = 100
   for (let index = 0; index < count; index++) await f.runtime.applyInstrument(caller('root'), 'root', {
-    operationId: 'history-decision-' + index, expectedRevision: index + 1, workflowId: 'flow',
-    action: 'put-decision', decisionId: 'D' + '\\'.repeat(64) + index, value: {
-      question: 'Question-' + index + ' ' + '\n'.repeat(9000), status: 'pending', pending: true,
-      result: 'Synthetic-History-Body-' + index + '-' + ' 漢😀\\"' } }, signal())
+    operationId: 'history-task-reference-' + index, expectedRevision: index + 1, workflowId: 'flow',
+    action: 'put-task-reference', localTicketId: 'D' + '\\'.repeat(64) + index, value: {
+      source: { kind: 'unverified' }, label: 'Question-' + index + ' ' + '\n'.repeat(9000),
+      locator: 'Synthetic-History-Body-' + index + '-' + ' 漢😀\"' } }, signal())
   const ids = [], sequences = []
-  let next = { tool: 'workflows_history', request: { action: 'query', query: { kind: 'decision', limit: 100 } } }, pages = 0
+  let next = { tool: 'workflows_history', request: { action: 'query', query: { kind: 'task-reference', limit: 100 } } }, pages = 0
   do {
     countWork = pages === 0
     const page = await read(f, next.tool, next.request)
@@ -91,7 +93,7 @@ test('large history pages advance from the emitted row; detail distinguishes mis
     if (page.nextCursor !== null) assert.equal(page.nextCursor.after, page.rows.at(-1).sequence)
     assert.equal(page.more, page.nextCursor !== null)
     assert.equal(page.next === null, !page.more)
-    if (page.next !== null) assert.deepEqual(page.next, { tool: 'workflows_history', request: { action: 'query', query: { kind: 'decision', limit: 100, cursor: page.nextCursor } } })
+    if (page.next !== null) assert.deepEqual(page.next, { tool: 'workflows_history', request: { action: 'query', query: { kind: 'task-reference', limit: 100, cursor: page.nextCursor } } })
     next = page.next
     pages++
     assert.ok(pages < 20)
@@ -157,14 +159,14 @@ test('large history pages advance from the emitted row; detail distinguishes mis
   assert.equal(tombstone.rows[0].purged, true)
   assert.equal(tombstone.rows[0].detail, undefined)
   assert.deepEqual(tombstone.missingHistoryIds, [])
-  const current = await read(f, 'workflows_record', { action: 'read', query: { kind: 'decision', limit: 20 } })
+  const current = await read(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference', limit: 20 } })
   assert.equal(current.total, count, 'purging a derived copy does not delete current business obligations')
   await f.runtime.assign(caller('root'), { sessionId: 'child' }, signal())
   const childHistory = await f.execute('workflows_history', { request: { action: 'query' } }, f.child)
   assert.equal(childHistory.isError, true, 'assigned current scope does not become coordinator history access')
   const childBody = await f.execute('workflows_record', { request: { action: 'detail', locator: detail.rows.at(-1).detail.locator } }, f.child)
   assert.equal(childBody.isError, true, 'a locator is not an access grant')
-  t.diagnostic(JSON.stringify({ retainedDecisions: count, queryPages: pages, maximumReadBytes: 65536 }))
+  t.diagnostic(JSON.stringify({ retainedReferences: count, queryPages: pages, maximumReadBytes: 65536 }))
 })
 
 test('warm history continuation reauthorizes and rereads its source without hashing the unchanged body', async t => {
@@ -185,8 +187,8 @@ test('warm history continuation reauthorizes and rereads its source without hash
   } })
   await f.saveEnabledFixturePolicy(policy())
   await read(f, 'workflows_record', { action: 'apply', command: { action: 'put-workflow', operationId: 'content-flow', expectedRevision: 0, workflowId: 'flow', value: workflow } })
-  await read(f, 'workflows_record', { action: 'apply', command: { action: 'put-decision', operationId: 'content-decision', expectedRevision: 1, workflowId: 'flow', decisionId: 'D', value: { question: 'Question?', status: 'pending', pending: true, result: marker + '漢😀\"'.repeat(12000), context: '文字\\'.repeat(12000) } } })
-  const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'decision' } })
+  await read(f, 'workflows_record', { action: 'apply', command: { action: 'put-workflow', operationId: 'content-workflow', expectedRevision: 1, workflowId: 'large', value: { ...workflow, title: marker + '漢😀'.repeat(12000) } } })
+  const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'workflow', recordId: 'large' } })
   const row = page.rows[0], locator = row.detail.locator
   const first = await read(f, 'workflows_record', { action: 'detail', locator })
   assert.equal(first.done, false)
@@ -219,10 +221,10 @@ test('a warm history locator cannot continue after collaboration policy revocati
 test('an oversized immutable history body encodes only the requested range on warm seeks', async t => {
   const marker = 'SyntheticIndexedMeaning'
   const text = (marker + '漢😀\"').repeat(2600).slice(0, 65_000)
-  const statuses = Array.from({ length: 64 }, (_, index) => ({ statusKey: 's' + index, label: 'Status ' + index, meaning: text }))
+  const references = Array.from({ length: 64 }, (_, index) => `${index}:${text}`)
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'large-workflow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { ...workflow, axes: [{ ...workflow.axes[0], statuses }] } }, signal())
+  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'large-workflow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: workflow, references }, signal())
   const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'workflow' } })
   const row = page.rows[0], locator = row.detail.locator
   const source = await f.runtime.historyAction(caller('root'), 'root', { action: 'detail', historyIds: [row.historyId] }, signal())

@@ -342,9 +342,9 @@ test('an outdated approval still needs return but cannot approve a revised excep
 })
 
 function facts(cursor) {
-  return { asOf: 1000, coverage: 'partial', counts: { held: 7, running: 2, runningOwners: 1, unlinked: 1, noReturn: 1, pending: 2 },
+  return { asOf: 1000, coverage: 'partial', counts: { running: 2, runningOwners: 1, unlinked: 1, noReturn: 1, pending: 2 },
     members: cursor ? [] : [{ name: 'Provider', memberRef: 'p', running: false }], next: cursor ? null : 'more',
-    rows: (cursor ? [7] : [1, 2, 3, 4, 5, 6]).map(n => ({ handle: { workflowId: 'release', localTicketId: 'task-' + n }, generation: 2, held: true,
+    rows: (cursor ? [7] : [1, 2, 3, 4, 5, 6]).map(n => ({ handle: { workflowId: 'release', localTicketId: 'task-' + n },
       links: [], history: [], l0: { targetRef: 'lead', reason: 'review-wait' }, pending: true, exceptions: n !== 7 ? [] : [
         { slot: 'owner', exceptionId: 'e7', revision: 2, actionRef: 'gate-7', causeRef: 'shared', producerRef: 'p', consumerRef: 'team7',
           evidenceRef: 'artifact7', assertionRef: 'expect7', observation: 'gap', firstAt: 300, updatedAt: 870, status: 'review-wait', nextRef: 'lead' },
@@ -399,13 +399,13 @@ test('inbox identifies verified reply targets, distinguishes host settlements an
 
 test('inbox shows all receipt-time links only with operator facts access', async t => {
   const responsibilities = [
-    { workflowId: 'book', localTicketId: 'chapter', generation: 4, slot: 'owner', role: 'owner', delegationVersion: 'v3', revision: 2 },
-    { workflowId: 'book', localTicketId: 'proof', generation: null, lastGeneration: 7, slot: 'qa', role: 'reviewer', delegationVersion: 'v8', revision: 9 },
+    { workflowId: 'book', localTicketId: 'chapter', slot: 'owner', role: 'owner', delegationVersion: 'v3', revision: 2 },
+    { workflowId: 'book', localTicketId: 'proof', slot: 'qa', role: 'reviewer', delegationVersion: 'v8', revision: 9 },
   ]
   const f = await mount(t, { lang: 'en', remote: { responsibility: async () => ok(facts('more')),
     inbox: async () => ok(page([{ ...original('A', '2'), responsibilities }])) } })
   await f.click('inbox')
-  assert.match(f.get('item').textContent, /At arrival.*book.*chapter.*T 4.*owner.*v3.*book.*proof.*No T.*7.*reviewer.*v8/)
+  assert.match(f.get('item').textContent, /At arrival.*book.*chapter.*owner.*v3.*book.*proof.*reviewer.*v8/)
   f.access.grants.operator = ['inboxBody']
   await f.render('b')
   assert.ok(f.get('item'))
@@ -475,7 +475,7 @@ test('inbox verifies the separate settlement metadata before showing a body or o
   const { blocks, ...mail } = original('A', '2')
   const item = { ...mail, kind: 'subagent-settled', form: 'notice' }
   const summary = '核对🧩'.repeat(10000)
-  const text = JSON.stringify({ summary, responsibilities: [{ workflowId: 'book', localTicketId: 'report', generation: 1,
+  const text = JSON.stringify({ summary, responsibilities: [{ workflowId: 'book', localTicketId: 'report',
     role: 'assistant', slot: 'proof', revision: 1, delegationVersion: 'extra-fact' }] })
   const digest = createHash('sha256').update(text).digest('hex')
   const split = text.indexOf('核', 30000), offset = Buffer.byteLength(text.slice(0, split))
@@ -513,7 +513,7 @@ test('a split responsibility row preserves the earlier roster, both live fragmen
   const base = facts('more'), [task] = base.rows
   const f = await mount(t, { remote: { responsibility: async ({ request }) => {
     const late = !!request.cursor
-    const prior = { ...link, epoch: 1, partialLink: true, exceptions: [{ evidenceRef: late ? 'olderB' : 'olderA' }] }
+    const prior = { ...link, historyId: 'history1', partialLink: true, exceptions: [{ evidenceRef: late ? 'olderB' : 'olderA' }] }
     return ok({ ...base, next: late ? null : 'continue', members: late ? [] : facts().members, rows: [
       { ...task, partialRow: true, links: late ? [link] : [], exceptions: late ? [] : task.exceptions, history: [prior] },
     ] })
@@ -524,10 +524,10 @@ test('a split responsibility row preserves the earlier roster, both live fragmen
   assert.equal(body.split('partialLink').length - 1, 1)
 })
 
-test('operator transfer and ending use the original delegation and release generation, never a guessed owner', async t => {
+test('operator transfer and ending use the original delegation without lease generations, never a guessed owner', async t => {
   const requests = []
   const data = facts('more'), row = data.rows[0]
-  Object.assign(row, { held: false, generation: null, lastGeneration: 7, links: [
+  Object.assign(row, { links: [
     { slot: 'owner', role: 'owner', revision: 9, delegationVersion: 'approved-v1', memberRef: 'old' },
   ] })
   data.members = [{ name: 'Supply', memberRef: 'p', running: false }]
@@ -537,7 +537,7 @@ test('operator transfer and ending use the original delegation and release gener
       requests.push(request); return ok({ revision: 10, changed: true })
     },
   } })
-  assert.equal(f.get('row').querySelector('summary').textContent, '组 release · 本地句柄 task-7 · 无 T（已释放 T 第 7 代） · 任务主责：old · 原等待需复核 · 待核')
+  assert.equal(f.get('row').querySelector('summary').textContent, '组 release · 本地句柄 task-7 · 任务主责：old · 原等待需复核 · 待核')
   assert.match(f.get('row').textContent, /任务主责 · old · 未知 · 委派版本 approved-v1 · 槽修订 9/)
   assert.ok(f.get('action'))
   assert.equal(f.get('submit').disabled, true)
@@ -545,8 +545,7 @@ test('operator transfer and ending use the original delegation and release gener
   await f.select('action', 'end'); await f.select('slot', 'owner')
   assert.equal(requests.length, 0)
   await f.click('submit')
-  assert.deepEqual(requests, [{ action: 'end', operationId: requests[0].operationId, handle: row.handle, slot: 'owner', generation: null,
-    lastGeneration: 7, expectedRevision: 9, expectedDelegationVersion: 'approved-v1' }])
+  assert.deepEqual(requests, [{ action: 'end', operationId: requests[0].operationId, handle: row.handle, slot: 'owner', expectedRevision: 9, expectedDelegationVersion: 'approved-v1' }])
 })
 
 for (const lang of ['zh', 'en']) test(`report consumer follows the selected slot and mismatched history stays read-only (${lang})`, async t => {
@@ -590,7 +589,7 @@ test('an operator can record receipt against the original revision but cannot re
     node.dispatchEvent(new f.window.Event('input', { bubbles: true }))
   })
   await f.click('submit')
-  assert.deepEqual(requests, [{ action: 'report', operationId: requests[0].operationId, handle: row.handle, slot: 'owner', generation: 2,
+  assert.deepEqual(requests, [{ action: 'report', operationId: requests[0].operationId, handle: row.handle, slot: 'owner',
     expectedRevision: 9, expectedExceptionRevision: 2, exceptionId: 'e7', observation: 'received', actionRef: 'gate-7', causeRef: 'shared',
     producerRef: 'p', consumerRef: 'team7', assertionRef: 'expect7', evidenceRef: 'artifact8' }])
 })
@@ -751,7 +750,7 @@ for (const lang of ['zh', 'en']) test(`current waiting never counts a superseded
     startEvidence: 'matched', recheckRoute: undefined, nextRef: 'p', nextActor: 'producer' }
   Object.assign(data, { coverage: 'complete', counts: { ...data.counts, pending: 0 } })
   Object.assign(row, { pending: false, l0: { reason: 'waiting' }, exceptions: [wait],
-    history: [{ slot: 'owner', epoch: 2, revision: 1, exceptions: [original] }] })
+    history: [{ slot: 'owner', historyId: 'history2', revision: 1, exceptions: [original] }] })
   const f = await mount(t, { lang, access: { supportedRights }, remote: { responsibility: async () => ok(data) } })
   assert.match(f.get('counts').textContent, zh ? /已核等待 1.*待核 0/ : /Verified waits 1.*Review 0/)
   const summary = f.get('row').querySelector('summary')

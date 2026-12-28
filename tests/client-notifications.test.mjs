@@ -26,19 +26,18 @@ function snapshot() {
   const instance = { instrumentInstanceId: 'instance', ownerSessionId: 'owner', controlWorkspaceId: 'workspace' }
   return { sessionId: 'session', instance, caller: author, policyGrants: { schemaVersion: 1, revision: 0, grants: [] },
     policy: { collaborationEnabled: true, display: { header: false, inputSummary: false, rightPanel: false, sessionList: false, timeline: false } },
-    records: { instance, scope: { kind: 'coordinator' }, revision: 0, businessRevision: 0, viewerRevision: 0, decisions: [], changes: [], summary: {} } }
+    records: { instance, scope: { kind: 'coordinator' }, revision: 0, businessRevision: 0, viewerRevision: 0, decisions: [], changes: [], summary: { decisionSource: 'current', pendingUserDecisionCount: 0 } } }
 }
 function put(view, id, patch = {}, workflowId = 'workflow') {
   const next = copy(view), r = next.records, index = r.decisions.findIndex(row => row.decisionId === id && row.workflowId === workflowId), old = r.decisions[index]
   const value = { question: 'PRIVATE QUESTION ' + id, status: 'open', pending: true, addressee: { kind: 'user' }, ...old?.value, ...patch }
   const revision = ++r.revision; r.businessRevision++
-  const history = [...old?.history ?? [], { revision, value, author, recordedAt: revision, references: [] }]
-  const row = { workflowId, decisionId: id, value, revision, history, creator: author, view: { read: false, hidden: false } }
+  const row = { workflowId, decisionId: id, value, revision: old?.revision ?? revision, source: 'questions.md', documentRevision: revision, history: [], view: { read: false, hidden: false } }
   if (index < 0) r.decisions.push(row); else r.decisions[index] = row
-  r.changes.push({ revision, author, recordedAt: revision, command: { action: 'put-decision', workflowId, decisionId: id, value } })
+  r.summary.pendingUserDecisionCount = r.decisions.filter(row => row.value.pending && row.value.addressee?.kind === 'user').length
   return next
 }
-function viewer(view) { const next = copy(view); const revision = ++next.records.revision; next.records.viewerRevision++; next.records.changes.push({ revision, command: { action: 'set-decision-view' } }); return next }
+function viewer(view) { const next = copy(view); next.records.viewerRevision++; return next }
 function fakePorts(extra = {}, data = new Map()) {
   let now = 100000, nextTimer = 0, storageListeners = new Set()
   const timers = new Map(), sounds = [], notices = [], calls = { permissions: 0, storageStarts: 0, storageStops: 0 }
@@ -91,39 +90,21 @@ test('entry revision survives text, viewer read-hidden and unrelated updates wit
   view = put(view, 'one', { question: 'Edited text' }); assert.deepEqual(tracker.update(view).episodes, []); assert(tracker.isCurrent(first))
   view = viewer(view); view.records.decisions[0].view = { read: true, hidden: true }; assert.deepEqual(tracker.update(view).episodes, []); assert(tracker.isCurrent(first))
 })
-test('viewer document revisions interleaved with real close/reopen use source revision domain', () => {
+test('partial answers do not resound; observed closure and reopening create a new episode', () => {
   const tracker = new n.DecisionEpisodeTracker(); let view = put(snapshot(), 'one'); tracker.update(view)
-  for (let i = 0; i < 10; i++) view = viewer(view)
-  tracker.update(view); assert.equal(view.records.revision, 11); assert.equal(view.records.businessRevision, 1)
-  view = put(put(view, 'one', { pending: false }), 'one', { pending: true }); view = put(view, 'one', { question: 'Still same reopened episode' })
-  const [reopen] = tracker.update(view).episodes; assert.equal(reopen.entryRevision, 13); assert.equal(view.records.decisions[0].revision, 14)
+  view = put(view, 'one', { status: 'partial', result: { answer: 'one', excluded: 'two' } })
+  assert.deepEqual(tracker.update(view).episodes, [])
+  view = put(view, 'one', { pending: false }); tracker.update(view)
+  view = put(view, 'one', { pending: true }); const [episode] = tracker.update(view).episodes
+  assert.equal(episode.entryRevision, 4)
+  assert.deepEqual(tracker.update(copy(view)).episodes, [])
 })
-test('multiple unseen transitions fold to the final currently pending episode', () => {
-  const tracker = new n.DecisionEpisodeTracker(); let view = snapshot(); tracker.update(view)
-  view = put(put(put(view, 'one'), 'one', { pending: false }), 'one', { pending: true }); assert.equal(tracker.update(view).episodes[0].entryRevision, 3)
-  view = put(view, 'one', { pending: false }); assert.deepEqual(tracker.update(view).episodes, [])
-})
-test('unknown recovery does not fabricate empty-set reopen and can catch up proven history', () => {
-  const tracker = new n.DecisionEpisodeTracker(); let view = put(snapshot(), 'one'); tracker.update(view)
-  assert.equal(tracker.update(null).pendingCount, null); assert.deepEqual(tracker.update(copy(view)).episodes, [])
-  tracker.update(null); view = put(put(view, 'one', { pending: false }), 'one', { pending: true }); assert.equal(tracker.update(view).episodes[0].entryRevision, 3)
-})
-test('purge crossing baseline rebaselines even if first retained version is true', () => {
-  const tracker = new n.DecisionEpisodeTracker(); let view = put(snapshot(), 'one'); tracker.update(view)
-  view = put(put(view, 'one', { pending: false }), 'one', { pending: true }); view.records.historyCoverage = { checkpointRevision: 2, purged: true }; view.records.decisions[0].history = view.records.decisions[0].history.slice(-1)
-  const result = tracker.update(view); assert.deepEqual(result.episodes, []); assert.match(result.diagnostic, /checkpoint/)
-  view = put(view, 'one', { question: 'edit after purge' }); assert.deepEqual(tracker.update(view).episodes, [])
-  view = put(put(view, 'one', { pending: false }), 'one', { pending: true }); assert.equal(tracker.update(view).episodes[0].entryRevision, 6)
-})
-test('old purge frontier is compared with document revision, not business counter', () => {
-  const tracker = new n.DecisionEpisodeTracker(); let view = put(snapshot(), 'one'); for (let i = 0; i < 9; i++) view = viewer(view); tracker.update(view)
-  view.records.historyCoverage = { checkpointRevision: 8, purged: true }; view = put(put(view, 'one', { pending: false }), 'one', { pending: true })
-  assert.equal(tracker.update(view).episodes[0].entryRevision, 12)
-})
-test('purged baseline anchor is not required when the entire purge frontier precedes baseline', () => {
-  const tracker = new n.DecisionEpisodeTracker(); let view = put(snapshot(), 'one'); for (let i = 0; i < 9; i++) view = viewer(view); tracker.update(view)
-  view = put(put(view, 'one', { pending: false }), 'one', { pending: true }); view.records.historyCoverage = { checkpointRevision: 9, purged: true }; view.records.decisions[0].history = view.records.decisions[0].history.filter(change => change.revision > 9)
-  assert.equal(tracker.update(view).episodes[0].entryRevision, 12)
+for (const source of ['unknown', 'unbound']) test(source + ' is not an empty baseline or a pending decision source', () => {
+  const tracker = new n.DecisionEpisodeTracker(), view = put(snapshot(), 'one')
+  tracker.update(view)
+  const lost = put(view, 'stale'); lost.records.summary.decisionSource = source
+  assert.equal(tracker.update(lost).pendingCount, null)
+  assert.deepEqual(tracker.update(view).episodes, [])
 })
 test('attempt identities use actual caller/owner-instance, not count, text or monitor Session', () => {
   const a = snapshot(), b = snapshot(); b.sessionId = 'another-mounted-view'; b.policyGrants.revision = 9
@@ -134,11 +115,10 @@ test('attempt identities use actual caller/owner-instance, not count, text or mo
   assert.notEqual(e1.id, three.update(put(c, 'one')).episodes[0].id)
 })
 
-test('missing history and stale revisions are honest, not invented new phases', () => {
-  const tracker = new n.DecisionEpisodeTracker(); let view = snapshot(); tracker.update(view)
-  view = put(view, 'one'); view.records.decisions[0].history = []
-  assert.match(tracker.update(view).diagnostic, /历史不足/)
-  const result = tracker.update(snapshot()); assert.deepEqual(result.episodes, []); assert.match(result.diagnostic, /回退/)
+test('duplicate question keys block reminders rather than fabricating a second question', () => {
+  const tracker = new n.DecisionEpisodeTracker(); tracker.update(snapshot())
+  const view = put(snapshot(), 'one'); view.records.decisions.push(copy(view.records.decisions[0]))
+  assert.equal(tracker.update(view).pendingCount, null)
 })
 test('caller, owner instance, grants and assignment scope changes isolate baselines', () => {
   for (const alter of [v => { v.caller = { ...v.caller, principalId: 'other' } }, v => { v.instance.instrumentInstanceId = 'other'; v.records.instance = v.instance }, v => { v.policyGrants.revision++ }, v => { v.records.scope = { kind: 'assigned', workflowId: 'workflow', ticketIds: ['a'] } }]) {
@@ -149,9 +129,8 @@ test('caller, owner instance, grants and assignment scope changes isolate baseli
 test('assigned filtered histories rebaseline gaps and never infer first true as creation', () => {
   const tracker = new n.DecisionEpisodeTracker(); let view = snapshot(); view.records.scope = { kind: 'assigned', workflowId: 'workflow', ticketIds: ['a'] }; tracker.update(view)
   view = put(view, 'newly-visible'); assert.deepEqual(tracker.update(view).episodes, [])
-  view = put(put(view, 'newly-visible', { pending: false }), 'newly-visible', { pending: true }); assert.equal(tracker.update(view).episodes[0].entryRevision, 3)
-  view = put(put(view, 'newly-visible', { pending: false }), 'newly-visible', { pending: true }); view.records.changes = view.records.changes.filter(e => e.revision !== 4)
-  const result = tracker.update(view); assert.deepEqual(result.episodes, []); assert.match(result.diagnostic, /授权历史/)
+  view = put(view, 'newly-visible', { pending: false }); tracker.update(view)
+  assert.deepEqual(tracker.update(put(view, 'newly-visible')).episodes, [])
 })
 test('preference read/write corruption and quota failures are diagnosed without fake success', () => {
   const f = fakePorts(); f.data.set(n.NOTIFICATION_PREFS_KEY, '{bad'); const center = new n.BrowserNotificationCenter(f.ports)
@@ -218,7 +197,7 @@ test('summary-only and mismatched snapshot identities remain unknown, never zero
   const summary = snapshot(); delete summary.records.decisions; summary.records.summary = { pendingUserDecisionCount: 12 }
   assert.equal(tracker.update(summary).pendingCount, null)
   const wrong = put(snapshot(), 'hidden'); wrong.records.instance = { ...wrong.instance, instrumentInstanceId: 'other' }; assert.equal(tracker.update(wrong).pendingCount, null)
-  const malformed = put(snapshot(), 'hidden'); malformed.records.decisions[0].history = null; assert.equal(tracker.update(malformed).pendingCount, null)
+  const malformed = put(snapshot(), 'hidden'); malformed.records.decisions[0].revision = null; assert.equal(tracker.update(malformed).pendingCount, null)
 })
 test('featureless browser embedding reports unsupported capabilities instead of throwing', () => {
   const ports = n.createBrowserNotificationPorts()

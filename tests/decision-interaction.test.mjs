@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, mountedFixture, actualAgent, core, caller, operator, signal, policy, sdk, teamFixture, ticket, workflow, loadSDK } from './fixtures/runtime-host.mjs'
+import { fixture, mountedFixture, actualAgent, core, caller, operator, signal, policy, sdk, teamFixture, loadSDK } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
+
+const workflow = { title: 'Task identities', axes: [] }
 
 const { createUserMessage } = await loadSDK('@deepseek-ai/dsh-llm')
 const factsFrom = text => JSON.parse(text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
@@ -11,7 +13,7 @@ const textFrom = messages => {
 }
 const modePolicy = mode => policy(undefined, { pendingDecisions: { enabled: true, interactionMode: mode } })
 
-test('Team v2 preserves delivery order and native ownership without directing the Lead or changing T',
+test('Team preserves delivery order and native ownership without directing the Lead or granting task access',
   { skip: !process.env.DSH_CONTROLS_HOST_ROOT }, async t => {
   const { TeamService } = await loadSDK('@deepseek-ai/dsh-agent-team')
   const f = await mountedFixture(t, { async configureBeforeMount(input) {
@@ -28,15 +30,14 @@ test('Team v2 preserves delivery order and native ownership without directing th
     await ctx.plugin(TeamService, {})
   } })
   const { root, child, runtime, ctx } = f
-  const base = { ...modePolicy('async-decision'), policyVersion: 2, workspaceOverrides: { W: { windows: { injectT: true } } } }
+  const base = policy()
   // Existing members were created while collaboration was off. Do not pre-register them.
   await runtime.savePolicy(operator, { ...base, defaults: { ...base.defaults, display: { inputSummary: true } } }, 0, signal())
   const rootCaller = caller(root.id)
   const write = (expectedRevision, command) => runtime.applyInstrument(rootCaller, root.id, { workflowId: 'flow', expectedRevision, ...command }, signal())
   await write(0, { action: 'put-workflow', operationId: 'flow', value: workflow })
-  await write(1, { action: 'put-ticket', operationId: 'A', localTicketId: 'A', value: ticket() })
-  await write(2, { action: 'put-decision', operationId: 'question', decisionId: 'question', value: { question: 'Use A1 or A2?', status: 'open', pending: true, addressee: { kind: 'user' }, ticketIds: ['A'] } })
-  await runtime.applyTicketWindow(rootCaller, root.id, { operationId: 'hold-A', action: 'reserve', workflowId: 'flow', localTicketId: 'A' }, signal())
+  await write(1, { action: 'put-task-reference', operationId: 'A', localTicketId: 'A',
+    value: { source: { kind: 'unverified' }, locator: 'task#A' } })
   const team = ctx.get('agentTeams')
   await team.setEnabled(root, true)
   const make = (subject, blockedBy = []) => team.createTask(root, { subject, description: subject, blockedBy })
@@ -44,7 +45,7 @@ test('Team v2 preserves delivery order and native ownership without directing th
   const b = await make('B', [a.id]), c = await make('C')
   const update = (actor, row, action, extra = {}) => team.updateTask(actor, { taskId: row.id, expectedRevision: row.revision, action, ...extra })
   a = await update(child, a, 'claim')
-  const link = await runtime.teamAction(rootCaller, { action: 'link', workflowId: 'flow', localTicketId: 'A', generation: 1, taskId: a.id, taskRevision: a.revision }, signal())
+  const link = await runtime.teamAction(rootCaller, { action: 'link', workflowId: 'flow', localTicketId: 'A', taskId: a.id, taskRevision: a.revision }, signal())
   const admission = { scope: child, agent: child, toolStep: sdk.ToolStep.capture(ctx.tools, child), signal: signal(), modelSelection: { provider: 'test', model: 'test' } }
   const assembly = await ctx.systemPrompt.assemble(admission)
   await assert.rejects(runtime.teamMemberContext(caller(child.id), signal()), { code: 'unknown-session' })
@@ -63,7 +64,7 @@ test('Team v2 preserves delivery order and native ownership without directing th
   assert.deepEqual(reviewStep.messages, inbox)
   assert.equal(team.getTask(root, c.id).status, 'in_progress', 'independent C can continue while A is waiting')
   assert.equal(team.getTask(root, b.id).ready, false)
-  const pendingBefore = await runtime.readInputProgress(operator, root.id, signal())
+  const before = await f.runtimeStorage.read()
   a = await update(root, a, 'reassign', { owner: 'replacement' })
   const user = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Use A1.' }] })
   await assert.rejects(update(child, a, 'reassign', { owner: child.id }), { code: 'TEAM_LEAD_REQUIRED' })
@@ -75,37 +76,57 @@ test('Team v2 preserves delivery order and native ownership without directing th
   const view = factsFrom(text)
   assert.equal(view.team.role, 'lead')
   assert.equal(view.team.delivery.rows.find(row => row.taskId === a.id).ownerId, 'replacement')
-  assert.equal(view.ticketCloseout.rows[0].generation, 1)
+  assert.equal(view.ticketCloseout, undefined)
+  assert.equal(view.windows.T, undefined)
+  assert.equal('generation' in view.team.delivery.rows[0], false)
   assert.match(text, /only the Lead can reassign native tasks/)
-  assert.match(text, /Only the Lead uses the decision instrument in Team mode/)
+  assert.doesNotMatch(text, /workflows_decision|put-decision|held T generation/)
   assert.match(text, /Board edits do not wake agents/)
   assert.doesNotMatch(text, /delegate the whole ticket|helper slots|send_message to resume|Keep the original member|explicitly relay the answer|Only after integration|transfer the shared task to yourself/i)
-  const pendingAfter = await runtime.readInputProgress(operator, root.id, signal())
-  assert.equal(pendingAfter.windows.T.used, pendingBefore.windows.T.used)
-  assert.equal(pendingAfter.records.summary.pendingUserDecisionCount, 1, 'guidance does not write an answer or close a record')
+  const after = await f.runtimeStorage.read()
+  assert.deepEqual(after.assignments, before.assignments, 'native reassignment does not grant instrument access')
+  assert.deepEqual(after.teamLinks, before.teamLinks, 'inbox messages do not edit Team links or reports')
   assert.equal(team.getTask(root, a.id).ownerId, 'replacement', 'notices do not auto-transfer the task')
   assert.equal(a.status, 'in_progress')
   await assert.rejects(update(child, b, 'claim'), { code: 'TEAM_TASK_BLOCKED' })
-  // Native completion changes board readiness; it is not a plugin acceptance or T operation.
+  // Native completion changes board readiness, not the Team link or instrument grants.
   await update(root, a, 'complete')
   assert.equal(team.getTask(root, b.id).ready, true)
   assert.equal((await update(child, b, 'claim')).ownerId, child.id)
-  assert.equal((await runtime.readInputProgress(operator, root.id, signal())).windows.T.used, 1, 'native completion never releases T')
+  const completed = await runtime.readSession(operator, root.id, signal())
+  assert.equal(completed.team.delivery.rows.find(row => row.taskId === a.id).activity, 'native-completed')
+  assert.deepEqual((await f.runtimeStorage.read()).teamLinks, before.teamLinks)
 })
 
-// Public Runtime save/read/preStep seams fixed by the accepted interaction contract.
-// Source-only integration: no model, Profile installation or GUI is exercised.
-test('saved interaction mode enters the next real model-consumption request', async t => {
+const matter = (id = 'D', question = 'Private matter body') => ({
+  id, questionRevision: 1, addressee: 'user', question, context: 'Choose the rollout scope',
+  options: [{ key: 'A', label: 'Pilot' }, { key: 'B', label: 'Everyone' }],
+  impact: 'Pilot limits risk, full rollout is faster', recommendation: 'A', events: [{ kind: 'proposed', ref: 'p1' }],
+})
+async function bindQuestions(f, decisions = [matter()]) {
+  const document = { revision: 1, decisions }
+  const ports = f.ports ?? f.mounted.ports
+  ports.readDeliverySource = async () => ({ root: '/fixture', text: ['## decisions', '```yaml', JSON.stringify(document), '```'].join('\n') })
+  await f.runtime.deliveryMap(caller('root'), 'root', { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
+    mapping: { workflowId: 'flow', source: 'decisions.md', section: 'decisions' } }, signal())
+  return document
+}
+const observedRecords = async f => (await f.runtime.readObservedSession(operator, 'root', signal())).records
+
+test('a saved legacy preference cannot restore a session question ledger or imply a known empty document', async t => {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
   await f.save(policy(undefined, { pendingDecisions: { enabled: true, interactionMode: 'async-decision' } }))
   const messages = await f.runtime.preStep(caller('root'), signal())
   assert.equal(messages.length, 1)
   const text = messages[0].content[0].text
-  assert.ok(text.includes('Decision interaction preference: async-decision (active)'))
-  assert.match(text, /non-blocking.*without calling a blocking question tool/)
+  assert.match(text, /Pending user questions come only from the document projection/)
+  assert.match(text, /use an allowed DSH native question or pause dependent work and ask the user directly/)
+  assert.doesNotMatch(text, /Decision interaction preference|put-decision|adopt-decision-recommendation|workflows_decision/)
   const facts = factsFrom(text)
-  assert.equal(facts.policy.pendingDecisions.interactionMode, 'async-decision')
-  assert.equal((await f.read()).policy.sources['pendingDecisions.interactionMode'], 'global')
+  assert.equal(facts.records.summary.decisionSource, 'unbound')
+  assert.equal(facts.records.summary.pendingUserDecisionCount, null)
+  assert.equal(facts.records.decisions, undefined)
+  assert.equal((await observedRecords(f)).decisions.length, 0)
 })
 
 test('mounted model request limits new decisions to genuine unresolved user questions', async t => {
@@ -115,111 +136,100 @@ test('mounted model request limits new decisions to genuine unresolved user ques
   const request = await f.ctx.waterfall('agent/pre-step', { agent: f.root, messages: [native], turn: 1, step: 1, signal: signal() }, async () => ({ kind: 'enter', messages: [native], startsRequestSeries: true }))
   assert.equal(request.messages[0], native)
   const text = textFrom(request.messages.slice(1))
-  assert.match(text, /New decisions: genuine unresolved user questions only/)
-  assert.match(text, /pending=true[/]addressee.kind=user/)
-  assert.match(text, /no self-question[/]answer ledger/)
-  assert.doesNotMatch(text, /spec[/]ADR|Block only actions|end the current turn|continue independent work/i)
-  assert.equal(factsFrom(text).records.summary.pendingDecisionCount, 0, 'guidance never manufactures a question')
+  assert.match(text, /Only the designated writer updates originals/)
+  assert.match(text, /If unknown, retain replies and verify the original; do not replace the question/)
+  assert.match(text, /A recommendation is not an answer/)
+  assert.match(text, /Personal confirmation takes precedence/)
+  assert.doesNotMatch(text, /put-decision|pending=true|awaitingImplementation|workflows_decision/)
+  assert.equal(factsFrom(text).records.summary.pendingUserDecisionCount, null)
 })
 
-test('reply guidance keeps the original decision, actual agent author and existing await marker', async t => {
-  const f = await fixture(t, { initialPolicy: modePolicy('async-decision'), known: true })
-  await f.apply('put-workflow', { value: workflow })
-  const question = 'Choose A or B for the user-facing behavior'
-  await f.apply('put-decision', { decisionId: 'reply', value: { question, status: 'open', pending: true, awaitingImplementation: true, addressee: { kind: 'user' }, context: 'Original constraints' } })
-  const text = textFrom(await f.runtime.preStep(caller('root'), signal()))
-  assert.match(text, /Replies: SAME decisionId [+] source; agent author stays agent/)
-  assert.match(text, /pending=false only for explicit resolution/)
-  assert.match(text, /partial replies stay pending/)
-  assert.match(text, /Skip[/]cancel[/]silence is not approval/)
-  assert.match(text, /Answers preserve awaitingImplementation=true/)
-  await f.apply('put-decision', { decisionId: 'reply', references: ['native-message:partial'], value: { question, status: 'clarifying', result: 'User answered A but has not resolved the constraint' } })
-  let records = (await f.read()).records
-  assert.equal(records.decisions.length, 1)
-  assert.equal(records.decisions[0].value.pending, true)
-  assert.equal(records.decisions[0].value.awaitingImplementation, true)
-  assert.deepEqual(records.decisions[0].history.at(-1).author, caller('root'))
-  assert.equal(factsFrom(textFrom(await f.runtime.preStep(caller('root'), signal()))).records.summary.pendingUserDecisionCount, 1)
-  await f.apply('put-decision', { decisionId: 'reply', references: ['native-message:explicit-answer'], value: { question, status: 'answered', pending: false, result: 'User explicitly chose A with the constraint preserved' } })
-  records = (await f.read()).records
-  assert.equal(records.decisions.length, 1)
-  assert.equal(records.decisions[0].decisionId, 'reply')
-  assert.equal(records.decisions[0].value.awaitingImplementation, true)
-  assert.equal(records.decisions[0].value.context, 'Original constraints')
-  assert.deepEqual(records.decisions[0].history.at(-1).author, caller('root'))
-  assert.deepEqual(records.decisions[0].history.at(-1).references, ['native-message:explicit-answer'])
-  const facts = factsFrom(textFrom(await f.runtime.preStep(caller('root'), signal())))
-  assert.equal(facts.records.summary.pendingUserDecisionCount, 0)
-  assert.equal(facts.records.summary.awaitingImplementationCount, 1)
-  assert.equal(facts.records.decisions.rows[0].decisionId, 'reply', 'await retains actual consumption after the answer')
+test('a partial answer keeps one issue and changes the reminder signature; resolution stays on its original question', async t => {
+  const f = await fixture(t, { initialPolicy: policy(), known: true })
+  const doc = await bindQuestions(f)
+  const prompt = async () => textFrom(await f.runtime.preStep(caller('root'), signal()))
+  const initial = await prompt()
+  assert.match(initial, /Check replies against the exact original question and source; partial replies remain pending/)
+  assert.match(initial, /Silence, skip or cancellation is not approval/)
+  assert.doesNotMatch(initial, /Private matter body|Pilot|Everyone/)
+  const before = factsFrom(initial).records.summary
+  assert.equal(before.pendingUserDecisionCount, 1)
+  assert.equal(before.decisionSource, 'current')
+  doc.revision++
+  doc.decisions[0].events.push({ kind: 'partial', target: 'p1', sourceRef: 'reply-17', answer: 'Pilot for now', remaining: 'Everyone later?' })
+  const partial = await observedRecords(f)
+  assert.equal(partial.decisions.length, 1)
+  const [row] = partial.decisions
+  assert.equal(row.source, 'decisions.md')
+  assert.equal(row.revision, 1)
+  assert.equal(row.documentRevision, 2)
+  assert.equal(row.value.pending, true)
+  assert.equal(row.value.result.excluded, 'Everyone later?')
+  assert.equal(row.value.result.selectedOptionKey, undefined)
+  assert.deepEqual(row.value.result.source, { kind: 'document', position: 'reply-17' })
+  assert.deepEqual(row.history, [])
+  const changed = factsFrom(await prompt()).records.summary
+  assert.equal(changed.pendingUserDecisionCount, 1)
+  assert.notEqual(changed.pendingSignature, before.pendingSignature)
+  doc.revision++
+  doc.decisions[0].events.push({ kind: 'resolved', target: 'p1', sourceRef: 'reply-18', answer: 'Pilot only', selectedOptionKey: 'A' })
+  const resolved = await observedRecords(f)
+  assert.equal(resolved.decisions.length, 1)
+  const [final] = resolved.decisions
+  assert.equal(final.decisionId, 'D')
+  assert.equal(final.value.pending, false)
+  assert.equal(final.value.context, 'Choose the rollout scope')
+  assert.equal(final.value.result.answer, 'Pilot only')
+  assert.equal(final.value.result.selectedOptionKey, 'A')
+  assert.equal(final.value.result.source.position, 'reply-18')
+  assert.equal(resolved.businessRevision, partial.businessRevision)
+  assert.equal(factsFrom(await prompt()).records.summary.pendingUserDecisionCount, 0)
 })
 
-test('legacy marker review remains when only pending decisions are OFF, without becoming an unfinished-task total', async t => {
+test('an unreadable binding keeps genuine messages and never creates or falls back to a session question', async t => {
+  const f = await mountedFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  await bindQuestions(f)
+  const prior = await observedRecords(f)
+  assert.equal(prior.decisions.length, 1)
+  const read = f.mounted.ports.readDeliverySource
+  f.mounted.ports.readDeliverySource = async () => { throw new Error('private document diagnostic') }
+  const native = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Pilot for now' }] })
+  const result = await f.ctx.waterfall('agent/pre-step', { agent: f.root, messages: [native], turn: 1, step: 1, signal: signal() },
+    async () => ({ kind: 'enter', messages: [native], startsRequestSeries: true }))
+  assert.equal(result.messages[0], native)
+  const text = textFrom(result.messages.slice(1))
+  assert.doesNotMatch(text, /private document diagnostic|Private matter body|Pilot for now/)
+  const { summary } = factsFrom(text).records
+  assert.equal(summary.decisionSource, 'unknown')
+  assert.equal(summary.pendingUserDecisionCount, null)
+  const unavailable = await observedRecords(f)
+  assert.deepEqual(unavailable.decisions, [])
+  f.mounted.ports.readDeliverySource = read
+  assert.deepEqual((await observedRecords(f)).decisions, prior.decisions)
+})
+
+test('identity handoff notifies the owner but cannot rewrite a documented answer or mark implementation complete', async t => {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
   await f.apply('put-workflow', { value: workflow })
-  const rows = [
-    { decisionId: 'agent', value: { question: 'Legacy agent matter', status: 'legacy', pending: true, awaitingImplementation: false, addressee: { kind: 'agent' } } },
-    { decisionId: 'unspecified', value: { question: 'Legacy unspecified matter', status: 'legacy', pending: true, awaitingImplementation: true, addressee: { kind: 'unspecified' } } },
-    { decisionId: 'omitted', value: { question: 'Legacy await-only matter', status: 'legacy', pending: false, awaitingImplementation: true, result: 'Original answer', context: 'Original source: native-message:old' } },
-  ]
-  for (const row of rows) await f.apply('put-decision', row)
-  await f.save(policy(undefined, { pendingDecisions: { enabled: false } }))
-  const text = textFrom(await f.runtime.preStep(caller('root'), signal()))
-  assert.match(text, /awaitingImplementationCount: raw compatibility markers, not unfinished tasks/)
-  assert.match(text, /Clearing a marker requires an explicit change/)
-  assert.doesNotMatch(text, /review task evidence|Block only actions|end the current turn/)
-  assert.match(text, /Handoff is not completion/)
-  assert.match(text, /Never infer clearance from status[/]count[/]hidden[/]links/)
-  assert.match(text, /Old agent[/]unspecified[/]no-addressee updates legal/)
-  assert.doesNotMatch(text, /New decisions:/)
-  const facts = factsFrom(text)
-  assert.equal(facts.records.summary.pendingDecisionCount, 2)
-  assert.equal(facts.records.summary.pendingUserDecisionCount, 0)
-  assert.equal(facts.records.summary.awaitingImplementationCount, 2)
-  // Pending legacy questions precede await-only compatibility markers; disabling new decisions clears no obligations.
-  assert.deepEqual(facts.records.decisions.rows.map(row => row.decisionId), ['agent', 'unspecified', 'omitted'])
-  for (const row of rows) {
-    await f.apply('put-decision', { decisionId: row.decisionId, value: { question: row.value.question, status: 'explicitly reviewed' } })
-  }
-  const records = (await f.read()).records
-  assert.deepEqual(records.decisions.map(row => row.value.awaitingImplementation), [false, true, true], 'omitted fields preserve old flags with pending decisions disabled')
-  assert.equal(records.decisions.find(row => row.decisionId === 'omitted').value.result, 'Original answer')
-  await assert.rejects(f.apply('put-decision', { decisionId: 'new', value: { question: 'Not allowed while OFF', status: 'open', pending: true, addressee: { kind: 'user' } } }), { code: 'feature-disabled' })
-})
-
-// Preservation regressions exercise existing public behavior; no business-judgment gate is added.
-test('explicit task handoff preserves original replies, inclusion choices and owner notification without claiming completion', async t => {
-  const f = await fixture(t, { initialPolicy: policy(), known: true })
-  await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-ticket', { localTicketId: 'follow-through', value: { title: 'Implement the remaining commitment from both decisions', statuses: { delivery: ['partial'] }, summary: 'Remaining acceptance constraint and source: native-message:original; decisions flow/included and flow/excluded' } })
-  for (const decisionId of ['included', 'excluded']) {
-    await f.apply('put-decision', { decisionId, value: { question: 'Original ' + decisionId + ' question', status: 'answered', pending: false, awaitingImplementation: true, result: 'Original ' + decisionId + ' reply', context: 'Original source: native-message:original' } })
-    await f.runtime.historyAction(caller('root'), 'root', { action: 'set-context', kind: 'decision', recordId: JSON.stringify(['flow', decisionId]), included: decisionId === 'included' }, signal())
-  }
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'set-decision-view', operationId: 'hide-legacy-await', expectedRevision: 0, workflowId: 'flow', decisionId: 'excluded', value: { read: true, hidden: true } }, signal())
-  const before = factsFrom(textFrom(await f.runtime.preStep(caller('root'), signal())))
-  assert.equal(before.records.decisions.total, 2, 'excluded and hidden cannot erase await obligations')
+  const doc = await bindQuestions(f)
+  doc.revision++
+  doc.decisions[0].events.push({ kind: 'resolved', target: 'p1', sourceRef: 'reply-1', answer: 'Pilot only' })
+  const before = await observedRecords(f)
   f.setNotify(async notice => ({ status: 'accepted', messageId: 'review-notice-' + notice.notificationId }))
-  for (const decisionId of ['included', 'excluded']) {
-    await f.apply('put-decision', { decisionId, references: ['task:flow/follow-through'], value: { question: 'Original ' + decisionId + ' question', status: 'answered', awaitingImplementation: false, ticketIds: ['follow-through'], context: 'Original source: native-message:original; authored review: remaining responsibility handed to flow/follow-through, not a completion declaration' } }, 'root', decisionId === 'included' ? operator : caller('root'))
-  }
+  await f.apply('put-task-reference', { localTicketId: 'implementation', value: { source: { kind: 'unverified' }, locator: 'task:implementation' } }, 'root', operator)
   await new Promise(setImmediate)
   await f.runtime.serializePolicyPermission(async () => undefined)
   assert.equal(f.notificationCalls.length, 1, 'explicit user review still uses the existing owner-notification channel')
   assert.equal(f.notificationCalls[0].authorPrincipalId, operator.principalId)
-  const records = (await f.read()).records
-  assert.equal(records.tickets[0].value.statuses.delivery[0], 'partial', 'handoff did not complete execution')
-  assert.deepEqual(records.decisions.map(row => row.value.result), ['Original included reply', 'Original excluded reply'])
-  assert.equal(records.summary.pendingUserDecisionCount, 0)
-  assert.equal(records.summary.awaitingImplementationCount, 0)
-  let facts = factsFrom(textFrom(await f.runtime.preStep(caller('root'), signal())))
-  assert.deepEqual(facts.records.decisions, [])
-  assert.equal(facts.contextConclusions.total, 1)
-  assert.equal(facts.contextConclusions.rows[0].result, 'Original included reply')
-  assert.deepEqual(facts.contextConclusions.rows[0].source.author, operator)
   await f.reopen()
-  facts = factsFrom(textFrom(await f.runtime.preStep(caller('root'), signal())))
-  assert.deepEqual(facts.contextConclusions.rows.map(row => row.decisionId), ['included'], 'reopen preserves included/excluded rather than manufacturing general memory')
+  const after = await observedRecords(f)
+  assert.equal(after.taskReferences[0].value.progress, undefined)
+  assert.deepEqual(after.decisions, before.decisions)
+  assert.equal(after.decisions[0].value.result.answer, 'Pilot only')
+  assert.equal(after.decisions[0].value.result.source.position, 'reply-1')
+  const prompt = textFrom(await f.runtime.preStep(caller('root'), signal()))
+  assert.doesNotMatch(prompt, /Pilot only|reply-1|awaitingImplementation|contextConclusions/)
 })
 
 test('old missing mode stays sparse and resolves native with safe-initial source', () => {
@@ -267,11 +277,11 @@ test('workspace mode overrides one leaf, deletion restores global inheritance, a
   assert.equal((await f.runtime.readPolicy(operator, signal())).revision, revision)
   await f.save(policy())
   const text = textFrom(await f.runtime.preStep(caller('root'), signal()))
-  assert.equal(factsFrom(text).policy.pendingDecisions.interactionMode, 'native-question')
+  assert.match(text, /Pending user questions come only from the document projection/)
   assert.equal((await f.read()).policy.sources['pendingDecisions.interactionMode'], 'safe-initial')
 })
 
-test('hot native-to-async preference reaches the admitted Host request without restart or rewriting native input', async t => {
+test('changing a legacy preference cannot revive old tool guidance or rewrite native input', async t => {
   const f = await mountedFixture(t)
   await f.runtime.savePolicy(operator, policy(), 0, signal())
   const native = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'ordinary user input' }] })
@@ -279,69 +289,46 @@ test('hot native-to-async preference reaches the admitted Host request without r
   const first = await assemble(1)
   assert.equal(first.messages[0], native)
   const nativeText = first.messages[1].content[0].text
-  assert.ok(nativeText.includes('Decision interaction preference: native-question (active)'))
-  assert.match(nativeText, /prefer an available native user-question tool; receive the answer through the native question flow/)
+  assert.match(nativeText, /For unbound decisions, use an allowed DSH native question/)
   await f.runtime.savePolicy(operator, modePolicy('async-decision'), 1, signal())
   const second = await assemble(2)
   assert.equal(second.messages[0], native)
   assert.equal(second.messages.length, 2)
   const asyncText = second.messages[1].content[0].text
-  assert.ok(asyncText.includes('Decision interaction preference: async-decision (active)'))
-  assert.match(asyncText, /user replies through DSH native session messages/)
-  assert.match(asyncText, /without calling a blocking question tool to wait for the reply/)
+  const guidance = text => text.split('Current runtime notices:')[0]
+  assert.equal(guidance(asyncText), guidance(nativeText))
+  assert.doesNotMatch(asyncText, /Decision interaction preference|workflows_decision|put-decision|non-blocking/)
   assert.equal(factsFrom(asyncText).policy.configRevision, 2)
-  assert.equal(factsFrom(asyncText).policy.pendingDecisions.interactionMode, 'async-decision')
-  const commonTail = text => {
-    const start = text.indexOf('Skip/cancel/silence is not approval')
-    assert.ok(start >= 0, 'shared non-approval guidance is present')
-    const end = text.indexOf('Current runtime notices:', start)
-    assert.ok(end > start, 'decision guidance ends before runtime notices')
-    return text.slice(start, end)
-  }
-  assert.equal(commonTail(nativeText), commonTail(asyncText), 'only mode-specific channel/wait fragments differ')
-  assert.match(asyncText, /non-blocking/)
-  assert.doesNotMatch(nativeText, /non-blocking/)
-  assert.doesNotMatch(asyncText, /Block only actions|end the current turn|claim overall completion|continue independent work|spec[/]ADR/i)
-  assert.match(asyncText, /Never claim registration after a failed write/)
 })
 
-test('decision-feature OFF retains guidance; global and workspace OFF are silent and preserve pending obligations', async t => {
+test('global and workspace OFF suppress decision guidance without closing or rewriting the original', async t => {
   const f = await mountedFixture(t)
   const enabled = modePolicy('async-decision')
   await f.saveEnabledFixturePolicy(enabled)
   const who = caller('root')
-  const value = { question: 'Keep unresolved obligation', status: 'open', pending: true, addressee: { kind: 'user', principalId: operator.principalId } }
-  await f.runtime.applyInstrument(who, 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: workflow }, signal())
-  await f.runtime.applyInstrument(who, 'root', { operationId: 'old', expectedRevision: 1, workflowId: 'flow', action: 'put-decision', decisionId: 'old', value }, signal())
+  await bindQuestions(f)
   const native = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'ordinary user input' }] })
   const assemble = (step, messages = [native]) => f.ctx.waterfall('agent/pre-step', { agent: f.root, messages, turn: 1, step, signal: signal() }, async () => ({ kind: 'enter', messages }))
-  const before = await f.runtime.readSession(who, 'root', signal())
-  await f.runtime.savePolicy(operator, policy(undefined, { pendingDecisions: { enabled: false, interactionMode: 'async-decision' } }), 1, signal())
-  const inactive = await assemble(1)
-  const text = textFrom(inactive.messages.slice(1))
-  assert.match(text, /Decision interaction preference: async-decision \(inactive\)/)
-  assert.match(text, /Preserve existing records, unresolved obligations and necessary closeout/)
-  assert.doesNotMatch(text, /New decisions:|prefer an available native user-question tool|non-blocking/)
-  assert.match(text, /Keep unresolved obligation/)
-  assert.equal(factsFrom(text).records.summary.pendingUserDecisionCount, 1)
+  const before = await observedRecords(f)
+  assert.equal(before.decisions[0].value.pending, true)
+  const initial = await assemble(1)
+  assert.equal(factsFrom(textFrom(initial.messages.slice(1))).records.summary.pendingUserDecisionCount, 1)
   for (const [revision, intent] of [
-    [2, { ...enabled, extensionEnabled: false }],
-    [3, { ...enabled, defaults: { ...enabled.defaults, workspace: { enabled: false } } }],
+    [1, { ...enabled, extensionEnabled: false }],
+    [2, { ...enabled, defaults: { ...enabled.defaults, workspace: { enabled: false } } }],
   ]) {
     await f.runtime.savePolicy(operator, intent, revision, signal())
-    const silent = await assemble(revision, inactive.messages)
+    const silent = await assemble(revision + 1, initial.messages)
     assert.deepEqual(silent.messages, [native], 'no new notice or replay of the old owned decision context')
     assert.equal(silent.messages[0], native)
     await assert.rejects(f.runtime.readSession(who, 'root', signal()), { code: 'feature-disabled' })
   }
-  await f.runtime.savePolicy(operator, enabled, 4, signal())
+  await f.runtime.savePolicy(operator, enabled, 3, signal())
   const restored = textFrom((await assemble(4)).messages.slice(1))
-  assert.match(restored, /Decision interaction preference: async-decision \(active\)/)
   assert.equal(factsFrom(restored).records.summary.pendingUserDecisionCount, 1)
-  const after = await f.runtime.readSession(who, 'root', signal())
-  assert.deepEqual(after.instance, before.instance)
-  assert.equal(after.records.businessRevision, before.records.businessRevision)
-  assert.deepEqual(after.records.decisions[0], before.records.decisions[0])
+  const after = await observedRecords(f)
+  assert.equal(after.businessRevision, before.businessRevision)
+  assert.deepEqual(after.decisions, before.decisions)
 })
 
 test('unassigned children are silent and assigned children get concise guidance, not the owner question template', async t => {
@@ -355,14 +342,14 @@ test('unassigned children are silent and assigned children get concise guidance,
   await f.assign('old-child', 'flow', ['A'])
   const text = textFrom(await f.runtime.preStep(who, signal(), [], 'assigned-native-mode'))
   assert.match(text, /^Assigned worker instrument state:/)
-  assert.match(text, /Hand user questions back to the main agent unless explicitly authorized/)
+  assert.match(text, /Hand user questions to the main agent/)
   assert.doesNotMatch(text, /Decision interaction preference:|prefer an available native user-question tool/)
   await f.save(modePolicy('async-decision'))
   const asyncText = textFrom(await f.runtime.preStep(who, signal(), [], 'assigned-async-mode'))
   assert.equal(asyncText, text, 'owner interaction mode is not replicated in the worker brief')
 })
 
-test('controls help, save and bounded current DTO expose the mode and source', async t => {
+test('a policy grant cannot restore decision writes or a decision query in the bounded record tool', async t => {
   const f = await mountedFixture(t)
   const decode = result => {
     assert.notEqual(result.isError, true, result.error?.message)
@@ -372,23 +359,24 @@ test('controls help, save and bounded current DTO expose the mode and source', a
     return parsed
   }
   await f.saveEnabledFixturePolicy(policy())
-  const { contract } = decode(await f.execute('workflows_controls', { request: { action: 'help' } }))
-  assert.ok(contract.includes('pendingDecisions {enabled?: boolean, interactionMode?: "native-question" | "async-decision"}'))
   const grant = await f.mounted.ports.readPolicyGrants()
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {})
   await gateway.invoke({ namespace: 'workflowsControls', method: 'grantPolicy', args: { sessionId: 'root', enabled: true, expectedRevision: grant.revision }, peer: f.peer, signal: signal() })
-  const request = { action: 'save', intent: modePolicy('async-decision'), expectedRevision: 1 }
-  const receipt = decode(await f.execute('workflows_controls', { request }))
-  assert.equal(receipt.configurationRevision, 2)
+  await bindQuestions(f)
+  const before = await observedRecords(f)
   const current = decode(await f.execute('workflows_record', { request: { action: 'read' } }))
-  assert.equal(current.policy.pendingDecisions.interactionMode, 'async-decision')
-  assert.equal(current.policy.sources['pendingDecisions.interactionMode'], 'global')
-  const detail = decode(await f.execute('workflows_record', { request: { action: 'detail', locator: current.policy.detail.locator } }))
-  assert.equal(detail.done, true)
-  assert.equal(JSON.parse(detail.data).pendingDecisions.interactionMode, 'async-decision')
-  const stale = await f.execute('workflows_controls', { request: { ...request, expectedRevision: 1 } })
-  assert.equal(stale.isError, true)
-  const text = textFrom(await f.runtime.preStep(caller('root'), signal(), [], 'next:1'))
-  assert.equal(factsFrom(text).policy.pendingDecisions.interactionMode, 'async-decision')
+  assert.doesNotMatch(JSON.stringify(current), /Private matter body|put-decision|set-decision-view|adopt-decision-recommendation/)
+  const base = { operationId: 'forbidden', workflowId: 'flow', decisionId: 'D', expectedRevision: before.businessRevision }
+  const requests = [{ action: 'read', query: { kind: 'decision' } },
+    ...[['put-decision', { question: 'Counterfeit', pending: true, status: 'open', addressee: { kind: 'user' } }],
+      ['set-decision-view', { read: true }], ['adopt-decision-recommendation', { optionKey: 'A', decisionRevision: 1, policyEpochId: 'epoch', policyRevision: 1 }]]
+      .map(([action, value]) => ({ action: 'apply', command: { ...base, action, value } }))]
+  for (const request of requests) {
+    const response = await f.execute('workflows_record', { request })
+    assert.equal(response.isError, true)
+    assert.doesNotMatch(JSON.stringify(response), /Private matter body/)
+  }
+  assert.deepEqual((await observedRecords(f)).decisions, before.decisions)
+  assert.equal((await observedRecords(f)).businessRevision, before.businessRevision)
 })

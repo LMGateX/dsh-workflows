@@ -17,26 +17,27 @@ function verifyResponsibilityHints(shown) {
   const batches = shown.map(message => {
     assert(Buffer.byteLength(message) < 1024)
     assert.doesNotMatch(message, /C09|private/)
-    const match = /^Responsibility facts coverage=(?:complete|partial) total=7 omitted=(\d+) (.+) active=7 ref=[a-f0-9]{12} workflows_responsibility\(\{request:\{action:"list"\}\}\) T: host window snapshot; non-authoritative, not real-time, may lag[.].*latest delivery document.*host denials[.]$/.exec(message)
+    const match = /^Responsibility facts coverage=(?:complete|partial) total=7 omitted=(\d+) (.+) active=7 ref=[a-f0-9]{12} workflows_responsibility\(\{request:\{action:"list"\}\}\)$/.exec(message)
     assert(match, message)
     const rows = match[2].split(' ')
     assert.equal(Number(match[1]), 7 - rows.length)
-    return rows
+    for (const row of rows) assert.match(row, /:(?:check-next|not-running|unknown)$/)
+    return rows.map(row => row.split(':')[0])
   })
   const [first, supplement] = batches
-  assert.deepEqual(first.slice(0, 2), ['flow/B07/D20@1:unlinked', 'flow/B08/D20@1:unlinked'])
-  assert.match(first[2], /^ref#[a-f0-9]{12}@1:unlinked$/)
-  assert.deepEqual(first.slice(3), ['flow/chapter-4@1:unlinked'])
+  assert.deepEqual(first.slice(0, 2), ['flow/B07/D20', 'flow/B08/D20'])
+  assert.match(first[2], /^ref#[a-f0-9]{12}$/)
+  assert.deepEqual(first.slice(3), ['flow/chapter-4'])
   // If the second native return lacked the tool, the next eligible request
   // must carry the changed seventh row together with the two unseen rows.
-  const unseen = ['flow/chapter-5@1:unlinked', 'flow/chapter-6@1:unlinked']
+  const unseen = ['flow/chapter-5', 'flow/chapter-6']
   if (batches.length === 3) {
-    assert.deepEqual(supplement, [...unseen, 'flow/chapter-7@1:unlinked'])
+    assert.deepEqual(supplement, [...unseen, 'flow/chapter-7'])
     assert.equal(batches[2].length, 1)
   } else {
     assert.deepEqual(supplement.slice(1), unseen)
   }
-  assert.match(batches.at(-1)[0], /^flow\/chapter-7@1:(?:check-next|not-running|unknown)$/)
+  assert.equal(batches.at(-1)[0], 'flow/chapter-7')
 }
 
 test('a bound lead receives only committed direct mail after the grant boundary', archiveOptions, async t => {

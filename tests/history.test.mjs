@@ -28,7 +28,7 @@ registerHooks({
 })
 const { SessionHistory, MemoryHistoryStorage, createDomainHistoryStorage, parseHistoryDocument } = await import('../src/controls/history.ts')
 const instance = owner => ({ instrumentInstanceId: 'instance-' + owner, ownerSessionId: owner, controlWorkspaceId: 'shared-workspace' })
-const observation = (recordId = 'T1', version = 1, more = {}) => ({ kind: 'ticket', recordId, recordKey: 'event-' + version, version,
+const observation = (recordId = 'T1', version = 1, more = {}) => ({ kind: 'task-reference', recordId, recordKey: 'event-' + version, version,
   snapshot: { title: '原文', status: '自定义部分完成' }, source: { kind: 'authored', domain: 'instruments',
     author: { kind: 'agent', principalId: 'A', sessionId: 'A' }, recordedAt: 10,
     coverage: 'recorded-history' }, ...more })
@@ -65,27 +65,24 @@ test('summary pages freeze the cut across new entities and new versions without 
   assert.deepEqual([first.rows[0].historyId,second.rows[0].historyId,third.rows[0].historyId],['h:1','h:2','h:3'])
   assert.equal(third.nextCursor, null)
   assert.equal(third.cut, 3)
-  assert.equal((await history.query({kind:'ticket',recordId:'T1'})).total,3)
+  assert.equal((await history.query({kind:'task-reference',recordId:'T1'})).total,3)
   await assert.rejects(history.query({limit:101}), /limit/)
   await assert.rejects(history.query({kind:'other',cursor:first.nextCursor}), /cursor/)
   assert.equal((await history.detail(['missing'])).notRecorded, true)
   await assert.rejects(history.detail(Array.from({length:21},(_,i)=>'h:'+i)), /detail/)
 })
 
-test('explicit retirement keeps history and uncleaned worktrees cannot be hidden by context exclusion', async () => {
+test('context exclusion leaves authored history intact', async () => {
   const history = fixture('A')
-  await history.capture([observation('T1',1),observation('T2',1,{flags:{done:true}}),
-    observation('W1',1,{kind:'worktree',snapshot:{status:'废弃待清理'}}),
-    observation('W2',1,{kind:'worktrees',flags:{cleanedWorktree:true}})])
-  assert.deepEqual((await history.activeContext()).map(row=>row.recordId),['T1','W1'])
-  const result = await history.apply({action:'set-context',kind:'ticket',recordId:'T1',included:false},actor)
+  await history.capture([observation('T1',1),observation('T2',1,{flags:{done:true}})])
+  assert.deepEqual((await history.activeContext()).map(row=>row.recordId),['T1'])
+  const result = await history.apply({action:'set-context',kind:'task-reference',recordId:'T1',included:false},actor)
   assert.equal(result.operation.source.author.principalId,'user')
-  await history.apply({action:'set-context',kind:'worktree',recordId:'W1',included:false},actor)
-  assert.deepEqual((await history.activeContext()).map(row=>row.recordId),['W1'])
-  assert.equal((await history.query()).total,4)
-  await history.apply({action:'set-context',kind:'ticket',recordId:'T1',included:true},actor)
-  assert.deepEqual((await history.activeContext()).map(row=>row.recordId),['T1','W1'])
-  await assert.rejects(history.apply({action:'set-context',kind:'ticket',recordId:'T1',included:false}), /source/)
+  assert.deepEqual(await history.activeContext(),[])
+  assert.equal((await history.query()).total,2)
+  await history.apply({action:'set-context',kind:'task-reference',recordId:'T1',included:true},actor)
+  assert.deepEqual((await history.activeContext()).map(row=>row.recordId),['T1'])
+  await assert.rejects(history.apply({action:'set-context',kind:'task-reference',recordId:'T1',included:false}), /source/)
 })
 
 test('explicit purge redacts source fields and suppresses repeated old captures even with changed replay keys', async () => {
@@ -123,19 +120,19 @@ test('the same entity source version cannot grow under a new capture key or acce
   await history.capture([observation('T1',1,{recordKey:'another-observer-key'})])
   assert.equal((await history.query()).total,1)
   await assert.rejects(history.capture([observation('T1',1,{recordKey:'third-key',snapshot:{title:'不同正文'}})]), /version/)
-  await assert.rejects(history.apply({action:'set-context',kind:'ticket',recordId:'T1',included:false},{...actor,author:null}),/author/)
+  await assert.rejects(history.apply({action:'set-context',kind:'task-reference',recordId:'T1',included:false},{...actor,author:null}),/author/)
 })
 
 test('corrupt suppression is not accepted as a reason to silently drop future observations', async () => {
   const storage=new MemoryHistoryStorage(instance('A')),history=new SessionHistory(instance('A'),storage)
   await history.capture([observation()])
   const bad=structuredClone(await storage.read())
-  bad.suppression=[{kind:'ticket',recordId:'T1',sourceDomain:'instruments',throughVersion:100}]
+  bad.suppression=[{kind:'task-reference',recordId:'T1',sourceDomain:'instruments',throughVersion:100}]
   assert.throws(()=>parseHistoryDocument(bad),/suppression/)
-  bad.suppression=[];bad.contexts=[{kind:'ticket',recordId:'unrecorded',included:false}]
+  bad.suppression=[];bad.contexts=[{kind:'task-reference',recordId:'unrecorded',included:false}]
   assert.throws(()=>parseHistoryDocument(bad),/context/)
   bad.contexts=[]
-  bad.actions=[{revision:1,action:{action:'set-context',kind:'ticket',recordId:'T1',included:false},source:{...actor,author:null},capturedAt:100}]
+  bad.actions=[{revision:1,action:{action:'set-context',kind:'task-reference',recordId:'T1',included:false},source:{...actor,author:null},capturedAt:100}]
   assert.throws(()=>parseHistoryDocument(bad),/author/)
 })
 
@@ -150,16 +147,6 @@ test('scoped core rejects cross-owner storage and foreign cursors instead of ret
   await assert.rejects(a.query({ownerSessionId:'B'}),/unknown key/)
 })
 
-test('purging history does not hide the mandatory uncleaned-worktree context reminder',async()=>{
-  const history=fixture('A')
-  await history.capture([observation('W',1,{kind:'worktree',snapshot:{status:'废弃但未清理'}})])
-  await history.apply({action:'purge',historyIds:['h:1']},actor)
-  const reminder=await history.activeContext()
-  assert.equal(reminder.length,1)
-  assert.equal(reminder[0].recordId,'W')
-  assert.equal(reminder[0].purged,true)
-  assert.equal(reminder[0].source,null)
-})
 
 const nativeOptions={skip:process.env.DSH_CONTROLS_HOST_ROOT ? false : 'set DSH_CONTROLS_HOST_ROOT for actual native storageDomain probe'}
 async function nativeFixture(t) {
@@ -184,11 +171,11 @@ async function nativeFixture(t) {
   return {reopen}
 }
 
-test('actual native storageDomain restores every version, cleaned-worktree history and purged notification dedup independently per owner',nativeOptions,async t=>{
+test('actual native storageDomain restores every version, native execution history and purged notification dedup independently per owner',nativeOptions,async t=>{
   const f=await nativeFixture(t)
   let state=await f.reopen(),a=state.history('A'),b=state.history('B')
   await Promise.all([a.capture([observation('shared',1),observation('shared',2),
-    observation('W',1,{kind:'worktree',flags:{cleanedWorktree:true}}),
+    observation('W',1,{kind:'native-execution',flags:{done:true}}),
     observation('N',1,{kind:'notification',recordKey:'native-message-1'})]),
     b.capture([observation('shared',1,{snapshot:{title:'另一个 owner'}})])])
   await a.apply({action:'purge',historyIds:['h:4']},actor)
@@ -199,7 +186,7 @@ test('actual native storageDomain restores every version, cleaned-worktree histo
   assert.equal((await b.detail(['h:1'])).rows[0].snapshot.title,'另一个 owner')
   const next=await a.query({limit:1,cursor:first.nextCursor})
   assert.equal(next.rows[0].historyId,'h:2')
-  assert.equal((await a.query({kind:'worktree'})).total,1)
+  assert.equal((await a.query({kind:'native-execution'})).total,1)
   assert.equal((await a.activeContext()).some(row=>row.recordId==='W'),false)
   await a.capture([observation('N',1,{kind:'notification',recordKey:'new-notification-replay-key'})])
   assert.equal((await a.query()).total,4)

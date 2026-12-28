@@ -7,7 +7,9 @@ import { stripSilentPtcSdk } from '../src/silent-ptc-sdk.ts'
 
 const owned = [
   'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_delegate',
-  'workflows_history', 'workflows_inbox', 'workflows_record', 'workflows_resource', 'workflows_responsibility', 'workflows_window', 'workflows_worktree',
+  'workflows_history', 'workflows_inbox', 'workflows_record', 'workflows_mapping', 'workflows_responsibility', 'workflows_team',
+  // Stale historical declarations must also disappear from replay.
+  'workflows_window', 'workflows_resource', 'workflows_worktree', 'workflows_decision',
 ]
 
 test('unknown SDK layouts retain definite old declarations and report unsupported', () => {
@@ -16,7 +18,7 @@ test('unknown SDK layouts retain definite old declarations and report unsupporte
     'interface ToolArgsMap\r\n{\r\n  readonly "workflows_audit"?: string\r\n}',
     "type ToolArgsMap = { native_run: string, 'workflows_delegate': unknown }",
     'declare const tools: { workflows_history(): string; native_run(): void }',
-    'declare const tools: { native_run: (x: string) => Promise<unknown>; workflows_resource: () => string; }',
+    'declare const tools: { native_run: (x: string) => Promise<unknown>; workflows_mapping: () => string; }',
     '```typescript\ninterface ToolArgsMap { workflows_assign: unknown }\n```',
   ]) assert.deepEqual(stripSilentPtcSdk(text), { status: 'unsupported', text })
 })

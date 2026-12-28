@@ -17,11 +17,13 @@ function progress(view) {
     windows: null, health: [{ scope: 'windows', status: 'unknown', reason: 'fixture-windows-unavailable' }] }
 }
 
-test('the native compact dock names T in the active language before expansion', { skip: !hostRoot }, async t => {
+test('an unbound dock shows S without legacy T or ticket status in English', { skip: !hostRoot }, async t => {
   const view = snapshot('native-owner')
   const locale = { resolveText: ({ en }) => en, subscribe: () => () => {}, getSnapshot: () => ({ active: 'en' }) }
   const f = await mount(t, { view, locale, components: [0], readInputProgress: async () => ok(progress(view)) })
-  assert.equal(f.container.querySelector('[data-input-entrance="T"]')?.getAttribute('aria-label'), 'View T task occupancy')
+  assert.equal(f.container.querySelector('[data-input-entrance=T]'), null)
+  assert.match(f.container.textContent, /S Unknown/)
+  assert.doesNotMatch(f.container.textContent, /Fixture flow|进行中|Task marker/)
 })
 
 test('narrow dock folds all progress but keeps the authorized count and an accessible toggle', { skip: !hostRoot }, async t => {
@@ -34,7 +36,7 @@ test('narrow dock folds all progress but keeps the authorized count and an acces
   const button = f.container.querySelector('[data-workflows-input-toggle]')
   assert.equal(button?.getAttribute('aria-expanded'), 'false')
   assert.match(button.textContent, /待你裁决 1/)
-  assert.doesNotMatch(f.container.textContent, /Fixture flow/)
+  assert.doesNotMatch(f.container.textContent, /S 未知/)
   button.focus()
   await React.act(async () => button.click())
   assert.equal(button.getAttribute('aria-expanded'), 'true')
@@ -46,7 +48,7 @@ test('narrow dock folds all progress but keeps the authorized count and an acces
   assert.equal(window.document.activeElement, button)
   assert.equal(button.textContent.includes('Workflows'), false, 'expanded summary needs only the corner icon, not a second title')
   assert.equal(button.getAttribute('aria-label'), '收起 Workflows 摘要')
-  assert.match(f.container.textContent, /Fixture flow/)
+  assert.match(f.container.textContent, /S 未知/)
   await React.act(async () => button.click())
   assert.equal(button.getAttribute('aria-expanded'), 'false')
   assert.equal(f.initial.fullCalls.length, 0)
@@ -154,9 +156,9 @@ test('a cancelled old scope cannot trap the next reader in loading or release a 
   assert.equal(f.initial.fullCalls.length, 0)
   await React.act(async () => calls[0].resolve(ok(progress(view))))
   assert.equal(calls.length, 2)
-  assert.doesNotMatch(f.container.textContent, /Fixture flow/)
+  assert.doesNotMatch(f.container.textContent, /S 未知/)
   await React.act(async () => calls[1].resolve(ok(progress(view))))
-  assert.match(f.container.textContent, /Fixture flow/)
+  assert.match(f.container.textContent, /S 未知/)
 })
 
 test('same-scope churn keeps one narrow read, coalesces catch-up and retains warm progress until authority changes', { skip: !hostRoot }, async t => {
@@ -176,19 +178,19 @@ test('same-scope churn keeps one narrow read, coalesces catch-up and retains war
   assert.equal(calls[0].signal.aborted, false)
   await React.act(async () => calls[0].resolve(ok(progress(view))))
   assert.equal(calls.length, 2, 'one trailing read for two changes')
-  assert.match(f.container.textContent, /待你裁决 2.*Fixture flow/)
+  assert.match(f.container.textContent, /待你裁决 2.*S 未知/)
   await push('a', 0)
-  assert.match(f.container.textContent, /Fixture flow/)
+  assert.match(f.container.textContent, /S 未知/)
   assert(f.container.querySelector('button[aria-label=裁决设置]')?.querySelector('svg'))
   await push('b', 1)
   assert.equal(calls[1].signal.aborted, true)
-  assert.doesNotMatch(f.container.textContent, /Fixture flow/)
+  assert.doesNotMatch(f.container.textContent, /S 未知/)
   assert.match(f.container.textContent, /待你裁决 1/)
   await React.act(async () => calls[1].resolve(ok(progress(view))))
   assert.equal(calls.length, 3)
-  assert.doesNotMatch(f.container.textContent, /Fixture flow/)
+  assert.doesNotMatch(f.container.textContent, /S 未知/)
   await React.act(async () => calls[2].resolve(ok(progress(view))))
-  assert.match(f.container.textContent, /Fixture flow/)
+  assert.match(f.container.textContent, /S 未知/)
   assert.equal(f.initial.fullCalls.length, 0)
 })
 
@@ -240,46 +242,20 @@ test('independent decision count follows authorized summary while progress is bl
   assert.equal(f.initial.fullCalls.length, 0)
 })
 
-test('decision-only compact and full projections hide task, Team and legacy controls across mode changes', { skip: !hostRoot }, async t => {
+test('decision source loss hides stale counts in the input dock', { skip: !hostRoot }, async t => {
   const view = snapshot('native-owner')
-  view.policy.decisionOnly = true
   const narrow = progress(view)
-  narrow.policy.decisionOnly = true; narrow.health = []
-  narrow.ownerDecisionPolicy = { status: 'active', expiresAt: null }
-  narrow.records.workflows = []
-  narrow.records.needsRecordCheck = true
-  const f = await mount(t, { view, components: [0], summaryMode: 'pending', readInputProgress: async () => ok(narrow) })
-  const authorize = async (token, decisionOnly) => {
-    const value = summary(view)
-    if (decisionOnly) value.policy.decisionOnly = true
-    await React.act(async () => f.initial.pendingSummaries.at(-1).resolve(ok({ rows: [{ sessionId: view.sessionId, status: 'current', version: token.repeat(64), summary: value }] })))
-  }
-  const noManagement = () => {
-    assert.doesNotMatch(f.container.textContent, /任务引用|旧票|Fixture flow|待落实|记录核对|团队成员|关联负责人|在跑/)
-    assert.equal(f.container.querySelector('[data-input-entrance="T"], [data-input-entrance="S"], [data-input-entrance="M"], [aria-label="工作流进度"], [aria-label="协作详情导航"]'), null)
-  }
-  await authorize('a', true)
-  assert.match(f.container.textContent, /待你裁决 1.*推荐支持 启用/); noManagement()
+  narrow.records.summary.decisionSource = 'unknown'
+  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok(narrow) })
+  assert.match(f.container.textContent, /裁决来源未知/)
+  assert.equal(f.container.querySelector('[data-input-entrance=pending]:not([data-wf-settings])'), null)
   assert.equal(f.initial.fullCalls.length, 0)
-  await React.act(async () => f.container.querySelector('[data-input-entrance="pending"]').click())
-  assert.match(f.container.textContent, /Native fixture decision/); noManagement()
-  await React.act(async () => f.container.querySelector('[aria-label="关闭详情"]').click())
-  narrow.records.summary.pendingUserDecisionCount = 0; view.records.summary.pendingUserDecisionCount = 0
-  await f.refreshSummary(); await authorize('b', true)
-  assert(f.container.querySelector('button[aria-label=裁决设置]')?.querySelector('svg')); noManagement()
-  delete view.policy.decisionOnly; delete narrow.policy.decisionOnly
-  narrow.health = progress(view).health
-  narrow.records.workflows = progress(view).records.workflows
-  await f.refreshSummary(); await authorize('c', false)
-  assert.match(f.container.textContent, /Fixture flow/)
-  assert.ok(f.container.querySelector('[data-input-entrance="T"]'))
 })
-
 test('compact S groups both secondary counts without fetching the roster', { skip: !hostRoot }, async t => {
   const view = snapshot('native-owner')
   const T = { used: 0, capacity: 8, available: 8, overcommitted: false, overage: 0, gap: 8 }
   const S = { ...T, used: 6, capacity: 20, available: 14, gap: 14, countKnown: false, depth: { direct: 2, deeper: 3, unknown: 1 } }
-  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok({ ...progress(view), windows: { T, S }, health: [] }) })
+  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok({ ...progress(view), windows: { S }, health: [] }) })
   const s = f.container.querySelector('[data-input-entrance=S]')
   assert.equal(s?.textContent, 'S 2+3+?1/20')
   assert.deepEqual([...s.querySelectorAll('small')].map(n => n.textContent), ['+3', '+?1'])
@@ -295,21 +271,21 @@ test('Team v2 compact and expanded views agree, then return to S without stale d
   view.team = { role: 'lead', used: 2, members: [{ ownerId: 'alpha', name: '甲', taskIds: ['task-1', 'task-2'], omittedTasks: 0 }, { ownerId: 'beta', name: '乙', taskIds: ['task-3'], omittedTasks: 0 }], omittedMembers: 0 }
   const deliveryCounts = { owners: 1, review: 1, waiting: 1, candidates: 0 }
   view.team.delivery = { ...deliveryCounts, omitted: 0, rows: [
-    { workflowId: 'flow', localTicketId: 'A', generation: 1, taskId: 'task-1', ownerId: 'alpha', activity: 'helper-running', report: { authorSessionId: 'alpha', value: { state: 'waiting', condition: '独立输入', notifier: '乙', resume: '复验' } } },
-    { workflowId: 'flow', localTicketId: 'B', generation: 1, taskId: null, ownerId: null, activity: 'unlinked', report: null },
+    { workflowId: 'flow', localTicketId: 'A', taskId: 'task-1', ownerId: 'alpha', activity: 'helper-running', report: { authorSessionId: 'alpha', value: { state: 'waiting', condition: '独立输入', notifier: '乙', resume: '复验' } } },
+    { workflowId: 'flow', localTicketId: 'B', taskId: null, ownerId: null, activity: 'unlinked', report: null },
   ] }
   let current = view
-  const f = await mount(t, { view, components: [0, 3], readInputProgress: async () => ok({ ...progress(current), windows: { T: current.windows.T, S: current.windows.S }, health: [],
+  const f = await mount(t, { view, components: [0, 3], readInputProgress: async () => ok({ ...progress(current), windows: { S: current.windows.S }, health: [],
     ...(current.team === undefined ? {} : { team: { role: 'lead', used: current.team.used, delivery: deliveryCounts } }) }) })
   const composer = f.container.querySelector('textarea'); composer.value = '未发送草稿'; composer.focus()
   const section = () => f.container.querySelector('[aria-label="协作进度摘要"]')
   const member = () => section().querySelector('[data-input-entrance="M"]')
   const detail = () => section().querySelector('[aria-label="团队成员详情"]')
-  const count = () => [section().querySelector('[data-input-entrance="T"]').textContent, member().textContent]
-  assert.deepEqual(count(), ['T 2/3', '关联负责人 1 · 待核 1 · 等待 1'])
+  const count = () => [section().querySelector('[data-input-entrance="T"]')?.textContent, member().textContent]
+  assert.deepEqual(count(), [undefined, '关联负责人 1 · 待核 1 · 等待 1'])
   assert.equal(section().querySelector('[data-input-entrance="S"]'), null)
   await React.act(async () => member().click())
-  assert.deepEqual(count(), ['T 2/3', '关联负责人 1 · 待核 1 · 等待 1'])
+  assert.deepEqual(count(), [undefined, '关联负责人 1 · 待核 1 · 等待 1'])
   const rows = detail().querySelectorAll('[aria-label="逐票交付状态"] li')
   assert.match(detail()?.textContent ?? '', /甲：task-1、task-2/)
   assert.match(rows[0].textContent, /flow \/ A · task-1 · 已核实助手在跑.*负责人报告：等待 独立输入/)
@@ -338,7 +314,7 @@ test('mapped reminders keep settings first and put pending before S in compact a
   const strip = () => f.container.querySelector('[data-wf-document]')
   const buttons = () => [...strip().querySelectorAll('button')]
   const order = () => assert.deepEqual(buttons().map(b => b.textContent || b.getAttribute('aria-label')),
-    ['裁决设置', '交付文档：Fall / delivery.md', '待你裁决 1', 'S 未知', '进行中 1/8', '阻塞 1', '完成 1'])
+    ['裁决设置', '交付文档：Fall / delivery.md', '待你裁决 1', 'S 未知', 'T 1/8', '进行中 1', '阻塞 1', '完成 1'])
   order()
   await React.act(async () => buttons()[0].click())
   order()
@@ -360,7 +336,7 @@ test('the document icon opens each bound file in this session’s right sidebar,
     sidebarRight: { mounted: { getSnapshot: () => mounted }, openResource: (...args) => opened.push(args) } })
   const icon = f.container.querySelector('[data-wf-source]')
   assert.equal(icon?.getAttribute('aria-expanded'), 'false')
-  assert.equal(f.container.querySelector('[data-node-status=inProgress]')?.textContent, '进行中 0/8')
+  assert.equal(f.container.querySelector('[data-node-status=inProgress]')?.textContent, '进行中 0')
   await React.act(async () => icon.click())
   assert.doesNotMatch(f.container.textContent, /阻塞保位/)
   const path = source => [...f.container.querySelectorAll('button')].find(n => n.textContent === source)
@@ -411,11 +387,11 @@ test('a status opens one full read only on request and cannot show a late block 
   assert.equal(f.initial.fullCalls.length, 1)
   const next = snapshot('native-owner')
   next.policy.configurationRevision++
-  next.policy.decisionOnly = true
-  compact = progress(next); compact.policy.decisionOnly = true; compact.records.workflows = []; compact.health = []
+  next.caller.principalId = 'new-reader'
+  compact = progress(next)
   f.initial.view = next; f.initial.summaryMode = 'pending'
   await f.refreshSummary()
-  const current = summary(next); current.policy.decisionOnly = true
+  const current = summary(next)
   await React.act(async () => f.initial.pendingSummaries.at(-1).resolve(ok({ rows: [{ sessionId: next.sessionId,
     version: 'b'.repeat(64), status: 'current', summary: current }] })))
   await React.act(async () => f.initial.pending[0].resolve(ok(view)))
@@ -432,8 +408,8 @@ test('native collapsed progress uses only the bounded current projection; explic
   const composer = f.container.querySelector('textarea')
   composer.value = 'not sent'; composer.focus()
   const section = () => f.container.querySelector('[aria-label="协作进度摘要"]')
-  assert.match(section()?.textContent ?? '', /Fixture flow/)
-  assert.match(section().textContent, /任务引用 2/)
+  assert.match(section()?.textContent ?? '', /S 未知/)
+  assert.doesNotMatch(section().textContent, /任务引用 2|Fixture flow/)
   assert.doesNotMatch(section().textContent, /Native fixture decision/)
   assert.equal(calls.length, 1)
   assert.deepEqual(f.initial.fullCalls, [], 'folded input never requests complete history')
@@ -459,7 +435,7 @@ for (const recover of ['retry', 'cancel']) test('native explicit opening can ' +
     'client api: workflowsControls/readSession failed: transport failure for /api/workflowsControls/readSession: HTTP 503'), { code: 'gateway/internal' }) }))
   assert.match(section()?.textContent ?? '', /正在恢复/)
   assert.equal(detail(), null)
-  assert.doesNotMatch(section().textContent, /Native fixture decision|Fixture flow/)
+  assert.doesNotMatch(section().textContent, /Native fixture decision|S 未知/)
   const action = [...section().querySelectorAll('button')].find(button => button.textContent === (recover === 'retry' ? '重试读取详情' : '取消打开详情'))
   assert.ok(action, 'the explicit pending choice offers an authorized recovery action')
   if (recover === 'retry') {
@@ -471,7 +447,7 @@ for (const recover of ['retry', 'cancel']) test('native explicit opening can ' +
   } else {
     await React.act(async () => action.click())
     assert.equal(f.initial.fullCalls.length, 1, 'cancellation performs no more full reads')
-    assert.match(section()?.textContent ?? '', /Fixture flow/)
+    assert.match(section()?.textContent ?? '', /S 未知/)
     assert.equal(detail(), null)
   }
   assert.strictEqual(f.container.querySelector('textarea'), composer)

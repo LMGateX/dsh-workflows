@@ -3,11 +3,6 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { test } from 'node:test'
 import { fixture, mountedFixture, actualAgent, caller, core, operator, policy, signal, deferred } from './fixtures/runtime-host.mjs'
 
-const oid = 'b'.repeat(40)
-const success = (path = '/trees/A', branch = 'worktree-A') => ({ isError: false, value: { path, branch, baseCommit: oid, repositoryRoot: '/repo' } })
-function worktreeExec(agent, callId = 'native-wb-1') {
-  return { name: 'create_worktree', arguments: { name: 'worktree-A' }, callId, rootCallId: callId, token: {}, agent, signal: signal(), deferContext() {}, concludeTurn() {} }
-}
 async function until(check, timeout = 3000) {
   const started = Date.now()
   for (;;) {
@@ -271,41 +266,23 @@ test('native execution writes follow the management extension gate and preserve 
   assert.deepEqual((await f.read()).nativeExecutions.map(row => row.sessionId), [onChild.id])
 })
 
-test('a parent header plus a later tree event yields only created-tree, never a worktree or initial-cwd association', async t => {
+test('matching or missing parent directories never imply native worktree associations', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
   const creator = actualAgent('header-parent', { parent: 'root', managed: true, cwd: '/trees' })
   const sibling = actualAgent('same-header', { parent: 'root', managed: true, cwd: '/trees' })
   const noHeader = actualAgent('no-header-creator', { parent: 'root', managed: true, cwd: null })
   await f.created(creator); await f.created(sibling); await f.created(noHeader)
-  // Real host shape: the session header keeps the parent directory while the later directory
-  // event adopts the requested worktree. Only the creation fact is observable here.
-  await f.runtime.postExecute(caller(creator.id), worktreeExec(f.agents.get(creator.id), 'native-wb-a'), success('/trees/A', 'worktree-A'), '1:1')
-  // The parent header directory itself is also observed as a tree: still not an initial-cwd relation.
-  await f.runtime.postExecute(caller(sibling.id), worktreeExec(f.agents.get(sibling.id), 'native-wb-b'), success('/trees', 'worktree-parent'), '1:2')
-  // A creator without a readable header still keeps its created-tree row with headerCwd null.
-  await f.runtime.postExecute(caller(noHeader.id), worktreeExec(f.agents.get(noHeader.id), 'native-wb-c'), success('/trees/C', 'worktree-C'), '1:3')
   const snap = await f.read()
-  const byPath = Object.fromEntries(snap.worktreeObservations.map(row => [row.value.path, row]))
-  const creatorRow = execution(snap, creator.id)
-  assert.equal(creatorRow.headerCwd, '/trees')
-  assert.equal(Object.hasOwn(creatorRow, 'worktree'), false)
-  assert.deepEqual(byPath['/trees/A'].nativeChildren, [
-    { sessionId: creator.id, headerCwd: '/trees', relation: 'created-tree', source: 'observed' },
-  ])
-  assert.equal(byPath['/trees/A'].nativeChildren.some(row => row.sessionId === sibling.id), false,
-    'a matching header path never adds a second association')
-  assert.deepEqual(byPath['/trees'].nativeChildren, [
-    { sessionId: sibling.id, headerCwd: '/trees', relation: 'created-tree', source: 'observed' },
-  ], 'an observed tree equal to the header path is still only created-tree')
-  assert.deepEqual(byPath['/trees/C'].nativeChildren, [
-    { sessionId: noHeader.id, headerCwd: null, relation: 'created-tree', source: 'observed' },
-  ], 'the creator row survives an unreadable header with an explicit null')
-  assert.equal('initial-cwd' in byPath['/trees/A'].nativeChildren[0], false)
-  assert.equal('initial-cwd' in byPath['/trees'].nativeChildren[0], false)
-  assert.deepEqual(snap.worktreeBindings, [], 'read-time native associations never write a strong binding')
+  for (const agent of [creator, sibling, noHeader]) {
+    const row = execution(snap, agent.id)
+    assert.equal(row.headerCwd, agent === noHeader ? null : '/trees')
+    assert.equal(Object.hasOwn(row, 'worktree'), false)
+  }
+  assert.equal(snap.worktreeObservations, undefined)
+  assert.equal(snap.worktreeBindings, undefined)
 })
 
-test('a delegate binding contributes an inferred lane while the fact row stays a native fact', async t => {
+test('delegation rejects tree routing before creation and inherits native cwd without a binding', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
   f.ports.flushSession = async () => true
   f.ports.capabilities = { ...f.ports.capabilities, nativeInitialChildCwd: 'supported' }
@@ -315,16 +292,17 @@ test('a delegate binding contributes an inferred lane while the fact row stays a
     await f.runtime.created(caller(child.id), signal(), child)
     return { childId: child.id, messageId: 'native-' + child.id }
   }
-  const result = await f.runtime.delegate(caller('root'), { description: 'Bound lane', prompt: 'Inspect', worktree: '/trees/BOUND' }, f.exec())
+  await assert.rejects(f.runtime.delegate(caller('root'), { description: 'Bound lane', prompt: 'Inspect', worktree: '/trees/BOUND' }, f.exec()), /unknown key worktree/)
+  assert.deepEqual((await f.read()).nativeExecutions, [])
+  const result = await f.runtime.delegate(caller('root'), { description: 'Native lane', prompt: 'Inspect' }, f.exec())
   assert.equal(result.accepted, true)
   const snap = await f.read()
   const row = execution(snap, result.childId)
-  assert.equal(row.headerCwd, '/trees/BOUND')
+  assert.equal(row.headerCwd, f.agents.get('root').session.header.cwd)
   assert.equal(Object.hasOwn(row, 'worktree'), false)
   assert.equal(row.state, 'created')
-  assert.deepEqual(row.lane, { workflowId: null, ticketIds: [], task: 'Bound lane', source: 'inferred' })
-  assert.equal(snap.worktreeBindings.length, 1, 'delegate remains the only strong-binding writer')
-  assert.equal(snap.worktreeBindings[0].value.actualChildSessionId, result.childId)
+  assert.equal(snap.worktreeBindings, undefined)
+  assert.equal(result.binding, undefined)
 })
 
 test('execution facts are coordinator-only and keep S, nativeStops and owner notices intact', async t => {
@@ -522,18 +500,20 @@ test('loader settings are operator-only Remote calls and accept a strict boolean
   }
 })
 
-test('C adds no model tool and no Remote method', async t => {
+test('native execution stays within the existing record and Remote read surfaces', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const visible = f.ctx.tools.getAll(f.root).map(row => row.name).filter(name => name.startsWith('workflows_')).sort()
   assert.deepEqual(visible, ['workflows_assign', 'workflows_controls', 'workflows_history',
-    'workflows_record', 'workflows_resource', 'workflows_window', 'workflows_worktree'])
-  assert.equal(visible.length, 7)
+    'workflows_mapping', 'workflows_record'])
   assert.equal(f.ctx.tools.get('workflows_delegate'), undefined, 'delegate is opt-in, not part of the default C surface')
   const delivery = ['readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', 'deliverySettings', 'configureDelivery', 'responsibility', 'inbox']
   for (const method of delivery.slice(0, 4)) assert.throws(() => f.mounted.service[method]({ workspaceId: 'W' }), /operator|invocation/)
   assert.deepEqual(core.REMOTE_METHODS.filter(method => delivery.includes(method)), delivery)
-  assert.equal(core.REMOTE_METHODS.filter(method => !delivery.includes(method) && method !== 'readObservedSession' && method !== 'readInputProgress' && method !== 'workflows'
-    && method !== 'authoringSession' && method !== 'readLoader' && method !== 'saveLoader' && method !== 'readLoaderImpact').length, 14)
+  assert.deepEqual(core.REMOTE_METHODS.filter(method => !delivery.includes(method)), [
+    'workflows', 'authoringSession', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy',
+    'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession',
+    'readSummaries', 'readInputProgress', 'applyInstrument', 'grantPolicy', 'historyAction', 'readObservedSession',
+  ])
   assert.equal(core.REMOTE_METHODS.includes('readNativeExecutions'), false)
 })

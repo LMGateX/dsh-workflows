@@ -4,23 +4,25 @@ import { test } from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { caller, createRuntime, fixture, host, mountedFixture, operator, policy, sdk, signal, workflow, actualAgent } from './fixtures/runtime-host.mjs'
+import { caller, createRuntime, fixture, host, mountedFixture, operator, policy, sdk, signal, actualAgent } from './fixtures/runtime-host.mjs'
 import { operatorPeer } from './fixtures/peer.mjs'
 import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
+
+const workflow = { title: 'History identities', axes: [] }
 const { MemoryHistoryStorage, SessionHistory, parseHistoryDocument } = await import('../src/controls/history.ts')
 
 const apply = (f, command) => f.execute('workflows_record', { request: { action: 'apply', command } })
 const call = (f, tool, request) => f.execute(tool, { request })
-const dec = (f, workflowId, decisionId, expectedRevision, extra = {}) => apply(f, { action: 'put-decision', operationId: 'decision-' + expectedRevision, expectedRevision, workflowId, decisionId, value: { question: 'fixture?', status: 'pending', pending: true, ...extra } })
+const reference = (f, workflowId, localTicketId, expectedRevision, locator = 'fixture') => apply(f, { action: 'put-task-reference', operationId: 'ref-' + expectedRevision, expectedRevision, workflowId, localTicketId, value: { source: { kind: 'unverified' }, locator } })
 
-test('authored references follow their workflow, ticket and ordinary decision versions into history detail', async t => {
+test('authored references follow workflow and task identity versions into history detail', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const writes = [
     { action: 'put-workflow', value: workflow, references: ['workflow-source'] },
-    { action: 'put-ticket', localTicketId: 'A', value: { title: 'A', statuses: { delivery: ['partial'] } }, references: ['ticket-source'] },
-    { action: 'put-decision', decisionId: 'D', value: { question: 'Review?', status: 'pending', pending: true }, references: ['decision-source'] },
-    { action: 'put-ticket', localTicketId: 'A', value: { title: 'A refreshed', statuses: { delivery: ['repair'] } }, references: [] },
+    { action: 'put-task-reference', localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'A' }, references: ['task-source'] },
+    { action: 'put-task-reference', localTicketId: 'D', value: { source: { kind: 'unverified' }, locator: 'D' }, references: ['second-source'] },
+    { action: 'put-task-reference', localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'A refreshed' }, references: [] },
   ]
   for (const [expectedRevision, fields] of writes.entries()) {
     const result = await apply(f, { ...fields, expectedRevision, workflowId: 'flow', operationId: 'authored-ref-' + expectedRevision })
@@ -34,7 +36,7 @@ test('authored references follow their workflow, ticket and ordinary decision ve
     const body = await call(f, row.detail.tool, { action: 'detail', locator: row.detail.locator })
     snapshots.push(JSON.parse(body.value.data).snapshot.references)
   }
-  assert.deepEqual(snapshots, [['workflow-source'], ['ticket-source'], ['decision-source'], []])
+  assert.deepEqual(snapshots, [['workflow-source'], ['task-source'], ['second-source'], []])
   assert.deepEqual(detail.value.rows.map(row => row.referenceCoverage), ['captured', 'captured', 'captured', 'captured'])
   assert.equal(rows.length, 4, 'same-version captures must deduplicate')
 })
@@ -79,35 +81,35 @@ test('legacy authored history stays byte-stable, reports missing coverage, and c
   assert.doesNotMatch(JSON.stringify(purged), /legacy-source-only/)
 })
 
-test('mounted history retains decisions on both sides of the old composite-key limit', async t => {
+test('mounted history retains task references on both sides of the old composite-key limit', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const workflowId = 'w'.repeat(125)
   const ok = await apply(f, { action: 'put-workflow', operationId: 'wf', expectedRevision: 0, workflowId, value: workflow })
   assert.equal(ok.isError, false); assert.equal(ok.value.appliedRevision, 1)
-  const short = await dec(f, workflowId, 'd'.repeat(124), 1)
-  const long = await dec(f, workflowId, 'd'.repeat(125), 2)
-  const ordinary = await dec(f, workflowId, 'ordinary', 3)
+  const short = await reference(f, workflowId, 'd'.repeat(124), 1)
+  const long = await reference(f, workflowId, 'd'.repeat(125), 2)
+  const ordinary = await reference(f, workflowId, 'ordinary', 3)
   assert.equal(short.isError, false); assert.equal(long.isError, false); assert.equal(ordinary.isError, false)
   assert.deepEqual([short, long, ordinary].map(x => x.value.appliedRevision), [2, 3, 4])
   const [shortKey,longKey] = [124,125].map(n => JSON.stringify([workflowId, 'd'.repeat(n)]).length)
   assert.deepEqual([shortKey,longKey], [256,257])
-  const current = await call(f, 'workflows_record', { action: 'read', query: { kind: 'decision' } })
-  const history = await call(f, 'workflows_history', { action: 'query', query: { kind: 'decision' } })
+  const current = await call(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference' } })
+  const history = await call(f, 'workflows_history', { action: 'query', query: { kind: 'task-reference' } })
   assert.equal(current.isError, false); assert.equal(history.isError, false)
   assert.equal(current.value.total, 3)
-  assert.equal(history.value.total, 3, 'three committed, source-available decisions must retain all three derived observations')
+  assert.equal(history.value.total, 3, 'three committed, source-available task references must retain all three derived observations')
   assert.deepEqual([short, long, ordinary].map(x => x.value.historyCapture.status), ['recorded', 'recorded', 'recorded'])
   assert.equal(history.value.sourceRefresh.status, 'current')
   assert.equal(history.value.rows[0].recordId, JSON.stringify([workflowId, 'd'.repeat(124)]))
-  const decisionId = 'd'.repeat(125), recordId = JSON.stringify([workflowId, decisionId])
-  const updated = await dec(f, workflowId, decisionId, 4, { result: 'Updated fixture body' })
+  const localTicketId = 'd'.repeat(125), recordId = JSON.stringify([workflowId, localTicketId])
+  const updated = await reference(f, workflowId, localTicketId, 4, 'Updated fixture body')
   assert.equal(updated.value.historyCapture.status, 'recorded')
-  const first = await call(f, 'workflows_history', { action: 'query', query: { kind: 'decision', recordId, limit: 1 } })
+  const first = await call(f, 'workflows_history', { action: 'query', query: { kind: 'task-reference', recordId, limit: 1 } })
   assert.equal(first.isError, false)
   assert.equal(first.value.total, 2)
   assert.equal(first.value.nextCursor.recordId, recordId)
-  const next = await dec(f, workflowId, decisionId, 5, { result: 'Beyond the frozen cut' })
+  const next = await reference(f, workflowId, localTicketId, 5, 'Beyond the frozen cut')
   assert.equal(next.value.historyCapture.status, 'recorded')
   const continued = await call(f, first.value.next.tool, first.value.next.request)
   assert.equal(continued.isError, false)
@@ -118,8 +120,8 @@ test('mounted history retains decisions on both sides of the old composite-key l
   const detail = { action: 'detail', locator: row.detail.locator }
   const body = await call(f, 'workflows_record', detail)
   assert.equal(body.isError, false)
-  assert.equal(JSON.parse(body.value.data).snapshot.result, 'Updated fixture body')
-  const context = await call(f, 'workflows_history', { action: 'set-context', kind: 'decision', recordId, included: false })
+  assert.equal(JSON.parse(body.value.data).snapshot.locator, 'Updated fixture body')
+  const context = await call(f, 'workflows_history', { action: 'set-context', kind: 'task-reference', recordId, included: false })
   assert.equal(context.isError, false)
   const purge = await call(f, 'workflows_history', { action: 'purge', historyIds: [row.historyId] })
   assert.equal(purge.isError, false)
@@ -131,11 +133,11 @@ test('maximally escaped keys reopen with persisted context, suppression and old 
   const instance = { instrumentInstanceId: 'fixture', ownerSessionId: 'owner', controlWorkspaceId: 'W' }
   const author = { kind: 'authored', domain: 'instruments', author: { principalId: 'owner' }, recordedAt: 1, coverage: 'recorded-history' }
   const maximum = '\ud800'.repeat(256), key = JSON.stringify([maximum, maximum])
-  const legacy = '[legacy opaque key]', observation = (recordId, version) => ({ kind: 'ticket', recordId, recordKey: recordId, version, snapshot: { title: 'fixture' }, source: author })
+  const legacy = '[legacy opaque key]', observation = (recordId, version) => ({ kind: 'task-reference', recordId, recordKey: recordId, version, snapshot: { title: 'fixture' }, source: author })
   assert.equal(key.length, 3079)
   const storage = new MemoryHistoryStorage(instance), history = new SessionHistory(instance, storage)
   await history.capture([observation(legacy, 1), observation(key, 3)])
-  await history.apply({ action: 'set-context', kind: 'ticket', recordId: key, included: false }, author)
+  await history.apply({ action: 'set-context', kind: 'task-reference', recordId: key, included: false }, author)
   const recorded = (await history.query({ recordId: key })).rows[0]
   assert.equal(recorded.recordKey, key)
   await history.apply({ action: 'purge', historyIds: [recorded.historyId] }, author)

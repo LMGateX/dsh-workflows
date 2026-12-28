@@ -149,7 +149,7 @@ function resource(instance, name, status = 'retained', ownership = 'owned') {
 const seed = (f, revision, resources) => f.mounted.ports.resourceStorage.compareAndSwap(revision - 1,
   core.parseResourceDocument({ schemaVersion: 1, revision, resources, leases: [] }))
 
-test('E4: retired owned rows do not trigger automatic Git observations, but explicit reads still inspect', async t => {
+test('retired owned and borrowed rows stay preserved without Git observations on automatic or explicit reads', async t => {
   const checks = []
   const f = await sourceFixture(t)
   f.ports.gitRunnerForSession = () => ({
@@ -168,16 +168,31 @@ test('E4: retired owned rows do not trigger automatic Git observations, but expl
   assert.deepEqual(await f.step(3), [])
   assert.deepEqual(checks, [], 'no physical inspection for an owned, fully retired, noncontributing model row')
   assert.equal(f.builds(), baseline)
-  const explicit = await f.runtime.resourceAction(operator, f.root.id, { action: 'read', resourceId: retired.resourceId }, signal())
-  assert.equal(explicit.status, 'retired')
-  assert.deepEqual(checks, [retired.identity.path])
+  assert.equal(f.runtime.resourceAction, undefined)
+  const explicit = await f.runtime.readSession(operator, f.root.id, signal())
+  assert.doesNotMatch(JSON.stringify(explicit), /retired-tree/)
+  assert.deepEqual(checks, [])
   const borrowed = resource(before.instance, 'retired-borrow', 'retired', 'borrowed')
   assert.equal(await seed(f, 2, [retired, borrowed]), true)
-  assert.match((await f.step(4))[0], /retired-borrow/)
-  assert.deepEqual(checks, [retired.identity.path, borrowed.identity.path])
+  const retained = await f.ports.resourceStorage.read()
+  assert.deepEqual(await f.step(4), [])
+  assert.equal(f.builds(), baseline)
+  const observed = await f.runtime.readObservedSession(operator, f.root.id, signal())
+  assert.deepEqual(observed.instance, before.instance)
+  assert.equal(observed.sessionId, f.root.id)
+  assert.doesNotMatch(JSON.stringify(observed), /retired-borrow|retired-tree/)
+  assert.deepEqual(checks, [])
+  assert.deepEqual(await f.ports.resourceStorage.read(), retained)
 })
 
-test('E4: durable changes to foreign resource rows do not invalidate a stable local resource proof', async t => {
+// A separate storage writer changes the source proof without an in-process invalidation.
+function publishWorkflow(f, instance, title) {
+  const command = { action: 'put-workflow', operationId: 'workflow', expectedRevision: 0, workflowId: 'flow', value: { title, axes: [] } }
+  const events = [{ revision: 1, recordedAt: 1, author: caller(instance.ownerSessionId), command }]
+  return f.ports.instrumentStorage.compareAndSwap(instance.instrumentInstanceId, 0, { ...instance, schemaVersion: 1, revision: 1, events })
+}
+
+test('foreign identity updates and retained tree changes do not invalidate a stable local source proof', async t => {
   const f = await sourceFixture(t)
   const before = await f.runtime.readSession(operator, f.root.id, signal())
   await new Promise(setImmediate)
@@ -191,16 +206,21 @@ test('E4: durable changes to foreign resource rows do not invalidate a stable lo
   assert.match((await f.step(1))[0], /Current runtime facts/)
   const baseline = f.builds()
   assert.equal(await seed(f, 2, [{ ...foreign, business: { status: 'other owner progress' } }]), true)
+  assert.equal(await publishWorkflow(f, instance, 'foreign-workflow'), true)
   assert.deepEqual(await f.step(2), [])
   assert.equal(f.builds(), baseline)
-  const visible = resource(before.instance, 'local-tree')
-  f.ports.gitRunnerForSession = () => ({ async authorize() {}, async lstat() { throw Object.assign(new Error('absent'), { code: 'ENOENT' }) } })
-  assert.equal(await seed(f, 3, [foreign, visible]), true)
-  assert.match((await f.step(3))[0], /local-tree/, 'a real locally visible resource change is not ignored')
+  const local = resource(before.instance, 'local-tree')
+  assert.equal(await seed(f, 3, [foreign, local]), true)
+  assert.deepEqual(await f.step(3), [])
+  assert.equal(f.builds(), baseline)
+  assert.equal(await publishWorkflow(f, before.instance, 'local-workflow'), true)
+  const [current] = await f.step(4)
+  assert.match(current, /local-workflow/, 'a real locally visible identity change is not ignored')
+  assert.doesNotMatch(current, /local-tree|other-tree|foreign-workflow/)
   assert(f.builds() > baseline)
 })
 
-test('P2: a cold body cannot be stamped with the newer proof of a resource observed after A', async t => {
+test('a cold body cannot be stamped with a newer workflow proof observed after the first source read', async t => {
   const readStarted = deferred(), resume = deferred()
   const f = await sourceFixture(t)
   t.after(() => resume.resolve())
@@ -214,11 +234,10 @@ test('P2: a cold body cannot be stamped with the newer proof of a resource obser
   }
   const controls = new core.WorkspaceControls(f.mounted.ports.controlsStorage, f.mounted.ports.authority)
   const { instance } = await controls.readSession(operator.principalId, f.root.id)
-  f.ports.gitRunnerForSession = () => ({ async authorize() {}, async lstat() { throw Object.assign(new Error('absent'), { code: 'ENOENT' }) } })
   const pending = f.step(1)
   await readStarted.promise
   try {
-    assert.equal(await seed(f, 1, [resource(instance, 'arrived-during-read')]), true)
+    assert.equal(await publishWorkflow(f, instance, 'arrived-during-read'), true)
   } finally { resume.resolve() }
   const [current] = await pending
   assert.match(current, /arrived-during-read/, 'published facts come from a body rebuilt under a new A')

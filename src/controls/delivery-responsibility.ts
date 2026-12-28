@@ -5,12 +5,6 @@ import type { Original } from './delivery-inbox-source.js'
 export { readResponsibilities, responsibilityFacts } from './delivery-facts.js'
 
 export interface Handle { workflowId: string; localTicketId: string }
-export interface CurrentHandle extends Handle {
-  generation: number | null
-  held: boolean
-  lastGeneration?: number
-  progress?: unknown
-}
 export interface Member {
   memberRef: string
   name: string
@@ -26,7 +20,7 @@ export interface DeliveryContext {
   coordinator: boolean
   leadRef?: string
   scopeToken?: string
-  handles: readonly CurrentHandle[]
+  handles: readonly Handle[]
   members: readonly Member[]
   known: boolean
   running: number
@@ -65,7 +59,8 @@ export function selfPassed(report: Report, leadRef?: string) {
 }
 export interface Link extends Delegation {
   handle: Handle
-  epoch: number
+  // Numeric values partition pre-upgrade history only. Never infer a live grant from them.
+  epoch: number | 'delegation'
   slot: string
   revision: number
   authorRef: string
@@ -90,24 +85,20 @@ export interface InboxResponsibility extends DeliveryRuntimeFacts {
   readonly state: ResponsibilityState
 }
 export interface MailLink extends Handle {
-  generation: number | null
-  lastGeneration?: number
   slot: string
   role: Link['role']
   revision: number
   delegationVersion: string
 }
 
-/** Join only independently authorized handles. A replacement/end in the same epoch
- * proves the old interval through that boundary. Without it, a later generation
- * cannot date a release. Neither receipt time nor an adjacent run proves authorship. */
+/** Only explicit delegation intervals on independently authorized handles can be joined.
+ * Neither receipt time nor an adjacent run proves authorship. */
 export function mailResponsibilities({ state, context, members, instanceId }: InboxResponsibility) {
   const key = (h: Handle) => JSON.stringify([h.workflowId, h.localTicketId])
-  const epochs = new Map(context.handles.map(h => [key(h), epoch(h)]))
+  const authorized = new Set(context.handles.map(key))
   const byMember = new Map<string, Link[]>()
   for (const link of state.links) {
-    const current = epochs.get(key(link.handle))
-    if (current === undefined || current !== link.epoch && !link.closed) continue
+    if (link.epoch !== 'delegation' || !authorized.has(key(link.handle))) continue
     const group = byMember.get(link.memberRef) ?? []
     group.push(link)
     byMember.set(link.memberRef, group)
@@ -122,9 +113,8 @@ export function mailResponsibilities({ state, context, members, instanceId }: In
     for (const link of byMember.get(member) ?? []) {
       // Millisecond ties with a link change cannot establish the order across domains.
       if (at <= link.linkedAt || link.closed && at >= link.closed.at) continue
-      const { handle, epoch, slot, role, revision, delegationVersion } = link
-      visible.push({ ...handle, generation: epoch > 0 ? epoch : null, ...(epoch < 0 && { lastGeneration: -epoch }),
-        slot, role, revision, delegationVersion })
+      const { handle, slot, role, revision, delegationVersion } = link
+      visible.push({ ...handle, slot, role, revision, delegationVersion })
     }
     return visible.length ? visible : undefined
   }
@@ -147,8 +137,8 @@ export function observeResponsibilityRuns(state: ResponsibilityState, ctx: Deliv
     if (run.conflict) continue
     if (m.startedAt !== undefined && !run.start) {
       const at = revision(m.startedAt, 'startedAt')
-      const matches = state.links.filter(l => l.memberRef === memberRef && !l.closed && l.linkedAt <= at
-        && ctx.handles.some(h => same(h, l.handle) && epoch(h) === l.epoch))
+      const matches = state.links.filter(l => l.memberRef === memberRef && currentLink(l) && l.linkedAt <= at
+        && ctx.handles.some(h => same(h, l.handle)))
       run.start = { at, observedAt, ...(matches.length === 1 ? { linkIndex: state.links.indexOf(matches[0]!) } : {}) }
       changed = true
     }
@@ -174,11 +164,8 @@ export function parseHandle(input: unknown): Handle {
 export function same(a: Handle, b: Handle): boolean {
   return a.workflowId === b.workflowId && a.localTicketId === b.localTicketId
 }
-// Positive epochs are held generations; each subsequent no-T interval has a distinct nonpositive key.
-export function epoch(h: CurrentHandle): number {
-  if (h.held) return capacity(h.generation, 'generation')
-  const last = revision(h.lastGeneration ?? h.generation ?? 0, 'lastGeneration')
-  return last === 0 ? 0 : -last
+export function currentLink(link: Link): boolean {
+  return link.epoch === 'delegation' && !link.closed
 }
 function delegation(input: unknown, slot: string): Delegation {
   const v = record(input, 'value', ['role', 'memberRef', 'delegationRef', 'delegationVersion', 'scopeRef'])
@@ -274,17 +261,15 @@ function report(ctx: DeliveryContext, link: Link, cmd: Record<string, unknown>) 
   return { revision: link.revision, changed: true, exceptionRevision: next }
 }
 
-const baseKeys = ['action', 'operationId', 'handle', 'generation', 'lastGeneration', 'slot', 'expectedRevision']
+const baseKeys = ['action', 'operationId', 'handle', 'slot', 'expectedRevision']
 function targetSlot(state: ResponsibilityState, ctx: DeliveryContext, cmd: Record<string, unknown>) {
   const handle = parseHandle(cmd.handle), slot = id(cmd.slot, 'slot')
   const h = ctx.handles.find(item => same(item, handle))
   const proposal = proposalKeys(cmd.action)
   if (!h || (!ctx.coordinator && cmd.action !== 'report' && !proposal)) fail('access-denied')
-  const key = epoch(h)
-  const previous = state.links.filter(l => same(l.handle, h) && l.epoch === key && l.slot === slot).at(-1)
+  const previous = state.links.filter(l => same(l.handle, h) && l.epoch === 'delegation' && l.slot === slot).at(-1)
   const current = previous?.closed ? undefined : previous
   if (!ctx.coordinator && current?.memberRef !== ctx.actorRef) fail('access-denied')
-  if (cmd.generation !== (h.held ? h.generation : null) || cmd.lastGeneration !== (key < 0 ? -key : undefined)) fail('revision-conflict')
   if (cmd.action === 'report' || proposal) {
     if (!current) fail('access-denied')
     if (proposal) authorizeProposal(current, ctx, cmd)
@@ -292,7 +277,7 @@ function targetSlot(state: ResponsibilityState, ctx: DeliveryContext, cmd: Recor
       || (cmd.observation === 'rechecked' && cmd.consumerRef !== ctx.actorRef)) fail('access-denied')
     if (revision(cmd.expectedRevision, 'expectedRevision') !== current.revision) fail('revision-conflict')
   }
-  return { key, handle, slot, previous, current }
+  return { handle, slot, previous, current }
 }
 
 /** A replay skips changeResponsibility, but must not skip current member authorization. */
@@ -315,7 +300,7 @@ export function changeResponsibility(state: ResponsibilityState, ctx: DeliveryCo
       : proposal ?? (action === 'link' ? ['value'] : action === 'end' ? ['expectedDelegationVersion'] : ['expectedDelegationVersion', 'value'])
     const cmd = record(request, 'request', [...baseKeys, ...extras])
     id(cmd.operationId, 'operationId')
-    const { key, handle, slot, previous, current } = targetSlot(state, ctx, cmd)
+    const { handle, slot, previous, current } = targetSlot(state, ctx, cmd)
     if (action === 'report') return report(ctx, current!, cmd)
     if (proposal) return changeProposal(current!, ctx, cmd)
     const expected = previous?.closed?.action === 'end' ? increment(previous.revision) : previous?.revision ?? 0
@@ -328,7 +313,7 @@ export function changeResponsibility(state: ResponsibilityState, ctx: DeliveryCo
       && value.scopeRef === current.scopeRef && value.delegationRef === current.delegationRef
       && value.delegationVersion === current.delegationVersion) return { revision: expected, changed: false }
     if (current && (action === 'supersede' || action === 'end')) current.closed = { action, at, authorRef }
-    if (value) state.links.push({ ...value, handle, epoch: key, slot, revision: next, authorRef, linkedAt: at, reports: [] })
+    if (value) state.links.push({ ...value, handle, epoch: 'delegation', slot, revision: next, authorRef, linkedAt: at, reports: [] })
     return { revision: next, changed: true }
   })
 }
@@ -367,7 +352,7 @@ export function validateResponsibilities(input: unknown, schema = 2, leadRef?: s
         'role', 'memberRef', 'delegationRef', 'delegationVersion', 'scopeRef', 'reports', ...(schema === 2 ? ['proposals'] : [])])
       validateReports(l.reports, schema, leadRef)
       const slot = id(l.slot, 'slot')
-      if (!Number.isSafeInteger(l.epoch) || Object.is(l.epoch, -0)) fail()
+      if (l.epoch === 'delegation' ? schema !== 2 : !Number.isSafeInteger(l.epoch) || Object.is(l.epoch, -0)) fail()
       const key = JSON.stringify([parseHandle(l.handle), l.epoch, slot])
       const expected = slots.get(key)
       const rev = capacity(l.revision, 'revision')

@@ -96,103 +96,26 @@ function visibleText(container) {
   return clone.textContent
 }
 
-test('record check is secondary and keeps raw markers with a unique non-user pending union', async t => {
-  const view = snapshot(); view.policy.display.rightPanel = false
-  view.records.decisions = [decision('both', { pending: true, awaitingImplementation: true, addressee: { kind: 'agent' } }), decision('await-only', { awaitingImplementation: true }), decision('agent', { pending: true, addressee: { kind: 'agent' } }), decision('user', { pending: true, addressee: { kind: 'user' } })]
-  view.records.decisions.push(structuredClone(view.records.decisions[0]))
-  const f = await mount(t, view), main = named(f.container, '常驻协作提醒')
-  assert.match(main.textContent, /待你裁决\s*3/)
-  assert.doesNotMatch(main.textContent, /裁决 ·/)
-  assert.doesNotMatch(main.textContent, /待落实|记录核对\s*\d/)
-  await click(entry(f.container, 'pending'))
-  const check = named(f.container, '查看记录核对')
-  assert.equal(check.textContent, '记录核对')
-  await click(check)
-  const detail = named(f.container, '记录核对详情')
-  assert.match(detail.textContent, /原待落实标记 2.*不等于未完成任务/)
-  assert.match(detail.textContent, /非用户 pending.*2/)
-  assert.equal(detail.querySelectorAll('details[data-decision-item]').length, 3, 'union excludes user-only and deduplicates overlap and repeated rows')
-  assert.doesNotMatch(detail.textContent, /事项-user/)
-  const refreshed = structuredClone(view); refreshed.records.summary.awaitingImplementationCount = 9
-  await f.refresh(refreshed)
-  assert.match(detail.textContent, /摘要计数 9.*列表 2.*不一致/)
-})
-
 function assertClosed(container) {
   for (const name of Object.values(regions)) assert.equal(container.querySelector('[aria-label="' + name + '"]') === null, true, 'no stale ' + name)
-}
-function workflow(view, statuses = [{ statusKey: 'doing', label: '工作进行', count: 1 }]) {
-  const definitions = statuses.map(({ count: _count, ...value }) => value)
-  view.records.workflows = [{ workflowId: 'flow-inline', revision: 3, value: { title: '可读工作流', axes: [{ axisKey: 'delivery', label: '自定义交付', counting: 'exclusive', statuses: definitions }] }, history: [] }]
-  view.records.tickets = [{ workflowId: 'flow-inline', localTicketId: 'held-ticket', revision: 4,
-    value: { title: '真实占位票标题', statuses: { delivery: ['doing'] } }, history: [] }]
-  view.records.summary.totalTickets = 1
-  view.records.summary.statusCounts = [{ workflowId: 'flow-inline', axisKey: 'delivery', label: '自定义交付', counting: 'exclusive', unreported: 0, statuses }]
-  return view
 }
 function decision(id, value = {}, workflowId = 'decision-flow') {
   return { decisionId: id, workflowId, revision: 3, creator: author, view: { read: false, hidden: false }, history: [{ revision: 3, recordedAt: 1234, author, references: ['evidence-ref'], value }],
     value: { question: '事项-' + id, status: '任务自定状态', ...value } }
 }
-test('decision-only dock replaces full disclosures, hides legacy queues and preserves closing focus', async t => {
-  const view = snapshot(); view.records.summary.pendingUserDecisionCount = 1
-  view.records.decisions = [decision('user', { pending: true, addressee: { kind: 'user' }, ticketIds: ['old-ticket'], awaitingImplementation: true }),
-    decision('legacy', { awaitingImplementation: true }), decision('agent', { pending: true, addressee: { kind: 'agent' } })]
+for (const source of ['unknown', 'unbound']) test('stale pending decisions are hidden when the document is ' + source, async t => {
+  const view = snapshot()
+  view.records.summary.decisionSource = 'current'
+  view.records.summary.pendingUserDecisionCount = 1
+  view.records.decisions = [decision('private', { status: 'partial', pending: true, addressee: { kind: 'user' }, result: { answer: 'Alpha approved', excluded: 'Beta open' } })]
+  Object.assign(view.records.decisions[0], { source: 'decisions.md', documentRevision: 18, history: [] })
   const f = await mount(t, view)
-  await click(entry(f.container, 'S')); region(f.container, 'S')
-  view.policy.decisionOnly = true; await f.refresh(view)
-  const noManagement = () => {
-    assert.equal(f.container.querySelector('[aria-label="协作详情导航"], [aria-label="工作流进度"]'), null)
-    assert.doesNotMatch(f.container.textContent, /任务引用|旧票|关联任务|old-ticket|待落实|记录核对|事项-legacy|事项-agent|T 2|S 70/)
-  }
-  noManagement(); assert.equal(f.container.querySelector('[role="region"]').hidden, true)
-  const trigger = entry(f.container, 'pending'); await click(trigger)
-  assert.match(region(f.container, 'pending').textContent, /事项-user/)
-  named(f.container, '推荐支持预授权'); noManagement()
-  assert.match(f.container.textContent, /在右栏查看并答复/)
-  trigger.focus(); view.records.summary.pendingUserDecisionCount = 0; view.records.decisions[0].value.pending = false
-  await f.refresh(view); noManagement()
-  assert.doesNotMatch(f.container.textContent, /在右栏查看并答复/)
-  assert.equal(f.window.document.activeElement === named(f.container, '裁决设置'), true)
-  const close = named(f.container, '关闭详情'); close.focus(); await click(close)
-  assert.equal(f.window.document.activeElement === named(f.container, '裁决设置'), true)
-  delete view.policy.decisionOnly; await f.refresh(view)
-  entry(f.container, 'T'); entry(f.container, 'S'); named(f.container, '直接查看记录核对')
-})
-
-test('decision raw technical history is materialized only on explicit disclosure and stays lossless', async t => {
-  const view = snapshot(), row = decision('technical', { pending: true, addressee: { kind: 'user' } })
-  row.history[0].references = ['long-history-source-marker']
-  view.records.decisions = [row]
-  const f = await mount(t, view); await click(entry(f.container, 'pending'))
-  const item = region(f.container, 'pending').querySelector('details[data-decision-item]')
-  assert(!item.querySelector('pre'), 'collapsed technical section does not allocate full history JSON DOM')
-  await React.act(async () => { item.open = true; item.dispatchEvent(new f.window.Event('toggle')) })
-  const technical = [...item.querySelectorAll('details')].find(node => node.firstElementChild.textContent === '技术详情')
-  assert(technical); assert.equal(technical.querySelector('pre'), null)
-  await React.act(async () => { technical.open = true; technical.dispatchEvent(new f.window.Event('toggle')) })
-  assert.deepEqual(JSON.parse(technical.querySelector('pre').textContent), row)
-  await React.act(async () => { technical.open = false; technical.dispatchEvent(new f.window.Event('toggle')) })
-  assert.equal(technical.querySelector('pre'), null)
-})
-
-test('decision timestamps use optional authorized READ metadata with visible absolute timezone and no history fallback', async t => {
-  const view = snapshot(), created = Date.UTC(2026, 10, 6, 8, 9, 10), updated = Date.UTC(2026, 10, 7, 8, 9, 10)
-  const row = decision('timed', { pending: true, addressee: { kind: 'user' } }); row.registration = { recordedAt: created, revision: 1 }; row.updatedAt = updated
-  view.records.decisions = [row]
-  const f = await mount(t, view); await click(entry(f.container, 'pending'))
-  const item = region(f.container, 'pending').querySelector('details[data-decision-item]')
-  const times = [...item.querySelectorAll('summary time')]
-  assert.equal(times.length, 2)
-  assert.equal(times[0].dateTime, '2026-11-06T08:09:10.000Z')
-  assert.equal(times[1].dateTime, '2026-11-07T08:09:10.000Z')
-  assert.match(visibleText(item), /首次登记.*2026.*业务更新.*2026/)
-  assert.match(times[0].textContent, /UTC|GMT|协调世界时/, 'timezone is visible to keyboard and touch, not tooltip-only')
-  const next = structuredClone(view); delete next.records.decisions[0].registration; delete next.records.decisions[0].updatedAt
-  await f.refresh(next)
-  assert.match(visibleText(item), /创建时间未知.*业务更新时间未知/)
-  assert.equal(item.querySelector('time'), null)
-  assert.doesNotMatch(visibleText(item), /1970/, 'retained history time is never inferred to be registration')
+  await click(entry(f.container, 'pending'))
+  assert.match(region(f.container, 'pending').textContent, /待答范围.*Beta open.*decisions.md.*文档修订 18/s)
+  const lost = structuredClone(view); lost.records.summary.decisionSource = source
+  await f.refresh(lost)
+  assert.doesNotMatch(f.container.textContent, /private|Beta open|待你裁决 1|记录核对/)
+  assert.match(f.container.textContent, source === 'unbound' ? /未绑定.*原生提问/ : /裁决来源未知/)
 })
 
 test('decision reading follows language changes without translating the authored text or closing the item', async t => {
@@ -203,8 +126,8 @@ test('decision reading follows language changes without translating the authored
   view.records.decisions = [decision('locale', { question: '是否执行？', pending: true, addressee: { kind: 'user' },
     context: '保留原文', options: [{ key: 'a', label: '执行' }], recommendation: 'a', impact: '一天', result: '旧答复' })]
   const f = await mount(t, view, locale)
-  await click(entry(f.container, 'pending'))
-  const item = region(f.container, 'pending').querySelector('details[data-decision-item]')
+  await click(named(f.container, 'View pending decisions'))
+  const item = named(f.container, 'Pending decisions').querySelector('details[data-decision-item]')
   await React.act(async () => { item.open = true; item.dispatchEvent(new f.window.Event('toggle')) })
   assert.match(visibleText(item), /Question: 是否执行？.*Background: 保留原文.*Recommended · a: 执行.*Recommendation: a.*Impact and trade-offs: 一天/)
   assert.match(visibleText(item), /Reply templates unavailable.*Recorded result/)
@@ -225,7 +148,7 @@ test('expanding a decision shows the full question and background before choices
   assert(item, 'each item has a native collapsed disclosure')
   assert.equal(item.open, false)
   assert.match(visibleText(detail), /可读决策工作流.*任务自定状态/)
-  assert.match(visibleText(detail), /创建时间未知/)
+  assert.match(visibleText(detail), /题面版本 3/)
   assert(!visibleText(detail).includes(question), 'preview does not flood the first screen')
   assert.doesNotMatch(visibleText(detail), /背景长文|推荐保留甲|原始结果|evidence-ref/)
   await React.act(async () => { item.open = true; item.dispatchEvent(new f.window.Event('toggle')) })
@@ -242,7 +165,7 @@ test('expanding a decision shows the full question and background before choices
   assert(text.indexOf(question) < text.indexOf(context) && text.indexOf(context) < text.indexOf('原始选项甲'))
   assert.match(text, /原始选项甲.*推荐保留甲，因为可以回退.*影响完整说明/)
   assert.doesNotMatch(text, /原始结果|evidence-ref/)
-  assert.deepEqual([...item.querySelectorAll('details')].map(row => row.firstElementChild.textContent), ['已记录结果', '标识与来源', '技术详情'])
+  assert.deepEqual([...item.querySelectorAll('details')].map(row => row.firstElementChild.textContent), ['已记录结果', '标识与来源'])
   const next = structuredClone(view); next.records.decisions[0].value.pending = false; next.records.summary.pendingUserDecisionCount = 0
   next.records.decisions[0].revision++
   await f.refresh(next)
@@ -258,80 +181,10 @@ function nativeRow(sessionId, activity, state = 'running') {
     lane: { workflowId: 'flow-observed', ticketIds: ['ticket-observed'], task: '可观测任务', source: 'inferred' } }
 }
 
-test('three native main entries and secondary record check switch one local region with stable ARIA relations', async t => {
-  const { container, window } = await mount(t)
-  assertClosed(container)
-  assert.equal(container.querySelectorAll('button').length, 3, 'three fixed main entries; record check lives in the decision title')
-  for (const kind of ['pending', 'T', 'S']) {
-    const node = entry(container, kind)
-    assert.equal(node.tagName, 'BUTTON')
-    assert.equal(node.type, 'button')
-    assert.equal(node.disabled, false)
-    assert.equal(node.tabIndex, 0, 'native button participates in Tab order and browser Enter/Space activation')
-    assert.equal(node.getAttribute('role'), null, 'native semantics, not a simulated clickable div')
-    assert.equal(node.getAttribute('aria-expanded'), 'false')
-    assert(node.getAttribute('aria-controls'), 'stable region relation is present while collapsed')
-    const css = window.getComputedStyle(node)
-    assert(node.closest('[data-wf-controls]'), 'summary controls use the shared touch and keyboard styles')
-    assert(['none', ''].includes(css.backgroundImage))
-    assert(!node.style.outline.includes('none'), 'visible native focus must not be disabled')
-  }
-  for (const kind of ['T', 'S', 'pending', 'awaiting']) {
-    await click(entry(container, kind))
-    const detail = region(container, kind)
-    assert.equal(detail.id, entry(container, kind).getAttribute('aria-controls'))
-    assert.equal(entry(container, kind).getAttribute('aria-expanded'), 'true')
-    assert.equal(Object.values(regions).filter(name => container.querySelector('[aria-label="' + name + '"]')).length, 1)
-    for (const other of Object.keys(labels).filter(other => other !== kind)) {
-      const node = container.querySelector('[aria-label="' + labels[other] + '"]')
-      if (node) assert.equal(node.getAttribute('aria-expanded'), 'false')
-    }
-  }
-  await click(entry(container, 'awaiting'))
-  assertClosed(container)
-})
-
-test('sticky reminders, 96px workflow progress and independently scrolling details occupy separate regions', async t => {
-  const { container } = await mount(t, workflow(snapshot()))
-  await click(entry(container, 'T'))
-  const root = named(container, '协作进度摘要'), reminders = named(container, '常驻协作提醒'), progress = named(container, '工作流进度'), detail = region(container, 'T')
-  assert.notEqual(root.style.maxHeight, '96px')
-  assert.equal(progress.style.maxHeight, '96px')
-  assert.equal(progress.style.overflowY, 'auto')
-  assert(!progress.contains(reminders) && !progress.contains(detail), '96px scrolling never swallows obligations/details')
-  assert(!detail.contains(reminders) && !reminders.contains(progress))
-  assert(root.contains(reminders) && root.contains(progress) && root.contains(detail))
-  assert(detail.style.maxHeight && detail.style.maxHeight !== '96px', 'details have their own bounded height')
-  assert.equal(detail.style.overflowY, 'auto')
-  assert.match(reminders.textContent, /待你裁决\s*3/)
-  assert.doesNotMatch(reminders.textContent, /待落实|记录核对/)
-  await click(entry(container, 'pending')); assert.match(region(container, 'pending').textContent, /记录核对/)
-  assert.match(progress.textContent, /工作进行\s*1/)
-})
-
-test('T S pending and record checks retain distinct colors without spare capacity arithmetic', async t => {
-  const view = snapshot(); view.windows.T.gap = -2; view.windows.S.gap = 30
-  const { container, window } = await mount(t, view)
-  await click(entry(container, 'pending'))
-  // Resolve author CSS in the DOM, rather than accepting four unequal helper strings.
-  for (const neutral of ['rgb(23, 24, 25)', 'rgb(230, 231, 232)']) {
-    container.style.color = neutral
-    const colors = Object.keys(labels).map(kind => {
-      const node = entry(container, kind)
-      const colored = [node, ...node.querySelectorAll('*')].filter(row => row.style.color && row.style.color !== 'inherit')
-      assert(colored.length > 0, kind + ' has a theme-aware emphasis element')
-      assert(colored.some(row => /var\(/.test(row.getAttribute('style'))), kind + ' prefers theme variables with fallback')
-      return window.getComputedStyle(colored[0]).color
-    })
-    assert.equal(new Set(colors).size, 4, 'T blue, S purple, pending red and neutral record check cannot share a color')
-    assert.doesNotMatch(named(container, '常驻协作提醒').textContent, /差额|Gap/)
-  }
-})
-
 test('only definite zero overage disappears; positive advisory and unknown overage survive', async t => {
   const view = snapshot(), f = await mount(t, view)
   assert.doesNotMatch(named(f.container, '常驻协作提醒').textContent, /超出\s*0/)
-  const positive = structuredClone(view); positive.windows.T.overage = 2; positive.windows.T.gap = -2
+  const positive = structuredClone(view); positive.windows.S.overage = 2; positive.windows.S.gap = -2
   await f.refresh(positive)
   assert.match(named(f.container, '常驻协作提醒').textContent, /超出\s*2/)
   const unknown = structuredClone(view); unknown.windows.T.overage = null; unknown.windows.S.overage = null
@@ -340,75 +193,14 @@ test('only definite zero overage disappears; positive advisory and unknown overa
   assert.doesNotMatch(f.container.textContent, /超出\s*0|禁止派发|必须批准/)
 })
 
-test('arbitrary custom zero states are hidden in progress, unknown/nonzero retained, and full zero definitions survive in T detail', async t => {
-  const view = workflow(snapshot(), [
-    { statusKey: 'arbitrary', label: '自定义零状态', count: 0 }, { statusKey: 'partial', label: '部分交付', count: 0 },
-    { statusKey: 'blocked', label: '被阻塞', count: 0 }, { statusKey: 'doing', label: '工作进行', count: 1 },
-    { statusKey: 'unknown', label: '未来计数', count: null },
-  ])
-  view.windows.tickets = [{ workflowId: 'flow-inline', localTicketId: 'held-ticket', generation: 3, held: true }]
+test('unbound delivery never exposes legacy occupancy, progress, or fallback navigation', async t => {
+  const view = snapshot()
+  view.records.summary.statusCounts = [{ workflowId: 'old', label: 'Obsolete', statuses: [{ label: 'legacy', count: 5 }] }]
   const { container } = await mount(t, view)
-  const progress = named(container, '工作流进度')
-  assert.doesNotMatch(progress.textContent, /自定义零状态|部分交付|被阻塞/)
-  assert.match(progress.textContent, /工作进行\s*1/)
-  assert.match(progress.textContent, /未来计数.*未知/)
-  await click(entry(container, 'T'))
-  assert.match(region(container, 'T').textContent, /自定义零状态/)
-  assert.match(region(container, 'T').textContent, /部分交付/)
-  assert.match(region(container, 'T').textContent, /被阻塞/)
-})
-
-test('ticketless and all-zero-with-tickets workflows have honest readable empty states', async t => {
-  const view = workflow(snapshot(), [{ statusKey: 'unclassified', label: '尚未分类', count: 0 }])
-  const f = await mount(t, view)
-  assert.match(named(f.container, '工作流进度').textContent, /暂无.*状态|无.*状态|尚无.*状态|状态.*(?:未|零|0)/)
-  assert.doesNotMatch(named(f.container, '工作流进度').textContent, /尚未分类\s*0|实施中\s*1/)
-  const empty = structuredClone(view); empty.records.tickets = []; empty.records.summary.totalTickets = 0
-  await f.refresh(empty)
-  assert.match(named(f.container, '工作流进度').textContent, /暂无节点/)
-})
-
-test('only definite zero hides the pending entrance while unreadable ledgers and malformed counts remain explicitly unknown', async t => {
-  const view = snapshot(); view.records.summary.pendingDecisionCount = 0; view.records.summary.pendingUserDecisionCount = 0; view.records.summary.awaitingImplementationCount = 0
-  const f = await mount(t, view)
-  assert.equal(f.container.querySelector('[aria-label="' + labels.pending + '"]') === null, true)
-  assert.equal(f.container.querySelector('[aria-label="' + labels.awaiting + '"]'), null)
-  assert.equal(f.container.querySelectorAll('button').length, 3, 'T/S plus neutral policy configuration, not a zero pending reminder')
-  const unreadable = structuredClone(view); unreadable.records = null; unreadable.health = [{ scope: 'records', status: 'unknown', reason: 'ledger-read-denied' }]
-  await f.refresh(unreadable)
-  assert.match(f.container.textContent, /裁决.*未知/)
-  await click(entry(f.container, 'pending'))
-  assert.match(entry(f.container, 'awaiting').textContent, /记录核对/)
-  assert.match(region(f.container, 'pending').textContent, /未知|不可读|不可用/)
-  const malformed = structuredClone(view); malformed.records.summary.pendingUserDecisionCount = null; malformed.records.summary.awaitingImplementationCount = 'bad-count'
-  await f.refresh(malformed)
-  assert.match(entry(f.container, 'pending').textContent, /未知/)
-  await click(entry(f.container, 'pending'))
-  await click(entry(f.container, 'awaiting')); assert.match(region(f.container, 'awaiting').textContent, /原待落实标记 未知/)
-  assert.doesNotMatch(entry(f.container, 'pending').textContent, /裁决\s*0/)
-})
-
-test('zero pending keeps a grey direct record-check entrance and the existing three detail tabs', async t => {
-  const view = snapshot(); view.records.summary.pendingUserDecisionCount = 0
-  view.records.decisions = [decision('legacy', { awaitingImplementation: true }), decision('agent', { pending: true, addressee: { kind: 'agent' } })]
-  const f = await mount(t, view), main = named(f.container, '常驻协作提醒')
-  assert.equal(main.querySelector('[aria-label="' + labels.pending + '"]') === null, true)
-  const direct = named(main, '直接查看记录核对')
-  assert.equal(direct.textContent, '记录核对')
-  assert.match(direct.style.color, /label-secondary/)
-  await click(direct)
-  assert.equal(region(f.container, 'awaiting').querySelectorAll('[data-decision-item]').length, 2)
-  assert.deepEqual([...named(f.container, '协作详情导航').querySelectorAll('button')].map(node => node.getAttribute('aria-label')), ['切换到裁决', '切换到T', '切换到S'])
-  assert.equal(new Set([...f.container.querySelectorAll('[id]')].map(node => node.id)).size, f.container.querySelectorAll('[id]').length)
-})
-
-test('zero summary with contradictory authorized pending rows remains reachable for record checking without recomputing the reminder', async t => {
-  const view = snapshot(); view.records.summary.pendingUserDecisionCount = 0; view.records.summary.pendingDecisionCount = 0; view.records.summary.awaitingImplementationCount = 0
-  view.records.decisions = [decision('mismatch', { pending: true, addressee: { kind: 'user' } })]
-  const f = await mount(t, view)
-  assert.equal(f.container.querySelector('[aria-label="' + labels.pending + '"]') === null, true)
-  await click(named(f.container, '直接查看记录核对'))
-  assert.match(region(f.container, 'awaiting').textContent, /待你裁决.*摘要计数 0.*列表 1.*不一致/)
+  assert.equal(container.querySelector('[data-input-entrance=T]'), null)
+  await click(entry(container, 'pending'))
+  assert.equal(container.querySelector('[aria-label=切换到T]'), null)
+  assert.doesNotMatch(container.textContent, /Obsolete|legacy|记录核对|T 2/)
 })
 
 test('closing decision settings returns keyboard focus to the gear in the full summary', async t => {
@@ -430,7 +222,7 @@ for (const opened of [false, true]) test('1 to 0 repairs only the removed focuse
   const next = structuredClone(view); next.records.summary.pendingUserDecisionCount = 0; next.records.decisions[0].value.pending = false
   await f.refresh(next)
   assert.equal(trigger.isConnected, false)
-  const target = named(f.container, opened ? '切换到裁决' : labels.T)
+  const target = named(f.container, '裁决设置')
   assert.equal(f.window.document.activeElement === target, true, 'focus moves to the closest surviving control only')
   if (opened) {
     assert.equal(region(f.container, 'pending') === reader, true)
@@ -452,65 +244,6 @@ for (const focus of ['composer', 'reader']) test('1 to 0 preserves existing ' + 
   assert.equal(region(f.container, 'pending') === reader, true)
   assert.match(reader.textContent, /事项-kept.*已更新/)
   composer.remove()
-})
-
-test('pending is strictly user-addressed, awaiting independent, and inline decision facts are readable and write-free', async t => {
-  const view = snapshot()
-  view.records.focusedWorkflowId = 'different-focused-workflow'
-  view.records.decisions = [
-    decision('both', { pending: true, awaitingImplementation: true, addressee: { kind: 'user' }, ticketIds: ['linked-ticket'],
-      context: '背景事实', options: [{ key: 'a', label: '选项甲' }], recommendation: '建议甲', impact: '影响说明', result: '已有结果不清旗标' }),
-    decision('user-only', { pending: true, awaitingImplementation: false, addressee: { kind: 'user' } }),
-    decision('agent-pending', { pending: true, awaitingImplementation: false, addressee: { kind: 'agent' } }),
-    decision('unspecified', { pending: true, addressee: { kind: 'unspecified' } }),
-    decision('no-addressee', { pending: true }),
-    decision('await-only', { pending: false, awaitingImplementation: true, addressee: { kind: 'agent' } }),
-    decision('status-is-not-flag', { status: 'pending', result: 'please implement' }),
-  ]
-  view.records.decisions[0].view = { read: true, hidden: true }
-  const { container } = await mount(t, view)
-  await click(entry(container, 'pending'))
-  const pending = region(container, 'pending')
-  assert.match(visibleText(pending), /事项-both|事项-user-only/, 'first screen is readable, not raw JSON')
-  for (const expected of ['事项-both', '事项-user-only', 'decision-flow', 'linked-ticket', '任务自定状态', '背景事实', '选项甲', '建议甲', '影响说明', '已有结果不清旗标']) assert(pending.textContent.includes(expected), expected)
-  assert.doesNotMatch(pending.textContent, /事项-agent-pending|事项-unspecified|事项-no-addressee|事项-await-only|事项-status-is-not-flag/)
-  assert.equal(pending.querySelectorAll('input,textarea,select').length, 0, 'no editor, save, mark-read or hidden writes')
-  assert.deepEqual([...pending.querySelectorAll('button')].filter(row => !row.disabled).map(row => row.getAttribute('aria-label')), ['切换到裁决', '切换到T', '切换到S', '查看记录核对', '关闭详情'])
-  for (const details of pending.querySelectorAll('details')) await React.act(async () => { details.open = true; details.dispatchEvent(new details.ownerDocument.defaultView.Event('toggle')) })
-  await click(entry(container, 'awaiting'))
-  const awaiting = region(container, 'awaiting')
-  assert.match(awaiting.textContent, /事项-both/)
-  assert.match(awaiting.textContent, /事项-await-only/)
-  assert.doesNotMatch(awaiting.textContent, /事项-user-only|事项-status-is-not-flag/); assert.match(awaiting.textContent, /事项-agent-pending|事项-unspecified|事项-no-addressee/)
-  assert.equal(awaiting.querySelectorAll('input,textarea,select').length, 0)
-  assert.deepEqual([...awaiting.querySelectorAll('button')].filter(row => !row.disabled).map(row => row.getAttribute('aria-label')), ['切换到裁决', '切换到T', '切换到S', '查看记录核对', '关闭详情'])
-})
-
-test('T uses only held leases, keeps unmatched identity and instance total while assigned details remain a subset', async t => {
-  const view = workflow(snapshot())
-  view.records.summary.countingScope = 'assignment'
-  const scope = { kind: 'assigned', workflowId: 'flow-inline', ticketIds: ['held-ticket', 'unmatched-ticket'] }
-  view.records.scope = scope; view.windows.scope = scope
-  view.windows.T.used = 7
-  view.windows.tickets = [
-    { workflowId: 'flow-inline', localTicketId: 'held-ticket', generation: 3, held: true },
-    { workflowId: 'flow-inline', localTicketId: 'unmatched-ticket', generation: 9, held: true },
-    { workflowId: 'flow-inline', localTicketId: 'not-held', generation: 4, held: false },
-  ]
-  view.records.tickets.push({ workflowId: 'flow-inline', localTicketId: 'not-held', revision: 5, value: { title: '实施中但未占位', statuses: { delivery: ['doing'] } }, history: [] })
-  const { container } = await mount(t, view)
-  assert.match(container.textContent, /当前分配范围统计/)
-  await click(entry(container, 'T'))
-  const detail = region(container, 'T')
-  assert.match(detail.textContent, /真实占位票标题/)
-  assert.match(detail.textContent, /flow-inline/)
-  assert.match(detail.textContent, /unmatched-ticket/, 'a held lease does not disappear if its ticket body is unavailable')
-  assert.doesNotMatch(detail.textContent, /实施中但未占位|not-held/)
-  assert.match(detail.textContent, /分配|assigned/)
-  assert.match(detail.textContent, /子集|不完整|非完整/)
-  assert.match(entry(container, 'T').textContent, /T\s*7/)
-  assert.match(detail.textContent, /(?:总占用|实例|T).*7/)
-  assert.doesNotMatch(visibleText(detail), /"generation"\s*:/, 'technical JSON is secondary, not the first screen')
 })
 
 test('S uses activity rather than durable state or lease byState, preserves host >64 total and labels bounded observations incomplete', async t => {
@@ -618,7 +351,7 @@ test('opened decisions coexist with native composer focus, copying and resolutio
   assert.equal(detail.scrollTop, 17)
   assert.match(detail.textContent, /事项-reading/)
   assert.match(detail.textContent, /已更新|已解决/)
-  assert.doesNotMatch(detail.textContent, /事项-new-arrival/)
+  assert.match(detail.textContent, /事项-new-arrival/)
   next.records.summary.pendingUserDecisionCount = 0; next.records.decisions[1].value.pending = false
   await f.refresh(next)
   assert.equal(region(f.container, 'pending'), detail, 'zero pending never dismisses deliberate reading')
@@ -637,8 +370,9 @@ test('same-instance refresh preserves selected category and focused entry withou
   await f.refresh(next)
   assert.equal(f.window.document.activeElement, focused)
   assert.equal(focused, entry(f.container, 'pending'))
-  assert.doesNotMatch(region(f.container, 'pending').textContent, /事项-after|事项-before/, 'a removed identity is neither retained without authorization nor replaced with a new item')
-  assert.match(region(f.container, 'pending').textContent, /未返回/)
+  assert.doesNotMatch(region(f.container, 'pending').textContent, /事项-before/)
+  assert.match(region(f.container, 'pending').textContent, /事项-after/)
+  assert.equal(region(f.container, 'pending').querySelector('[data-decision-item]').open, false)
   assert.equal(entry(f.container, 'pending').getAttribute('aria-expanded'), 'true')
   await click(entry(f.container, 'pending'))
   await f.refresh(view)
@@ -679,10 +413,10 @@ test('session prop and observer mismatch cannot expose the old selected snapshot
   assert.doesNotMatch(f.container.textContent, /sensitive-old-session/)
 })
 
-test('rightPanel=false still permits all four local disclosures while collaboration is eligible', async t => {
+test('rightPanel=false still permits authorized local disclosures while collaboration is eligible', async t => {
   const view = snapshot(); view.policy.display.rightPanel = false
   const { container } = await mount(t, view)
-  for (const kind of Object.keys(labels)) {
+  for (const kind of ['pending', 'S']) {
     await click(entry(container, kind))
     assert(region(container, kind))
   }

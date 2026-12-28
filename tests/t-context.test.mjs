@@ -41,6 +41,7 @@ test('a workspace without T consent sees S but no T numbers, holds, derived noti
   const stream = feed(current)
   const first = await stream.readForConsumption(identity)
   assertNoT(first.text)
+  assert.deepEqual(parse(first.text).references, { S: 3 })
   assert.equal(parse(first.text).windows.S.used, 2)
   assert.equal(first.snapshot.windows.T.used, 1, 'the program read is untouched')
   current.windows.tickets[0].generation++
@@ -48,95 +49,65 @@ test('a workspace without T consent sees S but no T numbers, holds, derived noti
   const changed = await stream.readForConsumption(identity)
   assert.equal(changed.actionKey, first.actionKey)
   assert.equal(changed.text, null)
-  current.team = { role: 'lead', used: 3, delivery: { review: 1, rows: [{ ...lease, activity: 'unlinked' }] } }
+  current.team = { role: 'lead', used: 3 }
   const team = await stream.readForConsumption(identity)
   assertNoT(team.text)
   assert.equal(parse(team.text).team.used, 3)
   assert.equal(parse(team.text).windows.runningDiagnostic.count, 2)
 })
 
-test('the host T count, details and generation travel with provenance even in a facts-only append', async () => {
+test('only the opted-in configuration reaches the owner; delivery changes never refresh the model', async () => {
   const current = snapshot()
-  const stream = feed(current)
-  const result = await stream.readForConsumption(identity)
-  const short = result.text.slice(result.guidance.length)
-  const facts = parse(short)
-  assert.equal(facts.windows.T.used, 1)
-  assert.equal(facts.windows.T.capacity, 17)
-  assert.equal(facts.windows.tickets.rows[0].generation, 9472)
-  assert.equal(facts.ticketCloseout.rows[0].generation, 9472)
-  assert.equal(facts.pendingRelease.rows[0].generation, 9472)
-  assert.equal(facts.tSource.used, 'host window snapshot')
-  assert.equal(facts.tSource.capacity, 'host window configuration')
-  assert.equal(facts.tSource.revision, 52)
-  assert.equal(facts.tSource.readAtMs, 1786611111000)
-  assert.match(facts.tSource.warning, /non-authoritative.*not real-time.*may lag/i)
-  assert.match(facts.tSource.warning, /lead.*latest delivery document.*matching checks.*host denials/i)
-  assert.equal(stream.prepared(identity).text, result.text)
-  current.windowReadAt++
-  const observedAgain = await stream.readForConsumption(identity)
-  assert.equal(observedAgain.actionKey, result.actionKey, 'read time alone is not an action')
-  delete current.windowReadAt
-  const noTime = await stream.readForConsumption(identity)
-  assert.equal(parse(noTime.text ?? stream.cachedText(identity)).tSource.readAtMs, null)
-})
-
-test('delivery mapping supersedes host holds and carries all batch revisions, not read times, in action equality', async () => {
-  const current = snapshot()
-  current.deliveryMap = { used: 8, capacity: 17, sources: [
-    { source: 'plans/A/delivery.md', batch: 'A', revision: 15, readAt: 1700011111000, status: 'current' },
-    { source: 'plans/B/delivery.md', batch: 'B', revision: 21, readAt: 1700022222000, status: 'current' },
-  ] }
   const stream = feed(current)
   const first = await stream.readForConsumption(identity)
-  const facts = parse(first.text.slice(first.guidance.length))
-  assert.deepEqual(facts.windows.T, { used: 8, capacity: 17 })
-  assert.equal(facts.windows.S.used, 2)
-  assert.equal(facts.tSource.used, 'delivery document mapping')
-  assert.equal(facts.tSource.capacity, 'host window configuration')
-  assert.match(first.guidance, /mapped T.*not host holds/i)
-  assert.deepEqual(facts.tSource.sources, current.deliveryMap.sources)
-  assert.match(facts.tSource.warning, /non-authoritative.*not real-time.*may lag/i)
-  assert.doesNotMatch(first.text, /9472|private-held|private-terminal|pendingRelease|ticketCloseout|1786611111000/)
-  current.deliveryMap.sources[1].readAt++
-  assert.equal((await stream.readForConsumption(identity)).actionKey, first.actionKey)
-  current.deliveryMap.sources[1].revision++
-  assert.notEqual((await stream.readForConsumption(identity)).actionKey, first.actionKey)
+  for (const text of [first.text, first.text.slice(first.guidance.length)]) {
+    assertNoT(text)
+    assert.deepEqual(parse(text).references, { T: 17, S: 3 })
+    assert.equal(parse(text).windows.S.used, 2)
+  }
+  assert.match(first.guidance, /reference.*not.*permission/i)
+  assert.equal(stream.prepared(identity).text, first.text)
+  current.deliveryMap = { used: 8, capacity: 17, sources: [{ source: 'sensitive/delivery.md', revision: 1 }] }
+  current.windows.T.used++
+  current.windows.revision++
+  current.windowReadAt++
+  for (const status of ['current', 'unknown', 'stale']) {
+    Object.assign(current.deliveryMap.sources[0], { status, revision: 3 })
+    const next = await stream.readForConsumption(identity)
+    assert.equal(next.text, null)
+    assert.equal(next.actionKey, first.actionKey)
+    assert.doesNotMatch(next.actionKey, /sensitive|private-held|9472/)
+  }
 })
 
-test('unknown or incomplete coverage never borrows old host usage, empty totals or a bare capacity', async () => {
-  const good = { source: 'batch/delivery.md', batch: 'A', status: 'current', revision: 5, readAt: 1200 }
-  for (const map of [
-    { sources: [good], used: null },
-    { sources: [good, { ...good, status: 'stale', batch: 'B' }], used: 0 },
-    { sources: [], used: 0 },
-    { sources: [{ ...good, source: 'x'.repeat(8192) }], used: 2 },
-  ]) {
-    const current = snapshot()
-    current.deliveryMap = { ...map, capacity: 17 }
-    const result = await feed(current).readForConsumption(identity)
-    assertNoT(result.text)
-    assert.equal(parse(result.text).tSource.status, 'unknown')
-    assert.doesNotMatch(result.text, /x{500}/)
-  }
+test('only numeric references change when tuning or clearing configuration, not the guidance or action key', async () => {
   const current = snapshot()
-  current.health.push({ scope: 'windows', status: 'stale', reason: 'refresh-failed' })
-  const result = await feed(current).readForConsumption(identity)
-  assertNoT(result.text)
-  assert.equal(parse(result.text).tSource.status, 'unknown')
-  current.health = []
-  current.windows.T.used = 0
-  const inconsistent = await feed(current).readForConsumption(identity)
-  assertNoT(inconsistent.text)
-  assert.equal(parse(inconsistent.text).tSource.status, 'unknown')
+  const stream = feed(current)
+  const first = await stream.readForConsumption(identity)
+  for (const [T, S] of [[27, 9], [null, null]]) {
+    current.policy = { ...current.policy, windows: { ticketWindowSize: T, runningSubagentLimit: S, injectT: true } }
+    Object.assign(current.windows.S, { capacity: S, available: S === null ? null : S - 2 })
+    const next = await stream.readForConsumption(identity)
+    assert.deepEqual(parse(next.text).references, { T, S })
+    assert.equal(next.actionKey, first.actionKey)
+    assert.equal(next.guidance, first.guidance)
+    assert.equal((await stream.readForConsumption(identity)).text, null)
+  }
+  current.windows.S.used++
+  assert.notEqual((await stream.readForConsumption(identity)).actionKey, first.actionKey)
 })
 
 test('compaction drops host and mapped T from full or short owned snapshots, including legacy messages', async () => {
   const current = snapshot()
   current.team = { role: 'lead', used: 4, delivery: { review: 1, rows: [{ ...lease, activity: 'unlinked' }] } }
   const first = await feed(current).readForConsumption(identity)
+  assertNoT(first.text)
+  assert.doesNotMatch(first.actionKey, /private-held|9472/)
   const legacy = parse(first.text)
-  delete legacy.tSource
+  legacy.team.delivery = current.team.delivery
+  legacy.windows.T = current.windows.T
+  legacy.windows.tickets = [lease]
+  legacy.pendingRelease = current.pendingRelease
   current.deliveryMap = { used: 8, capacity: 17, sources: [
     { source: 'sensitive/delivery.md', batch: 'A', revision: 8, readAt: 1000, status: 'current' },
   ] }
@@ -145,22 +116,41 @@ test('compaction drops host and mapped T from full or short owned snapshots, inc
     const projected = projectDecisionSnapshotForCompaction(text)
     assert.equal(typeof projected, 'string')
     assertNoT(projected)
+    assert.equal(parse(projected).references, undefined)
     assert.equal(parse(projected).team.used, 4)
     assert.equal(parse(projected).windows.runningDiagnostic.count, 2)
     assert.doesNotMatch(projected, /sensitive|tSource|host window snapshot/)
     assert.equal(projectDecisionSnapshotForCompaction(projected), undefined)
   }
-  assert.match(first.text, /private-held/, 'never rewrite the original record')
+  assert.equal(legacy.windows.tickets[0].generation, 9472)
+  const update = 'Workflows reference update (replaces the named values; null means cleared): {"T":3,"S":null}'
+  assert.equal(projectDecisionSnapshotForCompaction(update), '')
+})
+
+test('compaction cannot revive retired worker or owner records, reference markers or instructions', () => {
+  const records = { tickets: [{ title: 'Old ticket' }], taskReferenceProgress: { delivered: 2 },
+    taskReferences: { rows: [{ value: { progress: { status: 'delivered' } } }] },
+    decisions: { rows: [{ value: { question: 'Private old question' } }] } }
+  const worker = JSON.stringify({ assignment: { workflowId: 'flow', ticketIds: ['A'] }, records })
+  for (const text of [worker, 'Assigned worker instrument state: workflows_record set-task-progress\n' + worker]) {
+    assert.equal(projectDecisionSnapshotForCompaction(text), '')
+  }
+  const legacy = 'workflows_decision + workflows_window\n' + marker + JSON.stringify({ records, policy: { decisionOnly: true }, windows: { S: { used: 2 } } })
+  const projected = projectDecisionSnapshotForCompaction(legacy)
+  assert.doesNotMatch(projected, /workflows_|Old ticket|Private old question|delivered|decisionOnly/)
+  assert.equal(parse(projected).windows.S.used, 2)
+  assert.equal(projectDecisionSnapshotForCompaction('ordinary unmarked text'), undefined)
 })
 
 test('re-authorization, session switches and recovery replace old T; a child never receives the owner total', async () => {
   const current = snapshot()
   const stream = feed(current)
-  assert.equal(parse((await stream.readForConsumption(identity)).text).windows.T.used, 1)
+  assert.equal(parse((await stream.readForConsumption(identity)).text).references.T, 17)
   assert.equal(stream.prepared({ ...identity, principalId: 'agent:other', sessionId: 'other' }), null)
   Object.assign(current, snapshot('B'))
   assertNoT((await stream.readForConsumption(identity)).text)
   assertNoT(stream.cachedText(identity))
+  assert.equal(parse(stream.cachedText(identity)).references.T, undefined)
   Object.assign(current, snapshot())
   current.policy = policy('A', false)
   assertNoT((await stream.readForConsumption(identity)).text)
@@ -174,7 +164,7 @@ test('re-authorization, session switches and recovery replace old T; a child nev
   current.ticketCloseout = []
   current.pendingRelease = []
   const restored = await stream.readForConsumption(identity)
-  assert.equal(parse(restored.text).windows.tickets.rows[0].generation, 9480)
+  assert.equal(parse(restored.text).references.T, 17)
   assert.doesNotMatch(restored.text, /9472/)
   const assigned = { kind: 'assigned', workflowId: 'f', ticketIds: ['own'] }
   current.records.scope = current.windows.scope = current.authorizationScope = assigned

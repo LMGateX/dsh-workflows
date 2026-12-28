@@ -311,15 +311,14 @@ test('header unknown does not counterfeit a pending count and details opens only
   stop(); end(); for (const effect of fixture.effects.reverse()) effect?.(); unknown.dispose()
 })
 
-test('explicit user answer sends no self-reported author and preserves arbitrary status', () => {
-  const command = client.decisionAnswerCommand({ businessRevision: 8 }, { workflowId: 'wf', decisionId: 'd', value: { question: 'Which?', status: 'partly-agreed' } }, 'Use option B', 'accepted-but-needs-migration', false, true, 'operation-one')
-  assert.equal(command.expectedRevision, 8)
-  assert.equal(command.value.pending, false)
-  assert.equal(command.value.awaitingImplementation, true)
-  assert.equal(command.value.status, 'accepted-but-needs-migration')
-  assert.equal(command.author, undefined)
-  assert.equal(command.principalId, undefined)
-  assert.equal(command.value.question, 'Which?')
+test('client has no session answer command, worktree or resource write surface', async t => {
+  const fixture = contextFixture()
+  t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
+  await client.apply(fixture.ctx)
+  const methods = fixture.mounts[0].descriptors.map(row => row.method)
+  assert(methods.includes('readSession') && methods.includes('applyInstrument'))
+  assert(!methods.includes('worktreeAction') && !methods.includes('resourceAction'))
+  assert.equal(client.decisionAnswerCommand, undefined)
 })
 
 test('closed client build rejects Node, undeclared external, and dynamic module requests', async () => {
@@ -416,9 +415,8 @@ test('sourceView keeps English wire action and target values without a translate
 test('timeline registration claims exactly this package tools and retains historical result blocks', async () => {
   const fixture = contextFixture(); await client.apply(fixture.ctx)
   const keys = fixture.entries.filter(row => row.options?.name === 'tool.call.toolview').map(row => row.options.key)
-  assert.deepEqual(keys, ['workflows_record', 'workflows_window', 'workflows_resource', 'workflows_controls', 'workflows_assign', 'workflows_history', 'workflows_worktree', 'workflows_delegate', 'workflows_audit', 'workflows_decision', 'workflows_team'])
-  assert.equal(keys.includes('workflows_execute'), false)
-  assert.equal(client.OWN_TOOL_NAMES.length, 11, 'full-mode instruments, audit, decision-only and Team cards')
+  assert.deepEqual(keys, ['workflows_record', 'workflows_mapping', 'workflows_controls', 'workflows_assign', 'workflows_history', 'workflows_delegate', 'workflows_audit', 'workflows_team'])
+  assert.deepEqual(client.OWN_TOOL_NAMES, keys)
   assert.equal(client.OWN_TOOL_NAMES.includes('workflows_execute'), false)
   assert.equal(client.OWN_TOOL_NAMES.includes('workflows_audit'), true)
   assert(!keys.includes('bash')); assert(!keys.includes('ask_user_question'))
@@ -484,14 +482,14 @@ function bindingRow(bindingId, state = 'active', revision = 2) {
     requestedCwd: '/repo/' + bindingId, actualChildSessionId: 'child-' + bindingId, actualCwd: '/repo/' + bindingId, acceptance: 'accepted', outcome: 'confirmed', diagnostic: null,
     business: { state, notes: '原始说明' } }, source: 'program', author: { kind: 'program', principalId: 'host' }, recordedAt: 100 }
 }
-function historyRow(historyId, kind = 'worktree', extra = {}) {
-  return { historyId, sequence: Number(historyId.slice(2)), capturedAt: 100, kind, recordId: 'binding-one', recordKey: 'binding-one:2', version: 2,
-    sourceDomain: 'worktree-bindings', source: { kind: 'program', domain: 'worktree-bindings', author: { kind: 'program', principalId: 'host' }, recordedAt: 100, coverage: 'recorded-history' },
-    purged: false, summary: '已清理的树仍可检索', flags: { cleanedWorktree: true }, ...extra }
+function historyRow(historyId, kind = 'workflow', extra = {}) {
+  return { historyId, sequence: Number(historyId.slice(2)), capturedAt: 100, kind, recordId: 'workflow-one', recordKey: 'workflow-one:2', version: 2,
+    sourceDomain: 'instruments', source: { kind: 'program', domain: 'instruments', author: { kind: 'program', principalId: 'host' }, recordedAt: 100, coverage: 'recorded-history' },
+    purged: false, summary: '工作流身份', flags: {  }, ...extra }
 }
 function historyPage(rows, extra = {}) {
   return { instance, revision: 2, cut: 2, total: 2, rows, nextCursor: null,
-    coverage: { sources: [{ domain: 'worktree-bindings', coverage: 'recorded-history' }], purged: false, notRecorded: false }, notRecorded: false, ...extra }
+    coverage: { sources: [{ domain: 'instruments', coverage: 'recorded-history' }], purged: false, notRecorded: false }, notRecorded: false, ...extra }
 }
 function decisionRecord(workflowId, decisionId, value = {}) {
   return { workflowId, decisionId, revision: 2, value: { question: '事项-' + decisionId, status: '任务状态', ...value }, history: [] }
@@ -526,34 +524,38 @@ function hookFixture() {
   }
 }
 
-test('default header persistently shows custom ticket status, T, unknown-safe S and resources', async () => {
+test('header uses document T and decisions, not historical counts, alongside native S', async () => {
   const records = { instance, summary: { countingScope: 'instance', totalTickets: 7, pendingUserDecisionCount: 2, awaitingImplementationCount: 1,
     statusCounts: [{ workflowId: 'migration', axisKey: 'review', label: '验收约定', counting: 'overlapping', statuses: [
       { statusKey: 'slice-ready', label: '部分接口可评审', count: 3, summaryPriority: 1 }, { statusKey: 'custom', label: '等待外部窗口', count: 2 },
     ] }] } }
   const windows = { instance, capability: 'unsupported', status: 'unsupported', runtimeKnowledge: { runtimeId: null, known: false, reason: 'not-reconciled' },
     T: { used: 2, capacity: 4, available: 2, overcommitted: false }, S: { used: 0, capacity: 3, available: null, overcommitted: false, byState: { unknown: 0 } } }
-  const view = snapshot('A', { records, windows, resources: [{ resourceId: 'r1', status: 'retained' }] })
+  const deliveryMap = { used: 1, capacity: 8, sources: [{ batch: 'batch' }], rows: [{ held: true }, { held: false }] }
+  const view = snapshot('A', { records, windows, deliveryMap, resources: [{ resourceId: 'r1', status: 'retained' }] })
   const observer = new client.SessionObserver('A', async () => ok(view), 0)
   const release = observer.retain(); await settle()
   const rendered = client.ObservedHeaderEntry({ sessionId: 'A', observer, openDetails: () => { throw new Error('automatic open') } })
   const text = JSON.stringify(rendered)
-  assert.match(text, /票 7/); assert.match(text, /部分接口可评审 3/)
-  assert.match(text, /待用户裁决 2/); assert.match(text, /记录核对/); assert.doesNotMatch(text, /待落实 1/)
-  assert.match(text, /T 2\/4/); assert.match(text, /S 在跑 0\/3.*（下界）.*总数未知/); assert.match(text, /资源 1/)
+  assert.match(text, /待用户裁决 2/); assert.match(text, /T 1\/8.*batch · 共 2 个节点/)
+  assert.doesNotMatch(text, /票 7|部分接口可评审|待落实|记录核对|T 2\/4|资源 1/)
+  assert.match(text, /S 在跑 0\/3.*（下界）.*总数未知/)
   assert(!text.includes('S 0/3')); assert(!text.includes('%')); assert(!text.includes('in_progress'))
   assert.equal(view.policy.display.inputSummary, false)
   const healthyS = { ...windows, capability: 'cooperative', runtimeKnowledge: { runtimeId: 'runtime-one', known: true, reason: null }, S: { ...windows.S, used: 1, countKnown: true } }
-  assert.deepEqual([...client.windowSummary(healthyS)], ['T 2/4 · 超出 未知 · 差额 未知', 'S 1/3 · 超出 未知 · 差额 未知'])
-  assert.deepEqual([...client.windowSummary(null)], ['T 未知', 'S 未知'])
+  assert.deepEqual([...client.windowSummary(healthyS)], ['S 1/3 · 超出 未知 · 差额 未知'])
+  assert.deepEqual([...client.windowSummary(null)], ['S 未知'])
   release(); observer.dispose()
 })
 
-test('decision-only header has one label, and an unknown count is never zero', () => {
+test('unbound and unreadable decisions override any stale counts even with legacy preferences', () => {
   const view = snapshot('A'); view.policy.decisionOnly = true
-  assert.deepEqual(clone(client.compactInstrumentSummary(view)), { parts: ['待你裁决 未知'], detail: '待你裁决 未知' })
-  view.records = { summary: { pendingUserDecisionCount: 4, awaitingImplementationCount: 3, totalTickets: 70 } }
-  assert.deepEqual(clone(client.compactInstrumentSummary(view)), { parts: ['待你裁决 4'], detail: '待你裁决 4' })
+  for (const [decisionSource, expected] of [['unbound', /裁决文档未绑定/], ['unknown', /裁决来源未知/]]) {
+    view.records = { summary: { decisionSource, pendingUserDecisionCount: 4 } }
+    const { detail } = client.compactInstrumentSummary(view)
+    assert.match(detail, expected); assert.match(detail, /S 未知/)
+    assert.doesNotMatch(detail, /裁决 [04]|T 未知/)
+  }
 })
 
 test('window summary carries the depth structure and hides it when it is unmeasurable', () => {
@@ -561,11 +563,11 @@ test('window summary carries the depth structure and hides it when it is unmeasu
   const windows = { instance, capability: 'cooperative', status: 'ready', reason: null, runtimeKnowledge: { runtimeId: 'runtime-one', known: true, reason: null },
     T: { used: 0, capacity: 2, available: 2, overcommitted: false, overage: 0, gap: 2 },
     S: { ...usage, countKnown: true, byState: { unknown: 0 }, depth: { direct: 2, deeper: 1, unknown: 0, levels: { '1': 2, '2': 1 } } } }
-  assert.deepEqual([...client.windowSummary(windows)], ['T 0/2 · 超出 0 · 差额 2', 'S 3（直接 2 · 更深 1）/4 · 超出 0 · 差额 1'])
+  assert.deepEqual([...client.windowSummary(windows)], ['S 3（直接 2 · 更深 1）/4 · 超出 0 · 差额 1'])
   const withUnknown = { ...windows, S: { ...windows.S, depth: { direct: 2, deeper: 0, unknown: 1, levels: { '1': 2 } } } }
-  assert.match(client.windowSummary(withUnknown)[1], /S 3（直接 2 · 更深 0 · 深度未知 1）/)
+  assert.match(client.windowSummary(withUnknown)[0], /S 3（直接 2 · 更深 0 · 深度未知 1）/)
   const unmeasurable = { ...windows, S: { ...windows.S, depth: null } }
-  assert.deepEqual([...client.windowSummary(unmeasurable)], ['T 0/2 · 超出 0 · 差额 2', 'S 3/4 · 超出 0 · 差额 1'])
+  assert.deepEqual([...client.windowSummary(unmeasurable)], ['S 3/4 · 超出 0 · 差额 1'])
 })
 
 
@@ -636,7 +638,7 @@ test('mounted Session history is explicit, summary-paged with lossless cursor, f
   const cursor = { ...instance, cut: 2, after: 1, kind: null, recordId: null }
   fixture.ctx.remote.workflowsControls.historyAction = async (id, request) => {
     calls.push([id, clone(request)])
-    if (request.action === 'detail') return ok({ revision: 2, rows: [historyRow('h:1', 'worktree', { snapshot: { literal: '正文只在展开时返回' } })], missingHistoryIds: [], coverage: historyPage([]).coverage, notRecorded: false })
+    if (request.action === 'detail') return ok({ revision: 2, rows: [historyRow('h:1', 'workflow', { snapshot: { literal: '正文只在展开时返回' } })], missingHistoryIds: [], coverage: historyPage([]).coverage, notRecorded: false })
     return ok(request.query.cursor ? historyPage([historyRow('h:2')]) : historyPage([historyRow('h:1')], { nextCursor: cursor }))
   }
   await client.apply(fixture.ctx)
@@ -661,11 +663,11 @@ test('mounted Session history is explicit, summary-paged with lossless cursor, f
   projected = mounted.render(client.HistoryPanel, history.props)
   assert.deepEqual(calls[1][1].query.cursor, cursor, 'typed cut cursor is not flattened or reconstructed')
   const filter = treeRows(projected).find(row => row.type === 'input' && row.props['aria-label'] === '历史类别')
-  filter.props.onChange({ target: { value: 'worktree' } })
+  filter.props.onChange({ target: { value: 'workflow' } })
   projected = mounted.render(client.HistoryPanel, history.props)
   button(projected, '查询历史').props.onClick(); await settle()
   projected = mounted.render(client.HistoryPanel, history.props)
-  assert.deepEqual(calls[2][1], { action: 'query', query: { kind: 'worktree', limit: 20 } })
+  assert.deepEqual(calls[2][1], { action: 'query', query: { kind: 'workflow', limit: 20 } })
   button(projected, '展开详情').props.onClick(); await settle()
   projected = mounted.render(client.HistoryPanel, history.props)
   assert.deepEqual(calls[3][1], { action: 'detail', historyIds: ['h:1'] })
@@ -676,7 +678,7 @@ test('mounted history explicitly archives/reincludes records and permanently pur
   const fixture = contextFixture(); const calls = []; let refreshes = 0
   fixture.ctx.remote.workflowsControls.historyAction = async (id, request) => {
     calls.push([id, clone(request)])
-    if (request.action === 'query') return ok(historyPage([historyRow('h:1', 'ticket', { flags: { done: true } })]))
+    if (request.action === 'query') return ok(historyPage([historyRow('h:1', 'workflow', { flags: { done: true } })]))
     return ok({ revision: 3, operation: { action: request } })
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
@@ -686,11 +688,11 @@ test('mounted history explicitly archives/reincludes records and permanently pur
   button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   assert.match(JSON.stringify(tree), /永久删除.*不.*Git/)
   button(tree, '退出当前注入（保留历史）').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
-  assert.deepEqual(calls[1], ['A', { action: 'set-context', kind: 'ticket', recordId: 'binding-one', included: false }])
+  assert.deepEqual(calls[1], ['A', { action: 'set-context', kind: 'workflow', recordId: 'workflow-one', included: false }])
   assert.equal(refreshes, 1)
   button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   button(tree, '纳入当前注入').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
-  assert.deepEqual(calls[3][1], { action: 'set-context', kind: 'ticket', recordId: 'binding-one', included: true })
+  assert.deepEqual(calls[3][1], { action: 'set-context', kind: 'workflow', recordId: 'workflow-one', included: true })
   button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   button(tree, '永久删除此条历史副本').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   assert.deepEqual(calls[5][1], { action: 'purge', historyIds: ['h:1'], archivedOnly: false })
@@ -709,12 +711,12 @@ test('history fences late pages/details across filters and Session switches, and
   let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   button(tree, '查询历史').props.onClick()
   tree = mounted.render(client.HistoryPanel, props)
-  treeRows(tree).find(row => row.props?.['aria-label'] === '历史类别').props.onChange({ target: { value: 'ticket' } })
+  treeRows(tree).find(row => row.props?.['aria-label'] === '历史类别').props.onChange({ target: { value: 'workflow' } })
   tree = mounted.render(client.HistoryPanel, props); button(tree, '查询历史').props.onClick()
   assert.equal(signals[0].aborted, true, 'changing filter truly aborts the generated transport channel')
   assert(signals[1] instanceof AbortSignal)
-  pending[1](ok(historyPage([historyRow('h:2', 'ticket', { summary: 'A的当前页' })]))); await settle()
-  pending[0](ok(historyPage([historyRow('h:1', 'worktree', { summary: '过期筛选页' })]))); await settle()
+  pending[1](ok(historyPage([historyRow('h:2', 'workflow', { summary: 'A的当前页' })]))); await settle()
+  pending[0](ok(historyPage([historyRow('h:1', 'workflow', { summary: '过期筛选页' })]))); await settle()
   tree = mounted.render(client.HistoryPanel, props); assert(!JSON.stringify(tree).includes('过期筛选页'))
   props = { ...props, sessionId: 'B' }
   tree = mounted.render(client.HistoryPanel, props)
@@ -722,72 +724,47 @@ test('history fences late pages/details across filters and Session switches, and
   mounted.mountEffects(); tree = mounted.render(client.HistoryPanel, props)
   button(tree, '查询历史').props.onClick(); pending[2](ok(historyPage([historyRow('h:1')]))); await settle()
   tree = mounted.render(client.HistoryPanel, props); button(tree, '展开详情').props.onClick()
-  pending[3](ok({ revision: 2, rows: [historyRow('h:1', 'worktree', { snapshot: { text: '不能伪装完整详情' } })], missingHistoryIds: [] })); await settle()
+  pending[3](ok({ revision: 2, rows: [historyRow('h:1', 'workflow', { snapshot: { text: '不能伪装完整详情' } })], missingHistoryIds: [] })); await settle()
   tree = mounted.render(client.HistoryPanel, props)
   assert.match(JSON.stringify(tree), /历史状态未知/)
   assert(!JSON.stringify(tree).includes('不能伪装完整详情'))
   button(tree, '查询历史').props.onClick(); mounted.unmount()
   assert.equal(signals[4].aborted, true, 'unmount cancels the still pending page')
-  pending[4](ok(historyPage([historyRow('h:1', 'worktree', { summary: '卸载后旧响应' })]))); await settle()
+  pending[4](ok(historyPage([historyRow('h:1', 'workflow', { summary: '卸载后旧响应' })]))); await settle()
   assert(!JSON.stringify(mounted.state).includes('卸载后旧响应'))
   assert.equal(requests[2][0], 'B')
 })
 
-test('mounted worktree bindings omit cleaned trees, retain discarded reminders and register business state without Git operations', async t => {
-  const fixture = contextFixture(); const calls = []
-  let current = [bindingRow('active'), bindingRow('discarded', 'discarded'), bindingRow('cleaned', 'cleaned')]
-  fixture.ctx.remote.workflowsControls.readSession = async id => ok(snapshot(id, { worktreeBindings: current }))
-  fixture.ctx.remote.workflowsControls.worktreeAction = async (id, request) => { calls.push([id, clone(request)]); const row = bindingRow('discarded', 'cleaned', 3); return ok({ ...row, value: { ...row.value, business: { state: request.command.state, notes: request.command.notes } }, history: [] }) }
-  fixture.ctx.remote.workflowsControls.resourceAction = () => { throw new Error('legacy physical operations forbidden') }
-  await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
-  const registration = fixture.entries.find(row => row.options?.name === 'sidebar.right.pane.tab')
-  const injected = registration.options.inject('session-one'); const release = injected.observer.retain(); t.after(release); await settle()
-  const tree = client.Details({ sessionId: 'session-one', useTabInfo: () => ({ tab: { visible: true } }), ...injected })
-  const bindings = treeRows(tree).find(row => row.type === client.WorktreeBindingsPanel)
-  assert(bindings, 'new bindings view is mounted, not legacy resource create/retire UI')
-  const inspection = client.ObservedSettingsInspection({ sessionId: 'session-one', ...injected })
-  assert(treeRows(inspection).some(row => row.type === client.WorktreeBindingsPanel))
-  const panel = client.WorktreeBindingsPanel(bindings.props)
-  assert(!JSON.stringify(panel).includes('child-cleaned'))
-  assert.match(JSON.stringify(panel), /废弃但未清理.*待处置/)
-  const selected = treeRows(panel).find(row => row.type === client.WorktreeBindingEditor && row.props.row.bindingId === 'discarded')
-  const mounted = hookFixture(); t.after(() => mounted.unmount())
-  let rendered = mounted.render(client.WorktreeBindingEditor, selected.props); mounted.mountEffects()
-  treeRows(rendered).find(row => row.type === 'select').props.onChange({ target: { value: 'cleaned' } })
-  treeRows(rendered).find(row => row.type === 'textarea').props.onChange({ target: { value: '已按用户约定清理，业务登记' } })
-  const newer = { ...selected.props, row: bindingRow('discarded', 'discarded', 10) }
-  rendered = mounted.render(client.WorktreeBindingEditor, newer)
-  assert.match(JSON.stringify(rendered), /草稿绑定修订 2/)
-  button(rendered, '保存业务登记（不执行 Git）').props.onClick(); await settle()
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0][0], 'session-one')
-  assert.deepEqual({ ...calls[0][1].command, operationId: 'generated' }, { operationId: 'generated', bindingId: 'discarded', expectedRevision: 2, state: 'cleaned', notes: '已按用户约定清理，业务登记' })
-  assert.equal(calls[0][1].action, 'update')
-  rendered = mounted.render(client.WorktreeBindingEditor, newer)
-  assert.match(JSON.stringify(rendered), /已保存业务登记.*未执行.*Git/)
-  assert(!JSON.stringify(calls).includes('principalId'))
+test('former tree and resource editors are absent for all prior binding states', () => {
+  for (const name of ['WorktreeBindingsPanel', 'WorktreeBindingEditor', 'WorktreeObservationsPanel', 'WorktreeObservationEditor', 'ResourceProjection', 'resourceSummary']) {
+    assert.equal(client[name], undefined, name)
+  }
+  for (const state of ['active', 'discarded', 'cleaned']) {
+    const view = snapshot('A', { worktreeBindings: [bindingRow('legacy', state)] })
+    assert.doesNotMatch(client.compactInstrumentSummary(view).detail, /工作树|待处置|legacy/)
+  }
 })
 
 test('mounted windows show reference overage and signed gap while countKnown false never claims native free dispatch slots', async t => {
   const fixture = contextFixture()
   const windows = { instance, capability: 'cooperative', status: 'overcommitted', reason: null, runtimeKnowledge: { runtimeId: 'native-one', known: true, reason: null },
     T: { used: 5, capacity: 4, available: 0, overcommitted: true, overage: 1, gap: -1 },
-    S: { used: 0, capacity: 3, available: 3, overcommitted: false, overage: 0, gap: 3, countKnown: false, byState: { unknown: 0 } } }
-  fixture.ctx.remote.workflowsControls.readSession = async id => ok(snapshot(id, { windows }))
+    S: { used: 4, capacity: 3, available: 0, overcommitted: true, overage: 1, gap: -1, countKnown: false, byState: { unknown: 0 } } }
+  fixture.ctx.remote.workflowsControls.readSession = async id => ok(snapshot(id, { windows, deliveryMap: { used: 4, capacity: 3, rows: Array.from({ length: 4 }, () => ({ held: true })), sources: [{ batch: 'batch' }] } }))
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const header = fixture.entries.find(row => row.options?.name === 'conversation.session.header.utilities')
   const face = header.options.inject('session-one'); const release = face.observe().retain(); t.after(release); await settle()
   const rendered = client.ObservedHeaderEntry({ sessionId: 'session-one', ...face, observer: face.observe() })
-  assert.match(JSON.stringify(rendered), /T 5\/4/); assert.match(JSON.stringify(rendered), /超出 1/); assert.match(JSON.stringify(rendered), /差额 -1/)
+  assert.match(JSON.stringify(rendered), /T 4\/3/); assert.match(JSON.stringify(rendered), /超出 1/); assert.match(JSON.stringify(rendered), /差额 -1/)
   assert.doesNotMatch(JSON.stringify(rendered), /参考/, 'the input-area progress never hedges its own numbers')
-  assert.match(JSON.stringify(rendered), /S 在跑 0/); assert.match(JSON.stringify(rendered), /总数未知/)
+  assert.match(JSON.stringify(rendered), /S 在跑 4/); assert.match(JSON.stringify(rendered), /总数未知/)
   const details = fixture.entries.find(row => row.options?.name === 'sidebar.right.pane.tab')
   const props = { sessionId: 'session-one', useTabInfo: () => ({ tab: { visible: true } }), ...details.options.inject('session-one') }
   const detailTree = client.Details(props)
   const projection = treeRows(detailTree).find(row => row.type === client.WindowProjection)
   assert(projection)
   const projected = client.WindowProjection(projection.props)
-  assert.match(JSON.stringify(projected), /不是硬名额.*不.*额外审批/)
+  assert.doesNotMatch(JSON.stringify(projected), /T 5\/4|占位明细/)
   assert.match(JSON.stringify(projected), /S 是宿主的实时运行状态.*idle 常驻子代理不算在跑.*available 只是参考余量.*不是全机可派发数量/)
   assert.match(JSON.stringify(projected), /countKnown.*false/)
   assert(!JSON.stringify(projected).includes('可以派'))
@@ -798,7 +775,7 @@ test('mounted windows show reference overage and signed gap while countKnown fal
 })
 
 
-test('native execution and created-tree observations show inferred lanes and header cwd limits, never completion or usage claims', async t => {
+test('native execution retains inferred lanes and header cwd limits, not worktree tracking', () => {
   const windows = { instance, capability: 'cooperative', status: 'ready', reason: null, runtimeKnowledge: { runtimeId: 'native-one', known: true, reason: null },
     T: { used: 0, capacity: null, available: null, overcommitted: false },
     S: { used: 2, capacity: null, available: null, overcommitted: false, countKnown: true, byState: { running: 2 } } }
@@ -819,78 +796,32 @@ test('native execution and created-tree observations show inferred lanes and hea
   assert.doesNotMatch(text, /工作树（observed）|worktree observed|worktree=observed|exact initial cwd match/)
   assert.doesNotMatch(text, /已完成任务/)
 
-  const nativeChildren = [
-    { sessionId: 'creator', headerCwd: '/trees/A', relation: 'created-tree', source: 'observed' },
-    { sessionId: 'unknown-header', headerCwd: null, relation: 'created-tree', source: 'observed' },
-  ]
-  const observation = { observationId: 'obs-1', revision: 1, source: 'program', recordedAt: 1, creatorActivity: 'idle',
-    lane: { workflowId: 'flow', ticketIds: ['A'], task: null, source: 'inferred' },
-    nativeChildren,
-    value: { creatorSessionId: 'creator', callId: 'call-1', rootCallId: 'call-1', turn: 1, step: 1, path: '/trees/A',
-      branch: 'worktree-A', baseCommit: 'a'.repeat(40), repositoryRoot: '/repo',
-      check: { state: 'unverified', checkedAt: null, diagnostic: null, facts: null }, business: { state: 'open' } } }
-  const view = snapshot('A', { worktreeObservations: [observation] })
-  const panel = client.WorktreeObservationsPanel({ view, remote: null, refresh: async () => {} })
-  const panelText = JSON.stringify(panel)
-  assert.match(panelText, /原生子会话关联 2 条（created-tree；observed）/)
-  assert.doesNotMatch(panelText, /初始 cwd|initial-cwd/)
-  const editor = client.WorktreeObservationEditor({ sessionId: 'A', row: observation, remote: null, refresh: async () => {} })
-  const editorText = JSON.stringify(editor)
-  assert.match(editorText, /原生子会话关联（created-tree；observed；只证明创建，不是强绑定，也不表示目录正在被使用）/)
-  assert.match(editorText, /lane（inferred）flow · 票 A/)
-  assert.match(editorText, /创建此树（created-tree）/)
-  assert.match(editorText, /creator.*header cwd \/trees\/A（来源值，不证明实际初始目录）/)
-  assert.match(editorText, /unknown-header.*header cwd 未知/)
-  assert.doesNotMatch(editorText, /初始 cwd|initial-cwd/)
-  assert.doesNotMatch(editorText, /正在被使用。/)
-
-  const empty = { ...observation, observationId: 'obs-empty', lane: null, nativeChildren: [] }
-  const emptyEditor = JSON.stringify(client.WorktreeObservationEditor({ sessionId: 'A', row: empty, remote: null, refresh: async () => {} }))
-  assert.match(emptyEditor, /没有可观测的 created-tree 创建者关联；空关联不等于没人使用该目录。/)
-  assert.doesNotMatch(emptyEditor, /初始 cwd|initial-cwd/)
-
-  const invalidRelation = snapshot('A', { worktreeObservations: [{ ...observation,
-    nativeChildren: [{ sessionId: 'sibling', headerCwd: '/trees/A', relation: 'initial-cwd', source: 'observed' }] }] })
-  assert.match(JSON.stringify(client.WorktreeObservationsPanel({ view: invalidRelation, remote: null, refresh: async () => {} })), /工作树观测未知：原生子会话关联来源未知/)
-  const invalidLane = snapshot('A', { worktreeObservations: [{ ...observation,
-    lane: { workflowId: 'flow', ticketIds: ['A'], task: null, source: 'observed' } }] })
-  assert.match(JSON.stringify(client.WorktreeObservationsPanel({ view: invalidLane, remote: null, refresh: async () => {} })), /工作树观测未知：工作树观测 lane 来源未知/)
+  assert.equal(client.WorktreeObservationsPanel, undefined)
 })
 
-test('binding aggregate failure stays unknown in mounted header and late A write cannot refresh or report success under B', async t => {
-  const fixture = contextFixture(); let resolveWrite; let refreshes = 0
-  fixture.ctx.remote.workflowsControls.readSession = async id => ok(snapshot(id, { worktreeBindings: [], health: [{ scope: 'worktree-bindings', status: 'unknown', reason: 'registry unavailable' }] }))
-  fixture.ctx.remote.workflowsControls.worktreeAction = async () => new Promise(resolve => { resolveWrite = resolve })
-  await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
-  const face = fixture.entries.find(row => row.options?.name === 'conversation.session.header.utilities').options.inject('session-one')
-  const release = face.observe().retain(); t.after(release); await settle()
-  const header = client.ObservedHeaderEntry({ ...face, sessionId: 'session-one', observer: face.observe() })
-  assert.match(JSON.stringify(header), /工作树绑定未知/)
-  assert(!JSON.stringify(header).includes('工作树绑定 0'))
-  const view = face.observe().getSnapshot().value
-  const panel = client.WorktreeBindingsPanel({ view, remote: fixture.ctx.remote.workflowsControls, refresh: async () => {} })
-  assert.match(JSON.stringify(panel), /registry unavailable/)
+test('obsolete source types never expose a source cleanup operation', async t => {
   const mounted = hookFixture(); t.after(() => mounted.unmount())
-  let props = { sessionId: 'A', row: bindingRow('binding'), remote: fixture.ctx.remote.workflowsControls, refresh: async () => { refreshes++ } }
-  let tree = mounted.render(client.WorktreeBindingEditor, props); mounted.mountEffects()
-  button(tree, '保存业务登记（不执行 Git）').props.onClick()
-  props = { ...props, sessionId: 'B', row: bindingRow('other') }
-  tree = mounted.render(client.WorktreeBindingEditor, props); mounted.mountEffects()
-  resolveWrite(ok({ ...bindingRow('binding'), history: [] })); await settle()
-  tree = mounted.render(client.WorktreeBindingEditor, props)
-  assert(!JSON.stringify(tree).includes('已保存业务登记'))
-  assert.equal(refreshes, 0, 'late A write must not refresh another Session')
-  assert(!JSON.stringify(tree).includes('child-binding'))
+  let current
+  const remote = { historyAction: async (_, request) => {
+    assert.equal(request.action, 'query')
+    return ok(historyPage([current], { sourceRevisions: { records: 3, windows: 4, worktrees: 5 } }))
+  } }
+  const props = { sessionId: 'A', instance, remote, refresh: async () => assert.fail('no writes') }
+  let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
+  for (const [kind, sourceDomain] of [['worktree', 'worktree-bindings'], ['ticket', 'instruments'], ['decision', 'instruments'], ['ticket-window', 'windows']]) {
+    current = historyRow('h:1', kind, { sourceDomain, recordId: '["wf","item"]' })
+    button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
+    assert(!button(tree, '删除此对象截至本版本的源旧历史（保当前）'), kind)
+  }
 })
 
-test('lossless history boundaries reject malformed summaries and binding writes do not invent success from incomplete receipts', async t => {
+test('lossless history boundaries reject malformed summaries', async t => {
   const fixture = contextFixture(); const replies = [
     historyPage([historyRow('h:1', 'worktree', { snapshot: { accidental: '不能将摘要伪装正文' } })]),
     historyPage([historyRow('h:1')], { revision: undefined }),
     historyPage([historyRow('h:1')], { nextCursor: { ...instance, cut: 2, after: -0, kind: null, recordId: null } }),
   ]
   fixture.ctx.remote.workflowsControls.historyAction = async () => ok(replies.shift())
-  fixture.ctx.remote.workflowsControls.worktreeAction = async () => ok({ bindingId: 'binding', revision: 3 })
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const history = hookFixture(); t.after(() => history.unmount())
   const props = { sessionId: 'A', instance, remote: fixture.ctx.remote.workflowsControls, refresh: async () => {} }
@@ -899,15 +830,9 @@ test('lossless history boundaries reject malformed summaries and binding writes 
     button(tree, '查询历史').props.onClick(); await settle(); tree = history.render(client.HistoryPanel, props)
     assert.match(JSON.stringify(tree), /历史状态未知/); assert(!JSON.stringify(tree).includes('匹配总数 2'))
   }
-  const binding = hookFixture(); t.after(() => binding.unmount())
-  const bindingProps = { ...props, row: bindingRow('binding') }
-  tree = binding.render(client.WorktreeBindingEditor, bindingProps); binding.mountEffects()
-  button(tree, '保存业务登记（不执行 Git）').props.onClick(); await settle(); tree = binding.render(client.WorktreeBindingEditor, bindingProps)
-  assert.match(JSON.stringify(tree), /登记结果未知/)
-  assert(!JSON.stringify(tree).includes('已保存业务登记'))
 })
 
-test('mounted detail editors retain Session-qualified identities and reject an unrelated observer', async t => {
+test('mounted details retain Session-qualified identities and reject an unrelated observer', async t => {
   const fixture = contextFixture()
   const records = { instance, businessRevision: 2, workflows: [], tickets: [], decisions: [{ workflowId: 'wf', decisionId: 'choice', value: { question: '沿任务约定裁决', status: '自定义', pending: true } }],
     summary: { countingScope: 'instance', totalTickets: 0, pendingUserDecisionCount: 0, awaitingImplementationCount: 0, statusCounts: [] } }
@@ -921,7 +846,7 @@ test('mounted detail editors retain Session-qualified identities and reject an u
   const delegation = treeRows(tree).find(row => row.type?.name === 'PolicyDelegation')
   assert.equal(delegation.props.key, 'A:policy-grants')
   const roleKeys = treeRows(tree).filter(row => ['WorktreeBindingsPanel', 'HistoryPanel', 'PolicyDelegation'].includes(row.type?.name)).map(row => row.props.key)
-  assert.deepEqual(roleKeys, ['A:bindings', 'A:history', 'A:policy-grants'])
+  assert.deepEqual(roleKeys, ['A:history', 'A:policy-grants'])
   assert.equal(new Set(roleKeys).size, roleKeys.length, 'sibling roles must not reuse the same Session key')
   const mismatched = client.Details({ ...props, sessionId: 'B' })
   assert.equal(mismatched, null)
@@ -932,8 +857,8 @@ test('mounted history source cleanup uses source document CAS and row cut while 
   const fixture = contextFixture(); const calls = []; let refreshes = 0
   fixture.ctx.remote.workflowsControls.historyAction = async (id, request) => {
     calls.push([id, clone(request)])
-    if (request.action === 'query') return ok(historyPage([historyRow('h:1', 'worktree', { version: 7 })], { revision: 99, sourceRevisions: { records: 12, windows: 15, worktrees: 18 } }))
-    return ok({ scope: 'selected-source-history-only', domain: 'worktrees', sourceRecordsDeleted: true, derivedHistoryDeleted: false, sourceRemovedVersions: 2, derivedPurgedRows: 0, sourceOutcome: 'completed', derivedOutcome: 'completed', nativeConversationDeleted: false, revision: 19, replayed: false, removedVersions: 2 })
+    if (request.action === 'query') return ok(historyPage([historyRow('h:1', 'workflow', { version: 7 })], { revision: 99, sourceRevisions: { records: 18, windows: 15 } }))
+    return ok({ scope: 'selected-source-history-only', domain: 'records', sourceRecordsDeleted: true, derivedHistoryDeleted: false, sourceRemovedVersions: 2, derivedPurgedRows: 0, sourceOutcome: 'completed', derivedOutcome: 'completed', nativeConversationDeleted: false, revision: 19, replayed: false, removedVersions: 2 })
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const mounted = hookFixture(); t.after(() => mounted.unmount())
@@ -947,7 +872,7 @@ test('mounted history source cleanup uses source document CAS and row cut while 
   assert.match(JSON.stringify(tree), /源修订 18.*截至版本 7/)
   action.props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   assert.deepEqual({ ...calls[1][1], request: { ...calls[1][1].request, operationId: 'generated' } },
-    { action: 'purge-source', domain: 'worktrees', request: { operationId: 'generated', expectedRevision: 18, throughRevision: 7, bindingIds: ['binding-one'] } })
+    { action: 'purge-source', domain: 'records', request: { operationId: 'generated', expectedRevision: 18, throughRevision: 7, targets: [{ kind: 'workflow', workflowId: 'workflow-one' }] } })
   assert.equal(calls[1][0], 'owner-one'); assert.equal(typeof calls[1][1].request.operationId, 'string')
   assert.match(JSON.stringify(tree), /已删除所选对象的源旧历史.*保留当前/)
   assert.match(JSON.stringify(tree), /衍生副本未删除/)
@@ -958,9 +883,6 @@ test('mounted history source cleanup uses source document CAS and row cut while 
 test('mounted source cleanup maps only authenticated source row identities to one records or windows target', async t => {
   const cases = [
     { kind: 'workflow', sourceDomain: 'instruments', recordId: 'workflow-one', domain: 'records', expectedRevision: 23, target: { kind: 'workflow', workflowId: 'workflow-one' } },
-    { kind: 'ticket', sourceDomain: 'instruments', recordId: '["wf","local"]', domain: 'records', expectedRevision: 23, target: { kind: 'ticket', workflowId: 'wf', localTicketId: 'local' } },
-    { kind: 'decision', sourceDomain: 'instruments', recordId: '["wf","choice"]', domain: 'records', expectedRevision: 23, target: { kind: 'decision', workflowId: 'wf', decisionId: 'choice' } },
-    { kind: 'ticket-window', sourceDomain: 'windows', recordId: '["wf","local"]', domain: 'windows', expectedRevision: 29, target: { kind: 'ticket', workflowId: 'wf', localTicketId: 'local' } },
     { kind: 'execution', sourceDomain: 'windows', recordId: '["execution-one",4]', domain: 'windows', expectedRevision: 29, target: { kind: 'execution', executionId: 'execution-one' } },
     { kind: 'runtime-knowledge', sourceDomain: 'windows', recordId: 'i-one', domain: 'windows', expectedRevision: 29, target: { kind: 'knowledge' } },
   ]
@@ -968,7 +890,7 @@ test('mounted source cleanup maps only authenticated source row identities to on
   fixture.ctx.remote.workflowsControls.historyAction = async (_id, request) => {
     calls.push(clone(request))
     if (request.action === 'query') return ok(historyPage([historyRow('h:1', current.kind, { sourceDomain: current.sourceDomain, recordId: current.recordId, version: 7 })],
-      { revision: 99, sourceRevisions: { records: 23, windows: 29, worktrees: 31 } }))
+      { revision: 99, sourceRevisions: { records: 23, windows: 29 } }))
     return ok({ scope: 'selected-source-history-only', domain: current.domain, sourceRecordsDeleted: false, derivedHistoryDeleted: false, sourceRemovedVersions: 0, derivedPurgedRows: 0, sourceOutcome: 'completed', derivedOutcome: 'completed', nativeConversationDeleted: false, appliedRevision: 40, replayed: false })
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
@@ -985,17 +907,17 @@ test('mounted source cleanup maps only authenticated source row identities to on
       request: { operationId: 'generated', expectedRevision: entry.expectedRevision, throughRevision: 7, targets: [entry.target] } })
     assert.match(JSON.stringify(tree), /源旧历史未删除.*衍生副本未删除/)
   }
-  assert.equal(new Set(calls.filter(request => request.action === 'purge-source').map(request => request.request.operationId)).size, 6)
+  assert.equal(new Set(calls.filter(request => request.action === 'purge-source').map(request => request.request.operationId)).size, cases.length)
 })
 
 test('source cleanup partial or uncertain receipts remain unknown and expose the operation identity instead of counterfeit success', async t => {
   const fixture = contextFixture(); const writes = []; let refreshes = 0
   const partials = [
     { phase: 'partial', derivedHistoryDeleted: true, sourceRecordsDeleted: false, sourceOutcome: 'failed-or-uncertain', nativeConversationDeleted: false, error: 'source CAS failed' },
-    { scope: 'selected-source-history-only', domain: 'worktrees', sourceRecordsDeleted: true, derivedHistoryDeleted: true, nativeConversationDeleted: false, revision: 19, replayed: false, receiptRecording: 'failed-or-uncertain', error: 'receipt write failed' },
+    { scope: 'selected-source-history-only', domain: 'records', sourceRecordsDeleted: true, derivedHistoryDeleted: true, nativeConversationDeleted: false, revision: 19, replayed: false, receiptRecording: 'failed-or-uncertain', error: 'receipt write failed' },
   ]
   fixture.ctx.remote.workflowsControls.historyAction = async (_id, request) => {
-    if (request.action === 'query') return ok(historyPage([historyRow('h:1', 'worktree', { version: 7 })], { sourceRevisions: { worktrees: 18 } }))
+    if (request.action === 'query') return ok(historyPage([historyRow('h:1', 'workflow', { version: 7 })], { sourceRevisions: { records: 18 } }))
     writes.push(clone(request)); return ok(partials.shift())
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
@@ -1017,7 +939,7 @@ test('source cleanup is disabled for unknown source CAS or malformed selectors a
   const fixture = contextFixture(); let current; let writes = 0
   fixture.ctx.remote.workflowsControls.historyAction = async (_id, request) => {
     if (request.action !== 'query') { writes++; throw new Error('disabled source action must not dispatch') }
-    return ok(historyPage([historyRow('h:1', current.kind ?? 'worktree', current.row ?? {})], current.page ?? {}))
+    return ok(historyPage([historyRow('h:1', current.kind ?? 'workflow', current.row ?? {})], current.page ?? {}))
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const mounted = hookFixture(); t.after(() => mounted.unmount())
@@ -1025,10 +947,10 @@ test('source cleanup is disabled for unknown source CAS or malformed selectors a
   let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   const cases = [
     { row: { version: 7 } },
-    { row: { version: 7 }, page: { sourceRevisions: { worktrees: '18' } } },
-    { row: { version: null }, page: { sourceRevisions: { worktrees: 18 } } },
-    { row: { version: 19 }, page: { sourceRevisions: { worktrees: 18 } } },
-    { kind: 'ticket', row: { sourceDomain: 'instruments', recordId: 'not-a-pair' }, page: { sourceRevisions: { records: 18 } } },
+    { row: { version: 7 }, page: { sourceRevisions: { records: '18' } } },
+    { row: { version: null }, page: { sourceRevisions: { records: 18 } } },
+    { row: { version: 19 }, page: { sourceRevisions: { records: 18 } } },
+    { kind: 'execution', row: { sourceDomain: 'windows', recordId: 'not-a-pair' }, page: { sourceRevisions: { windows: 18 } } },
     { kind: 'runtime-knowledge', row: { sourceDomain: 'windows', recordId: 'other-instance' }, page: { sourceRevisions: { windows: 18 } } },
   ]
   for (const entry of cases) {
@@ -1039,11 +961,11 @@ test('source cleanup is disabled for unknown source CAS or malformed selectors a
     assert(!JSON.stringify(tree).includes('源修订 0'))
     assert(button(tree, '永久删除此条历史副本'), 'derived-copy action remains a separate operation')
   }
-  current = { kind: 'configuration', row: { sourceDomain: 'controls', recordId: 'workspace-one' }, page: { sourceRevisions: { records: 18, windows: 18, worktrees: 18 } } }
+  current = { kind: 'configuration', row: { sourceDomain: 'controls', recordId: 'workspace-one' }, page: { sourceRevisions: { records: 18, windows: 18 } } }
   button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   assert(!button(tree, '删除此对象截至本版本的源旧历史（保当前）'))
   assert(button(tree, '永久删除此条历史副本'))
-  current = { row: { purged: true, source: null }, page: { sourceRevisions: { worktrees: 18 } } }
+  current = { row: { purged: true, source: null }, page: { sourceRevisions: { records: 18 } } }
   button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   assert.equal(button(tree, '永久删除此条历史副本').props.disabled, true)
   assert.equal(button(tree, '删除此对象截至本版本的源旧历史（保当前）').props.disabled, false, 'purged derived copy does not prove source history was purged')
@@ -1054,7 +976,7 @@ test('late source cleanup acknowledgement is cancelled and fenced when the selec
   const fixture = contextFixture(); let resolveWrite; let pendingSignal; let refreshes = 0; const calls = []
   fixture.ctx.remote.workflowsControls.historyAction = async (id, request, signal) => {
     calls.push([id, clone(request)])
-    if (request.action === 'query') return ok(historyPage([historyRow('h:1')], { sourceRevisions: { worktrees: 18 } }))
+    if (request.action === 'query') return ok(historyPage([historyRow('h:1')], { sourceRevisions: { records: 18 } }))
     pendingSignal = signal; return new Promise(resolve => { resolveWrite = resolve })
   }
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
@@ -1066,7 +988,7 @@ test('late source cleanup acknowledgement is cancelled and fenced when the selec
   props = { ...props, sessionId: 'selected-child' }
   tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   assert.equal(pendingSignal.aborted, true)
-  resolveWrite(ok({ scope: 'selected-source-history-only', domain: 'worktrees', sourceRecordsDeleted: true, derivedHistoryDeleted: true, nativeConversationDeleted: false, revision: 19, replayed: false })); await settle()
+  resolveWrite(ok({ scope: 'selected-source-history-only', domain: 'records', sourceRecordsDeleted: true, derivedHistoryDeleted: true, nativeConversationDeleted: false, revision: 19, replayed: false })); await settle()
   tree = mounted.render(client.HistoryPanel, props)
   assert(!JSON.stringify(tree).includes('已删除所选对象的源旧历史')); assert.equal(refreshes, 0)
   button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
@@ -1082,37 +1004,9 @@ test('settings identity guard never adopts an unrelated observer or changes its 
   observer.dispose()
 })
 
-test('resource domain failure is unknown rather than zero, while cold physical facts preserve metadata count', async () => {
-  const failed = snapshot('A', { resources: [], health: [{ scope: 'resources', status: 'unknown', reason: 'storage-uncertain: root read failed' }] })
-  const original = clone(failed)
-  const summary = client.resourceSummary(failed)
-  assert.equal(summary.count, null)
-  assert.match(summary.label, /资源未知/)
-  assert.match(client.compactInstrumentSummary(failed).detail, /root read failed/)
-  assert(!client.compactInstrumentSummary(failed).parts.some(part => part.includes('资源 0')))
-  const observer = new client.SessionObserver('A', async () => ok(failed), 0)
-  const release = observer.retain(); await settle()
-  const header = client.ObservedHeaderEntry({ sessionId: 'A', observer, openDetails: () => {} })
-  assert.match(JSON.stringify(header), /资源未知/)
-  assert(!JSON.stringify(header).includes('资源 0'))
-  const details = client.Details({ observer, sessionId: 'A', remote: {}, openDetails: () => {}, useTabInfo: () => ({ tab: { visible: true } }) })
-  const settings = client.ObservedSettingsInspection({ observer, sessionId: 'A' })
-  for (const rendered of [details, settings]) {
-    const block = treeRows(rendered).find(row => row.props?.['aria-label'] === '资源读取未知')
-    assert(block)
-    assert.match(JSON.stringify(block), /root read failed/)
-    assert(!treeRows(block).some(row => row.type === 'pre' && row.props.children.includes('[]')))
-  }
-  assert.deepEqual(clone(failed), original, 'display correction does not change actual data or health')
-  const empty = snapshot('A', { resources: [], health: [] })
-  assert.equal(client.resourceSummary(empty).count, 0)
-  assert.equal(client.resourceSummary(empty).label, '资源 0')
-  assert.match(JSON.stringify(client.ResourceProjection({ view: empty })), /资源 0/)
-  const cold = snapshot('A', { resources: [{ resourceId: 'r-one', status: 'retained', actualCanRetire: { allowed: false, facts: null, reasons: ['physical-inspection-unknown'] } }],
-    health: [{ scope: 'resource:r-one', status: 'unknown', reason: 'physical-inspection-unknown' }] })
-  assert.equal(client.resourceSummary(cold).count, 1)
-  assert.equal(client.resourceSummary(cold).label, '资源 1')
-  const coldProjection = JSON.stringify(client.ResourceProjection({ view: cold }))
-  assert.match(coldProjection, /资源 1/); assert.match(coldProjection, /physical-inspection-unknown/)
-  release(); observer.dispose()
+test('resource failures and retained physical facts neither create a count nor alter the projection', () => {
+  const view = snapshot('A', { resources: [{ resourceId: 'retained-tree' }], health: [{ scope: 'resources', status: 'unknown', reason: 'root read failed' }] })
+  const original = clone(view)
+  assert.deepEqual(client.compactInstrumentSummary(view), client.compactInstrumentSummary(snapshot('A')))
+  assert.deepEqual(clone(view), original)
 })

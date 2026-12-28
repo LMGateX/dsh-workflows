@@ -43,10 +43,28 @@ async function seededMounted(t, oldVersions) {
   // Public policy CAS invalidates the actual runtime; no access to private project/cache helpers.
   const saved = await f.runtime.readPolicy(operator, signal())
   await f.runtime.savePolicy(operator, policy(undefined, { display: { header: false } }), saved.revision, signal())
+  // Measure the preserved, full storage projection, not an ordinary runtime endpoint.
+  // Reuse the mounted authorization and the same source as the actual model below.
+  const controls = new core.WorkspaceControls(ports.controlsStorage, ports.authority)
+  const retained = new core.SessionInstruments(controls, ports.instrumentStorage, {
+    async resolveAccess(principal, sessionId, requested, access, control) {
+      assert.equal(access, 'read')
+      const identity = await f.runtime.readModelIdentity(caller('root'), sessionId, control)
+      assert.equal(identity.caller.principalId, principal)
+      assert.deepEqual(identity.instance, requested)
+      return { author: identity.caller, scope: identity.scope }
+    },
+  })
+  const legacy = await retained.read(caller('root').principalId, 'root', {}, signal())
+  assert.equal(legacy.decisions[0].history.length, oldVersions + 1)
+  assert.deepEqual(legacy.decisions[0].value, currentDecision)
+  assert.equal(legacy.changes.length, oldVersions + 2)
   const full = await f.runtime.readSession(caller('root'), 'root', signal())
-  assert.equal(full.records.decisions[0].history.length, oldVersions + 1)
-  assert.deepEqual(full.records.decisions[0].value, currentDecision)
-  return { ...f, fullBytes: bytes(full), revision: full.records.revision, sourceSummary: full.records.summary }
+  assert.deepEqual(full.records.decisions, [])
+  assert.deepEqual(full.records.changes, [])
+  assert.equal(full.records.revision, legacy.revision)
+  const { countingScope, totalTaskReferences } = full.records.summary
+  return { ...f, fullBytes: bytes(legacy), revision: legacy.revision, sourceSummary: { countingScope, totalTaskReferences } }
 }
 
 function execution(f, index) {
@@ -57,12 +75,14 @@ function assertCurrent(value, expectedSummary, expectedRevision) {
   assert.equal(value.schemaVersion, 2)
   assert.equal(value.kind, 'current')
   assert.equal(value.revisions.records, expectedRevision, 'all repeated reads retain the same source revision')
-  const { statusCounts, ...expectedCounts } = expectedSummary
-  assert.deepEqual(value.records.summary, expectedCounts)
-  assert.equal(value.collections['status-count'].total, statusCounts.length, 'status rows are explicitly counted and pageable, not dropped')
+  assert.deepEqual(value.records.summary, expectedSummary)
+  assert.equal(value.collections['task-reference'].total, expectedSummary.totalTaskReferences)
+  for (const retired of ['decision', 'ticket', 'status-count', 'window-ticket', 'pending-release'])
+    assert.equal(Object.hasOwn(value.collections, retired), false)
   const encoded = JSON.stringify(value)
   assert.equal(encoded.includes('"history":'), false, 'current DTO cannot return retained row histories')
   assert.equal(encoded.includes('"changes":'), false, 'current DTO cannot return the duplicate changes representation')
+  assert.doesNotMatch(encoded, /same current conclusion|Choose delivery|same current context/)
   assert.equal(encoded.includes('RRRRRRRRRRRRRRRR'), false, 'old selected body never leaks in metadata or diagnostics')
 }
 function renderedText(result) {

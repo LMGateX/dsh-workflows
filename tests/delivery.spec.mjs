@@ -8,7 +8,7 @@ async function sessionEditor(page, id) {
   await expect(field(page, 'session')).toBeVisible()
   await field(page, 'session').selectOption(id)
 }
-const collaboration = page => page.getByText('协作', { exact: true }).first()
+const collaboration = (page, label = '协作') => page.getByText(label, { exact: true }).first()
 
 const inboxCard = page => page.getByRole('region', { name: '收件箱', exact: true })
 const scope = (page, key) => inboxCard(page).locator(`[data-inbox-scope="${key}"]`)
@@ -88,8 +88,16 @@ for (const theme of ['light', 'dark']) {
           if (key === 'advanced') await expect(settings.getByText(/独立的第二行会话标题/)).toBeVisible()
           for (const view of views[key] ?? [null]) {
             if (view) await settingsView(page, view)
-            if (view === 'tools') await expect(page.getByLabel('模型工具：协作记录', { exact: true })).toBeVisible()
-            if (view === 'features') await expect(page.getByLabel('任务票参考上限（T）', { exact: true })).toBeVisible()
+            if (view === 'tools') {
+              const tools = page.getByRole('region', { name: '模型工具', exact: true })
+              await expect(tools.getByLabel('模型工具：协作身份', { exact: true })).toBeVisible()
+              const assignments = tools.locator('details[aria-label=任务与委派]')
+              if (!(await assignments.evaluate(group => group.open))) await assignments.locator('summary').click()
+              await expect(tools.getByLabel('模型工具：文档映射', { exact: true })).toBeVisible()
+              await expect(tools).toContainText('workflows_mapping')
+              await expect(tools).not.toContainText(/workflows_(?:window|decision|worktree|resource)\b/)
+            }
+            if (view === 'features') await expect(page.getByLabel('在办参考值（T）', { exact: true })).toBeVisible()
             if (view === 'grants') await expect(field(page, 'session')).toBeVisible()
             if (view === 'supervision') await expect(page.getByLabel('请求启用交付监督', { exact: true })).toBeVisible()
             if (view === 'authorization') await expect(page.getByLabel('选择预授权会话')).toBeVisible()
@@ -185,8 +193,7 @@ test('inbox takeover is scoped before any session exists and stale editors canno
 })
 
 test('compact summary retains the pending decision and remembers phone and desktop choices separately', async ({ boot }) => {
-  const decision = { question: '核对出版日期？' + 'LongTitle'.repeat(40), status: '待核', pending: true,
-    addressee: { kind: 'user' }, options: [{ key: 'A', label: '今日出版' }, { key: 'B', label: '下周出版' }] }
+  const decision = { question: '核对出版日期？' + 'LongTitle'.repeat(40), context: '已完成排版。', impact: '影响出刊日期。', options: [{ key: 'A', label: '今日出版' }, { key: 'B', label: '下周出版' }] }
   const extraWorkflows = ['Appendix '.repeat(18).trim(), 'Footnotes'.repeat(20)]
   await boot({ worker, decision, extraWorkflows }, async ({ open, current, command }) => {
     const page = await open('dark', current)
@@ -248,16 +255,17 @@ test('compact summary retains the pending decision and remembers phone and deskt
     await dock.locator('details[data-decision-item] > summary').click()
     await dock.getByRole('button', { name: '插入选项：今日出版' }).click()
     await expect(dock).toContainText('仅插入输入框，尚未发送或记录裁决。')
-    expect(await command('decision')).toMatchObject({ pending: true, sameContext: true })
+    expect(await command({ change: 'check' })).toBe(true)
+    expect(await command('decision-state')).toEqual({ source: 'current', count: 1, pending: ['publication'] })
   })
 })
 
 test('expanded decisions show the whole question and context before options in the input dock and sidebar', async ({ boot }) => {
   const question = '是否将勘误纳入本次出版？' + '须先统一目录和正文的页码。'.repeat(9) + '请确认纳入时点。'
   const context = '本次处理可以避免重印。\n\n审校凭据：' + 'x'.repeat(400) + '\n末段：新版已排版。'
-  const decision = { question, context, pending: true, addressee: { kind: 'user' }, status: '待核',
+  const decision = { question, context,
     options: [{ key: 'A', label: '稍后处理' }, { key: 'B', label: '本次处理' }],
-    recommendation: 'B', impact: '延迟一天', result: '旧答复' }
+    recommendation: 'B', impact: '延迟一天' }
   async function readBody(item) {
     const heading = item.getByRole('heading', { name: '问题：' + question, exact: true })
     await expect(heading).toBeVisible()
@@ -273,7 +281,7 @@ test('expanded decisions show the whole question and context before options in t
       expect(index, label).toBeGreaterThan(last)
       last = index
     }
-    await expect(item.getByText('旧答复', { exact: true })).not.toBeVisible()
+    await expect(item.getByRole('button', { name: /^阅读 \/ 编辑/ })).toHaveCount(0)
     expect(await item.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
   }
   await boot({ worker, decision }, async ({ open, current, command }) => {
@@ -285,27 +293,58 @@ test('expanded decisions show the whole question and context before options in t
     await item.locator(':scope > summary').click()
     await page.setViewportSize({ width: 1024, height: 768 })
     await readBody(item)
-    await expect(item.locator('details > summary')).toHaveText(['已记录结果', '标识与来源', '技术详情'])
+    await expect(item.getByText('标识与来源', { exact: true })).toBeVisible()
     await expect(item.locator('details[open]')).toHaveCount(0)
     await pending.click()
     await collaboration(page).click()
     const row = page.getByRole('region', { name: '协作详情' }).locator('[data-decision-item]')
     await row.locator(':scope > summary').click()
     await readBody(row)
-    await row.getByRole('button', { name: /^阅读 \/ 编辑/ }).click()
-    const editor = page.getByRole('region', { name: '裁决阅读与编辑' })
-    await readBody(editor)
-    await editor.getByRole('button', { name: '本次处理', exact: true }).click()
-    await expect(editor.getByLabel('用户答复')).toHaveValue('本次处理')
-    expect(await command('decision')).toEqual({ answer: '旧答复', pending: true, sameContext: true })
-    await editor.getByLabel('仍 pending').uncheck()
-    await editor.getByRole('button', { name: '按明确选择记录裁决' }).click()
-    await expect(editor).toContainText('已记录你的裁决')
-    expect(await command('decision')).toEqual({ answer: '本次处理', pending: false, sameContext: true })
+    await row.getByText('标识与来源', { exact: true }).click()
+    await expect(row).toContainText('工作流：articles · 事项：publication · 修订 1')
+    await expect(row.getByText('来源：plans/editorial.md · 文档修订 1', { exact: true })).toBeVisible()
+    await expect(row.getByRole('button', { name: '按明确选择记录裁决' })).toHaveCount(0)
+    expect(await command({ change: 'check' })).toBe(true)
+    expect(await command('decision-state')).toEqual({ source: 'current', count: 1, pending: ['publication'] })
   })
 })
 
-test('the composer reads one progress strip from the mapped document, even when T changes views', async ({ boot }) => {
+test('mapped questions follow additions, partial answers, resolution and loss of source validity', async ({ boot }) => {
+  const decision = { question: '核对目录和正文？', context: '新版已排版。', impact: '延迟一天',
+    options: [{ key: 'A', label: '确认' }, { key: 'B', label: '重排' }], recommendation: 'A' }
+  await boot({ worker, decision }, async ({ open, current, command }) => {
+    const page = await open('light', current)
+    const summary = page.locator('[data-workflows-input-summary]')
+    const count = summary.locator('[data-input-entrance=pending]')
+    const refresh = { timeout: 15_000 }
+    await expect(count).toHaveText('待你裁决 1')
+    await command({ change: 'add' })
+    await expect(count).toHaveText('待你裁决 2', refresh)
+    await command({ change: 'partial' })
+    const en = await open('dark', current, 'en-US')
+    const pending = en.locator('[data-workflows-input-summary] [data-input-entrance=pending]')
+    await expect(pending).toHaveText('Pending your decision 2')
+    await pending.click()
+    const items = en.locator('[data-workflows-input-summary] [data-decision-item]')
+    await expect(items).toHaveCount(2)
+    const row = items.filter({ hasText: decision.question })
+    await row.locator(':scope > summary').click()
+    await expect(row.getByText('Still to answer: 还需确认正文吗？', { exact: true })).toBeVisible()
+    expect(await command('decision-state')).toEqual({ source: 'current', count: 2, pending: ['index', 'publication'] })
+    await command({ change: 'resolve' })
+    await expect(count).toHaveText('待你裁决 1', refresh)
+    await count.click()
+    await expect(summary.locator('[data-decision-item]')).toHaveCount(1)
+    await expect(summary).toContainText('是否重排索引？')
+    expect(await command('decision-state')).toEqual({ source: 'current', count: 1, pending: ['index'] })
+    await command({ change: 'duplicate' })
+    await expect(summary).toContainText('裁决来源未知', refresh)
+    await expect(summary).not.toContainText(/是否重排索引|待你裁决\s*\d/)
+    expect((await command('decision-state')).source).toBe('unknown')
+  })
+})
+
+test('the composer distinguishes document occupancy, in-progress nodes and live execution', async ({ boot }) => {
   await boot({ worker, documentMap: true }, async ({ open, current, command }) => {
     const page = await open('dark', current)
     const dock = page.locator('[data-workflows-input-summary]')
@@ -315,7 +354,7 @@ test('the composer reads one progress strip from the mapped document, even when 
     const gear = dock.getByRole('button', { name: '裁决设置', exact: true })
     const t = dock.locator('[data-input-entrance=T]')
     const s = dock.locator('[data-input-entrance=S]')
-    const active = strip.getByRole('button', { name: '进行中 8/8', exact: true })
+    const active = strip.getByRole('button', { name: '进行中 8', exact: true })
     const blocked = strip.getByRole('button', { name: '阻塞 1', exact: true })
     async function hue(button) {
       return button.evaluate(node => {
@@ -331,12 +370,12 @@ test('the composer reads one progress strip from the mapped document, even when 
       await expect(gear.locator('svg')).toBeVisible()
       await expect(gear).toHaveAttribute('title', '裁决设置')
       await expect(strip.locator('[data-input-entrance=pending]')).toHaveCount(0)
-      await expect(strip.getByRole('button')).toHaveText(['', '', 'S 0/8', '进行中 8/8', '阻塞 1'])
+      await expect(strip.getByRole('button')).toHaveText(['', '', 'S 0/8', 'T 9/8', '进行中 8', '阻塞 1'])
       await expect(strip).toContainText('共 10 个节点')
       await expect(active).toBeVisible()
       await expect(blocked).toBeVisible()
       await expect(strip).not.toContainText('完成 0')
-      await expect(t).toHaveCount(0)
+      await expect(t).toHaveText('T 9/8')
       await expect(strip).not.toContainText(/差额|delivery[.]md/)
       await expect(s).toHaveAccessibleDescription('S 0/8 · 直接 0 · 更深 0 · 深度未知 0')
       await expect(s).toHaveAttribute('title', 'S 0/8 · 直接 0 · 更深 0 · 深度未知 0')
@@ -353,7 +392,7 @@ test('the composer reads one progress strip from the mapped document, even when 
     // The regular desktop read should cost only one row, including the controls.
     const geometry = await dock.evaluate(el => {
       const box = selector => el.querySelector(selector).getBoundingClientRect()
-      const ordered = ['[data-wf-settings]', '[data-wf-source]', '[data-input-entrance=S]', '[data-node-status=inProgress]', '[data-node-status=blocked]', '[data-wf-counts] > span']
+      const ordered = ['[data-wf-settings]', '[data-wf-source]', '[data-input-entrance=S]', '[data-input-entrance=T]', '[data-node-status=inProgress]', '[data-node-status=blocked]', '[data-wf-counts] > span']
       const left = ordered.map(selector => box(selector).left)
       const centers = ordered.map(selector => {
         const { y, height } = box(selector)
@@ -372,6 +411,8 @@ test('the composer reads one progress strip from the mapped document, even when 
     await expect(heading).toBeFocused()
     await page.keyboard.press('Tab')
     await expect(s).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(t).toBeFocused()
     await page.keyboard.press('Tab')
     await expect(active).toBeFocused()
     await heading.press('Enter')
@@ -399,7 +440,7 @@ test('the composer reads one progress strip from the mapped document, even when 
     expect(hierarchy[0]).toBeGreaterThan(hierarchy[1])
     expect(hierarchy[1]).toBeGreaterThan(hierarchy[2])
     await expect(detail.getByText('flow · legacy')).toBeHidden()
-    await detail.getByText('标识与回执').click()
+    await detail.getByText('节点标识').click()
     await expect(detail.getByText('flow · legacy')).toBeVisible()
     await detail.getByRole('button', { name: '关闭详情' }).click()
     await expect(blocked).toBeFocused()
@@ -416,11 +457,10 @@ test('the composer reads one progress strip from the mapped document, even when 
     await expect(doing).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(active).toBeFocused()
-    await heading.click()
     await t.press('Enter')
     await expect(dock.getByRole('region', { name: '文档占位', exact: true }).getByRole('article')).toHaveCount(9)
     await dock.getByRole('button', { name: '关闭详情' }).click()
-    await expect(heading).toBeFocused()
+    await expect(t).toBeFocused()
     await checkCounts()
     await heading.press('Enter')
     await path.press('Enter')
@@ -444,13 +484,14 @@ test('the composer reads one progress strip from the mapped document, even when 
     expect(await strip.evaluate(n => n.scrollWidth <= n.clientWidth)).toBe(true)
     await path.click()
     await expect(preview).toBeInViewport()
-    expect(await command('map-state')).toEqual({ revision: 1, used: 9, configuration: 1, hostUsed: 0, status: 'current' })
+    expect(await command('map-state')).toEqual({ revision: 1, used: 9, configuration: 1, status: 'current' })
     await command({ change: 'accept' })
     const en = await open('light', current, 'en-US')
     const next = en.locator('[data-wf-document]')
-    await expect(next).toContainText('In progress 9/8')
+    await expect(next.locator('[data-input-entrance=T]')).toHaveText('T 9/8')
+    await expect(next.locator('[data-node-status=inProgress]')).toHaveText('In progress 9')
     await expect(next).not.toContainText(/Done|Blocked/)
-    await next.getByRole('button', { name: 'In progress 9/8' }).click()
+    await next.getByRole('button', { name: 'In progress 9' }).click()
     const activePanel = en.getByRole('region', { name: 'Nodes in progress', exact: true })
     await expect(activePanel.getByRole('article')).toHaveCount(9)
     await activePanel.getByText('Document source', { exact: true }).click()
@@ -462,8 +503,8 @@ test('the composer reads one progress strip from the mapped document, even when 
     const done = returned.locator('[data-wf-document]').getByRole('button', { name: '完成 9' })
     await expect(done).toBeVisible()
     expect(await hue(done)).toBe('green')
-    await expect(returned.locator('[data-input-entrance=T]')).toHaveCount(0)
-    await expect(returned.getByRole('button', { name: '进行中 0/8', exact: true })).toBeVisible()
+    await expect(returned.locator('[data-input-entrance=T]')).toHaveText('T 0/8')
+    await expect(returned.getByRole('button', { name: '进行中 0', exact: true })).toBeVisible()
     const running = returned.locator('[data-workflows-input-summary] [data-input-entrance=S]')
     await expect(running).toHaveText('S 1+1/8')
     await running.hover()
@@ -489,20 +530,25 @@ test('one document drives both task references and T through hold, acceptance, r
     await page.getByLabel('选择查看会话', { exact: true }).selectOption(current.id)
     const panel = page.getByRole('region', { name: '设置页会话仪器', exact: true })
     const tasks = panel.getByRole('region', { name: '映射的任务引用', exact: true })
-    const held = panel.getByRole('region', { name: '文档占位', exact: true })
+    // Settings shows all mapped rows. Keep the same session's T-only view open in a second window.
+    const reader = await open('dark', current)
+    const dock = reader.locator('[data-workflows-input-summary]')
+    await dock.locator('[data-input-entrance=T]').click()
+    const held = dock.getByRole('region', { name: '文档占位', exact: true })
+    const observed = { timeout: 15_000 } // foreground refresh interval plus Remote deadline
     async function refresh(change) {
       expect(await command({ change })).toBe(true)
       await panel.getByRole('button', { name: '刷新所选会话', exact: true }).click()
     }
     async function verify(revision, stage, used) {
       for (const view of [tasks, held]) {
-        await expect(view.getByText('修订 ' + revision, { exact: true })).toBeVisible()
+        await expect(view.getByText('修订 ' + revision, { exact: true })).toBeVisible(observed)
         await expect(view.getByText(`T ${used}/8`, { exact: true })).toBeVisible()
         await expect(view).toContainText('.agents/worktrees/integration/plans/B07/delivery.md')
         await expect(view).toContainText('可能滞后')
         await expect(view.getByRole('article')).toHaveCount(view === tasks ? 10 : used)
-        await expect(view.locator('[data-host-match=missing]')).toHaveCount(used)
-        if (used) await expect(view.getByRole('status')).toContainText(`${used} 项未对上宿主占位`)
+        await expect(view.locator('[data-host-match]')).toHaveCount(0)
+        await expect(view).not.toContainText('宿主占位')
         if (view === held && !used) {
           await expect(view).toContainText('这一版没有在办节点')
           continue
@@ -513,24 +559,25 @@ test('one document drives both task references and T through hold, acceptance, r
         await expect(row).toContainText('负责人 Mina')
         await expect(row.getByText(stage, { exact: true })).toBeVisible()
         await expect(row).toContainText(used ? '占用 T' : '未占用')
-        await expect(row.getByText('Awaiting figures', { exact: true })).toHaveCount(stage === 'hold' ? 1 : 0)
+        await expect(row.getByText('Awaiting figures', { exact: true })).toHaveCount(stage === 'lifted' ? 1 : 0)
+        await expect(row).not.toContainText('Awaiting cover')
       }
       await expect(tasks.getByRole('article').filter({ hasText: 'B07/D02' })).toContainText('未占用')
       await expect(held).not.toContainText('B07/D02')
-      expect(await command('map-state')).toEqual({ revision, used, configuration: 1, hostUsed: 0, status: 'current' })
+      expect(await command('map-state')).toEqual({ revision, used, configuration: 1, status: 'current' })
     }
-    await verify(1, 'hold', 9)
+    await verify(1, 'lifted', 9)
     await refresh('accept')
     await verify(2, 'accepted', 9)
     await refresh('return')
     await verify(3, 'return_verified', 0)
     await refresh('stale')
     for (const view of [tasks, held]) {
-      await expect(view.getByText('T 未知', { exact: true })).toBeVisible()
+      await expect(view.getByText('T 未知', { exact: true })).toBeVisible(observed)
       await expect(view.getByRole('status')).toContainText('版本过期')
       await expect(view.getByRole('article')).toHaveCount(0)
     }
-    expect(await command('map-state')).toEqual({ revision: 1, used: null, configuration: 1, hostUsed: 0, status: 'stale' })
+    expect(await command('map-state')).toEqual({ revision: 1, used: null, configuration: 1, status: 'stale' })
   })
 })
 
@@ -646,11 +693,11 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
     })
     await save(page, command, 1)
     await expect(field(view, 'row')).toHaveCount(7, { timeout: 12_000 })
-    await expect(field(view, 'panel')).toContainText(/T 7.*L0|L0.*T 7/)
+    await expect(field(view, 'panel')).toContainText(/未关联 7.*L0|L0.*未关联 7/)
     await expect(field(view, 'row').last()).toContainText('chapter-7')
     for (const handle of ['B07/D20', 'B08/D20']) {
       const summary = field(view, 'row').filter({ hasText: handle }).locator(':scope > summary')
-      await expect(summary).toContainText(`组 articles · 本地句柄 ${handle} · T 第 1 代`)
+      await expect(summary).toContainText(`组 articles · 本地句柄 ${handle}`)
     }
     await expect(field(view, 'inbox')).toHaveCount(0)
     expect(read).toEqual([])
@@ -675,7 +722,7 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
     await field(seventh, 'scopeRef').fill('whole-chapter')
     await field(seventh, 'submit').click()
     await expect(field(view, 'panel')).toContainText('已保存，责任修订 1')
-    await expect(seventh.locator(':scope > summary')).toContainText(/组 articles · 本地句柄 chapter-7 · T 第 1 代 · 任务主责：source · (任务主责运行中|未见任务主责运行|运行未知)/)
+    await expect(seventh.locator(':scope > summary')).toContainText(/组 articles · 本地句柄 chapter-7 · 任务主责：source · (任务主责运行中|未见任务主责运行|运行未知)/)
     const linked = (await command('responsibility')).rows.find(row => row.handle.localTicketId === 'chapter-7')
     expect(linked.links).toMatchObject([{ memberRef: member.memberRef, role: 'owner', scopeRef: 'whole-chapter' }])
     await command('settle')
@@ -723,11 +770,11 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
   })
   await boot({ worker, resume }, async ({ open, current, command }) => {
     const view = await open('light', { ...current, locale: 'en-US' })
-    await collaboration(view).click()
+    await collaboration(view, 'Collaboration').click()
     await expect(field(view, 'inbox')).toHaveText('Open inbox')
     const seventh = field(view, 'row').filter({ hasText: 'chapter-7' })
     await seventh.locator(':scope > summary').click()
-    await expect(seventh.locator(':scope > summary')).toContainText('Group articles · Local handle chapter-7 · T generation 1 · Task owner: source')
+    await expect(seventh.locator(':scope > summary')).toContainText('Group articles · Local handle chapter-7 · Task owner: source')
     await expect(seventh).toContainText(/Task owner · source · .*Delegation version 1 · Slot revision 1/)
     await field(view, 'inbox').click()
     await expect(field(view, 'item')).toHaveCount(3)
@@ -927,7 +974,7 @@ test('sender focus survives a cold reopen without changing message state or gran
   })
   await boot({ worker, resume }, async ({ open, current, command }) => {
     const view = await open('light', { ...current, locale: 'en-US' })
-    await collaboration(view).click()
+    await collaboration(view, 'Collaboration').click()
     await field(view, 'inbox').click()
     await expect(field(view, 'groups')).toHaveText('Browse senders')
     await field(view, 'groups').click()
@@ -987,7 +1034,7 @@ test('a frozen cross-page archive skips concurrent changes and restores exact or
   })
   await boot({ worker, resume }, async ({ open, current, command }) => {
     const view = await open('light', { ...current, locale: 'en-US' })
-    await collaboration(view).click()
+    await collaboration(view, 'Collaboration').click()
     await field(view, 'inbox').click()
     await expect(field(view, 'item')).toHaveCount(3)
     await expect(field(view, 'panel')).toContainText('New after preview')

@@ -64,7 +64,16 @@ test('optional authoring pack exposes only the English entry and its three refer
   }
   assert.match(companion, /导航 Skill/)
   for (const text of [skill.content, companion]) assert.doesNotMatch(text, /workflow\.yaml|skillsDir/)
-  assert.deepEqual(skill.content.match(/workflows_[a-z]+/g), ['workflows_edit', 'workflows_record', 'workflows_decision', 'workflows_assign', 'workflows_worktree', 'workflows_history'])
+  const guide = await readFile(join(skill.resourcePath, 'references', 'collaboration-tools.md'), 'utf8')
+  const translated = await readFile(join(root, 'examples/workflow-authoring', skill.name, 'references', 'collaboration-tools.zh-CN.md'), 'utf8')
+  assert.deepEqual(translated.match(/`[^`]+`/g), guide.match(/`[^`]+`/g))
+  for (const text of [skill.content, companion]) {
+    assert.match(text, /`workflows_edit`/)
+    assert.match(text, /references\/collaboration-tools(?:\.zh-CN)?\.md/)
+  }
+  for (const text of [skill.content, companion, guide, translated]) {
+    assert.doesNotMatch(text, /workflows_(?:window|worktree|resource|decision)\b|put-ticket|set-task-progress|put-decision|adopt-decision-recommendation/)
+  }
   assert.deepEqual((await readdir(skill.resourcePath)).sort(), ['SKILL.md', 'references'])
   assert.deepEqual((await readdir(join(skill.resourcePath, 'references'))).sort(), ['collaboration-tools.md', 'terminology.md', 'versioned-release.md'])
 })

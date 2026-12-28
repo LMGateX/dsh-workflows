@@ -1,20 +1,14 @@
 # DSH Workflows
 
-[中文](README.zh-CN.md) · [Download v0.29.2](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.29.2) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.29.2/docs/workflow-guide.md)
+[中文](README.zh-CN.md) · [Download v0.30.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.30.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.30.0/docs/workflow-guide.md)
 
 Use different Skills in different DeepSeek Harness workspaces. Keep the bundled Matt Pocock set in one project, use a local team library in another, or read a workflow from `main` while coding on a feature branch. Collaboration controls are independent.
 
-**0.29.2 · Composer order.** Settings and the document icon come first. Pending decisions appear before S, followed by active, blocked and completed nodes.
+**0.30.0 · [Document mappings](CONTROLS.md#delivery-map).** Maintain delivery and open questions in your project, not a second session ledger. Map either source or both. The UI derives progress, T occupancy and pending questions. The plugin no longer tracks worktrees; use your workflow, Git and native DSH tools.
 
-**0.29.1 · Compact progress.** Open mapped files from the document icon. Hover over S to see direct, deeper and unknown-depth counts.
+**Upgrading? [Reconcile before switching](MIGRATION.md#projection-cutover).** Preserve active holds, open questions, receipts and worktree custody before replacing the plugin. Old data is not a live fallback. Installing a package does not transfer assignments or authorize cleanup.
 
-**New in 0.29.0.** Click a [delivery status](CONTROLS.md#delivery-map) to see the matching nodes and reasons. Ordinary sessions load the editing tool on demand. Ask a supported tool for `help` to see its full contract.
-
-**0.28.0 · Settings navigation.** Open Workflow management to edit a workspace directly. Use the sidebar on wide screens or the category menu on narrow screens. Related options appear across the top of each page. Switching pages does not save your changes.
-
-**0.27.1: [delivery maps](CONTROLS.md#delivery-map)** can read `.agents/worktrees/<name>/…/delivery.md` in the main workspace. T is a reference, not a hard cap: both views can show 9/8. Refreshing does not reserve or release a host slot.
-
-**New in 0.27.0: [designate one new session for authoring](#authoring-session).** Revise a workflow without loading the primary workflow or extra packs. Existing sessions keep working; later sessions use the usual workspace settings.
+[Designate one new session for authoring](#authoring-session) to revise a workflow without loading the primary workflow or extra packs. Existing sessions keep working; later sessions use the usual workspace settings.
 
 **Host:** [DSH 0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1) only. Linux build baseline: Node 24.22.3 and pnpm 11.8.0. Use the GitHub release bundle, not the source archive.
 
@@ -30,18 +24,18 @@ Ending a Skill use stops it immediately. Settings let you choose **Smart cleanup
 
 ## Configure a workspace once
 
-In Web plugin settings, check **Settings scope** and **Overview**. Choose **Workflow only**, **Light collaboration**, **Full collaboration (recommended)**, **Decisions only** or **Custom**. Review the differences and select **Apply to draft** before saving. Ordinary changes stay in the draft across categories and scopes. Review all changes, then save or discard them. Restoring inheritance removes workspace overrides; copying today’s defaults does not.
+In Web plugin settings, check **Settings scope** and **Overview**. Choose **Workflow only**, **Light collaboration**, **Full collaboration (recommended)** or **Custom**. Review the differences and select **Apply to draft** before saving. Ordinary changes stay in the draft across categories and scopes. Review all changes, then save or discard them. Restoring inheritance removes workspace overrides; copying today’s defaults does not.
 
-- **Workflow management** and **Skill loading** cover bindings and loader choices. **Collaboration & resources** covers mode, T/S and tools. Check both switches in **Overview**. Light collaboration keeps records, ticket progress, pending decisions and the input summary. Full collaboration enables all collaboration tools and features; configure T/S separately. Neither preset turns on the global collaboration or plugin master switch.
+- **Workflow management** and **Skill loading** cover bindings and loader choices. In **Collaboration & resources**, review T/S settings, collaboration identity and document mapping tools. Check the plugin and collaboration switches in **Overview**; a preset alone does not enable them.
 - In **Responsibility & delivery → Delivery policy**, choose global defaults or a verified workspace. Review tracking, reminders and the entire operator, coordinator and member permission set, especially reading and acting on originals. Select **Confirm and save policy**. Only inheriting scopes follow. To pin the current values (even Off) in a workspace or session, check **Save the entire group independently even if unchanged** before confirming. To opt out in one main session, open **Responsibility & delivery → Session grants**, disable and save there. To follow again, select **Restore inheritance** and confirm the session save. Assignments, inboxes and history stay separate. No retroactive access.
-- **Inbox & follow-up** controls routing. In the main session’s right sidebar, use **Collaboration → Open inbox** for replies and **Work & exceptions** for proposals and decisions. **Decisions & authorization** covers decision interaction and separate, time-limited recommendation support. Presets and model tools cannot grant either delivery permissions or recommendation support. Check each separate save before leaving or switching targets; unsaved grant edits can be lost. After a conflict, reload and verify the effective source before editing again.
+- **Inbox & follow-up** controls routing. In the main session’s right sidebar, use **Collaboration → Open inbox** for replies and **Work & exceptions** for proposals and decisions. **Decisions & authorization** covers recommendation support. Presets and model tools cannot grant either delivery permissions or recommendation support. Check each separate save before leaving or switching targets; unsaved grant edits can be lost. After a conflict, reload and verify the effective source before editing again.
 - Use **Interface & notifications**, **Data & history** and **Advanced & diagnostics** for display, retained records and troubleshooting. The right panel shows session details.
 
 **Above the input**, use **Expand Workflows summary** or **Collapse Workflows summary** (▴ at the right of the first line). Narrow screens start collapsed; wide screens start expanded. The browser remembers each choice separately. If storage is unavailable, you can still toggle. Collapsing keeps the pending decision indicator without changing permissions, subscriptions, counts or notifications. Expand first for the actions below.
 
-**[One delivery source for task references and T](CONTROLS.md#delivery-map).** An authorized ordinary owner can bind a local document. View the tasks and host receipts separately; no duplicate progress edits. Automatic T hints are off by default and can be enabled per workspace under Collaboration & resources.
+**Bind once.** In an authorized ordinary main session, use `workflows_mapping` with `action: "mapped"` to check configuration and source health. Use `map` to attach or `unmap` to detach. `kind` defaults to `delivery`; use `decisions` for questions. [Examples and conditions](CONTROLS.md#delivery-map). There is no sync or task registration step for display. A mapping grants no permissions.
 
-For delivery-node plans, register the mapped handle, not a requirement ID. In group `flow`, `B07/D20` and `B08/D20` stay distinct even with identical titles. One node covering two requirements uses one T slot; registration alone uses none. Check the current task owner separately from the original consumer due to recheck each exception. An arrival snapshot does not track later handoffs. A progress mark is not acceptance or release.
+**Read the numbers.** Select a status to inspect nodes and reasons. T counts active nodes plus blocked nodes that retain a place. Blocking an unclaimed node adds no occupancy. Acceptance alone does not free a place; a verified return does. S reflects native execution. Missing data is not zero. Agents read the original document; `injectT` optionally shares the configured reference only, never occupancy, node status or remaining capacity. Mid-turn T/S changes arrive at the next natural request; they do not wake an agent.
 
 ## Workspace inbox
 
@@ -53,26 +47,26 @@ Repeated ordinary Skill reads keep the earlier verified text in place and fold n
 
 In Web plugin settings, open **Inbox & follow-up → Inbox → Let Workflows manage the inbox**. No session or loader change is required. The global default starts **Off**. Select a workspace, choose **Inherit**, **On** or **Off**, then **Save workspace setting**. Inherit removes the override. Check the source and delivery status; reload if the save is unconfirmed. A saved preference is not proof of delivery.
 
-- **Off means native delivery.** With takeover on, eligible direct-child messages and host settlements first reach the model as short notices instead of full text. DSH still handles receipts, wakeups and cancellations. Ordinary main sessions need full collaboration, full record access and the actual inbox tool. Team, decision-only and unverified cases stay native. New ordinary sessions inherit the setting; existing ones switch for new arrivals at the next safe boundary. In-flight messages keep their route.
+- **Off means native delivery.** With takeover on, eligible direct-child messages and host settlements first reach the model as short notices instead of full text. DSH still handles receipts, wakeups and cancellations. Ordinary main sessions need collaboration, full record access and the actual inbox tool. Team and unverified cases stay native. New ordinary sessions inherit the setting; existing ones switch for new arrivals at the next safe boundary. In-flight messages keep their route.
 - **Without a delivery policy or session exception**, takeover grants the coordinator access to read and act on its own direct returns only. An explicit session exception overrides workspace and global policy. Disabling tracking or withholding either coordinator permission prevents takeover. Use **Work & exceptions** in the right panel for existing responsibilities. Linking does not delegate. L0 does not turn off notices. Cover `workflows_inbox` and `workflows_responsibility` in tool policies.
 - **Read before acting.** `workflows_inbox` → `list` retrieves current and pending originals together. Repeated views reuse the same version in a request. Recovery covers missing, authorized `current` items and pending mail from the focused group, subject to budget. With operator access, use **Open inbox** in the right panel to group by sender or check receive order, stop reasons and, with facts access, responsibilities at arrival. Reply through native `send_message` only with a verified `replyTo.agent`. Marking a version done does not close a separate settlement or sign off a task.
 - **One sender at a time.** Use `groups` for an unfiltered overview, `group` with `includeHistory:true` for corrections, and `focus` / `unfocus` to bookmark without changing status. In Open inbox, preview selected versions or all matches before archiving. A batch may partially succeed; inspect Batch history to resume or restore. Archiving never means done. Auto-archive is off by default: allow only verified ordinary items, then enable it. Five later completions over three distinct intake rounds from that same sender are required; time alone never counts.
 - **After an interruption**, a persisted cancellation stands; DSH may return the original message under the same ID if the cancellation was not saved. If a step began but delivery is uncertain, the original reference remains. The next eligible native work request flags `delivery=uncertain` for manual reconciliation. A partial count covers only verified versions; missing senders remain eligible for review. Check the native record; no automatic resend or extra wakeup. To return new arrivals to native delivery, save **Off** for the workspace instead of downgrading in place. Authorized open items remain accessible.
 
-**Pending decisions:** expand an item to read the full question and background before the options, recommendation and impact. No second expansion or chat history is needed. An input-area choice inserts a draft only; send it yourself or record the answer in the right panel.
+**Pending decisions.** Expand a question and check the context, options and impact. Selecting an option inserts a draft; send it yourself. The sidebar is read-only. The designated writer verifies the actual reply and appends it to the same question. A partial answer leaves the remainder open. Without a mapping, ask directly; no plugin ledger is created.
 
-**Recommendation preauthorization:** in the input summary, select the **Decision settings** gear (or **待你裁决 N** when there are pending items). Choose a duration, select **Enable recommendation support**, then **Confirm and enable**. Canceling or changing the duration before confirmation does not save. The new authorization covers only eligible new decisions in this main session and its authorized descendants. It does not grant permission to execute actions. Check the effective status after saving.
+**[Recommendation support](CONTROLS.md#decision-map)** requires separate user authorization and proof for the exact new question. A suggestion, a draft or an old document is not evidence of adoption. If proof is missing or personal confirmation is required, ask the user. Adoption is not a new user message or permission to execute.
 
 Persistent methods use the available window, not the automatic compaction threshold. See [controls](CONTROLS.md#session-delivery) and [upgrade notes](MIGRATION.md).
 
 ## Install into the intended profile
 
-Before starting DSH 0.4, stop writes and back up the complete profile, storage and sessions together. Workspace membership now uses IDs, not matching paths. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.29.2 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
+Before starting DSH 0.4, stop writes and back up the complete profile, storage and sessions together. Workspace membership now uses IDs, not matching paths. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.30.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
 
 ```sh
-gh release download v0.29.2 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.29.2.tgz' -p 'SHA256SUMS'
+gh release download v0.30.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.30.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.29.2.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.30.0.tgz"
 ```
 
 Follow any restart notice from the plugin manager, then reload Web. In the plugin settings open **Workflow management**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New ordinary sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
@@ -95,7 +89,7 @@ An assigned agent can select one [personal Skill reminder](docs/workflow-guide.m
     eventReminders: true
 ```
 
-Use full collaboration with full records (`workflows_record` available). An authorized coordinator must explicitly select a Skill with [event guidance](docs/workflow-author-guide.md#event-reminders). Direct-child messages and end notices can then add a single short prompt in the same model step. They do not create wakes or actions. Turning the option off leaves original notifications intact.
+Use collaboration with full records (`workflows_record` available). An authorized coordinator must explicitly select a Skill with [event guidance](docs/workflow-author-guide.md#event-reminders). Direct-child messages and end notices can then add a single short prompt in the same model step. They do not create wakes or actions. Turning the option off leaves original notifications intact.
 
 Ask “Which Skills belong to my primary workflow?” The plugin groups confirmed model-visible Skill names by the current session’s primary workflow and additional packs. A workflow name identifies a collection. Invoke a member by its native Skill name; membership does not load the body. Oversized indexes are marked as partial.
 
@@ -168,6 +162,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.29.2/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.29.2/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.29.2/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.29.2/CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.30.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.30.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.30.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.30.0/CHANGELOG.md).
 
 Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek, Matt Pocock or Jesse Vincent.

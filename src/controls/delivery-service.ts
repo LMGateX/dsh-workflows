@@ -20,7 +20,7 @@ import { digest, project as inboxIndex } from './delivery-inbox-source.js'
 import { groupsInbox, focusInbox } from './delivery-groups.js'
 import { archiveRead, archiveWrite } from './delivery-archive.js'
 import { jsonBytes, MODEL_RECEIPT_LIMIT } from './model-output.js'
-import { assertReportScope, changeResponsibility, epoch, parseHandle, same, type DeliveryContext, observeResponsibilityRuns, readResponsibilities, responsibilityFacts } from './delivery-responsibility.js'
+import { assertReportScope, changeResponsibility, currentLink, parseHandle, same, type DeliveryContext, observeResponsibilityRuns, readResponsibilities, responsibilityFacts } from './delivery-responsibility.js'
 import { carryInbox, currentInbox, listInbox, refreshInbox, updateInbox, type InboxItem, type InboxUpdate } from './delivery-inbox.js'
 import { openDeliverySource, type DeliveryLease } from './delivery-source.js'
 import { needsInboxSummary, planInboxReminder, planReminder, reminded, witnessReminder, type ReminderPlan } from './delivery-reminders.js'
@@ -73,8 +73,8 @@ function inquire(doc: DeliveryDocument, ctx: DeliveryContext, raw: Record<string
   const scope = raw.scopeRef === undefined ? undefined : id(raw.scopeRef, 'scopeRef')
   const slot = raw.slot === undefined ? undefined : id(raw.slot, 'slot')
   const key = (h: { workflowId: string; localTicketId: string }) => JSON.stringify([h.workflowId, h.localTicketId])
-  const epochs = new Map(ctx.handles.map(h => [key(h), epoch(h)]))
-  const matches = doc.responsibility.links.filter(link => !link.closed && epochs.get(key(link.handle)) === link.epoch
+  const authorized = new Set(ctx.handles.map(key))
+  const matches = doc.responsibility.links.filter(link => currentLink(link) && authorized.has(key(link.handle))
     && (ctx.coordinator || link.memberRef === ctx.actorRef) && (!slot || slot === link.slot)
     && (handle ? same(handle, link.handle) : scope === link.scopeRef))
   if (matches.length !== 1) return { status: 'unknown' }
@@ -82,8 +82,7 @@ function inquire(doc: DeliveryDocument, ctx: DeliveryContext, raw: Record<string
   const { role, scopeRef, delegationVersion, revision } = link
   const contact = link.memberRef === self ? 'self'
     : ctx.members.some(m => m.memberRef === link.memberRef) ? 'directory' : 'unknown'
-  return { status: 'matched', summary: { role, slot: link.slot, scopeRef, delegationVersion, revision, contact,
-    generation: link.epoch > 0 ? link.epoch : null, ...(link.epoch < 0 && { lastGeneration: -link.epoch }) } }
+  return { status: 'matched', summary: { role, slot: link.slot, scopeRef, delegationVersion, revision, contact } }
 }
 
 type Workspace = ReturnType<InboxConfiguration['forWorkspace']>
@@ -285,6 +284,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     if (!write) return readResponsibilities(b.doc.responsibility, facts, raw)
     const target = record(raw.handle, 'handle', ['workflowId', 'localTicketId'])
     // Replays skip the mutation callback; never skip the current assignment check.
+    if ('generation' in raw || 'lastGeneration' in raw) invalid('unsupported responsibility fields')
     if (!context.handles.some(h => h.workflowId === target.workflowId && h.localTicketId === target.localTicketId)) deny()
     if (observation) assertReportScope(b.doc.responsibility, facts, raw)
     const command = { actor: b.actor, operationId: id(raw.operationId, 'operationId'), command: raw, grantRevision: b.doc.grant.grantRevision }
@@ -484,7 +484,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
           const facts = responsibilityFacts(b.doc.responsibility, context)
           pending = facts.counts.pending
           reminder = planReminder(b.doc.reminders, { facts, turn: String(turn), recipient: cut.leadRef, role: 'lead',
-            level: grant.level, eligible: true, injectT: cut.injectT === true })
+            level: grant.level, eligible: true })
         }
         await meter.measure('authorizationMs', () => cut.verify())
         if (!valid()) return

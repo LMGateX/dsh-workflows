@@ -5,6 +5,8 @@ import { caller, core, deferred, fixture, operator, policy, signal } from './fix
 
 const HISTORY_MARKER = 'SUMMARY_PERFORMANCE_OLD_BODY'
 const CURRENT_MARKER = 'SUMMARY_PERFORMANCE_CURRENT_BODY'
+const LEGACY_MARKER = 'SUMMARY_PERFORMANCE_SESSION_ONLY'
+const QUESTION_MARKER = 'SUMMARY_PERFORMANCE_DOCUMENT_QUESTION'
 const SAMPLES = 50
 const settle = () => new Promise(resolve => setImmediate(resolve))
 const bytes = value => Buffer.byteLength(JSON.stringify(value))
@@ -13,6 +15,37 @@ function distribution(samples) {
   const ordered = [...samples].sort((a, b) => a - b)
   return { samples: samples.length, p50: round(ordered[Math.ceil(samples.length * .5) - 1]),
     p95: round(ordered[Math.ceil(samples.length * .95) - 1]) }
+}
+
+// Supply original bytes at the workspace boundary; the real mapping parser,
+// binding, version checks and count projection all run in the measured facade.
+async function bindQuestions(f, count) {
+  const sources = new Map()
+  let reads = 0
+  f.ports.readDeliverySource = async (instance, path) => {
+    assert.equal(instance.controlWorkspaceId, 'W')
+    assert.ok(sources.has(path))
+    reads++
+    return { root: '/fixture', text: sources.get(path) }
+  }
+  // Each document accepts at most 256 questions. Keep all 1,000 in the large sample.
+  for (let start = 0; start < count; start += 250) {
+    const source = `questions-${start}.yaml`
+    const decisions = Array.from({ length: Math.min(count - start, 250) }, (_, i) => ({
+      id: `question-${start + i}`, questionRevision: 1, addressee: 'user', question: QUESTION_MARKER,
+      events: [{ kind: 'proposed', ref: 'p1' }],
+    }))
+    const expectedRevision = sources.size
+    sources.set(source, JSON.stringify({ revision: 1, decisions }))
+    await f.runtime.deliveryMap(caller('root'), 'root', { kind: 'decisions', action: 'map', expectedRevision,
+      operationId: `bind-${start}`, mapping: { workflowId: `questions-${start}`, source } }, signal())
+  }
+  return { get reads() { return reads }, count: sources.size, bytes: [...sources.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0) }
+}
+
+function assertSummary(records, count) {
+  assert.equal(records.summary.decisionSource, count ? 'current' : 'unbound')
+  assert.equal(records.summary.pendingUserDecisionCount, count)
 }
 
 function sourceDocument(instance, oldVersions) {
@@ -26,15 +59,25 @@ function sourceDocument(instance, oldVersions) {
     events.push({ revision, recordedAt: revision, author, command: {
       action: 'put-decision', workflowId: 'flow', decisionId: 'fixed-current-decision',
       operationId: 'perf-decision-' + version, expectedRevision: revision - 1,
-      value: { question: version === oldVersions ? CURRENT_MARKER : HISTORY_MARKER + '-' + version,
+      value: { question: LEGACY_MARKER + '-' + version,
         context: 'Retained authored context: ' + 'x'.repeat(192), status: 'task-defined', pending: true,
         addressee: { kind: 'user', principalId: 'user:operator' } },
+    } })
+  }
+  // Session questions survive only in storage. Retain an equally deep, authorized
+  // workflow history for the independent full-read payload and capture comparison.
+  for (let version = 0; version <= oldVersions; version++) {
+    const revision = events.length + 1
+    const title = version === oldVersions ? CURRENT_MARKER : HISTORY_MARKER + '-' + version
+    events.push({ revision, recordedAt: revision, author, command: {
+      action: 'put-workflow', workflowId: 'visible', operationId: 'perf-visible-' + version,
+      expectedRevision: revision - 1, value: { title, axes: [] },
     } })
   }
   return { schemaVersion: 1, ...instance, revision: events.length, events }
 }
 
-async function sourceFixture(t, oldVersions, buildSource = sourceDocument, options = {}) {
+async function sourceFixture(t, oldVersions, buildSource = sourceDocument, options = {}, questions = 1) {
   const f = await fixture(t, { known: true, initialPolicy: policy(), ...options })
   await settle()
   const controls = new core.WorkspaceControls(f.controlsStorage, f.ports.authority)
@@ -59,7 +102,8 @@ async function sourceFixture(t, oldVersions, buildSource = sourceDocument, optio
   // Redirect only the public InstrumentStorage port already captured by Runtime.
   f.instrumentStorage.read = async id => { state.portReads++; return domain.read(id) }
   f.instrumentStorage.compareAndSwap = (...args) => domain.compareAndSwap(...args)
-  return { f, state, sourceHydrateValidateMs, sourceBytes: bytes(document) }
+  const mapped = await bindQuestions(f, questions)
+  return { f, state, mapped, sourceHydrateValidateMs, sourceBytes: bytes(document) }
 }
 
 test('summary scale matrix keeps current payloads history-free and checks hot Domain source health', async t => {
@@ -73,7 +117,7 @@ test('summary scale matrix keeps current payloads history-free and checks hot Do
     const initial = await f.runtime.readSummaries(operator, { sessions: [{ sessionId: 'root' }] }, signal())
     const firstRuntimeSummaryMs = performance.now() - coldStart
     assert.equal(initial.rows[0].status, 'current')
-    assert.equal(initial.rows[0].summary.records.summary.pendingUserDecisionCount, 1)
+    assertSummary(initial.rows[0].summary.records, 1)
     const version = initial.rows[0].version
     const currentBytes = bytes(initial), currentTimes = [], unchangedTimes = []
     const beforeGets = state.gets, beforePortReads = state.portReads
@@ -83,7 +127,7 @@ test('summary scale matrix keeps current payloads history-free and checks hot Do
       const current = await f.runtime.readSummaries(operator, { sessions: [{ sessionId: 'root' }] }, signal())
       currentTimes.push(performance.now() - start)
       assert.equal(current.rows[0].status, 'current')
-      assert.equal(current.rows[0].summary.records.summary.pendingUserDecisionCount, 1)
+      assertSummary(current.rows[0].summary.records, 1)
       assert.equal(bytes(current), currentBytes)
       assert.equal(JSON.stringify(current).includes('SUMMARY_PERFORMANCE_'), false)
     }
@@ -109,20 +153,25 @@ test('summary scale matrix keeps current payloads history-free and checks hot Do
     state.readError = null
     const recovered = await f.runtime.readSummaries(operator, { sessions: [{ sessionId: 'root', version: degraded.rows[0].version }] }, signal())
     assert.equal(recovered.rows[0].status, 'current')
-    assert.equal(recovered.rows[0].summary.records.summary.pendingUserDecisionCount, 1)
+    assertSummary(recovered.rows[0].summary.records, 1)
 
     const fullCase = await sourceFixture(t, oldVersions)
     const fullStart = performance.now()
     const full = await fullCase.f.runtime.readSession(operator, 'root', signal())
     const firstFullRuntimeMs = performance.now() - fullStart, fullBytes = bytes(full)
-    assert.equal(full.records.summary.pendingUserDecisionCount, 1)
+    assertSummary(full.records, 1)
     assert.equal(full.records.decisions.length, 1)
-    assert.equal(full.records.decisions[0].history.length, oldVersions + 1)
+    assert.equal(full.records.decisions[0].value.question, QUESTION_MARKER)
+    assert.deepEqual(full.records.decisions[0].history, [])
+    assert.equal(full.records.workflows.find(row => row.workflowId === 'visible').history.length, oldVersions + 1)
+    assert.equal(JSON.stringify(full).includes(LEGACY_MARKER), false)
+    assert.equal(fullCase.state.document.events.filter(row => row.command.action === 'put-decision').length, oldVersions + 1)
     assert.equal(JSON.stringify(full).includes(CURRENT_MARKER), true)
     assert.equal(JSON.stringify(full).includes(HISTORY_MARKER), oldVersions > 0)
     assert(fullBytes > currentBytes)
     assert.equal(fullCase.state.writes, 0)
-    matrix.push({ oldDecisionVersions: oldVersions, currentDecisionCount: 1, sourceEvents: oldVersions + 2,
+    matrix.push({ oldDecisionVersions: oldVersions, oldWorkflowVersions: oldVersions, currentDecisionCount: 1,
+      sourceEvents: state.document.events.length,
       sourceBytes: summaryCase.sourceBytes,
       payloadBytes: { fullRuntime: fullBytes, currentSummary: currentBytes, unchangedSummary: unchangedBytes },
       coldMs: { summarySourceHydrateValidate: round(summaryCase.sourceHydrateValidateMs),
@@ -189,9 +238,9 @@ test('summary waits behind an earlier full read in the permission FIFO instead o
     const gateReleasedAt = performance.now()
     releaseFull.resolve()
     const [full, summary] = await Promise.all([fullRead, summaryRead])
-    assert.equal(full.records.summary.pendingUserDecisionCount, 1)
+    assertSummary(full.records, 1)
     assert.equal(summary.rows[0].status, 'current')
-    assert.equal(summary.rows[0].summary.records.summary.pendingUserDecisionCount, 1)
+    assertSummary(summary.rows[0].summary.records, 1)
     assert(fifoEnteredAt >= gateReleasedAt)
     assert(summaryResolvedAt >= fifoEnteredAt)
     assert.equal(state.gets - sourceChecksAtGate, 1)
@@ -214,7 +263,8 @@ test('summary waits behind an earlier full read in the permission FIFO instead o
 function currentRowsDocument(instance, currentRows) {
   const base = sourceDocument(instance, 0), template = base.events[1]
   const events = [base.events[0]]
-  for (let row = 0; row < currentRows; row++) {
+  // One extra unresolved old question makes fallback to the session count observable.
+  for (let row = 0; row <= currentRows; row++) {
     const revision = row + 2
     events.push({ ...template, revision, recordedAt: revision, command: { ...template.command,
       decisionId: 'current-decision-' + row, operationId: 'current-row-' + row, expectedRevision: revision - 1 } })
@@ -226,21 +276,22 @@ test('summary current-row matrix keeps bounded payloads while allowing CPU to sc
   const matrix = []
   for (const currentRows of [1, 100, 1000]) {
     // A fresh adapter per size has no same-revision mutable-table cache loophole.
-    const sample = await sourceFixture(t, 0, instance => currentRowsDocument(instance, currentRows))
+    const sample = await sourceFixture(t, 0, instance => currentRowsDocument(instance, currentRows), {}, currentRows)
     const { f, state } = sample
     const firstStart = performance.now()
     const first = await f.runtime.readSummaries(operator, { sessions: [{ sessionId: 'root' }] }, signal())
     const firstRuntimeSummaryMs = performance.now() - firstStart
     assert.equal(first.rows[0].status, 'current')
-    assert.equal(first.rows[0].summary.records.summary.pendingUserDecisionCount, currentRows)
+    assertSummary(first.rows[0].summary.records, currentRows)
     const version = first.rows[0].version, currentBytes = bytes(first)
     const currentTimes = [], unchangedTimes = [], beforeChecks = state.gets
+    const beforeMapped = sample.mapped.reads
     let unchangedBytes
     for (let index = 0; index < SAMPLES; index++) {
       const start = performance.now()
       const response = await f.runtime.readSummaries(operator, { sessions: [{ sessionId: 'root' }] }, signal())
       currentTimes.push(performance.now() - start)
-      assert.equal(response.rows[0].summary.records.summary.pendingUserDecisionCount, currentRows)
+      assertSummary(response.rows[0].summary.records, currentRows)
       assert.equal(bytes(response), currentBytes)
       assert.equal(JSON.stringify(response).includes('SUMMARY_PERFORMANCE_'), false)
     }
@@ -254,30 +305,34 @@ test('summary current-row matrix keeps bounded payloads while allowing CPU to sc
     }
     const checks = state.gets - beforeChecks
     assert.equal(checks, SAMPLES * 2, 'even a large current index must consult current Domain source health')
+    assert.equal(sample.mapped.reads - beforeMapped, sample.mapped.count * SAMPLES * 2, 'unchanged reads must revalidate every source')
     assert.equal(state.writes, 0)
     assert(currentBytes < 2048 && unchangedBytes < currentBytes)
-    matrix.push({ oldDecisionVersions: 0, currentDecisionRows: currentRows, sourceEvents: currentRows + 1,
+    matrix.push({ retainedSessionRows: currentRows + 1, currentDecisionRows: currentRows, sourceEvents: state.document.events.length,
+      mappedSourceBytes: sample.mapped.bytes, mappedSourceChecks: sample.mapped.reads - beforeMapped,
       sourceBytes: sample.sourceBytes, payloadBytes: { currentSummary: currentBytes, unchangedSummary: unchangedBytes },
       coldMs: { sourceHydrateValidate: round(sample.sourceHydrateValidateMs), firstRuntimeSummaryAfterHydrate: round(firstRuntimeSummaryMs) },
       hotUncontendedFacadeMs: { current: distribution(currentTimes), unchanged: distribution(unchangedTimes) },
       hotSourceChecks: checks })
   }
   console.log(JSON.stringify({ metric: 'summary-current-row-scale',
-    boundary: 'Fresh real Domain adapter per size; stable in-memory table. No old versions; every decision is current. CPU may scale with current rows; no wall-time comparison threshold.', matrix }))
+    boundary: 'Fresh real Domain adapter per size; both retained session rows and independently mapped questions. Only mapped questions count. CPU may scale with current rows; no wall-time comparison threshold.', matrix }))
 })
 
-function assertConsumedObligation(messages) {
+function assertConsumedObligation(messages, questions) {
   assert.equal(messages.length, 1)
   assert.equal(messages[0].source.kind, 'workflows-controls')
   const text = messages[0].content.map(part => part.text ?? '').join('')
   const facts = JSON.parse(text.split(String.fromCharCode(10)).at(-1))
-  assert.equal(facts.records.summary.pendingUserDecisionCount, 1)
-  assert.equal(facts.records.decisions.total, 1)
-  assert.equal(facts.records.decisions.rows.length, 1)
-  const decision = facts.records.decisions.rows[0]
-  assert.equal(decision.value.pending, true)
-  assert.equal(decision.value.question, CURRENT_MARKER)
-  assert.deepEqual(decision.source.author, { kind: 'agent', principalId: 'agent:root', sessionId: 'root' })
+  assert.equal(facts.records.summary.decisionSource, questions ? 'current' : 'unbound')
+  assert.equal(facts.records.summary.pendingUserDecisionCount, questions || null)
+  assert.equal(Boolean(facts.records.summary.pendingSignature), questions > 0)
+  assert.equal(facts.records.decisions, undefined)
+  assert.equal(text.includes(QUESTION_MARKER), false)
+  assert.equal(text.includes(LEGACY_MARKER), false)
+  const workflow = facts.records.workflows.rows.find(row => row.workflowId === 'visible')
+  assert.equal(workflow.value.title, CURRENT_MARKER)
+  assert.deepEqual(workflow.source.author, { kind: 'agent', principalId: 'agent:root', sessionId: 'root' })
   return Buffer.byteLength(text)
 }
 
@@ -292,16 +347,18 @@ test('hot preStep latency is characterized with two independent summary clients 
   t.after(() => releaseSummary.resolve())
   const modes = []
   let gateCase
-  for (const summaryClients of [0, 2]) {
-    const sample = await sourceFixture(t, 0, sourceDocument, { consumptionTimeoutMs: 1000 })
+  // A live decision source forces revalidation. Keep the original prepared-view
+  // hot path as a separate measurement instead of silently timing only refreshes.
+  for (const questions of [0, 1]) for (const summaryClients of [0, 2]) {
+    const sample = await sourceFixture(t, 0, sourceDocument, { consumptionTimeoutMs: 1000 }, questions)
     const { f, state } = sample
     f.ports.snapshotVisible = () => false
     await f.runtime.readSession(caller('root'), 'root', signal())
     await settle()
     await f.runtime.readSession(caller('root'), 'root', signal())
-    const turnKey = summaryClients === 0 ? 200 : 201
+    const turnKey = 200 + 2 * questions + summaryClients / 2
     const warm = await f.runtime.preStep(caller('root'), signal(), [], turnKey + ':0')
-    assertConsumedObligation(warm)
+    assertConsumedObligation(warm, questions)
     await settle()
     const beforeChecks = state.gets, stepTimes = [], allRequestTimes = [], messageBytes = []
     for (let index = 0; index < SAMPLES; index++) {
@@ -316,17 +373,17 @@ test('hot preStep latency is characterized with two independent summary clients 
       })
       const [messages, ...responses] = await Promise.all([step, ...summaries])
       allRequestTimes.push(sampleNow() - iterationStart)
-      messageBytes.push(assertConsumedObligation(messages))
+      messageBytes.push(assertConsumedObligation(messages, questions))
       for (const response of responses) {
         assert.equal(response.rows[0].status, 'current')
-        assert.equal(response.rows[0].summary.records.summary.pendingUserDecisionCount, 1)
+        assertSummary(response.rows[0].summary.records, questions)
       }
     }
     const checks = state.gets - beforeChecks
     assert(checks >= summaryClients * SAMPLES)
     assert.equal(new Set(messageBytes).size, 1, 'summary traffic must not replace or truncate full consumed obligations')
     assert.equal(state.writes, 0)
-    modes.push({ simultaneousSummaryClients: summaryClients, samples: SAMPLES,
+    modes.push({ mappedQuestions: questions, simultaneousSummaryClients: summaryClients, samples: SAMPLES,
       stepKeyTurn: turnKey, preStepMs: distribution(stepTimes), allConcurrentRequestsMs: distribution(allRequestTimes),
       consumedMessageBytes: messageBytes[0], sourceHealthChecks: checks })
     if (summaryClients === 2) gateCase = sample
@@ -354,7 +411,7 @@ test('hot preStep latency is characterized with two independent summary clients 
     await summaryEntered.promise
     const beforeChecks = state.gets
     stepSubmittedAt = sampleNow()
-    pendingStep = f.runtime.preStep(caller('root'), signal(), [], '202:1').then(messages => {
+    pendingStep = f.runtime.preStep(caller('root'), signal(), [], '204:1').then(messages => {
       stepReturnedAt = sampleNow(); return messages
     })
     await settle()
@@ -364,13 +421,13 @@ test('hot preStep latency is characterized with two independent summary clients 
     const releasedAt = sampleNow()
     releaseSummary.resolve()
     const [summary, messages] = await Promise.all([blockedSummary, pendingStep])
-    assert.equal(summary.rows[0].summary.records.summary.pendingUserDecisionCount, 1)
-    const consumedBytes = assertConsumedObligation(messages)
+    assertSummary(summary.rows[0].summary.records, 1)
+    const consumedBytes = assertConsumedObligation(messages, 1)
     assert(stepSourceEnteredAt >= releasedAt && stepReturnedAt >= stepSourceEnteredAt)
     assert(state.gets - beforeChecks >= 2)
     console.log(JSON.stringify({ metric: 'prestep-behind-summary-source-gate',
       boundary: 'Public InstrumentStorage.read gates an earlier summary. PreStep first source-entry timing includes its authorization, FIFO wait and work before that public source port; it is not a private enqueue/CPU counter. Elapsed freshness advanced after full-source warmup.',
-      syntheticStepKey: '202:1', noLiveModel: true, headOfLineBlockingEliminated: false,
+      syntheticStepKey: '204:1', noLiveModel: true, headOfLineBlockingEliminated: false,
       observedMs: { preStepProvablyGateBlocked: round(releasedAt - stepSubmittedAt),
         preStepToFirstSourceEntry: round(stepSourceEnteredAt - stepSubmittedAt),
         firstSourceEntryToPreStepReturn: round(stepReturnedAt - stepSourceEnteredAt),

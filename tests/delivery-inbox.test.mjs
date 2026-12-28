@@ -521,10 +521,10 @@ test('only a facts reader sees the sender’s authorized delegations at enqueue,
   const state = emptyResponsibilities()
   const handle = { workflowId: 'flow', localTicketId: 'A' }, second = { ...handle, localTicketId: 'B' }
   const context = { coordinator: true, actorRef: 'leader', members: [{ memberRef, name: 'agent' }], now: 90,
-    handles: [handle, second].map(h => ({ ...h, held: true, generation: 1 })) }
+    handles: [handle, second].map(h => ({ ...h })) }
   const responsibility = { instanceId, state, context, members: new Map([['child', memberRef]]) }
   const value = { role: 'owner', memberRef, delegationRef: 'private', delegationVersion: 'v1', scopeRef: 'private' }
-  const link = { action: 'link', handle, value, operationId: 'one', slot: 'owner', generation: 1, expectedRevision: 0 }
+  const link = { action: 'link', handle, value, operationId: 'one', slot: 'owner', expectedRevision: 0 }
   changeResponsibility(state, context, link)
   changeResponsibility(state, context, { ...link, handle: second, operationId: 'two' })
   context.now = 120
@@ -533,7 +533,7 @@ test('only a facts reader sees the sender’s authorized delegations at enqueue,
   context.now = 170
   const read = grant => f.list({ ...options, responsibility: grant })
   const [item, old] = (await read(responsibility)).items
-  const expected = [handle, second].map(h => ({ ...h, generation: 1, role: 'owner', slot: 'owner', revision: 1, delegationVersion: 'v1' }))
+  const expected = [handle, second].map(h => ({ ...h, role: 'owner', slot: 'owner', revision: 1, delegationVersion: 'v1' }))
   assert.deepEqual(item.responsibilities, expected)
   assert.ok(!('responsibilities' in old))
   for (const denied of [undefined, { ...responsibility, instanceId: 'another' }, { ...responsibility, members: new Map() },
@@ -542,10 +542,8 @@ test('only a facts reader sees the sender’s authorized delegations at enqueue,
     assert.deepEqual(pick(hidden), pick(item))
     assert.ok(!('responsibilities' in hidden) && !JSON.stringify(hidden).includes('"delegationVersion"'))
   }
-  context.handles[0].generation = 2
-  context.handles[1].generation = 2
-  changeResponsibility(state, context, { ...link, generation: 2, operationId: 'four', value: { ...value, delegationVersion: 'v3' } })
-  // Closure in the old generation proves A was still held; no such boundary survives for B.
+  // A legacy link is visible only in explicit coordinator history, never attributed to new mail.
+  state.links.find(l => l.handle.localTicketId === 'B').epoch = 1
   assert.deepEqual((await read(responsibility)).items[0].responsibilities, expected.slice(0, 1))
 })
 
@@ -561,15 +559,15 @@ test('fifty authorized assistant slots can be read completely by list and exact 
   const instanceId = 'instance', memberRef = deliveryMemberRef(instanceId, 'child', 1)
   const state = emptyResponsibilities(), handle = { workflowId: 'flow', localTicketId: 'A' }
   const context = { coordinator: true, actorRef: 'leader', members: [{ memberRef, name: 'agent' }], now: 90,
-    handles: [{ ...handle, held: true, generation: 1 }] }
+    handles: [{ ...handle }] }
   const options = { memberCreations: new Map([['child', 1]]), memberModes: new Map([['child', 'continuable']]),
     readEvents: (a, b) => log.slice(a, b), responsibility: { instanceId, state, context, members: new Map([['child', memberRef]]) } }
   const expected = []
   for (let i = 0; i < 50; i++) {
     const slot = '任'.repeat(255) + String.fromCharCode(0x4e00 + i), delegationVersion = '版'.repeat(256)
     const value = { role: 'assistant', memberRef, delegationRef: 'private', delegationVersion, scopeRef: 'private' }
-    changeResponsibility(state, context, { action: 'link', handle, value, operationId: 'link-' + i, slot, generation: 1, expectedRevision: 0 })
-    expected.push({ ...handle, generation: 1, role: 'assistant', slot, revision: 1, delegationVersion })
+    changeResponsibility(state, context, { action: 'link', handle, value, operationId: 'link-' + i, slot, expectedRevision: 0 })
+    expected.push({ ...handle, role: 'assistant', slot, revision: 1, delegationVersion })
   }
   context.now = 110
   const key = pick((await f.list({ ...options, responsibility: undefined })).items[0])

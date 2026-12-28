@@ -14,6 +14,8 @@ export const { test, titles } = webCases(import.meta.url)
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.29.2', commit: '048388dbedb6c8aec3a96ae39597f9794435e71d',
+    sha256: '5621b1bcec44cb5305673de2b1d87298fe656c8fa59bbf5eb18d1a20c8e983a4' },
   { version: '0.29.1', commit: 'a6b34cad8161a6c0375ec97147b493777a0d921d',
     sha256: 'be65a8526b4bec3468ce57fa39df1304e1286a79ef5fedbd31e840a305452f55' },
   { version: '0.29.0', commit: 'bd9ce71e659789d207c93890c3b2b7148fd96e43',
@@ -52,7 +54,7 @@ const releases = [
 
 for (const { version, commit, sha256 } of releases) {
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  test(`Web upgrades ${version} directly to 0.29.2 and restores the native reader, use, assignment, task, decision and T${delivery}`,
+  test(`Web upgrades ${version} directly to 0.30.0 and restores the native reader, use, assignment, task identity and read-only legacy evidence${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -61,17 +63,40 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
   await upgrade(t, version, commit, sha256, true)
 })
 
-for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1']) {
+for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2']) {
   test(`a disabled ${prior} installation stays disabled after upgrading Workflows`, archiveOptions, async t => {
     const { version, commit, sha256 } = releases.find(entry => entry.version === prior)
     await upgrade(t, version, commit, sha256, true)
   })
 }
 
+// Read after the stock HTTP worker has exited. S knowledge may legitimately change
+// on startup; the instrument row, prior ticket leases and their receipts may not.
+async function legacyEvidence(home, saved) {
+  const id = saved.state.instance.instrumentInstanceId
+  async function read(name) {
+    const bytes = await readFile(join(home, '.dsh', 'storages', `workflows_${name}.json`))
+    const row = JSON.parse(bytes).tables.records[id]
+    assert.equal(row.instrumentInstanceId, id)
+    return row
+  }
+  const instruments = await read('instruments')
+  assert.deepEqual(instruments.events.map(event => event.command.action),
+    ['put-workflow', 'put-task-reference', 'put-decision'])
+  assert.equal(instruments.events[2].command.value.question, saved.state.decision.value.question)
+  const windows = await read('windows')
+  assert.equal(windows.tickets.length, 1)
+  assert.equal(windows.tickets[0].generation, 2)
+  assert.equal(windows.tickets[0].held, true)
+  const receipts = windows.operations.filter(op => op.kind === 'ticket')
+  assert.deepEqual(receipts.map(op => op.operationId), ['hold', 'release', 'next'])
+  return { instruments, tickets: windows.tickets, receipts }
+}
+
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.29.2')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.30.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)
@@ -87,23 +112,29 @@ async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const cold = (phase, saved) => http(worker, { oldVersion, phase, saved }, result => result, upgradeHost(oldVersion, phase))
   const installed = await cold('install')
   assert.equal(installed.application, 'applied')
+  const saved = await cold('seed')
+  const original = await legacyEvidence(home, saved)
+  const preserved = async () => assert.deepEqual(await legacyEvidence(home, saved), original)
   if (disabled) {
     const stopped = await cold('disable')
     assert.ok(['applied', 'restart-required'].includes(stopped.application))
     const updated = await cold('install-disabled')
     assert.ok(['applied', 'restart-required'].includes(updated.application))
     assert.deepEqual(await cold('verify-disabled'), { disabled: true })
+    await preserved()
     await check()
     return
   }
-  const saved = await cold('seed')
   const updated = await cold('upgrade')
+  await preserved()
   t.diagnostic(JSON.stringify(updated))
   assert.equal(updated.changed, true)
   assert.ok(['applied', 'restart-required'].includes(updated.application))
   assert.ok(saved.child && saved.child !== saved.session)
   assert.deepEqual(await cold('cold', saved), { restored: true })
+  await preserved()
   assert.deepEqual(await cold('reopen', saved), { restored: true })
+  await preserved()
   await check()
 }
 

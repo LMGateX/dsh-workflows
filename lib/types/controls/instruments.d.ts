@@ -26,6 +26,8 @@ export interface InstrumentFilter {
 }
 /** Optional additive READ metadata; absent on older hosts, null when first-version proof/access is unavailable. */
 export interface InstrumentDecisionTime {
+    readonly source?: string;
+    readonly documentRevision?: number | null;
     /** First put: epoch milliseconds and source revision (not a business CAS token). */
     readonly registration?: {
         readonly recordedAt: number;
@@ -49,7 +51,7 @@ export interface InstrumentSnapshot {
     })[];
     readonly capabilities: {
         readonly taskReferences: true;
-        readonly taskReferenceProgress: true;
+        readonly taskReferenceProgress: boolean;
         readonly storageVersions: readonly [1, 2, 3, 4, 5, 6];
         readonly structuredDecisionResults: true;
         readonly decisionRecommendationAdoption: boolean;
@@ -65,6 +67,7 @@ export interface InstrumentSnapshot {
     };
     readonly summary: {
         readonly countingScope: 'instance' | 'assignment';
+        readonly decisionSource?: 'unbound' | 'current' | 'unknown';
         readonly totalTickets: number;
         readonly totalTaskReferences: number;
         readonly statusCounts: readonly {

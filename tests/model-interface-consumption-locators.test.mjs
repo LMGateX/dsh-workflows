@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mountedFixture, actualAgent, caller, operator, policy, signal, workflow, ticket } from './fixtures/runtime-host.mjs'
+import { mountedFixture, actualAgent, caller, operator, policy, signal } from './fixtures/runtime-host.mjs'
 
+const workflow = { title: 'Flow', axes: [] }
 const facts = messages => {
   assert.equal(messages.length, 1)
   return JSON.parse(messages[0].content[0].text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
@@ -32,45 +33,38 @@ test('the owner prompt makes effective-policy recovery an overview read followed
   assert.deepEqual(JSON.parse(body.data).sources, overview.policy.sources)
 })
 
-test('the owner prompt separates the T/S overview from supported window detail pages', async t => {
+test('the owner prompt separates live S from supported window detail pages', async t => {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true })
   await f.runtime.savePolicy(operator, policy(), 0, signal())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0,
-    workflowId: 'flow', action: 'put-workflow', value: workflow }, signal())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ticket', expectedRevision: 1,
-    workflowId: 'flow', localTicketId: 'A', action: 'put-ticket', value: ticket() }, signal())
-  await f.runtime.applyTicketWindow(caller('root'), 'root', { operationId: 'reserve', workflowId: 'flow', localTicketId: 'A', action: 'reserve' }, signal())
   const messages = await f.runtime.preStep(caller('root'), signal(), [], 'window-recovery')
   const text = messages[0].content[0].text.split('Current runtime notices:')[0]
   const overviewArgs = text.match(overviewCall)?.[1]
-  assert.match(text, /\(no query\): windows gives the T\/S summary \(null if unavailable\)/)
-  const rows = text.match(/set request\.query\.kind to "(window-ticket)" or "(window-execution)"/)
-  assert.ok(rows, 'window rows require a supported query.kind, not a window-summary kind')
+  assert.match(text, /window-execution/)
+  assert.doesNotMatch(text, /window-ticket|pending-release|workflows_window/)
   const args = JSON.parse(overviewArgs)
   const overview = value(await f.execute('workflows_record', args))
-  assert.equal(overview.windows.T.used, 1)
+  assert.equal(overview.windows.T, undefined)
+  assert.equal(overview.policy.windows.ticketWindowSize, undefined)
+  assert.equal((await content(f, overview.policy.detail)).windows.ticketWindowSize, undefined)
   assert.equal(overview.windows.S.countKnown, true)
   const rowArgs = kind => ({ request: { ...args.request, query: { kind } } })
-  const tickets = value(await f.execute('workflows_record', rowArgs(rows[1])))
-  assert.deepEqual(tickets.rows.map(row => [row.recordId, row.held]), [['["flow","A"]', true]])
-  const executions = value(await f.execute('workflows_record', rowArgs(rows[2])))
+  const executions = value(await f.execute('workflows_record', rowArgs('window-execution')))
   assert.equal(executions.query.kind, 'window-execution')
   assert.equal(executions.coverage, 'current')
 })
 
 // Agreed public seam: real Runtime injection -> mounted current-read tool under assigned ACL.
 // Synthetic records only; this does not grant history access or prove source-current business data.
-test('a worker ticket pointer and explicit current reads recover authorized workflows, counts, held windows and policy', async t => {
+test('a worker reference pointer and explicit current reads recover authorized workflows, references and policy', async t => {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true })
   await f.runtime.savePolicy(operator, policy(), 0, signal())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0,
     workflowId: 'flow', action: 'put-workflow', value: workflow }, signal())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'A', expectedRevision: 1,
-    workflowId: 'flow', localTicketId: 'A', action: 'put-ticket', value: ticket() }, signal())
+    workflowId: 'flow', localTicketId: 'A', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task' } }, signal())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'B', expectedRevision: 2,
-    workflowId: 'flow', localTicketId: 'B', action: 'put-ticket', value: ticket() }, signal())
+    workflowId: 'flow', localTicketId: 'B', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task' } }, signal())
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
-  await f.runtime.applyTicketWindow(caller('child'), 'child', { operationId: 'reserve', workflowId: 'flow', localTicketId: 'A', action: 'reserve' }, signal())
   const messages = await f.runtime.preStep(caller('child'), signal(), [], 'locator:1')
   assert.equal(messages.length, 1)
   const text = messages[0].content[0].text
@@ -81,18 +75,16 @@ test('a worker ticket pointer and explicit current reads recover authorized work
   assert.equal(current.windows, undefined, 'held windows are not in the automatic worker brief')
   assert.equal(current.records.summary, undefined, 'global counts are not in the automatic worker brief')
   assert.equal(current.policy, undefined, 'full policy is not in the automatic worker brief')
-  assert.deepEqual(current.records.tickets.rows.map(row => row.localTicketId), ['A'])
-  const pointer = current.records.tickets.query
+  assert.deepEqual(current.records.taskReferences.rows.map(row => row.localTicketId), ['A'])
+  const pointer = current.records.taskReferences.query
   assert.equal(pointer.tool, 'workflows_record', 'assigned readers must not be directed to owner history')
   assert.equal(pointer.action, 'read')
-  assert.equal(pointer.query.kind, 'ticket')
+  assert.equal(pointer.query.kind, 'task-reference')
   const workflowId = current.assignment.workflowId
-  const localTicketId = current.records.tickets.rows[0].localTicketId
+  const localTicketId = current.records.taskReferences.rows[0].localTicketId
   for (const [kind, target, id] of [
     ['workflow', { workflowId }, 'flow'],
-    ['ticket', { workflowId, localTicketId }, '["flow","A"]'],
-    ['status-count', { workflowId, axisKey: 'delivery' }, '["flow","delivery"]'],
-    ['window-ticket', { workflowId, localTicketId }, '["flow","A"]'],
+    ['task-reference', { workflowId, localTicketId }, '["flow","A"]'],
   ]) {
     const query = { ...pointer.query, kind }
     const listed = value(await f.execute(pointer.tool, { request: { action: pointer.action, query } }, f.child))
@@ -112,7 +104,7 @@ test('a worker ticket pointer and explicit current reads recover authorized work
   const ownerDetail = ownerOverview.policy.detail
   const crossCaller = await f.execute(ownerDetail.tool, { request: { action: ownerDetail.action, locator: ownerDetail.locator } }, f.child)
   assert.equal(crossCaller.isError, true, 'a locator issued to the owner is not a worker access credential')
-  await assert.rejects(f.runtime.historyAction(caller('child'), 'child', { action: 'query', query: { kind: 'ticket' } }, signal()), e => e.code === 'access-denied')
+  await assert.rejects(f.runtime.historyAction(caller('child'), 'child', { action: 'query', query: { kind: 'task-reference' } }, signal()), e => e.code === 'access-denied')
   const retained = { action: pointer.action, query: { ...pointer.query, target: { workflowId, localTicketId } } }
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())
   assert.equal(value(await f.execute(pointer.tool, { request: retained }, f.child)).rows.length, 0,
@@ -128,7 +120,7 @@ test('a worker can recover long omitted assignment handles without receiving una
     workflowId, action: 'put-workflow', value: workflow }, signal())
   for (const [index, id] of [localTicketId, 'unassigned-ticket'].entries()) {
     await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ticket-' + index, expectedRevision: index + 1,
-      workflowId, localTicketId: id, action: 'put-ticket', value: ticket() }, signal())
+      workflowId, localTicketId: id, action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task' } }, signal())
   }
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId, ticketIds: [localTicketId] }, signal())
   const messages = await f.runtime.preStep(caller('child'), signal(), [], 'omitted-assignment')
@@ -165,7 +157,7 @@ async function content(f, detail, agent = f.root) {
   }
 }
 
-test('coordinator reads recover summarized completed executions and downshifted tree checks', async t => {
+test('coordinator reads recover summarized completed executions without tree tracking', async t => {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true })
   await f.runtime.savePolicy(operator, policy(), 0, signal())
   const child = actualAgent('ordinary-end', { parent: 'root', managed: true, cwd: '/fixture' })
@@ -193,21 +185,10 @@ test('coordinator reads recover summarized completed executions and downshifted 
   assert.ok(JSON.stringify(historical).includes(child.id), 'separate recorded version, not a fake live detail locator')
   const exec = { name: 'create_worktree', arguments: { name: 'recovery' }, callId: 'tree', rootCallId: 'tree',
     token: {}, agent: f.root, signal: signal(), deferContext() {}, concludeTurn() {} }
-  await f.runtime.postExecute(caller('root'), exec, { isError: false, value: {
+  await f.ctx.waterfall('tools/post-execute', exec, { isError: false, value: {
     path: '/trees/recovery', branch: 'recovery', baseCommit: 'a'.repeat(40), repositoryRoot: '/repo',
-  } }, 'tree-create')
-  const updated = facts(await f.runtime.preStep(caller('root'), signal(), [], 'tree-check'))
-  assert.equal(updated.worktreeObservations.total, 1)
-  const tree = updated.worktreeObservations.rows[0]
-  assert.equal(tree.check.facts, undefined)
-  const recovered = value(await f.execute(tree.query.tool, { request: { action: tree.query.action, query: tree.query.query } }))
-  const treeBody = await content(f, recovered.rows[0].detail)
-  assert.equal(treeBody.observationId, tree.observationId)
-  assert.equal(treeBody.value.path, '/trees/recovery')
-  assert.equal(treeBody.value.check.state, 'failed') // synthetic /trees path does not exist; no physical success is invented
-  assert.equal(tree.check.state, 'failed')
-  assert.ok(treeBody.value.check.diagnostic)
-  assert.equal(treeBody.value.check.facts, null)
+  } }, async () => ({ kind: 'accept' }))
+  assert.equal((await f.runtime.readModelCurrent(caller('root'), 'root', signal())).collections['worktree-observation'], undefined)
   t.diagnostic(JSON.stringify({ case: 'ordinary-end-with-required-current-read', summaryBytes: Buffer.byteLength(messages[0].content[0].text),
     readBytes: Buffer.byteLength(JSON.stringify(page)), totalBytes: Buffer.byteLength(messages[0].content[0].text) + Buffer.byteLength(JSON.stringify(page)), calls: 1 }))
 })

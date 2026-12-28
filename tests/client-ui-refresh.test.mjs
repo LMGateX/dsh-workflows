@@ -130,9 +130,9 @@ test('decision options uniquely recommend first and insert exactly two plain-tex
   assert.match(options[0].textContent, /推荐/)
   assert.match(options[1].textContent, /保持现状\n完整的第二行/)
   await click(named(ui.container, '插入选项：隔离发布'))
-  assert.deepEqual(calls, [{text: '关于待裁决项: ”选择发布方向”\n我认可 “隔离发布”', captured: span}])
+  assert.deepEqual(calls, [{text: '关于待裁决项：work/choice-1 @7 “选择发布方向”\n我认可 “隔离发布”', captured: span}])
   await click(named(ui.container, '我有自己的看法……'))
-  assert.equal(calls[1].text, '关于待裁决项: ”选择发布方向”\n我认为：')
+  assert.equal(calls[1].text, '关于待裁决项：work/choice-1 @7 “选择发布方向”\n我认为：')
   assert.match(ui.container.textContent, /仅插入|尚未发送/)
 })
 
@@ -150,9 +150,9 @@ for (const seat of ['InputSummary', 'Details']) test('multiline dynamic text sta
   assert.match(option.textContent, /保持现状\n完整的第二行/)
   assert(ui.container.textContent.includes(question), 'reading keeps the original authored question')
   await click(option.querySelector('button'))
-  assert.deepEqual(calls[0], {text: '关于待裁决项: ”发布方向 保留原文 下一段 段落 末段 结尾”\n我认可 “保持现状 完整的第二行”', captured: span})
+  assert.deepEqual(calls[0], {text: '关于待裁决项：work/choice-1 @7 “发布方向 保留原文 下一段 段落 末段 结尾”\n我认可 “保持现状 完整的第二行”', captured: span})
   await click(named(ui.container, '我有自己的看法……'))
-  assert.equal(calls[1].text, '关于待裁决项: ”发布方向 保留原文 下一段 段落 末段 结尾”\n我认为：')
+  assert.equal(calls[1].text, '关于待裁决项：work/choice-1 @7 “发布方向 保留原文 下一段 段落 末段 结尾”\n我认为：')
   for (const {text} of calls) { assert.equal(text.split('\n').length, 2); assert.doesNotMatch(text, /[\r\u0085\u2028\u2029]/) }
 })
 
@@ -161,7 +161,7 @@ test('native session details reading connects the same safe input template actio
   const actions = {captureInsertion: () => ({start: 0, end: 0, draftRev: 1}), insertText: text => {calls.push(text); return true}}
   const ui = await mount(t, decisionView(), actions, 'Details')
   await click(named(ui.container, '插入选项：隔离发布'))
-  assert.deepEqual(calls, ['关于待裁决项: ”选择发布方向”\n我认可 “隔离发布”'])
+  assert.deepEqual(calls, ['关于待裁决项：work/choice-1 @7 “选择发布方向”\n我认可 “隔离发布”'])
 })
 
 test('nonempty selections are not replaced and insertText false reports failure without retries', async t => {
@@ -242,7 +242,7 @@ test('actual input chain clears selected body and actions on summary caller iden
   assert.equal(ui.container.querySelector('[aria-label="协作进度摘要"]'), null)
 })
 
-test('T foregrounds the local handle alongside the genuine external id and label without deriving ids or totals from locators', async t => {
+test('T stays hidden without a document even with old leases and reference handles', async t => {
   const view = snapshot()
   view.records.capabilities = {taskReferences: true}; view.records.summary.totalTaskReferences = 1
   view.records.taskReferences = [{ workflowId: 'work', localTicketId: 'local-handle', revision: 1,
@@ -250,28 +250,21 @@ test('T foregrounds the local handle alongside the genuine external id and label
   view.windows.tickets = [{ workflowId: 'work', localTicketId: 'local-handle', held: true, generation: 1 }, { workflowId: 'work', localTicketId: 'unresolved', held: true, generation: 2 }]
   view.windows.T.used = 9
   const ui = await mount(t, view)
-  await click(entry(ui.container, 'T'))
-  const articles = region(ui.container, 'T').querySelectorAll('article')
-  assert.equal(articles[0].querySelector('strong').textContent, '组 work · 本地句柄 local-handle · T 第 1 代')
-  assert.equal(articles[1].querySelector('strong').textContent, '组 work · 本地句柄 unresolved · T 第 2 代')
-  assert.match(region(ui.container, 'T').textContent, /实例总占用 T 9/)
-  assert.match(articles[0].firstElementChild.textContent, /Ship readable controls.*外部任务：UI-42/)
-  assert.doesNotMatch(articles[0].firstElementChild.textContent, /99999/)
+  assert.equal(ui.container.querySelector('[data-input-entrance=T]'), null)
+  assert.doesNotMatch(ui.container.textContent, /UI-42|Ship readable controls|local-handle|T 9/)
 })
 
-test('detail title uses the same decision T S navigation and a secondary record-check action', async t => {
+test('detail title uses the same decision and S navigation without retired record checks', async t => {
   const ui = await mount(t)
   const reminders = named(ui.container, '常驻协作提醒')
   const topButtons = [...reminders.querySelectorAll('button')]
-  assert.deepEqual(topButtons.map(node => node.getAttribute('aria-label')), [labels.pending, labels.T, labels.S])
-  await click(entry(ui.container, 'T'))
+  assert.deepEqual(topButtons.map(node => node.getAttribute('aria-label')), [labels.pending, labels.S])
+  await click(entry(ui.container, 'S'))
   const navigation = named(ui.container, '协作详情导航')
-  assert.deepEqual([...navigation.querySelectorAll('button')].map(node => node.textContent), ['裁决', '✓ T', 'S'])
+  assert.deepEqual([...navigation.querySelectorAll('button')].map(node => node.textContent), ['裁决', '✓ S'])
   await click(named(navigation, '切换到裁决'))
   const decision = region(ui.container, 'pending')
-  assert.equal(named(decision, '查看记录核对').parentElement, navigation.parentElement, 'record check shares title row, not a fourth main category')
-  await click(named(decision, '查看记录核对'))
-  assert.match(region(ui.container, 'awaiting').textContent, /原待落实标记 2/)
+  assert.equal(decision.querySelector('[aria-label=查看记录核对]'), null)
   assert.equal(named(ui.container, '切换到裁决').getAttribute('aria-pressed'), 'true')
   await click(named(ui.container, '切换到S'))
   assert(region(ui.container, 'S'))
@@ -282,20 +275,20 @@ test('detail title uses the same decision T S navigation and a secondary record-
 test('actual input chain distinguishes full-read recovery from loss of summary eligibility', async t => {
   const ui = await mount(t)
   const section = named(ui.container, '协作进度摘要')
-  await click(entry(ui.container, 'T'))
-  assert.match(ui.container.textContent, /实例总占用 T 2/)
+  await click(entry(ui.container, 'S'))
+  assert.match(ui.container.textContent, /宿主在跑数：70/)
   await ui.unreadable()
   assert.equal(named(ui.container, '协作进度摘要'), section, 'section survives the full observer failure')
   assert.match(section.textContent, /暂不可用|恢复/)
   assert.doesNotMatch(section.textContent, /T 2|S 70|待你裁决 3|实例总占用/)
   assert.equal(section.querySelectorAll('button,a').length, 0)
   await ui.refresh(snapshot())
-  assert.match(section.textContent, /T 2/)
+  assert.match(section.textContent, /S 2\+68/)
   await ui.summaryFailure()
   assert.equal(section.isConnected, false, 'summary eligibility is no longer proven')
   assert.doesNotMatch(ui.container.textContent, /T 2|S 70|待你裁决 3/)
   await ui.summaryRefresh(snapshot())
-  assert.match(named(ui.container, '协作进度摘要').textContent, /T 2/)
+  assert.match(named(ui.container, '协作进度摘要').textContent, /S 2\+68/)
   const disabled = snapshot(); disabled.policy.display.inputSummary = false
   await ui.summaryRefresh(disabled)
   assert.equal(ui.container.querySelector('[aria-label="协作进度摘要"]'), null)

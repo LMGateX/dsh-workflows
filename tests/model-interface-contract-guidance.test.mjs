@@ -4,36 +4,40 @@ import { test } from 'node:test'
 import ts from 'typescript'
 import { mountedFixture, policy } from './fixtures/runtime-host.mjs'
 
-test('record publishes typed action values and result replacement semantics without changing authority', async t => {
+test('record publishes identity-only declarations and rejects legacy writes', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const description = f.ctx.tools.get('workflows_record', f.root).description
   const { contract } = (await f.execute('workflows_record', { request: { action: 'help' } })).value
   assert.ok(contract.includes('references?: string[]'))
   assert.equal(description.split('Delivery nodes: localTicketId=mapped handle (B07/D20), not requirement ID.').length, 2)
-  assert.ok(contract.includes('result: string | DecisionResult | null'))
-  assert.match(description, /structuredDecisionResults=true/u)
-  assert.match(contract, /answer: string/u)
-  assert.ok(contract.includes('source?: {kind: string'))
-  assert.ok(contract.includes('included?: string | string[]'))
-  assert.ok(contract.includes('excluded?: string | string[]'))
-  assert.ok(contract.includes('selectedOptionKey?: string'))
-  assert.match(description, /Omitting result preserves it; a supplied result replaces it as a whole; null clears it/u)
-  assert.ok(contract.includes('terminal?: boolean'))
-  assert.match(description, /Result source is authored, not an authenticated user event/u)
-  assert.match(description, /selectedOptionKey does not adopt a recommendation/u)
+  assert.doesNotMatch(description + contract, /put-ticket|put-decision|set-decision-view|set-task-progress|adopt-decision|window-ticket|worktree-binding|status-count/)
+  assert.match(contract, /axes: \[\]/)
   assert.match(description, /put-\* declares this operation’s references without merging history/u)
-  assert.match(description, /adopt-decision-recommendation retains originals and adds new declarations/u)
-  assert.match(description, /included\/excluded belong inside result only/u)
+  const before = f.snapshotUnits()
+  for (const command of [
+    { action: 'put-workflow', value: { title: 'x', axes: [{ axisKey: 'a', label: 'a', counting: 'exclusive', statuses: [{ statusKey: 's', label: 's' }] }] } },
+    { action: 'put-ticket', localTicketId: 'x', value: { title: 'legacy', statuses: {} } },
+    { action: 'put-decision', decisionId: 'x', value: { question: 'Proceed?', status: 'pending' } },
+    { action: 'set-decision-view', decisionId: 'x', value: { read: true, hidden: false } },
+    { action: 'set-task-progress', localTicketId: 'x', value: { status: 'in-progress' } },
+    { action: 'adopt-decision-recommendation', decisionId: 'x', value: { optionKey: 'A', decisionRevision: 1, policyEpochId: 'a', policyRevision: 1 } },
+  ]) {
+    const request = { action: 'apply', command: { workflowId: 'flow', operationId: 'op', expectedRevision: 0, ...command } }
+    const result = await f.execute('workflows_record', { request })
+    assert.equal(result.isError, true, command.action)
+    assert.match(result.error.message, /put-workflow/)
+  }
+  assert.deepEqual(f.snapshotUnits(), before)
 })
 
 test('all mounted tools expose only their own action contract and share truthful output guidance', async t => {
   const f = await mountedFixture(t, { delegate: true })
   const description = name => f.ctx.tools.get(name).description
-  for (const name of ['controls', 'record', 'window', 'resource', 'assign', 'history', 'worktree', 'delegate']) {
+  for (const name of ['controls', 'record', 'mapping', 'assign', 'history', 'delegate']) {
     const text = description('workflows_' + name)
     assert.match(text, /representationVersion:2/u)
-    if (['window', 'assign', 'delegate'].includes(name)) {
+    if (['mapping', 'assign', 'delegate'].includes(name)) {
       assert.match(text, /bounded receipt/u)
       assert.doesNotMatch(text, /canonical JSON/u)
     } else {
@@ -52,18 +56,12 @@ test('all mounted tools expose only their own action contract and share truthful
   const { contract } = (await f.execute('workflows_controls', { request: { action: 'help' } })).value
   assert.match(contract, /false explicitly disables/u)
   assert.match(contract, /null is not an inheritance marker/u)
-  assert.match(description('workflows_window'), /generation: number/u)
-  assert.match(description('workflows_window'), /workflows_record/u)
+  const mapped = (await f.execute('workflows_mapping', { request: { action: 'help' } })).value.contract
+  assert.match(mapped, /action:"map".*action:"unmap".*action:"adopt"/)
+  assert.match(mapped, /kind:"decisions"/)
+  assert.doesNotMatch(mapped, /generation|workflows_window|action:"sync"/)
   assert.match(description('workflows_history'), /coordinator-only/u)
   assert.match(description('workflows_history'), /cursor unchanged/u)
-  assert.match(description('workflows_worktree'), /notes: string/u)
-  assert.match(description('workflows_worktree'), /65536/u)
-  assert.match(description('workflows_worktree'), /4096/u)
-  assert.match(description('workflows_worktree'), /empty string clears/u)
-  assert.match(description('workflows_worktree'), /null is rejected/u)
-  assert.ok(description('workflows_worktree').includes('{"action":"reconcile","operationId":"existing-delegation-operation-id"}'))
-  assert.doesNotMatch(description('workflows_resource'), /query[?:=]/u)
-  assert.match(description('workflows_resource'), /resourceId: string/u)
   assert.ok(description('workflows_assign').includes('ticketIds: string[]'))
 })
 
@@ -76,7 +74,8 @@ test('delivery tool contracts use their own cursors and exact revisions, never o
     assert.match(text, /cursor.*next/u)
     assert.doesNotMatch(text, /workflows_record|locator|configureDelivery/u)
   }
-  for (const key of ['propose', 'decide', 'inquire', 'capabilities', 'delivery', 'expectedProposalRevision', 'partialException', 'generation', 'link', 'supersede', 'expectedDelegationVersion', 'expectedExceptionRevision', 'rechecked', 'versionRef', 'partialRow', 'partialLink', 'lastGeneration']) assert.ok(facts.includes(key), key)
+  for (const key of ['propose', 'decide', 'inquire', 'capabilities', 'delivery', 'expectedProposalRevision', 'partialException', 'link', 'supersede', 'expectedDelegationVersion', 'expectedExceptionRevision', 'rechecked', 'versionRef', 'partialRow', 'partialLink']) assert.ok(facts.includes(key), key)
+  assert.doesNotMatch(facts, /generation/i)
   for (const key of ['versions', 'expectedStateRevision', 'current', 'pending', 'done', 'refreshFailed', 'UTF-8']) assert.ok(inbox.includes(key), key)
   assert.match(inbox, /"action":"list"/u)
   assert.match(inbox, /excludeVersions[?]:[{]itemId:string,version:string[}]/u)
@@ -88,16 +87,13 @@ test('delivery tool contracts use their own cursors and exact revisions, never o
 test('published read examples execute through typed and rendered mounted tools', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  for (const name of ['workflows_controls', 'workflows_record', 'workflows_worktree']) {
-    const result = await f.execute(name, { request: { action: 'read' } })
+  for (const name of ['workflows_controls', 'workflows_record', 'workflows_mapping']) {
+    const result = await f.execute(name, { request: { action: name === 'workflows_mapping' ? 'mapped' : 'read' } })
     assert.notEqual(result.isError, true, JSON.stringify(result))
     const rendered = result.content.filter(block => block.type === 'text').map(block => block.text).join('')
     assert.deepEqual(JSON.parse(rendered), result.value)
     assert.equal(result.value.schemaVersion, 2)
   }
-  const result = await f.execute('workflows_worktree', { request: { action: 'reconcile', operationId: 'existing-delegation-operation-id' } })
-  assert.equal(result.isError, true, 'a syntactically valid example must still require a real existing operation')
-  assert.doesNotMatch(result.error.message, /operationId must|unexpected key|action required/u)
 })
 
 const supervisionConfig = { schemaVersion: 1, revision: 0, defaults: { enabled: true, dryRun: true }, workspaceOverrides: {} }
@@ -152,11 +148,11 @@ function firstActionShape(description) {
   assert.fail('published action shape is not balanced')
 }
 
-test('controls worktree and standalone audit publish parseable read types with limit prose outside the shape', async t => {
+test('controls and standalone audit publish parseable read types with limit prose outside the shape', async t => {
   const f = await mountedFixture(t, { seedUnits: new Map([
     ['workflows_supervision_config', new Map([['state', supervisionConfig]])],
   ]) })
-  for (const name of ['workflows_controls', 'workflows_worktree', 'workflows_audit']) {
+  for (const name of ['workflows_controls', 'workflows_audit']) {
     const description = f.ctx.tools.get(name).description
     const shape = firstActionShape(description)
     const parsed = ts.transpileModule('type Request = ' + shape, {
@@ -172,16 +168,16 @@ test('one action contract owns request mechanics while legacy authority and reco
   const f = await mountedFixture(t, { delegate: true, seedUnits: new Map([
     ['workflows_supervision_config', new Map([['state', supervisionConfig]])],
   ]) })
-  for (const suffix of ['controls', 'record', 'window', 'history', 'worktree', 'resource', 'assign', 'delegate', 'audit']) {
+  for (const suffix of ['controls', 'record', 'mapping', 'history', 'assign', 'delegate', 'audit']) {
     const description = f.ctx.tools.get('workflows_' + suffix).description
     const purpose = description.slice(0, description.indexOf('Action contract:'))
     assert.doesNotMatch(purpose, /Requests are|Request: \{|Request keys:|Value shapes:|Each sparse PolicyPatch accepts|The request is one of these shapes/u, suffix)
   }
   const record = f.ctx.tools.get('workflows_record').description
-  for (const safety of ['Source identity is immutable', 'No statuses/summary/disposition/claim/body/author/time', 'Never send caller, author, time or policySelection', 'Never self-enable or renew recommendation authorization', 'Preserve existing results, references, follow-up obligations and task constraints']) {
+  for (const safety of ['Source identity is immutable', 'No statuses/summary/disposition/claim/body/author/time']) {
     assert.ok(record.includes(safety), safety)
   }
   assert.match(f.ctx.tools.get('workflows_controls').description, /explicitly delegated policy change/u)
   assert.match(f.ctx.tools.get('workflows_history').description, /source cleanup preserving current state/u)
-  assert.match(f.ctx.tools.get('workflows_worktree').description, /never a strong binding/u)
+  assert.doesNotMatch(f.ctx.tools.get('workflows_delegate').description, /worktree|binding/u)
 })

@@ -13,9 +13,8 @@ function snapshot() {
     features: Object.fromEntries(['binding', 'lifecycle', 'windows', 'ticketProgress', 'pendingDecisions'].map(key => [key, { requested: true, status: 'configured', reason: null }])),
     collaborationEnabled: true, windows: { ticketWindowSize: 2, runningSubagentLimit: 2, injectT: true } }, records: null,
     windows: { instance, scope: { kind: 'coordinator' }, runtimeKnowledge: { known: true },
-      tickets: ['A', 'child-A', 'child-B'].map(localTicketId => ({ workflowId: 'flow', localTicketId, generation: 1, held: true })),
-      T: { used: 3, capacity: 2 }, S: { used: 0, byState: {} }, executions: [] },
-    pendingRelease: [], resources: [], capabilities: [], health: [] }
+      S: { used: 0, byState: {}, countKnown: true }, executions: [] },
+    capabilities: [], health: [] }
 }
 function consumption() {
   let current = snapshot()
@@ -23,23 +22,23 @@ function consumption() {
   return { feed, get current() { return current }, set current(value) { current = value }, read: () => feed.readForConsumption(identity) }
 }
 
-test('pending release alone is delivered on addition and clearing through the consumption interface', async () => {
+test('retired release notices and leases neither surface nor trigger a duplicate snapshot', async () => {
   const f = consumption()
   const empty = await f.read()
   assert.equal(empty.freshness, 'current')
-  f.current = { ...f.current, pendingRelease: [{ workflowId: 'flow', localTicketId: 'A', generation: 1, label: 'Delivered' }] }
-  const added = await f.read()
-  assert.equal(typeof added.text, 'string', 'facts-only equality must not consume a new release obligation')
-  assert.match(added.text, /T pending release: pendingRelease reflects authored terminal markers/)
-  assert.equal(JSON.parse(added.text.split(factsMarker)[1]).pendingRelease.rows[0].localTicketId, 'A')
+  const facts = JSON.parse(empty.text.split(factsMarker)[1])
+  assert.deepEqual(facts.references, { T: 2, S: 2 })
+  assert.equal('T' in facts.windows, false)
+  assert.equal('tickets' in facts.windows, false)
+  assert.equal('pendingRelease' in facts, false)
+  const retired = { workflowId: 'flow', localTicketId: 'archived-only', generation: 1, held: true }
+  f.current = { ...f.current, pendingRelease: [retired], windows: { ...f.current.windows, tickets: [retired], T: { used: 1 } } }
+  const stale = await f.read()
+  assert.equal(stale.text, null)
+  assert.equal(stale.actionKey, empty.actionKey)
+  assert.doesNotMatch(f.feed.cachedText(identity), /pendingRelease|workflows_window|archived-only/)
+  f.current = snapshot()
   assert.equal((await f.read()).text, null)
-  f.current = { ...f.current, pendingRelease: [] }
-  const cleared = await f.read()
-  assert.equal(typeof cleared.text, 'string', 'removing the last release notice must also be delivered')
-  assert.doesNotMatch(cleared.text, /T pending release:/)
-  assert.equal(cleared.text, empty.text)
-  assert.equal((await f.read()).text, null)
-  assert.equal(JSON.parse(cleared.text.split(factsMarker)[1]).sessionId, 'root')
 })
 
 const noticesMarker = 'Current runtime notices:\n'
@@ -52,20 +51,20 @@ test('ordinary native changes retain the complete policy guidance prefix before 
   const first = await f.read()
   assert.ok(first.text.includes(noticesMarker), 'the policy guidance and current notices have a discoverable partition')
   const prefix = first.text.split(noticesMarker)[0]
-  assert.match(prefix, /Windows explicitly enabled/)
-  assert.match(prefix, /T counts selected local task handles/)
+  assert.match(prefix, /S is the host live run status/)
+  assert.doesNotMatch(prefix, /T counts|workflows_window/)
   for (const row of [nativeExecution('child-A', 'completed'), nativeExecution('child-B', 'error')]) {
-    f.current = { ...f.current, nativeExecutions: [row], pendingRelease: [{ workflowId: 'flow', localTicketId: row.sessionId, generation: 1, label: null }] }
+    f.current = { ...f.current, nativeExecutions: [row] }
     const result = await f.read()
     assert.equal(result.text.split(noticesMarker)[0], prefix)
     const tail = result.text.split(noticesMarker)[1]
     assert.doesNotMatch(tail, /Native-observed executions:/) // facts are not repeated as notices
-    assert.match(tail, /T pending release:/)
+    assert.doesNotMatch(tail, /T pending release:|pendingRelease/)
     assert.equal(JSON.parse(result.text.split(factsMarker)[1]).nativeExecutions.rows[0].sessionId, row.sessionId)
-    assert.ok(tail.indexOf('T pending release:') < tail.indexOf(factsMarker))
+    assert.ok(tail.indexOf(factsMarker) > 0)
     assert.ok(result.text.length <= 24000)
   }
-  f.current = { ...f.current, nativeExecutions: [], pendingRelease: [] }
+  f.current = { ...f.current, nativeExecutions: [] }
   const cleared = await f.read()
   assert.equal(cleared.text.split(noticesMarker)[0], prefix)
   assert.doesNotMatch(cleared.text, /Native-observed executions:|T pending release:/)
@@ -111,42 +110,42 @@ test('supervision reports evidence without assigning an extra checking subagent'
   assert.equal(episode.at, 123)
 })
 
-function orderedRecords(tickets) {
+function orderedRecords(workflows) {
   return { instance, revision: 1, businessRevision: 1, viewerRevision: 0, scope: { kind: 'coordinator' },
-    workflows: [], tickets, decisions: [], summary: { countingScope: 'instance', totalTickets: tickets.length, statusCounts: [],
+    workflows, tickets: [], decisions: [], summary: { countingScope: 'instance', totalTickets: 0, statusCounts: [],
       pendingDecisionCount: 0, pendingUserDecisionCount: 0, pendingForPrincipalCount: 0, awaitingImplementationCount: 0 } }
 }
 
-test('current ticket ordering computes bounded key work per row without caching later projections', async t => {
+test('current workflow ordering computes bounded key work per row without caching later projections', async t => {
   const counts = []
   for (const n of [32, 128, 512]) {
     let keyReads = 0
     // Reversible permutation keeps all IDs distinct but prevents a pre-sorted TimSort fast path.
     const rows = Array.from({ length: n }, (_, index) => {
       const number = (index * 13) % n
-      const row = { workflowId: 'flow', localTicketId: String(number).padStart(4, '0'), revision: 1,
-        value: { title: 'Task', statuses: {} }, provenance: { author: caller('root'), references: [], recordedAt: 1 } }
+      const row = { workflowId: String(number).padStart(4, '0'), revision: 1,
+        value: { title: 'Group', axes: [] }, provenance: { author: caller('root'), references: [], recordedAt: 1 } }
       return new Proxy(row, { get(target, property, receiver) {
-        if (property === 'workflowId' || property === 'localTicketId') keyReads++
+        if (property === 'workflowId') keyReads++
         return Reflect.get(target, property, receiver)
       } })
     })
     const f = consumption()
     f.current = { ...f.current, records: orderedRecords(rows) }
     const first = await f.read()
-    const category = JSON.parse(first.text.split(factsMarker)[1]).records.tickets
+    const category = JSON.parse(first.text.split(factsMarker)[1]).records.workflows
     assert.equal(category.total, n)
-    assert.equal(category.rows[0].localTicketId, '0000')
-    assert.equal(category.rows[1].localTicketId, '0001')
+    assert.equal(category.rows[0].workflowId, '0000')
+    assert.equal(category.rows[1].workflowId, '0001')
     counts.push({ n, keyReads, textChars: first.text.length, textBytes: Buffer.byteLength(first.text) })
     t.diagnostic(JSON.stringify(counts.at(-1)))
     const signature = category.currentFactsSignature
-    rows.find(row => row.localTicketId === String(n - 1).padStart(4, '0')).value.title = 'Updated beyond shown rows'
+    rows.find(row => row.workflowId === String(n - 1).padStart(4, '0')).value.title = 'Updated beyond shown rows'
     const changed = await f.read()
     assert.equal(typeof changed.text, 'string')
-    assert.notEqual(JSON.parse(changed.text.split(factsMarker)[1]).records.tickets.currentFactsSignature, signature)
+    assert.notEqual(JSON.parse(changed.text.split(factsMarker)[1]).records.workflows.currentFactsSignature, signature)
   }
-  for (const { n, keyReads } of counts) assert.ok(keyReads <= 4 * n, 'sorting and projection should each read both key fields once; n=' + n + ', reads=' + keyReads)
+  for (const { n, keyReads } of counts) assert.ok(keyReads <= 4 * n, 'facts and action identity should each sort and project each key once; n=' + n + ', reads=' + keyReads)
 })
 
 test('mounted preStep keeps native input, single-step delivery and compaction recovery with the partitioned snapshot', async t => {
@@ -164,7 +163,8 @@ test('mounted preStep keeps native input, single-step delivery and compaction re
   const owned = snapshots(first)
   assert.equal(owned.length, 1)
   const text = owned[0].content[0].text
-  assert.ok(text.indexOf(noticesMarker) > text.indexOf('Windows explicitly enabled'))
+  assert.match(text.split(noticesMarker)[0], /S is the host live run status/)
+  assert.ok(text.indexOf(noticesMarker) > 0)
   assert.equal(JSON.parse(text.split(factsMarker)[1]).sessionId, 'root')
   assert.equal(snapshots(await propose(1)).length, 0, 'an uncommitted candidate is still capped within its admitted step')
   const appended = f.root.session.append('user/message', owned[0], { surfaceOp: 'append' })
@@ -182,7 +182,7 @@ test('a new effective scope cannot replay a former scope cache after a failed re
   const narrow = { ...identity, scopeFingerprint: 'assigned:A' }
   let fail = false, observedIdentity
   const current = snapshot()
-  current.contextConclusions = [{ workflowId: 'flow', decisionId: 'private-B', result: 'SCOPE_B_PRIVATE_BODY', sourceRevision: 1, source: null }]
+  current.records = referenceRecords([{ ...referenceRow(1), value: { source: { kind: 'unverified' }, locator: 'SCOPE_B_PRIVATE_BODY' } }])
   const feed = new InstrumentConsumption({ readSnapshot: async who => { observedIdentity = who; if (fail) throw new Error('scope read denied'); return current } })
   const first = await feed.readForConsumption(wide)
   assert.match(first.text, /SCOPE_B_PRIVATE_BODY/)
@@ -233,7 +233,7 @@ test('scope-partitioned reads still wait for the same instance durability fronti
   assert.deepEqual(results.map(result => result.freshness), ['current', 'current'])
 })
 
-test('authored task references join held T and pending questions without creating business tickets', async t => {
+test('authored task references do not create ticket leases or session decision rows', async t => {
   const initialPolicy = { ...policy(), policyVersion: 2, workspaceOverrides: { W: { windows: { injectT: true } } } }
   const f = await fixture(t, { known: true, initialPolicy })
   const view = await f.read()
@@ -249,31 +249,29 @@ test('authored task references join held T and pending questions without creatin
   await apply('put-workflow', { value: { title: 'Collaboration group', axes: [] } })
   await apply('put-task-reference', { localTicketId: 'R1', references: ['native-message:42'], value: {
     source: { kind: 'external', instance: 'tracker', project: 'project-A', taskId: '42' }, locator: 'https://tracker.example/project-A/42', label: 'Authored last-known label' } })
-  await apply('put-decision', { decisionId: 'D', value: { question: 'Approve this source task?', status: 'open', pending: true,
-    addressee: { kind: 'user' }, ticketIds: ['R1'] } })
   const windows = new core.SessionWindows(controls, f.windowStorage, authority,
     { runtimeId: 'reference-context', capability: 'cooperative', bindProgram() {} })
-  await windows.apply('agent:root', 'root', { action: 'reserve', operationId: 'hold-R1', workflowId: 'flow', localTicketId: 'R1' })
   const records = await instruments.readCurrent('agent:root', 'root')
   const current = { ...snapshot(), instance: view.instance, policy: view.policy, records, windows: await windows.read('agent:root', 'root') }
   const who = { ...identity, instrumentInstanceId: view.instance.instrumentInstanceId }
   const feed = new InstrumentConsumption({ readSnapshot: async () => current })
   const result = await feed.readForConsumption(who)
   const facts = JSON.parse(result.text.split(factsMarker)[1])
-  assert.deepEqual(facts.records.capabilities, { taskReferences: true, taskReferenceProgress: true, storageVersions: [1, 2, 3, 4, 5, 6], structuredDecisionResults: true, decisionRecommendationAdoption: false })
+  assert.deepEqual(facts.records.capabilities, { taskReferences: true })
   assert.equal(facts.records.summary.totalTaskReferences, 1)
-  assert.equal(facts.records.summary.totalTickets, 0)
-  assert.deepEqual(facts.records.tickets, [])
+  assert.equal('totalTickets' in facts.records.summary, false)
+  assert.equal('tickets' in facts.records, false)
   const reference = facts.records.taskReferences.rows[0]
   assert.equal(reference.localTicketId, 'R1')
   assert.equal(reference.sourceState, 'unknown')
   assert.equal(reference.sourceEvidence, 'authored')
   assert.equal(reference.source.recordedAt, 1234)
   assert.equal(reference.value.source.taskId, '42')
-  assert.equal(facts.windows.T.used, 1)
-  assert.equal(facts.windows.tickets.rows[0].localTicketId, 'R1')
-  assert.equal(facts.records.decisions.rows[0].value.ticketIds[0], 'R1')
-  assert.equal(facts.records.summary.pendingUserDecisionCount, 1)
+  assert.equal(facts.references.T, 2)
+  assert.equal('T' in facts.windows, false)
+  assert.equal('tickets' in facts.windows, false)
+  assert.equal('decisions' in facts.records, false)
+  assert.equal(facts.records.summary.pendingUserDecisionCount, null)
 })
 
 function referenceRecords(rows) {
@@ -310,33 +308,33 @@ test('bounded reference omissions keep authorized current locators and unknown s
   assert.notEqual(JSON.parse(changed.text.split(factsMarker)[1]).records.taskReferences.currentFactsSignature, category.currentFactsSignature)
 })
 
-test('reference capability gates new guidance and unknown counts never become business-ticket mirrors', async () => {
+test('unknown and empty source references remain distinct without business-ticket mirrors', async () => {
   const f = consumption()
   f.current = { ...f.current, records: orderedRecords([]) }
   let result = await f.read()
   let facts = JSON.parse(result.text.split(factsMarker)[1])
-  assert.equal(facts.records.capabilities, null)
+  assert.deepEqual(facts.records.capabilities, { taskReferences: false })
   assert.equal(facts.records.taskReferences, null)
   assert.equal(facts.records.summary.totalTaskReferences, null)
-  assert.equal(facts.records.summary.totalTickets, 0)
-  assert.match(result.text, /Task-reference capability is unknown or unsupported/)
+  assert.equal('totalTickets' in facts.records.summary, false)
+  assert.equal('tickets' in facts.records, false)
   assert.doesNotMatch(result.text, /Record it first with workflows_record put-ticket/)
   f.current = { ...f.current, records: referenceRecords([]) }
   result = await f.read()
   facts = JSON.parse(result.text.split(factsMarker)[1])
   assert.deepEqual(facts.records.taskReferences, [])
   assert.equal(facts.records.summary.totalTaskReferences, 0)
-  assert.equal(facts.records.summary.totalTickets, 0)
-  assert.match(result.text, /put-task-reference/)
-  assert.match(result.text, /local-current is not source-current/)
-  assert.match(result.text, /source state remains unknown/)
-  assert.match(result.text, /T release is explicit, not business proof/)
+  assert.equal('totalTickets' in facts.records.summary, false)
+  assert.deepEqual(facts.records.capabilities, { taskReferences: true })
+  assert.match(result.text, /Task references are authored source\/navigation reports/)
+  assert.match(result.text, /Source state remains unknown/)
+  assert.doesNotMatch(result.text, /T release|workflows_window/)
   assert.doesNotMatch(result.text, /explicit release may mean pause or handoff/)
   assert.doesNotMatch(result.text, /Take each ticket to its declared delivered state|Record it first with workflows_record put-ticket/)
   const enabled = f.current.policy
   f.current = { ...f.current, policy: { ...enabled, features: Object.fromEntries(Object.entries(enabled.features).map(([key, value]) => [key, { ...value, requested: false, status: 'disabled' }])) } }
   result = await f.read()
-  assert.match(result.text, /New task-reference registration is inactive/)
+  assert.deepEqual(JSON.parse(result.text.split(factsMarker)[1]).references, {})
   assert.doesNotMatch(result.text, /register with workflows_record put-task-reference/)
   f.current = { ...f.current, policy: { ...enabled, extensionEnabled: false } }
   result = await f.read()
@@ -375,13 +373,17 @@ test('reference and legacy categories share the existing snapshot budget without
   assert.ok(result.text.length <= 24000, 'all categories including references: ' + result.text.length)
   const facts = JSON.parse(result.text.split(factsMarker)[1])
   assert.equal(facts.records.taskReferences.total, 40)
-  assert.equal(facts.records.tickets.total, 40)
+  assert.equal('tickets' in facts.records, false)
   assert.equal(facts.records.summary.totalTaskReferences, 40)
-  assert.equal(facts.records.summary.totalTickets, 40)
-  assert.equal(facts.records.summary.awaitingImplementationCount, 40)
-  assert.equal(facts.windows.T.used, 40)
+  assert.equal('totalTickets' in facts.records.summary, false)
+  assert.equal('awaitingImplementationCount' in facts.records.summary, false)
+  assert.equal(facts.records.summary.pendingUserDecisionCount, null)
+  assert.equal(facts.windows.executions.total, 40)
+  assert.equal(facts.references.T, 2)
+  assert.equal('T' in facts.windows, false)
+  assert.equal('tickets' in facts.windows, false)
   assert.equal(facts.windows.S.used, null)
   assert.equal(facts.health.counts.unknown, 1)
-  assert.equal(facts.worktreeRelations.counts.cleanupDue, 1)
+  for (const key of ['worktreeRelations', 'resources', 'contextConclusions']) assert.equal(key in facts, false)
   assert.ok(facts.records.taskReferences.shown > 0 && facts.records.taskReferences.more)
 })

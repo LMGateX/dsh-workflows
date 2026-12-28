@@ -1,16 +1,9 @@
 import type { InstrumentInstance } from './state.js';
-import type { DecisionResultValue } from './decision-result.js';
-import type { OwnerDecisionPolicyPublic } from './recommendation-contract.js';
 import type { EffectivePolicy } from './policy.js';
 import type { InstrumentSnapshot, InstrumentCurrentSnapshot, InstrumentScope } from './instruments.js';
 import type { WindowSnapshot } from './windows.js';
-import type { ResourceRecord, ResourceView } from './resources.js';
-import type { WorktreeBindingCurrent } from './worktree-bindings.js';
-import type { WorktreeObservationView } from './worktree-observations.js';
 import type { NativeStopRow } from './remote-contract.js';
 import type { NativeExecutionView } from './native-executions.js';
-/** @internal Model display policy: retired borrowed claims still carry actionable lease facts. */
-export declare function resourceContributesToConsumption(row: ResourceRecord): boolean;
 /** Supplied by authenticated host associations, never parsed from a model/wire command. */
 export interface ConsumptionIdentity {
     readonly principalId: string;
@@ -28,29 +21,13 @@ export interface ConsumptionSnapshot {
     readonly team?: import('./remote-contract.js').TeamSummary;
     /** Semantic task/owner proof for delivery equality only. Never rendered. */
     readonly teamToken?: string;
-    /** Held T slots whose tickets have authored terminal markers, not automatic releases. */
-    readonly pendingRelease?: readonly {
-        readonly workflowId: string;
-        readonly localTicketId: string;
-        readonly generation: number;
-        readonly label: string | null;
-    }[];
-    /** Internal only. Computed before any native execution or ticket display is paged. */
-    readonly ticketCloseout?: readonly TicketCloseoutRow[];
     readonly sessionId: string;
     readonly instance: InstrumentInstance;
     readonly policy: EffectivePolicy;
     /** Current Host-verified scope for consumption, including when both ledgers are unavailable. */
     readonly authorizationScope?: InstrumentScope;
-    readonly ownerDecisionPolicy?: OwnerDecisionPolicyPublic;
     readonly records: InstrumentSnapshot | InstrumentCurrentSnapshot | null;
-    /** The automatic context view may intentionally omit authorized references. */
-    readonly taskReferenceProgressCoverage?: 'partial-current';
     readonly windows: WindowSnapshot | null;
-    /** Wall time of the actual host window read (ms), never presentation or cache-hit time. */
-    readonly windowReadAt?: number;
-    readonly deliveryMap?: import('./delivery-map.js').DeliveryMapView;
-    readonly resources: readonly ResourceView[];
     /** Re-established native count provenance; null means no window facts were read. */
     readonly nativeCount?: {
         readonly reestablished: boolean;
@@ -63,23 +40,6 @@ export interface ConsumptionSnapshot {
     readonly delegateRegistered?: boolean;
     /** Latest native-observed execution facts; inferred associations are never completion claims. */
     readonly nativeExecutions?: readonly NativeExecutionView[];
-    /** Authorized current rows, already filtered by runtime; never the durable registry/history. */
-    readonly worktreeBindings?: readonly (WorktreeBindingCurrent & {
-        readonly cleanupDue?: boolean;
-    })[];
-    /** Observed native creations with read-time creator activity; never a directory-usage claim. */
-    readonly worktreeObservations?: readonly WorktreeObservationView[];
-    /** Explicitly retained effective conclusions, not resolved question/option histories. */
-    readonly contextConclusions?: readonly {
-        readonly decisionId: string;
-        readonly workflowId: string;
-        readonly result: DecisionResultValue;
-        readonly ticketIds?: readonly string[];
-        readonly policySelection?: import('./recommendation-contract.js').DecisionPolicySelection;
-        readonly references?: readonly string[];
-        readonly sourceRevision: number;
-        readonly source: unknown;
-    }[];
     readonly capabilities: readonly {
         readonly key: string;
         readonly status: string;
@@ -90,14 +50,6 @@ export interface ConsumptionSnapshot {
         readonly status: string;
         readonly reason: string | null;
     }[];
-}
-export interface TicketCloseoutRow {
-    readonly workflowId: string;
-    readonly localTicketId: string;
-    readonly generation: number;
-    readonly runningCoverage: 'running' | 'none' | 'unknown';
-    /** Known managed pending count only; null when managed proof is incomplete. */
-    readonly pendingDispatches: number | null;
 }
 /** Construction-only object capability. This is NOT a model tool or a child-result reader. */
 export interface ConsumptionProgramPort {
@@ -144,6 +96,11 @@ export interface ConsumptionResult {
     readonly freshness: 'current' | 'stale' | 'unavailable';
     readonly reason?: string;
 }
+/** Numeric configuration is not an action: runtime compares it separately for short updates. */
+export declare function referenceValues(policy: EffectivePolicy, teamLead?: boolean): {
+    T?: number | null;
+    S?: number | null;
+};
 /** Reconstruct transient recommendations and T from the next authorized read,
  * never from a summary (which could outlive this workspace or its opt-in).
  * Only call for an exact owned snapshot; original messages and authored choices are preserved. */

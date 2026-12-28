@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, policy, workflow, operator, signal } from './fixtures/runtime-host.mjs'
+import { fixture, caller, policy, operator, signal } from './fixtures/runtime-host.mjs'
+
+const workflow = { title: 'Task identities', axes: [] }
 
 const settled = () => new Promise(resolve => setImmediate(resolve))
 function freezeFreshness(t) {
@@ -82,4 +84,34 @@ test('completed empty replays in another initialized owner do not invalidate a h
   assert.notEqual(root.instance.instrumentInstanceId, other.instance.instrumentInstanceId)
   await settled()
   assert.strictEqual(await f.read(), root)
+})
+
+test('an observed decision projection never masks a same-count edit or failed read inside the hot window', async t => {
+  freezeFreshness(t)
+  const f = await fixture(t, { initialPolicy: policy() })
+  const row = { id: 'Q', questionRevision: 1, addressee: 'user', question: 'Which scope?', events: [{ kind: 'proposed', ref: 'p1' }] }
+  const doc = { revision: 1, decisions: [row] }
+  f.ports.readDeliverySource = async () => ({ root: '/fixture', text: ['## decisions', '```yaml', JSON.stringify(doc), '```'].join('\n') })
+  await f.runtime.deliveryMap(caller('root'), 'root', { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
+    mapping: { workflowId: 'flow', source: 'decisions.md', section: 'decisions' } }, signal())
+  const read = async () => (await f.runtime.readObservedSession(operator, 'root', signal())).records
+  const before = await read()
+  assert.equal(before.decisions[0].value.status, 'proposed')
+  doc.revision++
+  row.events.push({ kind: 'partial', target: 'p1', sourceRef: 'reply-1', answer: 'Pilot', remaining: 'Which month?' })
+  const changed = await read()
+  assert.equal(changed.decisions[0].value.status, 'partial')
+  assert.equal(changed.decisions[0].documentRevision, 2)
+  assert.equal(changed.summary.pendingUserDecisionCount, 1)
+  assert.equal(before.decisions[0].value.status, 'proposed')
+  row.events[1].answer = 'Conflicting same-version edit'
+  const stale = await read()
+  assert.equal(stale.summary.decisionSource, 'unknown')
+  assert.deepEqual(stale.decisions, [])
+  row.events[1].answer = 'Pilot'
+  assert.deepEqual((await read()).decisions, changed.decisions)
+  f.ports.readDeliverySource = async () => { throw new Error('source unavailable') }
+  const unknown = await read()
+  assert.equal(unknown.summary.decisionSource, 'unknown')
+  assert.deepEqual(unknown.decisions, [])
 })

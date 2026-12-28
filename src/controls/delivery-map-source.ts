@@ -9,6 +9,7 @@ export interface DeliveryMapping {
   readonly handles: Readonly<Record<string, string>>
   readonly display: { readonly stage: string; readonly title?: string; readonly owner?: string; readonly reason?: string }
   readonly occupancy: Readonly<Record<'acquire' | 'retain' | 'release' | 'idle' | 'overlay', readonly string[]>>
+  readonly pause?: { readonly start: readonly string[]; readonly end: readonly string[]; readonly ref: string; readonly target: string }
 }
 export interface DeliveryRow {
   readonly batch: string; readonly node: string; readonly workflowId: string; readonly localTicketId: string
@@ -33,8 +34,22 @@ function selector(value: unknown) {
   if (parts.length > 2) invalid('invalid delivery selector')
   return parts.map(field => simple(field, 'display key')).join('[].')
 }
+const legacyPause = { start: ['hold', 'blocked'], end: ['lifted'], ref: 'ref', target: 'event_ref' }
+function parsePause(value: unknown, occupancy: DeliveryMapping['occupancy'], stage: string) {
+  const input = record(value, 'pause', ['start', 'end', 'ref', 'target'])
+  const start = boundedArray(input.start, 'pause.start', 48).map(segment)
+  const end = boundedArray(input.end, 'pause.end', 48).map(segment)
+  const ref = simple(input.ref === undefined ? 'ref' : input.ref, 'pause.ref')
+  const target = simple(input.target === undefined ? 'event_ref' : input.target, 'pause.target')
+  const eventStream = stage.includes('[].')
+  const allowed = eventStream ? occupancy.overlay : [...occupancy.idle, ...occupancy.retain]
+  if (ref === target || new Set([...start, ...end]).size !== start.length + end.length
+      || start.some(term => !allowed.includes(term)) || end.some(term => !eventStream || !occupancy.overlay.includes(term)))
+    invalid('invalid delivery pause mapping')
+  return { start, end, ref, target }
+}
 export function parseDeliveryMapping(value: unknown): DeliveryMapping {
-  const raw = record(value, 'delivery mapping', ['workflowId', 'batch', 'source', 'section', 'revision', 'key', 'rows', 'handles', 'display', 'occupancy'])
+  const raw = record(value, 'delivery mapping', ['workflowId', 'batch', 'source', 'section', 'revision', 'key', 'rows', 'handles', 'display', 'occupancy', 'pause'])
   const source = id(raw.source, 'source'), parts = source.split('/')
   // The only hidden directory allowed is the leading worktree container.
   const worktree = parts[0] === '.agents' && parts[1] === 'worktrees' && parts.length >= 4
@@ -51,14 +66,16 @@ export function parseDeliveryMapping(value: unknown): DeliveryMapping {
   if (!all.length || new Set(all).size !== all.length) invalid('delivery stages must be nonempty and disjoint')
   const handles = Object.entries(record(raw.handles === undefined ? {} : raw.handles, 'delivery handles'))
   if (handles.length > 512) invalid('too many legacy handles')
+  const stage = selector(display.stage)
   return { workflowId: id(raw.workflowId, 'workflowId'), batch: segment(raw.batch), source, section: segment(raw.section),
     rows: simple(raw.rows, 'rows'), key: [simple(key[0], 'batch key'), simple(key[1], 'node key')],
     revision: simple(raw.revision === undefined ? 'revision' : raw.revision, 'revision key'),
     handles: Object.fromEntries(handles.map(([node, handle]) => [segment(node), id(handle, 'localTicketId')])),
-    display: { stage: selector(display.stage),
+    display: { stage,
       ...(display.title === undefined ? {} : { title: selector(display.title) }),
       ...(display.owner === undefined ? {} : { owner: selector(display.owner) }),
-      ...(display.reason === undefined ? {} : { reason: selector(display.reason) }) }, occupancy: phases }
+      ...(display.reason === undefined ? {} : { reason: selector(display.reason) }) }, occupancy: phases,
+    ...(raw.pause === undefined ? {} : { pause: parsePause(raw.pause, phases, stage) }) }
 }
 
 function sectionBody(text: string, name: string): string {
@@ -89,7 +106,6 @@ function label(row: Record<string, unknown>, path: string | undefined, lastOnly 
   return value
 }
 export const handleFor = (map: DeliveryMapping, node: string) => Object.hasOwn(map.handles, node) ? map.handles[node]! : map.batch + '/' + node
-const isBlocked = (stage: string) => stage === 'hold' || stage === 'blocked'
 export function extractDelivery(text: string, map: DeliveryMapping) {
   const body = sectionBody(text, map.section)
   const yaml = parseDocument(body, { schema: 'core', uniqueKeys: true, prettyErrors: false, logLevel: 'error' })
@@ -99,31 +115,46 @@ export function extractDelivery(text: string, map: DeliveryMapping) {
   const version = revision(doc[map.revision], 'delivery revision')
   if (!version) invalid('expected positive delivery revision')
   const { workflowId, batch, display, occupancy } = map
+  const pause = map.pause ?? legacyPause
   const progress = { completed: 0, inProgress: 0, blocked: 0 }
   const rows = boundedArray(doc[map.rows], 'delivery rows', 512).map((value): DeliveryRow => {
     const row = record(value, 'delivery row'), node = segment(row[map.key[1]])
     if (Object.hasOwn(row, map.key[0]) && row[map.key[0]] !== batch) invalid('mixed delivery batches')
-    const stages = selected(row, display.stage).map(segment)
+    const [stream, kind] = display.stage.split('[].')
+    const events = kind === undefined ? [row] : boundedArray(row[stream!], 'delivery events', 4096).map(e => record(e, 'delivery event'))
+    const stages = events.map(event => segment(event[kind ?? stream!]))
     let phase: 'idle' | 'inProgress' | 'completed' | undefined
-    let paused = false
-    for (const stage of stages) {
+    const active = new Map<string, string | null>(), seen = new Set<string>()
+    for (const [index, stage] of stages.entries()) {
       if (occupancy.acquire.includes(stage) || occupancy.retain.includes(stage)) phase = 'inProgress'
       else if (occupancy.release.includes(stage)) phase = 'completed'
       else if (occupancy.idle.includes(stage) && phase !== 'inProgress') phase = 'idle'
       else if (!occupancy.overlay.includes(stage)) invalid('unknown or inconsistent occupancy')
-      // A hold changes the visible progress, not the underlying T lease. Other
-      // overlays (for example superseded) are not evidence of a blockage.
-      else if (isBlocked(stage)) paused = true
-      else if (stage === 'lifted') paused = false
+
+      const event = events[index]!
+      const ref = kind === undefined || event[pause.ref] === undefined ? '' : id(event[pause.ref], 'event reference')
+      if (ref && seen.has(ref)) invalid('duplicate event reference')
+      if (ref) seen.add(ref)
+      if (pause.start.includes(stage)) {
+        // Old single-pause documents used no references. Never guess which pause to lift.
+        if (kind && map.pause && !ref) invalid('missing pause reference')
+        if (active.size && (!ref || active.has(''))) invalid('ambiguous delivery pauses')
+        const [field, leaf] = display.reason?.split('[].') ?? []
+        if (leaf && field !== stream) invalid('pause reason must use the stage stream')
+        active.set(ref, leaf ? label(event, leaf) : label(row, field))
+      } else if (pause.end.includes(stage)) {
+        const target = event[pause.target] === undefined ? '' : id(event[pause.target], 'pause target')
+        if (!active.delete(target)) invalid('unknown pause target')
+      }
     }
     if (phase === undefined) invalid('missing occupancy')
     const stage = stages.at(-1)!
     const held = phase === 'inProgress'
-    // Use this one classification for the lightweight totals and full-view filters.
-    const status = phase !== 'completed' && (paused || isBlocked(stage)) ? 'blocked' : phase
+    const status = phase !== 'completed' && active.size ? 'blocked' : phase
+    const reason = status === 'blocked' ? [...active.values()].filter(Boolean).join(' · ') || null : label(row, display.reason, true)
     if (status !== 'idle') progress[status]++
     return { workflowId, batch, node, localTicketId: handleFor(map, node), stage, held, status,
-      owner: label(row, display.owner), title: label(row, display.title), reason: label(row, display.reason, true) }
+      owner: label(row, display.owner), title: label(row, display.title), reason }
   })
   const nodes = new Set(rows.map(row => row.node))
   if (!rows.length || nodes.size !== rows.length || new Set(rows.map(row => row.localTicketId)).size !== rows.length

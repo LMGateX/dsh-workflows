@@ -6,9 +6,9 @@ export interface ModelBinding {
     principal: string;
     scopeFingerprint: string;
     /** The authenticated binding prevents reuse between distinct body readers. */
-    detailTool?: 'workflows_decision' | 'workflows_controls' | 'workflows_history' | 'workflows_worktree' | 'workflows_resource' | 'workflows_audit';
+    detailTool?: 'workflows_controls' | 'workflows_history' | 'workflows_audit';
 }
-export type ModelSourceDomain = 'records' | 'windows' | 'assignment' | 'worktree-binding' | 'observation' | 'policy' | 'resource' | 'audit' | 'history';
+export type ModelSourceDomain = 'records' | 'windows' | 'assignment' | 'policy' | 'audit' | 'history';
 export interface ModelSource {
     domain: ModelSourceDomain;
     /** Stable bounded key from sourceKey(), not an arbitrary storage key or JSONPath. */

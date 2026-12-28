@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, mountedFixture, caller, operator, actualAgent, signal, policy, workflow, ticket } from './fixtures/runtime-host.mjs'
+import { fixture, mountedFixture, caller, operator, actualAgent, signal, policy } from './fixtures/runtime-host.mjs'
 
+const workflow = { title: 'Cooperation', axes: [] }
+const ref = (label = 'Source task') => ({ source: { kind: 'unverified' }, locator: 'fixture', label })
 const { createModelTools, sourceKey } = await import('../src/model-tools.ts')
 
 async function ready(t) {
@@ -15,7 +17,7 @@ async function child(f, id, parent) {
 
 test('effective grants intersect the actual parent chain and restore raw grants only when the parent restores scope', async t => {
   const f = await ready(t)
-  for (const id of ['A', 'B']) await f.apply('put-ticket', { localTicketId: id, value: ticket() })
+  for (const id of ['A', 'B']) await f.apply('put-task-reference', { localTicketId: id, value: ref() })
   await f.assign('old-child', 'flow', ['A', 'B'])
   await child(f, 'grandchild', 'old-child')
   await f.assign('grandchild', 'flow', ['A', 'B'], 'old-child')
@@ -23,7 +25,7 @@ test('effective grants intersect the actual parent chain and restore raw grants 
   await f.assign('old-child', 'flow', ['A'])
   const narrowed = await f.read('grandchild')
   assert.deepEqual(narrowed.assignment, { workflowId: 'flow', ticketIds: ['A'] })
-  assert.deepEqual(narrowed.records.tickets.map(row => row.localTicketId), ['A'])
+  assert.deepEqual(narrowed.records.taskReferences.map(row => row.localTicketId), ['A'])
   assert.deepEqual(narrowed.records.scope, { kind: 'assigned', workflowId: 'flow', ticketIds: ['A'] })
   const source = await f.runtime.readModelSource(caller('grandchild'), 'grandchild', { domain: 'assignment', key: sourceKey('assignment', 'grandchild') }, signal())
   assert.deepEqual(source.source.value.ticketIds, ['A'])
@@ -34,20 +36,15 @@ test('effective grants intersect the actual parent chain and restore raw grants 
   assert.deepEqual((await f.read('grandchild')).assignment.ticketIds, ['A', 'B'])
 })
 
-test('unreadable local handles fail closed for admission but never trap an authorized release', async t => {
+test('unreadable local handles fail closed for assignment but do not block a ticketless lane', async t => {
   const f = await ready(t)
-  await f.apply('put-ticket', { localTicketId: 'A', value: ticket() })
-  await f.window('reserve', 'A')
-  const generation = (await f.read()).windows.tickets[0].generation
+  await f.apply('put-task-reference', { localTicketId: 'A', value: ref() })
   const read = f.instrumentStorage.read.bind(f.instrumentStorage)
   f.instrumentStorage.read = async () => { throw new Error('local storage unavailable') }
-  await assert.rejects(f.window('reserve', 'A'), { code: 'storage-uncertain' })
-  await assert.rejects(f.window('reacquire', 'A', { generation }), { code: 'storage-uncertain' })
   await assert.rejects(f.assign('old-child', 'flow', ['A']), { code: 'storage-uncertain' })
-  const released = await f.window('release', 'A', { generation })
-  assert.equal(released.snapshot.T.used, 0)
   await f.assign('old-child', null, [])
   f.instrumentStorage.read = read
+  assert.deepEqual((await f.read('old-child')).assignment.ticketIds, [])
   const messages = await f.runtime.preStep(caller('root'), signal(), [], '1:1')
   assert.doesNotMatch(JSON.stringify(messages), /durability-commit-failed/, 'a refused local read started no durable mutation')
   assert.match(JSON.stringify(messages), /Current runtime facts/)
@@ -68,7 +65,7 @@ test('assigned readSession metadata does not disclose sibling policy grants or n
 
 test('runtime preparation never re-injects cached private content when current lineage cannot be proved', async t => {
   const f = await ready(t)
-  await f.apply('put-ticket', { localTicketId: 'A', value: { title: 'PRIVATE-task-content', statuses: { delivery: ['partial'] } } })
+  await f.apply('put-task-reference', { localTicketId: 'A', value: ref('PRIVATE-task-content') })
   await f.assign('old-child', 'flow', ['A'])
   const first = await f.runtime.preStep(caller('old-child'), signal(), [], '1:1')
   assert.match(JSON.stringify(first), /PRIVATE-task-content/)
@@ -78,21 +75,17 @@ test('runtime preparation never re-injects cached private content when current l
 })
 
 const reference = (label = 'Source task') => ({ source: { kind: 'external', instance: 'tracker', project: 'project', taskId: '42' }, locator: 'https://tracker.invalid/project/42', label })
-test('a real reference flows through T assignment decision current query and history without a business ticket', async t => {
+test('a real reference flows through assignment, current query and history without a business ticket', async t => {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
   await f.apply('put-workflow', { value: { title: 'Cooperation', axes: [] } })
   await f.apply('put-task-reference', { localTicketId: 'R', value: reference() })
-  const reserved = await f.window('reserve', 'R')
   await f.assign('old-child', 'flow', ['R'])
-  await f.apply('put-decision', { decisionId: 'question', value: { question: 'Approve?', status: 'open', pending: true, addressee: { kind: 'user' }, ticketIds: ['R'] } }, 'old-child')
   const childView = await f.read('old-child')
-  assert.deepEqual(childView.records.tickets, [])
   assert.equal(childView.records.taskReferences[0].localTicketId, 'R')
-  assert.equal(childView.records.summary.totalTickets, 0)
   assert.equal(childView.records.summary.totalTaskReferences, 1)
-  assert.deepEqual(childView.records.capabilities, { taskReferences: true, taskReferenceProgress: true, storageVersions: [1, 2, 3, 4, 5, 6], structuredDecisionResults: true, decisionRecommendationAdoption: true })
-  assert.equal(reserved.snapshot.T.used, 1)
-  assert.equal(childView.records.decisions[0].value.ticketIds[0], 'R')
+  assert.equal(childView.records.capabilities.taskReferences, true)
+  assert.equal(childView.windows.T, undefined)
+  assert.equal(childView.windows.tickets, undefined)
   const model = createModelTools(f.runtime)
   const page = await model.current(caller('old-child'), { kind: 'task-reference' }, signal())
   assert.equal(page.total, 1)
@@ -103,8 +96,7 @@ test('a real reference flows through T assignment decision current query and his
   assert.equal(history.rows.length, 1)
   assert.equal(history.rows[0].recordId, '["flow","R"]')
   await f.save({ extensionEnabled: false, defaults: {}, workspaceOverrides: {} })
-  await f.window('release', 'R', { generation: reserved.generation }, 'old-child')
-  assert.equal((await f.read()).windows.T.used, 0)
+  assert.equal((await f.read()).records.taskReferences[0].value.locator, reference().locator)
 })
 
 function dto(result) {
@@ -114,7 +106,7 @@ function dto(result) {
   assert.ok(Buffer.byteLength(JSON.stringify(result.value)) <= (result.value.kind === 'receipt' ? 8192 : 65536))
   return result.value
 }
-test('mounted progress command marks an existing reference without rewriting the source or T', async t => {
+test('mounted record rejects manual progress and preserves the assigned reference at the same revision', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const apply = (command, expectedRevision, agent) => f.execute('workflows_record', { request: { action: 'apply', command: {
@@ -122,27 +114,27 @@ test('mounted progress command marks an existing reference without rewriting the
   } } }, agent)
   dto(await apply({ action: 'put-workflow', value: { title: 'References', axes: [] } }, 0))
   dto(await apply({ action: 'put-task-reference', localTicketId: 'R', value: reference() }, 1))
-  dto(await f.execute('workflows_window', { request: { action: 'reserve', operationId: 'hold-R', workflowId: 'flow', localTicketId: 'R' } }))
   dto(await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['R'] } }))
   const mark = { action: 'set-task-progress', localTicketId: 'R', value: { status: 'blocked',
     blocker: { reason: 'Contract unavailable', owner: 'Upstream maintainer', resumeWhen: 'Receive the signed contract' } } }
-  const rejected = await apply({ ...mark, value: { status: 'blocked' } }, 2, f.child)
+  const rejected = await apply(mark, 2, f.child)
   assert.equal(rejected.isError, true)
-  assert.match(rejected.content[0].text, /blocker/i)
-  const receipt = dto(await apply(mark, 2, f.child))
+  const current = dto(await f.execute('workflows_record', { request: { action: 'read' } }))
+  assert.equal(current.revisions.business, 2)
+  assert.equal(current.windows.T, undefined)
+  const receipt = dto(await apply({ action: 'put-task-reference', localTicketId: 'R', value: reference('Updated') }, 2, f.child))
   assert.equal(receipt.kind, 'receipt')
   assert.equal(receipt.read.query.kind, 'task-reference')
-  assert.equal(receipt.read.query.recordId, '["flow","R"]')
+  assert.deepEqual(receipt.read.query.target, { workflowId: 'flow', localTicketId: 'R' })
   const row = dto(await f.execute('workflows_record', { request: { action: 'read', query: receipt.read.query } })).rows[0]
-  assert.equal(row.progressStatus, 'blocked')
+  assert.equal(row.progressStatus, undefined)
   assert.doesNotMatch(JSON.stringify(row), /Upstream maintainer/, 'blocker detail is not in the page preview')
   const exact = dto(await f.execute('workflows_record', { request: { action: 'detail', locator: row.detail.locator } }))
   const saved = JSON.parse(exact.data).value
   assert.equal(saved.locator, reference().locator)
-  assert.equal(saved.progress.status, 'blocked')
-  assert.deepEqual(saved.progress.blocker, mark.value.blocker)
-  assert.equal(saved.progress.author.sessionId, 'child')
-  assert.equal(dto(await f.execute('workflows_record', { request: { action: 'read' } })).windows.T.used, 1)
+  assert.equal(saved.progress, undefined)
+  assert.equal(saved.label, 'Updated')
+  assert.deepEqual(saved.source, reference().source)
 })
 
 test('mounted reference receipts query the reference kind and locators/cursors fence a narrowed effective grant', async t => {
@@ -154,13 +146,16 @@ test('mounted reference receipts query the reference kind and locators/cursors f
   for (const localTicketId of ['A', 'B']) {
     const result = await apply({ action: 'put-task-reference', localTicketId, value: { ...reference(), source: { ...reference().source, taskId: localTicketId } } })
     assert.equal(result.read.query.kind, 'task-reference')
-    assert.equal(result.read.query.recordId, JSON.stringify(['flow', localTicketId]))
+    assert.deepEqual(result.read.query.target, { workflowId: 'flow', localTicketId })
     assert.equal(result.snapshot, undefined)
   }
   dto(await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['A', 'B'] } }))
   const current = dto(await f.execute('workflows_record', { request: { action: 'read' } }, f.child))
-  assert.deepEqual(current.records.capabilities, { taskReferences: true, taskReferenceProgress: true, storageVersions: [1, 2, 3, 4, 5, 6], structuredDecisionResults: true, decisionRecommendationAdoption: true })
-  assert.equal(current.collections.ticket.total, 0)
+  assert.equal(current.records.capabilities.taskReferences, true)
+  for (const kind of ['ticket', 'window-ticket', 'pending-release', 'decision', 'worktree-binding', 'worktree-observation', 'resource']) {
+    assert.equal(current.collections[kind], undefined, kind)
+    assert.equal((await f.execute('workflows_record', { request: { action: 'read', query: { kind } } }, f.child)).isError, true, kind)
+  }
   assert.equal(current.collections['task-reference'].total, 2)
   const first = dto(await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'task-reference', limit: 1 } } }, f.child))
   const locator = first.rows[0].detail.locator
@@ -178,7 +173,7 @@ test('mounted reference receipts query the reference kind and locators/cursors f
 
 test('runtime scope partition prevents hot prepared or failing-source replay after an ancestor narrows', async t => {
   const f = await ready(t)
-  for (const id of ['A', 'B']) await f.apply('put-ticket', { localTicketId: id, value: { title: id === 'B' ? 'PRIVATE-revoked-B' : 'Allowed-A', statuses: { delivery: ['partial'] } } })
+  for (const id of ['A', 'B']) await f.apply('put-task-reference', { localTicketId: id, value: ref(id === 'B' ? 'PRIVATE-revoked-B' : 'Allowed-A') })
   await f.assign('old-child', 'flow', ['A', 'B'])
   await child(f, 'grandchild', 'old-child')
   await f.assign('grandchild', 'flow', ['A', 'B'], 'old-child')
@@ -216,35 +211,33 @@ test('reference source cleanup suppresses old captures across compact and reopen
   assert.equal((await f.runtime.historyAction(caller('root'), 'root', input, signal())).replayed, true)
 })
 
-test('held T and pending decisions retain reference and workflow identities despite context exclusion', async t => {
+test('T injection exposes only a configured reference value and never restores excluded identities', async t => {
   const initialPolicy = { ...policy(), policyVersion: 2, workspaceOverrides: { W: { windows: { injectT: true } } } }
   const f = await fixture(t, { initialPolicy, known: true })
   await f.apply('put-workflow', { value: { title: 'Required-group', axes: [] } })
-  for (const id of ['Held', 'Question', 'Excluded']) await f.apply('put-task-reference', { localTicketId: id, value: { source: { kind: 'unverified' }, locator: 'task-document#' + id, label: id + '-identity' } })
-  await f.window('reserve', 'Held')
-  await f.apply('put-decision', { decisionId: 'D', value: { question: 'Real user question', status: 'open', pending: true, ticketIds: ['Question'], addressee: { kind: 'user' } } })
-  for (const recordId of ['Held', 'Question', 'Excluded']) await f.runtime.historyAction(caller('root'), 'root', { action: 'set-context', kind: 'task-reference', recordId: JSON.stringify(['flow', recordId]), included: false }, signal())
+  for (const id of ['Included', 'Excluded']) await f.apply('put-task-reference', { localTicketId: id, value: ref(id + '-identity') })
+  await f.runtime.historyAction(caller('root'), 'root', { action: 'set-context', kind: 'task-reference', recordId: JSON.stringify(['flow', 'Excluded']), included: false }, signal())
   await f.runtime.historyAction(caller('root'), 'root', { action: 'set-context', kind: 'workflow', recordId: 'flow', included: false }, signal())
   const message = await f.runtime.preStep(caller('root'), signal(), [], '1:1')
   const text = message[0].content.find(row => row.type === 'text').text
   const facts = JSON.parse(text.slice(text.indexOf('{\"sessionId\"')))
-  assert.deepEqual(facts.records.taskReferences.rows.map(row => row.localTicketId).sort(), ['Held', 'Question'])
-  assert.equal(facts.records.taskReferences.total, 2)
-  assert.equal(facts.records.workflows.rows[0].workflowId, 'flow')
-  assert.equal(facts.records.decisions.rows[0].decisionId, 'D')
-  assert.equal(facts.windows.T.used, 1)
-  assert.doesNotMatch(JSON.stringify(facts.records.taskReferences), /Excluded-identity/)
+  assert.deepEqual(facts.records.taskReferences.rows.map(row => row.localTicketId), ['Included'])
+  assert.equal(facts.records.taskReferences.total, 1)
+  assert.deepEqual(facts.records.workflows, [])
+  assert.equal(facts.references.T, 2)
+  assert.equal(facts.windows.T, undefined)
+  assert.doesNotMatch(text, /Excluded-identity|Required-group|window-ticket|pending-release/)
   await f.save({ ...policy(), policyVersion: 2 })
-  const [hidden] = await f.runtime.preStep(caller('root'), signal(), [], '1:2')
+  const [hidden] = await f.runtime.preStep(caller('root'), signal(), [], '2:1')
   const after = JSON.parse(hidden.content[0].text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
-  assert.deepEqual(after.records.taskReferences.rows.map(row => row.localTicketId), ['Question'])
+  assert.deepEqual(after.records.taskReferences.rows.map(row => row.localTicketId), ['Included'])
+  assert.equal(after.references.T, undefined)
   assert.equal(after.windows.T, undefined)
-  assert.equal((await f.read()).windows.T.used, 1)
 })
 
 test('assignment CAS retry rechecks the effective ancestor scope of the exact old runtime document', async t => {
   const f = await ready(t)
-  for (const id of ['A', 'B']) await f.apply('put-ticket', { localTicketId: id, value: ticket() })
+  for (const id of ['A', 'B']) await f.apply('put-task-reference', { localTicketId: id, value: ref() })
   await f.assign('old-child', 'flow', ['A', 'B'])
   await child(f, 'grandchild', 'old-child')
   await f.assign('grandchild', 'flow', ['A', 'B'], 'old-child')
@@ -280,7 +273,7 @@ test('opt-in delegate supports real reference handles and fails before native cr
   assert.equal(result.accepted, true)
   assert.equal(result.assignment, 'granted')
   assert.deepEqual((await f.read(result.childId)).assignment.ticketIds, ['R'])
-  assert.deepEqual((await f.read()).records.tickets, [])
+  assert.equal((await f.read()).records.taskReferences.length, 1)
   const replay = await f.runtime.delegate(caller('root'), input, f.exec())
   assert.equal(replay.replayed, true)
   assert.equal(calls, 1)
@@ -293,10 +286,19 @@ test('delegate revalidates referenced admission after preparation rather than re
   const f = await ready(t)
   await f.apply('put-task-reference', { localTicketId: 'R', value: reference() })
   let created = 0
-  f.ports.capabilities = { ...f.ports.capabilities, nativeInitialChildCwd: 'supported' }
-  f.ports.authorizeInitialChildCwd = async () => { f.instrumentStorage.read = async () => { throw new Error('local read lost during preparation') } }
+  const open = f.ports.openUnitStorage.bind(f.ports)
+  let prepared = false
+  f.ports.openUnitStorage = async (name, parse) => {
+    const store = await open(name, parse)
+    if (name.startsWith('delegation_')) {
+      prepared = true
+      f.instrumentStorage.read = async () => { throw new Error('local read lost during preparation') }
+    }
+    return store
+  }
   f.ports.createContinuable = async () => { created++; throw new Error('must not create') }
-  await assert.rejects(f.runtime.delegate(caller('root'), { description: 'Prepared lane', prompt: 'Use reference', worktree: '/fixture/prepared', workflowId: 'flow', ticketIds: ['R'] }, f.exec()), { code: 'storage-uncertain' })
+  await assert.rejects(f.runtime.delegate(caller('root'), { description: 'Prepared lane', prompt: 'Use reference', workflowId: 'flow', ticketIds: ['R'] }, f.exec()), { code: 'storage-uncertain' })
+  assert.equal(prepared, true)
   assert.equal(created, 0)
 })
 
@@ -343,7 +345,7 @@ test('external ancestor widening during snapshot reads cannot cache a broad body
     let revision = 0
     const apply = command => f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'scope-race-' + revision, expectedRevision: revision++, workflowId: 'flow', ...command }, signal())
     await apply({ action: 'put-workflow', value: workflow })
-    for (const id of ['A', 'B']) await apply({ action: 'put-ticket', localTicketId: id, value: { ...ticket(), title: id === 'B' ? 'PRIVATE-raced-B' : 'Allowed-A' } })
+    for (const id of ['A', 'B']) await apply({ action: 'put-task-reference', localTicketId: id, value: ref(id === 'B' ? 'PRIVATE-raced-B' : 'Allowed-A') })
     const assign = (parent, target, ticketIds) => f.runtime.assign(caller(parent), { sessionId: target, workflowId: 'flow', ticketIds }, signal())
     await assign('root', parentId, ['A', 'B'])
     const grandchild = actualAgent(grandchildId, { parent: parentId, managed: true })
@@ -384,7 +386,7 @@ test('external ancestor narrowing during a refresh never republishes an earlier 
     let revision = 0
     const apply = command => f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'scope-narrow-' + revision, expectedRevision: revision++, workflowId: 'flow', ...command }, signal())
     await apply({ action: 'put-workflow', value: workflow })
-    for (const id of ['A', 'B']) await apply({ action: 'put-ticket', localTicketId: id, value: { ...ticket(), title: id === 'B' ? 'PRIVATE-before-narrow-B' : 'Allowed-A' } })
+    for (const id of ['A', 'B']) await apply({ action: 'put-task-reference', localTicketId: id, value: ref(id === 'B' ? 'PRIVATE-before-narrow-B' : 'Allowed-A') })
     const assign = (parent, target, ticketIds) => f.runtime.assign(caller(parent), { sessionId: target, workflowId: 'flow', ticketIds }, signal())
     await assign('root', parentId, ['A', 'B'])
     const grandchild = actualAgent(grandchildId, { parent: parentId, managed: true })
@@ -394,7 +396,7 @@ test('external ancestor narrowing during a refresh never republishes an earlier 
     const first = await f.runtime.preStep(caller(grandchild.id), signal(), [], '1:1')
     assert.match(JSON.stringify(first), /PRIVATE-before-narrow-B/)
     // An actual authored update invalidates the refresh gate without changing any grant.
-    await apply({ action: 'put-ticket', localTicketId: 'A', value: { ...ticket(), title: 'Allowed-A-current' } })
+    await apply({ action: 'put-task-reference', localTicketId: 'A', value: ref('Allowed-A-current') })
     const store = mounted ? f.runtimeStorage : f.units.get('runtime_bindings'), read = store.read.bind(store), cas = store.compareAndSwap.bind(store)
     let calls = 0, fired = false
     store.read = async () => {
@@ -424,7 +426,7 @@ test('model current and record source never return a wider body with an earlier 
     let revision = 0
     const apply = command => f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'model-race-' + revision, expectedRevision: revision++, workflowId: 'flow', ...command }, signal())
     await apply({ action: 'put-workflow', value: workflow })
-    for (const id of ['A', 'B']) await apply({ action: 'put-ticket', localTicketId: id, value: { ...ticket(), title: id === 'B' ? 'PRIVATE-model-B' : 'Allowed-A' } })
+    for (const id of ['A', 'B']) await apply({ action: 'put-task-reference', localTicketId: id, value: ref(id === 'B' ? 'PRIVATE-model-B' : 'Allowed-A') })
     await f.runtime.assign(caller('root'), { sessionId: parentId, workflowId: 'flow', ticketIds: ['A', 'B'] }, signal())
     const grandchild = actualAgent(grandchildId, { parent: parentId, managed: true })
     f.agents.set(grandchild.id, grandchild)
@@ -441,14 +443,14 @@ test('model current and record source never return a wider body with an earlier 
       }
       return old
     }
-    const reading = mode === 'current' ? f.runtime.readModelCurrent(caller(grandchild.id), grandchild.id, signal()) : f.runtime.readModelSource(caller(grandchild.id), grandchild.id, { domain: 'records', key: sourceKey('records', 'ticket', 'flow', 'B') }, signal())
+    const reading = mode === 'current' ? f.runtime.readModelCurrent(caller(grandchild.id), grandchild.id, signal()) : f.runtime.readModelSource(caller(grandchild.id), grandchild.id, { domain: 'records', key: sourceKey('records', 'task-reference', 'flow', 'B') }, signal())
     await assert.rejects(reading, { code: 'revision-conflict' })
     store.read = read
     assert.equal(fired, true)
   })
 })
 
-test('batch handles stay distinct through reference, T and child scope', async t => {
+test('batch handles stay distinct through reference detail and child scope', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const call = async (name, request, who) => dto(await f.execute(name, { request }, who))
@@ -469,19 +471,17 @@ test('batch handles stay distinct through reference, T and child scope', async t
     await apply('ref-' + batch, { action: 'put-task-reference', localTicketId, value: {
       source: { kind: 'repository', repositoryAnchor: 'catalog', relativePath },
       locator: relativePath, label: '价格预览' } })
-    await call('workflows_window', { action: 'reserve', operationId: 'hold-' + batch,
-      workflowId, localTicketId })
   }
   const view = await read()
-  assert.equal(view.collections.ticket.total, 0)
+  assert.equal(view.collections.ticket, undefined)
   assert.equal(view.collections['task-reference'].total, 2)
-  assert.equal(view.windows.T.used, 2)
+  assert.equal(view.windows.T, undefined)
   const target = { workflowId, localTicketId: 'B07/D20' }
   await call('workflows_assign', { sessionId: 'child', workflowId, ticketIds: [target.localTicketId] })
   assert.equal((await read(f.child)).collections['task-reference'].total, 1)
-  for (const kind of ['task-reference', 'window-ticket']) {
-    const page = await call('workflows_record', { action: 'read', query: { kind, target } }, f.child)
-    assert.equal(page.coverage, 'current')
-    assert.deepEqual(page.rows.map(r => r.localTicketId), ['B07/D20'])
-  }
+  const page = await call('workflows_record', { action: 'read', query: { kind: 'task-reference', target } }, f.child)
+  assert.equal(page.coverage, 'current')
+  assert.deepEqual(page.rows.map(r => r.localTicketId), ['B07/D20'])
+  const detail = await call('workflows_record', { action: 'detail', locator: page.rows[0].detail.locator }, f.child)
+  assert.equal(JSON.parse(detail.data).value.source.relativePath, 'delivery/plans/B07/nodes/D20.md')
 })

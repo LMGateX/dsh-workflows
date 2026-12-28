@@ -1,6 +1,6 @@
 {
   "name": "@lmgatex/dsh-workflows",
-  "version": "0.29.2",
+  "version": "0.30.0",
   "private": true,
   "publishConfig": {
     "executableFiles": [
@@ -135,6 +135,14 @@
     "lib/types/controls/delivery-map.d.ts",
     "lib/controls/delivery-map-source.js",
     "lib/types/controls/delivery-map-source.d.ts",
+    "lib/controls/decision-map.js",
+    "lib/types/controls/decision-map.d.ts",
+    "lib/controls/decision-map-source.js",
+    "lib/types/controls/decision-map-source.d.ts",
+    "lib/controls/document-receipts.js",
+    "lib/types/controls/document-receipts.d.ts",
+    "lib/controls/document-view.js",
+    "lib/types/controls/document-view.d.ts",
     "lib/controls/delivery-current.js",
     "lib/types/controls/delivery-current.d.ts",
     "lib/controls/delivery-metrics.js",
