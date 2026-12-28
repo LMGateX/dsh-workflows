@@ -100,7 +100,7 @@ node scripts/verify-package.mjs --prepack
 git rev-parse HEAD > "$RUN/source-commit"
 pnpm --version > "$RUN/pnpm-version"
 pnpm pack --json --skip-manifest-obfuscation --pack-destination "$RUN" > "$RUN/pack.json"
-tgz="$RUN/lmgatex-dsh-workflows-0.31.0.tgz"
+tgz="$RUN/lmgatex-dsh-workflows-0.32.0.tgz"
 sha256sum "$tgz" > "$RUN/sha256"
 stat -c %s "$tgz" > "$RUN/size"
 chmod 444 "$tgz" "$RUN"/{source-commit,pnpm-version,sha256,size,pack.json}
@@ -110,20 +110,22 @@ node scripts/verify-package.mjs "${proof[@]}"
 tar -xzf "$tgz" -C "$RUN/extract"
 export DSH_CONTROLS_TARBALL="$tgz" DSH_CONTROLS_TARBALL_SHA256="$(cut -d" " -f1 "$RUN/sha256")"
 unset DSH_MATTPOCOCK_BUNDLE_ROOT DSH_CONTROLS_CLIENT_BUNDLE
-pnpm test
+node scripts/test.mjs --release "$RUN/node-report.json"
 node scripts/verify-isolated-dsh.mjs --source "$PWD" "${proof[@]}" --evidence-dir "$RUN/isolated"
 node scripts/skill-loader-browser.mjs
-export DSH_MATTPOCOCK_BUNDLE_ROOT="$RUN/extract/package" DSH_CONTROLS_CLIENT_BUNDLE="$RUN/extract/package/lib/client.js"
-pnpm test
+# 仅在测试实际使用解包入口时，--release 另行调度包侧检查。
+test -s "$RUN/node-report.json"
 sha256sum -c "$RUN/sha256"
 git diff --exit-code
 ```
 
-- 源码模式仍传归档双参数，供安装和 Web 验证；第二轮用同一包的 Host、客户端和样例覆盖支持这些变量的入口。固定引用仓库的单测仍是仓库校验，不按两份独立产品证据累计。旧版需完整目录（含 catalog、vendor），不能只取 lib。外部上游源等可选输入按实际缺项报告。
+- [选择依据](adr/0005-passive-slots-and-test-scope.md)。`--release` 不能附带子集，报告文件必须不存在。保持外部包根和客户端替换变量未设置。源码行为、同一包安装及历史升级不重复整列；按入口依赖重跑真正消费包根或客户端的检查。原版宿主隔离、浏览器和发行物核验仍各有独立职责。旧版需完整目录（含 catalog、vendor），不能只取 lib。
 - [实包尾查](../tests/skill-loader-check.test.mjs)也覆盖 V14。`authoring` 子项在真实安装目录中取指南生成四对示例，分别启用作者助手和绑定，检查两组真实 PTC 请求。两种业务样本分别保留输出，再与技术 `complete` 对照；[文字试读](workflow-author-guide.md#handoff-lab)不是模型采纳率。Headless 不替代 Web，重包后不复用原散列。
 - 固定同一最终比较做规格与规范独立复核；补记真实测试、限制、未跑项及回退结果，不修改旧版验收数字。按授权交回候选和缺口。不得自动发布、安装到在用 Profile、修改 SDK、启动或重启真实 DSH。
 
 ### 测试如何伸缩
+
+日常指定 `node scripts/test.mjs --files tests/delivery-map.test.mjs tests/input-progress.test.mjs`，空选报错；`pnpm test` 无参仍跑默认套件，不代表发行已验。完整历史扩展用 `DSH_UPGRADE_MATRIX=all`，取代默认代表集，不与其叠跑。
 
 `pnpm test` 与 `node scripts/skill-loader-browser.mjs` 共用[调度器](../scripts/lib/test-pool.mjs)。前者默认发现所有 `tests/*.test.mjs`，也可传入精确文件名，如 `node scripts/test.mjs tests/skill-loader-upgrade.test.mjs`。带硬性计时断言的套件及十一名子代理集中回件的单项先在低干扰阶段运行，避免与本次大批冷启动争用 CPU，原时限不变。其余普通测试按文件隔离。显式登记的慢套件按顶层用例拆分；一次建态、安装、重启、复查和其中的子断言不拆分。实页先用 Playwright 原生发现，在独立目录按场景分片，最后逐项比对发现和通过的 ID。空选、错选、重复或漏跑不会报成全量通过。
 

@@ -1,5 +1,11 @@
 # Migration · 迁移与回退
 
+## 0.31.0 → 0.32.0｜并行槽位 / Parallel slots
+
+原位更新，不必重绑或改写交付事件。T 不再包含暂停节点，数字下降不代表任务已归还。保留同一套原文、配置、存储及升级前归档。新旧 Host 和客户端不要混用；按管理器结果处理，刷新后核对实际入口。回退前先停写，成套恢复原版及其备份。
+
+Upgrade in place. Keep the original mappings and event history. A lower T means blocked nodes are excluded, not returned. Keep Host and client together; check the manager receipt and the UI after refresh. Stop writes before restoring the prior package with its matching profile, storage and source backups.
+
 <a id="collection-cutover"></a>
 ## 0.30.0 → 0.31.0｜裁决集合 / Decision collections
 

@@ -1,8 +1,10 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.31.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.31.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.31.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.32.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.32.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.32.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。普通会话中的模型可见主工作流和附加包的有效成员归属，不注入流程指令，也不自动加载入口。协作控制独立于工作流选择。
+
+**0.32.0 · [并行槽位](CONTROLS.md#delivery-map)。** S 看运行中的子代理，T 看进行中的节点，阻塞不计入 T。悬停或聚焦看组成，点 T 打开进行中列表。
 
 **0.31.0 · [项目裁决集合](CONTROLS.md#decision-collection)。** 一次绑定指定权威工作树中的目录，一题一个 YAML 文件，跨月答复仍回原件。待答列表每页十题。已有单文件映射继续可用。
 
@@ -33,7 +35,7 @@
 
 **绑定一次。** 获权普通主会话用 `workflows_mapping` 的 `action: "mapped"` 核对配置和来源健康，`map` 绑定、`unmap` 解绑。`kind` 默认 `delivery`，问题用 `decisions`。见[示例与条件](CONTROLS.md#delivery-map)。显示无需同步或逐项登记。映射不授权。
 
-**读数。** 点状态查节点和原因。T 只计进行中和阻塞保位；未认领节点暂停不占位。签收不放位，核实归还才结束。S 看原生运行。缺数据不按零算。Agent 直接读原文；按工作区选择 `injectT` 只提示配置参考值，不提供占用、节点状态或余量。轮内 T/S 调值随下一次自然请求更新，不唤醒 Agent。
+**读数。** 点状态查节点和原因。T 只计进行中。暂停不解除责任。S 看原生运行。缺数据不按零算。Agent 直接读原文；按工作区选择 `injectT` 只提示配置参考值，不提供占用、节点状态或余量。轮内 T/S 调值随下一次自然请求更新，不唤醒 Agent。
 
 ## 工作区收件箱
 
@@ -63,12 +65,12 @@
 
 要让模型调用 Skill 或协作工具，请新建**标准模式**会话。内置**聊天模式**只向模型提供可用的网页工具；出现斜杠菜单候选不代表聊天模式能加载 Skill。
 
-以下为 **0.31.0 示例**，请在对应发行附件和校验清单可用后执行：
+以下为 **0.32.0 示例**，请在对应发行附件和校验清单可用后执行：
 
 ```sh
-gh release download v0.31.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.31.0.tgz' -p 'SHA256SUMS'
+gh release download v0.32.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.32.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.31.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.32.0.tgz"
 ```
 
 按插件管理器提示完成安装，刷新 Web 后确认加载的是对应版本。保留在用的 DSH 和资料；不要为接管编辑预设。目录位于 **DSH Host 所在机器**，仅选择模型获准读取的可信内容。
@@ -150,6 +152,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.31.0.tgz"
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.31.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.31.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.31.0/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.32.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.32.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.32.0/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

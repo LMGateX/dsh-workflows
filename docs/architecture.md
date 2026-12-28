@@ -1,5 +1,9 @@
 # DSH Workflows 实现说明
 
+## 0.32.0 · [并行槽位和测试范围](adr/0005-passive-slots-and-test-scope.md)
+
+交付原文按同版事件算 `progress.inProgress`，作为 GUI 唯一 T；摘要若与进行中不同则拒绝。阻塞不计 T，不改变委派。已移除旧树注册与资源执行实现，不接触用户旧账。以下为版本沿革。
+
 ## 0.30.0 · 映射不写业务状态
 
 [操作与阳性示例](../CONTROLS.md#delivery-map) · [设计依据](adr/0003-document-projections.md) · [切换边界](../MIGRATION.md#projection-cutover) · [0.31.0：裁决集合的读取与性能约束](decision-collections.md#performance)

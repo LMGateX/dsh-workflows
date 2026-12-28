@@ -1,5 +1,9 @@
 # dsh-workflows：设计约定与实施计划
 
+## 0.32.0 · [并行槽位和测试范围](adr/0005-passive-slots-and-test-scope.md)
+
+S 数在跑子代理，T 数进行中节点，阻塞不计 T。旧有阻塞保位公式仅描述旧版。见[验证入口](skill-loading-plan.md#tests)。
+
 ## 0.31.0 · 项目裁决集合
 
 [ADR-0004](adr/0004-decision-collections.md) · [跨分支提报与答复](decision-collections.md#handoff) · [查询、性能与待验场景](decision-collections.md#performance)。一题一份原件，按集合映射，不按 owner 分支汇总。见[集合接入](../CONTROLS.md#decision-collection)。

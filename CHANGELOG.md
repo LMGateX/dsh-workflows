@@ -1,3 +1,14 @@
+# DSH Workflows 0.32.0
+
+- **0.32.0 · [并行槽位](CONTROLS.md#delivery-map)。** S 看运行中的子代理，T 看进行中的节点，阻塞不计入 T。悬停或聚焦看组成，点 T 打开进行中列表。
+- **0.32.0 · [Parallel slots](CONTROLS.md#delivery-map).** S counts running subagents. T counts active nodes, not blocked work. Hover or focus for the breakdown; select T to open active nodes.
+- 移除退役的工作树管理模块和测试。按输入差异选择包侧检查，保留显式完整升级矩阵。[决策记录](docs/adr/0005-passive-slots-and-test-scope.md)。
+- Retire unused worktree code and tests. Repeat only checks with different package inputs. The complete upgrade matrix remains selectable.
+
+# DSH Workflows 0.31.0
+
+- [项目裁决集合 / Decision collections](CONTROLS.md#decision-collection)：一题一份原件，单文档继续可用。One file per question, with existing single-file bindings supported.
+
 # DSH Workflows 0.30.0
 
 - 交付与待裁决各自映射项目文档。进度和 T 占用只在界面展示，独立暂停逐项解除；Agent 可按工作区选择收到 T 参考值，直接读原文。轮内 T/S 调值随下一次自然请求更新，不额外唤醒。
