@@ -2,9 +2,13 @@
 
 ## 0.31.0 → 0.32.0｜并行槽位 / Parallel slots
 
-原位更新，不必重绑或改写交付事件。T 不再包含暂停节点，数字下降不代表任务已归还。保留同一套原文、配置、存储及升级前归档。新旧 Host 和客户端不要混用；按管理器结果处理，刷新后核对实际入口。回退前先停写，成套恢复原版及其备份。
+升级前，保留可恢复的旧包和配套的配置档、存储、会话及项目原文备份。原位更新，不必重绑或改写交付事件。T 不再包含暂停节点，数字下降不代表已归还或获准派工。Host 和客户端使用同一版本，按管理器回执处理，刷新后核对实际入口。
 
-Upgrade in place. Keep the original mappings and event history. A lower T means blocked nodes are excluded, not returned. Keep Host and client together; check the manager receipt and the UI after refresh. Stop writes before restoring the prior package with its matching profile, storage and source backups.
+Before upgrading, keep the previous package and verify that its matching profile, storage, sessions and project documents can be restored. Update in place without remapping or rewriting events. A lower T excludes paused nodes; it neither confirms return nor permits dispatch. Keep Host and client on the same version. Follow the manager receipt and verify the UI after refresh.
+
+**回退不是升级的附带授权。** 先停写，另行保存并核对升级后新增的消息与回执、裁决、交付记录及其他变更，不得用旧备份覆盖唯一原件。确认保管人、可恢复性和增量对账方案后，另获明确授权，方可成套恢复匹配的旧版本和备份。核对新旧记录、在途事项和权限后再恢复写入。原件缺失、存在冲突或授权不明时，保留现场，不回退。
+
+**Upgrade permission does not authorize rollback.** Stop writes first. Separately preserve and verify new messages, receipts, decisions, delivery records and other changes since the upgrade. Never overwrite the only originals with an older backup. Confirm custody, recoverability and a plan to reconcile changes. Obtain separate explicit authorization before restoring the matching previous version and its complete backup. Reconcile records, in-flight work and permissions before resuming writes. If originals are missing, evidence conflicts or authority is unclear, preserve the current state and do not roll back.
 
 <a id="collection-cutover"></a>
 ## 0.30.0 → 0.31.0｜裁决集合 / Decision collections
