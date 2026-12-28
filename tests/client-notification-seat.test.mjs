@@ -64,11 +64,11 @@ function put(view, id, patch = {}) {
   const next = structuredClone(view), records = next.records, old = records.decisions.find(row => row.decisionId === id)
   const value = { question: 'Question ' + id, status: 'open', pending: true, addressee: { kind: 'user' }, ...old?.value, ...patch }
   const revision = ++records.revision; records.businessRevision++
-  records.decisions = [...records.decisions.filter(row => row.decisionId !== id), { workflowId: 'workflow', decisionId: id, value, revision, documentRevision: revision, source: 'questions.md', history: [] }]
+  records.decisions = [...records.decisions.filter(row => row.decisionId !== id), { workflowId: 'workflow', decisionId: id, value, revision: old?.revision ?? revision, documentRevision: revision, source: 'questions.md', history: [] }]
   records.summary.pendingUserDecisionCount = records.decisions.filter(row => row.value.pending === true).length
   return next
 }
-test('notification opens persistent native-dock reading even with every display flag off, without replacing composer focus', async t => {
+async function mountNotifications(t) {
   const window = new Window({ url: 'http://localhost/' })
   const globals = { window, document: window.document, navigator: window.navigator, HTMLElement: window.HTMLElement, Node: window.Node, Event: window.Event, MouseEvent: window.MouseEvent, IS_REACT_ACT_ENVIRONMENT: true }
   const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
@@ -108,7 +108,64 @@ test('notification opens persistent native-dock reading even with every display 
   const click = async text => { const node = [...container.querySelectorAll('button')].find(row => row.textContent === text); assert.ok(node, 'missing button ' + text); await React.act(async () => node.click()) }
   const region = () => container.querySelector('[aria-label="通知裁决阅读"]')
   const composer = container.querySelector('textarea'); composer.focus(); composer.value = 'native answer draft'
-  await refresh(put(current, 'A', { ticketIds: ['legacy'], awaitingImplementation: true, context: '通知的完整背景',
+  return { window, container, seatProps, refresh, region, click, composer, flush,
+    get current() { return current }, set current(value) { current = value }, set unavailable(value) { unavailable = value } }
+}
+
+for (const change of ['episode', 'source', 'revision']) test('notification reading requires a fresh open after a different ' + change, async t => {
+  const { refresh, region, click, composer } = await mountNotifications(t)
+  const original = put(snapshot(), 'A', { question: 'Original text' })
+  Object.assign(original.records.decisions[0], { source: 'docs/decisions/A.yaml', episode: 'p1' })
+  await refresh(original)
+  await click('打开裁决详情')
+  const item = region().querySelector('details[data-decision-item]')
+  await React.act(async () => item.querySelector('summary').click())
+  await refresh(structuredClone(original))
+  assert.ok(item.open && item.isConnected, 'the same projection keeps the reading open')
+  const updated = structuredClone(original), [row] = updated.records.decisions
+  row.documentRevision++
+  row.value.status = 'partial'
+  row.value.result = { answer: 'Answered part', excluded: ['Remaining part'] }
+  await refresh(updated)
+  assert.ok(item.open && item.isConnected, 'a reply advances the file without replacing the question')
+  assert.match(item.textContent, /Remaining part/)
+  await click('关闭提醒')
+  const next = structuredClone(updated), [replacement] = next.records.decisions
+  replacement[change] = { episode: 'p2', source: 'another/A.yaml', revision: 2 }[change]
+  replacement.documentRevision++
+  replacement.value.question = 'Replacement text'
+  await refresh(next)
+  assert.ok(!region(), 'same workflow and number must not keep the previous notification open')
+  assert.equal(item.isConnected, false)
+  assert.equal(composer.value, 'native answer draft')
+  if (change === 'episode') {
+    await click('打开裁决详情')
+    const fresh = region().querySelector('details[data-decision-item]')
+    assert.equal(fresh.open, false)
+    assert.match(fresh.textContent, /Replacement text/)
+  } else {
+    await refresh(updated)
+    assert.ok(!region(), 'returning to the original never resurrects an old selection')
+  }
+})
+
+test('a legacy notification without source metadata cannot follow a new question revision', async t => {
+  const { refresh, region, click } = await mountNotifications(t)
+  const original = put(snapshot(), 'A')
+  delete original.records.decisions[0].source
+  await refresh(original)
+  await click('打开裁决详情')
+  assert.ok(region())
+  const revised = structuredClone(original)
+  revised.records.decisions[0].revision++
+  await refresh(revised)
+  assert.ok(!region())
+})
+
+test('notification opens persistent native-dock reading even with every display flag off, without replacing composer focus', async t => {
+  const f = await mountNotifications(t)
+  const { window, container, seatProps, refresh, region, click, composer, flush } = f
+  await refresh(put(f.current, 'A', { ticketIds: ['legacy'], awaitingImplementation: true, context: '通知的完整背景',
     options: [{ key: 'A', label: '稍后处理' }, { key: 'B', label: '本次处理' }], recommendation: 'B', impact: '延迟一天' }))
   await click('打开裁决详情')
   assert.ok(region()); assert.match(region().textContent, /Question A/)
@@ -121,29 +178,30 @@ test('notification opens persistent native-dock reading even with every display 
   assert.match(region().textContent, /关联任务/)
   assert.equal(window.document.activeElement, composer); assert.equal(composer.value, 'native answer draft')
   await click('关闭提醒'); assert.ok(region(), 'transient dismissal never closes deliberate reading')
-  await refresh(put(current, 'B')); assert.match(region().textContent, /Question A/); assert(!region().textContent.includes('Question B'))
-  await refresh(put(current, 'A', { pending: false, status: 'resolved', result: 'confirmed A' }))
+  await refresh(put(f.current, 'B')); assert.match(region().textContent, /Question A/); assert(!region().textContent.includes('Question B'))
+  await refresh(put(f.current, 'A', { pending: false, status: 'resolved', result: 'confirmed A' }))
+  assert.ok(item.open && item.isConnected, 'the same question remains readable through resolution')
   assert.ok(region()); assert.match(region().textContent, /confirmed A|已解决/)
   assert.equal(container.querySelector('textarea'), composer); assert.equal(window.document.activeElement, composer)
-  unavailable = true; await refresh(current)
+  f.unavailable = true; await refresh(f.current)
   assert.ok(region(), 'temporary unknown keeps explicit reading metadata and a diagnostic')
   assert.match(region().textContent, /未知/); assert(!region().textContent.includes('Question A')); assert(!region().textContent.includes('confirmed A'))
-  unavailable = false; await refresh(current)
+  f.unavailable = false; await refresh(f.current)
   assert.ok(region()); assert.match(region().textContent, /confirmed A/)
   assert.equal(window.document.activeElement, composer); assert.equal(composer.value, 'native answer draft')
-  const verified = structuredClone(current), recordsUnknown = { ...structuredClone(current), records: null }
+  const verified = structuredClone(f.current), recordsUnknown = { ...structuredClone(f.current), records: null }
   await refresh(recordsUnknown); assert.ok(region()); assert.match(region().textContent, /未知/); assert(!region().textContent.includes('confirmed A'))
   await refresh(verified); assert.match(region().textContent, /confirmed A/)
   const changedPrincipal = { ...recordsUnknown, caller: { ...recordsUnknown.caller, principalId: 'different-operator' } }
   await refresh(changedPrincipal); assert.equal(region(), null, 'proven principal change discards even while records are unknown')
   await refresh(verified); assert.equal(region(), null, 'identity recovery cannot resurrect discarded selection')
-  await refresh(put(current, 'A', { pending: true, status: 'open' })); await click('打开裁决详情')
+  await refresh(put(f.current, 'A', { pending: true, status: 'open' })); await click('打开裁决详情')
   assert.ok(region())
-  const revoked = structuredClone(current); revoked.policyGrants.revision++; await refresh(revoked)
+  const revoked = structuredClone(f.current); revoked.policyGrants.revision++; await refresh(revoked)
   assert.equal(region(), null, 'authorization change synchronously fences old content')
-  const restored = structuredClone(current); restored.policyGrants.revision--; await refresh(restored)
+  const restored = structuredClone(f.current); restored.policyGrants.revision--; await refresh(restored)
   assert.equal(region(), null, 'recovery does not resurrect a discarded old selection')
-  current = put(current, 'after-silence'); current.policy.collaborationEnabled = false
+  f.current = put(f.current, 'after-silence'); f.current.policy.collaborationEnabled = false
   await React.act(async () => seatProps.summary.refresh()); await flush()
   assert.equal(container.querySelector('[aria-label="待用户裁决提醒"]'), null, 'no reminder seat or toast while silent')
   assert.equal(region(), null)

@@ -30,6 +30,10 @@ export function parseBrowserNotificationPreferences(raw: unknown): BrowserNotifi
 }
 const pendingUser = (value: DecisionValue): boolean => value.pending === true && value.addressee?.kind === 'user'
 const rowKey = (row: { workflowId: string; decisionId: string }): string => JSON.stringify([row.workflowId, row.decisionId])
+/** Local navigation is bound to a particular source and question, unlike the cross-view claim ID. */
+export function documentQuestionKey(row: { workflowId: string; decisionId: string; source?: string; revision: number; episode?: string }): string {
+  return JSON.stringify([row.workflowId, row.decisionId, row.source, row.revision, row.episode])
+}
 const notificationIdentity = (view: ClientSessionSnapshot): string => JSON.stringify([view.caller.kind, view.caller.principalId, view.caller.sessionId, view.instance.controlWorkspaceId])
 /** Actual authenticated caller/instance only; neither policy display nor business text is identity. */
 export function notificationScope(view: ClientSessionSnapshot): string | null {
@@ -47,17 +51,18 @@ export interface DecisionNotificationEpisode {
   readonly scope: string
   readonly workflowId: string
   readonly decisionId: string
+  readonly questionKey: string
   readonly entryRevision: number
   readonly pendingCount: number
 }
-interface RowBaseline { readonly pending: boolean; readonly version: number; readonly entry: number | null; readonly episode: string | undefined }
+interface RowBaseline { readonly pending: boolean; readonly entry: DecisionNotificationEpisode | null; readonly episode: string | undefined }
 export interface DecisionEpisodeUpdate { readonly episodes: readonly DecisionNotificationEpisode[]; readonly pendingCount: number | null; readonly diagnostic: string }
 /** Only compare observations in the same authorized scope. Document history is not a notification queue. */
 export class DecisionEpisodeTracker {
   private scope: string | null = null
   private rows = new Map<string, RowBaseline>()
   private current = false
-  isCurrent(episode: DecisionNotificationEpisode): boolean { const row = this.rows.get(rowKey(episode)); return this.current && episode.scope === this.scope && row?.pending === true && row.entry === episode.entryRevision }
+  isCurrent(episode: DecisionNotificationEpisode): boolean { return this.current && episode.scope === this.scope && this.rows.get(rowKey(episode))?.entry === episode }
   update(view: ClientSessionSnapshot | null): DecisionEpisodeUpdate {
     const scope = view && notificationScope(view), r = view?.records
     if (!view || !scope || !r || !r.decisions.every(row => row && row.value && typeof row.workflowId === 'string' && typeof row.decisionId === 'string' && integer(row.revision, 0, Number.MAX_SAFE_INTEGER))
@@ -73,9 +78,14 @@ export class DecisionEpisodeTracker {
       const { source, documentRevision, episode } = row
       const key = rowKey(row), pending = pendingUser(row.value), prior = baseline ? undefined : this.rows.get(key)
       const fresh = !baseline && r.scope.kind === 'coordinator' && pending && (!prior?.pending || episode !== prior.episode)
-      const entry = fresh ? documentRevision ?? row.revision : pending && prior?.version === row.revision ? prior.entry : null
-      if (fresh && entry !== null) episodes.push({ id: JSON.stringify([notificationIdentity(view), episode ?? [source, row.decisionId, row.revision, entry]]), scope, workflowId: row.workflowId, decisionId: row.decisionId, entryRevision: entry, pendingCount })
-      next.set(key, { pending, version: row.revision, entry, episode })
+      let entry = pending && prior?.entry && prior.entry.questionKey === documentQuestionKey(row) ? prior.entry : null
+      if (fresh) {
+        const entryRevision = documentRevision ?? row.revision
+        entry = { id: JSON.stringify([notificationIdentity(view), episode ?? [source, row.decisionId, row.revision, entryRevision]]),
+          scope, workflowId: row.workflowId, decisionId: row.decisionId, questionKey: documentQuestionKey(row), entryRevision, pendingCount }
+        episodes.push(entry)
+      }
+      next.set(key, { pending, entry, episode })
     }
     this.rows = next; this.scope = scope; this.current = true
     return { episodes, pendingCount, diagnostic: baseline ? '初见积压 ' + pendingCount + ' 项；仅建立基线，不逐条补响' : '仅按已挂载会话的文档待答事项提醒' }
@@ -387,7 +397,9 @@ function MountedDecisionNotifications(props: DecisionNotificationsProps): ReactE
   const scope = ready && notificationScope(ready)
   const current = (episode: DecisionNotificationEpisode): boolean => {
     const latest = props.observer.getSnapshot()
-    return latest.status === 'ready' && latest.value.sessionId === props.sessionId && props.isEligible?.(latest.value) !== false && notificationScope(latest.value) === episode.scope && tracker.isCurrent(episode) && latest.value.records?.decisions.some(row => row && row.value && rowKey(row) === rowKey(episode) && pendingUser(row.value)) === true
+    return latest.status === 'ready' && latest.value.sessionId === props.sessionId && props.isEligible?.(latest.value) !== false && notificationScope(latest.value) === episode.scope && tracker.isCurrent(episode)
+      && latest.value.records?.decisions.some(row => row && row.value && row.workflowId === episode.workflowId && row.decisionId === episode.decisionId
+        && documentQuestionKey(row) === episode.questionKey && pendingUser(row.value)) === true
   }
   const dismiss = (id: string): void => { const timer = timers.get(id); if (timer !== undefined) center.ports.cancel(timer.handle); timers.delete(id); setToasts(rows => rows.filter(row => row.id !== id)) }
   useEffect(() => {

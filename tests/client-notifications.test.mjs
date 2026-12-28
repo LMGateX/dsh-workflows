@@ -293,6 +293,39 @@ test('real React notification mount retains/reuses provided observer independent
   await click(button(container, '打开裁决详情')); assert.deepEqual(opened, [['workflow', 'new']]); assert.equal(f.sounds.length, 0); assert.equal(f.notices.length, 0)
   await unmount(); assert.deepEqual(o.counts(), { held: 1, released: 1 }); assert.equal(f.timers.size, 0); assert.equal(f.calls.storageStarts, f.calls.storageStops)
 })
+for (const change of ['source', 'episode', 'revision']) test('toast and desktop cannot open a replacement with the same file revision: ' + change, async t => {
+  const f = fakePorts(), center = new n.BrowserNotificationCenter(f.ports), o = observerFixture(), opened = []
+  center.save({ ...defaults, toastSeconds: 0, desktop: true }); f.capabilities.desktop = 'granted'
+  const { container } = await mount(t, n.DecisionNotifications, { sessionId: 'session', observer: o.observer, center, onOpenDecision: (...args) => opened.push(args) })
+  const original = put(snapshot(), 'one')
+  Object.assign(original.records.decisions[0], { source: 'questions/one.yaml', episode: 'proposal-a' })
+  await o.emit(original)
+  const toast = button(container, '打开裁决详情'), desktop = f.notices[0]
+  const partial = copy(original)
+  partial.records.decisions[0].documentRevision++
+  partial.records.decisions[0].value.status = 'partial'
+  await o.emit(partial)
+  await o.emit(copy(partial))
+  assert.ok(toast.isConnected && !desktop.closed, 'same question stays available after an increment')
+  assert.equal(f.notices.length, 1)
+  const replacement = copy(partial)
+  replacement.records.decisions[0][change] = { source: 'new/one.yaml', episode: 'proposal-b', revision: 2 }[change]
+  replacement.records.decisions[0].documentRevision = original.records.decisions[0].documentRevision
+  await o.emit(replacement)
+  desktop.onClick()
+  await click(toast)
+  assert.deepEqual(opened, [], 'a stale alert must not target the current row with the same number')
+  assert.equal(desktop.closed, 1)
+  assert.equal(toast.isConnected, false)
+  if (change === 'episode') {
+    assert.equal(f.notices.length, 2)
+    await click(button(container, '打开裁决详情'))
+    assert.deepEqual(opened, [['workflow', 'one']])
+  } else {
+    assert.equal(f.notices.length, 1, 'moving the same proposal cannot claim a new notification')
+  }
+})
+
 test('toast auto-dismiss does not close opened persistent details or mark business/read/hidden', async t => {
   const f = fakePorts(), center = new n.BrowserNotificationCenter(f.ports), o = observerFixture(); let detail = null
   function Host() { const [open, setOpen] = React.useState(null); return h('div', null, h(n.DecisionNotifications, { sessionId: 'session', observer: o.observer, center, onOpenDecision: (_w, id) => { detail = id; setOpen(id) } }), open && h('section', { 'aria-label': 'persistent detail' }, open)) }

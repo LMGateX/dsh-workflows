@@ -10,15 +10,22 @@ import { extractDecisionMember, validateDecisionLinks, type DecisionLinks, type 
 type MemberMark = Mark & { documentRevision: number; documentHash: string; firstSeen: number }
 export interface CollectionBarrier {
   key: string; root: string; selectors: string; revision: number; hash: string; collection: string; marks: readonly MemberMark[]
-  branch: string; retired: readonly string[]
+  branch: string; retired: readonly string[]; ancestors: readonly string[]
 }
+// Hash complete path segments, not string prefixes. Protect a detached monthly root
+// against rebinding one of its months as a separate flat collection (and vice versa).
+export function ancestors(path: string) {
+  const parts = path.split('/')
+  return parts.slice(1).map((_, i) => digest(JSON.stringify([parts.slice(0, i + 1).join('/'), null])))
+}
+
 const MAX_MEMBERS = 100_000
 function fingerprint(value: unknown) {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/u.test(value)) invalid('invalid decision proof')
   return value
 }
 export function parseCollectionBarrier(value: unknown): CollectionBarrier {
-  const b = record(value, 'collection barrier', ['key','root','selectors','revision','hash','collection','marks','branch','retired'])
+  const b = record(value, 'collection barrier', ['key','root','selectors','revision','hash','collection','marks','branch','retired','ancestors'])
   const generation = capacity(b.revision, 'observation generation')
   const marks = boundedArray(b.marks, 'member watermarks', MAX_MEMBERS).map(entry => {
     const m = record(entry, 'member proof', ['key','length','hash','intakeLength','documentRevision','documentHash','firstSeen'])
@@ -31,6 +38,7 @@ export function parseCollectionBarrier(value: unknown): CollectionBarrier {
   if (new Set(marks.map(m => m.key)).size !== marks.length || digest(JSON.stringify(marks)) !== b.hash) invalid('inconsistent collection watermarks')
   return { key: fingerprint(b.key), root: fingerprint(b.root), selectors: fingerprint(b.selectors), revision: generation,
     branch: id(b.branch, 'branch'), retired: boundedArray(b.retired, 'retired sources', 256).map(fingerprint),
+    ancestors: boundedArray(b.ancestors, 'ancestor proofs', 257 * 24).map(fingerprint),
     hash: fingerprint(b.hash), collection: id(b.collection, 'collection id'), marks }
 }
 
@@ -41,12 +49,36 @@ interface Index {
   readonly token: string; readonly barrier: CollectionBarrier; readonly entries: ReadonlyMap<string, Entry>
   readonly rows: readonly DecisionMapRow[]
 }
-const indices = new WeakMap<DecisionDirectoryReader, Map<string, Index>>()
+// Never publish a partial index. Only the same live host scope and durable baseline may
+// resume it, after a new directory proof covering every change since its token.
+interface Pending {
+  lifetime: AbortSignal; token: string; basis: CollectionBarrier; entries: Map<string, Entry>
+  remaining: Set<string>; bytes: number
+}
+type Slot = { current?: Index; pending?: Pending; release: () => void }
+const indices = new WeakMap<DecisionDirectoryReader, Map<string, Slot>>()
+
+// The host admits at most 32 active directory scopes. A per-reader cache smaller than
+// that would evict live roots in a round robin. Expiry and revocation discard bodies too.
+function createSlot(cache: Map<string, Slot>, key: string, lifetime?: AbortSignal): Slot {
+  lifetime?.throwIfAborted()
+  cache.get(key)?.release()
+  if (cache.size >= 32) cache.values().next().value!.release()
+  const slot: Slot = { release() {
+    if (cache.get(key) === slot) cache.delete(key)
+    delete slot.current
+    delete slot.pending
+    lifetime?.removeEventListener('abort', slot.release)
+  } }
+  lifetime?.addEventListener('abort', slot.release, { once: true })
+  cache.set(key, slot)
+  return slot
+}
 function namespace(instance: InstrumentInstance, mapping: DecisionMapping) {
   return JSON.stringify([instance.controlWorkspaceId, instance.instrumentInstanceId, instance.ownerSessionId, mapping])
 }
 export function forgetCollection(reader: DecisionDirectoryReader | undefined, instance: InstrumentInstance, mapping: DecisionMapping) {
-  if (reader) indices.get(reader)?.delete(namespace(instance, mapping))
+  if (reader) indices.get(reader)?.get(namespace(instance, mapping))?.release()
 }
 
 function validateName(mapping: DecisionMapping, relative: string) {
@@ -58,64 +90,92 @@ function validateName(mapping: DecisionMapping, relative: string) {
 }
 
 export async function loadCollection(instance: InstrumentInstance, mapping: DecisionMapping, key: string, selectors: string,
-  previous: CollectionBarrier | undefined, directory: DecisionDirectoryReader, read: DeliverySourceReader, signal: AbortSignal, force: boolean, handoff = false) {
-  const cache = indices.get(directory) ?? new Map<string, Index>()
+  previous: CollectionBarrier | undefined, directory: DecisionDirectoryReader, read: DeliverySourceReader, signal: AbortSignal, force: boolean, handoff = false, resumable = false) {
+  const cache = indices.get(directory) ?? new Map<string, Slot>()
   indices.set(directory, cache)
-  const scope = namespace(instance, mapping), cached = cache.get(scope)
-  const prior = previous && cached?.barrier.hash === previous.hash && cached.barrier.revision === previous.revision
-    && cached.barrier.root === previous.root ? cached : undefined
-  const cut = await directory(instance, mapping, signal, force ? undefined : prior?.token)
+  const scope = namespace(instance, mapping), slot = cache.get(scope)
+  const matches = (b: CollectionBarrier) => previous && previous.hash === b.hash && previous.root === b.root && previous.revision === b.revision
+  const prior = slot?.current && matches(slot.current.barrier) ? slot.current : undefined
+  const resume = !force && slot?.pending && matches(slot.pending.basis) ? slot.pending : undefined
+  const started = performance.now()
+  const cut = await directory(instance, mapping, signal, force ? undefined : resume?.token ?? prior?.token, resumable)
   signal.throwIfAborted()
+  cut.lifetime?.throwIfAborted()
   const root = digest(JSON.stringify([cut.root, cut.identity]))
   if (previous && !handoff && (previous.root !== root || previous.branch !== mapping.collection!.branch)) invalid('collection root changed')
   const { files, changed } = cut
-  if ((files === undefined) === (changed === undefined) || (!files && (force || !prior)) || !cut.token || !cut.identity)
+  const continuing = !files && resume && cut.lifetime === resume.lifetime ? resume : undefined
+  if ((files === undefined) === (changed === undefined) || (!files && (force || (resume ? !continuing : !prior))) || !cut.token || !cut.identity)
     invalid('missing directory coverage')
-  const paths = (files ?? changed)!
-  if (paths.length > MAX_MEMBERS || new Set(paths).size !== paths.length) invalid('ambiguous directory listing')
+  const incoming = (files ?? changed)!
+  if (incoming.length > MAX_MEMBERS || new Set(incoming).size !== incoming.length) invalid('ambiguous directory listing')
   const verify = () => cut.verify(signal)
   function result(index: Index) {
     const { barrier, rows } = index
     return { verify, revision: barrier.revision, hash: barrier.hash, rows,
       next: !handoff && previous?.revision === barrier.revision ? undefined : barrier,
       publish() {
-        cache.delete(scope)
-        if (cache.size >= 8) cache.delete(cache.keys().next().value!)
-        cache.set(scope, index)
+        if (cut.lifetime?.aborted || signal.aborted || cache.get(scope)?.current === index) return
+        createSlot(cache, scope, cut.lifetime).current = index
       } }
   }
-  if (prior && changed?.length === 0) return result(prior.token === cut.token ? prior : { ...prior, token: cut.token })
+  if (!continuing && prior && changed?.length === 0) return result(prior.token === cut.token ? prior : { ...prior, token: cut.token })
 
   const generation = increment(previous?.revision ?? 0)
   const old = new Map(previous?.marks.map(m => [m.key, m]))
-  const entries = new Map(files ? undefined : prior?.entries)
-  let readBytes = 0
-  for (let start = 0; start < paths.length; start += 8) {
-    signal.throwIfAborted()
-    const batch = paths.slice(start, start + 8)
-    const keys = batch.map(path => validateName(mapping, path))
-    // Finish all issued reads on failure. No unbounded Promise.all over a cold directory.
-    const results = await Promise.allSettled(batch.map(path => read(instance, `${mapping.source}/${path}`, signal)))
-    signal.throwIfAborted()
-    for (const [i, item] of results.entries()) {
-      if (item.status === 'rejected') throw item.reason
-      const { root: workspace, text } = item.value, path = batch[i]!, priorEntry = prior?.entries.get(path)
-      const bytes = Buffer.byteLength(text)
-      readBytes += bytes
-      if (workspace !== cut.root || readBytes > 128 * 1024 * 1024) invalid('collection read exceeds scope')
-      if (priorEntry && digest(text) === priorEntry.mark.documentHash) { entries.set(path, priorEntry); continue }
-      const before = old.get(keys[i]!)
-      const { row, links, mark, diverged } = extractDecisionMember(text, mapping, path, before)
-      const documentRevision = row.documentRevision!, documentHash = row.documentHash!
-      if (diverged || mark.key !== keys[i] || before && (documentRevision < before.documentRevision
-        || documentRevision === before.documentRevision && documentHash !== before.documentHash))
-        invalid('decision member history changed')
-      const firstSeen = before?.firstSeen ?? generation
-      entries.set(path, { links, bytes, mark: { key: mark.key, length: mark.length, hash: mark.hash,
-        intakeLength: mark.intakeLength!, documentRevision, documentHash, firstSeen },
-        ...(row.value.pending && { row: { ...row, firstSeen } }) })
+  // Take ownership of the unpublished cursor. The runtime serializes reads on its existing
+  // queue. A concurrent explicit check always reads a complete directory and never joins it.
+  if (slot && cache.get(scope) === slot) delete slot.pending
+  const remaining = continuing?.remaining ?? new Set<string>()
+  for (const path of incoming) remaining.add(path)
+  if (remaining.size > MAX_MEMBERS) invalid('excessive directory changes')
+  const entries = continuing?.entries ?? new Map(files ? undefined : prior?.entries)
+  const cursor = remaining.keys()
+  let readBytes = continuing?.bytes ?? 0, completed = 0
+  const pause = () => {
+    if (!resumable || force || !cut.lifetime || cut.lifetime.aborted || !previous || cache.get(scope) !== slot) return
+    const next = createSlot(cache, scope, cut.lifetime)
+    next.pending = { lifetime: cut.lifetime, token: cut.token, basis: previous, entries, remaining, bytes: readBytes }
+  }
+  try {
+    while (remaining.size) {
+      signal.throwIfAborted()
+      cut.lifetime?.throwIfAborted()
+      if (resumable && cut.lifetime && completed && (completed >= 512 || performance.now() - started >= 400)) {
+        pause()
+        invalid('decision collection recheck in progress')
+      }
+      const batch: string[] = []
+      while (batch.length < 8 && batch.length < remaining.size) batch.push(cursor.next().value!)
+      const keys = batch.map(path => validateName(mapping, path))
+      // Finish all issued reads on failure. No unbounded Promise.all over a cold directory.
+      const results = await Promise.allSettled(batch.map(path => read(instance, `${mapping.source}/${path}`, signal, true)))
+      signal.throwIfAborted()
+      for (const [i, item] of results.entries()) {
+        if (item.status === 'rejected') throw item.reason
+        const { root: workspace, text } = item.value, path = batch[i]!, priorEntry = prior?.entries.get(path)
+        const bytes = Buffer.byteLength(text)
+        readBytes += bytes
+        if (workspace !== cut.root || readBytes > 128 * 1024 * 1024) invalid('collection read exceeds scope')
+        if (priorEntry && digest(text) === priorEntry.mark.documentHash) { entries.set(path, priorEntry); continue }
+        const before = old.get(keys[i]!)
+        const { row, links, mark, diverged } = extractDecisionMember(text, mapping, path, before)
+        const documentRevision = row.documentRevision!, documentHash = row.documentHash!
+        if (diverged || mark.key !== keys[i] || before && (documentRevision < before.documentRevision
+          || documentRevision === before.documentRevision && documentHash !== before.documentHash))
+          invalid('decision member history changed')
+        const firstSeen = before?.firstSeen ?? generation
+        entries.set(path, { links, bytes, mark: { key: mark.key, length: mark.length, hash: mark.hash,
+          intakeLength: mark.intakeLength!, documentRevision, documentHash, firstSeen },
+          ...(row.value.pending && { row: { ...row, firstSeen } }) })
+      }
+      for (const name of batch) remaining.delete(name)
+      completed += batch.length
+      if (remaining.size) await yieldToHost(undefined, { signal })
     }
-    if (start + batch.length < paths.length) await yieldToHost(undefined, { signal })
+  } catch (error) {
+    if (signal.aborted) { pause(); signal.throwIfAborted() }
+    throw error
   }
   let bytes = 0, openBytes = 0
   const rows: DecisionMapRow[] = [], links: DecisionLinks[] = [], marks: MemberMark[] = []
@@ -135,6 +195,7 @@ export async function loadCollection(instance: InstrumentInstance, mapping: Deci
   if (handoff && previous) retired.add(previous.key)
   retired.delete(key)
   const barrier = !handoff && previous?.hash === hash ? previous : { key, root, selectors, collection: mapping.collection!.id,
+    ancestors: [...new Set([...(previous?.ancestors ?? []), ...ancestors(mapping.source)])],
     branch: mapping.collection!.branch, retired: [...retired], revision: generation, hash, marks }
   return result({ entries, barrier, rows, token: cut.token })
 }

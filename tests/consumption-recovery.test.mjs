@@ -143,3 +143,54 @@ test('assignment permits reference recovery but never access to the retired deci
   const revoked = value(await f.execute(query.tool, { request }, f.child))
   assert.equal(revoked.rows.length, 0, 'the locator is navigation, never a retained authorization token')
 })
+
+test('an expired collection census resumes across natural model steps without exposing a partial answer', async t => {
+  const f = await fixture(t, { initialPolicy: policy(), known: true })
+  const manifest = Array.from({length:1025}, (_,i) => `2026-12/DEC-20261228-${String(i+1).padStart(4, "0")}.yaml`)
+  const at = '2026-12-28T14:30:25Z'
+  const lifetime = new AbortController()
+  let reads = 0, full = 0, pauses = 0, version = "initial"
+  const directory = async (_instance, _mapping, _signal, previous) => {
+    const token = version
+    if (!previous) full++
+    return {root:"/fixture",identity:"main",lifetime:lifetime.signal,token,verify:async()=>token===version,
+      ...(previous ? { changed: previous === version ? [] : [manifest[0]] } : { files:manifest }) }
+  }
+  f.ports.readDecisionDirectory = directory
+  f.ports.readDeliverySource = async (_instance, path) => {
+    reads++
+    const id = path.split("/").at(-1).slice(0,-5)
+    const pending = path.endsWith("-1025.yaml") || path.endsWith("-0001.yaml") && version !== "initial"
+    const events = [{kind:"proposed",at,ref:"p1"}]
+    if (!pending) events.push({kind:"resolved",at,target:"p1",sourceRef:"r1",answer:"Yes"})
+    if (path.endsWith("-0001.yaml") && version !== "initial") {
+      events.push({kind:"resolved",at,target:"p1",sourceRef:"r1",answer:"Yes"}, {kind:"reopened",ref:"p2",at,target:"p1",sourceRef:"r2"})
+    }
+    return {root:"/fixture",text:JSON.stringify({id,createdAt:at,schema:1,revision:events.length,questionRevision:1,events,question:"Private?",addressee:"user"})}
+  }
+  await f.read()
+  await f.runtime.deliveryMap(caller('root'),'root',{ action:'map',kind:'decisions',operationId:'bind',expectedRevision:0,
+    mapping:{ workflowId:'project', source:'docs/decisions', collection:{id:'pilot',branch:'main'} } },signal())
+  await f.reopen()
+  f.ports.readDecisionDirectory = (...args) => directory(...args) // cold reader over the same durable evidence
+  reads = full = 0
+  let current
+  for (let step=1;step<=12;step++) {
+    const response = await f.runtime.preStep(caller('root'),signal(),[],`1:${step}`)
+    if (step===1) {
+      assert.ok(reads > 0 && reads < manifest.length, 'do not traverse the full backlog on one model request')
+      version = 'reopen'
+    }
+    if (!response.length) continue
+    assert.doesNotMatch(JSON.stringify(response), /Private?/u)
+    const row = facts(response).records.summary
+    if (row.decisionSource === 'current') { current = row; break }
+    assert.equal(row.decisionSource, 'unknown')
+    assert.equal(row.pendingUserDecisionCount, null)
+    pauses++
+  }
+  assert.ok(pauses > 0)
+  assert.equal(current?.pendingUserDecisionCount, 2)
+  assert.equal(full, 1)
+  assert.equal(reads, manifest.length + 1)
+})

@@ -231,3 +231,54 @@ test('a new question revision needs a new reply source even if target and text c
   member.events[1].sourceRef = 'reply-2'
   assert.equal(read().row.value.pending, false)
 })
+
+test('legacy selectors ignore unrelated user and proposal metadata, even under matching field names', () => {
+  const metadata = { schema: 1, createdAt: at, audience: 'user', audit: [{ kind: 'proposed' }] }
+  const row = { ...question, events: [{ kind: 'proposed', ref: 'p' }] }
+  const legacy = { workflowId: 'old', source: 'docs/archive.yaml' }
+  const read = (doc, keys = {}) => decisions.extractDecisions(JSON.stringify(doc), decisions.parseMapping({ ...legacy, ...keys }), [])
+  const archive = { ...metadata, revision: 7, decisions: [row] }
+  assert.deepEqual(read(archive).rows.map(r => r.decisionId), [row.id])
+  assert.deepEqual(read({ ...archive, decisions: [] }).rows, [])
+  const renamed = { revision: 'version', rows: 'history', fields: { addressee: 'audience', events: 'audit' } }
+  const { addressee, events, ...rest } = row
+  const doc = { ...metadata, version: 8, history: [{ ...rest, audience: addressee, audit: events }] }
+  assert.deepEqual(read(doc, renamed).rows.map(r => r.proposal.ref), ['p'])
+  assert.deepEqual(read({ ...doc, history: [] }, renamed).rows, [])
+})
+
+test('member history cannot supply legacy rows even under renamed, colliding field selectors', () => {
+  const fields = { id: 'ticket', questionRevision: 'version', question: 'prompt', addressee: 'audience',
+    events: 'audit', kind: 'type', ref: 'code', history: 'previous' }
+  const face = { ticket: question.id, version: 1, prompt: 'Launch?', audience: 'user',
+    audit: [{ type: 'proposed', code: 'a'.repeat(32), at }] }
+  const initial = { schema: 1, revision: 1, createdAt: at, ...face, previous: [], relatesTo: [] }
+  const revised = { ...initial, revision: 2, version: 2, prompt: 'Change?', previous: [face],
+    audit: [{ type: 'proposed', code: 'p2', at }] }
+  const read = (doc, rows, aliases) => decisions.extractDecisions(JSON.stringify(doc), decisions.parseMapping({
+    source: path, workflowId: 'legacy', rows, fields: aliases }), [])
+  const mapping = { ...options, fields }
+  const start = member(initial, undefined, path, mapping)
+  assert.equal(member(revised, start.mark, path, mapping).diverged, false)
+  assert.throws(() => read(initial, 'previous', {}), invalid)
+  assert.throws(() => read(initial, 'relatesTo', fields), invalid)
+  assert.throws(() => read(revised, 'previous', { ...fields, ref: 'at', challenge: 'code' }), invalid)
+})
+
+test('a UTF-8 BOM preserves the proposal but remains part of the exact member proof', () => {
+  const plain = member(sample), withBom = member('\uFEFF' + sample, plain.mark)
+  assert.deepEqual(withBom.row.value, plain.row.value)
+  assert.equal(withBom.row.episode, plain.row.episode)
+  assert.equal(withBom.diverged, false)
+  assert.notEqual(withBom.row.documentHash, plain.row.documentHash)
+  const proof = createHash('sha256').update(Buffer.from([0xef, 0xbb, 0xbf])).update(sample).digest('hex')
+  assert.equal(withBom.row.documentHash, proof)
+})
+
+test('a populated legacy question list is not member history solely because of top-level metadata', () => {
+  const row = { ...question, events: [{ kind: 'proposed', ref: 'first' }] }
+  const archive = { ...file, decisions: [row] }
+  const mapping = decisions.parseMapping({ workflowId: 'old', source: 'docs/archive.yaml' })
+  const result = decisions.extractDecisions(JSON.stringify(archive), mapping, [])
+  assert.deepEqual(result.rows.map(r => r.proposal.ref), ['first'])
+})

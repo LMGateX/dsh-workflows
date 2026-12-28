@@ -1,7 +1,7 @@
 import type { DeliveryProgress, DeliveryRow } from './delivery-map-source.js';
 import type { InstrumentInstance } from './state.js';
 import { type VersionedStorage } from './versioned-storage.js';
-export type DeliverySourceReader = (instance: InstrumentInstance, source: string, signal: AbortSignal) => Promise<{
+export type DeliverySourceReader = (instance: InstrumentInstance, source: string, signal: AbortSignal, preserveBom?: boolean) => Promise<{
     root: string;
     text: string;
 }>;

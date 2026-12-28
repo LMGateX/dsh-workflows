@@ -4,7 +4,7 @@ import type { DeliveryMapping, DeliveryProgress, DeliveryRow } from './delivery-
 import type { InstrumentInstance } from './state.js'
 import { immutableDocumentParser, type VersionedStorage } from './versioned-storage.js'
 
-export type DeliverySourceReader = (instance: InstrumentInstance, source: string, signal: AbortSignal) => Promise<{ root: string; text: string }>
+export type DeliverySourceReader = (instance: InstrumentInstance, source: string, signal: AbortSignal, preserveBom?: boolean) => Promise<{ root: string; text: string }>
 type Binding = { readonly mapping: DeliveryMapping; readonly rootHash: string; readonly nodes: readonly string[];
   readonly revision: number; readonly hash: string; readonly legacyPause?: true }
 type Receipt = { readonly operationId: string; readonly hash: string; readonly appliedRevision: number }

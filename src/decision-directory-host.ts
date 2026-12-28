@@ -4,7 +4,7 @@ import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { randomUUID } from 'node:crypto'
 import { lstat, opendir } from 'node:fs/promises'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
-import { watch, type FSWatcher } from 'node:fs'
+import { watch, type Dir, type FSWatcher } from 'node:fs'
 import { waitForAbort } from './controls/read-wait.js'
 import type { DecisionDirectoryCut, DecisionDirectoryReader } from './controls/decision-directory.js'
 import type { DecisionMapping } from './controls/decision-map-source.js'
@@ -19,7 +19,9 @@ function unavailable(): never { throw new ControlsError('access-denied', 'decisi
 function provider(value: object) { return Reflect.get(value, symbols.original) ?? value }
 
 async function locate(ctx: Context, instance: InstrumentInstance, mapping: DecisionMapping, signal: AbortSignal, authorize: Authorize) {
+  signal.throwIfAborted()
   const current = await authorize(instance, signal)
+  signal.throwIfAborted()
   const owner = SessionId(instance.ownerSessionId), agent = ctx.agents.get(owner)
   const row = ctx.workspaceRegistry.get(WorkspaceId(instance.controlWorkspaceId))
   const fs = ctx.get('fs'), sandbox = ctx.get('sandboxPolicy')
@@ -38,11 +40,13 @@ async function locate(ctx: Context, instance: InstrumentInstance, mapping: Decis
   const check = () => { signal.throwIfAborted(); authority() }
   check()
   const base = await fs.resolve(root, { signal })
+  check()
   if (fs.processPath(base) !== root || fs.processPathFromHostPath(root) !== root
     || permission.mode === 'workspace-write' && !fs.contains(await fs.resolve(permission.workspaceRoot, { signal }), base)) return unavailable()
   const directory = async (path: string) => {
     check()
     if ((await fs.lstat(path, {}, signal))?.type !== 'directory') return unavailable()
+    signal.throwIfAborted()
     const target = await fs.resolve(path, { signal })
     check()
     if (fs.processPath(target) !== path || fs.processPathFromHostPath(path) !== path || !fs.contains(base, target)) return unavailable()
@@ -55,11 +59,13 @@ async function locate(ctx: Context, instance: InstrumentInstance, mapping: Decis
     check()
     const entry = await fs.lstat(path, {}, signal)
     if (entry?.type !== 'file' || (entry.size ?? 0) > 4096) return unavailable()
+    signal.throwIfAborted()
     const target = await fs.resolve(path, { signal })
     check()
     if (fs.processPath(target) !== path || fs.processPathFromHostPath(path) !== path || !fs.contains(base, target)) return unavailable()
     versions.push(entry.version)
     const bytes = await fs.readBytes(target, signal, 4096)
+    signal.throwIfAborted()
     if ((await fs.lstat(path, {}, signal))?.version !== entry.version) return unavailable()
     check()
     return new TextDecoder('utf8', { fatal: true }).decode(bytes).replace(/\r?\n$/u, '')
@@ -106,6 +112,7 @@ async function locate(ctx: Context, instance: InstrumentInstance, mapping: Decis
   const regular = async (name: string) => {
     const file = join(path, name)
     if (fs.processPathFromHostPath(file) !== file) return unavailable()
+    signal.throwIfAborted()
     const stat = await lstat(file)
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_SOURCE_BYTES) return unavailable()
   }
@@ -113,73 +120,109 @@ async function locate(ctx: Context, instance: InstrumentInstance, mapping: Decis
     if (layout === 'monthly') await directory(join(path, dirname(name)))
     check()
     const item = await fs.lstat(join(path, name), {}, signal)
-    if (!item) return // deletion; the caller cannot read it as current
+    if (!item) return false // deletion; the caller cannot read it as current
     if (item.type !== 'file') return unavailable()
     check()
     await regular(name)
+    return true
   }
   return { root, path, identity, revision: JSON.stringify([identity, ...versions]), check, authority, directory, member,
-    monthly: layout === 'monthly', validateChange, regular }
+    monthly: layout === 'monthly', signal, validateChange, regular }
 }
 
-// The SDK's listDir resolves every child (including links and unrelated drafts).
-// Use streaming no-follow dirents only for proven same-world local directories.
-async function scan(source: Source, listen: (path: string, month: string) => void) {
-  const files: string[] = [], months: string[] = []
-  let entries = 0
-  async function list(month: string) {
-    const path = join(source.path, month)
-    const before = await source.directory(path)
-    source.check()
-    listen(path, month)
-    let start = files.length
-    const validateBatch = async () => {
-      source.check()
-      await Promise.all(files.slice(start).map(source.regular))
-      start = files.length
+// The SDK's listDir resolves even unrelated links. Stream no-follow dirents only
+// after authorization. A paused model read owns at most one cursor, never a task.
+class Census {
+  readonly files: string[] = []
+  readonly #folders = [''] // root, then each discovered month
+  #next = 0
+  #checked = 0
+  #cursor: { dir: Dir; identity: string; done: boolean } | undefined
+  #disposed = false
+
+  dispose() {
+    this.#disposed = true
+    if (this.#cursor) {
+      void this.#cursor.dir.close().catch(() => {})
+      this.#cursor = undefined
     }
-    for await (const item of await opendir(path)) {
-      if (++entries > 100_000) return unavailable()
-      if (entries % 32 === 0) source.check()
-      if (source.monthly && !month) {
-        if (!/^[0-9]{4}-(?:0[1-9]|1[0-2])$/u.test(item.name) || item.name.startsWith('0000')
-          || !item.isDirectory() || months.length >= 512) return unavailable()
-        months.push(item.name)
-      } else {
-        if (!item.isFile() || !source.member(item.name, month)) return unavailable()
-        files.push(month ? month + '/' + item.name : item.name)
-        if (files.length - start === 32) await validateBatch()
-      }
-    }
-    if (files.length > start) await validateBatch()
-    if (before !== await source.directory(path)) return unavailable()
   }
-  await list('')
-  for (const month of months) await list(month)
-  source.check()
-  return files.sort()
+
+  async scan(source: Source, listen: (path: string, month: string) => void) {
+    while (this.#next < this.#folders.length) {
+      const month = this.#folders[this.#next]!, path = join(source.path, month)
+      const identity = await source.directory(path)
+      source.check()
+      if (!this.#cursor) {
+        listen(path, month)
+        const dir = await opendir(path)
+        if (this.#disposed) { await dir.close(); return unavailable() }
+        this.#cursor = { dir, identity, done: false }
+      }
+      const cursor = this.#cursor
+      if (cursor.identity !== identity) return unavailable()
+      while (!cursor.done || this.#checked < this.files.length) {
+        source.signal.throwIfAborted()
+        if (cursor.done || this.files.length - this.#checked >= 32) {
+          source.check()
+          const issued: Promise<void>[] = []
+          for (let i = this.#checked; i < this.files.length && !source.signal.aborted; i++) {
+            issued.push(source.regular(this.files[i]!))
+          }
+          await Promise.all(issued)
+          this.#checked += issued.length
+          continue
+        }
+        // Account for a returned entry even when cancellation raced this read.
+        // The next iteration checks cancellation before dispatching any more IO.
+        const item = await cursor.dir.read()
+        if (!item) { cursor.done = true; continue }
+        if (source.monthly && !month) {
+          if (!/^[0-9]{4}-(?:0[1-9]|1[0-2])$/u.test(item.name) || item.name.startsWith('0000')
+            || !item.isDirectory() || this.#folders.length > MAX_MONTHS) return unavailable()
+          this.#folders.push(item.name)
+        } else {
+          if (this.files.length >= MAX_FILES || !item.isFile() || !source.member(item.name, month)) return unavailable()
+          this.files.push(month ? month + '/' + item.name : item.name)
+        }
+      }
+      if (identity !== await source.directory(path)) return unavailable()
+      this.#cursor = undefined
+      await cursor.dir.close()
+      this.#next++
+    }
+    source.check()
+    return this.files.sort()
+  }
 }
 
+const MAX_FILES = 100_000, MAX_MONTHS = 512
 const RECONCILE_MS = 300_000, IDLE_MS = 120_000
 const MAX_SCOPES = 32, MAX_WATCHES = 1024, MAX_CHANGES = 4096
 
 // No member bodies, durable watermarks or permission decisions are cached here.
 // Keep one previous transition so peers on the same cut can share the delta.
 class Scope {
-  readonly lifetime = new AbortController()
+  readonly cancel = new AbortController()
+  lifetime = new AbortController()
   readonly watchers: FSWatcher[] = []
   readonly dirty = new Set<string>()
+  names = new Set<string>()
+  census?: Census
   token: string = randomUUID()
   prior?: { token: string; changed: readonly string[] }
   expires = 0
   revision = ''
   authority?: () => void
-  flight?: { previous: string | undefined; result: Promise<DecisionDirectoryCut>; followers: number }
+  flight?: { previous: string | undefined; result: Promise<DecisionDirectoryCut>; followers: number; resumed: boolean }
   timer?: NodeJS.Timeout
   constructor(readonly instance: InstrumentInstance) {}
   closeWatches() {
     for (const watcher of this.watchers.splice(0)) watcher.close()
     this.dirty.clear()
+    this.names.clear()
+    this.census?.dispose()
+    delete this.census
     delete this.prior
   }
   valid(token: string) {
@@ -195,6 +238,7 @@ export class DecisionDirectoryHost {
   #drop(key: string, scope: Scope) {
     if (this.#scopes.get(key) !== scope) return
     this.#scopes.delete(key)
+    scope.cancel.abort()
     scope.lifetime.abort()
     clearTimeout(scope.timer)
     scope.closeWatches()
@@ -215,43 +259,59 @@ export class DecisionDirectoryHost {
       this.#drop(key, scope)
     }
   }
-  #listen(scope: Scope, source: Source, path: string, month: string) {
+  #listen(key: string, scope: Scope, source: Source, path: string, month: string) {
     let count = 0
     for (const live of this.#scopes.values()) count += live.watchers.length
     if (count >= MAX_WATCHES) return unavailable()
     // SDK watch carries no filenames. Only use a non-recursive local watch after
     // directory() has proved the provider, path and same-world identity.
-    const reset = () => { if (scope.watchers.includes(watcher)) scope.expires = 0 }
+    const reset = () => { if (scope.watchers.includes(watcher)) this.#drop(key, scope) }
     const watcher = watch(path, { persistent: false }, (_event, name) => {
-      if (!name || name.includes('/') || name.includes('\\')) return reset()
+      if (scope.census || !name || name.includes('/') || name.includes('\\')) return reset()
       if (source.monthly && !month || !source.member(name, month) || scope.dirty.size >= MAX_CHANGES) return reset()
       scope.dirty.add(month ? month + '/' + name : name)
     })
     watcher.on('error', reset).on('close', reset)
     scope.watchers.push(watcher)
   }
-  async #cut(key: string, scope: Scope, mapping: DecisionMapping, signal: AbortSignal, previous?: string): Promise<DecisionDirectoryCut> {
+  async #cut(key: string, scope: Scope, mapping: DecisionMapping, signal: AbortSignal, previous?: string, resumable?: boolean): Promise<DecisionDirectoryCut> {
     const open = (control: AbortSignal) => locate(this.ctx, scope.instance, mapping,
-      AbortSignal.any([scope.lifetime.signal, control]), this.authorize)
+      AbortSignal.any([scope.cancel.signal, control]), this.authorize)
     const source = await open(signal)
+    source.check()
     const { root, identity, revision } = source
     try { scope.authority?.() } catch { scope.expires = 0 }
     let manifest: { files: readonly string[] } | { changed: readonly string[] }
-    if (!previous || scope.revision !== revision || performance.now() >= scope.expires
+    const stale = scope.revision !== revision || performance.now() >= scope.expires
+    if (scope.census || !previous || stale
       || previous !== scope.token && (previous !== scope.prior?.token || scope.dirty.size)) {
-      scope.closeWatches()
-      scope.token = randomUUID()
-      scope.revision = revision
-      scope.authority = source.authority
-      scope.expires = performance.now() + RECONCILE_MS
-      const files = await scan(source, (path, month) => this.#listen(scope, source, path, month))
+      if (!resumable || !scope.census || stale) {
+        scope.closeWatches()
+        if (scope.revision !== revision || !scope.expires) {
+          scope.lifetime.abort()
+          scope.lifetime = new AbortController()
+        }
+        scope.token = randomUUID()
+        scope.revision = revision
+        scope.authority = source.authority
+        scope.expires = performance.now() + RECONCILE_MS
+        scope.census = new Census()
+      }
+      const files = await scope.census.scan(source, (path, month) => this.#listen(key, scope, source, path, month))
+      source.check()
+      delete scope.census
+      scope.names = new Set(files)
       manifest = { files: Object.freeze(files) }
     } else if (scope.dirty.size) {
       const changed = Object.freeze([...scope.dirty].sort())
       scope.dirty.clear()
       scope.prior = { token: scope.token, changed }
       scope.token = randomUUID()
-      for (const name of changed) await source.validateChange(name)
+      for (const name of changed) {
+        if (await source.validateChange(name)) scope.names.add(name)
+        else scope.names.delete(name)
+      }
+      if (scope.names.size > MAX_FILES) return unavailable()
       manifest = { changed }
     } else {
       manifest = { changed: previous === scope.token ? [] : scope.prior!.changed }
@@ -265,7 +325,8 @@ export class DecisionDirectoryHost {
         const latest = await open(control)
         source.authority()
         latest.check()
-        if (!scope.valid(token) || latest.revision !== revision) return false
+        if (!scope.valid(token)) return false
+        if (latest.revision !== revision) { this.#drop(key, scope); return false }
         this.#touch(key, scope)
         return true
       } catch {
@@ -273,9 +334,9 @@ export class DecisionDirectoryHost {
         return false
       }
     }
-    return { root, identity, token, ...manifest, verify }
+    return { root, identity, token, ...manifest, lifetime: scope.lifetime.signal, verify }
   }
-  readonly read: DecisionDirectoryReader = async (instance, mapping, signal, previous) => {
+  readonly read: DecisionDirectoryReader = async (instance, mapping, signal, previous, resumable) => {
     this.lifetime.throwIfAborted()
     signal.throwIfAborted()
     const key = digest(JSON.stringify([instance, mapping]))
@@ -293,17 +354,27 @@ export class DecisionDirectoryHost {
       try {
         const cut = await waitForAbort(signal, () => flight.result)
         active.lifetime.signal.throwIfAborted()
-        if (flight.previous === previous || cut.files) return cut
+        if ((resumable || !flight.resumed) && (flight.previous === previous || cut.files)) return cut
         // A delta cannot satisfy a different baseline or explicit verification.
         // Mismatched peers converge on a single full read after this flight.
-        return this.read(instance, mapping, signal)
+        return this.read(instance, mapping, signal, undefined, resumable)
       } finally { flight.followers-- }
     }
     this.#touch(key, active)
-    const result = this.#cut(key, active, mapping, signal, previous)
-    active.flight = { previous, result, followers: 0 }
+    const result = this.#cut(key, active, mapping, signal, previous, resumable)
+    active.flight = { previous, result, followers: 0, resumed: !!resumable && !!active.census }
     try { return await result }
-    catch (error) { this.#drop(key, active); throw error }
+    catch (error) {
+      // Only an interrupted model attempt can leave a checkpoint. Errors, events,
+      // explicit requests and revoked lifetimes must never keep a partial manifest.
+      const interrupted = signal.aborted && (signal.reason === error
+        || error instanceof Error && 'code' in error && error.code === 'FS_ABORTED')
+      if (!resumable || !active.census || !interrupted || !active.valid(active.token)) {
+        this.#drop(key, active)
+      }
+      signal.throwIfAborted()
+      throw error
+    }
     finally { delete active.flight }
   }
 }

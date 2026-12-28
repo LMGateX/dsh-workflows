@@ -21,7 +21,7 @@ export interface DecisionMapView {
 }
 export declare function openDecisionMap(instance: InstrumentInstance, open: <T extends {
     revision: number;
-}>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>, read: DeliverySourceReader, signal: AbortSignal, directory?: DecisionDirectoryReader): Promise<{
+}>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>, read: DeliverySourceReader, signal: AbortSignal, directory?: DecisionDirectoryReader, resumable?: boolean): Promise<{
     readonly active: boolean;
     readonly configuration: number;
     apply: (request: unknown, authorize: () => Promise<void>) => Promise<{

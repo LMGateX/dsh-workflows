@@ -4,7 +4,7 @@ import type { InstrumentInstance } from './state.js'
 import type { DeliverySourceReader } from './delivery-map.js'
 import { digest } from './delivery-map-source.js'
 import { extractDecisions, parseMapping, type DecisionMapping, type DecisionMapRow } from './decision-map-source.js'
-import { loadCollection, forgetCollection, parseCollectionBarrier, type CollectionBarrier } from './decision-collection.js'
+import { ancestors, loadCollection, forgetCollection, parseCollectionBarrier, type CollectionBarrier } from './decision-collection.js'
 import type { DecisionDirectoryReader } from './decision-directory.js'
 export type { DecisionMapping, DecisionMapRow } from './decision-map-source.js'
 
@@ -55,6 +55,14 @@ const parse = immutableDocumentParser<Document>(value => {
   })
   const selectors = new Map(barriers.map(b => [b.key, b]))
   const paths = barriers.flatMap(b => 'collection' in b ? [b.key, ...b.retired] : [b.key])
+  const roots = new Map<string, string>()
+  for (const b of barriers.filter(isCollection)) for (const path of [b.key, ...b.retired]) roots.set(path, b.collection)
+  for (const b of barriers.filter(isCollection)) {
+    if (b.ancestors.some(a => roots.has(a) && roots.get(a) !== b.collection)) invalid('overlapping decision collections')
+  }
+  for (const session of sessions) for (const binding of session.bindings) {
+    if (!binding.collection && roots.size && ancestors(binding.source).some(p => roots.has(p))) invalid('document inside a decision collection')
+  }
   if (new Set(paths).size !== paths.length) invalid('reused decision source')
   const collections = barriers.flatMap(b => 'collection' in b ? [b.collection] : [])
   if (new Set(collections).size !== collections.length) invalid('duplicate collection identity')
@@ -69,7 +77,7 @@ const parse = immutableDocumentParser<Document>(value => {
 
 export async function openDecisionMap(instance: InstrumentInstance,
   open: <T extends { revision: number }>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>,
-  read: DeliverySourceReader, signal: AbortSignal, directory?: DecisionDirectoryReader) {
+  read: DeliverySourceReader, signal: AbortSignal, directory?: DecisionDirectoryReader, resumable = false) {
   const key = digest(instance.controlWorkspaceId), scope = digest(JSON.stringify([instance.instrumentInstanceId, instance.ownerSessionId]))
   const store = await open('decision_map_' + key.slice(0, 40), parse)
   const initial = await store.read()
@@ -95,7 +103,7 @@ export async function openDecisionMap(instance: InstrumentInstance,
     if (old && old.selectors !== selectors) conflict()
     if (mapping.collection) {
       if (!directory || old && !isCollection(old)) invalid('directory reader or proof missing')
-      const current = await loadCollection(instance, mapping, key, selectors, old, directory, read, signal, force, !!transfer)
+      const current = await loadCollection(instance, mapping, key, selectors, old, directory, read, signal, force, !!transfer, resumable)
       return { ...current, stale: false }
     }
     const { root, text } = await read(instance, mapping.source, signal)

@@ -26,7 +26,7 @@ import type { InputProgressChoice } from './client-input-progress.js'
 import { taskHandle } from './client-task-progress.js'
 import { type DecisionText, OwnerDecisionPolicyPanel, installRecommendationPolicy, DecisionRecommendationProvenance } from './client-recommendation-policy.js'
 import type { RecommendationRemote } from './controls/recommendation-contract.js'
-import { BrowserNotificationPreferencesPanel, DecisionNotifications, notificationScope } from './client-notifications.js'
+import { BrowserNotificationPreferencesPanel, DecisionNotifications, documentQuestionKey, notificationScope } from './client-notifications.js'
 import { hasDisabledSkillUses, parsePolicyIntent, parsePolicySnapshot, policyPatch, protectSkillsTransition, resolvePolicy, FEATURE_NAMES, DISPLAY_NAMES, TOOL_NAMES } from './controls/policy.js'
 import type { EffectivePolicy, PolicyField, PolicyIntent, PolicySnapshot, ToolName } from './controls/policy.js'
 import { ownSupervisionLeaf, parseSupervisionConfigSnapshot, resolveSupervisionSettings, setSupervisionLeaf, supervisionIntentOf } from './controls/supervision-config.js'
@@ -1234,7 +1234,7 @@ function isPendingUserDecision(row: DecisionRecord): boolean { return row.value.
 function decisionRecordKey(row: DecisionRecord): string { return row.workflowId + '\u0000' + row.decisionId }
 /** Document questions can be rebound or reopened under the same local ID. */
 function decisionQuestionKey(row: DecisionReadingRow): string {
-  return row.source ? JSON.stringify([row.workflowId, row.decisionId, row.source, row.revision, row.episode]) : decisionRecordKey(row)
+  return row.source ? documentQuestionKey(row) : decisionRecordKey(row)
 }
 /** Duplicate projection rows never become a second editor or a second queue item. */
 function uniqueDecisionRecords(rows: readonly DecisionRecord[]): readonly DecisionRecord[] {
@@ -1418,6 +1418,18 @@ function decisionReadingResult({ status, result }: DecisionRecord['value']) {
   }
   return { remaining: undefined, recorded: decisionResultText(result) }
 }
+function decisionStatus(row: DecisionReadingRow, t: DecisionText): string {
+  const { status } = row.value
+  if (!row.source) return status
+  switch (status) {
+    case 'proposed': return t('待答', status)
+    case 'partial': return t('部分答复', status)
+    case 'reopened': return t('已重开', status)
+    case 'resolved': return t('已解决', status)
+    case 'withdrawn': return t('已撤回', status)
+    default: return status
+  }
+}
 /** Semantic details supports multi-line previews and native keyboard/touch disclosure without truncating the full question. */
 function DecisionReadingItem(props: {
   readonly t: DecisionText
@@ -1441,7 +1453,7 @@ function DecisionReadingItem(props: {
     h('summary', { style: { cursor: 'pointer', lineHeight: 1.6 } },
       h('span', { style: { fontWeight: 600 } }, preview),
       h('span', { style: { display: 'block', color: decisionSecondary, fontSize: '12px' } },
-        workflow + ' · ' + row.decisionId + ' · ' + value.status + ' · ' + t('题面版本 ', 'Question revision ') + row.revision,
+        workflow + ' · ' + row.decisionId + ' · ' + decisionStatus(row, t) + ' · ' + t('题面版本 ', 'Question revision ') + row.revision,
         props.updated ? t(' · 已更新 / 已解决：此事项已不在原分类', ' · Updated or resolved: no longer in this category') : null,
         source ? ' · ' + t('文档修订 ', 'Document revision ') + (row.documentRevision ?? t('未知', 'Unknown')) : null,
         source ? h('span', { style: { display: 'block', overflowWrap: 'anywhere' } }, t('来源：', 'Source: ') + source) : null)),
@@ -1536,7 +1548,7 @@ function DecisionQueues(props: { readonly labels?: DecisionText; readonly t: Dec
     h('section', { 'aria-label': t('待你裁决', 'Pending your decision') }, h('h4', { style: { fontSize: '14px', margin: '12px 0 6px' } }, t('待你裁决 ', 'Pending your decision ') + countText(records.summary.pendingUserDecisionCount)),
       decisionSummaryMismatch(t, records.summary.pendingUserDecisionCount, pendingCount),
       pending.length ? items('pending', pending) : records.summary.pendingUserDecisionCount === 0 ? diagnostic(t('当前没有待答事项。', 'No pending questions.')) : null),
-    h('details', { 'aria-label': t('其他裁决记录', 'Other decisions') }, h('summary', { style: { fontSize: '13px', color: decisionSecondary, cursor: 'pointer' } }, t('其他裁决记录（不是待你裁决） · ', 'Other decisions (not awaiting you) · ') + (all.length - pendingCount) + t(' 条', '')), items('other', other)))
+    other.length === 0 ? null : h('details', { 'aria-label': t('其他裁决记录', 'Other decisions') }, h('summary', { style: { fontSize: '13px', color: decisionSecondary, cursor: 'pointer' } }, t('其他裁决记录（不是待你裁决） · ', 'Other decisions (not awaiting you) · ') + (all.length - pendingCount) + t(' 条', '')), items('other', other)))
 }
 function decisionReadingIdentity(view: ClientSessionSnapshot): string {
   const scope = view.records?.scope
@@ -1546,9 +1558,10 @@ function decisionReadingIdentity(view: ClientSessionSnapshot): string {
 /** Only rebuild the ordered cut on a new authorized read or selection, not on every dock scroll. */
 function inputDecisionList(records: InstrumentSnapshot, openedKeys: readonly string[], pending: boolean) {
   const opened = new Set(openedKeys), all = uniqueDecisionRecords(records.decisions)
-  const decisions = all.filter(row => pending ? isPendingUserDecision(row) || opened.has(decisionQuestionKey(row)) : opened.has(decisionRecordKey(row)))
-  return { decisions, pageKey: decisionPageKey(decisions), pendingCount: all.filter(isPendingUserDecision).length,
-    available: new Set(decisions.map(decisionQuestionKey)) }
+  const keyOf = pending ? decisionQuestionKey : documentQuestionKey
+  const decisions = all.filter(row => (pending && isPendingUserDecision(row)) || opened.has(keyOf(row)))
+  return { decisions, keyOf, pageKey: decisionPageKey(decisions), pendingCount: all.filter(isPendingUserDecision).length,
+    available: new Set(decisions.map(keyOf)) }
 }
 function inputDecisionDetails(view: ClientSessionSnapshot, openedKeys: readonly string[], t: DecisionText, template?: DecisionTemplateAccess,
   disclosure?: { readonly list: ReturnType<typeof inputDecisionList> | null; readonly expanded: readonly string[]; readonly toggle: (key: string, open: boolean) => void }): ReactElement {
@@ -1556,12 +1569,12 @@ function inputDecisionDetails(view: ClientSessionSnapshot, openedKeys: readonly 
   const notice = decisionNotice(view, t)
   if (notice || !records || !Array.isArray(records.decisions)) return decisionSourceDetails(view, t, notice)
   // Keep deliberately opened identities; bodies always come from the current authorized projection.
-  const { decisions, pageKey, pendingCount } = disclosure?.list ?? inputDecisionList(records, openedKeys, false)
+  const { decisions, keyOf, pageKey, pendingCount } = disclosure?.list ?? inputDecisionList(records, openedKeys, false)
   return h('div', null, h('p', { style: { color: decisionSecondary, margin: '6px 0', fontSize: '12px' } }, t('只读查看，不标记已读或解决事项。请在原聊天中发送答复。', 'Read only. Send your reply in the original chat.')),
     decisions.length === 0 && records.summary.pendingUserDecisionCount === 0 ? diagnostic(t('当前没有待答事项。', 'No pending questions.')) : null,
     decisionSummaryMismatch(t, records.summary.pendingUserDecisionCount, pendingCount),
     h(DecisionPages, { key: pageKey, t, rows: decisions, renderItem: decision => {
-      const key = disclosure ? decisionQuestionKey(decision) : decisionRecordKey(decision)
+      const key = keyOf(decision)
       return h(DecisionReadingItem, { key, t, decision, records, template, paged: decisions.length > decisionPageSize, open: disclosure?.expanded.includes(key),
         ...(disclosure === undefined ? {} : { onOpen: (open: boolean) => disclosure.toggle(key, open) }),
         updated: !isPendingUserDecision(decision) })
@@ -1608,7 +1621,7 @@ export function DecisionNotificationSeat(props: PropsRuntime<'conversation.sessi
     const latest = observer.getSnapshot()
     if (latest.status !== 'ready' || observer.sessionId !== props.sessionId || !isEligible(latest.value) || inputRecords(latest.value) === null) return
     const scope = notificationScope(latest.value), row = latest.value.records?.decisions.find(row => row.workflowId === workflowId && row.decisionId === decisionId)
-    if (scope !== null && row !== undefined && isPendingUserDecision(row)) props.reading.select(latest.value, decisionRecordKey(row))
+    if (scope !== null && row !== undefined && isPendingUserDecision(row)) props.reading.select(latest.value, documentQuestionKey(row))
   } })
 }
 /** Reuse the native input dock, not a custom overlay or a second composer. */
@@ -1627,7 +1640,7 @@ function ObservedDecisionNotificationReader(props: NotificationReaderProps & { r
   const scope = view === null ? null : notificationScope(view)
   const identityMatches = props.observer.sessionId === props.sessionId && (view === null || (view.sessionId === props.sessionId && notificationReadingIdentity(view) === selection.identity))
   const unknown = view === null || scope === null || inputRecords(view) === null
-  const present = view?.records?.decisions.some(row => decisionRecordKey(row) === selection.key) === true
+  const present = selection.key !== null && !unknown && view?.records?.decisions.some(row => documentQuestionKey(row) === selection.key) === true
   const summaryMatches = (): boolean => selection.summaryIdentity === props.summaryIdentity && notificationSummaryIdentity(props.summary, props.sessionId) === props.summaryIdentity
   const valid = selection.sessionId === props.sessionId && selection.key !== null && identityMatches && (view === null || view.policy.collaborationEnabled === true && teamInputHint(view.team) === null)
     && summaryMatches() && (scope === null || scope === selection.scope) && (unknown || present)

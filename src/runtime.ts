@@ -1190,7 +1190,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const store = await ports.openUnitStorage(name, parse)
       consumption(store)
       return { read: () => waitForAbort(signal, () => store.read()), compareAndSwap: store.compareAndSwap.bind(store) }
-    }, (owner, path, control) => waitForAbort(control, () => read(owner, path, control)), signal, ports.readDecisionDirectory)
+    }, (owner, path, control, preserveBom) => waitForAbort(control, () => read(owner, path, control, preserveBom)), signal, ports.readDecisionDirectory, true)
   }
   const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope) =>
     sessionId === view.instance.ownerSessionId && permission.kind === 'coordinator' && view.policy.workspaceVerified

@@ -241,6 +241,34 @@ for (const seat of ['InputSummary', 'Details']) test('a removed question never r
   assert.equal(first().open, false)
 })
 
+for (const seat of ['Details', 'SettingsInspection']) test('pending-only snapshots make no claim about history and still group returned closed records: ' + seat, async t => {
+  const view = collectionView(1)
+  const ui = await mount(t, view, undefined, seat)
+  assert.match(named(ui.container, '待你裁决').textContent, /范围 1？/)
+  assert.ok(!ui.container.querySelector('[aria-label="其他裁决记录"]'))
+  await ui.refresh(collectionView(0))
+  assert.ok(!ui.container.querySelector('[aria-label="其他裁决记录"]'))
+  const next = collectionView(1)
+  next.records.decisions.push({ workflowId: 'old', decisionId: 'Q3', source: 'questions.md', revision: 1, documentRevision: 2,
+    value: { question: '已答题', status: 'resolved', pending: false, addressee: { kind: 'user' } } })
+  await ui.refresh(next)
+  const other = named(ui.container, '其他裁决记录')
+  assert.match(other.textContent, /1 条.*已答题/s)
+  assert.doesNotMatch(named(ui.container, '待你裁决').textContent, /已答题/)
+})
+
+for (const seat of ['InputSummary', 'Details', 'SettingsInspection']) test('Chinese document summaries explain decision events but preserve authored status: ' + seat, async t => {
+  const view = collectionView(4)
+  const states = ['proposed', 'partial', 'reopened', '自定待校验']
+  view.records.decisions.forEach((row, index) => { row.value.status = states[index] })
+  const ui = await mount(t, view, undefined, seat)
+  if (seat === 'InputSummary') await click(entry(ui.container, 'pending'))
+  const summaries = [...ui.container.querySelectorAll('[data-decision-item] > summary')].map(item => item.textContent)
+  assert.equal(summaries.length, 4)
+  assert.match(summaries.join(' '), /待答.*部分答复.*已重开.*自定待校验/s)
+  assert.doesNotMatch(summaries.join(' '), /proposed|partial|reopened/)
+})
+
 test('decision options uniquely recommend first and insert exactly two plain-text lines without submitting', async t => {
   const calls = [], span = { start: 4, end: 4, draftRev: 8 }
   const actions = { captureInsertion: () => span, insertText: (text, captured) => { calls.push({text, captured}); return true },

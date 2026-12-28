@@ -325,3 +325,39 @@ test('moving a collection requires an explicit detached handoff of exactly the s
   f.files.delete(file)
   assert.equal((await next.view(true)).pending, null)
 })
+
+test('a monthly source and its flat child cannot count the same original twice, even after detaching', async () => {
+  const f = collectionFixture(), map = await f.session()
+  const path = f.put('2026-12-10')
+  await map.apply(bind(setMapping), allow)
+  const sub = {workflowId:'alias', source:'docs/decisions/2026-12', collection:{ id:'other', branch:'main', layout:'flat' }}
+  const next = await openDecisionMap({ownerSessionId:"main",instrumentInstanceId:"i-main",controlWorkspaceId:"workspace"},
+    async key => f.stores.get(key), async () => ({root:"/workspace",text:f.files.get(path)}), new AbortController().signal,
+    async () => ({root:'/workspace',identity:'child',token:'1',files:[path.split('/')[1]],verify:async()=>true}))
+  await assert.rejects(next.apply(bind(sub, 1), allow))
+  assert.equal((await map.view()).pending, 1)
+  await map.apply({action:'unmap',workflowId:'project',operationId:'detach',expectedRevision:1}, allow)
+  await assert.rejects((await f.session('new', async () => ({root:'/workspace',identity:'child',token:'1',
+    files:[],verify:async()=>true}))).apply(bind(sub), allow))
+})
+
+test('nine active readers retain separate hot indices; scope disposal drops only its own cache', async () => {
+  const f = collectionFixture(), lifetimes = new Map(), calls = []
+  f.put('2026-12-08')
+  const reader = async (instance, mapping, s, token) => {
+    const key = instance.ownerSessionId
+    if (!lifetimes.has(key)) lifetimes.set(key, new AbortController())
+    calls.push({ key, token })
+    return { ...await f.directory(instance, mapping, s, token), lifetime: lifetimes.get(key).signal }
+  }
+  const readers = Array.from({length:9},(_,i) => 'lead-' + i)
+  for (const name of readers) await (await f.session(name, reader)).apply(bind(setMapping), allow)
+  calls.length = 0
+  for (const name of readers) assert.equal((await (await f.session(name, reader)).view()).pending, 1)
+  assert.equal(calls.filter(c => !c.token).length, 0, 'no cold read on the ninth active principal')
+  lifetimes.get(readers[0]).abort()
+  lifetimes.delete(readers[0])
+  calls.length = 0
+  for (const name of readers) assert.equal((await (await f.session(name, reader)).view()).pending, 1)
+  assert.deepEqual(calls.filter(c => !c.token).map(c => c.key), [readers[0]])
+})

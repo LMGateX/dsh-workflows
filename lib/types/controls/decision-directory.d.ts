@@ -4,10 +4,11 @@ import type { DecisionMapping } from './decision-map-source.js';
  * Changes are valid only relative to the supplied token. verify rechecks authority and the cut. */
 export interface DecisionDirectoryCut {
     readonly root: string;
+    readonly lifetime?: AbortSignal;
     readonly identity: string;
     readonly token: string;
     readonly files?: readonly string[];
     readonly changed?: readonly string[];
     readonly verify: (signal: AbortSignal) => Promise<boolean>;
 }
-export type DecisionDirectoryReader = (instance: InstrumentInstance, mapping: DecisionMapping, signal: AbortSignal, previous?: string) => Promise<DecisionDirectoryCut>;
+export type DecisionDirectoryReader = (instance: InstrumentInstance, mapping: DecisionMapping, signal: AbortSignal, previous?: string, resumable?: boolean) => Promise<DecisionDirectoryCut>;

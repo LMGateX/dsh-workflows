@@ -31,7 +31,8 @@ async function directory(t) {
   const { instances } = await ports.controlsStorage.read()
   const instance = instances.find(row => row.ownerSessionId === 'root')
   assert.ok(instance)
-  const read = (previous, spec = mapping, control = signal()) => ports.readDecisionDirectory(instance, spec, control, previous)
+  const read = (previous, spec = mapping, control = signal(), resumable = false) =>
+    ports.readDecisionDirectory(instance, spec, control, previous, resumable)
   const dir = join(root, source)
   await mkdir(join(dir, '2026-12'), { recursive: true })
   return { ...f, root, dir, git, read, permission, ports, instance }
@@ -344,4 +345,256 @@ test('a failed last month never returns partial coverage and recovery requires a
   await assert.rejects(read(), /month unreadable/u)
   assert.equal(await first.verify(signal()), false)
   assert.deepEqual((await read(first.token)).files, [member])
+})
+
+test('the cut lifetime tracks its admitted scope, not the individual request', local, async t => {
+  const { read, dir, ports, instance } = await directory(t)
+  const { watching } = observeFilesystem(t)
+  const request = new AbortController()
+  const first = await read(undefined, mapping, request.signal)
+  request.abort()
+  assert.equal(first.lifetime.aborted, false)
+  await writeFile(join(dir, member), 'new')
+  const delta = await read(first.token)
+  assert.equal(delta.lifetime, first.lifetime)
+  assert.equal(delta.lifetime.aborted, false)
+  const watcher = watching.mock.calls[0].result
+  await new Promise(resolve => { watcher.once('close', resolve); watcher.close() })
+  assert.equal(first.lifetime.aborted, true)
+  const replacement = await read(delta.token)
+  assert.notEqual(replacement.lifetime, first.lifetime)
+  ports.stopDecisionDirectory(instance)
+  assert.equal(replacement.lifetime.aborted, true)
+})
+
+test('an exact member read preserves the UTF-8 BOM without changing legacy source reads', local, async t => {
+  const { dir, ports, instance } = await directory(t)
+  const body = 'schema: 1\n'
+  const original = '\ufeff' + body
+  await writeFile(join(dir, member), original)
+  const path = source + '/' + member
+  assert.equal((await ports.readDeliverySource(instance, path, signal())).text, body)
+  assert.equal((await ports.readDeliverySource(instance, path, signal(), true)).text, original)
+})
+
+// Generate a large boundary condition at the OS metadata seam, not 100,000
+// disk files in every suite run. The production path and watches are real.
+test('month directories do not consume the file budget and an extra hot file cannot exceed it', local, async t => {
+  const { read, dir } = await directory(t)
+  const open = files.opendir, stat = files.lstat
+  const month = join(dir, '2026-12')
+  files.opendir = async (path, ...args) => {
+    if (path !== month) return open(path, ...args)
+    let n = 0
+    return {
+      async read() {
+        if (n === 100_000) return null
+        const day = String(Math.floor(n / 5000) + 1).padStart(2, '0')
+        const serial = String(n++ % 5000 + 1).padStart(4, '0')
+        return { name: `DEC-202612${day}-${serial}.yaml`, isFile: () => true }
+      },
+      async *[Symbol.asyncIterator]() { for (let item; (item = await this.read());) yield item },
+      async close() {},
+    }
+  }
+  files.lstat = async (path, ...args) => !args.length && String(path).endsWith('.yaml')
+    ? { isFile: () => true, nlink: 1, size: 1 } : stat(path, ...args)
+  syncBuiltinESMExports()
+  t.after(() => { files.opendir = open; files.lstat = stat; syncBuiltinESMExports() })
+  const full = await read()
+  assert.equal(full.files.length, 100_000)
+  const existing = '2026-12/DEC-20261201-0001.yaml'
+  await writeFile(join(dir, existing), 'updated')
+  const atLimit = await read(full.token)
+  assert.deepEqual(atLimit.changed, [existing])
+  await writeFile(join(dir, member), 'one too many')
+  await assert.rejects(read(atLimit.token))
+})
+
+async function interruptedCensus(t) {
+  const fixture = await directory(t)
+  const names = Array.from({ length: 256 }, (_, n) => `2026-12/DEC-20261228-${String(n + 1).padStart(4, '0')}.yaml`)
+  for (const name of names) fs.writeFileSync(join(fixture.dir, name), '')
+  const { listing, watching } = observeFilesystem(t)
+  const original = files.lstat
+  let request, budget, afterAbort = 0, count = 0
+  files.lstat = (path, ...args) => {
+    const result = original(path, ...args)
+    if (String(path).endsWith('.yaml')) {
+      count++
+      if (request?.signal.aborted) afterAbort++
+      if (request && --budget === 0) request.abort(new Error('model budget expired'))
+    }
+    return result
+  }
+  syncBuiltinESMExports()
+  t.after(() => { files.lstat = original; syncBuiltinESMExports() })
+  const interrupt = async (resumable = true) => {
+    request = new AbortController()
+    budget = 65
+    await assert.rejects(fixture.read(undefined, mapping, request.signal, resumable), error => error === request.signal.reason)
+    assert.equal(afterAbort, 0, 'no new probes after cancellation')
+    request = undefined
+  }
+  return { ...fixture, names, interrupt, listing, watching, probes: () => count }
+}
+
+test('each model attempt can resume a partial month without publishing gaps or restarting earlier batches', local, async t => {
+  const { interrupt, read, names, listing, probes } = await interruptedCensus(t)
+  for (let i = 0; i < 3; i++) await interrupt()
+  const full = await read(undefined, mapping, signal(), true)
+  assert.deepEqual(full.files, names)
+  assert.equal(await full.verify(signal()), true)
+  assert.equal(listing.mock.callCount(), 2)
+  assert.ok(probes() >= names.length && probes() < names.length + 3 * 32)
+})
+
+test('explicit reads cannot inherit model checkpoints, even when racing a resumed census', local, async t => {
+  const { interrupt, read, names, listing } = await interruptedCensus(t)
+  await interrupt()
+  const [model, explicit] = await Promise.all([read(undefined, mapping, signal(), true), read()])
+  assert.deepEqual(model.files, names)
+  assert.deepEqual(explicit.files, names)
+  assert.notEqual(explicit.token, model.token)
+  assert.equal(listing.mock.callCount(), 4)
+})
+
+test('a cancellation during directory authorization starts no subsequent filesystem operation', local, async t => {
+  const { ctx, read, root } = await directory(t)
+  const provider = ctx.get('fs'), controller = new AbortController()
+  let late = 0
+  const stat = provider.lstat.bind(provider), resolve = provider.resolve.bind(provider)
+  t.mock.method(provider, 'lstat', async (name, ...args) => {
+    const result = await stat(name, ...args)
+    if (name === root) controller.abort(new Error('cancelled at root proof'))
+    return result
+  })
+  t.mock.method(provider, 'resolve', (...args) => {
+    if (controller.signal.aborted) late++
+    return resolve(...args)
+  })
+  await assert.rejects(read(undefined, mapping, controller.signal, true), error => error === controller.signal.reason)
+  assert.equal(late, 0)
+})
+
+test('an interrupted exact member read stops before the next proof operation', local, async t => {
+  const { ctx, dir, ports, instance } = await directory(t)
+  await writeFile(join(dir, member), 'file')
+  const provider = ctx.get('fs'), controller = new AbortController()
+  const bytes = provider.readBytes.bind(provider), resolve = provider.resolve.bind(provider)
+  let late = 0
+  t.mock.method(provider, 'readBytes', async (...args) => {
+    const value = await bytes(...args)
+    controller.abort(new Error('cancelled at bytes'))
+    return value
+  })
+  t.mock.method(provider, 'resolve', (...args) => {
+    if (controller.signal.aborted) late++
+    return resolve(...args)
+  })
+  await assert.rejects(ports.readDeliverySource(instance, source + '/' + member, controller.signal, true),
+    error => error === controller.signal.reason)
+  assert.equal(late, 0)
+})
+
+for (const loss of ['edit', 'disconnect', 'policy']) {
+  test(`a paused model census is discarded on ${loss} and the next read covers every member`, local, async t => {
+    const { interrupt, read, names, listing, watching, dir, runtime, saveEnabledFixturePolicy } = await interruptedCensus(t)
+    await interrupt()
+    const watch = watching.mock.calls[0].result
+    const closed = new Promise(resolve => watch.once('close', resolve))
+    if (loss === 'edit') {
+      const extra = '2026-12/DEC-20261228-0900.yaml'
+      await writeFile(join(dir, extra), 'extra')
+      names.push(extra)
+    } else if (loss === 'disconnect') watch.close()
+    else {
+      await runtime.savePolicy(operator, { ...policy(), extensionEnabled: false }, 1, signal())
+      await saveEnabledFixturePolicy(policy(), 2)
+    }
+    await closed
+    const fresh = await read(undefined, mapping, signal(), true)
+    assert.deepEqual(fresh.files, names)
+    assert.equal(await fresh.verify(signal()), true)
+    assert.equal(listing.mock.callCount(), 4)
+  })
+}
+
+test('a non-model abort retains no directory cursor for a later model', local, async t => {
+  const { interrupt, read, names, listing } = await interruptedCensus(t)
+  await interrupt(false)
+  const fresh = await read(undefined, mapping, signal(), true)
+  assert.deepEqual(fresh.files, names)
+  assert.equal(listing.mock.callCount(), 4)
+})
+
+test('an SDK cancellation while closing the month proof retains the complete checked prefix', local, async t => {
+  const { ctx, read, dir } = await directory(t)
+  await writeFile(join(dir, member), 'file')
+  const { listing } = observeFilesystem(t)
+  const provider = ctx.get('fs'), stat = provider.lstat.bind(provider)
+  const controller = new AbortController()
+  let monthProbes = 0
+  t.mock.method(provider, 'lstat', (path, ...args) => {
+    if (path === join(dir, '2026-12') && ++monthProbes === 2) controller.abort(new Error('expired'))
+    return stat(path, ...args)
+  })
+  await assert.rejects(read(undefined, mapping, controller.signal, true), error => error === controller.signal.reason)
+  const fresh = await read(undefined, mapping, signal(), true)
+  assert.deepEqual(fresh.files, [member])
+  assert.equal(listing.mock.callCount(), 2)
+})
+
+test('512 genuine month folders are admissible and a 513th invalidates coverage', local, async t => {
+  const { dir, read } = await directory(t)
+  for (let year = 1500; year < 2011; year++) await mkdir(join(dir, `${year}-01`))
+  await writeFile(join(dir, member), 'only member')
+  const full = await read()
+  assert.deepEqual(full.files, [member])
+  await mkdir(join(dir, '2027-01'))
+  assert.equal(await full.verify(signal()), false)
+  await assert.rejects(read(full.token))
+})
+
+test('three checkouts: ignore both owner copies and carry the exact working original through an explicit transfer', local, async t => {
+  const { root, git, dir, instance, ports } = await directory(t)
+  const { openDecisionMap } = await import('../src/controls/decision-map.ts')
+  const map = await openDecisionMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal(), ports.readDecisionDirectory)
+  const branches = ['writer', 'owner-a', 'owner-b']
+  const worktree = name => `.agents/worktrees/${name}`
+  for (const branch of branches) {
+    git('worktree', 'add', '--orphan', '-b', branch, worktree(branch))
+    await mkdir(join(root, worktree(branch), source, '2026-12'), {recursive:true})
+  }
+  const at = '2026-12-28T03:00:00Z'
+  const original = JSON.stringify({ schema:1, id:'DEC-20261228-0001', createdAt:at, revision:1,
+    questionRevision:1, question:'A or B?', addressee:'user', events:[{kind:'proposed', ref:'p1', at}] })
+  const file = branch => join(root, worktree(branch), source, member)
+  await writeFile(file('owner-a'), original)
+  await writeFile(file('owner-b'), 'a draft is not an answer')
+  const writer = { ...mapping, source: worktree('writer') + '/' + source, collection:{ ...collection, branch:'writer' } }
+  await map.apply({ action:'map', operationId:'bind', expectedRevision:0, mapping:writer }, async()=>{})
+  assert.equal((await map.view()).pending,0)
+  await writeFile(file('writer'), original)
+  const first = await map.view(true)
+  assert.equal(first.pending, 1)
+  assert.equal(first.rows[0].source, writer.source + '/' + member)
+  const ownerTree = join(root, worktree('owner-a'))
+  assert.equal(await files.realpath(ownerTree), ownerTree)
+  assert.equal(await files.realpath(file('owner-a')), join(ownerTree, source, member))
+  await files.unlink(file('owner-a'))
+  git('worktree', 'remove', worktree('owner-a'))
+  assert.equal((await map.view(true)).pending, 1)
+  await map.apply({action:'unmap',operationId:'detach',expectedRevision:1,workflowId:'flow'},async()=>{})
+  const move = { action:'map',operationId:'transfer',expectedRevision:2,mapping,
+    handoff:{ source:writer.source, revision:first.sources[0].revision } }
+  await writeFile(join(dir,member), '\uFEFF' + original)
+  await assert.rejects(map.apply(move,async()=>{}))
+  await writeFile(join(dir,member), original)
+  await map.apply(move,async()=>{})
+  const after = await map.view(true)
+  assert.equal(after.rows[0].episode,first.rows[0].episode)
+  assert.equal(after.rows[0].firstSeen,first.rows[0].firstSeen)
+  await writeFile(file('writer'), 'no longer authoritative')
+  assert.equal((await map.view(true)).pending,1)
 })

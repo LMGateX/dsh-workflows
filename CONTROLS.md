@@ -154,7 +154,10 @@ events:
 - 展示只列集合待答题，每页 10 题。`mapped` 强核来源，不返回题单；`sources[].revision` 是集合观察修订，不是单题文件修订。若已获真实预授权，只能在下一观察修订首次出现的初版题使用事前挑战，`adopt.documentRevision` 传成员文件的 `1`。换树前见[交接说明](MIGRATION.md#collection-cutover)。
 - Only pending collection rows appear, ten per page. `mapped` rechecks the source; it does not list questions. `sources[].revision` is the collection observation revision. For authorized adoption only, the initial file must first appear at the next observed revision after the challenge. Use the member revision `1` for `adopt.documentRevision`. See [handoff](MIGRATION.md#collection-cutover) before moving the source.
 
-**读取边界 / Limits.** 每集合 / per collection: 512 months, 100,000 directory entries, 1 MiB/file, 128 MiB total, 4,096 pending files up to 16 MiB combined. 读取不完整、超过限制或监听失效时核源，不靠旧计数派工。Watches are hints, not a cross-file transaction. Use `mapped` for an explicit recheck after external changes.
+**读取边界 / Limits.** 每集合 / per collection: 512 months, 100,000 files (excluding month directories), 1 MiB/file, 128 MiB total, 4,096 pending files up to 16 MiB combined. 读取不完整、超过限制或监听失效时核源，不靠旧计数派工。Watches are hints, not a cross-file transaction. Use `mapped` for an explicit recheck after external changes.
+
+- 集合根必须互不包含，不得再把某月设为另一集合。显式核对、交接或采用前完整读取；仅模型自然续步可以在同一授权和连续目录观察下分批恢复，中间结果不作完整计数。失去覆盖就重核，撤权、退出或闲置释放目录与索引。
+- Collection roots may not overlap, even through a second binding to a month. Explicit verification, handoff and adoption require a full read. A model step can resume a bounded pass only under continuous authorized observation. Partial progress is not a count. Revocation, disposal and idle expiry discard the corresponding index.
 
 ### 推荐支持 / Recommendation support
 

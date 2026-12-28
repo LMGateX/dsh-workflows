@@ -17,10 +17,12 @@ export interface CollectionBarrier {
     marks: readonly MemberMark[];
     branch: string;
     retired: readonly string[];
+    ancestors: readonly string[];
 }
+export declare function ancestors(path: string): string[];
 export declare function parseCollectionBarrier(value: unknown): CollectionBarrier;
 export declare function forgetCollection(reader: DecisionDirectoryReader | undefined, instance: InstrumentInstance, mapping: DecisionMapping): void;
-export declare function loadCollection(instance: InstrumentInstance, mapping: DecisionMapping, key: string, selectors: string, previous: CollectionBarrier | undefined, directory: DecisionDirectoryReader, read: DeliverySourceReader, signal: AbortSignal, force: boolean, handoff?: boolean): Promise<{
+export declare function loadCollection(instance: InstrumentInstance, mapping: DecisionMapping, key: string, selectors: string, previous: CollectionBarrier | undefined, directory: DecisionDirectoryReader, read: DeliverySourceReader, signal: AbortSignal, force: boolean, handoff?: boolean, resumable?: boolean): Promise<{
     verify: () => Promise<boolean>;
     revision: number;
     hash: string;

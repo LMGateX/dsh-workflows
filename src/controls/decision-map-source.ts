@@ -211,17 +211,33 @@ function projectHistory(raw: Record<string, unknown>, mapping: DecisionMapping, 
   return { row: chain.at(-1)!, mark, diverged }
 }
 
+// Field aliases on a member are independent of the legacy selectors. Look for
+// a dated member ID and a complete first proposal, not isolated metadata values.
+function isMemberEnvelope(doc: Record<string, unknown>, rows: readonly unknown[]): boolean {
+  const { revision, createdAt } = doc
+  if (doc.schema !== 1 || typeof revision !== 'number' || !Number.isSafeInteger(revision) || !isUtc(createdAt)) return false
+  const hasProposal = (value: unknown) => Array.isArray(value) && isUtc(value[0]?.at)
+    && Object.keys(value[0]).length >= 3 && Object.values(value[0]).includes('proposed')
+  // Empty history and links have no row to inspect. Populated history always
+  // has a timestamped proposal of its own; a legacy list need not.
+  if (rows.length && !Object.values(record(rows[0], 'decision')).some(hasProposal)) return false
+  const date = createdAt.slice(0, 10).replaceAll('-', '')
+  const fields = Object.entries(doc).filter(([k]) => !memberKeys.includes(k) && k !== 'recommendationReason').map(([, v]) => v)
+  const strings = fields.filter((v): v is string => typeof v === 'string' && !!v.trim())
+  // ID, question and addressee must occupy three distinct fields.
+  return strings.length >= 3 && strings.includes('user') && fields.some(hasProposal)
+    && strings.some(v => /^[A-Za-z][A-Za-z0-9_-]{0,31}-(\d{8})-(?!0000)\d{4}$/u.exec(v)?.[1] === date)
+    && fields.some(v => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 && v <= revision)
+}
+
 export function extractDecisions(text: string, mapping: DecisionMapping, previous: readonly Mark[]) {
   if (mapping.collection) invalid('expected single decision mapping')
   const body = bodyOf(text, mapping.section), doc = parseBody(body), f = mapping.fields
-  // Even a renamed selector must not turn a member's empty history into an empty legacy document.
-  if (doc.schema === 1 && doc.createdAt !== undefined && Object.values(doc).includes('user')
-      && Object.values(doc).some(v => Array.isArray(v) && v[0] && typeof v[0] === 'object' && Object.values(v[0]).includes('proposed'))) {
-    invalid('expected a collection mapping for a decision member')
-  }
   const revision = capacity(doc[mapping.revision], 'document revision')
+  const entries = boundedArray(doc[mapping.rows], 'decisions', 256)
+  if (isMemberEnvelope(doc, entries)) invalid('expected a collection mapping for a decision member')
   const unseen = new Map(previous.map(m => [m.key, m])), marks: Mark[] = []
-  const rows = boundedArray(doc[mapping.rows], 'decisions', 256).map(item => {
+  const rows = entries.map(item => {
     const raw = record(item, 'decision'), key = digest(id(raw[f.id], 'decision id'))
     const { row, mark, diverged } = projectHistory(raw, mapping, key, unseen.get(key))
     if (!diverged) unseen.delete(key)
@@ -260,9 +276,12 @@ export function validateDecisionLinks(items: readonly DecisionLinks[]): void {
   }
 }
 
+function isUtc(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value) && !value.startsWith('0000')
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value.replace('Z', '.000Z')
+}
 function utc(value: unknown): string {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u.test(value) || value.startsWith('0000')
-      || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value.replace('Z', '.000Z')) invalid('expected UTC second')
+  if (!isUtc(value)) invalid('expected UTC second')
   return value
 }
 function list(doc: Record<string, unknown>, name: string) {
