@@ -77,7 +77,7 @@ const parse = immutableDocumentParser<Document>(value => {
 
 export async function openDecisionMap(instance: InstrumentInstance,
   open: <T extends { revision: number }>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>,
-  read: DeliverySourceReader, signal: AbortSignal, directory?: DecisionDirectoryReader, resumable = false) {
+  read: DeliverySourceReader, signal: AbortSignal, directory?: DecisionDirectoryReader, consumerBudgetMs?: number) {
   const key = digest(instance.controlWorkspaceId), scope = digest(JSON.stringify([instance.instrumentInstanceId, instance.ownerSessionId]))
   const store = await open('decision_map_' + key.slice(0, 40), parse)
   const initial = await store.read()
@@ -103,7 +103,7 @@ export async function openDecisionMap(instance: InstrumentInstance,
     if (old && old.selectors !== selectors) conflict()
     if (mapping.collection) {
       if (!directory || old && !isCollection(old)) invalid('directory reader or proof missing')
-      const current = await loadCollection(instance, mapping, key, selectors, old, directory, read, signal, force, !!transfer, resumable)
+      const current = await loadCollection(instance, mapping, key, selectors, old, directory, read, signal, force, !!transfer, consumerBudgetMs)
       return { ...current, stale: false }
     }
     const { root, text } = await read(instance, mapping.source, signal)

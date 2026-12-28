@@ -90,7 +90,9 @@ function validateName(mapping: DecisionMapping, relative: string) {
 }
 
 export async function loadCollection(instance: InstrumentInstance, mapping: DecisionMapping, key: string, selectors: string,
-  previous: CollectionBarrier | undefined, directory: DecisionDirectoryReader, read: DeliverySourceReader, signal: AbortSignal, force: boolean, handoff = false, resumable = false) {
+  previous: CollectionBarrier | undefined, directory: DecisionDirectoryReader, read: DeliverySourceReader, signal: AbortSignal, force: boolean, handoff = false, consumerBudgetMs?: number) {
+  const resumable = consumerBudgetMs !== undefined && !force
+  const sliceMs = Math.min(400, (consumerBudgetMs ?? 0) * 0.4)
   const cache = indices.get(directory) ?? new Map<string, Slot>()
   indices.set(directory, cache)
   const scope = namespace(instance, mapping), slot = cache.get(scope)
@@ -133,7 +135,7 @@ export async function loadCollection(instance: InstrumentInstance, mapping: Deci
   const cursor = remaining.keys()
   let readBytes = continuing?.bytes ?? 0, completed = 0
   const pause = () => {
-    if (!resumable || force || !cut.lifetime || cut.lifetime.aborted || !previous || cache.get(scope) !== slot) return
+    if (!resumable || !cut.lifetime || cut.lifetime.aborted || !previous || cache.get(scope) !== slot) return
     const next = createSlot(cache, scope, cut.lifetime)
     next.pending = { lifetime: cut.lifetime, token: cut.token, basis: previous, entries, remaining, bytes: readBytes }
   }
@@ -141,7 +143,7 @@ export async function loadCollection(instance: InstrumentInstance, mapping: Deci
     while (remaining.size) {
       signal.throwIfAborted()
       cut.lifetime?.throwIfAborted()
-      if (resumable && cut.lifetime && completed && (completed >= 512 || performance.now() - started >= 400)) {
+      if (resumable && cut.lifetime && completed && (completed >= 512 || performance.now() - started >= sliceMs)) {
         pause()
         invalid('decision collection recheck in progress')
       }

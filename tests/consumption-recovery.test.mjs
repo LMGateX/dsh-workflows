@@ -173,12 +173,17 @@ test('an expired collection census resumes across natural model steps without ex
     mapping:{ workflowId:'project', source:'docs/decisions', collection:{id:'pilot',branch:'main'} } },signal())
   await f.reopen()
   f.ports.readDecisionDirectory = (...args) => directory(...args) // cold reader over the same durable evidence
+  // Advance the observed clock as if each batch took 4 ms. The 200 ms fixture deadline
+  // is real; a cooperative slice must leave time for the rest of the model request.
+  const start = performance.now()
+  t.mock.method(performance, "now", () => start + reads * 0.5)
   reads = full = 0
   let current
   for (let step=1;step<=12;step++) {
     const response = await f.runtime.preStep(caller('root'),signal(),[],`1:${step}`)
     if (step===1) {
       assert.ok(reads > 0 && reads < manifest.length, 'do not traverse the full backlog on one model request')
+      assert.ok(reads <= 168, 'yield within 40% of this consumer budget plus at most one 8-member batch')
       version = 'reopen'
     }
     if (!response.length) continue
