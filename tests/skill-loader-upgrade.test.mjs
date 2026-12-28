@@ -14,6 +14,8 @@ export const { test, titles } = webCases(import.meta.url)
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.31.0', commit: '5344a926a30dcc7a87c40eb651d4d54fcb619dad',
+    sha256: 'e0599408489edb12d7fa43e53382ae58f07938d2b29c1fe514abd1b116a4f036' },
   { version: '0.30.0', commit: '0b27d5ffda967f4f61d380289f1a62ce42eec648',
     sha256: '69863d9fd1a259a42f0545d6e2e5a048eb86e2ec8ff65ad00fffaa5ad89d0d09' },
   { version: '0.29.2', commit: '048388dbedb6c8aec3a96ae39597f9794435e71d',
@@ -54,10 +56,19 @@ const releases = [
     sha256: '9e0ac677c9dab46638d810270a40cf77197da302b72a70ecace4b12cfc1d5e30' },
 ]
 
+// Exercise each distinct data/CLI transition by default. Keep the full historical
+// matrix selectable for investigations and changes to legacy decoding.
+const matrix = process.env.DSH_UPGRADE_MATRIX ?? 'representative'
+assert(['representative', 'all'].includes(matrix), 'unknown DSH_UPGRADE_MATRIX')
+const all = matrix === 'all'
+const representative = new Set(['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0'])
+const mapped = version => version === '0.30.0' || version === '0.31.0'
+
 for (const { version, commit, sha256 } of releases) {
+  if (!all && !representative.has(version)) continue
   const delivery = version !== '0.16.0' ? ', delivery grants, responsibility and inbox' : ''
-  const evidence = version === '0.30.0' ? 'single-document decisions' : 'read-only legacy evidence'
-  test(`Web upgrades ${version} directly to 0.31.0 and restores the native reader, use, assignment, task identity and ${evidence}${delivery}`,
+  const evidence = mapped(version) ? 'single-document decisions' : 'read-only legacy evidence'
+  test(`Web upgrades ${version} directly to 0.32.0 and restores the native reader, use, assignment, task identity and ${evidence}${delivery}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -66,7 +77,8 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
   await upgrade(t, version, commit, sha256, true)
 })
 
-for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0']) {
+for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0', '0.31.0']) {
+  if (!all && !['0.27.1', '0.29.2', '0.31.0'].includes(prior)) continue
   test(`a disabled ${prior} installation stays disabled after upgrading Workflows`, archiveOptions, async t => {
     const { version, commit, sha256 } = releases.find(entry => entry.version === prior)
     await upgrade(t, version, commit, sha256, true)
@@ -87,7 +99,7 @@ async function persistedEvidence(home, saved, oldVersion) {
     return row
   }
   const instruments = await read('instruments')
-  if (oldVersion === '0.30.0') {
+  if (mapped(oldVersion)) {
     assert.deepEqual(instruments.events.map(event => event.command.action), ['put-workflow', 'put-task-reference'])
     const key = createHash('sha256').update(saved.state.instance.controlWorkspaceId).digest('hex')
     const { state } = await table('decision_map_' + key.slice(0, 40))
@@ -113,7 +125,7 @@ async function persistedEvidence(home, saved, oldVersion) {
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.31.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.32.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)

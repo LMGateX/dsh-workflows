@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { dshVersion, workflowsVersion } from '../../../scripts/lib/release.mjs'
+import { bindDocument } from './delivery-document.mjs'
 import { sameEngine, upgradeHost } from './upgrade-host.mjs'
 import { body, calls, configure, driver, section, sources, use } from './consumption-agent.mjs'
 import { operatorGateway, ready, verifyInstalledArchive } from './switch.mjs'
@@ -161,8 +162,18 @@ async function verifyNative(ctx, rpc) {
   for (const row of Object.values(state.presets)) assert.equal(row.current, 'native')
 }
 
+async function verifySlots(rpc, sessionId, used) {
+  const { deliveryMap: map } = await rpc('readSession', { sessionId })
+  assert.equal(map.configuration, 1)
+  assert.equal(map.sources[0].revision, 1)
+  assert.equal(map.sources[0].status, 'current')
+  assert.equal(map.progress.inProgress, 8)
+  assert.equal(map.progress.blocked, 1)
+  assert.equal(map.used, used)
+}
+
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const documents = oldVersion === '0.30.0'
+  const documents = oldVersion === '0.30.0' || oldVersion === '0.31.0'
   const checksAuthoring = documents || ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2'].includes(oldVersion)
   const supportsClosedUses = checksAuthoring || ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
@@ -225,6 +236,11 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       child = await seed(ctx, agent, calls(turn, agent), documents)
       state = await observe(rpc, agent, child, documents)
       if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child, documents)
+      if (oldVersion === '0.31.0') {
+        const call = calls(turn, agent)
+        await bindDocument('project', async (name, request) => JSON.parse((await call({ name, args: { request } })).output))
+        await verifySlots(rpc, agent.id, 9)
+      }
     })
     result = { workspace, session, selected, child, state, delivery, revoked, closed }
   } else if (phase === 'upgrade') {
@@ -273,6 +289,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     await run('standard', saved.session, async (turn, agent) => {
       await observe(rpc, agent, saved.child, documents, saved.state)
       if (supportsDelivery) await restoreDelivery(rpc, saved, documents)
+      if (oldVersion === '0.31.0') await verifySlots(rpc, agent.id, 8)
       const call = calls(turn, agent)
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
       assert.deepEqual(JSON.parse(prior.output).use, saved.selected)
