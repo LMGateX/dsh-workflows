@@ -20,8 +20,8 @@ const client = registration.factory(name => {
   if (name === PRIMITIVES_ID) return primitives
   throw new Error('Unexpected runtime dependency ' + name)
 })
-const labels = { T: '查看 T 任务占位', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
-const regions = { T: 'T 任务占位详情', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
+const labels = { T: '查看 T 进行中节点', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
+const regions = { T: '进行中节点', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
 const author = { kind: 'user', principalId: 'user:test', sessionId: null }
 function snapshot() {
   const instance = { instrumentInstanceId: 'inline-instance', ownerSessionId: 'inline-owner', controlWorkspaceId: 'inline-workspace' }
@@ -29,10 +29,10 @@ function snapshot() {
     policy: { controlWorkspaceId: instance.controlWorkspaceId, extensionEnabled: true, workspaceEnabled: true, collaborationEnabled: true, features: {},
       windows: { ticketWindowSize: 8, runningSubagentLimit: 100 },
       display: { header: true, inputSummary: true, rightPanel: true, sessionList: false, timeline: true } },
-    deliveryMap: { used: 2, capacity: 8, progress: { inProgress: 1, blocked: 1, completed: 0 },
+    deliveryMap: { used: 1, capacity: 8, progress: { inProgress: 1, blocked: 1, completed: 0 },
       sources: [{ batch: 'batch', source: 'plan/delivery.md', status: 'current', revision: 3, readAt: 1000 }],
       rows: ['inProgress', 'blocked'].map((status, index) => ({ batch: 'batch', workflowId: 'work', node: 'node-' + index,
-        localTicketId: 'node-' + index, status, stage: 'claimed', held: true })) },
+        localTicketId: 'node-' + index, status, stage: index ? 'paused' : 'claimed' })) },
     records: { instance, scope: { kind: 'coordinator' }, businessRevision: 7, viewerRevision: 0, workflows: [], tickets: [], decisions: [], decisionViews: [],
       summary: { countingScope: 'instance', totalTickets: 0, statusCounts: [], pendingDecisionCount: 5,
         pendingUserDecisionCount: 3, pendingForPrincipalCount: 3, awaitingImplementationCount: 2 } },
@@ -148,8 +148,8 @@ test('a different cache with the same Session revalidates and clears old reading
   ui.setPending()
   await ui.replaceCache()
   assert.equal(ui.calls, before + 1, 'new registry is a genuine read boundary')
-  assert.equal(ui.container.querySelector('[aria-label="T 任务占位详情"]'), null)
-  assert.doesNotMatch(ui.container.textContent, /T 2[/]8|宿主在跑数：70/)
+  assert.equal(ui.container.querySelector('[aria-label="进行中节点"]'), null)
+  assert.doesNotMatch(ui.container.textContent, /T 1[/]8|宿主在跑数：70/)
   await ui.finishRequests()
   assert.equal(entry(ui.container, 'T').getAttribute('aria-expanded'), 'false')
 })
@@ -164,7 +164,7 @@ test('last real unmount aborts in-flight work and a remount is cold', async t =>
   assert.equal(request.signal.aborted, true, 'last release cancels immediately')
   await ui.render(); await ui.settle()
   assert.equal(ui.calls, before + 1, 'remount rechecks eligibility before reading a fresh full snapshot')
-  assert.doesNotMatch(ui.container.textContent, /T 2[/]8/)
+  assert.doesNotMatch(ui.container.textContent, /T 1[/]8/)
   await ui.finishRequests(); await ui.settle()
   assert.equal(entry(ui.container, 'T').getAttribute('aria-expanded'), 'false')
 })

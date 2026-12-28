@@ -17,8 +17,8 @@ const client = registration.factory(name => {
   if (name === PRIMITIVES_ID) return primitives
   throw new Error('Unexpected runtime dependency ' + name)
 })
-const labels = { T: '查看 T 任务占位', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
-const regions = { T: 'T 任务占位详情', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
+const labels = { T: '查看 T 进行中节点', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
+const regions = { T: '进行中节点', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
 const author = { kind: 'user', principalId: 'user:test', sessionId: null }
 function snapshot() {
   const instance = { instrumentInstanceId: 'inline-instance', ownerSessionId: 'inline-owner', controlWorkspaceId: 'inline-workspace' }
@@ -257,7 +257,7 @@ test('S uses activity rather than durable state or lease byState, preserves host
   await click(entry(container, 'S'))
   const detail = region(container, 'S')
   assert.equal(entry(container, 'S').textContent, 'S 2+68/100')
-  assert.equal(entry(container, 'S').title, 'S 70/100 · 直接 2 · 更深 68 · 深度未知 0')
+  assert.match(entry(container, 'S').getAttribute('aria-description'), /宿主在跑数：70.*参考值 100.*直属 2.*更深 68.*深度未知 0/)
   assert.match(detail.textContent, /70/)
   assert.match(detail.textContent, /(?:可展示|可观测|本次|明细).*2|2.*(?:可展示|可观测|明细)/)
   assert.match(detail.textContent, /可能不完整|不保证完整|不完整/)
@@ -278,13 +278,21 @@ test('S shows direct, deeper and unknown depth inside one control without unders
   const s = () => entry(f.container, 'S')
   assert.equal(s().textContent, 'S 2+65+?3/100')
   assert.equal(s().parentElement.textContent, s().textContent)
-  assert.equal(s().getAttribute('aria-description'), 'S 70/100 · 直接 2 · 更深 65 · 深度未知 3')
-  assert.equal(s().title, s().getAttribute('aria-description'))
+  const description = s().getAttribute('aria-description')
+  assert.match(description, /宿主在跑数：70.*参考值 100.*直属 2.*更深 65.*深度未知 3/)
   assert.deepEqual([...s().querySelectorAll('small')].map(part => part.textContent), ['+65', '+?3'])
   const parts = [...s().querySelectorAll('small')]
-  assert(parts.every(n => n.style.fontSize === '0.85em' && n.style.opacity === '0.82'))
+  assert(parts.every(n => n.style.fontSize === '0.85em'))
+  assert.equal(parts[0].style.opacity, '0.82')
+  const mark = parts[1].querySelector('span')
+  assert.equal(mark?.textContent, '?')
+  assert.equal(mark.style.color, 'var(--dsw-alias-label-primary, CanvasText)')
+  assert.equal(mark.style.marginInlineEnd, '2px')
+  assert.equal(parts[1].style.opacity, '')
+  assert.equal(mark.style.fontSize, mark.nextElementSibling.style.fontSize)
+  assert.equal(mark.nextElementSibling.textContent, '3')
   await click(s())
-  assert.match(region(f.container, 'S').textContent, /直接 2 · 更深 65 · 深度未知 3/)
+  assert(region(f.container, 'S').textContent.includes(description))
   for (const [depth, label] of [
     [{ direct: 0, deeper: 70, unknown: 0 }, 'S 0+70/100'],
     [{ direct: 67, deeper: 0, unknown: 3 }, 'S 67+?3/100'],
@@ -295,8 +303,8 @@ test('S shows direct, deeper and unknown depth inside one control without unders
     next.windows.S.depth = depth && { ...depth, levels: { 1: depth.direct, 2: depth.deeper } }
     await f.refresh(next)
     assert.equal(s().textContent, label)
-    if (depth) assert.equal(s().title, `S 70/100 · 直接 ${depth.direct} · 更深 ${depth.deeper} · 深度未知 ${depth.unknown}`)
-    else assert.equal(s().title, 'S 70/100 · 深度不可用')
+    if (depth) assert(s().getAttribute('aria-description').includes(`直属 ${depth.direct} · 更深 ${depth.deeper} · 深度未知 ${depth.unknown}`))
+    else assert.match(s().getAttribute('aria-description'), /宿主在跑数：70.*参考值 100.*深度不可用/)
   }
 })
 

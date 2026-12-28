@@ -191,7 +191,7 @@ for (const entry of ['SettingsInspection', 'Details']) {
 
 test('unmapping a delivery document closes T immediately and never revives a stale body', async t => {
   const f = await mount(t, 'ObservedInputSummary', mappedView())
-  await click(named(f.container, '查看 T 任务占位'))
+  await click(named(f.container, '查看 T 进行中节点'))
   assert.match(f.container.textContent, /Design/)
   await f.refresh(snapshot())
   assert.doesNotMatch(f.container.textContent, /Design|T 1|待放位/)
@@ -224,22 +224,22 @@ function mappedView(known = true) {
   view.deliveryMap = { configuration: 1, used: known ? 1 : null, capacity: 2,
     progress: known ? { completed: 1, inProgress: 1, blocked: 0 } : null,
     sources: [{ source: 'plans/Fall/delivery.md', batch: 'Fall', revision: 4, status: known ? 'current' : 'stale', readAt: 1700000000000 }],
-    rows: known ? [{ batch: 'Fall', node: 'K', localTicketId: 'T9', workflowId: 'lab', title: 'Design', status: 'inProgress', stage: 'accepted', held: true, owner: 'Ari', reason: null },
-      { batch: 'Fall', node: 'N', localTicketId: 'Fall/N', workflowId: 'lab', title: 'Write', status: 'completed', stage: 'returned', held: false, owner: 'Lee', reason: null }] : [] }
+    rows: known ? [{ batch: 'Fall', node: 'K', localTicketId: 'T9', workflowId: 'lab', title: 'Design', status: 'inProgress', stage: 'accepted', owner: 'Ari', reason: null },
+      { batch: 'Fall', node: 'N', localTicketId: 'Fall/N', workflowId: 'lab', title: 'Write', status: 'completed', stage: 'returned', owner: 'Lee', reason: null }] : [] }
   return view
 }
 
 test('colored progress labels open just the matching nodes and explain a block separately from T', async t => {
   const view = mappedView()
   const map = view.deliveryMap
-  map.progress.blocked = 1; map.used = 2
+  map.progress.blocked = 1
   map.rows.push({ ...map.rows[0], node: 'B', title: 'Print', localTicketId: 'T10', owner: 'Kai',
     status: 'blocked', stage: 'superseded', reason: 'Waiting for paper' })
   const { container, refresh } = await mount(t, 'ObservedInputSummary', view)
   const overview = named(container, '常驻协作提醒')
   const button = label => [...overview.querySelectorAll('button')].find(b => b.textContent === label)
-  assert.deepEqual([...overview.querySelectorAll('[data-node-status]')].map(b => b.textContent), ['进行中 1', '阻塞 1', '完成 1'])
-  for (const [label, title, expected] of [['完成 1', '已完成节点', 'Write'], ['进行中 1', '进行中节点', 'Design'], ['阻塞 1', '阻塞节点', 'Print']]) {
+  assert.deepEqual([...overview.querySelectorAll('[data-node-status]')].map(b => b.textContent), ['阻塞 1', '完成 1'])
+  for (const [label, title, expected] of [['完成 1', '已完成节点', 'Write'], ['T 1/2', '进行中节点', 'Design'], ['阻塞 1', '阻塞节点', 'Print']]) {
     const entry = button(label)
     assert(entry, 'expected the text itself to be actionable: ' + label)
     assert(!entry.closest('summary'), 'opening a status must not toggle source details')
@@ -257,8 +257,8 @@ test('colored progress labels open just the matching nodes and explain a block s
   assert.doesNotMatch(blocked.textContent, /Fall\/N|Fall\/K|未映射/)
   assert.equal(overview.querySelectorAll('[data-input-entrance=T]').length, 1)
   await click(overview.querySelector('[data-wf-source]'))
-  assert.equal(named(overview, '查看 T 任务占位').textContent, 'T 2/2')
-  assert.match(overview.textContent, /含 1 个阻塞保位/)
+  assert.equal(named(overview, '查看 T 进行中节点').textContent, 'T 1/2')
+  assert.doesNotMatch(overview.textContent, /含 1 个阻塞保位/)
   await click(overview.querySelector('[data-wf-source]'))
   await refresh(mappedView())
   assert.match(named(container, '阻塞节点').textContent, /当前没有阻塞节点/)
@@ -270,13 +270,13 @@ test('colored progress labels open just the matching nodes and explain a block s
   assert(container.ownerDocument.activeElement === overview.querySelector('[data-wf-source]'))
 })
 
-test('the visible T count is separate from active work; document details retain the original occupancy', async t => {
+test('T is the only active work entry and retains source and node details', async t => {
   const { container } = await mount(t, 'ObservedInputSummary', mappedView())
   const overview = named(container, '常驻协作提醒')
   assert.equal(overview.querySelectorAll('[data-input-entrance=T]').length, 1)
-  assert.match(overview.textContent, /S 0\/4.*T 1\/2.*进行中 1.*完成 1.*共 2 个节点/)
+  assert.match(overview.textContent, /S 0\/4.*T 1\/2.*完成 1.*共 2 个节点/)
   assert.deepEqual([...overview.querySelectorAll('button')].map(b => b.textContent || b.getAttribute('aria-label')),
-    ['裁决设置', '交付文档：Fall / delivery.md', 'S 0/4', 'T 1/2', '进行中 1', '完成 1'])
+    ['裁决设置', '交付文档：Fall / delivery.md', 'S 0/4', 'T 1/2', '完成 1'])
   assert.doesNotMatch(overview.textContent, /Fall|delivery[.]md|阻塞 0|文档节点|其他引用|旧票|业务报告|直接 0|更深 0/)
   assert.equal(overview.querySelectorAll('progress, [role=progressbar], [data-wf-track]').length, 0, 'no separate progress bar')
   assert.equal(named(overview, '查看 S 在跑子代理').textContent, 'S 0/4')
@@ -285,13 +285,15 @@ test('the visible T count is separate from active work; document details retain 
   assert(source.querySelector('svg'))
   assert.match(source.getAttribute('aria-label'), /Fall.*delivery[.]md/)
   await click(source)
-  const toggle = named(container, '查看 T 任务占位')
+  const toggle = named(container, '查看 T 进行中节点')
   assert.equal(toggle.textContent, 'T 1/2')
-  assert.equal(toggle.getAttribute('aria-description'), 'T 1/2')
+  const description = toggle.getAttribute('aria-description')
+  assert.match(description, /仅统计进行中节点.*占用 1.*参考值 2.*阻塞.*未开始.*已完成.*不计入 T.*交付文档/)
   assert.doesNotMatch(overview.textContent, /阻塞保位/)
-  assert.equal(overview.querySelector('[data-node-status=inProgress]').style.color, toggle.style.color)
+  assert(!overview.querySelector('[data-node-status=inProgress]'))
   await click(toggle)
-  const details = named(container, 'T 任务占位详情')
+  const details = named(container, '进行中节点')
+  assert(details.textContent.includes(description))
   assert.match(details.textContent, /plans\/Fall\/delivery.md/)
   const node = details.querySelector('article')
   assert.match(node.querySelector('h5').textContent, /Fall\/K.*Design/)
@@ -312,20 +314,20 @@ test('unknown progress does not disable a current document when another source i
 test('unknown delivery coverage cannot show an empty host window as unused', async t => {
   const { container } = await mount(t, 'ObservedInputSummary', mappedView(false))
   await click(container.querySelector('[data-wf-source]'))
-  const toggle = named(container, '查看 T 任务占位')
+  const toggle = named(container, '查看 T 进行中节点')
   assert.match(container.textContent, /进度未知/)
   assert.equal(container.querySelector('[data-node-status]'), null)
   assert.match(toggle.textContent, /T 未知/)
-  assert.equal(toggle.getAttribute('aria-description'), 'T 未知')
+  assert.match(toggle.getAttribute('aria-description'), /占用未知.*参考值 2/)
   await click(toggle)
-  assert.match(named(container, 'T 任务占位详情').textContent, /过期/)
+  assert.match(named(container, '进行中节点').textContent, /过期/)
 })
 
 test('task references show all document rows and ignore obsolete host receipts, without conflating the totals', async t => {
   const view = mappedView()
   const [example, returned] = view.deliveryMap.rows
   view.deliveryMap.rows = [...Array.from({ length: 8 }, (_, i) => ({ ...example, node: `D0${i + 1}`, localTicketId: `H${i + 1}` })), returned]
-  view.deliveryMap.used = 8
+  view.deliveryMap.used = 8; view.deliveryMap.progress.inProgress = 8
   const { container } = await mount(t, 'SettingsInspection', view)
   const task = named(container, '映射的任务引用')
   assert.match(task.textContent, /文档任务引用.*全部 9 个节点/)
@@ -340,7 +342,7 @@ test('a partial migration ignores manual progress, without inflating T', async t
   view.records.taskReferences[0].value.progress = { status: 'in-progress', author, recordedAt: 2 }
   const [sample] = view.deliveryMap.rows
   view.deliveryMap.rows = Array.from({ length: 7 }, (_, i) => ({ ...sample, node: `D${i}`, localTicketId: `H${i}` }))
-  view.deliveryMap.used = 7
+  view.deliveryMap.used = 7; view.deliveryMap.progress = { inProgress: 7, completed: 0, blocked: 0 }
   const { container } = await mount(t, 'SettingsInspection', view)
   assert.match(named(container, '映射的任务引用').textContent, /T 7\/2/)
   assert.doesNotMatch(container.textContent, /任务标记|未对上宿主占位|未映射的在办报告/)
@@ -352,8 +354,8 @@ test('verified return excludes the node despite a historical host lease', async 
   view.windowReadAt = 1700000005000
   const { container } = await mount(t, 'ObservedInputSummary', view)
   await click(container.querySelector('[data-wf-source]'))
-  await click(named(container, '查看 T 任务占位'))
-  const region = named(container, '文档占位')
+  await click(named(container, '查看 T 进行中节点'))
+  const region = named(container, '进行中节点')
   assert.match(region.textContent, /T 1\/2/)
   assert.doesNotMatch(region.textContent, /Fall\/N|待放位|宿主|3 代/)
   assert.equal(region.querySelector('[data-host-read-at]'), null)

@@ -131,7 +131,7 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
   if (hint !== null) return section(h('p', { role: 'status' }, hint))
   const data = value.records, summary = data?.summary, windows = value.windows
   const count = (n: number | undefined): string => n === undefined ? t('未知', 'Unknown') : String(n)
-  const pick = (choice: StandardChoice, text: string | WindowLabel, label = props.labels[choice].entrance): ReactElement =>
+  const pick = (choice: StandardChoice, text: string | WindowLabel, label = props.labels[choice].entrance) =>
     h('button', { key: choice, type: 'button', 'aria-label': label, 'aria-expanded': false, 'data-input-entrance': choice,
       ...(typeof text === 'string' ? { children: text } : text),
       'aria-controls': props.regionId, style: { color: props.labels[choice].color },

@@ -531,7 +531,7 @@ test('header uses document T and decisions, not historical counts, alongside nat
     ] }] } }
   const windows = { instance, capability: 'unsupported', status: 'unsupported', runtimeKnowledge: { runtimeId: null, known: false, reason: 'not-reconciled' },
     T: { used: 2, capacity: 4, available: 2, overcommitted: false }, S: { used: 0, capacity: 3, available: null, overcommitted: false, byState: { unknown: 0 } } }
-  const deliveryMap = { used: 1, capacity: 8, sources: [{ batch: 'batch' }], rows: [{ held: true }, { held: false }] }
+  const deliveryMap = { used: 1, capacity: 8, sources: [{ batch: 'batch' }], rows: [{ status: 'inProgress' }, { status: 'completed' }] }
   const view = snapshot('A', { records, windows, deliveryMap, resources: [{ resourceId: 'r1', status: 'retained' }] })
   const observer = new client.SessionObserver('A', async () => ok(view), 0)
   const release = observer.retain(); await settle()
@@ -750,7 +750,7 @@ test('mounted windows show reference overage and signed gap while countKnown fal
   const windows = { instance, capability: 'cooperative', status: 'overcommitted', reason: null, runtimeKnowledge: { runtimeId: 'native-one', known: true, reason: null },
     T: { used: 5, capacity: 4, available: 0, overcommitted: true, overage: 1, gap: -1 },
     S: { used: 4, capacity: 3, available: 0, overcommitted: true, overage: 1, gap: -1, countKnown: false, byState: { unknown: 0 } } }
-  fixture.ctx.remote.workflowsControls.readSession = async id => ok(snapshot(id, { windows, deliveryMap: { used: 4, capacity: 3, rows: Array.from({ length: 4 }, () => ({ held: true })), sources: [{ batch: 'batch' }] } }))
+  fixture.ctx.remote.workflowsControls.readSession = async id => ok(snapshot(id, { windows, deliveryMap: { used: 4, capacity: 3, rows: Array.from({ length: 4 }, () => ({ status: 'inProgress' })), sources: [{ batch: 'batch' }] } }))
   await client.apply(fixture.ctx); t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   const header = fixture.entries.find(row => row.options?.name === 'conversation.session.header.utilities')
   const face = header.options.inject('session-one'); const release = face.observe().retain(); t.after(release); await settle()

@@ -21,7 +21,7 @@ import type { LoaderImpact } from './controls/remote-contract.js'
 import { NativeSubagentTree, createSubagentNavigationSource } from './client-subagents.js'
 import { CompactInputProgress, teamDeliveryText, teamInputHint, teamMemberCountText, useInputProgress } from './client-input-progress.js'
 import { DeliveryRows, deliveryBlue, deliveryStatus, isDeliveryFilter, mappedLabel, mappedCounts, openDeliveryDocument, type OpenSource } from './client-delivery-map.js'
-import { decisionSettings, InputOverview, inputWindow, overviewStyle, decisionSource, sourceNotice, type WindowLabel } from './client-input-overview.js'
+import { decisionSettings, InputOverview, inputWindow, runningDescription, overviewStyle, decisionSource, sourceNotice, type WindowLabel } from './client-input-overview.js'
 import type { InputProgressChoice } from './client-input-progress.js'
 import { taskHandle } from './client-task-progress.js'
 import { type DecisionText, OwnerDecisionPolicyPanel, installRecommendationPolicy, DecisionRecommendationProvenance } from './client-recommendation-policy.js'
@@ -1207,7 +1207,7 @@ function InputSnapshot(props: PropsRuntime<'conversation.input.dock'> & SummaryF
   return h(ObservedInputSummary, { ...props, prior, awaitingHandoff, inputPending: proof !== undefined && provesInputTarget(pending, proof) })
 }
 const INPUT_DISCLOSURES = {
-  T: { entrance: '查看 T 任务占位', region: 'T 任务占位详情', color: deliveryBlue },
+  T: { entrance: '查看 T 进行中节点', region: '进行中节点', color: deliveryBlue },
   S: { entrance: '查看 S 在跑子代理', region: 'S 在跑详情', color: 'var(--dsw-alias-state-done-primary, #7460c8)' },
   M: { entrance: '查看负责中成员', region: '团队成员详情', color: 'var(--dsw-alias-state-done-primary, #7460c8)' },
   pending: { entrance: '查看待你裁决事项', region: '待你裁决详情', color: 'var(--dsw-alias-state-error-primary, #dc4444)' },
@@ -1215,7 +1215,7 @@ const INPUT_DISCLOSURES = {
 function disclosureLabels(t: DecisionText) {
   const { T, S, M, pending } = INPUT_DISCLOSURES
   return {
-    T: { ...T, entrance: t(T.entrance, 'View T task occupancy'), region: t(T.region, 'T task occupancy details') },
+    T: { ...T, entrance: t(T.entrance, 'View T nodes in progress'), region: t(T.region, 'Nodes in progress') },
     S: { ...S, entrance: t(S.entrance, 'View running subagents'), region: t(S.region, 'Running subagents') },
     M: { ...M, entrance: t(M.entrance, 'View assigned members'), region: t(M.region, 'Team members') },
     pending: { ...pending, entrance: t(pending.entrance, 'View pending decisions'), region: t(pending.region, 'Pending decisions') },
@@ -1316,7 +1316,7 @@ function TaskReferences(props: { readonly t?: DecisionText; readonly view: Clien
         rows.length === 0 ? props.view.deliveryMap ? null : diagnostic(t('本次授权投影没有任务引用。', 'No task references in the authorized view.')) : rows.map(row => h(TaskReferenceItem, { t, key: JSON.stringify([row.workflowId, row.localTicketId]), row }))))
 }
 function inputTicketDetails(view: ClientSessionSnapshot, t: DecisionText, openSource?: OpenSource): ReactElement | null {
-  return view.deliveryMap ? h(DeliveryRows, { map: view.deliveryMap, t, filter: 'T', openSource }) : null
+  return view.deliveryMap ? h(DeliveryRows, { map: view.deliveryMap, t, filter: 'inProgress', openSource }) : null
 }
 const decisionBorder = '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.22))'
 const decisionSecondary = 'var(--dsw-alias-label-secondary, #61666b)'
@@ -1657,22 +1657,22 @@ function ObservedDecisionNotificationReader(props: NotificationReaderProps & { r
     h(Button, { type: 'button', onClick: close }, '关闭通知阅读'), unknown || view === null ? diagnostic('裁决读取未知；暂停显示正文，待相同授权范围恢复后继续阅读。') : inputDecisionDetails(view, [selection.key!], t, decisionTemplateAccess(props, view, null, draftIsCurrent)))
 }
 
-function inputRunningDetails(view: ClientSessionSnapshot, props: PropsRuntime<'conversation.input.dock'> & SessionFace): ReactElement {
+function inputRunningDetails(view: ClientSessionSnapshot, t: DecisionText, props: PropsRuntime<'conversation.input.dock'> & SessionFace): ReactElement {
   const windows = inputWindows(view)
   const failure = inputReadFailure(view, 'native-executions')
   const assigned = inputRecords(view)?.scope?.kind === 'assigned' || windows?.scope?.kind === 'assigned' || view.caller.kind === 'agent'
   // Neither a persisted state nor execution leases prove live activity. This is a bounded observation, never a roster.
   const rows = failure !== null || assigned || !Array.isArray(view.nativeExecutions) ? null : view.nativeExecutions.filter(row => row.activity === 'running')
   return h('div', null,
-    windows === null ? diagnostic('宿主在跑数未知：' + (inputReadFailure(view, 'windows') ?? '未返回窗口'))
-      : diagnostic('宿主在跑数：' + countText(windows.S.used) + (hasKnownNativeRunningTotal(windows) ? '' : '（已知下界；总数未知）') + (windows.S.countReason ? ' · ' + windows.S.countReason : '')),
-    diagnostic('本次可观测在跑明细：' + (rows === null ? '未知/受限' : rows.length + ' 条') + '；最近原生观测快照默认最多 64 行，明细可能不完整，即使条数相等也不代表完整在跑名册。租约仅作审计，不是实时名册。'),
-    rows === null ? diagnostic('原生明细' + (failure ?? (assigned ? '受限：仅 owner 协调者可读取，不展示 sibling。' : '未知：未返回 nativeExecutions。')))
-      : rows.length === 0 ? diagnostic('本次未返回 activity=running 的可观测记录，不代表没有在跑子代理。')
-      : h(NativeSubagentTree, { ...props, view, rows, describeRow: nativeExecutionText }),
-    windows?.S.depth == null ? diagnostic('深度结构未知/不可测量。') : h('div', null,
-      diagnostic('深度结构：直接 ' + countText(windows.S.depth.direct) + ' · 更深 ' + countText(windows.S.depth.deeper) + ' · 深度未知 ' + countText(windows.S.depth.unknown)),
-      Object.entries(windows.S.depth.levels).map(([level, count]) => h('p', { key: level }, '距离 ' + level + '：' + countText(count)))))
+    diagnostic(runningDescription(windows, t, windows === null || hasKnownNativeRunningTotal(windows))
+      + (windows?.S.countReason ? ' · ' + windows.S.countReason : windows === null ? ' ' + (inputReadFailure(view, 'windows') ?? '') : '')),
+    diagnostic(t('本次可观测在跑明细：' + (rows === null ? '未知/受限' : rows.length + ' 条') + '；最近原生观测快照默认最多 64 行，明细可能不完整，即使条数相等也不代表完整在跑名册。租约仅作审计，不是实时名册。',
+      `Observed running subagents: ${rows === null ? 'unknown or restricted' : rows.length}. The latest snapshot normally includes at most 64 rows and may be incomplete even when counts match. Leases are for auditing only.`)),
+    rows === null ? diagnostic(t('原生明细' + (failure ?? (assigned ? '受限：仅 owner 协调者可读取，不展示 sibling。' : '未知：未返回 nativeExecutions。')), 'Native execution details are unavailable or restricted.'))
+      : rows.length === 0 ? diagnostic(t('本次未返回 activity=running 的可观测记录，不代表没有在跑子代理。', 'No running records were returned. This does not mean no subagents are running.'))
+      : h(NativeSubagentTree, { ...props, view, rows, describeRow: row => nativeExecutionText(row, t) }),
+    windows?.S.depth == null ? null : h('div', null,
+      Object.entries(windows.S.depth.levels).map(([level, count]) => h('p', { key: level }, t(`距离 ${level}：`, `Depth ${level}: `) + countText(count)))))
 }
 /** Exact scope comes only from a freshly authorized full result, not countingScope. */
 function inputResumeCut(view: ClientSessionSnapshot, category: InputDisclosure): string | null {
@@ -1817,7 +1817,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
     const { activeElement, body } = section.ownerDocument
     if (selected !== null) {
       focusOnOpening.current = false
-      const fromStatus = (isDeliveryFilter(selected) || selected === 'settings') && section.contains(activeElement)
+      const fromStatus = (isDeliveryFilter(selected) || selected === 'settings' || selected === 'T') && section.contains(activeElement)
         && activeElement?.getAttribute('data-input-entrance') === selected
       if (fromStatus || activeElement === body || activeElement === section) region.current?.focus({ preventScroll: true })
     } else if (opening && activeElement === body) section.focus({ preventScroll: true })
@@ -1872,11 +1872,15 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
   if (teamHint !== null) return frame(h('section', { ref: root, tabIndex: -1, 'aria-label': t('协作进度摘要', 'Collaboration progress'), style: inputSummaryStyle },
     h('p', { role: 'status' }, teamHint), props.readingControl?.returnToCompact ? h('button', { type: 'button', onClick: props.readingControl.returnToCompact, style: inputTextButtonStyle }, t('返回轻量摘要', 'Back to summary')) : null))
   const labels = disclosureLabels(t)
-  const entrance = (category: keyof typeof INPUT_DISCLOSURES, text: string | WindowLabel): ReactElement => h('button', {
+  const entrance = (category: keyof typeof INPUT_DISCLOSURES, text: string | WindowLabel) => h('button', {
     key: category, type: 'button', ref: category === 'pending' ? pendingRef : undefined, 'data-input-entrance': category, 'aria-label': labels[category].entrance, 'aria-expanded': selected === category,
     ...(typeof text === 'string' ? { children: text } : text),
     'aria-controls': regionPrefix, style: { color: INPUT_DISCLOSURES[category].color },
-    onClick: () => selected === category ? close() : select(category),
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (selected === category) return close()
+      if (category === 'T') focusOnOpening.current = event.currentTarget.ownerDocument.activeElement === event.currentTarget
+      select(category)
+    },
   })
   const windows = inputWindows(view)
   const windowEntrance = (category: 'T' | 'S') => inputWindow(category, windows, view.deliveryMap, t, entrance,
@@ -1938,8 +1942,8 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
       isDeliveryFilter(selected) ? view.deliveryMap && h(DeliveryRows, { map: view.deliveryMap, t, filter: selected, openSource })
         : selected === 'T' ? inputTicketDetails(view, t, openSource) : selected === 'S' || selected === 'M' ? h('div', null,
         selected === 'M' && team !== undefined ? h(TeamMembers, { team }) : null,
-        selected === 'M' ? h('details', null, h('summary', null, 'S 在跑诊断'), inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
-          : inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
+        selected === 'M' ? h('details', null, h('summary', null, 'S 在跑诊断'), inputRunningDetails(view, t, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
+          : inputRunningDetails(view, t, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
         : h('div', null, h(OwnerDecisionPolicyPanel, { t, view, observer: policyObserver, source: props.recommendationPolicy, display: 'inputSummary' }),
           selected === 'settings' ? notice && decisionSourceDetails(view, t, notice) : inputDecisionDetails(view, selection!.decisionKeys, t, decisionTemplateAccess({ ...props, observer }, view, 'inputSummary', () => currentInput(view)),
             { list: questionList, expanded: selection!.expandedKeys, toggle: (decisionKey, open) => {

@@ -258,7 +258,7 @@ test('compact S groups both secondary counts without fetching the roster', { ski
   const s = f.container.querySelector('[data-input-entrance=S]')
   assert.equal(s?.textContent, 'S 2+3+?1/20')
   assert.deepEqual([...s.querySelectorAll('small')].map(n => n.textContent), ['+3', '+?1'])
-  assert.equal(s.title, 'S 6/20 · 直接 2 · 更深 3 · 深度未知 1 · 下界；总数未知')
+  assert.match(s.getAttribute('aria-description'), /宿主在跑数：6.*下界；总数未知.*参考值 20.*直属 2.*更深 3.*深度未知 1/)
   assert.match(s.parentElement.textContent, /下界；总数未知/)
   assert.equal(f.initial.fullCalls.length, 0)
 })
@@ -306,14 +306,14 @@ test('mapped reminders keep settings first and put pending before S in compact a
   const source = { batch: 'Fall', source: 'Fall/delivery.md' }
   const counts = { progress: { inProgress: 1, blocked: 1, completed: 1 }, used: 1, capacity: 8 }
   const rows = ['inProgress', 'blocked', 'completed'].map((status, index) => ({ batch: 'Fall', node: String(index),
-    workflowId: 'book', localTicketId: String(index), stage: ['claimed', 'blocked', 'returned'][index], held: index === 0, status }))
+    workflowId: 'book', localTicketId: String(index), stage: ['claimed', 'blocked', 'returned'][index], status }))
   view.deliveryMap = { ...counts, configuration: 1, sources: [{ ...source, status: 'current', revision: 1, readAt: 300 }], rows }
   const deliveryMap = { ...counts, total: 3, sources: [source] }
   const f = await mount(t, { view, components: [0], readInputProgress: async () => ok({ ...progress(view), deliveryMap }) })
   const strip = () => f.container.querySelector('[data-wf-document]')
   const buttons = () => [...strip().querySelectorAll('button')]
   const order = () => assert.deepEqual(buttons().map(b => b.textContent || b.getAttribute('aria-label')),
-    ['裁决设置', '交付文档：Fall / delivery.md', '待你裁决 1', 'S 未知', 'T 1/8', '进行中 1', '阻塞 1', '完成 1'])
+    ['裁决设置', '交付文档：Fall / delivery.md', '待你裁决 1', 'S 未知', 'T 1/8', '阻塞 1', '完成 1'])
   order()
   await React.act(async () => buttons()[0].click())
   order()
@@ -335,7 +335,8 @@ test('the document icon opens each bound file in this session’s right sidebar,
     sidebarRight: { mounted: { getSnapshot: () => mounted }, openResource: (...args) => opened.push(args) } })
   const icon = f.container.querySelector('[data-wf-source]')
   assert.equal(icon?.getAttribute('aria-expanded'), 'false')
-  assert.equal(f.container.querySelector('[data-node-status=inProgress]')?.textContent, '进行中 0')
+  assert(!f.container.querySelector('[data-node-status=inProgress]'))
+  assert.equal(f.container.querySelector('[data-input-entrance=T]').textContent, 'T 0/8')
   await React.act(async () => icon.click())
   assert.doesNotMatch(f.container.textContent, /阻塞保位/)
   const path = source => [...f.container.querySelectorAll('button')].find(n => n.textContent === source)
@@ -373,9 +374,9 @@ test('the compact dock links only current sources while aggregate progress is un
 test('a status opens one full read only on request and cannot show a late block after scope changes', { skip: !hostRoot }, async t => {
   const view = snapshot('native-owner')
   const source = { batch: 'Fall', source: 'Fall/delivery.md' }
-  const counts = { progress: { completed: 0, inProgress: 0, blocked: 1 }, used: 1, capacity: 8 }
+  const counts = { progress: { completed: 0, inProgress: 0, blocked: 1 }, used: 0, capacity: 8 }
   view.deliveryMap = { ...counts, configuration: 1, sources: [{ ...source, status: 'current', revision: 2, readAt: 300 }],
-    rows: [{ batch: 'Fall', node: 'K', workflowId: 'book', localTicketId: 'K', stage: 'hold', held: true,
+    rows: [{ batch: 'Fall', node: 'K', workflowId: 'book', localTicketId: 'K', stage: 'hold',
       status: 'blocked', owner: 'Pat', title: 'Private title', reason: 'Earlier private reason' }] }
   let compact = { ...progress(view), deliveryMap: { ...counts, total: 1, sources: [source] } }
   const f = await mount(t, { view, components: [0], fullMode: 'pending', readInputProgress: async () => ok(compact) })

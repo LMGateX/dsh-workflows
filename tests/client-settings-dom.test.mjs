@@ -1340,10 +1340,10 @@ for (const [countingScope, label, otherLabel] of [
 }
 
 function deliveryProjection() {
-  const rows = [['active', 'inProgress', true], ['held', 'blocked', true], ['waiting', 'blocked', false], ['returned', 'completed', false]]
-  return { used: 2, capacity: 8, progress: { inProgress: 1, blocked: 2, completed: 1 },
+  const rows = [['active', 'inProgress'], ['paused', 'blocked'], ['waiting', 'blocked'], ['returned', 'completed']]
+  return { used: 1, capacity: 8, progress: { inProgress: 1, blocked: 2, completed: 1 },
     sources: [{ batch: 'trial', source: 'plan/delivery.md', status: 'current', revision: 6, readAt: 1000 }],
-    rows: rows.map(([node, status, held]) => ({ batch: 'trial', workflowId: 'trial', localTicketId: node, node, status, held, stage: node,
+    rows: rows.map(([node, status]) => ({ batch: 'trial', workflowId: 'trial', localTicketId: node, node, status, stage: node,
       reason: status === 'blocked' ? '等候评审' : null })) }
 }
 
@@ -1361,37 +1361,40 @@ async function progressFixture(t) {
   return { container, view, refresh: () => React.act(async () => observer.refresh()) }
 }
 
-test('mapped T counts only active and blocked-held nodes; blocked details also include pauses without occupancy', async t => {
+test('T opens only in-progress nodes and Blocked opens every blocked node', async t => {
   const { container } = await progressFixture(t)
   const summary = named(container, '协作进度摘要')
-  assert.match(summary.textContent, /T 2\/8.*进行中 1.*阻塞 2.*完成 1.*共 4 个节点/)
+  assert.match(summary.textContent, /T 1\/8.*阻塞 2.*完成 1.*共 4 个节点/)
+  assert(!summary.querySelector('[data-node-status=inProgress]'))
   await click(named(summary, '交付文档：trial / delivery.md'))
-  assert.match(summary.textContent, /plan\/delivery.md.*含 1 个阻塞保位/)
-  await click(named(summary, '查看 T 任务占位'))
-  const held = named(summary, '文档占位')
-  assert.match(held.textContent, /trial\/active.*trial\/held/)
-  assert.doesNotMatch(held.textContent, /trial\/waiting|trial\/returned/)
+  assert.match(summary.textContent, /plan\/delivery.md/)
+  assert.doesNotMatch(summary.textContent, /阻塞保位/)
+  await click(named(summary, '查看 T 进行中节点'))
+  const active = named(summary, '进行中节点')
+  assert.match(active.textContent, /trial\/active/)
+  assert.equal(active.querySelectorAll('article').length, 1)
   await click(button(summary, '阻塞 2'))
   const blocked = named(summary, '阻塞节点')
-  assert.match(blocked.textContent, /trial\/held.*占用 T.*等候评审.*trial\/waiting.*未占用/)
+  assert.match(blocked.textContent, /trial\/paused.*等候评审.*trial\/waiting/)
+  assert.doesNotMatch(blocked.textContent, /保位|未占用|暂停不自动释放/)
   assert.doesNotMatch(blocked.textContent, /trial\/active|trial\/returned/)
 })
 
 test('stale projection removes old totals and bodies, then recovers a verified empty revision', async t => {
   const { container, view, refresh } = await progressFixture(t)
-  await click(named(container, '查看 T 任务占位'))
+  await click(named(container, '查看 T 进行中节点'))
   assert.match(container.textContent, /trial\/active/)
   const map = view.deliveryMap
   Object.assign(map, { used: null, rows: [], progress: null })
   map.sources[0].status = 'stale'
   await refresh()
   assert.match(container.textContent, /T 未知.*进度未知/)
-  assert.doesNotMatch(container.textContent, /trial\/active|共 0 个节点|T [02]\/8/)
+  assert.doesNotMatch(container.textContent, /trial\/active|共 0 个节点|T [01]\/8/)
   Object.assign(map, { used: 0, capacity: null, progress: { inProgress: 0, blocked: 0, completed: 0 } })
   Object.assign(map.sources[0], { revision: 7, status: 'current' })
   await refresh()
-  assert.equal(named(container, '查看 T 任务占位').textContent, 'T 0')
-  assert.match(container.textContent, /进行中 0.*共 0 个节点/)
+  assert.equal(named(container, '查看 T 进行中节点').textContent, 'T 0')
+  assert.match(container.textContent, /共 0 个节点.*当前没有进行中节点/)
   assert.doesNotMatch(container.textContent, /进度未知|T 0\//)
   delete view.deliveryMap
   await refresh()

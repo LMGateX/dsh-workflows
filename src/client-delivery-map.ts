@@ -12,6 +12,13 @@ export function mappedLabel(map: Pick<DeliveryMapView, 'used' | 'capacity'>, t: 
   return 'T ' + (map.used === null ? t('未知', 'unknown') : map.used + (map.capacity === null ? '' : '/' + map.capacity))
 }
 
+export function mappedDescription(map: Pick<DeliveryMapView, 'used' | 'capacity'>, t: DecisionText): string {
+  const usage = map.used === null ? t('占用未知', 'usage unknown') : t(`占用 ${map.used}`, `${map.used} in use`)
+  const reference = map.capacity ?? t('未配置', 'not set')
+  return t(`T 仅统计进行中节点（含已签收待归还）：${usage} / 参考值 ${reference}。阻塞、未开始、已完成均不计入 T。快照可能滞后，以最新交付文档为准。`,
+    `T counts only nodes in progress, including accepted nodes awaiting return: ${usage} / target ${reference}. Blocked, not started and completed nodes do not count. This snapshot may lag. Check the latest delivery document.`)
+}
+
 export type DeliveryFilter = keyof NonNullable<DeliveryMapView['progress']>
 export function isDeliveryFilter(key: string | null): key is DeliveryFilter {
   return key === 'completed' || key === 'inProgress' || key === 'blocked'
@@ -23,7 +30,7 @@ const border = '1px solid var(--dsw-alias-border-l2)'
 export function deliveryStatus(status: DeliveryFilter, t: DecisionText) {
   switch (status) {
     case 'blocked': return { label: t('阻塞', 'Blocked'), title: t('阻塞节点', 'Blocked nodes'), color: warning,
-      hint: t('暂停或遇到阻碍的节点。暂停不自动释放 T。', 'Paused or blocked work. A pause does not release T.') }
+      hint: t('所有暂停或受阻的节点，均不计入 T。', 'All paused or blocked nodes are excluded from T.') }
     case 'inProgress': return { label: t('进行中', 'In progress'), title: t('进行中节点', 'Nodes in progress'), color: deliveryBlue,
       hint: t('正在办理或已签收待归还的节点，不含阻塞项。', 'Active work, including accepted nodes awaiting return. Blocked nodes are separate.') }
     case 'completed': return { label: t('完成', 'Done'), title: t('已完成节点', 'Completed nodes'), color: 'var(--wf-completed, var(--dsw-alias-state-success-primary, inherit))',
@@ -82,7 +89,6 @@ function NodeCard({ row, t }: { row: NodeRow; t: DecisionText }): ReactElement {
       h('span', { style: { ...labelStyle, color: state.color } }, state.label)),
     h('div', { style: { ...wrap, ...meta, marginTop: 3 } },
       row.owner ? h('span', null, t('负责人 ', 'Owner ') + row.owner) : null,
-      h('span', null, row.held ? t('占用 T', 'Holds T') : t('未占用', 'Not held')),
       h('span', null, t('阶段 ', 'Stage '), h('code', { style: { fontSize: 'inherit' } }, row.stage))),
     row.reason || blocked ? h('p', { style: { margin: '7px 0 0', fontSize: '13px', lineHeight: 1.6 } },
       h('strong', { style: { color: blocked ? warning : muted, marginInlineEnd: 8 } }, blocked ? t('阻塞原因', 'Blocker') : t('说明', 'Note')),
@@ -91,10 +97,10 @@ function NodeCard({ row, t }: { row: NodeRow; t: DecisionText }): ReactElement {
       h('div', { style: { ...wrap, ...meta } }, h('code', null, row.workflowId + ' · ' + row.localTicketId))))
 }
 
-function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFilter | 'T' | 'all', openSource?: OpenSource) {
+function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFilter | 'all', openSource?: OpenSource) {
   return map.sources.map(source => {
-    const rows = map.rows.filter(row => row.batch === source.batch && (filter === 'all' || (filter === 'T' ? row.held : row.status === filter)))
-    if (isDeliveryFilter(filter) && !rows.length && source.status === 'current') return null
+    const rows = map.rows.filter(row => row.batch === source.batch && (filter === 'all' || row.status === filter))
+    if (filter !== 'all' && filter !== 'inProgress' && !rows.length && source.status === 'current') return null
     return h('section', { key: source.batch, style: grid },
       h('div', { style: wrap },
         h('h4', { style: { margin: 0, fontWeight: 650, fontSize: '14px' } }, source.batch),
@@ -104,9 +110,10 @@ function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFi
           source.readAt !== null ? h('div', { style: meta }, h('time', { dateTime: new Date(source.readAt).toISOString() },
             t('读取于 ', 'Read at ') + new Date(source.readAt).toLocaleString())) : null)),
       source.status !== 'current' ? h('p', { role: 'status' }, source.status === 'stale'
-        ? t('版本过期或节点清单变化，占位未知。请核对文档和绑定。', 'Stale revision or a changed roster. Occupancy unknown; check the binding.')
-        : t('未能读取有效记录，占位未知。请检查路径、格式与权限。', 'Occupancy unknown. Check the file, format and permissions.'))
-        : rows.length === 0 ? h('p', { style: meta }, t('这一版没有在办节点。', 'No held nodes in this revision.'))
+        ? t('版本过期或节点清单变化，进度未知。请核对文档和绑定。', 'Stale revision or a changed roster. Progress unknown; check the binding.')
+        : t('未能读取有效记录，进度未知。请检查路径、格式与权限。', 'Progress unknown. Check the file, format and permissions.'))
+        : rows.length === 0 ? h('p', { style: meta }, filter === 'inProgress'
+          ? t('当前没有进行中节点。', 'No nodes in progress.') : t('这一版没有节点。', 'No nodes in this revision.'))
         : rows.map(row => h(NodeCard, { key: row.node, row, t })))
   })
 }
@@ -120,10 +127,10 @@ function heading(title: string, hint: string, color: string) {
 /** All seats read the same authorized revision. Status views never substitute host counts. */
 interface DeliveryProps {
   readonly openSource?: OpenSource | undefined
-  readonly map: DeliveryMapView; readonly t: DecisionText; readonly filter: DeliveryFilter | 'T' | 'all'
+  readonly map: DeliveryMapView; readonly t: DecisionText; readonly filter: DeliveryFilter | 'all'
 }
 export function DeliveryRows({ map, t, filter, openSource }: DeliveryProps): ReactElement {
-  if (isDeliveryFilter(filter)) {
+  if (filter === 'blocked' || filter === 'completed') {
     const { hint, title } = deliveryStatus(filter, t)
     const count = map.progress?.[filter]
     return h('div', { style: grid }, h('p', { style: { ...meta, margin: 0 } }, hint),
@@ -131,12 +138,12 @@ export function DeliveryRows({ map, t, filter, openSource }: DeliveryProps): Rea
         : count === 0 ? h('p', { role: 'status' }, t(`当前没有${title}。`, 'No matching nodes in the current revision.'))
         : deliveryNodes(map, t, filter, openSource))
   }
-  const heldOnly = filter === 'T'
-  return h('section', { 'aria-label': heldOnly ? t('文档占位', 'Document occupancy') : t('映射的任务引用', 'Mapped references'), style: grid },
-    heading(heldOnly ? t('文档占位 · 仅在办', 'Document occupancy · held only')
+  const active = filter === 'inProgress'
+  return h(active ? 'div' : 'section', { 'aria-label': active ? undefined : t('映射的任务引用', 'Mapped references'), style: grid },
+    heading(active ? deliveryStatus(filter, t).title + (map.used === null ? '' : ' · ' + map.used)
       : t('文档任务引用', 'Document references') + (map.used === null ? t(' · 覆盖未知', ' · coverage unknown')
         : t(' · 全部 ' + map.rows.length + ' 个节点', ' · all ' + map.rows.length + ' nodes')),
-      t('只读快照 · 可能滞后；以最新交付文档为准。', 'Read-only snapshot · may lag. Check the current delivery document.'), deliveryBlue),
+      active ? mappedDescription(map, t) : t('只读快照 · 可能滞后；以最新交付文档为准。', 'Read-only snapshot · may lag. Check the current delivery document.'), deliveryBlue),
     h('strong', { style: { color: deliveryBlue } }, mappedLabel(map, t)),
     deliveryNodes(map, t, filter, openSource))
 }

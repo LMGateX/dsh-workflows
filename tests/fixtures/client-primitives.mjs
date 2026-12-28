@@ -30,5 +30,7 @@ export function clientPrimitives(react) {
   const Button = ({ variant: _variant, size: _size, icon, children, ...props }) => h('button', { ...props, type: props.type ?? 'button', 'data-native-primitive': 'Button', 'data-native-variant': _variant ?? 'ghost' }, icon, children)
   const Input = props => h('input', { ...props, 'data-native-primitive': 'Input' })
   const Checkbox = ({ label, checked, onChange, disabled, title, className }) => h('label', { title, className, 'data-native-primitive': 'Checkbox' }, h('input', { type: 'checkbox', 'aria-label': label, checked, disabled, onChange: event => onChange(event.target.checked) }), label)
-  return { Button, Input, Checkbox, CodeBlock, DisclosureRow, IconSparkleRegular, JsonBlock }
+  // Geometry and input modality belong to the native Web shell (delivery.spec).
+  const Tooltip = ({ children }) => children
+  return { Button, Input, Checkbox, CodeBlock, DisclosureRow, IconSparkleRegular, JsonBlock, Tooltip }
 }

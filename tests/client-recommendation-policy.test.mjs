@@ -10,7 +10,7 @@ const options = { skip: enabled ? false : 'Explicit native policy test requires 
 async function click(element) { assert(element, 'expected accessible control'); await host.React.act(async () => { element.click(); await host.settle() }) }
 function button(container, text) { return [...container.querySelectorAll('button')].find(node => node.textContent === text) }
 function assertUnboundBase(container) {
-  assert.equal(container.querySelector('[aria-label="查看 T 任务占位"]'), null, 'a legacy T counter is not a delivery binding')
+  assert.equal(container.querySelector('[aria-label="查看 T 进行中节点"]'), null, 'a legacy T counter is not a delivery binding')
   assert.equal(container.querySelector('[aria-label="查看 S 在跑子代理"]')?.textContent, 'S 1/8')
   assert.equal(container.querySelector('[aria-label="查看待你裁决事项"]')?.getAttribute('aria-expanded'), 'true')
 }
@@ -284,14 +284,14 @@ test('optional mount errors leave both the decision reader and mapped delivery c
   const remote = rpc.policyRemote(t, { mountFailure: true }), view = native.snapshot()
   view.deliveryMap = { used: 1, capacity: 4, progress: { inProgress: 1, blocked: 0, completed: 0 },
     sources: [{ batch: 'trial', source: 'trial/delivery.md', status: 'current', revision: 3, readAt: 1000 }],
-    rows: [{ batch: 'trial', workflowId: 'trial', node: 'node-a', localTicketId: 'node-a', status: 'inProgress', stage: 'claimed', held: true }] }
+    rows: [{ batch: 'trial', workflowId: 'trial', node: 'node-a', localTicketId: 'node-a', status: 'inProgress', stage: 'claimed' }] }
   const f = await native.mount(t, { view, installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
   assert.match(f.container.textContent, /不可用或不支持/)
-  const occupancy = f.container.querySelector('[aria-label="查看 T 任务占位"]')
+  const occupancy = f.container.querySelector('[aria-label="查看 T 进行中节点"]')
   assert.equal(occupancy?.textContent, 'T 1/4')
   await click(occupancy)
-  assert.match(f.container.querySelector('[aria-label="文档占位"]').textContent, /trial\/node-a/)
+  assert.match(f.container.querySelector('[aria-label="进行中节点"]').textContent, /trial\/node-a/)
   assert.equal(remote.calls.length, 0)
 })
 

@@ -41,21 +41,23 @@ test('legacy reports and markers cannot supply an unbound dock with progress or 
   assert.equal(f.initial.fullCalls.length, 1, 'only the established full seat read was used')
 })
 
-test('native T uses a document hold despite conflicting historical references and old windows', native, async t => {
+test('native T excludes all blocked nodes despite conflicting historical references and old windows', native, async t => {
   const view = withReferences([row('Primary', 'doing', 4, 'delivered')])
-  view.deliveryMap = { configuration: 1, used: 1, capacity: null, progress: { inProgress: 0, blocked: 2, completed: 0 },
+  view.deliveryMap = { configuration: 1, used: 0, capacity: null, progress: { inProgress: 0, blocked: 2, completed: 0 },
     sources: [{ source: 'Fall/delivery.md', batch: 'Fall', revision: 2, status: 'current', readAt: 100 }],
-    rows: [true, false].map((held, i) => ({ workflowId: 'Primary', batch: 'Fall', node: i ? 'idle' : 'doing', localTicketId: i ? 'idle' : 'doing',
-      held, status: 'blocked', stage: 'paused', reason: i ? 'External dependency' : 'Waiting for paper', owner: null })) }
+    rows: ['doing', 'idle'].map((node, i) => ({ workflowId: 'Primary', batch: 'Fall', node, localTicketId: node,
+      status: 'blocked', stage: 'paused', reason: i ? 'External dependency' : 'Waiting for paper', owner: null })) }
   const f = await mount(t, { view, components: [0] })
   const entry = f.container.querySelector('[data-input-entrance=T]')
-  assert.equal(entry?.textContent, 'T 1')
-  assert.equal(f.container.querySelector('[data-node-status=inProgress]')?.textContent, '进行中 0')
+  assert.equal(entry?.textContent, 'T 0')
+  assert(!f.container.querySelector('[data-node-status=inProgress]'))
   await React.act(async () => f.container.querySelector('[data-wf-source]').click())
-  assert.match(f.container.textContent, /含 1 个阻塞保位/)
+  assert.doesNotMatch(f.container.textContent, /含 1 个阻塞保位/)
   await React.act(async () => entry.click())
-  assert.match(f.container.textContent, /Waiting for paper/)
-  assert.doesNotMatch(f.container.textContent, /External dependency|任务标记|已交付|宿主占位/)
+  assert.match(f.container.textContent, /当前没有进行中节点/)
+  assert.doesNotMatch(f.container.textContent, /Waiting for paper|External dependency|任务标记|已交付|宿主占位/)
+  await React.act(async () => f.container.querySelector('[data-node-status=blocked]').click())
+  assert.match(f.container.textContent, /Waiting for paper.*External dependency/)
 })
 
 function narrowProgress(view) {

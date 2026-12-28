@@ -454,7 +454,7 @@ test('a mapped decision collection pages across months, keeps partial replies pe
   })
 })
 
-test('the composer distinguishes document occupancy, in-progress nodes and live execution', async ({ boot }) => {
+test('the composer pairs running subagents with T and separates blocked nodes from work in progress', async ({ boot }) => {
   await boot({ worker, documentMap: true }, async ({ open, current, command }) => {
     const page = await open('dark', current)
     const dock = page.locator('[data-workflows-input-summary]')
@@ -464,7 +464,9 @@ test('the composer distinguishes document occupancy, in-progress nodes and live 
     const gear = dock.getByRole('button', { name: '裁决设置', exact: true })
     const t = dock.locator('[data-input-entrance=T]')
     const s = dock.locator('[data-input-entrance=S]')
-    const active = strip.getByRole('button', { name: '进行中 8', exact: true })
+    const sHint = /宿主在跑数：0.*参考值 8.*直属 0.*更深 0.*深度未知 0/
+    const tHint = /仅统计进行中节点.*占用 8.*参考值 8.*阻塞、未开始、已完成均不计入 T.*交付文档/
+    const tooltip = pattern => page.getByRole('tooltip').filter({ hasText: pattern })
     const blocked = strip.getByRole('button', { name: '阻塞 1', exact: true })
     async function hue(button) {
       return button.evaluate(node => {
@@ -480,29 +482,29 @@ test('the composer distinguishes document occupancy, in-progress nodes and live 
       await expect(gear.locator('svg')).toBeVisible()
       await expect(gear).toHaveAttribute('title', '裁决设置')
       await expect(strip.locator('[data-input-entrance=pending]')).toHaveCount(0)
-      await expect(strip.getByRole('button')).toHaveText(['', '', 'S 0/8', 'T 9/8', '进行中 8', '阻塞 1'])
+      await expect(strip.getByRole('button')).toHaveText(['', '', 'S 0/8', 'T 8/8', '阻塞 1'])
       await expect(strip).toContainText('共 10 个节点')
-      await expect(active).toBeVisible()
+      await expect(strip.locator('[data-node-status=inProgress]')).toHaveCount(0)
       await expect(blocked).toBeVisible()
       await expect(strip).not.toContainText('完成 0')
-      await expect(t).toHaveText('T 9/8')
+      await expect(t).toHaveText('T 8/8')
       await expect(strip).not.toContainText(/差额|delivery[.]md/)
-      await expect(s).toHaveAccessibleDescription('S 0/8 · 直接 0 · 更深 0 · 深度未知 0')
-      await expect(s).toHaveAttribute('title', 'S 0/8 · 直接 0 · 更深 0 · 深度未知 0')
+      await expect(s).toHaveAccessibleDescription(sHint)
+      await expect(t).toHaveAccessibleDescription(tHint)
       await expect(s).toHaveText(/^S 0\//)
-      await expect(dock.locator('[aria-label=常驻协作提醒]')).not.toContainText(/旧票|文档节点|业务报告|其他引用|直接 0|更深 0/)
+      await expect(dock.locator('[aria-label=常驻协作提醒]')).not.toContainText(/旧票|文档节点|业务报告|其他引用|直属 0|更深 0/)
       expect(await strip.locator('[data-node-status]').evaluateAll(nodes => nodes.every(n =>
         !n.closest('summary') && !n.querySelector('svg') && ['none', 'normal'].includes(getComputedStyle(n, '::before').content)))).toBe(true)
-      expect(await hue(active)).toBe('blue')
+      expect(await hue(t)).toBe('blue')
       expect(await hue(blocked)).toBe('orange')
       await expect(blocked).toHaveCSS('text-decoration-line', 'underline')
-      expect(await dock.evaluate(root => [root, ...root.querySelectorAll('[data-wf-source], [data-wf-controls], [data-wf-counts]')].every(el => el.scrollWidth <= el.clientWidth))).toBe(true)
+      expect(await dock.evaluate(root => [root, ...root.querySelectorAll('[data-wf-source], [data-wf-controls], [data-wf-windows], [data-wf-counts]')].every(el => el.scrollWidth <= el.clientWidth))).toBe(true)
     }
     await checkCounts()
     // The regular desktop read should cost only one row, including the controls.
     const geometry = await dock.evaluate(el => {
       const box = selector => el.querySelector(selector).getBoundingClientRect()
-      const ordered = ['[data-wf-settings]', '[data-wf-source]', '[data-input-entrance=S]', '[data-input-entrance=T]', '[data-node-status=inProgress]', '[data-node-status=blocked]', '[data-wf-counts] > span']
+      const ordered = ['[data-wf-settings]', '[data-wf-source]', '[data-input-entrance=S]', '[data-input-entrance=T]', '[data-node-status=blocked]', '[data-wf-counts] > span']
       const left = ordered.map(selector => box(selector).left)
       const centers = ordered.map(selector => {
         const { y, height } = box(selector)
@@ -513,6 +515,12 @@ test('the composer distinguishes document occupancy, in-progress nodes and live 
     expect(geometry.spread).toBeLessThan(2)
     expect(geometry.height).toBeLessThanOrEqual(48)
     expect(geometry.left).toEqual([...geometry.left].sort((a, b) => a - b))
+    await s.hover()
+    await expect(tooltip(sHint)).toBeVisible()
+    await t.hover()
+    await expect(tooltip(tHint)).toBeVisible()
+    await gear.hover()
+    await expect(tooltip(tHint)).toHaveCount(0)
     await gear.press('Enter')
     await expect(dock.getByRole('region', { name: '裁决设置', exact: true })).toBeFocused()
     await page.keyboard.press('Escape')
@@ -521,17 +529,17 @@ test('the composer distinguishes document occupancy, in-progress nodes and live 
     await expect(heading).toBeFocused()
     await page.keyboard.press('Tab')
     await expect(s).toBeFocused()
+    await expect(tooltip(sHint)).toBeVisible()
     await page.keyboard.press('Tab')
     await expect(t).toBeFocused()
+    await expect(tooltip(tHint)).toBeVisible()
     await page.keyboard.press('Tab')
-    await expect(active).toBeFocused()
+    await expect(blocked).toBeFocused()
     await heading.press('Enter')
     await expect(path).toBeVisible()
-    await expect(t).toHaveText('T 9/8')
-    await expect(t).toHaveAccessibleDescription('T 9/8')
-    await expect(strip).toContainText('含 1 个阻塞保位')
+    await expect(t).toHaveText('T 8/8')
+    await expect(strip).not.toContainText(/保位|进行中 8/)
     await expect(strip).toContainText('未开始 1')
-    await expect(active).toHaveCSS('color', await t.evaluate(n => getComputedStyle(n).color))
     await path.press('Escape')
     await expect(heading).toBeFocused()
     await blocked.press('Enter')
@@ -540,6 +548,8 @@ test('the composer distinguishes document occupancy, in-progress nodes and live 
     await expect(blocked).toHaveAttribute('aria-expanded', 'true')
     await expect(detail.getByRole('article')).toHaveCount(1)
     await expect(detail.getByRole('heading', { level: 3 })).toContainText('阻塞节点')
+    await expect(detail).toContainText('均不计入 T')
+    await expect(detail).not.toContainText(/占用 T|未占用|保位/)
     await expect(detail.getByRole('heading', { level: 5 })).toContainText('Layout review')
     await expect(detail.getByText('负责人 Mina')).toBeVisible()
     await expect(detail.getByText('Awaiting figures')).toBeVisible()
@@ -554,21 +564,23 @@ test('the composer distinguishes document occupancy, in-progress nodes and live 
     await expect(detail.getByText('flow · legacy')).toBeVisible()
     await detail.getByRole('button', { name: '关闭详情' }).click()
     await expect(blocked).toBeFocused()
-    await active.press('Space')
+    await t.press('Space')
     const doing = dock.getByRole('region', { name: '进行中节点', exact: true })
     await expect(doing.getByRole('article')).toHaveCount(8)
+    await expect(doing).toContainText(tHint)
+    await expect(t).toHaveAttribute('aria-expanded', 'true')
     await expect(doing).not.toContainText(/Awaiting figures|Layout review|B07\/D02/)
     await expect(doing).toBeFocused()
     await blocked.press('Enter')
     await expect(detail).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(blocked).toBeFocused()
-    await active.press('Enter')
+    await t.press('Enter')
     await expect(doing).toBeFocused()
     await page.keyboard.press('Escape')
-    await expect(active).toBeFocused()
+    await expect(t).toBeFocused()
     await t.press('Enter')
-    await expect(dock.getByRole('region', { name: '文档占位', exact: true }).getByRole('article')).toHaveCount(9)
+    await expect(doing.getByRole('article')).toHaveCount(8)
     await dock.getByRole('button', { name: '关闭详情' }).click()
     await expect(t).toBeFocused()
     await checkCounts()
@@ -584,6 +596,9 @@ test('the composer distinguishes document occupancy, in-progress nodes and live 
     await page.setViewportSize({ width: 320, height: 640 })
     await dock.getByRole('button', { name: '展开 Workflows 摘要' }).click()
     await checkCounts()
+    await t.click()
+    await expect(doing.getByRole('article')).toHaveCount(8)
+    expect(await doing.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
     await blocked.click()
     await expect(detail.getByText('Awaiting figures')).toBeVisible()
     expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -594,15 +609,24 @@ test('the composer distinguishes document occupancy, in-progress nodes and live 
     expect(await strip.evaluate(n => n.scrollWidth <= n.clientWidth)).toBe(true)
     await path.click()
     await expect(preview).toBeInViewport()
-    expect(await command('map-state')).toEqual({ revision: 1, used: 9, configuration: 1, status: 'current' })
+    expect(await command('map-state')).toEqual({ revision: 1, used: 8, configuration: 1, status: 'current' })
     await command({ change: 'accept' })
-    const en = await open('light', current, 'en-US')
+    const en = await open('light', current, 'en-US', true)
     const next = en.locator('[data-wf-document]')
-    await expect(next.locator('[data-input-entrance=T]')).toHaveText('T 9/8')
-    await expect(next.locator('[data-node-status=inProgress]')).toHaveText('In progress 9')
+    const touchS = next.getByRole('button', { name: 'View running subagents' })
+    const touchT = next.getByRole('button', { name: 'View T nodes in progress' })
+    await expect(touchT).toHaveText('T 9/8')
+    await expect(next.locator('[data-node-status=inProgress]')).toHaveCount(0)
     await expect(next).not.toContainText(/Done|Blocked/)
-    await next.getByRole('button', { name: 'In progress 9' }).click()
+    const runningHint = /running subagents: 0.*target 8.*Direct 0.*Deeper 0.*Unknown depth 0/
+    const activeHint = /only nodes in progress.*9 in use.*target 8.*Blocked, not started and completed nodes do not count.*delivery document/
+    await expect(touchS).toHaveAccessibleDescription(runningHint)
+    await touchS.tap()
+    await expect(en.getByRole('region', { name: 'Running subagents', exact: true })).toContainText(runningHint)
+    await expect(touchT).toHaveAccessibleDescription(activeHint)
+    await touchT.tap()
     const activePanel = en.getByRole('region', { name: 'Nodes in progress', exact: true })
+    await expect(activePanel).toContainText(activeHint)
     await expect(activePanel.getByRole('article')).toHaveCount(9)
     await activePanel.getByText('Document source', { exact: true }).click()
     await activePanel.getByRole('button', { name: '.agents/worktrees/integration/plans/B07/delivery.md', exact: true }).click()
@@ -614,16 +638,16 @@ test('the composer distinguishes document occupancy, in-progress nodes and live 
     await expect(done).toBeVisible()
     expect(await hue(done)).toBe('green')
     await expect(returned.locator('[data-input-entrance=T]')).toHaveText('T 0/8')
-    await expect(returned.getByRole('button', { name: '进行中 0', exact: true })).toBeVisible()
+    await expect(returned.locator('[data-node-status=inProgress]')).toHaveCount(0)
     const running = returned.locator('[data-workflows-input-summary] [data-input-entrance=S]')
     await expect(running).toHaveText('S 1+1/8')
     await running.hover()
-    await expect(running).toHaveAttribute('title', 'S 2/8 · 直接 1 · 更深 1 · 深度未知 0')
+    await expect(returned.getByRole('tooltip').filter({ hasText: /宿主在跑数：2.*参考值 8.*直属 1.*更深 1.*深度未知 0/ })).toBeVisible()
     const extra = running.locator('small')
     await expect(extra).toHaveText('+1')
     expect(await extra.evaluate(node => {
       const style = getComputedStyle(node), base = getComputedStyle(node.parentElement)
-      return parseFloat(style.fontSize) < parseFloat(base.fontSize) && Number(style.opacity) < 1 && Number(style.opacity) >= 0.8
+      return Math.abs(parseFloat(style.fontSize) / parseFloat(base.fontSize) - 0.85) < 0.01 && Number(style.opacity) < 1 && Number(style.opacity) >= 0.8
     })).toBe(true)
     await done.click()
     await expect(returned.getByRole('region', { name: '已完成节点', exact: true }).getByRole('article')).toHaveCount(9)
@@ -631,7 +655,7 @@ test('the composer distinguishes document occupancy, in-progress nodes and live 
   })
 })
 
-test('one document drives both task references and T through hold, acceptance, return and stale reads', async ({ boot }) => {
+test('one document drives both task references and T through a block, acceptance, return and stale reads', async ({ boot }) => {
   await boot({ worker, documentMap: true }, async ({ open, current, command }) => {
     const page = await open()
     await page.getByLabel('配置编辑范围').selectOption({ label: 'Consumption' })
@@ -644,14 +668,14 @@ test('one document drives both task references and T through hold, acceptance, r
     const reader = await open('dark', current)
     const dock = reader.locator('[data-workflows-input-summary]')
     await dock.locator('[data-input-entrance=T]').click()
-    const held = dock.getByRole('region', { name: '文档占位', exact: true })
+    const active = dock.getByRole('region', { name: '进行中节点', exact: true })
     const observed = { timeout: 15_000 } // foreground refresh interval plus Remote deadline
     async function refresh(change) {
       expect(await command({ change })).toBe(true)
       await panel.getByRole('button', { name: '刷新所选会话', exact: true }).click()
     }
     async function verify(revision, stage, used) {
-      for (const view of [tasks, held]) {
+      for (const view of [tasks, active]) {
         await expect(view.getByText('修订 ' + revision, { exact: true })).toBeVisible(observed)
         await expect(view.getByText(`T ${used}/8`, { exact: true })).toBeVisible()
         await expect(view).toContainText('.agents/worktrees/integration/plans/B07/delivery.md')
@@ -659,8 +683,9 @@ test('one document drives both task references and T through hold, acceptance, r
         await expect(view.getByRole('article')).toHaveCount(view === tasks ? 10 : used)
         await expect(view.locator('[data-host-match]')).toHaveCount(0)
         await expect(view).not.toContainText('宿主占位')
-        if (view === held && !used) {
-          await expect(view).toContainText('这一版没有在办节点')
+        if (view === active && stage !== 'accepted') {
+          await expect(view).not.toContainText(/B07\/D01|Awaiting figures/)
+          if (!used) await expect(view).toContainText('当前没有进行中节点')
           continue
         }
         const row = view.getByRole('article').filter({ hasText: 'B07/D01' })
@@ -668,21 +693,22 @@ test('one document drives both task references and T through hold, acceptance, r
         await expect(row).toContainText('Layout review')
         await expect(row).toContainText('负责人 Mina')
         await expect(row.getByText(stage, { exact: true })).toBeVisible()
-        await expect(row).toContainText(used ? '占用 T' : '未占用')
+        await expect(row).toContainText(stage === 'lifted' ? '阻塞' : stage === 'accepted' ? '进行中' : '完成')
+        await expect(row).not.toContainText(/占用 T|未占用|保位/)
         await expect(row.getByText('[B] Awaiting figures', { exact: true })).toHaveCount(stage === 'lifted' ? 1 : 0)
         await expect(row).not.toContainText('Awaiting cover')
       }
-      await expect(tasks.getByRole('article').filter({ hasText: 'B07/D02' })).toContainText('未占用')
-      await expect(held).not.toContainText('B07/D02')
+      await expect(tasks.getByRole('article').filter({ hasText: 'B07/D02' })).toContainText('未开始')
+      await expect(active).not.toContainText('B07/D02')
       expect(await command('map-state')).toEqual({ revision, used, configuration: 1, status: 'current' })
     }
-    await verify(1, 'lifted', 9)
+    await verify(1, 'lifted', 8)
     await refresh('accept')
     await verify(2, 'accepted', 9)
     await refresh('return')
     await verify(3, 'return_verified', 0)
     await refresh('stale')
-    for (const view of [tasks, held]) {
+    for (const view of [tasks, active]) {
       await expect(view.getByText('T 未知', { exact: true })).toBeVisible(observed)
       await expect(view.getByRole('status')).toContainText('版本过期')
       await expect(view.getByRole('article')).toHaveCount(0)
