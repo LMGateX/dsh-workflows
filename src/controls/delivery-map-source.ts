@@ -145,14 +145,14 @@ export function extractDelivery(text: string, map: DeliveryMapping, legacy = fal
       if (ref) seen.add(ref)
       if (pause.start.includes(stage)) {
         // Old single-pause documents used no references. Never guess which pause to lift.
-        if (kind && map.pause && !ref) invalid('missing pause reference')
+        if (kind && !legacy && !ref) invalid('missing pause reference')
         if (active.size && (!ref || active.has(''))) invalid('ambiguous delivery pauses')
         const [field, leaf] = display.reason?.split('[].') ?? []
         if (leaf && field !== stream) invalid('pause reason must use the stage stream')
         active.set(ref, leaf ? label(event, leaf) : label(row, field))
       } else if (pause.end.includes(stage)) {
         const target = event[pause.target] === undefined ? '' : id(event[pause.target], 'pause target')
-        if (!active.delete(target)) invalid('unknown pause target')
+        if ((!legacy && !target) || !active.delete(target)) invalid('unknown pause target')
       }
     }
     if (phase === undefined) invalid('missing occupancy')

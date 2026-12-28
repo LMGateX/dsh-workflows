@@ -77,7 +77,7 @@ test('revocation fences an in-flight update and hidden T never reappears', async
 })
 
 // Exercise the pinned AgentLoop through its real native registry and capture at the offline adapter.
-test('numeric edits preserve every earlier request entry, then retire the update history next turn',
+for (const nextT of [11, 13]) test(`numeric edits preserve every earlier request entry, then retire the update history next turn (T=${nextT})`,
   { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the installed AgentLoop SDK' }, async t => {
   const [{ AgentRegistry }, { AgentLoop }, { SessionStore }, { PersistedSessionDataService }] = await Promise.all([
     loadSDK('@deepseek-ai/dsh-agent'), loadSDK('@deepseek-ai/dsh-agent-loop'), loadSDK('@deepseek-ai/dsh-session-store'),
@@ -100,7 +100,7 @@ test('numeric edits preserve every earlier request entry, then retire the update
     async *stream(request) {
       requests.push(request)
       const step = requests.length
-      if (step === 1) await runtime.savePolicy(operator, intent(11, 17), 1, signal())
+      if (step === 1) await runtime.savePolicy(operator, intent(nextT, 17), 1, signal())
       if (step <= 2) {
         yield { type: 'block-start', index: 0, blockType: 'tool-call' }
         yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'next-' + step, name: 'continue_fixture', arguments: '{}' } }
@@ -144,12 +144,12 @@ test('numeric edits preserve every earlier request entry, then retire the update
     assert.deepEqual(next.toolHistory, prior.toolHistory)
     assert.deepEqual(next.messages.slice(0, prior.messages.length), prior.messages)
   }
-  assert.equal(body(changed.messages.at(-1)), update + '{"S":17}')
+  assert.equal(body(changed.messages.at(-1)), update + (nextT === 11 ? '{"S":17}' : '{"T":13,"S":17}'))
   assert.equal(snapshots(stable.messages).length, 2)
   await follow('Next turn')
   assert.equal(requests.length, 4)
   const latest = snapshots(requests[3].messages)
   assert.equal(latest.length, 1)
-  assert.deepEqual(facts(latest[0]).references, { T: 11, S: 17 })
+  assert.deepEqual(facts(latest[0]).references, { T: nextT, S: 17 })
   assert.match(JSON.stringify(requests[3].messages), /Keep this ordinary input/)
 })

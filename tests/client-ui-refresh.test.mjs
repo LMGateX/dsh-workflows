@@ -195,9 +195,22 @@ for (const [first, second] of [['相同', '相同'], ['相同\r\n文案', '相�
     insertText: text => { calls.push(text); return true }, submit: () => assert.fail('must not submit') })
   await click(entry(ui.container, 'pending'))
   const labels = [...ui.container.querySelectorAll('[data-decision-option] button')].map(node => node.getAttribute('aria-label'))
-  assert.deepEqual(labels, ['插入选项：B：' + second, '插入选项：A：' + second, '插入选项：其他'])
+  assert.deepEqual(labels, ['插入选项：B：' + second, '插入选项：A：' + second, '插入选项：C：其他'])
   for (const label of labels) await click(named(ui.container, label))
-  assert.deepEqual(calls.map(text => text.split('\n').slice(1)), [['我认可 “B：' + second + '”'], ['我认可 “A：' + second + '”'], ['我认可 “其他”']])
+  assert.deepEqual(calls.map(text => text.split('\n').slice(1)), [['我认可 “B：' + second + '”'], ['我认可 “A：' + second + '”'], ['我认可 “C：其他”']])
+})
+
+test('option labels cannot impersonate the keyed draft of a different choice', async t => {
+  const view = decisionView('B'), calls = []
+  view.records.decisions[0].value.options = [{ key: 'A', label: '同意' }, { key: 'B', label: '同意' }, { key: 'C', label: 'A：同意' }]
+  const ui = await mount(t, view, { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }),
+    insertText: text => { calls.push(text); return true }, submit: () => assert.fail('must not submit') })
+  await click(entry(ui.container, 'pending'))
+  const buttons = [...ui.container.querySelectorAll('[data-decision-option] button')]
+  assert.equal(buttons.length, 3)
+  for (const button of buttons) await click(button)
+  assert.equal(new Set(calls).size, 3)
+  assert.equal(new Set(buttons.map(button => button.getAttribute('aria-label'))).size, 3)
 })
 
 test('recommendation keys take precedence over a different option with the same label', async t => {

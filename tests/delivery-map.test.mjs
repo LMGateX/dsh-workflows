@@ -281,6 +281,39 @@ test('a new handle colliding with another binding invalidates the cut without co
   assert.equal((await f.observe()).deliveryMap.used, 4)
 })
 
+for (const explicit of [false, true]) test(`new ${explicit ? 'explicit' : 'implicit'} pauses require references without advancing the watermark`, async t => {
+  const f = await ready(t)
+  const config = explicit ? { ...mapping, pause: { start: ['hold'], end: ['lifted'] } } : mapping
+  const source = (...events) => document(2, [{ node: 'D01', events: [{ kind: 'claimed' }, ...events] }])
+  f.text = document(1, [claimed('D01')])
+  await f.map({ ...bind, mapping: config })
+  for (const invalid of [[{ kind: 'hold' }, { kind: 'lifted' }], [{ kind: 'hold' }],
+    [{ kind: 'hold', ref: 'a' }, { kind: 'lifted' }]]) {
+    f.text = source(...invalid)
+    const { deliveryMap } = await f.observe()
+    assert.equal(deliveryMap.sources[0].status, 'unavailable')
+    assert.equal(deliveryMap.used, null)
+    assert.deepEqual(deliveryMap.rows, [])
+  }
+  f.text = source({ kind: 'hold', ref: 'a' }, { kind: 'lifted', event_ref: 'a' })
+  const { deliveryMap } = await f.observe()
+  assert.equal(deliveryMap.sources[0].status, 'current')
+  assert.equal(deliveryMap.used, 1)
+  assert.equal(deliveryMap.progress.inProgress, 1)
+})
+
+test('only the authorized legacy binding can resume an anonymous pause', async t => {
+  const f = await ready(t)
+  const nodes = [{ node: 'D01', events: [{ kind: 'claimed' }, { kind: 'hold' }] }, claimed('D02')]
+  const { text } = await legacyBinding(f, 1, mapping, nodes)
+  f.text = text
+  assert.equal((await f.observe()).deliveryMap.progress.blocked, 1)
+  nodes[0].events.push({ kind: 'lifted' })
+  f.text = document(2, nodes)
+  assert.equal((await f.observe()).deliveryMap.progress.inProgress, 2)
+  await assert.rejects(f.map(bind, 'other'), { code: 'invalid-input' })
+})
+
 test('every active pause remains identifiable with duplicate or absent reasons', async t => {
   const f = await ready(t)
   const events = [{ kind: 'claimed' }, { kind: 'hold', ref: 'A', reason: 'Waiting' },
@@ -405,10 +438,11 @@ test('owner binds a batch once; task rows and T read the same fresh revision wit
     ['D01', 'legacy', 'hold', 'bob', '[D01:6] Pending decision', true],
     ['D02', 'B07/D02', 'unassigned', null, null, false],
   ])
-  f.text = original.replace('revision: 1', 'revision: 2').replace('{"kind":"hold"', '{"kind":"hold"},{"kind":"superseded"')
+  f.text = original.replace('revision: 1', 'revision: 2').replace('"ref":"D01:6"}', '"ref":"D01:6"},{"kind":"superseded","ref":"D01:7"}')
   const paused = (await f.observe()).deliveryMap
   assert.equal(paused.rows[0].stage, 'superseded')
   assert.equal(paused.rows[0].status, 'blocked', 'the last event alone does not determine the group')
+  assert.equal(paused.rows[0].reason, '[D01:6] Pending decision')
   f.text = original.replace('revision: 1', 'revision: 3').replace('hold', 'accepted')
   assert.equal((await f.observe()).deliveryMap.used, 1)
   assert.equal((await f.observe()).deliveryMap.rows[0].status, 'inProgress')

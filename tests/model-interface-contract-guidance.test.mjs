@@ -59,6 +59,7 @@ test('all mounted tools expose only their own action contract and share truthful
   const mapped = (await f.execute('workflows_mapping', { request: { action: 'help' } })).value.contract
   assert.match(mapped, /action:"map".*action:"unmap".*action:"adopt"/)
   assert.match(mapped, /kind:"decisions"/)
+  assert.match(mapped, /fields may rename [^.]*challenge[^.]*personalConfirmation/)
   assert.doesNotMatch(mapped, /generation|workflows_window|action:"sync"/)
   assert.match(description('workflows_history'), /coordinator-only/u)
   assert.match(description('workflows_history'), /cursor unchanged/u)
