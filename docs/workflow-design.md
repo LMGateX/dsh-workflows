@@ -1,5 +1,9 @@
 # dsh-workflows：设计约定与实施计划
 
+## 后续设计 · 项目裁决集合（尚未实施）
+
+[ADR-0004](adr/0004-decision-collections.md) · [跨分支提报与答复](decision-collections.md#handoff) · [查询、性能与待验场景](decision-collections.md#performance)。一题一份原件，按集合映射，不按 owner 分支汇总。当前使用方式仍见下节。
+
 ## 0.30.0 · 文档单写，插件只读映射
 
 [ADR-0003](adr/0003-document-projections.md) 记录决策依据；实际接入见[文档映射](../CONTROLS.md#delivery-map)，旧版本按[迁移前提](../MIGRATION.md#projection-cutover)清点。工作流指定写者维护交付与裁决原件。按节点归并进行中和阻塞保位；独立暂停逐项解除。T 派生状态仅给 GUI，Agent 按工作区选择只收参考值，直接读原文。S 由原生运行决定。
