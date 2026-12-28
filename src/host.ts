@@ -34,17 +34,11 @@ import { symbols } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import { createHash, randomUUID } from 'node:crypto'
 import { waitForAbort } from './controls/read-wait.js'
-import { lstat, readlink } from 'node:fs/promises'
 import { isAbsolute, join, normalize } from 'node:path'
 import { MAX_SOURCE_BYTES } from './controls/delivery-map-source.js'
 import type { ConsumptionTiming } from './controls/consumption.js'
 import type {} from '@deepseek-ai/dsh-fs'
-import type {} from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
-import { classifyRunnerFailure, matchesSignature } from '@deepseek-ai/dsh-sandbox'
-import type { ConfinedArgv } from '@deepseek-ai/dsh-sandbox'
-import type { AuthorizedGitRunner } from './controls/git-worktrees.js'
-import { ResourceError } from './controls/resources.js'
 import { createMessage, createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-client-connection'
@@ -75,7 +69,7 @@ import { modelEnvelope, previewText } from './controls/model-output.js'
 import { createDomainControlsStorage } from './controls/storage.js'
 import type { ControlsStorage } from './controls/storage.js'
 import { parseControlsDocument } from './controls/state.js'
-import type { ControlsAuthority, SessionControlsView, TrustedSession } from './controls/index.js'
+import { HostOperationError, type ControlsAuthority, type SessionControlsView, type TrustedSession } from './controls/index.js'
 import { createDomainInstrumentStorage } from './controls/instrument-storage.js'
 import type { InstrumentStorage } from './controls/instrument-storage.js'
 import { parseInstrumentDocument } from './controls/instrument-state.js'
@@ -90,8 +84,6 @@ import { decideSupervisionTrigger, deterministicReview, hasSupervisionDeliveryEv
 import type { SupervisionDocument, SupervisionEpisode, SupervisionReview } from './controls/supervision-audit.js'
 import { createDomainWindowStorage, parseWindowDocument } from './controls/windows.js'
 import type { NativeRunningDepth, NativeSubagentActivity, WindowStorage } from './controls/windows.js'
-import { createDomainResourceStorage, parseResourceDocument } from './controls/resources.js'
-import type { ResourceLifecycle, ResourceStorage } from './controls/resources.js'
 import { createDomainVersionedStorage, versionedStorageProof, versionedTableProof } from './controls/versioned-storage.js'
 import type { VersionedStorage } from './controls/versioned-storage.js'
 import { RECOMMENDATION_REMOTE_NAMESPACE, RECOMMENDATION_REMOTE_CONTRIBUTION, parseOwnerDecisionPolicySaveRequest, parseOwnerDecisionPolicySnapshot, parseOwnerDecisionPolicySaveResult } from './controls/recommendation-contract.js'
@@ -141,8 +133,7 @@ export function makeSupervisionNotice(episode: SupervisionEpisode): UserMessage 
 
 export const HOST_CAPABILITIES = freeze({
   nativeInitialChildCwd: 'unsupported', allNativeWakeAdmission: 'unsupported',
-  multiRootGitWriteScopes: 'unsupported', managedToolRouting: 'supported',
-  nativeLifecycleObservation: 'supported', dynamicContext: 'supported',
+  managedToolRouting: 'supported', nativeLifecycleObservation: 'supported', dynamicContext: 'supported',
 } as const)
 export type HostCapabilities = Omit<typeof HOST_CAPABILITIES, 'nativeInitialChildCwd' | 'allNativeWakeAdmission'> & {
   readonly nativeInitialChildCwd: 'supported' | 'unsupported'
@@ -1410,17 +1401,17 @@ async function authorizeInitialChildCwd(ctx: Context, parent: Agent, cwd: string
   const fs = ctx.get('fs'), policyService = ctx.get('sandboxPolicy'), session = parent.session
   if (!fs || !policyService || typeof fs.resolve !== 'function' || typeof fs.contains !== 'function'
     || typeof fs.stat !== 'function' || typeof fs.processPath !== 'function' || typeof fs.processPathFromHostPath !== 'function'
-    || typeof policyService.resolve !== 'function') throw new ResourceError('unsupported', 'initial child cwd requires native filesystem and sandboxPolicy peers')
+    || typeof policyService.resolve !== 'function') throw new HostOperationError('unsupported', 'initial child cwd requires native filesystem and sandboxPolicy peers')
   const current = () => {
     signal.throwIfAborted(); agentCaller(ctx, parent)
     // Cordis may return a fresh scoped service wrapper for each get(); wrapper
     // pointer equality is not provider identity. Pin the actual parent/session,
     // use provider-owned targets/mapping, and require peers to remain mounted.
     const livePolicyService = ctx.get('sandboxPolicy')
-    if (parent.session !== session || !ctx.get('fs') || !livePolicyService) throw new ResourceError('access-denied', 'initial child cwd authorization identity changed')
-    if (typeof livePolicyService.resolve !== 'function') throw new ResourceError('unsupported', 'native file policy interface is unavailable')
+    if (parent.session !== session || !ctx.get('fs') || !livePolicyService) throw new HostOperationError('access-denied', 'initial child cwd authorization identity changed')
+    if (typeof livePolicyService.resolve !== 'function') throw new HostOperationError('unsupported', 'native file policy interface is unavailable')
     const policy = livePolicyService.resolve({ session })
-    if (!['read-only', 'workspace-write', 'danger-full-access'].includes(policy.mode)) throw new ResourceError('unsupported', 'unknown native file policy')
+    if (!['read-only', 'workspace-write', 'danger-full-access'].includes(policy.mode)) throw new HostOperationError('unsupported', 'unknown native file policy')
     return policy
   }
   const policy = current()
@@ -1429,19 +1420,19 @@ async function authorizeInitialChildCwd(ctx: Context, parent: Agent, cwd: string
   const target = await fs.resolve(cwd, { signal })
   current()
   // Provider-owned canonical targets, not lexical prefixes or opaque-key parsing.
-  if (root && !fs.contains(root, target)) throw new ResourceError('access-denied', 'initial child cwd is outside the parent authorized workspace root')
+  if (root && !fs.contains(root, target)) throw new HostOperationError('access-denied', 'initial child cwd is outside the parent authorized workspace root')
   const processPath = fs.processPath(target)
   // The native manager validates host paths. A different execution world or a
   // mutable symlink alias cannot be silently rebound under the requested identity.
-  if (processPath !== cwd || fs.processPathFromHostPath(cwd) !== cwd) throw new ResourceError('unsupported', 'initial child cwd requires a canonical same-world host path; resolve the existing directory first')
+  if (processPath !== cwd || fs.processPathFromHostPath(cwd) !== cwd) throw new HostOperationError('unsupported', 'initial child cwd requires a canonical same-world host path; resolve the existing directory first')
   const info = await fs.stat(target, signal)
   current()
-  if (!info || info.type !== 'directory') throw new ResourceError('access-denied', 'initial child cwd must be an existing authorized directory')
+  if (!info || info.type !== 'directory') throw new HostOperationError('access-denied', 'initial child cwd must be an existing authorized directory')
   const verify = () => {
     const latest = current(), liveFs = ctx.get('fs')!
-    if (latest.mode !== policy.mode || latest.workspaceRoot !== policy.workspaceRoot) throw new ResourceError('access-denied', 'parent file policy changed during initial child cwd authorization')
+    if (latest.mode !== policy.mode || latest.workspaceRoot !== policy.workspaceRoot) throw new HostOperationError('access-denied', 'parent file policy changed during initial child cwd authorization')
     if (typeof liveFs.processPath !== 'function' || typeof liveFs.processPathFromHostPath !== 'function'
-      || liveFs.processPath(target) !== cwd || liveFs.processPathFromHostPath(cwd) !== cwd) throw new ResourceError('unsupported', 'native filesystem mapping changed before initial child creation')
+      || liveFs.processPath(target) !== cwd || liveFs.processPathFromHostPath(cwd) !== cwd) throw new HostOperationError('unsupported', 'native filesystem mapping changed before initial child creation')
   }
   verify()
   // No mode override enters the native spec: read-only stays read-only and
@@ -1531,7 +1522,7 @@ export interface OwnerNotificationInput { readonly notificationId: string; reado
 export interface OwnerNotificationResult { readonly status: 'accepted' | 'offline' | 'unavailable'; readonly messageId: string | null }
 /** @internal The opened handle proves that a read no longer starts or awaits storage initialization. */
 export type CaptureSource<T> = { readonly opened: T } | { readonly opening: Promise<T> }
-export type ConsumptionStorage = 'records' | 'windows' | 'resources'
+export type ConsumptionStorage = 'records' | 'windows'
 export interface NativeSubagentCountState {
   readonly revision: number
   readonly known: boolean
@@ -1556,11 +1547,8 @@ export interface HostPorts {
   readonly controlsStorage: ControlsStorage
   readonly instrumentStorage: InstrumentStorage
   readonly windowStorage: WindowStorage
-  readonly resourceStorage: ResourceStorage
   /** @internal History catch-up only. A pending/failed open is not a pure read. */
   captureWindowStorage?(): CaptureSource<WindowStorage>
-  /** @internal History catch-up only. A pending/failed open is not a pure read. */
-  captureResourceStorage?(): CaptureSource<ResourceStorage>
   /** @internal Open a needed automatic source before sampling its proof. No-op for an opened handle. */
   prepareConsumptionStorage?(source: ConsumptionStorage): Promise<unknown> | undefined
   /** @internal Previously opened, synchronous source-health and row-identity proof. */
@@ -1577,10 +1565,8 @@ export interface HostPorts {
   readPreparedOwnerCut?(agent: Agent, signal: AbortSignal): Promise<SessionControlsView | null | undefined>
   readonly operatorPrincipal: string
   readonly capabilities: HostCapabilities
-  readonly resourceLifecycle: ResourceLifecycle
   /** Background startup notification retries await registration; factories must not await their flush. */
   readonly notificationObserverReady?: Promise<void>
-  gitRunnerForSession(sessionId: string, signal: AbortSignal): AuthorizedGitRunner
   makeSnapshotMessage(text: string, decisionOnly?: boolean): UserMessage
   /** Program-only proof on the exact live model surface; preparation/log existence is not visibility. */
   snapshotVisible?(caller: HostCaller, actualAgent: Agent, message: UserMessage): boolean
@@ -2209,89 +2195,6 @@ export function hostRemoteContribution(): TypertContribution {
   return { package: REMOTE_CONTRIBUTION.package, face: 'host', schemas: [], model: { services: [], events: [], objects: [] }, invocations: REMOTE_CONTRIBUTION.descriptors }
 }
 
-/** Fixed Git argv execution; subprocess alone is not a sandbox or permission decision. */
-export function createAuthorizedGitRunner(ctx: Context, rawSessionId: string, outerSignal: AbortSignal): AuthorizedGitRunner {
-  const sessionId = SessionId(id(rawSessionId, 'Git sessionId'))
-  const initial = ctx.agents.get(sessionId)
-  if (!initial) throw new ResourceError('unsupported', 'Git requires an existing live session; do not resume a model for resource actions')
-  const fs = ctx.get('fs'), subprocess = ctx.get('subprocess'), policyService = ctx.get('sandboxPolicy'), sandbox = ctx.get('sandbox')
-  if (!fs || !subprocess || !policyService) throw new ResourceError('unsupported', 'filesystem, subprocess and sandboxPolicy peers are required')
-  const current = () => {
-    outerSignal.throwIfAborted()
-    if (ctx.agents.get(sessionId) !== initial) throw new ResourceError('access-denied', 'Git session identity changed')
-    return policyService.resolve({ session: initial.session })
-  }
-  const signalFor = (signal?: AbortSignal) => signal ? AbortSignal.any([outerSignal, signal]) : outerSignal
-  const absolute = (path: string) => {
-    if (typeof path !== 'string' || !isAbsolute(path) || normalize(path) !== path || path.includes('\0')) throw new ResourceError('identity-conflict', 'normalized absolute filesystem path required')
-    return path
-  }
-  const checkLocal = async (path: string, signal: AbortSignal) => {
-    current(); absolute(path)
-    // Only metadata absent from the filesystem seam uses local Node APIs, and only
-    // after the provider proves that host and execution-world paths identify the same file.
-    if (fs.processPathFromHostPath(path) !== path) throw new ResourceError('unsupported', 'stable inode/readlink metadata requires a same-world local filesystem mapping')
-    await fs.lstat(path, {}, signal)
-    signal.throwIfAborted()
-  }
-  const authorize: AuthorizedGitRunner['authorize'] = async (request, signal) => {
-    const control = signalFor(signal), policy = current(); control.throwIfAborted()
-    for (const path of request.paths) {
-      absolute(path)
-      if (request.operation === 'create' || request.operation === 'retire') {
-        if (policy.mode === 'read-only') throw new ResourceError('access-denied', 'existing session file policy is read-only')
-        if (policy.mode === 'workspace-write') {
-          const root = await fs.resolve(policy.workspaceRoot, { signal: control }), target = await fs.resolve(path, { signal: control })
-          if (!fs.contains(root, target)) throw new ResourceError('access-denied', 'Git metadata or worktree path is outside the existing writable root')
-        }
-      }
-    }
-  }
-  return {
-    authorize,
-    async run(argv, cwd, signal) {
-      const control = signalFor(signal), policy = current(); control.throwIfAborted(); absolute(cwd)
-      if (argv[0] !== 'git' || argv[1] !== '--no-optional-locks' || argv[2] !== '--no-pager' || argv[3] !== '-c' || argv[4] !== 'core.hooksPath=/dev/null'
-        || !['rev-parse', 'symbolic-ref', 'worktree', 'check-ref-format', 'show-ref', 'status', 'ls-files', 'update-ref', 'diff', 'ls-tree', 'cat-file'].includes(argv[5] ?? '')
-        || argv.some(value => typeof value !== 'string' || value.includes('\0'))) throw new ResourceError('access-denied', 'only the fixed resource adapter Git argv contract may execute')
-      const env: NodeJS.ProcessEnv = Object.fromEntries(Object.keys(process.env).filter(key => key.toUpperCase().startsWith('GIT_')).map(key => [key, undefined]))
-      Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_PAGER: 'cat', PAGER: 'cat' })
-      const lookupEnv = Object.fromEntries(Object.entries(env).flatMap(([key, value]) => value === undefined ? [] : [[key, value]]))
-      const git = await subprocess.resolveExecutable('git', lookupEnv, control)
-      const original = [git, '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'core.pager=cat', ...argv.slice(1)], bounded = AbortSignal.any([control, AbortSignal.timeout(30000)])
-      let confined: ConfinedArgv | undefined
-      if (policy.mode !== 'danger-full-access') {
-        if (!sandbox) throw new ResourceError('unsupported', 'required Git confinement peer is missing')
-        confined = await sandbox.confine(original, { ...policy, mode: policy.mode }, bounded)
-        if (confined.enforcement !== 'full') throw new ResourceError('unsupported', 'partial file sandbox cannot certify resource effects')
-      }
-      current(); bounded.throwIfAborted()
-      const handle = subprocess.spawn({ argv: confined?.argv ?? original, cwd, stdio: { stdin: 'ignore', stdout: { maxBytes: 16777216 }, stderr: { maxBytes: 65536 } }, graceMs: 3000, signal: bounded, env })
-      let outcome
-      try { outcome = await handle.done }
-      finally { if (!await handle.waitForExit()) throw new ResourceError('unsupported', 'Git process range did not converge') }
-      bounded.throwIfAborted()
-      const stdout = handle.collected.stdout!.readFrom(0), stderr = handle.collected.stderr!.readFrom(0)
-      if (stdout.lossy || stderr.lossy) throw new ResourceError('unsupported', 'Git output exceeded its complete capture budget')
-      if (outcome.exitCode === null || outcome.signal !== null) throw new ResourceError('unsupported', 'Git did not exit normally')
-      if (confined && outcome.exitCode !== 0) {
-        if (classifyRunnerFailure(outcome.exitCode, stderr.text, confined.runnerFailureRules)) throw new ResourceError('unsupported', 'Git sandbox runner failed before execution')
-        if (matchesSignature(outcome.exitCode, stderr.text, confined.denialSignatures)) throw new ResourceError('access-denied', 'Git effect denied by the existing file sandbox')
-      }
-      return { exitCode: outcome.exitCode, stdout: stdout.text, stderr: stderr.text }
-    },
-    async lstat(path, signal) {
-      const control = signalFor(signal); await checkLocal(path, control)
-      const stat = await lstat(path, { bigint: true }); control.throwIfAborted()
-      return { kind: stat.isSymbolicLink() ? 'symlink' : stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : 'other', identity: String(stat.dev) + ':' + String(stat.ino) }
-    },
-    async realpath(path, signal) { const control = signalFor(signal); current(); const target = await fs.resolve(absolute(path), { signal: control }); return fs.processPath(target) },
-    async readFile(path, signal) { const control = signalFor(signal); current(); const target = await fs.resolve(absolute(path), { signal: control }); return fs.readBytes(target, control, 16777216) },
-    async readDirectory(path, signal) { const control = signalFor(signal); current(); const target = await fs.resolve(absolute(path), { signal: control }); return (await fs.listDir(target, control)).map(entry => entry.name) },
-    async readlink(path, signal) { const control = signalFor(signal); await checkLocal(path, control); const value = await readlink(path); control.throwIfAborted(); return value },
-  }
-}
-
 /** Mount actual SDK registrations over independently owned single-table domains. */
 export async function mountHost(ctx: Context, options: HostOptions): Promise<HostMount> {
   const domains: Domain<DomainSpec>[] = []
@@ -2429,14 +2332,6 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const windowStorage: WindowStorage = {
       read: async id => (await openWindows()).read(id),
       compareAndSwap: async (id, expectedRevision, next) => (await openWindows()).compareAndSwap(id, expectedRevision, next),
-    }
-    let resourceOpened: ResourceStorage | undefined
-    const openResources = retryableDomain('resources', parseResourceDocument, table => {
-      return resourceOpened = createDomainResourceStorage(table)
-    })
-    const resourceStorage: ResourceStorage = {
-      read: async () => (await openResources()).read(),
-      compareAndSwap: async (expectedRevision, next) => (await openResources()).compareAndSwap(expectedRevision, next),
     }
     const grants = createDomainVersionedStorage(await open('policy_grants', parsePolicyGrants), 'state', parsePolicyGrants)
     const identity = createHostAuthority(ctx, controlsStorage, grants)
@@ -3036,7 +2931,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (elapsedMs >= 1000) bucket.over1000Ms++
     }
     const ports: HostPorts = {
-      controlsStorage, instrumentStorage, windowStorage, resourceStorage, ...identity, readSessionPolicy, teamState, teamRole,
+      controlsStorage, instrumentStorage, windowStorage, ...identity, readSessionPolicy, teamState, teamRole,
       deliveryDirectory: (owner, signal) => deliveryDirectory(ctx, owner, signal),
       deliveryOrdinary: (owner, signal, createdAt) => deliveryOrdinary(ctx, owner, signal, createdAt),
       deliveryModeEpoch(owner) {
@@ -3048,11 +2943,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         return cut == null ? cut : cut.proofCurrent() ? cut.view : null
       },
       captureWindowStorage: () => windowOpened === undefined ? { opening: openWindows() } : { opened: windowOpened },
-      captureResourceStorage: () => resourceOpened === undefined ? { opening: openResources() } : { opened: resourceOpened },
       prepareConsumptionStorage(source) {
         if (source === 'records') return proveInstruments === undefined ? openInstruments() : undefined
         if (source === 'windows') return windowOpened === undefined ? openWindows() : undefined
-        return resourceOpened === undefined ? openResources() : undefined
       },
       consumptionStorageProof: (instance, _coordinator, _workspace, decisionOnly) => {
         if (decisionOnly) return [proveInstruments?.(instance)]
@@ -3129,15 +3022,14 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         // Native steering acceptance is not durable delivery or business completion.
         return { status: 'accepted', messageId: message.id }
       },
-      gitRunnerForSession(sessionId, signal) { return createAuthorizedGitRunner(ctx, sessionId, AbortSignal.any([signal, lifetime.signal])) },
       async authorizeInitialChildCwd(exec, cwd) {
         lifetime.signal.throwIfAborted(); exec.signal.throwIfAborted()
         const caller = agentCaller(ctx, exec.agent)
         await identity.authorizeCaller(caller, caller.sessionId!)
         if (typeof cwd !== 'string' || cwd.length === 0 || cwd.length > 16384 || cwd.includes('\0') || !isAbsolute(cwd) || normalize(cwd) !== cwd) throw new ControlsError('invalid-input', 'cwd must be a bounded normalized absolute path')
-        if (!hasNativeInitialChildCwd(ctx)) throw new ResourceError('unsupported', 'nativeInitialChildCwd unsupported; no child was requested')
+        if (!hasNativeInitialChildCwd(ctx)) throw new HostOperationError('unsupported', 'nativeInitialChildCwd unsupported; no child was requested')
         const verify = await authorizeInitialChildCwd(ctx, exec.agent!, cwd, AbortSignal.any([exec.signal, lifetime.signal]))
-        if (!hasNativeInitialChildCwd(ctx)) throw new ResourceError('unsupported', 'nativeInitialChildCwd unsupported; no child was requested')
+        if (!hasNativeInitialChildCwd(ctx)) throw new HostOperationError('unsupported', 'nativeInitialChildCwd unsupported; no child was requested')
         verify()
         // This is a fresh technical read, not a reusable authorization token.
         // Creation repeats the full scope check at its own native effect boundary.
@@ -3156,17 +3048,17 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         const cwd = raw.cwd === undefined ? undefined : bounded(raw.cwd, 'cwd', 16384)
         if (cwd !== undefined && (!isAbsolute(cwd) || normalize(cwd) !== cwd)) throw new ControlsError('invalid-input', 'cwd must be a normalized absolute path')
         const native = ctx.get('subagents') as (Context['subagents'] & NativeActivationFacade) | undefined
-        if (!native || typeof native.startActivation !== 'function') throw new ResourceError('unsupported', 'native continuable creation is unavailable; no child was requested')
+        if (!native || typeof native.startActivation !== 'function') throw new HostOperationError('unsupported', 'native continuable creation is unavailable; no child was requested')
         // No replacement provider is loaded: an explicit cwd requires the native
         // activation contract, and an unsupported host creates no child at all.
-        if (cwd !== undefined && !hasNativeInitialChildCwd(ctx)) throw new ResourceError('unsupported', 'nativeInitialChildCwd unsupported; no child was requested')
+        if (cwd !== undefined && !hasNativeInitialChildCwd(ctx)) throw new HostOperationError('unsupported', 'nativeInitialChildCwd unsupported; no child was requested')
         const control = AbortSignal.any([exec.signal, lifetime.signal])
         const verifyCwd = cwd === undefined ? undefined : await authorizeInitialChildCwd(ctx, exec.agent!, cwd, control)
         await requireTool(exec.agent, 'workflows_delegate', control)
         const maxDepth = native.resolveMaxDepth()
         lifetime.signal.throwIfAborted(); exec.signal.throwIfAborted(); agentCaller(ctx, exec.agent)
         verifyCwd?.()
-        if (cwd !== undefined && !hasNativeInitialChildCwd(ctx)) throw new ResourceError('unsupported', 'nativeInitialChildCwd unsupported; no child was requested')
+        if (cwd !== undefined && !hasNativeInitialChildCwd(ctx)) throw new HostOperationError('unsupported', 'nativeInitialChildCwd unsupported; no child was requested')
         // Public manager owns provider capability/depth checks, permissions, lineage,
         // factory headers and durable descriptors. Never mutate parent/child metadata.
         // Upstream keeps the reserved identity and resolves the task directory
@@ -3273,10 +3165,6 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         return await opening
       },
       async readPolicyGrants() { const raw = await grants.read(); return raw === undefined ? parsePolicyGrants({ schemaVersion: 1, revision: 0, grants: [] }) : parsePolicyGrants(raw) },
-      resourceLifecycle: {
-        async closeEntrypoints() { return { closed: false, nativeColdResumeClosed: false } },
-        async verifyInitialBinding() { return false },
-      },
     }
     runtime = await options.createRuntime(ports)
     const active = runtime

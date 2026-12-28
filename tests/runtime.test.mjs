@@ -436,13 +436,13 @@ const retainedIdentity = { repositoryPath: '/fixture/repo', root: '/fixture', pa
 test('cold reads leave retained tree metadata untouched and neither publish nor probe it', async t => {
   const f = await fixture(t, { initialPolicy: policy(undefined, { binding: { enabled: true }, lifecycle: { enabled: true } }) })
   const root = await f.read()
-  await f.resourceStorage.compareAndSwap(0, core.parseResourceDocument({ schemaVersion: 1, revision: 1, leases: [], resources: [{
+  assert.equal(await f.resourceStorage.compareAndSwap(0, { schemaVersion: 1, revision: 1, leases: [], resources: [{
     resourceId: 'retained-tree', controlWorkspaceId: 'W', ownerInstanceId: root.instance.instrumentInstanceId,
     identity: retainedIdentity, status: 'retained', business: { status: '待补修；不是物理空闲' }, businessAuthorId: 'agent:root',
     references: [{ bindingId: 'historical-binding', instrumentInstanceId: root.instance.instrumentInstanceId,
       sessionId: 'old-child', state: 'cold', reusable: true, entryOpen: true }],
     retireRequest: null, entrancesClosed: false, nativeColdResumeClosed: false, diagnostic: null,
-  }] }))
+  }] }), true)
   f.cold.set('root', f.agents.get('root')); f.agents.delete('root')
   const before = await f.resourceStorage.read()
   const cold = await f.read('root', operator)

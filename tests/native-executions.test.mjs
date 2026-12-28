@@ -24,7 +24,7 @@ registerHooks({
   },
 })
 const {
-  applyNativeExecutionEvent, latestNativeExecutions, nativeChildrenForObservation, nativeExecutionActivity,
+  applyNativeExecutionEvent, latestNativeExecutions, nativeExecutionActivity,
   nativeExecutionLane, parseNativeExecutionFact, projectNativeExecution,
 } = await import('../src/controls/native-executions.ts')
 const { parseRuntimeDocument } = await import('../src/controls/runtime-state.ts')
@@ -180,32 +180,15 @@ test('the snapshot list is bounded to the latest 64 rows newest first', () => {
   assert.equal(latest.at(-1).executionId, 'child-6')
 })
 
-test('nativeChildren is only the created-tree relation and keeps a null creator header', () => {
-  const creator = fold([[created({ headerCwd: '/trees' }), 100], [start(), 110], [end('completed'), 120]])
-  const sibling = parseNativeExecutionFact({ ...creator, executionId: 'sibling', sessionId: 'sibling', parentSessionId: 'root', headerCwd: '/trees' })
-  const noHeader = parseNativeExecutionFact({ ...creator, executionId: 'no-header', sessionId: 'no-header', headerCwd: null })
-  const other = parseNativeExecutionFact({ ...creator, executionId: 'other', sessionId: 'other', headerCwd: '/trees/A' })
-  const children = nativeChildrenForObservation('child', [sibling, noHeader, other, creator])
-  assert.deepEqual(children, [
-    { sessionId: 'child', headerCwd: '/trees', relation: 'created-tree', source: 'observed' },
-  ], 'same path and other children never create a path-equality relation')
-  assert.deepEqual(nativeChildrenForObservation('no-header', [creator, noHeader]), [
-    { sessionId: 'no-header', headerCwd: null, relation: 'created-tree', source: 'observed' },
-  ], 'a creator row survives even without a readable header cwd, with an explicit null')
-  assert.deepEqual(nativeChildrenForObservation('nobody', [creator]), [])
-  assert.deepEqual(nativeChildrenForObservation('child', []), [])
-})
-
-test('lane and view projection label assignment/binding associations as inferred and carry no worktree claim', () => {
+test('native execution infers a lane only from assignment and never claims a worktree', () => {
   const row = fold([[created(), 100], [start(), 110], [end('completed'), 120]])
   const assignment = { workflowId: 'flow', ticketIds: ['A'] }
-  const lane = nativeExecutionLane(assignment, { task: 'Build A', ticketIds: ['A'] })
-  assert.deepEqual(lane, { workflowId: 'flow', ticketIds: ['A'], task: 'Build A', source: 'inferred' })
-  assert.deepEqual(nativeExecutionLane(undefined, { task: 'unbound', ticketIds: ['B'] }), { workflowId: null, ticketIds: ['B'], task: 'unbound', source: 'inferred' })
-  assert.equal(nativeExecutionLane(undefined, undefined), null)
-  const view = projectNativeExecution(row, assignment, { task: 'Build A', ticketIds: ['A'] }, { status: 'running' })
+  const lane = nativeExecutionLane(assignment)
+  assert.deepEqual(lane, { workflowId: 'flow', ticketIds: ['A'], task: null, source: 'inferred' })
+  assert.equal(nativeExecutionLane(undefined), null)
+  const view = projectNativeExecution(row, assignment, { status: 'running' })
   assert.equal(view.activity, 'running')
-  assert.equal(view.lane.source, 'inferred')
+  assert.deepEqual(view.lane, lane)
   assert.equal(Object.hasOwn(view, 'worktree'), false, 'the view no longer exposes a header-path worktree association')
   assert.equal(view.headerCwd, '/trees/A')
   assert(Object.isFrozen(view))

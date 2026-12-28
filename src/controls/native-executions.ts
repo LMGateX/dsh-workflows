@@ -36,23 +36,13 @@ export interface NativeExecutionLane {
   readonly workflowId: string | null
   readonly ticketIds: readonly string[]
   readonly task: string | null
-  /** Associations resolved from assignment/binding are inferred, never a strong binding. */
+  /** The current assignment is not proof of task completion or physical isolation. */
   readonly source: 'inferred'
 }
 export interface NativeExecutionView extends NativeExecutionFact {
   readonly activity: NativeExecutionActivity
   readonly lane: NativeExecutionLane | null
 }
-/** One read-time association shown on a worktree observation row; never a usage claim. */
-export interface NativeExecutionChild {
-  readonly sessionId: string
-  /** The creator's stored header value; null is retained, not treated as a missing row. */
-  readonly headerCwd: string | null
-  /** Only an observed `create_worktree` creator relation; no path-equality relation exists. */
-  readonly relation: 'created-tree'
-  readonly source: 'observed'
-}
-
 /** Snapshot cap only; the durable owner document retains one row per child. */
 export const NATIVE_EXECUTION_SNAPSHOT_LIMIT = 64
 
@@ -215,36 +205,13 @@ export interface NativeExecutionAssignmentSource {
   readonly workflowId: string | null
   readonly ticketIds: readonly string[]
 }
-export interface NativeExecutionBindingSource {
-  readonly task?: string
-  readonly ticketIds?: readonly string[]
-}
-/** Assignment/binding association is inferred; it never creates or rewrites a binding. */
-export function nativeExecutionLane(assignment: NativeExecutionAssignmentSource | undefined,
-  binding: NativeExecutionBindingSource | undefined): NativeExecutionLane | null {
-  if (assignment === undefined && binding === undefined) return null
-  return freeze({ workflowId: assignment?.workflowId ?? null, ticketIds: assignment?.ticketIds ?? binding?.ticketIds ?? [],
-    task: binding?.task ?? null, source: 'inferred' })
-}
 
-/**
- * Read-time child association for one observed tree. Only the observed tree creator yields a
- * `created-tree` row; the creator's header cwd is carried as source data and may be null. No
- * path-equality relation is produced: a matching header path does not prove the child started
- * in, or uses, that tree.
- */
-export function nativeChildrenForObservation(creatorSessionId: string,
-  facts: readonly NativeExecutionFact[]): readonly NativeExecutionChild[] {
-  const rows: NativeExecutionChild[] = []
-  for (const fact of facts) {
-    if (fact.sessionId !== creatorSessionId) continue
-    rows.push(freeze({ sessionId: fact.sessionId, headerCwd: fact.headerCwd, relation: 'created-tree', source: 'observed' }))
-  }
-  return freeze(rows.sort((a, b) => a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0))
+export function nativeExecutionLane(assignment: NativeExecutionAssignmentSource | undefined): NativeExecutionLane | null {
+  if (assignment === undefined) return null
+  return freeze({ workflowId: assignment.workflowId, ticketIds: assignment.ticketIds, task: null, source: 'inferred' })
 }
 
 export function projectNativeExecution(fact: NativeExecutionFact, assignment: NativeExecutionAssignmentSource | undefined,
-  binding: NativeExecutionBindingSource | undefined,
   agent: { readonly status?: string } | undefined): NativeExecutionView {
-  return freeze({ ...fact, activity: nativeExecutionActivity(agent), lane: nativeExecutionLane(assignment, binding) })
+  return freeze({ ...fact, activity: nativeExecutionActivity(agent), lane: nativeExecutionLane(assignment) })
 }

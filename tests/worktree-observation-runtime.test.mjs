@@ -46,6 +46,8 @@ test('native creation history is never scanned or probed on child creation, read
     assert.ok(view.nativeExecutions.some(row => row.sessionId === child.id))
     assert.equal(view.worktreeObservations, undefined)
     assert.equal(view.worktreeBindings, undefined)
+    assert.equal('resources' in view, false)
+    assert.equal(view.capabilities.some(row => row.key === 'multiRootGitWriteScopes'), false)
     const { collections } = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
     for (const key of ['resource', 'worktree-observation', 'worktree-binding']) assert.equal(collections[key], undefined)
     assert.equal(collections['native-execution'].rows.some(row => row.recordId === child.id), true)

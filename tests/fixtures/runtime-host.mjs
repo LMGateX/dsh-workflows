@@ -63,7 +63,6 @@ registerHooks({
 export const core = {
   ...await import('../../src/controls/index.ts'),
   ...await import('../../src/controls/windows.ts'),
-  ...await import('../../src/controls/resources.ts'),
   ...await import('../../src/controls/versioned-storage.ts'),
   ...await import('../../src/controls/remote-contract.ts'),
 }
@@ -156,7 +155,8 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
   const controlsStorage = new core.MemoryControlsStorage()
   const instrumentStorage = new core.MemoryInstrumentStorage()
   const windowStorage = new core.MemoryWindowStorage()
-  const resourceStorage = new core.MemoryResourceStorage()
+  // Obsolete ports are tripwires only: no legacy parser, adapter or lifecycle runs.
+  const resourceStorage = new core.MemoryVersionedStorage(value => value)
   const grants = new core.MemoryVersionedStorage(core.parsePolicyGrants)
   const workspace = { id: 'W', path: '/fixture', title: 'fixture' }
   const ctx = {
@@ -174,7 +174,6 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
   }
   let runtime
   let notify = async () => ({ status: 'offline', messageId: null })
-  let runnerFactory = () => { throw new core.ResourceError('access-denied', 'no permitted fake runner installed') }
   const units = new Map()
   /** @type {import('../../src/host.ts').HostPorts} */
   const ports = {
@@ -199,8 +198,7 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
       return units.get(name)
     },
     async readPolicyGrants() { return await grants.read() ?? { schemaVersion: 1, revision: 0, grants: [] } },
-    gitRunnerForSession(sessionId, control) { gitCalls.push({ sessionId, signal: control }); return runnerFactory(sessionId, control) },
-    resourceLifecycle: { async verifyInitialBinding() { return false }, async closeEntrypoints() { return { closed: false, nativeColdResumeClosed: false } } },
+    gitRunnerForSession(sessionId) { gitCalls.push(sessionId); assert.fail('retired Git runner invoked') },
   }
   // The native host would report a created child as live and a disposed one as gone;
   // both observations reach the fixture through the runtime facade the test drives.
@@ -225,7 +223,6 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
     units, grants, observations, gitCalls, guards, notificationCalls,
     setNotify(fn) { notify = fn },
     async reopen() { await runtime.dispose(); runtime = wrapRuntime(await createRuntime(ports, { runtimeId: 'fixture-' + ++serial, consumptionTimeoutMs, ...(now ? { now } : {}) })); f.runtime = runtime; return runtime },
-    setRunner(fn) { runnerFactory = fn },
     async read(id = 'root', who = caller(id)) { return runtime.readSession(who, id, signal()) },
     async save(intent) { return runtime.savePolicy(operator, intent, (await runtime.readPolicy(operator, signal())).revision, signal()) },
     async apply(action, fields, id = 'root', who = caller(id)) {
@@ -271,7 +268,9 @@ export async function mountedFixture(t, { workspacePath = '/fixture', futureNati
   new sdk.TypertRegistry(ctx); new sdk.SystemPrompt(ctx, sdk.SystemPrompt.Config({})); new sdk.ToolsService(ctx)
   ctx.tools.setRoot(new sdk.NativeToolRegistry())
   const units = new Map([...seedUnits].map(([name, rows]) => [name, new Map(rows)]))
+  const openedUnits = new Set()
   const backend = { kv: { async open(descriptor) {
+    openedUnits.add(descriptor.name)
     let rows = units.get(descriptor.name)
     if (!rows) { rows = new Map(); units.set(descriptor.name, rows) }
     return { async loadAll() { return { global: null, tables: { records: Object.fromEntries(rows) } } },
@@ -332,6 +331,13 @@ export async function mountedFixture(t, { workspacePath = '/fixture', futureNati
   // mounts intentionally remain OFF until an individual test enables them.
   if (enabledNativeCounter) await saveEnabledFixturePolicy(policy())
   return { ctx, root, child, agents, nativeLive, peer, runtime, mounted, sessionLogs, sessionReads, saveEnabledFixturePolicy,
+    // Write fixture input at the raw KV boundary, never through a product adapter.
+    seedUnopenedUnit(name, key, value) {
+      assert.equal(openedUnits.has(name), false, `already opened: ${name}`)
+      if (!units.has(name)) units.set(name, new Map())
+      units.get(name).set(key, structuredClone(value))
+    },
+    openedUnits,
     snapshotUnits: () => structuredClone(units), get runtimeStorage() { return runtimeStorage },
     // This fixture stands in for a normal model dispatch; raw/stale calls use executeRegistryTool directly.
     execute(name, args = {}, agent = root) { return executeModelTool(ctx, { name, arguments: args, callId: 'registry-' + ++serial, agent, signal: signal() }, load) },

@@ -252,10 +252,11 @@ test('actual Cordis/Typert gateway dispatches strict bound Remote and rejects fo
   assert.deepEqual([...f.units.keys()].sort(), ['workflows_authoring_sessions', 'workflows_controls', 'workflows_policy_grants', 'workflows_supervision_config'])
   assert.equal(await f.mounted.ports.instrumentStorage.read('missing'), undefined)
   assert.equal(await f.mounted.ports.windowStorage.read('missing'), undefined)
-  assert.equal(await f.mounted.ports.resourceStorage.read(), undefined)
-  assert.equal(f.units.size, 7, 'the first session reads open the remaining domains')
-  assert.equal(await f.mounted.ports.resourceLifecycle.verifyInitialBinding(), false)
-  assert.deepEqual(await f.mounted.ports.resourceLifecycle.closeEntrypoints(), { closed: false, nativeColdResumeClosed: false })
+  assert.equal(f.units.size, 6, 'only instrument and window reads open additional domains')
+  assert.equal(api.createAuthorizedGitRunner, undefined)
+  for (const name of ['resourceStorage', 'captureResourceStorage', 'resourceLifecycle', 'gitRunnerForSession']) {
+    assert.equal(name in f.mounted.ports, false, name)
+  }
 })
 test('native tree results and peer contexts bypass even an available old observer', options, async t => {
   const observed = []
@@ -365,59 +366,6 @@ test('rejected native step neither consumes nor injects instrument messages', op
   assert.equal(f.mounted.ports.liveAgent('owner'), f.owner)
   assert.equal(f.mounted.ports.liveAgents()[0], f.owner)
 })
-function runnerFixture(overrides = {}) {
-  const f = authorityFixture(), launched = [], confined = []
-  let mode = 'workspace-write', exitCode = 0, stdout = 'fixture', stderr = '', lossy = false, enforcement = 'full', quiesced = 0
-  const fs = { async resolve(path) { return { displayPath: path, targetKey: path } }, processPath: target => target.displayPath, contains(root, child) { return child.displayPath === root.displayPath || child.displayPath.startsWith(root.displayPath + '/') } }
-  const sandbox = { async confine(argv, policy) { confined.push({ argv, policy }); return { argv: ['sandbox-runner', '--', ...argv], enforcement, denialSignatures: ['permission denied'], runnerFailureRules: [{ fatalSignatures: ['runner unavailable'] }] } } }
-  const subprocess = {
-    async resolveExecutable(name) { assert.equal(name, 'git'); return '/usr/bin/git' },
-    spawn(spec) {
-      launched.push(spec)
-      return { done: Promise.resolve({ exitCode, signal: null }), async waitForExit() { quiesced++; return true },
-        collected: { stdout: { readFrom: () => ({ text: stdout, lossy }) }, stderr: { readFrom: () => ({ text: stderr, lossy: false }) } } }
-    },
-  }
-  const services = { fs, sandbox, subprocess, sandboxPolicy: { resolve: () => ({ mode, workspaceRoot: '/fixture', sessionId: 'owner' }) }, ...overrides }
-  f.ctx.get = name => services[name]
-  return { ...f, services, launched, confined, runner: api.createAuthorizedGitRunner(f.ctx, 'owner', signal()), setMode(value) { mode = value }, setOutput(code, err = '', truncated = false) { exitCode = code; stderr = err; lossy = truncated }, setEnforcement(value) { enforcement = value }, get quiesced() { return quiesced } }
-}
-const gitArgs = ['git', '--no-optional-locks', '--no-pager', '-c', 'core.hooksPath=/dev/null', 'rev-parse', '--show-toplevel']
-test('typed Git runner confines fixed argv, preserves caller root and rejects unknown/partial routes', options, async () => {
-  const f = runnerFixture()
-  assert.deepEqual(await f.runner.run(gitArgs, '/fixture'), { exitCode: 0, stdout: 'fixture', stderr: '' })
-  assert.equal(f.confined[0].policy.workspaceRoot, '/fixture')
-  assert.equal(f.launched[0].argv[0], 'sandbox-runner')
-  assert.equal(f.launched[0].stdio.stdin, 'ignore')
-  assert.equal(f.quiesced, 1)
-  await assert.rejects(f.runner.run(['git', '--no-optional-locks', '--no-pager', '-c', 'core.hooksPath=/dev/null', 'config', '--global', 'fake', 'value'], '/fixture'), { code: 'access-denied' })
-  await assert.rejects(f.runner.authorize({ operation: 'create', paths: ['/other/worktree'] }), { code: 'access-denied' })
-  f.setMode('read-only')
-  await assert.rejects(f.runner.authorize({ operation: 'retire', paths: ['/fixture/tree'] }), { code: 'access-denied' })
-  f.setMode('workspace-write'); f.setEnforcement('partial')
-  await assert.rejects(f.runner.run(gitArgs, '/fixture'), { code: 'unsupported' })
-  assert.equal(f.launched.length, 1)
-})
-test('typed Git output, confinement failure and credential/config redirection fail closed', options, async () => {
-  const f = runnerFixture(), prior = process.env.GIT_DIR
-  process.env.GIT_DIR = '/malicious/shared-metadata'
-  try {
-    await f.runner.run(gitArgs, '/fixture')
-    assert(Object.hasOwn(f.launched[0].env, 'GIT_DIR')); assert.equal(f.launched[0].env.GIT_DIR, undefined)
-    assert.equal(f.launched[0].env.GIT_CONFIG_NOSYSTEM, '1')
-    assert(f.confined[0].argv.includes('core.fsmonitor=false'))
-  } finally { if (prior === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = prior }
-  f.setOutput(1, 'permission denied')
-  await assert.rejects(f.runner.run(gitArgs, '/fixture'), { code: 'access-denied' })
-  f.setOutput(1, 'runner unavailable')
-  await assert.rejects(f.runner.run(gitArgs, '/fixture'), { code: 'unsupported' })
-  f.setOutput(0, '', true)
-  await assert.rejects(f.runner.run(gitArgs, '/fixture'), { code: 'unsupported' })
-  const absent = runnerFixture({ sandbox: undefined })
-  await assert.rejects(absent.runner.run(gitArgs, '/fixture'), { code: 'unsupported' })
-  assert.equal(absent.launched.length, 0)
-})
-
 test('Remote in-flight work observes teardown cancellation, drains before disposal and cannot call afterward', options, async t => {
   const f = await assembly(t)
   let enteredResolve; const entered = new Promise(resolve => { enteredResolve = resolve })
@@ -636,64 +584,6 @@ test('operator revocation and agent policy commits share one permission-effect q
   assert.equal((await f.mounted.ports.readPolicyGrants()).grants[0].enabled, false)
 })
 
-test('concrete resource Git adapter composes with actual host runner prefix, authorization, lookup and confined spawn', options, async () => {
-  const { concreteGitAdapter } = await import('../src/controls/git-worktrees.ts')
-  const f = runnerFixture(), oid = 'a'.repeat(40), common = '/fixture/repo/.git'
-  const branches = new Map([['/fixture/repo', 'refs/heads/main'], ['/fixture/borrowed', 'refs/heads/borrowed']])
-  const gitDirs = new Map([['/fixture/repo', common], ['/fixture/borrowed', common + '/worktrees/borrowed']])
-  const directories = new Set(['/fixture', '/fixture/repo', common, '/fixture/worktrees', '/fixture/borrowed', common + '/worktrees/borrowed'])
-  const authorizations = [], lookups = []; let drained = 0
-  f.services.subprocess.resolveExecutable = async (name, _env, control) => { control.throwIfAborted(); lookups.push(name); return '/usr/bin/git' }
-  f.services.subprocess.spawn = spec => {
-    f.launched.push(spec)
-    const hook = spec.argv.indexOf('core.hooksPath=/dev/null'), verb = spec.argv[hook + 1], args = spec.argv.slice(hook + 2)
-    assert.deepEqual(spec.argv.slice(hook - 3, hook + 1), ['--no-optional-locks', '--no-pager', '-c', 'core.hooksPath=/dev/null'])
-    let stdout = '', exitCode = 0
-    if (verb === 'rev-parse') {
-      if (args.includes('--show-toplevel')) stdout = spec.cwd
-      else if (args.includes('--git-common-dir')) stdout = common
-      else if (args.includes('--absolute-git-dir')) stdout = gitDirs.get(spec.cwd)
-      else if (args.includes('--verify')) stdout = oid
-      else throw new Error('unexpected rev-parse fixture query')
-    } else if (verb === 'symbolic-ref') stdout = branches.get(spec.cwd)
-    else if (verb === 'show-ref') exitCode = [...branches.values()].includes(args.at(-1)) ? 0 : 1
-    else if (verb === 'worktree' && args[0] === 'list') stdout = [...branches].map(([path, branch]) => 'worktree ' + path + '\0HEAD ' + oid + '\0branch ' + branch + '\0\0').join('')
-    else if (verb === 'worktree' && args[0] === 'add') {
-      const path = args[args.indexOf('--') + 1], gitDir = common + '/worktrees/' + args[2]
-      directories.add(path); directories.add(gitDir); branches.set(path, 'refs/heads/' + args[2]); gitDirs.set(path, gitDir)
-    } else if (!['check-ref-format', 'status', 'ls-files', 'diff'].includes(verb)) throw new Error('unexpected fixture verb: ' + verb)
-    assert.equal(typeof stdout, 'string')
-    return { done: Promise.resolve({ exitCode, signal: null }), async waitForExit() { drained++; return true }, collected: {
-      stdout: { readFrom: () => ({ text: stdout, lossy: false }) }, stderr: { readFrom: () => ({ text: '', lossy: false }) } } }
-  }
-  // Only metadata is fake. Actual Host run/authorize/signal/argv/lookup/confinement
-  // execute beneath the real concrete adapter; no process, shell or grant is widened.
-  const runner = { ...f.runner,
-    async authorize(request, control) { authorizations.push(request); return f.runner.authorize(request, control) },
-    async lstat(path, control) { control?.throwIfAborted(); if (!directories.has(path)) throw Object.assign(new Error('absent'), { code: 'ENOENT' }); return { kind: 'directory', identity: 'inode:' + path } },
-    async realpath(path, control) { control?.throwIfAborted(); return path },
-    async readFile() { throw new Error('clean fixture has no content reads') }, async readlink() { throw new Error('no symlinks') }, async readDirectory() { return [] },
-  }
-  const git = concreteGitAdapter(runner)
-  const borrowed = await git.borrow('/fixture/borrowed', signal())
-  assert.equal(borrowed.ownership, 'borrowed'); assert.equal(borrowed.branchOwned, false)
-  assert.equal((await git.inspect(borrowed, signal())).identityVerified, true)
-  const planned = await git.planCreate({ repositoryPath: '/fixture/repo', root: '/fixture/worktrees', name: 'feature', startPoint: 'HEAD' }, signal())
-  assert.equal(planned.pathIdentity, null)
-  const created = await git.create(planned, signal()), facts = await git.inspect(created, signal())
-  assert.equal(created.branchRef, 'refs/heads/feature'); assert.equal(created.ownership, 'owned')
-  assert.equal(facts.identityVerified, true); assert.equal(facts.exists, true); assert.deepEqual(facts.tracked, [])
-  assert(authorizations.some(request => request.operation === 'borrow'))
-  assert(authorizations.some(request => request.operation === 'create' && request.paths.includes(common)))
-  assert.equal(lookups.length, f.launched.length); assert.equal(f.confined.length, f.launched.length); assert.equal(drained, f.launched.length)
-  assert(f.launched.every(spec => spec.argv[0] === 'sandbox-runner'))
-  assert(f.confined.every(wrap => wrap.policy.mode === 'workspace-write' && wrap.policy.workspaceRoot === '/fixture'))
-  const before = f.launched.length; f.setMode('read-only')
-  await assert.rejects(git.planCreate({ repositoryPath: '/fixture/repo', root: '/fixture/worktrees', name: 'another', startPoint: 'HEAD' }, signal()), { code: 'access-denied' })
-  assert.equal(f.launched.length, before)
-  for (const argv of [ ['git', '-c', 'core.hooksPath=/dev/null', 'status'], ['git', '--no-optional-locks', '--no-pager', '-c', 'core.hooksPath=/tmp/untrusted', 'status'], ['git', '--no-optional-locks', '--no-pager', '-c', 'core.hooksPath=/dev/null', 'config', '--global', 'fake', 'value'] ]) await assert.rejects(f.runner.run(argv, '/fixture'), { code: 'access-denied' })
-  assert.equal(f.launched.length, before)
-})
 test('operator workspace navigation exposes actual sessionIds without loading cold sessions or creating instruments', options, async t => {
   const f = await assembly(t), beforeRows = [...f.units.get('workflows_controls')]
   const beforeAgents = f.mounted.ports.liveAgents()

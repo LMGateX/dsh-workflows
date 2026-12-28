@@ -12,7 +12,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { CaptureSource, ConsumptionStorage, HostEvent, HostPorts, NativeSubagentStop, RuntimeFacade, SupervisionFacts } from './host.js'
-import { WorkspaceControls } from './controls/index.js'
+import { HostOperationError, WorkspaceControls } from './controls/index.js'
 import type { InstrumentInstance, SessionControlsView } from './controls/index.js'
 import { SessionInstruments, referenceIdentityHistory } from './controls/instruments.js'
 import { OwnerDecisionPolicyStore, ownerDecisionPolicyTableName, parseOwnerDecisionPolicyDocument } from './controls/owner-decision-policy.js'
@@ -27,7 +27,6 @@ import { SessionWindows, parseWindowDocument } from './controls/windows.js'
 import type { ExecutionToken, WindowProgramPort, WindowCompactRequest, WindowPurgeRequest, WindowModelRows } from './controls/windows.js'
 import { InstrumentConsumption, referenceValues } from './controls/consumption.js'
 import type { ConsumptionIdentity, ConsumptionProgramPort, ConsumptionReadTiming, ConsumptionSnapshot } from './controls/consumption.js'
-import { ResourceError } from './controls/resources.js'
 import { INITIAL_RUNTIME_DOCUMENT, parseRuntimeDocument } from './controls/runtime-state.js'
 import type { RuntimeDocument, RuntimeStorage, TaskAssignment, TeamLink } from './controls/runtime-state.js'
 import { applyNativeExecutionEvent, latestNativeExecutions, projectNativeExecution } from './controls/native-executions.js'
@@ -1383,7 +1382,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const facts=runtime.nativeExecutions.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId)
       const nativeRows=facts.map(fact=>{
         const assignment=runtime.assignments.find(row=>row.sessionId===fact.sessionId&&row.instrumentInstanceId===view.instance.instrumentInstanceId)
-        const value=projectNativeExecution(fact,assignment,undefined,ports.liveAgent(fact.sessionId) as unknown as {readonly status?:string}|undefined)
+        const value=projectNativeExecution(fact,assignment,ports.liveAgent(fact.sessionId) as unknown as {readonly status?:string}|undefined)
         return {...modelSource('native-execution',[fact.sessionId],sourceVersion([runtime.revision,value.activity,fact.recordedAt]),value),recordId:fact.sessionId,durable:false,preview:{...value}}
       })
       add('native-execution',nativeRows,nativeRows.map(row=>[row.key,row.sourceVersion]))
@@ -1563,7 +1562,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const ownerFacts=runtimeDocument.nativeExecutions.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId)
       nativeExecutions=latestNativeExecutions(ownerFacts).map(fact=>{
         const assignment=runtimeDocument.assignments.find(row=>row.sessionId===fact.sessionId&&row.instrumentInstanceId===view.instance.instrumentInstanceId)
-        return projectNativeExecution(fact,assignment,undefined,ports.liveAgent(fact.sessionId) as unknown as {readonly status?:string}|undefined)
+        return projectNativeExecution(fact,assignment,ports.liveAgent(fact.sessionId) as unknown as {readonly status?:string}|undefined)
       })
       const failure=[...nativeExecutionFailures].find(([sessionId,row])=>row.owner===view.instance.instrumentInstanceId
         ||row.owner===null&&cachedSessions.get(sessionId)?.instance.instrumentInstanceId===view.instance.instrumentInstanceId)
@@ -1631,7 +1630,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const decisions = await decisionView(view, projectionOwner(view, sessionId, permission) ? decisionStore : null)
       records = documentRecords(records, decisions, deliveryMap ? maps?.includes : undefined) as typeof records
     }
-    const draft={sessionId,caller,delegateRegistered,ownerDecisionPolicy,policyGrants:{...grants,grants:grants.grants.filter(row=>permission.kind==='coordinator'?managed.has(row.sessionId):row.sessionId===sessionId)},instance:view.instance,policy:view.policy,...(assignment===undefined?{}:{assignment:assignmentScope?.kind==='assigned'?{workflowId:assignmentScope.workflowId,ticketIds:assignmentScope.ticketIds}:{workflowId:assignment.workflowId,ticketIds:assignment.ticketIds}}),records,windows:windowView,resources:[],nativeStops,...(permission.kind==='coordinator'?{nativeExecutions}:{}),...(nativeCount===undefined?{}:{nativeCount}),
+    const draft={sessionId,caller,delegateRegistered,ownerDecisionPolicy,policyGrants:{...grants,grants:grants.grants.filter(row=>permission.kind==='coordinator'?managed.has(row.sessionId):row.sessionId===sessionId)},instance:view.instance,policy:view.policy,...(assignment===undefined?{}:{assignment:assignmentScope?.kind==='assigned'?{workflowId:assignmentScope.workflowId,ticketIds:assignmentScope.ticketIds}:{workflowId:assignment.workflowId,ticketIds:assignment.ticketIds}}),records,windows:windowView,nativeStops,...(permission.kind==='coordinator'?{nativeExecutions}:{}),...(nativeCount===undefined?{}:{nativeCount}),
       ...(deliveryMap === undefined ? {} : { deliveryMap }), ...((currentOnly || deliveryMap !== undefined) && windowReadAt !== undefined ? { windowReadAt } : {}),
       ...(renderedTeam===undefined?{}:{team:renderedTeam,...(currentOnly?{teamToken:team!.token}:{})}),
       capabilities:Object.entries(ports.capabilities).map(([key,status])=>({key,status,reason:status==='unsupported'?key+'-host-seam-unavailable':null})),health}
@@ -1724,7 +1723,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       if(value.health.some(row=>row.status==='unknown'&&readScopes.has(row.scope)))throw new Error('current instrument sources could not be read')
       return attachCurrentCut({...value,authorizationScope:current.scope},verifiedCurrentCuts.get(value))
     }})
-  const preCommit=(error:unknown):boolean=>isPreCommitRejection(error)||error instanceof ResourceError||error instanceof LocalHandleReadUnavailable
+  const preCommit=(error:unknown):boolean=>isPreCommitRejection(error)||error instanceof HostOperationError||error instanceof LocalHandleReadUnavailable
   const track=<T>(instanceId:string,effect:()=>Promise<T>):Promise<T>=>{
     const settle=stateWrite(instanceId)
     // Also invalidate after settlement: an earlier read may still be resolving identity
@@ -2022,7 +2021,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     for(const [key,entry]of projectionCache)if(entry.value.sessionId===sessionId)projectionCache.delete(key)
     for(const key of preparedCuts.keys())if(key.endsWith(suffix))preparedCuts.delete(key)
   }
-  const failureReason=(error:unknown):string=>error instanceof ControlsError?error.code:error instanceof ResourceError?error.code:'internal-error'
+  const failureReason=(error:unknown):string=>error instanceof ControlsError||error instanceof HostOperationError?error.code:'internal-error'
   const prepare=async(caller:HostCaller,stepKey:string,signal:AbortSignal,acceptedMessages:readonly UserMessage[]=[])=>{
     signal.throwIfAborted()
     const sessionId=caller.sessionId,agent=sessionId===null?undefined:ports.liveAgent(sessionId)
@@ -2784,7 +2783,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         await requireCurrentOwner()
         if(r.action==='query'){
           record(input,'history query action',['action','query'])
-          if(record(r.query,'history query').kind==='viewer')throw new ResourceError('unsupported','personal viewer history is not exposed by shared owner history; use the original instrument personal view read')
+          if(record(r.query,'history query').kind==='viewer')throw new HostOperationError('unsupported','personal viewer history is not exposed by shared owner history; use the original instrument personal view read')
         }
         const issueCommit:HistoryCommit|undefined=reading?async write=>{
           await requireCurrentOwner()
@@ -2999,7 +2998,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         const raw=await journal.read(),old=raw===undefined?{revision:0,rows:[]}:parseDelegationJournal(raw),prior=old.rows.find(row=>row.operationId===operationId)
         if(prior){if(prior.fingerprint!==fingerprint)throw new ControlsError('operation-conflict','delegation operationId changed request');return {row:prior,replayed:true}}
         // Read existing receipts even when creation is no longer supported.
-        if(!ports.createContinuable)throw new ResourceError('unsupported','native continuable creation is unavailable; no child was requested')
+        if(!ports.createContinuable)throw new HostOperationError('unsupported','native continuable creation is unavailable; no child was requested')
         const row={operationId,parentSessionId:caller.sessionId!,fingerprint,childId:randomUUID(),result:null}
         if(!await journal.compareAndSwap(old.revision,{revision:increment(old.revision),rows:[...old.rows,row]}))throw new ControlsError('concurrent-update','delegation intent changed')
         return {row,replayed:false}

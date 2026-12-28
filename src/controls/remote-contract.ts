@@ -9,7 +9,6 @@ import { parseInstrumentCommand } from './instrument-state.js'
 import type { InstrumentScope, InstrumentSnapshot } from './instruments.js'
 import type { WindowSnapshot, WindowUsage, WindowUsageProjection } from './windows.js'
 import type { OwnerDecisionPolicyStatus } from './recommendation-contract.js'
-import type { ResourceView } from './resources.js'
 import type { InstrumentInstance } from './state.js'
 import type { InvocationDescriptor, TypertCodec, TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
 import type { InstrumentCommand } from './instrument-state.js'
@@ -41,8 +40,6 @@ export interface NativeStopRow {
   /** One-line mechanical observation; never a guessed cause. */
   readonly observed: string
   readonly lane: { readonly workflowId: string | null; readonly localTicketId: string | null } | null
-  /** Trees this child created with the native tool, so one terminal item also names its trees. */
-  readonly createdWorktrees?: readonly { readonly path: string; readonly branch: string; readonly businessState: 'open' | 'cleaned' }[]
 }
 export type TeamReport = { readonly state: 'progress'; readonly summary: string }
   | { readonly state: 'waiting'; readonly condition: string; readonly notifier: string; readonly resume: string }
@@ -134,10 +131,6 @@ export interface RuntimeSnapshot {
   readonly policy: EffectivePolicy
   readonly records: InstrumentSnapshot | null
   readonly windows: WindowSnapshot | null
-  readonly resources: readonly ResourceView[]
-  readonly worktreeBindings?: readonly import('./worktree-bindings.js').WorktreeBindingCurrent[]
-  /** Observed native create_worktree rows with read-time creator activity and lane; never a usage claim. */
-  readonly worktreeObservations?: readonly import('./worktree-observations.js').WorktreeObservationView[]
   /** Native count provenance: a runtime re-establishment is never a terminal-outcome signal. */
   readonly nativeCount?: { readonly reestablished: boolean; readonly runtimeId: string; readonly previousRuntimeId: string | null }
   /** Open terminal-outcome items the main agent must handle; never a count source. */

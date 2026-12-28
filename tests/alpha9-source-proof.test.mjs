@@ -146,20 +146,20 @@ function resource(instance, name, status = 'retained', ownership = 'owned') {
     entrancesClosed: status === 'retired', nativeColdResumeClosed: status === 'retired', diagnostic: null }
 }
 
-const seed = (f, revision, resources) => f.mounted.ports.resourceStorage.compareAndSwap(revision - 1,
-  core.parseResourceDocument({ schemaVersion: 1, revision, resources, leases: [] }))
+function seed(f, revision, resources) {
+  const retained = { schemaVersion: 1, revision, resources, leases: [] }
+  f.seedUnopenedUnit('workflows_resources', 'resources', retained)
+  return retained
+}
 
 test('retired owned and borrowed rows stay preserved without Git observations on automatic or explicit reads', async t => {
   const checks = []
   const f = await sourceFixture(t)
-  f.ports.gitRunnerForSession = () => ({
-    async authorize({ paths }) { checks.push(paths[2]) },
-    async lstat() { throw Object.assign(new Error('fixture path absent'), { code: 'ENOENT' }) },
-  })
+  f.ports.gitRunnerForSession = () => { checks.push('Git'); assert.fail('retired Git runner invoked') }
   const before = await f.runtime.readSession(operator, f.root.id, signal())
   await new Promise(setImmediate)
   const retired = resource(before.instance, 'retired-tree', 'retired')
-  assert.equal(await seed(f, 1, [retired]), true)
+  seed(f, 1, [retired])
   assert.match((await f.step(1))[0], /Current runtime facts/)
   const baseline = f.builds()
   f.advance(2_001)
@@ -173,8 +173,7 @@ test('retired owned and borrowed rows stay preserved without Git observations on
   assert.doesNotMatch(JSON.stringify(explicit), /retired-tree/)
   assert.deepEqual(checks, [])
   const borrowed = resource(before.instance, 'retired-borrow', 'retired', 'borrowed')
-  assert.equal(await seed(f, 2, [retired, borrowed]), true)
-  const retained = await f.ports.resourceStorage.read()
+  const retained = seed(f, 2, [retired, borrowed])
   assert.deepEqual(await f.step(4), [])
   assert.equal(f.builds(), baseline)
   const observed = await f.runtime.readObservedSession(operator, f.root.id, signal())
@@ -182,7 +181,8 @@ test('retired owned and borrowed rows stay preserved without Git observations on
   assert.equal(observed.sessionId, f.root.id)
   assert.doesNotMatch(JSON.stringify(observed), /retired-borrow|retired-tree/)
   assert.deepEqual(checks, [])
-  assert.deepEqual(await f.ports.resourceStorage.read(), retained)
+  assert.equal(f.openedUnits.has('workflows_resources'), false)
+  assert.deepEqual(f.snapshotUnits().get('workflows_resources').get('resources'), retained)
 })
 
 // A separate storage writer changes the source proof without an in-process invalidation.
@@ -202,21 +202,22 @@ test('foreign identity updates and retained tree changes do not invalidate a sta
   const { instance } = await controls.ensureSession(operator.principalId, other.id)
   assert.notEqual(instance.instrumentInstanceId, before.instance.instrumentInstanceId)
   const foreign = resource(instance, 'other-tree')
-  assert.equal(await seed(f, 1, [foreign]), true)
+  seed(f, 1, [foreign])
   assert.match((await f.step(1))[0], /Current runtime facts/)
   const baseline = f.builds()
-  assert.equal(await seed(f, 2, [{ ...foreign, business: { status: 'other owner progress' } }]), true)
+  seed(f, 2, [{ ...foreign, business: { status: 'other owner progress' } }])
   assert.equal(await publishWorkflow(f, instance, 'foreign-workflow'), true)
   assert.deepEqual(await f.step(2), [])
   assert.equal(f.builds(), baseline)
   const local = resource(before.instance, 'local-tree')
-  assert.equal(await seed(f, 3, [foreign, local]), true)
+  seed(f, 3, [foreign, local])
   assert.deepEqual(await f.step(3), [])
   assert.equal(f.builds(), baseline)
   assert.equal(await publishWorkflow(f, before.instance, 'local-workflow'), true)
   const [current] = await f.step(4)
   assert.match(current, /local-workflow/, 'a real locally visible identity change is not ignored')
   assert.doesNotMatch(current, /local-tree|other-tree|foreign-workflow/)
+  assert.equal(f.openedUnits.has('workflows_resources'), false)
   assert(f.builds() > baseline)
 })
 

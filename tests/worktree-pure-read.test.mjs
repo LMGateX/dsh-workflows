@@ -6,10 +6,10 @@ import { createTestSession } from './fixtures/session-sdk.mjs'
 
 const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
 
-async function mounted(t) {
+async function mounted(t, seedUnits) {
   const source = new Map(), other = actualAgent('other')
   const f = await mountedFixture(t, {
-    enabledNativeCounter: true,
+    seedUnits, enabledNativeCounter: true,
     configureBeforeMount({ root, agents }) {
       for (const agent of [root, other]) agent.session = createTestSession(agent.id, [], agent.session.header)
       agents.set(other.id, other)
@@ -26,10 +26,13 @@ async function mounted(t) {
 }
 
 test('mounted session reads never open a registry or offer a registry facade', async t => {
-  const f = await mounted(t)
+  const retained = new Map([['resources', { schemaVersion: 1, revision: 1, resources: [], leases: [] }]])
+  const f = await mounted(t, new Map([['workflows_resources', retained]]))
   await f.runtime.readSession(caller('root'), 'root', signal())
   await f.runtime.readModelCurrent(caller('root'), 'root', signal())
   assert.equal(f.source.size, 0)
+  assert.deepEqual([...f.openedUnits].filter(name => /^workflows_(worktree|resources)/.test(name)), [])
+  assert.deepEqual(f.snapshotUnits().get('workflows_resources'), retained)
   assert.equal('worktreeAction' in f.runtime, false)
   assert.equal('resourceAction' in f.runtime, false)
 })

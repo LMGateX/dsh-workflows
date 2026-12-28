@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
-import { actualAgent, caller, core, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
 const workflow = { title: 'Cooperation', axes: [] }
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
@@ -156,14 +156,14 @@ test('historical resources neither trigger physical Git probes nor reappear at e
     ports.gitRunnerForSession = () => { checks++; throw new Error('no resource probe permitted') }
   })
   const { instance } = await f.runtime.readSession(caller(f.root.id), f.root.id, signal())
-  await f.mounted.ports.resourceStorage.compareAndSwap(0, core.parseResourceDocument({ schemaVersion: 1, revision: 1, leases: [], resources: [{
+  const retained = { schemaVersion: 1, revision: 1, leases: [], resources: [{
     resourceId: 'git-live-tree', controlWorkspaceId: instance.controlWorkspaceId, ownerInstanceId: instance.instrumentInstanceId,
     identity: { repositoryPath, root: dir, path, gitCommonDir, gitCommonDirIdentity: gitCommonDir, gitDir, gitDirIdentity: gitDir,
       pathIdentity: path, rootIdentity: dir, branchRef, branchOwned: true, ownership: 'owned', baseOid },
     status: 'retained', business: {}, businessAuthorId: 'agent:root', references: [],
     retireRequest: null, entrancesClosed: false, nativeColdResumeClosed: false, diagnostic: null,
-  }] }))
-  const retained = await f.mounted.ports.resourceStorage.read()
+  }] }
+  f.seedUnopenedUnit('workflows_resources', 'resources', retained)
   const [before] = await f.next()
   assert.match(before, /Current runtime facts/)
   assert.doesNotMatch(before, /git-live-tree|fixture\/tree|identityVerified/)
@@ -172,5 +172,6 @@ test('historical resources neither trigger physical Git probes nor reappear at e
     assert.deepEqual(await f.next(), [])
   }
   assert.equal(checks, 0)
-  assert.deepEqual(await f.mounted.ports.resourceStorage.read(), retained)
+  assert.equal(f.openedUnits.has('workflows_resources'), false)
+  assert.deepEqual(f.snapshotUnits().get('workflows_resources').get('resources'), retained)
 })
