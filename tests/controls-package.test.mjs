@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -39,8 +39,10 @@ test('development pack has exact closed inventory and a dependency-free controls
     assert.equal(summary.expectedFiles, EXPECTED_PACKED_FILES)
     assert.equal(summary.files, FIXED_PACKED_FILES.length + inventory.entries.filter(entry => entry.kind === 'file').length)
     assert.equal(summary.symlinks, 0)
-    execFileSync('tar', ['--extract', '--file', tarball, '--directory', temporary, '--no-same-owner', '--no-same-permissions'])
-    const packed = join(temporary, 'package')
+    const packed = join(temporary, 'node_modules', '@lmgatex', 'dsh-workflows')
+    await mkdir(packed, { recursive: true })
+    execFileSync('tar', ['--extract', '--file', tarball, '--directory', packed, '--strip-components=1',
+      '--no-same-owner', '--no-same-permissions'])
     for (const path of FIXED_PACKED_FILES) {
       const source = await readFile(join(repositoryRoot, path))
       assert(expectedPackedFileBytes(path, source).equals(await readFile(join(packed, path))), path + ' differs')
@@ -106,10 +108,23 @@ test('development pack has exact closed inventory and a dependency-free controls
     assert.match(consumed.text, /native-admission/)
     assert.equal(typeof controls.parseHostJson, 'function')
     assert.equal(typeof controls.parseRuntimeDocument, 'function')
-    const output = execFileSync(process.execPath, ['--input-type=module', '-e',
-      'import { WorkspaceControls, MemoryControlsStorage, SessionInstruments, SessionWindows, parseSessionSummaryRequest, InstrumentConsumption } from "@lmgatex/dsh-workflows/controls"; console.log(typeof WorkspaceControls, typeof MemoryControlsStorage, typeof SessionInstruments, typeof SessionWindows, typeof parseSessionSummaryRequest, typeof InstrumentConsumption)'],
-      { cwd: packed, encoding: 'utf8' })
-    assert.equal(output.trim(), 'function function function function function function')
+    // Exercise Node's package resolver from outside the extracted package. The
+    // internal entry tested above is shipped for Host use, not a public API.
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict'
+      import * as api from '@lmgatex/dsh-workflows/controls'
+      const initial = api.parsePolicySnapshot(api.INITIAL_POLICY)
+      assert.equal(api.resolvePolicy(initial, 'W', true).extensionEnabled, false)
+      assert.throws(() => api.parsePolicyIntent({ unknown: true }), api.ControlsError)
+      for (const path of ['controls/index.js', 'lib/controls/index.js', 'lib/controls/instruments.js',
+        'lib/controls/worktree-bindings.js', 'lib/controls/worktree-observations.js', 'lib/controls/resources.js']) {
+        await assert.rejects(import('@lmgatex/dsh-workflows/' + path), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
+      }
+      console.log(JSON.stringify(Object.keys(api).sort()))
+    `], { cwd: temporary, encoding: 'utf8' })
+    assert.deepEqual(JSON.parse(output), [
+      'ControlsError', 'INITIAL_POLICY', 'parsePolicyIntent', 'parsePolicySnapshot', 'resolvePolicy',
+    ])
   } finally {
     assert(isAbsolute(temporary) && basename(temporary).startsWith('dsh-controls-pack-'))
     await rm(temporary, { recursive: true, force: true })

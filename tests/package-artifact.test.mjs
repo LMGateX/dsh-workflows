@@ -87,6 +87,9 @@ test('package policy rejects release, lifecycle, publication, client graph, and 
     [{ ...packageJson, files: [...packageJson.files, 'scripts/'] }, /allowlist/],
     [{ ...packageJson, files: [...packageJson.files, 'docs/'] }, /allowlist/],
     [{ ...packageJson, exports: { ...packageJson.exports, './runtime': './lib/runtime.js' } }, /exports/],
+    [{ ...packageJson, exports: { ...packageJson.exports, './controls': { ...packageJson.exports['./controls'], default: './lib/controls/index.js' } } }, /controls export target/],
+    [{ ...packageJson, exports: { ...packageJson.exports, './controls': { ...packageJson.exports['./controls'], types: './lib/types/controls/index.d.ts' } } }, /controls export target/],
+    [{ ...packageJson, exports: { ...packageJson.exports, './lib/*': './lib/*' } }, /exports/],
     [{ ...packageJson, files: [...packageJson.files.filter(path => !path.startsWith('locale/')), 'locale/**/*.json'] }, /allowlist/],
     [{ ...packageJson, exports: { ...packageJson.exports, './locale/fr.json': './locale/en.json' } }, /exports/],
     [{ ...packageJson, exports: { ...packageJson.exports, './compatibility': './lib/compatibility/managed-sdk.js' } }, /exports/],
@@ -117,14 +120,14 @@ test('locale metadata verification rejects unknown structure and changed public 
   ]) assert.throws(() => validatePackageLocale('locale/en.json', candidate), /locale|metadata/i)
 })
 
-test('exact package inventory contains 562 fixed files, 85 vendor files and 212 JS/DTS outputs', async () => {
-  assert.equal(FIXED_PACKED_FILES.length, 562)
-  assert.equal(EXPECTED_PACKED_FILES, 647)
-  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 212)
+test('exact package inventory contains 564 fixed files, 85 vendor files and 214 JS/DTS outputs', async () => {
+  assert.equal(FIXED_PACKED_FILES.length, 564)
+  assert.equal(EXPECTED_PACKED_FILES, 649)
+  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 214)
   const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
   assert.equal(inventory.fileCount, 85)
   const members = await expectedTarMembers(root, inventory)
-  assert.equal(members.size, 647)
+  assert.equal(members.size, 649)
   for (const path of ['locale/en.json', 'locale/zh.json', 'assets/icon.svg', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg']) {
     assert.equal(members.get('package/' + path)?.type, 'file')
   }

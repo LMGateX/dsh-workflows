@@ -15,11 +15,11 @@ Send `{"request":{"action":"help"}}` to an available tool above for its own stat
 
 ### 核源、绑定、解绑 / Check, bind, detach
 
-1. 获权普通主会话核对工作区协作、窗口功能、完整协作身份记录权限与文档映射工具。`workflows_mapping` 先查 `{"action":"mapped"}`（默认 `kind: "delivery"`）或 `{"action":"mapped","kind":"decisions"}`。只核对 `configuration` 和绑定来源健康，按原样续读 `next` 直到 `null`；换版从头读。无节点、阶段、题单、计数或余量。推荐凭据例外见下。
+1. 获权普通主会话核对工作区协作、窗口功能、完整协作身份记录权限与文档映射工具。交付另须开启交付文档进度，裁决另须开启待裁决事项。`workflows_mapping` 先查 `{"action":"mapped"}`（默认 `kind: "delivery"`）或 `{"action":"mapped","kind":"decisions"}`。只核对 `configuration` 和绑定来源健康，按原样续读 `next` 直到 `null`；换版从头读。无节点、阶段、题单、计数或余量。推荐凭据例外见下。
 2. 用本类当前 `configuration` 作 `expectedRevision`，每次变更用新 `operationId`。先备好下例原件再 `map`。写入结果不明用原号原参核实，冲突重读。不要把绑定修订、原文 `revision`、题面版本或授权修订混用。
 3. 只撤展示时用 `{"action":"unmap","batch":"B07","operationId":"detach-b07","expectedRevision":1}` 或 `{"action":"unmap","kind":"decisions","workflowId":"export","operationId":"detach-export","expectedRevision":1}`，示例假设相应配置仍为 1。无同步操作，不改原件或授权。
 
-In an authorized ordinary main session, check workspace collaboration, window support, full record access and the mapping tool. Call `workflows_mapping` → `mapped` for the right kind (default `delivery`). Follow `next` unchanged to `null`; restart if the version changes. It reports binding configuration and source health, not rows, phases, question lists, totals or capacity. See the credential exception below. Prepare each source, then `map` with that kind’s current `configuration` as `expectedRevision`, not a document, question or policy revision. Use a fresh operation ID per change; verify an uncertain write with the same ID and arguments. Re-read on conflict. The `unmap` examples assume configuration 1. Detaching removes the view only. There is no sync or grant.
+In an authorized ordinary main session, check workspace collaboration, window support, full record access and the mapping tool. Enable delivery progress for delivery mappings or pending decisions for decision mappings. Call `workflows_mapping` → `mapped` for the right kind (default `delivery`). Follow `next` unchanged to `null`; restart if the version changes. It reports binding configuration and source health, not rows, phases, question lists, totals or capacity. See the credential exception below. Prepare each source, then `map` with that kind’s current `configuration` as `expectedRevision`, not a document, question or policy revision. Use a fresh operation ID per change; verify an uncertain write with the same ID and arguments. Re-read on conflict. The `unmap` examples assume configuration 1. Detaching removes the view only. There is no sync or grant.
 
 **来源。** 只用主工作区内的本地相对路径，可明确指定 `.agents/worktrees/<名称>/…`。不用绝对路径、其他隐藏目录、软链接或 `..`。每份文件不超过 1 MiB。字段按字面读取。改动递增正整数 `revision`；合法新增条目不用重绑。重复键、未知事件、同版异文、回退、不可读或混版时先核源，受影响合计按未知处理，不填零、不补位、不恢复旧会话账。撤权停止展示；换会话重新核源与权限。
 
@@ -67,11 +67,11 @@ nodes:
 ```
 ````
 
-在 `delivery.md` 的唯一指定二级标题下放一个 YAML 或 JSON 围栏。`key` 先取文档批次，再取行内节点；默认柄 `B07/D01`，可用 `handles` 保留既定身份。`display` 读字段或一个扁平事件序列。按项目把阶段分到互斥的 `occupancy` 类别；`pause` 声明暂停与解除事件及关联键。不同暂停用不同引用，解除只指向仍生效的那一项。
+在 `delivery.md` 的唯一指定二级标题下放一个 YAML 或 JSON 围栏。`key` 先取文档批次，再取行内节点；默认柄 `B07/D01`，可用 `handles` 保留既定身份。`display` 读字段或一个扁平事件序列。按项目把阶段分到互斥的 `occupancy` 类别；`pause` 声明暂停与解除事件及关联键。不同暂停用不同引用，解除只指向仍生效的那一项。 新绑定只在事件流的 `occupancy.overlay` 同时列出 `hold` 和 `lifted` 时默认采用这对事件（`ref` / `event_ref`）。改名需显式声明 `pause`。单字段把 `hold` 列入 `retain` 或 `idle` 后还须指定 `pause: {start: ["hold"], end: []}` 才视为暂停。
 
 **界面预期：进行中 0、阻塞 2、T 已占 1。** D01 只解除了 A，仍因 B 保位。D02 未认领，虽阻塞却不占位。T = 进行中 + 阻塞保位，不是全部阻塞。交件、换手、签收待还不腾位；工作流核实归还并记 `return_verified` 才结束占用。点状态看节点和原因，点文档查看来源。参考值不是硬上限，未设不显示分母；S 是独立的原生运行观察。
 
-Use one YAML or JSON fence under the unique named level-two heading in `delivery.md`. `key` selects the document batch and row node. The default handle is `B07/D01`; `handles` can retain existing identities. `display` selects literal fields or a flat event stream. Use disjoint `occupancy` classes and declare pause events and reference keys in `pause`. Give each hold its own reference and lift only an active hold.
+Use one YAML or JSON fence under the unique named level-two heading in `delivery.md`. `key` selects the document batch and row node. The default handle is `B07/D01`; `handles` can retain existing identities. `display` selects literal fields or a flat event stream. Use disjoint `occupancy` classes and declare pause events and reference keys in `pause`. Give each hold its own reference and lift only an active hold. For new bindings only an event stream declaring both `hold` and `lifted` in `occupancy.overlay` defaults to that pair (`ref` / `event_ref`). Declare `pause` for renamed events. For a single field, list `hold` in `retain` or `idle` and specify `pause: {start: ["hold"], end: []}` to treat it as paused.
 
 **Expected UI: 0 active, 2 blocked, 1 T occupied.** B still holds D01 after A is lifted. D02 is blocked but unclaimed. T counts active plus blocked-held nodes only. Submission, handoff and acceptance retain the place until the workflow verifies and records the return (`return_verified`). Select a status for nodes and reasons or the document icon for sources. The optional denominator is a target, not a hard limit. S observes native execution separately.
 
@@ -123,9 +123,13 @@ The writer checks the actual message against the question, increments the docume
 
 确有资格才向 `workflows_mapping` 提交 `kind: "decisions"`、`action: "adopt"`、`operationId`、`workflowId`、`decisionId`、`questionRevision`、`documentRevision`、`optionKey` 和上述三项凭据。仅 `adopted` 成功回执可作采用依据；写者核原题后据此记回原文。缺证、过期、冲突或 `personalConfirmation: true` 时不采用，直接核问用户。采用不是新的真人答复或施工许可。
 
+发放凭据后，主会话有新的真人输入提交到 DSH（含入队）即使原文未更新也要重新核对，旧凭据不能用于新采用。以提交存储操作前最后一次核验为界；原生日志与插件写入不具备共同事务。草稿、未提交输入、其他会话及此后到达的消息仍由写者核对。
+
 Only users can authorize support. **Before writing a new question**, an authorized main session requests `mapped` for `decisions` and matches `recommendations` by `workflowId`. Put its exact `challenge` on the initial `proposed` event only for new questions in that source’s next consecutive revision. Only first versions with no history, just the proposal and a unique matching recommended key qualify for consideration. Check prior human replies, personal confirmation requirements and current authority first. The partly answered example is ineligible.
 
 Use the `adopt` fields above with that challenge, policy epoch and revision. Only an `adopted` receipt proves adoption. The writer verifies and records it against the original question. If proof is missing, expired, conflicting or `personalConfirmation: true`, do not adopt; consult the user. Adoption is not a new human reply or permission to execute.
+
+New human input committed to the owner session (including queued input) invalidates the prior challenge for new adoptions even if the document is unchanged. The last check precedes the storage request; the native log and plugin write are not one transaction. The writer must check drafts, uncommitted input, other conversations and later arrivals separately.
 
 L1 只在已有合格请求里提示。短码可直接显示，复杂柄仍用摘要。不要拆显示串或把摘要当作写入键。获权后查 `workflows_responsibility list/get` 或 `workflows_record` 的原始两字段。
 
@@ -221,7 +225,7 @@ inspect(page)
 1. 先按任务、槽和委派核对 `report` 的例外。新报的 `consumerRef` 必须是当前槽的 `memberRef`。同一缺口有多个消费方，按各自有效委派分槽申报，每人只复验自己的记录。只填脱敏引用。供方在跑并不等于在做此事；只有协调者申报的启动依据与该项供方关联、实测在途和回流条件匹配时才显示已核等待。原人以新证据报告 `rechecked`；失败、单纯收件、批准或归档都不是通过。
    - 旧件按 `get` 返回的槽、委派修订和 `exceptionId` 找到原断言 `assertionRef` 与证据 `evidenceRef`。`recheckRoute:lead` 仅允许有权协调者本人在仍有效的原槽复验。`legacy-review` / `manual` 表示旧件待人工核对，不是失接或已结；通过有权渠道在原票记录本人核对结果和正式处置依据。如仍需处理，在消费方本人的有效槽另报，沿用原断言、以证据引用原票处置，再由本人复验。另槽通过不会核销旧件。
 2. 三项新写沿用原写入参数，另传 `exceptionId`、`expectedExceptionRevision`、`expectedProposalRevision`（尚无申请为 0）。每次实际申请、答复或传递记录都改变申请修订。批准后仍须实际送回并核实收到；不明时人工确认。界面只查看这些记录，不代写。
-3. 按同一查询用 `cursor: next` 续页直到 `next` 为空；按任务柄、槽、委派修订及例外号拼齐 `partialRow`、`partialLink` 和 `partialException` 历史。视图过期从头读。写入结果不明时只用原操作号原参数核对，不换号重复做。独审和归因资料按比较与轴追溯，不按报告条数计算轮次。
+3. 按同一查询用 `cursor: next` 续页直到 `next` 为空。按任务柄合并 `partialRow`；同一柄下，只有 `historyId`、槽和委派修订都相同时才能合并 `partialLink`，不同历史关联可能同槽同修订。`get` 的 `partialException` 时间线只在同一当前或历史关联内按槽和 `exceptionId` 拼接。视图过期丢弃分片，从头读。写入结果不明时只用原操作号原参数核对，不换号重复做。独审和归因资料按比较与轴追溯，不按报告条数计算轮次。
 4. L1 一次显示四项后还有遗漏时，即使事实未变也在下一合格直属事件请求补位；频繁变化的其他项不能挤掉最早遗漏。同一回合重试不消费第二次。没有合格请求就按需查。`check-next` 只提醒人工核后续动作与作业，不自动续跑或判定失职。
 
 ## 先选工作区，再决定要启用什么

@@ -95,7 +95,14 @@ test('unknown workspace cannot activate controls and missing capacities are not 
   assert.equal(policy.features.binding.status, 'unsupported')
   assert.equal(policy.features.binding.reason, 'workspace-unverified')
   const unset = resolvePolicy({ revision: 1, extensionEnabled: true, defaults: { workspace: { enabled: true }, windows: { enabled: true } }, workspaceOverrides: {} }, 'W', true)
-  assert.equal(unset.features.windows.reason, 'window-capacity-unset')
+  assert.equal(unset.features.windows.status, 'configured')
+  for (const field of ['ticketWindowSize', 'runningSubagentLimit']) {
+    const one = resolvePolicy({ revision: 1, extensionEnabled: true, defaults: { workspace: { enabled: true },
+      windows: { enabled: true, [field]: 5 } }, workspaceOverrides: {} }, 'W', true)
+    assert.equal(one.features.windows.status, 'configured')
+    assert.equal(one.windows[field], 5)
+  }
+  assert.equal(unset.windows.runningSubagentLimit, null)
   assert.equal(unset.windows.ticketWindowSize, null)
 })
 

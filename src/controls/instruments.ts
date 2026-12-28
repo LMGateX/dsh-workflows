@@ -49,6 +49,7 @@ export interface InstrumentSnapshot {
   readonly summary: {
     readonly countingScope: 'instance' | 'assignment'
     readonly decisionSource?: 'unbound' | 'current' | 'unknown'
+    readonly decisionIssues?: readonly string[]
     readonly totalTickets: number
     readonly totalTaskReferences: number
     readonly statusCounts: readonly { readonly workflowId: string; readonly axisKey: string; readonly label: string; readonly counting: 'exclusive' | 'overlapping'; readonly unreported: number; readonly statuses: readonly { readonly statusKey: string; readonly label: string; readonly count: number; readonly meaning: string | null; readonly summaryPriority?: number }[] }[]
@@ -110,6 +111,29 @@ export interface InstrumentCleanupResult extends InstrumentApplyResult {
 }
 export type { InstrumentCompactInput, InstrumentPurgeHistoryInput, InstrumentHistoryTarget, InstrumentCleanupCoverage } from './instrument-state.js'
 function digest(payload:unknown,author:InstrumentAuthor):string {return createHash('sha256').update(JSON.stringify({payload,author})).digest('hex')}
+// Source order, author and timestamp cannot distinguish a marker from a subsequent put.
+// Index only immutable, validated histories; never add receipt metadata to the wire DTO.
+const referenceIdentities = new WeakMap<TaskReferenceRecord['history'], TaskReferenceRecord['history']>()
+function indexReferenceHistory(document: InstrumentDocument, row: TaskReferenceRecord): void {
+  if (document.schemaVersion !== 6 || !row.value.progress || referenceIdentities.has(row.history)) return
+  const cut = document.checkpoint.throughRevision
+  const identities = row.history.flatMap(change => {
+    const action = change.revision <= cut ? document.dedup[change.revision - 1]?.command?.action
+      : document.events[change.revision - cut - 1]?.command.action
+    if (action === 'set-task-progress') return []
+    if (action !== 'put-task-reference') throw new ControlsError('invalid-state', 'reference history lacks a source operation')
+    const { progress: _marker, ...value } = change.value
+    return [Object.freeze({ ...change, value: Object.freeze(value) })]
+  })
+  referenceIdentities.set(row.history, Object.freeze(identities))
+}
+export function referenceIdentityHistory(row: TaskReferenceRecord): TaskReferenceRecord['history'] {
+  if (!row.value.progress) return row.history
+  const identities = referenceIdentities.get(row.history)
+  if (!identities) throw new ControlsError('invalid-state', 'reference identity history unavailable')
+  return identities
+}
+
 const verifiedMarkerReceipts = new WeakSet<InstrumentDocument>()
 /** Verify reconstructable marker receipts on the Host, where Node crypto is available.
  * Purged versions no longer have the original declaration array and cannot be reconstructed. */
@@ -820,6 +844,7 @@ export class SessionInstruments {
     const sourceProvenance = taskReferences.some(row => row.value.progress !== undefined)
       ? new Map(currentIndex(document).taskReferences.map(row => [referenceKey(row.workflowId, row.localTicketId), row.provenance])) : null
     const selectedReferences = taskReferences.filter(row => filter.workflowId === undefined || row.workflowId === filter.workflowId).map(row => {
+      indexReferenceHistory(document, row)
       // Only author and time represent the current source report here; retained/purged evidence stays in its existing lane.
       const source = row.value.progress === undefined ? undefined : sourceProvenance?.get(referenceKey(row.workflowId, row.localTicketId))
       return source === undefined ? row : { ...row, provenance: { author: source.author, recordedAt: source.recordedAt } }

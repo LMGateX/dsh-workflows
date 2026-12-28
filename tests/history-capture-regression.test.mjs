@@ -15,6 +15,103 @@ const apply = (f, command) => f.execute('workflows_record', { request: { action:
 const call = (f, tool, request) => f.execute(tool, { request })
 const reference = (f, workflowId, localTicketId, expectedRevision, locator = 'fixture') => apply(f, { action: 'put-task-reference', operationId: 'ref-' + expectedRevision, expectedRevision, workflowId, localTicketId, value: { source: { kind: 'unverified' }, locator } })
 
+async function upgradedReference(t) {
+  // Seed a V6 source with the retired writer at the storage boundary, not the runtime API.
+  const f = await fixture(t, { initialPolicy: policy(), now: () => 12345 })
+  const { WorkspaceControls, SessionInstruments } = await import('../src/controls/index.ts')
+  const controls = new WorkspaceControls(f.controlsStorage, f.ports.authority)
+  const root = caller('root')
+  const legacy = new SessionInstruments(controls, f.instrumentStorage, {
+    async resolveAccess() { return { author: root, scope: { kind: 'coordinator' } } },
+  }, () => 12345)
+  const instance = (await controls.ensureSession(root.principalId, 'root')).instance
+  const value = locator => ({ source: { kind: 'unverified' }, locator })
+  const write = (expectedRevision, command) => legacy.apply(root.principalId, 'root', {
+    expectedRevision, operationId: 'before-' + expectedRevision, workflowId: 'flow', ...command,
+  })
+  await write(0, { action: 'put-workflow', value: workflow })
+  await write(1, { action: 'put-task-reference', localTicketId: 'A', value: value('original') })
+  await write(2, { action: 'set-task-progress', localTicketId: 'A', value: { status: 'delivered' }, references: ['hidden-progress-evidence'] })
+  await f.reopen()
+  const history = request => f.runtime.historyAction(root, 'root', request, signal())
+  const change = locator => f.apply('put-task-reference', { localTicketId: 'A', value: value(locator), references: [locator + '-evidence'] })
+  return { f, legacy, root, instance, write, value, history, change }
+}
+
+test('a locator update after a legacy marker retains identity evidence across compaction without publishing the marker', async t => {
+  const { f, history, change } = await upgradedReference(t)
+  const moved = await change('moved')
+  assert.equal(f.runtime.modelMutationOutcome(moved).historyCapture.status, 'recorded')
+  const check = async () => {
+    const page = await history({ action: 'query', query: { kind: 'task-reference' } })
+    assert.equal(page.sourceRefresh.status, 'current')
+    assert.deepEqual(page.rows.map(r => r.version), [2, 4])
+    const detail = await history({ action: 'detail', historyIds: page.rows.map(r => r.historyId) })
+    assert.deepEqual(detail.rows.map(r => [r.snapshot.locator, r.snapshot.references]), [['original', []], ['moved', ['moved-evidence']]])
+    const row = (await f.read()).records.taskReferences[0]
+    assert.deepEqual(row.history.map(h => h.revision), [2, 4])
+    assert.doesNotMatch(JSON.stringify([row, detail]), /progress|delivered/i)
+  }
+  await check()
+  await history({ action: 'compact-source', domain: 'records', request: { operationId: 'compact', expectedRevision: 4 } })
+  await f.reopen()
+  await check()
+})
+
+test('source cleanup refuses a cut containing hidden progress before suppressing any visible identity', async t => {
+  const { f, instance, history, change } = await upgradedReference(t)
+  await change('relocated')
+  const target = { kind: 'task-reference', workflowId: 'flow', localTicketId: 'A' }
+  const purge = (operationId, throughRevision) => history({ action: 'purge-source', domain: 'records', request: {
+    operationId, expectedRevision: 4, throughRevision, targets: [target],
+  } })
+  const source = () => f.instrumentStorage.read(instance.instrumentInstanceId)
+  const before = await source()
+  const rows = async () => (await history({ action: 'query', query: { kind: 'task-reference' } })).rows
+  const copied = await rows()
+  await assert.rejects(purge('protected', 3), { code: 'invalid-input' })
+  assert.deepEqual(await source(), before)
+  assert.deepEqual(await rows(), copied)
+  for (const [name, store] of f.units) if (name.startsWith('cleanup_')) assert.equal(await store.read(), undefined)
+  const ok = await purge('safe', 2)
+  assert.equal(ok.sourceRemovedVersions, 1)
+  assert.equal(ok.derivedPurgedRows, 1)
+  await f.reopen()
+  const versions = (await source()).checkpoint.state.taskReferences[0].history
+  assert.deepEqual(versions.map(v => v.revision), [3, 4])
+  assert.deepEqual(versions[0].references, ['hidden-progress-evidence'])
+  assert.deepEqual((await rows()).map(r => [r.version, r.purged]), [[2, true], [4, false]])
+})
+
+test('an older mixed history copy stays byte-stable while the verified address can be read and independently suppressed', async t => {
+  const { f, instance, history, write, value } = await upgradedReference(t)
+  const update = await write(3, { action: 'put-task-reference', localTicketId: 'A', value: value('before-upgrade'), references: ['identity evidence'] })
+  const recordId = JSON.stringify(['flow', 'A'])
+  const store = new MemoryHistoryStorage(instance)
+  const legacy = new SessionHistory(instance, store)
+  await legacy.capture(update.snapshot.taskReferences[0].history.map(h => ({
+    kind: 'task-reference', recordId, recordKey: recordId, version: h.revision, snapshot: { ...h.value, references: h.references },
+    source: { kind: 'authored', domain: 'instruments', author: h.author, recordedAt: h.recordedAt, coverage: 'recorded-history' },
+  })))
+  const before = JSON.stringify((await store.read()).rows)
+  const { createHash } = await import('node:crypto')
+  f.units.set('history_' + createHash('sha256').update(instance.instrumentInstanceId).digest('hex').slice(0, 56), store)
+  await f.reopen()
+  const query = () => history({ action: 'query', query: { kind: 'task-reference', recordId } })
+  const page = await query()
+  assert.equal(page.sourceRefresh.status, 'current')
+  assert.deepEqual(page.rows.map(r => r.version), [2, 4])
+  const historyId = page.rows[1].historyId
+  const detail = await history({ action: 'detail', historyIds: ['h:2', 'h:3', historyId] })
+  assert.deepEqual(detail.missingHistoryIds, ['h:2', 'h:3'])
+  assert.deepEqual(detail.rows[0].snapshot, { ...value('before-upgrade'), references: ['identity evidence'] })
+  assert.deepEqual(detail.referenceCoverage, [{ historyId, status: 'captured' }])
+  await history({ action: 'purge', historyIds: [historyId] })
+  await f.reopen()
+  assert.deepEqual((await query()).rows.map(r => [r.version, r.purged]), [[2, false], [4, true]])
+  assert.equal(JSON.stringify((await store.read()).rows.slice(0, 3)), before)
+})
+
 test('authored references follow workflow and task identity versions into history detail', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())

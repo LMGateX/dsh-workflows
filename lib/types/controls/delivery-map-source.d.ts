@@ -41,9 +41,10 @@ export interface DeliveryProgress {
 }
 export declare const MAX_SOURCE_BYTES: number;
 export declare const digest: (text: string) => string;
+export declare function pauseRules(mapping: DeliveryMapping, legacy?: boolean): NonNullable<DeliveryMapping['pause']>;
 export declare function parseDeliveryMapping(value: unknown): DeliveryMapping;
 export declare const handleFor: (map: DeliveryMapping, node: string) => string;
-export declare function extractDelivery(text: string, map: DeliveryMapping): {
+export declare function extractDelivery(text: string, map: DeliveryMapping, legacy?: boolean): {
     rows: DeliveryRow[];
     progress: {
         completed: number;

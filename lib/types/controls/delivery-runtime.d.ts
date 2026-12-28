@@ -13,7 +13,6 @@ export interface DeliveryRuntimeCut {
     readonly ownerCreatedAt: number;
     readonly coordinator: boolean;
     readonly modelInboxAllowed: boolean;
-    readonly injectT?: boolean;
     readonly actorRef: string;
     readonly leadRef: string;
     readonly proof: string;
@@ -25,7 +24,7 @@ export interface DeliveryRuntimeCut {
 }
 export declare function deliveryMemberRef(instanceId: string, sessionId: string, createdAt: number): string;
 /** This is an identity projection of the caller’s authorized records, never document rows. */
-export declare function deliveryHandles(records: InstrumentCurrentSnapshot, _unused?: readonly unknown[]): Handle[];
+export declare function deliveryHandles(records: InstrumentCurrentSnapshot): Handle[];
 /** The old native table has no creation identity. Never graft a pre-restart or
  * unpaired native row onto a reused id. Confirmed associations are separately
  * persisted by the delivery service, not rebuilt here from the latest 64 rows. */

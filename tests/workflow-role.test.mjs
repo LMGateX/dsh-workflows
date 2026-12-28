@@ -1694,17 +1694,39 @@ test('real PTC binds questions and adopts an exact recommendation without copyin
   await writeFile(file, document(1, []))
   const bind = { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
     mapping: { workflowId: 'flow', source: 'decisions.md', section: 'Questions' } }
-  const call = (description, ...lines) => run.follow(description, [['run_code', { description, code: lines.join('\n') }]])
+  const step = (description, ...lines) => ['run_code', { description, code: lines.join('\n') }]
+  const call = (description, ...lines) => run.follow(description, [step(description, ...lines)])
   const dispatches = () => run.session.ownEvents().filter(row => row.type === 'tool/ptc-dispatch' && row.data.name === 'workflows_mapping')
     .map(({ data }) => {
       assert.ok(!data.isError, JSON.stringify(data.content))
       return JSON.parse(data.content.find(part => part.type === 'text').text)
     })
-  await call('Bind the question source and check preauthorization.',
-    `await tools.workflows_mapping(${JSON.stringify({ request: bind })})`,
-    'const page = await tools.workflows_mapping({ request: { action: "mapped", kind: "decisions" } })',
-    'const grant = page.recommendations[0]',
-    'inspect({ configuration: page.configuration, status: page.sources[0].status })')
+  // A second follow() would itself be a new human input. Publish the proposal between
+  // two real PTC steps of one turn, after the first dispatch returned its actual challenge.
+  let proposal
+  const remove = run.ctx.on('agent/pre-step', async ({ agent, step }, next) => {
+    if (agent === run.agent && step === 2) {
+      remove()
+      const grant = dispatches()[1].recommendations[0]
+      proposal = document(2, [{ id: 'format', questionRevision: 1, addressee: 'user', question: 'Which format?',
+        context: 'Choose an export format.', impact: 'Markdown preserves headings.', recommendation: 'md',
+        options: [{ key: 'md', label: 'Markdown' }, { key: 'text', label: 'Plain text' }],
+        events: [{ kind: 'proposed', ref: 'p1', challenge: grant.challenge }] }])
+      await writeFile(file, proposal)
+    }
+    return next()
+  }, { prepend: true })
+  const messages = await run.follow('Bind the source and adopt the new recommendation if eligible.', [
+    step('Bind the question source and check preauthorization.',
+      `await tools.workflows_mapping(${JSON.stringify({ request: bind })})`,
+      'const page = await tools.workflows_mapping({ request: { action: "mapped", kind: "decisions" } })',
+      'const grant = page.recommendations[0]',
+      'inspect({ configuration: page.configuration, status: page.sources[0].status })'),
+    step('Adopt the exact recommendation and print only its status.',
+      'const result = await tools.workflows_mapping({ request: { ...grant, action: "adopt", kind: "decisions",',
+      '  operationId: "adopt-format", decisionId: "format", questionRevision: 1, documentRevision: 2, optionKey: "md" } })',
+      'inspect({ status: result.status })'),
+  ])
   const [bound, page] = dispatches()
   assert.equal(bound.appliedRevision, 1)
   assert.equal(page.configuration, 1)
@@ -1712,15 +1734,6 @@ test('real PTC binds questions and adopts an exact recommendation without copyin
   const [grant] = page.recommendations
   assert.equal(grant.workflowId, 'flow')
   assert.match(grant.challenge, /^[a-f0-9]{32}$/)
-  const proposal = document(2, [{ id: 'format', questionRevision: 1, addressee: 'user', question: 'Which format?',
-    context: 'Choose an export format.', impact: 'Markdown preserves headings.', recommendation: 'md',
-    options: [{ key: 'md', label: 'Markdown' }, { key: 'text', label: 'Plain text' }],
-    events: [{ kind: 'proposed', ref: 'p1', challenge: grant.challenge }] }])
-  await writeFile(file, proposal)
-  const messages = await call('Adopt the exact recommendation and print only its status.',
-    'const result = await tools.workflows_mapping({ request: { ...grant, action: "adopt", kind: "decisions",',
-    '  operationId: "adopt-format", decisionId: "format", questionRevision: 1, documentRevision: 2, optionKey: "md" } })',
-    'inspect({ status: result.status })')
   const adopted = dispatches().at(-1)
   assert.equal(adopted.status, 'adopted')
   assert.equal(adopted.receipt.optionKey, 'md')

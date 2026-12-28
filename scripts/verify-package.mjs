@@ -283,6 +283,8 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'lib/types/index.d.ts',
   'lib/types/catalog.d.ts',
   'lib/types/provider.d.ts',
+  'lib/public-controls.js',
+  'lib/types/public-controls.d.ts',
   'lib/controls/index.js',
   'lib/controls/policy.js',
   'lib/controls/supervision-audit.js',
@@ -399,6 +401,8 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'lib/types/catalog.d.ts',
   'lib/types/index.d.ts',
   'lib/types/provider.d.ts',
+  'lib/public-controls.js',
+  'lib/types/public-controls.d.ts',
   'lib/controls/index.js',
   'lib/controls/policy.js',
   'lib/controls/supervision-audit.js',
@@ -569,7 +573,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 562
+const EXPECTED_FIXED_PACKED_FILES = 564
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024
@@ -647,7 +651,7 @@ async function requirePackageLocales(root) {
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === 508, 'internal package allowlist count must remain exactly 508')
+  assert(PACKAGE_FILES_ALLOWLIST.length === 510, 'internal package allowlist count must remain exactly 510')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
   const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))
@@ -667,10 +671,10 @@ export function validatePackagePolicy(packageJson) {
   assert(sameJson(packageJson.files, PACKAGE_FILES_ALLOWLIST), 'package files allowlist differs from the accepted Phase 4 allowlist')
   assert(sameJson(packageJson.peerDependencies, EXPECTED_PEERS), 'peer dependency policy differs from the tested host seams')
   assert(sameJson(packageJson.peerDependenciesMeta, EXPECTED_PEER_META), 'optional peer metadata differs from the accepted capability seams')
-  assert(sameJson(packageJson.exports?.['./controls'], { types: './lib/types/controls/index.d.ts', default: './lib/controls/index.js' }), 'controls export target is invalid')
+  assert(sameJson(packageJson.exports?.['./controls'], { types: './lib/types/public-controls.d.ts', default: './lib/public-controls.js' }), 'controls export target is invalid')
   const exports = {
     '.': { types: './lib/types/index.d.ts', default: './lib/index.js' },
-    './controls': { types: './lib/types/controls/index.d.ts', default: './lib/controls/index.js' },
+    './controls': { types: './lib/types/public-controls.d.ts', default: './lib/public-controls.js' },
     './host': { types: './lib/types/host.d.ts', default: './lib/host.js' },
     './client': { types: './lib/types/client.d.ts', default: './lib/client.js' },
     './bridge': { types: './lib/types/bridge.d.ts', default: './lib/bridge.js' },

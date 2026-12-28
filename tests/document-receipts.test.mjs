@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
+import { caller, fixture, operator, policy as configured, sdk, signal } from './fixtures/runtime-host.mjs'
+import { createTestSession } from './fixtures/session-sdk.mjs'
 import { MemoryVersionedStorage } from '../lib/controls/versioned-storage.js'
 import { documentRecommendation, parseDocumentReceiptState, adoptDocumentRecommendation } from '../lib/controls/document-receipts.js'
 
@@ -12,7 +14,8 @@ const store = () => new MemoryVersionedStorage(parseDocumentReceiptState)
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 function input(revision, rows = [], configuration = 1) {
   const source = { workflowId: 'pilot', source: 'ask.md', revision, hash: hash(rows), status: 'current' }
-  return { instance, actorSessionId: 'owner', policy, now: () => 20, view: { configuration, sources: [source], rows } }
+  return { instance, actorSessionId: 'owner', policy, now: () => 20, userInput: { stamp: hash('initial'), current: () => true },
+    view: { configuration, sources: [source], rows } }
 }
 
 test('only a current authorized source issues a stable challenge, not a selection', async () => {
@@ -109,4 +112,97 @@ test('concurrent deliveries commit once, conflicting operations never overwrite 
   await assert.rejects(adopt(current, { ...request, optionKey: 'B' }), { code: 'operation-conflict' })
   await assert.rejects(adopt(current, { ...request, operationId: 'again' }), { code: 'revision-conflict' })
   assert.deepEqual(await db.read(), before)
+})
+
+async function liveProposal(t) {
+  const f = await fixture(t, { initialPolicy: configured() })
+  const root = f.agents.get('root')
+  root.session = createTestSession(root.id, [], root.session.header)
+  const current = await f.runtime.readOwnerDecisionPolicy(operator, root.id, signal())
+  await f.runtime.saveOwnerDecisionPolicy(operator, root.id, { action: 'enable', operationId: 'enable',
+    expectedRevision: 0, expectedScope: current.instance, durationMs: null }, signal())
+  const source = { revision: 1, decisions: [] }
+  f.ports.readDeliverySource = async () => ({ root: '/fixture', text: JSON.stringify(source) })
+  const call = request => f.runtime.deliveryMap(caller(root.id), root.id, { kind: 'decisions', ...request }, signal())
+  await call({ action: 'map', operationId: 'map', expectedRevision: 0, mapping: { workflowId: 'pilot', source: 'questions.yaml' } })
+  const [grant] = (await call({ action: 'mapped' })).recommendations
+  assert.match(grant.challenge, /^[0-9a-f]{32}$/u)
+  source.revision++
+  source.decisions.push({ id: 'Q', questionRevision: 1, question: 'Which option?', context: 'Pick one.', impact: 'A costs less.', addressee: 'user',
+    options: [{ key: 'A', label: 'Cheap' }, { key: 'B', label: 'Fast' }], recommendation: 'A',
+    events: [{ kind: 'proposed', ref: 'p', challenge: grant.challenge }] })
+  const adopt = () => call({ action: 'adopt', ...grant, operationId: 'select', decisionId: 'Q', questionRevision: 1, documentRevision: 2, optionKey: 'A' })
+  const receipts = [...f.units].find(([name]) => name.startsWith('decision_receipts_'))[1]
+  return { f, root, call, adopt, receipts }
+}
+
+const message = (kind = 'user') => sdk.createUserMessage({ source: { kind }, content: [{ type: 'text', text: 'private text' }] })
+test('a native queued human input fences an unrecorded answer before the next model step', async t => {
+  const { root, adopt, receipts } = await liveProposal(t)
+  const before = await receipts.read()
+  const input = message()
+  root.session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [input] })
+  await assert.rejects(adopt(), { code: 'revision-conflict' })
+  assert.deepEqual(await receipts.read(), before)
+})
+
+test('a direct prompt committed during the final document read prevents adoption, including after cold reopen', async t => {
+  const { f, root, call, adopt, receipts } = await liveProposal(t)
+  await call({ action: 'mapped' }) // the source was already seen with the original creation proof
+  const read = f.ports.readDeliverySource, before = await receipts.read()
+  let reads = 0
+  f.ports.readDeliverySource = async (...args) => {
+    const page = await read(...args)
+    if (++reads === 2) root.session.append('user/message', message(), { surfaceOp: 'append' })
+    return page
+  }
+  await assert.rejects(adopt(), { code: 'revision-conflict' })
+  assert.equal(reads, 2)
+  assert.deepEqual(await receipts.read(), before)
+  root.session = createTestSession(root.id, await root.session.readEvents(), root.session.header)
+  await f.reopen()
+  await assert.rejects(adopt(), { code: 'revision-conflict' })
+  await call({ action: 'mapped' })
+  await assert.rejects(adopt(), { code: 'revision-conflict' })
+  assert.deepEqual((await receipts.read()).receipts, [])
+})
+
+test('synthetic messages do not revoke a proposal; later human input cannot replay a new effect', async t => {
+  const { f, root, adopt, receipts } = await liveProposal(t)
+  const notice = message('workflows-controls')
+  root.session.append('agent/inbox/spliced', { target: 'next-step', start: 0, inserted: [notice] })
+  root.session.append('user/message', notice, { surfaceOp: 'append' })
+  root.session = createTestSession(root.id, await root.session.readEvents(), root.session.header)
+  await f.reopen()
+  const adopted = await adopt()
+  assert.equal(adopted.replayed, false)
+  const saved = await receipts.read()
+  assert.ok(!JSON.stringify(saved).includes(notice.id))
+  const human = message()
+  root.session.append('user/message', human, { surfaceOp: 'append' })
+  assert.deepEqual(await adopt(), { ...adopted, replayed: true })
+  assert.deepEqual(await receipts.read(), saved)
+  assert.ok(!JSON.stringify(saved).includes(human.id))
+})
+
+test('missing native log evidence neither issues a grant nor permits a new receipt', async t => {
+  const { root, call, adopt, receipts } = await liveProposal(t)
+  const before = await receipts.read()
+  root.session = { id: root.id, header: root.session.header, ownEvents: () => [] }
+  assert.deepEqual((await call({ action: 'mapped' })).recommendations, [])
+  await assert.rejects(adopt(), { code: 'revision-conflict' })
+  assert.deepEqual(await receipts.read(), before)
+})
+
+test('a pending user input also blocks refreshing grants until the writer sees it', async t => {
+  const { root, call, adopt } = await liveProposal(t)
+  const input = message()
+  root.session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [input] })
+  root.inbox = { nextStep: [], nextTurn: [input] }
+  assert.deepEqual((await call({ action: 'mapped' })).recommendations, [])
+  root.inbox.nextTurn = []
+  root.session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] })
+  root.session.append('user/message', input, { surfaceOp: 'append' })
+  assert.equal((await call({ action: 'mapped' })).recommendations.length, 1)
+  await assert.rejects(adopt(), { code: 'revision-conflict' })
 })

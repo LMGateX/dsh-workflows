@@ -8,6 +8,8 @@ type Source = { workflowId: string; source: string; revision: number | null; has
 type Row = { workflowId: string; decisionId: string; revision: number; source: string; challenge?: string; personalConfirmation?: boolean; recommendedEligible: boolean;
   proposal: { hash: string }; value: { status: string; pending: boolean; recommendation?: string | null; options?: readonly {key:string;label:string}[] | null; addressee?: {kind:string} | null } }
 export interface DocumentRecommendationInput {
+  /** Trusted committed-input watermark from the owner Session. Missing evidence permits replay only. */
+  userInput: { stamp: string; current: () => boolean } | null
   instance: InstrumentInstance; actorSessionId: string; policy: OwnerDecisionPolicyState | null; now?: () => number
   view: { configuration: number; sources: readonly Source[]; rows: readonly Row[] }
 }
@@ -69,8 +71,10 @@ function active(input: DocumentRecommendationInput, now: number) {
   const state = parseOwnerDecisionPolicyState(input.policy)
   return evaluateOwnerDecisionPolicy(state, true, now).status === 'active' && state.epoch?.policyRevision === state.revision ? state.epoch : null
 }
-async function commit(store: Store, state: DocumentReceiptState) {
+async function commit(store: Store, state: DocumentReceiptState, input: DocumentRecommendationInput) {
   const next = parseState({ ...state, revision: increment(state.revision) })
+  // Last synchronous check before submitting CAS. The native log and plugin store do not share a transaction.
+  if (!input.userInput?.current()) return conflict()
   if (!await store.compareAndSwap(state.revision, next)) conflict()
 }
 // A nonce is good for one immediately following edition, not for a later edit.
@@ -79,9 +83,9 @@ function advance(input: DocumentRecommendationInput, source: Source, epoch: stri
   const { workflowId, revision: version, hash } = source
   if (source.status !== 'current' || version === null || hash === null) return conflict()
   const binding = digest([input.view.configuration, source.source, workflowId])
+  if (old?.binding === binding && (version < old.version || version === old.version && old.hash !== hash)) return conflict()
   const same = old && old.binding === binding && old.epoch === epoch
-  if (same && version < old.version) return conflict()
-  if (same && version === old.version) return old.hash === hash ? old : conflict()
+  if (same && version === old.version) return old
   const seen = new Set(old?.seen), eligible: string[] = []
   for (const row of input.view.rows) {
     if (row.workflowId !== workflowId) continue
@@ -94,16 +98,16 @@ function advance(input: DocumentRecommendationInput, source: Source, epoch: stri
 const proof = (row: Row) => digest([row.decisionId, row.revision, row.proposal.hash, row.challenge, row.value.options, row.value.recommendation])
 export async function documentRecommendation(store: Store, input: DocumentRecommendationInput) {
   const state = await load(store, input), policy = active(input, (input.now ?? Date.now)())
-  if (!policy) return []
+  if (!policy || !input.userInput?.current()) return []
   const grants = [...state.grants], offers = []
   for (const source of input.view.sources) {
     if (source.status !== 'current' || source.hash === null || source.revision === null) continue
     const i = grants.findIndex(g => g.workflowId === source.workflowId)
-    const grant = advance(input, source, digest(policy), grants[i])
+    const grant = advance(input, source, digest([policy, input.userInput.stamp]), grants[i])
     grants[i < 0 ? grants.length : i] = grant
     offers.push({ workflowId: grant.workflowId, challenge: grant.challenge, policyEpochId: policy.epochId, policyRevision: policy.policyRevision })
   }
-  if (grants.some((g, i) => g !== state.grants[i])) await commit(store, { ...state, grants })
+  if (grants.some((g, i) => g !== state.grants[i])) await commit(store, { ...state, grants }, input)
   return offers
 }
 
@@ -114,7 +118,8 @@ function candidate(state: DocumentReceiptState, input: DocumentRecommendationInp
   const source = input.view.sources.find(s => s.workflowId === command.workflowId)
   const old = state.grants.find(g => g.workflowId === command.workflowId)
   if (!old || !source || source.revision !== command.documentRevision) return conflict()
-  const grant = advance(input, source, digest(policy), old)
+  if (!input.userInput?.current()) return conflict()
+  const grant = advance(input, source, digest([policy, input.userInput.stamp]), old)
   const rows = input.view.rows.filter(r => r.workflowId === command.workflowId && r.decisionId === command.decisionId)
   const row = rows[0]
   if (!row || rows.length !== 1 || row.source !== source.source || row.revision !== 1 || row.revision !== command.questionRevision
@@ -145,8 +150,9 @@ export async function adoptDocumentRecommendation(store: Store, input: DocumentR
   }
   if (state.receipts.some(r => r.command.workflowId === command.workflowId && r.command.decisionId === command.decisionId)) return conflict()
   const before = candidate(state, input, command)
-  const { receipt, grant, fingerprint } = candidate(state, await input.recheck(), command)
+  const fresh = await input.recheck()
+  const { receipt, grant, fingerprint } = candidate(state, fresh, command)
   if (before.fingerprint !== fingerprint) return conflict()
-  await commit(store, { ...state, grants: state.grants.map(g => g.workflowId === grant.workflowId ? grant : g), receipts: [...state.receipts, receipt] })
+  await commit(store, { ...state, grants: state.grants.map(g => g.workflowId === grant.workflowId ? grant : g), receipts: [...state.receipts, receipt] }, fresh)
   return result(receipt, false)
 }

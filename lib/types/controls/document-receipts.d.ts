@@ -33,6 +33,11 @@ type Row = {
     };
 };
 export interface DocumentRecommendationInput {
+    /** Trusted committed-input watermark from the owner Session. Missing evidence permits replay only. */
+    userInput: {
+        stamp: string;
+        current: () => boolean;
+    } | null;
     instance: InstrumentInstance;
     actorSessionId: string;
     policy: OwnerDecisionPolicyState | null;

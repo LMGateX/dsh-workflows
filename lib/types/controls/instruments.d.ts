@@ -68,6 +68,7 @@ export interface InstrumentSnapshot {
     readonly summary: {
         readonly countingScope: 'instance' | 'assignment';
         readonly decisionSource?: 'unbound' | 'current' | 'unknown';
+        readonly decisionIssues?: readonly string[];
         readonly totalTickets: number;
         readonly totalTaskReferences: number;
         readonly statusCounts: readonly {
@@ -165,6 +166,7 @@ export interface InstrumentCleanupResult extends InstrumentApplyResult {
     readonly coverage: readonly InstrumentCleanupCoverage[];
 }
 export type { InstrumentCompactInput, InstrumentPurgeHistoryInput, InstrumentHistoryTarget, InstrumentCleanupCoverage } from './instrument-state.js';
+export declare function referenceIdentityHistory(row: TaskReferenceRecord): TaskReferenceRecord['history'];
 /** Unmounted instrument seam; records model/user judgment, never judges it. */
 export declare class SessionInstruments {
     private readonly controls;

@@ -63,7 +63,7 @@ async function mount(t, initial = snapshot(), actions, component = 'InputSummary
       sessionId, instance: current.instance, caller: current.caller,
       policy: { configurationRevision: version, controlWorkspaceId: current.instance.controlWorkspaceId, workspaceVerified: true,
         extensionEnabled: true, workspaceEnabled: true, collaborationEnabled: true, display: current.policy.display },
-      records: { businessRevision: 7, viewerRevision: 0, summary: { countingScope: 'instance', pendingUserDecisionCount: current.records.summary.pendingUserDecisionCount } }, health: [],
+      records: { businessRevision: 7, viewerRevision: 0, summary: { countingScope: 'instance', pendingUserDecisionCount: current.records.summary.pendingUserDecisionCount, decisionSource: current.records.summary.decisionSource ?? 'current' } }, health: [],
     } })) } }
   }, 600000)
   const summary = scheduler.observe(initial.sessionId)
@@ -186,9 +186,32 @@ test('old hosts retain complete decision reading but disable templates without t
   assert.match(ui.container.textContent, /宿主缺少公开输入 API/)
 })
 
-for (const recommendation of ['建议选择 B，因为更安全', 'duplicate', 'A']) test('ambiguous/free-text recommendation preserves original option order: ' + recommendation, async t => {
+for (const [first, second] of [['相同', '相同'], ['相同\r\n文案', '相同 文案']]) test('ambiguous option drafts and accessible names identify the exact key: ' + JSON.stringify(first), async t => {
+  const view = decisionView('B'), calls = []
+  view.records.decisions[0].value.options = [{ key: 'A', label: first }, { key: 'B', label: second }, { key: 'C', label: '其他' }]
+  const ui = await mount(t, view, { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }),
+    insertText: text => { calls.push(text); return true }, submit: () => assert.fail('must not submit') })
+  await click(entry(ui.container, 'pending'))
+  const labels = [...ui.container.querySelectorAll('[data-decision-option] button')].map(node => node.getAttribute('aria-label'))
+  assert.deepEqual(labels, ['插入选项：B：' + second, '插入选项：A：' + second, '插入选项：其他'])
+  for (const label of labels) await click(named(ui.container, label))
+  assert.deepEqual(calls.map(text => text.split('\n').slice(1)), [['我认可 “B：' + second + '”'], ['我认可 “A：' + second + '”'], ['我认可 “其他”']])
+})
+
+test('recommendation keys take precedence over a different option with the same label', async t => {
+  const view = decisionView('B')
+  view.records.decisions[0].value.options = [{ key: 'A', label: 'B' }, { key: 'B', label: 'choose this' }]
+  const ui = await mount(t, view)
+  await click(entry(ui.container, 'pending'))
+  const options = [...ui.container.querySelectorAll('[data-decision-option]')]
+  assert.deepEqual(options.map(node => node.dataset.decisionOption), ['B', 'A'])
+  assert.match(options[0].textContent, /推荐 · B：choose this/)
+  assert.doesNotMatch(options[1].textContent, /推荐 ·/)
+})
+
+for (const recommendation of ['建议选择 B，因为更安全', 'duplicate', 'last', ' B ']) test('ambiguous/free-text recommendation preserves original option order: ' + recommendation, async t => {
   const view = decisionView(recommendation)
-  view.records.decisions[0].value.options = [{key: 'A', label: 'duplicate'}, {key: 'B', label: recommendation === 'A' ? 'A' : 'duplicate'}, {key: 'C', label: 'last'}]
+  view.records.decisions[0].value.options = [{key: 'A', label: 'duplicate'}, {key: 'B', label: 'duplicate'}, {key: 'C', label: 'last'}]
   const ui = await mount(t, view)
   await click(entry(ui.container, 'pending'))
   assert.deepEqual([...region(ui.container, 'pending').querySelectorAll('[data-decision-option]')].map(node => node.dataset.decisionOption), ['A', 'B', 'C'])
@@ -206,6 +229,28 @@ test('a choice without a recorded recommendation says so without marking any opt
   assert.match(choices.textContent, /未记录推荐选项/)
   assert.deepEqual([...choices.querySelectorAll('[data-decision-option]')].map(node => node.dataset.decisionOption), ['A', 'B', 'C'])
   assert.doesNotMatch(choices.textContent, /推荐 ·/)
+})
+
+for (const seat of ['Details', 'SettingsInspection', 'InputSummary']) test('unknown decision documents identify only currently authorized sources: ' + seat, async t => {
+  const view = decisionView()
+  view.records.summary.decisionSource = 'unknown'
+  view.records.summary.decisionIssues = ['plan/one.md', 'plan/two.md']
+  view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
+  const ui = await mount(t, view, undefined, seat)
+  if (seat === 'InputSummary') {
+    assert.doesNotMatch(ui.container.textContent, /plan\//)
+    await click(named(ui.container, '裁决设置'))
+  }
+  assert.match(ui.container.textContent, /plan\/one.md.*plan\/two.md/s)
+  assert.doesNotMatch(ui.container.textContent, /选择发布方向/)
+  const disabled = structuredClone(view)
+  disabled.policy.features.pendingDecisions = { status: 'disabled', requested: false, reason: 'feature-disabled' }
+  await ui.refresh(disabled)
+  assert.doesNotMatch(ui.container.textContent, /plan\//)
+  const revoked = structuredClone(view)
+  revoked.health = [{ scope: 'records', status: 'restricted', reason: 'revoked' }]
+  await ui.refresh(revoked)
+  assert.doesNotMatch(ui.container.textContent, /plan\/|选择发布方向/)
 })
 
 test('summary deadline withdraws the collaboration section without verified eligibility', async t => {

@@ -27,8 +27,8 @@
       "default": "./lib/index.js"
     },
     "./controls": {
-      "types": "./lib/types/controls/index.d.ts",
-      "default": "./lib/controls/index.js"
+      "types": "./lib/types/public-controls.d.ts",
+      "default": "./lib/public-controls.js"
     },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
@@ -59,6 +59,8 @@
     "lib/types/index.d.ts",
     "lib/types/catalog.d.ts",
     "lib/types/provider.d.ts",
+    "lib/public-controls.js",
+    "lib/types/public-controls.d.ts",
     "lib/controls/index.js",
     "lib/controls/policy.js",
     "lib/controls/supervision-audit.js",

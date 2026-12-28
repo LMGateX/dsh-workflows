@@ -14,7 +14,7 @@ import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { CaptureSource, ConsumptionStorage, HostEvent, HostPorts, NativeSubagentStop, RuntimeFacade, SupervisionFacts } from './host.js'
 import { WorkspaceControls } from './controls/index.js'
 import type { InstrumentInstance, SessionControlsView } from './controls/index.js'
-import { SessionInstruments } from './controls/instruments.js'
+import { SessionInstruments, referenceIdentityHistory } from './controls/instruments.js'
 import { OwnerDecisionPolicyStore, ownerDecisionPolicyTableName, parseOwnerDecisionPolicyDocument } from './controls/owner-decision-policy.js'
 import { evaluateOwnerDecisionPolicy, modelRecommendationOutcome, parseOwnerDecisionPolicySaveRequest } from './controls/recommendation-contract.js'
 import type { OwnerDecisionPolicyState, OwnerDecisionPolicySnapshot, OwnerDecisionPolicyPublic } from './controls/recommendation-contract.js'
@@ -63,6 +63,47 @@ function sameObservedBody(previous: unknown, current: unknown): boolean {
   }
   try { return equal(previous, current, 0) } catch { return false }
 }
+// DSH commits direct input to the inbox before the model sees user/message.
+// Keep only a digest per native Session, never user text or a chat mirror.
+// A cold/replaced Session reconstructs it from the canonical log, including queued work.
+type InputCut = { stamp: string; current: () => boolean }
+const inputCuts = new WeakMap<Agent['session'], { end: number; stamp: string }>()
+async function decisionInputCut(ports: HostPorts, sessionId: string, signal: AbortSignal): Promise<InputCut | null> {
+  try {
+    const agent = ports.liveAgent(sessionId), session = agent?.session
+    if (!session || agent?.id !== sessionId || session.id !== sessionId || session.header.id !== sessionId
+      || typeof session.readEvents !== 'function' || !Number.isSafeInteger(session.header.createdAt)) return null
+    // A direct prompt already queued before issuance has not necessarily reached the writer.
+    if (agent.inbox && [agent.inbox.nextStep, agent.inbox.nextTurn].some(list => list.some(m => m.source.kind === 'user'))) return null
+    const end = session.seq, prior = inputCuts.get(session)
+    let from = prior?.end ?? 0
+    if (!Number.isSafeInteger(end) || end < from) return null
+    const current = () => !signal.aborted && ports.liveAgent(sessionId) === agent && agent.session === session && session.seq === end
+    let stamp = prior?.stamp ?? createHash('sha256').update(JSON.stringify([sessionId, session.header.createdAt])).digest('hex')
+    while (from < end) {
+      const to = Math.min(from + 512, end)
+      const events = await session.readEvents(from as typeof end, to as typeof end)
+      if (!current() || events.length !== to - from) return null
+      for (const event of events) {
+        if (event.seq !== from++ || typeof event.type !== 'string') return null
+        const messages = event.type === 'agent/inbox/spliced' ? event.data.inserted
+          : event.type === 'user/message' ? [event.data] : []
+        for (const message of messages) {
+          if (typeof message.source.kind !== 'string') return null
+          if (message.source.kind !== 'user') continue
+          stamp = createHash('sha256').update(JSON.stringify([stamp, event.type, event.seq, id(message.id, 'input id')])).digest('hex')
+        }
+      }
+    }
+    if (!current()) return null
+    inputCuts.set(session, { end, stamp })
+    return { stamp, current }
+  } catch {
+    signal.throwIfAborted()
+    return null
+  }
+}
+
 interface DelegationJournal { readonly revision:number; readonly rows:readonly {readonly operationId:string;readonly parentSessionId:string;readonly fingerprint:string;readonly childId:string;readonly result:HostJson|null}[] }
 function parseDelegationJournal(input:unknown):DelegationJournal {
   const d=record(input,'delegation journal',['revision','rows'])
@@ -513,8 +554,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const observations:HistoryObservationInput[]=[]
     for(const [kind,rows]of [['workflow',records.workflows],['task-reference',records.taskReferences]] as const){
       for(const row of rows){const recordId='localTicketId' in row?JSON.stringify([row.workflowId,row.localTicketId]):row.workflowId
-        for(const h of row.history){
-          if ('progress' in h.value) continue
+        for(const h of 'localTicketId' in row ? referenceIdentityHistory(row) : row.history){
           observations.push({kind,recordId,recordKey:recordId,version:h.revision,snapshot:{...h.value,references:h.references},source:{kind:'authored',domain:'instruments',author:h.author,recordedAt:h.recordedAt,coverage:'recorded-history'}})
         }
       }
@@ -1133,9 +1173,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope) =>
     sessionId === view.instance.ownerSessionId && permission.kind === 'coordinator' && view.policy.workspaceVerified
     && view.policy.collaborationEnabled && !view.policy.decisionOnly && !readTeamAt(view, sessionId)
+  const deliveryEnabled = (policy: SessionControlsView['policy']) =>
+    policy.features.ticketProgress.status === 'configured' && policy.features.windows.requested
   async function readDecisions(view: SessionControlsView, sessionId: string, permission: InstrumentScope, signal: AbortSignal) {
-    if (!projectionOwner(view, sessionId, permission) || !recommendationConfigured(view)) return undefined
+    if (!projectionOwner(view, sessionId, permission)) return undefined
     const store = await decisionBindings(view.instance, signal)
+    if (store?.active && !recommendationConfigured(view)) {
+      return { configuration: store.configuration, sources: [], rows: [], pending: null }
+    }
     return store?.view()
   }
 
@@ -1178,8 +1223,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     }
     const author:InstrumentAuthor=caller.kind==='user'?{kind:'user',principalId:caller.principalId,sessionId:null}:{kind:'agent',principalId:caller.principalId,sessionId}
     if(suppressed)for(const source of ['records','windows'] as const)health.push({scope:source,status:'unknown',reason:'team-summary-not-shown'})
-    const maps = p.decisionOnly || suppressed ? undefined : await deliveryBindings(view.instance, signal)
-    const mapped = caller.kind === 'user' && projectionOwner(view, sessionId, permission) ? await maps?.view(p.windows.ticketWindowSize) : undefined
+    const maps = caller.kind === 'user' && !suppressed && deliveryEnabled(p) && projectionOwner(view, sessionId, permission)
+      ? await deliveryBindings(view.instance, signal) : undefined
+    const mapped = await maps?.view(p.windows.ticketWindowSize)
     const records = suppressed ? null : await covered('records', async () => {
       const summary = await instruments.readInputProgressAtCut(view.instance,{author,scope:permission},signal,p.decisionOnly,
         (flow, ticket) => mapped && maps?.includes(flow, ticket) ? 'exclude' : 'unmarked')
@@ -1458,7 +1504,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       :sourceVersion([ownerDecisionPolicy,teamVersion(team)??null,team?.summary??null])+'|'+projectionBase+'|'+view.documentRevision+'|'+savedPolicy.revision+'|'+sourceVersion(permission)
     const epoch=(currentOnly?modelEpoch:project).epoch(view.instance.instrumentInstanceId)
     const sources=currentOnly?sourceProof(view.instance,permission):[]
-    const maps = await deliveryBindings(view.instance, signal)
+    const showMap = caller.kind === 'user' && !currentOnly && deliveryEnabled(view.policy) && projectionOwner(view, sessionId, permission)
+    const maps = showMap ? await deliveryBindings(view.instance, signal) : undefined
     const projection=projectionCache.get(projectionBase)
     const prior=projection?.current
     const currentProofMatches=prior!==undefined&&epoch===prior.epoch&&!stateWriting(view.instance.instrumentInstanceId)&&!sources.includes(null)&&sameSources(sources,prior.sources)
@@ -1548,8 +1595,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const delivery=team?.summary.role==='lead'&&permission.kind==='coordinator'
       ?teamDeliveryAtCut(team,view.instance,runtimeDocument,liveCut,true):undefined
     const renderedTeam=team?.summary.role==='lead'&&delivery!==undefined?{...team.summary,delivery}:team?.summary
-    const showMap = caller.kind === 'user' && !currentOnly && projectionOwner(view, sessionId, permission)
-    const deliveryMap = showMap ? await maps?.view(view.policy.windows.ticketWindowSize) : undefined
+    const deliveryMap = await maps?.view(view.policy.windows.ticketWindowSize)
     if (records) {
       const decisions = await readDecisions(view, sessionId, permission, signal)
       records = documentRecords(records, decisions, deliveryMap ? maps?.includes : undefined) as typeof records
@@ -2406,8 +2452,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         const { identity: who, view: live } = await modelIdentity(caller, sessionId, signal)
         requireManagementTool(live, caller, 'window')
         if (!projectionOwner(live, sessionId, who.scope) || live.policy.tools.record !== true
-            || !live.policy.features.windows.requested || (request.kind === 'decisions' && !recommendationConfigured(live)) || canonical(view.instance) !== canonical(live.instance))
-          denied('delivery mapping requires an authorized ordinary owner and active windows')
+            || !live.policy.features.windows.requested || (request.kind === 'decisions' ? !recommendationConfigured(live) : !deliveryEnabled(live.policy))
+            || canonical(view.instance) !== canonical(live.instance))
+          denied('document mapping requires an authorized ordinary owner and enabled source')
       }
       const run = async () => {
         await authorize()
@@ -2432,9 +2479,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           const current = await decisionBindings(view.instance, signal)
           const projected = await current?.view()
           if (!projected) throw new ControlsError('revision-conflict','decision document is no longer bound')
+          const userInput = await decisionInputCut(ports, sessionId, signal)
           const policy = await ownerPolicies.read(view.instance).catch(() => null)
           await authorize()
-          return {instance:view.instance, actorSessionId:sessionId, view:projected, policy, now}
+          return {instance:view.instance, actorSessionId:sessionId, view:projected, policy, now, userInput}
         }
         const storage = () => ports.openUnitStorage(documentReceiptTableName(view.instance.instrumentInstanceId), parseDocumentReceiptState)
         if (input.action === 'adopt') {
@@ -2445,9 +2493,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         await authorize()
         if (!projected || projected.pending === null) return { ...page, recommendations: [] }
         const policy = await ownerPolicies.read(view.instance).catch(() => null)
+        const userInput = policy?.enabled ? await decisionInputCut(ports, sessionId, signal) : null
         await authorize()
-        const recommendations = policy?.enabled ? await documentRecommendation(await storage(), {
-          instance:view.instance,actorSessionId:sessionId,view:projected,policy,now,
+        const recommendations = userInput ? await documentRecommendation(await storage(), {
+          instance:view.instance,actorSessionId:sessionId,view:projected,policy,now,userInput,
         }) : []
         await authorize()
         return { ...page, recommendations: recommendations.filter(item => page.sources.some(s => s.workflowId === item.workflowId)) }
@@ -2753,6 +2802,16 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
             const sourceRemovedVersions=sourceCleanupCount(r.action,r.domain,prior),derivedPurgedRows=planned.historyIds.length===0?0:null
             return {...prior,operationId,replayed:true,derivedOutcome:'completed',derivedPurgedRows,acknowledgedSuppressionRows:0,derivedHistoryDeleted:deletionEvidence(derivedPurgedRows),
               sourceOutcome:'completed',sourceRemovedVersions,sourceRecordsDeleted:deletionEvidence(sourceRemovedVersions),nativeConversationDeleted:false}
+          }
+          // V6 source cleanup removes a contiguous prefix for each selected record. Reject
+          // the entire cut before *any* derived suppression, including on an unfinished plan.
+          for(const target of targets)if(target.kind==='task-reference'){
+            if(!records)throw new ControlsError('storage-uncertain','records source unavailable for cleanup')
+            const row=records.taskReferences.find(r=>r.workflowId===target.workflowId&&r.localTicketId===target.localTicketId)
+            if(!row)throw new ControlsError('invalid-input','unknown source target')
+            const currentIdentity=referenceIdentityHistory(row).at(-1)?.revision
+            if(row.history.some(h=>h.revision<row.revision&&h.revision<=throughRevision&&(h.value.progress!==undefined||h.revision===currentIdentity)))
+              throw new ControlsError('invalid-input','cleanup cut includes protected source evidence')
           }
           if(!planned){
             const selected=new Map<string,number>(),selectedWindowOperations=new Set<string>()

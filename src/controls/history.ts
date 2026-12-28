@@ -73,8 +73,10 @@ export type HistoryReferenceCoverage = 'captured'|'not-captured'|'purged'
 function fields(snapshot:HistoryJSON):Readonly<Record<string,HistoryJSON>>|undefined {
   return snapshot!==null&&typeof snapshot==='object'&&!Array.isArray(snapshot)?snapshot as Readonly<Record<string,HistoryJSON>>:undefined
 }
+const referenceProjection = 'instruments-identity'
 export function historyReferenceCoverage(row:HistoryRow):HistoryReferenceCoverage|undefined {
-  if(row.sourceDomain!=='instruments'||!(row.kind==='workflow'||row.kind==='ticket'||row.kind==='task-reference'||row.kind==='decision'))return undefined
+  if(row.sourceDomain!==referenceProjection && row.sourceDomain!=='instruments')return undefined
+  if(!(row.kind==='workflow'||row.kind==='ticket'||row.kind==='task-reference'||row.kind==='decision'))return undefined
   if(row.purged)return 'purged'
   if(row.source?.kind!=='authored')return undefined
   const refs=fields(row.snapshot)?.references
@@ -324,11 +326,24 @@ export class SessionHistory {
       const current = await this.load(signal)
       signal?.throwIfAborted()
       const index = captureIndex(current), added = new Map<string,HistoryRow>()
-      for(const observation of observations) {
-        const sourceDomain=observation.source.domain
+      for(let observation of observations) {
+        let sourceDomain=observation.source.domain
         const through = index.suppression.get(suppressionKey({...observation,sourceDomain}))
         if(through !== undefined && observation.version<=through) continue
-        const key=identity(observation), old=added.get(key) ?? index.rows.get(key)
+        let key=identity(observation), old=added.get(key) ?? index.rows.get(key)
+        // Older captures include a carried marker even on identity puts. Preserve the
+        // hidden copy and its ID; require an exact match after removing just that marker.
+        if(old && sourceDomain==='instruments' && observation.kind==='task-reference' && observation.source.kind==='authored'
+          && fields(old.snapshot)?.progress!==undefined && fields(observation.snapshot)?.progress===undefined){
+          const {progress:_marker,...snapshot}=fields(old.snapshot)!
+          if(!sameObservation({...old,snapshot},observation))throw new ControlsError('operation-conflict','history source version changed payload')
+          sourceDomain=referenceProjection
+          observation={...observation,source:Object.freeze({...observation.source,domain:sourceDomain})}
+          const suppressed=index.suppression.get(suppressionKey({...observation,sourceDomain}))
+          if(suppressed!==undefined && observation.version<=suppressed)continue
+          key=identity(observation)
+          old=added.get(key)??index.rows.get(key)
+        }
         if(old) {
           if(old.purged) continue
           if(!sameObservation(old,observation)) throw new ControlsError('operation-conflict','history source version changed payload')

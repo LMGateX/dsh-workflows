@@ -62,11 +62,9 @@ function narrowProgress(view) {
   const small = summary(view)
   return { sessionId: view.sessionId, instance: view.instance, caller: view.caller, policy: small.policy,
     policyGrants: { revision: view.policyGrants.revision }, scope: view.records.scope,
-    records: { summary: { countingScope: view.records.summary.countingScope, totalTickets: 1, totalTaskReferences: 4,
+    records: { summary: { countingScope: view.records.summary.countingScope, totalTickets: 0, totalTaskReferences: 4,
       pendingUserDecisionCount: 1, awaitingImplementationCount: 0 }, workflows: [{ workflowId: 'Assignment', lastActivity: 5,
-      referenceCount: 4, ticketCount: 1, progressCounts: { unmarked: 2, 'not-started': 0, 'in-progress': 0, blocked: 1, delivered: 1 },
-      axes: [{ axisKey: 'stage', label: 'Legacy phase', counting: 'exclusive', unreported: 0,
-        statuses: [{ statusKey: 'completed', label: '旧报告已交付', count: 1 }] }] }], needsRecordCheck: false },
+      referenceCount: 4, ticketCount: 0, axes: [] }], needsRecordCheck: false },
     windows: null, health: [{ scope: 'windows', status: 'unknown', reason: 'fixture-windows-unavailable' }] }
 }
 
@@ -78,6 +76,7 @@ test('native compact input hides assigned-scope manual markers without loading f
   const f = await mount(t, { view, components: [0], readInputProgress: async (sessionId, signal) => {
     calls.push({ sessionId, signal }); return ok(progress)
   } })
+  assert.equal(f.container.querySelector('[data-input-entrance=S]')?.textContent, 'S 未知')
   assert.equal(workflowMarkers(f, 'Assignment'), null)
   assert.doesNotMatch(f.container.textContent, /任务引用 4|旧报告已交付|任务标记|未标记|Assignment/)
   assert.equal(f.container.querySelector('[data-input-entrance=T]'), null)
@@ -85,11 +84,13 @@ test('native compact input hides assigned-scope manual markers without loading f
   assert.deepEqual(f.initial.fullCalls, [], 'collapsed progress never starts a full read')
 })
 
-test('native compact input ignores old workflow reports when marker fields are absent', native, async t => {
+test('native compact input rejects old workflow reports rather than displaying stale progress', native, async t => {
   const view = snapshot()
   const progress = narrowProgress(view)
-  delete progress.records.workflows[0].progressCounts
+  progress.records.workflows[0].axes = [{ axisKey: 'stage', label: 'Legacy phase', counting: 'exclusive', unreported: 0,
+    statuses: [{ statusKey: 'completed', label: '旧报告已交付', count: 1 }] }]
   const f = await mount(t, { view, components: [0], readInputProgress: async () => ok(progress) })
+  assert.match(f.container.textContent, /协作进度暂不可用/)
   assert.equal(f.container.querySelector('[aria-label=工作流进度]'), null)
   assert.doesNotMatch(f.container.textContent, /Assignment|旧报告已交付|任务标记|未标记|未开始/)
   assert.deepEqual(f.initial.fullCalls, [])

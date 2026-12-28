@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fixture, mountedFixture, caller, operator, policy, signal, workflow } from './fixtures/runtime-host.mjs'
+import { createHash } from 'node:crypto'
+import { core, fixture, mountedFixture, caller, operator, policy, signal, workflow } from './fixtures/runtime-host.mjs'
+const { openDeliveryMap } = await import('../src/controls/delivery-map.ts')
 
 const mapping = { workflowId: 'flow', batch: 'B07', source: 'plans/B07/delivery.md', section: 'delivery',
   rows: 'nodes', key: ['batch', 'node'], revision: 'revision', handles: { D01: 'legacy' },
@@ -27,6 +29,168 @@ async function ready(t) {
 
 const document = (revision, nodes, batch = 'B07') => ['## delivery', '```json', JSON.stringify({ batch, revision, nodes }), '```'].join('\n')
 const claimed = node => ({ node, events: [{ kind: 'claimed' }] })
+
+const detach = { action: 'unmap', operationId: 'detach', batch: 'B07', expectedRevision: 1 }
+const rebind = { ...bind, operationId: 'bind-again', expectedRevision: 2 }
+
+test('detach does not erase the source watermark or grant another owner a binding', async t => {
+  const f = await ready(t)
+  await f.map()
+  const latest = document(5, ['D01', 'D02', 'D03'].map(claimed))
+  f.text = latest
+  assert.equal((await f.observe()).deliveryMap.used, 3)
+  await f.map(detach)
+  await f.reopen()
+  for (const owner of ['root', 'other']) {
+    const request = owner === 'root' ? rebind : bind
+    const empty = await f.map({ action: 'mapped' }, owner)
+    assert.equal(empty.configuration, owner === 'root' ? 2 : 0)
+    assert.deepEqual(empty.sources, [])
+    for (f.text of [original, latest.replace('claimed', 'unassigned'), document(6, ['D01', 'D02'].map(claimed))]) {
+      await assert.rejects(f.map(request, owner), { code: 'revision-conflict' })
+    }
+  }
+  f.text = latest
+  assert.equal((await f.map(bind, 'other')).configuration, 1)
+  assert.equal((await f.map(rebind)).configuration, 3)
+  f.text = latest.replace('"revision":5', '"revision":6')
+  assert.equal((await f.map({ action: 'mapped' }, 'other')).sources[0].revision, 6)
+  f.text = latest
+  const stale = (await f.observe()).deliveryMap
+  assert.equal(stale.sources[0].status, 'stale')
+  assert.equal(stale.used, null)
+  assert.deepEqual(stale.rows, [])
+})
+
+test('redeclaring selectors cannot reinterpret the same source or conceal a lost node', async t => {
+  const f = await ready(t)
+  const nodes = ['D01', 'D02'].map(node => ({ ...claimed(node), alias: node, shadow: [{ kind: 'return_verified' }] }))
+  const input = (revision, rows) => ['## delivery', '```json', JSON.stringify({ batch: 'B07', revision, alternate: 20,
+    archive: nodes, nodes: rows }), '```'].join('\n')
+  f.text = input(8, nodes)
+  await f.map()
+  const change = { ...bind, operationId: 'change', expectedRevision: 1 }
+  await assert.rejects(f.map({ ...change, mapping: { ...mapping, display: { stage: 'shadow[].kind' } } }), { code: 'revision-conflict' })
+  await f.map(detach)
+  for (const override of [{ revision: 'alternate' }, { key: ['batch', 'alias'] }, { rows: 'archive' },
+    { display: { ...mapping.display, stage: 'shadow[].kind' } }, { occupancy: { release: ['claimed'] } }]) {
+    await assert.rejects(f.map({ ...rebind, mapping: { ...mapping, ...override } }), { code: 'revision-conflict' })
+  }
+  f.text = input(9, nodes.slice(0, 1))
+  await assert.rejects(f.map({ ...bind, mapping: { ...mapping, rows: 'archive' } }, 'other'), { code: 'revision-conflict' })
+  f.text = input(7, nodes)
+  await assert.rejects(f.map({ ...bind, mapping: { ...mapping, revision: 'alternate' } }, 'other'), { code: 'revision-conflict' })
+  f.text = input(9, nodes)
+  assert.equal((await f.map(bind, 'other')).configuration, 1)
+})
+
+const sha = text => createHash('sha256').update(text).digest('hex')
+// The old domain used a session-specific name and normalized field order in operation hashes.
+async function legacyBinding(f, revision, prior = mapping, nodes = ['D01', 'D02'].map(claimed)) {
+  const { instance } = await f.observe()
+  const key = sha(JSON.stringify([instance.controlWorkspaceId, instance.instrumentInstanceId, instance.ownerSessionId]))
+  const path = 'delivery_map_' + key.slice(0, 40)
+  const text = document(revision, nodes)
+  const normalized = { ...prior, display: { stage: prior.display.stage, ...prior.display } }
+  const hash = sha(JSON.stringify(['map', 0, 'B07', normalized]))
+  const seed = { schemaVersion: 1, revision: 2, key, configuration: 1,
+    bindings: [{ mapping: normalized, rootHash: sha('/test'), nodes: ['D01', 'D02'], revision, hash: sha(text.split('\n')[2]) }],
+    receipts: [{ operationId: 'bind', hash, appliedRevision: 1 }] }
+  const legacy = new core.MemoryVersionedStorage(value => value, seed)
+  f.units.set(path, legacy)
+  await f.reopen()
+  return { legacy, seed, text }
+}
+
+test('a cold legacy binding remains a barrier even when the first operation is detach without source access', async t => {
+  const f = await ready(t)
+  const { legacy, seed, text } = await legacyBinding(f, 7)
+  f.text = ''
+  assert.equal((await f.map(detach)).configuration, 2)
+  await f.reopen()
+  assert.deepEqual(await legacy.read(), seed)
+  assert.equal((await f.map()).replayed, true)
+  assert.equal((await f.observe()).deliveryMap, undefined)
+  f.text = original
+  await assert.rejects(f.map(bind, 'other'), { code: 'revision-conflict' })
+  await assert.rejects(f.map(rebind), { code: 'revision-conflict' })
+  f.text = text
+  assert.equal((await f.map(rebind)).appliedRevision, 3)
+})
+
+test('an unreadable legacy source preserves the last known version for the next authorized owner', async t => {
+  const f = await ready(t)
+  const { text } = await legacyBinding(f, 8)
+  f.text = ''
+  assert.equal((await f.observe()).deliveryMap.sources[0].status, 'unavailable')
+  f.text = original
+  await assert.rejects(f.map(bind, 'other'), { code: 'revision-conflict' })
+  assert.equal((await f.observe()).deliveryMap.sources[0].status, 'stale')
+  f.text = text
+  assert.equal((await f.observe()).deliveryMap.used, 2)
+  assert.equal((await f.map()).replayed, true)
+})
+
+test('losing a workspace CAS cannot publish a binding or an older read over another owner', async t => {
+  const f = await ready(t)
+  const { instance } = await f.observe()
+  const peer = { ...instance, instrumentInstanceId: 'separate', ownerSessionId: 'other' }
+  const allow = async () => {}
+  const open = (owner, read) => openDeliveryMap(owner, f.ports.openUnitStorage, read, signal())
+  const at = revision => ({ root: '/test', text: document(revision, ['D01', 'D02'].map(claimed)) })
+  const winner = await open(peer, async () => at(5))
+  const lose = await open(instance, async () => {
+    await winner.apply(bind, allow)
+    return at(4)
+  })
+  await assert.rejects(lose.apply(bind, allow), { code: 'revision-conflict' })
+  const check = await open(instance, async () => at(4))
+  assert.equal(check.configuration, 0)
+  assert.equal(await check.view(null), undefined)
+  await assert.rejects(check.apply(bind, allow), { code: 'revision-conflict' })
+  const current = await open(instance, async () => at(5))
+  await current.apply(bind, allow)
+  const advance = await open(peer, async () => at(6))
+  const stale = await open(instance, async () => {
+    assert.equal((await advance.view(null)).sources[0].revision, 6)
+    return at(5)
+  })
+  await assert.rejects(stale.view(null), { code: 'revision-conflict' })
+  const fresh = await open(instance, async () => at(5))
+  assert.equal((await fresh.view(null)).used, null)
+})
+
+test('revocation while binding cannot advance a source mark; replay and detach also require access', async t => {
+  const f = await ready(t)
+  const { instance } = await f.observe()
+  let authorized = true
+  const authorize = async () => { if (!authorized) throw new Error('revoked') }
+  const denied = await openDeliveryMap(instance, f.ports.openUnitStorage, async () => {
+    authorized = false
+    return { root: '/test', text: original.replace('revision: 1', 'revision: 9') }
+  }, signal())
+  await assert.rejects(denied.apply(bind, authorize), /revoked/)
+  assert.equal((await f.map()).configuration, 1)
+  const bound = await openDeliveryMap(instance, f.ports.openUnitStorage, f.ports.readDeliverySource, signal())
+  await assert.rejects(bound.apply(bind, authorize), /revoked/)
+  await assert.rejects(bound.apply(detach, authorize), /revoked/)
+  assert.equal((await f.observe()).deliveryMap.used, 1)
+})
+
+test('source barriers are scoped by workspace and section but cannot be reset by replacing the root', async t => {
+  const f = await ready(t)
+  const { instance } = await f.observe()
+  f.text = original.replace('revision: 1', 'revision: 9')
+  await f.map()
+  await f.map(detach)
+  f.ports.readDeliverySource = async () => ({ root: '/moved', text: original.replace('revision: 1', 'revision: 10') })
+  await assert.rejects(f.map(rebind), { code: 'revision-conflict' })
+  const separate = await openDeliveryMap({ ...instance, controlWorkspaceId: 'another' }, f.ports.openUnitStorage,
+    async () => ({ root: '/moved', text: original }), signal())
+  assert.equal((await separate.apply(bind, async () => {})).configuration, 1)
+  f.ports.readDeliverySource = async () => ({ root: '/test', text: original.replace('## delivery', '## separate') })
+  assert.equal((await f.map({ ...rebind, mapping: { ...mapping, section: 'separate' } })).configuration, 3)
+})
 
 test('new nodes appear once without rebinding and remain protected against removal across restarts', async t => {
   const f = await ready(t)
@@ -113,9 +277,36 @@ test('custom pause and resume fields survive replay and reject ambiguous or dang
   assert.equal((await f.observe()).deliveryMap.rows[0].status, 'inProgress', 'only declared terms are pauses')
 })
 
+test('pre-upgrade single-field pauses retain their historical meaning after migration and refresh', async t => {
+  const f = await ready(t)
+  const prior = { ...mapping, display: { stage: 'phase' },
+    occupancy: { acquire: [], retain: ['hold'], release: [], idle: ['blocked'], overlay: [] } }
+  const nodes = [{ node: 'D01', phase: 'hold' }, { node: 'D02', phase: 'blocked' }]
+  const { text } = await legacyBinding(f, 1, prior, nodes)
+  f.text = text
+  assert.deepEqual((await f.observe()).deliveryMap.rows.map(r => r.status), ['blocked', 'blocked'])
+  f.text = document(2, nodes)
+  assert.equal((await f.observe()).deliveryMap.progress.blocked, 2)
+  await f.reopen()
+  assert.equal((await f.map({ ...bind, mapping: prior })).replayed, true)
+  assert.deepEqual((await f.observe()).deliveryMap.rows.map(r => [r.status, r.held]), [['blocked', true], ['blocked', false]])
+})
+
+test('unconfigured pause names in base classes are ordinary values for new mappings', async t => {
+  const f = await ready(t)
+  const phases = { ...mapping, display: { stage: 'phase' }, occupancy: { retain: ['hold'], idle: ['blocked'] } }
+  f.text = document(1, [{ node: 'D01', phase: 'hold' }, { node: 'D02', phase: 'blocked' }])
+  await f.map({ ...bind, mapping: phases })
+  await f.reopen()
+  const { deliveryMap } = await f.observe()
+  assert.deepEqual(deliveryMap.rows.map(r => r.status), ['inProgress', 'idle'])
+  assert.equal(deliveryMap.used, 1)
+})
+
 test('single-field paused nodes are blocked even when retained, not active or completed', async t => {
   const f = await ready(t)
   const phases = { ...mapping, display: { stage: 'phase' },
+    pause: { start: ['hold'], end: [] },
     occupancy: { retain: ['hold', 'editing'], release: ['published'], idle: ['queued'] } }
   f.text = ['## delivery', '```json', JSON.stringify({ batch: 'B07', revision: 1,
     nodes: [{ node: 'D01', phase: 'hold' }, { node: 'D02', phase: 'editing' },

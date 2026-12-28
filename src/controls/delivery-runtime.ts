@@ -17,7 +17,6 @@ export interface DeliveryRuntimeCut {
   readonly ownerCreatedAt: number
   readonly coordinator: boolean
   readonly modelInboxAllowed: boolean
-  readonly injectT?: boolean
   readonly actorRef: string
   readonly leadRef: string
   readonly proof: string
@@ -34,7 +33,7 @@ export function deliveryMemberRef(instanceId: string, sessionId: string, created
 }
 
 /** This is an identity projection of the caller’s authorized records, never document rows. */
-export function deliveryHandles(records: InstrumentCurrentSnapshot, _unused?: readonly unknown[]): Handle[] {
+export function deliveryHandles(records: InstrumentCurrentSnapshot): Handle[] {
   return [...records.tickets, ...records.taskReferences].map(({ workflowId, localTicketId }) => ({ workflowId, localTicketId }))
 }
 

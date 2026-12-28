@@ -10,10 +10,9 @@ function progress(view) {
   const small = summary(view)
   return { sessionId: view.sessionId, instance: view.instance, caller: view.caller, policy: small.policy,
     policyGrants: { revision: view.policyGrants.revision }, scope: { kind: 'coordinator' },
-    records: { summary: { countingScope: 'instance', totalTickets: 4, totalTaskReferences: 2,
+    records: { summary: { countingScope: 'instance', totalTickets: 0, totalTaskReferences: 2,
       pendingUserDecisionCount: 1, awaitingImplementationCount: 0 }, workflows: [{ workflowId: 'Fixture flow', lastActivity: 2,
-      referenceCount: 2, ticketCount: 4, axes: [{ axisKey: 'stage', label: '阶段', counting: 'exclusive', unreported: 0,
-        statuses: [{ statusKey: 'progress', label: '进行中', count: 4 }] }] }], needsRecordCheck: false },
+      referenceCount: 2, ticketCount: 0, axes: [] }], needsRecordCheck: false },
     windows: null, health: [{ scope: 'windows', status: 'unknown', reason: 'fixture-windows-unavailable' }] }
 }
 

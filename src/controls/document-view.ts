@@ -1,5 +1,6 @@
 import type { DecisionMapView } from './decision-map.js'
 import type { InstrumentCurrentSnapshot, InstrumentSnapshot } from './instruments.js'
+import { referenceIdentityHistory } from './instruments.js'
 import type { InputProgressRecords } from './remote-contract.js'
 import { freeze } from './validation.js'
 
@@ -22,19 +23,20 @@ export function documentProgress(records: InputProgressRecords, view?: DecisionM
 export function documentRecords(records: Snapshot, view?: DecisionMapView,
   exclude?: (workflowId: string, localTicketId: string) => boolean) {
   const counts = decisionCounts(view)
+  const decisionIssues = view?.sources.filter(source => source.status !== 'current').map(source => source.source)
   const decisions = (view?.rows ?? []).map(({ workflowId, decisionId, source, revision, value }) => ({
     workflowId, decisionId, source, revision, value, history: [], view: { read: false, hidden: false },
     documentRevision: view?.sources.find(s => s.workflowId === workflowId)?.revision ?? null,
   }))
   const taskReferences = records.taskReferences.filter(row => !exclude?.(row.workflowId, row.localTicketId)).map(row => {
     const { progress: _, ...value } = row.value
-    return 'history' in row ? { ...row, value, history: row.history.filter(h => h.value.progress === undefined) } : { ...row, value }
+    return 'history' in row ? { ...row, value, history: referenceIdentityHistory(row) } : { ...row, value }
   })
   const workflows = records.workflows.map(row => ({ ...row, value: { title: row.value.title, axes: [] },
     ...('history' in row && { history:row.history.map(h => ({ ...h, value:{ title:h.value.title, axes:[] } })) }) }))
   return freeze({ ...records, workflows, taskReferences, decisions, tickets: [], changes: [],
     capabilities: { ...records.capabilities, taskReferenceProgress: false, decisionRecommendationAdoption: false },
-    summary: { ...counts, countingScope: records.summary.countingScope, totalTaskReferences: taskReferences.length,
+    summary: { ...counts, ...(decisionIssues?.length && { decisionIssues }), countingScope: records.summary.countingScope, totalTaskReferences: taskReferences.length,
       totalTickets: 0, statusCounts: [], pendingDecisionCount: counts.pendingUserDecisionCount,
       pendingForPrincipalCount: 0, awaitingImplementationCount: 0 } })
 }

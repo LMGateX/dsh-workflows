@@ -19,13 +19,11 @@ export interface DeliveryMapView {
     }[];
     readonly rows: readonly DeliveryRow[];
 }
-/** One sidecar per instrument. Persist selectors, identity and a monotonic read barrier only;
- * no copied progress, ticket lease, authorization, plan, time series or business event. */
 export declare function openDeliveryMap(instance: InstrumentInstance, open: <T extends {
     revision: number;
 }>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>, read: DeliverySourceReader, signal: AbortSignal): Promise<{
-    active: boolean;
-    configuration: number;
+    readonly active: boolean;
+    readonly configuration: number;
     apply: (request: unknown, authorize: () => Promise<void>) => Promise<{
         action: string;
         operationId: string;

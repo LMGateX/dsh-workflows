@@ -34,7 +34,14 @@ function selector(value: unknown) {
   if (parts.length > 2) invalid('invalid delivery selector')
   return parts.map(field => simple(field, 'display key')).join('[].')
 }
-const legacyPause = { start: ['hold', 'blocked'], end: ['lifted'], ref: 'ref', target: 'event_ref' }
+export function pauseRules(mapping: DeliveryMapping, legacy = false): NonNullable<DeliveryMapping['pause']> {
+  if (mapping.pause) return mapping.pause
+  const fields = { ref: 'ref', target: 'event_ref' }
+  if (legacy) return { ...fields, start: ['hold', 'blocked'], end: ['lifted'] }
+  const { overlay } = mapping.occupancy
+  return mapping.display.stage.includes('[].') && overlay.includes('hold') && overlay.includes('lifted')
+    ? { ...fields, start: ['hold'], end: ['lifted'] } : { ...fields, start: [], end: [] }
+}
 function parsePause(value: unknown, occupancy: DeliveryMapping['occupancy'], stage: string) {
   const input = record(value, 'pause', ['start', 'end', 'ref', 'target'])
   const start = boundedArray(input.start, 'pause.start', 48).map(segment)
@@ -106,7 +113,7 @@ function label(row: Record<string, unknown>, path: string | undefined, lastOnly 
   return value
 }
 export const handleFor = (map: DeliveryMapping, node: string) => Object.hasOwn(map.handles, node) ? map.handles[node]! : map.batch + '/' + node
-export function extractDelivery(text: string, map: DeliveryMapping) {
+export function extractDelivery(text: string, map: DeliveryMapping, legacy = false) {
   const body = sectionBody(text, map.section)
   const yaml = parseDocument(body, { schema: 'core', uniqueKeys: true, prettyErrors: false, logLevel: 'error' })
   if (yaml.errors.length || yaml.warnings.length) invalid('invalid delivery data')
@@ -115,7 +122,7 @@ export function extractDelivery(text: string, map: DeliveryMapping) {
   const version = revision(doc[map.revision], 'delivery revision')
   if (!version) invalid('expected positive delivery revision')
   const { workflowId, batch, display, occupancy } = map
-  const pause = map.pause ?? legacyPause
+  const pause = pauseRules(map, legacy)
   const progress = { completed: 0, inProgress: 0, blocked: 0 }
   const rows = boundedArray(doc[map.rows], 'delivery rows', 512).map((value): DeliveryRow => {
     const row = record(value, 'delivery row'), node = segment(row[map.key[1]])
@@ -131,6 +138,7 @@ export function extractDelivery(text: string, map: DeliveryMapping) {
       else if (occupancy.idle.includes(stage) && phase !== 'inProgress') phase = 'idle'
       else if (!occupancy.overlay.includes(stage)) invalid('unknown or inconsistent occupancy')
 
+      if (!pause.start.length && !pause.end.length) continue
       const event = events[index]!
       const ref = kind === undefined || event[pause.ref] === undefined ? '' : id(event[pause.ref], 'event reference')
       if (ref && seen.has(ref)) invalid('duplicate event reference')

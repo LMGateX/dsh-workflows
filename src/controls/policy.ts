@@ -331,10 +331,9 @@ export function resolvePolicy(policy: PolicySnapshot, controlWorkspaceId: string
   for (const feature of FEATURE_NAMES) {
     const requested = choose(feature, 'enabled', false) as boolean
     const reason = !skillsEnabled ? 'skills-disabled' : !parsed.extensionEnabled ? 'extension-disabled' : !workspaceEnabled ? 'workspace-disabled' : !requested ? 'feature-disabled'
-      : !workspaceVerified ? 'workspace-unverified'
-      : feature === 'windows' && (windows.ticketWindowSize === null || windows.runningSubagentLimit === null) ? 'window-capacity-unset' : null
+      : !workspaceVerified ? 'workspace-unverified' : null
     features[feature] = { requested, status: reason === null ? 'configured'
-      : reason === 'workspace-unverified' || reason === 'window-capacity-unset' ? 'unsupported' : 'disabled', reason }
+      : reason === 'workspace-unverified' ? 'unsupported' : 'disabled', reason }
   }
   const display = Object.fromEntries(DISPLAY_NAMES.map(key => [key, choose('display', key, DISPLAY_INITIAL[key])])) as Required<DisplayPatch>
   return freeze({ configurationRevision: parsed.revision, controlWorkspaceId: workspaceId, workspaceVerified,

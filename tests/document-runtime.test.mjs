@@ -24,6 +24,55 @@ test("only the mapped decision document drives all current views; remapping cann
   assert.equal((await summary()).decisionSource,"unknown")
   assert.equal((await compact()).decisionSource,"unknown")
   assert.equal((await snapshot()).records.summary.decisionSource,"unknown")
+  assert.deepEqual((await snapshot()).records.summary.decisionIssues, ["decisions.yaml"])
   await map({action:"unmap",workflowId:"flow",expectedRevision:1,operationId:"u"})
   assert.equal((await summary()).decisionSource,"unbound")
+})
+
+for (const feature of ["ticketProgress", "windows"]) test(`disabling ${feature} stops delivery reads and projections without detaching`, async t => {
+  const display = { inputSummary: true }
+  const f = await fixture(t, { initialPolicy: policy(undefined, { display }), known: true })
+  const mapping = { workflowId: "flow", source: "delivery.md", section: "delivery", batch: "B", rows: "nodes",
+    key: ["batch", "node"], revision: "revision", display: { stage: "events[].kind" },
+    occupancy: { acquire: ["claimed"], retain: [], release: ["returned"], idle: [], overlay: [] } }
+  const text = ["## delivery", "```json", JSON.stringify({ revision: 1, batch: "B",
+    nodes: [{ node: "D1", events: [{ kind: "claimed" }] }] }), "```"].join("\n")
+  let reads = 0
+  f.ports.readDeliverySource = async () => { reads++; return { root: "/test", text } }
+  const map = request => f.runtime.deliveryMap(caller("root"), "root", request, signal())
+  const full = () => f.runtime.readObservedSession(operator, "root", signal())
+  const compact = () => f.runtime.readInputProgress(operator, "root", signal())
+  await map({action:"map", operationId:"bind", expectedRevision:0, mapping})
+  assert.equal((await full()).deliveryMap.used, 1)
+  assert.equal((await compact()).deliveryMap.used, 1)
+  await f.save(policy(undefined, { display, [feature]: { enabled: false } }))
+  const baseline = reads
+  const hidden = [await full(), await compact()]
+  assert.equal(reads, baseline)
+  for (const view of hidden) assert.equal(view.deliveryMap, undefined)
+  await assert.rejects(map({action:"mapped"}), {code:"access-denied"})
+  assert.equal(reads, baseline)
+  await f.save(policy(undefined, { display }))
+  assert.equal((await full()).deliveryMap.used, 1)
+})
+
+test("disabled decision source stays unknown without reading or exposing the original", async t => {
+  const settings = { display: { inputSummary: true }, ticketProgress: { enabled: false } }
+  const f = await fixture(t, { initialPolicy: policy(undefined, settings), known: true })
+  const map = args => f.runtime.deliveryMap(caller("root"), "root", {kind:"decisions", ...args}, signal())
+  let reads = 0
+  f.ports.readDeliverySource = async () => { reads++; return { root: "/test", text: "revision: 1\ndecisions: []" } }
+  await map({action:"map", operationId:"b1", expectedRevision:0, mapping:{workflowId:"flow",source:"private.yaml"}})
+  const full = () => f.runtime.readObservedSession(operator, "root", signal())
+  assert.equal((await full()).records.summary.decisionSource, "current")
+  await f.save(policy(undefined, { ...settings, pendingDecisions: { enabled:false } }))
+  const baseline = reads
+  const compact = await f.runtime.readInputProgress(operator, "root", signal())
+  const list = (await f.runtime.readSummaries(operator,{sessions:[{sessionId:"root"}]},signal())).rows[0].summary
+  for (const view of [await full(), compact, list]) {
+    assert.equal(view.records.summary.decisionSource, "unknown")
+    assert.doesNotMatch(JSON.stringify(view), /private.yaml/)
+  }
+  await assert.rejects(map({action:"mapped"}), {code:"access-denied"})
+  assert.equal(reads, baseline)
 })

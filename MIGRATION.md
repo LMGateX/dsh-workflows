@@ -10,11 +10,14 @@
 3. **核对生效。** 按插件管理器回执应用同一配置档的版本，刷新 Web，重核工作区、工具和实际权限。旧「仅待裁决」配置不是新模式，也不授权扩大协作。按[示例](CONTROLS.md#delivery-map)分开检查并按需绑定交付和裁决来源。不要重新登记整批任务。换会话先核权、核源，不复制权限。
 4. **对照后再切换。** 用原文逐项比对界面，特别核对保位、多个暂停仅解除一项、部分答复、未决原题、责任与收件；另核 Git 现场、保管和原生运行。未知不是零；旧接口仍能读写、原证未保全或交接未清不得宣称已切换。回退先停写并保全切换后新增数据，另获授权恢复同版完整备份；不可用旧包直接覆盖新版存储。
 
+**旧映射的交接顺序。** 升级前逐个核对旧实例曾读到的交付版本。切换后先由各原会话获权核源，再交接或重绑。插件仅在原会话首次获权读取或操作时接续该实例的旧绑定，不扫描其他实例；未接续的旧水位不能由新会话证明。`delivery_workspace_*` 按来源和节保留版本、选择器及节点身份校验信息，解绑不重置。旧 v1 绑定沿用原暂停词，重绑须遵循新[暂停声明](CONTROLS.md#delivery-map)。
+
 | 退役 / Retired | 0.30.0 |
 |---|---|
 | `workflows_window`（`reserve`, `release`, `reacquire`, `sync`）、`applyTicketWindow`、`window-ticket`、`pending-release`、`windows.T` | `workflows_mapping` 只管理映射与核源；交付进度和占用由 GUI 读原件派生。No lease, generation or availability query; read the delivery document. |
 | `put-ticket`, `set-task-progress` | 原文单写。任务引用只供身份关联。Write progress only at source; register references only for identity. |
 | `workflows_decision`, `put-decision`, `set-decision-view`, `adopt-decision-recommendation`、会话裁决读写 / session decision ledger | `kind: "decisions"` 映射裁决原文；无映射直接问。Map the decision document or ask directly. A verified adoption receipt is not another ledger. |
+| `@lmgatex/dsh-workflows/controls` 存储与命令导出 / storage and command exports | 只保留策略解析、解析结果和错误类型；不通过内部路径恢复退役写口。Policy inspection and error handling only; internal paths are not public APIs. |
 | `workflows_worktree`, `workflows_resource`, `worktree-binding`, `worktree-observation`, `resource`、`workflows_delegate` 树绑定 / tree binding | 工作流定责，按权限核 Git、目录与原生运行。Use the workflow and native tools; no plugin registry, probing or cleanup. |
 
 **Installing does not complete the cutover.** Old data stays preserved, not imported as documents or served as a live ledger through ordinary tools, history, settings, prompts or panels. Only authorized operators and writers should proceed.
@@ -23,6 +26,8 @@
 2. **Reconcile with permission.** Transcription and disposal need separate approval. Verify assignments, holds and returns; check each original question, version, answer source and remaining scope. Earlier preauthorization is not proof of adoption. Migrate callers per the table. Do not dual-write, wipe data, reconcile by creating or releasing leases, answer by inference, clean trees or resume stopped work.
 3. **Check activation.** Follow the plugin manager result for the same profile, reload Web and check workspace, tools and permissions. A legacy Decisions only setting neither selects a new mode nor grants wider access. [Check and bind](CONTROLS.md#delivery-map) each source separately as needed. Do not register every task. On handoff, verify sources and rights again; do not copy grants.
 4. **Compare before switching.** Match the UI to the originals, including held nodes, one of several holds lifted, partial replies, open questions, responsibilities and inbox. Verify native execution, Git state and custody separately. Unknown is not zero. Do not claim cutover with old interfaces still accessible, missing evidence or an incomplete handoff. Before rollback, stop writes, preserve subsequent data and obtain approval to restore the complete matching backup. Never run the old package against newer storage.
+
+**Legacy mapping handoff.** Inventory the delivery revision seen by each old instance before upgrading. Recheck each source in its authorized original session before handoff or rebinding. Only that instance’s first authorized read or mapping operation carries its legacy binding forward. A new session cannot attest to an unopened legacy watermark. `delivery_workspace_*` keeps revision, selector and node identity checks by source and section across detach. Existing v1 mappings keep legacy pause terms; rebind with the new [pause declarations](CONTROLS.md#delivery-map).
 
 ---
 

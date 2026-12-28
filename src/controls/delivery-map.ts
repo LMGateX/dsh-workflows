@@ -1,12 +1,12 @@
 import { ControlsError, boundedArray, freeze, id, increment, invalid, record, revision } from './validation.js'
-import { digest, extractDelivery, handleFor, parseDeliveryMapping } from './delivery-map-source.js'
+import { digest, extractDelivery, handleFor, parseDeliveryMapping, pauseRules } from './delivery-map-source.js'
 import type { DeliveryMapping, DeliveryProgress, DeliveryRow } from './delivery-map-source.js'
 import type { InstrumentInstance } from './state.js'
 import { immutableDocumentParser, type VersionedStorage } from './versioned-storage.js'
 
 export type DeliverySourceReader = (instance: InstrumentInstance, source: string, signal: AbortSignal) => Promise<{ root: string; text: string }>
 type Binding = { readonly mapping: DeliveryMapping; readonly rootHash: string; readonly nodes: readonly string[];
-  readonly revision: number; readonly hash: string }
+  readonly revision: number; readonly hash: string; readonly legacyPause?: true }
 type Receipt = { readonly operationId: string; readonly hash: string; readonly appliedRevision: number }
 interface Document { readonly schemaVersion: 1; readonly revision: number; readonly key: string; readonly configuration: number;
   readonly bindings: readonly Binding[]; readonly receipts: readonly Receipt[] }
@@ -36,7 +36,7 @@ function identityIndex(bindings: readonly Binding[]) {
 }
 function follows(old: Binding, next: Binding): boolean {
   const nodes = new Set(next.nodes)
-  return old.rootHash === next.rootHash && old.mapping.source === next.mapping.source && old.mapping.workflowId === next.mapping.workflowId
+  return old.rootHash === next.rootHash && sourceKey(old.mapping) === sourceKey(next.mapping) && old.mapping.workflowId === next.mapping.workflowId
     && (next.revision > old.revision || next.revision === old.revision && next.hash === old.hash && nodes.size === old.nodes.length)
     && old.nodes.every(node => nodes.has(node) && handleFor(next.mapping, node) === handleFor(old.mapping, node))
 }
@@ -44,10 +44,12 @@ const parse = immutableDocumentParser<Document>(value => {
   const raw = record(value, 'delivery bindings', ['schemaVersion', 'revision', 'key', 'configuration', 'bindings', 'receipts'])
   if (raw.schemaVersion !== 1) invalid('unsupported delivery bindings')
   const bindings = boundedArray(raw.bindings, 'bindings', 8).map(v => {
-    const b = record(v, 'binding', ['mapping', 'rootHash', 'nodes', 'revision', 'hash'])
+    const b = record(v, 'binding', ['mapping', 'rootHash', 'nodes', 'revision', 'hash', 'legacyPause'])
+    if (b.legacyPause !== undefined && b.legacyPause !== true) invalid('invalid pause compatibility flag')
     const nodes = boundedArray(b.nodes, 'nodes', 512).map(n => id(n, 'node'))
     if (!nodes.length) invalid('missing bound nodes')
-    return { mapping: parseDeliveryMapping(b.mapping), rootHash: id(b.rootHash, 'root'), nodes, revision: revision(b.revision, 'revision'), hash: id(b.hash, 'hash') }
+    return { mapping: parseDeliveryMapping(b.mapping), rootHash: id(b.rootHash, 'root'), nodes, revision: revision(b.revision, 'revision'),
+      hash: id(b.hash, 'hash'), ...(b.legacyPause ? { legacyPause: true as const } : {}) }
   })
   if (identityIndex(bindings).conflicts.size) invalid('duplicate or excessive mapped identities')
   const configuration = revision(raw.configuration, 'delivery configuration')
@@ -60,30 +62,120 @@ const parse = immutableDocumentParser<Document>(value => {
   return freeze({ schemaVersion: 1 as const, revision: revision(raw.revision, 'revision'), key: id(raw.key, 'key'), configuration, bindings, receipts })
 })
 
-/** One sidecar per instrument. Persist selectors, identity and a monotonic read barrier only;
- * no copied progress, ticket lease, authorization, plan, time series or business event. */
+// One atomic authority for source watermarks and strictly session-scoped bindings.
+// Never expose an earlier owner’s selectors, handles or receipts to a new owner.
+type Barrier = { readonly key: string; readonly rootHash: string; readonly revision: number; readonly hash: string | null;
+  readonly selectors: string; readonly nodes: readonly string[] }
+interface Workspace { readonly schemaVersion: 1; readonly revision: number; readonly key: string;
+  readonly sessions: readonly Document[]; readonly barriers: readonly Barrier[] }
+const sessionKey = (owner: InstrumentInstance) => digest(JSON.stringify([owner.controlWorkspaceId, owner.instrumentInstanceId, owner.ownerSessionId]))
+const sourceKey = (mapping: DeliveryMapping) => digest(JSON.stringify([mapping.source, mapping.section]))
+// A selector is not a new source. Preserve the meaning of a revision, even on handoff.
+// Workflow handles remain local; only stable document keys participate in the shared mark.
+function selectors({ mapping, legacyPause }: Binding) {
+  const { batch, revision, rows, key, display, occupancy } = mapping
+  const pause = pauseRules(mapping, legacyPause)
+  const phases = Object.values(occupancy).map(terms => [...terms].sort())
+  const declared = new Set(phases.flat())
+  const terms = (values: readonly string[]) => values.filter(term => declared.has(term)).sort()
+  return digest(JSON.stringify([batch, revision, rows, key, display, phases, terms(pause.start), terms(pause.end), pause.ref, pause.target]))
+}
+function mark(binding: Binding): Barrier {
+  return { key: sourceKey(binding.mapping), rootHash: binding.rootHash, revision: binding.revision, hash: binding.hash,
+    selectors: selectors(binding), nodes: binding.nodes.map(digest) }
+}
+function honors(barrier: Barrier, binding: Binding) {
+  const next = mark(binding), nodes = new Set(next.nodes)
+  return next.rootHash === barrier.rootHash && next.selectors === barrier.selectors && (next.revision > barrier.revision
+    || next.revision === barrier.revision && next.hash === barrier.hash && nodes.size === barrier.nodes.length)
+    && barrier.nodes.every(node => nodes.has(node))
+}
+// Two previously independent owners may have seen conflicting copies. Require a newer
+// revision containing all witnessed identities; a tie must not silently pick a winner.
+function reconcileLegacy(prior: Barrier, incoming: Barrier): Barrier {
+  const latest = incoming.revision > prior.revision ? incoming : prior
+  const nodes = [...new Set([...prior.nodes, ...incoming.nodes])]
+  const disputed = nodes.length !== latest.nodes.length || prior.revision === incoming.revision && prior.hash !== incoming.hash
+  return { ...prior, revision: latest.revision, hash: disputed ? null : latest.hash, nodes }
+}
+const parseWorkspace = immutableDocumentParser<Workspace>(value => {
+  const raw = record(value, 'delivery workspace', ['schemaVersion', 'revision', 'key', 'sessions', 'barriers'])
+  if (raw.schemaVersion !== 1) invalid('unsupported delivery workspace')
+  const sessions = boundedArray(raw.sessions, 'delivery sessions', 256).map(parse)
+  const barriers = boundedArray(raw.barriers, 'delivery barriers', 256).map(item => {
+    const b = record(item, 'delivery barrier', ['key', 'rootHash', 'revision', 'hash', 'selectors', 'nodes'])
+    const nodes = boundedArray(b.nodes, 'delivery identities', 512).map(n => id(n, 'identity hash'))
+    if (!nodes.length || new Set(nodes).size !== nodes.length) invalid('invalid delivery identities')
+    return { key: id(b.key, 'source key'), rootHash: id(b.rootHash, 'root'), hash: b.hash === null ? null : id(b.hash, 'source hash'),
+      revision: revision(b.revision, 'source revision'), selectors: id(b.selectors, 'selectors'), nodes }
+  })
+  const keys = new Set(barriers.map(b => b.key))
+  if (new Set(sessions.map(s => s.key)).size !== sessions.length || keys.size !== barriers.length
+      || sessions.some(s => s.bindings.some(b => !keys.has(sourceKey(b.mapping))))) invalid('inconsistent delivery workspace')
+  return freeze({ schemaVersion: 1 as const, revision: revision(raw.revision, 'revision'), key: id(raw.key, 'workspace key'), sessions, barriers })
+})
+
 export async function openDeliveryMap(instance: InstrumentInstance,
   open: <T extends { revision: number }>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>,
   read: DeliverySourceReader, signal: AbortSignal) {
-  const key = digest(JSON.stringify([instance.controlWorkspaceId, instance.instrumentInstanceId, instance.ownerSessionId]))
-  const store = await open('delivery_map_' + key.slice(0, 40), parse)
+  const workspaceKey = digest(instance.controlWorkspaceId), key = sessionKey(instance)
+  const store = await open('delivery_workspace_' + workspaceKey.slice(0, 40), parseWorkspace)
   const raw = await store.read()
   signal.throwIfAborted()
-  const doc: Document = raw === undefined ? { schemaVersion: 1, revision: 0, key, configuration: 0, bindings: [], receipts: [] } : parse(raw)
+  let workspace: Workspace = raw === undefined ? { schemaVersion: 1, revision: 0, key: workspaceKey, sessions: [], barriers: [] } : parseWorkspace(raw)
+  if (workspace.key !== workspaceKey) throw new ControlsError('invalid-state', 'wrong delivery workspace')
+  // Only the caller’s own v1 sidecar is eligible. Retain it as history, never read it
+  // again after this session has a workspace entry (including an empty detached entry).
+  const migrated = workspace.sessions.find(s => s.key === key)
+  const legacy = migrated ? undefined : await (await open('delivery_map_' + key.slice(0, 40), parse)).read()
+  signal.throwIfAborted()
+  let doc: Document = migrated ?? (legacy === undefined
+    ? { schemaVersion: 1, revision: 0, key, configuration: 0, bindings: [], receipts: [] } : parse(legacy))
   if (doc.key !== key) throw new ControlsError('invalid-state', 'wrong delivery map scope')
-  const { keys: handles } = identityIndex(doc.bindings)
-  async function commit(changes: Partial<Pick<Document, 'configuration' | 'bindings' | 'receipts'>>) {
-    const next = parse({ ...doc, ...changes, revision: increment(doc.revision) })
-    signal.throwIfAborted()
-    if (!await store.compareAndSwap(doc.revision, next)) conflict()
+  if (legacy !== undefined) doc = parse({ ...doc, bindings: doc.bindings.map(b => b.mapping.pause ? b : { ...b, legacyPause: true }) })
+  let handles = identityIndex(doc.bindings).keys
+  const compatible = (binding: Binding) => {
+    const barrier = workspace.barriers.find(b => b.key === sourceKey(binding.mapping))
+    return !barrier || honors(barrier, binding)
   }
-  async function load(mapping: DeliveryMapping) {
+  async function verify(snapshot: Workspace) {
+    const latest = await store.read()
+    signal.throwIfAborted()
+    if (workspace !== snapshot || (latest === undefined ? 0 : parseWorkspace(latest).revision) !== snapshot.revision) conflict()
+  }
+  async function commit(snapshot: Workspace, changes?: Partial<Pick<Document, 'configuration' | 'bindings' | 'receipts'>>) {
+    const next = changes ? parse({ ...doc, ...changes, revision: increment(doc.revision) }) : doc
+    const barriers = new Map(snapshot.barriers.map(b => [b.key, b]))
+    for (const binding of next.bindings) {
+      const prior = barriers.get(sourceKey(binding.mapping))
+      if (prior && !changes) barriers.set(prior.key, reconcileLegacy(prior, mark(binding)))
+      else if (!prior || binding.revision > prior.revision && honors(prior, binding)) barriers.set(sourceKey(binding.mapping), mark(binding))
+    }
+    const candidate = parseWorkspace({ ...snapshot, revision: increment(snapshot.revision), barriers: [...barriers.values()],
+      sessions: [...snapshot.sessions.filter(s => s.key !== key), next] })
+    signal.throwIfAborted()
+    if (workspace !== snapshot || !await store.compareAndSwap(snapshot.revision, candidate)) conflict()
+    workspace = candidate
+    doc = next
+    handles = identityIndex(next.bindings).keys
+  }
+  async function prepare() {
+    const snapshot = workspace
+    // Carry a verified old watermark forward before a failed read, replay or detach.
+    if (legacy !== undefined && !snapshot.sessions.some(s => s.key === key)) await commit(snapshot)
+    else await verify(snapshot)
+    return workspace
+  }
+  async function load(mapping: DeliveryMapping, legacyPause = false) {
     const { root, text } = await read(instance, mapping.source, signal)
     signal.throwIfAborted()
-    const { rows, progress, revision, hash } = extractDelivery(text, mapping)
-    return { rows, progress, binding: { mapping, revision, hash, rootHash: digest(root), nodes: rows.map(row => row.node).sort() } }
+    const { rows, progress, revision, hash } = extractDelivery(text, mapping, legacyPause)
+    return { rows, progress, binding: { mapping, revision, hash, rootHash: digest(root), nodes: rows.map(row => row.node).sort(),
+      ...(legacyPause ? { legacyPause: true as const } : {}) } }
   }
   async function apply(request: unknown, authorize: () => Promise<void>) {
+    await authorize()
+    const snapshot = await prepare()
     const input = record(request, 'map request')
     const action = input.action
     if (action !== 'map' && action !== 'unmap') invalid('expected map or unmap')
@@ -102,23 +194,24 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     const bindings = doc.bindings.filter(b => b !== old)
     if (mapping) {
       const { binding } = await load(mapping)
-      if (old && !follows(old, binding)) conflict()
+      if (old && !follows(old, binding) || !compatible(binding)) conflict()
       bindings.push(binding)
     } else if (!old) conflict()
     const appliedRevision = increment(expected)
     await authorize()
-    await commit({ configuration: appliedRevision, bindings, receipts: [...doc.receipts, { operationId, hash, appliedRevision }] })
+    await commit(snapshot, { configuration: appliedRevision, bindings, receipts: [...doc.receipts, { operationId, hash, appliedRevision }] })
     return { action, operationId, appliedRevision, configuration: appliedRevision, replayed: false }
   }
   async function view(capacity: number | null): Promise<DeliveryMapView | undefined> {
+    const snapshot = await prepare()
     if (!doc.bindings.length) return undefined
     const sources: DeliveryMapView['sources'][number][] = [], bindings = [...doc.bindings]
     const loaded = new Map<string, Awaited<ReturnType<typeof load>>>()
     for (const [index, old] of doc.bindings.entries()) {
       const { source, batch } = old.mapping
       try {
-        const result = await load(old.mapping)
-        const current = follows(old, result.binding)
+        const result = await load(old.mapping, old.legacyPause)
+        const current = follows(old, result.binding) && compatible(result.binding)
         sources.push({ batch, source, revision: result.binding.revision, readAt: Date.now(), status: current ? 'current' : 'stale' })
         if (current) {
           loaded.set(batch, result)
@@ -145,11 +238,12 @@ export async function openDeliveryMap(instance: InstrumentInstance,
       progress.inProgress += result.progress.inProgress
       progress.blocked += result.progress.blocked
     }
-    if (bindings.some((b, i) => b !== doc.bindings[i])) await commit({ bindings })
+    if (bindings.some((b, i) => b !== doc.bindings[i])) await commit(snapshot, { bindings })
+    else await verify(snapshot)
     const used = sources.every(row => row.status === 'current') ? rows.filter(row => row.held).length : null
     return { configuration: doc.configuration, rows, sources, used, capacity, progress: used === null ? null : progress }
   }
-  return { active: handles.size > 0, configuration: doc.configuration, apply, view,
+  return { get active() { return !!doc.bindings.length }, get configuration() { return doc.configuration }, apply, view,
     includes: (workflowId: string, localTicketId: string) => handles.has(keyOf(workflowId, localTicketId)) }
 }
 

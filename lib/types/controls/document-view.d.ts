@@ -44,7 +44,7 @@ export declare function documentRecords(records: Snapshot, view?: DecisionMapVie
             locator: string;
             label?: string;
         };
-        history: import("./instrument-state.js").Change<import("./instrument-state.js").TaskReferenceValue>[];
+        history: readonly import("./instrument-state.js").Change<import("./instrument-state.js").TaskReferenceValue>[];
         workflowId: string;
         localTicketId: string;
         revision: number;
@@ -92,6 +92,7 @@ export declare function documentRecords(records: Snapshot, view?: DecisionMapVie
         pendingDecisionCount: number;
         pendingForPrincipalCount: number;
         awaitingImplementationCount: number;
+        decisionIssues?: string[];
         decisionSource: "unknown" | "current" | "unbound";
         pendingUserDecisionCount: number;
     };
@@ -140,7 +141,7 @@ export declare function documentRecords(records: Snapshot, view?: DecisionMapVie
             locator: string;
             label?: string;
         };
-        history: import("./instrument-state.js").Change<import("./instrument-state.js").TaskReferenceValue>[];
+        history: readonly import("./instrument-state.js").Change<import("./instrument-state.js").TaskReferenceValue>[];
         workflowId: string;
         localTicketId: string;
         revision: number;
@@ -188,6 +189,7 @@ export declare function documentRecords(records: Snapshot, view?: DecisionMapVie
         pendingDecisionCount: number;
         pendingForPrincipalCount: number;
         awaitingImplementationCount: number;
+        decisionIssues?: string[];
         decisionSource: "unknown" | "current" | "unbound";
         pendingUserDecisionCount: number;
     };

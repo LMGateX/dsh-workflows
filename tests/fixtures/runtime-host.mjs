@@ -98,6 +98,8 @@ export function actualAgent(id, { parent, managed = false, cwd = '/fixture' } = 
     id,
     header: { id, version: 4, createdAt: 0, cwd, isSeeded: false,
       ...(parent ? { parentSession: parent } : {}), ...(managed ? { origin: 'subagent' } : {}) },
+    // Ordinary fixture sessions start with a known empty committed input log.
+    ...(managed ? {} : { seq: 0, readEvents: async () => [] }),
     ownEvents: () => managed ? [descriptor] : [],
   } }
 }

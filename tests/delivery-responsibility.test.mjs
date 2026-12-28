@@ -739,6 +739,48 @@ test('two review axes and a corrected cause keep the original comparison and ver
   assert.equal(new Set(reviews.map(e => e.comparisonRef)).size, 2)
 })
 
+test('historyId keeps equally revised legacy links and their same-ID exception timelines separate across pages', () => {
+  const ctx = context(), state = emptyResponsibilities()
+  const series = ['first', 'second'].map(label => Array.from({ length: 80 }, (_, i) => `${label}-${i}-${'证'.repeat(210)}`))
+  for (const [index, evidence] of series.entries()) {
+    change(state, ctx, link)
+    for (const [i, evidenceRef] of evidence.entries()) change(state, ctx, { ...report,
+      operationId: `gap-${index}-${i}`, expectedExceptionRevision: i, evidenceRef })
+    state.links.at(-1).epoch = index + 1 // Pre-upgrade partitions each had revision 1.
+  }
+  assert.equal(valid(state, 1), true)
+  const query = { action: 'get', handle }
+  const histories = new Map(), oldKeys = new Set()
+  let page = read(state, ctx, query)
+  const cursor = page.next
+  assert.ok(cursor)
+  for (;;) {
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 55 * 1024)
+    for (const row of page.rows) for (const part of row.history) {
+      assert.ok(row.partialRow && part.partialLink && part.legacy)
+      assert.equal(typeof part.historyId, 'string')
+      const key = [row.handle, part.slot, part.revision]
+      oldKeys.add(JSON.stringify(key))
+      for (const e of part.exceptions) {
+        assert.ok(e.partialException)
+        assert.equal(e.exceptionId, report.exceptionId)
+        const id = JSON.stringify([...key, part.historyId, e.exceptionId])
+        const chunks = histories.get(id) ?? []
+        chunks.push(e.timeline.map(event => event.evidenceRef))
+        histories.set(id, chunks)
+      }
+    }
+    if (!page.next) break
+    page = read(state, ctx, { ...query, cursor: page.next })
+  }
+  assert.equal(oldKeys.size, 1, 'handle, slot and revision alone would merge both histories')
+  assert.equal(histories.size, 2)
+  assert.ok([...histories.values()].every(chunks => chunks.length > 1))
+  assert.deepEqual([...histories.values()].map(chunks => chunks.flat()), series)
+  change(state, ctx, link)
+  assert.throws(() => read(state, ctx, { ...query, cursor }), /view-changed/)
+})
+
 test('a single long timeline pages through switches, preserving UTF-8 events and invalidating a changed cut', () => {
   const { state, lead, owner } = setup()
   for (let i = 0; i < 130; i++) change(state, owner, { ...proposal, operationId: 'p' + i,

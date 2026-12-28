@@ -1308,8 +1308,8 @@ function decisionTime(label: string, value: number | undefined, unknown: string)
 /** Template placeholders are one line; authored reading text remains untouched. */
 function templateLine(value: string): string { return value.replace(/\r\n|[\n\r\u0085\u2028\u2029]/g, ' ') }
 function markedDecisionOption(value: DecisionRecord['value']) {
-  const recommendation = value.recommendation?.trim()
-  const matches = recommendation ? (value.options ?? []).filter(option => option.key === recommendation || option.label === recommendation) : []
+  const recommendation = value.recommendation
+  const matches = recommendation ? (value.options ?? []).filter(option => option.key === recommendation) : []
   return matches.length === 1 ? matches[0] : undefined
 }
 function useDecisionText(locale?: WorkflowLocale): DecisionText {
@@ -1334,6 +1334,13 @@ function DecisionOptions(props: DecisionBodyProps): ReactElement {
   const { decision: row, access, t } = props, value = row.value
   const [message, setMessage] = useState<string | null>(null)
   const options = value.options ?? [], recommended = markedDecisionOption(value)
+  // Keep distinct options distinguishable after the composer flattens line breaks.
+  const labels = new Set<string>(), ambiguous = new Set<string>()
+  for (const option of options) {
+    const line = templateLine(option.label)
+    if (labels.has(line)) ambiguous.add(line)
+    labels.add(line)
+  }
   const ordered = recommended === undefined ? options : [recommended, ...options.filter(option => option !== recommended)]
   const recommendationNote = recommended !== undefined || options.length === 0 ? null
     : value.recommendation?.trim() ? t('这条建议未指向唯一选项，未标记推荐。', 'No single option matches the recommendation.')
@@ -1358,7 +1365,9 @@ function DecisionOptions(props: DecisionBodyProps): ReactElement {
     const prefix = (option === recommended ? t('推荐 · ', 'Recommended · ') : '') + option.key + t('：', ': ')
     const label = prefix + option.label
     if (access === undefined) return label
-    return h('button', { type: 'button', 'aria-label': t('插入选项：', 'Insert option: ') + option.label, disabled: !available, onClick: () => insert(option.label),
+    const line = templateLine(option.label)
+    const reply = ambiguous.has(line) ? option.key + t('：', ': ') + line : option.label
+    return h('button', { type: 'button', 'aria-label': t('插入选项：', 'Insert option: ') + reply, disabled: !available, onClick: () => insert(reply),
       style: { ...inputTextButtonStyle, textAlign: 'left', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxWidth: '100%' } }, label)
   }
   return h('div', access === undefined ? null : { role: 'group', 'aria-label': t('裁决文字模板', 'Reply templates') },
@@ -1390,13 +1399,27 @@ function DecisionReadingItem(props: { readonly t: DecisionText; readonly decisio
         h('p', { style: decisionBodyStyle }, t('工作流：', 'Workflow: ') + row.workflowId + t(' · 事项：', ' · Decision: ') + row.decisionId + t(' · 修订 ', ' · Revision ') + row.revision),
         row.source ? h('p', { style: decisionBodyStyle }, t('来源：', 'Source: ') + row.source + ' · ' + t('文档修订 ', 'Document revision ') + (row.documentRevision ?? t('未知', 'Unknown'))) : null)))
 }
+/** Issue paths are authorized only by the current full read, never the compact count. */
+function decisionSourceDetails(view: ClientSessionSnapshot, t: DecisionText, notice: string | null): ReactElement {
+  const summary = inputRecords(view)?.summary
+  const source = decisionSource(summary)
+  const disabled = view.policy.features.pendingDecisions?.status === 'disabled'
+  if (disabled) return diagnostic(t('待裁决功能已关闭。', 'Pending decisions are disabled.'))
+  const message = notice ?? t('裁决来源未知', 'Decision source unknown')
+  if (source !== 'unknown' || !summary || !('decisionIssues' in summary) || !Array.isArray(summary.decisionIssues)) return diagnostic(message)
+  const paths = [...new Set(summary.decisionIssues.filter((path): path is string => typeof path === 'string' && path.length > 0))]
+  return h('div', null, diagnostic(message), paths.length === 0 ? null : h('ul', { 'aria-label': t('需核对的裁决文档', 'Decision documents to check'),
+    style: { paddingInlineStart: '1.5em', overflowWrap: 'anywhere' } }, paths.map(path => h('li', { key: path }, h('code', { style: { whiteSpace: 'normal' } }, path)))))
+}
+
 /** Mount with an authorization identity key. Open items retain their original region on classification changes. */
 function DecisionQueues(props: { readonly labels?: DecisionText; readonly t: DecisionText; readonly view: ClientSessionSnapshot; readonly template?: DecisionTemplateAccess }): ReactElement {
   const t: DecisionText = props.labels ?? props.t
-  const records = inputRecords(props.view)
+  const { view } = props
+  const records = inputRecords(view)
   const [opened, setOpened] = useState<Record<string, readonly string[]>>({ pending: [], other: [] })
   const notice = sourceNotice(records?.summary, t)
-  if (notice || !records || !Array.isArray(records.decisions)) return diagnostic(notice ?? t('裁决来源未知', 'Decision source unknown'))
+  if (notice || !records || !Array.isArray(records.decisions)) return decisionSourceDetails(view, t, notice)
   const all = uniqueDecisionRecords(records.decisions)
   const matches = { pending: isPendingUserDecision, other: (row: DecisionRecord) => !isPendingUserDecision(row) }
   const rows = (group: keyof typeof matches): readonly DecisionRecord[] => all.filter(row => {
@@ -1421,7 +1444,7 @@ function inputDecisionDetails(view: ClientSessionSnapshot, openedKeys: readonly 
   disclosure?: { readonly expanded: readonly string[]; readonly toggle: (key: string, open: boolean) => void }): ReactElement {
   const records = inputRecords(view)
   const notice = sourceNotice(records?.summary, t)
-  if (notice || !records || !Array.isArray(records.decisions)) return diagnostic(notice ?? t('裁决来源未知', 'Decision source unknown'))
+  if (notice || !records || !Array.isArray(records.decisions)) return decisionSourceDetails(view, t, notice)
   // Keep deliberately opened identities; bodies always come from the current authorized projection.
   const decisions = uniqueDecisionRecords(records.decisions).filter(row => openedKeys.includes(decisionRecordKey(row)) || !!disclosure && isPendingUserDecision(row))
   return h('div', null, h('p', { style: { color: decisionSecondary, margin: '6px 0', fontSize: '12px' } }, t('只读查看，不标记已读或解决事项。请在原聊天中发送答复。', 'Read only. Send your reply in the original chat.')),
@@ -1790,7 +1813,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
         selected === 'M' ? h('details', null, h('summary', null, 'S 在跑诊断'), inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
           : inputRunningDetails(view, { ...props, observer, ...(navigation === undefined ? {} : { subagentNavigation: navigation }) }))
         : h('div', null, h(OwnerDecisionPolicyPanel, { t, view, observer: policyObserver, source: props.recommendationPolicy, display: 'inputSummary' }),
-          selected === 'settings' ? null : inputDecisionDetails(view, selection!.decisionKeys, t, decisionTemplateAccess({ ...props, observer }, view, 'inputSummary', () => currentInput(view)),
+          selected === 'settings' ? notice && decisionSourceDetails(view, t, notice) : inputDecisionDetails(view, selection!.decisionKeys, t, decisionTemplateAccess({ ...props, observer }, view, 'inputSummary', () => currentInput(view)),
             { expanded: selection!.expandedKeys, toggle: (decisionKey, open) => {
               if (!currentInput(view)) return
               setReading(previous => previous?.identity === identity && previous.category === selected && previous.expandedKeys.includes(decisionKey) !== open
@@ -2503,7 +2526,7 @@ function RecommendationSettings(props: RecommendationPolicyFace & Pick<DecisionI
   const choices = settingsSessionChoices(props.workspaces, null)
   const selected = target !== null && choices.ids.includes(target) ? target : null
   return h('section', { 'aria-label': t('会话推荐支持预授权', 'Session recommendation preauthorization'), style: settingsPane },
-    h('p', { style: settingsHint }, t('按主会话单独保存，适用于该主会话及其获准子会话。', 'Saved separately for the selected main session and its authorized descendants.')),
+    h('p', { style: settingsHint }, t('按会话单独保存，仅适用于所选普通主会话。', 'Applies only to the selected ordinary main session. Each session is configured separately.')),
     h('label', { style: settingsField }, t('目标会话 ', 'Target session '), h('select', { 'aria-label': t('选择预授权会话', 'Select a session for preauthorization'), value: selected ?? '', style: settingsSelect, onChange: (event: ChangeEvent<HTMLSelectElement>) => setTarget(event.target.value || null) },
       h('option', { value: '' }, t('请选择会话', 'Select a session')), ...choices.ids.map(id => h('option', { key: id, value: id }, id)))),
     props.unknown || choices.unknown ? diagnostic(t('会话列表暂不完整。', 'The session list is incomplete.')) : null,
@@ -2862,7 +2885,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
         onClick: () => choosePreset(key) }, text(presetLabels[key][0], presetLabels[key][1])))),
     candidate && h('div', { 'data-settings-diff': '', 'aria-label': text('预设差异', 'Preset changes'), 'aria-live': 'polite' },
       h('p', null, h('strong', null, text('相对当前草稿 · ', 'Compared with draft · ')), globalScope ? text('影响继承这些默认值的工作区', 'Affects workspaces inheriting these defaults') : currentTitle),
-      preset === 'full' ? diagnostic(text('开放完整工具选择。窗口仍需在协作与资源中设置 T/S 上限。', 'Selects all tools. Set T/S limits under Collaboration & resources to use windows.')) : null,
+      preset === 'full' ? diagnostic(text('开放完整工具选择。T 和 S 是独立的参考值，可在「协作与资源」分别设置。', 'Selects all tools. T and S are independent reference values. Set either under Collaboration & resources.')) : null,
       delta.length ? h('ul', { style: { ...settingsHint, paddingInlineStart: 20 } }, delta.map(row => h('li', { key: row.field }, impactLine(row))))
         : diagnostic(text('与当前草稿一致。', 'Matches current draft.')),
       h('button', { type: 'button', 'data-settings-apply': '', disabled: busy || !verified || !delta.length || !preview.skillsEnabled || skillsReopening,
