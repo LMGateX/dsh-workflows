@@ -16,21 +16,23 @@ export type { InstrumentDocument, InstrumentDocumentV1, InstrumentDocumentV2, In
 export { MemoryInstrumentStorage, createDomainInstrumentStorage } from './instrument-storage.js';
 export type { InstrumentStorage } from './instrument-storage.js';
 export * from './windows.js';
-export * from './resources.js';
-export * from './git-worktrees.js';
 export * from './consumption.js';
 export * from './remote-contract.js';
 export * from './runtime-state.js';
 export * from './native-executions.js';
 export * from './history.js';
-export * from './worktree-bindings.js';
-export * from './worktree-observations.js';
 export * from './supervision-config.js';
 export * from './supervision-ledger.js';
 export * from './supervision-audit.js';
 export * from './decision-result.js';
 export * from './recommendation-contract.js';
 export * from './owner-decision-policy.js';
+/** Host capability and permission refusals before dispatch, never a storage outcome. */
+export declare class HostOperationError extends Error {
+    readonly code: 'access-denied' | 'unsupported';
+    readonly name = "HostOperationError";
+    constructor(code: 'access-denied' | 'unsupported', message: string);
+}
 export type TrustedSession = {
     readonly kind: 'owner';
     readonly controlWorkspaceId: string;

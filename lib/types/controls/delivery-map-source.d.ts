@@ -29,7 +29,6 @@ export interface DeliveryRow {
     readonly localTicketId: string;
     readonly status: keyof DeliveryProgress | 'idle';
     readonly stage: string;
-    readonly held: boolean;
     readonly owner: string | null;
     readonly title: string | null;
     readonly reason: string | null;

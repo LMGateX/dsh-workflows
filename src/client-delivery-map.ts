@@ -1,6 +1,7 @@
 import { createElement as h, useState, type ReactElement } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { DeliveryMapView } from './controls/delivery-map.js'
+import type { InputProgress } from './controls/remote-contract.js'
 import type { DecisionText } from './client-recommendation-policy.js'
 
 export function mappedCounts(map: DeliveryMapView, t: DecisionText): string {
@@ -12,11 +13,16 @@ export function mappedLabel(map: Pick<DeliveryMapView, 'used' | 'capacity'>, t: 
   return 'T ' + (map.used === null ? t('未知', 'unknown') : map.used + (map.capacity === null ? '' : '/' + map.capacity))
 }
 
-export function mappedDescription(map: Pick<DeliveryMapView, 'used' | 'capacity'>, t: DecisionText): string {
-  const usage = map.used === null ? t('占用未知', 'usage unknown') : t(`占用 ${map.used}`, `${map.used} in use`)
+export function mappedDescription(map: DeliveryMapView | NonNullable<InputProgress['deliveryMap']>, t: DecisionText): string {
   const reference = map.capacity ?? t('未配置', 'not set')
-  return t(`T 仅统计进行中节点（含已签收待归还）：${usage} / 参考值 ${reference}。阻塞、未开始、已完成均不计入 T。快照可能滞后，以最新交付文档为准。`,
-    `T counts only nodes in progress, including accepted nodes awaiting return: ${usage} / target ${reference}. Blocked, not started and completed nodes do not count. This snapshot may lag. Check the latest delivery document.`)
+  const total = 'total' in map ? map.total : map.rows.length
+  if (map.used === null || !map.progress || total === null) return t(
+    `T 占用未知 / 参考值 ${reference}。请核对交付文档和绑定。`,
+    `T usage unknown / target ${reference}. Check the delivery document and binding.`)
+  const { inProgress, blocked, completed } = map.progress
+  const idle = total - inProgress - blocked - completed
+  return t(`T 仅统计进行中节点（含已签收待归还）：占用 ${inProgress} / 参考值 ${reference}。阻塞 ${blocked}、未开始 ${idle}、已完成 ${completed}，均不计入 T。以最新交付文档为准。`,
+    `T counts only nodes in progress, including accepted nodes awaiting return: ${inProgress} in use / target ${reference}. Blocked ${blocked}, Not started ${idle}, Completed ${completed} do not count. Check the latest delivery document.`)
 }
 
 export type DeliveryFilter = keyof NonNullable<DeliveryMapView['progress']>

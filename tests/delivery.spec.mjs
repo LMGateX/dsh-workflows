@@ -465,7 +465,7 @@ test('the composer pairs running subagents with T and separates blocked nodes fr
     const t = dock.locator('[data-input-entrance=T]')
     const s = dock.locator('[data-input-entrance=S]')
     const sHint = /宿主在跑数：0.*参考值 8.*直属 0.*更深 0.*深度未知 0/
-    const tHint = /仅统计进行中节点.*占用 8.*参考值 8.*阻塞、未开始、已完成均不计入 T.*交付文档/
+    const tHint = /仅统计进行中节点.*占用 8.*参考值 8.*阻塞 1.*未开始 1.*已完成 0.*不计入 T.*交付文档/
     const tooltip = pattern => page.getByRole('tooltip').filter({ hasText: pattern })
     const blocked = strip.getByRole('button', { name: '阻塞 1', exact: true })
     async function hue(button) {
@@ -619,7 +619,7 @@ test('the composer pairs running subagents with T and separates blocked nodes fr
     await expect(next.locator('[data-node-status=inProgress]')).toHaveCount(0)
     await expect(next).not.toContainText(/Done|Blocked/)
     const runningHint = /running subagents: 0.*target 8.*Direct 0.*Deeper 0.*Unknown depth 0/
-    const activeHint = /only nodes in progress.*9 in use.*target 8.*Blocked, not started and completed nodes do not count.*delivery document/
+    const activeHint = /only nodes in progress.*9 in use.*target 8.*Blocked 0.*Not started 1.*Completed 0.*do not count.*delivery document/
     await expect(touchS).toHaveAccessibleDescription(runningHint)
     await touchS.tap()
     await expect(en.getByRole('region', { name: 'Running subagents', exact: true })).toContainText(runningHint)

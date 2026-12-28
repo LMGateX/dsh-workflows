@@ -9,7 +9,6 @@ import type { WorkflowManager } from './workflows/manager.js';
 import type { WorkflowRequest, WorkflowView } from './workflows/types.js';
 import type { Context } from '@deepseek-ai/cordis';
 import type { ConsumptionTiming } from './controls/consumption.js';
-import type { AuthorizedGitRunner } from './controls/git-worktrees.js';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { SessionEvent, SessionHeader, UserMessage } from '@deepseek-ai/dsh-session';
 import type { ToolRunContext, ToolGuard } from '@deepseek-ai/dsh-tools';
@@ -17,14 +16,13 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import type { TypertContribution } from '@deepseek-ai/dsh-typert-registry';
 import { type TeamRequest } from './model-tool-contract.js';
 import type { ControlsStorage } from './controls/storage.js';
-import type { ControlsAuthority, SessionControlsView, TrustedSession } from './controls/index.js';
+import { type ControlsAuthority, type SessionControlsView, type TrustedSession } from './controls/index.js';
 import type { InstrumentStorage } from './controls/instrument-storage.js';
 import type { InstrumentCommand } from './controls/instrument-state.js';
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './controls/policy.js';
 import type { SupervisionConfigSnapshot } from './controls/supervision-config.js';
 import type { SupervisionEpisode } from './controls/supervision-audit.js';
 import type { NativeSubagentActivity, WindowStorage } from './controls/windows.js';
-import type { ResourceLifecycle, ResourceStorage } from './controls/resources.js';
 import type { VersionedStorage } from './controls/versioned-storage.js';
 import type { OwnerDecisionPolicySaveRequest, OwnerDecisionPolicySnapshot, OwnerDecisionPolicySaveResult } from './controls/recommendation-contract.js';
 import type { HostCaller, HostJson, LoaderImpact, PolicyGrants, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js';
@@ -68,7 +66,6 @@ export declare function makeSupervisionNotice(episode: SupervisionEpisode): User
 export declare const HOST_CAPABILITIES: {
     readonly nativeInitialChildCwd: "unsupported";
     readonly allNativeWakeAdmission: "unsupported";
-    readonly multiRootGitWriteScopes: "unsupported";
     readonly managedToolRouting: "supported";
     readonly nativeLifecycleObservation: "supported";
     readonly dynamicContext: "supported";
@@ -294,7 +291,7 @@ export type CaptureSource<T> = {
 } | {
     readonly opening: Promise<T>;
 };
-export type ConsumptionStorage = 'records' | 'windows' | 'resources';
+export type ConsumptionStorage = 'records' | 'windows';
 export interface NativeSubagentCountState {
     readonly revision: number;
     readonly known: boolean;
@@ -325,11 +322,8 @@ export interface HostPorts {
     readonly controlsStorage: ControlsStorage;
     readonly instrumentStorage: InstrumentStorage;
     readonly windowStorage: WindowStorage;
-    readonly resourceStorage: ResourceStorage;
     /** @internal History catch-up only. A pending/failed open is not a pure read. */
     captureWindowStorage?(): CaptureSource<WindowStorage>;
-    /** @internal History catch-up only. A pending/failed open is not a pure read. */
-    captureResourceStorage?(): CaptureSource<ResourceStorage>;
     /** @internal Open a needed automatic source before sampling its proof. No-op for an opened handle. */
     prepareConsumptionStorage?(source: ConsumptionStorage): Promise<unknown> | undefined;
     /** @internal Previously opened, synchronous source-health and row-identity proof. */
@@ -346,10 +340,8 @@ export interface HostPorts {
     readPreparedOwnerCut?(agent: Agent, signal: AbortSignal): Promise<SessionControlsView | null | undefined>;
     readonly operatorPrincipal: string;
     readonly capabilities: HostCapabilities;
-    readonly resourceLifecycle: ResourceLifecycle;
     /** Background startup notification retries await registration; factories must not await their flush. */
     readonly notificationObserverReady?: Promise<void>;
-    gitRunnerForSession(sessionId: string, signal: AbortSignal): AuthorizedGitRunner;
     makeSnapshotMessage(text: string, decisionOnly?: boolean): UserMessage;
     /** Program-only proof on the exact live model surface; preparation/log existence is not visibility. */
     snapshotVisible?(caller: HostCaller, actualAgent: Agent, message: UserMessage): boolean;
@@ -504,8 +496,6 @@ export declare class MattPocockRecommendationSupportService extends TypertRemote
 }
 export declare function recommendationHostRemoteContribution(): TypertContribution;
 export declare function hostRemoteContribution(): TypertContribution;
-/** Fixed Git argv execution; subprocess alone is not a sandbox or permission decision. */
-export declare function createAuthorizedGitRunner(ctx: Context, rawSessionId: string, outerSignal: AbortSignal): AuthorizedGitRunner;
 /** Mount actual SDK registrations over independently owned single-table domains. */
 export declare function mountHost(ctx: Context, options: HostOptions): Promise<HostMount>;
 export {};

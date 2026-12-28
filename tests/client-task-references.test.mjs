@@ -288,7 +288,7 @@ test('T is the only active work entry and retains source and node details', asyn
   const toggle = named(container, '查看 T 进行中节点')
   assert.equal(toggle.textContent, 'T 1/2')
   const description = toggle.getAttribute('aria-description')
-  assert.match(description, /仅统计进行中节点.*占用 1.*参考值 2.*阻塞.*未开始.*已完成.*不计入 T.*交付文档/)
+  assert.match(description, /仅统计进行中节点.*占用 1.*参考值 2.*阻塞 0.*未开始 0.*已完成 1.*不计入 T.*交付文档/)
   assert.doesNotMatch(overview.textContent, /阻塞保位/)
   assert(!overview.querySelector('[data-node-status=inProgress]'))
   await click(toggle)
