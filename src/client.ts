@@ -963,7 +963,7 @@ function headerSummary(view: ClientSessionSnapshot, t: DecisionText): { readonly
   const hint = teamInputHint(view.team, t)
   if (hint !== null) return { parts: [hint], detail: hint }
   const records = inputRecords(view)
-  const notice = sourceNotice(records?.summary, t)
+  const notice = decisionNotice(view, t)
   const parts = [notice ?? t('待用户裁决 ', 'Pending your decision ') + countText(records?.summary.pendingUserDecisionCount),
     ...(view.deliveryMap ? [mappedLabel(view.deliveryMap, t), mappedCounts(view.deliveryMap, t)] : []),
     ...(view.team?.role === 'lead' ? [teamDeliveryText(view.team, t)] : windowSummary(view.windows, view.health, t))]
@@ -1273,11 +1273,35 @@ function TaskReferenceItem(props: { readonly t: DecisionText; readonly row: Inst
         t('报告作者：', 'Report author: ') + provenance.author.kind + ' / ' + provenance.author.principalId + ' · ', decisionTime(t('本地报告时间', 'Reported at'), provenance.recordedAt, t('报告时间未知', 'Report time unknown'))),
       h(DecisionTechnicalDetails, { label: t('引用技术详情', 'Reference details'), value: { source, locator: value.locator, provenance } })))
 }
+function ordinaryDocumentReader(view: ClientSessionSnapshot): boolean {
+  return view.caller.kind === 'user' && view.sessionId === view.instance.ownerSessionId && !view.team
+    && view.policy.collaborationEnabled && view.policy.workspaceVerified !== false && view.records?.scope?.kind !== 'assigned'
+}
+function deliveryNotice(view: ClientSessionSnapshot, t: DecisionText): string {
+  const { policy } = view
+  if (!policy.collaborationEnabled) return t('协作管理已关闭，无法查看交付文档。', 'Collaboration is disabled. Delivery documents are unavailable.')
+  if (!ordinaryDocumentReader(view)) return t('仅普通主会话可查看交付文档映射。', 'Delivery mapping is available only in the ordinary main session.')
+  const { windows, ticketProgress } = policy.features
+  if (windows?.requested === false) return t('任务与子代理参考窗口已关闭，无法查看交付文档。', 'Task and subagent windows are disabled. Delivery documents are unavailable.')
+  if (ticketProgress?.status === 'disabled') return t('交付文档进度已关闭。', 'Delivery document progress is disabled.')
+  if (policy.workspaceVerified !== true || windows?.requested !== true || ticketProgress?.status !== 'configured' || inputRecords(view)?.scope?.kind !== 'coordinator') {
+    return t('无法确认交付文档绑定，请核对工作区与查看权限。', 'Delivery binding unknown. Check the workspace and read access.')
+  }
+  return t('交付文档未绑定', 'No delivery document bound')
+}
+function decisionNotice(view: ClientSessionSnapshot | null, t: DecisionText): string | null {
+  const summary = view && inputRecords(view)?.summary
+  if (view && summary && decisionSource(summary) !== 'current' && !ordinaryDocumentReader(view)) {
+    return t('仅普通主会话可查看裁决文档映射。', 'Decision mapping is available only in the ordinary main session.')
+  }
+  return sourceNotice(summary, t)
+}
+
 function TaskReferences(props: { readonly t?: DecisionText; readonly view: ClientSessionSnapshot }): ReactElement {
   const t: DecisionText = props.t ?? (zh => zh)
   const records = inputRecords(props.view), rows = taskReferenceRows(records)
   return h('section', { 'aria-label': t('任务引用', 'Task references'), style: { minWidth: 0, overflowWrap: 'anywhere' } },
-    props.view.deliveryMap ? h(DeliveryRows, { map: props.view.deliveryMap, t, filter: 'all' }) : diagnostic(t('交付文档未绑定', 'No delivery document bound')),
+    props.view.deliveryMap ? h(DeliveryRows, { map: props.view.deliveryMap, t, filter: 'all' }) : diagnostic(deliveryNotice(props.view, t)),
     h('h4', null, t('任务引用 ', 'Task references ') + taskReferenceCount(records, t)),
     rows === null ? diagnostic(t('任务引用读取能力未知或不支持（旧端可能缺少能力标记）；不是 0，不创建替代业务票。', 'Task reference support is unknown or unavailable. This does not mean zero; no substitute tickets are created.'))
       : h('div', null, diagnostic(t(countingScopeText(records!.summary.countingScope), records!.summary.countingScope === 'assignment' ? 'Assignment scope' : records!.summary.countingScope === 'instance' ? 'Instance scope' : 'Unknown scope') + t('；仅本地引用，不是外部任务总数或完成率。', '; local references only, not an external task count or completion rate.')),
@@ -1381,9 +1405,18 @@ function DecisionOptions(props: DecisionBodyProps): ReactElement {
     access === undefined || available ? null : h('p', { style: { color: decisionSecondary, fontSize: '12px' } }, t('文字模板不可用：宿主缺少公开输入 API 或此事项已不属于待你裁决；仍可阅读并在原聊天中答复。', 'Reply templates unavailable: the host lacks input support or this question is no longer pending. You can still reply in the original chat.')),
     message === null ? null : diagnostic(message))
 }
+function decisionReadingResult({ status, result }: DecisionRecord['value']) {
+  // A partial document event uses excluded to carry what still needs an answer.
+  if (status === 'partial' && result && typeof result === 'object') {
+    const { excluded, ...answered } = result
+    return { remaining: excluded, recorded: decisionResultText(answered) }
+  }
+  return { remaining: undefined, recorded: decisionResultText(result) }
+}
 /** Semantic details supports multi-line previews and native keyboard/touch disclosure without truncating the full question. */
 function DecisionReadingItem(props: { readonly t: DecisionText; readonly decision: DecisionReadingRow; readonly records: InstrumentSnapshot; readonly open?: boolean | undefined; readonly updated?: boolean; readonly onOpen?: (open: boolean) => void; readonly template?: DecisionTemplateAccess | undefined }): ReactElement {
   const row = props.decision, value = row.value, { t } = props
+  const { remaining, recorded } = decisionReadingResult(value)
   const workflow = props.records.workflows?.find(item => item.workflowId === row.workflowId)?.value.title ?? row.workflowId
   const preview = Array.from(value.question).slice(0, 96).join('') + (Array.from(value.question).length > 96 ? '…' : '')
   return h('details', { 'data-decision-item': decisionRecordKey(row), open: props.open, onToggle: (event: SyntheticEvent<HTMLDetailsElement>) => { if (event.target === event.currentTarget) props.onOpen?.(event.currentTarget.open) }, style: { borderTop: decisionBorder, padding: '10px 0', minWidth: 0, color: 'var(--dsw-alias-label-primary, CanvasText)', overflowWrap: 'anywhere' } },
@@ -1393,8 +1426,8 @@ function DecisionReadingItem(props: { readonly t: DecisionText; readonly decisio
     h('div', { style: { padding: '4px 0 0 12px', lineHeight: 1.65, minWidth: 0 } },
       h(DecisionBody, { t, decision: row, access: props.template }),
       value.ticketIds?.length ? h('p', { style: decisionBodyStyle }, t('关联任务：', 'Related tasks: ') + value.ticketIds.map(id => taskHandle(t, row.workflowId, id)).join(t('；', '; '))) : null,
-      value.status === 'partial' && value.result && typeof value.result === 'object' && value.result.excluded ? h('p', { style: decisionBodyStyle }, h('strong', null, t('待答范围：', 'Still to answer: ')), [value.result.excluded].flat().join(' · ')) : null,
-      decisionLongText(t('已记录结果', 'Recorded result'), decisionResultText(value.result)),
+      remaining ? h('p', { style: decisionBodyStyle }, h('strong', null, t('待答范围：', 'Still to answer: ')), [remaining].flat().join(' · ')) : null,
+      decisionLongText(t('已记录结果', 'Recorded result'), recorded),
       h('details', { style: { borderTop: decisionBorder, padding: '8px 0' } }, h('summary', null, t('标识与来源', 'Identifiers and sources')),
         h('p', { style: decisionBodyStyle }, t('工作流：', 'Workflow: ') + row.workflowId + t(' · 事项：', ' · Decision: ') + row.decisionId + t(' · 修订 ', ' · Revision ') + row.revision),
         row.source ? h('p', { style: decisionBodyStyle }, t('来源：', 'Source: ') + row.source + ' · ' + t('文档修订 ', 'Document revision ') + (row.documentRevision ?? t('未知', 'Unknown'))) : null)))
@@ -1406,7 +1439,7 @@ function decisionSourceDetails(view: ClientSessionSnapshot, t: DecisionText, not
   const disabled = view.policy.features.pendingDecisions?.status === 'disabled'
   if (disabled) return diagnostic(t('待裁决功能已关闭。', 'Pending decisions are disabled.'))
   const message = notice ?? t('裁决来源未知', 'Decision source unknown')
-  if (source !== 'unknown' || !summary || !('decisionIssues' in summary) || !Array.isArray(summary.decisionIssues)) return diagnostic(message)
+  if (!ordinaryDocumentReader(view) || source !== 'unknown' || !summary || !('decisionIssues' in summary) || !Array.isArray(summary.decisionIssues)) return diagnostic(message)
   const paths = [...new Set(summary.decisionIssues.filter((path): path is string => typeof path === 'string' && path.length > 0))]
   return h('div', null, diagnostic(message), paths.length === 0 ? null : h('ul', { 'aria-label': t('需核对的裁决文档', 'Decision documents to check'),
     style: { paddingInlineStart: '1.5em', overflowWrap: 'anywhere' } }, paths.map(path => h('li', { key: path }, h('code', { style: { whiteSpace: 'normal' } }, path)))))
@@ -1418,7 +1451,7 @@ function DecisionQueues(props: { readonly labels?: DecisionText; readonly t: Dec
   const { view } = props
   const records = inputRecords(view)
   const [opened, setOpened] = useState<Record<string, readonly string[]>>({ pending: [], other: [] })
-  const notice = sourceNotice(records?.summary, t)
+  const notice = decisionNotice(view, t)
   if (notice || !records || !Array.isArray(records.decisions)) return decisionSourceDetails(view, t, notice)
   const all = uniqueDecisionRecords(records.decisions)
   const matches = { pending: isPendingUserDecision, other: (row: DecisionRecord) => !isPendingUserDecision(row) }
@@ -1443,7 +1476,7 @@ function decisionReadingIdentity(view: ClientSessionSnapshot): string {
 function inputDecisionDetails(view: ClientSessionSnapshot, openedKeys: readonly string[], t: DecisionText, template?: DecisionTemplateAccess,
   disclosure?: { readonly expanded: readonly string[]; readonly toggle: (key: string, open: boolean) => void }): ReactElement {
   const records = inputRecords(view)
-  const notice = sourceNotice(records?.summary, t)
+  const notice = decisionNotice(view, t)
   if (notice || !records || !Array.isArray(records.decisions)) return decisionSourceDetails(view, t, notice)
   // Keep deliberately opened identities; bodies always come from the current authorized projection.
   const decisions = uniqueDecisionRecords(records.decisions).filter(row => openedKeys.includes(decisionRecordKey(row)) || !!disclosure && isPendingUserDecision(row))
@@ -1626,7 +1659,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
   const { reading, setReading } = props.readingControl ?? { reading: localReading, setReading: setLocalReading }
   const [regionPrefix] = useState(() => props.readingControl?.regionId ?? 'workflows-input-details-' + ++nextInputDisclosureId)
   const records = view === null ? null : inputRecords(view)
-  const notice = sourceNotice(records?.summary, t)
+  const notice = decisionNotice(view, t)
   const pending = notice ? undefined : records?.summary.pendingUserDecisionCount
   const policy = view?.ownerDecisionPolicy
   const policyActive = policy?.status === 'active'
@@ -2268,7 +2301,9 @@ function ModelToolsSettings(props: { readonly text: DecisionText; readonly previ
       h('span', { style: { flex: '1 1 220px', minWidth: 0 } },
         h('strong', { style: { fontWeight: 600 } }, label),
         h('code', { style: { ...settingsCaption, marginLeft: '8px' } }, 'workflows_' + tool),
-        h('span', { style: { ...settingsHint, display: 'block', margin: '2px 0 0' } }, hint)),
+        h('span', { style: { ...settingsHint, display: 'block', margin: '2px 0 0' } }, hint, name === 'window' && text(
+          '仅普通主会话可用。需同时启用协作身份和任务与子代理参考窗口，并按来源开启交付文档进度或待裁决事项。',
+          ' Available only in an ordinary main session. Enable Collaboration identity and Task and subagent windows, plus Delivery document progress or Pending decisions for the source.'))),
       h('span', { style: { display: 'flex', gap: '6px 12px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', minWidth: 0 } },
         h('span', { style: settingsCaption }, settingLabel(text, SOURCE_LABELS[preview.sources[field]]) + ' · ', settingsState(policyImpactText(tools[name], field, text), tools[name] ? 'accent' : 'muted')),
         h('select', { style: settingsSelect, 'aria-label': text('模型工具：', 'Model tool: ') + label, value: selected, disabled: busy,
@@ -2571,6 +2606,11 @@ export interface WorkflowLocale {
   getSnapshot(): { active: string }
   subscribe(fn: () => void): () => void
 }
+function mappingRequirements(t: DecisionText): string {
+  return t('普通主会话需先启用工作区协作。在「协作与资源 → 功能与上限」开启「任务与子代理参考窗口」，按文档类型开启「交付文档进度」或「待裁决事项」。再到「模型工具」开启「记录与查阅 → 协作身份」和「任务与委派 → 文档映射」（workflows_mapping）。',
+    'Enable workspace collaboration for the ordinary main session. In Collaboration & resources → Features & limits, enable Task and subagent windows and either Delivery document progress or Pending decisions for the corresponding document. In Model tools, enable Records & lookup → Collaboration identity and Tasks & delegation → Document mapping (workflows_mapping).')
+}
+
 const presetLabels = {
   workflow: ['仅工作流', 'Workflow only'], light: ['轻量协作', 'Light collaboration'],
   full: ['完整协作（推荐）', 'Full collaboration (recommended)'],
@@ -2885,6 +2925,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
         onClick: () => choosePreset(key) }, text(presetLabels[key][0], presetLabels[key][1])))),
     candidate && h('div', { 'data-settings-diff': '', 'aria-label': text('预设差异', 'Preset changes'), 'aria-live': 'polite' },
       h('p', null, h('strong', null, text('相对当前草稿 · ', 'Compared with draft · ')), globalScope ? text('影响继承这些默认值的工作区', 'Affects workspaces inheriting these defaults') : currentTitle),
+      preset === 'light' ? diagnostic(text('轻量协作关闭参考窗口和文档映射工具。', 'Light collaboration turns off reference windows and the document mapping tool. ') + mappingRequirements(text)) : null,
       preset === 'full' ? diagnostic(text('开放完整工具选择。T 和 S 是独立的参考值，可在「协作与资源」分别设置。', 'Selects all tools. T and S are independent reference values. Set either under Collaboration & resources.')) : null,
       delta.length ? h('ul', { style: { ...settingsHint, paddingInlineStart: 20 } }, delta.map(row => h('li', { key: row.field }, impactLine(row))))
         : diagnostic(text('与当前草稿一致。', 'Matches current draft.')),
@@ -2940,7 +2981,9 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
         ['features', text('功能与上限', 'Features & limits'), features()],
         ['tools', text('模型工具', 'Model tools'), h(ModelToolsSettings, { text, preview, draft, workspace, busy, update })],
       ])),
-    decisions: h('p', { style: settingsHint }, text('裁决列表来自绑定文档。通过原聊天发送答复；未绑定可使用原生提问。', 'Decisions come from bound documents. Reply in chat or use native questions without a binding.')),
+    decisions: h(Fragment, null,
+      h('p', { style: settingsHint }, text('裁决列表来自绑定文档。通过原聊天发送答复；未绑定可使用原生提问。', 'Decisions come from bound documents. Reply in chat or use native questions without a binding.')),
+      h('p', { style: { ...settingsHint, overflowWrap: 'anywhere' } }, mappingRequirements(text))),
     display: h('section', { 'aria-label': text('界面显示', 'Display') },
       h('fieldset', { disabled: busy, style: { ...settingsGroup, border: 0, padding: '0 0 12px' } },
         h('legend', { style: settingsLegend }, text('界面显示位置', 'Interface placements')),

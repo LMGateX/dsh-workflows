@@ -168,7 +168,12 @@ function latest(rows: readonly HistoryRow[]): readonly HistoryRow[] {
 // may participate in reads, context, locator resolution or user-directed cleanup.
 const retiredKinds = new Set(['ticket', 'decision', 'viewer', 'ticket-window', 'window-ticket', 'pending-release', 'task-progress',
   'worktree', 'worktrees', 'worktree-binding', 'worktree-observation', 'resource', 'resources'])
+// This prefix belongs to the retired session-decision outbox, not to native chat.
+export function retiredNotification(notificationId: unknown): boolean {
+  return typeof notificationId === 'string' && notificationId.startsWith('decision:')
+}
 function visible(row: HistoryRow): boolean {
+  if (row.sourceDomain === 'runtime' && row.kind === 'notification' && retiredNotification(row.recordId)) return false
   return !retiredKinds.has(row.kind) && row.sourceDomain !== 'worktree-bindings' && row.sourceDomain !== 'worktree-observations'
     && row.sourceDomain !== 'resources' && !(row.kind === 'task-reference' && fields(row.snapshot)?.progress !== undefined)
 }

@@ -209,6 +209,61 @@ test('new nodes appear once without rebinding and remain protected against remov
   assert.equal((await f.observe()).deliveryMap.used, 3)
 })
 
+test('a source replaced during the next read cannot contribute rows, totals or a watermark', async t => {
+  const f = await ready(t)
+  await f.map()
+  const other = { ...mapping, batch: 'B08', source: 'B08/delivery.md', handles: {} }
+  const idle = { node: 'D04', events: [{ kind: 'unassigned' }] }
+  let second = document(1, [idle], 'B08')
+  let change = false
+  f.ports.readDeliverySource = async (_, source) => {
+    if (source === mapping.source) return { root: '/test', text: f.text }
+    if (change) {
+      // A loses its claims before B acquires one. No instant held all four.
+      change = false
+      f.text = document(2, ['D01', 'D02'].map(node => ({ node, events: [{ kind: 'return_verified' }] })))
+      second = document(2, [claimed('D04')], 'B08')
+    }
+    return { root: '/test', text: second }
+  }
+  await f.map({ ...bind, operationId: 'other', mapping: other, expectedRevision: 1 })
+  f.text = document(2, ['D01', 'D02', 'D03'].map(claimed))
+  change = true
+  const torn = (await f.observe()).deliveryMap
+  assert.equal(torn.used, null)
+  assert.equal(torn.progress, null)
+  assert.deepEqual(torn.sources.map(s => s.status), ['unavailable', 'current'])
+  assert.deepEqual(torn.rows.map(r => r.node), ['D04'])
+  await f.reopen()
+  const stable = (await f.observe()).deliveryMap
+  assert.equal(stable.used, 1)
+  assert.deepEqual(stable.progress, { completed: 2, inProgress: 1, blocked: 0 })
+  assert.deepEqual(stable.rows.map(r => r.node), ['D01', 'D02', 'D04'])
+})
+
+test('multi-source validation checks even the last root, full text and continued access', async t => {
+  const f = await ready(t)
+  await f.map()
+  const other = { ...mapping, batch: 'B08', source: 'B08/delivery.md', handles: {} }
+  const text = document(1, [claimed('D04')], 'B08')
+  const stable = { root: '/test', text }
+  f.ports.readDeliverySource = async () => stable
+  await f.map({ ...bind, operationId: 'other', mapping: other, expectedRevision: 1 })
+  for (const replacement of [{ root: '/moved', text }, { ...stable, text: '# changed\n' + text }, null]) {
+    let first = true
+    f.ports.readDeliverySource = async (_, source) => {
+      if (source === mapping.source) return { root: '/test', text: original }
+      if (first) { first = false; return stable }
+      if (!replacement) throw new Error('permission withdrawn')
+      return replacement
+    }
+    const { deliveryMap } = await f.observe()
+    assert.equal(deliveryMap.used, null)
+    assert.deepEqual(deliveryMap.sources.map(s => s.status), ['current', 'unavailable'])
+    assert.deepEqual(deliveryMap.rows.map(r => r.node), ['D01', 'D02'])
+  }
+})
+
 test('a new handle colliding with another binding invalidates the cut without committing either identity', async t => {
   const f = await ready(t)
   await f.map()
@@ -226,6 +281,25 @@ test('a new handle colliding with another binding invalidates the cut without co
   assert.equal((await f.observe()).deliveryMap.used, 4)
 })
 
+test('every active pause remains identifiable with duplicate or absent reasons', async t => {
+  const f = await ready(t)
+  const events = [{ kind: 'claimed' }, { kind: 'hold', ref: 'A', reason: 'Waiting' },
+    { kind: 'hold', ref: 'B', reason: 'Waiting' }, { kind: 'hold', ref: 'C' }]
+  const update = revision => { f.text = document(revision, [{ node: 'D01', events }]) }
+  update(1)
+  await f.map()
+  assert.equal((await f.observe()).deliveryMap.rows[0].reason, '[A] Waiting · [B] Waiting · [C] —')
+  events.push({ kind: 'lifted', event_ref: 'A' })
+  update(2)
+  assert.equal((await f.observe()).deliveryMap.rows[0].reason, '[B] Waiting · [C] —')
+  events.push({ kind: 'lifted', event_ref: 'B' })
+  update(3)
+  assert.equal((await f.observe()).deliveryMap.rows[0].reason, '[C] —')
+  events.push({ kind: 'lifted', event_ref: 'C' })
+  update(4)
+  assert.equal((await f.observe()).deliveryMap.rows[0].reason, null)
+})
+
 test('lifting one pause keeps the other reason, while a paused unclaimed node does not hold T', async t => {
   const f = await ready(t)
   const events = [
@@ -238,11 +312,11 @@ test('lifting one pause keeps the other reason, while a paused unclaimed node do
   const both = (await f.observe()).deliveryMap
   assert.equal(both.used, 1)
   assert.deepEqual(both.progress, { completed: 0, inProgress: 0, blocked: 2 })
-  assert.match(both.rows[0].reason, /first.*second/)
+  assert.equal(both.rows[0].reason, '[a] first · [b] second')
   events.push({ kind: 'lifted', event_ref: 'a' }, { kind: 'transferred', owner: 'eve' })
   update(2)
   const partial = (await f.observe()).deliveryMap
-  assert.deepEqual(partial.rows.map(r => [r.status, r.reason, r.held]), [['blocked', 'second', true], ['blocked', 'waiting', false]])
+  assert.deepEqual(partial.rows.map(r => [r.status, r.reason, r.held]), [['blocked', '[b] second', true], ['blocked', '[c] waiting', false]])
   events.push({ kind: 'lifted', event_ref: 'b' }, { kind: 'accepted' })
   update(3)
   const lifted = (await f.observe()).deliveryMap
@@ -267,7 +341,7 @@ test('custom pause and resume fields survive replay and reject ambiguous or dang
   await f.map(request)
   await f.reopen()
   assert.equal((await f.map(request)).replayed, true)
-  assert.equal((await f.observe()).deliveryMap.rows[0].reason, 'still waiting')
+  assert.equal((await f.observe()).deliveryMap.rows[0].reason, '[B] still waiting')
   for (const bad of [{ step: 'go', link: 'A' }, { step: 'go', link: 'unknown' }, { step: 'go' },
     { step: 'stop', key: 'A' }, { step: 'stop' }]) {
     update(bad)
@@ -328,7 +402,7 @@ test('owner binds a batch once; task rows and T read the same fresh revision wit
   const view = await f.observe()
   assert.equal(view.deliveryMap.used, 1)
   assert.deepEqual(view.deliveryMap.rows.map(r => [r.node, r.localTicketId, r.stage, r.owner, r.reason, r.held]), [
-    ['D01', 'legacy', 'hold', 'bob', 'Pending decision', true],
+    ['D01', 'legacy', 'hold', 'bob', '[D01:6] Pending decision', true],
     ['D02', 'B07/D02', 'unassigned', null, null, false],
   ])
   f.text = original.replace('revision: 1', 'revision: 2').replace('{"kind":"hold"', '{"kind":"hold"},{"kind":"superseded"')

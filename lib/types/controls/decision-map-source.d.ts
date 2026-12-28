@@ -14,6 +14,7 @@ export interface DecisionMapRow {
     readonly decisionId: string;
     readonly source: string;
     readonly revision: number;
+    readonly episode: string;
     readonly value: DecisionValue & {
         readonly pending: boolean;
     };

@@ -115,6 +115,27 @@ test('attempt identities use actual caller/owner-instance, not count, text or mo
   assert.notEqual(e1.id, three.update(put(c, 'one')).episodes[0].id)
 })
 
+test('the same proposal first seen in different document revisions and owner aliases claims one notification', async () => {
+  const observe = (alias, documentRevision, episode) => {
+    const tracker = new n.DecisionEpisodeTracker(), base = snapshot()
+    base.sessionId = base.instance.ownerSessionId = alias
+    base.instance.instrumentInstanceId = alias
+    tracker.update(base)
+    const view = put(base, 'Q', {}, alias)
+    Object.assign(view.records.decisions[0], { documentRevision, episode })
+    return tracker.update(view).episodes[0].id
+  }
+  const first = observe('owner1', 2, 'source-section-p1')
+  const later = observe('owner2', 3, 'source-section-p1')
+  assert.equal(first, later)
+  assert.notEqual(first, observe('owner2', 4, 'source-section-p2'))
+  const shared = new Map()
+  const a = new n.BrowserNotificationCenter(fakePorts({}, shared).ports)
+  const b = new n.BrowserNotificationCenter(fakePorts({}, shared).ports)
+  assert.equal(await a.claim(first, () => true), true)
+  assert.equal(await b.claim(later, () => true), false)
+})
+
 test('duplicate question keys block reminders rather than fabricating a second question', () => {
   const tracker = new n.DecisionEpisodeTracker(); tracker.update(snapshot())
   const view = put(snapshot(), 'one'); view.records.decisions.push(copy(view.records.decisions[0]))

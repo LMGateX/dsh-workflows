@@ -170,7 +170,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     const { root, text } = await read(instance, mapping.source, signal)
     signal.throwIfAborted()
     const { rows, progress, revision, hash } = extractDelivery(text, mapping, legacyPause)
-    return { rows, progress, binding: { mapping, revision, hash, rootHash: digest(root), nodes: rows.map(row => row.node).sort(),
+    return { root, text, rows, progress, binding: { mapping, revision, hash, rootHash: digest(root), nodes: rows.map(row => row.node).sort(),
       ...(legacyPause ? { legacyPause: true as const } : {}) } }
   }
   async function apply(request: unknown, authorize: () => Promise<void>) {
@@ -220,6 +220,24 @@ export async function openDeliveryMap(instance: InstrumentInstance,
       } catch {
         signal.throwIfAborted()
         sources.push({ batch, source, revision: null, readAt: null, status: 'unavailable' })
+      }
+    }
+    // Recheck the exact inputs after the last source read. Keep the first parse only
+    // if both the workspace and the full document still match; never save torn marks.
+    if (sources.length > 1) {
+      for (const [index, { batch, source }] of sources.entries()) {
+        const first = loaded.get(batch)
+        if (!first) continue
+        try {
+          const latest = await read(instance, source, signal)
+          signal.throwIfAborted()
+          if (latest.root === first.root && latest.text === first.text) continue
+        } catch {
+          signal.throwIfAborted()
+        }
+        loaded.delete(batch)
+        bindings[index] = doc.bindings[index]!
+        sources[index] = { batch, source, revision: null, readAt: null, status: 'unavailable' }
       }
     }
     // Test proposed additions together, retaining the reserved identities of unavailable sources.

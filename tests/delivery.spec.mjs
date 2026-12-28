@@ -559,7 +559,7 @@ test('one document drives both task references and T through hold, acceptance, r
         await expect(row).toContainText('负责人 Mina')
         await expect(row.getByText(stage, { exact: true })).toBeVisible()
         await expect(row).toContainText(used ? '占用 T' : '未占用')
-        await expect(row.getByText('Awaiting figures', { exact: true })).toHaveCount(stage === 'lifted' ? 1 : 0)
+        await expect(row.getByText('[B] Awaiting figures', { exact: true })).toHaveCount(stage === 'lifted' ? 1 : 0)
         await expect(row).not.toContainText('Awaiting cover')
       }
       await expect(tasks.getByRole('article').filter({ hasText: 'B07/D02' })).toContainText('未占用')

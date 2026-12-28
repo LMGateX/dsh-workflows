@@ -549,7 +549,7 @@ test('header uses document T and decisions, not historical counts, alongside nat
 })
 
 test('unbound and unreadable decisions override any stale counts even with legacy preferences', () => {
-  const view = snapshot('A'); view.policy.decisionOnly = true
+  const view = snapshot(instance.ownerSessionId); view.policy.decisionOnly = true
   for (const [decisionSource, expected] of [['unbound', /裁决文档未绑定/], ['unknown', /裁决来源未知/]]) {
     view.records = { summary: { decisionSource, pendingUserDecisionCount: 4 } }
     const { detail } = client.compactInstrumentSummary(view)

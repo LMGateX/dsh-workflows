@@ -72,6 +72,24 @@ test('summary pages freeze the cut across new entities and new versions without 
   await assert.rejects(history.detail(Array.from({length:21},(_,i)=>'h:'+i)), /detail/)
 })
 
+test('reopened history hides only retired runtime decision notifications without removing originals', async () => {
+  const store = new MemoryHistoryStorage(instance('A'))
+  const prior = new SessionHistory(instance('A'), store, () => 100)
+  const notice = notificationId => observation(notificationId, 1, { kind: 'notification', recordKey: notificationId,
+    snapshot: { notificationId, state: 'pending' }, source: { kind: 'snapshot', domain: 'runtime', author: null, recordedAt: null, coverage: 'snapshot-only' } })
+  await prior.capture([notice('decision:old'), notice('native-stop:decision:2'), observation('decision:unrelated')])
+  const original = await store.read()
+  assert.equal(original.rows[0].recordId, 'decision:old')
+  const reopened = new MemoryHistoryStorage(instance('A'), original)
+  const history = new SessionHistory(instance('A'), reopened, () => 200)
+  assert.deepEqual((await history.query()).rows.map(row => row.historyId), ['h:2', 'h:3'])
+  assert.deepEqual((await history.detail(['h:1'])).missingHistoryIds, ['h:1'])
+  assert.equal(await history.selectBody(row => row.historyId === 'h:1'), null)
+  assert.deepEqual((await history.activeContext()).map(row => row.historyId), ['h:2', 'h:3'])
+  await assert.rejects(history.apply({ action: 'purge', historyIds: ['h:1'] }, actor), /not recorded/)
+  assert.deepEqual(await reopened.read(), original)
+})
+
 test('context exclusion leaves authored history intact', async () => {
   const history = fixture('A')
   await history.capture([observation('T1',1),observation('T2',1,{flags:{done:true}})])

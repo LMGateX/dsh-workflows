@@ -130,6 +130,7 @@ export interface HistoryDetail {
 }
 export type HistoryReferenceCoverage = 'captured' | 'not-captured' | 'purged';
 export declare function historyReferenceCoverage(row: HistoryRow): HistoryReferenceCoverage | undefined;
+export declare function retiredNotification(notificationId: unknown): boolean;
 export declare function initialHistoryDocument(instance: InstrumentInstance): HistoryDocument;
 export declare const parseHistoryDocument: (value: unknown) => HistoryDocument;
 export declare class MemoryHistoryStorage extends MemoryVersionedStorage<HistoryDocument> {

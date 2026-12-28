@@ -49,6 +49,8 @@ test('the Lead sees only linked native activity and authored reports without T',
     { ...handle, taskId: task.id, ownerId: task.ownerId, activity: 'owner-running', report: { authorSessionId: task.ownerId, value: report } },
   ])
   const progress = await f.runtime.readInputProgress(operator, f.root.id, signal())
+  assert.equal(progress.records.summary.decisionSource, 'unknown', 'Team cannot infer an unbound ordinary decision source')
+  assert.equal((await f.runtime.readObservedSession(operator, f.root.id, signal())).records.summary.decisionSource, 'unknown')
   assert.deepEqual(progress.team.delivery, { owners: 1, waiting: 0, candidates: 1, review: 0 })
 })
 
@@ -72,7 +74,11 @@ test('an upgraded lease-bound report stays archived across explicit relinking an
   const current = await reopened.runtime.teamAction(caller(reopened.child.id), status, signal())
   assert.equal(current.linkId, fresh.linkId)
   assert.equal(current.report, null)
-  assert.deepEqual((await reopened.runtimeStorage.read()).legacyTeamLinks, [legacy])
+  for (const host of [cold, reopened]) {
+    const [stored] = host.snapshotUnits().get('workflows_runtime_bindings').values()
+    assert.deepEqual(stored.teamLinks[0], legacy, 'never migrate the historical report on unrelated runtime writes')
+    assert.equal(stored.teamLinks[1].linkId, fresh.linkId)
+  }
 })
 
 test('only a current direct owner can post a new report revision', async t => {

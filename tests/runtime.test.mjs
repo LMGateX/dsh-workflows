@@ -702,6 +702,111 @@ test('GUI operator and assigned child business commits notify the actual root im
   assert.equal(JSON.parse(state.records.taskReferences.find(row => row.localTicketId === 'A').value.label).notification, 'consumed')
 })
 
+function retiredNotices(instanceId) {
+  const common = { ownerSessionId: 'root', instrumentInstanceId: instanceId, authorPrincipalId: 'user:operator', businessRevision: 1 }
+  return [
+    { ...common, notificationId: 'decision:pending', state: 'pending', messageId: null },
+    { ...common, notificationId: 'decision:accepted', state: 'accepted', messageId: 'previous-attempt' },
+  ]
+}
+
+test('cold owner startup preserves retired decision notifications without steering or projecting them', async t => {
+  const seed = await ready(t)
+  await seed.apply('put-task-reference', { localTicketId: 'live', value: ref() }, 'root', operator)
+  await notificationFence(seed)
+  const instanceId = (await seed.read()).instance.instrumentInstanceId
+  const persisted = await seed.units.get('runtime_bindings').read()
+  const retired = retiredNotices(instanceId)
+  const seedUnits = new Map([
+    ['workflows_controls', new Map([['state', await seed.controlsStorage.read()]])],
+    ['workflows_instruments', new Map([[instanceId, await seed.instrumentStorage.read(instanceId)]])],
+    ['workflows_runtime_bindings', new Map([['state', { ...persisted, notifications: [...retired, ...persisted.notifications] }]])],
+  ])
+  const steered = []
+  const f = await mountedFixture(t, { seedUnits, configureBeforeMount({ root }) { root.steer = message => steered.push(message) } })
+  await notificationFence(f)
+  assert.deepEqual(steered.map(message => message.source.notificationId), [persisted.notifications[0].notificationId])
+  await f.runtime.notificationCommitted('root', retired[1].notificationId, retired[1].messageId)
+  const view = await f.runtime.readSession(operator, 'root', signal())
+  assert.deepEqual(view.health.find(row => row.scope === 'notifications'), { scope: 'notifications', status: 'accepted', reason: 'pending=0, accepted-not-consumed=1' })
+  const health = await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'health' } } })
+  assert.equal(health.isError, false, health.error?.message)
+  assert.ok(health.value.rows.some(row => row.scope === 'notifications' && row.reason === 'pending=0, accepted-not-consumed=1'))
+  const history = await f.execute('workflows_history', { request: { action: 'query', query: { kind: 'notification' } } })
+  assert.equal(history.isError, false, history.error?.message)
+  assert.ok(history.value.rows.some(row => row.recordId === persisted.notifications[0].notificationId))
+  assert.doesNotMatch(JSON.stringify(history.value), /decision:(pending|accepted)/)
+  assert.deepEqual((await f.runtimeStorage.read()).notifications.slice(0, 2), retired)
+})
+
+test('offline owner recovery retries identity notices but leaves legacy decision attempts untouched', async t => {
+  const f = await ready(t)
+  const owner = f.agents.get('root')
+  f.cold.set('root', owner); f.agents.delete('root')
+  await f.apply('put-task-reference', { localTicketId: 'offline', value: ref() }, 'root', operator)
+  await notificationFence(f)
+  const unit = f.units.get('runtime_bindings'), old = await unit.read()
+  const retired = retiredNotices(old.notifications[0].instrumentInstanceId)
+  assert.equal(await unit.compareAndSwap(old.revision, { ...old, revision: old.revision + 1, notifications: [...retired, ...old.notifications] }), true)
+  const before = f.notificationCalls.length
+  await f.reopen()
+  await notificationFence(f)
+  assert.equal(f.notificationCalls.length, before, 'no cold activation')
+  f.setNotify(async () => ({ status: 'accepted', messageId: 'current-identity' }))
+  await f.created(owner)
+  await notificationFence(f)
+  assert.deepEqual(f.notificationCalls.slice(before).map(row => row.notificationId), [old.notifications[0].notificationId])
+  assert.deepEqual((await unit.read()).notifications, [...retired, { ...old.notifications[0], state: 'accepted', messageId: 'current-identity' }])
+})
+
+test('Host refuses retired decision steering even through a direct program call', async t => {
+  const f = await mountedFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  const notices = []
+  f.root.steer = message => notices.push(message)
+  const { instrumentInstanceId } = (await f.runtime.readSession(operator, 'root', signal())).instance
+  const input = { notificationId: 'decision:legacy', ownerSessionId: 'root', instrumentInstanceId, businessRevision: 1, authorPrincipalId: 'user:operator' }
+  assert.deepEqual(await f.mounted.ports.notifyOwner(input, signal()), { status: 'unavailable', messageId: null })
+  assert.deepEqual(notices, [])
+  assert.equal((await f.mounted.ports.notifyOwner({ ...input, notificationId: 'native-stop:decision:1' }, signal())).status, 'accepted')
+  assert.equal(notices.length, 1)
+})
+
+function recoveredNotices() {
+  const summary = 'A user decision changed. Review the current answer.'
+  const content = [{ type: 'text', text: summary }]
+  const notice = notificationId => sdk.createUserMessage({ content, source: { kind: 'workflows-controls-notification', form: 'notice', summary,
+    notificationId, ownerSessionId: 'root', instrumentInstanceId: 'old-instance', businessRevision: 1, authorPrincipalId: 'user:operator' } })
+  const quote = sdk.createUserMessage({ content, source: { kind: 'user' } })
+  const retired = notice('decision:accepted'), stop = notice('native-stop:worker:1')
+  return { quote, retired, stop, messages: [retired, quote, stop] }
+}
+
+test('owner preStep removes only retired decision notices, not quoted user text or a native stop', async t => {
+  const f = await mountedFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  const { quote, retired, stop, messages } = recoveredNotices()
+  const result = await f.ctx.waterfall('agent/pre-step', { agent: f.root, messages, turn: 1, step: 1, signal: signal() },
+    async () => ({ kind: 'enter', messages }))
+  assert.equal(result.kind, 'enter')
+  assert.deepEqual(result.messages.filter(message => messages.includes(message)), [quote, stop])
+  assert.deepEqual(messages, [retired, quote, stop], 'admission must not rewrite the original input')
+})
+
+test('owner compaction does not feed a retired notice back to the model', async t => {
+  const f = await mountedFixture(t, { configureBeforeMount({ ctx }) { new sdk.LlmRuntime(ctx, {}) } })
+  await f.saveEnabledFixturePolicy(policy())
+  const received = []
+  f.ctx.llm.registerAdapter(['offline'], new class extends sdk.LlmAdapter {
+    async resolveModel(provider, id) { return { provider, id, name: id, toolUpdate: 'in-history' } }
+    async *stream(request) { received.push(request.messages); yield { type: 'finish', reason: { kind: 'stop' } } }
+  }())
+  const { quote, retired, stop, messages } = recoveredNotices()
+  await Array.fromAsync(f.ctx.llm.stream({ provider: 'offline', model: 'offline', purpose: 'compaction', sessionId: f.root.id, messages }))
+  assert.deepEqual(received, [[quote, stop]])
+  assert.deepEqual(messages, [retired, quote, stop])
+})
+
 test('offline owner notifications persist pending across actual source-memory reopen and retry on live owner created', async t => {
   const f = await ready(t)
   const owner = f.agents.get('root')

@@ -159,7 +159,9 @@ export function extractDelivery(text: string, map: DeliveryMapping, legacy = fal
     const stage = stages.at(-1)!
     const held = phase === 'inProgress'
     const status = phase !== 'completed' && active.size ? 'blocked' : phase
-    const reason = status === 'blocked' ? [...active.values()].filter(Boolean).join(' · ') || null : label(row, display.reason, true)
+    const reason = status === 'blocked'
+      ? [...active].map(([ref, why]) => ref ? `[${ref}] ${why || '—'}` : why).filter(Boolean).join(' · ') || null
+      : label(row, display.reason, true)
     if (status !== 'idle') progress[status]++
     return { workflowId, batch, node, localTicketId: handleFor(map, node), stage, held, status,
       owner: label(row, display.owner), title: label(row, display.title), reason }

@@ -69,7 +69,9 @@ async function mount(t, initial = snapshot(), actions, component = 'InputSummary
   const summary = scheduler.observe(initial.sessionId)
   const settle = async () => React.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
   const sideEffects = []
-  const remote = new Proxy({}, { get: (_target, method) => (...args) => { if (method === 'readSupervision') return Promise.resolve({ok: true, value: null}); sideEffects.push({ method, args }); assert.fail('inline viewing must not invoke Remote writes/history/model wake: ' + String(method)) } })
+  const remote = new Proxy({}, { get: (_target, method) => (...args) => {
+    if (method === 'deliverySettings' && args[0].sessionId === current.sessionId && Object.keys(args[0].request).length === 0) return Promise.resolve({ ok: false, error: new Error('No delivery settings in this fixture') })
+    if (method === 'readSupervision') return Promise.resolve({ok: true, value: null}); sideEffects.push({ method, args }); assert.fail('inline viewing must not invoke Remote writes/history/model wake: ' + String(method)) } })
   const openDetails = () => { sideEffects.push('openDetails'); assert.fail('inline viewing must not open the sidebar') }
   const { createRoot } = await import('react-dom/client')
   const container = window.document.createElement('div'); window.document.body.append(container)
@@ -231,8 +233,42 @@ test('a choice without a recorded recommendation says so without marking any opt
   assert.doesNotMatch(choices.textContent, /推荐 ·/)
 })
 
+for (const seat of ['Details', 'SettingsInspection']) test('only a verified ordinary owner sees unbound delivery, not disabled or inaccessible sources: ' + seat, async t => {
+  const view = snapshot()
+  view.instance.ownerSessionId = view.sessionId
+  view.policy.workspaceVerified = true
+  view.policy.features.windows = { requested: true, status: 'configured', reason: null }
+  view.policy.features.ticketProgress = { requested: true, status: 'configured', reason: null }
+  view.records.summary.decisionSource = 'unbound'
+  const f = await mount(t, view, undefined, seat)
+  assert.match(f.container.textContent, /交付文档未绑定/)
+  for (const [feature, label] of [['windows', /参考窗口已关闭/], ['ticketProgress', /交付文档进度已关闭/]]) {
+    const off = structuredClone(view)
+    off.policy.features[feature] = { requested: false, status: 'disabled', reason: 'feature-disabled' }
+    await f.refresh(off)
+    assert.match(f.container.textContent, label)
+    assert.doesNotMatch(f.container.textContent, /交付文档未绑定/)
+  }
+  const unknown = structuredClone(view); unknown.health.push({ scope: 'records', status: 'restricted', reason: 'denied' })
+  await f.refresh(unknown)
+  assert.doesNotMatch(f.container.textContent, /交付文档未绑定/)
+  for (const mode of ['child', 'team']) {
+    const outside = structuredClone(view)
+    if (mode === 'child') outside.instance.ownerSessionId = 'another-session'
+    else outside.team = { role: 'lead', used: 0, members: [], omittedMembers: 0 }
+    await f.refresh(outside)
+    assert.match(f.container.textContent, /仅普通主会话/)
+    assert.doesNotMatch(f.container.textContent, /交付文档未绑定|裁决文档未绑定/)
+    outside.records.summary.decisionSource = 'unknown'
+    outside.records.summary.decisionIssues = ['private/questions.md']
+    await f.refresh(outside)
+    assert.doesNotMatch(f.container.textContent, /private\/questions.md/)
+  }
+})
+
 for (const seat of ['Details', 'SettingsInspection', 'InputSummary']) test('unknown decision documents identify only currently authorized sources: ' + seat, async t => {
   const view = decisionView()
+  view.instance.ownerSessionId = view.sessionId
   view.records.summary.decisionSource = 'unknown'
   view.records.summary.decisionIssues = ['plan/one.md', 'plan/two.md']
   view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }

@@ -25,6 +25,7 @@ export interface InstrumentFilter { readonly workflowId?: string; readonly after
 export interface InstrumentDecisionTime {
   readonly source?: string
   readonly documentRevision?: number | null
+  readonly episode?: string
   /** First put: epoch milliseconds and source revision (not a business CAS token). */
   readonly registration?: { readonly recordedAt: number; readonly revision: number } | null
   /** Latest business update, never a viewer update or idempotent replay. */

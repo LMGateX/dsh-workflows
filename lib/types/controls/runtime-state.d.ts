@@ -51,8 +51,7 @@ export interface RuntimeDocument {
     readonly notifications: readonly OwnerNotification[];
     /** Native-observed lifecycle facts, one row per native child session; never a strong binding. */
     readonly nativeExecutions: readonly NativeExecutionFact[];
-    readonly teamLinks?: readonly TeamLink[];
-    readonly legacyTeamLinks?: readonly LegacyTeamLink[];
+    readonly teamLinks?: readonly (TeamLink | LegacyTeamLink)[];
 }
 export type RuntimeStorage = VersionedStorage<RuntimeDocument>;
 export declare const INITIAL_RUNTIME_DOCUMENT: RuntimeDocument;

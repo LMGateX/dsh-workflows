@@ -531,6 +531,46 @@ test('a transport ACK never replaces verified reference details or repeats a vis
   assert.deepEqual(f.root.session.deriveMessages().map(message => message.id), [first.id, notice.id])
 })
 
+test('an unchanged unbound owner uses no async mapping read; binding invalidates that proof immediately', async t => {
+  const timings = []
+  let opens = 0, documents = 0, projections = 0
+  const f = await ready(t, undefined, (_, ports) => {
+    const open = ports.openUnitStorage.bind(ports)
+    ports.reportConsumptionActivity = kind => { if (kind === 'projectionBuilds') projections++ }
+    ports.reportConsumptionTiming = sample => timings.push(sample.mode)
+    ports.openUnitStorage = (name, parse) => {
+      if (name.startsWith('decision_map_')) opens++
+      return open(name, parse)
+    }
+    ports.readDeliverySource = async () => {
+      documents++
+      return { root: '/fixture', text: JSON.stringify({ revision: 1, decisions: [] }) }
+    }
+  })
+  const step = async n => snapshots(await propose(f, signal(), [], n))
+  const [cold] = await step(1)
+  assert.match(body(cold), /"decisionSource":"unbound"/)
+  f.root.session.append('user/message', cold, { surfaceOp: 'append' })
+  // Establishing native counts can invalidate the first cut and force one cold retry.
+  assert.ok(projections === 1 || projections === 2)
+  assert.equal(opens, projections, 'exactly one check per cold projection')
+  const coldOpens = opens
+  assert.deepEqual(await step(2), [])
+  assert.equal(opens, coldOpens, 'no asynchronous binding check on the verified warm cut')
+  assert.equal(documents, 0)
+  assert.deepEqual(timings, ['refresh', 'prepared-cache'])
+  const result = await f.execute('workflows_mapping', { request: { kind: 'decisions', action: 'map', operationId: 'bind',
+    expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.md' } } })
+  assert.notEqual(result.isError, true, result.error?.message)
+  const before = documents
+  const [bound] = await step(3)
+  assert.match(body(bound), /"decisionSource":"current"/)
+  assert.equal(documents, before + 1)
+  f.root.session.append('user/message', bound, { surfaceOp: 'append' })
+  assert.deepEqual(await step(4), [])
+  assert.equal(documents, before + 2, 'real document reread, even though the resulting snapshot was deduplicated')
+})
+
 test('same-count document replacements refresh a committed baseline without replaying question bodies', async t => {
   const question = id => ({ id, questionRevision: 1, addressee: 'user', question: 'Private question ' + id,
     events: [{ kind: 'proposed', ref: 'p1' }] })

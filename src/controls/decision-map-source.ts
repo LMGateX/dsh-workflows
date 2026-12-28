@@ -13,6 +13,7 @@ export interface DecisionMapping {
 }
 export interface DecisionMapRow {
   readonly workflowId: string; readonly decisionId: string; readonly source: string; readonly revision: number
+  readonly episode: string
   readonly value: DecisionValue & { readonly pending: boolean }; readonly proposal: { readonly ref: string; readonly hash: string }
   readonly challenge?: string; readonly personalConfirmation?: boolean; readonly recommendedEligible: boolean
 }
@@ -129,6 +130,7 @@ function project(raw: Record<string, unknown>, mapping: DecisionMapping): Decisi
   }
   const proposal = { ref, hash: digest(JSON.stringify([decisionId, revision, face, ref, challenge, personalConfirmation])) }
   return { workflowId, source, decisionId, revision, proposal, value,
+    episode: digest(JSON.stringify([source, mapping.section, decisionId, revision, ref])),
     ...(challenge === undefined ? {} : { challenge }), ...(personalConfirmation === undefined ? {} : { personalConfirmation }),
     recommendedEligible: revision === 1 && events.length === 1 && !!recommendation && !!challenge && !personalConfirmation }
 }

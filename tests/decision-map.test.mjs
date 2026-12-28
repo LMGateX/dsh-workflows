@@ -6,7 +6,7 @@ import { MemoryVersionedStorage } from '../lib/controls/versioned-storage.js'
 const mapping = { workflowId: 'flow', source: 'notes/review.md' }
 const bind = (config = mapping, expectedRevision = 0) => ({ action: 'map', mapping: config, operationId: 'map-' + expectedRevision, expectedRevision })
 const allow = async () => {}
-function workspace(text) {
+function workspace(text, beforeRead = () => '/project') {
   const stores = new Map()
   const open = async (name, parse) => {
     if (!stores.has(name)) stores.set(name, new MemoryVersionedStorage(parse))
@@ -14,8 +14,9 @@ function workspace(text) {
   }
   const files = new Map([[mapping.source, text]])
   const read = async (_, path) => {
+    const root = beforeRead(path, files)
     if (!files.has(path)) throw new Error('unavailable')
-    return { root: '/project', text: files.get(path) }
+    return { root, text: files.get(path) }
   }
   const session = (name = 'main', signal = new AbortController().signal) => openDecisionMap(
     { ownerSessionId: name, instrumentInstanceId: 'i-' + name, controlWorkspaceId: 'workspace' }, open, read, signal)
@@ -163,4 +164,63 @@ test('an already open reader cannot show a mapping after another handle unbinds 
   const old = await session()
   await map.apply({ action: 'unmap', workflowId: 'flow', expectedRevision: 1, operationId: 'remove' }, allow)
   await assert.rejects(old.view(), { code: 'revision-conflict' })
+})
+
+test('handoff cannot reinterpret an answered question through alternate selectors, even after unbinding', async () => {
+  const decisions = [{ ...question, context: 'A different question?', events: [proposed, resolved] }]
+  const { session } = workspace(JSON.stringify({ revision: 1, alternateRevision: 1, decisions, alternateRows: decisions }))
+  const owner = await session()
+  await owner.apply(bind(), allow)
+  await owner.apply({ action: 'unmap', workflowId: 'flow', expectedRevision: 1, operationId: 'remove' }, allow)
+  const recipient = await session('recipient')
+  const next = { ...mapping, workflowId: 'another' }
+  for (const override of [{ fields: { question: 'context', context: 'question' } }, { rows: 'alternateRows' }, { revision: 'alternateRevision' }]) {
+    await assert.rejects(recipient.apply(bind({ ...next, ...override }), allow), { code: 'revision-conflict' })
+    assert.equal(await (await session('recipient')).view(), undefined)
+  }
+  await recipient.apply(bind({ ...next, fields: { context: 'context', question: 'question' } }), allow)
+  const [row] = (await (await session('recipient')).view()).rows
+  assert.equal(row.workflowId, 'another')
+  assert.equal(row.value.question, 'Which groups?')
+  assert.equal(row.value.result.source.position, 'reply')
+})
+
+for (const change of ['text', 'root', 'access']) test(`changing ${change} during another source read cannot publish or advance the earlier question`, async () => {
+  const other = { workflowId: 'second', source: 'second.md' }
+  const original = data(1, question)
+  let mutate = false, root = '/project'
+  const { session, files } = workspace(original, (path, files) => {
+    if (path === mapping.source) return root
+    if (mutate) {
+      mutate = false
+      if (change === 'text') files.set(mapping.source, original)
+      if (change === 'root') root = '/replacement'
+      if (change === 'access') files.delete(mapping.source)
+    }
+    return '/project'
+  })
+  files.set(other.source, data(1, { ...question, id: 'other' }))
+  const map = await session()
+  await map.apply(bind(), allow)
+  await map.apply(bind(other, 1), allow)
+  files.set(mapping.source, data(2, { ...question, events: [proposed, resolved] }))
+  mutate = true
+  const view = await map.view()
+  assert.equal(view.pending, null)
+  assert.notEqual(view.sources[0].status, 'current')
+  assert.equal(view.sources[0].hash, null)
+  assert.deepEqual(view.rows.map(row => row.decisionId), ['other'])
+  root = '/project'
+  files.set(mapping.source, original)
+  assert.equal((await (await session()).view()).pending, 2, 'the unconfirmed resolution was not committed as a watermark')
+})
+
+test('a single bound source still needs only one read per view', async () => {
+  let reads = 0
+  const { session } = workspace(data(1, question), () => { reads++; return '/project' })
+  const map = await session()
+  await map.apply(bind(), allow)
+  const before = reads
+  assert.equal((await map.view()).pending, 1)
+  assert.equal(reads - before, 1)
 })

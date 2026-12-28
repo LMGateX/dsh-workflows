@@ -105,6 +105,7 @@ function decision(id, value = {}, workflowId = 'decision-flow') {
 }
 for (const source of ['unknown', 'unbound']) test('stale pending decisions are hidden when the document is ' + source, async t => {
   const view = snapshot()
+  view.instance.ownerSessionId = view.sessionId
   view.records.summary.decisionSource = 'current'
   view.records.summary.pendingUserDecisionCount = 1
   view.records.decisions = [decision('private', { status: 'partial', pending: true, addressee: { kind: 'user' }, result: { answer: 'Alpha approved', excluded: 'Beta open' } })]

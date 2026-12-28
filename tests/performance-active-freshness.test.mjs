@@ -51,11 +51,11 @@ test('an immutable start cut cannot acquire mutated count-state fields across bo
   f.ports.nativeSubagentCountState = () => state
   f.ports.nativeSubagentActivity = async () => ({ known: state.known, running: 0, total: 0, reason: state.reason })
   f.agents.get('old-child').status = 'running' // force a miss, with no lifecycle delivery
-  const entered = deferred(), release = deferred(), read = f.resourceStorage.read.bind(f.resourceStorage)
+  const entered = deferred(), release = deferred(), read = f.ports.readPolicyGrants.bind(f.ports)
   let blocked = false
-  f.resourceStorage.read = async (...args) => { if (!blocked) { blocked = true; entered.resolve(); await release.promise } return read(...args) }
+  f.ports.readPolicyGrants = async (...args) => { if (!blocked) { blocked = true; entered.resolve(); await release.promise } return read(...args) }
   const pending = f.read()
-  await entered.promise
+  await Promise.race([entered.promise, pending.then(() => assert.fail('read did not reach the grant boundary'))])
   Object.assign(state, { known: false, available: false, reason: 'native-subagent-service-unavailable' })
   release.resolve()
   assert.equal((await pending).windows.S.countKnown, false, 'one bounded rebuild must use the new count knowledge')
@@ -152,17 +152,7 @@ test('a live change during hot validation cannot publish a cached body', async t
 })
 
 async function seedAssociations(f, instance, sid = 'outside') {
-  const { createWorktreeBindings } = await import('../src/controls/worktree-bindings.ts')
-  const { createWorktreeObservations } = await import('../src/controls/worktree-observations.ts')
-  const bindingStore = [...f.units].find(([name]) => name.startsWith('worktrees_'))[1]
-  const observationStore = [...f.units].find(([name]) => name.startsWith('worktree_observations_'))[1]
-  const bindings = createWorktreeBindings(() => bindingStore)
-  await bindings.registerIntent(instance, caller('root'), { operationId: 'outside-binding', parentSessionId: 'root', plannedChildSessionId: sid, requestedCwd: null })
-  await bindings.confirm(instance, 'outside-binding', { sessionId: sid, parentSessionId: 'root', cwd: '/fixture' }, caller('root'))
-  await createWorktreeObservations(() => observationStore).observe(instance, caller(sid), {
-    creatorSessionId: sid, callId: 'tree', rootCallId: 'tree', turn: 1, step: 1,
-    path: '/trees/freshness', branch: 'freshness', baseCommit: 'a'.repeat(40), repositoryRoot: '/repo',
-  }, 'program')
+  assert.equal([...f.units.keys()].some(name => name.startsWith('worktree')), false, 'no worktree registry for live identity tracking')
   const runtimeStore = f.units.get('runtime_bindings')
   const document = await runtimeStore.read() ?? { schemaVersion: 1, revision: 0, assignments: [], bindings: [], notifications: [], nativeExecutions: [] }
   assert(await runtimeStore.compareAndSwap(document.revision, { ...document, revision: document.revision + 1, nativeExecutions: [{
@@ -172,44 +162,38 @@ async function seedAssociations(f, instance, sid = 'outside') {
   await f.runtime.serializePolicyPermission(async () => {})
 }
 
-test('registry creator, binding child and native execution identities stay relevant outside the live owner chain', async t => {
+test('native execution identities stay relevant outside the live owner chain', async t => {
   const { f, before, reads } = await warm(t)
   await seedAssociations(f, before.instance)
   const absent = await f.read()
-  assert.equal(absent.worktreeBindings[0].cleanupDue, true)
-  assert.equal(absent.worktreeObservations[0].creatorActivity, 'gone')
   assert.equal(absent.nativeExecutions[0].activity, 'gone')
-  f.agents.set('outside', actualAgent('outside')) // independent live root, but a registry dependency
+  f.agents.set('outside', actualAgent('outside')) // independent live root, but a retained execution dependency
   const resident = await f.read()
-  assert.equal(resident.worktreeBindings[0].cleanupDue, false)
-  assert.equal(resident.worktreeObservations[0].creatorActivity, 'idle')
   assert.equal(resident.nativeExecutions[0].activity, 'idle')
   f.agents.get('outside').status = 'running'
   const active = await f.read()
-  assert.equal(active.worktreeObservations[0].creatorActivity, 'running')
   assert.equal(active.nativeExecutions[0].activity, 'running')
   f.agents.delete('outside')
   const gone = await f.read()
-  assert.equal(gone.worktreeBindings[0].cleanupDue, true)
-  assert.equal(gone.worktreeObservations[0].creatorActivity, 'gone')
+  assert.equal(gone.nativeExecutions[0].activity, 'gone')
   assert.equal(reads(), 4)
   f.agents.set('unreferenced', actualAgent('unreferenced'))
-  assert.deepEqual(await f.read(), gone, 'full JSON including nonempty retained registries stays equivalent')
+  assert.deepEqual(await f.read(), gone, 'full JSON including retained native executions stays equivalent')
   assert.equal(reads(), 4, 'an unreferenced root still performs zero extra full reads')
 })
 
 test('miss dependencies discovered after await are still tokenized from A including absence', async t => {
   const { f, before } = await warm(t)
   await seedAssociations(f, before.instance)
-  const entered = deferred(), release = deferred(), read = f.resourceStorage.read.bind(f.resourceStorage)
+  const entered = deferred(), release = deferred(), read = f.ports.readPolicyGrants.bind(f.ports)
   let blocked = false
-  f.resourceStorage.read = async (...args) => { if (!blocked) { blocked = true; entered.resolve(); await release.promise } return read(...args) }
+  f.ports.readPolicyGrants = async (...args) => { if (!blocked) { blocked = true; entered.resolve(); await release.promise } return read(...args) }
   const pending = f.read()
-  await entered.promise
+  await Promise.race([entered.promise, pending.then(() => assert.fail('read did not reach the grant boundary'))])
   f.agents.set('outside', actualAgent('outside'))
   release.resolve()
-  assert.equal((await pending).worktreeObservations[0].creatorActivity, 'idle', 'the bounded retry constructs from a new A')
-  assert.equal((await f.read()).worktreeObservations[0].creatorActivity, 'idle')
+  assert.equal((await pending).nativeExecutions[0].activity, 'idle', 'the bounded retry constructs from a new A')
+  assert.equal((await f.read()).nativeExecutions[0].activity, 'idle')
 })
 
 test('continuously changing live sources exhaust the bounded retry as a conflict', async t => {

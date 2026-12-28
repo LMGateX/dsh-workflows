@@ -50,7 +50,7 @@ export interface DecisionNotificationEpisode {
   readonly entryRevision: number
   readonly pendingCount: number
 }
-interface RowBaseline { readonly pending: boolean; readonly version: number; readonly entry: number | null }
+interface RowBaseline { readonly pending: boolean; readonly version: number; readonly entry: number | null; readonly episode: string | undefined }
 export interface DecisionEpisodeUpdate { readonly episodes: readonly DecisionNotificationEpisode[]; readonly pendingCount: number | null; readonly diagnostic: string }
 /** Only compare observations in the same authorized scope. Document history is not a notification queue. */
 export class DecisionEpisodeTracker {
@@ -70,12 +70,12 @@ export class DecisionEpisodeTracker {
     const baseline = this.scope !== scope
     const next = new Map<string, RowBaseline>(), episodes: DecisionNotificationEpisode[] = []
     for (const row of r.decisions) {
-      const { source, documentRevision } = row
+      const { source, documentRevision, episode } = row
       const key = rowKey(row), pending = pendingUser(row.value), prior = baseline ? undefined : this.rows.get(key)
-      const fresh = !baseline && r.scope.kind === 'coordinator' && pending && !prior?.pending
+      const fresh = !baseline && r.scope.kind === 'coordinator' && pending && (!prior?.pending || episode !== prior.episode)
       const entry = fresh ? documentRevision ?? row.revision : pending && prior?.version === row.revision ? prior.entry : null
-      if (fresh && entry !== null) episodes.push({ id: JSON.stringify([notificationIdentity(view), source, row.workflowId, row.decisionId, row.revision, entry]), scope, workflowId: row.workflowId, decisionId: row.decisionId, entryRevision: entry, pendingCount })
-      next.set(key, { pending, version: row.revision, entry })
+      if (fresh && entry !== null) episodes.push({ id: JSON.stringify([notificationIdentity(view), episode ?? [source, row.decisionId, row.revision, entry]]), scope, workflowId: row.workflowId, decisionId: row.decisionId, entryRevision: entry, pendingCount })
+      next.set(key, { pending, version: row.revision, entry, episode })
     }
     this.rows = next; this.scope = scope; this.current = true
     return { episodes, pendingCount, diagnostic: baseline ? '初见积压 ' + pendingCount + ' 项；仅建立基线，不逐条补响' : '仅按已挂载会话的文档待答事项提醒' }

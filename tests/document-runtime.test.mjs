@@ -76,3 +76,24 @@ test("disabled decision source stays unknown without reading or exposing the ori
   await assert.rejects(map({action:"mapped"}), {code:"access-denied"})
   assert.equal(reads, baseline)
 })
+
+test("a proposal keeps one notification identity across handoff and unrelated edits; reopening gets a new one", async t => {
+  const f = await fixture(t, { initialPolicy: policy(), known: true })
+  const q = { id: "Q", questionRevision: 1, addressee: "user", question: "Choose scope", events: [{kind:"proposed", ref:"p"}] }
+  const data = { revision: 2, decisions: [q] }
+  f.ports.readDeliverySource = async () => ({ root: "/test", text: JSON.stringify(data) })
+  const bind = sid => f.runtime.deliveryMap(caller(sid), sid, { action:"map", kind:"decisions", operationId:"bind",
+    expectedRevision:0, mapping:{ workflowId: sid, source:"choices.yaml" } }, signal())
+  const episode = async sid => (await f.runtime.readObservedSession(operator, sid, signal())).records.decisions[0].episode
+  await bind("root")
+  const first = await episode("root")
+  assert.match(first, /^[a-f0-9]{64}$/)
+  data.revision++; data.decisions.push({ ...q, id: "unrelated" })
+  await bind("other")
+  assert.equal(await episode("other"), first)
+  data.revision++; q.events.push({kind:"partial", target:"p", answer:"pilot", remaining:"later?", sourceRef:"m1"})
+  assert.equal(await episode("other"), first)
+  data.revision++; q.events.push({kind:"resolved", target:"p", answer:"pilot only", sourceRef:"m2"},
+    {kind:"reopened", target:"p", ref:"p2", sourceRef:"m3"})
+  assert.notEqual(await episode("other"), first)
+})

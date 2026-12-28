@@ -40,7 +40,7 @@ import { array, ControlsError, freeze, id, increment, isPreCommitRejection, reco
 import { RefreshGate } from './controls/refresh-gate.js'
 import { waitForAbort } from './controls/read-wait.js'
 import { fullCollaboration, recordTool, resolvePolicy, type ToolName } from './controls/policy.js'
-import { SessionHistory, parseHistoryDocument } from './controls/history.js'
+import { SessionHistory, parseHistoryDocument, retiredNotification } from './controls/history.js'
 import type { HistoryDocument, HistoryObservation, HistoryObservationInput, HistoryAction, HistoryQuery } from './controls/history.js'
 
 function canonical(value:unknown):string {return value===null||typeof value!=='object'?JSON.stringify(value):Array.isArray(value)?'['+value.map(canonical).join(',')+']':'{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([key,entry])=>JSON.stringify(key)+':'+canonical(entry)).join(',')+'}'}
@@ -172,6 +172,16 @@ interface Dispatch {
 }
 const NATIVE_TOOLS = new Set(['subagent','subagent_fork','send_message'])
 const PLUGIN_HEALTH_SCOPES = new Set(['records','windows','native-executions','notifications','history'])
+function notificationHealth(doc: RuntimeDocument, instanceId: string) {
+  let pending = 0, accepted = 0
+  for (const row of doc.notifications) {
+    if (row.instrumentInstanceId !== instanceId || retiredNotification(row.notificationId)) continue
+    if (row.state === 'pending') pending++
+    else if (row.state === 'accepted') accepted++
+  }
+  return { scope: 'notifications', status: pending ? 'pending' : accepted ? 'accepted' : 'current',
+    reason: pending || accepted ? `pending=${pending}, accepted-not-consumed=${accepted}` : null } as const
+}
 type RuntimeStop = NonNullable<RuntimeSnapshot['nativeStops']>[number]
 type OutcomeView = Omit<RuntimeStop,'lane'> & Partial<Pick<RuntimeStop,'lane'>>
 /** An error observation names the native event, not the provider's arbitrary code/message. */
@@ -233,6 +243,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   interface CurrentProof extends LiveProjectionProof {
     readonly key:string; readonly epoch:number; readonly sources:StorageProof; readonly history:number|null|undefined
     readonly teamToken?:string
+    /** Only an unchanged, verified absence can skip re-reading an external decision source. */
+    readonly unboundDecisions?: { readonly storage: object; readonly version: number }
     readonly observedAt:number; readonly eventDriven:boolean; readonly decisionOnly?:boolean
   }
   const sameSources=(a:StorageProof,b:StorageProof):boolean=>a.length===b.length&&a.every((proof,i)=>proof===b[i])
@@ -368,7 +380,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     return {workflowId:assignment.workflowId,ticketIds}
   }
   const teamTicketKey=(row:Pick<TeamLink,'workflowId'|'localTicketId'>)=>canonical([row.workflowId,row.localTicketId])
-  const linkMatches=(link:TeamLink,instance:InstrumentInstance)=>link.instrumentInstanceId===instance.instrumentInstanceId&&link.rootSessionId===instance.ownerSessionId
+  const linkMatches=(link:TeamLink,instance:InstrumentInstance)=>!('generation' in link)&&link.instrumentInstanceId===instance.instrumentInstanceId&&link.rootSessionId===instance.ownerSessionId
   type TeamAt=NonNullable<ReturnType<NonNullable<HostPorts['teamState']>>>
   const teamVersion=(team:TeamAt|undefined)=>team?.board?.proof??team?.token
   type Board=NonNullable<TeamAt['board']>
@@ -596,7 +608,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(marks.runtime===doc.revision)return
     const captured=await captureCurrent(view,[...doc.assignments.filter(row=>row.instrumentInstanceId===owner).map(row=>({kind:'assignment',recordId:row.sessionId,version:doc.revision,snapshot:row,domain:'runtime'})),
       ...doc.bindings.filter(row=>row.instrumentInstanceId===owner).map(row=>({kind:'execution-binding',recordId:JSON.stringify([row.executionId,row.generation]),version:doc.revision,snapshot:row,domain:'runtime'})),
-      ...doc.notifications.filter(row=>row.instrumentInstanceId===owner).map(row=>({kind:'notification',recordId:row.notificationId,version:doc.revision,snapshot:row,domain:'runtime'})),
+      ...doc.notifications.filter(row=>row.instrumentInstanceId===owner&&!retiredNotification(row.notificationId)).map(row=>({kind:'notification',recordId:row.notificationId,version:doc.revision,snapshot:row,domain:'runtime'})),
       ...doc.nativeExecutions.filter(row=>row.instrumentInstanceId===owner).map(row=>({kind:'native-execution',recordId:row.executionId,version:doc.revision,snapshot:row,domain:'runtime'}))],signal,issueCommit)
     if(captured)marks.runtime=doc.revision
   }
@@ -1168,18 +1180,31 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
 
   const deliveryBindings = async (instance: InstrumentInstance, signal: AbortSignal) => ports.readDeliverySource === undefined ? undefined
     : openDeliveryMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal)
-  const decisionBindings = async (instance: InstrumentInstance, signal: AbortSignal) => ports.readDeliverySource === undefined ? undefined
-    : openDecisionMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal)
+  async function decisionBindings(instance: InstrumentInstance, signal: AbortSignal, consumption?: (storage: object) => void) {
+    const read = ports.readDeliverySource
+    if (!read) return undefined
+    if (!consumption) return openDecisionMap(instance, ports.openUnitStorage.bind(ports), read, signal)
+    // Keep the lazy open and any issued watermark CAS on the effect FIFO. Only the
+    // already-open adapter read and the document read can abandon their wait on abort.
+    return openDecisionMap(instance, async (name, parse) => {
+      const store = await ports.openUnitStorage(name, parse)
+      consumption(store)
+      return { read: () => waitForAbort(signal, () => store.read()), compareAndSwap: store.compareAndSwap.bind(store) }
+    }, (owner, path, control) => waitForAbort(control, () => read(owner, path, control)), signal)
+  }
   const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope) =>
     sessionId === view.instance.ownerSessionId && permission.kind === 'coordinator' && view.policy.workspaceVerified
     && view.policy.collaborationEnabled && !view.policy.decisionOnly && !readTeamAt(view, sessionId)
   const deliveryEnabled = (policy: SessionControlsView['policy']) =>
     policy.features.ticketProgress.status === 'configured' && policy.features.windows.requested
   async function readDecisions(view: SessionControlsView, sessionId: string, permission: InstrumentScope, signal: AbortSignal) {
-    if (!projectionOwner(view, sessionId, permission)) return undefined
-    const store = await decisionBindings(view.instance, signal)
-    if (store?.active && !recommendationConfigured(view)) {
-      return { configuration: store.configuration, sources: [], rows: [], pending: null }
+    const store = projectionOwner(view, sessionId, permission) ? await decisionBindings(view.instance, signal) : null
+    return decisionView(view, store)
+  }
+  // null means this recipient cannot inspect bindings; undefined is an ordinary owner without a reader.
+  async function decisionView(view: SessionControlsView, store: Awaited<ReturnType<typeof decisionBindings>> | null) {
+    if (store === null || store?.active && !recommendationConfigured(view)) {
+      return { configuration: store?.configuration ?? 0, sources: [], rows: [], pending: null }
     }
     return store?.view()
   }
@@ -1379,8 +1404,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(withHealth){
       if(runtime===undefined)health.push({scope:'notifications',status:'unknown',reason:'runtime-source-unavailable'})
       else {
-        const notificationRows=runtime.notifications.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId),pending=notificationRows.filter(row=>row.state==='pending').length,accepted=notificationRows.filter(row=>row.state==='accepted').length
-        health.push({scope:'notifications',status:pending>0?'pending':accepted>0?'accepted':'current',reason:pending>0||accepted>0?'pending='+pending+', accepted-not-consumed='+accepted:null})
+        health.push(notificationHealth(runtime, view.instance.instrumentInstanceId))
       }
       for(const [kind,collection]of Object.entries(collections))if(collection.coverage==='unknown')health.push({scope:kind,status:'unknown',reason:collection.reason??'source-unavailable'})
       for(const stop of stops)health.push({scope:'native-subagent-outcome',status:'unsupported',reason:nativeOutcomeText(stop)})
@@ -1506,10 +1530,17 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const sources=currentOnly?sourceProof(view.instance,permission):[]
     const showMap = caller.kind === 'user' && !currentOnly && deliveryEnabled(view.policy) && projectionOwner(view, sessionId, permission)
     const maps = showMap ? await deliveryBindings(view.instance, signal) : undefined
+    let unboundDecisions: CurrentProof['unboundDecisions']
+    const decisionStore = projectionOwner(view, sessionId, permission)
+      ? await decisionBindings(view.instance, signal, currentOnly ? storage => {
+          const version = versionedStorageProof(storage)
+          if (typeof version === 'number') unboundDecisions = { storage, version }
+        } : undefined)
+      : null
     const projection=projectionCache.get(projectionBase)
     const prior=projection?.current
     const currentProofMatches=prior!==undefined&&epoch===prior.epoch&&!stateWriting(view.instance.instrumentInstanceId)&&!sources.includes(null)&&sameSources(sources,prior.sources)
-    if(!(await decisionBindings(view.instance,signal))?.active&&!maps?.active&&!observed&&openFailures.size===0&&!forceProjection&&projection!==undefined&&liveCut.reusable&&!historyFailures.has(view.instance.instrumentInstanceId)&&projection.key===projectionKey&&projection.liveToken===liveCut.token(projection.dependencies)
+    if(!decisionStore?.active&&!maps?.active&&!observed&&openFailures.size===0&&!forceProjection&&projection!==undefined&&liveCut.reusable&&!historyFailures.has(view.instance.instrumentInstanceId)&&projection.key===projectionKey&&projection.liveToken===liveCut.token(projection.dependencies)
       &&(currentOnly?currentProofMatches&&(prior.eventDriven||performance.now()-prior.observedAt<reconciliationMs):!project.shouldRefresh(projectionBase,view.instance.instrumentInstanceId))){
       await validateProjection(caller,projection.value,permission,signal,currentOnly)
       if(currentOnly&&stateWriting(view.instance.instrumentInstanceId))throw yieldToQueuedWrite
@@ -1538,8 +1569,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         ||row.owner===null&&cachedSessions.get(sessionId)?.instance.instrumentInstanceId===view.instance.instrumentInstanceId)
       if(failure!==undefined)health.push({scope:'native-executions',status:'unknown',reason:failure[1].reason})
     }else health.push({scope:'native-executions',status:'restricted',reason:'coordinator registry is not assigned-child task data'})
-    try{const notifications=runtimeDocument.notifications.filter(n=>n.instrumentInstanceId===view.instance.instrumentInstanceId);const pending=notifications.filter(n=>n.state==='pending').length,accepted=notifications.filter(n=>n.state==='accepted').length
-      health.push({scope:'notifications',status:pending>0?'pending':accepted>0?'accepted':'current',reason:pending>0||accepted>0?'pending='+pending+', accepted-not-consumed='+accepted:null})
+    try {
+      health.push(notificationHealth(runtimeDocument, view.instance.instrumentInstanceId))
     }catch(error){signal.throwIfAborted();health.push({scope:'notifications',status:'unknown',reason:String(error).slice(0,1024)})}
     signal.throwIfAborted()
     // Once capture has accepted a persistent write, let that obligation settle.
@@ -1597,7 +1628,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const renderedTeam=team?.summary.role==='lead'&&delivery!==undefined?{...team.summary,delivery}:team?.summary
     const deliveryMap = await maps?.view(view.policy.windows.ticketWindowSize)
     if (records) {
-      const decisions = await readDecisions(view, sessionId, permission, signal)
+      const decisions = await decisionView(view, projectionOwner(view, sessionId, permission) ? decisionStore : null)
       records = documentRecords(records, decisions, deliveryMap ? maps?.includes : undefined) as typeof records
     }
     const draft={sessionId,caller,delegateRegistered,ownerDecisionPolicy,policyGrants:{...grants,grants:grants.grants.filter(row=>permission.kind==='coordinator'?managed.has(row.sessionId):row.sessionId===sessionId)},instance:view.instance,policy:view.policy,...(assignment===undefined?{}:{assignment:assignmentScope?.kind==='assigned'?{workflowId:assignmentScope.workflowId,ticketIds:assignmentScope.ticketIds}:{workflowId:assignment.workflowId,ticketIds:assignment.ticketIds}}),records,windows:windowView,resources:[],nativeStops,...(permission.kind==='coordinator'?{nativeExecutions}:{}),...(nativeCount===undefined?{}:{nativeCount}),
@@ -1638,6 +1669,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     }
     const current:CurrentProof|undefined=currentOnly?{key:projectionKey,liveToken,dependencies,epoch,sources,history:undefined,observedAt:performance.now(),
       ...(team===undefined?{}:{teamToken:teamVersion(team)!}),
+      ...(!decisionStore?.active && unboundDecisions && { unboundDecisions }),
       eventDriven:liveCut.reusable&&sources.every(proof=>typeof proof==='number')&&windowView?.S.countKnown===true
         &&ownerDecisionPolicy.status!=='unknown'&&!health.some(row=>['stale','unknown','unavailable','error','failed'].includes(row.status))}:undefined
     attachCurrentCut(value,current)
@@ -1914,10 +1946,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       while(!closing){
       const current=await queue.run(async()=>await eligible()?load():undefined)
       if(current===undefined)return
-      const policy=await readSessionPolicy(ownerSessionId,notificationLifetime.signal)
-      const mode=policy===undefined?true:recordTool(policy)
-      if(mode===false)return
-      const rows=current.notifications.filter(n=>n.ownerSessionId===ownerSessionId&&(mode!=='decisions'||n.notificationId.startsWith('decision:'))&&!attempted.has(n.notificationId)&&(n.state==='pending'||retryAccepted&&n.state==='accepted'))
+      const policy = await readSessionPolicy(ownerSessionId, notificationLifetime.signal)
+      if (policy !== undefined && recordTool(policy) !== true) return
+      const rows = current.notifications.filter(n => n.ownerSessionId === ownerSessionId && !retiredNotification(n.notificationId)
+        && !attempted.has(n.notificationId) && (n.state === 'pending' || retryAccepted && n.state === 'accepted'))
       if(rows.length===0)return
       for(const intent of rows){
         if(!await eligible())return
@@ -2150,7 +2182,12 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const initialLive=captureModelLiveCut(view.instance.ownerSessionId,decisionOnly)
     const priorCut=preparedCuts.get(identityKey)
     const initialSources=sourceProof(view.instance,permission,decisionOnly),initialHistory=decisionOnly?undefined:historyProof(instanceId)
-    const refreshMapped = owner && !decisionOnly && (await decisionBindings(view.instance, signal))?.active
+    // Never open storage here: the consumption deadline and failure path start below.
+    // Scope, projection key and model epoch fence map/unmap; the synchronous version
+    // additionally fences uncertainty or replacement of a shared workspace document.
+    const unbound = priorCut?.unboundDecisions
+    const refreshMapped = owner && !decisionOnly && !team && ports.readDeliverySource !== undefined
+      && (!unbound || versionedStorageProof(unbound.storage) !== unbound.version)
     const held=!refreshMapped&&priorCut!==undefined&&priorCut.key===projectionKey&&priorCut.epoch===prepareEpoch&&!stateWriting(instanceId)&&(decisionOnly||!historyFailures.has(instanceId))
       &&(priorCut.failure===true||!initialSources.includes(null)&&initialHistory!==null)
       &&sameSources(priorCut.sources,initialSources)&&initialHistory===priorCut.history
@@ -2532,6 +2569,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       return result
     },
     async notificationCommitted(ownerSessionId,notificationId,messageId){
+      if (retiredNotification(notificationId)) return
       const eligible=()=>allowsCollaboration(ownerSessionId,cachedSessions.get(ownerSessionId)?.instance.controlWorkspaceId)
       const commit=queue.run(async()=>{
         if(!await eligible())return

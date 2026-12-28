@@ -68,6 +68,7 @@ export declare function documentRecords(records: Snapshot, view?: DecisionMapVie
         value: import("./instrument-state.js").DecisionValue & {
             readonly pending: boolean;
         };
+        episode: string;
         history: never[];
         view: {
             read: boolean;
@@ -165,6 +166,7 @@ export declare function documentRecords(records: Snapshot, view?: DecisionMapVie
         value: import("./instrument-state.js").DecisionValue & {
             readonly pending: boolean;
         };
+        episode: string;
         history: never[];
         view: {
             read: boolean;

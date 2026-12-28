@@ -15,9 +15,12 @@ export interface DecisionMapView {
 }
 type Receipt = { operationId: string; hash: string }
 type Session = { key: string; bindings: readonly DecisionMapping[]; receipts: readonly Receipt[] }
-type Barrier = { key: string; root: string; revision: number; hash: string; marks: readonly import('./decision-map-source.js').Mark[] }
+type Barrier = { key: string; root: string; selectors: string; revision: number; hash: string; marks: readonly import('./decision-map-source.js').Mark[] }
 type Document = { schemaVersion: 1; revision: number; key: string; sessions: readonly Session[]; barriers: readonly Barrier[] }
 const barrierKey = (mapping: DecisionMapping) => digest(JSON.stringify([mapping.source, mapping.section]))
+// parseMapping expands defaults and orders every field. Handoffs may rename the workflow,
+// but changing how the same bytes are interpreted must not create another watermark.
+const selectorHash = ({ rows, revision, fields }: DecisionMapping) => digest(JSON.stringify([rows, revision, fields]))
 const conflict = (): never => { throw new ControlsError('revision-conflict', 'decision source or configuration changed; read mapped again') }
 const parse = immutableDocumentParser<Document>(value => {
   const raw = record(value, 'decision bindings', ['schemaVersion', 'key', 'revision', 'sessions', 'barriers'])
@@ -35,16 +38,18 @@ const parse = immutableDocumentParser<Document>(value => {
   })
   if (new Set(sessions.map(s => s.key)).size !== sessions.length) invalid('duplicate decision scope')
   const barriers = boundedArray(raw.barriers, 'barriers', 256).map(item => {
-    const b = record(item, 'barrier', ['key', 'root', 'revision', 'hash', 'marks'])
+    const b = record(item, 'barrier', ['key', 'root', 'selectors', 'revision', 'hash', 'marks'])
     const marks = boundedArray(b.marks, 'marks', 256).map(entry => {
       const mark = record(entry, 'question mark', ['key', 'length', 'hash'])
       return { key: id(mark.key, 'key'), hash: id(mark.hash, 'hash'), length: revision(mark.length, 'length') }
     })
     if (new Set(marks.map(m => m.key)).size !== marks.length) invalid('duplicate question watermark')
-    return { key: id(b.key, 'key'), root: id(b.root, 'root'), hash: id(b.hash, 'hash'), revision: revision(b.revision, 'revision'), marks }
+    return { key: id(b.key, 'key'), root: id(b.root, 'root'), selectors: id(b.selectors, 'selectors'),
+      hash: id(b.hash, 'hash'), revision: revision(b.revision, 'revision'), marks }
   })
-  const keys = new Set(barriers.map(b => b.key))
-  if (keys.size !== barriers.length || sessions.some(s => s.bindings.some(m => !keys.has(barrierKey(m))))) invalid('inconsistent source watermarks')
+  const selectors = new Map(barriers.map(b => [b.key, b.selectors]))
+  if (selectors.size !== barriers.length || sessions.some(s => s.bindings.some(m => selectors.get(barrierKey(m)) !== selectorHash(m))))
+    invalid('inconsistent source watermarks')
   return freeze({ schemaVersion: 1 as const, revision: revision(raw.revision, 'revision'), key: id(raw.key, 'workspace key'), sessions, barriers })
 })
 
@@ -69,18 +74,22 @@ export async function openDecisionMap(instance: InstrumentInstance,
     doc = next
   }
   // An explicit handoff binds independently, but cannot escape an observed source watermark.
-  async function load(mapping: DecisionMapping, barriers: Barrier[]) {
+  async function load(mapping: DecisionMapping, barriers: readonly Barrier[]) {
     const { root, text } = await read(instance, mapping.source, signal)
     signal.throwIfAborted()
     const key = barrierKey(mapping), old = barriers.find(b => b.key === key)
+    const selectors = selectorHash(mapping)
+    if (old && old.selectors !== selectors) conflict()
     const { revision, hash, marks, rows, diverged } = extractDecisions(text, mapping, old?.marks ?? [])
     const stale = diverged || !!old && (old.root !== digest(root) || old.revision > revision || old.revision === revision && old.hash !== hash)
-    if (!stale && old?.revision !== revision) {
-      const next = { key, root: digest(root), revision, hash, marks }
-      if (old) barriers[barriers.indexOf(old)] = next
-      else barriers.push(next)
-    }
-    return { revision, hash, rows, stale }
+    const next = !stale && old?.revision !== revision ? { key, root: digest(root), selectors, revision, hash, marks } : undefined
+    return { root, text, revision, hash, rows, stale, next }
+  }
+  function advance(barriers: Barrier[], next: Barrier | undefined) {
+    if (!next) return
+    const index = barriers.findIndex(b => b.key === next.key)
+    if (index < 0) barriers.push(next)
+    else barriers[index] = next
   }
   async function apply(request: unknown, authorize: () => Promise<void>) {
     const input = record(request, 'decision map request')
@@ -104,7 +113,9 @@ export async function openDecisionMap(instance: InstrumentInstance,
     const updated = bindings.filter(b => b !== old), barriers = [...doc.barriers]
     if (mapping) {
       if (old && JSON.stringify(old) !== JSON.stringify(mapping)) conflict()
-      if ((await load(mapping, barriers)).stale) conflict()
+      const current = await load(mapping, barriers)
+      if (current.stale) conflict()
+      advance(barriers, current.next)
       updated.push(mapping)
     } else if (!old) conflict()
     const next = { key: scope, bindings: updated, receipts: [...receipts, { operationId, hash }] }
@@ -118,7 +129,8 @@ export async function openDecisionMap(instance: InstrumentInstance,
     await verify(snapshot)
     if (!bindings.length) return undefined
     const sources: Source[] = [], rows: DecisionMapRow[] = []
-    const barriers = [...doc.barriers]
+    const barriers = [...snapshot.barriers]
+    const candidates: { index: number; current: Awaited<ReturnType<typeof load>> }[] = []
     for (const mapping of bindings) {
       const { workflowId, source } = mapping
       try {
@@ -127,12 +139,33 @@ export async function openDecisionMap(instance: InstrumentInstance,
           sources.push({ workflowId, source, revision: current.revision, hash: null, status: 'stale', readAt: Date.now() })
           continue
         }
+        candidates.push({ index: sources.length, current })
         sources.push({ workflowId, source, revision: current.revision, hash: current.hash, status: 'current', readAt: Date.now() })
-        rows.push(...current.rows)
       } catch {
         signal.throwIfAborted()
         sources.push({ workflowId, source, revision: null, hash: null, status: 'unavailable', readAt: null })
       }
+    }
+    // The host checks one file per read. Fence the entire first pass before exposing
+    // rows or advancing any affected watermark, without a second YAML parse.
+    for (const { index, current } of candidates) {
+      if (bindings.length > 1) {
+        const { workflowId, source } = sources[index]!
+        try {
+          const latest = await read(instance, source, signal)
+          signal.throwIfAborted()
+          if (latest.root !== current.root || latest.text !== current.text) {
+            sources[index] = { workflowId, source, revision: null, hash: null, status: 'stale', readAt: Date.now() }
+            continue
+          }
+        } catch {
+          signal.throwIfAborted()
+          sources[index] = { workflowId, source, revision: null, hash: null, status: 'unavailable', readAt: null }
+          continue
+        }
+      }
+      advance(barriers, current.next)
+      rows.push(...current.rows)
     }
     if (barriers.some((b, i) => snapshot.barriers[i] !== b)) {
       await commit(snapshot, parse({ ...snapshot, revision: increment(snapshot.revision), barriers }))

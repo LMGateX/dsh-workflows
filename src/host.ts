@@ -68,6 +68,7 @@ import { modelToolDescription, modelToolHelp, parseRecordReadQuery, parseTeamReq
 import { hasCollaborationToolHistory, isOwnedCollaborationReplayMessage, stripOwnedCollaborationReplay, TEAM_ROLE_SECTION } from './silent-replay.js'
 import type { ReplayScope } from './silent-ptc-sdk.js'
 import { projectSilentCompactionInput } from './silent-compaction.js'
+import { retiredNotification } from './controls/history.js'
 import { modelEnvelope, previewText } from './controls/model-output.js'
 import { createDomainControlsStorage } from './controls/storage.js'
 import type { ControlsStorage } from './controls/storage.js'
@@ -110,6 +111,11 @@ function snapshotContent(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(snapshotContent).join(',') + ']'
   return '{' + Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     .map(([key, entry]) => JSON.stringify(key) + ':' + snapshotContent(entry)).join(',') + '}'
+}
+function retiredOwnerNotice(message: import('@deepseek-ai/dsh-llm').RequestMessage): boolean {
+  return message.role === 'user' && message.source?.kind === 'workflows-controls-notification'
+    && message.source.form === 'notice' && retiredNotification(message.source.notificationId)
+    && message.content.length === 1 && message.content[0]?.type === 'text'
 }
 const immutableSnapshots = new WeakSet<UserMessage>()
 export function makeSnapshotMessage(text: string, decisionOnly = false): UserMessage {
@@ -3090,6 +3096,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         if (closing) return { status: 'unavailable', messageId: null }
         const raw = record(input, 'owner notification', ['notificationId', 'ownerSessionId', 'instrumentInstanceId', 'businessRevision', 'authorPrincipalId'])
         const notice: OwnerNotificationInput = freeze({ notificationId: id(raw.notificationId, 'notificationId'), ownerSessionId: id(raw.ownerSessionId, 'ownerSessionId'), instrumentInstanceId: id(raw.instrumentInstanceId, 'instrumentInstanceId'), businessRevision: revision(raw.businessRevision, 'businessRevision'), authorPrincipalId: id(raw.authorPrincipalId, 'authorPrincipalId') })
+        if (retiredNotification(notice.notificationId)) return { status: 'unavailable', messageId: null }
         const owner = ctx.agents.get(SessionId(notice.ownerSessionId))
         if (!owner) return { status: 'offline', messageId: null }
         const surface = surfaceFor(owner, await readSessionPolicy(owner.id, control))
@@ -3097,8 +3104,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           || !surface.names.includes('workflows_record')) {
           return { status: 'unavailable', messageId: null }
         }
-        const summary = notice.notificationId.startsWith('decision:') ? 'A user decision changed. Review the current answer.'
-          : ('Collaboration instruments updated at revision ' + notice.businessRevision + '. Review the saved snapshot; no task outcome is inferred.').slice(0, 120)
+        const summary = ('Collaboration instruments updated at revision ' + notice.businessRevision + '. Review the saved snapshot; no task outcome is inferred.').slice(0, 120)
         const message = createUserMessage({ content: [{ type: 'text', text: summary }], source: { kind: 'workflows-controls-notification', form: 'notice', summary, ...notice } })
         noticeAttempts.set(message.id, { input: notice, actualAgent: owner, message })
         try { control.throwIfAborted(); owner.steer(message) }
@@ -3939,6 +3945,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           const full = !!cut && surfaceFor(agent, cut.policy).standard && mayUseInstruments(agent, cut.ownerSessionId)
           const projection = projectSilentCompactionInput(request, full)
           if (projection !== null) Object.assign(request, projection)
+          if (full && !isAgentLoopRequest(request) && request.messages.some(retiredOwnerNotice)) {
+            Object.assign(request, { messages: request.messages.filter(message => !retiredOwnerNotice(message)) })
+          }
         }
       }
       yield* next()
@@ -4131,8 +4140,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           }
         } catch { signal.throwIfAborted() }
       }
-      const retainedInput = records || surface === noTools ? downstream.messages : downstream.messages.filter(message =>
-        !isOwnedCollaborationReplayMessage(message) || isOwnedSnapshot(message))
+      const retainedInput = downstream.messages.filter(message => !retiredOwnerNotice(message)
+        && (records || surface === noTools || !isOwnedCollaborationReplayMessage(message) || isOwnedSnapshot(message)))
       const decision = retainedInput.length === downstream.messages.length ? downstream : { ...downstream, messages: retainedInput }
       admittedSteps.set(agent, admittedStep)
       pendingSnapshotAppends.delete(session)

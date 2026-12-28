@@ -28,6 +28,85 @@ for (const [storage, category] of [['instrumentStorage', 'records'], ['windowSto
   })
 }
 
+test('cold decision binding open shares the consumption budget and cannot publish a late read', async t => {
+  const f = await fixture(t, { initialPolicy: policy(), known: true, consumptionTimeoutMs: 100 })
+  const open = f.ports.openUnitStorage.bind(f.ports)
+  const blocked = Promise.withResolvers(), samples = []
+  let openings = 0
+  f.ports.reportConsumptionTiming = sample => samples.push(sample)
+  f.ports.readDeliverySource = async () => assert.fail('an unbound workspace has no document to read')
+  f.ports.openUnitStorage = async (name, parse) => {
+    if (name.startsWith('decision_map_') && ++openings === 1) await blocked.promise
+    return open(name, parse)
+  }
+  // The independent watchdog releases the test resource on regression; it is not the product timeout.
+  const watchdog = setTimeout(() => blocked.resolve(), 1500)
+  try {
+    const messages = await f.runtime.preStep(caller('root'), signal(), [], '1:1')
+    assert.equal(openings, 1)
+    assert.equal(samples[0]?.outcome, 'timeout')
+    assert.deepEqual(messages, [], 'pure timeouts are silent')
+  } finally { clearTimeout(watchdog); blocked.resolve() }
+  await f.runtime.serializePolicyPermission(async () => {})
+  const restored = facts(await f.runtime.preStep(caller('root'), signal(), [], '1:2'))
+  assert.equal(restored.records.summary.decisionSource, 'unbound')
+  assert.equal(restored.records.summary.pendingUserDecisionCount, null)
+})
+
+async function boundOwner(t) {
+  const f = await fixture(t, { initialPolicy: policy(), known: true, consumptionTimeoutMs: 200 })
+  const question = { id: 'Q', questionRevision: 1, addressee: 'user', question: 'Private question',
+    events: [{ kind: 'proposed', ref: 'p1' }] }
+  const document = { revision: 1, decisions: [question] }
+  f.ports.readDeliverySource = async () => ({ root: '/fixture', text: JSON.stringify(document) })
+  await f.read()
+  await f.runtime.deliveryMap(caller('root'), 'root', { kind: 'decisions', action: 'map', operationId: 'bind',
+    expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.md' } }, signal())
+  await f.reopen() // A new runtime cannot rely on the previous writer's in-memory state.
+  const step = n => f.runtime.preStep(caller('root'), signal(), [], '1:' + n)
+  const initial = facts(await step(1)).records.summary
+  assert.equal(initial.decisionSource, 'current')
+  assert.equal(initial.pendingUserDecisionCount, 1)
+  const binding = [...f.units].find(([name]) => name.startsWith('decision_map_'))[1]
+  return { f, step, binding, resolve() {
+    document.revision++
+    question.events.push({ kind: 'resolved', target: 'p1', sourceRef: 'reply-1', answer: 'Private reply' })
+  } }
+}
+
+test('a corrupted decision binding produces only a redacted warning; the next healthy cut rereads the original', async t => {
+  const { step, binding, resolve } = await boundOwner(t)
+  const fault = t.mock.method(binding, 'read', async () => ({ schemaVersion: -1, key: 'private-diagnostic' }))
+  const failed = await step(2)
+  assert.equal(failed.length, 1)
+  assert.match(failed[0].content[0].text, /^Instrument state stale: snapshot-read-failed/)
+  assert.doesNotMatch(failed[0].content[0].text, /private-diagnostic|Current runtime facts|pendingUserDecisionCount|unbound/)
+  fault.mock.restore()
+  resolve()
+  const recovered = facts(await step(3)).records.summary
+  assert.equal(recovered.decisionSource, 'current')
+  assert.equal(recovered.pendingUserDecisionCount, 0)
+})
+
+test('an already-open binding read can time out without holding the next document refresh behind it', async t => {
+  const { f, step, binding, resolve } = await boundOwner(t)
+  const blocked = Promise.withResolvers(), samples = []
+  f.ports.reportConsumptionTiming = sample => samples.push(sample)
+  const stall = t.mock.method(binding, 'read', () => blocked.promise)
+  const watchdog = setTimeout(() => blocked.resolve(), 2000)
+  try {
+    assert.deepEqual(await step(2), [])
+    assert.equal(samples[0]?.outcome, 'timeout')
+    assert.equal(stall.mock.callCount(), 1)
+    stall.mock.restore()
+    resolve()
+    const recovered = facts(await step(3)).records.summary
+    assert.equal(recovered.decisionSource, 'current')
+    assert.equal(recovered.pendingUserDecisionCount, 0)
+    assert.equal(samples[1]?.outcome, 'current')
+  } finally { clearTimeout(watchdog); blocked.resolve() }
+})
+
 test('assignment permits reference recovery but never access to the retired decision reader', async t => {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true })
   await f.saveEnabledFixturePolicy(policy())
@@ -36,10 +115,24 @@ test('assignment permits reference recovery but never access to the retired deci
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'task', expectedRevision: 1, workflowId: 'flow',
     action: 'put-task-reference', localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
+  // A scoped child is not an unbound owner: even checking the owner's binding is off limits.
+  const open = f.mounted.ports.openUnitStorage.bind(f.mounted.ports)
+  let probes = 0
+  f.mounted.ports.openUnitStorage = (name, parse) => {
+    if (name.startsWith('decision_map_')) probes++
+    return open(name, parse)
+  }
   const [message] = await f.runtime.preStep(caller('child'), signal(), [], 'recovery:1')
   const text = message.content[0].text
   assert.ok(Buffer.byteLength(text) <= 4096)
-  const { query } = JSON.parse(text.split('\n')[1]).records.taskReferences
+  const { records } = JSON.parse(text.split('\n')[1])
+  assert.equal(records.decisionSource, 'unknown')
+  assert.equal(records.pendingUserDecisionCount, null)
+  const observed = await f.runtime.readSession(caller('child'), 'child', signal())
+  assert.equal(observed.records.summary.decisionSource, 'unknown')
+  assert.deepEqual(observed.records.decisions, [])
+  assert.equal(probes, 0)
+  const { query } = records.taskReferences
   const request = { action: query.action, query: query.query }
   const recovered = value(await f.execute(query.tool, { request }, f.child))
   assert.equal(recovered.rows.length, 1)

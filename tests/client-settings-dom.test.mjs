@@ -623,7 +623,7 @@ for (const english of [false, true]) test('session status language through failu
   assert.match(panel.textContent, english ? /No supervision records/ : /暂无监督记录/)
   first = false
   await click(button(panel, english ? 'Reload selected session' : '重新读取所选会话'))
-  assert.match(panel.textContent, english ? /Selected session owner-X.*Refresh selected session.*Task references.*No delivery document bound.*Session history.*Capabilities/ : /所选会话 owner-X.*刷新所选会话.*任务引用.*交付文档未绑定.*会话历史.*能力、健康观测/)
+  assert.match(panel.textContent, english ? /Selected session owner-X.*Refresh selected session.*Task references.*Collaboration is disabled.*Session history.*Capabilities/ : /所选会话 owner-X.*刷新所选会话.*任务引用.*协作管理已关闭.*会话历史.*能力、健康观测/)
   if (english) assert.doesNotMatch(normalText(panel), /[一-龥]/)
   const scope = { kind: 'coordinator' }
   const usage = { used: 0, capacity: 3, available: 3, overcommitted: false, overage: 0, gap: 3 }
@@ -746,6 +746,16 @@ async function projectedQuestion(t, { workflowLocale, span, insert = true } = {}
   await click(question().querySelector('summary'))
   return { ...mounted, view, row, inserts, question, refresh: () => React.act(async () => observer.refresh()) }
 }
+
+for (const english of [false, true]) test('partial answer lists the outstanding scope once, not as an exclusion: ' + (english ? 'English' : 'Chinese'), async t => {
+  const f = await projectedQuestion(t, { workflowLocale: english ? inspectionEnglish : undefined })
+  const text = f.question().textContent
+  assert.match(text, english ? /Still to answer: 乙组是否同时开放？/ : /待答范围：乙组是否同时开放？/)
+  assert.equal(text.split('乙组是否同时开放？').length - 1, 1)
+  assert.doesNotMatch(text, /Excluded:|排除：/)
+  assert.match(text, /已确认甲组/)
+  assert.deepEqual(f.row.value.result.excluded, ['乙组是否同时开放？'], 'rendering does not mutate the source')
+})
 
 test('English sidebar shows the partial answer, remaining scope and both revisions without an editor', async t => {
   const f = await projectedQuestion(t, { workflowLocale: inspectionEnglish })
@@ -2048,6 +2058,21 @@ test('settings categories expose one panel at a time without abandoning the ordi
   }
   await click(button(nav, '概览'))
   assert.equal(named(container, '本工作区协作管理').value, 'on')
+  assert.deepEqual(f.calls.policy, [])
+})
+
+for (const english of [false, true]) test('light preset explains how an owner can enable mapping without granting it: ' + (english ? 'English' : 'Chinese'), async t => {
+  const f = fixture()
+  const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: english ? inspectionEnglish : undefined })
+  await click(button(container, english ? 'Light collaboration' : '轻量协作'))
+  const delta = named(container, english ? 'Preset changes' : '预设差异')
+  const path = english ? /Collaboration & resources.*Features & limits.*Task and subagent windows.*Model tools.*Collaboration identity.*Tasks & delegation.*Document mapping.*workflows_mapping/ : /协作与资源.*功能与上限.*任务与子代理参考窗口.*模型工具.*协作身份.*任务与委派.*文档映射.*workflows_mapping/
+  assert.match(delta.textContent, path)
+  await click(button(container, english ? 'Apply to draft' : '确认加入草稿'))
+  const tool = named(container, english ? 'Model tool: Document mapping' : '模型工具：文档映射')
+  assert.equal(tool.value, 'off')
+  assert.match(tool.closest('label').textContent, english ? /ordinary main session.*Delivery document progress.*Pending decisions/ : /普通主会话.*交付文档进度.*待裁决事项/)
+  assert.match(container.querySelector('[data-settings-panel=decisions]').textContent, path)
   assert.deepEqual(f.calls.policy, [])
 })
 

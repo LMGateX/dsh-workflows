@@ -28,6 +28,7 @@ export interface InstrumentFilter {
 export interface InstrumentDecisionTime {
     readonly source?: string;
     readonly documentRevision?: number | null;
+    readonly episode?: string;
     /** First put: epoch milliseconds and source revision (not a business CAS token). */
     readonly registration?: {
         readonly recordedAt: number;
