@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { admission, runPool } from '../scripts/lib/test-pool.mjs'
 
 const quiet = { parallelism: 64, quota: Infinity, idle: 0.9, bytes: 32 * 1024 ** 3, io: 0, memory: 0 }
@@ -117,4 +122,145 @@ test('a high fan-out Web step settles before bulk cold starts; other delivery jo
   assert.equal(new Set(log).size, jobs.length)
   assert.equal(log.length, jobs.length)
   assert.equal(jobs.filter(job => job.isolated).length, 1)
+})
+
+async function testProject(t) {
+  const cwd = await mkdtemp(join(tmpdir(), 'test-selection-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  await mkdir(join(cwd, 'tests'))
+  await mkdir(join(cwd, 'scripts/lib'), { recursive: true })
+  await copyFile('scripts/lib/case-reporter.mjs', join(cwd, 'scripts/lib/case-reporter.mjs'))
+  const env = { PATH: process.env.PATH, TMPDIR: cwd, TMP: cwd, TEMP: cwd, DSH_TEST_MAX_JOBS: '1', DSH_TEST_REQUIRE_ALL: '0' }
+  const run = (...args) => spawnSync(process.execPath, [join(process.cwd(), 'scripts/test.mjs'), ...args],
+    { cwd, env, encoding: 'utf8' })
+  return { cwd, env, run }
+}
+
+test('daily selection runs only exact suites; empty, unknown and duplicate requests fail', async t => {
+  const { cwd, run } = await testProject(t)
+  const suite = 'tests/one.test.mjs'
+  await writeFile(join(cwd, suite), `import test from 'node:test'; test('selected once', () => {})`)
+  await writeFile(join(cwd, 'tests/one-more.test.mjs'), `throw new Error('unexpected suite')`)
+  for (const args of [[suite], ['--files', suite]]) {
+    const result = run(...args)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout.match(/selected once/g)?.length, 1)
+  }
+  for (const args of [[], ['tests/one'], [suite, suite], [suite, 'tests/missing.test.mjs']]) {
+    const result = run('--files', ...args)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /Empty|Unknown|Duplicate/)
+    assert.doesNotMatch(result.stdout, /selected once/)
+  }
+  const all = run()
+  assert.notEqual(all.status, 0)
+  assert.match(all.stdout, /selected once/)
+  assert.match(all.stdout, /unexpected suite/)
+})
+
+test('release rechecks only package-sensitive suites, including indirect Host, client, compute and guide consumers', async () => {
+  const { plan } = await import('../scripts/test.mjs')
+  const both = ['client-settings-dom', 'client-input-progress', 'client-navigation-native', 'client-delivery',
+    'compute-pool', 'delivery-map', 'inbox-perf', 'delivery-store', 'workflow-authoring-provider', 'bilingual-bundles']
+  const files = [...both, 'engine-gate', 'upgrade-host', 'plugin-manager-compatibility', 'delivery-web', 'skill-loader-upgrade']
+    .map(name => `tests/${name}.test.mjs`)
+  const ordinary = await plan(files)
+  const release = await plan(files, { release: true })
+  assert.deepEqual(release.filter(job => job.mode !== 'package').map(job => job.name), ordinary.map(job => job.name))
+  assert.deepEqual(release.filter(job => job.mode === 'package').map(job => job.file).sort(),
+    both.map(name => `tests/${name}.test.mjs`).sort())
+  assert.deepEqual([...new Set(release.filter(job => job.mode === 'archive').map(job => job.file))].sort(),
+    ['tests/delivery-web.test.mjs', 'tests/plugin-manager-compatibility.test.mjs', 'tests/skill-loader-upgrade.test.mjs'])
+  await assert.rejects(plan([], { release: true }), /Empty/)
+})
+
+test('release requires one exact receipt per planned mode and the same cases on both paths', async () => {
+  const { checkCoverage } = await import('../scripts/test.mjs')
+  const source = { mode: 'source', file: 'tests/fixture.test.mjs' }
+  const packed = { ...source, mode: 'package' }
+  const jobs = [source, packed]
+  const pass = { names: ['first', 'second'], counts: { tests: 2, passed: 2 }, success: true }
+  const a = { ...source, ...pass }, b = { ...packed, ...pass }
+  checkCoverage(jobs, [b, a])
+  for (const wrong of [[a], [a, a], [a, b, b], [a, { ...b, mode: 'other' }], [a, { ...b, title: 'extra' }],
+    [a, { ...b, names: ['first', 'other'] }], [a, { ...b, names: ['first', 'first'] }],
+    [a, { ...b, counts: { tests: 2, passed: 2, skipped: 1 } }]]) {
+    assert.throws(() => checkCoverage(jobs, wrong))
+  }
+  assert.throws(() => checkCoverage([], []))
+  assert.throws(() => checkCoverage([source, source], [a, a]))
+  assert.throws(() => checkCoverage([{ ...source, mode: 'other' }], [{ ...a, mode: 'other' }]))
+})
+
+test('one release command isolates source and package reads, runs archive consumers once and reports actual results', async t => {
+  const { cwd, env, run } = await testProject(t)
+  await mkdir(join(cwd, 'package/lib'), { recursive: true })
+  await copyFile('package.json', join(cwd, 'package/package.json'))
+  await writeFile(join(cwd, 'package/lib/client.js'), 'packed client')
+  await writeFile(join(cwd, 'package/lib/host.js'), 'packed host')
+  const tgz = join(cwd, 'release.tgz')
+  execFileSync('tar', ['-czf', tgz, 'package'], { cwd })
+  await chmod(tgz, 0o444)
+  const sha256 = createHash('sha256').update(await readFile(tgz)).digest('hex')
+  Object.assign(env, { DSH_CONTROLS_TARBALL: tgz })
+  const suite = async (name, body) => writeFile(join(cwd, `tests/${name}.test.mjs`), [
+    `import test from 'node:test'`, `import { appendFileSync, readFileSync } from 'node:fs'`,
+    `test('${name}', async () => { ${body} })`,
+  ].join('\n'))
+  await suite('plain', `appendFileSync('trace', 'plain;')`)
+  await suite('install', `appendFileSync('trace', process.env.DSH_CONTROLS_TARBALL_SHA256 + ';')`)
+  await writeFile(join(cwd, 'tests/input.mjs'), `
+    const { DSH_MATTPOCOCK_BUNDLE_ROOT: host, DSH_CONTROLS_CLIENT_BUNDLE: client } = process.env
+    export { host, client }
+  `)
+  await writeFile(join(cwd, 'tests/shared.mjs'), `export * from './input.mjs'`)
+  await suite('mixed', `
+    const { host, client } = await import('./shared.mjs')
+    const text = path => readFileSync(path, 'utf8')
+    appendFileSync('trace', host || client ? text(host + '/lib/host.js') + '+' + text(client) + ';' : 'source;')
+  `)
+  const report = join(cwd, 'receipt.json')
+  Object.assign(env, { DSH_CONTROLS_TARBALL_SHA256: '0'.repeat(64) })
+  assert.match(run('--release', 'mismatch.json').stderr, /checksum mismatch/)
+  Object.assign(env, { DSH_CONTROLS_TARBALL_SHA256: sha256 })
+  const result = run('--release', report)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(run('--release', report).stderr, /EEXIST/)
+  const observed = JSON.parse(await readFile(report, 'utf8'))
+  assert.equal(observed.sha256, sha256)
+  assert.equal(observed.success, true)
+  assert.equal(observed.totals.passed, 4)
+  assert.equal(observed.jobs.length, 4)
+  assert.equal(observed.results.length, 4)
+  assert.deepEqual((await readFile(join(cwd, 'trace'), 'utf8')).split(';').sort(),
+    ['', 'plain', 'source', 'packed host+packed client', sha256].sort())
+
+  await writeFile(join(cwd, 'tests/incomplete.test.mjs'), [
+    `import test from 'node:test'`, `test.skip('not exercised', () => {})`,
+    `test('known failure', () => { throw new Error('bad suite') })`,
+  ].join('\n'))
+  await writeFile(join(cwd, 'tests/skip.test.mjs'), `import test from 'node:test'; test.skip('no run', () => {})`)
+  const bad = run('--release', 'bad.json')
+  assert.match(bad.stderr, /Incomplete tests: tests\/skip.test.mjs/)
+  assert.notEqual(bad.status, 0)
+  const failed = JSON.parse(await readFile(join(cwd, 'bad.json'), 'utf8'))
+  assert.equal(failed.success, false)
+  assert.equal(failed.totals.failed, 1)
+  assert.equal(failed.totals.skipped, 2)
+  assert.equal(failed.results.length, 6)
+})
+
+test('release cannot be narrowed, confused with a suite path, or run without an archive identity', async t => {
+  const { cwd, run } = await testProject(t)
+  function rejected(args, reason) {
+    const result = run('--release', ...args)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, reason)
+  }
+  rejected([], /Usage/)
+  rejected(['tests/unknown.test.mjs'], /Usage/)
+  rejected(['report.json', 'tests/one.test.mjs'], /Usage/)
+  rejected(['report.json'], /Empty/)
+  await writeFile(join(cwd, 'tests/one.test.mjs'), `throw new Error('must not start')`)
+  rejected(['report.json'], /DSH_CONTROLS_TARBALL/)
 })
