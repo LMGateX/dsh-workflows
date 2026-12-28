@@ -361,3 +361,27 @@ test('nine active readers retain separate hot indices; scope disposal drops only
   for (const name of readers) assert.equal((await (await f.session(name, reader)).view()).pending, 1)
   assert.deepEqual(calls.filter(c => !c.token).map(c => c.key), [readers[0]])
 })
+
+test('one edited member costs one body per warm reader, without trusting a peer’s view or stale local bytes', async () => {
+  const f = collectionFixture()
+  const first = f.put('2026-12-03'), original = f.files.get(first)
+  f.put('2026-12-04')
+  const names = ['a','b','c']
+  for (const name of names) await (await f.session(name)).apply(bind(setMapping), allow)
+  const update = JSON.parse(original)
+  update.revision++
+  update.events.push({kind:'partial', at:'2027-01-03T00:00:00Z', target:'p',sourceRef:'e1',answer:'A',remaining:'B?'})
+  f.files.set(first, JSON.stringify(update)); f.changes.push(first)
+  for (const name of names.slice(0,2)) {
+    f.reads.length = 0
+    const view = await (await f.session(name)).view()
+    assert.deepEqual(f.reads, [first])
+    assert.equal(view.pending, 2)
+    assert.equal(view.rows[0].value.result.excluded, 'B?')
+    assert.equal(view.rows[0].firstSeen, 1)
+  }
+  f.files.set(first, original); f.changes.push(first)
+  assert.equal((await (await f.session('c')).view()).pending, null, 'cannot accept cached data predating the committed edit')
+  f.files.set(first, JSON.stringify(update)); f.changes.push(first)
+  assert.equal((await (await f.session('c')).view()).pending, 2)
+})

@@ -213,7 +213,13 @@ function projectHistory(raw: Record<string, unknown>, mapping: DecisionMapping, 
 
 // Field aliases on a member are independent of the legacy selectors. Look for
 // a dated member ID and a complete first proposal, not isolated metadata values.
-function isMemberEnvelope(doc: Record<string, unknown>, rows: readonly unknown[]): boolean {
+function isMemberEnvelope(doc: Record<string, unknown>, rows: readonly unknown[], mapping: DecisionMapping, text: string): boolean {
+  // Only an unwrapped YAML member with a matching file identity can be mistaken for its
+  // own history. Existing Markdown sections and unrelated list metadata are not members.
+  if (mapping.section !== undefined || text.trimStart().startsWith('```')) return false
+  const name = mapping.source.split('/').at(-1)!
+  if (!/[.]ya?ml$/u.test(name)) return false
+  const expected = name.slice(0, name.lastIndexOf('.'))
   const { revision, createdAt } = doc
   if (doc.schema !== 1 || typeof revision !== 'number' || !Number.isSafeInteger(revision) || !isUtc(createdAt)) return false
   const hasProposal = (value: unknown) => Array.isArray(value) && isUtc(value[0]?.at)
@@ -226,7 +232,7 @@ function isMemberEnvelope(doc: Record<string, unknown>, rows: readonly unknown[]
   const strings = fields.filter((v): v is string => typeof v === 'string' && !!v.trim())
   // ID, question and addressee must occupy three distinct fields.
   return strings.length >= 3 && strings.includes('user') && fields.some(hasProposal)
-    && strings.some(v => /^[A-Za-z][A-Za-z0-9_-]{0,31}-(\d{8})-(?!0000)\d{4}$/u.exec(v)?.[1] === date)
+    && strings.some(v => v === expected && /^[A-Za-z][A-Za-z0-9_-]{0,31}-(\d{8})-(?!0000)\d{4}$/u.exec(v)?.[1] === date)
     && fields.some(v => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 && v <= revision)
 }
 
@@ -235,7 +241,7 @@ export function extractDecisions(text: string, mapping: DecisionMapping, previou
   const body = bodyOf(text, mapping.section), doc = parseBody(body), f = mapping.fields
   const revision = capacity(doc[mapping.revision], 'document revision')
   const entries = boundedArray(doc[mapping.rows], 'decisions', 256)
-  if (isMemberEnvelope(doc, entries)) invalid('expected a collection mapping for a decision member')
+  if (isMemberEnvelope(doc, entries, mapping, text)) invalid('expected a collection mapping for a decision member')
   const unseen = new Map(previous.map(m => [m.key, m])), marks: Mark[] = []
   const rows = entries.map(item => {
     const raw = record(item, 'decision'), key = digest(id(raw[f.id], 'decision id'))

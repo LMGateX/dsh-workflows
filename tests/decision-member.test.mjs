@@ -282,3 +282,12 @@ test('a populated legacy question list is not member history solely because of t
   const result = decisions.extractDecisions(JSON.stringify(archive), mapping, [])
   assert.deepEqual(result.rows.map(r => r.proposal.ref), ['first'])
 })
+
+test('a legacy empty list remains valid with unrelated decision metadata, including within a Markdown section', () => {
+  const body = JSON.stringify({ ...file, decisions: [] })
+  for (const [source,section] of [['plans/archive.yaml'],['plans/DEC-20261228-0001.md','decisions'],['plans/weekly.yml','decisions']]) {
+    const legacy = decisions.parseMapping({workflowId:'old',source,...(section && { section })})
+    const text = section ? ['## decisions','```yaml', body,'```'].join('\n') : body
+    assert.deepEqual(decisions.extractDecisions(text,legacy,[]).rows,[])
+  }
+})

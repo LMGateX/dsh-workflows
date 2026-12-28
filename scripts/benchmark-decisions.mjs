@@ -185,6 +185,12 @@ async function benchmark(size, session) {
     })
   })
   assert.equal(bind.enumerations, 1)
+  const peer = { ...instance, ownerSessionId: 'peer', instrumentInstanceId: 'peer' }
+  const peerMap = () => openDecisionMap(peer, open, dir.read, controller.signal, dir.cut)
+  await phase('independent-bind', all, async request => {
+    await request(async () => (await peerMap()).apply({action:'map',operationId:'peer-bind',mapping,expectedRevision:0},async()=>{}))
+  })
+  map = await openDecisionMap(instance, open, dir.read, controller.signal, dir.cut)
   const hot = await phase('unchanged', [], async request => {
     for (let i = 0; i < repeats; i++) snapshot((await request(() => map.view()))[0], initial, 'proposed')
   })
@@ -205,6 +211,9 @@ async function benchmark(size, session) {
   dir.change([0], () => partial('p1'))
   await phase('one-partial', [0], async request => {
     snapshot((await request(() => map.view()))[0], initial, 'partial')
+  })
+  await phase('second-reader-one-partial', [0], async request => {
+    snapshot((await request(async () => (await peerMap()).view()))[0], initial, 'partial')
   })
   const batch = [...initial, ...reopened]
   dir.change(batch, i => i < pending

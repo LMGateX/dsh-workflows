@@ -97,7 +97,12 @@ export async function loadCollection(instance: InstrumentInstance, mapping: Deci
   indices.set(directory, cache)
   const scope = namespace(instance, mapping), slot = cache.get(scope)
   const matches = (b: CollectionBarrier) => previous && previous.hash === b.hash && previous.root === b.root && previous.revision === b.revision
-  const prior = slot?.current && matches(slot.current.barrier) ? slot.current : undefined
+  // A different reader can advance the workspace watermark without invalidating this
+  // reader’s own watch. Reuse local observations, never another principal’s rows.
+  const local = slot?.current
+  const prior = local && previous && local.barrier.root === previous.root && local.barrier.selectors === selectors
+    && local.barrier.revision <= previous.revision ? local : undefined
+  const advanced = prior && !matches(prior.barrier)
   const resume = !force && slot?.pending && matches(slot.pending.basis) ? slot.pending : undefined
   const started = performance.now()
   const cut = await directory(instance, mapping, signal, force ? undefined : resume?.token ?? prior?.token, resumable)
@@ -121,7 +126,7 @@ export async function loadCollection(instance: InstrumentInstance, mapping: Deci
         createSlot(cache, scope, cut.lifetime).current = index
       } }
   }
-  if (!continuing && prior && changed?.length === 0) return result(prior.token === cut.token ? prior : { ...prior, token: cut.token })
+  if (!advanced && !continuing && prior && changed?.length === 0) return result(prior.token === cut.token ? prior : { ...prior, token: cut.token })
 
   const generation = increment(previous?.revision ?? 0)
   const old = new Map(previous?.marks.map(m => [m.key, m]))
@@ -130,6 +135,14 @@ export async function loadCollection(instance: InstrumentInstance, mapping: Deci
   if (slot && cache.get(scope) === slot) delete slot.pending
   const remaining = continuing?.remaining ?? new Set<string>()
   for (const path of incoming) remaining.add(path)
+  const upToDate = (mark: MemberMark) => {
+    const proof = old.get(mark.key)
+    return proof?.documentHash === mark.documentHash && proof.firstSeen === mark.firstSeen && proof.hash === mark.hash
+  }
+  if (advanced && !files && !continuing) {
+    // Watch events can lag. Even a no-change hint cannot mask newer durable evidence.
+    for (const [path, entry] of prior.entries) if (!upToDate(entry.mark)) remaining.add(path)
+  }
   if (remaining.size > MAX_MEMBERS) invalid('excessive directory changes')
   const entries = continuing?.entries ?? new Map(files ? undefined : prior?.entries)
   const cursor = remaining.keys()
@@ -159,7 +172,7 @@ export async function loadCollection(instance: InstrumentInstance, mapping: Deci
         const bytes = Buffer.byteLength(text)
         readBytes += bytes
         if (workspace !== cut.root || readBytes > 128 * 1024 * 1024) invalid('collection read exceeds scope')
-        if (priorEntry && digest(text) === priorEntry.mark.documentHash) { entries.set(path, priorEntry); continue }
+        if (priorEntry && upToDate(priorEntry.mark) && digest(text) === priorEntry.mark.documentHash) { entries.set(path, priorEntry); continue }
         const before = old.get(keys[i]!)
         const { row, links, mark, diverged } = extractDecisionMember(text, mapping, path, before)
         const documentRevision = row.documentRevision!, documentHash = row.documentHash!
