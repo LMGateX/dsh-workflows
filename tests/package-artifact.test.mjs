@@ -120,14 +120,18 @@ test('locale metadata verification rejects unknown structure and changed public 
   ]) assert.throws(() => validatePackageLocale('locale/en.json', candidate), /locale|metadata/i)
 })
 
-test('exact package inventory contains 570 fixed files, 85 vendor files and 220 JS/DTS outputs', async () => {
-  assert.equal(FIXED_PACKED_FILES.length, 570)
-  assert.equal(EXPECTED_PACKED_FILES, 655)
-  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 220)
+test('exact package inventory contains 562 fixed files, 85 vendor files and 212 JS/DTS outputs', async () => {
+  assert.equal(FIXED_PACKED_FILES.length, 562)
+  assert.equal(EXPECTED_PACKED_FILES, 647)
+  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 212)
   const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
   assert.equal(inventory.fileCount, 85)
   const members = await expectedTarMembers(root, inventory)
-  assert.equal(members.size, 655)
+  assert.equal(members.size, 647)
+  for (const name of ['resources', 'git-worktrees', 'worktree-bindings', 'worktree-observations']) {
+    assert.equal(members.has(`package/lib/controls/${name}.js`), false)
+    assert.equal(members.has(`package/lib/types/controls/${name}.d.ts`), false)
+  }
   for (const path of ['locale/en.json', 'locale/zh.json', 'assets/icon.svg', 'docs/DETAIL.md', 'docs/DETAIL.zh.md', 'docs/preview.svg']) {
     assert.equal(members.get('package/' + path)?.type, 'file')
   }

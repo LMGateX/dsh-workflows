@@ -110,8 +110,6 @@
     "lib/types/runtime.d.ts",
     "lib/types/client.d.ts",
     "lib/controls/windows.js",
-    "lib/controls/resources.js",
-    "lib/controls/git-worktrees.js",
     "lib/controls/consumption.js",
     "lib/controls/read-wait.js",
     "lib/controls/remote-contract.js",
@@ -120,14 +118,8 @@
     "lib/controls/runtime-state.js",
     "lib/controls/native-executions.js",
     "lib/controls/history.js",
-    "lib/controls/worktree-bindings.js",
-    "lib/controls/worktree-observations.js",
     "lib/types/controls/history.d.ts",
-    "lib/types/controls/worktree-bindings.d.ts",
-    "lib/types/controls/worktree-observations.d.ts",
     "lib/types/controls/windows.d.ts",
-    "lib/types/controls/resources.d.ts",
-    "lib/types/controls/git-worktrees.d.ts",
     "lib/types/controls/consumption.d.ts",
     "lib/types/controls/read-wait.d.ts",
     "lib/types/controls/remote-contract.d.ts",
@@ -625,7 +617,6 @@
     "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
     "@deepseek-ai/dsh-llm": "0.4.0-rc.1",
     "@deepseek-ai/dsh-typert-protocol": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-sandbox": "0.4.0-rc.1",
     "@deepseek-ai/cordis-plugin-loader": "1.3.0",
     "@deepseek-ai/dsh-agent": "0.4.0-rc.1",
     "@deepseek-ai/dsh-attachment": "0.4.0-rc.1",
@@ -662,9 +653,7 @@
     "@deepseek-ai/dsh-typert-registry": "0.4.0-rc.1",
     "@deepseek-ai/dsh-exec-host-policy": "0.4.0-rc.1",
     "@deepseek-ai/dsh-fs": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-subprocess": "0.4.0-rc.1",
     "@deepseek-ai/dsh-sandbox-policy": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-sandbox": "0.4.0-rc.1",
     "@deepseek-ai/dsh-api-gateway": "0.4.0-rc.1",
     "@deepseek-ai/dsh-client-ui-slots": "0.4.0-rc.1",
     "@deepseek-ai/dsh-client-ui-renderer": "0.4.0-rc.1",
@@ -713,9 +702,6 @@
       "optional": true
     },
     "@deepseek-ai/dsh-typert-protocol": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-sandbox": {
       "optional": true
     },
     "@deepseek-ai/cordis-plugin-loader": {

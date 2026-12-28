@@ -83,6 +83,9 @@ test('development pack has exact closed inventory and a dependency-free controls
     assert.equal(current.changes, undefined)
     assert.ok(records.taskReferences[0].history.length > 0, 'internal identity history is preserved')
     assert.equal(JSON.stringify(instrumentSummary).includes(reference.label), false)
+    for (const factory of ['createWorktreeBindings', 'createWorktreeObservations', 'createResourceModule', 'concreteGitAdapter']) {
+      assert.equal(factory in controls, false, factory)
+    }
     for (const retired of ['applyTicketWindow', 'worktreeAction', 'resourceAction']) {
       assert.equal(controls.REMOTE_METHODS.includes(retired), false, retired)
     }

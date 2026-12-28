@@ -336,8 +336,6 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'lib/types/runtime.d.ts',
   'lib/types/client.d.ts',
   'lib/controls/windows.js',
-  'lib/controls/resources.js',
-  'lib/controls/git-worktrees.js',
   'lib/controls/consumption.js',
   'lib/controls/read-wait.js',
   'lib/controls/remote-contract.js',
@@ -346,14 +344,8 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'lib/controls/runtime-state.js',
   'lib/controls/native-executions.js',
   'lib/controls/history.js',
-  'lib/controls/worktree-bindings.js',
-  'lib/controls/worktree-observations.js',
   'lib/types/controls/history.d.ts',
-  'lib/types/controls/worktree-bindings.d.ts',
-  'lib/types/controls/worktree-observations.d.ts',
   'lib/types/controls/windows.d.ts',
-  'lib/types/controls/resources.d.ts',
-  'lib/types/controls/git-worktrees.d.ts',
   'lib/types/controls/consumption.d.ts',
   'lib/types/controls/read-wait.d.ts',
   'lib/types/controls/remote-contract.d.ts',
@@ -456,8 +448,6 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'lib/types/runtime.d.ts',
   'lib/types/client.d.ts',
   'lib/controls/windows.js',
-  'lib/controls/resources.js',
-  'lib/controls/git-worktrees.js',
   'lib/controls/consumption.js',
   'lib/controls/read-wait.js',
   'lib/controls/remote-contract.js',
@@ -466,14 +456,8 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'lib/controls/runtime-state.js',
   'lib/controls/native-executions.js',
   'lib/controls/history.js',
-  'lib/controls/worktree-bindings.js',
-  'lib/controls/worktree-observations.js',
   'lib/types/controls/history.d.ts',
-  'lib/types/controls/worktree-bindings.d.ts',
-  'lib/types/controls/worktree-observations.d.ts',
   'lib/types/controls/windows.d.ts',
-  'lib/types/controls/resources.d.ts',
-  'lib/types/controls/git-worktrees.d.ts',
   'lib/types/controls/consumption.d.ts',
   'lib/types/controls/read-wait.d.ts',
   'lib/types/controls/remote-contract.d.ts',
@@ -531,7 +515,6 @@ export const EXPECTED_PEERS = Object.freeze({
   '@deepseek-ai/dsh-tools': dshVersion,
   '@deepseek-ai/dsh-llm': dshVersion,
   '@deepseek-ai/dsh-typert-protocol': dshVersion,
-  '@deepseek-ai/dsh-sandbox': dshVersion,
   '@deepseek-ai/cordis-plugin-loader': '1.3.0',
   '@deepseek-ai/dsh-agent': dshVersion,
   '@deepseek-ai/dsh-attachment': dshVersion,
@@ -579,7 +562,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 570
+const EXPECTED_FIXED_PACKED_FILES = 562
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024
@@ -657,7 +640,7 @@ async function requirePackageLocales(root) {
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === 516, 'internal package allowlist count must remain exactly 516')
+  assert(PACKAGE_FILES_ALLOWLIST.length === 508, 'internal package allowlist count must remain exactly 508')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
   const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))
