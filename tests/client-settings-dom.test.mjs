@@ -2073,21 +2073,28 @@ test('settings categories expose one panel at a time without abandoning the ordi
   assert.deepEqual(f.calls.policy, [])
 })
 
-for (const english of [false, true]) test('light preset explains how an owner can enable mapping without granting it: ' + (english ? 'English' : 'Chinese'), async t => {
+for (const english of [false, true]) test('light preset explains ordinary and Team Lead mapping without enabling either tool: ' + (english ? 'English' : 'Chinese'), async t => {
   const f = fixture()
   const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: english ? inspectionEnglish : undefined })
   await click(button(container, english ? 'Light collaboration' : '轻量协作'))
   const delta = named(container, english ? 'Preset changes' : '预设差异')
   const path = english ? /Collaboration & resources.*Features & limits.*Task and subagent windows.*Model tools.*Collaboration identity.*Tasks & delegation.*Document mapping.*workflows_mapping/ : /协作与资源.*功能与上限.*任务与子代理参考窗口.*模型工具.*协作身份.*任务与委派.*文档映射.*workflows_mapping/
   assert.match(delta.textContent, path)
+  const teamScope = english
+    ? /Team Lead.*must also enable “Team”.*workflows_mapping tool.*delivery only.*GUI.*only in ordinary main sessions/
+    : /Team Lead.*还须开启「团队协作」.*仅可通过 workflows_mapping 工具绑定交付文档.*界面.*仅普通主会话/
+  assert.match(delta.textContent, teamScope)
   await click(button(container, english ? 'Apply to draft' : '确认加入草稿'))
   const identity = named(container, english ? 'Model tool: Collaboration identity' : '模型工具：协作身份')
   assert.match(identity.closest('label').textContent, english ? /Read-only.*session/ : /只读.*会话/)
   const tool = named(container, english ? 'Model tool: Document mapping' : '模型工具：文档映射')
   assert.equal(tool.value, 'off')
-  assert.match(tool.closest('label').textContent, english ? /ordinary main session.*Team Lead.*delivery only.*Delivery document progress.*Pending decisions/ : /普通主会话.*Team Lead.*仅可映射交付文档.*交付文档进度.*待裁决事项/)
-  assert.match(delta.textContent, english ? /Team Lead.*delivery only/ : /Team Lead.*仅可映射交付文档/)
+  const team = named(container, english ? 'Model tool: Team' : '模型工具：团队协作')
+  assert.equal(team.value, 'off')
+  assert.match(tool.closest('label').textContent, english ? /ordinary main session.*Delivery document progress.*Pending decisions/ : /普通主会话.*交付文档进度.*待裁决事项/)
+  assert.match(tool.closest('label').textContent, teamScope)
   assert.match(container.querySelector('[data-settings-panel=decisions]').textContent, path)
+  assert.match(container.querySelector('[data-settings-panel=decisions]').textContent, teamScope)
   assert.deepEqual(f.calls.policy, [])
 })
 

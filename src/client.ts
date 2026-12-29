@@ -1281,7 +1281,8 @@ function ordinaryDocumentReader(view: ClientSessionSnapshot): boolean {
 function deliveryNotice(view: ClientSessionSnapshot, t: DecisionText): string {
   const { policy } = view
   if (!policy.collaborationEnabled) return t('协作管理已关闭，无法查看交付文档。', 'Collaboration is disabled. Delivery documents are unavailable.')
-  if (!ordinaryDocumentReader(view)) return t('仅普通主会话可查看交付文档映射。', 'Delivery mapping is available only in the ordinary main session.')
+  if (view.team?.role === 'lead') return teamMappingHint(t)
+  if (!ordinaryDocumentReader(view)) return t('界面中仅普通主会话可查看交付文档映射。', 'The GUI shows delivery mappings only in ordinary main sessions.')
   const { windows, ticketProgress } = policy.features
   if (windows?.requested === false) return t('任务与子代理参考窗口已关闭，无法查看交付文档。', 'Task and subagent windows are disabled. Delivery documents are unavailable.')
   if (ticketProgress?.status === 'disabled') return t('交付文档进度已关闭。', 'Delivery document progress is disabled.')
@@ -1309,6 +1310,10 @@ function TaskReferences(props: { readonly t?: DecisionText; readonly view: Clien
     props.view.deliveryMap ? h(DeliveryRows, { map: props.view.deliveryMap, t, filter: 'all' }) : diagnostic(deliveryNotice(props.view, t)),
     h('section', { 'aria-label': t('历史任务引用', 'Historical task references'), style: { minWidth: 0, overflowWrap: 'anywhere' } },
       h('h4', null, t('历史任务引用 ', 'Historical task references ') + count),
+      diagnostic(t('列表和计数只含当前可见的历史引用。', 'The list and count include only currently visible references. ') +
+        (props.view.deliveryMap ? t('交付映射会隐藏同组同句柄的旧引用。', 'The delivery mapping hides older references with the same group and local handle. ') : '') +
+        t('未展示不等于不存在。获权协调者可在「会话历史」按类别 task-reference 查询留存记录。',
+          'Unlisted references may still exist. An authorized coordinator can search retained records in Session history by kind: task-reference.')),
       history === null ? diagnostic(t('无法读取历史引用。', 'Historical references unavailable.'))
         : h(Fragment, null, diagnostic(t('只读，不代表当前任务或进度。', 'Read only. Not current tasks or progress.') + ' ' +
             t(countingScopeText(history.summary.countingScope), history.summary.countingScope === 'assignment' ? 'Assignment scope' : history.summary.countingScope === 'instance' ? 'Instance scope' : 'Unknown scope')),
@@ -2298,7 +2303,7 @@ const ACTIVE_FEATURES = FEATURE_NAMES.filter(name => name !== 'binding')
 const FEATURE_LABELS = { lifecycle: '子代理生命周期观测', windows: '任务与子代理参考窗口', ticketProgress: '交付文档进度', pendingDecisions: '待裁决事项' }
 const TOOL_LABELS = {
   record: ['协作身份', '只读查询会话身份、原生运行和授权范围。'],
-  window: ['文档映射', '绑定、解绑或核对交付与裁决文档。'],
+  window: ['文档映射', '普通主会话可绑定、解绑或核对交付与裁决文档。'],
   assign: ['任务分配', '指定子代理可以查看和处理的任务。'],
   delegate: ['托管委派', '创建受管子代理，需在插件中另行开启。'],
   history: ['历史记录', '查询或按权限清理协作历史。'],
@@ -2401,8 +2406,8 @@ function ModelToolsSettings(props: { readonly text: DecisionText; readonly previ
         h('strong', { style: { fontWeight: 600 } }, label),
         h('code', { style: { ...settingsCaption, marginLeft: '8px' } }, 'workflows_' + tool),
         h('span', { style: { ...settingsHint, display: 'block', margin: '2px 0 0' } }, hint, name === 'window' && text(
-          '普通主会话可用，获权 Team Lead 仅可映射交付文档。需同时启用协作身份和任务与子代理参考窗口，并按来源开启交付文档进度或待裁决事项。',
-          ' Available in an ordinary main session. An authorized Team Lead can map delivery only. Enable Collaboration identity and Task and subagent windows, plus Delivery document progress or Pending decisions for the source.'))),
+          '需同时启用协作身份和任务与子代理参考窗口，并按来源开启交付文档进度或待裁决事项。',
+          ' Enable Collaboration identity and Task and subagent windows, plus Delivery document progress or Pending decisions for the source. ') + teamMappingHint(text))),
       h('span', { style: { display: 'flex', gap: '6px 12px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', minWidth: 0 } },
         h('span', { style: settingsCaption }, settingLabel(text, SOURCE_LABELS[preview.sources[field]]) + ' · ', settingsState(policyImpactText(tools[name], field, text), tools[name] ? 'accent' : 'muted')),
         h('select', { style: settingsSelect, 'aria-label': text('模型工具：', 'Model tool: ') + label, value: selected, disabled: busy,
@@ -2705,9 +2710,13 @@ export interface WorkflowLocale {
   getSnapshot(): { active: string }
   subscribe(fn: () => void): () => void
 }
+function teamMappingHint(t: DecisionText): string {
+  return t('获权 Team Lead 还须开启「团队协作」，仅可通过 workflows_mapping 工具绑定交付文档，不能绑定裁决文档。界面中仅普通主会话可查看文档映射。',
+    'An authorized Team Lead must also enable “Team” and bind through the workflows_mapping tool (delivery only, not decisions). The GUI shows document mappings only in ordinary main sessions.')
+}
 function mappingRequirements(t: DecisionText): string {
-  return t('普通主会话可映射交付与裁决文档，获权 Team Lead 仅可映射交付文档。请先启用工作区协作。在「协作与资源 → 功能与上限」开启「任务与子代理参考窗口」，按文档类型开启「交付文档进度」或「待裁决事项」。再到「模型工具」开启「记录与查阅 → 协作身份」和「任务与委派 → 文档映射」（workflows_mapping）。',
-    'An ordinary main session can map delivery and decisions. An authorized Team Lead can map delivery only. Enable workspace collaboration first. In Collaboration & resources → Features & limits, enable Task and subagent windows and either Delivery document progress or Pending decisions for the corresponding document. In Model tools, enable Records & lookup → Collaboration identity and Tasks & delegation → Document mapping (workflows_mapping).')
+  return t('普通主会话可映射交付与裁决文档。请先启用工作区协作。在「协作与资源 → 功能与上限」开启「任务与子代理参考窗口」，按文档类型开启「交付文档进度」或「待裁决事项」。再到「模型工具」开启「记录与查阅 → 协作身份」和「任务与委派 → 文档映射」（workflows_mapping）。',
+    'An ordinary main session can map delivery and decisions. Enable workspace collaboration first. In Collaboration & resources → Features & limits, enable Task and subagent windows and either Delivery document progress or Pending decisions for the corresponding document. In Model tools, enable Records & lookup → Collaboration identity and Tasks & delegation → Document mapping (workflows_mapping). ') + teamMappingHint(t)
 }
 
 const presetLabels = {
@@ -3024,7 +3033,7 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
         onClick: () => choosePreset(key) }, text(presetLabels[key][0], presetLabels[key][1])))),
     candidate && h('div', { 'data-settings-diff': '', 'aria-label': text('预设差异', 'Preset changes'), 'aria-live': 'polite' },
       h('p', null, h('strong', null, text('相对当前草稿 · ', 'Compared with draft · ')), globalScope ? text('影响继承这些默认值的工作区', 'Affects workspaces inheriting these defaults') : currentTitle),
-      preset === 'light' ? diagnostic(text('轻量协作关闭参考窗口和文档映射工具。', 'Light collaboration turns off reference windows and the document mapping tool. ') + mappingRequirements(text)) : null,
+      preset === 'light' ? diagnostic(text('轻量协作关闭参考窗口以及「文档映射」和「团队协作」工具。', 'Light collaboration turns off reference windows and the Document mapping and Team tools. ') + mappingRequirements(text)) : null,
       preset === 'full' ? diagnostic(text('开放完整工具选择。T 和 S 是独立的参考值，可在「协作与资源」分别设置。', 'Selects all tools. T and S are independent reference values. Set either under Collaboration & resources.')) : null,
       delta.length ? h('ul', { style: { ...settingsHint, paddingInlineStart: 20 } }, delta.map(row => h('li', { key: row.field }, impactLine(row))))
         : diagnostic(text('与当前草稿一致。', 'Matches current draft.')),

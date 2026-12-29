@@ -53,6 +53,10 @@ async function mount(t, entry, initial = snapshot(), workflowLocale) {
   let current = initial
   const calls = [], observers = []
   const remote = new Proxy({}, { get: (_target, method) => async (...args) => {
+    // A verified ordinary owner also opens the sidebar's independent read-only settings probe.
+    if (method === 'deliverySettings' && args[0].sessionId === current.sessionId && Object.keys(args[0].request).length === 0) {
+      return { ok: false, error: new Error('No delivery settings in this fixture') }
+    }
     calls.push({ method, args })
     if (method === 'readSession') return { ok: true, value: structuredClone(current) }
     if (method === 'readSupervision') return { ok: true, value: null }
@@ -90,9 +94,49 @@ for (const seat of ['ObservedInputSummary', 'ObservedHeaderEntry', 'SettingsInsp
   assert.doesNotMatch(container.textContent, /T 19|obsolete reason|任务标记|待放位|宿主回执/)
 })
 
-for (const seat of ['SettingsInspection', 'Details']) test(seat + ' separates read-only history from the document, even for a reused handle', async t => {
+const english = { getSnapshot: () => ({ active: 'en' }), subscribe: () => () => {}, resolveText: text => text.en }
+for (const en of [false, true]) test(`Team Lead sees the tool-only delivery route, not an unbound GUI (${en ? 'en' : 'zh'})`, async t => {
+  const view = snapshot()
+  view.instance.ownerSessionId = view.sessionId
+  view.team = { role: 'lead', used: 0, members: [], omittedMembers: 0 }
+  view.records.summary.decisionSource = 'unbound'
+  const { container } = await mount(t, 'Details', view, en ? english : undefined)
+  assert.match(container.textContent, en
+    ? /Team Lead.*enable “Team”.*workflows_mapping tool.*delivery only.*GUI.*ordinary main sessions/
+    : /Team Lead.*开启「团队协作」.*workflows_mapping 工具绑定交付文档.*界面.*仅普通主会话/)
+  assert.doesNotMatch(container.textContent, /交付文档未绑定|No delivery document bound/)
+})
+
+for (const seat of ['SettingsInspection', 'Details']) for (const en of [false, true]) {
+  test(`${seat} explains why zero visible references need not mean no history (${en ? 'en' : 'zh'})`, async t => {
+    const view = mappedView()
+    // The host omits old references with a handle reserved by the delivery mapping.
+    view.records.taskReferences = []
+    view.records.summary.totalTaskReferences = 0
+    const f = await mount(t, seat, view, en ? english : undefined)
+    const history = named(f.container, en ? 'Historical task references' : '历史任务引用')
+    assert.match(history.textContent, en
+      ? /Historical task references 0.*currently visible.*delivery mapping.*same group and local handle.*may still exist.*authorized coordinator.*Session history.*task-reference/i
+      : /历史任务引用 0.*当前可见.*交付映射.*同组同句柄.*未展示不等于不存在.*获权协调者.*会话历史.*task-reference/)
+    assert.equal(history.querySelector('details'), null)
+
+    delete view.deliveryMap
+    view.policy.workspaceVerified = true
+    view.policy.features = { windows: { requested: true }, ticketProgress: { status: 'configured' } }
+    view.records.taskReferences = [{ ...reference('T9'), workflowId: 'lab' }]
+    view.records.summary.totalTaskReferences = 1
+    await f.refresh(view)
+    assert.match(f.container.textContent, en ? /No delivery document bound/ : /交付文档未绑定/)
+    const unbound = named(f.container, en ? 'Historical task references' : '历史任务引用')
+    assert.match(unbound.textContent, en
+      ? /Historical task references 1.*currently visible.*Session history.*task-reference.*Instance scope.*External task reference/
+      : /历史任务引用 1.*当前可见.*会话历史.*task-reference.*当前实例统计.*External task reference/)
+    assert.doesNotMatch(unbound.textContent, /交付映射|delivery mapping/i)
+  })
+}
+
+for (const seat of ['SettingsInspection', 'Details']) test(seat + ' separates read-only history from the document without assuming an unknown binding is absent', async t => {
   const view = mappedView()
-  Object.assign(view.records.taskReferences[0], { workflowId: 'lab', localTicketId: 'T9' })
   const f = await mount(t, seat, view)
   const current = named(f.container, '映射的任务引用')
   assert.match(current.textContent, /Fall\/K.*Design/)
