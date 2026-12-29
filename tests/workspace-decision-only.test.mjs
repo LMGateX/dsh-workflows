@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { caller, core, mountedFixture, operator, policy, signal, workflow, sdk, loadSDK } from './fixtures/runtime-host.mjs'
+import { bindTasks, caller, core, mountedFixture, operator, policy, signal, workflow, sdk, loadSDK } from './fixtures/runtime-host.mjs'
 import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 
 const minimal = () => ({ ...policy(), workspaceOverrides: { W: { workspace: { decisionOnly: true } } } })
@@ -45,15 +45,23 @@ test('legacy decision-only policy cannot open a session ledger or mapping tools'
   assert.equal(f.ctx.tools.get(tool), undefined)
 })
 
+async function seedHistory(f) {
+  const seed = command => f.runtime.applyInstrument(operator, 'root', command, signal())
+  await seed({ action: 'put-workflow', workflowId: 'w', operationId: 'w', expectedRevision: 0, value: { ...workflow, axes: [] } })
+  await seed({ action: 'put-task-reference', workflowId: 'w', localTicketId: 'old', operationId: 't', expectedRevision: 1,
+    value: { source: { kind: 'unverified' }, locator: 'must-not-leak' } })
+}
+
 test('decision-only cuts off stale management operations and projections; switching back restores data', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   assert.ok(shown(f).includes('workflows_record'))
   assert.ok(!shown(f).includes(tool))
-  const apply = command => f.runtime.applyInstrument(operator, 'root', command, signal())
-  await apply({ action: 'put-workflow', workflowId: 'w', operationId: 'w', expectedRevision: 0, value: { ...workflow, axes: [] } })
-  const old = { action: 'put-task-reference', workflowId: 'w', localTicketId: 'old', operationId: 't', expectedRevision: 1, value: { source: { kind: 'unverified' }, locator: 'must-not-leak' } }
-  await apply(old)
+  await seedHistory(f)
+  await bindTasks(f, 'w', ['current'])
+  const map = request => f.runtime.deliveryMap(caller('root'), 'root', request, signal())
+  const { configuration, sources } = await map({ action: 'mapped' })
+  const detach = { action: 'unmap', batch: sources[0].batch, operationId: 'detach', expectedRevision: configuration }
   const previous = await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'task-reference' } } })
   const locator = previous.value.rows[0].detail.locator
   await f.runtime.savePolicy(operator, minimal(), 1, signal())
@@ -61,7 +69,7 @@ test('decision-only cuts off stale management operations and projections; switch
   assert.deepEqual(shown(f, f.child), [])
   assert.doesNotMatch(await step(f, 1), /must-not-leak|workflows_record|worktree|subagent/i)
   const disabled = { code: 'feature-disabled' }
-  await assert.rejects(apply({ ...old, operationId: 'blocked', expectedRevision: 2 }), disabled)
+  await assert.rejects(map(detach), disabled)
   await assert.rejects(f.runtime.historyAction(operator, 'root', { action: 'query', query: {} }, signal()), disabled)
   const stale = await f.execute('workflows_record', { request: { action: 'detail', locator } })
   assert.equal(stale.isError, true)
@@ -70,6 +78,8 @@ test('decision-only cuts off stale management operations and projections; switch
   await f.runtime.savePolicy(operator, policy(), 2, signal())
   assert.ok(!shown(f).includes(tool))
   assert.equal((await f.runtime.readSession(operator, 'root', signal())).records.taskReferences[0].value.locator, 'must-not-leak')
+  assert.equal((await map({ action: 'mapped' })).configuration, configuration)
+  assert.equal((await map(detach)).appliedRevision, configuration + 1)
   await f.runtime.savePolicy(operator, { ...minimal(), extensionEnabled: false }, 3, signal())
   assert.deepEqual(shown(f), [])
   assert.equal(await step(f, 2), '')
@@ -87,27 +97,26 @@ test('stale controls and mapping calls cannot use a former grant', async t => {
   }
 })
 
-test('Remote accepts only identity declarations; old writes are not wire methods', async t => {
+test('Remote reads retained identity history but exposes no identity or business write method', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {})
   const invoke = (method, args) => gateway.invoke({ namespace: 'workflowsControls', method, args: { sessionId: 'root', ...args }, peer: f.peer, signal: signal() })
-  const base = { workflowId: 'flow', expectedRevision: 0, operationId: 'op' }
+  await seedHistory(f)
+  const history = (await invoke('readSession', {})).records
+  assert.equal(history.taskReferences[0].value.locator, 'must-not-leak')
+  const base = { workflowId: 'w', expectedRevision: history.businessRevision, operationId: 'op' }
   const before = f.snapshotUnits()
   for (const method of ['applyTicketWindow', 'worktreeAction', 'resourceAction']) {
     await assert.rejects(invoke(method, {}), { code: 'gateway/invocation-unavailable' })
   }
   for (const command of [
+    { action: 'put-workflow', value: { title: 'Group', axes: [] } },
+    { action: 'put-task-reference', localTicketId: 'new', value: { source: { kind: 'unverified' }, locator: 'new' } },
     { action: 'put-workflow', value: { title: 'x', axes: [{ axisKey: 'a', label: 'a', counting: 'exclusive', statuses: [{ statusKey: 's', label: 's' }] }] } },
     { action: 'put-decision', decisionId: 'q', value: { question: 'Proceed?', status: 'open', pending: true, addressee: { kind: 'user' } } },
-  ]) await assert.rejects(invoke('applyInstrument', { command: { ...base, ...command } }), error => {
-    assert.equal(error.code, 'gateway/input-invalid')
-    assert.equal(error.cause?.code, 'invalid-input')
-    assert.match(error.message, /wire field "command"/)
-    return true
-  })
+  ]) await assert.rejects(invoke('applyInstrument', { command: { ...base, ...command } }), { code: 'gateway/invocation-unavailable' })
   assert.deepEqual(f.snapshotUnits(), before)
-  await invoke('applyInstrument', { command: { ...base, action: 'put-workflow', value: { title: 'Group', axes: [] } } })
-  assert.equal((await f.runtime.readSession(operator, 'root', signal())).records.businessRevision, 1)
+  assert.deepEqual((await invoke('readSession', {})).records, history)
 })

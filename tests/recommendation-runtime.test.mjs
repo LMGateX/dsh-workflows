@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, caller, operator, signal, policy, actualAgent } from './fixtures/runtime-host.mjs'
+import { bindTasks, fixture, caller, operator, signal, policy, actualAgent } from './fixtures/runtime-host.mjs'
 
 const matter = (id = 'D', question = 'Private matter body') => ({
   id, questionRevision: 1, addressee: 'user', question, context: 'Choose the rollout scope',
@@ -28,7 +28,6 @@ async function enabledRuntime(t, durationMs = 10000, questions = []) {
   const result = await f.runtime.saveOwnerDecisionPolicy(operator, 'root', f.enable, signal())
   assert.equal(result.snapshot.effective.status, 'active')
   assert.equal(result.snapshot.saved.epoch.expiresAt, durationMs === null ? null : 1000 + durationMs)
-  await f.apply('put-workflow', { value: { title: 'Delivery', axes: [] } })
   f.document = await bindQuestions(f, questions)
   return f
 }
@@ -270,9 +269,10 @@ test('policy revoke and adoption share one Runtime FIFO: earlier disable cannot 
 
 test('neither task assignment nor a copied owner challenge gives a child document adoption authority', async t => {
   const f = await enabledRuntime(t), command = await candidateQuestion(f)
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'reference', expectedRevision: 1, workflowId: 'flow', localTicketId: 'A', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
-  for (const assignment of [['A'], []]) {
-    await f.assign('old-child', 'flow', assignment)
+  await bindTasks(f, 'flow', ['A'])
+  for (const [workflowId, ticketIds] of [['flow', ['A']], [null, []]]) {
+    await f.assign('old-child', workflowId, ticketIds)
+    assert.deepEqual((await f.read('old-child')).assignment, { workflowId, ticketIds })
     await assert.rejects(request(f, command, 'old-child'), { code: 'access-denied' })
     const child = await f.runtime.readModelCurrent(caller('old-child'), 'old-child', signal())
     assert.equal(child.collections.decision, undefined)
