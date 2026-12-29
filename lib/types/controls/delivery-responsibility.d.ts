@@ -1,34 +1,7 @@
-import { type DeliveryRuntimeFacts } from './delivery-runtime.js';
 import { type ProposalEvent } from './delivery-proposals.js';
-import type { Original } from './delivery-inbox-source.js';
-export { readResponsibilities, responsibilityFacts } from './delivery-facts.js';
 export interface Handle {
     workflowId: string;
     localTicketId: string;
-}
-export interface Member {
-    memberRef: string;
-    name: string;
-    running: boolean | null;
-    runId?: string;
-    startedAt?: number;
-    endedAt?: number;
-    stopReason?: string;
-}
-/** The caller supplies only authority-checked handles and creation-bound identities. */
-export interface DeliveryContext {
-    actorRef: string;
-    coordinator: boolean;
-    leadRef?: string;
-    scopeToken?: string;
-    handles: readonly Handle[];
-    /** Private resolver for the verified cut. Never accepted from a request. */
-    taskSource: (handle: Handle) => string | undefined;
-    inspectHistory?: boolean;
-    members: readonly Member[];
-    known: boolean;
-    running: number;
-    now: number;
 }
 declare const roles: readonly ["owner", "coordinator", "producer", "reviewer", "integrator", "assistant"];
 interface Delegation {
@@ -112,29 +85,9 @@ export interface ResponsibilityState {
     runs: Run[];
 }
 export declare function emptyResponsibilities(): ResponsibilityState;
-export interface InboxResponsibility extends DeliveryRuntimeFacts {
-    readonly instanceId: string;
-    readonly state: ResponsibilityState;
-}
-export interface MailLink extends Handle {
-    slot: string;
-    role: Link['role'];
-    revision: number;
-    delegationVersion: string;
-}
-/** Only explicit delegation intervals on independently authorized handles can be joined.
- * Neither receipt time nor an adjacent run proves authorship. */
-export declare function mailResponsibilities({ state, context, members, instanceId }: InboxResponsibility): (row: Original) => MailLink[] | undefined;
-/** Links are append-only. Bind a start once, not when a possibly late end arrives. */
-export declare function observeResponsibilityRuns(state: ResponsibilityState, ctx: DeliveryContext): boolean;
 export declare function fail(code?: string): never;
 export declare function parseHandle(input: unknown): Handle;
 export declare function same(a: Handle, b: Handle): boolean;
-export declare function matchesSource(link: Link, ctx: DeliveryContext): boolean;
-export declare function currentLink(link: Link): boolean;
-export declare function strict<T>(work: () => T): T;
-/** A replay skips changeResponsibility, but must not skip current member authorization. */
-export declare function assertReportScope(state: ResponsibilityState, ctx: DeliveryContext, request: unknown): void;
-export declare function changeResponsibility(state: ResponsibilityState, ctx: DeliveryContext, request: unknown): unknown;
 /** Validate transitions as well as shape: a supersede must have exactly one successor. */
 export declare function validateResponsibilities(input: unknown, schema?: number, leadRef?: string): input is ResponsibilityState;
+export {};

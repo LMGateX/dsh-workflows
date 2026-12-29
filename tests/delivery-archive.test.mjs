@@ -279,21 +279,15 @@ test('a full delivery row reserves enough room to disable automation and restore
   await commit('allow', await preview('select', 'allow'))
   await apply({ action: 'archiveAuto', operationId: 'enable', enabled: true })
   await commit('archive', await preview('hide', 'archive'))
-  const value = '测'.repeat(240)
-  const runs = Array.from({ length: 8000 }, (_, i) => ({ memberRef: value, runId: value + i, end: { at: 2, observedAt: 3, stopReason: value } }))
-  const base = Buffer.byteLength(JSON.stringify(await db().read()))
   const limit = 16 * 1024 * 1024
-  const size = n => base + Buffer.byteLength(JSON.stringify(runs.slice(0, n)))
-  const fit = spare => {
-    let low = 0, high = runs.length
-    while (high - low > 1) {
-      const mid = (high + low) >>> 1
-      if (size(mid) < limit - spare - 128) low = mid
-      else high = mid
-    }
-    return low
+  const base = Buffer.byteLength(JSON.stringify(await db().read()))
+  // Inflate the same delivery row with valid reminder turns, not new legacy run records.
+  const fill = bytes => {
+    const count = Math.floor((limit - base - bytes - 512) / 67)
+    const turns = Array.from({ length: count }, (_, i) => i.toString(16).padStart(64, '0'))
+    const ledger = { coverage: 'complete', supplement: false, turns, rows: {} }
+    return recordDelivery(db(), identity, 1, () => ({ reminders: { recipients: { ['a'.repeat(64)]: ledger } } }))
   }
-  const fill = bytes => recordDelivery(db(), identity, 1, () => ({ responsibility: { runs: runs.slice(0, fit(bytes)), links: [] } }))
   await assert.rejects(fill(0), { code: 'invalid-input', message: /row capacity/ })
   await preview('old-scope', 'restore')
   const original = f.source

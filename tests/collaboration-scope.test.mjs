@@ -2,48 +2,34 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {bindTasks,fixture,policy,caller,signal,actualAgent} from './fixtures/runtime-host.mjs'
 
-const {sourceKey} = await import('../src/model-tools.ts')
-
-async function assigned(t) {
+async function prepared(t) {
  const f=await fixture(t,{initialPolicy:policy()})
  await f.apply('put-workflow',{value:{title:'Scope',axes:[]}})
  for(const id of ['A','B'])await f.apply('put-task-reference',{localTicketId:id,
   value:{source:{kind:'unverified'},locator:'source-'+id,label:id==='A'?'assigned-task':'private-sibling-task'}})
  await bindTasks(f,'flow',['A','B'])
- await f.assign('old-child','flow',['A'])
  return f
 }
 
-test('assigned descendants receive only their own scope and no sibling task or directory',async t=>{
- const f=await assigned(t)
- f.ports.flushSession=async()=>true
- f.ports.createContinuable=async(exec,r)=>{
-  assert.equal(r.cwd,undefined)
-  await f.created(actualAgent(r.childId,{parent:exec.agent.id,managed:true,cwd:'/private-sibling-tree'}))
-  return {childId:r.childId,messageId:'scope-message'}
- }
- const result=await f.runtime.delegate(caller('root'),{description:'private-sibling-task',prompt:'work on B',workflowId:'flow',ticketIds:['B']},f.exec())
- assert.equal(result.assignment,'granted')
- const root=await f.read()
- assert.equal(root.worktreeBindings,undefined)
- assert.equal(root.nativeExecutions.find(row=>row.sessionId===result.childId).headerCwd,'/private-sibling-tree')
- const sibling=await f.read(result.childId)
- assert.deepEqual(sibling.assignment,{workflowId:'flow',ticketIds:['B']})
- assert.deepEqual(sibling.records.taskReferences,[])
- const child=await f.read('old-child')
- assert.equal(child.worktreeBindings,undefined)
- assert.deepEqual(child.assignment,{workflowId:'flow',ticketIds:['A']})
- assert.deepEqual(child.records.taskReferences,[])
- const messages=await f.runtime.preStep(caller('old-child'),signal())
- assert.ok(messages.length>0)
- assert.doesNotMatch(JSON.stringify([child,messages]),/assigned-task|source-A/)
- assert.doesNotMatch(JSON.stringify([child,messages]),/private-sibling-task|private-sibling-tree|source-B/)
- const selector={domain:'records',key:sourceKey('records','task-reference','flow','B')}
- assert.equal((await f.runtime.readModelSource(caller('old-child'),'old-child',selector,signal())).source,null)
+test('native descendants cannot read sibling business or directories through plugin instruments', async t => {
+  const f = await prepared(t)
+  const sibling = actualAgent('sibling', { parent: 'root', managed: true, cwd: '/private-sibling-tree' })
+  await f.created(sibling)
+  const root = await f.read()
+  assert.equal(root.worktreeBindings, undefined)
+  assert.equal(root.nativeExecutions.find(row => row.sessionId === sibling.id).headerCwd, '/private-sibling-tree')
+  for (const id of [sibling.id, 'old-child']) {
+    await assert.rejects(f.read(id, caller(id)), { code: 'access-denied' })
+    const messages = await f.runtime.preStep(caller(id), signal())
+    assert.deepEqual(messages, [])
+  }
+  const owner = await f.runtime.preStep(caller('root'), signal())
+  assert.doesNotMatch(JSON.stringify(owner), /assigned-task|source-A|private-sibling-task|private-sibling-tree|source-B/)
+  assert.equal(f.runtime.readModelSource, undefined)
 })
 
-test('known legacy resource IDs cannot expose sibling business or paths to assigned or unassigned children',async t=>{
- const f=await assigned(t)
+test('known legacy resource IDs cannot expose sibling business or paths to ordinary children',async t=>{
+ const f=await prepared(t)
  await f.created(actualAgent('unassigned-child',{parent:'root',managed:true}))
  const owner=(await f.read()).instance
  const resource={resourceId:'legacy-B',controlWorkspaceId:owner.controlWorkspaceId,ownerInstanceId:owner.instrumentInstanceId,
@@ -54,10 +40,8 @@ test('known legacy resource IDs cannot expose sibling business or paths to assig
  assert.equal(f.runtime.resourceAction,undefined)
  for(const id of ['old-child','unassigned-child','other','root']){
   const view=await f.read(id)
-  const current=await f.runtime.readModelCurrent(caller(id),id,signal())
-  assert.equal(current.collections.resource,undefined)
+  const current=await f.runtime.preStep(caller(id),signal())
   assert.doesNotMatch(JSON.stringify([view,current]),/legacy-B|private-ticket-B-tree|private business for ticket B/)
-  await assert.rejects(f.runtime.readModelSource(caller(id),id,{domain:'resource',key:sourceKey('resource',resource.resourceId)},signal()),{code:'invalid-input'})
  }
  assert.deepEqual(f.gitCalls,[])
  assert.deepEqual(await f.resourceStorage.read(),retained)

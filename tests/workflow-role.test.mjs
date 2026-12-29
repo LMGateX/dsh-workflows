@@ -177,7 +177,7 @@ test('a restored role rechecks provider, execution version and policy independen
   await second.runtime.savePolicy(operator, decisions, 1, signal())
   assert.match(await reminder(), /REVIEW_R1/)
   for (const agent of [second.root, child]) {
-    for (const name of ['workflows_decision', 'workflows_window', 'workflows_mapping', 'workflows_record']) {
+    for (const name of ['workflows_decision', 'workflows_window', 'workflows_mapping', 'workflows_record', 'workflows_recommendation']) {
       assert.equal(second.ctx.tools.get(name, agent), undefined, 'legacy decision-only settings must not grant ' + name)
     }
   }
@@ -1673,7 +1673,7 @@ async function loop(t, { root, path, sessions }, { resume = false, continuable =
     compact: () => ctx.compaction.compactNow(parent.agent, signal()) }
 }
 
-test('real PTC binds questions and adopts an exact recommendation without copying the question or grant into context', installed, async t => {
+test('real PTC adopts an exact user-bound recommendation without copying the question or grant into context', installed, async t => {
   const source = await skills(t, { cleanup: false })
   let run
   t.after(async () => {
@@ -1692,9 +1692,20 @@ test('real PTC binds questions and adopts an exact recommendation without copyin
   await writeFile(file, document(1, []))
   const bind = { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
     mapping: { workflowId: 'flow', source: 'decisions.md', section: 'Questions' } }
+  const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
+  const gateway = new TypertGatewayService(run.ctx, {})
+  const manage = request => gateway.invoke({ namespace: 'workflowsControls', method: 'documentMapping',
+    args: { sessionId, request }, peer: run.ctx.connection.operator, signal: signal() })
+  const bound = await manage(bind)
+  assert.equal(bound.appliedRevision, 1)
+  const inspectSource = () => manage({ action: 'mapped', kind: 'decisions' })
+  const initial = await inspectSource()
+  assert.equal(initial.configuration, 1)
+  assert.equal(initial.sources[0].status, 'current')
+  assert.equal(initial.recommendations, undefined)
   const step = (description, ...lines) => ['run_code', { description, code: lines.join('\n') }]
   const call = (description, ...lines) => run.follow(description, [step(description, ...lines)])
-  const dispatches = () => run.session.ownEvents().filter(row => row.type === 'tool/ptc-dispatch' && row.data.name === 'workflows_mapping')
+  const dispatches = () => run.session.ownEvents().filter(row => row.type === 'tool/ptc-dispatch' && row.data.name === 'workflows_recommendation')
     .map(({ data }) => {
       assert.ok(!data.isError, JSON.stringify(data.content))
       return JSON.parse(data.content.find(part => part.type === 'text').text)
@@ -1705,7 +1716,7 @@ test('real PTC binds questions and adopts an exact recommendation without copyin
   const remove = run.ctx.on('agent/pre-step', async ({ agent, step }, next) => {
     if (agent === run.agent && step === 2) {
       remove()
-      const grant = dispatches()[1].recommendations[0]
+      const grant = dispatches()[0].recommendations[0]
       proposal = document(2, [{ id: 'format', questionRevision: 1, addressee: 'user', question: 'Which format?',
         context: 'Choose an export format.', impact: 'Markdown preserves headings.', recommendation: 'md',
         options: [{ key: 'md', label: 'Markdown' }, { key: 'text', label: 'Plain text' }],
@@ -1714,21 +1725,19 @@ test('real PTC binds questions and adopts an exact recommendation without copyin
     }
     return next()
   }, { prepend: true })
-  const messages = await run.follow('Bind the source and adopt the new recommendation if eligible.', [
-    step('Bind the question source and check preauthorization.',
-      `await tools.workflows_mapping(${JSON.stringify({ request: bind })})`,
-      'const page = await tools.workflows_mapping({ request: { action: "mapped", kind: "decisions" } })',
+  const messages = await run.follow('Adopt the new recommendation if eligible.', [
+    step('Check preauthorization for the user-bound question source.',
+      'const page = await tools.workflows_recommendation({ request: { action: "prepare" } })',
       'const grant = page.recommendations[0]',
-      'inspect({ configuration: page.configuration, status: page.sources[0].status })'),
+      'inspect({ eligible: !!grant })'),
     step('Adopt the exact recommendation and print only its status.',
-      'const result = await tools.workflows_mapping({ request: { ...grant, action: "adopt", kind: "decisions",',
+      'const result = await tools.workflows_recommendation({ request: { ...grant, action: "adopt",',
       '  operationId: "adopt-format", decisionId: "format", questionRevision: 1, documentRevision: 2, optionKey: "md" } })',
       'inspect({ status: result.status })'),
   ])
-  const [bound, page] = dispatches()
-  assert.equal(bound.appliedRevision, 1)
-  assert.equal(page.configuration, 1)
-  assert.equal(page.sources[0].status, 'current')
+  const [page] = dispatches()
+  assert.equal(page.next, null)
+  assert.doesNotMatch(JSON.stringify(page), /sources|configuration|decisions[.]md|Which format/)
   const [grant] = page.recommendations
   assert.equal(grant.workflowId, 'flow')
   assert.match(grant.challenge, /^[a-f0-9]{32}$/)
@@ -1752,13 +1761,14 @@ test('real PTC binds questions and adopts an exact recommendation without copyin
   assert.doesNotMatch(recovery, /Which format|policyEpochId|recommendationSupport/)
   await run.runtime.saveOwnerDecisionPolicy(operator, sessionId, { operationId: 'fixture-disable', expectedRevision: revision + 1,
     expectedScope: instance, action: 'disable' }, signal())
-  await call('Check source health after revocation.',
-    'const current = await tools.workflows_mapping({ request: { action: "mapped", kind: "decisions" } })',
-    'inspect({ status: current.sources[0].status })')
+  await call('Check eligibility after revocation.',
+    'const current = await tools.workflows_recommendation({ request: { action: "prepare" } })',
+    'inspect({ eligible: current.recommendations.length })')
   const revoked = dispatches().at(-1)
-  assert.equal(revoked.sources[0].status, 'current')
-  assert.equal(revoked.sources[0].revision, 2)
-  assert.deepEqual(revoked.recommendations ?? [], [])
+  assert.deepEqual(revoked.recommendations, [])
+  const sourceAfter = await inspectSource()
+  assert.equal(sourceAfter.sources[0].status, 'current')
+  assert.equal(sourceAfter.sources[0].revision, 2)
   assert.doesNotMatch(JSON.stringify(revoked), /Which format|policyEpochId|"(?:rows|question|options|pending|counts|challenge)":/)
   await run.follow('Keep the question pending until recorded in the original.')
   assert.ok(await run.compact())
@@ -1768,7 +1778,7 @@ test('real PTC binds questions and adopts an exact recommendation without copyin
     for (const opaque of [grant.challenge, grant.policyEpochId, adopted.receipt.proposalHash]) assert.ok(!text.includes(opaque))
     assert.doesNotMatch(text, /Which format[?]/)
   }
-  assert.deepEqual(dispatches(), [bound, page, adopted, revoked], 'compaction must not rewrite the durable dispatches')
+  assert.deepEqual(dispatches(), [page, adopted, revoked], 'compaction must not rewrite the durable dispatches')
 })
 
 test('AgentLoop delivers before scripted work; restores, withdraws and isolates the full request without erasing history', installed, async t => {
@@ -2154,7 +2164,12 @@ test('event guidance is off by default and never triggered by reading without se
   }
 })
 test('event guidance requires current collaboration rights; Skills-only, decision-only and forks keep independent roles', installed, async t => {
-  const run = await loop(t, await skills(t), { eventReminders: true })
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let suspend = false
+  const run = await loop(t, await skills(t), { eventReminders: true, async interceptPut(name, put) {
+    if (suspend && name.startsWith('workflows_owner_decision_policy_')) { entered.resolve(); await release.promise }
+    return put()
+  } })
   try {
     let revision = 0
     const save = intent => run.runtime.savePolicy(operator, intent, revision++, signal())
@@ -2179,18 +2194,20 @@ test('event guidance requires current collaboration rights; Skills-only, decisio
     await check(['PLAN_REPLY'])
     // An outer listener can wait after the proposal. An in-flight permission
     // write suspends coordination, not the independently selected guidance.
-    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const { instance } = await run.runtime.readOwnerDecisionPolicy(operator, run.session.id, signal())
     let writing
     run.beforeCommit(() => {
-      writing = run.runtime.serializePolicyPermission(issue => issue(async () => {
-        entered.resolve(); await release.promise
-      }), { explicitWrite: true })
-      return entered.promise
+      suspend = true
+      writing = run.runtime.saveOwnerDecisionPolicy(operator, run.session.id, { operationId: 'owner-rights',
+        action: 'enable', expectedRevision: 0, expectedScope: instance, durationMs: null }, signal())
+      return Promise.race([entered.promise, writing.then(() => assert.fail('policy storage was not entered'))])
     })
-    try { await check([]) } finally { release.resolve(); await writing }
+    try { await check([]) } finally { suspend = false; release.resolve(); await writing }
+    assert.equal((await writing).snapshot.effective.status, 'active')
     await check(['PLAN_REPLY'])
-    const restore = run.deny('workflows_record')
-    try { await check([]) } finally { restore() }
+    // No management, inbox or recommendation declaration is necessary to deliver a native role hint.
+    const restore = run.allow()
+    try { await check(['PLAN_REPLY']) } finally { restore() }
     const fork = await run.fork()
     await run.follow('Independent selection.', [[role, { request: select('plan') }]], fork)
     await check([], fork)
@@ -2253,13 +2270,12 @@ test('PTC lookup carries only a receipt and clears reminder text independently o
     await run.runtime.savePolicy(operator, policy(), 0, signal())
     const full = JSON.stringify(await run.follow('Full collaboration.'))
     assert.match(full, /REVIEW_R1/)
-    assert.match(full, /tools\.workflows_record: \(args: /)
-    assert.match(full, /tools\.workflows_mapping: \(args: /)
-    assert.doesNotMatch(full, /tools\.workflows_(?:window|decision|resource|worktree):/)
+    assert.match(full, /tools\.workflows_recommendation: \(args: /)
+    assert.doesNotMatch(full, /tools\.workflows_(?:record|mapping|controls|history|assign|delegate|responsibility|audit|team|window|decision|resource|worktree):/)
     await run.runtime.savePolicy(operator, { ...policy(), extensionEnabled: false }, 1, signal())
     const silent = JSON.stringify(await run.follow('Skills only.'))
     assert.match(silent, /REVIEW_R1/)
-    assert.doesNotMatch(silent, /workflows_(?:record|mapping):|workflows-controls/)
+    assert.doesNotMatch(silent, /workflows_(?:record|mapping|recommendation):|workflows-controls/)
     const cleared = await run.follow('Clear.', [[role, { request: clear(1) }]])
     assert.doesNotMatch(JSON.stringify(cleared), /REVIEW_R1/)
     assert.match(JSON.stringify(cleared), /Retain unrelated context/)

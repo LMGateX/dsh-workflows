@@ -69,7 +69,7 @@ function DocumentProgress({ map, t, regionId, selected, onStatus, openSource, se
         }, label + ' ' + value)
       }) : null,
       total === null ? h('span', { role: 'status', style: { color: warning } }, t('进度未知', 'Progress unknown'))
-        : h('span', null, t(`共 ${total} 个节点`, `${total} nodes`))),
+        : h('span', null, t(`共 ${total} 个任务`, `${total} tasks`))),
     h('div', { 'data-wf-controls': '' }, children))
 }
 

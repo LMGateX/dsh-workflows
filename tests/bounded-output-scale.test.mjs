@@ -9,7 +9,7 @@ import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 const LIMIT = 65_536
 const CALLS = 300
 const bytes = value => Buffer.byteLength(JSON.stringify(value), 'utf8')
-const args = { request: { action: 'read' } }
+const args = { request: { action: 'prepare' } }
 const currentDecision = { question: 'Choose delivery', status: 'pending', pending: true, result: 'same current conclusion', context: 'same current context' }
 
 async function seededMounted(t, oldVersions) {
@@ -24,7 +24,7 @@ async function seededMounted(t, oldVersions) {
   } })
   assert.ok(ports?.instrumentStorage, 'fixture callback exposes the existing public HostPorts dependency')
   await f.saveEnabledFixturePolicy(policy())
-  const initial = await f.runtime.readSession(caller('root'), 'root', signal())
+  const initial = await f.runtime.readSession(operator, 'root', signal())
   const instance = initial.instance
   const store = new core.MemoryInstrumentStorage()
   const events = []
@@ -59,7 +59,7 @@ async function seededMounted(t, oldVersions) {
   assert.equal(legacy.decisions[0].history.length, oldVersions + 1)
   assert.deepEqual(legacy.decisions[0].value, currentDecision)
   assert.equal(legacy.changes.length, oldVersions + 2)
-  const full = await f.runtime.readSession(caller('root'), 'root', signal())
+  const full = await f.runtime.readSession(operator, 'root', signal())
   assert.deepEqual(full.records.decisions, [])
   assert.deepEqual(full.records.changes, [])
   assert.equal(full.records.revision, legacy.revision)
@@ -69,16 +69,15 @@ async function seededMounted(t, oldVersions) {
 
 function execution(f, index) {
   const callId = 'scale-direct-' + index
-  return { name: 'workflows_record', arguments: args, callId, rootCallId: callId, token: Symbol(callId), agent: f.root, signal: signal(), deferContext() {}, concludeTurn() {} }
+  return { name: 'workflows_recommendation', arguments: args, callId, rootCallId: callId, token: Symbol(callId), agent: f.root, signal: signal(), deferContext() {}, concludeTurn() {} }
 }
-function assertCurrent(value, expectedSummary, expectedRevision) {
+function assertCurrent(value) {
   assert.equal(value.schemaVersion, 2)
-  assert.equal(value.kind, 'current')
-  assert.equal(value.revisions.records, expectedRevision, 'all repeated reads retain the same source revision')
-  assert.deepEqual(value.records.summary, expectedSummary)
-  assert.equal(value.collections['task-reference'].total, expectedSummary.totalTaskReferences)
-  for (const retired of ['decision', 'ticket', 'status-count', 'window-ticket', 'pending-release'])
-    assert.equal(Object.hasOwn(value.collections, retired), false)
+  assert.equal(value.kind, 'page')
+  assert.equal(value.next, null)
+  assert.deepEqual(value.recommendations, [])
+  assert.equal(value.records, undefined)
+  assert.equal(value.sources, undefined)
   const encoded = JSON.stringify(value)
   assert.equal(encoded.includes('"history":'), false, 'current DTO cannot return retained row histories')
   assert.equal(encoded.includes('"changes":'), false, 'current DTO cannot return the duplicate changes representation')
@@ -97,22 +96,22 @@ test('42 MB legacy projection cannot amplify 300 unchanged mounted model reads, 
   assert.ok(large.fullBytes > 42_000_000, 'the real full read reproduces the ~42 MB historical amplification')
   assert.ok(large.fullBytes > small.fullBytes * 100)
   assert.deepEqual(large.sourceSummary, small.sourceSummary, 'both histories describe exactly the same current obligations')
-  const tool = large.ctx.tools.get('workflows_record')
-  const smallValue = await small.ctx.tools.get('workflows_record').execute(args, execution(small, 'small'))
+  const tool = large.ctx.tools.get('workflows_recommendation')
+  const smallValue = await small.ctx.tools.get('workflows_recommendation').execute(args, execution(small, 'small'))
   const first = await tool.execute(args, execution(large, 0))
   const smallBytes = bytes(smallValue), firstBytes = bytes(first)
   t.diagnostic(JSON.stringify({ source: 'controlled-memory', oldVersions: 200, smallFullBytes: small.fullBytes, largeFullBytes: large.fullBytes, smallModelBytes: smallBytes, largeModelBytes: firstBytes }))
   assert.ok(firstBytes <= LIMIT, 'actual typed execute value exceeds the 64 KiB contract: ' + firstBytes)
   assert.ok(smallBytes <= LIMIT)
   assert.ok(firstBytes <= smallBytes + 2048, 'retained history growth must not scale current model output')
-  assertCurrent(first, large.sourceSummary, large.revision)
+  assertCurrent(first)
   let typedTotal = firstBytes, typedMax = firstBytes, renderedTotal = 0, renderedMax = 0, nestedCount = 0
   const outerTokens = [], nestedExecutions = []
   const expectedNested = new Map()
   large.ctx.on('tools/pre-execute', async (exec, next) => {
     if (expectedNested.has(exec.callId)) {
       const expected = expectedNested.get(exec.callId)
-      assert.equal(exec.name, 'workflows_record')
+      assert.equal(exec.name, 'workflows_recommendation')
       assert.equal(exec.parent?.token, expected.parent.token, 'actual SDK nested execution retains its outer parent token')
       assert.equal(exec.parent.host, expected.parent.host, 'actual SDK nested execution carries its outer target')
       assert.equal(exec.rootCallId, expected.rootCallId, 'actual SDK nested execution retains its root call identity')
@@ -124,15 +123,15 @@ test('42 MB legacy projection cannot amplify 300 unchanged mounted model reads, 
     output: { schema: { type: 'json' }, render: () => [] }, async execute(_, exec) {
       outerTokens.push(exec.token)
       const parent = { token: exec.token, host: exec.host }
-      expectedNested.set(exec.callId + ':record', { parent, rootCallId: exec.rootCallId })
-      return executeRegistryTool(large.ctx, { name: 'workflows_record', arguments: args, callId: exec.callId + ':record', rootCallId: exec.rootCallId, parent, agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep }, loadSDK)
+      expectedNested.set(exec.callId + ':prepare', { parent, rootCallId: exec.rootCallId })
+      return executeRegistryTool(large.ctx, { name: 'workflows_recommendation', arguments: args, callId: exec.callId + ':prepare', rootCallId: exec.rootCallId, parent, agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep }, loadSDK)
     } }))
   for (let index = 0; index < CALLS; index++) {
     if (index > 0) {
       const value = await tool.execute(args, execution(large, index))
       const size = bytes(value)
       assert.ok(size <= LIMIT)
-      assertCurrent(value, large.sourceSummary, large.revision)
+      assertCurrent(value)
       typedTotal += size; typedMax = Math.max(typedMax, size)
     }
     let result
@@ -141,14 +140,16 @@ test('42 MB legacy projection cannot amplify 300 unchanged mounted model reads, 
       assert.equal(outer.isError, false)
       result = outer.value
       nestedCount++
-    } else result = await large.execute('workflows_record', args)
+    } else result = await large.execute('workflows_recommendation', args)
     const text = renderedText(result)
     const size = Buffer.byteLength(text, 'utf8')
     assert.ok(size <= LIMIT)
-    assertCurrent(JSON.parse(text), large.sourceSummary, large.revision)
+    assertCurrent(JSON.parse(text))
     assert.deepEqual(JSON.parse(text), result.value, 'rendered JSON is the same bounded DTO as pipeline typed value')
     renderedTotal += size; renderedMax = Math.max(renderedMax, size)
   }
+  const retained = await large.runtime.readSession(operator, 'root', signal())
+  assert.equal(retained.records.revision, large.revision)
   assert.equal(outerTokens.length, nestedCount)
   assert.equal(nestedExecutions.length, nestedCount)
   assert.equal(new Set(nestedExecutions).size, nestedCount)
@@ -157,5 +158,5 @@ test('42 MB legacy projection cannot amplify 300 unchanged mounted model reads, 
   assert.ok(typedTotal <= CALLS * LIMIT)
   assert.ok(renderedTotal <= CALLS * LIMIT)
   assert.ok(typedTotal + renderedTotal <= 2 * CALLS * LIMIT)
-  t.diagnostic(JSON.stringify({ directTypedCalls: CALLS, pipelineRecordCalls: CALLS, nestedPipelineCalls: nestedCount, typedMaxBytes: typedMax, typedTotalBytes: typedTotal, renderedMaxBytes: renderedMax, renderedTotalBytes: renderedTotal, perChannelMaximum: CALLS * LIMIT, aggregatePluginBytes: typedTotal + renderedTotal }))
+  t.diagnostic(JSON.stringify({ directTypedCalls: CALLS, pipelinePrepareCalls: CALLS, nestedPipelineCalls: nestedCount, typedMaxBytes: typedMax, typedTotalBytes: typedTotal, renderedMaxBytes: renderedMax, renderedTotalBytes: renderedTotal, perChannelMaximum: CALLS * LIMIT, aggregatePluginBytes: typedTotal + renderedTotal }))
 })

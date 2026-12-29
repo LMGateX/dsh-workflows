@@ -64,6 +64,24 @@ test('shadow exact standalone collaboration context without deleting or rewritin
   assert.equal(legacy.seq, 1, 'do not introduce an invalid system node')
 })
 
+test('active replay retains only authorized native stops and preserves the newly admitted step', options, () => {
+  for (const passive of [true, false]) {
+    const session = createTestSession('owner')
+    session.append('system/message', { turn: 1, step: 1, message: sdk.createMessage({ role: 'system', content: [], source: { kind: 'system-prompt', sections: [] } }) }, { surfaceOp: 'append' })
+    const notice = notificationId => user(session, notificationId, { kind: 'workflows-controls-notification', form: 'notice', notificationId, ownerSessionId: 'owner' })
+    notice('native-stop:child:1')
+    notice('decision:retired')
+    const sections = [{ name: 'workflows-team-role', text: 'workflows_team' }]
+    user(session, '<system-reminder>\nThe following information describes your current session:\n\nworkflows_team\n</system-reminder>', { kind: 'runtime-context', form: 'snapshot', sections })
+    const prior = new Set(session.surface.nodes)
+    user(session, 'new facts', { kind: 'workflows-controls', form: 'snapshot', sections: [{ name: 'collaboration-instrument', text: 'new facts' }] })
+    const original = session.snapshotEvents()
+    replay.stripOwnedCollaborationReplay(session, { turn: 1, step: 2 }, { names: [], prior, passive })
+    assert.deepEqual(visible(session), passive ? ['native-stop:child:1', 'new facts'] : ['new facts'])
+    assert.deepEqual(session.snapshotEvents().slice(0, original.length), original)
+  }
+})
+
 test('a structured runtime-context node keeps its unrelated sections and unknown formats remain untouched', options, () => {
   const session = createTestSession('mixed')
   const retained = { name: 'workspace', text: 'Root: /example; says workflows_record is a historical subject.' }

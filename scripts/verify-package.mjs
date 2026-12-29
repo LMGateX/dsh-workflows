@@ -290,16 +290,12 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'lib/controls/index.js',
   'lib/controls/policy.js',
   'lib/controls/supervision-audit.js',
-  'lib/controls/supervision-config.js',
-  'lib/controls/supervision-ledger.js',
   'lib/controls/state.js',
   'lib/controls/storage.js',
   'lib/controls/validation.js',
   'lib/types/controls/index.d.ts',
   'lib/types/controls/policy.d.ts',
   'lib/types/controls/supervision-audit.d.ts',
-  'lib/types/controls/supervision-config.d.ts',
-  'lib/types/controls/supervision-ledger.d.ts',
   'lib/types/controls/state.d.ts',
   'lib/types/controls/storage.d.ts',
   'lib/types/controls/validation.d.ts',
@@ -402,16 +398,12 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'lib/controls/index.js',
   'lib/controls/policy.js',
   'lib/controls/supervision-audit.js',
-  'lib/controls/supervision-config.js',
-  'lib/controls/supervision-ledger.js',
   'lib/controls/state.js',
   'lib/controls/storage.js',
   'lib/controls/validation.js',
   'lib/types/controls/index.d.ts',
   'lib/types/controls/policy.d.ts',
   'lib/types/controls/supervision-audit.d.ts',
-  'lib/types/controls/supervision-config.d.ts',
-  'lib/types/controls/supervision-ledger.d.ts',
   'lib/types/controls/state.d.ts',
   'lib/types/controls/storage.d.ts',
   'lib/types/controls/validation.d.ts',
@@ -562,7 +554,7 @@ const FORBIDDEN_PACKED_PATHS = Object.freeze([
   'dsh.plugin.json',
 ])
 
-const EXPECTED_FIXED_PACKED_FILES = 562
+const EXPECTED_FIXED_PACKED_FILES = 558
 const EXPECTED_VENDOR_PACKED_FILES = 85
 export const EXPECTED_PACKED_FILES = EXPECTED_FIXED_PACKED_FILES + EXPECTED_VENDOR_PACKED_FILES
 const MAX_TARBALL_BYTES = 16 * 1024 * 1024
@@ -614,12 +606,12 @@ export function matchesPackedFileBytes(path, sourceBytes, packedBytes) {
 const EXPECTED_LOCALE_META = Object.freeze(Object.fromEntries(Object.entries({
   "locale/en.json": {
     "title": "DSH Workflows",
-    "description": "Choose a primary workflow and optional Skill packs per workspace. Matt Pocock is the default. Bind only trusted folders: the model reads their instructions. Branch mode reads local commits only. Web uses the native Skill loader unless you opt in and restart. Collaboration is independent.",
+    "description": "Choose a primary workflow and optional Skill packs per workspace. Matt Pocock is the default. Bind only trusted folders: the model reads their instructions. Branch mode reads local commits only. Web uses the native Skill loader unless you opt in and restart. Collaboration is optional. In Document mappings, select an ordinary main session and confirm local sources for progress and pending questions. Recommendation support requires separate user preauthorization.",
     "detail": "docs/DETAIL.md"
   },
   "locale/zh.json": {
     "title": "DSH Workflows 工作流",
-    "description": "按工作区选择主工作流和附加 Skills 包，默认使用 Matt Pocock。模型可读取指令，请只绑定可信目录。分支模式只读本地提交。Web 默认使用原生 Skill 加载器，可选由 Workflows 接管，重启生效。协作可单独启用。",
+    "description": "按工作区选择主工作流和附加 Skills 包，默认使用 Matt Pocock。模型可读取指令，请只绑定可信目录。分支模式只读本地提交。Web 默认使用原生 Skill 加载器，可选由 Workflows 接管，重启生效。协作可单独启用。在「文档映射」选择普通主会话，确认进度和待裁决问题的本地来源。推荐支持须用户单独预授权。",
     "detail": "docs/DETAIL.zh.md"
   }
 }).map(([path, meta]) => [path, Object.freeze(meta)])))
@@ -640,7 +632,7 @@ async function requirePackageLocales(root) {
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === 508, 'internal package allowlist count must remain exactly 508')
+  assert(PACKAGE_FILES_ALLOWLIST.length === 504, 'internal package allowlist count must remain exactly 504')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
   const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))

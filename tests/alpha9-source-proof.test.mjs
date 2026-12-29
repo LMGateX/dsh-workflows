@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { actualAgent, caller, core, deferred, mountedFixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, core, mountedFixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
 import { createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
 
 async function sourceFixture(t, configure = () => {}) {
@@ -69,7 +69,7 @@ test('E2: a proved foreign root with a cold creator does not refresh the local a
   leaf.status = 'running'
   assert.deepEqual(await f.step(2), [])
   assert.equal(f.builds(), baseline, 'foreign runtime and creator gaps do not stale a closed local cut')
-  assert.equal((await f.runtime.readSession(caller('root'), 'root', signal())).windows.S.used, 0)
+  assert.equal((await f.runtime.readSession(operator, 'root', signal())).windows.S.used, 0)
   leaf = actualAgent(leaf.id, { parent: 'cold-parent', managed: true })
   f.agents.set(leaf.id, leaf)
   assert.deepEqual(await f.step(3), [])
@@ -77,7 +77,7 @@ test('E2: a proved foreign root with a cold creator does not refresh the local a
   replacementUnproved = true
   await f.step(4)
   assert(f.builds() > baseline, 'loss of the independently verified runtime root must refresh')
-  const unknown = await f.runtime.readSession(caller('root'), 'root', signal())
+  const unknown = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(unknown.windows.S.countKnown, false)
   assert.equal(unknown.windows.S.countReason, 'native-subagent-runtime-root-unavailable')
 })
@@ -128,7 +128,7 @@ test('E2: ordinary cold child lookup attributes an earlier native coverage gap t
   assert.match(initial, /Current runtime facts/)
   assert.doesNotMatch(initial, /native-executions-unavailable/)
   const builds = f.builds()
-  await f.runtime.readModelCurrent(operator, f.child.id, signal())
+  await f.runtime.readSession(operator, f.child.id, signal())
   const read = await f.runtime.readSession(operator, f.root.id, signal())
   assert.equal(read.health.find(row => row.scope === 'native-executions')?.status, 'unknown')
   f.advance(60_001)
@@ -214,35 +214,10 @@ test('foreign identity updates and retained tree changes do not invalidate a sta
   assert.deepEqual(await f.step(3), [])
   assert.equal(f.builds(), baseline)
   assert.equal(await publishWorkflow(f, before.instance, 'local-workflow'), true)
-  const [current] = await f.step(4)
-  assert.match(current, /local-workflow/, 'a real locally visible identity change is not ignored')
-  assert.doesNotMatch(current, /local-tree|other-tree|foreign-workflow/)
+  assert.deepEqual(await f.step(4), [], 'retained identities no longer produce model-visible changes')
+  const retainedView = await f.runtime.readSession(operator, f.root.id, signal())
+  assert.deepEqual(retainedView.records.workflows, [])
+  assert.equal(retainedView.records.businessRevision, 1)
+  assert.match(JSON.stringify(await f.ports.instrumentStorage.read(before.instance.instrumentInstanceId)), /local-workflow/)
   assert.equal(f.openedUnits.has('workflows_resources'), false)
-  assert(f.builds() > baseline)
-})
-
-test('a cold body cannot be stamped with a newer workflow proof observed after the first source read', async t => {
-  const readStarted = deferred(), resume = deferred()
-  const f = await sourceFixture(t)
-  t.after(() => resume.resolve())
-  await f.ports.nativeSubagentActivity(f.root.id, signal())
-  await new Promise(setImmediate)
-  const grants = f.ports.readPolicyGrants.bind(f.ports)
-  let first = true
-  f.ports.readPolicyGrants = async () => {
-    if (first) { first = false; readStarted.resolve(); await resume.promise }
-    return grants()
-  }
-  const controls = new core.WorkspaceControls(f.mounted.ports.controlsStorage, f.mounted.ports.authority)
-  const { instance } = await controls.readSession(operator.principalId, f.root.id)
-  const pending = f.step(1)
-  await readStarted.promise
-  try {
-    assert.equal(await publishWorkflow(f, instance, 'arrived-during-read'), true)
-  } finally { resume.resolve() }
-  const [current] = await pending
-  assert.match(current, /arrived-during-read/, 'published facts come from a body rebuilt under a new A')
-  assert.equal(f.builds(), 2)
-  assert.deepEqual(await f.step(2), [])
-  assert.equal(f.builds(), 2)
 })

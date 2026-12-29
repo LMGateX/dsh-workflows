@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
-import { actualAgent, caller, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, mountedFixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
 const workflow = { title: 'Cooperation', axes: [] }
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
@@ -78,7 +78,7 @@ test('native tree creation results do not dirty a warm owner proof or expose cre
     assert.deepEqual(await f.next(), [])
   }
   assert.equal(f.reads(), before)
-  const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+  const snapshot = await f.runtime.readSession(operator, 'root', signal())
   assert.doesNotMatch(JSON.stringify(snapshot), /private-root|private-child|worktree-observations-unavailable/)
 })
 
@@ -155,7 +155,7 @@ test('historical resources neither trigger physical Git probes nor reappear at e
   const f = await ownerFixture(t, ports => {
     ports.gitRunnerForSession = () => { checks++; throw new Error('no resource probe permitted') }
   })
-  const { instance } = await f.runtime.readSession(caller(f.root.id), f.root.id, signal())
+  const { instance } = await f.runtime.readSession(operator, f.root.id, signal())
   const retained = { schemaVersion: 1, revision: 1, leases: [], resources: [{
     resourceId: 'git-live-tree', controlWorkspaceId: instance.controlWorkspaceId, ownerInstanceId: instance.instrumentInstanceId,
     identity: { repositoryPath, root: dir, path, gitCommonDir, gitCommonDirIdentity: gitCommonDir, gitDir, gitDirIdentity: gitDir,

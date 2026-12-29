@@ -21,8 +21,19 @@ test('summary batches have a strict bounded request and real cancellation channe
   ]) assert.throws(() => parse(invalid))
 })
 
+test('document mappings use a separate cancellable session channel', () => {
+  const endpoint = contract.REMOTE_CONTRIBUTION.descriptors.find(row => row.method === 'documentMapping')
+  assert.deepEqual(endpoint.parameters.map(row => row.wire), ['sessionId', 'request'])
+  assert.equal(endpoint.cancellation.parameter, 'signal')
+  assert.throws(() => endpoint.parameters[0].codec.create().parse(''))
+  const parse = endpoint.parameters[1].codec.create().parse
+  assert.deepEqual(parse({ kind: 'delivery', action: 'mapped' }), { kind: 'delivery', action: 'mapped' })
+  assert.throws(() => parse({ action: 'map', expectedRevision: NaN }))
+  assert.equal(contract.REMOTE_METHODS.includes('responsibility'), false)
+})
+
 test('delivery methods take one strict session request and a separate cancellation channel', () => {
-  for (const method of ['deliverySettings', 'configureDelivery', 'responsibility', 'inbox']) {
+  for (const method of ['deliverySettings', 'configureDelivery', 'inbox']) {
     const endpoint = contract.REMOTE_CONTRIBUTION.descriptors.find(row => row.method === method)
     assert.ok(endpoint, method)
     assert.deepEqual(endpoint.parameters.map(row => row.wire), ['input'])

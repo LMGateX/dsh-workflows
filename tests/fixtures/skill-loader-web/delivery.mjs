@@ -1,6 +1,5 @@
 import { withoutRecent } from './checkpoint.mjs'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 import { configure, sources, text } from './consumption-agent.mjs'
 import { sdk } from './consumption-policy.mjs'
 import { installArchive, operatorGateway, ready } from './switch.mjs'
@@ -11,7 +10,6 @@ export function deliveryPolicy(workspaceId, { injectT = false, ticketWindowSize 
   const defaults = { workspace: { enabled: true }, ticketProgress: { enabled: true },
     ...(inputSummary ? { display: { inputSummary: true } } : {}),
     windows: { enabled: true, ticketWindowSize, runningSubagentLimit: 8 } }
-  // T is an optional reference value, independent of responsibility reminders.
   const workspaceOverrides = injectT ? { [workspaceId]: { windows: { injectT: true } } } : {}
   return { policyVersion: 2, extensionEnabled: true, defaults, workspaceOverrides }
 }
@@ -39,36 +37,31 @@ export async function readUnregistered(ctx, sessionId) {
   return view
 }
 
-export function responsibilityTarget({ handle, sourceToken }) {
-  assert.match(sourceToken, /^[0-9a-f]{64}$/)
-  return { handle, expectedSource: sourceToken }
+export function userMapping(ctx, sessionId) {
+  const rpc = operatorGateway(ctx)
+  return request => rpc('documentMapping', { sessionId, request })
 }
 
 const list = { action: 'list' }
-const grants = { lead: ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'], member: [], operator: ['facts', 'inboxBody', 'inboxUpdate'] }
+const grants = { lead: ['inboxBody', 'inboxUpdate'], member: [], operator: ['inboxBody', 'inboxUpdate'] }
 const delivery = request => sources(request, 'workflows-delivery')
 const identity = ({ itemId, version }) => ({ itemId, version })
 const update = (operationId, to, items) => ({ action: 'update', operationId, refresh: true,
   changes: items.map(item => ({ ...identity(item), expectedStateRevision: item.stateRevision, to })) })
 
-export function offersResponsibility(request, preset) {
-  return preset === 'ptc' ? /^tools\.workflows_responsibility: \(args: [{]/m.test(sdk(request))
-    : request.tools.some(tool => tool.name === 'workflows_responsibility')
+export function checkRetired(request, preset) {
+  const names = preset === 'ptc' ? sdk(request).split('\n').map(line => /^tools\.(workflows_\w+): \(args: [{]/.exec(line)?.[1])
+    : request.tools.map(t => t.name)
+  for (const retired of ['record', 'assign', 'delegate', 'responsibility', 'team', 'audit', 'mapping', 'controls',
+    'history', 'configureDelivery', 'window', 'decision', 'worktree', 'resource']) {
+    assert(!names.includes('workflows_' + retired), retired)
+  }
+  return names
 }
 
 function tools(request, preset, expected) {
-  const names = preset === 'ptc' ? sdk(request).split('\n').map(line => /^tools\.(workflows_\w+): \(args: [{]/.exec(line)?.[1])
-    : request.tools.map(t => t.name)
-  assert(names.includes('workflows_record'))
-  const declaration = preset === 'ptc' ? sdk(request).match(/^tools\.workflows_record: .*?\) => Promise</ms)?.[0]
-    : JSON.stringify(request.tools.find(t => t.name === 'workflows_record').parameters)
-  assert.match(declaration, /"read"/)
-  assert.doesNotMatch(declaration, /"apply"|put-workflow|put-task-reference/)
-  for (const retired of ['workflows_configureDelivery', 'workflows_window', 'workflows_decision', 'workflows_worktree', 'workflows_resource']) {
-    assert(!names.includes(retired), retired)
-  }
+  const names = checkRetired(request, preset)
   assert.equal(names.includes('workflows_inbox'), expected)
-  assert.equal(offersResponsibility(request, preset), expected)
 }
 
 function verifyOriginals(items, events) {
@@ -90,7 +83,7 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   const inbox = request => api('inbox', request ?? list)
   tools((await turn())[0], preset, false)
   const handles = ['B07/D20', 'B08/D20', 'X91/../private', 'chapter-4', 'C09/D05', 'C09/D06', 'chapter-7']
-  await bindArticles(agent, call, { workflowId: 'flow', crossBatch: true })
+  await bindArticles(agent, userMapping(ctx, agent.id), { workflowId: 'flow', crossBatch: true })
   const { deliveryMap } = await readUnregistered(ctx, agent.id)
   assert.deepEqual(deliveryMap.rows.map(row => row.localTicketId), handles)
   const old = await child('before', 'Before cut', false)
@@ -137,60 +130,12 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   assert.deepEqual([currentA, currentC].map(identity), [firstA, firstC].map(identity))
   assert.equal(currentA.state, 'current')
   assert.equal(currentC.state, 'current')
-  const facts = await call('workflows_responsibility', list)
-  assert.equal(facts.counts.unlinked, 7)
-  assert.doesNotMatch(JSON.stringify(facts), /"(?:generation|lastGeneration|epoch|held|progress)":/)
-  assert.deepEqual(facts.rows.map(row => row.handle), handles.map(localTicketId => ({ workflowId: 'flow', localTicketId })))
-  assert(facts.rows.every(row => !row.links.length), 'a child or return does not assign an owner')
-  const seventh = facts.rows.find(row => row.handle.localTicketId === 'chapter-7')
-  const author = facts.members.find(m => m.name === 'alpha')
-  assert(author?.memberRef)
-  // Reading the document grants no responsibility. Link the owners explicitly before L1.
-  const earlier = facts.members.find(m => m.name === 'charlie')
-  assert(earlier?.memberRef)
-  for (const [i, row] of facts.rows.entries()) {
-    const receipt = await call('workflows_responsibility', { action: 'link', ...responsibilityTarget(row), slot: 'owner',
-      operationId: 'prior-' + i, expectedRevision: 0, value: { role: 'owner', memberRef: earlier.memberRef,
-        delegationVersion: '1', delegationRef: 'draft-' + i, scopeRef: 'draft' } })
-    assert.equal(receipt.revision, 1)
-  }
-  await grant(2, { level: 'L1' })
   const b = await child('bravo', 'B original', false)
-  const reminders = () => agent.session.ownEvents().filter(e => e.type === 'user/message'
-    && e.data.source?.kind === 'workflows-delivery' && e.data.source.form === 'reminder')
-  const initialHints = reminders()
-  const eligible = requests.slice(-2).filter(r => offersResponsibility(r, preset))
-  assert(eligible.length > 0)
-  assert.equal(initialHints.length, eligible.length)
-  // Only requests with the actual tool declaration are L1 opportunities.
-  const requestHints = request => delivery(request).filter(m => m.source.form === 'reminder')
-  const shown = eligible.map((request, i) => {
-    const [hint] = requestHints(request)
-    assert.equal(hint?.id, initialHints[i].data.id)
-    return text(hint)
-  })
-  const link = { action: 'supersede', ...responsibilityTarget(seventh), expectedDelegationVersion: '1', operationId: 'owner-seven',
-    slot: 'owner', expectedRevision: 1, value: { role: 'owner', memberRef: author.memberRef,
-      delegationVersion: '2', delegationRef: 'proposal-7', scopeRef: 'whole-chapter' } }
-  const linked = await call('workflows_responsibility', link)
-  assert.equal(linked.revision, 2)
-  // Scripted consumer: the verified owner link, not an earlier bookmark,
-  // is the task action responding to alpha. Do not infer actions for other mail.
-  const responseMs = Date.now() - firstA.receivedAt
-  assert(Number.isSafeInteger(responseMs) && responseMs >= 0)
-  const observed = await api('responsibility', { action: 'get', handle: seventh.handle })
-  assert.equal(observed.rows[0].links[0].memberRef, author.memberRef)
   const later = await child('delta', 'A2 / new evidence', true)
-  assert.equal(reminders().length, initialHints.length + 1)
-  const nextEligible = requests.slice(-2).find(r => offersResponsibility(r, preset))
-  assert(nextEligible)
-  const [changed] = requestHints(nextEligible)
-  assert.equal(changed?.id, reminders().at(-1).data.id)
-  shown.push(text(changed))
-  // No stale or repeated reminders on other requests, including tool continuations.
-  const actual = requests.slice(boundary).flatMap(requestHints)
-  assert.deepEqual(actual.map(m => m.id), reminders().map(e => e.data.id))
-  assert.deepEqual(shown, reminders().map(e => text(e.data)))
+  const shown = requests.slice(boundary).flatMap(delivery).filter(m => m.source.form === 'reminder').map(text)
+  assert.deepEqual(shown, [])
+  assert(!agent.session.ownEvents().some(e => e.type === 'user/message'
+    && e.data.source?.kind === 'workflows-delivery' && e.data.source.form === 'reminder'))
   // Old C's stale state revision cannot swallow the currently selected C.
   const done = update('archive-old', 'done', [currentA, firstC])
   const receipt = await inbox(done)
@@ -199,7 +144,7 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   const final = await inbox()
   verifyOriginals(final.items, remaining)
   assert.deepEqual(final.items.map(i => i.state), remaining.map((_, i) => i ? 'pending' : 'current'))
-  const expectedRequests = 1 + 8 + (4 + handles.length) * 2 // in-flight + native inputs + four actions and seven setup calls
+  const expectedRequests = 1 + 8 + 2 * 2 // in-flight + native inputs + inbox list and update
   assert.equal(requests.length - boundary, expectedRequests)
   assert.equal(summaries.length, 0)
   const compaction = ctx.agentPresets.serviceFor(agent, 'compaction')
@@ -207,7 +152,7 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   assert(agent.session.ownEvents().some(e => e.type === 'compaction/summary'))
   assert.equal(summaries.length, 1)
   return { states: final.items.map(({ itemId, version, stateRevision, state }) => ({ itemId, version, stateRevision, state })), done,
-    measurement: { shown, responseMs, originals: events.length + b.length + later.length, taskActions: 1,
+    measurement: { shown, originals: events.length + b.length + later.length,
       extraRequests: requests.length - boundary - expectedRequests, summaries: summaries.length, uncachedInput: null } }
 }
 
@@ -224,29 +169,17 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
     let result
     await leadSession(ctx, peer, 'standard', undefined, async ({ agent, turn, burst, summaries, call }) => {
       await turn()
-      await bindArticles(agent, call)
+      await bindArticles(agent, userMapping(ctx, agent.id))
       const { deliveryMap } = await readUnregistered(ctx, agent.id)
       assert.equal(deliveryMap.used, 7)
       const { leadRef, workspaceId, policyRevision } = await rpc(agent.id, 'deliverySettings')
       await rpc(agent.id, 'configureDelivery', { operationId: 'start', workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, expectedGrantRevision: 0, enabled: true, leadRef, level, grants })
-      // A caller-delivered child supplies a real member without adding mail to the burst.
-      const run = await ctx.subagents.startActivation({ parent: agent, provider: 'spawn', name: 'editor',
-        childId: randomUUID(), label: 'Check the introduction', agentPreset: 'standard',
-        agentOptions: { provider: 'offline', model: 'wide' }, prompt: [{ type: 'text', text: 'Check the introduction.' }],
-        signal: new AbortController().signal, delivery: 'caller' })
-      try { assert.equal((await run.result).stopReason, 'completed') } finally { await run.dispose() }
-      const { members, rows } = await call('workflows_responsibility', list)
-      assert.deepEqual(rows.map(row => row.handle.localTicketId),
+      assert.deepEqual(deliveryMap.rows.map(row => row.localTicketId),
         ['C09/D01', 'C09/D02', 'C09/D03', 'C09/D04', 'C09/D05', 'C09/D06', 'C09/D07'])
-      const { memberRef } = members.find(m => m.name === 'editor')
-      await call('workflows_responsibility', { action: 'link', ...responsibilityTarget(rows[0]), slot: 'owner',
-        operationId: 'editor', expectedRevision: 0, value: { role: 'owner', memberRef,
-          delegationRef: 'intro', delegationVersion: '1', scopeRef: 'draft' } })
       const { steps, entries } = await burst(takeover)
       const hints = steps.flatMap(delivery).filter(m => m.source.form === 'reminder')
-      if (level === 'L1') assert.equal(hints.length, 1, JSON.stringify({ phase, level,
-        offered: steps.map(request => offersResponsibility(request, 'standard')),
-        messages: steps.map(request => request.messages.filter(m => m.source?.senderSessionId).length) }))
+      // L1 inbox reminders are for quiet continuations, not incoming native returns.
+      assert.deepEqual(hints, [])
       const page = await call('workflows_inbox', list)
       verifyOriginals(page.items, entries)
       assert.deepEqual(page.coverage.phases, { uncommitted: 0, entered: 22, returned: 0, canceled: 0, duplicates: 0 })

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { archiveRevisions, latest, key, parseArchiveReceipt } from './delivery-archive-state.js'
-import type { InboxAuthority } from './inbox-settings.js'
+import { inboxGrants, requireInboxGrants, type InboxAuthority } from './inbox-settings.js'
 import { DELIVERY_RIGHTS as rights, DELIVERY_LEGACY_RIGHTS as legacyRights, parseDeliveryPolicy, type DeliveryPolicyView } from './remote-contract.js'
 import { isDeepStrictEqual } from 'node:util'
 import { canonicalJson, MODEL_RECEIPT_LIMIT } from './model-output.js'
@@ -439,9 +439,12 @@ export function needsDeliverySync(doc: DeliveryDocument | undefined, delivery?: 
     if (Number(delivery.stamp.slice(delivery.stamp.lastIndexOf(':') + 1)) <= prior.revision) denied()
     return true
   }
+  // An unchanged pre-cutover row must still match its legacy policy exactly.
+  // A new inheritance cut can carry only the mailbox subset of that policy.
   const { grant } = doc
+  const matches = isDeepStrictEqual(grant.grants, next.grants) || isDeepStrictEqual(grant.grants, inboxGrants(next.grants))
   if (prior.source !== delivery.source || grant.enabled !== next.enabled || grant.level !== next.level
-    || !isDeepStrictEqual(grant.grants, next.grants)) denied()
+    || !matches) denied()
   return false
 }
 
@@ -558,7 +561,7 @@ export async function switchReceiver(storage: Storage, doc: DeliveryDocument, wo
 }
 
 interface Intent { actor: string; operationId: string; command: unknown; grantRevision?: number }
-interface Update extends Partial<Domains> { receipt?: unknown }
+interface Update { inbox?: InboxState; receipt?: unknown }
 type Change = (doc: DeliveryDocument) => Update | Promise<Update>
 
 /** The runtime authorizes the actor, operation and target before *every* call,
@@ -590,8 +593,7 @@ async function apply(storage: Storage, identity: DeliveryIdentity, intent: Inten
     configHash: result.grant ? digest([current.identity, grant, intervals]) : null, receipt: result.receipt ?? null }
   const next = await commit(storage, current, { ...current, grant, intervals, revision: appliedRevision,
     ...(result.route && { route: result.route }),
-    responsibility: result.responsibility ?? current.responsibility, inbox: result.inbox ?? current.inbox,
-    reminders: result.reminders ?? current.reminders,
+    inbox: result.inbox ?? current.inbox,
     operations: [...current.operations, operation] }, guard)
   if (!next) return replay(await readDelivery(storage, current.identity)) ?? conflict()
   return { document: next, appliedRevision, replayed: false, receipt: next.operations.at(-1)!.receipt }
@@ -600,6 +602,8 @@ async function apply(storage: Storage, identity: DeliveryIdentity, intent: Inten
 /** Only a continuously authorized reader retains the previous cut. Include the
  * policy's last withdrawal even if no receiver was online to observe it. */
 function transition(doc: DeliveryDocument, grant: DeliveryGrant, seq: number, carryRefs: readonly string[], workspace?: Workspace, delivery?: Selection) {
+  // Resetting an override must not re-grant historical evidence via old global settings.
+  if (grant.inherited) grant = { ...grant, grants: inboxGrants(grant.grants) }
   let split = false
   if (grant.inherited || doc.grant.historyStart) {
     const before = doc.grant
@@ -677,6 +681,8 @@ export async function configureDelivery(storage: Storage, identity: DeliveryIden
   return apply(storage, identity, { actor, operationId: command.operationId, command }, async doc => {
     if (command.expectedGrantRevision !== doc.grant.grantRevision) conflict()
     const { enabled, level, leadRef, grants } = command
+    // Accept an exact legacy configuration replay above, never a new grant.
+    requireInboxGrants(grants)
     const grant = { enabled, level, leadRef, grants, grantRevision: increment(doc.grant.grantRevision) }
     return transition(doc, grant, seq, carryRefs, cut.workspace)
   }, guard)
@@ -686,13 +692,15 @@ export function mutateDelivery(storage: Storage, identity: DeliveryIdentity, int
   revision(intent.grantRevision, 'grantRevision')
   return apply(storage, identity, intent, async doc => {
     const result = await change(doc)
-    record(result, 'delivery change', ['responsibility', 'inbox', 'reminders', 'receipt'])
+    record(result, 'delivery change', ['inbox', 'receipt'])
+    // Historical tuple receipts remain valid in storage, never as new mutations.
+    if (!('action' in record(result.receipt, 'inbox receipt'))) invalid('inbox receipt required')
     return result
   }, guard)
 }
 
-type Observation = Partial<Pick<Domains, 'responsibility' | 'reminders'>> | undefined
-/** The native run key / reminder ledger already provides idempotency. */
+type Observation = Pick<Domains, 'reminders'> | undefined
+/** Only an inbox reminder witness may advance the reminder ledger. */
 export async function recordDelivery(storage: Storage, identity: DeliveryIdentity, grantRevision: number,
   change: (doc: DeliveryDocument) => Observation | Promise<Observation>, guard?: Guard): Promise<DeliveryDocument> {
   const doc = await readDelivery(storage, identity)
@@ -700,9 +708,9 @@ export async function recordDelivery(storage: Storage, identity: DeliveryIdentit
   if (!doc.grant.enabled || doc.grant.grantRevision !== grantRevision) denied()
   const result = await change(doc)
   if (result === undefined) return doc
-  record(result, 'delivery observation', ['responsibility', 'reminders'])
-  const responsibility = result.responsibility ?? doc.responsibility, reminders = result.reminders ?? doc.reminders
-  if (isDeepStrictEqual(responsibility, doc.responsibility) && isDeepStrictEqual(reminders, doc.reminders)) return doc
-  return await commit(storage, doc, { ...doc, responsibility, reminders, revision: increment(doc.revision),
+  record(result, 'delivery observation', ['reminders'])
+  const { reminders } = result
+  if (isDeepStrictEqual(reminders, doc.reminders)) return doc
+  return await commit(storage, doc, { ...doc, reminders, revision: increment(doc.revision),
     observationRevision: increment(doc.observationRevision) }, guard) ?? conflict()
 }

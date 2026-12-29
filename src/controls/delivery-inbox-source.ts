@@ -4,7 +4,6 @@ import { setImmediate } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { indexBatch, type IndexBatch } from './delivery-index-batch.js'
 import { canonicalJson } from './model-output.js'
-import type { InboxResponsibility } from './delivery-responsibility.js'
 
 export const partialReviewLimit = 64
 
@@ -23,8 +22,6 @@ export interface InboxSource {
   memberModes?: ReadonlyMap<string, 'continuable' | 'external'>
   memberNames?: ReadonlyMap<string, string>
   replyAgents?: ReadonlyMap<string, string>
-  /** Present only on a separately facts-authorized read. Never retained in Index. */
-  responsibility?: InboxResponsibility
   readEvents(from: number, end: number): readonly unknown[] | Promise<readonly unknown[]>
   intervals?: readonly { from: number; end: number }[]
   takeover?: readonly { from: number; end: number | null }[]

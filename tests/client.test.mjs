@@ -384,45 +384,47 @@ test('list observations are gated by committed policy and default to off', async
   visibility.dispose()
 })
 
-test('policy delegation carries the actual grant revision and cannot be self-granted by an agent', async () => {
-  const view = snapshot('A', { policyGrants: { schemaVersion: 1, revision: 9, grants: [] } })
-  let received
-  const remote = { grantPolicy: async (...args) => { received = args; return ok({ schemaVersion: 1, revision: 10, grants: [{ sessionId: 'A', enabled: true }] }) } }
-  const grants = await client.grantPolicyFromSnapshot(remote, view, 'A', true)
-  assert.deepEqual(received, ['A', true, 9])
-  assert.equal(grants.revision, 10)
-  received = undefined
-  await assert.rejects(client.grantPolicyFromSnapshot(remote, { ...view, caller: { kind: 'agent', principalId: 'agent:A', sessionId: 'A' } }, 'A', true), /authenticated operator/)
-  assert.equal(received, undefined)
+test('only users manage mappings and policy; the client has no model grant, responsibility or audit settings endpoint', async t => {
+  const fixture = contextFixture()
+  t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
+  await client.apply(fixture.ctx)
+  const methods = fixture.mounts[0].descriptors.map(row => row.method)
+  for (const retired of ['grantPolicy', 'responsibility', 'readSupervisionConfig', 'saveSupervisionConfig']) {
+    assert.equal(methods.includes(retired), false, retired)
+  }
+  assert.equal(client.grantPolicyFromSnapshot, undefined)
+  for (const retained of ['readPolicy', 'savePolicy', 'documentMapping', 'historyAction', 'readSupervision', 'inbox']) {
+    assert.ok(methods.includes(retained), retained)
+  }
 })
 
 test('sourceView keeps English wire action and target values without a translated map', () => {
   const view = (toolName, argsRaw, extra = {}) => client.sourceView({ phase: 'result', callId: 'c', toolName,
     block: { time: 1, seq: 2, call: { argsRaw }, content: [], isError: false, ...extra } })
-  assert.equal(view('workflows_record', JSON.stringify({ request: { action: 'read' } })).summary, 'read')
-  assert.equal(view('workflows_record', JSON.stringify({ request: { command: { action: 'put-ticket', workflowId: 'W', localTicketId: 'T', expectedRevision: 7 } } })).summary, 'put-ticket · W/T · rev 7')
-  assert.equal(view('workflows_delegate', JSON.stringify({ request: { description: 'Worker', workflowId: 'W' } })).summary, 'delegate · W · Worker')
-  const failed = view('workflows_record', JSON.stringify({ request: { action: 'read' } }), { isError: true, error: { name: 'Error', code: 'E_BAD', reason: 'bad input' } })
-  assert.equal(failed.summary, 'read · failed: bad input'); assert(failed.color)
-  const stopped = view('workflows_record', JSON.stringify({ request: { action: 'read' } }), { isError: true, error: { name: 'Error', code: 'interrupted' } })
-  assert.equal(stopped.summary, 'read · interrupted'); assert(stopped.color)
-  const preparing = client.sourceView({ phase: 'preparing', callId: 'c', toolName: 'workflows_record', block: { time: 1 } })
+  const tool = 'workflows_recommendation'
+  const prepare = JSON.stringify({ request: { action: 'prepare' } })
+  assert.equal(view(tool, prepare).summary, 'prepare')
+  const adopt = JSON.stringify({ request: { action: 'adopt', workflowId: 'W', decisionId: 'Q', documentRevision: 7, questionRevision: 1,
+    operationId: 'adopt-Q', optionKey: 'B', policyEpochId: 'epoch', policyRevision: 3, challenge: 'a'.repeat(32) } })
+  assert.equal(view(tool, adopt).summary, 'adopt · W/Q · rev 1 · B')
+  const failed = view(tool, prepare, { isError: true, error: { name: 'Error', code: 'E_BAD', reason: 'bad input' } })
+  assert.equal(failed.summary, 'prepare · failed: bad input'); assert(failed.color)
+  const stopped = view(tool, prepare, { isError: true, error: { name: 'Error', code: 'interrupted' } })
+  assert.equal(stopped.summary, 'prepare · interrupted'); assert(stopped.color)
+  const preparing = client.sourceView({ phase: 'preparing', callId: 'c', toolName: tool, block: { time: 1 } })
   assert.equal(preparing.summary, ''); assert.equal(preparing.expandable, false)
-  const running = client.sourceView({ phase: 'start', callId: 'c', toolName: 'workflows_record', block: { time: 1, argsRaw: JSON.stringify({ request: { action: 'read' } }) } })
-  assert.equal(running.summary, 'read · running')
+  const running = client.sourceView({ phase: 'start', callId: 'c', toolName: tool, block: { time: 1, argsRaw: prepare } })
+  assert.equal(running.summary, 'prepare · running')
 })
 
 test('timeline registration claims exactly this package tools and retains historical result blocks', async () => {
   const fixture = contextFixture(); await client.apply(fixture.ctx)
   const keys = fixture.entries.filter(row => row.options?.name === 'tool.call.toolview').map(row => row.options.key)
-  assert.deepEqual(keys, ['workflows_record', 'workflows_mapping', 'workflows_controls', 'workflows_assign', 'workflows_history', 'workflows_delegate', 'workflows_audit', 'workflows_team'])
+  assert.deepEqual(keys, ['workflows_recommendation'])
   assert.deepEqual(client.OWN_TOOL_NAMES, keys)
-  assert.equal(client.OWN_TOOL_NAMES.includes('workflows_execute'), false)
-  assert.equal(client.OWN_TOOL_NAMES.includes('workflows_audit'), true)
-  assert(!keys.includes('bash')); assert(!keys.includes('ask_user_question'))
   const summaries = new client.SummaryScheduler(async () => ok({ rows: [] }))
   const block = { kind: 'tool-result', time: 1, seq: 2, call: null, content: [{ type: 'text', text: 'original historical result' }], isError: false }
-  const base = { summary: summaries.observe('A'), openDetails: () => {}, phase: 'result', callId: 'c', toolName: 'workflows_record', block }
+  const base = { summary: summaries.observe('A'), openDetails: () => {}, phase: 'result', callId: 'c', toolName: 'workflows_recommendation', block }
   const collapsed = client.SourceCard({ ...base, useDisclosure: () => ({ expanded: false, toggle: () => {} }) })
   assert.doesNotMatch(JSON.stringify(collapsed), /original historical result/)
   const expanded = client.SourceCard({ ...base, useDisclosure: () => ({ expanded: true, toggle: () => {} }) })
@@ -433,7 +435,7 @@ test('timeline registration claims exactly this package tools and retains histor
 
 test('snapshot summary and history descriptors support genuine caller cancellation without identity wire claims', async () => {
   const fixture = contextFixture(); await client.apply(fixture.ctx)
-  for (const [method, wires] of [['readSession', ['sessionId']], ['readSummaries', ['request']], ['readSupervision', ['sessionId']], ['historyAction', ['sessionId', 'request']]]) {
+  for (const [method, wires] of [['readSession', ['sessionId']], ['readSummaries', ['request']], ['readSupervision', ['sessionId']], ['historyAction', ['sessionId', 'request']], ['documentMapping', ['sessionId', 'request']]]) {
     const descriptor = fixture.mounts[0].descriptors.find(row => row.method === method)
     assert.equal(descriptor.cancellation?.parameter, 'signal')
     assert.deepEqual(descriptor.parameters.map(row => row.wire), wires)
@@ -537,7 +539,7 @@ test('header uses document T and decisions, not historical counts, alongside nat
   const release = observer.retain(); await settle()
   const rendered = client.ObservedHeaderEntry({ sessionId: 'A', observer, openDetails: () => { throw new Error('automatic open') } })
   const text = JSON.stringify(rendered)
-  assert.match(text, /待用户裁决 2/); assert.match(text, /T 1\/8.*batch · 共 2 个节点/)
+  assert.match(text, /待用户裁决 2/); assert.match(text, /T 1\/8.*batch · 共 2 个任务/)
   assert.doesNotMatch(text, /票 7|部分接口可评审|待落实|记录核对|T 2\/4|资源 1/)
   assert.match(text, /S 在跑 0\/3.*（下界）.*总数未知/)
   assert(!text.includes('S 0/3')); assert(!text.includes('%')); assert(!text.includes('in_progress'))
@@ -654,7 +656,7 @@ test('mounted Session history is explicit, summary-paged with lossless cursor, f
   const mounted = hookFixture(); t.after(() => mounted.unmount())
   let projected = mounted.render(client.HistoryPanel, history.props); mounted.mountEffects(); await settle()
   assert.equal(calls.length, 0, 'history is never automatically injected or fetched on mounting')
-  assert.match(JSON.stringify(projected), /主动查询.*不.*自动注入.*不改写项目原件/)
+  assert.match(JSON.stringify(projected), /会话历史（按需查询）.*按行展开详情.*不改写项目原件/)
   button(projected, '查询历史').props.onClick(); await settle()
   projected = mounted.render(client.HistoryPanel, history.props)
   assert.deepEqual(calls[0], ['session-one', { action: 'query', query: { limit: 20 } }])
@@ -674,7 +676,7 @@ test('mounted Session history is explicit, summary-paged with lossless cursor, f
   assert.match(JSON.stringify(projected), /正文只在展开时返回/)
 })
 
-test('mounted history explicitly archives/reincludes records and permanently purges only one instrument row', async t => {
+test('mounted history has no context controls and permanently purges only the selected copy', async t => {
   const fixture = contextFixture(); const calls = []; let refreshes = 0
   fixture.ctx.remote.workflowsControls.historyAction = async (id, request) => {
     calls.push([id, clone(request)])
@@ -687,16 +689,14 @@ test('mounted history explicitly archives/reincludes records and permanently pur
   let tree = mounted.render(client.HistoryPanel, props); mounted.mountEffects()
   button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
   assert.match(JSON.stringify(tree), /永久删除.*不.*Git/)
-  button(tree, '退出当前注入（保留历史）').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
-  assert.deepEqual(calls[1], ['A', { action: 'set-context', kind: 'workflow', recordId: 'workflow-one', included: false }])
-  assert.equal(refreshes, 1)
-  button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
-  button(tree, '纳入当前注入').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
-  assert.deepEqual(calls[3][1], { action: 'set-context', kind: 'workflow', recordId: 'workflow-one', included: true })
-  button(tree, '查询历史').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
+  assert.doesNotMatch(JSON.stringify(tree), /退出当前注入|纳入当前注入/)
+  assert.equal(refreshes, 0)
   button(tree, '永久删除此条历史副本').props.onClick(); await settle(); tree = mounted.render(client.HistoryPanel, props)
-  assert.deepEqual(calls[5][1], { action: 'purge', historyIds: ['h:1'], archivedOnly: false })
-  assert(!JSON.stringify(calls).includes('resourceAction'))
+  assert.deepEqual(calls, [
+    ['A', { action: 'query', query: { limit: 20 } }],
+    ['A', { action: 'purge', historyIds: ['h:1'], archivedOnly: false }],
+  ])
+  assert.equal(refreshes, 1)
   assert.match(JSON.stringify(tree), /已提交.*历史副本.*未执行.*Git/)
 })
 
@@ -843,10 +843,8 @@ test('mounted details retain Session-qualified identities and reject an unrelate
   const props = { sessionId: 'A', useTabInfo: () => ({ tab: { visible: true } }), ...injected }
   const tree = client.Details(props)
   // Queue/body/classification behavior is exercised at the actual React DOM seam in client-settings-dom.test.mjs.
-  const delegation = treeRows(tree).find(row => row.type?.name === 'PolicyDelegation')
-  assert.equal(delegation.props.key, 'A:policy-grants')
   const roleKeys = treeRows(tree).filter(row => ['WorktreeBindingsPanel', 'HistoryPanel', 'PolicyDelegation'].includes(row.type?.name)).map(row => row.props.key)
-  assert.deepEqual(roleKeys, ['A:history', 'A:policy-grants'])
+  assert.deepEqual(roleKeys, ['A:history'])
   assert.equal(new Set(roleKeys).size, roleKeys.length, 'sibling roles must not reuse the same Session key')
   const mismatched = client.Details({ ...props, sessionId: 'B' })
   assert.equal(mismatched, null)

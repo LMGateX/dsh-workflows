@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { token, text as textRef, only, key as exactKey } from './delivery-archive-state.js'
 import { archiveProjection, autoArchive, validateArchive, type ArchiveState } from './delivery-archive.js'
-import { mailResponsibilities, type MailLink } from './delivery-responsibility.js'
 import { createModelOutput, jsonBytes, MODEL_READ_LIMIT, MODEL_RECEIPT_LIMIT } from './model-output.js'
 import { digest, groupRef, natural, senderKey, project, record, resolve, scope, type Original, type InboxSource, type InboxPhases } from './delivery-inbox-source.js'
 export { InboxCache, type InboxSource, carryInbox } from './delivery-inbox-source.js'
@@ -16,7 +15,6 @@ export interface InboxState { entries: Entry[]; focus?: string; archive?: Archiv
 export interface InboxItem extends Original, Entry {
   archived?: true
   focused?: true
-  responsibilities?: MailLink[]
   previousBySender?: { basis: 'same-sender'; seq: number; arrivalIndex?: number; messageId: string }
   blocks?: unknown[]
   retry?: { action: 'list'; versions: Key[] }
@@ -77,7 +75,6 @@ export async function view(state: InboxState, source: InboxSource, end = source.
   const { rows, gap, newer, phases } = await project(source, end)
   const saved = new Map(state.entries.map(e => [exactKey(e), e]))
   const projectArchive = archiveProjection(state)
-  const links = source.responsibility && mailResponsibilities(source.responsibility)
   // Derive the predecessor before current-first pagination. Neither native source
   // carries an activation id or a causal reference to a particular earlier message.
   const previous = new Map<string, Original>()
@@ -85,8 +82,7 @@ export async function view(state: InboxState, source: InboxSource, end = source.
     const key = exactKey(row)
     const entry = saved.get(key)
     saved.delete(key)
-    const responsibilities = links?.(row)
-    const item: InboxItem = { ...row, ...(entry ?? { state: 'pending', stateRevision: 0 }), ...(responsibilities && { responsibilities }) }
+    const item: InboxItem = { ...row, ...(entry ?? { state: 'pending', stateRevision: 0 }) }
     projectArchive(item)
     if (row.senderCreatedAt !== undefined && !row.unavailable) {
       const prior = previous.get(row.sender)
@@ -201,8 +197,8 @@ export async function listInbox(state: InboxState, source: InboxSource, request:
   // Once a single item overflows, keep the native body on the normal blocks/chunk
   // path. Never repeat unbounded optional fields on each body fragment.
   const { blocks, ...inline } = large
-  const { summary, responsibilities, ...base } = inline
-  const extra = summary !== undefined || responsibilities ? stream({ summary, responsibilities }) : undefined
+  const { summary, ...base } = inline
+  const extra = summary !== undefined ? stream({ summary }) : undefined
   // Keep small fields inline when even the digest pointer would cost as much.
   const metadata = extra && extra.bytes.length > jsonBytes({ metadataDigest: extra.hash }) ? extra : undefined
   const content = blocks && stream(blocks)

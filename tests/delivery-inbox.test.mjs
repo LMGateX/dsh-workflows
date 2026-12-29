@@ -504,9 +504,7 @@ test('only the first native enqueue can date a delayed original, including after
   }
 })
 
-test('only a facts reader sees the sender’s authorized delegations at enqueue, not at commit or read time', async () => {
-  const { deliveryMemberRef } = await import('../src/controls/delivery-runtime.ts')
-  const { emptyResponsibilities, changeResponsibility } = await import('../src/controls/delivery-responsibility.ts')
+test('legacy task data cannot annotate an original or change exact-version recovery', async () => {
   const f = setup()
   f.catalog()
   const msg = mail('I claim to be owner of C')
@@ -517,85 +515,13 @@ test('only a facts reader sees the sender’s authorized delegations at enqueue,
   const log = (await f.session.readEvents()).map(e => ({ ...e, time: [80, 110, 145, 155, 160][e.seq] }))
   const options = { memberCreations: new Map([['child', 1]]), memberModes: new Map([['child', 'continuable']]),
     readEvents: (a, b) => log.slice(a, b) }
-  const instanceId = 'instance', memberRef = deliveryMemberRef(instanceId, 'child', 1)
-  const state = emptyResponsibilities()
-  const handle = { workflowId: 'flow', localTicketId: 'A' }, second = { ...handle, localTicketId: 'B' }
-  const context = { coordinator: true, actorRef: 'leader', taskSource: () => 'a'.repeat(64), members: [{ memberRef, name: 'agent' }], now: 90,
-    handles: [handle, second].map(h => ({ ...h })) }
-  const responsibility = { instanceId, state, context, members: new Map([['child', memberRef]]) }
-  const value = { role: 'owner', memberRef, delegationRef: 'private', delegationVersion: 'v1', scopeRef: 'private' }
-  const link = { action: 'link', handle, value, operationId: 'one', slot: 'owner', expectedRevision: 0 }
-  changeResponsibility(state, context, link)
-  changeResponsibility(state, context, { ...link, handle: second, operationId: 'two' })
-  context.now = 120
-  changeResponsibility(state, context, { ...link, action: 'supersede', operationId: 'three', expectedRevision: 1,
-    expectedDelegationVersion: 'v1', value: { ...value, delegationVersion: 'v2' } })
-  context.now = 170
-  const read = grant => f.list({ ...options, responsibility: grant })
-  const [item, old] = (await read(responsibility)).items
-  const expected = [handle, second].map(h => ({ ...h, role: 'owner', slot: 'owner', revision: 1, delegationVersion: 'v1' }))
-  assert.deepEqual(item.responsibilities, expected)
-  assert.ok(!('responsibilities' in old))
-  for (const denied of [undefined, { ...responsibility, instanceId: 'another' }, { ...responsibility, members: new Map() },
-    ...[{ taskSource: () => 'b'.repeat(64) }, { coordinator: false }, { handles: [] }, { now: 100 }].map(change => ({ ...responsibility, context: { ...context, ...change } }))]) {
-    const [hidden] = (await read(denied)).items
-    assert.deepEqual(pick(hidden), pick(item))
-    assert.ok(!('responsibilities' in hidden) && !JSON.stringify(hidden).includes('"delegationVersion"'))
-  }
-  // A legacy link is visible only in explicit coordinator history, never attributed to new mail.
-  state.links.find(l => l.handle.localTicketId === 'B').epoch = 1
-  assert.deepEqual((await read(responsibility)).items[0].responsibilities, expected.slice(0, 1))
-})
-
-test('fifty authorized assistant slots can be read completely by list and exact version without repeating the body', async () => {
-  const { deliveryMemberRef } = await import('../src/controls/delivery-runtime.ts')
-  const { emptyResponsibilities, changeResponsibility } = await import('../src/controls/delivery-responsibility.ts')
-  const f = setup()
-  f.catalog()
-  const msg = mail('one copy')
-  spliceQueue(f, [msg]); spliceQueue(f, [], 1)
-  f.deliver(msg)
-  const log = (await f.session.readEvents()).map(e => ({ ...e, time: 100 + e.seq }))
-  const instanceId = 'instance', memberRef = deliveryMemberRef(instanceId, 'child', 1)
-  const state = emptyResponsibilities(), handle = { workflowId: 'flow', localTicketId: 'A' }
-  const context = { coordinator: true, actorRef: 'leader', taskSource: () => 'a'.repeat(64), members: [{ memberRef, name: 'agent' }], now: 90,
-    handles: [{ ...handle }] }
-  const options = { memberCreations: new Map([['child', 1]]), memberModes: new Map([['child', 'continuable']]),
-    readEvents: (a, b) => log.slice(a, b), responsibility: { instanceId, state, context, members: new Map([['child', memberRef]]) } }
-  const expected = []
-  for (let i = 0; i < 50; i++) {
-    const slot = '任'.repeat(255) + String.fromCharCode(0x4e00 + i), delegationVersion = '版'.repeat(256)
-    const value = { role: 'assistant', memberRef, delegationRef: 'private', delegationVersion, scopeRef: 'private' }
-    changeResponsibility(state, context, { action: 'link', handle, value, operationId: 'link-' + i, slot, expectedRevision: 0 })
-    expected.push({ ...handle, role: 'assistant', slot, revision: 1, delegationVersion })
-  }
-  context.now = 110
-  const key = pick((await f.list({ ...options, responsibility: undefined })).items[0])
-  for (const request of [{}, { versions: [key] }]) {
-    let page = await f.list(options, request), text = '', count = 0
-    const bodies = []
-    await assert.rejects(f.list({ ...options, responsibility: undefined }, { ...request, cursor: page.next }), /invalid-cursor/)
-    for (;;) {
-      const [item] = page.items
-      assert.deepEqual(pick(item), key)
-      assert.ok(++count < 10 && bytes(page) <= 65536 && !item.responsibilities)
-      if (item.blocks) bodies.push(item.blocks)
-      if (item.metadataChunk) {
-        const part = item.metadataChunk
-        assert.ok(part.text && part.text.isWellFormed())
-        assert.equal(part.offset, Buffer.byteLength(text))
-        text += part.text
-        assert.equal(part.complete, !page.next)
-        if (part.complete) {
-          assert.equal(part.totalBytes, Buffer.byteLength(text))
-          assert.equal(part.digest, createHash('sha256').update(text).digest('hex'))
-        }
-      }
-      if (!page.next) break
-      page = await f.list(options, { ...request, cursor: page.next })
-    }
-    assert.deepEqual(bodies, [msg.content])
-    assert.deepEqual(JSON.parse(text), { responsibilities: expected })
+  const plain = (await f.list(options)).items[0]
+  const legacy = { ...options, responsibility: { get context() { assert.fail('retired task lookup') } } }
+  for (const request of [{}, { versions: [pick(plain)] }]) {
+    const [row] = (await f.list(legacy, request)).items
+    assert.equal(row.responsibilities, undefined)
+    assert.deepEqual(pick(row), pick(plain))
+    assert.deepEqual(row.blocks, msg.content)
   }
 })
 

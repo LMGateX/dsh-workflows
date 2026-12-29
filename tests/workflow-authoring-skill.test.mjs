@@ -63,3 +63,45 @@ test('the same complete methods still lead to different decisions and do not wai
   assert.match(guide, /11–20 .*仍核范围、候选和证据.*未固定就不送审/)
   assert.match(guide, /0\.8\.0 .*每次调用.*0\.9\.0 .*加载器和生效工作流都允许.*不复用上次决定/)
 })
+
+test('authoring references distinguish a user binding from adoption of one recommendation', async () => {
+  for (const suffix of ['.md', '.zh-CN.md']) {
+    const reference = await readFile(new URL('references/collaboration-tools' + suffix, collection), 'utf8')
+    assert.match(reference, /Document mappings|文档映射/)
+    assert.match(reference, /`workflows_recommendation`.*`prepare`.*`adopt`/)
+    assert.match(reference, /personal confirmation|本人确认/)
+    assert.match(reference, /not a human reply|不是人工答复/)
+    assert.match(reference, /`workflows_inbox`/)
+    const examples = await Promise.all(['requirement-analysis', 'task-planning'].map(name =>
+      readFile(new URL(`../../engineering-workflow/skills/${name}/SKILL${suffix}`, collection), 'utf8')))
+    for (const text of [reference, ...examples]) {
+      assert.doesNotMatch(text, /workflows_(?:record|assign|delegate|responsibility|team|audit|controls|mapping|history|decision|worktree)\b/)
+    }
+  }
+})
+
+test('workflow format examples read the supplied originals without embedding a binding or a grant', async () => {
+  const { parseDeliveryMapping, extractDelivery } = await import('../lib/controls/delivery-map-source.js')
+  const { parseMapping, extractDecisions, extractDecisionMember } = await import('../lib/controls/decision-map-source.js')
+  const guide = await readFile(new URL('../CONTROLS.md', import.meta.url), 'utf8')
+  function example(anchor) {
+    const section = guide.split(`<a id="${anchor}"></a>`)[1]?.split('<a id=')[0] ?? ''
+    const format = JSON.parse(section.match(/^```json\n([\s\S]*?)\n```$/m)?.[1] ?? 'null')
+    const text = section.match(/^````md\n([\s\S]*?)\n````$/m)?.[1] ?? section.match(/^```yaml\n([\s\S]*?)\n```$/m)?.[1]
+    assert.ok(format && text, anchor)
+    for (const field of ['workflowId', 'batch', 'source', 'branch', 'operationId']) assert.ok(!(field in format), field)
+    return { format, text }
+  }
+  const delivery = example('delivery-format')
+  const map = parseDeliveryMapping({ ...delivery.format, workflowId: 'flow', batch: 'B07', source: 'plans/B07/delivery.md' })
+  assert.deepEqual(extractDelivery(delivery.text, map).progress, { inProgress: 0, blocked: 2, completed: 0 })
+  const file = example('decision-map')
+  assert.deepEqual(file.format, {})
+  const decisions = parseMapping({ ...file.format, workflowId: 'export', source: 'plans/questions.yaml' })
+  assert.equal(extractDecisions(file.text, decisions, []).rows[0].value.pending, true)
+  const monthly = example('decision-collection')
+  assert.deepEqual(monthly.format, { collection: { layout: 'monthly', prefix: 'DEC', extension: 'yaml' } })
+  const directory = parseMapping({ workflowId: 'reports', source: 'docs/decisions',
+    collection: { ...monthly.format.collection, id: 'pilot', branch: 'main' } })
+  assert.equal(extractDecisionMember(monthly.text, directory, '2026-12/DEC-20261228-0001.yaml').row.value.pending, true)
+})

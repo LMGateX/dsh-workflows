@@ -44,7 +44,7 @@ export declare function mappedPage(current: DeliveryMapView | undefined, configu
     sources: {
         batch: string;
         source: string;
-        status: "current" | "unavailable" | "stale";
+        status: "current" | "stale" | "unavailable";
         revision: number | null;
         readAt: number | null;
     }[];

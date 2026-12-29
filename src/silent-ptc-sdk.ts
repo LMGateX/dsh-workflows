@@ -1,9 +1,11 @@
 // Historical DSH 0.2.3-alpha.2 `tools:sdk` projection only. The Host must
 // identify the structured section before calling this helper.
+const currentTools = new Set(['workflows_inbox', 'workflows_recommendation'])
 const collaborationTools = new Set([
+  ...currentTools,
   'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_delegate',
   'workflows_history', 'workflows_mapping', 'workflows_record',
-  'workflows_team', 'workflows_responsibility', 'workflows_inbox',
+  'workflows_team', 'workflows_responsibility',
   // Strip retired names from historical SDKs too. This is not a registration list.
   'workflows_window', 'workflows_resource', 'workflows_worktree', 'workflows_decision',
 ])
@@ -97,12 +99,13 @@ function parseMap(body: string, hasToolDocs: boolean): Member[] | undefined {
   return members.length && body.slice(cursor) === '\n' ? members : undefined
 }
 
-function keepMembers(body: string, members: Member[]): string {
-  const kept = members.filter(member => !collaborationTools.has(member.key))
+function keepMembers(body: string, members: Member[], removed: ReadonlySet<string>): string {
+  const kept = members.filter(member => !removed.has(member.key))
   return kept.length ? kept.map(({ start, end }) => body.slice(start, end)).join('') + '\n' : ''
 }
 
-export type ReplayScope = 'silent' | 'direct' | 'former' | { readonly names: readonly string[]; readonly prior: ReadonlySet<number> }
+export type ReplayScope = 'silent' | { readonly names: readonly string[]; readonly passive?: boolean; readonly prior: ReadonlySet<number> }
+export type DeclarationScope = ReplayScope | { readonly names: readonly string[]; readonly auxiliary: true }
 
 // 0.4 renders an ordered sequence of complete per-tool declarations rather
 // than two maps. Keep the map reader below for retained rc.4 history.
@@ -195,29 +198,33 @@ export function ordinarySkillSdk(text: string, enhanced: string, reader: string,
   return args && output ? text.slice(0, live.argsStart) + args + separator + output + suffix : text
 }
 
-function canonicalProjection(text: string, scope: ReplayScope): string | undefined {
+function canonicalProjection(text: string, scope: DeclarationScope): string | undefined {
   const current = sdkSections(text)
   if (current) {
-    const owned = [...current.sections.keys()].filter(name => collaborationTools.has(name))
-    if (!stripOwned(owned, scope)) return text
-    for (const name of owned) current.sections.delete(name)
+    const removed = withdrawn(current.sections.keys(), scope)
+    if (!removed.size) return text
+    for (const name of removed) current.sections.delete(name)
     return current.prefix + [...current.sections.values()].join('')
   }
   const maps = sdkMaps(text)
   if (!maps) return undefined
   const { args, output, argsBody, outputBody, argsStart } = maps
-  const owned = args.filter(member => collaborationTools.has(member.key))
-  if (!stripOwned(owned.map(member => member.key), scope)) return text
-  return text.slice(0, argsStart) + keepMembers(argsBody, args) + separator + keepMembers(outputBody, output) + suffix
+  const removed = withdrawn(args.map(member => member.key), scope)
+  if (!removed.size) return text
+  return text.slice(0, argsStart) + keepMembers(argsBody, args, removed) + separator + keepMembers(outputBody, output, removed) + suffix
 }
 
-function stripOwned(owned: string[], scope: ReplayScope): boolean {
-  // A direct member retains its dedicated binding across unchanged steps.
-  // Never partially shadow a mixed SDK: the no-op system replacement loses
-  // section attribution, so a later withdrawal could not clean it again.
-  if (typeof scope === 'object' && owned.every(name => scope.names.includes(name))) return false
-  const teamOnly = owned.length === 1 && owned[0] === 'workflows_team'
-  return owned.length > 0 && !(scope === 'direct' && teamOnly) && !(scope === 'former' && !teamOnly)
+export function staleCollaborationTool(name: string, scope: DeclarationScope): boolean {
+  return isCollaborationToolName(name) && (!currentTools.has(name) || scope === 'silent' || !scope.names.includes(name))
+}
+
+function withdrawn(names: Iterable<string>, scope: DeclarationScope): Set<string> {
+  const owned = [...names].filter(isCollaborationToolName)
+  const stale = owned.filter(name => staleCollaborationTool(name, scope))
+  // Persistent replacements lose SDK attribution. If a mixed SDK needs withdrawal,
+  // remove all its collaboration bindings so a later withdrawal cannot miss one.
+  // Auxiliary compaction edits only a one-shot request, so keep authorized tools.
+  return new Set(stale.length && scope !== 'silent' && !('auxiliary' in scope) ? owned : stale)
 }
 
 // Unknown layouts are never edited. Detect recognizable direct members of
@@ -260,7 +267,7 @@ export interface SilentPtcSdkProjection {
   readonly text: string
 }
 
-export function stripSilentPtcSdk(text: string, scope: ReplayScope = 'silent'): SilentPtcSdkProjection {
+export function stripSilentPtcSdk(text: string, scope: DeclarationScope = 'silent'): SilentPtcSdkProjection {
   const projected = canonicalProjection(text, scope)
   if (projected !== undefined) return { status: projected === text ? 'unchanged' : 'stripped', text: projected }
   return { status: hasOwnedDeclaration(text) ? 'unsupported' : 'unchanged', text }

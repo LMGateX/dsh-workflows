@@ -21,11 +21,10 @@ test('input decision visibility follows policy and Team role even with an unchan
   let role = 'lead'
   f.ports.teamState = () => ({ summary: { role }, token: 'same' })
   const lead = await get()
-  assert.equal(lead.summary.inputDecisionVisible, true)
-  assert.notEqual(lead.summary.inputProgressScope, solo.summary.inputProgressScope)
+  assert.equal(lead.summary.inputDecisionVisible, false)
+  assert.equal(lead.summary.inputProgressScope, undefined)
   role = 'member'
-  const member = await get(lead.version)
-  assert.equal(member.status, 'current')
+  const member = await get()
   assert.equal(member.summary.inputDecisionVisible, false)
   assert.equal(member.summary.inputProgressScope, undefined)
   role = 'unknown'
@@ -61,7 +60,7 @@ test('summary reads count authorized pending-user matters without building full 
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 const request = (sessionId, version) => ({ sessions: [{ sessionId, ...(version === undefined ? {} : { version }) }] })
-const read = (f, sessionId = 'root', version) => f.runtime.readSummaries(sessionId === 'root' ? operator : caller(sessionId), request(sessionId, version), signal())
+const read = (f, sessionId = 'root', version) => f.runtime.readSummaries(operator, request(sessionId, version), signal())
 async function mountedSummary(t) {
   const f = await mountedFixture(t, { enabledNativeCounter: true })
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
@@ -78,7 +77,7 @@ async function bindQuestions(f, decisions = [matter()]) {
   const document = { revision: 1, decisions }
   const ports = f.ports ?? f.mounted.ports
   ports.readDeliverySource = async () => ({ root: '/fixture', text: ['## decisions', '```yaml', JSON.stringify(document), '```'].join('\n') })
-  await f.runtime.deliveryMap(caller('root'), 'root', { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
+  await f.runtime.deliveryMap(operator, 'root', { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
     mapping: { workflowId: 'flow', source: 'decisions.md', section: 'decisions' } }, signal())
   return document
 }
@@ -124,9 +123,7 @@ test('summary batches use actual callers and do not ensure unknown cold identiti
   assert.equal(f.agents.has('other'), false)
   assert.equal(f.agents.has('unregistered'), false)
   assert.equal(f.observations.filter(id => id.startsWith('released:')).length, f.observations.filter(id => !id.startsWith('released:')).length)
-  const restricted = await f.runtime.readSummaries(caller('root'), { sessions: [{ sessionId: 'root' }, { sessionId: 'other' }] }, signal())
-  assert.equal(restricted.rows[0].status, 'current')
-  assert.deepEqual(restricted.rows[1], { sessionId: 'other', status: 'unavailable', reason: 'access-denied' })
+  await assert.rejects(f.runtime.readSummaries(caller('root'), { sessions: [{ sessionId: 'root' }, { sessionId: 'other' }] }, signal()), { code: 'access-denied' })
   await assert.rejects(f.runtime.readSummaries({ ...caller('root'), principalId: 'agent:old-child' }, request('root'), signal()), { code: 'access-denied' })
 })
 
@@ -250,29 +247,24 @@ test('abort while a summary retry is queued preserves the original reason and sk
   assert.equal(proofs, 1, 'the cancelled retry cannot look up policy after the writer settles')
 })
 
-test('summary known-version lookup waits for queued assignment revocation and hashes scope even when counts match', async t => {
-  const f = await fixture(t, { initialPolicy: policy() }); await pendingMatter(f, ['A', 'B'])
-  await f.assign('old-child', 'flow', ['A'])
-  const before = (await read(f, 'old-child')).rows[0]
-  assert.equal(before.summary.records.summary.pendingUserDecisionCount, 0)
-  assert.equal(before.summary.records.summary.countingScope, 'assignment')
-  const storage = f.units.get('runtime_bindings'), cas = storage.compareAndSwap.bind(storage), entered = deferred(), permit = deferred()
-  storage.compareAndSwap = async (revision, next) => { if (next.assignments.some(row => row.sessionId === 'old-child' && row.ticketIds[0] === 'B')) { entered.resolve(); await permit.promise } return cas(revision, next) }
-  const revoke = f.assign('old-child', 'flow', ['B']); await entered.promise
+test('a known summary waits for queued policy revocation instead of confirming stale counts', async t => {
+  const f = await fixture(t, { initialPolicy: policy() })
+  await pendingMatter(f)
+  const before = (await read(f)).rows[0]
+  assert.equal(before.summary.records.summary.pendingUserDecisionCount, 1)
+  const storage = f.controlsStorage, cas = storage.compareAndSwap.bind(storage), entered = deferred(), permit = deferred()
+  storage.compareAndSwap = async (...args) => { entered.resolve(); await permit.promise; return cas(...args) }
+  const revoke = f.save(policy(undefined, { pendingDecisions: { enabled: false } }))
+  await entered.promise
   let completed = false
-  const pending = read(f, 'old-child', before.version); pending.then(() => { completed = true }, () => { completed = true })
+  const pending = read(f, 'root', before.version); pending.then(() => { completed = true }, () => { completed = true })
   try { await settle(); assert.equal(completed, false) } finally { permit.resolve() }
   await revoke
   const after = (await pending).rows[0]
-  assert.equal(after.status, 'current'); assert.equal(after.summary.records.summary.pendingUserDecisionCount, 0)
+  assert.equal(after.status, 'current')
   assert.notEqual(after.version, before.version)
-  await assert.rejects(f.assign('old-child', 'flow', []), { code: 'invalid-input' })
-  await f.assign('old-child', null, [])
-  const sameCountNewScope = (await read(f, 'old-child', after.version)).rows[0]
-  assert.equal(sameCountNewScope.status, 'current')
-  assert.equal(sameCountNewScope.summary.records.summary.pendingUserDecisionCount, 0)
-  assert.doesNotMatch(JSON.stringify([before, after, sameCountNewScope]), /Private matter body/)
-  assert.notEqual(sameCountNewScope.version, after.version, 'different permissions are not an unchanged count-only cache hit')
+  assert.equal(after.summary.records.summary.decisionSource, 'unknown')
+  assert.doesNotMatch(JSON.stringify(after), /Private matter body/)
 })
 
 test('unknown records do not hide a change in the summary permission version', async t => {
@@ -280,15 +272,14 @@ test('unknown records do not hide a change in the summary permission version', a
   const source = f.instrumentStorage.read.bind(f.instrumentStorage)
   let missing = false
   f.instrumentStorage.read = async (...args) => { if (missing) throw new Error('fixture records offline'); return source(...args) }
-  await f.assign('old-child', 'flow', ['A'])
   missing = true
-  const before = (await read(f, 'old-child')).rows[0]
+  const before = (await read(f)).rows[0]
   assert.equal(before.status, 'current'); assert.equal(before.summary.records, null)
-  missing = false; await f.assign('old-child', 'flow', ['B']); missing = true
-  const next = (await read(f, 'old-child', before.version)).rows[0]
-  assert.equal(next.status, 'current', 'an equal unavailable records body must not confirm a different scope')
+  await f.save(policy(undefined, { pendingDecisions: { enabled: false } }))
+  const next = (await read(f, 'root', before.version)).rows[0]
+  assert.equal(next.status, 'current')
   assert.notEqual(next.version, before.version)
-  assert.deepEqual(next.summary, before.summary, 'the opaque version is the only change; the old wire reveals no actual grant')
+  assert.equal(next.summary.records, null)
 })
 
 test('each summary item reauthorizes after a queued permission-effect and yields to already queued writers', async t => {
@@ -321,11 +312,11 @@ test('summary abort propagates instead of turning cancelled source work into a s
   const f = await fixture(t, { initialPolicy: policy() }), entered = deferred(), permit = deferred(), source = f.instrumentStorage.read.bind(f.instrumentStorage)
   const controller = new AbortController()
   f.instrumentStorage.read = async (...args) => { entered.resolve(); await permit.promise; return source(...args) }
-  const pending = f.runtime.readSummaries(caller('root'), request('root'), controller.signal)
+  const pending = f.runtime.readSummaries(operator, request('root'), controller.signal)
   await Promise.race([entered.promise, pending.then(() => assert.fail('the enabled summary must enter the records source'))])
   controller.abort(); permit.resolve()
   await assert.rejects(pending, { name: 'AbortError' })
-  await assert.rejects(f.runtime.readSummaries(caller('root'), request('root'), controller.signal), { name: 'AbortError' })
+  await assert.rejects(f.runtime.readSummaries(operator, request('root'), controller.signal), { name: 'AbortError' })
 })
 
 test('cancelled pure summary read returns without blocking an independent queued summary and model read', { timeout: 3500 }, async t => {
@@ -338,11 +329,12 @@ test('cancelled pure summary read returns without blocking an independent queued
     if (instanceId === root) { entered.resolve(); await permit.promise; rootFinished = true; throw new Error('late pure source fault') }
     return source(instanceId, ...args)
   }
-  const aborted = assert.rejects(f.runtime.readSummaries(caller('root'), request('root'), control.signal), error => error === reason)
+  const aborted = assert.rejects(f.runtime.readSummaries(operator, request('root'), control.signal), error => error === reason)
     .then(() => { completed = true })
   await entered.promise
   const summary = read(f, 'other').then(batch => { assert.equal(batch.rows[0].status, 'current'); otherSummary = true })
-  const model = f.runtime.withModelRead(caller('other'), 'other', signal(), async () => { otherModel = true })
+  f.ports.readDeliverySource = async () => assert.fail('an unbound source is not read')
+  const model = f.runtime.deliveryMap(caller('other'), 'other', { action: 'mapped', kind: 'decisions' }, signal()).then(() => { otherModel = true })
   try {
     await settle()
     assert.deepEqual({ completed, otherSummary, otherModel }, { completed: false, otherSummary: false, otherModel: false }, 'ordinary read ordering is preserved')
@@ -392,7 +384,7 @@ test('queued summary cancellation returns promptly without letting others pass a
   f.instrumentStorage.read = (...args) => { sourceCalls++; return source(...args) }
   const writer = f.runtime.serializePolicyPermission(async () => { entered.resolve(); await permit.promise })
   await entered.promise
-  const aborted = assert.rejects(f.runtime.readSummaries(caller('root'), request('root'), control.signal), error => error === reason)
+  const aborted = assert.rejects(f.runtime.readSummaries(operator, request('root'), control.signal), error => error === reason)
     .then(() => { completed = true })
   const other = read(f, 'other').then(batch => { assert.equal(batch.rows[0].status, 'current'); otherComplete = true })
   try {
@@ -409,7 +401,7 @@ test('cancellation does not skip in-flight storage preparation or start its sour
   f.instrumentStorage.prepareRead = async () => { if (++prepares === 1) { entered.resolve(); await permit.promise } }
   const source = f.instrumentStorage.read.bind(f.instrumentStorage)
   f.instrumentStorage.read = (...args) => { sourceCalls++; return source(...args) }
-  const a = assert.rejects(f.runtime.readSummaries(caller('root'), request('root'), control.signal), error => error === reason)
+  const a = assert.rejects(f.runtime.readSummaries(operator, request('root'), control.signal), error => error === reason)
     .then(() => { cancelled = true })
   await entered.promise
   const b = read(f, 'other').then(batch => { assert.equal(batch.rows[0].status, 'current'); independent = true })

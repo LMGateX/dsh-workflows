@@ -66,7 +66,7 @@ test('new Client on a real old-only base server preserves base mount and honestl
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const old = new sdk.Context(); new sdk.TypertRegistry(old)
   old.provide('connection', { operator: f.peer })
-  new host.MattPocockControlsService(old, f.runtime, f.mounted.ports, undefined, undefined, { signal: signal(), track: work => work() })
+  new host.MattPocockControlsService(old, f.runtime, f.mounted.ports, { signal: signal(), track: work => work() })
   t.after(old.typert.register(host.hostRemoteContribution()))
   const gateway = new TypertGatewayService(old, {})
   const { client } = await mountedClient(t, old, gateway, f.peer)
@@ -91,9 +91,10 @@ test('optional namespace registration failure does not abort base services tools
   const unavailable = await client.remote.workflowsRecommendationSupport.readOwnerDecisionPolicy('root', signal())
   assert.equal(unavailable.ok, false)
   assert.equal(unavailable.error.code, 'gateway/service-unavailable')
-  const record = await f.execute('workflows_record', { request: { action: 'read' } })
-  assert.notEqual(record.isError, true)
-  assert.equal(record.value.schemaVersion, 2)
+  const record = await client.remote.workflowsControls.readSession('root', signal())
+  assert.equal(record.ok, true)
+  assert.equal(record.value.instance.ownerSessionId, 'root')
+  assert.equal((await f.execute('workflows_record', { request: { action: 'read' } })).isError, true)
 })
 
 test('new namespace on an old runtime explicitly reports unsupported and never trusts a forged operator peer or request authority', async t => {

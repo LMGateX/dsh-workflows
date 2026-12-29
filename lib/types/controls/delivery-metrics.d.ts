@@ -10,7 +10,7 @@ declare function sourceCounts(): {
     readCount: number;
     events: number;
 };
-type Stage = 'queueMs' | 'authorizationMs' | 'decisionMs' | 'restoreMs' | 'handoffMs' | 'factsMs';
+type Stage = 'queueMs' | 'authorizationMs' | 'decisionMs' | 'restoreMs' | 'handoffMs';
 type Path = 'propose' | 'tool' | 'refresh' | 'configure';
 export type DirectoryStats = Pick<ReturnType<typeof sourceCounts>, 'directoryCount' | 'directorySize' | 'directoryMs' | 'statCount' | 'readCount' | 'events'> & {
     fallback?: string;
@@ -33,8 +33,6 @@ export declare function deliveryWindow(ctx: Context): {
         restores: number;
         restoreMs: number;
         restoreFailed: number;
-        facts: number;
-        factsMs: number;
         propose: {
             opens: number;
             openMs: number;
@@ -111,8 +109,6 @@ export declare function deliveryWindow(ctx: Context): {
         restores: number;
         restoreMs: number;
         restoreFailed: number;
-        facts: number;
-        factsMs: number;
         propose: {
             opens: number;
             openMs: number;

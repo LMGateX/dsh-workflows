@@ -247,7 +247,7 @@ test('decision source loss hides stale counts in the input dock', { skip: !hostR
   narrow.records.summary.decisionSource = 'unknown'
   const f = await mount(t, { view, components: [0], readInputProgress: async () => ok(narrow) })
   assert.match(f.container.textContent, /裁决来源未知/)
-  assert.equal(f.container.querySelector('[data-input-entrance=pending]:not([data-wf-settings])'), null)
+  assert.equal(f.container.querySelectorAll('[data-input-entrance=pending]:not([data-wf-settings])').length, 0)
   assert.equal(f.initial.fullCalls.length, 0)
 })
 test('compact S groups both secondary counts without fetching the roster', { skip: !hostRoot }, async t => {
@@ -263,40 +263,29 @@ test('compact S groups both secondary counts without fetching the roster', { ski
   assert.equal(f.initial.fullCalls.length, 0)
 })
 
-test('Team v2 compact and expanded views agree, then return to S without stale delivery details', { skip: !hostRoot }, async t => {
+test('Team mode has no M or mapping controls and switching to ordinary mode preserves the composer and S', { skip: !hostRoot }, async t => {
   const view = snapshot('native-owner')
-  const usage = (used, capacity) => ({ used, capacity, available: capacity - used, overcommitted: false, overage: 0, gap: capacity - used })
-  view.windows = { instance: view.instance, scope: { kind: 'coordinator' }, T: usage(2, 3), S: { ...usage(1, 3), countKnown: true, depth: null }, tickets: [], executions: [] }
-  view.team = { role: 'lead', used: 2, members: [{ ownerId: 'alpha', name: '甲', taskIds: ['task-1', 'task-2'], omittedTasks: 0 }, { ownerId: 'beta', name: '乙', taskIds: ['task-3'], omittedTasks: 0 }], omittedMembers: 0 }
-  const deliveryCounts = { owners: 1, review: 1, waiting: 1, candidates: 0 }
-  view.team.delivery = { ...deliveryCounts, omitted: 0, rows: [
-    { workflowId: 'flow', localTicketId: 'A', taskId: 'task-1', ownerId: 'alpha', activity: 'helper-running', report: { authorSessionId: 'alpha', value: { state: 'waiting', condition: '独立输入', notifier: '乙', resume: '复验' } } },
-    { workflowId: 'flow', localTicketId: 'B', taskId: null, ownerId: null, activity: 'unlinked', report: null },
-  ] }
+  const S = { used: 1, capacity: 3, available: 2, overcommitted: false, overage: 0, gap: 2, countKnown: true, depth: null }
+  view.windows = { instance: view.instance, scope: { kind: 'coordinator' }, S, tickets: [], executions: [] }
+  view.team = { role: 'lead', used: null }
   let current = view
-  const f = await mount(t, { view, components: [0, 3], readInputProgress: async () => ok({ ...progress(current), windows: { S: current.windows.S }, health: [],
-    ...(current.team === undefined ? {} : { team: { role: 'lead', used: current.team.used, delivery: deliveryCounts } }) }) })
+  const f = await mount(t, { view, components: [0, 3], readInputProgress: async () => ok({ ...progress(current), windows: { S }, health: [],
+    ...(current.team ? { team: current.team } : {}) }) })
   const composer = f.container.querySelector('textarea'); composer.value = '未发送草稿'; composer.focus()
   const section = () => f.container.querySelector('[aria-label="协作进度摘要"]')
-  const member = () => section().querySelector('[data-input-entrance="M"]')
-  const detail = () => section().querySelector('[aria-label="团队成员详情"]')
-  const count = () => [section().querySelector('[data-input-entrance="T"]')?.textContent, member().textContent]
-  assert.deepEqual(count(), [undefined, '关联负责人 1 · 待核 1 · 等待 1'])
-  assert.equal(section().querySelector('[data-input-entrance="S"]'), null)
-  await React.act(async () => member().click())
-  assert.deepEqual(count(), [undefined, '关联负责人 1 · 待核 1 · 等待 1'])
-  const rows = detail().querySelectorAll('[aria-label="逐票交付状态"] li')
-  assert.match(detail()?.textContent ?? '', /甲：task-1、task-2/)
-  assert.match(rows[0].textContent, /flow \/ A · task-1 · 已核实助手在跑.*负责人报告：等待 独立输入/)
-  assert.equal(rows[1].textContent, 'flow / B · 无关联 · 未关联')
-  assert.match(detail().querySelector('details > summary').textContent, /S 在跑诊断/)
+  const noTeamPanel = () => {
+    assert.equal(f.container.querySelectorAll('[data-input-entrance=M], [aria-label="团队成员详情"]').length, 0)
+    assert.doesNotMatch(f.container.textContent, /关联负责人|逐票交付状态|候选报告|workflows_team|workflows_mapping/)
+  }
+  noTeamPanel()
+  assert.match(section().textContent, /仅适用于普通会话/)
+  assert.equal(f.container.querySelectorAll('[data-input-entrance=T], [data-input-entrance=pending], [data-wf-settings]').length, 0)
   const { team: _, ...ordinary } = view
-  current = f.initial.view = ordinary
+  current = f.initial.view = { ...ordinary, policy: { ...ordinary.policy, configurationRevision: ordinary.policy.configurationRevision + 1 } }
+  await f.refreshSummary()
   await f.refresh()
-  assert.equal(detail(), null)
-  assert.equal(member(), null)
+  noTeamPanel()
   assert.equal(section().querySelector('[data-input-entrance="S"]')?.textContent, 'S 1/3')
-  assert.doesNotMatch(section().textContent, /甲|task-1|逐票交付状态|候选报告/)
   assert.equal(composer.value, '未发送草稿')
   assert.strictEqual(composer.ownerDocument.activeElement, composer)
 })
@@ -397,7 +386,7 @@ test('a status opens one full read only on request and cannot show a late block 
   await React.act(async () => f.initial.pending[0].resolve(ok(view)))
   assert.match(f.container.textContent, /待你裁决 1/)
   assert.doesNotMatch(f.container.textContent, /阻塞|Fall|Private title|Earlier private reason/)
-  assert.equal(f.container.querySelectorAll('[data-node-status], article, [aria-label=阻塞节点]').length, 0)
+  assert.equal(f.container.querySelectorAll('[data-node-status], article, [aria-label=阻塞任务]').length, 0)
 })
 
 test('native collapsed progress uses only the bounded current projection; explicit open and close control the full read', { skip: !hostRoot }, async t => {

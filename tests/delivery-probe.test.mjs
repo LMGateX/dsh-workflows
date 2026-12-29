@@ -38,7 +38,7 @@ async function fixture() {
       delivery: { workspaceId: 'W', revision: 0, source: 'none', stamp: 'none', policy: null, lastDenied: { lead: 0, operator: 0, routeLead: 0 } }, valid: () => true }) }), async () => {})
   const caller = { kind: 'agent', principalId: 'agent:' + id, sessionId: id }
   const sync = () => service.synchronize(caller, 'W', signal())
-  const step = (...batch) => service.propose(caller, signal(), 1, true, false, batch)
+  const step = (...batch) => service.propose(caller, signal(), 1, batch)
   const splice = (inserted, removedCount = 0, outcome) => session.append('agent/inbox/spliced', { target: 'next-step', start: 0,
     inserted, removedCount, ...(outcome && { outcome }) })
   const enter = () => session.append('step/start', { turn: 1, step: 1 })
@@ -150,7 +150,7 @@ test('one lease restores selected mail and routes a new claim while refresh alwa
   assert.equal(state.closes, state.opens)
 })
 
-test('automatic body restoration never joins the responsibility directory just because the user also granted facts', async () => {
+test('automatic body restoration never joins the responsibility directory or expose task annotations', async () => {
   const { service, session, step, splice, enter, commit, invoke } = await fixture()
   const item = mail()
   splice([item]); splice([], 1)
@@ -159,21 +159,19 @@ test('automatic body restoration never joins the responsibility directory just b
   const { itemId, version } = (await invoke({ action: 'list' })).items[0]
   await invoke({ action: 'update', operationId: 'select', changes: [{ itemId, version, expectedStateRevision: 0, to: 'current' }] })
   await service.invoke('configureDelivery', { kind: 'user', sessionId: null, principalId: 'operator' }, session.id, {
-    operationId: 'facts', confirmed: true, expectedPolicyRevision: 0, workspaceId: 'W', level: 'L0', enabled: true, leadRef: 'lead', expectedGrantRevision: 0,
-    grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'], member: [], operator: [] } }, signal())
+    operationId: 'explicit', confirmed: true, expectedPolicyRevision: 0, workspaceId: 'W', level: 'L0', enabled: true, leadRef: 'lead', expectedGrantRevision: 0,
+    grants: { lead: ['inboxBody', 'inboxUpdate'], member: [], operator: [] } }, signal())
   for (let i = 0; i < 2; i++) {
     const result = await step(user)
     assert.equal(result.missing, false)
     assert.deepEqual(result.current[0].blocks, item.content)
     assert.equal(result.current[0].responsibilities, undefined)
   }
-  assert.equal(service.metrics().facts, 0)
   assert.equal(service.metrics().precise, 1)
   // There is no sourced responsibility to look up, even on an explicit read.
   const page = await invoke({ action: 'list' })
   assert.deepEqual(page.items[0].blocks, item.content)
   assert.equal(page.items[0].responsibilities, undefined)
-  assert.equal(service.metrics().facts, 0)
 })
 
 test('incomplete and advancing reads publish no new cursor', async () => {
@@ -286,4 +284,13 @@ test('service timing rolls over without logging identities, text or a per-step d
   assert.doesNotMatch(state.logs[0], /private|recipient/)
   assert.equal(JSON.parse(state.logs[0]).empty, 255)
   assert.equal(service.metrics().proposals, 0)
+})
+
+test('only inbox access is advertised, never the responsibility service', async () => {
+  const { service, session, ctx } = await fixture()
+  const operator = { kind: 'user', sessionId: null, principalId: 'operator' }
+  assert.deepEqual((await service.invoke('deliverySettings', operator, session.id, {}, signal())).supportedRights, ['inboxBody', 'inboxUpdate'])
+  assert.equal(service.observe, undefined)
+  await assert.rejects(service.invoke('responsibility', operator, session.id, {}, signal()), { code: 'access-denied' })
+  assert.deepEqual(service.names(ctx.agents.get(session.id), session.id, 'W'), ['workflows_inbox'])
 })

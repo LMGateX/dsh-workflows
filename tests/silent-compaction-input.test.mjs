@@ -93,7 +93,7 @@ async function startNativeCompactor(t, { send } = {}) {
   return { ctx, session, sdk, header, user, developer, compact, inputs, downstream, adapter }
 }
 
-test('mounted Host filters native compaction only for the actual silent Agent before downstream', options, async t => {
+test('mounted Host filters native compaction only for the actual Agent under current permissions before downstream', options, async t => {
   const { mountedFixture, operator, policy, signal } = await import('./fixtures/runtime-host.mjs')
   const { LlmRuntime, LlmAdapter, createUserMessage } = await load('@deepseek-ai/dsh-llm')
   const seen = [], passed = []
@@ -104,7 +104,7 @@ test('mounted Host filters native compaction only for the actual silent Agent be
   }())
   f.ctx.on('llm/stream', (input, next) => { passed.push(input.tools.map(tool => tool.name)); return next() })
   const make = (id, purpose = 'compaction') => ({ ...config, purpose, sessionId: id,
-    tools: ['bash', 'workflows_record'].map(schema),
+    tools: ['bash', 'workflows_record', 'workflows_recommendation'].map(schema),
     messages: [createUserMessage({ content: [{ type: 'text', text: 'ordinary input' }], source: { kind: 'user' } })],
   })
   const send = async input => { for await (const _ of f.ctx.llm.stream(input)) { /* inert stream */ } }
@@ -113,7 +113,7 @@ test('mounted Host filters native compaction only for the actual silent Agent be
   await send(make(f.root.id, 'conversation'))
   await f.runtime.savePolicy(operator, policy(), 0, signal())
   await send(make(f.root.id))
-  assert.deepEqual(passed, [['bash'], ['bash', 'workflows_record'], ['bash', 'workflows_record'], ['bash', 'workflows_record']])
+  assert.deepEqual(passed, [['bash'], ['bash', 'workflows_record', 'workflows_recommendation'], ['bash', 'workflows_record', 'workflows_recommendation'], ['bash', 'workflows_recommendation']])
   assert.deepEqual(seen.map(input => input.tools.map(tool => tool.name)), passed)
 })
 
@@ -215,6 +215,35 @@ test('auxiliary request projection leaves conversation, other purposes, and immu
     assert.deepEqual(toolNames(request), ['workflows_record'])
   }
   assert.equal(projectSilentCompactionInput({ ...input, purpose: 'compaction', tools: [schema('read')] }), null)
+
+  // ON is not permission to rehydrate old assignments, tools, or configuration.
+  const user = (source, text) => ({ role: 'user', source, content: [{ type: 'text', text }] })
+  const marker = 'Current runtime facts (null means unavailable/unknown, not zero):\n'
+  const historical = marker + JSON.stringify({ team: { used: 3 }, windows: { T: { used: 17 } }, records: { taskReferences: ['old'] } })
+  const quoted = user({ kind: 'user' }, historical)
+  const notice = notificationId => user({ kind: 'workflows-controls-notification', form: 'notice', notificationId }, 'old notice')
+  const stop = notice('native-stop:worker:1')
+  const snapshots = [historical, 'workflows_record read\n' + historical, '{"assignment":{},"records":{}}',
+    'Assigned worker instrument state: workflows_record\n{}', 'Workflows reference update (replaces the named values; null means cleared): {"T":3}']
+    .map(text => user({ kind: 'workflows-controls', form: 'snapshot', sections: [{ name: 'collaboration-instrument', text }] }, text))
+  const tools = ['team_task_get', 'workflows_team', 'workflows_inbox', 'workflows_recommendation', 'workflows_record'].map(schema)
+  const messages = [quoted, ...snapshots, notice('decision:old'), stop]
+  const request = { ...input, purpose: 'compaction', tools, toolHistory: { tools, updates: [{ messageId: 'a', additions: tools }] }, messages }
+  const before = structuredClone(request)
+  const projected = projectSilentCompactionInput(request, ['workflows_inbox', 'workflows_recommendation'])
+  assert.deepEqual(projected.messages, [quoted, stop])
+  for (const page of [projected, projected.toolHistory, { tools: projected.toolHistory.updates[0].additions }]) {
+    assert.deepEqual(toolNames(page), ['team_task_get', 'workflows_inbox', 'workflows_recommendation'])
+  }
+  const limited = projectSilentCompactionInput(request, ['workflows_inbox'])
+  assert.deepEqual(toolNames(limited), ['team_task_get', 'workflows_inbox'])
+  const { renderToolsSdk } = await load('@deepseek-ai/dsh-tool-registry-ptc')
+  const sdk = names => renderToolsSdk(names.map(name => ({ ...schema(name), output: {} })))
+  const system = { role: 'system', source: { kind: 'system-prompt', sections: [{ name: 'tools:sdk', state: 'active', contentIndex: 0 }] },
+    content: [{ type: 'text', text: sdk(toolNames(request)) }] }
+  const ptc = projectSilentCompactionInput({ ...request, messages: [system] }, ['workflows_inbox'])
+  assert.equal(ptc.messages[0].content[0].text, sdk(['team_task_get', 'workflows_inbox']))
+  assert.deepEqual(request, before)
 })
 
 test('cancellation crosses the native continuation without replacing the stream or committing a summary', options, async t => {

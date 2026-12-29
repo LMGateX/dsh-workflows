@@ -26,7 +26,7 @@ function identity(view: ClientSessionSnapshot): string {
     view.policy.display.inputSummary, view.policy.extensionEnabled, view.policy.workspaceEnabled, view.health])
 }
 function allowed(view: ClientSessionSnapshot): boolean {
-  return view.policy.display.inputSummary && view.caller.kind === 'user' && view.records?.scope.kind !== 'assigned' && view.windows?.scope.kind !== 'assigned'
+  return !view.team && view.policy.display.inputSummary && view.caller.kind === 'user' && view.records?.scope.kind !== 'assigned' && view.windows?.scope.kind !== 'assigned'
     && !view.health.some(row => row.scope === 'native-executions' && row.status !== 'current')
 }
 /** One activation, one publication; no per-session maps, retain or business data. */

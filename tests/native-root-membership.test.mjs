@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mountedFixture, caller, signal, actualAgent, deferred, core } from './fixtures/runtime-host.mjs'
+import { operator, mountedFixture, signal, actualAgent, deferred, core } from './fixtures/runtime-host.mjs'
 
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)) }
 const runner = (id, parent) => Object.assign(actualAgent(id, { parent, managed: true }), { status: 'running' })
@@ -18,12 +18,12 @@ test('root owner counts a runner below two cold creators on its first mounted re
     })
   } })
   f.agents.set('leaf', runner('leaf', 'cold-b'))
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   const first = await read()
   assert.equal(first.windows.S.used, 1)
   assert.equal(first.windows.S.countKnown, true)
   assert.deepEqual(first.windows.S.depth, { direct: 0, deeper: 0, unknown: 1, levels: {} })
-  await assert.rejects(f.runtime.readSession(caller('leaf'), 'leaf', signal()), { code: 'feature-disabled' }, 'runtime-root count facts cannot substitute for current business lineage authorization')
+  await assert.rejects(f.runtime.readSession(operator, 'leaf', signal()), { code: 'feature-disabled' }, 'runtime-root count facts cannot substitute for current business lineage authorization')
   await settle(); await read()
   const baseline = calls
   for (let i = 0; i < 4; i++) assert.equal((await read()).windows.S.used, 1)
@@ -50,7 +50,7 @@ test('a verified cold creator log does not manufacture missing workspace identit
   } })
   assert.equal(await f.mounted.ports.readSessionPolicy('leaf', signal()), undefined)
   assert.deepEqual([...new Set(readers)], [intermediate.id, unverified.id]); assert.deepEqual(disposals, readers)
-  await assert.rejects(f.runtime.readSession(caller('leaf'), 'leaf', signal()), { code: 'feature-disabled' }, 'the live child and intermediate cwd cannot supply the missing root workspace')
+  await assert.rejects(f.runtime.readSession(operator, 'leaf', signal()), { code: 'feature-disabled' }, 'the live child and intermediate cwd cannot supply the missing root workspace')
 })
 
 test('a nonroot owner excludes siblings and marks an unclosed same-tree creator chain unknown', async t => {
@@ -80,11 +80,11 @@ test('runtime full and model current reads revalidate root ownership without lif
       async listChildren() { return [direct('child')] },
     })
   } })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   await read(); await settle(); assert.equal((await read()).windows.S.used, 1)
   childRoot = f.agents.get('other')
   assert.equal((await read()).windows.S.used, 0, 'same Agent/header/status but another runtime root invalidates a hot projection')
-  const current = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
+  const current = await f.runtime.readObservedSession(operator, 'root', signal())
   assert.equal(current.windows.S.used, 0)
   assert.equal(current.windows.S.countKnown, true)
 })
@@ -98,7 +98,7 @@ test('root proof refusal remains unknown after a late clean catalog and preserve
       listChildren() { return listing.promise },
     })
   } })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   assert.equal((await read()).windows.S.used, 1)
   refused = true; listing.resolve([direct('child')]); await settle()
   const denied = await read()
@@ -123,7 +123,7 @@ test('different roots, ordinary forks and external catalog rows stay outside loc
   const other = actualAgent('other'), forkChild = runner('fork-child', 'fork'), outside = runner('outside', 'cold-outside')
   roots.set(forkChild, fork); roots.set(outside, other)
   for (const a of [fork, other, forkChild, outside]) f.agents.set(a.id, a)
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   assert.equal((await read()).windows.S.used, 1)
   await settle(); assert.equal((await read()).windows.S.countKnown, true)
   const baseline = f.mounted.ports.nativeSubagentCountState('root').liveMembershipToken
@@ -144,7 +144,7 @@ test('same-id root and service replacement cannot certify stale runtime membersh
     provider = { rootOf() { return root }, async listChildren() { return [direct('child')] } }
     ctx.provide('subagents', provider)
   } })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   await read(); await settle(); assert.equal((await read()).windows.S.countKnown, true)
   f.agents.set('root', actualAgent('root'))
   assert.equal((await read()).windows.S.countKnown, false, 'returned old root is no longer the exact registry root')
@@ -163,7 +163,7 @@ test('legacy service cannot turn an unclosed cold chain into known zero', async 
     agents.delete('child'); ctx.provide('subagents', { async listChildren() { return [direct('cold-a')] } })
   } })
   f.agents.set('leaf', runner('leaf', 'cold-b'))
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   for (let i = 0; i < 2; i++) {
     const snapshot = await read()
     assert.equal(snapshot.windows.S.used, 0)
@@ -189,7 +189,7 @@ test('runtime-root-only members retain stop event routing across cold creators a
     ctx.provide('subagents', { rootOf() { return root }, async listChildren() { return [direct('cold-a')] } })
   } })
   const leaf = runner('leaf', 'cold-b'); f.agents.set(leaf.id, leaf)
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   assert.equal((await read()).windows.S.used, 1)
   const end = { id: 'leaf', provider: 'controlled', local: true, stopReason: 'refusal', runId: 'run-c' }
   leaf.status = 'idle'
@@ -215,7 +215,7 @@ test('public catalog projection validates named rows and releases every observat
         }, [Symbol.dispose]() { releases++ } }
       } })
     } })
-    const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+    const read = () => f.runtime.readSession(operator, 'root', signal())
     await read(); await settle()
     const snapshot = await read()
     assert.equal(snapshot.windows.S.used, 1)
@@ -262,7 +262,7 @@ test('the A to B live cut rebuilds when runtime ownership changes after the coun
     return value
   }
   change = true
-  const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+  const snapshot = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snapshot.windows.S.used, 0, 'the old body cannot be stamped with a new ownership token')
   assert.equal(snapshot.windows.S.countKnown, true)
 })
@@ -285,7 +285,7 @@ test('verified other-root runtime members do not rebuild an owner full projectio
     ownership.set(child, root)
     ctx.provide('subagents', { rootOf(agent) { return ownership.get(agent) ?? agent }, async listChildren() { return [direct('child')] } })
   } })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   await read(); await settle(); await read()
   let reads = 0
   const fullRead = core.SessionInstruments.prototype.read

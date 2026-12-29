@@ -37,7 +37,7 @@ async function bindQuestions(f, count) {
     }))
     const expectedRevision = sources.size
     sources.set(source, JSON.stringify({ revision: 1, decisions }))
-    await f.runtime.deliveryMap(caller('root'), 'root', { kind: 'decisions', action: 'map', expectedRevision,
+    await f.runtime.deliveryMap(operator, 'root', { kind: 'decisions', action: 'map', expectedRevision,
       operationId: `bind-${start}`, mapping: { workflowId: `questions-${start}`, source } }, signal())
   }
   return { get reads() { return reads }, count: sources.size, bytes: [...sources.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0) }
@@ -65,7 +65,7 @@ function sourceDocument(instance, oldVersions) {
     } })
   }
   // Session questions survive only in storage. Retain an equally deep, authorized
-  // workflow history for the independent full-read payload and capture comparison.
+  // workflow history for the independent full-read projection comparison.
   for (let version = 0; version <= oldVersions; version++) {
     const revision = events.length + 1
     const title = version === oldVersions ? CURRENT_MARKER : HISTORY_MARKER + '-' + version
@@ -109,7 +109,7 @@ async function sourceFixture(t, oldVersions, buildSource = sourceDocument, optio
 test('summary scale matrix keeps current payloads history-free and checks hot Domain source health', async t => {
   const matrix = []
   for (const oldVersions of [0, 30, 3000]) {
-    // Separate runtimes: full read's history capture/replay cannot contaminate
+    // Separate runtimes: full read's cached projection cannot contaminate
     // summary hot samples. Cold source validation is measured, not wished away.
     const summaryCase = await sourceFixture(t, oldVersions)
     const { f, state } = summaryCase
@@ -163,11 +163,12 @@ test('summary scale matrix keeps current payloads history-free and checks hot Do
     assert.equal(full.records.decisions.length, 1)
     assert.equal(full.records.decisions[0].value.question, QUESTION_MARKER)
     assert.deepEqual(full.records.decisions[0].history, [])
-    assert.equal(full.records.workflows.find(row => row.workflowId === 'visible').history.length, oldVersions + 1)
+    assert.deepEqual(full.records.workflows, [])
+    assert.equal(fullCase.state.document.events.filter(row => row.command.workflowId === 'visible').length, oldVersions + 1)
     assert.equal(JSON.stringify(full).includes(LEGACY_MARKER), false)
     assert.equal(fullCase.state.document.events.filter(row => row.command.action === 'put-decision').length, oldVersions + 1)
-    assert.equal(JSON.stringify(full).includes(CURRENT_MARKER), true)
-    assert.equal(JSON.stringify(full).includes(HISTORY_MARKER), oldVersions > 0)
+    assert.equal(JSON.stringify(full).includes(CURRENT_MARKER), false)
+    assert.equal(JSON.stringify(full).includes(HISTORY_MARKER), false)
     assert(fullBytes > currentBytes)
     assert.equal(fullCase.state.writes, 0)
     matrix.push({ oldDecisionVersions: oldVersions, oldWorkflowVersions: oldVersions, currentDecisionCount: 1,
@@ -177,17 +178,19 @@ test('summary scale matrix keeps current payloads history-free and checks hot Do
       coldMs: { summarySourceHydrateValidate: round(summaryCase.sourceHydrateValidateMs),
         firstRuntimeSummaryAfterHydrate: round(firstRuntimeSummaryMs),
         fullSourceHydrateValidate: round(fullCase.sourceHydrateValidateMs),
-        firstFullRuntimeIncludingCapture: round(firstFullRuntimeMs) },
+        firstFullRuntimeAfterHydrate: round(firstFullRuntimeMs) },
       hotUncontendedFacadeMs: { current: distribution(currentTimes), unchanged: distribution(unchangedTimes) },
       hotSourceChecks: { currentAndUnchanged: hotSourceChecks, expected: SAMPLES * 2 },
     })
   }
-  assert(matrix[1].payloadBytes.fullRuntime > matrix[0].payloadBytes.fullRuntime)
-  assert(matrix[2].payloadBytes.fullRuntime > matrix[1].payloadBytes.fullRuntime)
+  assert(matrix[1].sourceBytes > matrix[0].sourceBytes)
+  assert(matrix[2].sourceBytes > matrix[1].sourceBytes)
+  const sizes = matrix.map(row => row.payloadBytes.fullRuntime)
+  assert(Math.max(...sizes) - Math.min(...sizes) < 128, 'revision widths can vary; retained bodies cannot enter current responses')
   assert.equal(new Set(matrix.map(row => row.payloadBytes.unchangedSummary)).size, 1)
   console.log(JSON.stringify({ metric: 'summary-history-scale', backend: 'real Domain InstrumentStorage adapter; stable in-memory table',
     boundary: 'JSON facade payloads, no RPC envelope/compression/browser decoding; uncontended facade latency includes authorization and microtask scheduling',
-    cold: 'Source hydrate/validation and first Runtime summary are separate; cold parse can scale with history. Full reads use separate runtimes and include history capture.',
+    cold: 'Source hydrate/validation and first Runtime summary are separate; cold parse can scale with history. Full reads use separate runtimes without history capture.',
     defaultHistoryLimit: 3000, matrix }))
 })
 
@@ -218,7 +221,7 @@ test('summary waits behind an earlier full read in the permission FIFO instead o
   }
   const fullStart = performance.now()
   let fullResolvedAt
-  const fullRead = f.runtime.readSession(caller('root'), 'root', signal()).then(value => {
+  const fullRead = f.runtime.readSession(operator, 'root', signal()).then(value => {
     fullResolvedAt = performance.now(); return value
   })
   let summaryRead
@@ -331,9 +334,8 @@ function assertConsumedObligation(messages, questions) {
   assert.equal(facts.records.decisions, undefined)
   assert.equal(text.includes(QUESTION_MARKER), false)
   assert.equal(text.includes(LEGACY_MARKER), false)
-  const workflow = facts.records.workflows.rows.find(row => row.workflowId === 'visible')
-  assert.equal(workflow.value.title, CURRENT_MARKER)
-  assert.deepEqual(workflow.source.author, { kind: 'agent', principalId: 'agent:root', sessionId: 'root' })
+  assert.equal(facts.records.workflows, undefined)
+  assert.equal(text.includes(CURRENT_MARKER), false)
   return Buffer.byteLength(text)
 }
 
@@ -354,9 +356,9 @@ test('hot preStep latency is characterized with two independent summary clients 
     const sample = await sourceFixture(t, 0, sourceDocument, { consumptionTimeoutMs: 1000 }, questions)
     const { f, state } = sample
     f.ports.snapshotVisible = () => false
-    await f.runtime.readSession(caller('root'), 'root', signal())
+    await f.runtime.readSession(operator, 'root', signal())
     await settle()
-    await f.runtime.readSession(caller('root'), 'root', signal())
+    await f.runtime.readSession(operator, 'root', signal())
     const turnKey = 200 + 2 * questions + summaryClients / 2
     const warm = await f.runtime.preStep(caller('root'), signal(), [], turnKey + ':0')
     assertConsumedObligation(warm, questions)
@@ -434,7 +436,7 @@ test('hot preStep latency is characterized with two independent summary clients 
         firstSourceEntryToPreStepReturn: round(stepReturnedAt - stepSourceEnteredAt),
         preStepRequestTotal: round(stepReturnedAt - stepSubmittedAt) },
       sourceChecksWhileGated: 0, sourceChecksAfterRelease: state.gets - beforeChecks, consumedMessageBytes: consumedBytes,
-      pendingUserDecisions: 1, retainedSourceAuthor: 'agent:root' }))
+      pendingUserDecisions: 1, legacyIdentityVisible: false }))
   } finally {
     releaseSummary.resolve()
     await Promise.allSettled([blockedSummary, ...(pendingStep ? [pendingStep] : [])])

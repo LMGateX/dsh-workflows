@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, operator, actualAgent, deferred, caller, signal, policy, mountedFixture, loadSDK, core } from './fixtures/runtime-host.mjs'
+import { seedLegacyHistory, fixture, operator, actualAgent, deferred, caller, signal, policy, mountedFixture, loadSDK } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
 // Public Runtime callers, real createHostAuthority closure and controlled source ports.
@@ -60,7 +60,7 @@ test('active full read cancellation at fifth stat stops all subsequent source op
 })
 
 
-for (const method of ['readSummaries', 'readSession', 'readModelCurrent']) test(method + ' delivers the read signal to active stat/observe and rejects late source completion', async t => {
+for (const method of ['readSummaries', 'readSession', 'readObservedSession']) test(method + ' delivers the read signal to active stat/observe and rejects late source completion', async t => {
   const f = await coldFixture(t), entered = deferred(), release = deferred()
   f.onObserve(async received => { entered.resolve(received); await release.promise })
   const pending = f.read(method)
@@ -84,7 +84,7 @@ for (const abortAt of [10, 12, 14]) test('full read stops later authority stages
 })
 
 
-for (const method of ['readSummaries', 'readSession', 'readModelCurrent']) test(method + ' normal complete read forwards signal at every source boundary', async t => {
+for (const method of ['readSummaries', 'readSession', 'readObservedSession']) test(method + ' normal complete read forwards signal at every source boundary', async t => {
   const f = await coldFixture(t)
   const view = await f.read(method)
   assert.ok(method === 'readSummaries' ? view.rows[0].status === 'current' : view.instance.ownerSessionId === 'root')
@@ -95,7 +95,7 @@ for (const method of ['readSummaries', 'readSession', 'readModelCurrent']) test(
 })
 
 
-for (const method of ['readSummaries', 'readSession', 'readModelCurrent']) {
+for (const method of ['readSummaries', 'readSession', 'readObservedSession']) {
   test(method + ' pre-abort and FIFO-queued abort start zero source work', async t => {
     const f = await coldFixture(t)
     f.control.abort(f.reason)
@@ -124,19 +124,19 @@ for (const method of ['readSummaries', 'readSession', 'readModelCurrent']) {
   })
 }
 
-test('assigned nested model read passes signal through every real ancestor scope check', async t => {
+test('nested operator read passes signal through every real ancestor scope check', async t => {
   const f = await coldFixture(t), leaf = actualAgent('nested-caller', { parent: f.child.id, managed: true })
   await f.created(leaf)
   await new Promise(resolve => setImmediate(resolve))
   f.statSignals.length = 0; f.observeSignals.length = 0
-  const read = await f.runtime.readModelCurrent(caller(leaf.id), leaf.id, f.control.signal)
-  assert.equal(read.scope.kind, 'assigned')
+  const read = await f.runtime.readSession(operator, leaf.id, f.control.signal)
+  assert.equal(read.instance.ownerSessionId, 'root')
   assert.ok(f.statSignals.length > 0)
   assert.ok(f.statSignals.every(received => received === f.control.signal), 'scope lineage is not a cancellation-free authority island')
 })
 
 
-for (const method of ['readSession', 'readModelCurrent']) test(method + ' rejects cancelled observe fault with exact caller reason', async t => {
+for (const method of ['readSession', 'readObservedSession']) test(method + ' rejects cancelled observe fault with exact caller reason', async t => {
   const f = await coldFixture(t), entered = deferred(), release = deferred()
   f.onObserve(async () => { entered.resolve(); await release.promise; throw new Error('observe denied after abort') })
   const pending = f.read(method), rejected = assert.rejects(pending, error => error === f.reason)
@@ -168,7 +168,7 @@ test('mounted Remote forwards combined transport signal into its first cold auth
   assert.equal(stats, 1)
 })
 
-for (const method of ['readSession', 'readModelCurrent']) test(method + ' stops before new storage work after an awaited reference read aborts', async t => {
+for (const method of ['readSession', 'readObservedSession']) test(method + ' stops before new storage work after an awaited reference read aborts', async t => {
   const f = await coldFixture(t)
   let intercepted = false, afterAbortReads = 0
   const wrapped = new WeakSet()
@@ -210,12 +210,13 @@ test('real RC1 Session own descriptor uses the same cancellable authority and ba
 test('read cancellation leaves accepted source compaction, consumption frontier and retained history intact', async t => {
   const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 2000 })
   await f.apply('put-workflow', { value: { title: 'Historical source', axes: [] } })
+  await seedLegacyHistory(f)
   await f.reopen()
   const before = await f.read()
   const entered = deferred(), release = deferred(), control = new AbortController(), reason = new Error('cancel frontier consumer')
   const swap = f.instrumentStorage.compareAndSwap.bind(f.instrumentStorage)
   f.instrumentStorage.compareAndSwap = async (...args) => { entered.resolve(); await release.promise; return swap(...args) }
-  const writing = f.runtime.historyAction(caller('root'), 'root', { action: 'compact-source', domain: 'records',
+  const writing = f.runtime.historyAction(operator, 'root', { action: 'compact-source', domain: 'records',
     request: { operationId: 'accepted-producer', expectedRevision: before.records.revision } }, signal())
   await entered.promise
   const reading = f.runtime.preStep(caller('root'), control.signal, [], 'frontier-cancel')
@@ -230,12 +231,13 @@ test('read cancellation leaves accepted source compaction, consumption frontier 
   assert.equal((await f.instrumentStorage.read(before.instance.instrumentInstanceId)).checkpoint.throughRevision, 2)
   const fresh = await f.runtime.preStep(caller('root'), signal(), [], 'frontier-recover')
   const text = fresh.flatMap(message => message.content.map(part => part.text ?? '')).join('')
-  assert.match(text, /Historical source/)
+  assert.match(text, /Current runtime facts/)
+  assert.doesNotMatch(text, /Historical source/)
   assert.doesNotMatch(text, /durability-commit-failed|consumption-timeout/)
-  const retained = await f.runtime.historyAction(caller('root'), 'root', { action: 'query', query: { kind: 'workflow' } }, signal())
+  const retained = await f.runtime.historyAction(operator, 'root', { action: 'query', query: { kind: 'workflow' } }, signal())
   assert.equal(retained.total, 1)
   assert.equal(retained.sourceRevisions.records, 2)
-  const detail = await f.runtime.historyAction(caller('root'), 'root', { action: 'detail', historyIds: [retained.rows[0].historyId] }, signal())
+  const detail = await f.runtime.historyAction(operator, 'root', { action: 'detail', historyIds: [retained.rows[0].historyId] }, signal())
   assert.equal(detail.rows[0].snapshot.title, 'Historical source')
 })
 
@@ -274,62 +276,7 @@ test('proofless fallback checks cancellation after awaiting an unavailable stat 
   assert.equal(f.counts.observes, 0)
 })
 
-test('preStep retained-history preparation receives its signal and stops immediately without false history failure', async t => {
-  const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 2000 })
-  await new Promise(resolve => setImmediate(resolve))
-  const previous = await f.read()
-  await new Promise(resolve => setImmediate(resolve)) // independent replay producer settles before measurement
-  assert.ok(await f.instrumentStorage.compareAndSwap(previous.instance.instrumentInstanceId, 0, { schemaVersion: 1, ...previous.instance, revision: 1, events: [{ revision: 1, recordedAt: 1, author: caller('root'), command: { action: 'put-workflow', operationId: 'retained-source', expectedRevision: 0, workflowId: 'flow', value: { title: 'Retained source', axes: [] } } }] }))
-  const control = new AbortController(), reason = new Error('abort retained read before capture')
-  const original = core.SessionInstruments.prototype.read
-  let retained = false, calls = 0, received, afterAbortReads = 0, afterAbortIdentities = 0
-  core.SessionInstruments.prototype.read = async function(...args) {
-    retained = true; calls++; received = args[3]
-    try { return await original.apply(this, args) } finally { retained = false }
-  }
-  t.after(() => { core.SessionInstruments.prototype.read = original })
-  const read = f.controlsStorage.read.bind(f.controlsStorage)
-  f.controlsStorage.read = async (...args) => {
-    if (control.signal.aborted) afterAbortReads++
-    const result = await read(...args)
-    if (retained && !control.signal.aborted) control.abort(reason)
-    return result
-  }
-  const resolve = f.ports.authority.resolveSession
-  f.ports.authority.resolveSession = async (...args) => { if (control.signal.aborted) afterAbortIdentities++; return resolve(...args) }
-  await assert.rejects(f.runtime.preStep(caller('root'), control.signal, [], 'retained-cancel'), error => error === reason)
-  await f.runtime.serializePolicyPermission(async () => {})
-  assert.equal(calls, 1)
-  assert.ok(received instanceof AbortSignal)
-  assert.equal(received.reason, reason)
-  assert.equal(afterAbortReads, 0)
-  assert.equal(afterAbortIdentities, 0)
-  core.SessionInstruments.prototype.read = original
-  const current = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  assert.ok(!current.collections.health.rows.some(row => row.preview.scope === 'history'), 'caller abort is not a history source failure')
-})
-
-
-test('preStep stops captureOthers preparation before the next independent source or capture', async t => {
-  const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 2000 })
-  await f.read(); await new Promise(resolve => setImmediate(resolve))
-  const control = new AbortController(), reason = new Error('abort other history preparation')
-  let windows = 0, afterAbortReads = 0
-  const readWindow = f.windowStorage.read.bind(f.windowStorage)
-  f.windowStorage.read = async (...args) => { const result = await readWindow(...args); if (++windows === 2) control.abort(reason); return result }
-  const wrap = store => { const read = store.read.bind(store); store.read = async (...args) => { if (control.signal.aborted) afterAbortReads++; return read(...args) } }
-  for (const store of f.units.values()) wrap(store)
-  wrap(f.controlsStorage); wrap(f.instrumentStorage)
-  await assert.rejects(f.runtime.preStep(caller('root'), control.signal, [], 'other-capture-cancel'), error => error === reason)
-  await f.runtime.serializePolicyPermission(async () => {})
-  assert.equal(windows, 2)
-  assert.equal(afterAbortReads, 0)
-  const current = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  assert.ok(!current.collections.health.rows.some(row => row.preview.scope === 'history'))
-})
-
-
-for (const [method, stage] of [['readSession', 'workspace'], ['readModelCurrent', 'workspace'], ['readSession', 'runtime'], ['readModelCurrent', 'runtime'], ['readSession', 'grants']]) {
+for (const [method, stage] of [['readSession', 'workspace'], ['readSession', 'runtime'], ['readObservedSession', 'workspace'], ['readObservedSession', 'runtime']]) {
   for (const abort of [false, true]) test(method + ' ' + stage + ' rejected await ' + (abort ? 'preserves original abort' : 'preserves normal source fault'), async t => {
     const f = await fixture(t, { known: true, initialPolicy: policy() })
     await f.read(); await new Promise(resolve => setImmediate(resolve))
@@ -340,117 +287,8 @@ for (const [method, stage] of [['readSession', 'workspace'], ['readModelCurrent'
     if (stage === 'workspace') {
       f.ctx.workspaceRegistry.environments.unavailable = reject
     } else if (stage === 'runtime') f.units.get('runtime_bindings').read = reject
-    else f.ports.readPolicyGrants = reject
     const pending = f.runtime[method](operator, 'root', control.signal)
     const rejected = assert.rejects(pending, error => error === (abort ? reason : fault))
     await entered.promise; if (abort) control.abort(reason); release.resolve(); await rejected
   })
 }
-
-
-test('accepted history CAS settles after consumer abort, preserves capture marks and starts no next source', async t => {
-  const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 2000 })
-  const previous = await f.read(); await new Promise(resolve => setImmediate(resolve))
-  assert.ok(await f.instrumentStorage.compareAndSwap(previous.instance.instrumentInstanceId, 0, { schemaVersion: 1, ...previous.instance, revision: 1, events: [{ revision: 1, recordedAt: 1, author: caller('root'), command: { action: 'put-workflow', operationId: 'accepted-history-source', expectedRevision: 0, workflowId: 'retained', value: { title: 'History commit survives abort', axes: [] } } }] }))
-  const store = [...f.units].find(([name]) => name.startsWith('history_'))[1]
-  const entered = deferred(), release = deferred(), control = new AbortController(), reason = new Error('cancel accepted capture consumer')
-  const swap = store.compareAndSwap.bind(store)
-  let settled = false, afterAbortReads = 0, retainedCalls = 0
-  store.compareAndSwap = async (...args) => { entered.resolve(); await release.promise; const result = await swap(...args); settled = true; return result }
-  const fullRead = core.SessionInstruments.prototype.read
-  core.SessionInstruments.prototype.read = async function(...args) { retainedCalls++; return fullRead.apply(this, args) }
-  t.after(() => { core.SessionInstruments.prototype.read = fullRead; release.resolve() })
-  for (const source of [f.controlsStorage, f.windowStorage, f.instrumentStorage]) {
-    const read = source.read.bind(source)
-    source.read = async (...args) => { if (control.signal.aborted) afterAbortReads++; return read(...args) }
-  }
-  const pending = f.runtime.preStep(caller('root'), control.signal, [], 'accepted-capture')
-  const rejected = assert.rejects(pending, error => error === reason)
-  await entered.promise; control.abort(reason); release.resolve(); await rejected
-  await f.runtime.serializePolicyPermission(async () => {})
-  assert.equal(settled, true)
-  assert.equal(afterAbortReads, 0, 'accepted history write may settle but no next capture source may start')
-  const retained = await new core.SessionHistory(previous.instance, store).query({ kind: 'workflow' })
-  assert.equal(retained.total, 1)
-  assert.equal(retainedCalls, 1)
-  const current = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  assert.ok(!current.collections.health.rows.some(row => row.preview.scope === 'history'))
-  const messages = await f.runtime.preStep(caller('root'), signal(), [], 'capture-recovered')
-  assert.match(messages.flatMap(message => message.content.map(part => part.text ?? '')).join(''), /History commit survives abort/)
-  assert.equal(retainedCalls, 1, 'successful accepted capture mark must not be discarded by caller abort')
-})
-
-
-for (const abort of [false, true]) test('scope preparation rejection ' + (abort ? 'does not invent a history failure after abort' : 'retains ordinary source failure health'), async t => {
-  const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 2000 })
-  await f.read(); await new Promise(resolve => setImmediate(resolve)); await f.runtime.serializePolicyPermission(async () => {})
-  const control = new AbortController(), reason = new Error('abort pure capture scope'), fault = new Error('late scope storage fault')
-  const entered = deferred(), release = deferred()
-  const runtimeStore = f.units.get('runtime_bindings'), read = runtimeStore.read.bind(runtimeStore)
-  const readWindows = f.windowStorage.read.bind(f.windowStorage)
-  const historyStore = [...f.units].find(([name]) => name.startsWith('history_'))[1], swap = historyStore.compareAndSwap.bind(historyStore)
-  let afterWindowRead = false, blocked = false, writes = 0
-  f.windowStorage.read = async (...args) => { const result = await readWindows(...args); afterWindowRead = true; return result }
-  historyStore.compareAndSwap = async (...args) => { writes++; return swap(...args) }
-  runtimeStore.read = async (...args) => { if (afterWindowRead && !blocked) { blocked = true; entered.resolve(); await release.promise; throw fault } return read(...args) }
-  const pending = f.runtime.preStep(caller('root'), control.signal, [], 'pure-scope-reject')
-  const result = abort ? assert.rejects(pending, error => error === reason) : pending
-  await entered.promise; if (abort) control.abort(reason); release.resolve(); await result
-  await f.runtime.serializePolicyPermission(async () => {})
-  runtimeStore.read = read
-  assert.equal(blocked, true)
-  assert.equal(writes, 0, 'no history producer write was begun in this pure preparation')
-  const current = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  const history = current.collections.health.rows.filter(row => row.preview.scope === 'history')
-  if (abort) assert.deepEqual(history, [], 'pure preparatory abort must not be retained as history source failure')
-  else { assert.equal(history.length, 1); assert.equal(history[0].preview.reason, 'history-capture-unavailable') }
-})
-
-
-test('accepted history write failure remains unknown even when its read consumer aborts', async t => {
-  const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 2000 })
-  const previous = await f.read(); await new Promise(resolve => setImmediate(resolve))
-  assert.ok(await f.instrumentStorage.compareAndSwap(previous.instance.instrumentInstanceId, 0, { schemaVersion: 1, ...previous.instance, revision: 1, events: [{ revision: 1, recordedAt: 1, author: caller('root'), command: { action: 'put-workflow', operationId: 'failing-history-source', expectedRevision: 0, workflowId: 'retained', value: { title: 'Capture must retry', axes: [] } } }] }))
-  const store = [...f.units].find(([name]) => name.startsWith('history_'))[1], swap = store.compareAndSwap.bind(store)
-  const entered = deferred(), release = deferred(), control = new AbortController(), reason = new Error('abort accepted failing capture'), fault = new Error('accepted history write failed')
-  let attempted = 0
-  store.compareAndSwap = async () => { attempted++; entered.resolve(); await release.promise; throw fault }
-  const pending = f.runtime.preStep(caller('root'), control.signal, [], 'failing-accepted-capture')
-  const rejected = assert.rejects(pending, error => error === reason)
-  await entered.promise; control.abort(reason); release.resolve(); await rejected
-  await f.runtime.serializePolicyPermission(async () => {})
-  store.compareAndSwap = swap
-  assert.equal(attempted, 1)
-  const current = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  const history = current.collections.health.rows.filter(row => row.preview.scope === 'history')
-  assert.equal(history.length, 1)
-  assert.equal(history[0].preview.status, 'unknown')
-  assert.equal(history[0].preview.reason, 'history-capture-unavailable')
-  const messages = await f.runtime.preStep(caller('root'), signal(), [], 'capture-retry-after-failure')
-  assert.match(messages.flatMap(message => message.content.map(part => part.text ?? '')).join(''), /Capture must retry/)
-  assert.equal((await new core.SessionHistory(previous.instance, store).query({ kind: 'workflow' })).total, 1)
-})
-
-
-for (const abort of [false, true]) test('retained storage preparation rejection ' + (abort ? 'does not invent a history failure after abort' : 'retains ordinary source failure health'), async t => {
-  const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 2000 })
-  const previous = await f.read(); await new Promise(resolve => setImmediate(resolve))
-  assert.ok(await f.instrumentStorage.compareAndSwap(previous.instance.instrumentInstanceId, 0, { schemaVersion: 1, ...previous.instance, revision: 1, events: [{ revision: 1, recordedAt: 1, author: caller('root'), command: { action: 'put-workflow', operationId: 'reject-retained-source', expectedRevision: 0, workflowId: 'retained', value: { title: 'Retained rejection source', axes: [] } } }] }))
-  const control = new AbortController(), reason = new Error('abort pure retained storage read'), fault = new Error('late retained storage fault')
-  const entered = deferred(), release = deferred(), read = f.instrumentStorage.read.bind(f.instrumentStorage)
-  const historyStore = [...f.units].find(([name]) => name.startsWith('history_'))[1], swap = historyStore.compareAndSwap.bind(historyStore)
-  let reads = 0, writes = 0
-  f.instrumentStorage.read = async (...args) => { if (++reads === 2) { entered.resolve(); await release.promise; throw fault } return read(...args) }
-  historyStore.compareAndSwap = async (...args) => { writes++; return swap(...args) }
-  const pending = f.runtime.preStep(caller('root'), control.signal, [], 'pure-retained-reject')
-  const result = abort ? assert.rejects(pending, error => error === reason) : pending
-  await entered.promise; if (abort) control.abort(reason); release.resolve(); await result
-  await f.runtime.serializePolicyPermission(async () => {})
-  assert.equal(reads, 2, 'current read followed by cold retained catchup read')
-  assert.equal(writes, 0, 'retained source failed before any capture write began')
-  f.instrumentStorage.read = read
-  const current = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  const history = current.collections.health.rows.filter(row => row.preview.scope === 'history')
-  if (abort) assert.deepEqual(history, [])
-  else { assert.equal(history.length, 1); assert.equal(history[0].preview.reason, 'history-capture-unavailable') }
-})

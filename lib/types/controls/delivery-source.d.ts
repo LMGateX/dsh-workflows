@@ -29,16 +29,9 @@ interface Member {
     readonly createdAt: number;
     readonly mode: 'continuable' | 'external';
 }
-export declare function deliveryDirectory(ctx: Context, owner: string, signal: AbortSignal): Promise<{
-    id: string;
-    name: string;
-    createdAt: number;
-}[] & {
-    known: boolean;
-}>;
 /** A missing Team service or missing live root is not evidence of ordinary mode. */
 export declare function deliveryOrdinary(ctx: Context, owner: string, signal: AbortSignal, createdAt: number): Promise<boolean>;
-type Range = Pick<InboxSource, 'stamp' | 'startSeq' | 'intervals' | 'carryRefs' | 'envelope' | 'closed' | 'takeover' | 'legacy' | 'responsibility'>;
+type Range = Pick<InboxSource, 'stamp' | 'startSeq' | 'intervals' | 'carryRefs' | 'envelope' | 'closed' | 'takeover' | 'legacy'>;
 export interface DeliveryLease {
     readonly current?: InboxItem[];
     readonly members: readonly Member[];

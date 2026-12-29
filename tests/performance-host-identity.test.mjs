@@ -295,7 +295,7 @@ for (const capability of ['no-stat', 'header-only-stat', 'no-identity', 'no-obse
   assert.equal(f.observes, f.releases)
 })
 
-test('hot known-version summary still fails on source denial and owner policy grants remain revocable', async t => {
+test('hot known-version summary still fails on source denial and legacy grants remain inert', async t => {
   const f = await coldFixture(t), first = await f.readSummary()
   assert.equal(first.status, 'current')
   f.deny()
@@ -303,7 +303,7 @@ test('hot known-version summary still fails on source denial and owner policy gr
   assert.equal(failed.status, 'unavailable')
   assert.equal(JSON.stringify(failed).includes('synthetic source denied'), false)
   await f.grants.compareAndSwap(0, { schemaVersion: 1, revision: 1, grants: [{ sessionId: 'root', enabled: true }] })
-  await f.ports.authority.authorizePolicy('agent:root', 'write')
+  await assert.rejects(f.ports.authority.authorizePolicy('agent:root', 'write'), { code: 'access-denied' })
   await f.grants.compareAndSwap(1, { schemaVersion: 1, revision: 2, grants: [{ sessionId: 'root', enabled: false }] })
   await assert.rejects(f.ports.authority.authorizePolicy('agent:root', 'write'), { code: 'access-denied' })
 })
@@ -375,42 +375,26 @@ test('live Session without Agent uses exact public Session generation, never a c
   await assert.rejects(f.ports.authority.authorizeSession('agent:' + child.id, child.id, 'read'), { code: 'access-denied' })
 })
 
-test('hot compact identity still rechecks assignment and policy before a known-version response', async t => {
+test('a hot authorized summary cannot be replayed by the child or outlive current policy', async t => {
   const f = await coldFixture(t)
-  // Assigned scopes require the exact live caller; an operator is deliberately coordinator.
   f.agents.set(f.child.id, f.child); f.child.session.seq = 4001
   const readAssigned = version => f.runtime.readSummaries(caller(f.child.id), { sessions: [{ sessionId: f.child.id, ...(version ? { version } : {}) }] }, signal()).then(x => x.rows[0])
   await f.save(policy())
   await f.apply('put-workflow', { value: { title: 'Task', axes: [] } })
   for (const localTicketId of ['A', 'B']) await f.apply('put-task-reference', { localTicketId,
     value: { source: { kind: 'unverified' }, locator: 'Private source ' + localTicketId } })
+  assert.deepEqual((await f.read()).records.taskReferences, [], 'user session projections must not include legacy identities')
   await bindTasks(f, 'flow', ['A', 'B'])
-  assert.deepEqual((await f.read()).records.taskReferences.map(row => row.value.locator), ['Private source A', 'Private source B'])
-  const checkScope = async ticket => {
-    const child = await f.read(f.child.id)
-    assert.deepEqual(child.assignment, { workflowId: 'flow', ticketIds: [ticket] })
-    assert.deepEqual(child.records.scope, { kind: 'assigned', workflowId: 'flow', ticketIds: [ticket] })
-    assert.deepEqual(child.records.taskReferences, [], 'a matching document handle does not grant legacy history')
-    assert.doesNotMatch(JSON.stringify(child), /Private source/)
-  }
-  await f.assign(f.child.id, 'flow', ['A'])
-  const before = await readAssigned(), observations = f.observes
+  assert.deepEqual((await f.read()).records.taskReferences, [], 'mapped identities must not be substituted with legacy sources')
+  const before = await f.readSummary()
   assert.equal(before.status, 'current')
-  assert.equal(before.summary.records.summary.countingScope, 'assignment')
-  assert.doesNotMatch(JSON.stringify(before.summary), /Private source/)
-  await checkScope('A')
-  await f.assign(f.child.id, 'flow', ['B'])
-  const after = await readAssigned(before.version)
-  assert.equal(after.status, 'current'); assert.notEqual(after.version, before.version)
-  assert.deepEqual(after.summary.records, before.summary.records, 'even identical numeric summaries require a new authorized cut')
-  assert.doesNotMatch(JSON.stringify(after.summary), /Private source/)
-  await checkScope('B')
+  await assert.rejects(readAssigned(before.version), { code: 'access-denied' })
+  await assert.rejects(f.read(f.child.id, caller(f.child.id)), { code: 'access-denied' })
   const reads = f.observes
-  assert.equal((await readAssigned(after.version)).status, 'unchanged')
+  assert.equal((await f.readSummary(before.version)).status, 'unchanged')
   assert.equal(f.observes, reads, 'authorization is fresh without refolding stable source')
-  assert.ok(reads >= observations, 'public assignment facts remain available separately')
   await f.save({ extensionEnabled: false, defaults: {}, workspaceOverrides: {} })
-  const off = await readAssigned(after.version)
+  const off = await f.readSummary(before.version)
   assert.equal(off.status, 'current'); assert.equal(off.summary.policy.extensionEnabled, false)
 })
 

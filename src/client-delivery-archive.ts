@@ -171,7 +171,7 @@ export function DeliveryArchive({ t, writable, field, line, group, button, reque
   return h('div', { style: group },
     h('div', { style: line }, button('all', t('返回全部未结', 'Back to all open'), back, false),
       button('archive-history', t('重读批次历史', 'Reload batch history'), () => void browse(), state === 'busy'), h('strong', null, t('本会话归档', 'Session archives'))),
-    h('small', null, t('归档不等于已办，不解除责任，不删除原文。', 'Archiving does not mark done, release responsibility or delete originals.')),
+    h('small', null, t('归档不等于已办，不关闭待办任务，不删除原文。', 'Archiving does not mark done, close outstanding tasks or delete originals.')),
     state === 'busy' && (progress ? h('div', { role: 'status' }, counts(progress),
       h('progress', { value: progress.total - progress.remaining, max: progress.total })) : h('progress')),
     state === 'failed' && h('div', { role: 'alert' }, t('无法核实批次，请刷新重开。', 'Cannot verify batches. Refresh and reopen.')),

@@ -8,23 +8,10 @@ import type { DeliveryNavigation } from './client.js'
 import { parseInputProgress } from './controls/remote-contract.js'
 import type { InputProgress, TeamSummary } from './controls/remote-contract.js'
 
-type StandardChoice = 'T' | 'S' | 'M' | 'pending'
+type StandardChoice = 'T' | 'S' | 'pending'
 export type InputProgressChoice = StandardChoice | DeliveryFilter | 'settings'
-export const teamMemberCountText = (team: Extract<TeamSummary, { role: 'lead' }>): string => '成员 ' + (team.used ?? '未知')
-export function teamDeliveryText(team: Extract<TeamSummary, { role: 'lead' }>, t: DecisionText = zh => zh): string {
-  const d = team.delivery
-  const count = (label: string, n: number | null) => n === 0 ? '' : label + ' ' + (n ?? t('未知', 'Unknown'))
-  const values = !d ? [count(t('成员', 'Members'), team.used)] : [
-    count(t('关联负责人', 'Owners'), d.owners), count(t('待核', 'Review'), d.review),
-    count(t('等待', 'Waiting'), d.waiting), count(t('候选报告', 'Candidates'), d.candidates),
-  ]
-  return values.filter(Boolean).join(' · ') || t('团队成员', 'Team members')
-}
 export function teamInputHint(team: TeamSummary | undefined, t: DecisionText = zh => zh): string | null {
-  if (team?.role !== 'member' && team?.role !== 'unknown') return null
-  return team.role === 'member'
-    ? t('团队成员：请使用原生共享任务和消息，任务占位与裁决在主会话处理。', 'Team member: use shared tasks and messages. Switch to the main session for task occupancy and decisions.')
-    : t('团队角色未知；不显示旧窗口或裁决。请核对主会话并刷新重试。', 'Team role unknown. Previous windows and decisions are hidden. Check the main session and refresh to try again.')
+  return team === undefined ? null : t('协作摘要仅适用于普通会话。', 'Collaboration summaries are available only in ordinary sessions.')
 }
 export type ReadInputProgress = (sessionId: string, signal: AbortSignal) => Promise<RemoteResult<InputProgress>>
 type ProgressStatus = { state: 'ready'; value: InputProgress } | { state: 'loading' | 'unavailable' | 'unsupported' }
@@ -152,7 +139,7 @@ export function CompactInputProgress(props: CompactProps): ReactElement {
         if (props.authorized(value)) props.select(settings, focused)
       }, settings) : null,
       decision: pending === null || pending === 0 ? null : pick('pending', t('待你裁决 ', 'Pending your decision ') + count(pending)),
-      running: value.team?.role === 'lead' ? pick('M', teamDeliveryText(value.team, t)) : windowEntry('S'),
+      running: windowEntry('S'),
       fallback: notice && h('span', { role: 'status' }, notice) },
         value.deliveryMap && notice ? h('span', { role: 'status' }, notice) : null,
         policy?.status === 'active' ? h('span', { 'data-recommendation-policy': 'active',

@@ -116,12 +116,11 @@ test('only the operator can arm a verified workspace; two pages cannot stack or 
   await assert.rejects(f.call({ action: 'status', sessionId: 'root' }, other))
   await assert.rejects(f.arm(initial, 'missing'))
   await assert.rejects(f.status('unknown'))
-  // Even delegated policy writes must not expose the user's one-shot choice to the model.
-  const grants = await f.mounted.ports.readPolicyGrants()
-  await f.invoke('grantPolicy', { sessionId: 'root', enabled: true, expectedRevision: grants.revision })
-  assert.ok(f.ctx.tools.get('workflows_controls', f.root))
+  // Policy delegation is retired: neither the Remote nor the model can arm a workspace that way.
+  await assert.rejects(async () => f.invoke('grantPolicy', { sessionId: 'root', enabled: true, expectedRevision: 0 }))
+  assert.equal(f.ctx.tools.get('workflows_controls', f.root), undefined)
   assert.ok(!sdk.ToolStep.capture(f.ctx.tools, f.root).declarations.some(tool => tool.name.includes('authoring')))
-  assert.equal((await f.execute('workflows_controls', { request })).isError, true)
+  assert.equal((await f.execute('workflows_recommendation', { request })).isError, true)
   assert.deepEqual(await f.read(), initial)
 
   const pages = await Promise.allSettled([f.arm(initial), f.arm(initial)])
@@ -581,7 +580,8 @@ for (const kind of ['enhanced', 'native']) {
         const step = await firstStep(f, agent)
         assert.ok(!step.tools.includes('workflows_edit'))
         assert.deepEqual(step.names, ['independent', 'old-extra', 'old-main'])
-        for (const tool of ['skill', 'workflows_controls', 'workflows_record', 'workflows_role', 'workflows_skill_use']) {
+        assert.ok(!step.tools.includes('workflows_controls') && !step.tools.includes('workflows_record'))
+        for (const tool of ['skill', 'workflows_recommendation', 'workflows_role', 'workflows_skill_use']) {
           assert.ok(step.tools.includes(tool), tool)
         }
         assert.match(step.text, /LEGACY_COLLECTION_main/)

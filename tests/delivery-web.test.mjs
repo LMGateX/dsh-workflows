@@ -12,42 +12,13 @@ test('native child sends progress before an independent settlement; no extra lea
   assert.deepEqual(await cold(worker, { phase: 'native' }), [2, 2])
 })
 
-function verifyResponsibilityHints(shown) {
-  assert(shown.length === 2 || shown.length === 3)
-  const batches = shown.map(message => {
-    assert(Buffer.byteLength(message) < 1024)
-    assert.doesNotMatch(message, /X91|private/)
-    const match = /^Responsibility facts coverage=(?:complete|partial) total=7 omitted=(\d+) (.+) active=7 ref=[a-f0-9]{12} workflows_responsibility\(\{request:\{action:"list"\}\}\)$/.exec(message)
-    assert(match, message)
-    const rows = match[2].split(' ')
-    assert.equal(Number(match[1]), 7 - rows.length)
-    for (const row of rows) assert.match(row, /:(?:check-next|not-running|unknown)$/)
-    return rows.map(row => row.split(':')[0])
-  })
-  const [first, supplement] = batches
-  assert.deepEqual(first.slice(0, 2), ['flow/B07/D20', 'flow/B08/D20'])
-  assert.match(first[2], /^ref#[a-f0-9]{12}$/)
-  assert.deepEqual(first.slice(3), ['flow/chapter-4'])
-  // If the second native return lacked the tool, the next eligible request
-  // must carry the changed seventh row together with the two unseen rows.
-  const unseen = ['flow/C09/D05', 'flow/C09/D06']
-  if (batches.length === 3) {
-    assert.deepEqual(supplement, [...unseen, 'flow/chapter-7'])
-    assert.equal(batches[2].length, 1)
-  } else {
-    assert.deepEqual(supplement.slice(1), unseen)
-  }
-  assert.equal(batches.at(-1)[0], 'flow/chapter-7')
-}
-
 test('a bound lead receives only committed direct mail after the grant boundary', archiveOptions, async t => {
   const { cold, home } = await isolatedWeb(t)
   const install = await archive(t, home)
   const sessions = await cold(worker, { phase: 'delivery', install })
   assert.deepEqual(Object.keys(sessions), ['standard', 'ptc'])
   for (const [preset, { measurement }] of Object.entries(sessions)) {
-    verifyResponsibilityHints(measurement.shown)
-    assert.equal(measurement.taskActions, 1)
+    assert.deepEqual(measurement.shown, [])
     assert.equal(measurement.originals, 9)
     assert.equal(measurement.extraRequests, 0)
     assert.equal(measurement.uncachedInput, null)
@@ -60,41 +31,14 @@ test('a bound lead receives only committed direct mail after the grant boundary'
 
 // This measurement creates eleven actual subagents in one live turn. Other
 // cold installs must not compete with the in-flight delivery proof.
-const burst = 'eleven child settlements enter one existing step; only L1 adds a single merged fact'
+const burst = 'eleven child settlements enter one existing step without reminders over new mail'
 export const isolatedTitles = new Set([burst])
 test(burst, archiveOptions, async t => {
   for (const phase of ['burst', 'takeover-burst']) for (const level of ['L0', 'L1']) {
     const { home, cold } = await isolatedWeb(t)
     const install = await archive(t, home)
     const result = await cold(worker, { phase, level, install })
-    assert.deepEqual(result, { originals: 22, attempts: 2, summaries: 0, hints: level === 'L1' ? 1 : 0 })
-  }
-})
-
-test('archived returns leave five open exceptions; the next eligible request carries the unseen fifth', archiveOptions, async t => {
-  const { cold, home } = await isolatedWeb(t)
-  const install = await archive(t, home)
-  const worker = new URL('./fixtures/skill-loader-web/delivery-backlog.mjs', import.meta.url)
-  const results = await cold(worker, { install })
-  t.diagnostic(JSON.stringify(results))
-  for (const preset of ['standard', 'ptc']) {
-    const { batches, offered } = results[preset]
-    // A pending storage proof can withdraw a declaration for one turn on rc.4.
-    // Observe the actual Standard/active PTC surface, not the saved grant.
-    const verify = (rows, availability) => {
-      const eligible = rows.filter((_, i) => availability[i])
-      assert(eligible.length >= 2, preset + ' requires two eligible requests')
-      assert.deepEqual(rows.filter((_, i) => !availability[i]).flat(), [], preset)
-      assert.deepEqual(eligible.map(batch => batch.length), [4, 1, ...Array(eligible.length - 2).fill(0)], preset)
-      assert.deepEqual(eligible.flat().sort(), [1, 2, 3, 4, 5], preset)
-    }
-    verify(batches, offered)
-    const [first, second] = batches.filter((_, i) => offered[i])
-    const gap = [true, false, true]
-    verify([first, [], second], gap)
-    for (const wrong of [[first, second, []], [first, [], [first[0]]], [first, [], []]]) {
-      assert.throws(() => verify(wrong, gap), assert.AssertionError)
-    }
+    assert.deepEqual(result, { originals: 22, attempts: 2, summaries: 0, hints: 0 })
   }
 })
 
@@ -157,7 +101,6 @@ test('interrupted takeover reconciles the original ID on the next native request
     }
   }
 })
-
 
 test('a rejected handoff does not block later mail and removal leaves native delivery', archiveOptions, async t => {
   const worker = new URL('./fixtures/skill-loader-web/delivery-takeover.mjs', import.meta.url)

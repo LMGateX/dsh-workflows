@@ -38,7 +38,7 @@ function reference(id, locator = 'Source ' + id) {
 }
 function facts(text) { return JSON.parse(text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1]) }
 
-test('large authored identities retain readable prefixes and exact locators without injecting private question bodies', async () => {
+test('long retained identities and private question bodies stay outside current observations', async () => {
   const f = fixture()
   const title = 'Delivery criteria '.repeat(3000)
   const locator = 'Authoritative register '.repeat(2000)
@@ -55,13 +55,9 @@ test('large authored identities retain readable prefixes and exact locators with
   const { records } = facts(text)
   assert.equal(records.summary.pendingUserDecisionCount, 1)
   assert.doesNotMatch(text, /Which follow-up|Long option|previous-workflow/)
-  const [flow] = records.workflows.rows, [ref] = records.taskReferences.rows
-  assert.match(flow.value.title.text, /^Delivery criteria/)
-  assert.match(ref.value.locator.text, /^Authoritative register/)
-  assert.equal(flow.value.title.truncated, true)
-  assert.equal(ref.value.locator.truncated, true)
-  assert.equal(flow.query.query.recordId, 'flow')
-  assert.equal(ref.query.query.recordId, '["flow","needs-answer"]')
+  assert.equal(records.workflows, undefined)
+  assert.equal(records.taskReferences, undefined)
+  assert.doesNotMatch(text, /Delivery criteria|Authoritative register|needs-answer|workflows_record/)
 })
 
 test('neither retired owned nor detached borrowed worktrees enter consumption or alter the retained rows', async () => {
@@ -88,7 +84,7 @@ test('legacy task axes, report bodies and progress cannot enter the reference id
   f.current.records.summary.totalTaskReferences = 1
   const { text } = await f.feed.readForConsumption(identity)
   const { records } = facts(text)
-  assert.deepEqual(records.taskReferences.rows[0].value, { source: { kind: 'unverified' }, locator: 'Source reference' })
+  assert.equal(records.taskReferences, undefined)
   assert.equal(records.tickets, undefined)
   assert.doesNotMatch(text, /old-private-history|needs-followup|not-integrated|private-blocker/)
 })
@@ -113,14 +109,14 @@ test('all current categories together stay within 24000 characters without hidin
     f.current.capabilities.push({ key: id, status: 'unsupported', reason: large })
     f.current.health.push({ scope: id, status: 'ready', reason: large })
     f.current.nativeStops.push({ sessionId: id, itemId: id, outcome: 'unknown' })
-    f.current.nativeExecutions.push({ sessionId: id, activity: 'running', state: 'running', outcome: null, lane: null })
+    f.current.nativeExecutions.push({ sessionId: id, activity: 'idle', state: 'ended', outcome: 'error', lane: 'private-lane' })
   }
   f.current.worktreeBindings = f.current.records.workflows.map(({ workflowId: id }) => ({ bindingId: id, revision: 1,
     value: { requestedCwd: '/tree/' + id, actualCwd: '/tree/' + id, actualChildSessionId: 'child-' + id, acceptance: 'accepted', outcome: 'confirmed', business: { state: 'discarded', notes: large } },
     source: 'agent', author: { principalId: 'parent', kind: 'agent' }, recordedAt: 1 }))
   f.current.worktreeBindings[0] = { ...f.current.worktreeBindings[0], cleanupDue: true }
   f.current.contextConclusions = f.current.records.workflows.map(({ workflowId: id }) => ({ workflowId: id, decisionId: id, result: large, sourceRevision: 1, source: { author: 'owner' } }))
-  f.current.health.push({ scope: 'zzz-not-shown', status: 'unknown', reason: 'physical facts unavailable' })
+  f.current.health.push({ scope: 'native-executions', status: 'unknown', reason: 'physical facts unavailable' })
   Object.assign(f.current.records.summary, { decisionSource: 'current', totalTaskReferences: 40 })
   f.current.windows.S.byState.unknown = 40
   const result = await f.feed.readForConsumption(identity)
@@ -131,24 +127,17 @@ test('all current categories together stay within 24000 characters without hidin
   assert.equal(view.windows.tickets, undefined)
   assert.equal(view.contextConclusions, undefined)
   assert.equal(view.references.T, 17)
-  const categories = [view.records.workflows, view.records.taskReferences, view.windows.executions,
-    view.nativeStops, view.nativeExecutions, view.capabilities, view.health]
-  // Capability/health recovery uses existing current reads, never uncaptured history.
-  const recorded = categories.filter(category => category !== view.capabilities && category !== view.health)
-  for (const category of categories) {
+  for (const category of [view.nativeStops, view.nativeExecutions]) {
     assert.ok(JSON.stringify(category).length <= 2000)
     assert.ok(category.shown > 0 && category.more)
+    assert.equal(category.total, 40)
+    assert.equal(category.query, undefined)
   }
-  for (const category of recorded) assert.equal(typeof category.query.query.kind, 'string')
-  assert.equal(view.capabilities.query.tool, 'workflows_record')
-  assert.equal(view.capabilities.query.query.kind, 'capability')
-  assert.equal(view.health.query.tool, 'workflows_record')
-  assert.equal(view.health.query.query.kind, 'health')
-  assert.equal(view.health.counts.unknown, 1)
-  assert.equal(view.health.total, 41)
+  assert.deepEqual(view.health, [{ scope: 'native-executions', status: 'unknown' }])
   assert.equal(view.records.summary.pendingUserDecisionCount, 40)
-  assert.equal(view.records.summary.totalTaskReferences, 40)
-  assert.equal(view.windows.S.byState.unknown, 40)
+  assert.equal(view.records.summary.totalTaskReferences, undefined)
+  assert.equal(view.windows.S.byState, undefined)
+  assert.doesNotMatch(result.text, /private-lane|Long task-defined|workflows_|physical facts unavailable/)
   assert.equal(result.freshness, 'stale')
 })
 
@@ -176,13 +165,13 @@ test('resolved decision text and legacy conclusions cannot supply or refresh a d
 test('degraded snapshots retain current counts and unknown details but cannot be replayed as a fresh cache', async () => {
   const f = fixture()
   await f.feed.readForConsumption(identity)
-  f.current.health = [{ scope: 'execution', status: 'unknown', reason: 'coverage unknown' }]
+  f.current.health = [{ scope: 'native-executions', status: 'unknown', reason: 'coverage unknown' }]
   const result = await f.feed.readForConsumption(identity)
   assert.equal(result.freshness, 'stale')
-  assert.match(result.text, /coverage unknown/)
+  assert.deepEqual(facts(result.text).health, [{ scope: 'native-executions', status: 'unknown' }])
   assert.equal(f.feed.cachedText(identity), null)
   const next = await f.feed.readForConsumption(identity)
-  assert.match(next.text, /coverage unknown/)
+  assert.deepEqual(facts(next.text).health, facts(result.text).health)
 })
 
 test('a changed current row outside shown details updates the bounded view; historical-only rows do not', async () => {
@@ -238,7 +227,7 @@ test('borrowed resource retirement is not physical cleanup and omits old closure
   assert.doesNotMatch(result.text, /obsolete-disposal-gate|obsolete-eligibility|actualCanRetire|nativeColdResumeClosed/)
 })
 
-test('oversized current categories keep pending totals, unknown health, locators and bounded readable details', async () => {
+test('oversized categories keep pending totals and unknown health but omit private locators', async () => {
   const f = fixture()
   f.current.records.workflows = Array.from({ length: 100 }, (_, n) => ({ workflowId: 'flow-' + n,
     revision: 1, value: { title: 'Workflow ' + n + 'x'.repeat(60000), axes: [] }, history: [] }))
@@ -251,25 +240,18 @@ test('oversized current categories keep pending totals, unknown health, locators
   })
   Object.assign(f.current.records.summary, { decisionSource: 'current', totalTaskReferences: 100,
     pendingUserDecisionCount: 47, awaitingImplementationCount: 13 })
-  f.current.health = [{ scope: 'execution', status: 'unknown', reason: 'restored state not yet observed' }]
+  f.current.health = [{ scope: 'native-executions', status: 'unknown', reason: 'restored state not yet observed' }]
   const result = await f.feed.readForConsumption(identity)
   assert.equal(result.reason, 'snapshot-health-degraded')
   assert.ok(result.text.length < 262144)
   const view = facts(result.text)
   assert.equal(view.records.summary.pendingUserDecisionCount, 100, 'derive the count from current questions, not session counters')
-  assert.equal(view.records.summary.totalTaskReferences, 100)
+  assert.equal(view.records.summary.totalTaskReferences, undefined)
   assert.equal(view.records.summary.awaitingImplementationCount, undefined)
-  for (const key of ['workflows', 'taskReferences']) {
-    const category = view.records[key]
-    assert.ok(JSON.stringify(category).length <= 24000)
-    assert.equal(category.total, 100)
-    assert.ok(category.shown > 0 && category.shown < 100)
-    assert.equal(category.more, true)
-    assert.ok(category.query)
-  }
-  assert.match(result.text, /Locator 0/)
-  assert.match(result.text, /"truncated":true/)
-  assert.match(result.text, /restored state not yet observed/)
+  assert.equal(view.records.workflows, undefined)
+  assert.equal(view.records.taskReferences, undefined)
+  assert.deepEqual(view.health, [{ scope: 'native-executions', status: 'unknown' }])
+  assert.doesNotMatch(result.text, /Locator 0|Workflow 0|restored state not yet observed/)
   assert.equal(f.feed.cachedText(identity), null)
 })
 
@@ -298,11 +280,14 @@ test('unbound legacy pending, awaiting, held and released rows stay private whil
     { workflowId: 'flow', localTicketId: 'held-ticket', generation: 2, held: true }]
   f.current.windows.executions = [{ executionId: 'released-execution', state: 'released', generation: 1 },
     { executionId: 'unknown-execution', state: 'unknown', generation: 1 }]
+  f.current.nativeExecutions = [{ sessionId: 'normal-run', outcome: 'completed' }, { sessionId: 'still-running', outcome: null },
+    { sessionId: 'failed-run', runId: 'run', outcome: 'error', headerCwd: 'private-path', lane: 'private-lane' }]
   const result = await f.feed.readForConsumption(identity)
   const view = facts(result.text)
   assert.equal(view.records.summary.decisionSource, 'unbound')
   assert.equal(view.records.summary.pendingUserDecisionCount, null)
-  assert.match(result.text, /unknown-execution/)
+  assert.deepEqual(view.nativeExecutions.rows, [{ sessionId: 'failed-run', runId: 'run', outcome: 'error' }])
+  assert.doesNotMatch(result.text, /normal-run|still-running|unknown-execution|private-path|private-lane/)
   assert.doesNotMatch(result.text, /old-pending|old-awaiting|old-resolved|held-ticket|released-ticket|released-execution/)
   assert.equal(result.freshness, 'current')
 })

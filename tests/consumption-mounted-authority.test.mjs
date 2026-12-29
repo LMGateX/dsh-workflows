@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { bindTasks, caller, core, deferred, loadSDK, mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
+import { core, deferred, loadSDK, mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
 import { createTestSession, createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
 
 const { createUserMessage } = await loadSDK('@deepseek-ai/dsh-llm')
@@ -181,22 +181,17 @@ for (const lost of ['the native registration', 'the exact registered Session', '
 }
 
 for (const lost of ['owner workspace', 'registered parent Session', 'cold parent persistence provider']) {
-  test(`an already-copied assigned child proposal cannot survive withdrawal of its ${lost}`, async t => {
+  test(`child receives no owner observation before or after withdrawal of its ${lost}`, async t => {
     const coldParent = lost === 'cold parent persistence provider'
     const f = await ready(t, { nativeRegistration: !coldParent, coldParent })
-    const { runtime, child } = f
+    const { child } = f
     const descriptor = child.session.ownEvents()[0]
     child.session = createTestSession(child.id, [], child.session.header)
     child.session.append(descriptor.type, descriptor.data)
-    await bindTasks(f, 'flow', ['fixture-assigned-detail', 'unassigned-neighbour'])
-    await runtime.assign(caller('root'), { sessionId: child.id, workflowId: 'flow', ticketIds: ['fixture-assigned-detail'] }, signal())
     if (coldParent) f.agents.delete(f.root.id)
     t.after(f.ctx.on('agent/pre-step', async (_payload, next) => {
       const decision = await next(), before = decision.messages
-      assert.equal(before[1]?.source.kind, 'workflows-controls')
-      const text = before[1].content[0].text
-      assert.match(text, /"workflowId":"flow","ticketIds":\["fixture-assigned-detail"\]/)
-      assert.doesNotMatch(text, /unassigned-neighbour/)
+      assert.deepEqual([...before], [f.peer])
       if (lost === 'owner workspace') f.ctx.workspaceRegistry.get = () => undefined
       else if (coldParent) f.ctx.sessionPersistence = { identity: Symbol('fixture-replacement'), async stat() { return undefined } }
       else {

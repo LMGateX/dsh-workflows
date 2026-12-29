@@ -17,8 +17,8 @@ const client = registration.factory(name => {
   if (name === PRIMITIVES_ID) return primitives
   throw new Error('Unexpected runtime dependency ' + name)
 })
-const labels = { T: '查看 T 进行中节点', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
-const regions = { T: '进行中节点', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
+const labels = { T: '查看 T 进行中任务', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
+const regions = { T: '进行中任务', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
 const author = { kind: 'user', principalId: 'user:test', sessionId: null }
 function snapshot() {
   const instance = { instrumentInstanceId: 'inline-instance', ownerSessionId: 'inline-owner', controlWorkspaceId: 'inline-workspace' }
@@ -398,11 +398,19 @@ for (const seat of ['Details', 'SettingsInspection']) test('only a verified ordi
   const view = snapshot()
   view.instance.ownerSessionId = view.sessionId
   view.policy.workspaceVerified = true
+  view.policy.tools = { record: true, window: true }
   view.policy.features.windows = { requested: true, status: 'configured', reason: null }
   view.policy.features.ticketProgress = { requested: true, status: 'configured', reason: null }
   view.records.summary.decisionSource = 'unbound'
   const f = await mount(t, view, undefined, seat)
   assert.match(f.container.textContent, /交付文档未绑定/)
+  for (const permission of ['record', 'window']) {
+    const revoked = structuredClone(view)
+    revoked.policy.tools[permission] = false
+    await f.refresh(revoked)
+    assert.match(f.container.textContent, /无法确认交付文档绑定/)
+    assert.doesNotMatch(f.container.textContent, /交付文档未绑定/)
+  }
   for (const [feature, label] of [['windows', /参考窗口已关闭/], ['ticketProgress', /交付文档进度已关闭/]]) {
     const off = structuredClone(view)
     off.policy.features[feature] = { requested: false, status: 'disabled', reason: 'feature-disabled' }
@@ -416,9 +424,9 @@ for (const seat of ['Details', 'SettingsInspection']) test('only a verified ordi
   for (const mode of ['child', 'team']) {
     const outside = structuredClone(view)
     if (mode === 'child') outside.instance.ownerSessionId = 'another-session'
-    else outside.team = { role: 'lead', used: 0, members: [], omittedMembers: 0 }
+    else outside.team = { role: 'lead', used: null }
     await f.refresh(outside)
-    assert.match(f.container.textContent, /仅普通主会话/)
+    assert.match(f.container.textContent, mode === 'team' ? /仅适用于普通会话/ : /仅普通主会话/)
     assert.doesNotMatch(f.container.textContent, /交付文档未绑定|裁决文档未绑定/)
     outside.records.summary.decisionSource = 'unknown'
     outside.records.summary.decisionIssues = ['private/questions.md']

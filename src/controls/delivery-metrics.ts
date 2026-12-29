@@ -6,10 +6,10 @@ function sourceCounts() {
 function counts() {
   return { proposals: 0, invokes: 0, queueMs: 0, authorizationMs: 0, decisionMs: 0, events: 0, empty: 0, skipped: 0,
     candidate: 0, exception: 0, unknown: 0, handoffMs: 0, handoffFailed: 0, restores: 0, restoreMs: 0, restoreFailed: 0,
-    facts: 0, factsMs: 0, propose: sourceCounts(), tool: sourceCounts(), refresh: sourceCounts(), configure: sourceCounts(),
+    propose: sourceCounts(), tool: sourceCounts(), refresh: sourceCounts(), configure: sourceCounts(),
     precise: 0, fallback: { cold: 0, scope: 0, directory: 0, delta: 0, version: 0, sender: 0, original: 0, other: 0 } }
 }
-type Stage = 'queueMs' | 'authorizationMs' | 'decisionMs' | 'restoreMs' | 'handoffMs' | 'factsMs'
+type Stage = 'queueMs' | 'authorizationMs' | 'decisionMs' | 'restoreMs' | 'handoffMs'
 type Path = 'propose' | 'tool' | 'refresh' | 'configure'
 export type DirectoryStats = Pick<ReturnType<typeof sourceCounts>, 'directoryCount' | 'directorySize' | 'directoryMs' | 'statCount'
   | 'readCount' | 'events'> & { fallback?: string }
@@ -19,7 +19,6 @@ export function deliveryWindow(ctx: Context) {
   let totals = counts(), active = 0, start = performance.now()
   async function measure<T>(stage: Stage, work: () => Promise<T>) {
     const since = performance.now()
-    if (stage === 'factsMs') totals.facts++
     try { return await work() } finally { totals[stage] += performance.now() - since }
   }
   async function open<T>(path: Path, work: (stats: DirectoryStats) => Promise<T>) {

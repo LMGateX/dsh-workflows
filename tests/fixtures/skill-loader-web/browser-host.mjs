@@ -77,7 +77,7 @@ async function observeAuthoring(ctx, rpc, { peer, createUserMessage }, command) 
     tools: request.tools.map(t => t.name).filter(name => name.startsWith('workflows_')) }
 }
 
-export async function exercise(ctx, { install, retain, removed, inbox, authoring }, load) {
+export async function exercise(ctx, { install, retain, removed, inbox, authoring, legacyAccess }, load) {
   const origin = ctx.webServer.getOrigin()
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
   const model = authoring && await offline(ctx, load)
@@ -96,7 +96,12 @@ export async function exercise(ctx, { install, retain, removed, inbox, authoring
     await verifyInstalledArchive(ctx)
   }
   if (install) {
-    await configure(ctx, rpc)
+    const projectId = await configure(ctx, rpc)
+    if (legacyAccess) {
+      await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: false,
+        defaults: { tools: { history: false, delegate: true } },
+        workspaceOverrides: { [projectId]: { tools: { controls: true, assign: false } } } } })
+    }
     const path = join(process.cwd(), 'Project B')
     await mkdir(path)
     const second = await ctx.workspaceRegistry.create(path, 'Project B')

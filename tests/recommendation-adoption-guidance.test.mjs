@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { caller, mountedFixture, operator, policy, signal, sdk, loadSDK } from './fixtures/runtime-host.mjs'
+import { mountedFixture, operator, policy, signal, sdk, loadSDK } from './fixtures/runtime-host.mjs'
 import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 
 const value = result => {
@@ -12,37 +12,38 @@ const value = result => {
   return result.value
 }
 const constraints = 'Wait for the maintainer to supply a qualified read-only runtime; no installation, download or SDK modification by this session.'
-const mapping = 'workflows_mapping'
+const recommendation = 'workflows_recommendation'
 const question = {
   id: 'runtime-path', questionRevision: 1, addressee: 'user', question: 'Who supplies the read-only runtime?',
   options: [{ key: 'maintainer-runtime', label: 'Maintainer supplies a read-only runtime' }, { key: 'defer', label: 'Defer this path' }],
   recommendation: 'maintainer-runtime', context: constraints, impact: 'Wait for a trusted source rather than installing one.',
 }
 
-test('admitted mapping guidance explains new-question proof and verification without granting adoption', async t => {
+test('admitted recommendation guidance explains new-question proof and verification without granting adoption', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const ownerPolicy = await f.runtime.readOwnerDecisionPolicy(operator, 'root', signal())
   assert.equal(ownerPolicy.effective.status, 'disabled', 'writing guidance is also needed without preauthorization')
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
   const { tools } = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
-  const schema = tools.find(tool => tool.name === mapping)
-  assert.ok(schema, 'mapping is visible in the real model request')
-  assert.ok(!tools.some(tool => tool.name === 'workflows_decision'))
-  assert.match(schema.description, /see help before proposing a recommendation or using adopt/)
-  assert.match(schema.description, /personal confirmation requirement takes priority/i)
+  const schema = tools.find(tool => tool.name === recommendation)
+  assert.ok(schema, 'recommendation is visible in the real model request')
+  assert.ok(!tools.some(tool => ['workflows_decision', 'workflows_mapping', 'workflows_record'].includes(tool.name)))
+  assert.match(schema.description, /prepare.*before proposing.*help/)
+  assert.match(schema.description, /personal confirmation take priority/i)
+  assert.match(schema.description, /Never self-enable or renew recommendation authorization/)
   assert.match(schema.description, /Adoption is not a user reply or permission to execute/)
-  const { contract } = value(await f.execute(mapping, { request: { action: 'help' } }))
+  const { contract } = value(await f.execute(recommendation, { request: { action: 'help' } }))
   assert.match(contract, /action:"adopt".*questionRevision.*documentRevision.*optionKey.*policyEpochId.*policyRevision.*challenge/)
-  assert.match(contract, /new questions in the next consecutive document revision.*only proposed with that challenge/)
-  assert.match(contract, /prior human replies.*Never adopt if a reply exists.*personalConfirmation.*eligibility is uncertain/)
-  assert.match(contract, /Verify the receipt against the exact question before recording it in the original/)
+  assert.match(contract, /new question in the next consecutive document revision.*only proposed with that challenge/)
+  assert.match(contract, /human input.*Never adopt if a reply exists.*personal confirmation.*eligibility is uncertain/)
+  assert.match(contract, /verify the adopted receipt against the exact question before recording it in the original/i)
   assert.doesNotMatch(contract, /maintainer-provided read-only runtime|put-decision|adopt-decision-recommendation/)
   if (process.env.DSH_CONTROLS_HOST_ROOT) {
     const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
     const declaration = renderToolsSdk([schema])
-    assert.match(declaration, /tools[.]workflows_mapping/)
-    assert.match(declaration, /see help before proposing a recommendation or using adopt/)
+    assert.match(declaration, /tools[.]workflows_recommendation/)
+    assert.match(declaration, /prepare.*before proposing.*help/)
     assert.match(declaration, /not a user reply or permission to execute/)
   }
 })
@@ -52,13 +53,15 @@ test('an explicit nested adoption binds the exact document question without gran
   await f.saveEnabledFixturePolicy(policy())
   const initial = await f.runtime.readOwnerDecisionPolicy(operator, 'root', signal())
   await f.runtime.saveOwnerDecisionPolicy(operator, 'root', { operationId: 'enable', expectedRevision: 0, expectedScope: initial.instance, action: 'enable', durationMs: null }, signal())
-  const invoke = async request => value(await f.execute(mapping, { request }))
+  const invoke = async request => value(await f.execute(recommendation, { request }))
   const document = { revision: 1, decisions: [] }
   f.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text: JSON.stringify(document) })
-  const bound = await invoke({ action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
+  const bound = await f.documentMapping({ action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
     mapping: { workflowId: 'flow', source: 'decisions.yaml' } })
   assert.equal(bound.configuration, 1)
-  const before = await invoke({ action: 'mapped', kind: 'decisions' })
+  const before = await invoke({ action: 'prepare' })
+  assert.equal(before.next, null)
+  assert.doesNotMatch(JSON.stringify(before), /sources|configuration|decisions.yaml/)
   assert.equal(before.recommendations.length, 1)
   const grant = before.recommendations[0]
   assert.equal(grant.workflowId, 'flow')
@@ -66,12 +69,14 @@ test('an explicit nested adoption binds the exact document question without gran
   document.revision++
   document.decisions.push({ ...question, events: [{ kind: 'proposed', ref: 'p1', challenge: grant.challenge }] })
   const published = structuredClone(document)
-  const mapped = await invoke({ action: 'mapped', kind: 'decisions' })
+  const mapped = await f.documentMapping({ action: 'mapped', kind: 'decisions' })
+  assert.equal(mapped.recommendations, undefined)
+  const fresh = await invoke({ action: 'prepare' })
   assert.equal(mapped.configuration, 1)
   assert.equal(mapped.sources[0].revision, 2)
   assert.equal(mapped.sources[0].status, 'current')
   assert.doesNotMatch(JSON.stringify(mapped), /runtime-path|maintainer-runtime|Who supplies|pending/)
-  const pending = (await f.runtime.readSession(caller('root'), 'root', signal())).records.decisions[0]
+  const pending = (await f.runtime.readSession(operator, 'root', signal())).records.decisions[0]
   assert.equal(pending.value.pending, true)
   assert.equal(pending.policySelection, undefined)
   assert.equal(pending.value.recommendation, 'maintainer-runtime')
@@ -90,12 +95,12 @@ test('an explicit nested adoption binds the exact document question without gran
     }
   }
   await checkPermissions()
-  const command = { action: 'adopt', kind: 'decisions', operationId: 'adopt', ...grant, decisionId: question.id,
+  const command = { action: 'adopt', operationId: 'adopt', ...grant, decisionId: question.id,
     questionRevision: 1, documentRevision: 2, optionKey: question.recommendation }
   // Current binding revision, previous document revision and question revision are not interchangeable.
   for (const change of [{ documentRevision: 1 }, { questionRevision: 2 }, { optionKey: 'defer' },
-    { policyRevision: grant.policyRevision + 1 }, { challenge: mapped.recommendations[0].challenge }]) {
-    const stale = await f.execute(mapping, { request: { ...command, ...change } })
+    { policyRevision: grant.policyRevision + 1 }, { challenge: fresh.recommendations[0].challenge }]) {
+    const stale = await f.execute(recommendation, { request: { ...command, ...change } })
     assert.equal(stale.isError, true)
     assert.match(stale.error.message, /revision/i)
   }
@@ -104,12 +109,12 @@ test('an explicit nested adoption binds the exact document question without gran
   // not an automatic adopter, scanner, or a claim that a full PTC program/model ran.
   let parent, nestedParent
   f.ctx.on('tools/post-execute', async (exec, result, next) => {
-    if (exec.name === mapping && exec.parent !== undefined) nestedParent = exec.parent
+    if (exec.name === recommendation && exec.parent !== undefined) nestedParent = exec.parent
     return next()
   })
   f.ctx.tools.register(sdk.defineTool({ name: 'fixture_adopt_path', description: 'explicit nested adoption probe', parameters: {}, output: { schema: { type: 'json' }, render: (_, result) => [{ type: 'text', text: JSON.stringify(result) }] }, async execute(_, exec) {
     parent = { token: exec.token, host: exec.host }
-    return value(await executeRegistryTool(f.ctx, { name: mapping, arguments: { request: command }, callId: 'nested-path-adopt', rootCallId: exec.rootCallId, parent, agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep }, loadSDK))
+    return value(await executeRegistryTool(f.ctx, { name: recommendation, arguments: { request: command }, callId: 'nested-path-adopt', rootCallId: exec.rootCallId, parent, agent: exec.agent, signal: exec.signal, toolStep: exec.toolStep }, loadSDK))
   } }))
   const adopted = value(await f.execute('fixture_adopt_path'))
   assert.equal(nestedParent?.token, parent.token)
@@ -125,7 +130,7 @@ test('an explicit nested adoption binds the exact document question without gran
   assert.equal(replay.replayed, true)
   assert.deepEqual(replay.receipt, adopted.receipt)
   assert.deepEqual(document, published)
-  const full = await f.runtime.readSession(caller('root'), 'root', signal())
+  const full = await f.runtime.readSession(operator, 'root', signal())
   const row = full.records.decisions[0]
   assert.equal(row.value.context, constraints)
   assert.equal(row.value.result, undefined, 'do not invent a human reply or completed runtime input')

@@ -12,7 +12,7 @@ const parse = text => JSON.parse(text.split(marker)[1])
 function fixture(on = false, injectT = false) {
   return { sessionId: 'root', instance, policy: {
     controlWorkspaceId: 'W', configurationRevision: 1, extensionEnabled: on, workspaceEnabled: on, workspaceVerified: true,
-    collaborationEnabled: on,
+    collaborationEnabled: on, tools: { record: true, window: true },
     features: Object.fromEntries(['binding', 'lifecycle', 'windows', 'ticketProgress', 'pendingDecisions'].map(key => [key,
       { status: on ? 'configured' : 'disabled', requested: on, reason: on ? null : 'workspace-disabled' }])),
     windows: { ticketWindowSize: 2, runningSubagentLimit: 3, injectT }, pendingDecisions: { interactionMode: 'native-question' },
@@ -38,39 +38,20 @@ function execution(id, over = {}) {
     runId: 'run-' + id, headerCwd: '/tree/' + id, state: 'ended', outcome: 'completed',
     observed: 'subagent/end: completed', startedAt: 1, endedAt: 2, recordedAt: 2, activity: 'idle', lane: null, ...over }
 }
-test('ordinary ended rows become counts while live, abnormal, unknown and linked obligations take priority', async () => {
+test('ordinary native roster changes do not hide a new abnormal outcome', async () => {
   const snapshot = fixture(true, true)
   snapshot.nativeExecutions = Array.from({ length: 8 }, (_, i) => execution('normal-' + i))
   const feed = feedFor(snapshot)
-  let text = (await feed.readForConsumption(identity)).text
-  let facts = parse(text)
-  assert.equal(facts.nativeExecutions.ordinaryEnded, 8)
-  assert.equal(facts.nativeExecutions.total, 8)
-  assert.deepEqual(facts.nativeExecutions.rows, [])
-  assert.equal(facts.nativeExecutions.more, true)
-  assert.equal(facts.nativeExecutions.query.tool, 'workflows_record')
-  assert.doesNotMatch(text.split('Current runtime notices:')[1].split(marker)[0], /normal-0|Native-observed executions/)
+  const first = await feed.readForConsumption(identity)
+  assert.deepEqual(parse(first.text).nativeExecutions, [])
   snapshot.nativeExecutions[7].runId = 'same-count-new-run'
+  snapshot.nativeExecutions.push(execution('live', { activity: 'running', state: 'running', outcome: null }))
+  assert.equal((await feed.readForConsumption(identity)).text, null)
+  snapshot.nativeExecutions.push(execution('failed', { outcome: 'error' }))
   const changed = await feed.readForConsumption(identity)
-  assert.notEqual(changed.text, null, 'omitted ordinary rows still invalidate deduplication')
-  snapshot.nativeExecutions.push(execution('live', { activity: 'running', state: 'running', outcome: null }),
-    execution('failed', { outcome: 'error' }), execution('unknown', { state: 'disposed', outcome: null }))
-  text = (await feed.readForConsumption(identity)).text
-  facts = parse(text)
-  assert.equal(facts.nativeExecutions.ordinaryEnded, 8)
-  assert.equal(facts.nativeExecutions.rows[0].sessionId, 'live')
-  assert.ok(facts.nativeExecutions.rows.some(row => row.sessionId === 'failed'))
-  // Even an honest budget omission retains the exact current query and whole-source signature.
-  assert.equal(facts.nativeExecutions.total, 11)
-  snapshot.nativeExecutions = [execution('linked', { lane: { workflowId: 'F', ticketIds: ['T'], task: null, source: 'inferred' } })]
-  snapshot.records.decisions = [decision('pending-linked')]
-  facts = parse((await feed.readForConsumption(identity)).text)
-  assert.equal(facts.nativeExecutions.ordinaryEnded, 0, 'same workflow unresolved decision retains execution visibility')
-  snapshot.records.decisions = []
-  snapshot.nativeExecutions = [execution('unknown-only', { outcome: null, state: 'disposed' })]
-  facts = parse((await feed.readForConsumption(identity)).text)
-  assert.equal(facts.nativeExecutions.rows[0].outcome, null)
-  assert.equal(facts.nativeExecutions.ordinaryEnded, 0)
+  assert.notEqual(first.actionKey, changed.actionKey)
+  assert.equal(parse(changed.text).nativeExecutions.rows[0].sessionId, 'failed')
+  assert.doesNotMatch(changed.text, /normal-|same-count-new-run|workflows_|query|lane|headerCwd/)
 })
 
 function tree(over = {}) {
@@ -80,8 +61,8 @@ function tree(over = {}) {
         gitCommonDir: '/repo/.git', gitDir: '/repo/.git/worktrees/one', branchRef: 'refs/heads/one', branchOid: 'a', headOid: 'a' } },
       business: { state: 'open' } }, ...over }
 }
-test('retired Git changes are ignored but configuration provenance still invalidates', async () => {
-  const snapshot = fixture()
+test('retired Git and configuration provenance changes are ignored', async () => {
+  const snapshot = fixture(true)
   snapshot.worktreeObservations = [tree()]
   const feed = feedFor(snapshot)
   const first = await feed.readForConsumption(identity)
@@ -90,40 +71,21 @@ test('retired Git changes are ignored but configuration provenance still invalid
   snapshot.worktreeObservations[0].value.check.facts.branchOid = 'b'
   assert.equal((await feed.readForConsumption(identity)).text, null)
   snapshot.policy.sources['workspace.enabled'] = 'global'
-  assert.notEqual((await feed.readForConsumption(identity)).text, null)
   assert.equal((await feed.readForConsumption(identity)).text, null)
 })
 
-test('truncated window reasons point to an authorized overview, not a window row kind', async () => {
+test('truncated S coverage reasons do not suggest a retired lookup', async () => {
   const snapshot = fixture(true)
   const reason = 'synthetic runtime reason '.repeat(32)
-  Object.assign(snapshot.windows, { status: 'reconciling', reason,
-    runtimeKnowledge: { known: false, runtimeId: 'R', reason } })
+  Object.assign(snapshot.windows.S, { countKnown: false, countReason: reason })
   const feed = feedFor(snapshot)
   const { windows } = parse((await feed.readForConsumption(identity)).text)
-  for (const truncated of [windows.reason, windows.runtimeKnowledge.reason]) {
-    assert.equal(truncated.truncated, true)
-    assert.equal(truncated.originalChars, reason.length)
-    assert.deepEqual(truncated.query, { tool: 'workflows_record', action: 'read' })
-  }
+  assert.equal(windows.S.countReason.truncated, true)
+  assert.equal(windows.S.countReason.originalChars, reason.length)
+  assert.equal(windows.S.countReason.query, undefined)
   assert.equal((await feed.readForConsumption(identity)).text, null)
-  snapshot.windows.reason = reason.slice(0, -1) + '!'
+  snapshot.windows.S.countReason = reason.slice(0, -1) + '!'
   assert.notEqual((await feed.readForConsumption(identity)).text, null, 'otherwise identical previews must still detect changed reason tails')
-})
-
-test('clipped record and window scopes point to the overview scope and optional assignment detail', async () => {
-  const snapshot = fixture(true)
-  const scope = { kind: 'assigned', workflowId: 'synthetic-scope', ticketIds: Array.from({ length: 16 }, (_, i) => 'ticket-' + i) }
-  snapshot.records.scope = snapshot.windows.scope = scope
-  const { text } = await feedFor(snapshot).readForConsumption(identity)
-  const { records, windows } = parse(text)
-  for (const clipped of [records.scope, windows.scope]) {
-    assert.equal(clipped.ticketIds.total, 16)
-    assert.equal(clipped.ticketIds.more, true)
-    assert.deepEqual(clipped.ticketIds.query, { tool: 'workflows_record', action: 'read' })
-  }
-  assert.match(text, /top-level scope applies to records and windows/i)
-  assert.match(text, /assigned scope.*scopeDetail\.locator/i)
 })
 
 const decision = (id, over = {}) => ({ workflowId: 'F', decisionId: id, revision: 3,
@@ -147,8 +109,7 @@ test('window OFF retains only native stops and source-backed decision signals', 
   const facts = parse(text)
   assert.equal(facts.records.summary.pendingUserDecisionCount, 1)
   assert.doesNotMatch(text, /Qualified input|交付报告|worktreeObservations|pendingRelease/)
-  const off = parse((await feedFor({ ...snapshot, policy: fixture().policy }).readForConsumption(identity)).text)
-  assert.equal(off.pendingRelease, undefined)
+  assert.equal((await feedFor({ ...snapshot, policy: fixture().policy }).readForConsumption(identity)).text, null)
   const notices = text.split('Current runtime notices:')[1].split(marker)[0]
   assert.doesNotMatch(notices, /stopped|交付报告/)
   assert.match(notices, /nativeStops.*unknown[/]unobservable is not a cause/)
@@ -212,10 +173,11 @@ test('frozen same fixtures measure baseline 8ff0d7e and candidate protocol/notic
     assert.ok(snapshot.records.decisions.every(row => typeof row.value.question === 'string'))
     const frozen = structuredClone(snapshot)
     const newText = (await feedFor(frozen).readForConsumption(who)).text
-    const baseline = baselineMeasurements[name], candidate = parts(newText)
+    const baseline = baselineMeasurements[name], candidate = parts(newText ?? '')
     assert.deepEqual(frozen, snapshot, 'formatter must never mutate a source')
     assert.ok(candidate.total.bytes < baseline.total.bytes, name + ' should reduce this same fixture')
-    if (name === 'assigned-child') assert.doesNotMatch(newText, /"tool":"workflows_history"/)
+    if (name === 'assigned-child' || !snapshot.policy.extensionEnabled) assert.equal(newText, null)
+    else assert.ok(newText.includes(marker))
     t.diagnostic(JSON.stringify({ fixture: name, baselineCommit: '8ff0d7e8f4bc1fe72ff3a7327e907677c0fba8c9', baseline, candidate }))
   }
 })
@@ -244,25 +206,20 @@ test('derived empty categories require readable dependencies and preserve missin
   snapshot.pendingRelease = []
   snapshot.records.scope = { kind: 'assigned', workflowId: null, ticketIds: [] }
   snapshot.windows.scope = snapshot.records.scope
-  let facts = parse((await feedFor(snapshot).readForConsumption(identity)).text)
-  assert.equal(facts.pendingRelease, undefined, 'assigned scope cannot acquire owner T context')
-  assert.equal(facts.nativeStops.coverage, 'restricted', 'assigned callers never get coordinator native-stop coverage')
+  assert.equal((await feedFor(snapshot).readForConsumption(identity)).text, null)
   snapshot.records.scope = snapshot.windows.scope = { kind: 'coordinator' }
   delete snapshot.pendingRelease
-  facts = parse((await feedFor(snapshot).readForConsumption(identity)).text)
+  const facts = parse((await feedFor(snapshot).readForConsumption(identity)).text)
   assert.equal(facts.pendingRelease, undefined)
 })
 
-test('OFF known-empty categories share [] without confusing restricted or unknown coverage', async () => {
-  const snapshot = fixture()
+test('known-empty categories do not mask restricted or unknown coverage', async () => {
+  const snapshot = fixture(true)
   const text = (await feedFor(snapshot).readForConsumption(identity)).text
   const facts = parse(text)
   assert.deepEqual(facts.nativeExecutions, [])
   assert.equal(facts.worktreeObservations, undefined)
-  assert.match(text, /\[\] means known empty/)
-  assert.match(text, /OFF.*no new|OFF.*do not initiate/)
-  assert.equal(facts.policy.sources, undefined)
-  assert.deepEqual(facts.policy.query, { tool: 'workflows_record', action: 'read' })
+  assert.equal(facts.policy, undefined)
   snapshot.health.push({ scope: 'native-stops', status: 'restricted', reason: 'coordinator-only' })
   const restricted = parse((await feedFor(snapshot).readForConsumption(identity)).text)
   assert.equal(restricted.nativeStops.coverage, 'restricted')
@@ -270,7 +227,7 @@ test('OFF known-empty categories share [] without confusing restricted or unknow
   assert.equal(parse((await feedFor(snapshot).readForConsumption(identity)).text).nativeStops.coverage, 'unknown')
 })
 
-test('task references provide scoped identity without resurrecting progress markers', async () => {
+test('task references are historical only and cannot resurrect progress markers', async () => {
   const snapshot = fixture(true)
   const author = { kind: 'agent', principalId: 'agent:child', sessionId: 'child' }
   const blocker = { reason: 'Await upstream schema', owner: 'maintainer', resumeWhen: 'Schema is published' }
@@ -284,7 +241,7 @@ test('task references provide scoped identity without resurrecting progress mark
   const feed = feedFor(snapshot)
   const first = await feed.readForConsumption(identity)
   assert.doesNotMatch(first.text, /set-task-progress|Await upstream schema|taskReferenceProgress|delivered/)
-  assert.equal(parse(first.text).records.taskReferences.total, 3)
+  assert.equal(parse(first.text).records.taskReferences, undefined)
   assert.doesNotMatch(first.text, /only at key transitions|whole-ticket block[/]unblock/)
   snapshot.records.taskReferences[0].value.progress.recordedAt = 44
   assert.equal((await feed.readForConsumption(identity)).actionKey, first.actionKey, 'no action changed when only the report time did')
@@ -293,6 +250,5 @@ test('task references provide scoped identity without resurrecting progress mark
   snapshot.sessionId = 'child'
   snapshot.records.scope = snapshot.windows.scope = snapshot.authorizationScope = assigned
   const worker = (await feed.readForConsumption({ ...identity, sessionId: 'child', principalId: 'agent:child' })).text
-  assert.doesNotMatch(worker, /set-task-progress|Await upstream schema|taskReferenceProgress|delivered|not-assigned/)
-  assert.ok(Buffer.byteLength(worker) <= 4096)
+  assert.equal(worker, null)
 })

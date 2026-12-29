@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { test } from 'node:test'
-import { bindTasks, fixture, mountedFixture, actualAgent, caller, core, operator, policy, signal, deferred } from './fixtures/runtime-host.mjs'
+import { fixture, mountedFixture, actualAgent, caller, core, operator, policy, signal, deferred } from './fixtures/runtime-host.mjs'
 
 async function until(check, timeout = 3000) {
   const started = Date.now()
@@ -50,7 +50,7 @@ async function lifecycleFixture(t, heldName, heldRun) {
     return pending
   }
   const waitForGate = pending => Promise.race([entered.promise, pending.then(() => assert.fail('event did not reach the policy gate'))])
-  const view = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const view = () => f.runtime.readSession(operator, 'root', signal())
   return { f, emit, release, waitForGate, view }
 }
 
@@ -163,15 +163,10 @@ test('created, start and end keep one owner row with live activity and the host 
   assert.equal(stored.headerCwd, '/trees/A')
   assert.equal(Object.hasOwn(stored, 'initialCwd'), false, 'new writes store only the header key')
 
-  const page = await f.runtime.historyAction(caller('root'), 'root', { action: 'query', query: { kind: 'native-execution' } }, signal())
-  assert.equal(page.total, 3, 'one native execution row keeps one history version per document revision')
-  const detail = await f.runtime.historyAction(caller('root'), 'root', { action: 'detail', historyIds: page.rows.map(row => row.historyId) }, signal())
-  assert(detail.rows.every(row => row.snapshot.sessionId === child.id))
-  assert.equal(detail.rows.some(row => row.snapshot.state === 'created'), true)
-  assert.equal(detail.rows.some(row => row.snapshot.state === 'running'), true)
-  assert.equal(detail.rows.some(row => row.snapshot.outcome === 'completed'), true)
-  assert.equal(detail.rows.every(row => Object.hasOwn(row.snapshot, 'headerCwd') && !Object.hasOwn(row.snapshot, 'initialCwd')), true)
-  assert.equal(detail.rows[0].sourceDomain, 'runtime')
+  const page = await f.runtime.historyAction(operator, 'root', { action: 'query', query: { kind: 'native-execution' } }, signal())
+  assert.equal(page.total, 0, 'native lifecycle observations do not generate new derived history')
+  await f.reopen()
+  assert.equal(execution(await f.read(), child.id).outcome, 'completed')
 })
 
 test('duplicate lifecycle edges and a hot reload reuse one row without document churn', async t => {
@@ -282,44 +277,15 @@ test('matching or missing parent directories never imply native worktree associa
   assert.equal(snap.worktreeBindings, undefined)
 })
 
-test('delegation rejects tree routing before creation and inherits native cwd without a binding', async t => {
-  const f = await fixture(t, { initialPolicy: policy() })
-  f.ports.flushSession = async () => true
-  f.ports.capabilities = { ...f.ports.capabilities, nativeInitialChildCwd: 'supported' }
-  f.ports.createContinuable = async (exec, request) => {
-    const child = actualAgent(request.childId, { parent: exec.agent.id, managed: true, cwd: request.cwd ?? exec.agent.session.header.cwd })
-    f.agents.set(child.id, child)
-    await f.runtime.created(caller(child.id), signal(), child)
-    return { childId: child.id, messageId: 'native-' + child.id }
-  }
-  await assert.rejects(f.runtime.delegate(caller('root'), { description: 'Bound lane', prompt: 'Inspect', worktree: '/trees/BOUND' }, f.exec()), /unknown key worktree/)
-  assert.deepEqual((await f.read()).nativeExecutions, [])
-  const result = await f.runtime.delegate(caller('root'), { description: 'Native lane', prompt: 'Inspect' }, f.exec())
-  assert.equal(result.accepted, true)
-  const snap = await f.read()
-  const row = execution(snap, result.childId)
-  assert.equal(row.headerCwd, f.agents.get('root').session.header.cwd)
-  assert.equal(Object.hasOwn(row, 'worktree'), false)
-  assert.equal(row.state, 'created')
-  assert.equal(snap.worktreeBindings, undefined)
-  assert.equal(result.binding, undefined)
-})
-
 test('execution facts are coordinator-only and keep S, nativeStops and owner notices intact', async t => {
   const f = await fixture(t, { known: true, initialPolicy: policy() })
-  await bindTasks(f, 'flow', ['T1'])
   const child = actualAgent('native-scope', { parent: 'root', managed: true, cwd: '/trees/S' })
   await f.created(child)
-  await f.assign(child.id, 'flow', ['T1'])
   const root = await f.read()
   assert.equal(root.windows.S.used, 1)
   assert.equal(execution(root, child.id).sessionId, child.id)
-  const restricted = await f.read(child.id)
-  assert.deepEqual(restricted.assignment, { workflowId: 'flow', ticketIds: ['T1'] })
-  assert.equal(restricted.nativeExecutions, undefined, 'an assigned child never receives sibling execution facts')
-  assert.deepEqual(restricted.health.filter(row => row.scope === 'native-executions'), [
-    { scope: 'native-executions', status: 'restricted', reason: 'coordinator registry is not assigned-child task data' },
-  ])
+  await assert.rejects(f.read(child.id, caller(child.id)), { code: 'access-denied' })
+  assert.deepEqual(await f.runtime.preStep(caller(child.id), signal(), [], 'child'), [])
   f.stop({ itemId: 'native-stop-scope', sessionId: child.id, turn: 2, outcome: 'completed', cancelCause: null, diagnostic: null, evidence: null, observed: 'ended with completed' })
   await f.runtime.observe({ kind: 'native-stop', ownerSessionId: 'root', item: { ...f.stops[0] } })
   await f.runtime.observe({ kind: 'native-stop', ownerSessionId: 'root', item: { ...f.stops[0] } })
@@ -500,20 +466,19 @@ test('loader settings are operator-only Remote calls and accept a strict boolean
   }
 })
 
-test('native execution stays within the existing record and Remote read surfaces', async t => {
+test('native execution stays operator-only and the host exposes only current Remote methods', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const visible = f.ctx.tools.getAll(f.root).map(row => row.name).filter(name => name.startsWith('workflows_')).sort()
-  assert.deepEqual(visible, ['workflows_assign', 'workflows_controls', 'workflows_history',
-    'workflows_mapping', 'workflows_record'])
-  assert.equal(f.ctx.tools.get('workflows_delegate'), undefined, 'delegate is opt-in, not part of the default C surface')
-  const delivery = ['readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', 'deliverySettings', 'configureDelivery', 'responsibility', 'inbox']
+  assert.deepEqual(visible, ['workflows_recommendation'])
+  assert.equal(f.ctx.tools.get('workflows_delegate'), undefined)
+  const delivery = ['readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', 'deliverySettings', 'configureDelivery', 'inbox']
   for (const method of delivery.slice(0, 4)) assert.throws(() => f.mounted.service[method]({ workspaceId: 'W' }), /operator|invocation/)
   assert.deepEqual(core.REMOTE_METHODS.filter(method => delivery.includes(method)), delivery)
   assert.deepEqual(core.REMOTE_METHODS.filter(method => !delivery.includes(method)), [
     'workflows', 'authoringSession', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy',
-    'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession',
-    'readSummaries', 'readInputProgress', 'grantPolicy', 'historyAction', 'readObservedSession',
+    'readSupervision', 'listWorkspaces', 'readSession',
+    'readSummaries', 'readInputProgress', 'documentMapping', 'historyAction', 'readObservedSession',
   ])
   assert.equal(core.REMOTE_METHODS.includes('readNativeExecutions'), false)
 })

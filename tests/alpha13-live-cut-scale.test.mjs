@@ -48,8 +48,8 @@ test('frozen accessor-backed metadata is sampled at A, not through its later get
   let changed = 0
   child.session.header = Object.freeze({ ...child.session.header, get createdAt() { return changed } })
   child.status = 'running' // make the body start; no lifecycle notification is delivered
-  const grants = f.ports.readPolicyGrants
-  f.ports.readPolicyGrants = async () => { const value = await grants(); changed++; return value }
+  const read = f.instrumentStorage.read.bind(f.instrumentStorage)
+  f.instrumentStorage.read = async (...args) => { const value = await read(...args); changed++; return value }
   await assert.rejects(f.read(), { code: 'revision-conflict' })
   assert.equal(changed, 2, 'unstable source exhausts the existing two real A/B attempts')
 })

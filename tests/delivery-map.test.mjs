@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
-import { core, fixture, mountedFixture, caller, operator, policy, signal, workflow } from './fixtures/runtime-host.mjs'
+import { core, seedLegacyHistory, fixture, mountedFixture, caller, operator, policy, signal, workflow } from './fixtures/runtime-host.mjs'
 const { openDeliveryMap } = await import('../src/controls/delivery-map.ts')
 
 const mapping = { workflowId: 'flow', batch: 'B07', source: 'plans/B07/delivery.md', section: 'delivery',
@@ -26,7 +26,7 @@ async function ready(t) {
     assert.equal(path, mapping.source)
     return { root: '/test', text: f.text }
   }
-  f.map = (request = bind, id = 'root') => f.runtime.deliveryMap(caller(id), id, request, signal())
+  f.map = (request = bind, id = 'root') => f.runtime.deliveryMap(operator, id, request, signal())
   f.observe = () => f.runtime.readObservedSession(operator, 'root', signal())
   return f
 }
@@ -471,28 +471,26 @@ test('owner binds a batch once; task rows and T read the same fresh revision wit
   assert.equal((await f.observe()).deliveryMap.rows[0].status, 'completed')
 })
 
-test('mounted mapping tool returns only source health, denies child access and rejects retired commands', async t => {
+test('user Remote returns source health, denies child access and rejects retired commands', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   f.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text: original })
-  const run = (request, agent) => f.execute('workflows_mapping', { request }, agent)
-  const result = await run(bind)
-  assert.notEqual(result.isError, true, result.error?.message)
-  assert.equal(result.value.appliedRevision, 1)
-  assert.equal((await run(bind)).value.replayed, true)
-  assert.equal((await run({ ...bind, action: 'unmap' })).isError, true)
-  const page = (await run({ action: 'mapped', kind: 'delivery' })).value
-  assert.equal(page.kind, 'page')
+  const run = (request, id) => f.documentMapping({ kind: 'delivery', ...request }, id)
+  assert.equal((await f.execute('workflows_mapping', { request: bind })).isError, true)
+  assert.equal((await run(bind)).appliedRevision, 1)
+  assert.equal((await run(bind)).replayed, true)
+  await assert.rejects(run({ ...bind, action: 'unmap' }))
+  const page = await run({ action: 'mapped' })
   assert.equal(page.sources[0].status, 'current')
   assert.equal(page.configuration, 1)
   assert.doesNotMatch(JSON.stringify(page), /handoff1|bob|D01|Pending decision|"(used|capacity|rows|total|stage|held|progress|available)"/)
-  for (const action of ['reserve', 'release', 'reacquire', 'sync']) assert.equal((await run({ action })).isError, true)
-  assert.equal((await run({ action: 'mapped' }, f.child)).isError, true)
+  for (const action of ['reserve', 'release', 'reacquire', 'sync']) await assert.rejects(run({ action }))
+  await assert.rejects(run({ action: 'mapped' }, f.child.id), { code: 'access-denied' })
   const removed = await run({ action: 'unmap', operationId: 'stop', batch: 'B07', expectedRevision: 1 })
-  assert.equal(removed.value.appliedRevision, 2)
-  assert.deepEqual((await run({ action: 'mapped' })).value.sources, [])
-  assert.equal((await run(bind)).value.replayed, true)
-  assert.deepEqual((await run({ action: 'mapped' })).value.sources, [])
+  assert.equal(removed.appliedRevision, 2)
+  assert.deepEqual((await run({ action: 'mapped' })).sources, [])
+  assert.equal((await run(bind)).replayed, true)
+  assert.deepEqual((await run({ action: 'mapped' })).sources, [])
 })
 
 test('a local .agents worktree file feeds the same compact and detailed T; moved, stale and missing data are unknown', {
@@ -519,11 +517,11 @@ test('a local .agents worktree file feeds the same compact and detailed T; moved
     ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write', workspaceRoot: root }) })
   } })
   await f.saveEnabledFixturePolicy(policy(undefined, { display: { inputSummary: true } }))
-  const run = request => f.execute('workflows_mapping', { request })
+  const run = request => f.documentMapping({ kind: 'delivery', ...request })
   const full = () => f.runtime.readObservedSession(operator, 'root', signal())
   const compact = () => f.runtime.readInputProgress(operator, 'root', signal())
   const result = await run({ ...bind, mapping: { ...mapping, source } })
-  assert.notEqual(result.isError, true, result.error?.message)
+  assert.equal(result.appliedRevision, 1)
   assert.equal((await full()).deliveryMap.used, 0)
   assert.equal((await full()).deliveryMap.sources[0].source, source)
   assert.deepEqual((await compact()).deliveryMap, { used: 0, capacity: 2, total: 2,
@@ -553,7 +551,7 @@ test('no explicit sync or reacquisition can override a returned node', async t =
   await f.saveEnabledFixturePolicy(policy())
   let text = original.replace('hold', 'claimed')
   f.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text })
-  const map = request => f.runtime.deliveryMap(caller('root'), 'root', request, signal())
+  const map = request => f.runtime.deliveryMap(operator, 'root', request, signal())
   const observe = () => f.runtime.readObservedSession(operator, 'root', signal())
   await map(bind)
   const command = { action: 'sync', operationId: 'start', expectedRevision: 1, batch: 'B07', node: 'D01', revision: 1 }
@@ -565,7 +563,7 @@ test('no explicit sync or reacquisition can override a returned node', async t =
     workflowId: 'flow', localTicketId: 'legacy', value: { status: 'delivered' },
   } } })
   assert.equal(write.isError, true)
-  assert.match(write.error.message, /request\.action/)
+  assert.equal(write.error.info.code, 'UNKNOWN_TOOL')
   assert.equal((await observe()).records.businessRevision, before.records.businessRevision)
   assert.equal((await observe()).deliveryMap.used, 1)
   text = original.replace('revision: 1', 'revision: 2').replace('hold', 'return_verified')
@@ -658,13 +656,15 @@ test('custom vocabulary distinguishes batches, leaves idle rows visible and refu
 test('binding and unbinding preserve historical identity without exposing or restoring old progress', async t => {
   const f = await ready(t)
   await seedHistory(f)
-  const refs = async () => (await f.runtime.readModelCurrent(caller('root'), 'root', signal(), 'task-reference')).collections['task-reference']
+  await seedLegacyHistory(f)
+  const history = request => f.runtime.historyAction(operator, 'root', request, signal())
   const identityOnly = async () => {
-    const { rows } = await refs()
-    assert.deepEqual(rows.map(row => row.preview.localTicketId), ['legacy'])
-    assert.equal(rows[0].value.value.locator, 'history-only:D01')
-    assert.equal(rows[0].preview.progressStatus, undefined)
-    assert.equal(rows[0].value.value.progress, undefined)
+    const page = await history({ action: 'query', query: { kind: 'task-reference' } })
+    assert.deepEqual(page.rows.map(row => row.recordId), [JSON.stringify(['flow', 'legacy'])])
+    const [row] = (await history({ action: 'detail', historyIds: [page.rows[0].historyId] })).rows
+    assert.equal(row.snapshot.locator, 'history-only:D01')
+    assert.equal(row.snapshot.progress, undefined)
+    assert.doesNotMatch(JSON.stringify(await f.runtime.preStep(caller('root'), signal())), /history-only:D01|legacy|delivered/)
   }
   await identityOnly()
   await f.map()
@@ -685,48 +685,32 @@ test('shrinking T below occupancy preserves all rows even with S over its refere
   assert.equal(windows.S.used, 2)
   assert.deepEqual([deliveryMap.used, deliveryMap.capacity], [2, 1])
   assert.deepEqual(deliveryMap.rows.map(row => row.localTicketId), ['legacy', 'B07/D02'])
-  await f.assign('old-child', 'flow', ['B07/D02'])
-  await assert.rejects(f.assign('old-child', 'flow', ['B07/D03']), { code: 'invalid-input' })
-  assert.deepEqual((await f.read('old-child')).assignment, { workflowId: 'flow', ticketIds: ['B07/D02'] })
+  assert.equal(f.runtime.assign, undefined)
   await assert.rejects(f.map({ action: 'mapped' }, 'old-child'), { code: 'access-denied' })
   assert.equal((await f.observe()).deliveryMap.used, 2)
 })
 
-test('responsibility handles follow the original, not progress or same-name history, and narrow to the assigned child', async t => {
+test('only owner views see mapped progress; child sees neither documents nor same-name history', async t => {
   const f = await ready(t)
   await seedHistory(f)
   await f.save(policy(undefined, { display: { inputSummary: true } }))
-  const handles = (id = 'root') => f.runtime.withDeliveryContext(caller(id), id, signal(), false,
-    async cut => (await cut.facts()).context.handles)
-  const assigned = { workflowId: 'flow', localTicketId: 'legacy' }
-  const other = { workflowId: 'flow', localTicketId: 'B07/D02' }
-  const grant = () => f.assign('old-child', 'flow', ['legacy'])
-  assert.deepEqual(await handles(), [])
-  await assert.rejects(grant(), { code: 'invalid-input' })
   await f.map()
-  await grant()
-  assert.deepEqual(await handles(), [assigned, other])
-  assert.deepEqual(await handles('old-child'), [assigned])
-
   f.text = document(2, [claimed('D02'), { node: 'D01', events: [{ kind: 'return_verified' }] }])
   assert.equal((await f.observe()).deliveryMap.progress.completed, 1)
-  assert.deepEqual(await handles(), [other, assigned])
-  assert.deepEqual(await handles('old-child'), [assigned])
   const child = await f.read('old-child')
-  assert.deepEqual(child.assignment, { workflowId: 'flow', ticketIds: ['legacy'] })
+  assert.equal(child.assignment, undefined)
   assert.equal(child.deliveryMap, undefined)
   assert.deepEqual(child.records.taskReferences, [])
   assert.deepEqual(child.records.workflows, [])
-  const compact = await f.runtime.readInputProgress(caller('old-child'), 'old-child', signal())
+  const compact = await f.runtime.readInputProgress(operator, 'old-child', signal())
   assert.equal(compact.deliveryMap, undefined)
   assert.equal(compact.records.summary.totalTaskReferences, 0)
   assert.deepEqual(compact.records.workflows, [])
   assert.doesNotMatch(JSON.stringify([child, compact]), /history-only:D01|B07\/D02|return_verified|Pending decision/)
 
   f.text = ''
-  assert.deepEqual(await handles(), [])
-  await assert.rejects(handles('old-child'), { code: 'access-denied' })
-  assert.deepEqual((await f.read('old-child')).assignment, { workflowId: null, ticketIds: [] })
+  assert.equal((await f.observe()).deliveryMap.used, null)
+  assert.equal((await f.read('old-child')).deliveryMap, undefined)
 })
 
 test('an unchanged observed delivery cut stays immutable and reusable even across a fresh file read', async t => {

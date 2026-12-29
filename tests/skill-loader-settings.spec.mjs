@@ -1,4 +1,4 @@
-import { category, expect, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
+import { category, expect, settingsView, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
 
 const loader = page => page.getByRole('region', { name: 'Skill 加载器' })
 const saveChoice = page => loader(page).getByRole('button', { name: '保存加载器选择' })
@@ -114,7 +114,7 @@ test('a preset is only a preview until confirmed; ordinary drafts survive catego
   await boot({}, async ({ open, command }) => {
     const page = await open('light', undefined, 'zh-CN', true)
     await expect(page.locator('[data-settings-category]')).toHaveText([
-      '概览', '工作流管理', 'Skill 加载', '协作与资源', '责任与交付', '收件与回流', '裁决与授权', '界面与通知', '数据与历史', '高级与诊断',
+      '概览', '工作流管理', 'Skill 加载', '协作与资源', '文档映射', '收件与回流', '裁决与授权', '界面与通知', '数据与历史', '高级与诊断',
     ])
     await scope(page, 'Consumption')
     const rail = page.locator('[data-settings-rail]')
@@ -342,5 +342,36 @@ test('persistence follows scope with collaboration off; two stale editors cannot
     await saved(page, 'Project B', 'inherit', '关 · 全局默认 · 禁止持久化')
     await expect(page.getByText(new RegExp(cleared))).toBeVisible()
     await checkLoader(page, false)
+  })
+})
+
+test('editing document access preserves hidden legacy keys without restoring management controls', async ({ boot }) => {
+  let saved
+  const access = async page => {
+    await scope(page, 'Consumption')
+    await category(page, 'collaboration')
+    await settingsView(page, 'access')
+    const panel = page.locator('section[aria-label=访问权限]')
+    await expect(panel.getByRole('combobox')).toHaveCount(2)
+    await expect(panel.getByLabel('访问权限：协作观测')).toHaveValue('inherit')
+    return panel.getByLabel('访问权限：文档映射')
+  }
+  await boot({ legacyAccess: true }, async ({ open, command }) => {
+    const page = await open()
+    const field = await access(page)
+    await field.selectOption('off')
+    const id = await scopeId(page, 'Consumption')
+    const before = await command('policy')
+    expect(before).toEqual({ revision: 1, extensionEnabled: false, defaults: { tools: { history: false, delegate: true } },
+      workspaceOverrides: { [id]: { tools: { controls: true, assign: false } } } })
+    await apply(page, 2)
+    saved = await command('policy')
+    expect(saved).toEqual({ ...before, revision: 2,
+      workspaceOverrides: { [id]: { tools: { controls: true, assign: false, window: false } } } })
+  })
+  await boot({}, async ({ open, command }) => {
+    const field = await access(await open('dark'))
+    await expect(field).toHaveValue('off')
+    expect(await command('policy')).toEqual(saved)
   })
 })

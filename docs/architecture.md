@@ -1,21 +1,15 @@
 # DSH Workflows 实现说明
 
-## 0.33.0 · [身份回到交付原件](adr/0006-document-authority.md)
+## 0.34.0 · 文档管理、推荐采用与自动观测分离
 
-普通主会话和有权 Team Lead 直接绑定交付原件。登记写入和 Remote 入口退出；获权读取的旧身份只供历史核查。授权、责任、Team 关联需重新核对来源与父链。下述旧版登记契约不再适用。
+[用户入口和样例](../CONTROLS.md#delivery-map) · [切换与历史边界](../MIGRATION.md#management-cutover) · [自动输入](CONSUMPTION.md)
 
-## 0.32.0 · [并行槽位和测试范围](adr/0005-passive-slots-and-test-scope.md)
+- 用户 Remote `documentMapping(sessionId, request, signal?)` 返回 `HostJson`。仅普通主会话；`kind` 区分交付与裁决，`mapped` 读配置和来源健康，`map`、`unmap` 使用当前配置修订及操作号。交接用旧集合观察修订，不能替代接收方配置修订。校验工作区、会话实例与本地读取权，提交前重核；解绑和换会话不重置来源最高已见版本。格式声明不是权限，绑定只保存用户确认的解释规则，不写项目原件。
+- Standard 和 PTC 的 `workflows_recommendation` 仅接受 `request.action` 为 `help`、`prepare` 或 `adopt`。Host 只为后两者补裁决类型，准备内部复用裁决来源核实；只给分页凭据，不给通用查询。用户查看来源不签发凭据。采用核当前绑定、题面、提议、唯一推荐、授权期和在先真人输入，重核后保存确版回执；原件仍由指定写者更新。
+- [ADR-0006](adr/0006-document-authority.md) 的原件权威继续适用，不再围绕身份登记、授权、委派、责任、Team 或监督运行后台链路。只保留普通模式下的被动观测、原生异常和必要的收件恢复。按 [ADR-0005](adr/0005-passive-slots-and-test-scope.md) 计算 T，阻塞不计入。
+- 用户设置保持覆盖、继承、显式拒绝与修订冲突检查。旧工具字段兼容序列化，`tools.record` 控制协作观测，`tools.window` 控制文档映射；不展示退役项或恢复模型配置委托。保留用户按权查历史、清理保护与旧回执，不补录退役副本。`readSupervision` 只查已有证据，不采集或发起额外模型请求。
 
-交付原文按同版事件算 `progress.inProgress`，作为 GUI 唯一 T；摘要若与进行中不同则拒绝。阻塞不计 T，不改变委派。已移除旧树注册与资源执行实现，不接触用户旧账。以下为版本沿革。
-
-## 0.30.0 · 映射不写业务状态
-
-[操作与阳性示例](../CONTROLS.md#delivery-map) · [设计依据](adr/0003-document-projections.md) · [切换边界](../MIGRATION.md#projection-cutover) · [0.31.0：裁决集合的读取与性能约束](decision-collections.md#performance)
-
-- 授权普通主会话用 `workflows_mapping` 分开绑定交付与裁决。工作区内受限原件经 `delivery-map-source`、`decision-map-source` 解析，分别按稳定键、事件、修订和历史校验。绑定配置修订不是原文版本。失效不换源，撤权不借缓存。
-- GUI 按节点折叠基础事件与尚未解除的各项暂停，进行中加阻塞保位才是 T；题单按原题合并，部分答复仍待决。模型面仅核绑定与来源健康，不复用 GUI 行或合计；裁决推荐凭据只服务确版采用，不是问题镜像。
-- T 参考值按 `windows.injectT` 提示。轮内 T/S 变更随自然请求尾部覆盖，不改已有前缀，不重放调值史。实际运行与权限独立。责任和 Team 按任务身份、委派或原生任务修订核对，不再关联租约。
-- 不再维护工作树登记、观察或树资源。读取文档时的路径校验和原生执行隔离保留。旧业务账保全，不作为普通入口或回退来源。下文版本记录仅解释对应时期，不覆盖本节。
+以下版本记录中与本节冲突的旧行为不再适用。
 
 ## 0.28.0 · RC.1 与设置导航
 
@@ -27,14 +21,12 @@
 
 项目文档的只读映射不同于 Skills 的来源绑定与发布缓存。映射失败不读取旧会话业务数据；下文关于恢复已发布快照的机制仅用于工作方法。
 
-## 当前增量：用途回执和例外回流
+## 用途回执与收件权限
 
-[实施约定](owner-loop-plan.md) · [授权与操作](../CONTROLS.md#session-delivery) · [升级前提](../MIGRATION.md)。下文历史章节只说明当时版本；工作区接管按现行设置和投递证据生效。
+[授权与操作](../CONTROLS.md#session-delivery) · [升级前提](../MIGRATION.md#management-cutover)
 
 - `loader-access` 以真实调用对象传递嵌套选用的根位置。`skill-use` 同时核请求尝试、当前见证、会话与工作区、授权、来源和版本。`check` 按名，持久选用及重读的 `body` 按引用，复用同一底层证据；操作回放不回放瞬时证明。
-- `delivery-service` 对所有入口在权限队列内核同一截面，`capabilities` 和 `inquire` 只读。定向询证只查当前本人有权的关联，非唯一时不提供线索，不搜项目或消息。角色、权限、运行和实际委派不是同一个事实。
-- `delivery-proposals` 在原责任槽内追加申请、具名处置和收发报告，用例外修订与申请修订对齐；`delivery-facts` 在 `get` 拼出按修订排列的历史。超长时按完整事件分页，`partialException` 只续同一代同一槽同一例外。处置过时标 `proposalStale`，未回传仍可追，不能重新批准过期申请。重开复核事件演变和回执修订，存储不复制正文或身份目录。
-- 确认等待需要申报的交件、供方槽/修订、在途运行和可回流条件相符。可信结束而未见后续时只提示人工核下一步。L1 只附于已有合格直属事件工作请求；未声明工具、用户输入优先、取消、证明失效时不记投递。真实见证推动 `missedSince`，四项之外保留最早遗漏，不把仍未结的已展示版本反复发送。成员按需查询，不共享协调者提醒或收件。
+- `delivery-service` 单独核收件读写权限。普通用户授权只覆盖原文与处置，旧证据需原有权限和已知标识，不能重授。旧数据不转成活动名册，处置回件不关闭业务责任。
 
 ## 0.20.0：稳定前缀与插件内弹性计算
 
@@ -47,7 +39,7 @@
 
 ## 0.19.0：短路的是交接核验，不是整个步骤
 
-[现场与设计](inbox-step-performance.md)记录的是 0.18.x 基线。执行时先照常核定工具、授权与路由。[探测器](../src/controls/delivery-probe.ts)只证明没有须处理的交接；异常、缺段和并发变化不作否定证明。恢复与交接共用同次、同权限截面；显式刷新在提交后重新打开。责任时间线只属于有权显式读取或独立提醒，不属于自动正文补供。
+[现场与设计](inbox-step-performance.md)记录的是 0.18.x 基线。执行时先照常核定工具、授权与路由。[探测器](../src/controls/delivery-probe.ts)只证明没有须处理的交接；异常、缺段和并发变化不作否定证明。恢复与交接共用同次、同权限截面；显式刷新在提交后重新打开。旧交付证据不纳入自动正文补供。
 
 只有真实追加的待核提示才推进提示覆盖位置。关闭以后首次入队的原生新件不制造旧件待核义务；之前已经在途的件保持原路线。异常后先完整核查；没有目录或覆盖缺口且每条待核原件都已按确版处置时，单独保留作用域、接收者和已办版本对的否定证明，不再为相同中断逐步重查。新异常、授权域、路由或成员变化会触发重验。
 
@@ -59,15 +51,15 @@
 
 [Skill 结果](../src/workflows/skill-results.ts)和[回件结果](../src/controls/delivery-surface-results.ts)只替换有据的模型可见片段。先应用回件改动，按原文本 UTF-16 区间平移同一结果中未重叠且逐字相等的 Skill 证据。仅程序内使用或手动转述不算已展示。原生日志、程序原值和其他片段不被重写。
 
-**观测。** `instrument step timing` 里 `deliveryQueue` 是准入等待，`deliveryPrepare` 是外层准备，另计 `deliveryRetry` 和 `deliveryWitness`。`deliveryThreadBusy` 是准备时间内同线程总忙时，含并发工作，不能按插件独占时间解释。`delivery service window` 按提案和调用统计，区分 `propose/tool/refresh/configure` 的开源、目录、子会话 stat、读取与异常；`queueMs` 含进入回调前的初次核权，`factsMs` 独立覆盖责任读取，时间互有包含，不能相加。记录 `skipped/empty/precise/fallback` 的次数，不输出原文或身份。累计 256 次或跨 60 秒后在没有活动调用的结束点汇报，不启定时器。
+**观测。** `instrument step timing` 里 `deliveryQueue` 是准入等待，`deliveryPrepare` 是外层准备，另计 `deliveryRetry` 和 `deliveryWitness`。`deliveryThreadBusy` 是准备时间内同线程总忙时，含并发工作，不能按插件独占时间解释。`delivery service window` 按提案和调用统计，区分 `propose/tool/refresh/configure` 的开源、目录、子会话 stat、读取与异常；`queueMs` 含进入回调前的初次核权，时间互有包含，不能相加。记录 `skipped/empty/precise/fallback` 的次数，不输出原文或身份。累计 256 次或跨 60 秒后在没有活动调用的结束点汇报，不启定时器。
 
 ## 普通模式的交付与接续
 
 **如何读代价。** Host 的 `delivery request change` 仅在受管尝试的变化、补供或重试时发脱敏数字。`firstChanged` 是同一在内存会话相邻采样工作请求中首个不同的不可变消息对象位置（从 0 开始），不是模型缓存命中率；`oldLength` 为空表示无比较基线。`recoveryMs` 包含本步补供准备到写入，`recoveredBytes` 为已见证补供消息的 JSON 字节。`unexplained` 是当前全表待核项数，未读全表时为未知。`delivery first disposition` 只计首次真正改变该版状态的已提交动作；收到到处置用宿主原件时刻和提交回执时刻，时钟未知或倒退单列。它不是业务首动：仅在配对验收中从独立任务动作和读回核业务响应。额外请求需要对照，无对照不报零。未开启外部用量采集，未缓存输入等没有 usage 时为未知，不从字节、对象复用或估价换算费用。
 
-[操作说明](../CONTROLS.md#session-delivery) · [接口设计](delivery-architecture.md) · [验收记录](release-validation.md)。Host 的四个 Remote 入口和两个模型工具复用 `delivery-service`，运行时按主会话创建身份、工作区、实例、普通模式和实际父链核权。`delivery-store` 在独立单表域按实例 CAS，保存授权区间、责任/例外、最小运行观察、处置和提示去重，不复制原信。只在真实 CAS 登记提交。操作号绑定实际调用者；16 MiB 行限拒绝扩大但保留关闭授权的路径。
+[普通收件](../CONTROLS.md#session-delivery)的用户入口与 `workflows_inbox` 共用 `delivery-service`，按主会话创建身份、工作区、实例、普通模式和实际父链核权。`delivery-store` 按实例 CAS，保存授权区间、处置和必要的恢复证据，不复制原信。操作号绑定实际调用者；保留关闭授权路径。
 
-`delivery-source` 按接收者原版日志取固定上界，`delivery-inbox-source` 只保留可重建索引。旧件以本会话原生消息 ID 核验后保存不透明版本对；显式确认前核持久性。`delivery-step` 在原生工作请求内核准恢复完整的选中项和可选 L1，不创建消息队列动作。`llm/stream` 只见证已标记的 AgentLoop 请求，不推断模型理解。原生重试明确返回 retry 后才重算。无接管 I2、无主动纠偏 L2。
+`delivery-source` 按接收者原版日志取固定上界，`delivery-inbox-source` 只保留可重建索引。旧件以本会话原生消息 ID 核验后保存不透明版本对；显式确认前核持久性。`delivery-step` 在原生工作请求内核准恢复完整的选中项，不创建消息队列动作。`llm/stream` 只见证已标记的 AgentLoop 请求，不推断模型理解。原生重试明确返回 retry 后才重算。无接管 I2、无主动纠偏 L2。
 
 ## 可选 Web 加载器与用途检查（0.16.0）
 
@@ -133,7 +125,7 @@
 
 普通会话的 `workflows_edit` 是作用于当前主会话的按需工具，并非在 Skill 中另实现写文件方法。专用创作会话保留首步入口；普通会话依靠内置助手正文实际供应的证据，下一次宿主捕获工具集时才可见。单独列目录、PTC 只存值不展示、外部同名项、子代理或另一会话都不成立。恢复只认当前仍匹配来源和持有者的保护事务；显式确认结束后核验状态。工具集可见性不代替执行时的身份、工作区、权限、绑定和代次核验。
 
-模型工具仍在 Host 注册，普通动作和必要约束随声明提供。`model-tool-contract.ts` 从同一契约生成简短说明与 `request.action=help` 的完整版；仅对记录、映射、策略和历史提供本工具的静态说明。它使用相同的工具准入和有界输出，不读取交付文档、不做历史采集、不保存策略，也不返回调用者的数据。见[按需说明](../CONTROLS.md#按需查看工具说明)。
+模型声明不代授权限。`workflows_recommendation` 的 `help` 只返回静态契约，不读取原件或改变授权。见[按需说明](../CONTROLS.md#按需查看工具说明)。
 
 [0.27.0 创作会话](authoring-session.md)由已核实的用户通过独立 Remote 指定。`workflows_authoring_sessions` 每工作区一行，修订防过期操作。用户写操作和首次登记按工作区串行；命中和消费一次保存，已分配的身份用 ID 和创建时刻核对。与宿主登记不是同一事务，不能由页面顺序或时间戳补猜离线归属。
 

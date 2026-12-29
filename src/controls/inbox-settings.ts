@@ -1,9 +1,19 @@
 import { randomUUID } from 'node:crypto'
-import { DELIVERY_RIGHTS, parseDeliveryPolicy, type DeliveryPolicy, type DeliveryPolicyEdit, type DeliveryPolicyView,
+import { INBOX_RIGHTS, parseDeliveryPolicy, type DeliveryPolicy, type DeliveryPolicyEdit, type DeliveryPolicyView,
   type InboxEdit, type InboxSettings } from './remote-contract.js'
 import { resolvePolicy, type PolicySnapshot } from './policy.js'
 import { array, boolean, ControlsError, freeze, id, increment, invalid, record, revision } from './validation.js'
 import { createDomainVersionedStorage, immutableDocumentParser, versionedTableProof, type VersionedTable } from './versioned-storage.js'
+
+export function inboxGrants(grants: DeliveryPolicy['grants']): DeliveryPolicy['grants'] {
+  const visible = (list: readonly string[]) => INBOX_RIGHTS.filter(right => list.includes(right))
+  return { lead: visible(grants.lead), operator: visible(grants.operator), member: [] }
+}
+export function requireInboxGrants(grants: DeliveryPolicy['grants']) {
+  if (Object.values(grants).some(list => list.some(right => right !== 'inboxBody' && right !== 'inboxUpdate'))) {
+    invalid('unsupported inbox permission')
+  }
+}
 
 interface InboxConfig {
   readonly schemaVersion: 1
@@ -72,7 +82,7 @@ function selection(config: InboxConfig, workspaceId: string | null) {
   return { enabled, configured: enabled ?? config.enabled }
 }
 
-/** The operator grant is separate from the model-writable policy and its revision. */
+/** The operator grant is separate from the workspace policy and its revision. */
 export function inboxSettings(table: VersionedTable<SettingsRow>) {
   const store = createDomainVersionedStorage(table, 'state', parseInboxConfig)
   const policies = createDomainVersionedStorage(table, 'delivery', parsePolicies)
@@ -84,7 +94,7 @@ export function inboxSettings(table: VersionedTable<SettingsRow>) {
     const selected = local?.policy ? local : doc.entries.find(entry => entry.workspaceId === null)
     const policy = selected?.policy ?? null
     const source = !policy ? 'none' : selected?.workspaceId === null ? 'global' : 'workspace'
-    const view: DeliveryPolicyView = { workspaceId, revision: doc.revision, policy, source, supportedRights: DELIVERY_RIGHTS }
+    const view: DeliveryPolicyView = { workspaceId, revision: doc.revision, policy, source, supportedRights: INBOX_RIGHTS }
     // Retain the local reset revision: deny → inherit between two reads is still a new cut.
     const changed = Math.max(local?.revision ?? 0, selected?.revision ?? 0)
     const stamp = changed ? doc.epoch + ':' + changed : 'none'
@@ -99,6 +109,7 @@ export function inboxSettings(table: VersionedTable<SettingsRow>) {
     const conflict = () => new ControlsError('revision-conflict', 'Delivery policy changed. Reload before confirming.')
     const { doc, lastDenied } = delivery(workspaceId)
     if (doc.revision !== expectedRevision) throw conflict()
+    if (policy) requireInboxGrants(policy.grants)
     const revision = increment(expectedRevision)
     const entries = doc.entries.filter(row => row.workspaceId !== workspaceId)
     const effective = policy ?? entries.find(entry => entry.workspaceId === null)?.policy
@@ -134,7 +145,13 @@ export function inboxSettings(table: VersionedTable<SettingsRow>) {
       enabled: workspaceId === null ? boolean(enabled, 'enabled') : config.enabled }
     if (!await store.compareAndSwap(expectedRevision, next)) throw conflict()
   }
-  return { read, save, saveDelivery, readDelivery: (workspaceId: string | null) => delivery(workspaceId).view,
+  // Keep the exact stored policy internally for grant comparisons, including explicit
+  // facts-only denials. The editable view cannot grant retired permissions.
+  function readDelivery(workspaceId: string | null): DeliveryPolicyView {
+    const { view } = delivery(workspaceId)
+    return view.policy ? { ...view, policy: { ...view.policy, grants: inboxGrants(view.policy.grants) } } : view
+  }
+  return { read, save, saveDelivery, readDelivery,
     forWorkspace(workspaceId: string) {
       const { view, stamp, lastDenied, proof: policyProof } = delivery(workspaceId)
       const config = current()

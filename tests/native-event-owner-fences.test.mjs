@@ -40,15 +40,15 @@ for (const otherEnabled of [true, false]) test(`a genuine late old-run end wakes
   const notices = []
   f.mounted.ports.notifyOwner = async notice => { notices.push(notice); return { status: 'accepted', messageId: 'wake-' + notices.length } }
   const old = running('leaf', 'cold-b'); roots.set(old, f.root); f.agents.set(old.id, old)
-  assert.equal((await f.runtime.readSession(caller('root'), 'root', signal())).windows.S.used, 1)
-  await assert.rejects(f.runtime.readSession(caller('leaf'), 'leaf', signal()), { code: 'feature-disabled' }, 'native membership is not child ACL')
+  assert.equal((await f.runtime.readSession(operator, 'root', signal())).windows.S.used, 1)
+  await assert.rejects(f.runtime.readSession(operator, 'leaf', signal()), { code: 'feature-disabled' }, 'native membership is not child ACL')
   f.ctx.emit('subagent/start', { id: old.id, parentSessionId: 'cold-b', runId: 'old-root-run', provider: 'controlled', local: true }); await settle()
   const replacement = running('leaf', 'other'); roots.set(replacement, other); f.agents.set(replacement.id, replacement)
   const events = replacement.session.ownEvents()
   replacement.session.ownEvents = () => [...events, { type: 'turn/end', seq: 42, data: { turn: 42, reason: { kind: 'error', error: { code: 'NEW', message: 'replacement turn only' } } } }]
   if (otherEnabled) {
     await f.runtime.created(caller('other'), signal(), other)
-    assert.equal((await f.runtime.readSession(caller('other'), 'other', signal())).windows.S.used, 1)
+    assert.equal((await f.runtime.readSession(operator, 'other', signal())).windows.S.used, 1)
   } else assert.equal((await f.mounted.ports.nativeSubagentActivity('other')).known, false)
   start(f, 'new-other-run'); await settle()
   f.ctx.emit('subagent/end', { id: old.id, parentSessionId: 'another-creator', runId: 'old-root-run', provider: 'controlled', local: true, stopReason: 'refusal' }); await settle()
@@ -84,13 +84,13 @@ test('a published old-run stop queued across OFF and ON cannot wake the owner', 
   }
   f.mounted.ports.notifyOwner = async notice => { notices.push(notice); return { status: 'accepted', messageId: 'wake-' + notices.length } }
   const old = running('leaf', 'root'); roots.set(old, f.root); f.agents.set(old.id, old)
-  await f.runtime.readSession(caller('root'), 'root', signal()); start(f, 'queued-old-run'); await settle()
+  await f.runtime.readSession(operator, 'root', signal()); start(f, 'queued-old-run'); await settle()
   f.agents.delete('leaf'); f.ctx.emit('agent/disposed', { agent: old }); end(f, 'queued-old-run')
   await entered.promise
   await f.runtime.savePolicy(operator, { ...policy(), workspaceOverrides: { W: { workspace: { enabled: false } } } }, 1, signal())
   await f.runtime.savePolicy(operator, policy(), 2, signal())
   const replacement = running('leaf', 'root'); roots.set(replacement, f.root); f.agents.set(replacement.id, replacement)
-  await f.runtime.readSession(caller('root'), 'root', signal()); start(f, 'fresh-run'); await settle()
+  await f.runtime.readSession(operator, 'root', signal()); start(f, 'fresh-run'); await settle()
   release.resolve(); end(f, 'queued-old-run'); await settle()
   const document = await f.runtimeStorage.read()
   assert.equal(document?.notifications.some(row => row.notificationId.includes('queued-old-run')) ?? false, false)
@@ -263,7 +263,7 @@ test('a queued old end preserves its published outcome without borrowing the rep
     ctx.provide('subagents', { rootOf(agent) { return roots.get(agent) ?? agent }, async listChildren() { return [] } })
   } })
   const old = running('leaf', 'cold-b'); roots.set(old, f.root); f.agents.set(old.id, old)
-  await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.readSession(operator, 'root', signal())
   f.ctx.emit('subagent/start', { id: old.id, parentSessionId: 'cold-b', runId: 'old-deferred-tail', provider: 'controlled', local: true }); await settle()
   old.status = 'idle'
   f.ctx.emit('subagent/end', { id: old.id, parentSessionId: 'cold-b', runId: 'old-deferred-tail', provider: 'controlled', local: true, stopReason: 'refusal' })
@@ -300,7 +300,7 @@ test('a cold turn observation rechecks incarnation before opening its deferred e
   let eventReads = 0, disposals = 0
   const observation = { inheritedEventCount: 0, get events() { eventReads++; return [{ type: 'turn/end', seq: 42, data: { turn: 42, reason: { kind: 'error', error: { code: 'NEW', message: 'new source after await' } } } }] }, [Symbol.dispose]() { disposals++ } }
   t.after(() => reply.resolve(observation))
-  await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.readSession(operator, 'root', signal())
   const old = running('leaf', 'root'); roots.set(old, f.root); f.agents.set(old.id, old)
   await f.mounted.ports.nativeSubagentActivity('root'); start(f, 'old-inflight-tail'); await settle()
   f.agents.delete('leaf'); f.ctx.emit('agent/disposed', { agent: old }); end(f, 'old-inflight-tail')

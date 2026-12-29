@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const policy = { enabled: true, level: 'L1', grants: { lead: ['facts', 'link'], member: ['facts'], operator: [] } }
+const policy = { enabled: true, level: 'L1', grants: { lead: ['inboxBody'], member: [], operator: [] } }
 async function gateway(t, seedUnits, prepared) {
   const { loadSDK, mountedFixture, signal } = await import('./fixtures/runtime-host.mjs')
   const fixture = prepared ?? await mountedFixture(t, { seedUnits })
@@ -73,22 +73,15 @@ test('denial watermarks track each reader across missed cuts, ignoring global ed
   assert.equal(before.valid(), false)
 })
 
-test('an existing assigned member gains the inherited tool after the owner cut, and loses it on revocation', async t => {
+test('inherited inbox access stays with the ordinary lead and cannot revive retired member grants', async t => {
   const { setup } = await import('./fixtures/delivery-mounted.mjs')
-  const { bindTasks } = await import('./fixtures/runtime-host.mjs')
   const f = await setup(t)
   const { save } = await gateway(t, undefined, f)
-  await bindTasks(f, 'proof', ['cut'])
-  const assigned = await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'proof', ticketIds: ['cut'] } })
-  assert.notEqual(assigned.isError, true)
-  const tool = () => f.ctx.tools.get('workflows_responsibility', f.child)
-  assert.equal(tool(), undefined)
+  await assert.rejects(save(null, 0, { ...policy, grants: { ...policy.grants, member: ['facts'] } }))
   await save(null, 0, policy)
-  assert.ok(tool())
-  const result = await f.execute('workflows_responsibility', { request: { action: 'capabilities' } }, f.child)
-  assert.notEqual(result.isError, true, JSON.stringify(result.content))
-  assert.equal(result.value.subject, 'member')
-  assert.deepEqual(result.value.rights, ['facts'])
+  assert.ok(f.ctx.tools.get('workflows_inbox', f.root))
+  for (const name of ['workflows_inbox', 'workflows_responsibility']) assert.equal(f.ctx.tools.get(name, f.child), undefined)
+  await assert.rejects(f.invoke('inbox', { action: 'list' }, 'child'))
   await save('W', 1, { ...policy, enabled: false })
-  assert.equal(tool(), undefined)
+  assert.deepEqual(f.names(), [])
 })

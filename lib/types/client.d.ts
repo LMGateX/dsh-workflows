@@ -10,12 +10,12 @@ import type { RecommendationRemote } from './controls/recommendation-contract.js
 import type { EffectivePolicy, PolicyField, PolicyIntent, PolicySnapshot } from './controls/policy.js';
 import type { WindowSnapshot } from './controls/windows.js';
 import type { NativeExecutionView } from './controls/native-executions.js';
-import type { ControlsRemote as HostControlsRemote, HostCaller, NativeStopRow, PolicyGrants, RuntimeSnapshot, SessionSummary, SessionSummaryBatch, ObservedSessionRequest } from './controls/remote-contract.js';
+import type { ControlsRemote as HostControlsRemote, NativeStopRow, RuntimeSnapshot, SessionSummary, SessionSummaryBatch, ObservedSessionRequest } from './controls/remote-contract.js';
 export declare const PACKAGE_NAME = "@lmgatex/dsh-workflows";
 export declare const TAB_KIND = "workflows-collaboration";
 export declare const TAB_ID: string;
 export declare const ROW_KEY: string;
-export declare const OWN_TOOL_NAMES: readonly ["workflows_record", "workflows_mapping", "workflows_controls", "workflows_assign", "workflows_history", "workflows_delegate", "workflows_audit", "workflows_team"];
+export declare const OWN_TOOL_NAMES: readonly ["workflows_recommendation"];
 export declare const UNSUPPORTED_SEATS: readonly {
     key: string;
     reason: string;
@@ -409,13 +409,6 @@ export declare function ObservedSettingsInspection(props: {
     readonly observer: SessionObservation;
     readonly remote?: ControlsRemote;
 }): ReactElement;
-export declare function SupervisionSettingsPanel(props: {
-    readonly remote: ControlsRemote;
-    readonly workspace: string | null;
-    readonly workspaceTitle?: (id: string) => string;
-    readonly hidden?: boolean;
-    readonly text?: DecisionText;
-}): ReactElement | null;
 export declare function SupervisionHistory(props: {
     readonly t?: DecisionText;
     readonly remote: ControlsRemote;
@@ -460,9 +453,4 @@ export declare function SourceCard(props: ToolCallViewProps & SummaryFace): Reac
 export declare const inject: string[];
 /** Browser plugin activation, governed by Host Loader/package manifest, not DOM insertion. */
 export declare function apply(ctx: Context): Promise<void>;
-/** Existing Host authorization, not a model-supplied permission or business approval. */
-export declare function grantPolicyFromSnapshot(remote: Pick<ControlsRemote, 'grantPolicy'>, view: RuntimeSnapshot & {
-    readonly caller: HostCaller;
-    readonly policyGrants: PolicyGrants;
-}, targetSessionId: string, enabled: boolean): Promise<PolicyGrants>;
 export {};

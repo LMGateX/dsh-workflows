@@ -48,7 +48,7 @@ export declare function archiveRead(state: InboxState, source: InboxSource, raw:
         itemId: string;
         version: string;
         seq: number;
-        status: "conflict" | "ready" | "protected" | "applied";
+        status: "ready" | "protected" | "applied" | "conflict";
         groupId: string;
     }[];
     readonly next: string | null;

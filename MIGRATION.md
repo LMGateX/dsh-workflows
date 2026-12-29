@@ -1,5 +1,45 @@
 # Migration · 迁移与回退
 
+<a id="management-cutover"></a>
+## 0.33.0 → 0.34.0｜管理归用户，协作回原件 / User-managed mappings and policy
+
+**一次切换，不清数据。** 仍只支持原版 DSH 0.4.0-rc.1。以下适用于同一配置档的全部会话，优先于后面的旧版步骤。更新插件不等于已完成交接。
+
+1. **获权停写，先核原件。** 协调旧客户端、排队请求、原生运行和收件；保全可恢复的同版旧包、校验值、完整配置档、存储、会话、项目原件及切换点。由原授权人员核明真实委派、未交回事项、申请与原答复、Team 共享板与消息、未结回件及版本、裁决凭据与回执、在途清理回执。任何无法还原的事项先交原负责人核实，不猜已完、不重复派工。**改收件策略或会话授权前先按原权取回旧交付证据**；旧事实查阅权不能新授。
+2. **同步改调用方。** 下表中九个名称均退出标准和 PTC，不提供别名、旧帮助、定位符或新授权。清理自有工作流中的调用约定、外部调用方和启动覆盖中的 `delegate` 选项；不改已发布版本、历史证据或 DSH 自身日志。协调后原位更新，按管理器回执处理，刷新同版 Host/Web，放弃旧表单并核对实际声明。
+3. **原权逐项核对。** 保留已有合法绑定、修订、工作区继承与显式关闭。沿用旧策略序列化字段不代表退役开关仍生效；旧模型配置委托失效，不转成用户权或收件权。重读离线覆盖及冲突草稿，不重放旧写入。分别核文档、被动 T/S、收件路由与读办授权、待答题、推荐支持有效期、Skill 来源和活动用途。未绑定、未知与零不同。修订冲突、原件缺失、授权不明，停受影响动作并核实。
+
+**One cutover, no purge.** Stock DSH 0.4.0-rc.1 only. This applies profile-wide and supersedes the historical steps below. Installation is not a handoff.
+
+1. With permission, coordinate a write stop, queued calls, running work and inbox delivery. Preserve a consistent, recoverable old bundle and digest, full profile, storage, sessions, project originals and cutover point. Have authorized holders reconcile assignments, open returns, proposals and replies, native Team boards and messages, inbox versions, decision proofs and outstanding cleanup receipts. Unknown does not mean finished or safe to dispatch again. **Retrieve old delivery evidence before changing inbox policy or session grants**; legacy evidence access cannot be granted anew.
+2. Retire the nine names below from both Standard and PTC callers, including workflow instructions. Remove `delegate` from startup overrides. No aliases, old help, locators or new grants. Leave released versions, old evidence and native logs intact. Update in place; follow the manager receipt, refresh matching Host/Web, discard stale forms and verify actual declarations.
+3. Verify existing mappings, revisions, inherited settings and explicit refusals. Legacy serialized policy fields do not reactivate retired switches. Model configuration grants lapse without conversion. Recheck offline overrides and conflicting drafts rather than retrying old writes. Verify passive T/S, inbox routing and rights, pending decisions, authorization expiry, Skill sources and active uses separately. Missing, unknown and zero differ. Hold the affected action on conflict, missing originals or uncertain authority.
+
+| 退出 / Retired | 当前边界 / Current boundary |
+| --- | --- |
+| `workflows_record`, `workflows_assign` | 读项目原件，不再按任务登记授权或自动投递旧身份。Read authorized originals; no task grants or identity feed. |
+| `workflows_delegate`, `workflows_responsibility`, `workflows_team` | 用原生委派、消息和共享板；插件不再预留、关联或登记报告。Native delegation, messaging and boards remain. No plugin reservations, links or reports. |
+| `workflows_audit` | 停止交付监督和额外模型请求；旧证据按原权查。No new supervision calls. Preserve restricted evidence, host safeguards and project review. |
+| `workflows_controls`, `workflows_history` | 用户在设置中管理；不再自动补录旧副本。User-only settings and restricted history. No backfill or change to cleanup protections. Verify partial results before any further authorized cleanup. |
+| `workflows_mapping` | [用户绑定 / User bindings](CONTROLS.md#delivery-map)，仅普通主会话，不再有 Team Lead 例外。[推荐支持 / Recommendation support](CONTROLS.md#recommendation) 仅 `workflows_recommendation` 的 `prepare`、`adopt`、`help`。No automatic adoption, renewal or retroactive eligibility. |
+
+`workflows_inbox`、`workflows_skill_use`、`workflows_role`、`workflows_edit` 各按本身权限提供。旧权限、回件处置、撤权及确版回执不是新授权。/ These tools retain their individual eligibility rules. Past grants, dispositions, revocations and receipts do not authorize new actions.
+
+<a id="document-handoff"></a>
+### 集合交接 / Transfer a collection
+
+同地交接优先沿用已核原件。必须换目录、物理根或分支时，在同一工作区停写，在「文档映射」核明完整旧集合，记下原目录及**集合观察修订**（不是题面、文件或绑定修订）。所有旧读者先解绑。另行核实新位置是同一集合的完整逐字节副本；填新路径、实际检出分支，保持集合 ID、布局和字段不变。勾「交接集合」，填「原目录」「原集合观察修订」，核对并确认绑定，回读一致才恢复写入。不搬文件、不交接权限、不续推荐授权。
+
+Keep a verified source in place when possible. To move within one workspace, pause writes. In **Document mappings** verify the complete old collection and record its directory and **collection observation revision** (not question, file or binding revision). Unbind every old reader. Verify a byte-identical copy independently. Enter the new path and checked-out branch, preserving collection ID, layout and selectors. Select **Transfer collection**, supply **Previous directory** and **Previous collection revision**, review, confirm and verify readback before resuming. This does not move files, transfer rights or renew authorization.
+
+**回退须另获授权。** 停写，保全并逐项核清切换后新增消息、工作、回执、原件、授权与撤权；只有确认可恢复且不丢失新事实才可按授权恢复旧包及其完整配套备份。不可用旧包直读新版存储、清库或复活旧权。
+
+**Rollback requires separate authorization.** Stop writes and reconcile later messages, work, receipts, originals, grants and revocations first. Restore only a matched old bundle and complete backup when recovery is verified without losing new facts. Never run an old bundle on newer storage, clear data or revive old rights.
+
+---
+
+**以下仅为历史版本间迁移记录，不能按旧步骤操作当前版。Historical transitions only; do not use these old interfaces on the current version.**
+
 <a id="source-identity"></a>
 ## 0.32.0 → 0.33.0｜撤掉身份登记 / No identity register
 

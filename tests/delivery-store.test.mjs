@@ -13,7 +13,10 @@ const root = process.env.DSH_MATTPOCOCK_BUNDLE_ROOT ?? join(import.meta.dirname,
 const controls = name => import(pathToFileURL(join(root, 'lib', 'controls', name + '.js')))
 const store = await controls('delivery-store')
 const { createDomainVersionedStorage } = await controls('versioned-storage')
-const { changeResponsibility } = await controls('delivery-responsibility')
+function ledger(count = 1) {
+  const turns = Array.from({ length: count }, (_, i) => i.toString(16).padStart(64, '0'))
+  return { recipients: { ['a'.repeat(64)]: { coverage: 'complete', supplement: false, turns, rows: {} } } }
+}
 
 const identity = { workspaceId: 'W', ownerSessionId: 'owner', ownerCreatedAt: 123, instrumentInstanceId: 'inst', leadRef: 'lead-token' }
 
@@ -24,7 +27,7 @@ test('declaration key binds workspace and owner creation without looking up an i
   assert.throws(() => store.deliveryKey({ ...identity, ownerCreatedAt: null }), { code: 'invalid-input' })
 })
 
-const grants = { lead: ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'], operator: ['inboxBody', 'inboxUpdate'], member: ['facts'] }
+const grants = { lead: ['inboxBody', 'inboxUpdate'], operator: ['inboxBody', 'inboxUpdate'], member: [] }
 const configure = { expectedGrantRevision: 0, operationId: 'enable', enabled: true, leadRef: 'lead-token', grants, level: 'L0' }
 
 test('configuration rejects privileges outside the subject or without prerequisites', () => {
@@ -40,25 +43,15 @@ test('configuration rejects privileges outside the subject or without prerequisi
   assert.deepEqual(store.parseDeliveryConfiguration(configure), { ...configure, carryRefs: [] })
 })
 
-test('proposal, decision, delivery and inquiry need independent subject grants and fact access', () => {
-  const extra = {
-    lead: ['propose', 'decide', 'delivery', 'inquire'], operator: ['inquire'], member: ['propose', 'delivery', 'inquire'],
-  }
-  for (const [subject, allowed] of Object.entries(extra)) {
-    const grant = rights => store.parseDeliveryConfiguration({ ...configure, grants: { ...grants, [subject]: rights } })
-    for (const right of extra.lead) {
-      assert.throws(() => grant([right]), { code: 'invalid-input' })
-      const rights = ['facts', right]
-      if (allowed.includes(right)) assert.deepEqual(grant(rights).grants[subject], rights)
-      else assert.throws(() => grant(rights), { code: 'invalid-input' })
-    }
-  }
-})
-
-test('responsibility queries never classify disposition or unknown actions as reads', async () => {
-  const { responsibilityRead } = await controls('remote-contract')
-  for (const action of ['get', 'list', 'capabilities', 'inquire']) assert.equal(responsibilityRead(action), true)
-  for (const action of ['report', 'propose', 'decide', 'delivery', 'unknown', null]) assert.equal(responsibilityRead(action), false)
+test('previous grants only replay an exact confirmed configuration and never authorize a new one', async () => {
+  const handle = table(new Map([[store.deliveryKey(identity), structuredClone(legacy)]]))
+  const old = { ...configure, grants: legacy.grant.grants }
+  const save = request => store.configureDelivery(adapter(handle), identity, 'user', request, { seq: 40 })
+  assert.equal((await save(old)).replayed, true)
+  await assert.rejects(save({ ...old, expectedGrantRevision: 1, operationId: 'again' }), { code: 'invalid-input' })
+  await assert.rejects(save({ ...old, enabled: false }), { code: 'operation-conflict' })
+  assert.equal(handle.attempts, 0)
+  assert.deepEqual(await store.readDelivery(adapter(handle), identity), legacy)
 })
 
 function table(rows = new Map()) {
@@ -137,6 +130,20 @@ test('both 0.21 explicit states survive policy saves until the session restores 
   }
 })
 
+test('restoring inherited inbox rights never grants historical evidence from a legacy policy', async () => {
+  const prior = explicit021(false)
+  const handle = table(new Map([[store.deliveryKey(identity), prior]])), storage = adapter(handle)
+  const old = { ...inherited, policy: { enabled: true, level: 'L1', grants: { lead: ['facts'], operator: ['facts', 'inboxBody'], member: ['facts'] } } }
+  const workspace = { delivery: old, configured: true, epoch: 'inbox', revision: 1 }
+  const command = { leadRef: identity.leadRef, inherit: true, expectedGrantRevision: 1, operationId: 'reset' }
+  await store.configureDelivery(storage, identity, 'user', command, { seq: 25, workspace })
+  const cold = table(handle.rows)
+  const grant = store.readDeliveryGrant(cold, identity, workspace)
+  assert.deepEqual(grant.grants, { lead: [], operator: ['inboxBody'], member: [] })
+  assert.equal(store.permitsTakeover(grant), false)
+  assert.equal(store.needsDeliverySync(await store.readDelivery(adapter(cold), identity), old), false)
+})
+
 test('an unobserved policy denial fences only the affected role across cold replay and a later override', async () => {
   const handle = table(), storage = adapter(handle)
   const doc = await sync(storage, await store.readDelivery(storage, identity), inherited, 12)
@@ -181,7 +188,7 @@ test('restoring no policy keeps only independent takeover rights and excludes ol
 test('restoring inheritance at the same sequence cannot give a new reader old carries', async () => {
   const handle = table(), storage = adapter(handle)
   const carry = 'a'.repeat(43) + '.' + 'b'.repeat(43)
-  const request = { ...configure, grants: { ...grants, lead: ['facts'] }, carryRefs: ['private'] }
+  const request = { ...configure, grants: { ...grants, lead: [] }, carryRefs: ['private'] }
   await store.configureDelivery(storage, identity, 'user', request, { seq: 20, carryRefs: [carry] })
   const reset = { leadRef: identity.leadRef, inherit: true, expectedGrantRevision: 1, operationId: 'reset' }
   await store.configureDelivery(storage, identity, 'user', reset, { seq: 20, workspace: { delivery: inherited, configured: false } })
@@ -257,22 +264,19 @@ test('legacy reads and replay are write-free; the first observation upgrades jus
   assert.deepEqual(await store.readDelivery(storage, identity), legacy)
   assert.equal((await store.mutateDelivery(storage, identity, operation, assert.fail)).replayed, true)
   assert.equal(handle.attempts, 0)
-  const runs = [{ memberRef: 'worker', runId: 'run', start: { at: 101, observedAt: 102 } }]
-  const responsibility = { ...legacy.responsibility, runs }
-  await store.recordDelivery(storage, identity, 1, () => ({ responsibility }))
+  const reminders = ledger()
+  await store.recordDelivery(storage, identity, 1, () => ({ reminders }))
   assert.equal(handle.attempts, 1)
   assert.equal(handle.rows.get(other), legacy)
   const fresh = adapter(table(handle.rows))
   assert.deepEqual(await store.readDelivery(fresh, identity),
-    { ...legacy, schemaVersion: 2, revision: 6, observationRevision: 1, responsibility })
+    { ...legacy, schemaVersion: 2, revision: 6, observationRevision: 1, reminders })
   assert.deepEqual((await store.mutateDelivery(fresh, identity, operation, assert.fail)).receipt, receipt)
 })
 
 test('a legacy version tag cannot carry new rights even with a matching grant digest', async () => {
-  const handle = table()
-  const request = { ...configure, grants: { ...grants, member: ['facts', 'propose'] } }
-  const { document } = await store.configureDelivery(adapter(handle), identity, 'user', request, { seq: 40 })
-  assert.equal(document.schemaVersion, 2)
+  const document = explicit021(true)
+  assert.doesNotThrow(() => store.parseDeliveryDocument(document))
   assert.throws(() => store.parseDeliveryDocument({ ...document, schemaVersion: 1 }), { code: 'invalid-state' })
 })
 
@@ -291,39 +295,29 @@ test('legacy rows reject start evidence and reminder ordering reserved for the n
   }
 })
 
-test('proposal replay preserves only the revision tuple; lost history and stale grants cannot replay it', async () => {
-  const handle = table(), storage = adapter(handle)
-  const request = { ...configure, grants: { ...grants, lead: [...grants.lead, 'decide'], member: ['facts', 'propose'] } }
-  await store.configureDelivery(storage, identity, 'user', request, { seq: 40 })
-  const task = { workflowId: 'flow', localTicketId: 'a' }
-  const base = { handle: task, slot: 'owner', expectedRevision: 1 }
-  const gap = { ...base, exceptionId: 'gap', expectedExceptionRevision: 1 }
-  const lead = identity.leadRef
-  function save(actor, action, fields) {
-    const command = { ...fields, action, operationId: action }
-    const context = { actorRef: actor, leadRef: lead, coordinator: actor === lead, now: 100,
-      taskSource: () => 'a'.repeat(64), handles: [{ ...task }], members: [{ memberRef: 'worker', running: true }] }
-    return store.mutateDelivery(storage, identity, { actor, operationId: action, grantRevision: 1, command }, doc => {
-      const responsibility = structuredClone(doc.responsibility)
-      return { responsibility, receipt: changeResponsibility(responsibility, context, command) }
-    })
+test('legacy proposals require matching revision tuples and cannot be overwritten by an inbox operation', async () => {
+  const document = structuredClone(legacy)
+  document.schemaVersion = 2
+  const link = document.responsibility.links[0]
+  link.epoch = 'delegation'
+  link.taskSource = 'a'.repeat(64)
+  const base = { at: 100, exceptionId: 'e', exceptionRevision: 1, basisRef: 'b', scopeRef: 'a' }
+  link.proposals = [
+    { ...base, revision: 1, action: 'propose', authorRef: link.memberRef, proposalRef: 'private-ref', roleNeed: 'producer',
+      returnWhen: { kind: 'handoff', ref: 'out' }, recheckRef: 'k' },
+    { ...base, revision: 2, action: 'decide', authorRef: identity.leadRef, decision: 'return', conditionRef: 'c' },
+  ]
+  for (const event of link.proposals) {
+    document.operations.push({ ...document.operations[2], operationId: event.action, appliedRevision: ++document.revision,
+      receipt: { revision: 1, changed: true, exceptionRevision: 1, proposalRevision: event.revision } })
   }
-  await save(lead, 'link', { ...base, expectedRevision: 0, value: { role: 'owner', memberRef: 'worker', delegationRef: 'd',
-    delegationVersion: 'v', scopeRef: 'a' } })
-  await save(lead, 'report', { ...gap, expectedExceptionRevision: 0, actionRef: 'a', causeRef: 'c', consumerRef: 'worker',
-    assertionRef: 'k', evidenceRef: 'ref', observation: 'gap' })
-  const proposal = { ...gap, expectedProposalRevision: 0, proposalRef: 'private-ref', roleNeed: 'producer', scopeRef: 'a',
-    basisRef: 'b', returnWhen: { kind: 'handoff', ref: 'out' }, recheckRef: 'k' }
-  await save('worker', 'propose', proposal)
-  const { document } = await save(lead, 'decide', { ...gap, expectedProposalRevision: 1, decision: 'return',
-    scopeRef: 'a', basisRef: 'b', conditionRef: 'condition' })
-  assert.equal(JSON.stringify(document.operations).includes('private-ref'), false)
-  const cold = adapter(table(handle.rows))
-  const intent = { actor: 'worker', operationId: 'propose', grantRevision: 1,
-    command: { ...proposal, action: 'propose', operationId: 'propose' } }
-  const result = await store.mutateDelivery(cold, identity, intent, assert.fail)
-  assert.equal(result.replayed, true)
-  assert.deepEqual(result.receipt, { revision: 1, changed: true, exceptionRevision: 1, proposalRevision: 1 })
+  const handle = table(new Map([[store.deliveryKey(identity), document]]))
+  const cold = adapter(handle)
+  assert.deepEqual(await store.readDelivery(cold, identity), document)
+  await assert.rejects(store.mutateDelivery(cold, identity, { ...operation, operationId: 'propose' }, assert.fail), { code: 'operation-conflict' })
+  await assert.rejects(store.mutateDelivery(cold, identity, { ...operation, operationId: 'extra' },
+    () => ({ receipt: { revision: 3, changed: true } })), { code: 'invalid-input' })
+  assert.equal(handle.attempts, 0)
   for (const damage of [
     row => { row.responsibility.links[0].taskSource = 'not-a-source' },
     row => { row.responsibility.links[0].epoch = 1 },
@@ -338,28 +332,29 @@ test('proposal replay preserves only the revision tuple; lost history and stale 
     const row = structuredClone(document); damage(row)
     assert.throws(() => store.parseDeliveryDocument(row), { code: 'invalid-state' }, String(damage))
   }
-  await store.configureDelivery(cold, identity, 'user', { ...configure, expectedGrantRevision: 1, operationId: 'narrow' }, { seq: 41 })
-  await assert.rejects(store.mutateDelivery(cold, identity, intent, assert.fail), { code: 'access-denied' })
+  await assert.rejects(store.recordDelivery(cold, identity, 1, () => ({ responsibility: { links: [], runs: [] } })), { code: 'invalid-input' })
+  assert.equal(handle.attempts, 0)
 })
 
 test('a grant narrowed during a legacy write wins the upgrade without publishing the stale change', async () => {
   const key = store.deliveryKey(identity)
   const handle = table(new Map([[key, structuredClone(legacy)]])), storage = adapter(handle)
   const pause = Promise.withResolvers(), resume = Promise.withResolvers()
-  const intent = { actor: 'lead', operationId: 'late', grantRevision: 1, command: { action: 'link', operationId: 'late' } }
+  const intent = { actor: 'lead', operationId: 'late', grantRevision: 1, command: { action: 'update', operationId: 'late' } }
   const pending = store.mutateDelivery(storage, identity, intent, async () => {
     pause.resolve()
     await resume.promise
-    return { receipt: { revision: 3, changed: true } }
+    return { receipt: { ...receipt, operationId: 'late', results: [{ itemId: entry.itemId, version: entry.version, stateRevision: 2, status: 'applied' }] },
+      inbox: { entries: [{ ...entry, state: 'done', stateRevision: 2 }] } }
   })
   await pause.promise
-  const narrow = { ...configure, expectedGrantRevision: 1, operationId: 'narrow', grants: { ...grants, lead: ['facts'] } }
+  const narrow = { ...configure, expectedGrantRevision: 1, operationId: 'narrow', grants: { ...grants, lead: [] } }
   try { await store.configureDelivery(storage, identity, 'user', narrow, { seq: 41 }) } finally { resume.resolve() }
   await assert.rejects(pending, { code: 'access-denied' })
   const doc = await store.readDelivery(adapter(table(handle.rows)), identity)
   assert.equal(doc.schemaVersion, 2)
   assert.equal(doc.revision, 6)
-  assert.deepEqual(doc.grant.grants.lead, ['facts'])
+  assert.deepEqual(doc.grant.grants.lead, [])
   assert.deepEqual(doc.operations.slice(0, 5), legacy.operations)
   assert.equal(doc.operations.at(-1).operationId, 'narrow')
   assert.deepEqual(doc.inbox, legacy.inbox)
@@ -389,14 +384,14 @@ test('one CAS persists disposition and exact bounded receipt; replay is canonica
   assert.equal(handle.rows.values().next().value.revision, 2)
 })
 
-test('native observations advance only the row; identical observations never write or consume an operation ID', async () => {
+test('inbox reminder witnesses advance only the row; duplicate witnesses never write or consume an operation ID', async () => {
   const handle = table(), storage = adapter(handle)
   await store.configureDelivery(storage, identity, 'user', configure, { seq: 40 })
-  const responsibility = { links: [], runs: [{ memberRef: 'child', runId: 'run', start: { at: 123, observedAt: 124 } }] }
-  const observe = () => store.recordDelivery(storage, identity, 1, () => ({ responsibility }))
+  const reminders = ledger()
+  const observe = () => store.recordDelivery(storage, identity, 1, () => ({ reminders }))
   const saved = await observe()
   assert.equal(saved.revision, 2)
-  assert.deepEqual(saved.responsibility, responsibility)
+  assert.deepEqual(saved.reminders, reminders)
   assert.equal((await observe()).revision, 2)
   assert.equal((await store.recordDelivery(storage, identity, 1, () => undefined)).revision, 2)
   assert.equal(handle.attempts, 2)
@@ -579,37 +574,27 @@ test('post-publication loss fences every row; fresh SDK JSON handles replay with
   }
 })
 
-test('responsibility link and original slot receipt survive same-id races without a second effect', async () => {
+test('same-operation inbox races return the original receipt without a second effect', async () => {
   const handle = table(), storage = adapter(handle)
   await store.configureDelivery(storage, identity, 'user', configure, { seq: 40 })
-  const task = { workflowId: 'flow', localTicketId: 'a' }
-  const context = { actorRef: 'lead', coordinator: true, now: 100, taskSource: () => 'a'.repeat(64), handles: [{ ...task }],
-    members: [{ memberRef: 'worker', running: true }] }
-  const command = { action: 'link', handle: task, slot: 'owner', expectedRevision: 0, operationId: 'link',
-    value: { role: 'owner', memberRef: 'worker', delegationRef: 'd', delegationVersion: 'v', scopeRef: 'a' } }
-  const intent = { actor: 'lead', operationId: 'link', command, grantRevision: 1 }
-  const link = () => store.mutateDelivery(storage, identity, intent, doc => {
-    const responsibility = structuredClone(doc.responsibility)
-    return { responsibility, receipt: changeResponsibility(responsibility, context, command) }
-  })
-  const race = await Promise.all([link(), link()])
+  const save = () => store.mutateDelivery(storage, identity, operation, () => ({ inbox: { entries: [entry] }, receipt }))
+  const race = await Promise.all([save(), save()])
   assert.deepEqual(race.map(r => r.replayed).sort(), [false, true])
   for (const result of race) {
     assert.equal(result.appliedRevision, 2)
-    assert.deepEqual(result.receipt, { revision: 1, changed: true })
+    assert.deepEqual(result.receipt, receipt)
   }
   const saved = await store.readDelivery(adapter(table(handle.rows)), identity)
-  assert.equal(saved.responsibility.links.length, 1)
+  assert.deepEqual(saved.inbox.entries, [entry])
   assert.equal(saved.revision, 2)
 })
 
 test('an oversized single-row observation cannot replace acknowledged facts or prevent revocation', async () => {
   const handle = table(), storage = adapter(handle)
   await store.configureDelivery(storage, identity, 'user', configure, { seq: 40 })
-  const value = '测'.repeat(240)
-  const runs = Array.from({ length: 8000 }, (_, i) => ({ memberRef: value, runId: value + i, end: { at: 2, observedAt: 3, stopReason: value } }))
-  assert(Buffer.byteLength(JSON.stringify(runs)) > 16 * 1024 * 1024)
-  await assert.rejects(store.recordDelivery(storage, identity, 1, () => ({ responsibility: { runs, links: [] } })),
+  const reminders = ledger(251000)
+  assert(Buffer.byteLength(JSON.stringify(reminders)) > 16 * 1024 * 1024)
+  await assert.rejects(store.recordDelivery(storage, identity, 1, () => ({ reminders })),
     { code: 'invalid-input', message: /row capacity/ })
   assert.equal(handle.attempts, 1)
   assert.equal((await store.readDelivery(storage, identity)).revision, 1)

@@ -16,6 +16,12 @@ async function ready(t, configure = () => {}, runtimeCreated) {
   await f.saveEnabledFixturePolicy(policy())
   return f
 }
+async function publishOutcome(f, turn) {
+  f.runtimePorts.nativeSubagentStops = () => [{ itemId: `end-${turn}`, sessionId: 'worker', turn,
+    outcome: 'error', cancelCause: null, diagnostic: null, evidence: null, observed: 'turn/end: error' }]
+  await f.runtime.serializePolicyPermission(async () => {})
+}
+
 const propose = (f, control = signal(), messages = [], step = 1) => f.ctx.waterfall('agent/pre-step', {
   agent: f.root, messages, turn: 1, step, signal: control,
 }, async () => ({ kind: 'enter', messages }))
@@ -62,15 +68,14 @@ test('changed facts omit only visible guidance and restore it when the original 
   const f = await ready(t)
   const [first] = snapshots(await propose(f))
   const original = f.root.session.append('user/message', first, { surfaceOp: 'append' })
-  const write = (expectedRevision, command) => f.runtime.seedLegacyIdentity(caller('root'), 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
-  await write(0, { action: 'put-workflow', operationId: 'add-flow', value: workflow })
+  await publishOutcome(f, 1)
   const [second] = snapshots(await propose(f, signal(), [], 2))
   assert.ok(body(second).startsWith('Current runtime notices:'))
   f.root.session.append('user/message', second, { surfaceOp: 'append' })
-  await write(1, { action: 'put-task-reference', operationId: 'add-row', localTicketId: 'A', value: { locator: 'updated-fact', source: { kind: 'unverified' } } })
+  await publishOutcome(f, 2)
   const [third] = snapshots(await propose(f, signal(), [], 3))
   assert.ok(body(third).startsWith('Current runtime notices:'))
-  assert.match(body(third), /updated-fact/)
+  assert.match(body(third), /end-2/)
   f.root.session.append('user/message', third, { surfaceOp: 'append' })
   assert.equal(snapshots(await propose(f, signal(), [], 4)).length, 0)
   const summary = createUserMessage({ content: [{ type: 'text', text: body(first) }], source: { kind: 'user' } })
@@ -79,19 +84,18 @@ test('changed facts omit only visible guidance and restore it when the original 
   assert.equal(body(restored), body(first).split('Current runtime notices:')[0] + body(third))
 })
 
-test('a mounted owner can only inspect mappings, not reopen a session question bank', async t => {
+test('owner guidance offers no retired tool or session question bank', async t => {
   const f = await ready(t)
   assert.equal(f.ctx.tools.get('workflows_decision', f.root), undefined)
   const [first] = snapshots(await propose(f))
-  assert.match(body(first), /workflows_mapping/)
+  assert.doesNotMatch(body(first), /workflows_(mapping|record|controls|history|delegate|assign|team|audit|responsibility)/)
   assert.doesNotMatch(body(first), /workflows_decision|put-decision/)
 })
 test('handoff restores full current facts if the visible protocol disappears after preparation', async t => {
   const f = await ready(t)
   const [first] = snapshots(await propose(f))
   const original = f.root.session.append('user/message', first, { surfaceOp: 'append' })
-  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { expectedRevision: 0, workflowId: 'flow',
-    action: 'put-workflow', operationId: 'add-flow', value: workflow }, signal())
+  await publishOutcome(f, 1)
   const prepared = (await propose(f, signal(), [], 2)).messages
   const [short] = prepared
   assert.ok(body(short).startsWith('Current runtime notices:'))
@@ -108,7 +112,7 @@ test('a native tool batch leaves snapshot publication to the next admitted model
   const f = await ready(t)
   const { ToolStep } = await loadSDK('@deepseek-ai/dsh-tools/pipeline')
   const batch = await f.ctx.tools.execute({ agent: f.root, signal: signal(), toolStep: ToolStep.capture(f.ctx.tools, f.root),
-    calls: [1, 2, 3].map(n => ({ type: 'tool-call', id: `batch-${n}`, name: 'workflows_controls', arguments: '{"request":{"action":"read"}}' })),
+    calls: [1, 2, 3].map(n => ({ type: 'tool-call', id: `batch-${n}`, name: 'workflows_recommendation', arguments: '{"request":{"action":"help"}}' })),
   })
   assert.equal(batch.results.length, 3)
   assert.ok(batch.results.every(row => !row.result.isError))
@@ -158,36 +162,32 @@ test('a revalidated exact snapshot in the same admitted batch keeps its original
   assert.equal(accepted.messages[1], peer)
 })
 
-test('a child whose assignment is revoked after prepare cannot receive its former task at native admission', async t => {
+test('an owner whose collaboration is revoked after prepare cannot receive stale facts at native admission', async t => {
   const f = await ready(t)
-  await bindTasks(f, 'flow', ['A'])
-  await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const pre = f.runtime.preStep.bind(f.runtime)
   f.runtime.preStep = async (...args) => {
     const candidates = await pre(...args)
-    assert.match(body(candidates[0]), /"ticketIds":\["A"\]/)
-    await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())
+    assert.match(body(candidates[0]), /Current runtime facts/)
+    await f.runtime.savePolicy(operator, { ...policy(), extensionEnabled: false }, 1, signal())
     return candidates
   }
   const native = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'keep this request' }] })
-  const accepted = await propose({ ...f, root: f.child }, signal(), [native])
+  const accepted = await propose(f, signal(), [native])
   assert.deepEqual(accepted.messages, [native])
 })
 
 test('revocation outside the plugin waterfall also fences the exact native message iteration', async t => {
   const f = await ready(t)
-  await bindTasks(f, 'flow', ['A'])
-  await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const peer = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'unrelated peer input' }] })
   let messagesBeforeRevocation
   outerPreStep(t, f, async (_payload, next) => {
     const decision = await next()
-    assert.match(body(snapshots(decision)[0]), /"ticketIds":\["A"\]/)
+    assert.match(body(snapshots(decision)[0]), /Current runtime facts/)
     messagesBeforeRevocation = decision.messages // what native copies during proposal
-    await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())
+    await f.runtime.savePolicy(operator, { ...policy(), extensionEnabled: false }, 1, signal())
     return decision
   })
-  const accepted = await propose({ ...f, root: f.child }, signal(), [peer])
+  const accepted = await propose(f, signal(), [peer])
   assert.equal(accepted.kind, 'enter', 'never cancel the unrelated native input')
   assert.deepEqual(accepted.messages, [peer], 'the outer decision carries no revoked candidate')
   assert.deepEqual([...messagesBeforeRevocation], [peer], 'native for-of is fenced even after a previously prepared decision')
@@ -279,40 +279,6 @@ test('missing or failing trustworthy visibility conservatively reinstalls freshl
   const again = await f.runtime.preStep(caller('root'), signal())
   assert.equal(again.length, 1)
   assert.equal(body(again[0]), body(first[0]))
-})
-
-test('fresh child snapshots never reuse owner payload and assignment changes replace the child baseline', async t => {
-  const f = await ready(t)
-  const descriptor = f.child.session.ownEvents()[0]
-  f.child.session = createTestSession(f.child.id, [], f.child.session.header)
-  f.child.session.append(descriptor.type, descriptor.data)
-  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { expectedRevision: 0, workflowId: 'flow',
-    action: 'put-workflow', operationId: 'owner-flow', value: workflow }, signal())
-  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { expectedRevision: 1, workflowId: 'flow',
-    action: 'put-task-reference', operationId: 'owner-ref', localTicketId: 'A',
-    value: { locator: 'synthetic-alpha-details', source: { kind: 'unverified' } } }, signal())
-  await bindTasks(f, 'flow', ['A', 'B'])
-  await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
-  const owner = snapshots(await propose(f))[0]
-  f.root.session.append('user/message', owner, { surfaceOp: 'append' })
-  const child = snapshots(await propose({ ...f, root: f.child }))
-  assert.equal(child.length, 1)
-  assert.match(body(owner), /synthetic-alpha-details/)
-  assert.match(body(child[0]), /"ticketIds":\["A"\]/)
-  assert.doesNotMatch(body(child[0]), /synthetic-alpha-details|Assignment identities/)
-  assert.notEqual(child[0].id, owner.id)
-  assert.equal(f.mounted.ports.snapshotVisible(caller('child'), f.child, owner), false)
-  f.child.session.append('user/message', child[0], { surfaceOp: 'append' })
-  assert.equal(snapshots(await propose({ ...f, root: f.child })).length, 0)
-  await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
-  assert.deepEqual(snapshots(await propose({ ...f, root: f.child }, signal(), [], 3)), [], 'reissuing the same grant leaves the visible baseline intact')
-  await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['B'] }, signal())
-  const changed = snapshots(await propose({ ...f, root: f.child }, signal(), [], 4))
-  assert.equal(changed.length, 1)
-  assert.match(body(changed[0]), /^Assigned worker instrument state:/)
-  assert.match(body(changed[0]), /"ticketIds":\["B"\]/)
-  assert.doesNotMatch(body(changed[0]), /synthetic-alpha-details|"A"/)
-  assert.ok(body(changed[0]).length <= 24000)
 })
 
 test('a committed native message projection keeping the id but changing content invalidates the baseline', async t => {
@@ -407,10 +373,10 @@ test('only a committed recovery can supersede the latest effective warning', asy
 async function timeoutFixture(t) {
   let online = true, reads = 0, onBlocked = () => {}
   const f = await ready(t, undefined, (_runtime, ports) => {
-    const read = ports.readPolicyGrants.bind(ports)
-    ports.readPolicyGrants = () => {
+    const read = ports.instrumentStorage.read.bind(ports.instrumentStorage)
+    ports.instrumentStorage.read = (...args) => {
       reads++
-      if (online) return read()
+      if (online) return read(...args)
       onBlocked()
       return new Promise(() => {})
     }
@@ -474,15 +440,12 @@ test('a new obligation is sent on the first successful read after timeout', asyn
   const { f, step, source, append } = await timeoutFixture(t)
   const [initial] = await step(1)
   append(initial)
-  const root = caller('root')
-  await f.runtime.seedLegacyIdentity(root, 'root', { action: 'put-workflow', expectedRevision: 0, operationId: 'timeout-flow', workflowId: 'flow', value: workflow }, signal())
-  await f.runtime.seedLegacyIdentity(root, 'root', { action: 'put-task-reference', expectedRevision: 1, operationId: 'timeout-reference', workflowId: 'flow', localTicketId: 'D',
-    value: { locator: 'NEW-OBLIGATION-AFTER-TIMEOUT', source: { kind: 'unverified' } } }, signal())
+  await publishOutcome(f, 3)
   await source(false)
   assert.deepEqual(await step(2), [], 'a timeout neither asserts unknown obligations nor clears the pending item')
   await source(true)
   const [changed] = await step(3)
-  assert.match(body(changed), /NEW-OBLIGATION-AFTER-TIMEOUT/, 'the first successful changed body is delivered immediately')
+  assert.match(body(changed), /end-3/, 'the first successful changed body is delivered immediately')
   assert.doesNotMatch(body(changed), /consumption-timeout/)
   append(changed)
   assert.deepEqual(await step(4), [])
@@ -502,7 +465,7 @@ test('a transport ACK never replaces verified reference details or repeats a vis
     workflowId: 'flow', expectedRevision: 0, value: workflow }, signal())
   await f.runtime.seedLegacyIdentity(operator, 'root', { action: 'put-task-reference', operationId: 'ack-reference',
     workflowId: 'flow', localTicketId: 'A', expectedRevision: 1, value: { source: { kind: 'unverified' }, locator: 'Distinct actionable detail' } }, signal())
-  await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.readSession(operator, 'root', signal())
   await f.runtime.observe({ kind: 'native-stop', ownerSessionId: 'root', item: {
     itemId: 'ack-worker', sessionId: 'child', turn: 1, outcome: 'completed', cancelCause: null,
     diagnostic: null, evidence: null, observed: 'completed',
@@ -513,13 +476,14 @@ test('a transport ACK never replaces verified reference details or repeats a vis
   assert.equal(notice.source.notificationId, 'native-stop:ack-worker')
   assert.equal((await f.runtimeStorage.read()).notifications[0].state, 'accepted')
   const [first] = snapshots(await propose(f, signal(), [notice]))
-  assert.match(body(first), /Distinct actionable detail/)
+  assert.doesNotMatch(body(first), /Distinct actionable detail/)
   append(first)
   append(notice)
   await fence()
   assert.equal((await f.runtimeStorage.read()).notifications[0].state, 'consumed')
-  const explicit = await f.runtime.readSession(caller('root'), 'root', signal())
-  assert.equal(explicit.records.taskReferences[0].value.locator, 'Distinct actionable detail')
+  const explicit = await f.runtime.readSession(operator, 'root', signal())
+  assert.deepEqual(explicit.records.taskReferences, [])
+  assert.equal((await f.runtime.legacySnapshot(operator, 'root')).taskReferences[0].value.locator, 'Distinct actionable detail')
   assert.deepEqual(explicit.health.find(row => row.scope === 'notifications'), { scope: 'notifications', status: 'current', reason: null })
   assert.deepEqual(snapshots(await propose(f, signal(), [], 2)), [])
   assert.deepEqual(f.root.session.deriveMessages().map(message => message.id), [first.id, notice.id])
@@ -553,9 +517,9 @@ test('an unchanged unbound owner uses no async mapping read; binding invalidates
   assert.equal(opens, coldOpens, 'no asynchronous binding check on the verified warm cut')
   assert.equal(documents, 0)
   assert.deepEqual(timings, ['refresh', 'prepared-cache'])
-  const result = await f.execute('workflows_mapping', { request: { kind: 'decisions', action: 'map', operationId: 'bind',
-    expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.md' } } })
-  assert.notEqual(result.isError, true, result.error?.message)
+  const result = await f.documentMapping({ kind: 'decisions', action: 'map', operationId: 'bind',
+    expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.md' } })
+  assert.equal(result.configuration, 1)
   const before = documents
   const [bound] = await step(3)
   assert.match(body(bound), /"decisionSource":"current"/)
@@ -576,9 +540,9 @@ test('same-count document replacements refresh a committed baseline without repl
       return { root: '/fixture', text: JSON.stringify(document) }
     }
   })
-  const mapping = await f.execute('workflows_mapping', { request: { kind: 'decisions', action: 'map', operationId: 'bind',
-    expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.md' } } })
-  assert.notEqual(mapping.isError, true, mapping.error?.message)
+  const mapping = await f.documentMapping({ kind: 'decisions', action: 'map', operationId: 'bind',
+    expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.md' } })
+  assert.equal(mapping.configuration, 1)
   const read = async step => {
     const messages = snapshots(await propose(f, signal(), [], step))
     assert.equal(messages.length, 1)
@@ -607,9 +571,9 @@ test('same-count document replacements refresh a committed baseline without repl
   document.decisions.pop()
   assert.deepEqual(await read(6), changed)
   assert.deepEqual(snapshots(await propose(f, signal(), [], 7)), [])
-  const unmap = await f.execute('workflows_mapping', { request: { kind: 'decisions', action: 'unmap', operationId: 'unbind',
-    expectedRevision: 1, workflowId: 'flow' } })
-  assert.notEqual(unmap.isError, true, unmap.error?.message)
+  const unmap = await f.documentMapping({ kind: 'decisions', action: 'unmap', operationId: 'unbind',
+    expectedRevision: 1, workflowId: 'flow' })
+  assert.equal(unmap.configuration, 2)
   const unbound = await read(8)
   assert.equal(unbound.decisionSource, 'unbound')
   assert.equal(unbound.pendingUserDecisionCount, null)
@@ -667,14 +631,14 @@ test('only an effective policy change in this workspace supersedes its visible s
   const revisions = async () => (await f.runtime.readPolicy(operator, signal())).revision
   const save = async workspaceOverrides => f.runtime.savePolicy(operator, { ...policy(), policyVersion: 2, workspaceOverrides }, await revisions(), signal())
   const unrelated = await save({ ...overrides, B: { windows: { ticketWindowSize: 23 } } })
-  const explicit = await f.runtime.readSession(caller('root'), 'root', signal())
+  const explicit = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(explicit.policy.configurationRevision, unrelated.revision, 'explicit reads still expose the exact CAS revision')
   assert.equal(explicit.policy.windows.ticketWindowSize, 2)
   const other = f.agents.get('other')
   const [otherSnapshot] = snapshots(await propose({ ...f, root: other }))
   assert.doesNotMatch(body(otherSnapshot), /ticketWindowSize|tSource|"T":/)
   assert.match(body(otherSnapshot), /"S":/)
-  assert.equal((await f.runtime.readSession(caller('other'), 'other', signal())).policy.windows.ticketWindowSize, 23)
+  assert.equal((await f.runtime.readSession(operator, 'other', signal())).policy.windows.ticketWindowSize, 23)
   assert.deepEqual(snapshots(await propose(f, signal(), [], 2)), [])
   await save({ B: { windows: { ticketWindowSize: 23 } }, W: { windows: { ticketWindowSize: 3, injectT: true } } })
   const [updated] = snapshots(await propose(f, signal(), [], 3))
@@ -683,53 +647,21 @@ test('only an effective policy change in this workspace supersedes its visible s
   assert.deepEqual(snapshots(await propose(f, signal(), [], 4)), [])
 })
 
-test('role-specific guidance never asks an unassigned child to recover a missing snapshot', async t => {
+test('neither the child nor the owner is directed to retired recovery tools', async t => {
   const f = await ready(t)
   const child = { ...f, root: f.child }
-  const rootCaller = caller('root'), childCaller = caller('child')
+  const childCaller = caller('child')
   assert.deepEqual(snapshots(await propose(child)), [])
-  assert.equal(f.runtime.context(childCaller), '')
   await bindTasks(f, 'flow', ['A'])
-  await f.runtime.assign(rootCaller, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
-  const [assigned] = snapshots(await propose(child, signal(), [], 2))
-  assert.match(body(assigned), /workflows_record/)
-  assert.doesNotMatch(body(assigned), /workflows_history|workflows_worktree/)
-  assert.match(f.runtime.context(childCaller), /workflows_record/)
-  assert.doesNotMatch(f.runtime.context(childCaller), /workflows_history|workflows_worktree|missing or stale/)
-  await propose(f)
-  assert.match(f.runtime.context(rootCaller), /workflows_history/)
-  await f.runtime.assign(rootCaller, { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())
-  assert.equal(f.runtime.context(childCaller), '', 'authoritative assignment changes invalidate the pointer')
-  const read = await f.runtime.readSession(childCaller, 'child', signal())
-  assert.equal(read.records.scope.kind, 'assigned', 'normal explicit reads retain their legal scope')
+  assert.deepEqual(snapshots(await propose(child, signal(), [], 2)), [])
+  assert.deepEqual(await f.runtime.preStep(childCaller, signal(), [], '1:3'), [])
+  const [owner] = snapshots(await propose(f))
+  assert.doesNotMatch(body(owner), /workflows_|ticketIds/)
+  await assert.rejects(f.runtime.readSession(childCaller, 'child', signal()), { code: 'access-denied' })
 })
 
-test('a restored assigned child is silent on its first timed-out read', async t => {
-  const { f, source, entered } = await timeoutFixture(t)
-  const root = caller('root')
-  await bindTasks(f, 'flow', ['A'])
-  await f.runtime.assign(root, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
-  const descriptor = f.child.session.ownEvents()[0]
-  const former = createTestSession(f.child.id, [], f.child.session.header)
-  former.append(descriptor.type, descriptor.data)
-  f.child.session = createTestSession(f.child.id, former.ownEvents(), former.header)
-  const target = { ...f, root: f.child }
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  await source(false)
-  const blocked = entered(), first = propose(target)
-  await Promise.race([blocked, first.then(() => assert.fail('cold assigned read did not reach its gate'))])
-  t.mock.timers.tick(1000)
-  for (const message of snapshots(await first)) f.child.session.append('user/message', message, { surfaceOp: 'append' })
-  assert.deepEqual(f.child.session.deriveMessages(), [])
-  await source(true)
-  const [recovered] = snapshots(await propose(target, signal(), [], 2))
-  assert.match(body(recovered), /"ticketIds":\["A"\]/)
-  assert.doesNotMatch(body(recovered), /Current runtime facts/)
-})
-
-test('inherited visible history never replaces a fresh assigned-child baseline', async t => {
+test('inherited owner messages cannot enable child snapshots', async t => {
   const f = await ready(t)
-  const root = caller('root')
   await bindTasks(f, 'flow', ['A'])
   const [parent] = snapshots(await propose(f))
   const inherited = f.root.session.append('user/message', parent, { surfaceOp: 'append' })
@@ -739,16 +671,12 @@ test('inherited visible history never replaces a fresh assigned-child baseline',
   f.child.session.append(descriptor.type, descriptor.data)
   assert.equal(f.child.session.isOwnSeq(inherited.seq), false)
   assert.equal(f.child.session.deriveMessages()[0].id, parent.id)
-  await f.runtime.assign(root, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const child = { ...f, root: f.child }
-  const [assigned] = snapshots(await propose(child))
-  assert.match(body(assigned), /"ticketIds":\["A"\]/)
-  assert.doesNotMatch(body(assigned), /Current runtime facts/)
-  f.child.session.append('user/message', assigned, { surfaceOp: 'append' })
+  assert.deepEqual(snapshots(await propose(child)), [])
   assert.deepEqual(snapshots(await propose(child, signal(), [], 2)), [])
 })
 
-test('retained identity changes affect owner deduplication but never the mapped worker baseline', async t => {
+test('changes to retained identity and author do not refresh either model surface', async t => {
   const f = await ready(t)
   const root = caller('root'), child = { ...f, root: f.child }
   const descriptor = f.child.session.ownEvents()[0]
@@ -766,20 +694,19 @@ test('retained identity changes affect owner deduplication but never the mapped 
   await write(root, 0, { action: 'put-workflow', operationId: 'semantic-flow', value: workflow })
   await report(root, 1, 'semantic-original', same)
   await bindTasks(f, 'flow', ['A'])
-  await f.runtime.assign(root, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const first = await both(1)
-  assert.deepEqual(first.map(messages => messages.length), [1, 1])
+  assert.deepEqual(first.map(messages => messages.length), [1, 0])
   append(first)
   await report(root, 2, 'semantic-repeat', same)
   assert.deepEqual((await both(2)).map(messages => messages.length), [0, 0], 'the same authored claim is not a new action')
   const changed = { locator: sharedPrefix + 'visible only through detail B', source: { kind: 'unverified' } }
   await report(root, 3, 'semantic-tail-change', changed)
   const newValue = await both(3)
-  assert.deepEqual(newValue.map(messages => messages.length), [1, 0], 'only the owner can see a change beyond the historical display limit')
+  assert.deepEqual(newValue.map(messages => messages.length), [0, 0])
   append(newValue)
   await report(operator, 4, 'semantic-new-author', changed)
   const newAuthor = await both(4)
-  assert.deepEqual(newAuthor.map(messages => messages.length), [1, 0], 'a change of historical author is meaningful only to the owner')
+  assert.deepEqual(newAuthor.map(messages => messages.length), [0, 0])
   append(newAuthor)
   assert.deepEqual((await both(5)).map(messages => messages.length), [0, 0])
 })

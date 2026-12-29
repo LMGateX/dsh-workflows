@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mountedFixture, loadSDK, signal, core, operator, policy } from './fixtures/runtime-host.mjs'
+import { seedLegacyHistory, mountedFixture, loadSDK, signal, core, operator, policy } from './fixtures/runtime-host.mjs'
 
 async function remote(t) {
   const f = await mountedFixture(t)
@@ -45,27 +45,40 @@ test('mounted Remote never caches mutable descendants and rejects frozen non-JSO
   }
   assert.equal(getterCalls, 0)
 })
-test('mounted complete Remote keeps actual Runtime identity histories and wire bytes lossless without exposing the raw journal', async t => {
+test('mounted Remote keeps retained history lossless and separate from all live projections', async t => {
   const f = await remote(t)
-  await f.saveEnabledFixturePolicy(policy())
+  await f.saveEnabledFixturePolicy(policy(undefined, { display: { inputSummary: true } }))
   const seed = (operationId, expectedRevision, action, value, more = {}) => f.runtime.seedLegacyIdentity(operator, 'root', { operationId, expectedRevision, workflowId: 'flow', action, value, ...more }, signal())
   await seed('flow', 0, 'put-workflow', { title: 'Task', axes: [] })
   const reference = label => ({ source: { kind: 'unverified' }, locator: 'tasks:A', label })
   await seed('A1', 1, 'put-task-reference', reference('Old label'), { localTicketId: 'A' })
   await seed('A2', 2, 'put-task-reference', reference('Current label'), { localTicketId: 'A' })
+  await seedLegacyHistory(f)
   const full = await f.runtime.readSession(operator, 'root', signal())
   const wire = await f.invoke()
   assert.equal(JSON.stringify(wire), JSON.stringify(full))
-  const [row] = wire.records.taskReferences
-  assert.equal(row.value.label, 'Current label')
-  assert.equal(row.history.length, 2)
-  assert.equal(row.history[0].value.label, 'Old label')
-  assert.deepEqual(row.history.map(change => change.author), [operator, operator])
+  assert.deepEqual(wire.records.taskReferences, [])
+  assert.deepEqual(wire.records.workflows, [])
   assert.equal(wire.records.businessRevision, 3)
   assert.deepEqual(wire.records.changes, [])
-  assert.deepEqual(row.history.map(change => change.revision), [2, 3])
-  assert.equal(wire.records.workflows[0].history[0].revision, 1)
-  assert.notEqual(row.history, full.records.taskReferences[0].history)
+  const progress = await f.invoke('readInputProgress', { sessionId: 'root' })
+  assert.deepEqual(progress.records.workflows, [])
+  const observed = await f.invoke('readObservedSession', { request: { sessionId: 'root' } })
+  assert.equal(observed.status, 'current')
+  assert.doesNotMatch(JSON.stringify([observed, wire, progress]), /Old label|Current label|tasks:A/)
+  const history = request => f.invoke('historyAction', { sessionId: 'root', request })
+  const page = await history({ action: 'query', query: { kind: 'task-reference' } })
+  assert.equal(page.total, 2)
+  const request = { action: 'detail', historyIds: page.rows.map(row => row.historyId) }
+  const detail = await history(request)
+  const retained = await f.runtime.historyAction(operator, 'root', request, signal())
+  assert.equal(JSON.stringify(detail), JSON.stringify(retained))
+  assert.deepEqual(detail.rows.map(row => row.snapshot.label), ['Old label', 'Current label'])
+  assert.deepEqual(detail.rows.map(row => row.source.author), [operator, operator])
+  assert.deepEqual(detail.rows.map(row => row.version), [2, 3])
+  assert.notEqual(detail.rows[0].snapshot, retained.rows[0].snapshot)
+  const flow = await history({ action: 'query', query: { kind: 'workflow' } })
+  assert.equal(flow.rows[0].version, 1)
 })
 test('the authenticated Remote reads the owner but no longer exports identity writes', async t => {
   const f = await remote(t)

@@ -237,11 +237,11 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
       const proof = state === value ? saved : await store.read(key)
       if (proof.value.revision !== state.revision) conflict()
       const context = state.selected && role ? guidance(state.selected.skill, role) : stale
-      const coordinator = () => permit.events() && offered(agent, 'workflows_record', signal)
+      // The role and Skill declarations are checked above; event rights come from the admitted owner step.
       let hint: string | undefined
       if (state.selected && claimed.length && role && (role.onMessage || role.onSettled)) {
         try {
-          const event = coordinator() && await directReturn(session, claimed, pending, role)
+          const event = permit.events() && await directReturn(session, claimed, pending, role)
           if (event) hint = role[event]
         }
         catch { signal.throwIfAborted() } // Missing catalog evidence cannot revoke personal guidance.
@@ -249,7 +249,7 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
       prepared.set(agent, { signal, render(event) {
         if (!allowed() || !proof.current()) return ''
         if (!event) return context
-        return hint && coordinator() ? hint : ''
+        return hint && permit.events() ? hint : ''
       } })
     }
     return receipt(state)

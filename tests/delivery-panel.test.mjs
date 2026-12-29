@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as React from 'react'
-import { ok, mount, page, original } from './delivery-panel-fixture.mjs'
+import { ok, mount, openInbox, page, original } from './delivery-panel-fixture.mjs'
 
 const A = original('a', 'v')
 function panel(t, reply, writable = true) {
   const operator = writable ? ['inboxBody', 'inboxUpdate'] : ['inboxBody']
-  return mount(t, { access: { grants: { lead: [], member: [], operator } }, remote: {
+  return openInbox(t, { access: { grants: { lead: [], member: [], operator } }, remote: {
     inbox: async ({ request }) => ok(request.action === 'list' ? page([A]) : await reply(request)),
   } })
 }
@@ -204,7 +204,7 @@ test('the same frozen progress reuses the same segment ID across a disconnect an
 })
 
 test('read-only English access can inspect historical originals but never change groups, settings or batches', async t => {
-  const f = await mount(t, { lang: 'en', access: { grants: { lead: [], member: [], operator: ['inboxBody'] } },
+  const f = await openInbox(t, { lang: 'en', access: { grants: { lead: [], member: [], operator: ['inboxBody'] } },
     remote: { inbox: async ({ request: req }) => {
       if (req.action === 'list') return ok(page([A]))
       if (req.action === 'groups') return ok(groups)
@@ -243,7 +243,7 @@ test('a final receipt followed by failed refresh does not offer to resubmit', as
 })
 
 test('archive progress and sender recovery remain reachable when a different original fails to load', async t => {
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } },
+  const f = await openInbox(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } },
     remote: { inbox: async ({ request: req }) => req.action === 'list' ? { ok: false } : ok(history([partial])) } })
   assert.ok(f.get('archive'))
   await f.click('archive')
@@ -263,7 +263,7 @@ test('the client archives 65 real projected versions in segments and restores th
   const state = emptyInbox(), source = { identity: 'receiver', stamp: 'grant', archiveScope: 'scope', startSeq: 0, inheritedEventCount: 0,
     members: new Set(['a']), memberCreations: new Map([['a', 1]]), get end() { return events.length }, readEvents: (start, end) => events.slice(start, end) }
   const operations = new Set()
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
+  const f = await openInbox(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
     remote: { inbox: async ({ request }) => {
       const read = { list: listInbox, group: listInbox, groups: groupsInbox, archiveHistory: archiveRead }[request.action]
       if (read) return ok(await read(state, source, request))

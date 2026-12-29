@@ -21,8 +21,12 @@ test('Host separates preparation, actual projection work and native committed ap
   }, runtimeCreated(_runtime, p) { ports = p } })
   t.after(() => hold.resolve())
   await f.saveEnabledFixturePolicy(policy())
-  const grants = ports.readPolicyGrants.bind(ports)
-  ports.readPolicyGrants = async () => { if (stall) await hold.promise; return grants() }
+  const read = ports.instrumentStorage.read.bind(ports.instrumentStorage)
+  let stalledReads = 0
+  ports.instrumentStorage.read = async (...args) => {
+    if (stall) { stalledReads++; await hold.promise }
+    return read(...args)
+  }
   const step = n => f.ctx.waterfall('agent/pre-step', { agent: f.root, messages: [], turn: 1, step: n, signal: signal() }, async () => ({ kind: 'enter', messages: [] }))
   // An outer rejection after preparation is not an append. The next step can
   // propose its own current snapshot; counting is on the native committed event.
@@ -57,6 +61,7 @@ test('Host separates preparation, actual projection work and native committed ap
   stall = true
   assert.deepEqual(owned(await step(4)), [], 'a real timeout is measured but not proposed')
   stall = false; hold.resolve()
+  assert.equal(stalledReads, 1)
   assert.deepEqual(logs, [], 'no per-step logging or timer')
   shift += 31_000
   await step(5)

@@ -4,43 +4,40 @@ import { openDecisionMap, mappedDecisionsPage } from './controls/decision-map.js
 import { decisionCounts, documentProgress, documentRecords } from './controls/document-view.js'
 import { documentReceiptTableName, parseDocumentReceiptState, documentRecommendation, adoptDocumentRecommendation } from './controls/document-receipts.js'
 import { isAbsolute, normalize } from 'node:path'
-import { deliveryHandles, deliveryMemberRef, deliveryRoster, type DeliveryRuntimeCut, type DeliveryStart } from './controls/delivery-runtime.js'
+import { deliveryMemberRef, type DeliveryRuntimeCut } from './controls/delivery-runtime.js'
 import type { VersionedStorage } from './controls/versioned-storage.js'
 import { versionedStorageProof } from './controls/versioned-storage.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
-import type { ToolExecution } from '@deepseek-ai/dsh-tools'
-import type { CaptureSource, ConsumptionStorage, HostEvent, HostPorts, NativeSubagentStop, RuntimeFacade, SupervisionFacts } from './host.js'
+import type { CaptureSource, ConsumptionStorage, HostEvent, HostPorts, RuntimeFacade } from './host.js'
 import { HostOperationError, WorkspaceControls } from './controls/index.js'
 import type { InstrumentInstance, SessionControlsView } from './controls/index.js'
 import { SessionInstruments, referenceIdentityHistory } from './controls/instruments.js'
 import { OwnerDecisionPolicyStore, ownerDecisionPolicyTableName, parseOwnerDecisionPolicyDocument } from './controls/owner-decision-policy.js'
-import { evaluateOwnerDecisionPolicy, modelRecommendationOutcome, parseOwnerDecisionPolicySaveRequest } from './controls/recommendation-contract.js'
+import { evaluateOwnerDecisionPolicy, parseOwnerDecisionPolicySaveRequest } from './controls/recommendation-contract.js'
 import type { OwnerDecisionPolicyState, OwnerDecisionPolicySnapshot, OwnerDecisionPolicyPublic } from './controls/recommendation-contract.js'
-import type { InstrumentAuthority, InstrumentScope, InstrumentCurrentSnapshot, InstrumentModelCurrent } from './controls/instruments.js'
-import { modelBackendDiagnostic, modelDiagnosticCode, modelSource, sourceKey, sourceVersion } from './model-tools.js'
-import type { ModelIdentity, ModelSource, ModelRow, ModelCollection, ModelCurrent } from './model-tools.js'
-import { isRecordQueryKind, RecordRequestError } from './model-tool-contract.js'
-import type { RecordQueryKind, TeamRequest } from './model-tool-contract.js'
+import type { InstrumentAuthority, InstrumentScope, InstrumentCurrentSnapshot } from './controls/instruments.js'
+import { modelBackendDiagnostic, sourceVersion } from './model-tools.js'
+import type { ModelIdentity } from './model-tools.js'
 import { SessionWindows, parseWindowDocument } from './controls/windows.js'
-import type { ExecutionToken, WindowProgramPort, WindowCompactRequest, WindowPurgeRequest, WindowModelRows } from './controls/windows.js'
+import type { WindowProgramPort, WindowCompactRequest, WindowPurgeRequest } from './controls/windows.js'
 import { InstrumentConsumption, referenceValues } from './controls/consumption.js'
 import type { ConsumptionIdentity, ConsumptionProgramPort, ConsumptionReadTiming, ConsumptionSnapshot } from './controls/consumption.js'
 import { INITIAL_RUNTIME_DOCUMENT, parseRuntimeDocument } from './controls/runtime-state.js'
-import type { RuntimeDocument, RuntimeStorage, TaskAssignment, TeamLink } from './controls/runtime-state.js'
+import type { RuntimeDocument } from './controls/runtime-state.js'
 import { applyNativeExecutionEvent, latestNativeExecutions, projectNativeExecution } from './controls/native-executions.js'
 import type { NativeExecutionEvent } from './controls/native-executions.js'
-import { parseHostJson, parseSessionSummaryRequest, SUMMARY_RESPONSE_LIMIT, parseInputProgress, TEAM_DELIVERY_ROW_LIMIT } from './controls/remote-contract.js'
-import type { HostCaller, HostJson, RuntimeSnapshot, SessionSummary, SessionSummaryRequest, SessionSummaryResult, SessionSummaryBatch, InputProgress, TeamDelivery, TeamDeliveryRow } from './controls/remote-contract.js'
+import { parseHostJson, parseSessionSummaryRequest, SUMMARY_RESPONSE_LIMIT, parseInputProgress } from './controls/remote-contract.js'
+import type { HostCaller, HostJson, RuntimeSnapshot, SessionSummary, SessionSummaryRequest, SessionSummaryResult, SessionSummaryBatch, InputProgress } from './controls/remote-contract.js'
 import type { InstrumentAuthor, InstrumentCompactInput, InstrumentPurgeHistoryInput } from './controls/instrument-state.js'
 import type { EffectivePolicy, PolicyIntent } from './controls/policy.js'
 import { array, ControlsError, freeze, id, increment, isPreCommitRejection, record, revision , memoized } from './controls/validation.js'
 import { RefreshGate } from './controls/refresh-gate.js'
 import { waitForAbort } from './controls/read-wait.js'
-import { fullCollaboration, recordTool, resolvePolicy, type ToolName } from './controls/policy.js'
+import { fullCollaboration, recordTool, resolvePolicy } from './controls/policy.js'
 import { SessionHistory, parseHistoryDocument, retiredNotification } from './controls/history.js'
-import type { HistoryDocument, HistoryObservation, HistoryObservationInput, HistoryAction, HistoryQuery } from './controls/history.js'
+import type { HistoryDocument, HistoryAction, HistoryQuery } from './controls/history.js'
 
 function canonical(value:unknown):string {return value===null||typeof value!=='object'?JSON.stringify(value):Array.isArray(value)?'['+value.map(canonical).join(',')+']':'{'+Object.entries(value).sort(([a],[b])=>a.localeCompare(b)).map(([key,entry])=>JSON.stringify(key)+':'+canonical(entry)).join(',')+'}'}
 /** Reconcile only independently rebuilt Runtime values. Shared immutable records
@@ -103,39 +100,6 @@ async function decisionInputCut(ports: HostPorts, sessionId: string, signal: Abo
   }
 }
 
-interface DelegationJournal { readonly revision:number; readonly rows:readonly {readonly operationId:string;readonly parentSessionId:string;readonly fingerprint:string;readonly taskStamp?:string;readonly childId:string;readonly result:HostJson|null}[] }
-function parseDelegationJournal(input:unknown):DelegationJournal {
-  const d=record(input,'delegation journal',['revision','rows'])
-  return freeze({ revision: revision(d.revision, 'delegation revision'), rows: array(d.rows, 'delegations').map(value => {
-    const r = record(value, 'delegation', ['operationId','parentSessionId','fingerprint','childId','result','taskStamp'])
-    return { operationId: id(r.operationId, 'operationId'), parentSessionId: id(r.parentSessionId, 'parent'),
-      fingerprint: id(r.fingerprint, 'fingerprint'), childId: id(r.childId, 'childId'),
-      ...(r.taskStamp === undefined ? {} : { taskStamp: id(r.taskStamp, 'task stamp') }),
-      result: r.result === null ? null : parseHostJson(r.result) }
-  }) })
-}
-type DelegationAssignment = 'granted' | 'not-attempted' | 'failed' | 'unknown'
-interface DelegationRecovery { readonly assignment: DelegationAssignment }
-/** A rejected write may have committed; an explicit non-commit is stronger evidence. */
-function storageUncertain(error: unknown): boolean {
-  return error !== null && typeof error === 'object' && (error as { readonly code?: unknown }).code === 'storage-uncertain' && !storageNotCommitted(error)
-}
-function storageNotCommitted(error: unknown): boolean {
-  return error !== null && typeof error === 'object' && (error as { readonly committed?: unknown }).committed === false
-}
-/** Normalize only a rejection from the submitted CAS. A false result is not uncertainty. */
-async function delegationCAS(write:()=>Promise<boolean>):Promise<boolean> {
-  try{return await write()}catch(error){
-    if(storageNotCommitted(error)||storageUncertain(error))throw error
-    throw new ControlsError('storage-uncertain','delegation write acknowledgement unavailable: '+String(error))
-  }
-}
-/** Current assignment for the same child and the exact requested workflow/ticket scope. */
-function delegationAssignment(row: TaskAssignment | undefined, instanceId: string, workflowId: string | null, ticketIds: readonly string[]): DelegationAssignment {
-  if (row === undefined) return 'unknown'
-  return row.instrumentInstanceId === instanceId && row.workflowId === workflowId
-    && row.ticketIds.length === ticketIds.length && ticketIds.every(ticket => row.ticketIds.includes(ticket)) ? 'granted' : 'failed'
-}
 interface SourceCleanupPlan {
   readonly operationId:string;readonly fingerprint:string;readonly historyIds:readonly string[];readonly derivedDone:boolean;readonly result:HostJson|null
   readonly tracksDerived?:true;readonly derivedCount?:number
@@ -162,21 +126,7 @@ function sourceCleanupCount(action:'purge-source'|'compact-source',domain:'recor
   return typeof count==='number'&&Number.isSafeInteger(count)&&count>=0?count:null
 }
 function deletionEvidence(count:number|null,confirmed=0):boolean|null {return count===null?(confirmed>0?true:null):count>0}
-interface ManagedExecution {
-  readonly principalId:string; readonly parentSessionId:string; readonly workspaceId:string
-  readonly workflowId:string|null; readonly localTicketId:string|null
-  /** Immutable dispatch scope, distinct from subsequent grants. Older multi-ticket leases cannot reconstruct it. */
-  readonly dispatchedTicketIds?: readonly string[]
-  token: ExecutionToken
-  released: boolean
-  incarnation: object|null
-}
-interface Dispatch {
-  readonly childId:string; readonly execution:ManagedExecution
-  accepting:boolean; observed:boolean
-}
-const NATIVE_TOOLS = new Set(['subagent','subagent_fork','send_message'])
-const PLUGIN_HEALTH_SCOPES = new Set(['records','windows','native-executions','notifications','history'])
+const PLUGIN_HEALTH_SCOPES = new Set(['records','windows','native-executions','notifications'])
 function notificationHealth(doc: RuntimeDocument, instanceId: string) {
   let pending = 0, accepted = 0
   for (const row of doc.notifications) {
@@ -219,21 +169,13 @@ export interface RuntimeOptions { readonly runtimeId?: string; readonly consumpt
 const isCollaborating=(policy:EffectivePolicy):boolean=>policy.collaborationEnabled
 export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):Promise<RuntimeFacade> {
   const runtimeId=id(options.runtimeId??randomUUID(),'runtimeId'), queue=new OrderedEffects(), now=options.now??Date.now
-  // Only model read methods may re-enter an active read permit. Mutation/capture queues stay unchanged.
-  const modelReadContext=new AsyncLocalStorage<{open:boolean}>()
-  const modelReadOrder=<T>(signal:AbortSignal,effect:()=>Promise<T>):Promise<T>=>modelReadContext.getStore()?.open===true?effect():queue.read(signal,effect)
+  function requireUser(caller: HostCaller): void {
+    if (caller.kind !== 'user' || caller.sessionId !== null || caller.principalId !== ports.operatorPrincipal) denied('authenticated operator required')
+  }
   const reconciliationMs=2_000, project=new RefreshGate(reconciliationMs), modelEpoch=new RefreshGate(0)
-  // The polling path (client readSession) rebuilds the whole projection and appends another
-  // history observation per call — measured 68 readSession/s and 40-50 captures/s on an
-  // otherwise idle profile, with per-row JSON stringification as the top self frame. The
-  // projection is a pure function of the documents plus this process's mutations, so the
-  // same watermark serves it: unchanged revisions and no mutation means the frozen value is
-  // still the current projection.
-  type CurrentRuntimeSnapshot = Omit<RuntimeSnapshot,'records'> & { readonly records: InstrumentCurrentSnapshot | null }
-  type RuntimeReadSnapshot = Omit<RuntimeSnapshot,'records'> & { readonly records: ConsumptionSnapshot['records'] }
   // Polls revalidate the source. Keep the original observation (including its original time)
   // when only sampling timestamps changed; never reuse a cut across a revision or coverage change.
-  function observedContent(snapshot: RuntimeReadSnapshot) {
+  function observedContent(snapshot: RuntimeSnapshot) {
     if (!snapshot.deliveryMap) return snapshot
     const { windowReadAt: _time, deliveryMap, ...rest } = snapshot
     return { ...rest, deliveryMap: { ...deliveryMap, sources: deliveryMap.sources.map(({ readAt: _read, ...source }) => source) } }
@@ -241,16 +183,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   interface LiveProjectionProof { readonly liveToken:string; readonly dependencies:readonly string[] }
   type StorageProof = readonly (number|null|undefined)[]
   interface CurrentProof extends LiveProjectionProof {
-    readonly key:string; readonly epoch:number; readonly sources:StorageProof; readonly history:number|null|undefined
-    readonly teamToken?:string
-    readonly documentLanes?: boolean
+    readonly key:string; readonly epoch:number; readonly sources:StorageProof
     /** Only an unchanged, verified absence can skip re-reading an external decision source. */
     readonly unboundDecisions?: { readonly storage: object; readonly version: number }
-    readonly observedAt:number; readonly eventDriven:boolean; readonly decisionOnly?:boolean
+    readonly observedAt:number; readonly eventDriven:boolean
   }
   const sameSources=(a:StorageProof,b:StorageProof):boolean=>a.length===b.length&&a.every((proof,i)=>proof===b[i])
-  const projectionCache=new Map<string,LiveProjectionProof & {readonly key:string;readonly value:RuntimeReadSnapshot;readonly current?:CurrentProof}>()
-  const observedProjections=new Map<string,LiveProjectionProof & {readonly key:string;readonly value:RuntimeReadSnapshot}>()
+  const projectionCache=new Map<string,LiveProjectionProof & {readonly key:string;readonly value:RuntimeSnapshot;readonly current?:CurrentProof}>()
+  const observedProjections=new Map<string,LiveProjectionProof & {readonly key:string;readonly value:RuntimeSnapshot}>()
   const verifiedCurrentCuts=new WeakMap<ConsumptionSnapshot,CurrentProof>()
   const preparedCuts=new Map<string,CurrentProof & {readonly failure?:true}>()
   const attachCurrentCut=<T extends ConsumptionSnapshot>(value:T,cut:CurrentProof|undefined):T=>{
@@ -359,105 +299,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     }
     const token=(dependencies:readonly string[]):string=>sourceVersion([countRevision,countToken,capabilities,
       [...new Set([...related,...dependencies,...(reusable?[]:[...rows.keys()].filter(sid=>!foreign?.has(sid)))])].sort().map(sid=>[sid,rowToken(sid)])])
-    return {reusable,token,rows,countKnown:countState?.known===true,runningSessionIds}
-  }
-  // Decision-only model context has no native execution or membership dependencies.
-  const captureModelLiveCut=(owner:string,decisionOnly=false)=>decisionOnly?{token:()=> 'decisions'}:captureLiveCut(owner)
-  /** Start from the count-source roster, not recent execution rows or a set of the same size.
-   * Each counted member needs a verifiable, effective assignment before proving a negative. */
-  const effectiveLiveTicket=(owner:string,instanceId:string,assignments:ReadonlyMap<string,TaskAssignment>,cut:ReturnType<typeof captureLiveCut>,childId:string,source:TaskSources)=>{
-    const assignment=assignments.get(childId)
-    if(assignment?.workflowId==null)return undefined
-    const ticketIds=new Set(assignment.ticketIds),seen=new Set<string>()
-    let cursor=childId
-    while(cursor!==owner){
-      const live=cut.rows.get(cursor),grant=assignments.get(cursor)
-      if(seen.has(cursor)||seen.size>=64||live?.origin!=='subagent'||live.parent===undefined||live.headerId!==cursor||live.sessionId!==cursor
-        ||grant?.instrumentInstanceId!==instanceId||grant.parentSessionId!==live.parent||grant.workflowId!==assignment.workflowId)return undefined
-      seen.add(cursor)
-      const allowed=new Map(grant.ticketIds.map((ticket,index)=>[ticket,grant.taskSources?.[index]]))
-      for(const ticket of ticketIds){
-        const expected=allowed.get(ticket)
-        if(expected===undefined||source(assignment.workflowId,ticket)!==expected)ticketIds.delete(ticket)
-      }
-      cursor=live.parent
-    }
-    return {workflowId:assignment.workflowId,ticketIds}
-  }
-  const teamTicketKey=(row:Pick<TeamLink,'workflowId'|'localTicketId'>)=>canonical([row.workflowId,row.localTicketId])
-  const linkMatches=(link:TeamLink,instance:InstrumentInstance)=>!('generation' in link)&&link.taskSource!==undefined&&link.instrumentInstanceId===instance.instrumentInstanceId&&link.rootSessionId===instance.ownerSessionId
-  type TeamAt=NonNullable<ReturnType<NonNullable<HostPorts['teamState']>>>
-  const teamVersion=(team:TeamAt|undefined)=>team?.board?.proof??team?.token
-  type Board=NonNullable<TeamAt['board']>
-  type BoardTask=NonNullable<ReturnType<Board['tasks']['get']>>
-  const currentTeamReport=(link:TeamLink,board:Board,task:BoardTask)=>{
-    const report=link.report
-    return task.status==='in_progress'&&report?.authorSessionId===task.ownerId&&report.taskRevision===task.revision&&report.modeEpoch===board.modeEpoch?report:undefined
-  }
-  const teamDeliveryAtCut=async(team:TeamAt,view:SessionControlsView,doc:RuntimeDocument|undefined,cut:ReturnType<typeof captureLiveCut>,detail:boolean,signal:AbortSignal):Promise<TeamDelivery|undefined>=>{
-    if(team.summary.role!=='lead'||ports.teamRole===undefined)return undefined
-    const {board}=team,{instance}=view,root=instance.ownerSessionId
-    const scoped=(doc?.teamLinks??[]).filter(link=>linkMatches(link,instance))
-    const source=await teamSources(view,signal,scoped.length>0)
-    const links=scoped.filter(link=>sourceMatches(link,source))
-    const known=board!==undefined&&doc!==undefined
-    const completeSources=links.length===scoped.length
-    const owners=new Set<string>(),owned=new Map<string,number>()
-    if(board)for(const task of board.tasks.values())if(task.status==='in_progress'&&task.ownerId!==null&&task.ownerId!==root)owned.set(task.ownerId,(owned.get(task.ownerId)??0)+1)
-    const nativeFacts=new Map(doc?.nativeExecutions.filter(row=>row.instrumentInstanceId===instance.instrumentInstanceId).map(row=>[row.sessionId,row])??[])
-    const assignments=new Map((doc?.assignments??[]).map(row=>[row.sessionId,row]))
-    const helpers=new Map<string,Set<string>>(),unattributed=new Set<string>()
-    let complete=cut.countKnown&&cut.runningSessionIds!==undefined
-    if(known&&links.length>0)for(const sid of cut.runningSessionIds??[]){
-      const role=ports.teamRole(sid,root)
-      if(role==='direct')continue
-      if(cut.rows.get(sid)?.status!=='running'||role!=='helper'){complete=false;continue}
-      const ancestors=new Set<string>()
-      let cursor=cut.rows.get(sid)?.parent
-      while(cursor!==undefined&&cursor!==root&&!ancestors.has(cursor)){
-        ancestors.add(cursor);cursor=cut.rows.get(cursor)?.parent
-      }
-      if(cursor!==root){complete=false;continue}
-      // A complete roster need not carry a unique assignment for every running helper.
-      const lane=effectiveLiveTicket(root,instance.instrumentInstanceId,assignments,cut,sid,source)
-      if(lane?.workflowId==null||lane.ticketIds.size!==1){
-        for(const id of ancestors)unattributed.add(id)
-        continue
-      }
-      const key=teamTicketKey({workflowId:lane.workflowId,localTicketId:[...lane.ticketIds][0]!})
-      const prior=helpers.get(key)??new Set<string>();for(const id of ancestors)prior.add(id);helpers.set(key,prior)
-    }
-    let ownerCoverage=known&&completeSources
-    const rows=links.map((link):TeamDeliveryRow=>{
-      const key=teamTicketKey(link),task=board?.tasks.get(link.taskId)
-      const row={workflowId:link.workflowId,localTicketId:link.localTicketId,taskId:link.taskId,ownerId:null,report:null}
-      if(!known)return {...row,activity:'unknown'}
-      if(task===undefined||task.status==='deleted'||task.revision===null){ownerCoverage=false;return {...row,activity:'unknown'}}
-      if(task.status==='completed')return {...row,activity:'native-completed'}
-      if(task.status==='pending')return {...row,activity:task.ready===true?'ready':task.ready===false?'blocked':'unknown'}
-      const ownerId=task.ownerId
-      if(ownerId===null||ownerId===root)return {...row,activity:'assigned-unconfirmed'}
-      const live=cut.rows.get(ownerId),observed=nativeFacts.get(ownerId)
-      const report=currentTeamReport(link,board!,task)
-      const actual=live===undefined?undefined:ports.teamRole?.(ownerId,root)
-      const proven=actual==='direct'||live===undefined&&(observed?.parentSessionId===root||report!==undefined)
-      if(!proven){ownerCoverage=false;return {...row,activity:'assigned-unconfirmed'}}
-      owners.add(ownerId)
-      // Positive observations survive a partial roster; an idle assignee alone cannot rule out a running helper.
-      const inactive=live?.status==='idle'||live===undefined&&(observed?.state==='ended'||observed?.state==='disposed')
-      const activity=live?.status==='running'&&owned.get(ownerId)===1?'owner-running'
-        :helpers.get(key)?.has(ownerId)?'helper-running'
-        :!inactive?'assigned-unconfirmed'
-        :complete&&!unattributed.has(ownerId)?'no-visible-run':'unknown'
-      return {...row,ownerId,activity,report:report===undefined?null:{authorSessionId:report.authorSessionId,value:report.value}}
-    })
-    const needsReview=(row:TeamDeliveryRow)=>row.activity==='unknown'||row.activity==='assigned-unconfirmed'&&row.report===null
-      ||row.activity==='no-visible-run'&&(row.report===null||row.report.value.state==='progress')
-    const count=(test:(row:TeamDeliveryRow)=>boolean)=>known&&completeSources?rows.filter(test).length:null
-    const counts={owners:ownerCoverage?owners.size:null,review:count(needsReview),waiting:count(row=>row.report?.value.state==='waiting'),candidates:count(row=>row.report?.value.state==='candidate')}
-    if(!detail)return counts
-    rows.sort((a,b)=>Number(needsReview(b)||b.report?.value.state==='candidate')-Number(needsReview(a)||a.report?.value.state==='candidate')||teamTicketKey(a).localeCompare(teamTicketKey(b)))
-    return {...counts,rows:rows.slice(0,TEAM_DELIVERY_ROW_LIMIT),omitted:Math.max(0,rows.length-TEAM_DELIVERY_ROW_LIMIT)}
+    return {reusable,token}
   }
 
   const touchState=(instanceId?:string):void=>{project.touch(instanceId);modelEpoch.touch(instanceId)}
@@ -490,135 +332,30 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     },
   },ports.authority)
   const storage=await ports.openRuntimeStorage(parseRuntimeDocument)
-  const nativeDispatch=new AsyncLocalStorage<Dispatch>()
-  const delegateAssignmentWrite=new AsyncLocalStorage<string>()
-  const cachedSessions=new Map<string,SessionControlsView>(), nativeWindows=new Map<string,boolean>()
-  // Trusted launch configuration, not a cwd capability inference: the Host tells the runtime
-  // whether the optional delegate tool was actually registered.
-  let delegateRegistered=false
-  const exactExecutions=new WeakMap<Agent,{readonly execution:ManagedExecution;readonly incarnation:object}>(), disposedExecutions=new WeakSet<Agent>()
-  const initialized=new Set<string>(), readmitted=new Set<string>()
-  // A continuable child is disposed between runs and re-created when it is woken, so the same child
-  // session can run several times under one dispatch. Managed executions are therefore indexed by child
-  // session as well: a wake re-admits the lane into the running window instead of reading as unmanaged.
-  const managedExecutions=new Map<string,ManagedExecution>()
-  const attachExecution=(agent:Agent,execution:ManagedExecution)=>{
-    const incarnation={}
-    execution.incarnation=incarnation;exactExecutions.set(agent,{execution,incarnation})
-    managedExecutions.set(agent.id,execution)
-  }
+  const cachedSessions=new Map<string,SessionControlsView>()
+  const disposedExecutions=new WeakSet<Agent>()
+  const initialized=new Set<string>()
   const historyStores=new Map<string,Promise<VersionedStorage<HistoryDocument>>>()
-  const openedHistoryStores=new WeakMap<Promise<VersionedStorage<HistoryDocument>>,VersionedStorage<HistoryDocument>>()
-  const historyProof=(instance:string)=>{
-    const opening=historyStores.get(instance)
-    return versionedStorageProof(opening===undefined?undefined:openedHistoryStores.get(opening))
-  }
-  const sourceProof=(instance:InstrumentInstance,permission:InstrumentScope,decisionOnly=false):StorageProof=>{
-    if(decisionOnly)return ports.consumptionStorageProof?.(instance.instrumentInstanceId,false,instance.controlWorkspaceId,true)??[undefined]
+  const sourceProof=(instance:InstrumentInstance,permission:InstrumentScope):StorageProof=>{
     const coordinator=permission.kind==='coordinator', key=instance.instrumentInstanceId
     const shared=ports.consumptionStorageProof?.(key,coordinator,instance.controlWorkspaceId)??[undefined]
     // Runtime rows share one document. Its only writer advances the affected owners'
     // epochs; the shared document's current health still has to be proved separately.
     return [...shared,versionedStorageProof(storage,true)]
   }
-  type HistoryCommit = (effect:()=>Promise<boolean>)=>Promise<boolean>
-  const historyFor=async(view:SessionControlsView,issueCommit?:HistoryCommit)=>{
+  const historyFor=async(view:SessionControlsView)=>{
     const key=view.instance.instrumentInstanceId
     let store=historyStores.get(key)
     if(!store){
       const opening=ports.openUnitStorage('history_'+createHash('sha256').update(key).digest('hex').slice(0,56),parseHistoryDocument).catch(error=>{
-        // A failed open is not a durable handle: retaining its rejected promise prevents
-        // every later capture retry, even though its source mark correctly stayed behind.
+        // Retry a failed lazy open on the next authorized user request.
         if(historyStores.get(key)===opening)historyStores.delete(key)
         throw error
       })
       store=opening;historyStores.set(key,store)
     }
     const opened=await store
-    openedHistoryStores.set(store,opened)
-    return new SessionHistory(view.instance,issueCommit===undefined?opened:{
-      read:()=>opened.read(),
-      compareAndSwap:(expected,next)=>issueCommit(()=>opened.compareAndSwap(expected,next)),
-    })
-  }
-  const capturePreparedHistory=async(history:SessionHistory,view:SessionControlsView,observations:readonly HistoryObservationInput[],signal?:AbortSignal,losslessHostJson?:true)=>{
-    const verifyPrepared=()=>requireCapturePolicy(view,signal)
-    const parsing=losslessHostJson===undefined?{}:{losslessHostJson}
-    if(signal===undefined){
-      await verifyPrepared()
-      return history.capture(observations,parsing)
-    }
-    return history.capture(observations,{...parsing,signal,verifyPrepared})
-  }
-  const historyFailures=new Map<string,string>()
-  const modelMutationOutcomes=new WeakMap<object,{readonly historyCapture:{readonly status:'recorded'|'failed';readonly diagnostic:string|null}}>()
-  // Capture is a projection side effect; without these marks every rebuild re-derived every
-  // observation and re-ran the dedupe index even when no source document had moved. The marks
-  // are advanced only after a successful capture (or when there was nothing to capture), so a
-  // failed capture is retried on the next rebuild rather than hidden behind a newer revision.
-  interface CaptureMarks{ business:Map<string,string>; windows:number|null; runtime:number|null; configuration:number|null }
-  const captureMarks=new Map<string,CaptureMarks>()
-  const marksFor=(key:string):CaptureMarks=>{let marks=captureMarks.get(key);if(marks===undefined){marks={business:new Map(),windows:null,runtime:null,configuration:null};captureMarks.set(key,marks)}return marks}
-  const storedRevision=(raw:unknown):number|null=>{if(raw===null||typeof raw!=='object')return null;const value=(raw as {readonly revision?:unknown}).revision;return typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:null}
-  // Per-session successful marks are bounded to 64 compact tokens per instance. A scope
-  // change replaces that session's token, rather than accumulating arbitrary grant strings.
-  // This is capture bookkeeping only; current identity and permission are checked first.
-  const businessCaptureVersion=(records:NonNullable<ConsumptionSnapshot['records']>):string=>createHash('sha256').update(canonical([records.revision,records.businessRevision,records.scope])).digest('hex')
-  const captureBusiness=async(view:SessionControlsView,records:RuntimeSnapshot['records'],signal?:AbortSignal,issueCommit?:HistoryCommit) => {
-    signal?.throwIfAborted()
-    if(!records)return
-    await requireCapturePolicy(view,signal)
-    const marks=marksFor(view.instance.instrumentInstanceId)
-    const version=(view.policy.decisionOnly?'decision:':'')+businessCaptureVersion(records),consumer=view.association.sessionId
-    if(marks.business.get(consumer)===version)return
-    const observations:HistoryObservationInput[]=[]
-    for(const [kind,rows]of [['workflow',records.workflows],['task-reference',records.taskReferences]] as const){
-      for(const row of rows){const recordId='localTicketId' in row?JSON.stringify([row.workflowId,row.localTicketId]):row.workflowId
-        for(const h of 'localTicketId' in row ? referenceIdentityHistory(row) : row.history){
-          observations.push({kind,recordId,recordKey:recordId,version:h.revision,snapshot:{...h.value,references:h.references},source:{kind:'authored',domain:'instruments',author:h.author,recordedAt:h.recordedAt,coverage:'recorded-history'}})
-        }
-      }
-    }
-    if(observations.length>0){const history=await historyFor(view,issueCommit).catch(error=>{signal?.throwIfAborted();throw error});await capturePreparedHistory(history,view,observations,signal,true)}
-    marks.business.delete(consumer);marks.business.set(consumer,version)
-    while(marks.business.size>64)marks.business.delete(marks.business.keys().next().value as string)
-  }
-  // History capture is a side effect of reading the projection, not a change of it: the
-  // fingerprint is computed after the capture, so invalidating here would rebuild on every
-  // read and never converge. Only real document mutations touch the gate.
-  const captureSafely=async(view:SessionControlsView,effect:()=>Promise<void>,signal?:AbortSignal):Promise<{readonly status:'recorded'|'failed';readonly diagnostic:string|null}>=>{try{await effect();historyFailures.delete(view.instance.instrumentInstanceId);return {status:'recorded',diagnostic:null}}catch(error){if(signal?.aborted&&error===signal.reason)throw error;const diagnostic=String(error).slice(0,1024);historyFailures.set(view.instance.instrumentInstanceId,diagnostic);return {status:'failed',diagnostic}}}
-  const captureCurrent=async(view:SessionControlsView,items:readonly {kind:string;recordId:string;version:number;snapshot:unknown;domain:string;author?:HostCaller}[],signal?:AbortSignal,issueCommit?:HistoryCommit)=>{
-    signal?.throwIfAborted()
-    if(items.length===0)return true
-    await requireCapturePolicy(view,signal)
-    const history=await historyFor(view,issueCommit).catch(error=>{signal?.throwIfAborted();throw error});signal?.throwIfAborted()
-    const store=await historyStores.get(view.instance.instrumentInstanceId)!;signal?.throwIfAborted()
-    const readPrior=()=>store.read()
-    const raw=await (signal===undefined?readPrior():waitForAbort(signal,readPrior));signal?.throwIfAborted()
-    const prior=raw===undefined?[]:memoized(raw,parseHistoryDocument).rows
-    // One latest-row index per call: the previous linear filter per item made a capture with
-    // many rows and many items quadratic.
-    const latest=new Map<string,typeof prior[number]>()
-    for(const row of prior)latest.set(row.kind+'\u0000'+row.recordId+'\u0000'+row.sourceDomain,row)
-    const observations:HistoryObservation[]=[]
-    for(const item of items){
-      const snapshot=parseHostJson(item.snapshot),last=latest.get(item.kind+'\u0000'+item.recordId+'\u0000'+item.domain)
-      if(last&&(last.purged&&item.version<=last.version||!last.purged&&canonical(last.snapshot)===canonical(snapshot)))continue
-      observations.push({kind:item.kind,recordId:item.recordId,recordKey:item.recordId,version:item.version,snapshot,source:{kind:last?'program':'snapshot',domain:item.domain,author:item.author?parseHostJson(item.author):null,recordedAt:null,coverage:last?'recorded-history':'snapshot-only'}})
-    }
-    signal?.throwIfAborted()
-    await capturePreparedHistory(history,view,observations,signal)
-    return true
-  }
-  const captureRuntime=async(view:SessionControlsView,doc:RuntimeDocument,signal?:AbortSignal,issueCommit?:HistoryCommit)=>{
-    signal?.throwIfAborted()
-    const owner=view.instance.instrumentInstanceId,marks=marksFor(owner)
-    if(marks.runtime===doc.revision)return
-    const captured=await captureCurrent(view,[...doc.assignments.filter(row=>row.instrumentInstanceId===owner).map(row=>({kind:'assignment',recordId:row.sessionId,version:doc.revision,snapshot:row,domain:'runtime'})),
-      ...doc.bindings.filter(row=>row.instrumentInstanceId===owner).map(row=>({kind:'execution-binding',recordId:JSON.stringify([row.executionId,row.generation]),version:doc.revision,snapshot:row,domain:'runtime'})),
-      ...doc.notifications.filter(row=>row.instrumentInstanceId===owner&&!retiredNotification(row.notificationId)).map(row=>({kind:'notification',recordId:row.notificationId,version:doc.revision,snapshot:row,domain:'runtime'})),
-      ...doc.nativeExecutions.filter(row=>row.instrumentInstanceId===owner).map(row=>({kind:'native-execution',recordId:row.executionId,version:doc.revision,snapshot:row,domain:'runtime'}))],signal,issueCommit)
-    if(captured)marks.runtime=doc.revision
+    return new SessionHistory(view.instance,opened)
   }
   const readCaptureSource=async<T,R>(fallback:T, source:(()=>CaptureSource<T>)|undefined, read:(opened:T)=>Promise<R>,signal?:AbortSignal):Promise<R>=>{
     signal?.throwIfAborted()
@@ -632,51 +369,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       return await waitForAbort(signal,()=>read(opened))
     }catch(error){signal?.throwIfAborted();throw error}
   }
-  const windowCaptureRevisions=new Map<string,number>()
-  const captureOthers=async(view:SessionControlsView,caller:HostCaller,signal?:AbortSignal,issueCommit?:HistoryCommit)=>{
-    signal?.throwIfAborted()
-    // Raw operation journals are read only after the actual owner scope has been proved.
-    await requireCapturePolicy(view,signal)
-    if((await scope(caller.principalId,view.association.sessionId,view,signal)).kind!=='coordinator')return
-    signal?.throwIfAborted()
-    const key=view.instance.instrumentInstanceId,marks=marksFor(key),observations:HistoryObservation[]=[]
-    let capturedThrough=windowCaptureRevisions.get(key)??0,windowRevision:number|null=null
-    const raw=await readCaptureSource(ports.windowStorage,ports.captureWindowStorage?.bind(ports),store=>store.read(key),signal)
-    signal?.throwIfAborted()
-    if(raw===undefined)windowRevision=0
-    else{
-      const stored=storedRevision(raw)
-      if(stored===null||marks.windows!==stored){
-        const doc=parseWindowDocument(raw)
-        if(doc.instrumentInstanceId!==key||doc.ownerSessionId!==view.instance.ownerSessionId)denied('window history owner mismatch')
-        // Only operations newer than the last captured revision are rebuilt every projection pass;
-        // the journal grows with every program observation and is otherwise walked in full.
-        const ops=(doc.schemaVersion===2?[...doc.retainedOperations,...doc.operations].sort((a,b)=>a.revision-b.revision):doc.operations).filter(op=>op.revision>capturedThrough)
-        if(ops.length>0)capturedThrough=Math.max(capturedThrough,ops[ops.length-1]!.revision)
-        for(const op of ops){
-          if(op.kind==='ticket')continue
-          const payload=record(JSON.parse(op.fingerprint),'window source payload'),kind=op.kind==='knowledge'?'runtime-knowledge':'execution',recordId=op.kind==='knowledge'?key:JSON.stringify([payload.executionId,op.generation])
-          observations.push({kind,recordId,recordKey:op.operationId,version:op.revision,snapshot:parseHostJson({operation:op,payload}),source:{kind:'program',domain:'windows',author:op.caller===null?null:parseHostJson({principalId:op.caller}),recordedAt:null,coverage:'recorded-history'}})
-        }
-        windowRevision=stored
-      }
-    }
-    if(observations.length>0){const history=await historyFor(view,issueCommit).catch(error=>{signal?.throwIfAborted();throw error});await capturePreparedHistory(history,view,observations,signal)}
-    if(windowRevision!==null)marks.windows=windowRevision
-    windowCaptureRevisions.set(key,capturedThrough)
-    signal?.throwIfAborted()
-    const runtime=await load(signal);signal?.throwIfAborted()
-    await captureRuntime(view,runtime,signal,issueCommit)
-    signal?.throwIfAborted()
-    if(marks.configuration!==savedPolicy.revision){
-      await captureCurrent(view,[{kind:'configuration',recordId:view.instance.controlWorkspaceId,version:savedPolicy.revision,snapshot:savedPolicy,domain:'controls'}],signal,issueCommit)
-      marks.configuration=savedPolicy.revision
-    }
-    signal?.throwIfAborted()
-  }
   const notificationLifetime=new AbortController()
   let closing=false
-  // Invalidates a prepared message during the Host hand-off when assignment writes start.
+  // Invalidates a prepared message during the Host hand-off when policy writes start.
   const snapshotAuthority=new RefreshGate(0)
   const authorityWrites=new Map<string|undefined,number>()
   const authorityWriting=(instanceId?:string)=>authorityWrites.has(undefined)||authorityWrites.has(instanceId)
@@ -689,8 +384,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     }}
   }
   let savedPolicy=await controls.readPolicy(ports.operatorPrincipal)
-  let transitioning:PolicyIntent|null=null
-  const mayRequireWindows=(policy:PolicyIntent):boolean=>policy.extensionEnabled&&(policy.defaults.windows?.enabled===true||Object.values(policy.workspaceOverrides).some(patch=>patch.windows?.enabled===true))
   // Only the live Host may establish policy eligibility. Omitted ports are older core fixtures;
   // a mounted port reporting missing, failed or misattributed policy must never use cached policy.
   const readSessionPolicy=async(sessionId:string,signal?:AbortSignal):Promise<EffectivePolicy|undefined>=>{
@@ -706,24 +399,12 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   }
   const allowsView=(view:SessionControlsView,sessionId=view.association.sessionId,signal?:AbortSignal)=>allowsCollaboration(sessionId,view.instance.controlWorkspaceId,signal)
   const decisionOwner=(view:SessionControlsView,sessionId:string)=>sessionId===view.instance.ownerSessionId&&view.association.parentSessionId===null
-  const readTeamAt=(view:SessionControlsView,sessionId=view.association.sessionId,board?:'compact'|'detail')=>
-    view.policy.decisionOnly?undefined:ports.teamState?.(sessionId,view.instance.ownerSessionId,board)
-  const teamModelAllowed=(view:SessionControlsView,sessionId=view.association.sessionId)=>{
-    if(view.policy.decisionOnly)return decisionOwner(view,sessionId)
-    const role=readTeamAt(view,sessionId)?.summary.role
-    return role===undefined||role==='lead'
-  }
+  const readTeamAt=(view:SessionControlsView,sessionId=view.association.sessionId)=>
+    ports.teamState?.(sessionId,view.instance.ownerSessionId)
+  const teamModelAllowed=(view:SessionControlsView,sessionId=view.association.sessionId)=>
+    decisionOwner(view,sessionId)&&!readTeamAt(view,sessionId)
   const managingView=(view:SessionControlsView,sessionId=view.association.sessionId,signal?:AbortSignal)=>!view.policy.decisionOnly&&allowsCollaboration(sessionId,view.instance.controlWorkspaceId,signal,true)
   const requireManagement=(view:SessionControlsView)=>{if(view.policy.decisionOnly)throw new ControlsError('feature-disabled','full collaboration is unavailable for this session')}
-  const requireManagementTool=(view:SessionControlsView,caller:HostCaller,tool:ToolName)=>{
-    const current=policyView(view)
-    requireManagement(current)
-    if(caller.kind==='agent' && current.policy.tools[tool]!==true)denied('tool no longer available in this workspace')
-  }
-  const requireCapturePolicy=async(view:SessionControlsView,signal?:AbortSignal):Promise<void>=>{
-    if(!await allowsView(view,view.association.sessionId,signal))throw new ControlsError('feature-disabled','History capture not performed: collaboration policy is unavailable')
-    signal?.throwIfAborted()
-  }
   const requireCollaboration=async(sessionId:string,signal?:AbortSignal):Promise<void>=>{
     if(!await allowsCollaboration(sessionId,undefined,signal))throw new ControlsError('feature-disabled','collaboration is unavailable for this session')
   }
@@ -743,31 +424,17 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       // Compute affected owners before the CAS, while change() still retains immutable
       // unchanged rows by identity. Notification-only background writes may not be tracked
       // by a tool, but a prepared body must never outlive such a relevant in-flight write.
-      const before=new Set([...old.assignments,...old.bindings,...old.notifications,...old.nativeExecutions,...old.teamLinks??[]])
-      const after=new Set([...candidate.assignments,...candidate.bindings,...candidate.notifications,...candidate.nativeExecutions,...candidate.teamLinks??[]])
+      // Old assignments, managed leases and Team links are retained in place, never activated.
+      const before=new Set([...old.notifications,...old.nativeExecutions])
+      const after=new Set([...candidate.notifications,...candidate.nativeExecutions])
       const owners=new Set([...before,...after].filter(row=>!before.has(row)||!after.has(row)).map(row=>row.instrumentInstanceId))
       const settle=[...owners].map(owner=>stateWrite(owner,true))
       let swapped:boolean
       try{
-        if(candidate.assignments!==old.assignments){
-          const beforeAssignments=new Set(old.assignments),afterAssignments=new Set(candidate.assignments)
-          const affected=new Set([...beforeAssignments,...afterAssignments].filter(row=>!beforeAssignments.has(row)||!afterAssignments.has(row)).map(row=>row.instrumentInstanceId))
-          const write=()=>storage.compareAndSwap(old.revision,next)
-          swapped=await writeSnapshotAuthority(affected,()=>delegateAssignmentWrite.getStore()!==undefined?delegationCAS(write):write())
-        }else swapped=await storage.compareAndSwap(old.revision,next)
+        swapped=await storage.compareAndSwap(old.revision,next)
       }finally{for(const finish of settle)finish()}
       if(swapped){
         for(const owner of owners)touchState(owner)
-        // Capture only affected owner facts, never rebuild other owners merely because this
-        // shared storage document acquired a new revision.
-        const viewsByInstance=new Map<string,SessionControlsView>()
-        for(const view of cachedSessions.values())if(!viewsByInstance.has(view.instance.instrumentInstanceId))viewsByInstance.set(view.instance.instrumentInstanceId,view)
-        let captureOutcome:{readonly status:'recorded'|'failed';readonly diagnostic:string|null}|null=null
-        for(const owner of owners){
-          const view=viewsByInstance.get(owner)
-          if(view&&await managingView(view,view.instance.ownerSessionId)){const outcome=await captureSafely(view,()=>captureRuntime(view,next));if(captureOutcome===null||outcome.status==='failed')captureOutcome=outcome}
-        }
-        if(captureOutcome!==null)modelMutationOutcomes.set(next,{historyCapture:captureOutcome})
         return next
       }
     }
@@ -788,7 +455,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   }
   const rememberView=(sessionId:string,view:SessionControlsView):void=>{
     const formerInstance=cachedSessions.get(sessionId)?.instance.instrumentInstanceId
-    cachedSessions.set(sessionId,view);nativeWindows.set(sessionId,view.policy.extensionEnabled&&view.policy.features.windows.requested)
+    cachedSessions.set(sessionId,view)
     coverageAssociationChanged(sessionId,formerInstance,view.instance.instrumentInstanceId)
   }
   const identity=async(caller:HostCaller,sessionId:string,signal?:AbortSignal,register=true):Promise<SessionControlsView>=>{
@@ -805,38 +472,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     // read-only revalidation is also called by operations already holding the FIFO.
     return register&&ports.readSessionPolicy!==undefined?queue.run(readIdentity):readIdentity()
   }
-  type TaskSources = (workflowId: string, localTicketId: string) => string | undefined
-  const noTaskSources: TaskSources = () => undefined
-  // Already inside the caller's permission cut: never re-enter the mapping tool's FIFO.
-  const mappedTaskSources = async (instance: InstrumentInstance, signal: AbortSignal): Promise<TaskSources> => {
-    const bindings = await deliveryBindings(instance, signal)
-    return bindings ? (await bindings.taskSources()).lookup : noTaskSources
-  }
-  const requireSource = (sources: TaskSources, workflowId: string, localTicketId: string) => {
-    const source = sources(workflowId, localTicketId)
-    if (!source) throw new ControlsError('invalid-input', 'task handle is not in a current, verified delivery mapping for this workflow')
-    return source
-  }
-  const authorizedTaskSources = async (view: SessionControlsView, signal: AbortSignal, verified?: TaskSources,
-    granting?: 'assign' | 'delegate'): Promise<TaskSources> => {
-    const { policy, instance } = policyView(view)
-    const permitted = (current: EffectivePolicy | undefined) => !closing && fullCollaboration(current)
-      && current.controlWorkspaceId === instance.controlWorkspaceId && current.configurationRevision === policy.configurationRevision
-      && current.workspaceVerified && deliveryEnabled(current) && current.tools.record === true && current.tools.window
-      && (!granting || current.tools[granting])
-    const live = async () => permitted(policyView(view).policy) && (!ports.readSessionPolicy
-      || permitted(await readSessionPolicy(instance.ownerSessionId, signal)))
-    const unavailable = () => granting ? denied('current delivery mapping permission required') : noTaskSources
-    if (!await live()) return unavailable()
-    if (verified) return verified
-    const sources = await mappedTaskSources(instance, signal)
-    return await live() ? sources : unavailable()
-  }
-/**
- * Mechanical outcome text for the main-agent health row. 'unobservable' states the absence of a
- * readable turn/end (with its evidence pointer) and is never rendered as a cause.
- */
-  const nativeOutcomeText=(stop:Pick<OutcomeView,'sessionId'|'turn'|'outcome'|'diagnostic'|'evidence'|'cancelCause'|'lane'>):string=>{
+  const nativeOutcomeText=(stop:Pick<OutcomeView,'sessionId'|'turn'|'outcome'|'diagnostic'|'evidence'|'cancelCause'>):string=>{
     const where='session '+stop.sessionId+(stop.turn===null?'':' turn '+stop.turn)
     const outcome=stop.outcome==='unobservable'
       ?'outcome unobservable (no readable turn/end'+(stop.evidence!==null&&stop.evidence.seq!==null?'; last observed seq '+stop.evidence.seq:'')+')'
@@ -844,113 +480,53 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       :stop.outcome==='interrupted'?'turn never ended normally (crash or forced stop)'
       :stop.outcome==='aborted'?'turn cancelled'+(stop.cancelCause===null?' (cancel cause unobservable)':' by '+stop.cancelCause)
       :'ended with '+stop.outcome
-    const lane=stop.lane==null||stop.lane.workflowId===null&&stop.lane.localTicketId===null?'':' (lane '+String(stop.lane.workflowId??'ticketless')+(stop.lane.localTicketId===null?'':'/'+stop.lane.localTicketId)+')'
-    return where+' '+outcome+lane
-  }
-/** Absent and explicit null both mean "no ticket"; a present value must still be a real id. */
-  const optionalTicketId=(value:unknown,where:string):string|null=>{
-    if(value===undefined||value===null)return null
-    try{return id(value,where)}catch{throw new ControlsError('invalid-input',where+' must be a non-empty opaque id, or null when this work belongs to no ticket')}
-  }
-  /** Raw grants are upper bounds, not independent owner overrides. Verify every real edge
-   * on each read/CAS attempt; restoring a parent scope intentionally restores its raw grants. */
-  const effectiveScope = async (doc: RuntimeDocument, sessionId: string, view: SessionControlsView, signal?: AbortSignal,
-    sources?: TaskSources, grants?: ReadonlyMap<string, TaskAssignment>): Promise<InstrumentScope> => {
-    signal?.throwIfAborted()
-    const chain: (TaskAssignment | undefined)[] = [], seen = new Set<string>()
-    let cursor=sessionId
-    while(cursor!==view.instance.ownerSessionId){
-      if(seen.has(cursor))denied('cyclic task delegation chain')
-      seen.add(cursor)
-      const fact=await ports.authority.resolveSession(cursor,signal)
-      signal?.throwIfAborted()
-      if(fact?.kind!=='managed-child')denied('task delegation parent chain unavailable')
-      const row = grants ? grants.get(cursor) : doc.assignments.find(a => a.sessionId === cursor)
-      chain.push(row)
-      if(row&&(row.instrumentInstanceId!==view.instance.instrumentInstanceId||row.parentSessionId!==fact.parentSessionId))denied('task delegation parent or instance conflict')
-      cursor=fact.parentSessionId
-    }
-    if (!chain.length) return { kind: 'coordinator' }
-    const empty = { kind: 'assigned' as const, workflowId: null, ticketIds: [] }
-    const child = chain[0]
-    if (!child?.taskSources || child.workflowId === null) return empty
-    const workflowId = child.workflowId
-    const current = sources ?? await authorizedTaskSources(view, signal ?? new AbortController().signal)
-    let ticketIds = child.ticketIds
-    for (const grant of chain) {
-      if (grant?.workflowId !== workflowId || !grant.taskSources) return empty
-      const { taskSources } = grant
-      const allowed = new Set(grant.ticketIds.filter((ticket, i) => current(workflowId, ticket) === taskSources[i]))
-      ticketIds = ticketIds.filter(ticket => allowed.has(ticket))
-      if (!ticketIds.length) return empty
-    }
-    return { kind: 'assigned', workflowId, ticketIds }
-  }
-  // Native observations survive an unavailable assignment. Check provenance once per
-  // collection, and resolve only real, currently associated delegation chains.
-  const nativeProjection = async (doc: RuntimeDocument, view: SessionControlsView, signal: AbortSignal,
-    facts: RuntimeDocument['nativeExecutions'], verified?: TaskSources) => {
-    const grants = new Map(doc.assignments.map(row => [row.sessionId, row]))
-    const documentLanes = facts.some(fact => grants.get(fact.sessionId)?.taskSources !== undefined)
-    const rows: ReturnType<typeof projectNativeExecution>[] = []
-    const sources = documentLanes ? await authorizedTaskSources(view, signal, verified).catch(() => {
-      signal.throwIfAborted()
-      return noTaskSources
-    }) : noTaskSources
-    for (const fact of facts) {
-      const grant = grants.get(fact.sessionId)
-      let assignment: Pick<TaskAssignment, 'workflowId' | 'ticketIds'> | undefined
-      if (grant?.instrumentInstanceId === view.instance.instrumentInstanceId && grant.parentSessionId === fact.parentSessionId) {
-        if (grant.workflowId === null) assignment = grant
-        else if (grant.taskSources) {
-          try {
-            const permission = await effectiveScope(doc, fact.sessionId, view, signal, sources, grants)
-            if (permission.kind === 'assigned' && permission.ticketIds.length) assignment = permission
-          } catch { signal.throwIfAborted() }
-        }
-      }
-      rows.push(projectNativeExecution(fact, assignment, ports.liveAgent(fact.sessionId) as unknown as { readonly status?: string } | undefined))
-    }
-    return { rows, documentLanes }
-  }
-  const grantSources = async (doc: RuntimeDocument, view: SessionControlsView, parent: string,
-    workflowId: string | null, ticketIds: readonly string[], signal: AbortSignal, tool: 'assign' | 'delegate') => {
-    const sources = workflowId === null ? noTaskSources : await authorizedTaskSources(view, signal, undefined, tool)
-    const permission = await effectiveScope(doc, parent, view, signal, sources)
-    if (permission.kind === 'assigned' && workflowId !== null && (permission.workflowId !== workflowId
-        || ticketIds.some(ticket => !permission.ticketIds.includes(ticket)))) denied('delegation exceeds current actual parent assignment')
-    return workflowId === null ? [] : ticketIds.map(ticket => requireSource(sources, workflowId, ticket))
+    return where+' '+outcome
   }
   const scope=async(principal:string,sessionId:string,view:SessionControlsView,signal?:AbortSignal):Promise<InstrumentScope>=>{
     signal?.throwIfAborted()
     if(principal===ports.operatorPrincipal)return {kind:'coordinator'}
-    // The runtime store is already open. Let a cancelled scope lookup leave that pure read,
-    // but keep verifying the actual source and effective delegation on every successful lookup.
-    const current=await load(signal)
-    signal?.throwIfAborted()
-    return effectiveScope(current,sessionId,view,signal)
+    if(principal!=='agent:'+sessionId||!teamModelAllowed(view,sessionId))denied('ordinary owner session required')
+    return {kind:'coordinator'}
   }
-  const authority:InstrumentAuthority={assignmentSource: 'delivery', async resolveAccess(principal,sessionId,instance,_access,signal){
+  const authority:InstrumentAuthority={async resolveAccess(principal,sessionId,instance,_access,signal){
     const caller=callerFor(principal,sessionId,ports.operatorPrincipal)
     await check(caller,sessionId,signal)
     const view=await controls.readSession(principal,sessionId,signal)
     if(view.instance.instrumentInstanceId!==instance.instrumentInstanceId)denied('instrument authority identity mismatch')
     return {author:caller.kind==='user'?{kind:'user',principalId:principal,sessionId:null}:{kind:'agent',principalId:principal,sessionId},scope:await scope(principal,sessionId,view,signal)}
   }}
-  const ownerPolicies=new OwnerDecisionPolicyStore({
-    storageFor:instance=>ports.openUnitStorage(ownerDecisionPolicyTableName(instance.instrumentInstanceId),parseOwnerDecisionPolicyDocument),
-    now,
-    async authorizeOperator(author,instance){
-      if(author.kind!=='user'||author.principalId!==ports.operatorPrincipal||author.sessionId!==null)denied('owner recommendation policy requires the authenticated operator')
-      const view=await identity(author,instance.ownerSessionId,undefined,false)
-      if(canonical(view.instance)!==canonical(instance))throw new ControlsError('association-conflict','owner policy instance changed')
-    },
-    async authorizeEnable(instance){
-      const view=await identity({kind:'user',principalId:ports.operatorPrincipal,sessionId:null},instance.ownerSessionId,undefined,false)
-      if(canonical(view.instance)!==canonical(instance))throw new ControlsError('association-conflict','owner policy instance changed')
-      if(!recommendationConfigured(view))throw new ControlsError('feature-disabled','new recommendation authorization requires configured pending-decisions management')
-    },
-  })
+  // Pin the live ordinary session before entering the FIFO. A reloaded Agent,
+  // a mode transition or a child viewing the owner cannot open a new epoch.
+  const ordinaryOwnerCut = (sessionId: string) => {
+    const agent = ports.liveAgent(sessionId), session = agent?.session, mode = ports.deliveryModeEpoch?.(sessionId)
+    const current = () => !!agent && agent.id === sessionId && ports.liveAgent(sessionId) === agent && agent.session === session
+      && session?.id === sessionId && session.header.id === sessionId && session.header.origin !== 'subagent'
+      && mode === ports.deliveryModeEpoch?.(sessionId) && !ports.teamState?.(sessionId, sessionId)
+    const admitted = current()
+    return () => admitted && current()
+  }
+  const policyStore = (allowEnable?: (view: SessionControlsView) => boolean) => {
+    // authorizeEnable is reached only after receipt replay is ruled out. The
+    // final operator recheck must then include the same ordinary owner proof.
+    let opening = false
+    return new OwnerDecisionPolicyStore({
+      storageFor:instance=>ports.openUnitStorage(ownerDecisionPolicyTableName(instance.instrumentInstanceId),parseOwnerDecisionPolicyDocument),
+      now,
+      async authorizeOperator(author,instance){
+        if(author.kind!=='user'||author.principalId!==ports.operatorPrincipal||author.sessionId!==null)denied('owner recommendation policy requires the authenticated operator')
+        const view=await identity(author,instance.ownerSessionId,undefined,false)
+        if(opening&&!allowEnable?.(view))denied('ordinary owner required to enable recommendation support')
+        if(canonical(view.instance)!==canonical(instance))throw new ControlsError('association-conflict','owner policy instance changed')
+      },
+      async authorizeEnable(instance){
+        const view=await identity({kind:'user',principalId:ports.operatorPrincipal,sessionId:null},instance.ownerSessionId,undefined,false)
+        if(canonical(view.instance)!==canonical(instance))throw new ControlsError('association-conflict','owner policy instance changed')
+        if(!recommendationConfigured(view))throw new ControlsError('feature-disabled','new recommendation authorization requires configured pending-decisions management')
+        opening=true
+      },
+    })
+  }
+  const ownerPolicies=policyStore()
   const recommendationConfigured=(view:SessionControlsView):boolean=>view.policy.extensionEnabled&&view.policy.workspaceEnabled&&view.policy.features.pendingDecisions.status==='configured'
   const policySnapshot=(view:SessionControlsView,state:OwnerDecisionPolicyState):OwnerDecisionPolicySnapshot=>freeze({schemaVersion:1,instance:view.instance,revision:state.revision,saved:{enabled:state.enabled,epoch:state.epoch},effective:evaluateOwnerDecisionPolicy(state,recommendationConfigured(view),now())})
   const readOwnerPolicy=async(view:SessionControlsView,signal?:AbortSignal):Promise<OwnerDecisionPolicyPublic>=>{
@@ -970,7 +546,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   const windows=new SessionWindows(controls,ports.windowStorage,authority,{runtimeId,capability:'cooperative',requireKnownRuntime:false,
     nativeActivity:(ownerSessionId,signal)=>ports.nativeSubagentActivity(ownerSessionId,signal),
     bindProgram:port=>{windowsProgram=port}})
-  const ownerCaller:HostCaller={kind:'user',principalId:ports.operatorPrincipal,sessionId:null}
   // Repeating an observation is not new evidence: every start/status/end edge of a native child
   // would otherwise append another durable window operation, and the next injected snapshot waits
   // for those commits. One stored unknown per runtime instance and reason is enough; a known
@@ -985,14 +560,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(knowledgeIsCurrent(view,known,reason))return Promise.resolve({appliedRevision:0,replayed:true,ignored:false})
     return windowsProgram.reconcileKnowledge(ports.operatorPrincipal,view.instance.ownerSessionId,{operationId:randomUUID(),state:known?'known':'unknown',reason:effective}).then(result=>{knowledgeMemo.set(key,{runtimeId,reason:effective});return result})
   }
-  // A lease reports each execution state at most once while it stays in that state: repeated
-  // running edges are the same audit fact and must not queue another window commit.
-  const receiptStates=new Map<string,string>()
-  const sendReceipt=(token:ExecutionToken,state:'accepted'|'scheduled'|'running'|'stopping'|'unknown'|'released'):Promise<unknown>=>{
-    if(state==='running'&&receiptStates.get(token.leaseId)==='running')return Promise.resolve()
-    receiptStates.set(token.leaseId,state)
-    return windowsProgram.receipt({...token,operationId:randomUUID(),state}).catch(error=>{if(receiptStates.get(token.leaseId)===state)receiptStates.delete(token.leaseId);throw error})
-  }
   const initialize=async(view:SessionControlsView):Promise<void>=>{
     const key=view.instance.instrumentInstanceId
     if(initialized.has(key)||!await managingView(view,view.instance.ownerSessionId))return
@@ -1002,43 +569,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     // diagnostics; an unsupported or rejected listing stays explicitly unknown.
     await markKnowledge(view,actual.known,actual.reason)
     initialized.add(key)
-  }
-  /**
-   * A hot reload or restart drops the in-memory dispatch map while the child keeps running. The
-   * persisted bindings plus live-Agent facts re-admit exactly the lanes that are running now, so the
-   * execution ledger keeps its audit rows; a lane that cannot be re-admitted stays visible as
-   * unknown window facts instead. The projected S count never depends on this re-admission.
-   */
-  const readmitPersistedLanes=async(view:SessionControlsView):Promise<void>=>{
-    try{
-      if(!(view.policy.extensionEnabled&&view.policy.features.windows.requested)||!await managingView(view,view.instance.ownerSessionId))return
-      const owner=view.instance.ownerSessionId,document=await load()
-      const rows=document.bindings.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId&&!row.released)
-      if(rows.length===0)return
-      const live=new Map<string,Agent>(ports.liveAgents().filter(agent=>agent.id!==owner&&agent.session.header.origin==='subagent'&&(agent as unknown as {status?:string}).status==='running').map(agent=>[agent.id as unknown as string,agent]))
-      if(live.size===0)return
-      const coordinator=callerFor(ports.operatorPrincipal,owner,ports.operatorPrincipal)
-      const current=await windows.read(coordinator.principalId,view.association.sessionId as unknown as Parameters<typeof windows.read>[1])
-      const admitted=new Set(current.executions.filter(row=>row.state==='running'||row.state==='accepted').map(row=>row.executionId))
-      const leases=new Map(current.executions.map(lease=>[lease.leaseId,lease]))
-      for(const row of rows){
-        const agent=live.get(row.sessionId)
-        const lease=leases.get(row.leaseId)
-        if(agent===undefined||agent.session.header.id!==row.sessionId||agent.session.header.parentSession!==row.parentSessionId||lease?.executionId!==row.executionId||lease.generation!==row.generation||admitted.has(row.executionId))continue
-        try{
-          const token={instrumentInstanceId:row.instrumentInstanceId,executionId:row.executionId,generation:row.generation,leaseId:row.leaseId}
-          const execution:ManagedExecution={principalId:'agent:'+row.parentSessionId,parentSessionId:row.parentSessionId,workspaceId:view.instance.controlWorkspaceId,workflowId:lease.workflowId,localTicketId:lease.localTicketId,token,released:false,incarnation:null}
-          await track(view.instance.instrumentInstanceId,async()=>{
-            const eligible=async()=>ports.liveAgent(row.sessionId)===agent&&await managingView(view,row.sessionId)&&ports.liveAgent(row.sessionId)===agent
-            if(!await eligible())return
-            await sendReceipt(token,'running')
-            if(!await eligible())return
-            attachExecution(agent,execution)
-            await update(old=>({...old,bindings:[...old.bindings.filter(binding=>binding.sessionId!==agent.id),{...token,sessionId:agent.id,parentSessionId:row.parentSessionId,runtimeId,released:false}]}),eligible)
-          })
-        }catch{/* One lane that cannot be re-admitted stays an unknown window fact; it never fails the mount. */}
-      }
-    }catch{/* Persistence or windows unavailable during mount: the ordinary read path reports unknown. */}
   }
   /** Small, current-only UI reads share the permission FIFO, not the full snapshot machinery.
    * Yield between members so a 32-session batch cannot monopolize the effect queue. */
@@ -1071,7 +601,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
               // Scope is independent of record storage health. Keep it in the
               // version and recheck it even when current counts are unavailable.
               permission=initialScope
-              const author:InstrumentAuthor=caller.kind==='user'?{kind:'user',principalId:caller.principalId,sessionId:null}:{kind:'agent',principalId:caller.principalId,sessionId:selected.sessionId}
+              const author:InstrumentAuthor={kind:'user',principalId:caller.principalId,sessionId:null}
               const current=await instruments.readSummaryAtCut(view.instance,{author,scope:initialScope},signal)
               sourceRevision=current.revision;permission=current.scope
               const document = await readDecisions({ ...view, policy: p }, selected.sessionId, initialScope, signal)
@@ -1099,15 +629,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           const policy={configurationRevision:p.configurationRevision,controlWorkspaceId:p.controlWorkspaceId,workspaceVerified:p.workspaceVerified,extensionEnabled:p.extensionEnabled,workspaceEnabled:p.workspaceEnabled,collaborationEnabled,...(p.decisionOnly?{decisionOnly:true}:{}),display:p.display}
           // A hint is never an authorization shortcut. This cut includes the actual scope and
           // mount/source/viewer identity even when its visible numeric count happens not to change.
-          // Only the version carries native assignment changes, not the task board.
-          const team=collaborationEnabled&&!p.decisionOnly?readTeamAt(after,selected.sessionId,'compact'):undefined
+          const team=collaborationEnabled?readTeamAt(after,selected.sessionId):undefined
           const inputDecisionVisible=collaborationEnabled&&p.display.inputSummary&&records!==null
-            &&(p.decisionOnly?decisionOwner(after,selected.sessionId):!after.policy.decisionOnly&&(team===undefined||team.summary.role==='lead'))
+            &&decisionOwner(after,selected.sessionId)&&!team
           const reader={kind:caller.kind,principalId:caller.principalId,sessionId:caller.sessionId}
-          // Separate the authorized cache boundary from business churn. Never relax assignment fencing.
+          // Separate the authorized cache boundary from business churn.
           const inputProgressScope=inputDecisionVisible&&permission?.kind==='coordinator'
             ?createHash('sha256').update(canonical([runtimeId,selected.sessionId,reader,after.instance,after.association,policy,permission,
-              snapshotAuthority.epoch(after.instance.instrumentInstanceId),team?.summary.role??null,team?.board?.modeEpoch??null])).digest('hex'):undefined
+              snapshotAuthority.epoch(after.instance.instrumentInstanceId),ports.deliveryModeEpoch?.(after.instance.ownerSessionId)??null])).digest('hex'):undefined
           const summary:SessionSummary=freeze({sessionId:selected.sessionId,caller:reader,instance:view.instance,policy,records,health,inputDecisionVisible,
             ...(inputProgressScope===undefined?{}:{inputProgressScope})})
           const version=createHash('sha256').update(canonical([runtimeId,after.documentRevision,sourceRevision,permission,summary,team?.token??null])).digest('hex')
@@ -1128,136 +657,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     signal.throwIfAborted()
     return freeze({rows})
   }
-  // This route has its own authorization barriers and never enters snapshot(), history,
-  // or the model-consumption frontier.
-  const teamActor=async(caller:HostCaller,signal:AbortSignal,lead:boolean,registerMember=false)=>{
-    if(caller.kind!=='agent'||caller.sessionId===null)denied('Team tools require the actual agent session')
-    const sid=caller.sessionId!,agent=ports.liveAgent(sid),session=agent?.session
-    if(agent===undefined)denied('Team tools require a live agent')
-    // A member created while collaboration was off has no controls association.
-    // Register only a verified direct member, outside the read/effect FIFO.
-    if(registerMember){
-      const parent=session?.header.parentSession
-      if(!parent||ports.teamRole?.(sid,parent)!=='direct')denied('Team reports require a direct member')
-    }
-    const view=await identity(caller,sid,signal,registerMember),{instance}=view
-    requireManagementTool(view,caller,'team')
-    const authorized=()=>{
-      const {policy}=policyView(view)
-      return !signal.aborted&&fullCollaboration(policy)&&policy.tools.team&&ports.liveAgent(sid)===agent&&agent!.session===session
-        &&ports.teamRole?.(sid,instance.ownerSessionId)===(lead?'lead':'direct')
-    }
-    if(!authorized())denied(lead?'Team link management requires the Lead':'Team reports require a direct member')
-    const board=()=>authorized()?readTeamAt(view,instance.ownerSessionId,'compact')?.board:undefined
-    return {sid,agent:agent!,session,view,board}
-  }
-  // Bind even the first report to the mode seen by status without exposing the root log position.
-  const teamModeToken=(link:TeamLink,board:Board)=>createHash('sha256').update(canonical([link.linkId,board.modeEpoch])).digest('hex')
-  const teamStatusView=(link:TeamLink,board:Board,task:BoardTask)=>{
-    const report=currentTeamReport(link,board,task)
-    return {taskId:link.taskId,linkId:link.linkId,taskRevision:task.revision,modeToken:teamModeToken(link,board),reportRevision:report?.revision??0,report:report?.value??null}
-  }
-  const sourceMatches=(link:TeamLink,source:TaskSources)=>link.taskSource!==undefined&&link.taskSource===source(link.workflowId,link.localTicketId)
-  const teamSources=async(view:SessionControlsView,signal:AbortSignal,needed=true):Promise<TaskSources>=>{
-    if(!needed||!view.policy.tools.team)return noTaskSources
-    try{return await authorizedTaskSources(view,signal)}catch{signal.throwIfAborted();return noTaskSources}
-  }
-  const currentOwnedTeamLink=async(doc:RuntimeDocument,view:SessionControlsView,board:Board,sid:string,taskId:string,signal:AbortSignal)=>{
-    const {instance}=view
-    const link=doc.teamLinks?.find(row=>linkMatches(row,instance)&&row.taskId===taskId),task=board.tasks.get(taskId)
-    if(link===undefined||task?.status!=='in_progress'||task.revision===null||task.revision<1||task.ownerId!==sid
-      ||!sourceMatches(link,await teamSources(view,signal)))
-      throw new ControlsError('access-denied','no current linked Team ticket owned by this member')
-    return {link,task}
-  }
-  const teamAction=async(caller:HostCaller,request:TeamRequest,signal:AbortSignal):Promise<HostJson>=>{
-    const lead=request.action==='link'||request.action==='unlink'
-    const initial=await teamActor(caller,signal,lead,request.action==='status')
-    const effect=async()=>{
-      const actor=await teamActor(caller,signal,lead),instance=actor.view.instance
-      if(initial.agent!==actor.agent||initial.session!==actor.session||!sameObservedBody(initial.view.instance,instance))denied('Team caller identity changed')
-      const board=actor.board()
-      if(board===undefined)throw new ControlsError('association-conflict','native Team board unavailable')
-      const task=board.tasks.get(request.taskId)
-      const fence=()=>{
-        signal.throwIfAborted();const latest=actor.board()
-        if(latest===undefined||latest.modeEpoch!==board.modeEpoch||canonical(latest.tasks.get(request.taskId)??null)!==canonical(task??null))
-          throw new ControlsError('revision-conflict','Team mode, task or caller changed; reread and reconcile')
-      }
-      if(request.action==='status'){
-        const doc=await load(signal);fence()
-        const owned=await currentOwnedTeamLink(doc,actor.view,board,actor.sid,request.taskId,signal)
-        fence()
-        return parseHostJson(teamStatusView(owned.link,board,owned.task))
-      }
-      if((task!==undefined&&task.revision!==request.taskRevision)||(task===undefined&&request.action!=='unlink'))
-        throw new ControlsError('revision-conflict','native task revision changed; reread the task')
-      let result:HostJson=null
-      await update(async doc=>{
-        fence();const all=doc.teamLinks??[], scoped=all.filter(row=>linkMatches(row,instance))
-        const byTask=scoped.find(row=>row.taskId===request.taskId)
-        if(request.action==='unlink'){
-          if(byTask===undefined){result={status:'unlinked',taskId:request.taskId};return doc}
-          if(byTask.linkId!==request.linkId)throw new ControlsError('revision-conflict','Team delivery link changed')
-          result={status:'unlinked',taskId:request.taskId};return {...doc,teamLinks:all.filter(row=>row!==byTask)}
-        }
-        if(request.action==='link'){
-          if(task?.status!=='pending'&&task?.status!=='in_progress')throw new ControlsError('invalid-input','link a pending or in-progress Team task')
-          const sources=await authorizedTaskSources(actor.view,signal)
-          if(sources===noTaskSources)denied('Team linking requires an authorized delivery mapping')
-          const taskSource=requireSource(sources,request.workflowId,request.localTicketId)
-          fence()
-          const sameTicket=scoped.find(row=>teamTicketKey(row)===teamTicketKey(request))
-          if(byTask!==undefined||sameTicket!==undefined){
-            if(byTask===undefined||byTask!==sameTicket||byTask.taskSource!==taskSource)
-              throw new ControlsError('operation-conflict','Team task or ticket already has a live link; unlink it first')
-            result={status:'linked',taskId:byTask.taskId,linkId:byTask.linkId};return doc
-          }
-          const row:TeamLink={linkId:randomUUID(),instrumentInstanceId:instance.instrumentInstanceId,rootSessionId:instance.ownerSessionId,taskId:request.taskId,
-            workflowId:request.workflowId,localTicketId:request.localTicketId,taskSource}
-          result={status:'linked',taskId:row.taskId,linkId:row.linkId}
-          return {...doc,teamLinks:[...all,row]}
-        }
-        const owned=await currentOwnedTeamLink(doc,actor.view,board,actor.sid,request.taskId,signal),{link}=owned
-        fence()
-        if(link.linkId!==request.linkId)throw new ControlsError('revision-conflict','Team delivery link changed; read status')
-        if(request.modeToken!==teamModeToken(link,board))throw new ControlsError('revision-conflict','Team mode changed; read status')
-        const previous=currentTeamReport(link,board,owned.task)
-        if(previous!==undefined&&canonical(previous.value)===canonical(request.report)){result=parseHostJson(teamStatusView(link,board,owned.task));return doc}
-        if((previous?.revision??0)!==request.expectedReportRevision)throw new ControlsError('revision-conflict','Team report changed; read status')
-        const next:TeamLink={...link,report:{revision:increment(link.report?.revision??0),taskRevision:request.taskRevision,modeEpoch:board.modeEpoch,authorSessionId:actor.sid,value:request.report}}
-        result=parseHostJson(teamStatusView(next,board,owned.task));return {...doc,teamLinks:all.map(row=>row===link?next:row)}
-      })
-      fence()
-      return result
-    }
-    return request.action==='status'?queue.read(signal,effect):track(initial.view.instance.instrumentInstanceId,effect)
-  }
-  const teamMemberContext=async(caller:HostCaller,signal:AbortSignal)=>queue.read(signal,async()=>{
-    const actor=await teamActor(caller,signal,false),instance=actor.view.instance
-    const storageProof=versionedStorageProof(storage)
-    const epoch=modelEpoch.epoch(instance.instrumentInstanceId),reader=ports.readDeliverySource
-    if(typeof storageProof!=='number')return undefined
-    const doc=await load(signal)
-    const links=doc.teamLinks?.filter(row=>linkMatches(row,instance))??[]
-    if(links.length===0)return undefined
-    const board=actor.board()
-    if(board===undefined)return undefined
-    const owned=links.filter(row=>board.tasks.get(row.taskId)?.status==='in_progress'&&board.tasks.get(row.taskId)?.ownerId===actor.sid)
-    const source=await teamSources(actor.view,signal,owned.length>0)
-    const verified=owned.filter(link=>sourceMatches(link,source))
-    const rows=verified.slice(0,3).flatMap(link=>{
-      const task=board.tasks.get(link.taskId)!
-      if(task.revision===null||task.revision<1)return []
-      const status=teamStatusView(link,board,task)
-      return [{taskId:status.taskId,reported:status.report?.state??null}]
-    })
-    if(rows.length===0)return undefined
-    const current=()=>actor.board()?.proof===board.proof&&storageProof===versionedStorageProof(storage)
-      &&reader===ports.readDeliverySource&&epoch===modelEpoch.epoch(instance.instrumentInstanceId)&&!stateWriting(instance.instrumentInstanceId)
-    return current()?{current,text:'Current verified linked Team tasks (yours only, up to 3): '+JSON.stringify(rows)
-      +'. workflows_team status returns the current link, mode token, task revision and reportRevision for a report. Reports are authored states, not run receipts or native messages.'}:undefined
-  })
 
   const deliveryBindings = async (instance: InstrumentInstance, signal: AbortSignal) => ports.readDeliverySource === undefined ? undefined
     : openDeliveryMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal)
@@ -1273,10 +672,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       return { read: () => waitForAbort(signal, () => store.read()), compareAndSwap: store.compareAndSwap.bind(store) }
     }, (owner, path, control, preserveBom) => waitForAbort(control, () => read(owner, path, control, preserveBom)), signal, ports.readDecisionDirectory, options.consumptionTimeoutMs ?? 1000)
   }
-  const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope, allowTeamDelivery = false) =>
-    sessionId === view.instance.ownerSessionId && permission.kind === 'coordinator' && view.policy.workspaceVerified
-    && view.policy.collaborationEnabled && !view.policy.decisionOnly
-    && (!readTeamAt(view, sessionId) || allowTeamDelivery && view.policy.tools.team && ports.teamRole?.(sessionId, view.instance.ownerSessionId) === 'lead')
+  const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope) =>
+    decisionOwner(view, sessionId) && permission.kind === 'coordinator' && view.policy.workspaceVerified
+    && fullCollaboration(view.policy) && view.policy.tools.record === true && view.policy.tools.window && view.policy.features.windows.requested && !readTeamAt(view, sessionId)
   const deliveryEnabled = (policy: SessionControlsView['policy']) =>
     policy.features.ticketProgress.status === 'configured' && policy.features.windows.requested
   async function readDecisions(view: SessionControlsView, sessionId: string, permission: InstrumentScope, signal: AbortSignal) {
@@ -1294,8 +692,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   const inputProgress=(caller:HostCaller,sessionId:string,signal:AbortSignal):Promise<InputProgress>=>queue.read(signal,async()=>{
     const conflict=()=>new ControlsError('revision-conflict','input progress authorization changed during read')
     const readCut=async()=>{
-      const live=caller.kind==='agent'?ports.liveAgent(sessionId):undefined, liveSession=live?.session
-      if(caller.kind==='agent'&&live===undefined)denied('input progress requires the actual live reader')
+      const live=ports.liveAgent(sessionId), liveSession=live?.session
       await check(caller,sessionId,signal,false)
       const view=policyView(await controls.readSession(caller.principalId,sessionId,signal))
       const instanceId=view.instance.instrumentInstanceId, epoch=snapshotAuthority.epoch(instanceId)
@@ -1308,17 +705,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       if(!p.collaborationEnabled||p.decisionOnly!==view.policy.decisionOnly||p.configurationRevision!==view.policy.configurationRevision)throw conflict()
       if(p.decisionOnly&&!decisionOwner(view,sessionId))denied('decisions are managed in the owner session')
       const permission=await scope(caller.principalId,sessionId,view,signal)
-      const grants=await waitForAbort(signal,()=>ports.readPolicyGrants())
       signal.throwIfAborted()
-      // Assignment CAS can start outside the read queue. A matching value alone cannot
-      // prove that a concurrent revocation did not cross the cut (including A→B→A).
       if(authorityWriting(instanceId)||snapshotAuthority.epoch(instanceId)!==epoch
         ||live!==undefined&&(ports.liveAgent(sessionId)!==live||live.session!==liveSession))throw conflict()
-      return {view,p,permission,grantRevision:grants.revision,live,liveSession,epoch}
+      return {view,p,permission,live,liveSession,epoch,modeEpoch:ports.deliveryModeEpoch?.(view.instance.ownerSessionId)}
     }
     const before=await readCut(), {view,p,permission}=before
-    const team=readTeamAt(view,sessionId,'compact')
-    const suppressed=team?.summary.role==='member'||team?.summary.role==='unknown'
+    const team=readTeamAt(view,sessionId)
+    const suppressed=team!==undefined
     const health:InputProgress['health'][number][]=[]
     const covered=async<T>(source:'records'|'windows',read:()=>Promise<T>):Promise<T|null>=>{
       try{const value=await read();signal.throwIfAborted();return value}catch(error){
@@ -1328,14 +722,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         return null
       }
     }
-    const author:InstrumentAuthor=caller.kind==='user'?{kind:'user',principalId:caller.principalId,sessionId:null}:{kind:'agent',principalId:caller.principalId,sessionId}
+    const author:InstrumentAuthor={kind:'user',principalId:caller.principalId,sessionId:null}
     if(suppressed)for(const source of ['records','windows'] as const)health.push({scope:source,status:'unknown',reason:'team-summary-not-shown'})
-    const maps = caller.kind === 'user' && !suppressed && deliveryEnabled(p) && projectionOwner(view, sessionId, permission)
+    const maps = !suppressed && deliveryEnabled(p) && projectionOwner(view, sessionId, permission)
       ? await deliveryBindings(view.instance, signal) : undefined
     const mapped = await maps?.view(p.windows.ticketWindowSize)
     const records = suppressed ? null : await covered('records', async () => {
-      const summary = await instruments.readInputProgressAtCut(view.instance,{author,scope:permission},signal,p.decisionOnly,
-        (flow, ticket) => mapped && maps?.includes(flow, ticket) ? 'exclude' : 'unmarked')
+      // No registered workflow or task identity enters the passive progress view.
+      const summary = await instruments.readInputProgressAtCut(view.instance,{author,scope:permission},signal,true)
       return documentProgress(summary, await readDecisions({ ...view, policy:p }, sessionId, permission, signal))
     })
     const windowUsage=p.decisionOnly||suppressed?null:await covered('windows',async()=>{
@@ -1344,29 +738,20 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const native=ports.nativeSubagentProgressActivity?.(view.instance.ownerSessionId,view.instance.controlWorkspaceId,signal)
       return windowsProgram.readUsageAtCut({...view,policy:p},native,signal)
     })
-    let teamSummary=team?.summary
-    let teamRuntimeProof:number|null|undefined
-    if(team?.summary.role==='lead'&&permission.kind==='coordinator'&&ports.teamRole!==undefined){
-      let doc:RuntimeDocument|undefined
-      try{teamRuntimeProof=versionedStorageProof(storage);doc=await load(signal)}catch{signal.throwIfAborted()}
-      const delivery=await teamDeliveryAtCut(team,view,doc,captureLiveCut(sessionId),false,signal)
-      teamSummary={...team.summary,...(delivery===undefined?{}:{delivery})}
-    }
     const decisionPolicy=suppressed?undefined:await readOwnerPolicy({...view,policy:p},signal)
     const after=await readCut()
-    const key=(cut:typeof before)=>canonical([cut.view.instance,cut.view.association,cut.view.documentRevision,cut.p,cut.permission,cut.grantRevision,cut.epoch])
+    const key=(cut:typeof before)=>canonical([cut.view.instance,cut.view.association,cut.view.documentRevision,cut.p,cut.permission,cut.modeEpoch,cut.epoch])
     if(before.live!==after.live||before.liveSession!==after.liveSession||key(before)!==key(after)
-      ||teamVersion(team)!==teamVersion(readTeamAt(after.view,sessionId,'compact'))
-      ||teamRuntimeProof!==undefined&&teamRuntimeProof!==versionedStorageProof(storage))throw conflict()
+      ||team?.token!==readTeamAt(after.view,sessionId)?.token)throw conflict()
     signal.throwIfAborted()
     const policy={configurationRevision:p.configurationRevision,controlWorkspaceId:p.controlWorkspaceId,workspaceVerified:p.workspaceVerified,
       extensionEnabled:p.extensionEnabled,workspaceEnabled:p.workspaceEnabled,collaborationEnabled:p.collaborationEnabled,...(p.decisionOnly?{decisionOnly:true}:{}),display:p.display}
-    return parseInputProgress({sessionId,caller,instance:view.instance,policy,policyGrants:{revision:before.grantRevision},scope:permission,
+    return parseInputProgress({sessionId,caller,instance:view.instance,policy,policyGrants:{revision:0},scope:permission,
       ...(mapped === undefined ? {} : { deliveryMap: { used: mapped.used, capacity: mapped.capacity, total: mapped.used === null ? null : mapped.rows.length,
         // Preserve the small normal read. When totals are unknown, only individually current sources can open.
         progress: mapped.progress, sources: mapped.sources.map(({ batch, source, status }) => mapped.used === null
           ? { batch, source, status } : { batch, source }) } }),
-      records,windows:windowUsage,health,...(teamSummary===undefined?{}:{team:teamSummary}),...(decisionPolicy===undefined?{}:{ownerDecisionPolicy:{
+      records,windows:windowUsage,health,...(team===undefined?{}:{team:team.summary}),...(decisionPolicy===undefined?{}:{ownerDecisionPolicy:{
         status:decisionPolicy.status==='active'&&decisionPolicy.expiresAt!==null&&decisionPolicy.expiresAt<=now()?'expired':decisionPolicy.status,expiresAt:decisionPolicy.expiresAt}})})
   }).catch(error=>{signal.throwIfAborted();throw error})
 
@@ -1377,180 +762,11 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(caller.kind==='agent'&&!teamModelAllowed(view,sessionId))denied('collaboration is unavailable for this Team role')
     return {view,identity:{instance:view.instance,caller,sessionId,scope:permission}}
   }
-  const validateModelIdentity=async(caller:HostCaller,sessionId:string,expected:ModelIdentity,signal:AbortSignal):Promise<void>=>{
-    const current=(await modelIdentity(caller,sessionId,signal)).identity
-    if(canonical(current)!==canonical(expected))throw new ControlsError('revision-conflict','model identity or authorization changed')
-  }
-  const recordKinds=['workflow','task-reference'] as const
-  const recordSources=(records:InstrumentCurrentSnapshot|InstrumentModelCurrent,kind?:typeof recordKinds[number]):ModelRow[]=>{
-    const sources={
-      workflow:()=>('workflows' in records?records.workflows:[]).map(row=>({...modelSource('records',['workflow',row.workflowId],row.revision,row),recordId:row.workflowId,workflowId:row.workflowId,durable:true,preview:{workflowId:row.workflowId,revision:row.revision,title:row.value.title}})),
-      'task-reference': () => ('taskReferences' in records ? records.taskReferences : []).map(row => {
-        const { workflowId, localTicketId, revision } = row
-        const { progress, ...fields } = row.value
-        const value = { ...row, value: fields }
-        const version = revision
-        return { ...modelSource('records', ['task-reference', workflowId, localTicketId], version, value),
-          recordId: JSON.stringify([workflowId, localTicketId]), workflowId, durable: true,
-          preview: { kind: 'task-reference', workflowId, localTicketId, revision, label: fields.label, source: fields.source,
-            locator: fields.locator, sourceObservation: 'authored-unverified',
-          } }
-      }),
-    }
-    return kind===undefined?recordKinds.flatMap<ModelRow>(key=>sources[key]()):sources[kind]()
-  }
-  const modelCurrent=async(caller:HostCaller,sessionId:string,signal:AbortSignal,selectedKind?:RecordQueryKind):Promise<ModelCurrent>=>modelReadOrder(signal,async()=>{
-    const {identity:who,view}=await modelIdentity(caller,sessionId,signal)
-    requireManagement(view)
-    const overview=selectedKind===undefined, healthOnly=selectedKind==='health', withHealth=overview||healthOnly
-    const wants=(kind:RecordQueryKind)=>withHealth||selectedKind===kind
-    const coordinator=who.scope.kind==='coordinator'
-    const collections:Record<string,ModelCollection>={}
-    const health:{scope:string;status:string;reason:string|null}[]=[]
-    const add=(kind:RecordQueryKind,rows:readonly ModelRow[],version:unknown,coverage:ModelCollection['coverage']='current',reason?:string)=>{
-      collections[kind]={rows,version:sourceVersion(version),coverage,...(reason===undefined?{}:{reason})}
-    }
-    // This cut still knows the primary row set. Keep its pagination available, but
-    // authenticate the missing-enrichment state so recovery cannot mix representations.
-    const addEnriched=(kind:RecordQueryKind,rows:readonly ModelRow[],version:unknown,missing?:string)=>{
-      if(missing===undefined)add(kind,rows,version)
-      else {add(kind,rows,[version,missing],'current',missing);if(withHealth)health.push({scope:kind,status:'unknown',reason:missing})}
-    }
-    const checkSourceFailure=(error:unknown)=>{
-      signal.throwIfAborted()
-      if(error instanceof ControlsError&&['access-denied','unknown-session','unknown-workspace','association-conflict','feature-disabled','revision-conflict'].includes(error.code))throw error
-    }
-    let records:InstrumentCurrentSnapshot|InstrumentModelCurrent|null=null,windowView:RuntimeSnapshot['windows']=null,windowRows:WindowModelRows|null=null
-    const recordSelection=healthOnly?'source-health':recordKinds.find(kind=>kind===selectedKind)
-    if(withHealth||recordSelection!==undefined){
-      try{
-        records=recordSelection===undefined?await instruments.readCurrent(caller.principalId,sessionId,signal):await instruments.readModelCurrent(caller.principalId,sessionId,recordSelection,signal)
-      }catch(error){checkSourceFailure(error);health.push({scope:'records',status:'unknown',reason:modelDiagnosticCode(error,'source-unavailable')})}
-      for(const kind of recordKinds)if(wants(kind)&&(!healthOnly||records===null)){
-        const rows=records===null?[]:recordSources(records,kind)
-        add(kind,rows,records?.revision??null,records===null?'unknown':'current')
-      }
-    }
-    const readStops=():readonly NativeSubagentStop[]|undefined=>{
-      if(!coordinator||!wants('native-stop'))return undefined
-      // The counter's witnessed outcomes are independent of durable window leases.
-      try{return ports.nativeSubagentStops?.(view.instance.ownerSessionId)}catch(error){checkSourceFailure(error);return undefined}
-    }
-    let stopFacts=withHealth?undefined:readStops()
-    const needExecutions=wants('window-execution')||(stopFacts?.length??0)>0
-    if(withHealth||needExecutions){
-      try{
-        windowRows=withHealth?(windowView=await windows.read(caller.principalId,sessionId,signal)):await windowsProgram.readModelRows(caller.principalId,sessionId,{executions:needExecutions},signal)
-      }catch(error){checkSourceFailure(error);health.push({scope:'windows',status:'unknown',reason:modelDiagnosticCode(error,'source-unavailable')})}
-    }
-    if(wants('window-execution'))add('window-execution',windowRows?.executions?.map(row=>({...modelSource('windows',['execution',row.executionId],windowRows!.revision,row),recordId:row.executionId,durable:true,preview:{...row}}))??[],windowRows?.revision??null,windowRows?.executions===undefined?'unknown':'current')
-    if(withHealth)stopFacts=readStops()
-    const enrichStops=(stopFacts?.length??0)>0
-    let runtime:RuntimeDocument|undefined,runtimeMissing:string|undefined
-    if(withHealth||(coordinator&&(wants('native-execution')||enrichStops))){
-      // Initial and final scope proof remain fail-closed. The full aggregate requires
-      // its runtime ledger unless we have an independent terminal outcome to preserve.
-      try{runtime=await load(signal)}catch(error){
-        checkSourceFailure(error)
-        if(overview&&!enrichStops)throw error
-        runtimeMissing='runtime-source-unavailable'
-      }
-    }
-    signal.throwIfAborted()
-    for(const kind of ['native-execution','native-stop'] as const)if(!coordinator&&wants(kind)){
-      add(kind,[],null,'restricted');health.push({scope:kind,status:'restricted',reason:'coordinator registry is not assigned-child task data'})
-    }
-    if(coordinator&&wants('native-execution')&&runtime!==undefined){
-      // The durable collection already has one current fact per child; the injection/UI cap is not a model query limit.
-      const facts=runtime.nativeExecutions.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId)
-      const nativeRows=(await nativeProjection(runtime, view, signal, facts)).rows.map(value => ({
-        ...modelSource('native-execution', [value.sessionId], sourceVersion([runtime.revision, value.activity, value.recordedAt, value.lane]), value),
-        recordId: value.sessionId, durable: false, preview: { ...value },
-      }))
-      add('native-execution',nativeRows,nativeRows.map(row=>[row.key,row.sourceVersion]))
-    }else if(coordinator&&wants('native-execution'))add('native-execution',[],null,'unknown',runtimeMissing)
-    const stops=(stopFacts??[]).map(stop=>{
-      const managed=managedExecutions.get(stop.sessionId)
-      const binding=runtime?.bindings.find(row=>row.sessionId===stop.sessionId&&row.instrumentInstanceId===view.instance.instrumentInstanceId&&!row.released)
-      const lease=binding===undefined?undefined:windowRows?.executions?.find(row=>row.executionId===binding.executionId&&row.instrumentInstanceId===binding.instrumentInstanceId&&row.generation===binding.generation)
-      const lane=managed?.token.instrumentInstanceId===view.instance.instrumentInstanceId?{lane:{workflowId:managed.workflowId,localTicketId:managed.localTicketId}}:lease!==undefined?{lane:{workflowId:lease.workflowId,localTicketId:lease.localTicketId}}:runtime===undefined||windowRows?.executions===undefined?{}:{lane:null}
-      return modelNativeStop({...stop,...lane})
-    })
-    if(coordinator&&wants('native-stop')){
-      const stopRows=stops.map((row,index)=>({...modelSource('native-stop',[row.sessionId,index],sourceVersion(row),row),recordId:row.sessionId,durable:false,preview:{...row}}))
-      const missing=enrichStops ? [windowRows?.executions===undefined?'windows-source-unavailable':undefined,runtimeMissing].filter(Boolean).join('; ')||undefined : undefined
-      if(stopFacts===undefined)add('native-stop',[],null,'unknown','native-stop-source-unavailable')
-      else addEnriched('native-stop',stopRows,stops,missing)
-    }
-    if(withHealth){
-      if(runtime===undefined)health.push({scope:'notifications',status:'unknown',reason:'runtime-source-unavailable'})
-      else {
-        health.push(notificationHealth(runtime, view.instance.instrumentInstanceId))
-      }
-      for(const [kind,collection]of Object.entries(collections))if(collection.coverage==='unknown')health.push({scope:kind,status:'unknown',reason:collection.reason??'source-unavailable'})
-      for(const stop of stops)health.push({scope:'native-subagent-outcome',status:'unsupported',reason:nativeOutcomeText(stop)})
-      if(windowView)health.push({scope:'native-count',status:windowView.S.countKnown?'current':'unknown',reason:windowView.S.countReason},{scope:'execution-admission',status:windowView.S.countKnown?'current':'unsupported',reason:windowView.S.countReason})
-      const failure=historyFailures.get(view.instance.instrumentInstanceId);if(failure)health.push({scope:'history',status:'unknown',reason:'history-capture-unavailable'})
-      for(const [session,row]of nativeExecutionFailures)if(row.owner===view.instance.instrumentInstanceId||row.owner===null&&cachedSessions.get(session)?.instance.instrumentInstanceId===view.instance.instrumentInstanceId)health.push({scope:'native-executions',status:'unknown',reason:'native-execution-recording-unavailable'})
-    }
-    if(wants('capability')){
-      const capabilities=Object.entries(ports.capabilities).map(([key,status])=>({key,status,reason:status==='unsupported'?key+'-host-seam-unavailable':null}))
-      add('capability',capabilities.map(row=>({...modelSource('capability',[row.key],sourceVersion(row),row),recordId:row.key,durable:false,preview:row})),capabilities)
-    }
-    if(withHealth)add('health',health.map((row,index)=>({...modelSource('health',[row.scope,index],sourceVersion(row),row),recordId:String(index),durable:false,preview:row})),health)
-    signal.throwIfAborted()
-    assertProjectionScope({records,windows:windowRows},who.scope)
-    if([records,windowRows].some(row=>row!==null&&canonical(row.instance)!==canonical(who.instance)))throw new ControlsError('revision-conflict','model source instance changed')
-    await validateModelIdentity(caller,sessionId,who,signal)
-    return {...who,policy:view.policy,revisions:{configuration:view.policy.configurationRevision,records:records?.revision??null,business:records?.businessRevision??null,viewer:records?.viewerRevision??null,windows:windowRows?.revision??null},records:records===null?null:!('summary' in records)?'capabilities' in records?{capabilities:{taskReferences:true}}:null:{capabilities:{taskReferences:true},localCoverage:'local-current',sourceObservation:'authored-unverified',revision:records.revision,businessRevision:records.businessRevision,viewerRevision:records.viewerRevision,summary:{countingScope:records.summary.countingScope,totalTaskReferences:records.summary.totalTaskReferences}},windows:windowView===null?null:{revision:windowView.revision,configurationRevision:windowView.configurationRevision,status:windowView.status,reason:windowView.reason,runtimeKnowledge:windowView.runtimeKnowledge,S:windowView.S},nativeCount:windowView?.nativeBaseline??null,collections}
-  }).catch(error=>{signal.throwIfAborted();throw error})
-  const modelReadSource=async(caller:HostCaller,sessionId:string,selector:{domain:string;key:string},signal:AbortSignal)=>modelReadOrder(signal,async()=>{
-    const {identity:who,view}=await modelIdentity(caller,sessionId,signal),domain=selector.domain,key=selector.key
-    if(domain!=='records')requireManagement(view)
-    let source:ModelSource|null=null,ownerPolicyToken:string|null=null
-    if(domain==='records'){
-      const ownerDecisionPolicy=await readOwnerPolicy(view,signal);ownerPolicyToken=sourceVersion(ownerDecisionPolicy)
-      const current=await instruments.readCurrent(caller.principalId,sessionId,signal)
-      assertProjectionScope({records:current,windows:null},who.scope)
-      source=recordSources(current).find(row=>row.key===key)??null
-    }
-    else if(domain==='policy'&&key===sourceKey(domain,'effective',view.instance.controlWorkspaceId))source=modelSource(domain,['effective',view.instance.controlWorkspaceId],view.policy.configurationRevision,view.policy)
-    else if(domain==='policy'){
-      await ports.authority.authorizePolicy(caller.principalId,'read')
-      const policy=await controls.readPolicy(caller.principalId)
-      if(key===sourceKey(domain,'defaults'))source=modelSource(domain,['defaults'],policy.revision,policy.defaults)
-      else for(const [workspace,value]of Object.entries(policy.workspaceOverrides))if(key===sourceKey(domain,'workspace',workspace)){source=modelSource(domain,['workspace',workspace],policy.revision,value);break}
-    }else if(domain==='windows'){
-      const current=await windows.read(caller.principalId,sessionId,signal)
-      assertProjectionScope({records:null,windows:current},who.scope)
-      source=current.executions.map(row=>modelSource(domain,['execution',row.executionId],current.revision,row)).find(row=>row.key===key)??null
-    }else if(domain==='assignment'){
-      const runtime=await load()
-      for(const row of runtime.assignments){if(row.instrumentInstanceId!==who.instance.instrumentInstanceId||sourceKey(domain,row.sessionId)!==key)continue
-        const allowed=row.sessionId===sessionId||row.parentSessionId===sessionId
-        if(!allowed)denied('assignment detail requires self or authenticated direct parent')
-        const permission=await effectiveScope(runtime,row.sessionId,view,signal)
-        const { taskSources: _, ...visible } = row
-        const effective=permission.kind==='coordinator'?visible:{...visible,workflowId:permission.workflowId,ticketIds:permission.ticketIds}
-        if(who.scope.kind==='assigned'&&(effective.workflowId!==null&&effective.workflowId!==who.scope.workflowId||effective.ticketIds.some(ticket=>who.scope.kind==='assigned'&&!who.scope.ticketIds.includes(ticket))))throw new ControlsError('revision-conflict','assignment body exceeds model authorization cut')
-        source=modelSource(domain,[row.sessionId],sourceVersion(effective),effective);break
-      }
-    }else if(domain==='history'){
-      if(who.scope.kind!=='coordinator')denied('source requires actual owner coordinator')
-      // Pure retained history read. Never call historyAction/captureBusiness/captureOthers here.
-      const history=await historyFor(view),row=await history.selectBody(row=>sourceKey(domain,row.historyId)===key)
-      if(row)source=modelSource(domain,[row.historyId],row.version,row)
-    }else throw new ControlsError('invalid-input','unsupported detail source domain')
-    await validateModelIdentity(caller,sessionId,who,signal)
-    if(ownerPolicyToken!==null&&ownerPolicyToken!==sourceVersion(await readOwnerPolicy((await modelIdentity(caller,sessionId,signal)).view,signal)))throw new ControlsError('revision-conflict','owner policy source changed during model content selection')
-    signal.throwIfAborted();return {identity:who,source}
-  }).catch(error=>{signal.throwIfAborted();throw error})
-  /** Every body must belong to the same authorization cut as its cache/publication key. */
-  const assertProjectionScope=(value:{readonly records:{readonly scope:InstrumentScope}|null;readonly windows:{readonly scope:InstrumentScope}|null;readonly assignment?:RuntimeSnapshot['assignment']},permission:InstrumentScope):void=>{
+  const assertProjectionScope=(value:{readonly records:{readonly scope:InstrumentScope}|null;readonly windows:{readonly scope:InstrumentScope}|null},permission:InstrumentScope):void=>{
     const token=sourceVersion(permission)
-    if(value.records!==null&&sourceVersion(value.records.scope)!==token||value.windows!==null&&sourceVersion(value.windows.scope)!==token||permission.kind==='assigned'&&value.assignment!==undefined&&sourceVersion({kind:'assigned',...value.assignment})!==token)throw new ControlsError('revision-conflict','snapshot authorization cut changed')
+    if(value.records!==null&&sourceVersion(value.records.scope)!==token||value.windows!==null&&sourceVersion(value.windows.scope)!==token)throw new ControlsError('revision-conflict','snapshot authorization cut changed')
   }
-  const validateProjection=async(caller:HostCaller,value:RuntimeReadSnapshot,permission:InstrumentScope,signal:AbortSignal,currentOnly=false):Promise<void>=>{
+  const validateProjection=async(caller:HostCaller,value:RuntimeSnapshot,permission:InstrumentScope,signal:AbortSignal,currentOnly=false):Promise<void>=>{
     const {identity:current,view}=await modelIdentity(caller,value.sessionId,signal)
     if(canonical(current.instance)!==canonical(value.instance)||sourceVersion(current.scope)!==sourceVersion(permission))throw new ControlsError('revision-conflict','snapshot identity or authorization changed')
     if(currentOnly&&sourceVersion(view.policy)!==sourceVersion(value.policy))throw new ControlsError('revision-conflict','effective policy changed during model projection')
@@ -1560,9 +776,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   const currentProjectionKey=(view:SessionControlsView,permission:InstrumentScope,ownerPolicy:OwnerDecisionPolicyPublic,teamToken?:string):string=>
     sourceVersion([view.instance,view.policy,permission,ownerPolicy,teamToken??null])
   const yieldToQueuedWrite=Symbol('automatic projection must release its FIFO permit')
-  function snapshot(caller:HostCaller,sessionId:string,signal:AbortSignal,mode?:'full'|'observed'):Promise<RuntimeSnapshot>
-  function snapshot(caller:HostCaller,sessionId:string,signal:AbortSignal,mode:'current',timing?:ConsumptionReadTiming,forceProjection?:boolean):Promise<CurrentRuntimeSnapshot>
-  function snapshot(caller:HostCaller,sessionId:string,signal:AbortSignal,mode:'full'|'current'|'observed'='full',timing?:ConsumptionReadTiming,forceProjection=false):Promise<RuntimeReadSnapshot>{return queue.run(async()=>{
+  function snapshot(caller:HostCaller,sessionId:string,signal:AbortSignal,mode:'full'|'current'|'observed'='full',timing?:ConsumptionReadTiming,forceProjection=false):Promise<RuntimeSnapshot>{return queue.run(async()=>{
     const currentOnly=mode==='current',observed=mode==='observed'
     timing?.enterQueue()
     // Native count establishment/background reconciliation may change its generation mid-read.
@@ -1600,14 +814,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const requireOpened=(source:string)=>{if(openFailures.has(source))throw openFailures.get(source)}
     const ownerDecisionPolicy=await readOwnerPolicy(view,signal)
     const liveCut=captureLiveCut(view.instance.ownerSessionId)
-    const board=currentOnly?'compact':'detail'
-    const team=readTeamAt(view,sessionId,board)
-    const teamCurrent=()=>{
-      const latest=readTeamAt(view,sessionId,board)
-      return teamVersion(latest)===teamVersion(team)&&(currentOnly||canonical(latest?.summary??null)===canonical(team?.summary??null))
-    }
-    const projectionKey=currentOnly?currentProjectionKey(view,permission,ownerDecisionPolicy,teamVersion(team))
-      :sourceVersion([ownerDecisionPolicy,teamVersion(team)??null,team?.summary??null])+'|'+projectionBase+'|'+view.documentRevision+'|'+savedPolicy.revision+'|'+sourceVersion(permission)
+    const team=readTeamAt(view,sessionId)
+    const teamCurrent=()=>readTeamAt(view,sessionId)?.token===team?.token
+    const projectionKey=currentOnly?currentProjectionKey(view,permission,ownerDecisionPolicy,team?.token)
+      :sourceVersion([ownerDecisionPolicy,team?.token??null])+'|'+projectionBase+'|'+view.documentRevision+'|'+savedPolicy.revision+'|'+sourceVersion(permission)
     const epoch=(currentOnly?modelEpoch:project).epoch(view.instance.instrumentInstanceId)
     const sources=currentOnly?sourceProof(view.instance,permission):[]
     const showMap = caller.kind === 'user' && !currentOnly && deliveryEnabled(view.policy) && projectionOwner(view, sessionId, permission)
@@ -1622,7 +832,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const projection=projectionCache.get(projectionBase)
     const prior=projection?.current
     const currentProofMatches=prior!==undefined&&epoch===prior.epoch&&!stateWriting(view.instance.instrumentInstanceId)&&!sources.includes(null)&&sameSources(sources,prior.sources)
-    if(!decisionStore?.active&&!maps?.active&&!observed&&openFailures.size===0&&!forceProjection&&projection!==undefined&&liveCut.reusable&&!historyFailures.has(view.instance.instrumentInstanceId)&&projection.key===projectionKey&&projection.liveToken===liveCut.token(projection.dependencies)
+    if(!decisionStore?.active&&!maps?.active&&!observed&&openFailures.size===0&&!forceProjection&&projection!==undefined&&liveCut.reusable&&projection.key===projectionKey&&projection.liveToken===liveCut.token(projection.dependencies)
       &&(currentOnly?currentProofMatches&&(prior.eventDriven||performance.now()-prior.observedAt<reconciliationMs):!project.shouldRefresh(projectionBase,view.instance.instrumentInstanceId))){
       await validateProjection(caller,projection.value,permission,signal,currentOnly)
       if(currentOnly&&stateWriting(view.instance.instrumentInstanceId))throw yieldToQueuedWrite
@@ -1632,95 +842,55 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     }
     if(currentOnly)try{ports.reportConsumptionActivity?.('projectionBuilds')}catch{/* Diagnostics never change the result. */}
     const health: {scope:string;status:string;reason:string|null}[]=[]
-    const runtimeDocument=await load()
+    const runtimeDocument=await load(signal)
     signal.throwIfAborted()
     let windowReadAt: number | undefined
-    let records:ConsumptionSnapshot['records']=null,windowView:RuntimeSnapshot['windows']=null
-    try{requireOpened('records');records=currentOnly?await instruments.readCurrent(caller.principalId,sessionId,signal):observed?await instruments.readObserved(caller.principalId,sessionId,signal):await instruments.read(caller.principalId,sessionId,{},signal)}catch(error){signal.throwIfAborted();health.push({scope:'records',status:'unknown',reason:String(error)})}
+    let recordCut: InstrumentCurrentSnapshot | null=null,windowView:RuntimeSnapshot['windows']=null
+    try{
+      requireOpened('records')
+      // The full history is needed only by explicit source cleanup. Dashboard and
+      // natural-step projections take the authorized revision cut without the old registry.
+      recordCut=await instruments.readCurrent(caller.principalId,sessionId,signal,true)
+    }catch(error){signal.throwIfAborted();health.push({scope:'records',status:'unknown',reason:String(error)})}
     try{requireOpened('windows');windowView=await windows.read(caller.principalId,sessionId,signal);windowReadAt=Date.now()}catch(error){signal.throwIfAborted();health.push({scope:'windows',status:'unknown',reason:String(error)})}
-    // Native execution facts are owner-coordinator data. An assigned child gets one restricted
-    // health row, never sibling facts; a recorded write failure is surfaced, never hidden.
-    let nativeExecutions:NonNullable<RuntimeSnapshot['nativeExecutions']>=[]
-    const tasks = await maps?.taskSources(view.policy.windows.ticketWindowSize)
-    let documentLanes = false
-    if(permission.kind==='coordinator'){
-      const ownerFacts=runtimeDocument.nativeExecutions.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId)
-      const projection = await nativeProjection(runtimeDocument, view, signal, latestNativeExecutions(ownerFacts), tasks?.lookup)
-      nativeExecutions = projection.rows
-      documentLanes = projection.documentLanes
-      const failure=[...nativeExecutionFailures].find(([sessionId,row])=>row.owner===view.instance.instrumentInstanceId
-        ||row.owner===null&&cachedSessions.get(sessionId)?.instance.instrumentInstanceId===view.instance.instrumentInstanceId)
-      if(failure!==undefined)health.push({scope:'native-executions',status:'unknown',reason:failure[1].reason})
-    }else health.push({scope:'native-executions',status:'restricted',reason:'coordinator registry is not assigned-child task data'})
+    // Native observations are not a channel for old delegation metadata.
+    const deliveryMap=await maps?.view(view.policy.windows.ticketWindowSize)
+    const ownerFacts=runtimeDocument.nativeExecutions.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId)
+    const nativeExecutions=latestNativeExecutions(ownerFacts).map(fact=>projectNativeExecution(fact,undefined,ports.liveAgent(fact.sessionId)))
+    const failure=[...nativeExecutionFailures].find(([sessionId,row])=>row.owner===view.instance.instrumentInstanceId
+      ||row.owner===null&&cachedSessions.get(sessionId)?.instance.instrumentInstanceId===view.instance.instrumentInstanceId)
+    if(failure!==undefined)health.push({scope:'native-executions',status:'unknown',reason:failure[1].reason})
     try {
       health.push(notificationHealth(runtimeDocument, view.instance.instrumentInstanceId))
     }catch(error){signal.throwIfAborted();health.push({scope:'notifications',status:'unknown',reason:String(error).slice(0,1024)})}
     signal.throwIfAborted()
-    // Once capture has accepted a persistent write, let that obligation settle.
-    if(await allowsView(view,sessionId,signal))await captureSafely(view,async()=>{
-      if(records!==null){
-        // Only a new source/scope version or failed prior capture pays for retained histories.
-        // The current path still performs every native observation above.
-        if('changes' in records)await captureBusiness(view,records,signal)
-        else if(marksFor(view.instance.instrumentInstanceId).business.get(view.association.sessionId)!==businessCaptureVersion(records)){
-          signal.throwIfAborted()
-          const retained=await instruments.read(caller.principalId,sessionId,{},signal).catch(error=>{signal.throwIfAborted();throw error})
-          signal.throwIfAborted();await captureBusiness(view,retained,signal)
-        }
-      }
-      signal.throwIfAborted()
-      await captureOthers(view,caller,signal)
-    },signal)
-    signal.throwIfAborted()
-    const historyFailure=historyFailures.get(view.instance.instrumentInstanceId);if(historyFailure)health.push({scope:'history',status:'unknown',reason:historyFailure})
     // Execution admission coverage is the native running-count knowledge, not ledger reconciliation.
     if(windowView)health.push(windowView.S.countKnown
       ?{scope:'execution-admission',status:'current',reason:null}
       :{scope:'execution-admission',status:'unsupported',reason:windowView.S.countReason??'native-subagent-activity-unavailable'})
-    // Open terminal-outcome items are actionable and must reach the main agent; each row states
-    // the published outcome (or that it is unobservable) and the lane names the last known managed
-    // dispatch or persisted binding for that child when one exists.
-    let nativeStops:NonNullable<RuntimeSnapshot['nativeStops']>=[]
+    // A witnessed native stop is independent of the optional window ledger.
+    // Never attach an old managed binding to a new native observation.
+    const raw=permission.kind==='coordinator'?(ports.nativeSubagentStops?.(view.instance.ownerSessionId)??[]):[]
+    const nativeStops=raw.map(stop=>{
+      const row={...stop,lane:null}
+      return currentOnly?modelNativeStop(row):row
+    })
+    for(const stop of nativeStops)health.push({scope:'native-subagent-outcome',status:'unsupported',reason:nativeOutcomeText(stop)})
     let nativeCount:RuntimeSnapshot['nativeCount']
     if(windowView!==null){
-      const raw=permission.kind==='coordinator'?(ports.nativeSubagentStops?.(view.instance.ownerSessionId)??[]):[]
-      if(raw.length>0){
-        const doc=runtimeDocument
-        nativeStops=raw.map(stop=>{
-          const managed=managedExecutions.get(stop.sessionId)
-          const binding=doc.bindings.find(row=>row.sessionId===stop.sessionId&&!row.released)
-          const lease=binding===undefined?undefined:windowView.executions.find(row=>row.executionId===binding.executionId&&row.instrumentInstanceId===binding.instrumentInstanceId&&row.generation===binding.generation)
-          const lane=managed!==undefined?{workflowId:managed.workflowId,localTicketId:managed.localTicketId}
-            :lease===undefined?null:{workflowId:lease.workflowId,localTicketId:lease.localTicketId}
-          const row={...stop,lane}
-          return currentOnly?modelNativeStop(row):row
-        })
-        for(const stop of nativeStops)health.push({scope:'native-subagent-outcome',status:'unsupported',reason:nativeOutcomeText(stop)})
-      }
       nativeCount={reestablished:windowView.nativeBaseline.reestablished,runtimeId:windowView.nativeBaseline.runtimeId,previousRuntimeId:windowView.nativeBaseline.previousRuntimeId}
       health.push({scope:'native-count',status:'current',reason:nativeCount.reestablished?'re-established after runtime '+String(nativeCount.previousRuntimeId):null})
     }
     signal.throwIfAborted()
-    const assignment=runtimeDocument.assignments.find(row=>row.sessionId===sessionId),assignmentScope=assignment===undefined?null:await effectiveScope(runtimeDocument,sessionId,view,signal)
-    // The operator may inspect a child as coordinator; its own scope key never reflects the child grant.
-    documentLanes ||= permission.kind === 'coordinator' && assignment?.taskSources !== undefined
-    // This adapter was opened at Host mount and only reads an immutable value.
-    // End the wait on abort without abandoning accepted writes or publishing a late cut.
-    const grants=await waitForAbort(signal,()=>ports.readPolicyGrants());signal.throwIfAborted()
-    const managed=new Set([view.instance.ownerSessionId,...runtimeDocument.assignments.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId).map(row=>row.sessionId)])
-    // Neither a native board proof nor a runtime revision covers edits to linked documents.
-    documentLanes ||= team?.summary.role==='lead'&&runtimeDocument.teamLinks?.some(link=>linkMatches(link,view.instance))===true
-    const delivery=team?.summary.role==='lead'&&permission.kind==='coordinator'
-      ?await teamDeliveryAtCut(team,view,runtimeDocument,liveCut,true,signal):undefined
-    const renderedTeam=team?.summary.role==='lead'&&delivery!==undefined?{...team.summary,delivery}:team?.summary
-    const deliveryMap = tasks?.current
-    if (records) {
+    let records:RuntimeSnapshot['records']=null
+    if (recordCut) {
       const decisions = await decisionView(view, projectionOwner(view, sessionId, permission) ? decisionStore : null)
-      records = documentRecords(records, decisions, deliveryMap ? maps?.includes : undefined) as typeof records
+      records = freeze({ ...documentRecords(recordCut, decisions), workflows: [], taskReferences: [] })
     }
-    const draft={sessionId,caller,delegateRegistered,ownerDecisionPolicy,policyGrants:{...grants,grants:grants.grants.filter(row=>permission.kind==='coordinator'?managed.has(row.sessionId):row.sessionId===sessionId)},instance:view.instance,policy:view.policy,...(assignment===undefined?{}:{assignment:assignmentScope?.kind==='assigned'?{workflowId:assignmentScope.workflowId,ticketIds:assignmentScope.ticketIds}:{workflowId:assignment.workflowId,ticketIds:assignment.ticketIds}}),records,windows:windowView,nativeStops,...(permission.kind==='coordinator'?{nativeExecutions}:{}),...(nativeCount===undefined?{}:{nativeCount}),
+    const draft={sessionId,caller,ownerDecisionPolicy,policyGrants:{schemaVersion:1 as const,revision:0,grants:[]},instance:view.instance,policy:view.policy,
+      records,windows:windowView,nativeStops,nativeExecutions,...(nativeCount===undefined?{}:{nativeCount}),
+      ...(team===undefined?{}:{team:team.summary}),
       ...(deliveryMap === undefined ? {} : { deliveryMap }), ...((currentOnly || deliveryMap !== undefined) && windowReadAt !== undefined ? { windowReadAt } : {}),
-      ...(renderedTeam===undefined?{}:{team:renderedTeam,...(currentOnly?{teamToken:team!.token}:{})}),
       capabilities:Object.entries(ports.capabilities).map(([key,status])=>({key,status,reason:status==='unsupported'?key+'-host-seam-unavailable':null})),health}
     const value=observed?draft:freeze(draft)
     await validateProjection(caller,value,permission,signal,currentOnly||observed)
@@ -1754,16 +924,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       }
       return frozen
     }
-    const current:CurrentProof|undefined=currentOnly?{key:projectionKey,liveToken,dependencies,epoch,sources,history:undefined,observedAt:performance.now(),
-      documentLanes,
-      ...(team===undefined?{}:{teamToken:teamVersion(team)!}),
+    const current:CurrentProof|undefined=currentOnly?{key:projectionKey,liveToken,dependencies,epoch,sources,observedAt:performance.now(),
       ...(!decisionStore?.active && unboundDecisions && { unboundDecisions }),
       eventDriven:liveCut.reusable&&sources.every(proof=>typeof proof==='number')&&windowView?.S.countKnown===true
         &&ownerDecisionPolicy.status!=='unknown'&&!health.some(row=>['stale','unknown','unavailable','error','failed'].includes(row.status))}:undefined
     attachCurrentCut(value,current)
     if(!currentOnly)project.record(projectionBase,epoch,view.instance.instrumentInstanceId)
     projectionCache.delete(projectionBase)
-    if (!documentLanes) projectionCache.set(projectionBase,{key:projectionKey,liveToken,dependencies,value,...(current===undefined?{}:{current})})
+    projectionCache.set(projectionBase,{key:projectionKey,liveToken,dependencies,value,...(current===undefined?{}:{current})})
     while(projectionCache.size>64)projectionCache.delete(projectionCache.keys().next().value as string)
     return value
     }
@@ -1783,23 +951,11 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     })
     timing.finishProjection()
     const view=await identity(caller,caller.sessionId!,signal,false)
-    const cut=verifiedCurrentCuts.get(raw),instanceId=view.instance.instrumentInstanceId
+    const cut=verifiedCurrentCuts.get(raw)
     if(!teamModelAllowed(view,caller.sessionId!))denied('collaboration is unavailable for this Team role')
-    const withCut=<T extends ConsumptionSnapshot>(value:T,history?:number|null):T=>attachCurrentCut(value,
-      cut===undefined?undefined:{...cut,history,eventDriven:cut.eventDriven&&typeof history==='number'})
     // Remote snapshots retain their original diagnostics; automatic model context does not forward them.
     const current={...raw,health:raw.health.map(row=>row.status==='unknown'&&PLUGIN_HEALTH_SCOPES.has(row.scope)?{...row,reason:row.scope+'-unavailable'}:row)}
-    const records=current.records
-    if(!records||current.health.some(row=>row.scope==='history'&&row.status==='unknown'))return withCut(current)
-    try{
-      const history=await historyFor(view),proof=historyProof(instanceId)
-      const rows=await history.activeContext(),included=new Set(rows.map(row=>JSON.stringify([row.kind,row.recordId])))
-      if(proof!==historyProof(instanceId))throw new ControlsError('revision-conflict','active-context source changed during read')
-      const workflows = records.workflows.filter(row => included.has(JSON.stringify(['workflow',row.workflowId])))
-      const taskReferences = records.taskReferences.filter(row => included.has(JSON.stringify(['task-reference',JSON.stringify([row.workflowId,row.localTicketId])])))
-      return withCut({...current,records:{...records,workflows,taskReferences,
-        summary:{...records.summary,totalTaskReferences:taskReferences.length}}},proof)
-    }catch(error){signal.throwIfAborted();return withCut({...current,health:[...current.health,{scope:'active-context',status:'unknown',reason:modelDiagnosticCode(error,'active-context-unavailable')}]})}
+    return attachCurrentCut(current,cut)
   }
   const consumption=new InstrumentConsumption({...(options.consumptionTimeoutMs===undefined?{}:{timeoutMs:options.consumptionTimeoutMs}),
     onTiming:sample=>ports.reportConsumptionTiming?.(sample),
@@ -1807,10 +963,12 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const actual=callerFor(caller.principalId,caller.sessionId,ports.operatorPrincipal),value=await activeSnapshot(actual,signal,timing,forceProjection)
       const current=(await modelIdentity(actual,caller.sessionId,signal)).identity
       if(current.instance.instrumentInstanceId!==caller.instrumentInstanceId||current.instance.ownerSessionId!==caller.ownerSessionId||canonical(current.instance)!==canonical(value.instance)||caller.scopeFingerprint!==sourceVersion(current.scope))throw new ControlsError('revision-conflict','consumption authorization binding changed')
-      if(caller.sourceToken!==sourceVersion((value as RuntimeReadSnapshot).ownerDecisionPolicy))throw new ControlsError('revision-conflict','owner policy source changed before consumption')
+      if(caller.sourceToken!==sourceVersion((value as RuntimeSnapshot).ownerDecisionPolicy))throw new ControlsError('revision-conflict','owner policy source changed before consumption')
       assertProjectionScope(value,current.scope)
-      const readScopes=current.scope.kind==='coordinator'?new Set(['records','windows','active-context']):new Set(['records','active-context'])
-      if(value.health.some(row=>row.status==='unknown'&&readScopes.has(row.scope)))throw new Error('current instrument sources could not be read')
+      // Report a witnessed stop even in a degraded cut. Missing sources are
+      // null with explicit unknown coverage, not a recovered count or cached body.
+      if(!value.nativeStops?.length&&value.health.some(row=>row.status==='unknown'&&(row.scope==='windows'||row.scope==='records')))
+        throw new Error('current instrument sources could not be read')
       return attachCurrentCut({...value,authorizationScope:current.scope},verifiedCurrentCuts.get(value))
     }})
   const preCommit=(error:unknown):boolean=>isPreCommitRejection(error)||error instanceof HostOperationError
@@ -1836,12 +994,11 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     void (async()=>{try{resolve(await effect())}catch(error){reject(error)}finally{settle()}})()
     return commit
   }
-  const consumptionIdentity=(caller:HostCaller,view:SessionControlsView,permission:InstrumentScope,ownerPolicy:OwnerDecisionPolicyPublic):ConsumptionIdentity=>Object.assign({principalId:caller.principalId,sessionId:view.association.sessionId,instrumentInstanceId:view.instance.instrumentInstanceId,ownerSessionId:view.instance.ownerSessionId},{decisionOnly:recordTool(view.policy)==='decisions',scopeFingerprint:sourceVersion(permission),sourceToken:sourceVersion(ownerPolicy)})
+  const consumptionIdentity=(caller:HostCaller,view:SessionControlsView,permission:InstrumentScope,ownerPolicy:OwnerDecisionPolicyPublic):ConsumptionIdentity=>Object.assign({principalId:caller.principalId,sessionId:view.association.sessionId,instrumentInstanceId:view.instance.instrumentInstanceId,ownerSessionId:view.instance.ownerSessionId},{scopeFingerprint:sourceVersion(permission),sourceToken:sourceVersion(ownerPolicy)})
   // Durable owner index for a session whose retained view is gone (for example after disposal).
   // It is not policy evidence; it only attributes a coverage gap to the right coordinator.
   const nativeExecutionOwners=new Map<string,string>()
-  const deliveryStarts = new Map<string, DeliveryStart>()
-  interface IngressStart {readonly agent:Agent;readonly parentSessionId:string;readonly runId:string;readonly provider:string;readonly observedAt:number;readonly delivery?:DeliveryStart}
+  interface IngressStart {readonly agent:Agent;readonly parentSessionId:string;readonly runId:string;readonly provider:string;readonly observedAt:number}
   interface LifecycleFlight {pending:number;start?:IngressStart;readonly disposed:WeakSet<Agent>}
   const lifecycleFlights=new Map<string,LifecycleFlight>()
   /** DSH publishes one start for each unique runId before its end. Capture that order
@@ -1858,9 +1015,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(event.kind==='subagent-start'&&actualAgent!==undefined&&ports.liveAgent(sessionId)===actualAgent
       &&header?.id===sessionId&&header.origin==='subagent'&&typeof header.parentSession==='string'
       &&typeof event.runId==='string'&&event.runId.length>0&&state.start?.runId!==event.runId){
-      const observedAt = Date.now(), ownerCreatedAt = ports.liveAgent(header.parentSession)?.session.header.createdAt
-      state.start={agent:actualAgent,parentSessionId:header.parentSession,runId:event.runId,provider:event.provider,observedAt,
-        ...(ownerCreatedAt === undefined ? {} : { delivery: { createdAt: header.createdAt, ownerCreatedAt, observedAt, runId: event.runId } })}
+      state.start={agent:actualAgent,parentSessionId:header.parentSession,runId:event.runId,provider:event.provider,observedAt:Date.now()}
     }
     if(event.kind==='agent-disposed'&&actualAgent!==undefined)state.disposed.add(actualAgent)
     const start=state.start
@@ -1934,9 +1089,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     return {...base,kind}
   }
   const recordNativeExecution=async(view:SessionControlsView,event:NativeExecutionEvent,current=()=>true):Promise<void>=>{
-    const ingress = lifecycleFlights.get(event.sessionId)?.start
-    const proof = (event.kind === 'start' || event.kind === 'end' && event.pairedStart === ingress)
-      && ingress?.runId === event.runId ? ingress?.delivery : undefined
     // Native execution facts are gated by the optional extension. Existing rows
     // remain readable; management-off adds or updates nothing and is not an observation failure.
     if(ports.readSessionPolicy===undefined&&!view.policy.extensionEnabled)return
@@ -1946,15 +1098,13 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     try{
       await track(view.instance.instrumentInstanceId,async()=>{
         if(!await eligible())return
-        const saved = await update(old=>{
+        await update(old=>{
           if(!current())return old
           const row=old.nativeExecutions.find(row=>row.executionId===event.sessionId)
           const next=applyNativeExecutionEvent(row,event,Date.now())
           if(next===null)return old
           return {...old,nativeExecutions:row===undefined?[...old.nativeExecutions,next]:old.nativeExecutions.map(row=>row.executionId===next.executionId?next:row)}
         },eligible)
-        if (proof && saved.nativeExecutions.some(row => row.sessionId === event.sessionId && row.runId === proof.runId)
-          && deliveryStarts.get(event.sessionId)?.runId !== proof.runId) deliveryStarts.set(event.sessionId, proof)
         if(await eligible())clearNativeExecutionFailure(event.sessionId)
       })
     }catch(error){if(current())markNativeExecutionFailure(event.sessionId,error,view.instance.instrumentInstanceId)}
@@ -2014,15 +1164,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const parts=stepKey.split(':'),turn=Number(parts[0]),step=Number(parts[1])
     return {turn:Number.isSafeInteger(turn)?turn:null,step:Number.isSafeInteger(step)?step:null}
   }
-  const directParentMessage=(exec:ToolExecution):boolean=>{
-    if(exec.name!=='send_message'||!exec.agent)return false
-    const args=exec.arguments
-    if(!args||typeof args!=='object'||Array.isArray(args))return false
-    const target=Object.getOwnPropertyDescriptor(args,'agent_id')
-    return !!target&&Object.hasOwn(target,'value')&&typeof target.value==='string'&&exec.agent.session.header.origin==='subagent'&&exec.agent.session.header.parentSession===target.value
-  }
-  // Advisory instruments never install native admission guards. Native permissions still apply.
-  const guard=()=>{}
   const notificationFlights=new Map<string,Promise<void>>()
   const notificationAttempts=new Set<string>(),earlyNotificationCommits=new Map<string,string>()
   const flushNotifications=(ownerSessionId:string,retryAccepted=false):Promise<void>=>{
@@ -2115,7 +1256,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   const prepare=async(caller:HostCaller,stepKey:string,signal:AbortSignal,acceptedMessages:readonly UserMessage[]=[])=>{
     signal.throwIfAborted()
     const sessionId=caller.sessionId,agent=sessionId===null?undefined:ports.liveAgent(sessionId)
-    if(sessionId===null||agent===undefined)return []
+    if(sessionId===null||agent===undefined||caller.kind!=='agent'||caller.principalId!=='agent:'+sessionId
+      ||agent.session.header.origin==='subagent'||ports.teamState?.(sessionId,sessionId))return []
     const session=agent.session,identityKey=JSON.stringify([caller.principalId,sessionId])
     const previousStep=snapshotSteps.get(agent)
     if(previousStep?.session===session){
@@ -2144,7 +1286,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       try{return ports.snapshotVisible?.(caller,agent,message)===true}catch{return false}
     }
     const sameSessionPresentation=(prior:SnapshotPresentation|undefined)=>prior?.agent===agent&&prior.session===session?prior:undefined
-    let decisionOnly=false
     const turn=stepPosition(stepKey).turn
     const intact=(candidate:SnapshotCandidate)=>{
       const {anchor,basis}=candidate
@@ -2186,7 +1327,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         &&candidate.turn===turn&&intact(candidate)?candidate:undefined
       const supplied=exact(pending)??exact(presentation.visible)
       if(supplied&&acceptedMessages.some(message=>sameSnapshot(message,supplied.message))){
-        approve(supplied,supplied.anchor?ports.makeSnapshotMessage(text,decisionOnly):undefined);return []
+        approve(supplied,supplied.anchor?ports.makeSnapshotMessage(text):undefined);return []
       }
       const visible=presentation.visible
       const changed=Object.entries(references).filter(([key,value])=>value!==visible?.references[key as keyof References])
@@ -2201,12 +1342,12 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         return []
       }
       if(step.published)return []
-      const full=ports.makeSnapshotMessage(text,decisionOnly)
+      const full=ports.makeSnapshotMessage(text)
       const anchor=visiblePair&&guidance?visible.anchor??visible.message:undefined
       const delta=anchor&&sameFacts&&numeric&&actionKey!==undefined
       const message=delta?ports.makeSnapshotMessage('Workflows reference update (replaces the named values; null means cleared): '+
         JSON.stringify(Object.fromEntries(changed)))
-        :anchor?ports.makeSnapshotMessage(text.slice(guidance!.length),decisionOnly):full
+        :anchor?ports.makeSnapshotMessage(text.slice(guidance!.length)):full
       const basis=delta?{...visible.basis,facts:visible.basis?.facts??visible.message,
         ...(references.T!==visible.references.T&&{T:message}),...(references.S!==visible.references.S&&{S:message})}:undefined
       presentation.pending={...base,message,...(anchor&&{anchor}),...(basis&&{basis}),
@@ -2223,11 +1364,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const deliverOwnerFailure=async(error:unknown):Promise<readonly UserMessage[]>=>{
       // A known live root can receive a fact-free failure even if its identity store is down.
       const nativeRoot=session.header.origin!=='subagent'&&session.header.parentSession===undefined
-      if(!(nativeRoot||await isVerifiedOwner())||!await eligible())return []
+      if(ports.teamState?.(sessionId,sessionId)||!(nativeRoot||await isVerifiedOwner())||!await eligible())return []
       const policy=await readSessionPolicy(sessionId,signal)
-      if(policy && !recordTool(policy))return []
-      decisionOnly=policy!==undefined&&recordTool(policy)==='decisions'
-      if(decisionOnly)return []
+      if(policy && recordTool(policy)!==true)return []
       return install('Instrument context unavailable: '+failureReason(error)+'. Accepted business input is retained; missing facts are not execution capacity or business completion proof.','unavailable|'+identityKey)
     }
     let view:SessionControlsView,permission:InstrumentScope
@@ -2237,8 +1376,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       if(registered!==undefined)view=registered
       else{
         if(!await eligible()){if(stillCurrent())discardSessionPresentation(sessionId);return []}
-        const saved=await controls.readPolicy(caller.principalId)
-        if(!saved.extensionEnabled&&!cachedSessions.has(sessionId))return []
+        if(!savedPolicy.extensionEnabled&&!cachedSessions.has(sessionId))return []
         try{view=await identity(caller,sessionId,signal,false)}catch(error){
           // Only an actual owner needing its initial association may enter the mutation FIFO here.
           if(!(error instanceof ControlsError)||error.code!=='unknown-session'||!await isVerifiedOwner())throw error
@@ -2249,37 +1387,34 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     }catch(error){signal.throwIfAborted();return deliverOwnerFailure(error)}
     const owner=sessionId===view.instance.ownerSessionId&&permission.kind==='coordinator'
     const recordMode=recordTool(view.policy)
-    if(!recordMode){discardSessionPresentation(sessionId);return []}
-    decisionOnly=recordMode==='decisions'
-    const assigned=sessionId!==view.instance.ownerSessionId&&permission.kind==='assigned'&&permission.workflowId!==null&&permission.ticketIds.length>0
+    if(recordMode!==true){discardSessionPresentation(sessionId);return []}
     if(!stillCurrent())return []
     if(!teamModelAllowed(view,sessionId)){discardSessionPresentation(sessionId);return []}
-    if(!owner&&(decisionOnly||!assigned)){baselines.delete(identityKey);return []}
+    if(!owner){baselines.delete(identityKey);return []}
     // Read-only source sample. Full-body publication checks it again across the authority fence.
     const ownerDecisionPolicy=await readOwnerPolicy(view,signal)
     const key=consumptionIdentity(caller,view,permission,ownerDecisionPolicy)
     const instanceId=view.instance.instrumentInstanceId
-    const team=decisionOnly?undefined:readTeamAt(view,sessionId,'compact')
     // Bind guidance to effective permissions, not a global revision, viewer settings or live usage.
-    const references=owner&&!decisionOnly?referenceValues(view.policy,team?.summary.role==='lead'):{}
+    const references=referenceValues(view.policy)
     const features={...view.policy.features,windows:view.policy.features.windows.requested}
-    const baselineKey=JSON.stringify([key.principalId,key.sessionId,key.instrumentInstanceId,key.ownerSessionId,view.instance.controlWorkspaceId,key.scopeFingerprint,decisionOnly,view.policy.tools,
-      owner?key.sourceToken:null,features,view.policy.pendingDecisions,Object.keys(references)])
+    const baselineKey=JSON.stringify([key.principalId,key.sessionId,key.instrumentInstanceId,key.ownerSessionId,view.instance.controlWorkspaceId,key.scopeFingerprint,view.policy.tools.record,view.policy.tools.window,
+      key.sourceToken,features,view.policy.pendingDecisions,Object.keys(references)])
     // Source-proof cache policy is independent of whether the previous read was publishable.
-    const projectionKey=currentProjectionKey(view,permission,ownerDecisionPolicy,teamVersion(team))
+    const projectionKey=currentProjectionKey(view,permission,ownerDecisionPolicy)
     const prepareEpoch=modelEpoch.epoch(instanceId)
-    const initialLive=captureModelLiveCut(view.instance.ownerSessionId,decisionOnly)
+    const initialLive=captureLiveCut(view.instance.ownerSessionId)
     const priorCut=preparedCuts.get(identityKey)
-    const initialSources=sourceProof(view.instance,permission,decisionOnly),initialHistory=decisionOnly?undefined:historyProof(instanceId)
+    const initialSources=sourceProof(view.instance,permission)
     // Never open storage here: the consumption deadline and failure path start below.
     // Scope, projection key and model epoch fence map/unmap; the synchronous version
     // additionally fences uncertainty or replacement of a shared workspace document.
     const unbound = priorCut?.unboundDecisions
-    const refreshMapped = owner && !decisionOnly && !team && ports.readDeliverySource !== undefined
+    const refreshMapped = ports.readDeliverySource !== undefined
       && (!unbound || versionedStorageProof(unbound.storage) !== unbound.version)
-    const held=!refreshMapped&&priorCut!==undefined&&!priorCut.documentLanes&&priorCut.key===projectionKey&&priorCut.epoch===prepareEpoch&&!stateWriting(instanceId)&&(decisionOnly||!historyFailures.has(instanceId))
-      &&(priorCut.failure===true||!initialSources.includes(null)&&initialHistory!==null)
-      &&sameSources(priorCut.sources,initialSources)&&initialHistory===priorCut.history
+    const held=!refreshMapped&&priorCut!==undefined&&priorCut.key===projectionKey&&priorCut.epoch===prepareEpoch&&!stateWriting(instanceId)
+      &&(priorCut.failure===true||!initialSources.includes(null))
+      &&sameSources(priorCut.sources,initialSources)
       &&priorCut.liveToken===initialLive.token(priorCut.dependencies)
       &&(priorCut.eventDriven||performance.now()-priorCut.observedAt<reconciliationMs)?consumption.prepared(key):null
     if(held===null)preparedCuts.delete(identityKey)
@@ -2303,26 +1438,25 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       if(registered===null){if(stillCurrent())discardSessionPresentation(sessionId);return []}
       const current=registered===undefined?await modelIdentity(caller,sessionId,signal)
         :{view:registered,identity:{scope:await scope(caller.principalId,sessionId,registered,signal)}}
-      if(!teamModelAllowed(current.view,sessionId)||!decisionOnly&&teamVersion(readTeamAt(current.view,sessionId,'compact'))!==teamVersion(team))return []
+      if(!teamModelAllowed(current.view,sessionId))return []
       if(authorityWriting(instanceId)||epoch!==snapshotAuthority.epoch(instanceId)||!stillCurrent()
         ||current.view.policy.configurationRevision!==view.policy.configurationRevision
         ||canonical(current.view.instance)!==canonical(view.instance)||sourceVersion(current.identity.scope)!==key.scopeFingerprint)return []
-      if(!failed&&currentProjectionKey(current.view,current.identity.scope,ownerDecisionPolicy,teamVersion(team))!==projectionKey)return []
-      if(assigned||owner&&!decisionOnly)step.pointer={instanceId,epoch,signal,coordinator:owner}
-      const latestLive=captureModelLiveCut(view.instance.ownerSessionId,decisionOnly),latestEpoch=modelEpoch.epoch(instanceId)
-      const latestSources=sourceProof(view.instance,permission,decisionOnly),latestHistory=decisionOnly?undefined:historyProof(instanceId)
-      if(cut!==undefined&&(cut.key!==projectionKey||cut.liveToken!==latestLive.token(cut.dependencies)||stateWriting(instanceId)||!decisionOnly&&cut.eventDriven&&historyFailures.has(instanceId)
-        ||cut.epoch!==latestEpoch||!sameSources(cut.sources,latestSources)
-        ||typeof cut.history==='number'&&cut.history!==latestHistory))return []
+      if(!failed&&currentProjectionKey(current.view,current.identity.scope,ownerDecisionPolicy)!==projectionKey)return []
+      step.pointer={instanceId,epoch,signal,coordinator:true}
+      const latestLive=captureLiveCut(view.instance.ownerSessionId),latestEpoch=modelEpoch.epoch(instanceId)
+      const latestSources=sourceProof(view.instance,permission)
+      if(cut!==undefined&&(cut.key!==projectionKey||cut.liveToken!==latestLive.token(cut.dependencies)||stateWriting(instanceId)
+        ||cut.epoch!==latestEpoch||!sameSources(cut.sources,latestSources)))return []
       // A cache hit is not a refresh. Fallback uses the instant the body was actually
       // observed, even if a different request reused the inner cache before publication.
       if(result!==null){
         preparedCuts.delete(identityKey)
         if(cut!==undefined)preparedCuts.set(identityKey,cut)
-        else if(failed&&prepareEpoch===latestEpoch&&sameSources(initialSources,latestSources)&&initialHistory===latestHistory){
+        else if(failed&&prepareEpoch===latestEpoch&&sameSources(initialSources,latestSources)){
           const dependencies=priorCut?.dependencies??[],liveToken=initialLive.token(dependencies)
           if(liveToken===latestLive.token(dependencies))preparedCuts.set(identityKey,{key:projectionKey,epoch:prepareEpoch,
-            sources:initialSources,history:initialHistory,liveToken,dependencies,observedAt:performance.now(),eventDriven:false,failure:true})
+            sources:initialSources,liveToken,dependencies,observedAt:performance.now(),eventDriven:false,failure:true})
         }
         while(preparedCuts.size>64)preparedCuts.delete(preparedCuts.keys().next().value as string)
       }
@@ -2330,12 +1464,12 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       // never supersede a visible baseline or publish a cold timeout diagnostic.
       if(text===null||reason==='consumption-timeout')return []
       try{return install(text,baselineKey,instanceId,cut===undefined?undefined:{cut,instance:view.instance,permission,ownerPolicy:ownerDecisionPolicy},actionKey,guidance,failed?{}:references)}catch(error){signal.throwIfAborted()
-        return install('Instrument snapshot exceeds its representation boundary. Current detail is unknown here, not zero or release proof. Accepted business input is retained; use instrument tools for detail.',baselineKey,instanceId)
+        return install('Instrument snapshot exceeds its representation boundary. Current detail is unknown here, not zero or release proof. Accepted business input is retained; verify the original sources.',baselineKey,instanceId)
       }
     }
     // Final read-only authorization is fenced against writes without waiting on unrelated FIFO work.
     try{return await publish()}
-    catch(error){signal.throwIfAborted();return owner?deliverOwnerFailure(error):[]}
+    catch(error){signal.throwIfAborted();return deliverOwnerFailure(error)}
   }
   // No registration, history capture or instrument projection on the grant lookup path.
   const withDeliveryContext = <T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean,
@@ -2345,26 +1479,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       try { ports.reportDeliveryWait?.(performance.now() - queuedAt) }
       catch { /* A diagnostic sink cannot alter the grant or block a receipt. */ }
       const conflict = (): never => { throw new ControlsError('revision-conflict', 'delivery view changed') }
-      // A binding reservation is not proof of a current row. Hold only the storage
-      // adapters and version token for this call; verification rereads the original.
-      const readTasks = async (view: SessionControlsView) => {
-        const stores: object[] = []
-        const { policy, instance } = view
-        const store = ports.readDeliverySource && deliveryEnabled(policy) && policy.tools.window && policy.tools.record === true
-          ? await openDeliveryMap(instance, async (name, parse) => {
-            const storage = await ports.openUnitStorage(name, parse)
-            stores.push(storage)
-            return storage
-          }, ports.readDeliverySource, signal) : undefined
-        const mapped = await store?.taskSources()
-        const current = mapped?.current
-        const lookup = current && mapped ? await authorizedTaskSources(view, signal, mapped.lookup) : noTaskSources
-        const version = sourceVersion([store?.configuration ?? null, lookup !== noTaskSources,
-          current?.sources.map(({ batch, status, revision }) => [batch, status, revision]) ?? []])
-        return { current: lookup === noTaskSources ? undefined : current, lookup, version,
-          storage: () => stores.map(s => versionedStorageProof(s)) }
-      }
-      const readAuthority = async (withTasks = false) => {
+      const readAuthority = async () => {
         const agent = ports.liveAgent(sessionId), session = agent?.session
         if (caller.kind === 'agent' && !agent) denied('live delivery reader required')
         await check(caller, sessionId, signal, false)
@@ -2383,8 +1498,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         const { ownerSessionId: owner, instrumentInstanceId: key } = instance
         const epoch = snapshotAuthority.epoch(key), modeEpoch = ports.deliveryModeEpoch?.(owner)
         const coordinator = decisionOwner(view, sessionId)
-        if (!fullCollaboration(policy) || !policy.workspaceVerified || caller.kind === 'agent' && policy.tools.record !== true
-          || !coordinator && (caller.kind === 'user' || association.parentSessionId !== owner)) denied('delivery unavailable')
+        if (!coordinator || !fullCollaboration(policy) || !policy.workspaceVerified || caller.kind === 'agent' && policy.tools.record !== true) denied('delivery unavailable')
         if (ports.readSessionPolicy) {
           const current = await readSessionPolicy(sessionId, signal)
           if (!fullCollaboration(current) || current.controlWorkspaceId !== instance.controlWorkspaceId
@@ -2395,11 +1509,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         if (header.id !== owner || header.origin === 'subagent') denied('delivery owner unavailable')
         const ownerCreatedAt = header.createdAt, actorCreatedAt = session?.header.createdAt ?? ownerCreatedAt
         const leadRef = deliveryMemberRef(key, owner, ownerCreatedAt)
-        const actorRef = coordinator ? leadRef : deliveryMemberRef(key, sessionId, actorCreatedAt)
-        const tasks = withTasks ? await readTasks(view) : undefined
-        const permission: InstrumentScope = coordinator ? { kind: 'coordinator' }
-          : await effectiveScope(await load(signal), sessionId, view, signal, tasks?.lookup)
-        if (!coordinator && (!session || permission.kind !== 'assigned' || !permission.ticketIds.length)) denied('delivery assignment required')
+        const actorRef = leadRef
+        const permission: InstrumentScope = { kind: 'coordinator' }
         if (!root && !await ports.deliveryOrdinary?.(owner, signal, ownerCreatedAt)) denied('ordinary session required')
         const proof = sourceVersion([caller, instance, association, policy.configurationRevision, leadRef, actorRef, permission, epoch, modeEpoch])
         const current = () => {
@@ -2407,62 +1518,27 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           if (closing || authorityWriting(key) || snapshotAuthority.epoch(key) !== epoch || ports.deliveryModeEpoch?.(owner) !== modeEpoch
             || ports.liveAgent(sessionId) !== agent || agent?.session !== session || ports.liveAgent(owner) !== root || root?.session !== rootSession
             || rootSession && (rootSession.header.id !== owner || rootSession.header.createdAt !== ownerCreatedAt)
-            || session && (session.id !== sessionId || session.header.id !== sessionId || session.header.createdAt !== actorCreatedAt
-              || !coordinator && (session.header.origin !== 'subagent' || session.header.parentSession !== owner))) conflict()
+            || session && (session.id !== sessionId || session.header.id !== sessionId || session.header.createdAt !== actorCreatedAt)) conflict()
           const mode = readTeamAt(view, sessionId)
           if (mode && (root || mode.summary.role !== 'unknown')) denied('ordinary session required')
         }
         current()
-        return { view, permission, tasks, coordinator, leadRef, actorRef, ownerCreatedAt, proof, current }
+        return { view, coordinator, leadRef, actorRef, ownerCreatedAt, proof, current }
       }
       const before = await readAuthority()
       let open = true
-      let checkFacts: (() => boolean) | undefined, recheckDirectory: (() => Promise<boolean>) | undefined
       const current = () => {
-        try { before.current(); return checkFacts?.() ?? true } catch { return false }
+        try { before.current(); return true } catch { return false }
       }
-      let taskVersion: string | undefined
-      const recheck = async (withTasks = false) => {
+      const verify = async () => {
         signal.throwIfAborted()
-        if (!open) conflict()
-        if (recheckDirectory && !await recheckDirectory()) conflict()
-        const latest = await readAuthority(withTasks || taskVersion !== undefined)
-        if (latest.proof !== before.proof || taskVersion !== undefined && latest.tasks?.version !== taskVersion) conflict()
+        if (!open || (await readAuthority()).proof !== before.proof) conflict()
         before.current()
-        if (checkFacts && !checkFacts()) conflict()
-        return latest.tasks
       }
-      const verify = async () => { await recheck() }
       try {
         const { view, coordinator, leadRef, actorRef, ownerCreatedAt, proof } = before
         const result = await effect({ instance: view.instance, coordinator, leadRef, actorRef, ownerCreatedAt, proof, verify, current,
           modelInboxAllowed: view.policy.tools.record === true,
-          async facts(purpose) {
-            const tasks = await recheck(true) ?? conflict()
-            taskVersion = tasks.version
-            const { handles, taskSource } = deliveryHandles(tasks.current, before.permission, tasks.lookup)
-            const executions = coordinator ? (await load(signal)).nativeExecutions : []
-            const roster = await deliveryRoster({ ...before, instance: view.instance }, ports, sessionId, signal, executions, deliveryStarts)
-            // The FIFO holds local writers; externally observed identity, native status and
-            // provider health can still change. A delivery-table CAS is not an input here.
-            const { ownerSessionId, controlWorkspaceId, instrumentInstanceId } = view.instance
-            const sources = () => [...tasks.storage(),
-              ...ports.consumptionStorageProof?.(instrumentInstanceId, false, controlWorkspaceId) ?? []]
-            // Historical mail links depend on the creation-bound directory, handles and
-            // delegation intervals, not live S. In particular a cold owner may hydrate its counter
-            // while we read the original. Keep the independent directory recheck below.
-            const live = () => purpose === 'mail' ? undefined
-              : coordinator ? captureLiveCut(ownerSessionId).token([]) : ports.liveAgent(sessionId)?.status
-            const token = live(), storage = sources(), epoch = modelEpoch.epoch(instrumentInstanceId)
-            // Unlike CAS-time checks, a staged publication no longer owns the FIFO.
-            checkFacts = () => (open || !stateWriting(instrumentInstanceId) && epoch === modelEpoch.epoch(instrumentInstanceId))
-              && token === live() && !storage.includes(null) && sameSources(storage, sources())
-            recheckDirectory = roster.recheck
-            before.current()
-            return { context: { coordinator, leadRef, actorRef, scopeToken: sourceVersion([proof, tasks.version]), handles, taskSource,
-              members: roster.rows, known: roster.known && tasks.current !== undefined && tasks.current.sources.every(row => row.status === 'current'),
-              running: roster.running, now: now() }, members: roster.members }
-          },
           async commit(issue) {
             if (!write) denied('read-only delivery scope')
             await verify()
@@ -2474,122 +1550,59 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         return result
       } finally { open = false }
     }
-    return write ? queue.run(execute) : modelReadOrder(signal, execute)
+    return write ? queue.run(execute) : queue.read(signal, execute)
   }
 
   const facade:RuntimeFacade={
-    // Declaration hint only. Policy publication may already own the FIFO; the
-    // actual call still needs the full current lineage and grant check above.
-    async deliveryAssigned(sessionId, ownerSessionId, signal) {
-      const doc = await load(signal)
-      if (!doc.assignments.some(row => row.sessionId === sessionId && row.parentSessionId === ownerSessionId && row.taskSources)) return false
-      const view = await controls.readSession(ports.operatorPrincipal, sessionId, signal)
-      if (view.instance.ownerSessionId !== ownerSessionId || view.association.parentSessionId !== ownerSessionId) return false
-      const permission = await effectiveScope(doc, sessionId, view, signal)
-      return permission.kind === 'assigned' && permission.ticketIds.length > 0
-    },
     withDeliveryContext,
-    async serializePolicyPermission(effect,options){
-      if(options?.explicitWrite===true){
-        // A queued permission command may write until its recheck proves otherwise.
-        // Fence readers while pending without dirtying their verified epoch on a no-op.
-        const release=holdState()
-        return queue.run(async()=>{try{return await effect(async write=>{
-          // The full read exposes grants and their CAS revision; the automatic body
-          // depends on effective policy, and only on this store's healthy availability.
-          project.touch()
-          try{return await writeSnapshotAuthority(new Set([undefined]),write)}finally{project.touch()}
-        })}finally{release()}})
-      }
+    async serializePolicyPermission(effect){
       const settle=stateWrite()
       return queue.run(async()=>{try{return await effect()}finally{settle()}})
     },
-    async readPolicy(caller,signal){await check(caller,caller.kind==='agent'?caller.sessionId??undefined:undefined,signal);return controls.readPolicy(caller.principalId)},
+    async readPolicy(caller,signal){requireUser(caller);await check(caller,undefined,signal);return controls.readPolicy(caller.principalId)},
     async savePolicy(caller,intent:PolicyIntent,expectedRevision,signal){
+      requireUser(caller)
       await check(caller,undefined,signal)
       return queue.run(async()=>{
         signal.throwIfAborted()
-        if(caller.kind==='agent'&&caller.sessionId!==null&&ports.readSessionPolicy){
-          const policy=await readSessionPolicy(caller.sessionId,signal)
-          if(!fullCollaboration(policy)||!policy.tools.controls)denied('policy tools unavailable')
+        const saved=await writeSnapshotAuthority(new Set([undefined]),()=>controls.savePolicy(caller.principalId,intent,expectedRevision))
+        if(savedPolicy.revision!==saved.revision)touchState()
+        savedPolicy=saved
+        for(const [sid,view]of cachedSessions){
+          let verified=false
+          try{verified=await ports.authority.verifyWorkspace(view.instance.controlWorkspaceId)}catch{/* The committed policy remains authoritative. */}
+          const next={...view,policy:resolvePolicy(saved,view.instance.controlWorkspaceId,verified)}
+          cachedSessions.set(sid,next)
+          if(!isCollaborating(next.policy)||recordTool(view.policy)!==recordTool(next.policy)||view.policy.tools.window!==next.policy.tools.window)
+            discardSessionPresentation(sid)
         }
-        transitioning=intent
-        try{const saved=await writeSnapshotAuthority(new Set([undefined]),()=>controls.savePolicy(caller.principalId,intent,expectedRevision));if(savedPolicy.revision!==saved.revision)touchState();savedPolicy=saved
-          for(const [sid,view]of cachedSessions){let verified=false;try{verified=await ports.authority.verifyWorkspace(view.instance.controlWorkspaceId)}catch{/* Preserve committed policy while reporting unverified workspace. */}
-             const next={...view,policy:resolvePolicy(saved,view.instance.controlWorkspaceId,verified)};cachedSessions.set(sid,next);nativeWindows.set(sid,next.policy.extensionEnabled&&next.policy.features.windows.requested)
-             if(ports.readSessionPolicy!==undefined&&(!isCollaborating(next.policy)||view.policy.decisionOnly!==next.policy.decisionOnly)){
-               discardSessionPresentation(sid)
-             }else if(canonical(view.policy.tools)!==canonical(next.policy.tools))discardSessionPresentation(sid)
-           }
-           let captureFailed=false
-           for(const view of new Map([...cachedSessions.values()].map(view=>[view.instance.instrumentInstanceId,view])).values()){
-             if(!await managingView(view,view.instance.ownerSessionId))continue
-             const outcome=await captureSafely(view,async()=>{
-               if(await captureCurrent(view,[{kind:'configuration',recordId:view.instance.controlWorkspaceId,version:saved.revision,snapshot:saved,domain:'controls',author:caller}]))marksFor(view.instance.instrumentInstanceId).configuration=saved.revision
-             });captureFailed ||= outcome.status==='failed'
-           }
-          modelMutationOutcomes.set(saved,{historyCapture:{status:captureFailed?'failed':'recorded',diagnostic:captureFailed?'configuration history capture unavailable for one or more current instances':null}})
-          return saved
-        }finally{transitioning=null}})
+        return saved
+      })
     },
-    setDelegateRegistered(registered){if(delegateRegistered===registered)return;delegateRegistered=registered;touchState()},
-    modelMutationOutcome(result){return result!==null&&typeof result==='object'?modelMutationOutcomes.get(result)??null:null},
-    async withModelRead(caller,sessionId,signal,effect){return queue.read(signal,async()=>{
-      const permit={open:true}
-      try{return await modelReadContext.run(permit,async()=>{
-        const before=(await modelIdentity(caller,id(sessionId,'sessionId'),signal)).identity
-        signal.throwIfAborted()
-        const result=await effect()
-        signal.throwIfAborted()
-        const after=(await modelIdentity(caller,sessionId,signal)).identity
-        if(canonical(before)!==canonical(after))throw new ControlsError('revision-conflict','current-view-changed: current source identity or scope changed')
-        signal.throwIfAborted();return result
-      })}finally{permit.open=false}
-    })},
-    async readModelIdentity(caller,sessionId,signal){return modelReadOrder(signal,async()=>(await modelIdentity(caller,id(sessionId,'sessionId'),signal)).identity)},
-    async readModelCurrent(caller,sessionId,signal,kind){
-      signal.throwIfAborted()
-      if(kind!==undefined&&!isRecordQueryKind(kind))throw new RecordRequestError('query-kind')
-      return modelCurrent(caller,id(sessionId,'sessionId'),signal,kind)
+    async readModelIdentity(caller,sessionId,signal){
+      if(caller.kind!=='agent'||caller.sessionId!==sessionId)denied('owner agent required')
+      return queue.read(signal,async()=>(await modelIdentity(caller,id(sessionId,'sessionId'),signal)).identity)
     },
-    async readModelSource(caller,sessionId,selector,signal){return modelReadSource(caller,id(sessionId,'sessionId'),selector,signal)},
     async readOwnerDecisionPolicy(caller,sessionId,signal){return queue.run(async()=>{
       const view=await requireOperator(caller,sessionId,signal),state=await ownerPolicies.read(view.instance)
       signal.throwIfAborted();return policySnapshot(view,state)
     })},
     async saveOwnerDecisionPolicy(caller,sessionId,input,signal){
-      const request=parseOwnerDecisionPolicySaveRequest(input),view=await requireOperator(caller,sessionId,signal)
+      const request=parseOwnerDecisionPolicySaveRequest(input)
+      const currentOwner=request.action==='enable'?ordinaryOwnerCut(sessionId):undefined
+      const store=currentOwner?policyStore(view=>decisionOwner(view,sessionId)&&currentOwner()):ownerPolicies
+      const view=await requireOperator(caller,sessionId,signal)
       return track(view.instance.instrumentInstanceId,async()=>{
         const current=await requireOperator(caller,sessionId,signal)
         if(canonical(current.instance)!==canonical(view.instance))throw new ControlsError('association-conflict','owner policy route changed')
-        const saved=await writeSnapshotAuthority(new Set([view.instance.instrumentInstanceId]),()=>ownerPolicies.save(current.instance,request,{kind:'user',principalId:caller.principalId,sessionId:null}))
+        const saved=await writeSnapshotAuthority(new Set([view.instance.instrumentInstanceId]),()=>store.save(current.instance,request,{kind:'user',principalId:caller.principalId,sessionId:null}))
         return freeze({appliedRevision:saved.appliedRevision,replayed:saved.replayed,operation:saved.operation,snapshot:policySnapshot(current,saved.state)})
       })
     },
-    async readSupervisionFacts(caller,sessionId,includeTicketModes,signal){return queue.run(async():Promise<SupervisionFacts>=>{
-      const {identity:who,view}=await modelIdentity(caller,id(sessionId,'sessionId'),signal)
-      requireManagement(view)
-      const assignment=who.scope.kind==='assigned'?{workflowId:who.scope.workflowId,ticketIds:who.scope.ticketIds}:undefined
-      let ticketModes:SupervisionFacts['ticketModes']=[]
-      if(includeTicketModes&&assignment&&assignment.ticketIds.length>0){
-        let records:InstrumentCurrentSnapshot|null=null
-        try{records=await instruments.readCurrent(caller.principalId,sessionId,signal)}catch{signal.throwIfAborted()}
-        if(records===null)ticketModes=null
-        else{
-          assertProjectionScope({records,windows:null},who.scope)
-          const ids=new Set(assignment.ticketIds)
-          ticketModes=records.tickets.filter(ticket=>ticket.workflowId===assignment.workflowId&&ids.has(ticket.localTicketId))
-            .map(ticket=>({workflowId:ticket.workflowId,localTicketId:ticket.localTicketId,...(ticket.value.suspicionMode===undefined?{}:{suspicionMode:ticket.value.suspicionMode})}))
-        }
-      }
-      await validateModelIdentity(caller,sessionId,who,signal)
-      signal.throwIfAborted()
-      return {instance:view.instance,policy:view.policy,...(assignment===undefined?{}:{assignment}),ticketModes}
-    })},
-    async readSession(caller,sessionId,signal){return snapshot(caller,id(sessionId,'sessionId'),signal)},
-    async readObservedSession(caller,sessionId,signal){return snapshot(caller,id(sessionId,'sessionId'),signal,'observed')},
-    async readSummaries(caller,request,signal){return summaries(caller,request,signal)},
-    async readInputProgress(caller,sessionId,signal){return inputProgress(caller,id(sessionId,'sessionId'),signal)},
+    async readSession(caller,sessionId,signal){requireUser(caller);return snapshot(caller,id(sessionId,'sessionId'),signal)},
+    async readObservedSession(caller,sessionId,signal){requireUser(caller);return snapshot(caller,id(sessionId,'sessionId'),signal,'observed')},
+    async readSummaries(caller,request,signal){requireUser(caller);return summaries(caller,request,signal)},
+    async readInputProgress(caller,sessionId,signal){requireUser(caller);return inputProgress(caller,id(sessionId,'sessionId'),signal)},
     async withSupervisionOwner(caller,sessionId,signal,read){return queue.read(signal,async()=>{
       if(caller.kind!=='user'||caller.principalId!==ports.operatorPrincipal||caller.sessionId!==null)denied('supervision history requires the authenticated operator')
       const resolve=async()=>{
@@ -2603,21 +1616,26 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       signal.throwIfAborted();return result
     })},
     async deliveryMap(caller, sessionId, request, signal) {
+      const { kind = 'delivery', ...input } = record(request, 'document request')
+      if (caller.kind === 'user') {
+        requireUser(caller)
+        if (input.action === 'adopt') denied('recommendation adoption requires the owner agent')
+      } else if (caller.kind !== 'agent' || caller.sessionId !== sessionId || caller.principalId !== 'agent:' + sessionId
+        || kind !== 'decisions' || (input.action !== 'mapped' && input.action !== 'adopt')) {
+        denied('only the owner agent can prepare or adopt a recommendation')
+      }
+      const currentOwner = ordinaryOwnerCut(sessionId)
+      if (!currentOwner()) denied('document access requires a live owner session')
       const view = await identity(caller, sessionId, signal)
       const authorize = async () => {
-        await check(caller, sessionId, signal)
         const { identity: who, view: live } = await modelIdentity(caller, sessionId, signal)
-        requireManagementTool(live, caller, 'window')
-        const teamDelivery = caller.kind === 'agent' && caller.sessionId === sessionId
-          && (request.kind === undefined || request.kind === 'delivery')
-        if (!projectionOwner(live, sessionId, who.scope, teamDelivery) || live.policy.tools.record !== true
-            || !live.policy.features.windows.requested || (request.kind === 'decisions' ? !recommendationConfigured(live) : !deliveryEnabled(live.policy))
-            || canonical(view.instance) !== canonical(live.instance))
-          denied('document mapping requires an authorized owner and enabled source; Team Leads can map delivery only')
+        if (!projectionOwner(live, sessionId, who.scope)
+            || (kind === 'decisions' ? !recommendationConfigured(live) : !deliveryEnabled(live.policy))
+            || canonical(view.instance) !== canonical(live.instance) || !currentOwner())
+          denied('document access requires an authorized ordinary owner and enabled source')
       }
       const run = async () => {
         await authorize()
-        const { kind = 'delivery', ...input } = request
         if (input.action !== 'mapped' && input.action !== 'map' && input.action !== 'unmap' && !(kind === 'decisions' && input.action === 'adopt'))
           throw new ControlsError('invalid-input','unsupported document operation')
         if (kind === 'delivery') {
@@ -2654,7 +1672,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         const projected = await decisions.view(true)
         const page = mappedDecisionsPage(projected, decisions.configuration, input)
         await authorize()
-        if (!projected || projected.pending === null) return { ...page, recommendations: [] }
+        if (caller.kind === 'user') return page
+        const next = page.next && { action: 'prepare', offset: page.next.offset, version: page.next.version }
+        if (!projected || projected.pending === null) return { recommendations: [], next }
         const policy = await ownerPolicies.read(view.instance).catch(() => null)
         const userInput = policy?.enabled ? await decisionInputCut(ports, sessionId, signal) : null
         await authorize()
@@ -2662,9 +1682,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           instance:view.instance,actorSessionId:sessionId,view:projected,policy,now,userInput,
         }) : []
         await authorize()
-        return { ...page, recommendations: recommendations.filter(item => page.sources.some(s => s.workflowId === item.workflowId)) }
+        return { next, recommendations: recommendations.filter(item => page.sources.some(s => s.workflowId === item.workflowId)) }
       }
-      return request.action === 'mapped' ? queue.run(run) : track(view.instance.instrumentInstanceId, run)
+      return input.action === 'mapped' ? queue.run(run) : track(view.instance.instrumentInstanceId, run)
     },
     async notificationCommitted(ownerSessionId,notificationId,messageId){
       if (retiredNotification(notificationId)) return
@@ -2680,51 +1700,15 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const owner=cachedSessions.get(ownerSessionId);if(owner)consumptionProgram.trackCommit(owner.instance.instrumentInstanceId,commit)
       await commit
     },
-    teamAction,teamMemberContext,
-    async admitTeamMember(caller,signal){await teamActor(caller,signal,false,true)},
     async created(caller,signal,actualAgent){
       if(caller.sessionId===null||!await allowsCollaboration(caller.sessionId,undefined,signal))return
       try{
       const eligible=async(view:SessionControlsView)=>await managingView(view,caller.sessionId!,signal)&&await managingView(view,String(actualAgent.id),signal)
-      const dispatch=nativeDispatch.getStore()
       const header=actualAgent.session.header,sessionId=String(actualAgent.id)
       if(header.origin==='subagent'&&!await allowsCollaboration(sessionId,undefined,signal,true))return
-      const matches=(execution:ManagedExecution)=>header.id===sessionId&&header.origin==='subagent'&&header.parentSession===execution.parentSessionId&&ports.liveAgent(sessionId)===actualAgent&&!disposedExecutions.has(actualAgent)
-      const canAttach=async(execution:ManagedExecution)=>matches(execution)&&await allowsCollaboration(sessionId,execution.workspaceId,signal,true)&&matches(execution)
-      if(dispatch?.accepting&&dispatch.childId===sessionId&&matches(dispatch.execution)){
-        const execution=dispatch.execution
-        await track(execution.token.instrumentInstanceId,async()=>{
-          if(!dispatch.accepting||dispatch.observed||!await canAttach(execution)||!dispatch.accepting)return
-          dispatch.observed=true;attachExecution(actualAgent,execution)
-          // Native creation establishes an execution lease only. The business assignment is
-          // a separate effect of the delegate receipt path after confirming the header.
-          await update(old=>({...old,bindings:[...old.bindings,{...execution.token,sessionId,parentSessionId:execution.parentSessionId,runtimeId,released:false}]}),()=>canAttach(execution))
-          if(await canAttach(execution))await sendReceipt(execution.token,'accepted')
-        })
-      }
-      if(!dispatch?.accepting&&header.origin==='subagent'){
-        const managed=managedExecutions.get(sessionId)
-        if(managed){
-          try{await track(managed.token.instrumentInstanceId,async()=>{
-            if(managedExecutions.get(sessionId)!==managed||!await canAttach(managed))return
-            if(managed.released){
-              // The previous lease has a release receipt. Reserve the next generation for
-              // the same lane; in-place metadata and the weak attachment retain no runtime objects.
-              const reservation=await windowsProgram.reserveExecution(managed.principalId,managed.parentSessionId,{operationId:'readmit:'+randomUUID(),executionId:managed.token.executionId,workflowId:managed.workflowId,localTicketId:managed.localTicketId})
-              if(!reservation.dispatchable)return
-              managed.token=reservation.token;managed.released=false
-              if(!await canAttach(managed))return
-              attachExecution(actualAgent,managed)
-              await update(old=>({...old,bindings:[...old.bindings.filter(b=>b.sessionId!==sessionId),{...managed.token,sessionId,parentSessionId:managed.parentSessionId,runtimeId,released:false}]}),()=>canAttach(managed))
-            }else if(exactExecutions.get(actualAgent)?.incarnation!==managed.incarnation){
-              attachExecution(actualAgent,managed)
-            }
-            if(await canAttach(managed))await sendReceipt(managed.token,'running')
-          })}catch(error){signal.throwIfAborted()/* Observation failure does not fail a wake. */}
-        }else{
+      if(header.origin==='subagent'){
           const parent=actualAgent.session.header.parentSession,view=parent&&cachedSessions.get(parent)
           if(view&&!knowledgeIsCurrent(view,false,'unmanaged-or-late-native-creation'))await track(view.instance.instrumentInstanceId,async()=>{if(await eligible(view))await markKnowledge(view,false,'unmanaged-or-late-native-creation')})
-        }
       }
       try{const view=await identity(caller,caller.sessionId!,signal);const createdEvent=nativeExecutionEvent(actualAgent,view,'created');if(createdEvent!==null)await recordNativeExecution(view,createdEvent);await track(view.instance.instrumentInstanceId,()=>initialize(view));if(view.instance.ownerSessionId===caller.sessionId)scheduleNotification(caller.sessionId,true)}
       catch(error){signal.throwIfAborted();if(!(error instanceof ControlsError)||!['unknown-session','unknown-workspace'].includes(error.code))throw error}
@@ -2732,7 +1716,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         signal.throwIfAborted()
         // Optional instrument observation must never become a serial native creation veto.
         const owner=cachedSessions.get(actualAgent.session.header.parentSession??caller.sessionId??'')
-        if(owner&&await managingView(owner,String(actualAgent.id),signal)){nativeWindows.set(owner.instance.instrumentInstanceId,false);historyFailures.set(owner.instance.instrumentInstanceId,'native child created; instrument recording failed: '+String(error).slice(0,1024))}
+        if(owner&&await managingView(owner,String(actualAgent.id),signal))markNativeExecutionFailure(String(actualAgent.id),error,owner.instance.instrumentInstanceId)
       }
     },
     async observe(event:HostEvent){
@@ -2769,40 +1753,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         discardSessionPresentation(id)
         coverageAssociationChanged(id,cachedSessions.get(id)?.instance.instrumentInstanceId,undefined)
         if(!eligible){nativeExecutionOwners.delete(id);clearNativeExecutionFailure(id)}
-        cachedSessions.delete(id);nativeWindows.delete(id)
+        cachedSessions.delete(id)
       }
-      if(alreadyDisposed())return
-      const attached=actual===undefined?undefined:exactExecutions.get(actual)
-      if(actual!==undefined&&attached!==undefined){
-        const {execution,incarnation}=attached
-        const exactCurrent=()=>current()&&execution.incarnation===incarnation&&managedExecutions.get(actual.id)===execution
-          &&(event.kind==='agent-disposed'||ports.liveAgent(event.sessionId)===actual)
-        const canObserve=async()=>exactCurrent()&&await allowsCollaboration(event.sessionId,execution.workspaceId,undefined,true)&&exactCurrent()
-        const forget=()=>{exactExecutions.delete(actual);disposedExecutions.add(actual)}
-        if(!eligible){
-          if(event.kind==='agent-disposed'){
-            forget()
-            if(exactCurrent()){managedExecutions.delete(actual.id);receiptStates.delete(execution.token.leaseId)}
-          }
-          return
-        }
-        await track(execution.token.instrumentInstanceId,async()=>{
-          if(event.kind==='agent-disposed'&&disposedExecutions.has(actual))return
-          const permitted=await canObserve()
-          if(event.kind==='agent-disposed'){
-            forget()
-            if(!exactCurrent())return // A stale dispose cannot release the replacement's lease.
-            const token=execution.token
-            try{
-              if(!permitted){managedExecutions.delete(actual.id);return}
-              await update(old=>({...old,bindings:old.bindings.map(b=>b.sessionId===actual.id&&b.leaseId===token.leaseId?{...b,released:true}:b)}),canObserve)
-              if(await canObserve()){await sendReceipt(token,'released');execution.released=true}
-            }finally{execution.incarnation=null;receiptStates.delete(token.leaseId)}
-          }else if(permitted&&event.kind==='agent-status'&&event.status==='running'&&!execution.released)await sendReceipt(execution.token,'running')
-          // Idle and subagent/end are not execution-release proofs.
-        })
-        return
-      }
+      if(event.kind==='agent-disposed'&&actual)disposedExecutions.add(actual)
       if(eligible&&current()&&actual?.session.header.origin==='subagent'){
         const parent=actual.session.header.parentSession,view=parent&&cachedSessions.get(parent)
         if(view&&!knowledgeIsCurrent(view,false,'unmanaged-native-execution-observed'))await track(view.instance.instrumentInstanceId,async()=>{if(current()&&await managingView(view,event.sessionId)&&current())await markKnowledge(view,false,'unmanaged-native-execution-observed')})
@@ -2812,7 +1765,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     async preStep(caller,signal,acceptedMessages,stepKey){return prepare(caller,stepKey??('serial:'+(++stepSerial)),signal,acceptedMessages)},
     coordinatorAdmissible(agent,stepKey,signal){
       const step=snapshotSteps.get(agent),proof=step?.pointer
-      return !closing&&!signal.aborted&&step?.session===agent.session&&step.key===stepKey&&proof?.coordinator===true
+      return !ports.teamState?.(agent.id,agent.id)&&ports.liveAgent(agent.id)===agent&&!closing&&!signal.aborted&&step?.session===agent.session&&step.key===stepKey&&proof?.coordinator===true
         &&proof.signal===signal&&!authorityWriting(proof.instanceId)&&proof.epoch===snapshotAuthority.epoch(proof.instanceId)
     },
     resetReferences(agent,stepKey){
@@ -2827,7 +1780,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     },
     snapshotAdmissible(agent,stepKey,message){
       const step=snapshotSteps.get(agent),approved=step?.approved
-      if(closing||step?.session!==agent.session||step.key!==stepKey||ports.liveAgent(agent.id)!==agent
+      if(closing||ports.teamState?.(agent.id,agent.id)||step?.session!==agent.session||step.key!==stepKey||ports.liveAgent(agent.id)!==agent
         ||approved===undefined||authorityWriting(approved.instanceId)||approved.epoch!==snapshotAuthority.epoch(approved.instanceId)
         ||(!sameSnapshot(message,approved.message)&&message!==approved.fallback?.full))return false
       // Outer native middleware can await after prepare. Re-prove only a body candidate
@@ -2838,37 +1791,21 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       if(proof===undefined)return true
       const {cut,instance,permission,ownerPolicy}=proof,key=instance.instrumentInstanceId
       if(ownerPolicy.expiresAt!==null&&(ownerPolicy.status==='active'&&now()>=ownerPolicy.expiresAt||ownerPolicy.status==='expired'&&now()<ownerPolicy.expiresAt))return false
-      try{return !stateWriting(key)&&cut.epoch===modelEpoch.epoch(key)&&(cut.decisionOnly||!cut.eventDriven||!historyFailures.has(key))
-        &&(cut.decisionOnly||cut.teamToken===teamVersion(ports.teamState?.(agent.id,instance.ownerSessionId,'compact')))
+      try{return !stateWriting(key)&&cut.epoch===modelEpoch.epoch(key)
         &&(cut.eventDriven||performance.now()-cut.observedAt<reconciliationMs)
-        &&sameSources(cut.sources,sourceProof(instance,permission,cut.decisionOnly))
-        &&(typeof cut.history!=='number'||cut.history===historyProof(key))
-        &&cut.liveToken===captureModelLiveCut(instance.ownerSessionId,cut.decisionOnly).token(cut.dependencies)
+        &&sameSources(cut.sources,sourceProof(instance,permission))
+        &&cut.liveToken===captureLiveCut(instance.ownerSessionId).token(cut.dependencies)
       }catch{return false}
     },
-    context(caller){
-      const id=caller.sessionId
-      if(id===null||caller.kind!=='agent'||caller.principalId!=='agent:'+id)return ''
-      const view=cachedSessions.get(id),agent=ports.liveAgent(id)
-      if(view===undefined||agent===undefined||!fullCollaboration(view.policy)||recordTool(view.policy)!==true||!teamModelAllowed(view,id))return ''
-      const instanceId=view.instance.instrumentInstanceId
-      if(authorityWriting(instanceId))return ''
-      if(view.association.parentSessionId===null&&view.instance.ownerSessionId===id
-        &&agent.session.header.parentSession===undefined&&agent.session.header.origin!=='subagent'){
-        const options=view.policy.tools.history?'workflows_record for records or workflows_history for scoped history':'workflows_record for records'
-        return 'Collaboration instruments are point-in-time observations. When an action requires current facts, use '+options+'. Native validation still applies.'
-      }
-      const step=snapshotSteps.get(agent),proof=step?.pointer
-      return step?.session===agent.session&&proof?.coordinator===false&&proof.instanceId===instanceId
-        &&proof.epoch===snapshotAuthority.epoch(instanceId)&&!proof.signal.aborted
-        ?'Assigned collaboration instruments are point-in-time observations. Use workflows_record for authorized task details only when the next action requires current facts. Native validation still applies.':''
-    },
-    async historyAction(caller,sessionId,input,signal,projectRead){
-      const r=record(input,'history action'),view=await identity(caller,sessionId,signal)
+    async historyAction(caller,sessionId,input,signal){
+      requireUser(caller)
+      const r=record(input,'history action')
+      if(r.action==='set-context')throw new ControlsError('invalid-input','unknown history action')
+      const view=await identity(caller,sessionId,signal,false)
       const reading=r.action==='query'||r.action==='detail'
       const requireCurrentOwner=async()=>{
         const current=await identity(caller,sessionId,signal,false)
-        requireManagementTool(current,caller,'history')
+        requireManagement(current)
         if(canonical([current.instance,current.association])!==canonical([view.instance,view.association]))throw new ControlsError('association-conflict','history owner changed during operation')
         if((await scope(caller.principalId,sessionId,current,signal)).kind!=='coordinator')denied('session history requires actual owner coordinator')
         signal.throwIfAborted()
@@ -2880,30 +1817,13 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           record(input,'history query action',['action','query'])
           if(record(r.query,'history query').kind==='viewer')throw new HostOperationError('unsupported','personal viewer history is not exposed by shared owner history; use the original instrument personal view read')
         }
-        const issueCommit:HistoryCommit|undefined=reading?async write=>{
-          await requireCurrentOwner()
-          signal.throwIfAborted()
-          return committing(view.instance.instrumentInstanceId,write)
-        }:undefined
-        const publishRead=async(result:unknown,sources:readonly import('./controls/history.js').HistoryRow[])=>{
-          if(!projectRead){await requireCurrentOwner();return result}
-          const {identity:who}=await modelIdentity(caller,sessionId,signal)
-          if(who.scope.kind!=='coordinator')denied('session history requires actual owner coordinator')
-          if(canonical(who.instance)!==canonical(view.instance))throw new ControlsError('revision-conflict','history authorization cut changed')
-          signal.throwIfAborted()
-          // Hold the same effects permit through publication. No per-row authority
-          // reads and no re-entry into the effect queue while building locators.
-          return projectRead(who,result,sources)
-        }
+        const publishRead=async(result:unknown)=>{await requireCurrentOwner();return result}
         let records:RuntimeSnapshot['records']=null
         const sourceRefreshFailures:string[]=[]
-        const sourceFailure=(stage:'records'|'other-sources'|'windows revision',error:unknown)=>{
+        const sourceFailure=(stage:'records'|'windows revision',error:unknown)=>{
           signal.throwIfAborted()
-          sourceRefreshFailures.push(stage+': '+(projectRead?'unavailable':String(error)))
+          sourceRefreshFailures.push(stage+': '+String(error))
         }
-        try{records=await instruments.read(caller.principalId,sessionId,{},signal);signal.throwIfAborted();await captureBusiness(view,records,signal,issueCommit)}catch(error){sourceFailure('records',error)}
-        signal.throwIfAborted()
-        try{await captureOthers(view,caller,signal,issueCommit);signal.throwIfAborted()}catch(error){sourceFailure('other-sources',error)}
         const history=await historyFor(view)
         signal.throwIfAborted()
         if(r.action==='compact-source'||r.action==='purge-source'){
@@ -2938,6 +1858,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
             const sourceRemovedVersions=sourceCleanupCount(r.action,r.domain,prior),derivedPurgedRows=planned.historyIds.length===0?0:null
             return {...prior,operationId,replayed:true,derivedOutcome:'completed',derivedPurgedRows,acknowledgedSuppressionRows:0,derivedHistoryDeleted:deletionEvidence(derivedPurgedRows),
               sourceOutcome:'completed',sourceRemovedVersions,sourceRecordsDeleted:deletionEvidence(sourceRemovedVersions),nativeConversationDeleted:false}
+          }
+          if(r.domain==='records'&&(!planned||targets.some(target=>target.kind==='task-reference'))){
+            records=await instruments.read(caller.principalId,sessionId,{},signal)
+            signal.throwIfAborted()
           }
           // V6 source cleanup removes a contiguous prefix for each selected record. Reject
           // the entire cut before *any* derived suppression, including on an unfinished plan.
@@ -3048,167 +1972,31 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           return receipt
         }
         if(r.action==='query'){
-          const {page,rows}=await waitForAbort(signal,()=>history.queryWithSources(r.query as unknown as HistoryQuery))
+          const page=await waitForAbort(signal,()=>history.query(r.query as unknown as HistoryQuery))
+          let recordsRevision:number|null=null
+          try{recordsRevision=(await instruments.readSummary(caller.principalId,sessionId,signal)).revision}catch(error){sourceFailure('records',error)}
           let windowRevision:number|null=null
           try{const raw=await readCaptureSource(ports.windowStorage,ports.captureWindowStorage?.bind(ports),store=>store.read(view.instance.instrumentInstanceId),signal);windowRevision=raw===undefined?0:memoized(raw,parseWindowDocument).revision}catch(error){sourceFailure('windows revision',error)}
           signal.throwIfAborted()
-          return publishRead({...page,sourceRevisions:{records:records?.revision??null,windows:windowRevision},sourceRefresh:{status:sourceRefreshFailures.length?'unknown':'current',failures:sourceRefreshFailures}},rows)
+          return publishRead({...page,sourceRevisions:{records:recordsRevision,windows:windowRevision},sourceRefresh:{status:sourceRefreshFailures.length?'unknown':'current',failures:sourceRefreshFailures}})
         }
         if(r.action==='detail'){
           record(input,'history detail action',['action','historyIds'])
           const detail=await waitForAbort(signal,()=>history.detail(array(r.historyIds,'historyIds').map(value=>id(value,'historyId'))))
           signal.throwIfAborted()
-          return publishRead({...detail,sourceRefresh:{status:sourceRefreshFailures.length?'unknown':'current',failures:sourceRefreshFailures}},detail.rows)
+          return publishRead(detail)
         }
         if(r.action==='compact'){record(input,'history compact action',['action']);return history.compact()}
-        if(r.action==='set-context'||r.action==='purge'){
+        if(r.action==='purge'){
           const result=await history.apply(input as unknown as HistoryAction,{kind:'authored',domain:'history-actions',author:parseHostJson(caller),recordedAt:null,coverage:'recorded-history'},signal)
-          return r.action==='purge'?{...result,scope:'derived-session-history',sourceRecordsDeleted:false,nativeConversationDeleted:false}:result
+          return {...result,scope:'derived-session-history',sourceRecordsDeleted:false,nativeConversationDeleted:false}
         }
-        throw new ControlsError('invalid-input','unknown history action; accepted actions: query, detail, set-context, purge, compact, compact-source, purge-source')
+        throw new ControlsError('invalid-input','unknown history action; accepted actions: query, detail, purge, compact, compact-source, purge-source')
       }
-      // Source opens stay ordered. Query/backfill only claims durability at a real
-      // capture CAS; ordinary mutation commands keep their existing admission fence.
+      // Query and detail never create new history, including on cold reopen.
       return reading?queue.run(effect):track(view.instance.instrumentInstanceId,effect)
     },
-    async delegate(caller,input,exec){
-      if(caller.kind!=='agent'||caller.sessionId===null)denied('delegation requires actual native agent')
-      const r=record(input,'delegation',['description','prompt','provider','operationId','workflowId','ticketIds'])
-      if(typeof r.description!=='string'||!r.description.trim()||typeof r.prompt!=='string'||!r.prompt.trim())throw new ControlsError('invalid-input','description and prompt are required text')
-      const provider=r.provider??'spawn';if(provider!=='spawn'&&provider!=='fork')throw new ControlsError('invalid-input','unsupported provider; accepted provider values: spawn, fork')
-      const operationId=id(r.operationId??exec.callId,'operationId'),view=await identity(caller,caller.sessionId,exec.signal)
-      const requireDelegationPolicy=async()=>{requireManagementTool(view,caller,'delegate');if(!await managingView(view,caller.sessionId!))throw new ControlsError('feature-disabled','collaboration is unavailable for this session')}
-      const workflowId=r.workflowId===undefined?null:id(r.workflowId,'workflowId'),ticketIds=r.ticketIds===undefined?[]:array(r.ticketIds,'ticketIds').map(value=>id(value,'ticketId'))
-      if (new Set(ticketIds).size !== ticketIds.length || (workflowId === null) !== (ticketIds.length === 0))
-        throw new ControlsError('invalid-input', 'ticketIds must be unique and supplied together with workflowId')
-      const checkGrant = async () => {
-        await check(caller, caller.sessionId!, exec.signal)
-        const parent = await controls.readSession(caller.principalId, caller.sessionId!, exec.signal)
-        requireManagementTool(parent, caller, 'delegate')
-        if (parent.instance.instrumentInstanceId !== view.instance.instrumentInstanceId) denied('delegation owner changed')
-        const doc = await load(exec.signal)
-        const sources = await grantSources(doc, parent, caller.sessionId!, workflowId, ticketIds, exec.signal, 'delegate')
-        return { doc, stamp: sourceVersion(sources) }
-      }
-      // Preserve the request identity of existing ordinary delegations across upgrades.
-      const fingerprint=createHash('sha256').update(JSON.stringify([caller.sessionId,r.description,r.prompt,provider,null,r.workflowId??null,r.ticketIds??[]])).digest('hex')
-      const journal=await ports.openUnitStorage('delegation_'+createHash('sha256').update(view.instance.instrumentInstanceId).digest('hex').slice(0,48),parseDelegationJournal)
-      const intent=await queue.run(async()=>{
-        const { stamp } = await checkGrant()
-        const raw=await journal.read(),old=raw===undefined?{revision:0,rows:[]}:parseDelegationJournal(raw),prior=old.rows.find(row=>row.operationId===operationId)
-        if(prior){if(prior.fingerprint!==fingerprint)throw new ControlsError('operation-conflict','delegation operationId changed request');return {row:prior,replayed:true}}
-        // Read existing receipts even when creation is no longer supported.
-        if(!ports.createContinuable)throw new HostOperationError('unsupported','native continuable creation is unavailable; no child was requested')
-        const row={operationId,parentSessionId:caller.sessionId!,fingerprint,childId:randomUUID(),result:null,
-          ...(workflowId === null ? {} : { taskStamp: stamp })}
-        if(!await journal.compareAndSwap(old.revision,{revision:increment(old.revision),rows:[...old.rows,row]}))throw new ControlsError('concurrent-update','delegation intent changed')
-        return {row,replayed:false}
-      })
-      const saveResult=async(result:HostJson)=>queue.run(async()=>{const old=parseDelegationJournal(await journal.read());await requireDelegationPolicy();if(!await journal.compareAndSwap(old.revision,{revision:increment(old.revision),rows:old.rows.map(row=>row.operationId===operationId?{...row,result}:row)}))throw new ControlsError('concurrent-update','delegation outcome changed')})
-      // Current verifiable state is reported separately from the original result. Replay only reads;
-      // it never creates, grants or rewrites history. An unreadable recovery is null, not a failure.
-      const recoveryFor=async(childId:string):Promise<DelegationRecovery|null>=>{
-        try{
-          return await queue.run(async () => {
-            const { doc, stamp } = await checkGrant()
-            const row = doc.assignments.find(row => row.sessionId === childId && row.parentSessionId === caller.sessionId)
-            if (workflowId !== null && intent.row.taskStamp !== stamp) return null
-            if (row && workflowId !== null) {
-              const ordered = ticketIds.map(ticket => row.taskSources?.[row.ticketIds.indexOf(ticket)])
-              if (ordered.includes(undefined) || sourceVersion(ordered) !== stamp) return null
-            }
-            if (row && (await ports.sessionFacts(childId, exec.signal)).header.parentSession !== caller.sessionId) return null
-            return freeze({ assignment: delegationAssignment(row, view.instance.instrumentInstanceId, workflowId, ticketIds) })
-          })
-        }catch{return null}
-      }
-      if(intent.replayed){
-        if(intent.row.result!==null){
-          // Only a recorded legacy result proves the grant. Never project old metadata.
-          const saved=record(intent.row.result,'delegation result'),recorded=saved.recording==='recorded'
-          const childId=typeof saved.childId==='string'?saved.childId:intent.row.childId
-          return parseHostJson({accepted:saved.accepted,childId,recording:saved.recording,replayed:true,
-            ...(saved.messageId===undefined?{}:{messageId:saved.messageId}),
-            ...(saved.accepted===true?{creation:'accepted'}:{}),assignment:saved.assignment??(recorded?'granted':'unknown'),
-            recovery:await recoveryFor(childId)})
-        }
-        return parseHostJson({accepted:null,childId:intent.row.childId,replayed:true,recording:'unknown',assignment:'unknown',recovery:await recoveryFor(intent.row.childId)})
-      }
-      let dispatch:Dispatch|null=null
-      if(view.policy.extensionEnabled&&view.policy.features.windows.requested){
-        try{
-          const reservation=await track(view.instance.instrumentInstanceId,async()=>{await requireDelegationPolicy();return windowsProgram.reserveExecution(caller.principalId,caller.sessionId!,{operationId:'delegate-reserve:'+operationId,executionId:operationId,workflowId,localTicketId:ticketIds.length===1?ticketIds[0]!:null})})
-          if(reservation.replayed||!reservation.dispatchable)throw new ControlsError('operation-conflict','delegation reservation replay is not permission to redispatch')
-          dispatch={childId:intent.row.childId,accepting:true,observed:false,execution:{principalId:caller.principalId,parentSessionId:caller.sessionId,workspaceId:view.instance.controlWorkspaceId,token:reservation.token,workflowId,localTicketId:ticketIds.length===1?ticketIds[0]!:null,dispatchedTicketIds:ticketIds,released:false,incarnation:null}}
-        }catch(error){exec.signal.throwIfAborted();if(error instanceof ControlsError&&['access-denied','invalid-input','operation-conflict','feature-disabled'].includes(error.code))throw error}
-      }
-      let receipt:Awaited<ReturnType<NonNullable<HostPorts['createContinuable']>>>
-      let stamp: string
-      try {
-        exec.signal.throwIfAborted()
-        await requireDelegationPolicy()
-        stamp = (await queue.run(checkGrant)).stamp
-        if (workflowId !== null && stamp !== intent.row.taskStamp) denied('delegation task source changed before creation')
-        const create = () => ports.createContinuable!(exec,{provider,label:r.description as string,prompt:r.prompt as string,childId:intent.row.childId})
-        receipt = await (dispatch ? nativeDispatch.run(dispatch,create) : create())
-      }
-      catch(error){if(dispatch)try{await track(view.instance.instrumentInstanceId,async()=>{if(await managingView(view,caller.sessionId!))await sendReceipt(dispatch!.execution.token,'unknown')})}catch{}throw error}
-      finally{if(dispatch)dispatch.accepting=false}
-      if(dispatch&&!dispatch.observed)try{await track(view.instance.instrumentInstanceId,async()=>{if(await managingView(view,caller.sessionId!))await sendReceipt(dispatch!.execution.token,'unknown')})}catch{}
-      // The receipt already proved native acceptance: every later metadata failure keeps the
-      // child identity and reports which effect actually happened. No post-acceptance path creates
-      // again or grants implicitly.
-      let assignment:DelegationAssignment='not-attempted'
-      try{
-        if(receipt.childId!==intent.row.childId)throw new ControlsError('association-conflict','native child differs from planned identity')
-        if(!ports.flushSession||!await ports.flushSession(receipt.childId,exec.signal))throw new ControlsError('storage-uncertain','accepted child native header checkpoint unavailable')
-        const facts=await ports.sessionFacts(receipt.childId,exec.signal)
-        if(facts.header.id!==receipt.childId)throw new ControlsError('association-conflict','native header differs from accepted child identity')
-        if(facts.header.origin!=='subagent'||facts.header.parentSession!==caller.sessionId)throw new ControlsError('association-conflict','native parent differs from actual caller')
-        await requireDelegationPolicy()
-        try{await delegateAssignmentWrite.run(stamp,()=>facade.assign!(caller,{sessionId:receipt.childId,workflowId,ticketIds},exec.signal))}
-        catch(error){assignment=storageUncertain(error)?'unknown':'failed';throw error}
-        assignment='granted'
-      }catch(error){
-        const failed=parseHostJson({accepted:true,childId:receipt.childId,messageId:receipt.messageId,replayed:false,recording:'failed',creation:'accepted',assignment,diagnostic:String(error)})
-        try{await saveResult(failed)}
-        catch{return parseHostJson({...record(failed,'delegation result'),persistence:'failed'})}
-        return failed
-      }
-      const result=parseHostJson({accepted:true,childId:receipt.childId,messageId:receipt.messageId,replayed:false,recording:'recorded',creation:'accepted',assignment:'granted'})
-      try{await saveResult(result)}
-      catch(error){return parseHostJson({...record(result,'delegation result'),recording:'failed',persistence:'failed',diagnostic:String(error)})}
-      return result
-    },
-    async assign(caller,input,signal){
-      const r=record(input,'task delegation',['sessionId','workflowId','ticketIds']),target=id(r.sessionId,'child sessionId'),workflowId=optionalTicketId(r.workflowId,'workflowId')
-      const ticketIds=r.ticketIds===undefined?[]:array(r.ticketIds,'ticketIds').map(value=>id(value,'ticketId'))
-      if(new Set(ticketIds).size!==ticketIds.length||(workflowId===null)!==(ticketIds.length===0))throw new ControlsError('invalid-input','ticketIds must be unique and supplied together with workflowId')
-      const parent=await identity(caller,caller.sessionId!,signal),facts=await ports.sessionFacts(target,signal)
-      if(facts.header.origin!=='subagent'||facts.header.parentSession!==caller.sessionId)denied('task grant requires actual direct managed child')
-      const child=await queue.run(async()=>{requireManagementTool(parent,caller,'assign');await requireCollaboration(target,signal);return ensureSession(ports.operatorPrincipal,target,signal)})
-      if(child.instance.instrumentInstanceId!==parent.instance.instrumentInstanceId)denied('cannot grant another owner instance')
-      const saved = await track(parent.instance.instrumentInstanceId,async()=>{
-        await check(caller,caller.sessionId!,signal);requireManagementTool(parent,caller,'assign');signal.throwIfAborted()
-        const currentParent=await controls.readSession(caller.principalId,caller.sessionId!),currentChild=await controls.readSession(ports.operatorPrincipal,target)
-        if(currentParent.instance.instrumentInstanceId!==currentChild.instance.instrumentInstanceId)denied('task grant identity changed')
-        return update(async old=>{
-          const taskSources = await grantSources(old, currentParent, caller.sessionId!, workflowId, ticketIds, signal, 'assign')
-          const expected = delegateAssignmentWrite.getStore()
-          if (expected !== undefined && sourceVersion(taskSources) !== expected) denied('delegation task source changed during creation')
-          const actual=await ports.sessionFacts(target,signal)
-          if(actual.header.origin!=='subagent'||actual.header.parentSession!==caller.sessionId)denied('task grant parent changed')
-          const provenance = workflowId === null ? {} : { taskSources }
-          return {...old,assignments:[...old.assignments.filter(a=>a.sessionId!==target),{sessionId:target,parentSessionId:caller.sessionId!,instrumentInstanceId:currentParent.instance.instrumentInstanceId,workflowId,ticketIds,...provenance}]}
-        })
-      })
-      const { taskSources: _, ...assignment } = saved.assignments.find(row => row.sessionId === target)!
-      const receipt = freeze({ assignments: [assignment] })
-      const outcome = modelMutationOutcomes.get(saved)
-      if (outcome) modelMutationOutcomes.set(receipt, outcome)
-      return receipt
-    },
-    async dispose(){closing=true;notificationLifetime.abort();guard();await Promise.allSettled([...notificationFlights.values()]);await queue.drain();nativeDispatch.disable();cachedSessions.clear();nativeWindows.clear();baselines.clear();managedExecutions.clear()}
+    async dispose(){closing=true;notificationLifetime.abort();await Promise.allSettled([...notificationFlights.values()]);await queue.drain();associationAdmission.disable();cachedSessions.clear();baselines.clear()}
   }
   // Reconstruct only metadata/known host objects. Never resume a cold session for a dashboard.
   for(const agent of ports.liveAgents()){
@@ -3217,7 +2005,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     try{
       const view=await identity(caller,agent.id)
       await track(view.instance.instrumentInstanceId,()=>initialize(view))
-      if(!readmitted.has(view.instance.instrumentInstanceId)&&await allowsView(view,agent.id)){readmitted.add(view.instance.instrumentInstanceId);await readmitPersistedLanes(view)}
       if(view.instance.ownerSessionId===agent.id)scheduleNotification(agent.id,true)
     }catch(error){if(!(error instanceof ControlsError)||!['unknown-session','unknown-workspace','feature-disabled'].includes(error.code))throw error}
   }

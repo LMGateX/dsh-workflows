@@ -133,7 +133,7 @@ test('native cold creators, cold wake and Host remount keep the exact runtime-ro
   // Host mounted after these live fixture Agents and does not create records
   // when previously OFF. Exercise the admitted pre-step before probing reads.
   await runtime.preStep(caller('root'), signal())
-  const read = () => runtime.readSession(caller('root'), 'root', signal())
+  const read = () => runtime.readSession(operator, 'root', signal())
   const first = await read()
   assert.equal(first.windows.S.used, 1, 'fork child is excluded and the two cold creator edges cannot lose c')
   assert.equal(first.windows.S.countKnown, true)
@@ -145,7 +145,7 @@ test('native cold creators, cold wake and Host remount keep the exact runtime-ro
   assert.equal(observations, baseline, 'ordinary native count reads perform no catalog or SessionQuery I/O')
   await mounted.dispose(); mounts.pop(); mounted = await mount()
   assert.equal((await read()).windows.S.used, 1, 'hot remount has no old counter membership to help')
-  assert.equal((await runtime.readModelCurrent(caller('root'), 'root', signal())).windows.S.used, 1)
+  assert.equal((await runtime.readObservedSession(operator, 'root', signal())).windows.S.used, 1)
   gates.get('c').resolve(); await until(() => ctx.agents.get('c') === undefined)
   await until(() => mounted.ports.nativeSubagentStops('root').some(row => row.sessionId === 'c'))
   const stopped = await read()

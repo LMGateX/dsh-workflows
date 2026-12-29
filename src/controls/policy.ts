@@ -106,16 +106,10 @@ export function recordTool(policy: EffectivePolicy): ToolSelection['record'] {
 
 /** Select names, not authority. Actual registration and caller authorization are still mandatory. */
 export function selectedTools(policy: EffectivePolicy, owner: boolean): string[] {
-  if (!fullCollaboration(policy)) return []
-  const result: string[] = []
-  for (const key of TOOL_NAMES) {
-    // Preserve old sparse preferences for round-trips, never as a new grant.
-    if (key === 'worktree' || key === 'resource' || policy.tools[key] !== true) continue
-    if (key === 'window') {
-      if (owner && recordTool(policy) && policy.features.windows.requested) result.push('workflows_mapping')
-    } else result.push('workflows_' + key)
-  }
-  return result
+  // Old sparse policy keys remain readable but cannot register retired tools.
+  return owner && fullCollaboration(policy) && recordTool(policy) && policy.tools.window
+    && policy.features.windows.requested && policy.features.pendingDecisions.status === 'configured'
+    ? ['workflows_recommendation'] : []
 }
 
 /** No new-work automation and no guessed numeric capacities. */

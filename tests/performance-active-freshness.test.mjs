@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, mountedFixture, core, actualAgent, deferred, policy, caller, signal } from './fixtures/runtime-host.mjs'
+import { operator, fixture, mountedFixture, core, actualAgent, deferred, policy, caller, signal } from './fixtures/runtime-host.mjs'
 
 function fullReads(t) {
   let count = 0
-  const read = core.SessionInstruments.prototype.read
-  core.SessionInstruments.prototype.read = async function(...args) { count++; return read.apply(this, args) }
-  t.after(() => { core.SessionInstruments.prototype.read = read })
+  const read = core.SessionInstruments.prototype.readCurrent
+  core.SessionInstruments.prototype.readCurrent = async function(...args) { count++; return read.apply(this, args) }
+  t.after(() => { core.SessionInstruments.prototype.readCurrent = read })
   return () => count
 }
 async function warm(t) {
@@ -51,11 +51,11 @@ test('an immutable start cut cannot acquire mutated count-state fields across bo
   f.ports.nativeSubagentCountState = () => state
   f.ports.nativeSubagentActivity = async () => ({ known: state.known, running: 0, total: 0, reason: state.reason })
   f.agents.get('old-child').status = 'running' // force a miss, with no lifecycle delivery
-  const entered = deferred(), release = deferred(), read = f.ports.readPolicyGrants.bind(f.ports)
+  const entered = deferred(), release = deferred(), read = f.instrumentStorage.read.bind(f.instrumentStorage)
   let blocked = false
-  f.ports.readPolicyGrants = async (...args) => { if (!blocked) { blocked = true; entered.resolve(); await release.promise } return read(...args) }
+  f.instrumentStorage.read = async (...args) => { if (!blocked) { blocked = true; entered.resolve(); await release.promise } return read(...args) }
   const pending = f.read()
-  await Promise.race([entered.promise, pending.then(() => assert.fail('read did not reach the grant boundary'))])
+  await Promise.race([entered.promise, pending.then(() => assert.fail('read did not reach the records boundary'))])
   Object.assign(state, { known: false, available: false, reason: 'native-subagent-service-unavailable' })
   release.resolve()
   assert.equal((await pending).windows.S.countKnown, false, 'one bounded rebuild must use the new count knowledge')
@@ -72,7 +72,7 @@ test('the mounted host copies current lister availability without catalog IO or 
     configureBeforeMount({ ctx }) { ctx.provide('subagents', native) },
     runtimeCreated(_runtime, value) { ports = value },
   })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   await read()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal((await read()).windows.S.countKnown, true)
@@ -185,11 +185,11 @@ test('native execution identities stay relevant outside the live owner chain', a
 test('miss dependencies discovered after await are still tokenized from A including absence', async t => {
   const { f, before } = await warm(t)
   await seedAssociations(f, before.instance)
-  const entered = deferred(), release = deferred(), read = f.ports.readPolicyGrants.bind(f.ports)
+  const entered = deferred(), release = deferred(), read = f.instrumentStorage.read.bind(f.instrumentStorage)
   let blocked = false
-  f.ports.readPolicyGrants = async (...args) => { if (!blocked) { blocked = true; entered.resolve(); await release.promise } return read(...args) }
+  f.instrumentStorage.read = async (...args) => { if (!blocked) { blocked = true; entered.resolve(); await release.promise } return read(...args) }
   const pending = f.read()
-  await Promise.race([entered.promise, pending.then(() => assert.fail('read did not reach the grant boundary'))])
+  await Promise.race([entered.promise, pending.then(() => assert.fail('read did not reach the records boundary'))])
   f.agents.set('outside', actualAgent('outside'))
   release.resolve()
   assert.equal((await pending).nativeExecutions[0].activity, 'idle', 'the bounded retry constructs from a new A')
@@ -199,11 +199,11 @@ test('miss dependencies discovered after await are still tokenized from A includ
 test('continuously changing live sources exhaust the bounded retry as a conflict', async t => {
   const { f } = await warm(t)
   f.agents.get('old-child').status = 'running' // start on a miss
-  const read = f.ports.readPolicyGrants.bind(f.ports)
-  f.ports.readPolicyGrants = async () => {
-    const grants = await read(), child = f.agents.get('old-child')
+  const read = f.instrumentStorage.read.bind(f.instrumentStorage)
+  f.instrumentStorage.read = async (...args) => {
+    const records = await read(...args), child = f.agents.get('old-child')
     child.status = child.status === 'running' ? 'idle' : 'running'
-    return grants
+    return records
   }
   await assert.rejects(f.read(), error => error.code === 'revision-conflict')
 })
@@ -240,7 +240,7 @@ test('stored native members remain live dependencies after their parent moves ou
     configureBeforeMount({ ctx }) { ctx.provide('subagents', { async listDescendants() { return [{ kind: 'child', id: 'child', mode: 'continuable', activity: 'running', hasChildren: false }] } }) },
     runtimeCreated(_runtime, value) { ports = value },
   })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   await read(); await new Promise(resolve => setImmediate(resolve)); await read()
   assert.deepEqual((await f.runtimeStorage.read())?.nativeExecutions ?? [], [], 'no persisted native execution may accidentally supply this dependency')
   f.agents.set('other', actualAgent('other'))
@@ -300,7 +300,7 @@ test('unrecorded live descendants of an external stored member enter the next sn
     configureBeforeMount({ ctx }) { ctx.provide('subagents', { async listDescendants() { return [{ kind: 'child', id: 'child', mode: 'continuable', activity: 'running', hasChildren: false }] } }) },
     runtimeCreated(_runtime, value) { ports = value },
   })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   await read(); await new Promise(resolve => setImmediate(resolve)); await read()
   f.agents.set('other', actualAgent('other'))
   f.agents.set('child', Object.assign(actualAgent('child', { parent: 'other', managed: true }), { status: 'running' }))
@@ -350,7 +350,7 @@ test('prospective native closure does not turn ordinary forks into membership br
     configureBeforeMount({ ctx }) { ctx.provide('subagents', { async listDescendants() { return [{ kind: 'child', id: 'child', mode: 'continuable', activity: 'running', hasChildren: false }] } }) },
     runtimeCreated(_runtime, value) { ports = value },
   })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   await read(); await new Promise(resolve => setImmediate(resolve)); await read()
   f.agents.set('other', actualAgent('other'))
   f.agents.set('child', Object.assign(actualAgent('child', { parent: 'other', managed: true }), { status: 'running' }))

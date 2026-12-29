@@ -1,13 +1,11 @@
 import { createMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextSnapshotSection, Message, SystemMessage, SystemPromptSectionState, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEventInput, SessionSeq } from '@deepseek-ai/dsh-session'
-import { isCollaborationToolName, stripSilentPtcSdk, type ReplayScope } from './silent-ptc-sdk.js'
+import { staleCollaborationTool, stripSilentPtcSdk, type ReplayScope, type DeclarationScope } from './silent-ptc-sdk.js'
 
 export function hasCollaborationToolHistory(session: Session, scope: ReplayScope = 'silent'): boolean {
   const { tools, updates } = session.toolHistory()
-  const stale = ({ name }: { name: string }) => typeof scope === 'object' ? isCollaborationToolName(name) && !scope.names.includes(name)
-    : name === 'workflows_team' ? scope !== 'direct'
-    : scope !== 'former' && isCollaborationToolName(name)
+  const stale = ({ name }: { name: string }) => staleCollaborationTool(name, scope)
   return tools.some(stale) || updates.some(update => update.additions.some(stale))
 }
 
@@ -16,6 +14,13 @@ export function isOwnedCollaborationReplayMessage(message: Message): boolean {
   if (message.role !== 'user' || message.content.length !== 1 || message.content[0]?.type !== 'text') return false
   const expected = standaloneKind(message.source.kind)
   return expected !== undefined && sourceFields(message.source).form === expected
+}
+
+/** Native outcomes are still delivered in ordinary mode; retired notices are not. */
+export function isNativeStopNotice(message: Message): boolean {
+  return message.role === 'user' && message.source.kind === 'workflows-controls-notification'
+    && message.source.form === 'notice' && typeof message.source.notificationId === 'string'
+    && message.source.notificationId.startsWith('native-stop:') && message.content.length === 1 && message.content[0]?.type === 'text'
 }
 
 function standaloneKind(kind: string): 'snapshot' | 'notice' | undefined {
@@ -71,7 +76,7 @@ export function skillUseSnapshot({ source, content }: UserMessage) {
 }
 
 const RUNTIME_CONTEXT_SECTION = 'workflows-controls'
-export const TEAM_ROLE_SECTION = 'workflows-team-role'
+const TEAM_ROLE_SECTION = 'workflows-team-role'
 export const PERSONAL_ROLE_SECTION = 'workflows-personal-role'
 export const ROLE_EVENT_SECTION = 'workflows-role-event'
 const RUNTIME_CONTEXT_INTROS = [
@@ -90,9 +95,8 @@ function runtimeContextText(intro: string, sections: readonly ContextSnapshotSec
   return `<system-reminder>\n${intro}\n\n${body}\n</system-reminder>`
 }
 
-export function stripRuntimeContext(message: UserMessage, teamRole = '', roleOnly = false) {
-  return filterRuntimeContext(message, section => section.name === TEAM_ROLE_SECTION ? teamRole !== '' && section.text === teamRole
-    : roleOnly || section.name !== RUNTIME_CONTEXT_SECTION)
+export function stripRuntimeContext(message: UserMessage) {
+  return filterRuntimeContext(message, section => section.name !== TEAM_ROLE_SECTION && section.name !== RUNTIME_CONTEXT_SECTION)
 }
 
 export function hasRoleEvent(message: UserMessage): boolean {
@@ -132,7 +136,7 @@ function isStructuredSystemSection(value: unknown): value is SystemPromptSection
     && 'contentIndex' in value && Number.isInteger(value.contentIndex)
 }
 
-export function stripPtcSystemMessage(message: SystemMessage, scope: ReplayScope = 'silent'): SystemMessage | 'unsupported' | undefined {
+export function stripPtcSystemMessage(message: SystemMessage, scope: DeclarationScope = 'silent'): SystemMessage | 'unsupported' | undefined {
   const sections: readonly unknown[] | undefined = message.source.sections
   if (!Array.isArray(sections) || !sections.some(section => section !== null && typeof section === 'object'
     && 'name' in section && section.name === 'tools:sdk')) return undefined
@@ -175,9 +179,9 @@ function shadow(seq: SessionSeq) {
  * one historical node and contributes no model message, text, or tool change.
  */
 export function stripOwnedCollaborationReplay(
-  session: Session, position: Position, teamRole = '', scope: ReplayScope = 'silent',
+  session: Session, position: Position, scope: ReplayScope = 'silent',
 ): CollaborationReplayResult {
-  return reconcileReplay(session, position, scope, teamRole)
+  return reconcileReplay(session, position, scope, '')
 }
 
 export function stripPersonalReplay(session: Session, position: Position, current: string) {
@@ -185,7 +189,7 @@ export function stripPersonalReplay(session: Session, position: Position, curren
 }
 
 function reconcileReplay(session: Session, position: Position, scope: ReplayScope | undefined, role: string): CollaborationReplayResult {
-  const roleOnly = scope === 'former' || scope === undefined
+  const roleOnly = scope === undefined
   const writes: SessionEventInput[] = []
   const unsupported = new Set<CollaborationReplayGap>()
   let systemHead = false
@@ -210,13 +214,14 @@ function reconcileReplay(session: Session, position: Position, scope: ReplayScop
       continue
     }
     if (event.type !== 'user/message' || message?.role !== 'user') continue
+    if (typeof scope === 'object' && scope.passive && isNativeStopNotice(message)) continue
     const standalone = !roleOnly && isOwnedCollaborationReplayMessage(message)
     if (!roleOnly && !standalone && standaloneKind(message.source.kind) !== undefined) {
       unsupported.add('standalone-format')
       continue
     }
     const replacement = scope === undefined ? stripPersonalContext(message, role)
-      : standalone ? null : stripRuntimeContext(message, role, roleOnly)
+      : standalone ? null : stripRuntimeContext(message)
     if (replacement === 'unsupported') {
       unsupported.add('runtime-context-format')
     } else if (replacement === null && !systemHead) {

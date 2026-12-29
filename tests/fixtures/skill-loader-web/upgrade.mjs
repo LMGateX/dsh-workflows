@@ -3,9 +3,11 @@ import { once } from 'node:events'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { dshVersion, workflowsVersion } from '../../../scripts/lib/release.mjs'
-import { bindDocument } from './delivery-document.mjs'
+import { mapping, writeDocument } from './delivery-document.mjs'
+import { restoreHistory, seedHistory, interruptCleanup, verifyInterruptedCleanup } from './upgrade-history.mjs'
 import { sameEngine, upgradeHost } from './upgrade-host.mjs'
-import { body, calls, configure, driver, section, sources, use } from './consumption-agent.mjs'
+import { body, calls, configure, driver, program, section, sources, use } from './consumption-agent.mjs'
+import { sdk } from './consumption-policy.mjs'
 import { operatorGateway, ready, verifyInstalledArchive } from './switch.mjs'
 import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade-delivery.mjs'
 export { prepare } from './browser-host.mjs'
@@ -28,6 +30,8 @@ export async function verifyRefusal(ctx, oldVersion) {
 const workflowId = 'upgrade'
 const localTicketId = 'review-item'
 const grant = { workflowId, ticketIds: [localTicketId] }
+const documentGrant = { workflowId: 'flow', ticketIds: ['legacy'] }
+const documentHandle = { workflowId: 'flow', localTicketId: 'legacy' }
 const reference = { locator: 'board:review-item', source: { kind: 'unverified' }, label: 'Review the change' }
 const decision = { ticketIds: grant.ticketIds, question: 'Use the revised sample?', status: 'open', pending: true,
   addressee: { kind: 'user', label: null, principalId: null } }
@@ -46,44 +50,88 @@ const document = JSON.stringify({ revision: 7, decisions: [
   ] },
 ] })
 
-async function mapQuestion(call, replayed) {
-  const { output } = await call({ name: 'workflows_mapping', args: { request: bind } })
-  const receipt = JSON.parse(output)
+function checkReceipt(receipt, replayed) {
   assert.equal(receipt.appliedRevision, 1)
   assert.equal(receipt.configuration, 1)
   assert.equal(receipt.replayed, replayed)
 }
 
-// Seed through the previous release and the stock subagent service, with only the model peer scripted.
-async function seed(ctx, agent, call, documents) {
+// These operations run exclusively on the archived package. 0.33.0 needs
+// document-backed grants; older versions still use the original registry.
+async function seed(ctx, agent, call, documents, fromDocuments) {
   const apply = (expectedRevision, command) => call({ name: 'workflows_record', args: { request: { action: 'apply',
     command: { workflowId, expectedRevision, operationId: command.action, ...command } } } })
-  await apply(0, { action: 'put-workflow', value: { title: 'Upgrade', axes: [] } })
-  await apply(1, { action: 'put-task-reference', localTicketId, value: reference })
+  if (!fromDocuments) {
+    await apply(0, { action: 'put-workflow', value: { title: 'Upgrade', axes: [] } })
+    await apply(1, { action: 'put-task-reference', localTicketId, value: reference })
+  }
   if (documents) {
     await writeFile(join('project', bind.mapping.source), document, { flag: 'wx' })
-    await mapQuestion(call, false)
+    checkReceipt(JSON.parse((await call({ name: 'workflows_mapping', args: { request: bind } })).output), false)
   } else {
     await apply(2, { action: 'put-decision', decisionId: 'choice', value: decision })
     await call(windowAction('reserve', 'hold'))
     await call(windowAction('release', 'release', 1))
     await call(windowAction('reacquire', 'next', 1))
   }
+  if (fromDocuments) await bindLegacyDocument(call)
   const child = await settle(ctx, agent, 'reviewer')
-  await call({ name: 'workflows_assign', args: { request: { sessionId: child, ...grant } } })
+  await call({ name: 'workflows_assign', args: { request: { sessionId: child, ...(fromDocuments ? documentGrant : grant) } } })
   return child
 }
 
+async function bindLegacyDocument(call) {
+  await writeDocument('project')
+  const legacy = async request => JSON.parse((await call({ name: 'workflows_mapping', args: { request } })).output)
+  const receipt = await legacy({ action: 'map', operationId: 'bind', expectedRevision: 0, mapping })
+  checkReceipt(receipt, false)
+  const page = await legacy({ action: 'mapped' })
+  assert.equal(page.configuration, 1)
+  assert.equal(page.sources.length, 1)
+  assert.equal(page.sources[0].source, mapping.source)
+  assert.equal(page.sources[0].status, 'current')
+  assert.equal(page.next, null)
+  for (const result of [receipt, page]) {
+    assert.doesNotMatch(JSON.stringify(result), /"(?:rows|nodes|used|capacity|available|progress|counts|pending|stage|question|answer|events)":/)
+  }
+}
+
+// Read the authorized copy on the original CLI too. A new package must neither
+// publish old identities as current work nor silently regenerate the history.
+async function historicalIdentity(rpc, sessionId) {
+  const send = request => rpc('historyAction', { sessionId, request })
+  const historyIds = []
+  for (const kind of ['workflow', 'task-reference']) {
+    const { rows } = await send({ action: 'query', query: { kind } })
+    assert.equal(rows.length, 1, kind)
+    historyIds.push(rows[0].historyId)
+  }
+  const { rows } = await send({ action: 'detail', historyIds })
+  assert.equal(rows[0].snapshot.title, 'Upgrade')
+  const { locator, source, label } = rows[1].snapshot
+  assert.deepEqual({ locator, source, label }, reference)
+  return rows
+}
+
 // Independent operator reads must succeed before installation and on cold restart.
-async function observe(rpc, agent, child, documents, previous) {
+async function observe(rpc, agent, child, documents, fromDocuments, previous) {
   const sessionId = agent.id
-  const { records, windows, instance } = await rpc('readSession', { sessionId })
-  assert.equal(records.businessRevision, documents ? 2 : 3)
+  const { records, windows, instance, policyGrants } = await rpc('readSession', { sessionId })
+  assert.equal(records.businessRevision, fromDocuments ? 0 : documents ? 2 : 3)
   assert.equal(records.tickets.length, 0)
-  assert.equal(records.taskReferences.length, 1)
-  assert.equal(records.taskReferences[0].localTicketId, localTicketId)
-  assert.deepEqual(records.taskReferences[0].value, reference)
-  if (previous) assert.deepEqual(instance, previous.instance)
+  if (fromDocuments || previous) {
+    assert.deepEqual(records.taskReferences, [])
+    assert.deepEqual(records.workflows, [])
+    assert.doesNotMatch(JSON.stringify(records), /board:review-item/)
+  } else {
+    assert.equal(records.taskReferences.length, 1)
+    assert.equal(records.taskReferences[0].localTicketId, localTicketId)
+    assert.deepEqual(records.taskReferences[0].value, reference)
+  }
+  if (previous) {
+    assert.deepEqual(instance, previous.instance)
+    assert.deepEqual(policyGrants.grants, [])
+  }
   if (documents || previous) {
     if (documents) {
       assert.equal(records.summary.decisionSource, 'current')
@@ -122,19 +170,22 @@ async function observe(rpc, agent, child, documents, previous) {
   }
   const view = await rpc('readSession', { sessionId: child })
   assert.deepEqual(view.instance, instance)
-  assert.deepEqual(view.assignment, previous ? { workflowId: null, ticketIds: [] } : grant)
+  if (previous) assert.equal(Object.hasOwn(view, 'assignment'), false)
+  else assert.deepEqual(view.assignment, fromDocuments ? documentGrant : grant)
   const notices = agent.session.ownEvents().filter(({ type, data }) => type === 'user/message'
     && data.source.kind === 'subagent-settled' && data.source.senderSessionId === child)
   assert.equal(notices.length, 1)
   const { id, source, content } = notices[0].data
   assert.equal(source.stopReason, 'completed')
   assert.equal(content.at(-1).text, 'done')
+  const identity = fromDocuments ? [] : await historicalIdentity(rpc, sessionId)
   if (previous) {
-    assert.deepEqual(records.taskReferences[0], previous.task)
+    assert.deepEqual(identity, previous.identity)
     assert.equal(id, previous.noticeId)
     return
   }
-  return { instance, task: records.taskReferences[0], decision: records.decisions[0], ticket: windows.tickets?.[0], noticeId: id }
+  return { instance, businessRevision: records.businessRevision, identity,
+    decision: records.decisions[0], ticket: windows.tickets?.[0], noticeId: id }
 }
 
 export async function install(ctx, file, expected) {
@@ -172,28 +223,46 @@ async function verifySlots(rpc, sessionId, used) {
   assert.equal(map.used, used)
 }
 
-// Use well-formed old requests at the live revision. Authorization failures or
-// stale commands alone cannot establish that the write endpoints are gone.
-async function verifyReadOnly(rpc, call, saved, revision) {
-  const { before, output } = await call({ name: 'workflows_record', args: { request: { action: 'read' } } })
-  assert.equal(JSON.parse(output).revisions.business, revision)
-  const record = before.tools.find(tool => tool.name === 'workflows_record')
-  assert.ok(before.tools.some(tool => tool.name === 'workflows_assign'))
-  assert.doesNotMatch(JSON.stringify(record.parameters), /"apply"|put-workflow|put-task-reference/)
+// Check registration as well as actual declarations: a hidden tool is not enough.
+function verifySurface(ctx, agent, request) {
+  const ptc = agent.session.header.agentPreset === 'ptc'
+  const declarations = ptc ? sdk(request) : JSON.stringify(request.tools)
+  const names = ptc ? declarations.split('\n').map(line => /^tools\.(workflows_\w+):/.exec(line)?.[1])
+    : request.tools.map(tool => tool.name)
+  assert.ok(names.includes('workflows_skill_use'))
+  assert.ok(names.includes('workflows_recommendation'))
+  for (const key of ['window', 'decision', 'resource', 'worktree', 'record', 'assign', 'delegate', 'responsibility',
+    'team', 'audit', 'mapping', 'controls', 'history']) {
+    const name = 'workflows_' + key
+    assert.equal(declarations.includes(name), false, name)
+    assert.equal(ctx.tools.get(name, agent), undefined, name)
+  }
+}
+
+async function verifyCutover(rpc, call, saved) {
+  const sessionId = saved.session
   const command = { action: 'put-workflow', workflowId: 'after', operationId: 'after-upgrade',
-    expectedRevision: revision, value: { title: 'New workflow', axes: [] } }
-  const retired = await call({ name: 'workflows_record', args: { request: { action: 'apply', command } } }, undefined, true)
-  assert.match(retired.output, /request[.]action.*read, detail, or help/)
-  await assert.rejects(rpc('applyInstrument', { sessionId: saved.session, command }), {
-    code: 'gateway/invocation-unavailable', endpoint: 'workflowsControls/applyInstrument',
-  })
-  const denied = await call({ name: 'workflows_assign', args: { request: { sessionId: saved.child, ...grant } } }, undefined, true)
-  assert.match(denied.output, /invalid-input|Invalid request/)
+    expectedRevision: saved.state.businessRevision, value: { title: 'New workflow', axes: [] } }
+  await call({ name: 'workflows_record', args: { request: { action: 'apply', command } } }, undefined, true)
+  const scope = saved.history ? documentGrant : grant
+  await call({ name: 'workflows_assign', args: { request: { sessionId: saved.child, ...scope } } }, undefined, true)
+  if (saved.history) {
+    const { policy, draft } = saved.history
+    const request = { action: 'save', expectedRevision: policy.revision, intent: draft }
+    await call({ name: 'workflows_controls', args: { request } }, undefined, true)
+  }
+  for (const [method, args] of [
+    ['applyInstrument', { sessionId, command }],
+    ['grantPolicy', { sessionId, enabled: false, expectedRevision: saved.history?.grants.revision ?? 0 }],
+    ['responsibility', { input: { sessionId, request: saved.delivery?.report ?? { action: 'list' } } }],
+    ['readSupervisionConfig', {}], ['saveSupervisionConfig', {}],
+  ]) await assert.rejects(rpc(method, args), { code: 'gateway/invocation-unavailable', endpoint: 'workflowsControls/' + method })
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const documents = ['0.30.0', '0.31.0', '0.32.0'].includes(oldVersion)
-  const slots = oldVersion === '0.31.0' || oldVersion === '0.32.0'
+  const fromDocuments = oldVersion === '0.33.0'
+  const slots = fromDocuments || oldVersion === '0.31.0' || oldVersion === '0.32.0'
+  const documents = slots || oldVersion === '0.30.0'
   const checksAuthoring = documents || ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2'].includes(oldVersion)
   const supportsClosedUses = checksAuthoring || ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
@@ -236,7 +305,8 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       await rpc('saveInboxSettings', { input: { workspaceId: null, enabled: true, expectedRevision: 1 } })
     }
     const run = await driver(ctx, load)
-    let selected, child, state, delivery, closed
+    const cleanup = oldVersion === '0.32.0' ? await interruptCleanup(ctx, rpc, run) : undefined
+    let selected, child, state, delivery, closed, history
     const revoked = supportsDelivery ? await revokeDelivery(ctx, rpc, run) : undefined
     const session = await run('standard', undefined, async (turn, agent) => {
       const selection = await calls(turn, agent)(use({ action: 'select', skill: 'review', reason: 'Read back',
@@ -253,16 +323,21 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
         closed = JSON.parse((await call(use({ action: 'list', state: 'closed' }))).output)
         assert.deepEqual(closed.uses.map(row => row.skill), ['editor'])
       }
-      child = await seed(ctx, agent, calls(turn, agent), documents)
-      state = await observe(rpc, agent, child, documents)
-      if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child, documents)
+      const call = calls(turn, agent)
+      child = await seed(ctx, agent, call, documents, fromDocuments)
+      state = await observe(rpc, agent, child, documents, fromDocuments)
+      if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child, documents, fromDocuments ? documentHandle : undefined)
       if (slots) {
-        const call = calls(turn, agent)
-        await bindDocument('project', async (name, request) => JSON.parse((await call({ name, args: { request } })).output))
+        if (!fromDocuments) await bindLegacyDocument(call)
         await verifySlots(rpc, agent.id, oldVersion === '0.31.0' ? 9 : 8)
       }
+      if (fromDocuments) history = await seedHistory(rpc, agent.id, workspace, call)
     })
-    result = { workspace, session, selected, child, state, delivery, revoked, closed }
+    const ptc = fromDocuments ? await run('ptc', undefined, async (turn, agent) => {
+      const { before } = await calls(turn, agent)({ name: 'workflows_record', args: { request: { action: 'read' } } })
+      assert.match(sdk(before), /^tools\.workflows_record:/m)
+    }) : undefined
+    result = { workspace, session, selected, child, state, delivery, revoked, closed, history, cleanup, ptc }
   } else if (phase === 'upgrade') {
     if (sameEngine(oldVersion)) {
       await ready(ctx)
@@ -307,8 +382,8 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     }
     const run = await driver(ctx, load)
     await run('standard', saved.session, async (turn, agent) => {
-      await observe(rpc, agent, saved.child, documents, saved.state)
-      if (supportsDelivery) await restoreDelivery(rpc, saved, slots)
+      await observe(rpc, agent, saved.child, documents, fromDocuments, saved.state)
+      if (supportsDelivery) await restoreDelivery(rpc, saved)
       if (slots) await verifySlots(rpc, agent.id, 8)
       const call = calls(turn, agent)
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
@@ -320,19 +395,24 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
         assert.deepEqual(JSON.parse((await call(use({ action: 'list', state: 'closed' }))).output), saved.closed)
         assert.deepEqual(JSON.parse((await call(use({ action: 'check', required: ['review'] }))).output), { status: 'complete' })
       }
-      const names = prior.before.tools.map(tool => tool.name)
-      assert.ok(names.includes('workflows_skill_use'))
-      for (const retired of ['workflows_window', 'workflows_decision', 'workflows_resource', 'workflows_worktree']) {
-        assert.equal(names.includes(retired), false, retired)
-      }
-      if (documents) await mapQuestion(call, true)
-      await verifyReadOnly(rpc, call, saved, documents ? 2 : 3)
+      if (documents) checkReceipt(await rpc('documentMapping', { sessionId: agent.id, request: bind }), true)
+      verifySurface(ctx, agent, prior.before)
+      await verifyCutover(rpc, call, saved)
+      if (saved.history) await restoreHistory(rpc, saved)
+      if (saved.cleanup) await verifyInterruptedCleanup(rpc, saved.cleanup)
       if (phase === 'cold') return
       const ended = await call(use({ action: 'end', useId: saved.selected.useId, expectedRevision: saved.closed?.revision ?? 1, operationId: 'after' }))
       assert.equal(JSON.parse(ended.output).status, 'ended')
       assert.ok(section(ended.after).includes(body('review')))
       assert.match(section(ended.after), /review: last use ended/)
       assert.deepEqual(JSON.parse((await call(use({ action: 'list' }))).output).uses, [])
+    })
+    if (saved.ptc) await run('ptc', saved.ptc, async (turn, agent) => {
+      const start = agent.session.ownEvents().length
+      const { before, result } = await turn(program('await tools.workflows_record({ request: { action: "read" } })'))
+      verifySurface(ctx, agent, before)
+      assert.equal(result.isError, true)
+      assert.equal(agent.session.ownEvents().slice(start).some(e => e.type === 'tool/ptc-dispatch'), false)
     })
     result = { restored: true }
   }

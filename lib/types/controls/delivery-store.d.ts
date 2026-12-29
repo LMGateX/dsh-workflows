@@ -1,4 +1,4 @@
-import type { InboxAuthority } from './inbox-settings.js';
+import { type InboxAuthority } from './inbox-settings.js';
 import { DELIVERY_RIGHTS as rights, type DeliveryPolicyView } from './remote-contract.js';
 import { type ResponsibilityState } from './delivery-responsibility.js';
 import { type InboxState } from './delivery-inbox.js';
@@ -120,7 +120,8 @@ interface Intent {
     command: unknown;
     grantRevision?: number;
 }
-interface Update extends Partial<Domains> {
+interface Update {
+    inbox?: InboxState;
     receipt?: unknown;
 }
 type Change = (doc: DeliveryDocument) => Update | Promise<Update>;
@@ -137,7 +138,7 @@ export declare function configureDelivery(storage: Storage, identity: DeliveryId
 export declare function mutateDelivery(storage: Storage, identity: DeliveryIdentity, intent: Intent & {
     grantRevision: number;
 }, change: Change, guard?: Guard): Promise<Result>;
-type Observation = Partial<Pick<Domains, 'responsibility' | 'reminders'>> | undefined;
-/** The native run key / reminder ledger already provides idempotency. */
+type Observation = Pick<Domains, 'reminders'> | undefined;
+/** Only an inbox reminder witness may advance the reminder ledger. */
 export declare function recordDelivery(storage: Storage, identity: DeliveryIdentity, grantRevision: number, change: (doc: DeliveryDocument) => Observation | Promise<Observation>, guard?: Guard): Promise<DeliveryDocument>;
 export {};

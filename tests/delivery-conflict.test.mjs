@@ -129,7 +129,7 @@ test('model and operator can dispose distinct exact versions across a paged nati
     const { model, invoke } = f
     await f.saveEnabledFixturePolicy(policy())
     const { leadRef } = await invoke('deliverySettings')
-    const rights = ['facts', 'inboxBody', 'inboxUpdate']
+    const rights = ['inboxBody', 'inboxUpdate']
     await invoke('configureDelivery', { workspaceId: 'W', confirmed: true, expectedPolicyRevision: 0, enabled: true,
       level: 'L0', operationId: 'grant', leadRef, expectedGrantRevision: 0, grants: { lead: rights, operator: rights, member: [] } })
     const send = i => {

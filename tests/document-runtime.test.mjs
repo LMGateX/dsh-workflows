@@ -1,13 +1,13 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { fixture, caller, operator, policy, signal } from "./fixtures/runtime-host.mjs"
+import { fixture, operator, policy, signal } from "./fixtures/runtime-host.mjs"
 
 test("only the mapped decision document drives all current views; remapping cannot resurrect a session ledger", async t => {
   const f = await fixture(t, { initialPolicy: policy(undefined,{display:{inputSummary:true}}), known: true })
   const q = { id: "Q1", questionRevision: 1, addressee: "user", question: "Choose scope", events: [{kind: "proposed", ref: "p1"}] }
   let text = JSON.stringify({revision: 1, decisions:[q]})
   f.ports.readDeliverySource = async () => ({root: "/test", text})
-  const map = args => f.runtime.deliveryMap(caller("root"), "root", {kind:"decisions", ...args}, signal())
+  const map = args => f.runtime.deliveryMap(operator, "root", {kind:"decisions", ...args}, signal())
   await map({action:"map", operationId:"b1", expectedRevision:0, mapping:{workflowId:"flow",source:"decisions.yaml"}})
   const snapshot = () => f.runtime.readObservedSession(operator, "root", signal())
   const summary = async () => (await f.runtime.readSummaries(operator,{sessions:[{sessionId:"root"}]},signal())).rows[0].summary.records.summary
@@ -39,7 +39,7 @@ for (const feature of ["ticketProgress", "windows"]) test(`disabling ${feature} 
     nodes: [{ node: "D1", events: [{ kind: "claimed" }] }] }), "```"].join("\n")
   let reads = 0
   f.ports.readDeliverySource = async () => { reads++; return { root: "/test", text } }
-  const map = request => f.runtime.deliveryMap(caller("root"), "root", request, signal())
+  const map = request => f.runtime.deliveryMap(operator, "root", request, signal())
   const full = () => f.runtime.readObservedSession(operator, "root", signal())
   const compact = () => f.runtime.readInputProgress(operator, "root", signal())
   await map({action:"map", operationId:"bind", expectedRevision:0, mapping})
@@ -59,7 +59,7 @@ for (const feature of ["ticketProgress", "windows"]) test(`disabling ${feature} 
 test("disabled decision source stays unknown without reading or exposing the original", async t => {
   const settings = { display: { inputSummary: true }, ticketProgress: { enabled: false } }
   const f = await fixture(t, { initialPolicy: policy(undefined, settings), known: true })
-  const map = args => f.runtime.deliveryMap(caller("root"), "root", {kind:"decisions", ...args}, signal())
+  const map = args => f.runtime.deliveryMap(operator, "root", {kind:"decisions", ...args}, signal())
   let reads = 0
   f.ports.readDeliverySource = async () => { reads++; return { root: "/test", text: "revision: 1\ndecisions: []" } }
   await map({action:"map", operationId:"b1", expectedRevision:0, mapping:{workflowId:"flow",source:"private.yaml"}})
@@ -82,7 +82,7 @@ test("a proposal keeps one notification identity across handoff and unrelated ed
   const q = { id: "Q", questionRevision: 1, addressee: "user", question: "Choose scope", events: [{kind:"proposed", ref:"p"}] }
   const data = { revision: 2, decisions: [q] }
   f.ports.readDeliverySource = async () => ({ root: "/test", text: JSON.stringify(data) })
-  const bind = sid => f.runtime.deliveryMap(caller(sid), sid, { action:"map", kind:"decisions", operationId:"bind",
+  const bind = sid => f.runtime.deliveryMap(operator, sid, { action:"map", kind:"decisions", operationId:"bind",
     expectedRevision:0, mapping:{ workflowId: sid, source:"choices.yaml" } }, signal())
   const episode = async sid => (await f.runtime.readObservedSession(operator, sid, signal())).records.decisions[0].episode
   await bind("root")

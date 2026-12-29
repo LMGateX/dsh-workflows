@@ -6,12 +6,6 @@ const facts = messages => {
   assert.equal(messages.length, 1)
   return JSON.parse(messages[0].content[0].text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
 }
-const value = result => {
-  assert.notEqual(result.isError, true, result.error?.message)
-  assert.deepEqual(result.value, JSON.parse(result.content.find(part => part.type === 'text').text))
-  return result.value
-}
-
 for (const [storage, category] of [['instrumentStorage', 'records'], ['windowStorage', 'windows']]) {
   test('runtime ' + category + ' source failure cannot publish derived obligations as known-empty', async t => {
     const f = await fixture(t, { initialPolicy: policy(), known: true })
@@ -60,7 +54,7 @@ async function boundOwner(t) {
   const document = { revision: 1, decisions: [question] }
   f.ports.readDeliverySource = async () => ({ root: '/fixture', text: JSON.stringify(document) })
   await f.read()
-  await f.runtime.deliveryMap(caller('root'), 'root', { kind: 'decisions', action: 'map', operationId: 'bind',
+  await f.runtime.deliveryMap(operator, 'root', { kind: 'decisions', action: 'map', operationId: 'bind',
     expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.md' } }, signal())
   await f.reopen() // A new runtime cannot rely on the previous writer's in-memory state.
   const step = n => f.runtime.preStep(caller('root'), signal(), [], '1:' + n)
@@ -107,7 +101,7 @@ test('an already-open binding read can time out without holding the next documen
   } finally { clearTimeout(watchdog); blocked.resolve() }
 })
 
-test('document assignment admits recovery without exposing matching historical references or the retired decision reader', async t => {
+test('a child cannot probe decision bindings or recover old task identities', async t => {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true })
   await f.saveEnabledFixturePolicy(policy())
   await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
@@ -115,41 +109,16 @@ test('document assignment admits recovery without exposing matching historical r
   await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'task', expectedRevision: 1, workflowId: 'flow',
     action: 'put-task-reference', localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
   await bindTasks(f, 'flow', ['A'])
-  await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
-  // A scoped child is not an unbound owner: even checking the owner's binding is off limits.
   const open = f.runtimePorts.openUnitStorage.bind(f.runtimePorts)
   let probes = 0
   f.runtimePorts.openUnitStorage = (name, parse) => {
     if (name.startsWith('decision_map_')) probes++
     return open(name, parse)
   }
-  const [message] = await f.runtime.preStep(caller('child'), signal(), [], 'recovery:1')
-  const text = message.content[0].text
-  assert.ok(Buffer.byteLength(text) <= 4096)
-  const { assignment, records } = JSON.parse(text.split('\n')[1])
-  assert.equal(assignment.workflowId, 'flow')
-  assert.deepEqual(assignment.ticketIds, ['A'])
-  assert.equal(records.decisionSource, 'unknown')
-  assert.equal(records.pendingUserDecisionCount, null)
-  const observed = await f.runtime.readSession(caller('child'), 'child', signal())
-  assert.equal(observed.records.summary.decisionSource, 'unknown')
-  assert.deepEqual(observed.records.decisions, [])
-  assert.deepEqual(observed.records.workflows, [])
-  assert.deepEqual(observed.records.taskReferences, [])
-  assert.equal(observed.records.scope.workflowId, 'flow')
-  assert.deepEqual(observed.records.scope.ticketIds, ['A'])
-  assert.doesNotMatch(text, /task:A|Recovery task/)
-  const request = { action: 'read', query: { kind: 'task-reference' } }
-  const recovered = value(await f.execute('workflows_record', { request }, f.child))
-  assert.deepEqual(recovered.rows, [])
+  assert.deepEqual(await f.runtime.preStep(caller('child'), signal(), [], 'recovery:1'), [])
+  await assert.rejects(f.runtime.readSession(caller('child'), 'child', signal()), { code: 'access-denied' })
+  for (const name of ['workflows_record', 'workflows_recommendation']) assert.equal(f.ctx.tools.get(name, f.child), undefined)
   assert.equal(probes, 0)
-  const denied = await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'decision' } } }, f.child)
-  assert.equal(denied.isError, true)
-  await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())
-  assert.deepEqual(await f.runtime.preStep(caller('child'), signal(), [], 'recovery:2'), [])
-  const revoked = value(await f.execute('workflows_record', { request }, f.child))
-  assert.deepEqual(revoked.rows, [])
-  assert.equal(revoked.scope.ticketCount, 0)
 })
 
 test('an expired collection census resumes across natural model steps without exposing a partial answer', async t => {
@@ -177,7 +146,7 @@ test('an expired collection census resumes across natural model steps without ex
     return {root:"/fixture",text:JSON.stringify({id,createdAt:at,schema:1,revision:events.length,questionRevision:1,events,question:"Private?",addressee:"user"})}
   }
   await f.read()
-  await f.runtime.deliveryMap(caller('root'),'root',{ action:'map',kind:'decisions',operationId:'bind',expectedRevision:0,
+  await f.runtime.deliveryMap(operator,'root',{ action:'map',kind:'decisions',operationId:'bind',expectedRevision:0,
     mapping:{ workflowId:'project', source:'docs/decisions', collection:{id:'pilot',branch:'main'} } },signal())
   await f.reopen()
   f.ports.readDecisionDirectory = (...args) => directory(...args) // cold reader over the same durable evidence

@@ -11,20 +11,16 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ConsumptionTiming } from './controls/consumption.js';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { SessionEvent, SessionHeader, UserMessage } from '@deepseek-ai/dsh-session';
-import type { ToolRunContext, ToolGuard } from '@deepseek-ai/dsh-tools';
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import type { TypertContribution } from '@deepseek-ai/dsh-typert-registry';
-import { type TeamRequest } from './model-tool-contract.js';
 import type { ControlsStorage } from './controls/storage.js';
 import { type ControlsAuthority, type SessionControlsView, type TrustedSession } from './controls/index.js';
 import type { InstrumentStorage } from './controls/instrument-storage.js';
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './controls/policy.js';
-import type { SupervisionConfigSnapshot } from './controls/supervision-config.js';
-import type { SupervisionEpisode } from './controls/supervision-audit.js';
 import type { NativeSubagentActivity, WindowStorage } from './controls/windows.js';
 import type { VersionedStorage } from './controls/versioned-storage.js';
 import type { OwnerDecisionPolicySaveRequest, OwnerDecisionPolicySnapshot, OwnerDecisionPolicySaveResult } from './controls/recommendation-contract.js';
-import type { HostCaller, HostJson, LoaderImpact, PolicyGrants, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js';
+import type { HostCaller, HostJson, LoaderImpact, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js';
 declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'workflows-edit-change': {
@@ -61,33 +57,18 @@ declare module '@deepseek-ai/dsh-llm/types' {
     }
 }
 export declare function makeSnapshotMessage(text: string, decisionOnly?: boolean): UserMessage;
-export declare function makeSupervisionNotice(episode: SupervisionEpisode): UserMessage;
 export declare const HOST_CAPABILITIES: {
-    readonly nativeInitialChildCwd: "unsupported";
     readonly allNativeWakeAdmission: "unsupported";
     readonly managedToolRouting: "supported";
     readonly nativeLifecycleObservation: "supported";
     readonly dynamicContext: "supported";
 };
-export type HostCapabilities = Omit<typeof HOST_CAPABILITIES, 'nativeInitialChildCwd' | 'allNativeWakeAdmission'> & {
-    readonly nativeInitialChildCwd: 'supported' | 'unsupported';
+export type HostCapabilities = Omit<typeof HOST_CAPABILITIES, 'allNativeWakeAdmission'> & {
     readonly allNativeWakeAdmission: 'supported' | 'unsupported';
 };
-type NativeTeamTask = {
-    readonly status: 'pending' | 'in_progress' | 'completed' | 'deleted';
-    readonly revision: number | null;
-    readonly ownerId: string | null;
-    readonly ready: boolean | null;
-};
-interface TeamBoard {
-    readonly tasks: ReadonlyMap<string, NativeTeamTask>;
-    readonly modeEpoch: number;
-    readonly proof: string;
-}
 interface TeamCut {
     readonly summary: TeamSummary;
     readonly token: string;
-    readonly board?: TeamBoard;
 }
 export interface NativeCountDrift {
     /** The counted run whose live Agent disappeared without a paired `subagent/end`. */
@@ -155,13 +136,6 @@ interface NativeStopAdmission {
  * `TurnCancelCause` kind, and a failure diagnostic is the published `LlmFailure` code/message.
  */
 export declare function observeNativeTurn(events: readonly SessionEvent[], fromSeq?: number): NativeTurnObservation;
-export interface ContinuableChildRequest {
-    readonly provider: 'spawn' | 'fork';
-    readonly label: string;
-    readonly prompt: string;
-    readonly childId: string;
-    readonly cwd?: string;
-}
 export interface SessionFacts {
     readonly header: SessionHeader;
     /** Only this session's owned suffix; never a fork-inherited descriptor. */
@@ -196,42 +170,11 @@ export type HostEvent = ({
 }) & {
     readonly actualAgent?: Agent;
 };
-export interface SupervisionFacts {
-    readonly instance: RuntimeSnapshot['instance'];
-    readonly policy: RuntimeSnapshot['policy'];
-    readonly assignment?: RuntimeSnapshot['assignment'];
-    /** Current authorized legacy tickets only; null means the source was unavailable. */
-    readonly ticketModes: readonly {
-        readonly workflowId: string;
-        readonly localTicketId: string;
-        readonly suspicionMode?: 'auto' | 'off';
-    }[] | null;
-}
 /** The core is supplied by the package composition, not fabricated by this adapter. */
 export interface RuntimeFacade {
     deliveryMap(caller: HostCaller, sessionId: string, request: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
-    deliveryAssigned?(sessionId: string, ownerSessionId: string, signal?: AbortSignal): Promise<boolean>;
     withDeliveryContext?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, write: boolean, effect: (cut: DeliveryRuntimeCut) => Promise<T>, activateWorkspace?: string): Promise<T>;
-    readSupervisionFacts?(caller: HostCaller, sessionId: string, includeTicketModes: boolean, signal: AbortSignal): Promise<SupervisionFacts>;
-    /** Plugin-only read permit: callback must perform only model reads. Holds permission ordering through encoding. */
-    withModelRead?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, effect: () => Promise<T>): Promise<T>;
-    /** Small model-only side-effect diagnostics attached by result identity; Remote results stay complete and unchanged. */
-    modelMutationOutcome?(result: unknown): {
-        readonly historyCapture: {
-            readonly status: 'recorded' | 'failed';
-            readonly diagnostic: string | null;
-        };
-    } | null;
-    /** Required production model-only reads. Missing capability is an explicit error, never full-read fallback. */
     readModelIdentity?(caller: HostCaller, sessionId: string, signal: AbortSignal): Promise<import('./model-tools.js').ModelIdentity>;
-    readModelCurrent?(caller: HostCaller, sessionId: string, signal: AbortSignal, kind?: import('./model-tool-contract.js').RecordQueryKind): Promise<import('./model-tools.js').ModelCurrent>;
-    readModelSource?(caller: HostCaller, sessionId: string, selector: {
-        readonly domain: string;
-        readonly key: string;
-    }, signal: AbortSignal): Promise<{
-        readonly identity: import('./model-tools.js').ModelIdentity;
-        readonly source: import('./model-tools.js').ModelSource | null;
-    }>;
     readPolicy(caller: HostCaller, signal: AbortSignal): Promise<PolicySnapshot>;
     savePolicy(caller: HostCaller, intent: PolicyIntent, expectedRevision: number, signal: AbortSignal): Promise<PolicySnapshot>;
     readOwnerDecisionPolicy?(caller: HostCaller, sessionId: string, signal: AbortSignal): Promise<OwnerDecisionPolicySnapshot>;
@@ -242,16 +185,7 @@ export interface RuntimeFacade {
     readInputProgress?(caller: HostCaller, sessionId: string, signal: AbortSignal): Promise<InputProgress>;
     /** Operator-only audited owner read; callback must only read the audit source. */
     withSupervisionOwner?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, read: (ownerSessionId: string) => Promise<T>): Promise<T>;
-    teamAction?(caller: HostCaller, request: TeamRequest, signal: AbortSignal): Promise<HostJson>;
-    admitTeamMember?(caller: HostCaller, signal: AbortSignal): Promise<void>;
-    teamMemberContext?(caller: HostCaller, signal: AbortSignal): Promise<{
-        text: string;
-        current(): boolean;
-    } | undefined>;
-    historyAction?(caller: HostCaller, sessionId: string, input: HostJson, signal: AbortSignal, projectRead?: import('./model-tools.js').ModelHistoryProjector): Promise<unknown>;
-    delegate?(caller: HostCaller, input: HostJson, exec: ToolRunContext): Promise<unknown>;
-    /** Trusted launch configuration for the model-facing guidance; the runtime stores no cwd inference. */
-    setDelegateRegistered?(registered: boolean): void;
+    historyAction?(caller: HostCaller, sessionId: string, input: HostJson, signal: AbortSignal): Promise<unknown>;
     created(caller: HostCaller, signal: AbortSignal, actualAgent: Agent): Promise<void>;
     observe(event: HostEvent): Promise<void>;
     /** Admitted-step consumption; must return freshly owned, attributed messages. `stepKey` identifies
@@ -263,7 +197,6 @@ export interface RuntimeFacade {
     snapshotForHandoff?(agent: Agent, stepKey: string, message: UserMessage): UserMessage;
     /** An authority proof for this step, independent of whether a new snapshot was needed. */
     coordinatorAdmissible?(agent: Agent, stepKey: string, signal: AbortSignal): boolean;
-    assign?(caller: HostCaller, request: HostJson, signal: AbortSignal): Promise<unknown>;
     /** Explicit-write callers validate and reread inside the FIFO before issuing a real write. */
     serializePolicyPermission?<T>(effect: (issueWrite?: <R>(write: () => Promise<R>) => Promise<R>) => Promise<T>, options?: {
         readonly explicitWrite: true;
@@ -308,13 +241,6 @@ export interface HostPorts {
     readDeliverySource?: import('./controls/delivery-map.js').DeliverySourceReader;
     /** Elapsed admission wait only, excluding authority checks and original reads. */
     reportDeliveryWait?(milliseconds: number): void;
-    deliveryDirectory?(owner: string, signal: AbortSignal): Promise<readonly {
-        id: string;
-        name: string;
-        createdAt: number;
-    }[] & {
-        readonly known?: boolean;
-    }>;
     deliveryOrdinary?(owner: string, signal: AbortSignal, createdAt: number): Promise<boolean>;
     deliveryModeEpoch?(owner: string): number;
     readonly controlsStorage: ControlsStorage;
@@ -330,9 +256,7 @@ export interface HostPorts {
     /** Resolve the trusted root policy without opening or creating an instrument instance. */
     readSessionPolicy?(sessionId: string, signal?: AbortSignal): Promise<EffectivePolicy | undefined>;
     /** Synchronous native read on one authorized owner cut. Never wake or restore sessions. */
-    teamState?(sessionId: string, ownerSessionId: string, board?: 'compact' | 'detail'): TeamCut | undefined;
-    /** The exact native root and current direct-member edge, not a plugin data grant. */
-    teamRole?(sessionId: string, ownerSessionId: string): 'lead' | 'direct' | 'helper' | undefined;
+    teamState?(sessionId: string, ownerSessionId: string): TeamCut | undefined;
     /** @internal Automatic pre-step only: a fresh proof for an exact registered live owner.
      * Undefined means the original authority path is required; null means no current proof. */
     readPreparedOwnerCut?(agent: Agent, signal: AbortSignal): Promise<SessionControlsView | null | undefined>;
@@ -347,15 +271,6 @@ export interface HostPorts {
     reportConsumptionTiming?(sample: ConsumptionTiming): void;
     reportConsumptionActivity?(activity: 'projectionBuilds' | 'candidates'): void;
     notifyOwner(input: OwnerNotificationInput, signal: AbortSignal): Promise<OwnerNotificationResult>;
-    /** Technical scope preflight before runtime records intent; creates no native child or durable facts. */
-    authorizeInitialChildCwd?(exec: ToolRunContext, cwd: string): Promise<void>;
-    /** Returns native inbox acceptance only; runtime verifies actual session facts separately. */
-    createContinuable?(exec: ToolRunContext, request: ContinuableChildRequest): Promise<{
-        readonly childId: string;
-        readonly messageId: string;
-    }>;
-    installNativeGuard(guard: ToolGuard): () => void;
-    installManagedGuard(guard: ToolGuard): () => void;
     liveAgent(sessionId: string): Agent | undefined;
     liveAgents(): readonly Agent[];
     nativeActivity(sessionId: string): Promise<{
@@ -381,10 +296,7 @@ export interface HostPorts {
     openUnitStorage<T extends {
         readonly revision: number;
     }>(suffix: string, parse: (value: unknown) => T): Promise<VersionedStorage<T>>;
-    readPolicyGrants(): Promise<PolicyGrants>;
     sessionFacts(sessionId: string, signal?: AbortSignal): Promise<SessionFacts>;
-    /** Native acceptance/live facts are not durability; false never certifies persistence. */
-    flushSession?(sessionId: string, signal: AbortSignal): Promise<boolean>;
     /** Authority checks are repeated at effect boundaries; never wire-supplied principals. */
     authorizeCaller(caller: HostCaller, sessionId?: string, signal?: AbortSignal): Promise<void>;
 }
@@ -392,8 +304,6 @@ export interface HostOptions {
     readonly onWorkflows?: WorkflowHandler;
     readonly workflowManager?: WorkflowManager;
     createRuntime(ports: HostPorts): Promise<RuntimeFacade>;
-    /** Opt in to the binding-first delegate creation tool; omitted means disabled. */
-    readonly delegate?: boolean;
     readonly eventReminders?: boolean;
     /** Notified after a saved policy change so derived caches can be refreshed. */
     readonly onPolicyChanged?: () => void;
@@ -420,7 +330,7 @@ export declare function operatorCaller(ctx: Context): HostCaller;
 export declare function agentCaller(ctx: Context, agent: Agent | undefined): HostCaller;
 /** Header classification distinguishes ordinary forks from delegated children. */
 export declare function classifySession(facts: SessionFacts, retained?: TrustedSession): 'owner' | TrustedSession | undefined;
-export declare function createHostAuthority(ctx: Context, storage: ControlsStorage, grants: VersionedStorage<PolicyGrants>): {
+export declare function createHostAuthority(ctx: Context, storage: ControlsStorage): {
     readonly authority: ControlsAuthority;
     readonly sessionFacts: HostPorts['sessionFacts'];
     readonly authorizeCaller: HostPorts['authorizeCaller'];
@@ -430,14 +340,12 @@ export declare function createHostAuthority(ctx: Context, storage: ControlsStora
 export declare class MattPocockControlsService extends TypertRemoteService {
     private readonly runtime;
     private readonly ports;
-    private readonly grants;
-    private readonly supervision;
     private readonly lifecycle;
     private readonly sessionRepresentation;
     private readonly observationTokens;
     private readonly recoveryViews;
     private sessionView;
-    constructor(ctx: Context, runtime: RuntimeFacade, ports: HostPorts, grants: VersionedStorage<PolicyGrants>, supervision: VersionedStorage<SupervisionConfigSnapshot>, lifecycle: {
+    constructor(ctx: Context, runtime: RuntimeFacade, ports: HostPorts, lifecycle: {
         readonly inboxConfig: () => Promise<InboxConfiguration>;
         readonly delivery: DeliveryService;
         readonly loaderImpact: (caller: HostCaller, signal: AbortSignal) => Promise<LoaderImpact>;
@@ -446,13 +354,12 @@ export declare class MattPocockControlsService extends TypertRemoteService {
         readonly signal: AbortSignal;
         track<T>(work: () => Promise<T>): Promise<T>;
         readonly onPolicyChanged?: () => void;
-        readonly onSupervisionChanged?: (snapshot: SupervisionConfigSnapshot) => void;
     });
     private run;
     private deliver;
     deliverySettings(input: unknown, signal?: AbortSignal): Promise<HostJson>;
     configureDelivery(input: unknown, signal?: AbortSignal): Promise<HostJson>;
-    responsibility(input: unknown, signal?: AbortSignal): Promise<HostJson>;
+    documentMapping(sessionId: unknown, request: unknown, suppliedSignal?: AbortSignal): Promise<HostJson>;
     inbox(input: unknown, signal?: AbortSignal): Promise<HostJson>;
     authoringSession(request: AuthoringRequest): Promise<AuthoringView>;
     workflows(request: WorkflowRequest): Promise<WorkflowView>;
@@ -466,8 +373,6 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     readLoaderImpact(): Promise<LoaderImpact>;
     saveLoader(next: boolean): Promise<import("./loader-state.js").LoaderState>;
     readPolicy(): Promise<PolicySnapshot>;
-    readSupervisionConfig(): Promise<SupervisionConfigSnapshot>;
-    saveSupervisionConfig(intent: unknown, expectedRevision: unknown): Promise<SupervisionConfigSnapshot>;
     readSupervision(sessionId: unknown, suppliedSignal?: AbortSignal): Promise<HostJson>;
     savePolicy(intent: unknown, expectedRevision: unknown): Promise<PolicySnapshot>;
     listWorkspaces(): Promise<readonly WorkspaceRow[]>;
@@ -476,7 +381,6 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     readSummaries(request: unknown, suppliedSignal?: AbortSignal): Promise<SessionSummaryBatch>;
     readInputProgress(sessionId: unknown, suppliedSignal?: AbortSignal): Promise<InputProgress>;
     historyAction(sessionId: unknown, request: unknown, suppliedSignal?: AbortSignal): Promise<HostJson>;
-    grantPolicy(sessionId: unknown, enabled: unknown, expectedRevision: unknown): Promise<PolicyGrants>;
 }
 /** Independent optional namespace: old server/client base descriptors are unchanged. */
 export declare class MattPocockRecommendationSupportService extends TypertRemoteService {

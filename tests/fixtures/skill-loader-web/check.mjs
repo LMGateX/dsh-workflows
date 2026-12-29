@@ -347,7 +347,7 @@ async function nativeOriginal(rpc, { agent, child }, preset) {
   const api = (method, request = {}) => rpc(method, { input: { sessionId: agent.id, request } })
   const { leadRef, workspaceId, policyRevision } = await api('deliverySettings')
   await api('configureDelivery', { workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, operationId: 'engineering-start', expectedGrantRevision: 0, enabled: true,
-    leadRef, level: 'L0', grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'], member: [], operator: ['facts', 'inboxBody'] } })
+    leadRef, level: 'L0', grants: { lead: ['inboxBody', 'inboxUpdate'], member: [], operator: ['inboxBody'] } })
   const [entry] = await child('proof', `Original for ${preset}\nFinal line.`, false)
   const page = await api('inbox', { action: 'list' })
   const original = page.items.find(item => item.messageId === entry.data.id)

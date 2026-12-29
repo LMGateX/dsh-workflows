@@ -1,6 +1,8 @@
 import { type DeliveryPolicy, type DeliveryPolicyEdit, type DeliveryPolicyView, type InboxEdit, type InboxSettings } from './remote-contract.js';
 import { type PolicySnapshot } from './policy.js';
 import { type VersionedTable } from './versioned-storage.js';
+export declare function inboxGrants(grants: DeliveryPolicy['grants']): DeliveryPolicy['grants'];
+export declare function requireInboxGrants(grants: DeliveryPolicy['grants']): void;
 interface InboxConfig {
     readonly schemaVersion: 1;
     readonly epoch: string;
@@ -31,7 +33,7 @@ interface PolicyDocument {
 }
 type SettingsRow = InboxConfig | PolicyDocument;
 export declare function parseSettingsRow(value: unknown): SettingsRow;
-/** The operator grant is separate from the model-writable policy and its revision. */
+/** The operator grant is separate from the workspace policy and its revision. */
 export declare function inboxSettings(table: VersionedTable<SettingsRow>): {
     read: (workspaceId: string | null, snapshot: PolicySnapshot, verified: boolean) => InboxSettings;
     save: ({ workspaceId, enabled, expectedRevision }: InboxEdit) => Promise<void>;
@@ -50,7 +52,7 @@ export declare function inboxSettings(table: VersionedTable<SettingsRow>): {
             revision: number;
             policy: DeliveryPolicy | null;
             source: "global" | "workspace" | "none";
-            supportedRights: readonly ("link" | "propose" | "delivery" | "decide" | "report" | "facts" | "inboxBody" | "inboxUpdate" | "inquire")[];
+            supportedRights: readonly ("link" | "delivery" | "report" | "facts" | "inboxBody" | "inboxUpdate" | "propose" | "decide" | "inquire")[];
             workspaceId: string | null;
         };
         valid: () => boolean;

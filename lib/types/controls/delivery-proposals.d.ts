@@ -1,6 +1,5 @@
-import { type DeliveryContext, type Link, type Report } from './delivery-responsibility.js';
+import { type Link } from './delivery-responsibility.js';
 type Command = Record<string, unknown>;
-export declare function proposalKeys(action: unknown): string[] | undefined;
 declare function payload(cmd: Command): {
     readonly action: "delivery";
     readonly stage: "decision" | "proposal";
@@ -16,7 +15,7 @@ declare function payload(cmd: Command): {
     readonly returnWhen?: never;
 } | {
     readonly action: "decide";
-    readonly decision: "approve" | "return" | "refer";
+    readonly decision: "return" | "approve" | "refer";
     readonly scopeRef: string;
     readonly basisRef: string;
     readonly conditionRef: string;
@@ -51,173 +50,5 @@ export type ProposalEvent = ReturnType<typeof payload> & {
     at: number;
     authorRef: string;
 };
-export declare function authorizeProposal(link: Link, ctx: DeliveryContext, cmd: Command): void;
-export declare function changeProposal(link: Link, ctx: DeliveryContext, cmd: Command): {
-    revision: number;
-    changed: boolean;
-    exceptionRevision: number;
-    proposalRevision: number;
-};
 export declare function validateProposals(link: Link, leadRef?: string): void;
-export declare function proposalFacts(events: ProposalEvent[], reports: Report[], leadRef?: string): {
-    followup?: string;
-    delivery?: {
-        revision: number;
-        exceptionRevision: number;
-        at: number;
-        source: string;
-        stage: "decision" | "proposal";
-        state: "unknown" | "sent" | "received";
-        eventRef: string;
-        decision?: never;
-        scopeRef?: never;
-        basisRef?: never;
-        conditionRef?: never;
-        proposalRef?: never;
-        roleNeed?: never;
-        recheckRef?: never;
-        returnWhen?: never;
-    } | {
-        revision: number;
-        exceptionRevision: number;
-        at: number;
-        source: string;
-        decision: "approve" | "return" | "refer";
-        scopeRef: string;
-        basisRef: string;
-        conditionRef: string;
-        stage?: never;
-        state?: never;
-        eventRef?: never;
-        proposalRef?: never;
-        roleNeed?: never;
-        recheckRef?: never;
-        returnWhen?: never;
-    } | {
-        revision: number;
-        exceptionRevision: number;
-        at: number;
-        source: string;
-        proposalRef: string;
-        roleNeed: string;
-        scopeRef: string;
-        basisRef: string;
-        recheckRef: string;
-        returnWhen: {
-            readonly kind: string;
-            readonly ref: string;
-        };
-        stage?: never;
-        state?: never;
-        eventRef?: never;
-        decision?: never;
-        conditionRef?: never;
-    };
-    decision?: {
-        revision: number;
-        exceptionRevision: number;
-        at: number;
-        source: string;
-        stage: "decision" | "proposal";
-        state: "unknown" | "sent" | "received";
-        eventRef: string;
-        decision?: never;
-        scopeRef?: never;
-        basisRef?: never;
-        conditionRef?: never;
-        proposalRef?: never;
-        roleNeed?: never;
-        recheckRef?: never;
-        returnWhen?: never;
-    } | {
-        revision: number;
-        exceptionRevision: number;
-        at: number;
-        source: string;
-        decision: "approve" | "return" | "refer";
-        scopeRef: string;
-        basisRef: string;
-        conditionRef: string;
-        stage?: never;
-        state?: never;
-        eventRef?: never;
-        proposalRef?: never;
-        roleNeed?: never;
-        recheckRef?: never;
-        returnWhen?: never;
-    } | {
-        revision: number;
-        exceptionRevision: number;
-        at: number;
-        source: string;
-        proposalRef: string;
-        roleNeed: string;
-        scopeRef: string;
-        basisRef: string;
-        recheckRef: string;
-        returnWhen: {
-            readonly kind: string;
-            readonly ref: string;
-        };
-        stage?: never;
-        state?: never;
-        eventRef?: never;
-        decision?: never;
-        conditionRef?: never;
-    };
-    proposal?: {
-        revision: number;
-        exceptionRevision: number;
-        at: number;
-        source: string;
-        stage: "decision" | "proposal";
-        state: "unknown" | "sent" | "received";
-        eventRef: string;
-        decision?: never;
-        scopeRef?: never;
-        basisRef?: never;
-        conditionRef?: never;
-        proposalRef?: never;
-        roleNeed?: never;
-        recheckRef?: never;
-        returnWhen?: never;
-    } | {
-        revision: number;
-        exceptionRevision: number;
-        at: number;
-        source: string;
-        decision: "approve" | "return" | "refer";
-        scopeRef: string;
-        basisRef: string;
-        conditionRef: string;
-        stage?: never;
-        state?: never;
-        eventRef?: never;
-        proposalRef?: never;
-        roleNeed?: never;
-        recheckRef?: never;
-        returnWhen?: never;
-    } | {
-        revision: number;
-        exceptionRevision: number;
-        at: number;
-        source: string;
-        proposalRef: string;
-        roleNeed: string;
-        scopeRef: string;
-        basisRef: string;
-        recheckRef: string;
-        returnWhen: {
-            readonly kind: string;
-            readonly ref: string;
-        };
-        stage?: never;
-        state?: never;
-        eventRef?: never;
-        decision?: never;
-        conditionRef?: never;
-    };
-    proposalStale?: boolean;
-    proposalRevision: number;
-};
 export {};

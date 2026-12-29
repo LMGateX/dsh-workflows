@@ -9,9 +9,9 @@ import { createTestSession } from './fixtures/session-sdk.mjs'
 const installedHost = { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'set DSH_CONTROLS_HOST_ROOT for installed-host probes' }
 const capture = (ctx, agent) => sdk.ToolStep.capture(ctx.tools, agent)
 const owned = step => step.declarations.map(t => t.name).filter(name => name.startsWith('workflows_'))
-const execute = (ctx, agent, toolStep) => executeRegistryTool(ctx, { name: 'workflows_controls', arguments: { request: { action: 'read' } }, callId: 'silent-controls', agent, signal: signal(), toolStep }, loadSDK)
+const execute = (ctx, agent, toolStep) => executeRegistryTool(ctx, { name: 'workflows_recommendation', arguments: { request: { action: 'prepare' } }, callId: 'silent-controls', agent, signal: signal(), toolStep }, loadSDK)
 
-test('Team v2 admits role guidance without global instruments and restores ordinary behavior', installedHost, async t => {
+test('Team admits neither plugin tools nor guidance, removes prior advice and restores ordinary owner behavior', installedHost, async t => {
   let board, nested, fork
   const f = await mountedFixture(t, { configureBeforeMount(input) {
     nested = actualAgent('nested', { parent: 'child', managed: true })
@@ -35,41 +35,25 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   const reference = { source: { kind: 'unverified' }, locator: 'fixture-A' }
   await runtime.seedLegacyIdentity(caller(root.id), root.id, { action: 'put-task-reference', workflowId: 'flow', localTicketId: 'A', expectedRevision: 1, operationId: 'ticket', value: reference }, signal())
   await bindTasks(f, 'flow', ['A'])
-  await runtime.assign(caller(root.id), { sessionId: child.id, workflowId: 'flow', ticketIds: ['A'] }, signal())
-  await runtime.assign(caller(child.id), { sessionId: nested.id, workflowId: 'flow', ticketIds: ['A'] }, signal())
   const pre = (agent, step, messages = []) => ctx.waterfall('agent/pre-step', { agent, turn: 1, step, signal: signal() }, async () => ({ kind: 'enter', messages }))
   const promptFor = (agent, toolStep = capture(ctx, agent)) => ctx.systemPrompt.assemble({ scope: agent, agent, toolStep, signal: signal(), modelSelection: { provider: 'test', model: 'test' } }).then(assembly => JSON.stringify(assembly))
   const peer = sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Keep peer input.' }] })
-  const old = capture(ctx, child)
-  assert.ok(owned(old).includes('workflows_record'))
-  const ordinary = await f.execute('workflows_record', { request: { action: 'read' } }, child)
-  assert.notEqual(ordinary.isError, true, ordinary.error?.message)
-  assert.equal(ordinary.value.scope.ticketCount, 1)
-  const messages = (await pre(child, 1)).messages.filter(message => message.source.kind === 'workflows-controls')
-  assert.equal(messages.length, 1)
-  assert.doesNotMatch(JSON.stringify([ordinary.value, messages]), /fixture-A/)
+  const old = capture(ctx, root)
+  assert.ok(owned(old).includes('workflows_recommendation'))
+  assert.deepEqual(owned(capture(ctx, child)), [])
+  assert.deepEqual((await pre(child, 1)).messages, [])
   board.setMode(true)
   const readsBeforeMemberUse = board.reads
   for (const agent of [child, nested]) {
     const step = capture(ctx, agent)
-    assert.deepEqual(owned(step), agent === child ? ['workflows_team'] : [])
+    assert.deepEqual(owned(step), [])
     assert.ok(step.declarations.some(tool => tool.name === 'test_native_team'))
     const prompt = await promptFor(agent, step)
     assert.doesNotMatch(prompt, /workflows_record|Collaboration instruments/)
-    assert.match(prompt, /board update does not notify/i)
-    assert.match(prompt, /does not establish task ownership/i)
-    assert.doesNotMatch(prompt, /whole ticket|use subagent|send_message.*lead|first independent|complete candidate|integrate, review|start now/i)
-    if (agent === child) assert.match(prompt, /Team direct member:/)
-    else {
-      assert.match(prompt, /Team nested member:/)
-      assert.doesNotMatch(prompt, /Team direct member|workflows_team/)
-    }
+    assert.doesNotMatch(prompt, /Team direct member|Team nested member|workflows_team|board update does not notify/)
     assert.deepEqual((await pre(agent, 2, [peer])).messages, [peer])
   }
-  const capturedRead = await executeRegistryTool(ctx, { name: 'workflows_record', arguments: { request: { action: 'read' } }, callId: 'team-stale-record', agent: child, signal: signal(), toolStep: old }, loadSDK)
-  assert.equal(capturedRead.isError, true, 'pinned record overview must not leak T/S')
-  const writes = await executeRegistryTool(ctx, { name: 'workflows_record', arguments: { request: { action: 'apply', command: { action: 'put-task-reference', workflowId: 'flow', localTicketId: 'A', expectedRevision: 2, operationId: 'stale-reference', value: { ...reference, locator: 'stale-update' } } } }, callId: 'team-stale-reference', agent: child, signal: signal(), toolStep: old }, loadSDK)
-  assert.equal(writes.isError, true, 'captured plugin record surface is not authority')
+  assert.equal((await execute(ctx, root, old)).isError, true, 'a step captured before Team mode cannot prepare a recommendation')
   const userRead = await runtime.readSession(operator, child.id, signal())
   assert.equal(userRead.team.role, 'member'); assert.ok(userRead.records, 'operator keeps the existing authorized read')
   const compact = await runtime.readInputProgress(operator, child.id, signal())
@@ -88,7 +72,8 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   const control = signal()
   const admitted = await ctx.systemPrompt.assemble({ scope: child, agent: child, toolStep: capture(ctx, child), signal: control, modelSelection: { provider: 'test', model: 'test' } })
   const sections = admitted.contexts.filter(section => section.name === 'workflows-team-role').map(({ name, text }) => ({ name, text }))
-  assert.equal(sections.length, 1)
+  assert.equal(sections.length, 0)
+  sections.push({ name: 'workflows-team-role', text: 'Team direct member: retired advice' })
   const retained = sdk.createUserMessage({ source: { kind: 'runtime-context', form: 'snapshot', sections },
     content: [{ type: 'text', text: '<system-reminder>\nThe following information describes your current session:\n\n' + sections[0].text + '\n</system-reminder>' }] })
   child.session.append('user/message', retained, { surfaceOp: 'append' })
@@ -97,18 +82,17 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   await ctx.waterfall('agent/pre-step', { agent: child, signal: control, turn: 1, step: 2 }, async () => ({ kind: 'enter', messages: [peer] }))
   boundary('step/start', 2)
   await Promise.resolve()
-  assert.equal(child.session.deriveMessages()[0].content[0].text, teamSdk, 'the direct member still needs its SDK on step two')
+  assert.doesNotMatch(JSON.stringify(child.session.deriveMessages()), /workflows_team:|retired advice/)
   boundary('step/end', 2)
   assert.equal((await runtime.readInputProgress(operator, fork.id, signal())).team, undefined)
   assert.doesNotMatch(await promptFor(fork), /Team direct member|Team helper/)
-  assert.ok(owned(capture(ctx, root)).includes('workflows_record'))
+  assert.deepEqual(owned(capture(ctx, root)), [])
   const lead = await runtime.readSession(operator, root.id, signal())
-  assert.equal(lead.records.taskReferences[0].value.locator, 'fixture-A')
+  assert.deepEqual(lead.records.taskReferences, [])
+  assert.equal((await runtime.legacySnapshot(operator, 'root')).taskReferences[0].value.locator, 'fixture-A')
   assert.equal(lead.windows.T, undefined)
-  assert.ok(owned(capture(ctx, root)).includes('workflows_mapping'))
-  const mapped = kind => f.execute('workflows_mapping', { request: { action: 'mapped', kind } })
-  assert.equal((await mapped('delivery')).isError, false, 'Team Lead retains delivery mapping')
-  assert.equal((await mapped('decisions')).isError, true, 'Team mode grants no decision mapping')
+  assert.equal(lead.deliveryMap, undefined)
+  for (const kind of ['delivery', 'decisions']) await assert.rejects(f.documentMapping({ action: 'mapped', kind }), { code: 'access-denied' })
   assert.equal(lead.windows.S.used, 1, 'native running observation remains available to Lead')
   board.rootUnavailable = true
   assert.doesNotMatch(await promptFor(child), /Team direct member/)
@@ -131,8 +115,9 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   assert.deepEqual(await coldReplay(child.session), child.session.deriveMessages())
   assert.ok(!currentSurface.some(message => message?.id === retained.id), 'former Team guidance is absent from the ordinary surface')
   assert.ok(child.session.ownEvents().some(event => event.type === 'user/message' && event.data.id === retained.id), 'reconciliation preserves raw history')
-  assert.ok(owned(capture(ctx, child)).includes('workflows_record'))
-  assert.notEqual((await f.execute('workflows_record', { request: { action: 'read' } }, child)).isError, true)
+  assert.deepEqual(owned(capture(ctx, child)), [])
+  assert.ok(owned(capture(ctx, root)).includes('workflows_recommendation'))
+  assert.equal((await f.documentMapping({ action: 'mapped', kind: 'delivery' })).configuration, 1)
   board.setMode(true)
   await runtime.savePolicy(operator, { ...intent, extensionEnabled: false }, 1, signal())
   for (const agent of [root, child]) {
@@ -145,7 +130,7 @@ test('Team v2 admits role guidance without global instruments and restores ordin
 test('settings turn off collaboration in existing owner and child tool sets without changing another workspace', installedHost, async t => {
   const wA = { id: 'A', path: '/a', sessionIds: ['a'] }
   const wB = { id: 'B', path: '/b', sessionIds: ['b', 'a-child'] }
-  const f = await mountedFixture(t, { delegate: true, configureBeforeMount({ ctx, agents }) {
+  const f = await mountedFixture(t, { configureBeforeMount({ ctx, agents }) {
     for (const a of [actualAgent('a', { cwd: '/a' }), actualAgent('b', { cwd: '/b' }), actualAgent('a-child', { parent: 'a', managed: true, cwd: '/b' })]) agents.set(a.id, a)
     Object.assign(ctx.workspaceRegistry, fakeWorkspaceRegistry([wA, wB]))
   } })
@@ -158,7 +143,7 @@ test('settings turn off collaboration in existing owner and child tool sets with
   await runtime.preStep({ kind: 'agent', principalId: 'agent:a', sessionId: 'a' }, signal())
   await runtime.preStep({ kind: 'agent', principalId: 'agent:b', sessionId: 'b' }, signal())
   const oldStep = capture(ctx, a)
-  assert(owned(oldStep).includes('workflows_controls'))
+  assert(owned(oldStep).includes('workflows_recommendation'))
   assert.equal((await execute(ctx, a, oldStep)).isError, false)
   await runtime.savePolicy(operator, { ...enabled, workspaceOverrides: { A: { workspace: { enabled: false } } } }, 1, signal())
   for (const agent of [a, child]) {
@@ -168,10 +153,11 @@ test('settings turn off collaboration in existing owner and child tool sets with
   }
   assert.equal((await execute(ctx, a, oldStep)).isError, true, 'stale admitted steps cannot enter plugin effects')
   const other = capture(ctx, b)
-  assert(owned(other).includes('workflows_delegate'))
+  assert(owned(other).includes('workflows_recommendation'))
   assert.equal((await execute(ctx, b, other)).isError, false)
   await runtime.savePolicy(operator, enabled, 2, signal())
-  for (const agent of [a, child, b]) assert(owned(capture(ctx, agent)).includes('workflows_controls'), 're-enabled trusted Agents see the tool on their next capture')
+  for (const agent of [a, b]) assert(owned(capture(ctx, agent)).includes('workflows_recommendation'))
+  assert.deepEqual(owned(capture(ctx, child)), [])
 })
 
 async function coldReplay(session) {
@@ -308,7 +294,7 @@ for (const { executor, held } of requestProbes) test(
   })
   const assertEnabled = request => {
     const { nativeTools, ptcDeclaration, snapshot } = ownedContent(request)
-    assert(executor === 'native' ? nativeTools.includes('workflows_controls') : ptcDeclaration, 'ON must expose owned tool declarations')
+    assert(executor === 'native' ? nativeTools.includes('workflows_recommendation') : ptcDeclaration, 'ON must expose owned tool declarations')
     assert(snapshot, 'ON must expose the owned snapshot')
   }
   const assertUnrelated = (request, text) => {
@@ -338,7 +324,7 @@ for (const { executor, held } of requestProbes) test(
       assert.equal(current.workspaceVerified, true)
       assert.equal(current.collaborationEnabled, false, 'OFF already saved and effective before release')
       if (executor === 'ptc') {
-        const settings = { request: { action: 'read' } }
+        const settings = { request: { action: 'prepare' } }
         assert(capturedStep?.declarations.some(tool => tool.name === 'run_code'))
         let outer, nested
         ctx.on('tools/pre-execute', (exec, next) => {
@@ -351,8 +337,8 @@ for (const { executor, held } of requestProbes) test(
           attempted = true
           // Old declarations still reach the interpreter; the current policy
           // withdraws the actual execution without breaking unrelated bindings.
-          assert.equal(typeof functions.workflows_controls, 'function')
-          await assert.rejects(functions.workflows_controls(settings), /unknown tool|collaboration is unavailable/i)
+          assert.equal(typeof functions.workflows_recommendation, 'function')
+          await assert.rejects(functions.workflows_recommendation(settings), /unknown tool|collaboration is unavailable/i)
           rejected = true
           await functions.unrelated_host_tool({})
           otherRan = true
@@ -378,7 +364,7 @@ for (const { executor, held } of requestProbes) test(
   const request = requests.at(-1)
   assert.deepEqual(ownedContent(request), silent, 'fresh OFF request contains no owned material')
   const serialized = JSON.stringify(request.messages)
-  assert(!serialized.includes('workflows_controls'))
+  assert(!serialized.includes('workflows_recommendation'))
   assert(!serialized.includes('fixture-not-yet-admitted-plugin-snapshot'))
   assertUnrelated(request, 'ordinary second input')
   assert.deepEqual(agent.session.ownEvents().slice(0, original.length), original, 'earlier raw transcript and request records are unchanged')
@@ -408,9 +394,9 @@ for (const { executor, held } of requestProbes) test(
     const off = { record: false, controls: false, history: false, worktree: false, resource: false, assign: false, window: false, delegate: false, audit: false, team: false }
     let revision = 5
     for (const [selection, names, quick = false] of [
-      [{ record: true, history: true }, ['history', 'record']],
-      [{ record: true }, ['record']],
-      [{ record: true, window: true }, ['mapping', 'record']],
+      [{ record: true, history: true }, []],
+      [{ record: true }, []],
+      [{ record: true, window: true }, ['recommendation']],
       [{ record: 'decisions', worktree: true }, []],
       [{}, [], true],
       [{ worktree: true, resource: true, window: true }, []],
@@ -448,7 +434,7 @@ for (const { executor, held } of requestProbes) test(
     await pending
     assert.equal(requests.length, count + 1, 'already captured assembly completes normally')
     const { nativeTools, ptcDeclaration } = ownedContent(requests.at(-1))
-    assert(executor === 'native' ? nativeTools.includes('workflows_controls') : ptcDeclaration, 'already captured declarations remain pinned')
+    assert(executor === 'native' ? nativeTools.includes('workflows_recommendation') : ptcDeclaration, 'already captured declarations remain pinned')
     await follow('ordinary fresh input after assembly barrier')
     assert.deepEqual(ownedContent(requests.at(-1)), silent)
   }

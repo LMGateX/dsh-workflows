@@ -77,7 +77,7 @@ export async function receiver(kids, stat, mixed = false) {
       const offered = service.names(agent, owner, 'W').includes('workflows_inbox')
       assert.equal(offered, revision !== 0)
       assert.equal(row?.route?.ranges.at(-1)?.end === null, enabled)
-      return service.propose(caller, signal, 1, offered, false, claimed)
+      if (offered) return service.propose(caller, signal, 1, claimed)
     })
     const proposal = result.value
     if (revision) assert(proposal?.valid() && !proposal.missing && proposal.reuse && proposal.handoff)

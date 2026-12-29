@@ -21,7 +21,7 @@ async function pathExists(path) {
 
 test('declares one private installable DSH bundle', async () => {
   assert.equal(packageJson.name, '@lmgatex/dsh-workflows')
-  assert.equal(packageJson.version, '0.33.0')
+  assert.equal(packageJson.version, '0.34.0')
   assert.equal(packageJson.private, true)
   assert.equal(packageJson.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.deepEqual(packageJson.dsh?.client, EXPECTED_CLIENT)
@@ -69,11 +69,11 @@ test('exports the closed channel set declared by the vendored distribution', asy
   assert.deepEqual(plugin.CHANNELS, ['beta', 'stable'])
   assert.deepEqual(plugin.CHANNELS, Object.keys(plugin.CATALOG.channels).sort())
   assert.equal(plugin.DEFAULT_CHANNEL, 'stable')
-  const defaults = { channel: 'stable', delegate: false, eventReminders: false }
+  const defaults = { channel: 'stable', eventReminders: false }
   assert.deepEqual(plugin.Config({}), defaults)
   assert.deepEqual(plugin.Config({ channel: 'stable' }), defaults)
   assert.deepEqual(plugin.Config({ channel: 'beta' }), { ...defaults, channel: 'beta' })
-  assert.deepEqual(plugin.Config({ delegate: true }), { ...defaults, delegate: true })
+  assert.equal(Object.hasOwn(plugin.Config({}), 'delegate'), false)
   assert.deepEqual(plugin.Config({ eventReminders: true }), { ...defaults, eventReminders: true })
   assert.throws(() => plugin.Config({ eventReminders: 'yes' }))
   assert.throws(() => plugin.Config({ channel: 'nightly' }))
@@ -93,7 +93,7 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
   const entries = await readdir(join(root, 'src'), { recursive: true, withFileTypes: true })
   const sources = entries.filter(entry => entry.isFile() && entry.name.endsWith('.ts'))
     .map(entry => join(entry.parentPath, entry.name).slice(join(root, 'src').length + 1).split('\\').join('/')).sort()
-  const privateBrowserSources = ['client-delivery.ts', 'client-delivery-map.ts', 'client-delivery-inbox.ts', 'client-delivery-archive.ts', 'client-delivery-settings.ts', 'client-loader.ts', 'client-workflows.ts', 'client-notifications.ts', 'client-notification-sounds.ts', 'client-notification-sound-data.ts', 'client-subagents.ts', 'client-recommendation-policy.ts', 'client-settings-navigation.ts', 'client-input-overview.ts', 'client-input-progress.ts', 'client-task-progress.ts']
+  const privateBrowserSources = ['client-document-mapping.ts', 'client-delivery.ts', 'client-delivery-map.ts', 'client-delivery-inbox.ts', 'client-delivery-archive.ts', 'client-delivery-settings.ts', 'client-loader.ts', 'client-workflows.ts', 'client-notifications.ts', 'client-notification-sounds.ts', 'client-notification-sound-data.ts', 'client-subagents.ts', 'client-recommendation-policy.ts', 'client-settings-navigation.ts', 'client-input-overview.ts', 'client-input-progress.ts', 'client-task-progress.ts']
   assert.deepEqual(sources.filter(path => path.startsWith('client-')), [...privateBrowserSources].sort())
   assert.equal(sources.filter(path => !path.includes('/')).length, 19 + privateBrowserSources.length)
   assert.equal(sources.filter(path => path.startsWith('controls/')).length, 55)
@@ -110,13 +110,13 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
     'lib/types/' + path.replace(/\.ts$/, '.d.ts'),
   ]).sort()
   const actual = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/')).flatMap(path => path.endsWith('/') ? expected.filter(item => item.startsWith(path)) : [path]).sort()
-  assert.equal(actual.length, 212)
+  assert.equal(actual.length, 208)
   assert.deepEqual(actual, expected)
   assert.deepEqual(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).sort(), expected)
   const inventory = JSON.parse(await readFile(join(root, 'vendor-files.json'), 'utf8'))
   assert.deepEqual(FIXED_PACKED_FILES.filter(path => path.startsWith('locale/')).sort(), ['locale/en.json', 'locale/zh.json'])
-  assert.equal(FIXED_PACKED_FILES.length, 562)
+  assert.equal(FIXED_PACKED_FILES.length, 558)
   assert.equal(inventory.entries.length, 85)
   assert.equal(EXPECTED_PACKED_FILES, FIXED_PACKED_FILES.length + inventory.entries.length)
-  assert.equal(EXPECTED_PACKED_FILES, 647)
+  assert.equal(EXPECTED_PACKED_FILES, 643)
 })

@@ -18,9 +18,6 @@ export interface ConsumptionIdentity {
     readonly decisionOnly?: boolean;
 }
 export interface ConsumptionSnapshot {
-    readonly team?: import('./remote-contract.js').TeamSummary;
-    /** Semantic task/owner proof for delivery equality only. Never rendered. */
-    readonly teamToken?: string;
     readonly sessionId: string;
     readonly instance: InstrumentInstance;
     readonly policy: EffectivePolicy;
@@ -36,8 +33,6 @@ export interface ConsumptionSnapshot {
     } | null;
     /** Open terminal-outcome items observed for the main agent; never a count source. */
     readonly nativeStops?: readonly NativeStopRow[];
-    /** Trusted Host configuration fact; only true makes the opt-in delegate a current entry. Never inferred. */
-    readonly delegateRegistered?: boolean;
     /** Latest native-observed execution facts; inferred associations are never completion claims. */
     readonly nativeExecutions?: readonly NativeExecutionView[];
     readonly capabilities: readonly {
@@ -97,14 +92,10 @@ export interface ConsumptionResult {
     readonly reason?: string;
 }
 /** Numeric configuration is not an action: runtime compares it separately for short updates. */
-export declare function referenceValues(policy: EffectivePolicy, teamLead?: boolean): {
+export declare function referenceValues(policy: EffectivePolicy): {
     T?: number | null;
     S?: number | null;
 };
-/** Reconstruct transient recommendations and T from the next authorized read,
- * never from a summary (which could outlive this workspace or its opt-in).
- * Only call for an exact owned snapshot; original messages and authored choices are preserved. */
-export declare function projectDecisionSnapshotForCompaction(text: string): string | undefined;
 /** A parent consumption seam; it owns neither native admission nor message delivery. */
 export declare class InstrumentConsumption {
     #private;

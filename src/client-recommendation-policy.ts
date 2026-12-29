@@ -49,7 +49,11 @@ function serverTime(value: number | null, t: DecisionText = zh => zh): ReactElem
 }
 export function policyAuthority(view: ClientSessionSnapshot): string {
   const i = view.instance, c = view.caller
-  return JSON.stringify([view.sessionId, i.instrumentInstanceId, i.ownerSessionId, i.controlWorkspaceId, c.kind, c.principalId, c.sessionId, view.policyGrants.revision, view.records?.scope, view.windows?.scope])
+  return JSON.stringify([view.sessionId, i.instrumentInstanceId, i.ownerSessionId, i.controlWorkspaceId, c.kind, c.principalId, c.sessionId, view.team?.role, view.policyGrants.revision, view.records?.scope, view.windows?.scope])
+}
+// The Host independently verifies that the owner is live and still in ordinary mode.
+function ordinaryOwner(view: ClientSessionSnapshot): boolean {
+  return view.sessionId === view.instance.ownerSessionId && !view.team
 }
 function policySourceIdentity(view: ClientSessionSnapshot): string {
   const hint = view.ownerDecisionPolicy
@@ -105,7 +109,7 @@ function PolicyControl(props: PanelProps): ReactElement {
   const save = async (action: 'enable' | 'disable'): Promise<void> => {
     if (snapshot === null || base.current === null || basePort.current !== port || !current() || saving.current !== null || props.view.caller.kind !== 'user') return
     const latest = props.observer.getSnapshot()
-    if (action === 'enable' && (latest.status !== 'ready' || latest.value.policy.features.pendingDecisions?.status !== 'configured')) return
+    if (action === 'enable' && (latest.status !== 'ready' || !ordinaryOwner(latest.value) || latest.value.policy.features.pendingDecisions?.status !== 'configured')) return
     const generation = lifetime.current
     setConfirming(false)
     let id: string
@@ -125,7 +129,8 @@ function PolicyControl(props: PanelProps): ReactElement {
       if (generation === lifetime.current && current()) { setSnapshot(null); setMessage(t('保存未确认 · ', 'Save not confirmed · ') + failure(error, t) + t(' · 操作 ', ' · Operation ') + request.operationId + t('；不会自动重试或续期，请重新读取核对。', '. No automatic retry or renewal. Reload to verify.')) }
     } finally { if (saving.current === generation) saving.current = null; if (generation === lifetime.current && current()) setBusy(false) }
   }
-  const cannotEnable = !snapshot?.saved.enabled && props.view.policy.features.pendingDecisions?.status !== 'configured'
+  const owner = ordinaryOwner(props.view)
+  const cannotEnable = !snapshot?.saved.enabled && (!owner || props.view.policy.features.pendingDecisions?.status !== 'configured')
   const body = props.view.caller.kind !== 'user' ? status(t('仅真实 operator 用户可配置；agent 不能自行开启或延长。', 'Only the operator can change this setting. Agents cannot enable or extend it.'))
     : port === null ? status(t('当前推荐支持控制不可用或不支持；不是已确认关闭。', 'Recommendation support is unavailable or unsupported. This does not mean it is off.'))
     : snapshot === null || basePort.current !== port ? status(message ?? (reading ? t('正在读取服务端策略…', 'Loading policy…') : t('策略状态未知；不是关闭。', 'Policy status unknown. This does not mean it is off.')))
@@ -135,7 +140,7 @@ function PolicyControl(props: PanelProps): ReactElement {
       snapshot.effective.reason === null ? null : status(t('原因：', 'Reason: ') + snapshot.effective.reason),
       h('p', null, t('范围：仅普通主会话 ', 'Scope: ordinary main session only · ') + snapshot.instance.ownerSessionId + t(' / 实例 ', ' / instance ') + snapshot.instance.instrumentInstanceId + t('。仅限开启后新建的事项，不适用于已有事项、子会话、其他会话或分叉。', '. Only new decisions are covered, not existing items, child sessions, other sessions or forks.')),
       snapshot.saved.epoch === null ? null : h('p', null, t('服务端期限：', 'Server expiry: '), snapshot.saved.epoch.expiresAt === null ? t('持续生效（无固定到期）', 'Until you turn it off (no fixed expiry)') : serverTime(snapshot.saved.epoch.expiresAt, t), ' · epoch ' + snapshot.saved.epoch.epochId + t(' · 授权者 user / ', ' · Authorized by user / ') + snapshot.saved.epoch.authorizedBy.principalId),
-      h('label', null, t('新期限 ', 'New duration '), h('select', { 'aria-label': t('预授权时长', 'Preauthorization duration'), value: String(duration), disabled: busy, onChange: (event: ChangeEvent<HTMLSelectElement>) => { const value = event.target.value; setConfirming(false); setDuration(value === 'persistent' ? 'persistent' : Number(value)) } },
+      h('label', null, t('新期限 ', 'New duration '), h('select', { 'aria-label': t('预授权时长', 'Preauthorization duration'), value: String(duration), disabled: busy || !owner, onChange: (event: ChangeEvent<HTMLSelectElement>) => { const value = event.target.value; setConfirming(false); setDuration(value === 'persistent' ? 'persistent' : Number(value)) } },
         h('optgroup', { label: t('限时', 'Fixed duration') }, ...[1, 2, 4, 8, 12, 24].map(hours => h('option', { key: hours, value: String(hours) }, hours + t(' 小时', hours === 1 ? ' hour' : ' hours')))),
         h('optgroup', { label: t('不限时', 'No time limit') }, h('option', { key: 'persistent', value: 'persistent' }, t('持续生效（不自动到期）', 'Until turned off (no automatic expiry)'))))),
       duration === 'persistent' ? h('p', { style: { color: secondary, fontSize: '12px' } }, t('持续生效会一直保留，直到你关闭；不自动到期。', 'Stays active until you turn it off. There is no automatic expiry.')) : null,
@@ -144,7 +149,8 @@ function PolicyControl(props: PanelProps): ReactElement {
         else if (current()) { setMessage(null); setConfirming(true) }
         else setMessage(t('会话状态已变化，请重新读取预授权策略。', 'Session changed. Reload the preauthorization policy.'))
       } }, busy ? t('保存中…', 'Saving…') : snapshot.saved.enabled ? t('关闭推荐支持预授权', 'Turn off recommendation support') : t('显式开启推荐支持', 'Enable recommendation support')),
-      cannotEnable ? status(t('暂时无法开启推荐支持。请检查工作区和裁决功能是否已启用。', 'Recommendation support is unavailable. Check that the workspace and decisions are enabled.')) : null,
+      !owner ? status(t('仅可查看或关闭所属主会话已有的预授权。请在已打开的普通主会话开启新授权。', 'You can view or turn off the main session’s existing policy. Open an ordinary main session to enable a new policy.'))
+        : cannotEnable ? status(t('暂时无法开启推荐支持。请检查工作区和裁决功能是否已启用。', 'Recommendation support is unavailable. Check that the workspace and decisions are enabled.')) : null,
       confirming ? h('div', { role: 'group', 'aria-label': t('确认推荐支持预授权', 'Confirm recommendation preauthorization') },
         status(t('仅为普通主会话 ', 'Enable recommendation support only for ordinary main session ') + snapshot.instance.ownerSessionId + t(' 开启推荐支持？', '? ')
           + (duration === 'persistent' ? t('持续生效，直到你关闭。', 'Stays active until you turn it off. ') : t('有效期 ', 'Valid for ') + duration + t(' 小时。', duration === 1 ? ' hour. ' : ' hours. '))

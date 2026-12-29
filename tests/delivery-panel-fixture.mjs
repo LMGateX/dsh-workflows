@@ -32,12 +32,13 @@ async function mount(t, options = {}) {
   const { createRoot } = await import('react-dom/client')
   const root = createRoot(document.body.appendChild(document.createElement('div')))
   const access = { source: 'session', workspaceId: 'w', policyRevision: 7, enabled: true, level: 'L0', grantRevision: 3, leadRef: 'verified', startSeq: 12, eligible: true,
-    grants: { lead: [], operator: ['facts', 'inboxBody', 'inboxUpdate'], member: [] }, ...options.access }
+    supportedRights: ['inboxBody', 'inboxUpdate'], canReadEvidence: false,
+    grants: { lead: [], operator: ['inboxBody', 'inboxUpdate'], member: [] }, ...options.access }
   const reads = [], writes = [], views = { a: snapshot('a'), b: snapshot('b'), child: snapshot('child') }
   views.child.instance = views.a.instance
   const remote = { readPolicy: async () => ok({ revision: 1, extensionEnabled: true, defaults: {}, workspaceOverrides: {} }),
     listWorkspaces: async () => ok([{ id: 'w', title: 'Workspace', status: 'ok', sessionIds: Object.keys(views) }]),
-    readSupervision: async () => ok(null), readSupervisionConfig: async () => ok({ revision: 1, schemaVersion: 1, defaults: {}, workspaceOverrides: {} }),
+    readSupervision: async () => ok(null),
     deliverySettings: async arg => { reads.push(arg); return ok(access) },
     configureDelivery: async arg => {
       writes.push(arg)
@@ -55,12 +56,14 @@ async function mount(t, options = {}) {
     ? React.createElement(client.SettingsPage, { ...props, view: 'page', observe, refreshAll() {} })
     : React.createElement(client.Details, { ...props, sessionId: id, observer: observe(id), useTabInfo: () => ({ tab: { visible: true } }) })))
   await render('a')
-  const category = document.querySelector('[data-settings-category="delivery"]')
+  const category = document.querySelector('[data-settings-category="inbox"]')
   if (options.settings) {
-    assert.equal(category?.textContent, options.lang === 'en' ? 'Responsibility & delivery' : '责任与交付')
+    assert.equal(category?.textContent, options.lang === 'en' ? 'Inbox & follow-up' : '收件与回流')
     await React.act(async () => category.click())
-    const panel = document.querySelector('[data-settings-panel=delivery]')
+    const panel = document.querySelector('[data-settings-panel=inbox]')
     assert.equal(panel.hidden, false)
+    assert.equal(panel.querySelector('[aria-pressed=true][data-settings-view]').dataset.settingsView, 'routing')
+    await React.act(async () => panel.querySelector('[data-settings-view=policy]').click())
     assert.equal(panel.querySelector('[aria-pressed=true][data-settings-view]').dataset.settingsView, 'policy')
   }
   const all = name => [...document.querySelectorAll('[data-delivery="' + name + '"]')]
@@ -75,6 +78,12 @@ async function mount(t, options = {}) {
   }
   return { get, all, reads, writes, access, views, render, click, select, window, observe }
 }
+async function openInbox(t, options) {
+  const f = await mount(t, options)
+  assert.equal(f.get('item'), undefined)
+  await f.click('inbox')
+  return f
+}
 function original(itemId, version, stateRevision = 0) {
   return { itemId, version, stateRevision, sender: 'agent-' + itemId, senderSessionId: 'agent-' + itemId,
     messageId: 'message-' + version, seq: 15, kind: 'agent-message', form: 'relay',
@@ -84,4 +93,4 @@ function page(items, extra = {}) {
   return { schemaVersion: 2, representationVersion: 2, kind: 'page', action: 'list', items, total: items.length, next: null, complete: true,
     coverage: { startSeq: 12, end: 19, gap: false, newer: false }, ...extra }
 }
-export { ok, mount, page, original }
+export { ok, mount, openInbox, page, original }

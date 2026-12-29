@@ -20,7 +20,7 @@ test('compaction diagnostic: observe the held ON handoff separately from fresh O
   }())
 
   const names = tools => tools.map(tool => tool.name)
-  const onTools = ['bash', 'workflows_record'], offTools = ['bash']
+  const onTools = ['bash', 'workflows_recommendation'], offTools = ['bash']
   const ordinary = sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'ordinary compaction input' }] })
   const owned = sdk.createUserMessage({ source: { kind: 'workflows-controls', form: 'snapshot', sections: [] },
     content: [{ type: 'text', text: 'old owned snapshot' }] })
@@ -30,7 +30,7 @@ test('compaction diagnostic: observe the held ON handoff separately from fresh O
       messages: [ordinary, owned], tools, toolHistory: { tools, updates: [] } }
   }
   const inputOf = request => ({ tools: names(request.tools), history: names(request.toolHistory.tools), messages: request.messages })
-  const onInput = { tools: onTools, history: onTools, messages: [ordinary, owned] }
+  const onInput = { tools: onTools, history: onTools, messages: [ordinary] }
   const offInput = { tools: offTools, history: offTools, messages: [ordinary] }
 
   const enabled = policy()

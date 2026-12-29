@@ -11,12 +11,13 @@ async function bindQuestions(f, decisions = [matter()]) {
   const document = { revision: 1, decisions }
   const ports = f.ports ?? f.mounted.ports
   ports.readDeliverySource = async () => ({ root: '/fixture', text: ['## decisions', '```yaml', JSON.stringify(document), '```'].join('\n') })
-  await f.runtime.deliveryMap(caller('root'), 'root', { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
+  await f.runtime.deliveryMap(operator, 'root', { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
     mapping: { workflowId: 'flow', source: 'decisions.md', section: 'decisions' } }, signal())
   return document
 }
 
 const request = (f, command, id = 'root') => f.runtime.deliveryMap(caller(id), id, { kind: 'decisions', ...command }, signal())
+const manage = (f, command) => f.runtime.deliveryMap(operator, 'root', { kind: 'decisions', ...command }, signal())
 const offers = async f => (await request(f, { action: 'mapped' })).recommendations
 const observed = async f => (await f.runtime.readObservedSession(operator, 'root', signal())).records
 async function enabledRuntime(t, durationMs = 10000, questions = []) {
@@ -44,14 +45,13 @@ async function candidateQuestion(f, fields = {}) {
 }
 const conflict = { code: 'revision-conflict' }
 
-test('policy controls require real operator despite agent grant, resolve registered child owner, reject OFF enable but permit historical replay and disable', async t => {
+test('only a real operator on the ordinary owner can enable; child lookup, replay and disable stay available', async t => {
   const f = await fixture(t, { initialPolicy: policy(), now: () => 1000 })
   f.agents.set('later', actualAgent('later'))
   const before = await f.controlsStorage.read()
   await assert.rejects(f.runtime.readOwnerDecisionPolicy(operator, 'later', signal()), e => e.code === 'unknown-session')
   assert.deepEqual(await f.controlsStorage.read(), before)
   await f.runtime.created(caller('root'), signal(), f.agents.get('root'))
-  await f.assign('old-child', null)
   const initial = await f.runtime.readOwnerDecisionPolicy(operator, 'old-child', signal())
   assert.equal(initial.instance.ownerSessionId, 'root')
   const fork = actualAgent('ordinary-fork', { parent: 'root' })
@@ -65,7 +65,9 @@ test('policy controls require real operator despite agent grant, resolve registe
   await assert.rejects(f.runtime.readOwnerDecisionPolicy(caller('root'), 'root', signal()), e => e.code === 'access-denied')
   await assert.rejects(f.runtime.saveOwnerDecisionPolicy(caller('root'), 'root', request, signal()), e => e.code === 'access-denied')
   await assert.rejects(f.runtime.saveOwnerDecisionPolicy({ ...operator, sessionId: 'root' }, 'root', request, signal()), e => e.code === 'access-denied')
-  const saved = await f.runtime.saveOwnerDecisionPolicy(operator, 'old-child', request, signal())
+  await assert.rejects(f.runtime.saveOwnerDecisionPolicy(operator, 'old-child', request, signal()), { code: 'access-denied' })
+  assert.equal((await f.runtime.readOwnerDecisionPolicy(operator, 'root', signal())).revision, 0)
+  const saved = await f.runtime.saveOwnerDecisionPolicy(operator, 'root', request, signal())
   assert.equal(saved.snapshot.effective.status, 'active')
   assert.equal((await f.runtime.readOwnerDecisionPolicy(operator, 'root', signal())).revision, 1)
   await f.save({ ...policy(), extensionEnabled: false })
@@ -125,8 +127,8 @@ test('receipt storage retains operator, actor and exact policy but no copy of qu
   assert.equal(row.documentHash, result.receipt.documentHash)
   assert.doesNotMatch(JSON.stringify(state), /Private matter body|Everyone|Pilot/)
   await f.reopen()
-  const model = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-  assert.equal(model.collections.decision, undefined)
+  await assert.rejects(manage(f, command), { code: 'access-denied' })
+  const model = await f.runtime.preStep(caller('root'), signal(), [], '1:1')
   assert.doesNotMatch(JSON.stringify(model), /Private matter body|policySelection|challenge|proposalHash/)
   assert.deepEqual(await store.read(), state)
 })
@@ -267,23 +269,36 @@ test('policy revoke and adoption share one Runtime FIFO: earlier disable cannot 
   assert.equal((await observed(f)).decisions[0].value.pending, true)
 })
 
-test('neither task assignment nor a copied owner challenge gives a child document adoption authority', async t => {
+test('neither a delivery binding nor a copied owner challenge gives a child document adoption authority', async t => {
   const f = await enabledRuntime(t), command = await candidateQuestion(f)
   await bindTasks(f, 'flow', ['A'])
-  for (const [workflowId, ticketIds] of [['flow', ['A']], [null, []]]) {
-    await f.assign('old-child', workflowId, ticketIds)
-    assert.deepEqual((await f.read('old-child')).assignment, { workflowId, ticketIds })
-    await assert.rejects(request(f, command, 'old-child'), { code: 'access-denied' })
-    const child = await f.runtime.readModelCurrent(caller('old-child'), 'old-child', signal())
-    assert.equal(child.collections.decision, undefined)
-    assert.doesNotMatch(JSON.stringify(child), /Private matter body|challenge|policyEpochId/)
-  }
+  await assert.rejects(request(f, { action: 'mapped' }, 'old-child'), { code: 'access-denied' })
+  await assert.rejects(request(f, command, 'old-child'), { code: 'access-denied' })
+  const child = await f.runtime.preStep(caller('old-child'), signal(), [], '1:1')
+  assert.deepEqual(child, [])
+  assert.doesNotMatch(JSON.stringify(await f.read('old-child')), /Private matter body|challenge|policyEpochId/)
   assert.equal((await request(f, command)).replayed, false)
+})
+
+test('user mapping inspection never issues a challenge or delegates mapping to a model', async t => {
+  const f = await enabledRuntime(t)
+  const list = () => manage(f, { action: 'mapped' })
+  const receipts = () => [...f.units].find(([name]) => name.startsWith('decision_receipts_'))?.[1].read()
+  const before = await receipts()
+  for (const view of [await list(), await list()]) {
+    assert.equal(view.sources[0].status, 'current')
+    assert.equal(view.configuration, 1)
+    assert.doesNotMatch(JSON.stringify(view), /recommendations|challenge|policyEpochId/)
+  }
+  await assert.rejects(request(f, { action: 'unmap', workflowId: 'flow', expectedRevision: 1, operationId: 'remove' }), { code: 'access-denied' })
+  assert.deepEqual(await receipts(), before)
+  assert.equal((await offers(f)).length, 1)
+  assert.notDeepEqual(await receipts(), before)
 })
 
 test('collection adoption proves the initial file even after reopening and never adopts from a stale index', async t => {
   const f = await enabledRuntime(t)
-  await request(f, {action:'unmap', operationId:'detach', workflowId:'flow', expectedRevision:1})
+  await manage(f, {action:'unmap', operationId:'detach', workflowId:'flow', expectedRevision:1})
   let text, reads = 0, stopped = 0
   const day = '2026-12-08T15:00:00Z', decisionId = 'DEC-20261208-0001', path = `2026-12/${decisionId}.yaml`
   f.ports.readDecisionDirectory = async (_instance, _mapping, _signal, token) => {
@@ -297,7 +312,7 @@ test('collection adoption proves the initial file even after reopening and never
     reads++
     return {root:'/fixture', text}
   }
-  await request(f, {action:'map', operationId:'bind-folder', expectedRevision:2,
+  await manage(f, {action:'map', operationId:'bind-folder', expectedRevision:2,
     mapping:{workflowId:'flow',source:'library',collection:{id:'reports',branch:'main'}}})
   const [grant] = await offers(f)
   text = JSON.stringify({ ...matter(decisionId), schema:1, revision:1, createdAt:day,
@@ -315,6 +330,6 @@ test('collection adoption proves the initial file even after reopening and never
   assert.equal((await request(f, cmd)).replayed, true)
   text += ' '
   await assert.rejects(request(f, cmd), conflict)
-  await request(f, {action:'unmap', operationId:'retire', workflowId:'flow', expectedRevision:3})
+  await manage(f, {action:'unmap', operationId:'retire', workflowId:'flow', expectedRevision:3})
   assert.equal(stopped, 1)
 })

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { test } from 'node:test'
-import { fixture, mountedFixture, loadSDK, caller, policy, signal, actualAgent } from './fixtures/runtime-host.mjs'
+import { operator, fixture, mountedFixture, loadSDK, policy, signal, actualAgent } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
 
@@ -48,7 +48,7 @@ async function outcomeFixture(t, { logs = new Map(), catalog = ['worker'] } = {}
   const forward = f.runtime.observe.bind(f.runtime)
   f.runtime.observe = event => runtimeObservation.run(true, () => forward(event))
   f.mounted.ports.notifyOwner = async input => { notices.push(input); return { status: 'accepted', messageId: 'wake-' + notices.length } }
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   assert.equal((await read()).windows.S.used, 1, 'the counted run is part of the baseline')
   return { f, notices, read, turnReads }
 }
@@ -89,21 +89,19 @@ test('plugin-owned model health and admitted snapshots omit raw native failures,
   const remote = await read()
   assert.equal(remote.nativeStops[0].diagnostic, `${code}: ${message}`)
   assert.match(remote.health.find(row => row.scope === 'native-subagent-outcome').reason, /SYNTHETIC-NATIVE/i)
-  const query = async kind => {
-    const result = await f.execute('workflows_record', { request: { action: 'read', query: { kind } } })
-    assert.notEqual(result.isError, true, result.error?.message)
-    return result
-  }
-  const health = await query('health'), stops = await query('native-stop')
-  assert.match(health.value.rows.find(row => row.scope === 'native-subagent-outcome').reason, /worker turn 3 turn failed/)
-  assert.equal(stops.value.rows[0].outcome, 'error')
-  assert.equal(stops.value.rows[0].observed, 'turn/end: error')
+  assert.equal(f.ctx.tools.get('workflows_record'), undefined)
+  assert.equal(remote.nativeStops[0].outcome, 'error')
+  assert.equal(remote.nativeStops[0].observed, `turn/end: error (${code}: ${message})`)
   const native = (await loadSDK('@deepseek-ai/dsh-llm')).createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: message }] })
   const decision = await f.ctx.waterfall('agent/pre-step', { agent: f.root, messages: [native], turn: 1, step: 1, signal: signal() }, async () => ({ kind: 'enter', messages: [native] }))
   assert.equal(decision.messages[0], native)
   const owned = decision.messages.find(row => row.source.kind === 'workflows-controls')?.content[0]?.text
-  assert.match(owned, /worker turn 3 turn failed/)
-  for (const wire of [JSON.stringify(health), JSON.stringify(stops), owned]) assert.doesNotMatch(wire, /SYNTHETIC-NATIVE/i)
+  const { nativeStops } = JSON.parse(owned.split('\n').at(-1))
+  assert.equal(nativeStops.rows[0].sessionId, 'worker')
+  assert.equal(nativeStops.rows[0].turn, 3)
+  assert.equal(nativeStops.rows[0].outcome, 'error')
+  assert.equal(nativeStops.rows[0].observed, 'turn/end: error')
+  assert.doesNotMatch(owned, /SYNTHETIC-NATIVE/i)
 })
 
 test('an interrupted turn/end reports that the turn never ended normally', async t => {

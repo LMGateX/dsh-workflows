@@ -52,11 +52,10 @@ async function receiver(level = 'L1') {
       projections: { values: { subagentCatalog: [child] } }, [Symbol.dispose]() {} }) } }
   const cut = { modelInboxAllowed: true, instance: { ownerSessionId: id, instrumentInstanceId: 'I', controlWorkspaceId: 'W' },
     coordinator: true, ownerCreatedAt: 11, leadRef: 'lead', actorRef: 'lead', proof: 'test',
-    facts: async () => ({ context: { coordinator: true, handles: [], members: [], known: true, running: 0, now: Date.now() }, members: new Map() }),
     current: () => true, verify: async () => {}, commit: async fn => fn() }
   let row
   const table = { get: () => row, put: async (_, value) => { row = value }, update: async (_, fn) => { row = fn(row) } }
-  const policy = { enabled: true, level, grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'], member: [], operator: [] } }
+  const policy = { enabled: true, level, grants: { lead: ['inboxBody', 'inboxUpdate'], member: [], operator: [] } }
   const delivery = { workspaceId: 'W', revision: 1, source: 'workspace', stamp: 'policy:1', policy, lastDenied: { lead: 0, operator: 0, routeLead: 0 } }
   const service = createDeliveryService(ctx, { withDeliveryContext: (c, id, s, w, fn) => fn(cut) }, async () => table,
     async () => ({ forWorkspace: () => ({ revision: 1, configured: true, epoch: 'test', delivery, valid: () => true }) }), async () => {})
@@ -68,7 +67,7 @@ async function receiver(level = 'L1') {
     const message = sdk.createUserMessage({ source: { ...source, senderSessionId: child.id }, content: item.blocks })
     session.append('user/message', message, append)
   }
-  return { receive, session, cut, service, step: (turn, quiet = true) => service.propose(caller, signal, turn, true, false, [], quiet),
+  return { receive, session, cut, service, step: (turn, quiet = true) => service.propose(caller, signal, turn, [], quiet),
     invoke: request => service.invoke('inbox', caller, id, request, signal) }
 }
 
@@ -113,7 +112,7 @@ test('only an existing quiet continuation may carry an inbox summary, not a retr
   t.after(() => { for (const dispose of disposers.reverse()) dispose() })
   const signal = new AbortController().signal
   const roles = mountRoles(f.ctx, { workspace: () => undefined, lifetime: signal }, disposers)
-  const steps = deliverySteps(roles, async (_, hints, claimed, quiet) => { offered.push(quiet) }, () => false, assert.fail, false, () => {})
+  const steps = deliverySteps(roles, async (_, claimed, quiet) => { offered.push(quiet) }, () => false, assert.fail, false, () => {})
   const position = { agent: f.root, signal, turn: 1, step: 2 }
   const user = sdk.createUserMessage({ source: { kind: 'user' }, content: item.blocks })
   await steps.prepare({ ...position, step: 1 }, [], [])

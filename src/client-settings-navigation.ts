@@ -5,7 +5,7 @@ export const categories = {
   workflows: { scope: 'own', title: ['工作流管理', 'Workflow management'] },
   skills: { scope: 'policy', title: ['Skill 加载', 'Skill loading'] },
   collaboration: { scope: 'policy', title: ['协作与资源', 'Collaboration & resources'] },
-  delivery: { scope: 'filter', title: ['责任与交付', 'Responsibility & delivery'] },
+  delivery: { scope: 'filter', title: ['文档映射', 'Document mappings'] },
   inbox: { scope: 'own', title: ['收件与回流', 'Inbox & follow-up'] },
   decisions: { scope: 'policy', title: ['裁决与授权', 'Decisions & authorization'] },
   display: { scope: 'policy', title: ['界面与通知', 'Interface & notifications'] },
@@ -129,22 +129,8 @@ export const settingsStyles = `
 `
 
 const english: Readonly<Record<string, string>> = {
-  '协作身份': 'Collaboration identity',
+  '协作观测': 'Collaboration observations',
   '文档映射': 'Document mapping',
-  '任务分配': 'Assignment',
-  '托管委派': 'Managed delegation',
-  '历史记录': 'History',
-  '协作配置': 'Policy',
-  '监督记录': 'Audit records',
-  '团队协作': 'Team',
-  '只读查询会话身份、原生运行和授权范围。': 'Read-only access to session identity, native runs and authorized scope.',
-  '普通主会话可绑定、解绑或核对交付与裁决文档。': 'An ordinary main session can bind, unbind or check delivery and decision documents.',
-  '指定子代理可以查看和处理的任务。': 'Specify tasks available to subagents.',
-  '创建受管子代理，需在插件中另行开启。': 'Create managed subagents. Requires separate enablement.',
-  '查询或按权限清理协作历史。': 'View or clear collaboration history within your permissions.',
-  '按已有权限读取或保存协作设置。': 'Read or save settings with existing permissions.',
-  '读取监督结果，需另外开启交付监督。': 'Read audit results. Requires delivery supervision.',
-  '查询关联任务、建立关联或报告进展。需启用原生 Team，仍受角色权限限制。': 'Find or link tasks and report progress. Requires native Team and appropriate role.',
   '子代理生命周期观测': 'Subagent lifecycle',
   '任务与子代理参考窗口': 'Task and subagent windows',
   '向 Agent 提供 T 参考值': 'Provide T target to agents',
@@ -167,9 +153,6 @@ const english: Readonly<Record<string, string>> = {
   '允许持久化加载': 'Allow persistent loading',
   '回收模式': 'Cleanup mode',
   '回收偏好': 'Cleanup preference',
-  '记录与查阅': 'Records & lookup',
-  '任务与委派': 'Tasks & delegation',
-  '工作区与监督': 'Workspace & supervision',
 }
 export function settingLabel(t: (zh: string, en: string) => string, label: string): string {
   return t(label, english[label] ?? label)

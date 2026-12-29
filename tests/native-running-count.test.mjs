@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, mountedFixture, loadSDK, caller, policy, signal, actualAgent } from './fixtures/runtime-host.mjs'
+import { operator, fixture, mountedFixture, loadSDK, policy, signal, actualAgent } from './fixtures/runtime-host.mjs'
 
 const { Context } = await loadSDK('@deepseek-ai/cordis')
 const { createScope, scopeTarget } = await loadSDK('@deepseek-ai/dsh-scope')
@@ -50,7 +50,7 @@ test('window reads never re-walk the native catalog while membership is fresh', 
       return catalog.map(id => catalogRow(id))
     } })
   } })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   const first = await read()
   assert.equal(first.windows.S.used, 0)
   assert.equal(first.windows.S.countKnown, true)
@@ -86,13 +86,13 @@ test('only live running descendants count, and a natively started child counts o
     // Both rows claim catalog activity 'running' (resident); only Agent.status decides.
     ctx.provide('subagents', { async listDescendants() { walks += 1; return catalog.map(id => catalogRow(id, 'running')) } })
   } })
-  const snap = await f.runtime.readSession(caller('root'), 'root', signal())
+  const snap = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snap.windows.S.used, 1, 'an idle resident child is not counted; a turn-running child is')
   assert.equal(snap.windows.S.countKnown, true)
   // A child started natively (never dispatched through this plugin) is counted once membership knows it.
   catalog.push('native-child')
   f.agents.set('native-child', child('native-child', 'running'))
-  const after = await f.runtime.readSession(caller('root'), 'root', signal())
+  const after = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(after.windows.S.used, 2)
   assert.deepEqual(after.nativeStops, [])
 })
@@ -105,7 +105,7 @@ test('a counted run lost with no end opens one main-agent item and one wake, the
     ctx.provide('subagents', { async listDescendants() { return catalog.map(id => catalogRow(id)) } })
   } })
   f.mounted.ports.notifyOwner = async input => { notices.push(input); return { status: 'accepted', messageId: 'wake-' + notices.length } }
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   const worker = f.agents.get('worker')
   let snap = await read()
   assert.equal(snap.windows.S.used, 1)
@@ -154,7 +154,7 @@ test('baseline and runtime restart re-establish the count with no item and no wa
     ctx.provide('subagents', { async listDescendants() { return [catalogRow('pre')] } })
   } })
   f.mounted.ports.notifyOwner = async input => { notices.push(input); return { status: 'accepted', messageId: 'wake-' + notices.length } }
-  const snap = await f.runtime.readSession(caller('root'), 'root', signal())
+  const snap = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snap.windows.S.used, 1)
   assert.equal(snap.windows.S.countKnown, true)
   assert.equal(snap.nativeCount.reestablished, false)
@@ -182,12 +182,12 @@ test('an unreadable catalog stays a stated lower bound and never claims a silent
     } })
   } })
   f.mounted.ports.notifyOwner = async input => { notices.push(input); return { status: 'accepted', messageId: 'wake-' + notices.length } }
-  assert.equal((await f.runtime.readSession(caller('root'), 'root', signal())).windows.S.used, 1)
+  assert.equal((await f.runtime.readSession(operator, 'root', signal())).windows.S.used, 1)
   // The child disappears at the same node where the catalog becomes unreadable.
   failing = true
   f.agents.delete('worker')
   f.ctx.emit('agent/disposed', { agent: child('worker', 'running') })
-  const snap = await f.runtime.readSession(caller('root'), 'root', signal())
+  const snap = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snap.windows.S.countKnown, false)
   assert.equal(snap.windows.S.countReason, 'native-subagent-listing-rejected')
   assert.equal(snap.windows.S.used, 0)
@@ -199,7 +199,7 @@ test('a host without the native subagent service states a lower bound, never a s
   const f = await mountedFixture(t, { enabledNativeCounter: true })
   assert.deepEqual(await f.mounted.ports.nativeSubagentActivity('root'), { known: false, running: 0, total: 0, reason: 'native-subagent-service-unavailable',
     depth: { direct: 0, deeper: 0, unknown: 0, levels: {} } })
-  const snap = await f.runtime.readSession(caller('root'), 'root', signal())
+  const snap = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snap.windows.S.countKnown, false)
   assert.equal(snap.windows.S.countReason, 'native-subagent-service-unavailable')
   assert.deepEqual(snap.nativeStops, [])
@@ -212,7 +212,7 @@ test('S.depth structures the running count by edge distance from live parent cha
     for (const [id, parent] of [['grand', 'child'], ['great', 'grand']]) agents.set(id, child(id, 'running', parent))
     ctx.provide('subagents', { async listDescendants() { return [catalogRow('child'), catalogRow('grand'), catalogRow('great')] } })
   } })
-  const snap = await f.runtime.readSession(caller('root'), 'root', signal())
+  const snap = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snap.windows.S.used, 3)
   assert.deepEqual(snap.windows.S.depth, { direct: 1, deeper: 2, unknown: 0, levels: { '1': 1, '2': 1, '3': 1 } })
   const depth = snap.windows.S.depth
@@ -224,7 +224,7 @@ test('S.depth structures the running count by edge distance from live parent cha
   const great = f.agents.get('great')
   great.status = 'idle'
   f.ctx.emit('agent/status', { agent: great, status: 'idle' })
-  const after = await f.runtime.readSession(caller('root'), 'root', signal())
+  const after = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(after.windows.S.used, 2)
   assert.deepEqual(after.windows.S.depth, { direct: 1, deeper: 1, unknown: 0, levels: { '1': 1, '2': 1 } })
 })
@@ -235,7 +235,7 @@ test('a burst of membership-change events shares catalog walks instead of queuei
     for (let i = 0; i < 5; i += 1) { const a = actualAgent('c' + i, { parent: 'root', managed: true }); a.status = 'idle'; agents.set(a.id, a) }
     ctx.provide('subagents', { async listChildren() { walks += 1; await new Promise(resolve => setTimeout(resolve, 10)); return [] } })
   } })
-  await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.readSession(operator, 'root', signal())
   await waitFor(() => walks >= 1)
   const base = walks
   for (let i = 0; i < 20; i += 1) f.ctx.emit('session/event', { id: 'root' }, { type: 'subagent/catalog', data: {} })

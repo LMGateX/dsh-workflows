@@ -1,6 +1,5 @@
 import type { LoaderState } from '../loader-state.js';
 import type { ActiveUseCount, WorkflowRequest, WorkflowView } from '../workflows/types.js';
-import type { SupervisionConfigIntent, SupervisionConfigSnapshot } from './supervision-config.js';
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './policy.js';
 import type { InstrumentScope, InstrumentSnapshot } from './instruments.js';
 import type { WindowSnapshot, WindowUsageProjection } from './windows.js';
@@ -9,7 +8,7 @@ import type { InstrumentInstance } from './state.js';
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol';
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export declare const REMOTE_NAMESPACE: "workflowsControls";
-export declare const REMOTE_METHODS: readonly ["workflows", "authoringSession", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "grantPolicy", "historyAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "readDeliveryPolicy", "saveDeliveryPolicy", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
+export declare const REMOTE_METHODS: readonly ["workflows", "authoringSession", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "documentMapping", "historyAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "readDeliveryPolicy", "saveDeliveryPolicy", "deliverySettings", "configureDelivery", "inbox"];
 export type RemoteMethod = typeof REMOTE_METHODS[number];
 export type HostJson = null | boolean | number | string | HostJson[] | {
     [key: string]: HostJson;
@@ -65,44 +64,13 @@ export type TeamReport = {
     readonly evidence: string;
 };
 export declare function parseTeamReport(value: unknown): TeamReport;
-declare const teamActivity: readonly ["unknown", "unlinked", "ready", "blocked", "assigned-unconfirmed", "owner-running", "helper-running", "no-visible-run", "native-completed"];
-export type TeamActivity = (typeof teamActivity)[number];
-export interface TeamDeliveryRow {
-    readonly workflowId: string;
-    readonly localTicketId: string;
-    readonly taskId: string | null;
-    readonly ownerId: string | null;
-    readonly activity: TeamActivity;
-    readonly report: {
-        readonly authorSessionId: string;
-        readonly value: TeamReport;
-    } | null;
-}
-export interface TeamDelivery {
-    readonly owners: number | null;
-    readonly review: number | null;
-    readonly waiting: number | null;
-    readonly candidates: number | null;
-    readonly rows?: readonly TeamDeliveryRow[];
-    readonly omitted?: number;
-}
-export declare const TEAM_DELIVERY_ROW_LIMIT = 12;
-/** Omitted by older Hosts and by verified ordinary Sessions. */
 export type TeamSummary = {
     readonly role: 'member' | 'unknown';
 } | {
     readonly role: 'lead';
-    readonly used: number | null;
-    readonly delivery?: TeamDelivery;
-    readonly members?: readonly {
-        readonly ownerId: string;
-        readonly name: string | null;
-        readonly taskIds: readonly string[];
-        readonly omittedTasks: number;
-    }[];
-    readonly omittedMembers?: number;
+    readonly used: null;
 };
-export declare function parseTeamSummary(value: unknown, detail: boolean): TeamSummary | undefined;
+export declare function parseTeamSummary(value: unknown): TeamSummary | undefined;
 export interface RuntimeSnapshot {
     readonly deliveryMap?: import('./delivery-map.js').DeliveryMapView;
     readonly windowReadAt?: number;
@@ -297,7 +265,7 @@ export declare const DELIVERY_RIGHTS: readonly ["facts", "link", "report", "inbo
 type DeliveryPermission = typeof DELIVERY_RIGHTS[number];
 export declare const DELIVERY_SUBJECT_RIGHTS: Readonly<Record<'operator' | 'lead' | 'member', readonly DeliveryPermission[]>>;
 export declare const DELIVERY_PREREQUISITES: Readonly<Partial<Record<DeliveryPermission, DeliveryPermission>>>;
-export declare function responsibilityRead(action: unknown): action is "get" | "list" | "inquire" | "capabilities";
+export declare const INBOX_RIGHTS: readonly ["inboxBody", "inboxUpdate"];
 /** Session and payload only. Domain actions are validated after authenticating the real operator. */
 export interface DeliveryInput {
     readonly sessionId: string;
@@ -346,7 +314,6 @@ export interface ControlsRemote {
     saveInboxSettings(input: InboxEdit): Promise<InboxSettings>;
     deliverySettings(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
     configureDelivery(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
-    responsibility(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
     inbox(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>;
     workflows(request: WorkflowRequest): Promise<WorkflowView>;
     authoringSession(request: AuthoringRequest): Promise<AuthoringView>;
@@ -355,15 +322,13 @@ export interface ControlsRemote {
     saveLoader(next: boolean): Promise<LoaderState>;
     readPolicy(): Promise<PolicySnapshot>;
     savePolicy(intent: PolicyIntent, expectedRevision: number): Promise<PolicySnapshot>;
-    readSupervisionConfig(): Promise<SupervisionConfigSnapshot>;
-    saveSupervisionConfig(intent: SupervisionConfigIntent, expectedRevision: number): Promise<SupervisionConfigSnapshot>;
     readSupervision(sessionId: string, signal?: AbortSignal): Promise<HostJson>;
     listWorkspaces(): Promise<readonly WorkspaceRow[]>;
     readSession(sessionId: string, signal?: AbortSignal): Promise<HostJson>;
     readObservedSession(request: ObservedSessionRequest, signal?: AbortSignal): Promise<ObservedSessionResult>;
     readSummaries(request: SessionSummaryRequest, signal?: AbortSignal): Promise<SessionSummaryBatch>;
     readInputProgress?(sessionId: string, signal?: AbortSignal): Promise<InputProgress>;
-    grantPolicy(sessionId: string, enabled: boolean, expectedRevision: number): Promise<PolicyGrants>;
+    documentMapping(sessionId: string, request: HostJson, signal?: AbortSignal): Promise<HostJson>;
     historyAction(sessionId: string, request: HostJson, signal?: AbortSignal): Promise<HostJson>;
 }
 /** A transfer hint only. Neither the request nor receipt grants access or carries a reader identity. */

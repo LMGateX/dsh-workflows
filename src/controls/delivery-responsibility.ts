@@ -1,34 +1,8 @@
-import { ControlsError, array, capacity, id, increment, record, revision } from './validation.js'
-import { deliveryMemberRef, type DeliveryRuntimeFacts } from './delivery-runtime.js'
-import { authorizeProposal, changeProposal, proposalKeys, validateProposals, type ProposalEvent } from './delivery-proposals.js'
-import type { Original } from './delivery-inbox-source.js'
-export { readResponsibilities, responsibilityFacts } from './delivery-facts.js'
+import { array, capacity, id, record, revision } from './validation.js'
+import { validateProposals, type ProposalEvent } from './delivery-proposals.js'
 
+// Read-only schema for evidence embedded in existing delivery documents.
 export interface Handle { workflowId: string; localTicketId: string }
-export interface Member {
-  memberRef: string
-  name: string
-  running: boolean | null
-  runId?: string
-  startedAt?: number
-  endedAt?: number
-  stopReason?: string
-}
-/** The caller supplies only authority-checked handles and creation-bound identities. */
-export interface DeliveryContext {
-  actorRef: string
-  coordinator: boolean
-  leadRef?: string
-  scopeToken?: string
-  handles: readonly Handle[]
-  /** Private resolver for the verified cut. Never accepted from a request. */
-  taskSource: (handle: Handle) => string | undefined
-  inspectHistory?: boolean
-  members: readonly Member[]
-  known: boolean
-  running: number
-  now: number
-}
 const roles = ['owner', 'coordinator', 'producer', 'reviewer', 'integrator', 'assistant'] as const
 interface Delegation {
   role: typeof roles[number]
@@ -85,82 +59,6 @@ export interface Run {
 export interface ResponsibilityState { links: Link[]; runs: Run[] }
 export function emptyResponsibilities(): ResponsibilityState { return { links: [], runs: [] } }
 
-export interface InboxResponsibility extends DeliveryRuntimeFacts {
-  readonly instanceId: string
-  readonly state: ResponsibilityState
-}
-export interface MailLink extends Handle {
-  slot: string
-  role: Link['role']
-  revision: number
-  delegationVersion: string
-}
-
-/** Only explicit delegation intervals on independently authorized handles can be joined.
- * Neither receipt time nor an adjacent run proves authorship. */
-export function mailResponsibilities({ state, context, members, instanceId }: InboxResponsibility) {
-  const key = (h: Handle) => JSON.stringify([h.workflowId, h.localTicketId])
-  const authorized = new Set(context.handles.map(key))
-  const byMember = new Map<string, Link[]>()
-  for (const link of state.links) {
-    if (!authorized.has(key(link.handle)) || !matchesSource(link, context)) continue
-    const group = byMember.get(link.memberRef) ?? []
-    group.push(link)
-    byMember.set(link.memberRef, group)
-  }
-  return (row: Original): MailLink[] | undefined => {
-    const { sender, senderCreatedAt, enqueuedAt: at, receivedAt } = row
-    if (!context.coordinator || !row.continuable || row.unavailable || senderCreatedAt === undefined
-      || at === undefined || at < senderCreatedAt || at > context.now || receivedAt === undefined || receivedAt < at) return
-    const member = members.get(sender)
-    if (!member || member !== deliveryMemberRef(instanceId, sender, senderCreatedAt)) return
-    const visible: MailLink[] = []
-    for (const link of byMember.get(member) ?? []) {
-      // Millisecond ties with a link change cannot establish the order across domains.
-      if (at <= link.linkedAt || link.closed && at >= link.closed.at) continue
-      const { handle, slot, role, revision, delegationVersion } = link
-      visible.push({ ...handle, slot, role, revision, delegationVersion })
-    }
-    return visible.length ? visible : undefined
-  }
-}
-
-/** Links are append-only. Bind a start once, not when a possibly late end arrives. */
-export function observeResponsibilityRuns(state: ResponsibilityState, ctx: DeliveryContext): boolean {
-  if (!ctx.coordinator) return false
-  const observedAt = revision(ctx.now, 'now')
-  const byKey = new Map(state.runs.map(r => [JSON.stringify([r.memberRef, r.runId]), r]))
-  let changed = false
-  for (const m of ctx.members) {
-    if (!m.runId || (m.startedAt === undefined && m.endedAt === undefined)) continue
-    const memberRef = id(m.memberRef, 'memberRef'), runId = id(m.runId, 'runId')
-    const key = JSON.stringify([memberRef, runId])
-    let run = byKey.get(key)
-    if (!run) {
-      run = { memberRef, runId }; byKey.set(key, run); state.runs.push(run)
-    }
-    if (run.conflict) continue
-    if (m.startedAt !== undefined && !run.start) {
-      const at = revision(m.startedAt, 'startedAt')
-      const matches = state.links.filter(l => l.memberRef === memberRef && currentLink(l) && matchesSource(l, ctx) && l.linkedAt <= at
-        && ctx.handles.some(h => same(h, l.handle)))
-      run.start = { at, observedAt, ...(matches.length === 1 ? { linkIndex: state.links.indexOf(matches[0]!) } : {}) }
-      changed = true
-    }
-    if (m.endedAt !== undefined && !run.end) {
-      const at = revision(m.endedAt, 'endedAt')
-      run.end = { at, observedAt, ...(m.stopReason === undefined ? {} : { stopReason: id(m.stopReason, 'stopReason') }) }
-      changed = true
-    }
-    if ((m.startedAt !== undefined && m.startedAt !== run.start?.at)
-      || (m.endedAt !== undefined && (m.endedAt !== run.end?.at || m.stopReason !== run.end.stopReason))
-      || (run.start && run.end && run.end.at < run.start.at)) {
-      run.conflict = true; changed = true
-    }
-  }
-  return changed
-}
-
 export function fail(code = 'invalid-input'): never { throw new Error(code) }
 export function parseHandle(input: unknown): Handle {
   const h = record(input, 'handle', ['workflowId', 'localTicketId'])
@@ -169,25 +67,12 @@ export function parseHandle(input: unknown): Handle {
 export function same(a: Handle, b: Handle): boolean {
   return a.workflowId === b.workflowId && a.localTicketId === b.localTicketId
 }
-export function matchesSource(link: Link, ctx: DeliveryContext): boolean {
-  return link.epoch === 'delegation' && !!link.taskSource && link.taskSource === ctx.taskSource(link.handle)
-}
-export function currentLink(link: Link): boolean {
-  return link.epoch === 'delegation' && !link.closed
-}
 function delegation(input: unknown, slot: string): Delegation {
   const v = record(input, 'value', ['role', 'memberRef', 'delegationRef', 'delegationVersion', 'scopeRef'])
   const role = roles.find(r => r === v.role)
   if (!role || (role === 'owner') !== (slot === 'owner') || (role === 'coordinator') !== (slot === 'coordinator')) fail()
   return { role, memberRef: id(v.memberRef, 'memberRef'), delegationRef: id(v.delegationRef, 'delegationRef'),
     delegationVersion: id(v.delegationVersion, 'delegationVersion'), scopeRef: id(v.scopeRef, 'scopeRef') }
-}
-
-export function strict<T>(work: () => T): T {
-  try { return work() } catch (error) {
-    if (error instanceof ControlsError) fail()
-    throw error
-  }
 }
 
 const legacyReportKeys = ['exceptionId', 'actionRef', 'causeRef', 'producerRef', 'consumerRef', 'returnWhen',
@@ -245,89 +130,6 @@ function validateReports(input: unknown, schema: number, leadRef?: string): void
     ids.add(key); series.set(data.exceptionId, { basis: key, revision: rev })
   }
 }
-function report(ctx: DeliveryContext, link: Link, cmd: Record<string, unknown>) {
-  const data = observation(cmd)
-  const series = link.reports.filter(r => r.exceptionId === data.exceptionId)
-  const last = series.at(-1), rev = last?.revision ?? 0
-  // New reports must have an in-scope recheck path. This runs after replay:
-  // legacy receipts remain recoverable, but another member's link is not a grant.
-  const legacyLeadCheck = last && ctx.coordinator && data.observation === 'rechecked'
-    && data.consumerRef === ctx.actorRef && last.consumerRef === ctx.actorRef
-  if (data.consumerRef !== link.memberRef && !legacyLeadCheck) fail('access-denied')
-  if (revision(cmd.expectedExceptionRevision, 'expectedExceptionRevision') !== rev) fail('revision-conflict')
-  if (link.reports.some(r => (r.exceptionId === data.exceptionId) !== (basis(r) === basis(data)))) fail('revision-conflict')
-  // Repeating a fact (even under a new operation id) is not new evidence.
-  const repeated = series.some(r => JSON.stringify(observation({ ...r })) === JSON.stringify(data))
-  if (repeated) return { revision: link.revision, changed: false, exceptionRevision: rev }
-  if (data.observation === 'rechecked' && series.some(r => r.evidenceRef === data.evidenceRef)) fail('revision-conflict')
-  const next = increment(rev)
-  const producer = data.observation === 'gap' && ctx.coordinator ? ctx.members.find(m => m.memberRef === data.producerRef) : undefined
-  const activeRunId = producer?.running && producer.endedAt === undefined ? producer.runId : undefined
-  link.reports.push({ ...data, authorRef: id(ctx.actorRef, 'actorRef'), at: revision(ctx.now, 'now'), revision: next,
-    ...(ctx.coordinator && data.observation === 'rechecked' && { leadRecheck: true }),
-    ...(activeRunId ? { activeRunId: id(activeRunId, 'runId') } : {}) })
-  return { revision: link.revision, changed: true, exceptionRevision: next }
-}
-
-const baseKeys = ['action', 'operationId', 'handle', 'slot', 'expectedRevision']
-function targetSlot(state: ResponsibilityState, ctx: DeliveryContext, cmd: Record<string, unknown>) {
-  const handle = parseHandle(cmd.handle), slot = id(cmd.slot, 'slot')
-  const h = ctx.handles.find(item => same(item, handle))
-  const proposal = proposalKeys(cmd.action)
-  if (!h || (!ctx.coordinator && cmd.action !== 'report' && !proposal)) fail('access-denied')
-  const taskSource = ctx.taskSource(h)
-  if (!taskSource) fail('access-denied')
-  const previous = state.links.filter(l => same(l.handle, h) && l.taskSource === taskSource && l.slot === slot).at(-1)
-  const current = previous?.closed ? undefined : previous
-  if (!ctx.coordinator && current?.memberRef !== ctx.actorRef) fail('access-denied')
-  if (cmd.action === 'report' || proposal) {
-    if (!current) fail('access-denied')
-    if (proposal) authorizeProposal(current, ctx, cmd)
-    else if ((cmd.start !== undefined && !ctx.coordinator)
-      || (cmd.observation === 'rechecked' && cmd.consumerRef !== ctx.actorRef)) fail('access-denied')
-    if (revision(cmd.expectedRevision, 'expectedRevision') !== current.revision) fail('revision-conflict')
-  }
-  return { handle, taskSource, slot, previous, current }
-}
-
-/** A replay skips changeResponsibility, but must not skip current member authorization. */
-export function assertReportScope(state: ResponsibilityState, ctx: DeliveryContext, request: unknown): void {
-  strict(() => {
-    const { action } = record(request, 'request')
-    const keys = action === 'report' ? [...reportKeys, 'expectedExceptionRevision'] : proposalKeys(action)
-    if (!keys) fail()
-    const cmd = record(request, 'request', [...baseKeys, ...keys])
-    targetSlot(state, ctx, cmd)
-  })
-}
-
-export function changeResponsibility(state: ResponsibilityState, ctx: DeliveryContext, request: unknown): unknown {
-  return strict(() => {
-    const { action } = record(request, 'request')
-    const proposal = proposalKeys(action)
-    if (!proposal && action !== 'link' && action !== 'supersede' && action !== 'end' && action !== 'report') fail()
-    const extras = action === 'report' ? [...reportKeys, 'expectedExceptionRevision']
-      : proposal ?? (action === 'link' ? ['value'] : action === 'end' ? ['expectedDelegationVersion'] : ['expectedDelegationVersion', 'value'])
-    const cmd = record(request, 'request', [...baseKeys, ...extras])
-    id(cmd.operationId, 'operationId')
-    const { handle, taskSource, slot, previous, current } = targetSlot(state, ctx, cmd)
-    if (action === 'report') return report(ctx, current!, cmd)
-    if (proposal) return changeProposal(current!, ctx, cmd)
-    const expected = previous?.closed?.action === 'end' ? increment(previous.revision) : previous?.revision ?? 0
-    if (revision(cmd.expectedRevision, 'expectedRevision') !== expected || (action === 'link') !== !current) fail('revision-conflict')
-    if (current && id(cmd.expectedDelegationVersion, 'expectedDelegationVersion') !== current.delegationVersion) fail('revision-conflict')
-    const next = increment(expected), at = revision(ctx.now, 'now'), authorRef = id(ctx.actorRef, 'actorRef')
-    const value = action === 'end' ? undefined : delegation(cmd.value, slot)
-    if (value && ctx.members.filter(m => m.memberRef === value.memberRef).length !== 1) fail('access-denied')
-    if (current && value && value.memberRef === current.memberRef && value.role === current.role
-      && value.scopeRef === current.scopeRef && value.delegationRef === current.delegationRef
-      && value.delegationVersion === current.delegationVersion) return { revision: expected, changed: false }
-    if (current && (action === 'supersede' || action === 'end')) current.closed = { action, at, authorRef }
-    if (value) state.links.push({ ...value, handle, taskSource, epoch: 'delegation', slot, revision: next, authorRef, linkedAt: at, reports: [] })
-    return { revision: next, changed: true }
-  })
-}
-
 function validateRuns(input: unknown, links: Link[]): void {
   const seen = new Set<string>()
   for (const item of array(input, 'runs')) {

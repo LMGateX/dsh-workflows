@@ -1,22 +1,10 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { test } from 'node:test'
-import { caller, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
+import { caller, mountedFixture, operator, policy, seedLegacyHistory, signal } from './fixtures/runtime-host.mjs'
 
-// Cross-lane regression: historical fixture input, real registry reads, current target and exact next requests.
-// This does not assert production-session repair or authenticate an authored source report.
-test('mounted historical reads retain reference provenance through bounded current and UTF-8 body continuations', async t => {
+test('retained references keep their exact provenance and long Unicode text without reinstating a model reader', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  const execute = async (tool, request) => {
-    const output = await f.execute(tool, { request })
-    assert.notEqual(output.isError, true, output.error?.message)
-    const rendered = output.content.find(block => block.type === 'text').text
-    assert.equal(rendered, JSON.stringify(output.value))
-    assert.equal(output.value.representationVersion, 2)
-    assert.ok(Buffer.byteLength(rendered) <= (output.value.kind === 'receipt' ? 8192 : 65536))
-    return output.value
-  }
   const seed = command => f.runtime.seedLegacyIdentity(caller('root'), 'root', command, signal())
   await seed({
     operationId: 'workflow', expectedRevision: 0, action: 'put-workflow', workflowId: 'flow',
@@ -31,42 +19,21 @@ test('mounted historical reads retain reference provenance through bounded curre
       workflowId: 'flow', localTicketId: 'R', references: ['source:message-42'], value: reference,
     })
     revision++
-    const current = await execute('workflows_record', { action: 'read' })
-    assert.equal(current.revisions.business, revision)
-    assert.deepEqual(current.records.capabilities, { taskReferences: true })
-    assert.equal(current.collections['task-reference'].total, 1)
-    assert.equal(current.collections.decision, undefined)
-    const page = await execute('workflows_record', { action: 'read', query: {
-      kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'R' },
-    } })
-    assert.equal(page.sourceObservation, 'authored-unverified')
-    assert.equal(page.rows.length, 1)
-    let next = { tool: 'workflows_record', request: { action: 'detail', locator: page.rows[0].detail.locator } }
-    const chunks = []
-    let offset = 0, total, hash
-    while (next !== null) {
-      const part = await execute(next.tool, next.request)
-      assert.equal(part.contentType, 'application/json')
-      assert.equal(part.encoding, 'utf-8')
-      assert.equal(part.offset, offset)
-      total ??= part.totalBytes; hash ??= part.contentHash
-      assert.equal(part.totalBytes, total); assert.equal(part.contentHash, hash)
-      assert.ok(part.nextOffset > offset || part.done)
-      assert.equal(part.next === null, part.done)
-      chunks.push(part.data); offset = part.nextOffset; next = part.next
-      assert.ok(chunks.length < 16, 'continuation must make bounded forward progress')
-    }
-    const json = chunks.join('')
-    assert.equal(Buffer.byteLength(json), total)
-    assert.equal(createHash('sha256').update(json).digest('hex'), hash)
-    const body = JSON.parse(json)
-    assert.deepEqual(body.value, reference)
-    assert.equal(body.revision, revision)
-    assert.deepEqual(body.provenance.references, ['source:message-42'])
-    assert.equal(body.value.progress, undefined)
-    assert.equal(body.history, undefined)
-    if (locator.length > 1000) assert.ok(chunks.length > 1, 'large Unicode reference exercises real chunk continuation')
   }
+  await seedLegacyHistory(f)
+  const history = request => f.runtime.historyAction(operator, 'root', request, signal())
+  const page = await history({ action: 'query', query: { kind: 'task-reference' } })
+  assert.equal(page.total, 2)
+  const detail = await history({ action: 'detail', historyIds: page.rows.map(row => row.historyId) })
+  assert.deepEqual(detail.missingHistoryIds, [])
+  assert.deepEqual(detail.rows.map(row => row.snapshot.locator), ['Allow isolated reads only', '漢'.repeat(60000)])
+  for (const row of detail.rows) {
+    assert.deepEqual(row.snapshot.references, ['source:message-42'])
+    assert.deepEqual(row.snapshot.source, { kind: 'external', instance: 'local', project: 'tests', taskId: 'runtime' })
+  }
+  const result = await f.execute('workflows_recommendation', { request: { action: 'prepare' } })
+  assert.notEqual(result.isError, true, result.error?.message)
+  assert.doesNotMatch(JSON.stringify(result), /漢漢漢|source:message-42|isolated reads only|Qualified read-only input/)
 })
 
 test('rejecting identity writes preserves V5 structured reply evidence without reopening a legacy model read or write path', async t => {
@@ -94,17 +61,14 @@ test('rejecting identity writes preserves V5 structured reply evidence without r
   assert.equal(rejected.isError, true)
   assert.doesNotMatch(JSON.stringify(rejected), /漢漢漢|message-42/)
   const current = await f.execute('workflows_record', { request: { action: 'read' } })
-  assert.notEqual(current.isError, true, current.error?.message)
-  assert.equal(current.value.revisions.business, 2)
-  assert.equal(current.value.collections.decision, undefined)
+  assert.equal(current.isError, true)
   const write = await f.execute('workflows_record', { request: { action: 'apply', command: {
     operationId: 'identity', action: 'put-task-reference', expectedRevision: 2, workflowId: 'flow', localTicketId: 'R',
     value: { source: { kind: 'unverified' }, locator: 'scope:R' } } } })
   assert.equal(write.isError, true)
-  assert.match(write.error.message, /read, detail, or help/)
   const history = await f.execute('workflows_history', { request: { action: 'query', query: { kind: 'decision' } } })
-  assert.notEqual(history.isError, true, history.error?.message)
-  assert.deepEqual(history.value.rows, [])
+  assert.equal(history.isError, true)
+  assert.deepEqual((await f.runtime.historyAction(operator, 'root', { action: 'query', query: { kind: 'decision' } }, signal())).rows, [])
   assert.doesNotMatch(JSON.stringify([current, write, history]), /漢漢漢|message-42|Which boundary/)
   const after = parseInstrumentDocument(await instrumentStorage.read(instance.instrumentInstanceId))
   assert.deepEqual(after, before)

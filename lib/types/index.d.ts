@@ -17,8 +17,6 @@ export type Channel = string;
 export declare const DEFAULT_CHANNEL: Channel;
 export interface Config {
     channel: Channel;
-    /** Opt in to the binding-first delegate creation tool. Default false. */
-    delegate?: boolean;
     /** Show selected Skill guidance for new native child messages and settlements. */
     eventReminders?: boolean;
 }

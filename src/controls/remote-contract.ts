@@ -2,8 +2,6 @@ import { parseWorkflowRequest } from '../workflows/contract.js'
 import type { LoaderState } from '../loader-state.js'
 import type { ActiveUseCount, WorkflowRequest, WorkflowView } from '../workflows/types.js'
 import { parsePolicyIntent, parsePolicySnapshot, DISPLAY_NAMES } from './policy.js'
-import { parseSupervisionConfigIntent, parseSupervisionConfigSnapshot } from './supervision-config.js'
-import type { SupervisionConfigIntent, SupervisionConfigSnapshot } from './supervision-config.js'
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './policy.js'
 import type { InstrumentScope, InstrumentSnapshot } from './instruments.js'
 import type { WindowSnapshot, WindowUsage, WindowUsageProjection } from './windows.js'
@@ -14,8 +12,8 @@ import { array, boundedArray, boolean, freeze, id, invalid, record, revision } f
 
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export const REMOTE_NAMESPACE = 'workflowsControls' as const
-const deliveryMethods = ['deliverySettings', 'configureDelivery', 'responsibility', 'inbox'] as const
-export const REMOTE_METHODS = ['workflows', 'authoringSession', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'grantPolicy', 'historyAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', ...deliveryMethods] as const
+const deliveryMethods = ['deliverySettings', 'configureDelivery', 'inbox'] as const
+export const REMOTE_METHODS = ['workflows', 'authoringSession', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'documentMapping', 'historyAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', ...deliveryMethods] as const
 export type RemoteMethod = typeof REMOTE_METHODS[number]
 export type HostJson = null | boolean | number | string | HostJson[] | { [key: string]: HostJson }
 export interface HostCaller { readonly kind: 'user' | 'agent'; readonly principalId: string; readonly sessionId: string | null }
@@ -52,68 +50,17 @@ export function parseTeamReport(value: unknown): TeamReport {
   }
   return invalid('Team report.state must be progress, waiting or candidate')
 }
-const teamActivity = ['unknown', 'unlinked', 'ready', 'blocked', 'assigned-unconfirmed', 'owner-running', 'helper-running', 'no-visible-run', 'native-completed'] as const
-export type TeamActivity = (typeof teamActivity)[number]
 const nullableId = (v: unknown, name: string) => v === null ? null : id(v, name)
 
-export interface TeamDeliveryRow {
-  readonly workflowId: string; readonly localTicketId: string
-  readonly taskId: string | null; readonly ownerId: string | null; readonly activity: TeamActivity
-  readonly report: { readonly authorSessionId: string; readonly value: TeamReport } | null
-}
-export interface TeamDelivery {
-  readonly owners: number | null; readonly review: number | null; readonly waiting: number | null; readonly candidates: number | null
-  readonly rows?: readonly TeamDeliveryRow[]; readonly omitted?: number
-}
-export const TEAM_DELIVERY_ROW_LIMIT = 12
-function parseTeamDelivery(value: unknown, detail: boolean): TeamDelivery {
-  const r = record(value, 'Team delivery', ['owners', 'review', 'waiting', 'candidates', 'rows', 'omitted'])
-  const count = (v: unknown) => v === null ? null : revision(v, 'Team delivery count')
-  const summary = { owners: count(r.owners), review: count(r.review), waiting: count(r.waiting), candidates: count(r.candidates) }
-  if (r.rows === undefined && r.omitted === undefined) return summary
-  if (!detail) invalid('unexpected Team delivery details')
-  const rows = summaryArray(r.rows, 'Team delivery rows', TEAM_DELIVERY_ROW_LIMIT).map((value): TeamDeliveryRow => {
-    const row = record(value, 'Team delivery row', ['workflowId', 'localTicketId', 'taskId', 'ownerId', 'activity', 'report'])
-    if (!teamActivity.some(activity => activity === row.activity)) invalid('invalid Team activity')
-    const ownerId = nullableId(row.ownerId, 'Team delivery owner')
-    const report = row.report === null ? null : record(row.report, 'Team delivery report', ['authorSessionId', 'value'])
-    if (report !== null && (ownerId === null || ownerId !== report.authorSessionId)) invalid('Team report author differs from owner')
-    return { workflowId: id(row.workflowId, 'workflowId'), localTicketId: id(row.localTicketId, 'localTicketId'),
-      taskId: nullableId(row.taskId, 'Team task ID'), ownerId,
-      activity: row.activity as TeamActivity, report: report === null ? null : { authorSessionId: ownerId!, value: parseTeamReport(report.value) } }
-  })
-  return { ...summary, rows, omitted: revision(r.omitted, 'omitted Team delivery rows') }
-}
-
-/** Omitted by older Hosts and by verified ordinary Sessions. */
-export type TeamSummary = { readonly role: 'member' | 'unknown' } | {
-  readonly role: 'lead'; readonly used: number | null
-  readonly delivery?: TeamDelivery
-  readonly members?: readonly { readonly ownerId: string; readonly name: string | null; readonly taskIds: readonly string[]; readonly omittedTasks: number }[]
-  readonly omittedMembers?: number
-}
-export function parseTeamSummary(value: unknown, detail: boolean): TeamSummary | undefined {
+// Old state still decodes TeamReport, but live delivery never reads a task board.
+export type TeamSummary = { readonly role: 'member' | 'unknown' } | { readonly role: 'lead'; readonly used: null }
+export function parseTeamSummary(value: unknown): TeamSummary | undefined {
   if (value === undefined) return undefined
-  const row = record(value, 'team summary', ['role', 'used', 'members', 'omittedMembers', 'delivery'])
-  if (row.role === 'member' || row.role === 'unknown') {
-    record(row, 'team role', ['role']); return { role: row.role }
-  }
-  if (row.role !== 'lead') invalid('invalid team role')
-  const used = row.used === null ? null : revision(row.used, 'team member count')
-  const delivery = row.delivery === undefined ? {} : { delivery: parseTeamDelivery(row.delivery, detail) }
-  if (row.members === undefined && row.omittedMembers === undefined) return { role: 'lead', used, ...delivery }
-  if (!detail || used === null) invalid('unexpected team member details')
-  const omittedMembers = revision(row.omittedMembers, 'omitted team members')
-  const members = summaryArray(row.members, 'team members', 16).map(value => {
-    const member = record(value, 'team member', ['ownerId', 'name', 'taskIds', 'omittedTasks'])
-    const taskIds = summaryArray(member.taskIds, 'team tasks', 12).map(task => id(task, 'team task ID'))
-    if (taskIds.length === 0 || new Set(taskIds).size !== taskIds.length) invalid('inconsistent team tasks')
-    const name = member.name
-    if (name !== null && (typeof name !== 'string' || name.length > 160)) invalid('invalid team member name')
-    return { ownerId: id(member.ownerId, 'team member ID'), name, taskIds, omittedTasks: revision(member.omittedTasks, 'omitted team tasks') }
-  })
-  if (members.length + omittedMembers !== used || new Set(members.map(member => member.ownerId)).size !== members.length) invalid('inconsistent team member count')
-  return { role: 'lead', used, members, omittedMembers, ...delivery }
+  const row = record(value, 'team summary', ['role', 'used'])
+  if (row.role === 'lead' && row.used === null) return { role: row.role, used: null }
+  if (row.role !== 'member' && row.role !== 'unknown') invalid('invalid team role')
+  record(row, 'team role', ['role'])
+  return { role: row.role }
 }
 export interface RuntimeSnapshot {
   readonly deliveryMap?: import('./delivery-map.js').DeliveryMapView
@@ -281,10 +228,6 @@ export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'calle
   readonly ownerDecisionPolicy?: { readonly status: OwnerDecisionPolicyStatus; readonly expiresAt: number | null }
   readonly health: readonly { readonly scope: 'records' | 'windows'; readonly status: 'unknown'; readonly reason: string }[]
 }
-function progressLabel(value: unknown): string {
-  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 65536 || value.includes('\0')) invalid('invalid progress label')
-  return value
-}
 const usageKeys = ['capacity', 'used', 'available', 'overcommitted', 'overage', 'gap'] as const
 function parseProgressUsage(row: Record<string, unknown>): WindowUsage {
   const nonnegative = (value: unknown) => value === null ? null : revision(value, 'progress usage')
@@ -296,7 +239,7 @@ function parseProgressUsage(row: Record<string, unknown>): WindowUsage {
 export function parseInputProgress(value: unknown): InputProgress {
   const raw = record(value, 'input progress', ['sessionId', 'caller', 'instance', 'policy', 'policyGrants', 'scope', 'records', 'windows', 'ownerDecisionPolicy', 'health', 'team', 'deliveryMap'])
   const identity = parseSummaryIdentity(raw)
-  const team = parseTeamSummary(raw.team, false)
+  const team = parseTeamSummary(raw.team)
   if (team?.role === 'lead' && identity.sessionId !== identity.instance.ownerSessionId
     || team?.role === 'member' && identity.sessionId === identity.instance.ownerSessionId) invalid('team role and session identity disagree')
   if (!identity.policy.collaborationEnabled || !identity.policy.display.inputSummary) invalid('input progress requires current display permission')
@@ -454,9 +397,7 @@ export const DELIVERY_SUBJECT_RIGHTS: Readonly<Record<'operator' | 'lead' | 'mem
 export const DELIVERY_PREREQUISITES: Readonly<Partial<Record<DeliveryPermission, DeliveryPermission>>> = {
   propose: 'facts', decide: 'facts', delivery: 'facts', inquire: 'facts', link: 'facts', report: 'facts', inboxUpdate: 'inboxBody',
 }
-export function responsibilityRead(action: unknown) {
-  return action === 'get' || action === 'list' || action === 'capabilities' || action === 'inquire'
-}
+export const INBOX_RIGHTS = ['inboxBody', 'inboxUpdate'] as const
 /** Session and payload only. Domain actions are validated after authenticating the real operator. */
 export interface DeliveryInput { readonly sessionId: string; readonly request: unknown }
 export function parseDeliveryInput(value: unknown): DeliveryInput {
@@ -530,7 +471,6 @@ export interface ControlsRemote {
   saveInboxSettings(input: InboxEdit): Promise<InboxSettings>
   deliverySettings(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
   configureDelivery(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
-  responsibility(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
   inbox(input: DeliveryInput, signal?: AbortSignal): Promise<HostJson>
   workflows(request: WorkflowRequest): Promise<WorkflowView>
   authoringSession(request: AuthoringRequest): Promise<AuthoringView>
@@ -539,15 +479,13 @@ export interface ControlsRemote {
   saveLoader(next: boolean): Promise<LoaderState>
   readPolicy(): Promise<PolicySnapshot>
   savePolicy(intent: PolicyIntent, expectedRevision: number): Promise<PolicySnapshot>
-  readSupervisionConfig(): Promise<SupervisionConfigSnapshot>
-  saveSupervisionConfig(intent: SupervisionConfigIntent, expectedRevision: number): Promise<SupervisionConfigSnapshot>
   readSupervision(sessionId: string, signal?: AbortSignal): Promise<HostJson>
   listWorkspaces(): Promise<readonly WorkspaceRow[]>
   readSession(sessionId: string, signal?: AbortSignal): Promise<HostJson>
   readObservedSession(request: ObservedSessionRequest, signal?: AbortSignal): Promise<ObservedSessionResult>
   readSummaries(request: SessionSummaryRequest, signal?: AbortSignal): Promise<SessionSummaryBatch>
   readInputProgress?(sessionId: string, signal?: AbortSignal): Promise<InputProgress>
-  grantPolicy(sessionId: string, enabled: boolean, expectedRevision: number): Promise<PolicyGrants>
+  documentMapping(sessionId: string, request: HostJson, signal?: AbortSignal): Promise<HostJson>
   historyAction(sessionId: string, request: HostJson, signal?: AbortSignal): Promise<HostJson>
 }
 
@@ -636,7 +574,7 @@ const revisionCodec = strict('Revision', value => revision(value, 'expectedRevis
 function descriptor(method: RemoteMethod, parameters: readonly [string, TypertCodec][], result: TypertCodec): InvocationDescriptor {
   return { id: '@lmgatex/dsh-workflows#' + REMOTE_NAMESPACE + '/' + method, service: REMOTE_NAMESPACE, namespace: REMOTE_NAMESPACE, method,
     invocation: { kind: 'direct' }, parameters: parameters.map(([name, codec]) => ({ name, wire: name, source: 'json', codec })), result,
-    ...((deliveryMethods.some(name => name === method) || method === 'readSession' || method === 'readObservedSession' || method === 'readSummaries' || method === 'readInputProgress' || method === 'readSupervision' || method === 'historyAction') ? { cancellation: { parameter: 'signal' as const } } : {}) }
+    ...((deliveryMethods.some(name => name === method) || method === 'readSession' || method === 'readObservedSession' || method === 'readSummaries' || method === 'readInputProgress' || method === 'readSupervision' || method === 'historyAction' || method === 'documentMapping') ? { cancellation: { parameter: 'signal' as const } } : {}) }
 }
 /** The same strict contract is registered on Host and selected by Client $mount. */
 export const REMOTE_CONTRIBUTION: TypertRemoteContribution = Object.freeze({
@@ -654,14 +592,12 @@ export const REMOTE_CONTRIBUTION: TypertRemoteContribution = Object.freeze({
     descriptor('saveLoader', [['next', strict('Boolean', value => boolean(value, 'next'))]], jsonCodec),
     descriptor('readPolicy', [], strict('PolicySnapshot', parsePolicySnapshot)),
     descriptor('savePolicy', [['intent', strict('PolicyIntent', parsePolicyIntent)], ['expectedRevision', revisionCodec]], strict('PolicySnapshot', parsePolicySnapshot)),
-    descriptor('readSupervisionConfig', [], strict('SupervisionConfigSnapshot', parseSupervisionConfigSnapshot)),
-    descriptor('saveSupervisionConfig', [['intent', strict('SupervisionConfigIntent', parseSupervisionConfigIntent)], ['expectedRevision', revisionCodec]], strict('SupervisionConfigSnapshot', parseSupervisionConfigSnapshot)),
     descriptor('readSupervision', [['sessionId', sessionCodec]], jsonCodec),
     descriptor('listWorkspaces', [], jsonCodec), descriptor('readSession', [['sessionId', sessionCodec]], jsonCodec),
     descriptor('readSummaries', [['request', strict('SessionSummaryRequest', parseSessionSummaryRequest)]], strict('SessionSummaryBatch', parseSessionSummaryBatch)),
     descriptor('readInputProgress', [['sessionId', sessionCodec]], strict('InputProgress', parseInputProgress)),
     descriptor('historyAction', [['sessionId', sessionCodec], ['request', jsonCodec]], jsonCodec),
     descriptor('readObservedSession', [['request', strict('ObservedSessionRequest', parseObservedSessionRequest)]], strict('ObservedSessionResult', parseObservedSessionResult)),
-    descriptor('grantPolicy', [['sessionId', sessionCodec], ['enabled', strict('Boolean', value => boolean(value, 'enabled'))], ['expectedRevision', revisionCodec]], strict('PolicyGrants', parsePolicyGrants)),
+    descriptor('documentMapping', [['sessionId', sessionCodec], ['request', jsonCodec]], jsonCodec),
   ]),
 })

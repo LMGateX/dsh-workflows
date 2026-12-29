@@ -25,7 +25,7 @@ const choose = (el, value) => React.act(async () => {
 })
 
 // Exercise the shipped SettingsPage and the policy core. Only the host transport and UI primitives stand in.
-async function settings(t, extra = {}) {
+async function settings(t, extra = {}, initialPolicy) {
   const window = new Window({ url: 'http://localhost/' })
   const previous = new Map()
   for (const key of ['window', 'document', 'HTMLElement', 'Node', 'IS_REACT_ACT_ENVIRONMENT']) {
@@ -44,11 +44,11 @@ async function settings(t, extra = {}) {
   const storage = new MemoryControlsStorage()
   const open = () => new WorkspaceControls(storage, authority)
   const read = () => open().readPolicy('operator')
+  if (initialPolicy) await open().savePolicy('operator', initialPolicy, 0)
   const render = async (lang = 'zh') => {
     const core = open()
     const remote = { listWorkspaces: async () => ok(workspaces), readPolicy: async () => ok(await core.readPolicy('operator')),
-      savePolicy: async (intent, revision) => ok(await core.savePolicy('operator', intent, revision)),
-      readSupervisionConfig: async () => ok({ schemaVersion: 1, revision: 0, defaults: {}, workspaceOverrides: {} }), ...extra }
+      savePolicy: async (intent, revision) => ok(await core.savePolicy('operator', intent, revision)), ...extra }
     const workflowLocale = { resolveText: value => value[lang], getSnapshot: () => ({ active: lang }), subscribe: () => () => {} }
     await React.act(async () => root.render(React.createElement(SettingsPage, { key: lang, view: 'page', remote, workflowLocale,
       refreshAll() {}, observe() { assert.fail('No session selected') } })))
@@ -119,7 +119,7 @@ test('category navigation identifies the active panel and keeps unrelated policy
   const options = [...picker.querySelectorAll('optgroup')]
   assert.deepEqual(options.map(group => group.label), groups.map(group => group.getAttribute('aria-label')))
   assert.deepEqual(options.map(group => [...group.children].map(item => item.textContent)), [
-    ['概览', '工作流管理', 'Skill 加载'], ['协作与资源', '责任与交付', '收件与回流', '裁决与授权'], ['界面与通知', '数据与历史', '高级与诊断'],
+    ['概览', '工作流管理', 'Skill 加载'], ['协作与资源', '文档映射', '收件与回流', '裁决与授权'], ['界面与通知', '数据与历史', '高级与诊断'],
   ])
   await category('skills')
   assert.equal(picker.value, 'skills')
@@ -169,7 +169,7 @@ test('browser alerts and session authorization never share the policy picker or 
   const original = sound.checked
   await click(sound)
   await category('decisions')
-  const mapping = button('文档映射')
+  const mapping = button('裁决来源')
   assert.equal(mapping.getAttribute('aria-pressed'), 'true')
   const panel = page.ownerDocument.getElementById(mapping.getAttribute('aria-controls'))
   assert.ok(!panel.closest('details, [hidden]'))
@@ -264,31 +264,50 @@ test('a large workflow library can be narrowed by path without editing or losing
   assert.equal((await read()).revision, 0)
 })
 
-test('collaboration shows per-group selections and identifies every other edited scope before saving', async t => {
-  const { named, category, button, read } = await settings(t)
+test('collaboration edits only observation and mapping access and identifies every edited scope before saving', async t => {
+  const { page, named, category, button, read } = await settings(t)
   await category('collaboration')
   const capacity = named('在办参考值（T）')
   assert.ok(!capacity.closest('details, [hidden]'))
-  await click(button('模型工具'))
+  await click(button('访问权限'))
   assert.ok(capacity.closest('[hidden]'))
-  assert.ok(!named('模型工具：协作身份').closest('details:not([open]), [hidden]'))
-  const group = named('任务与委派')
-  assert.equal(group.open, false)
-  const summary = group.querySelector('summary')
-  assert.match(summary.textContent, /4 \/ 4/)
-  await click(summary)
-  assert.equal(named('模型工具：文档映射').closest('label').querySelector('code').textContent, 'workflows_mapping')
-  await choose(named('模型工具：任务分配'), 'off')
-  assert.match(summary.textContent, /3 \/ 4/)
+  assert.equal(page.querySelectorAll('[data-settings-view=tools], [aria-label^="模型工具"]').length, 0)
+  assert.doesNotMatch(page.textContent, /workflows_(?:record|mapping|assign|controls|delegate|audit|history|team|responsibility)/)
+  assert.equal(named('访问权限').querySelectorAll('select').length, 2)
+  assert.match(named('访问权限').textContent, /已选 2 \/ 2/)
+  const observation = named('访问权限：协作观测')
+  const mappings = named('访问权限：文档映射')
+  assert.ok(!observation.closest('details:not([open]), [hidden]'))
+  assert.ok(!mappings.closest('details:not([open]), [hidden]'))
+  await choose(mappings, 'off')
+  assert.match(named('访问权限').textContent, /已选 1 \/ 2/)
   await choose(named('配置编辑范围'), 'Beta')
   await click(button('功能与上限'))
   assert.ok(!named('向 Agent 提供 T 参考值').closest('[hidden]'))
   await click(named('向 Agent 提供 T 参考值'))
-  await click(button('模型工具'))
-  assert.equal(group.open, true, 'switching views retains the tool group the user opened')
+  await click(button('访问权限'))
   await choose(named('配置编辑范围'), '')
   assert.match(named('同时保存的范围').textContent, /Alpha.*1.*Beta.*1/)
   assert.equal((await read()).revision, 0)
+  await click(button('保存并应用配置'))
+  assert.deepEqual((await read()).workspaceOverrides, { Alpha: { tools: { window: false } }, Beta: { windows: { injectT: true } } })
+})
+
+test('saving display preferences preserves restricted access, retired tool fields and offline overrides', async t => {
+  const initial = { extensionEnabled: true, defaults: { tools: { record: false, window: false, team: true, audit: false } },
+    workspaceOverrides: { Alpha: { tools: { record: 'decisions', delegate: false, assign: true, history: false } },
+      Offline: { tools: { controls: false, window: false } } } }
+  const { category, named, button, render, read } = await settings(t, {}, initial)
+  await category('display')
+  await choose(named('会话标题栏'), 'off')
+  await click(button('保存并应用配置'))
+  assert.deepEqual(await read(), { ...initial, revision: 2, workspaceOverrides: { ...initial.workspaceOverrides,
+    Alpha: { ...initial.workspaceOverrides.Alpha, display: { header: false } } } })
+  await render('en')
+  await category('collaboration')
+  await click(button('Access'))
+  assert.equal(named('Access: Collaboration observations').value, 'off')
+  assert.equal(named('Access: Document mapping').value, 'inherit')
 })
 
 test('an unsaved workspace inbox choice does not look like the saved route or a global edit', async t => {
@@ -320,29 +339,16 @@ test('the visible binding identifies the saved library source even if a built-in
   assert.match(named('工作流与 Skills').querySelector('[data-settings-scope]').textContent, /Alpha.*Legacy tools/)
 })
 
-test('supervision keeps its switch and save reachable above and below compact tuning groups', async t => {
-  const { named, category, button } = await settings(t)
+test('document settings do not mount supervision or model delegation, even with an old Remote', async t => {
+  const retired = []
+  const oldRemote = Object.fromEntries(['readSupervisionConfig', 'saveSupervisionConfig', 'grantPolicy', 'responsibility']
+    .map(method => [method, async () => { retired.push(method); return ok(null) }]))
+  const { page, category, named } = await settings(t, oldRemote)
   await category('delivery')
-  const panel = named('交付监督配置')
-  assert.ok(panel.closest('[hidden]'))
-  await click(button('交付监督'))
-  assert.ok(!named('请求启用交付监督').closest('details, [hidden]'))
-  const schedule = named('定期审计')
-  assert.equal(schedule.open, false)
-  assert.match(schedule.querySelector('summary').textContent, /60 分钟/)
-  await click(schedule.querySelector('summary'))
-  const input = named('间隔（分钟）')
-  const { HTMLInputElement, Event } = input.ownerDocument.defaultView
-  await React.act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '45')
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  await click(schedule.querySelector('summary'))
-  assert.match(schedule.querySelector('summary').textContent, /45 分钟/)
-  await click(button('交付策略'))
-  assert.ok(panel.closest('[hidden]'))
-  await click(button('交付监督'))
-  assert.match(schedule.querySelector('summary').textContent, /45 分钟/)
-  assert.ok(!button('保存监督配置').closest('details, [hidden]'))
-  assert.equal(button('保存监督配置').disabled, false)
+  assert.deepEqual(retired, [])
+  assert.doesNotMatch(page.textContent, /交付监督配置|请求启用交付监督|保存监督配置|重新读取委托|配置委托|责任名册/)
+  await category('history')
+  assert.ok(!named('选择查看会话').closest('details, [hidden]'))
+  assert.ok(!named('交付监督记录').closest('[hidden]'))
+  assert.deepEqual(retired, [])
 })

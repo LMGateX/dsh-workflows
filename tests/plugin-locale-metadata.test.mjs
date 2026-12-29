@@ -37,6 +37,10 @@ test('actual SDK resolves package-root localized Skill and optional management m
   assert.match(meta?.description?.zh ?? '', /主工作流/)
   assert.match(meta?.description?.en ?? '', /native.*Skill loader.*restart/i)
   assert.match(meta?.description?.zh ?? '', /原生.*Skill 加载器.*重启/)
+  assert.match(meta?.description?.en ?? '', /Document mappings.*ordinary main session/i)
+  assert.match(meta?.description?.zh ?? '', /文档映射.*普通主会话/)
+  assert.match(meta?.description?.en ?? '', /recommendation.*preauthorization/i)
+  assert.match(meta?.description?.zh ?? '', /推荐支持.*预授权/)
 })
 
 test('actual disabled Loader rows retain localized metadata without evaluating provider modules', options, async () => {

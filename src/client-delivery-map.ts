@@ -6,7 +6,7 @@ import type { DecisionText } from './client-recommendation-policy.js'
 
 export function mappedCounts(map: DeliveryMapView, t: DecisionText): string {
   const batch = map.sources.map(item => item.batch).join(' / ')
-  return batch + ' · ' + (map.used === null ? t('进度未知', 'Progress unknown') : t(`共 ${map.rows.length} 个节点`, `${map.rows.length} nodes`))
+  return batch + ' · ' + (map.used === null ? t('进度未知', 'Progress unknown') : t(`共 ${map.rows.length} 个任务`, `${map.rows.length} tasks`))
 }
 
 export function mappedLabel(map: Pick<DeliveryMapView, 'used' | 'capacity'>, t: DecisionText): string {
@@ -21,8 +21,8 @@ export function mappedDescription(map: DeliveryMapView | NonNullable<InputProgre
     `T usage unknown / target ${reference}. Check the delivery document and binding.`)
   const { inProgress, blocked, completed } = map.progress
   const idle = total - inProgress - blocked - completed
-  return t(`T 仅统计进行中节点（含已签收待归还）：占用 ${inProgress} / 参考值 ${reference}。阻塞 ${blocked}、未开始 ${idle}、已完成 ${completed}，均不计入 T。快照可能滞后，以最新交付文档为准。`,
-    `T counts only nodes in progress, including accepted nodes awaiting return: ${inProgress} in use / target ${reference}. Blocked ${blocked}, Not started ${idle}, Completed ${completed} do not count. This snapshot may lag. Check the latest delivery document.`)
+  return t(`T 仅统计进行中任务（含已签收待归还）：占用 ${inProgress} / 参考值 ${reference}。阻塞 ${blocked}、未开始 ${idle}、已完成 ${completed}，均不计入 T。快照可能滞后，以最新交付文档为准。`,
+    `T counts only tasks in progress, including accepted tasks awaiting return: ${inProgress} in use / target ${reference}. Blocked ${blocked}, Not started ${idle}, Completed ${completed} do not count. This snapshot may lag. Check the latest delivery document.`)
 }
 
 export type DeliveryFilter = keyof NonNullable<DeliveryMapView['progress']>
@@ -35,12 +35,12 @@ const warning = 'var(--wf-blocked, var(--dsw-alias-state-warn-label, inherit))'
 const border = '1px solid var(--dsw-alias-border-l2)'
 export function deliveryStatus(status: DeliveryFilter, t: DecisionText) {
   switch (status) {
-    case 'blocked': return { label: t('阻塞', 'Blocked'), title: t('阻塞节点', 'Blocked nodes'), color: warning,
-      hint: t('所有暂停或受阻的节点，均不计入 T。', 'All paused or blocked nodes are excluded from T.') }
-    case 'inProgress': return { label: t('进行中', 'In progress'), title: t('进行中节点', 'Nodes in progress'), color: deliveryBlue,
-      hint: t('正在办理或已签收待归还的节点，不含阻塞项。', 'Active work, including accepted nodes awaiting return. Blocked nodes are separate.') }
-    case 'completed': return { label: t('完成', 'Done'), title: t('已完成节点', 'Completed nodes'), color: 'var(--wf-completed, var(--dsw-alias-state-success-primary, inherit))',
-      hint: t('交付文档已记录归还，这些节点不再占用文档 T。', 'The document records these nodes as returned. They no longer occupy document T.') }
+    case 'blocked': return { label: t('阻塞', 'Blocked'), title: t('阻塞任务', 'Blocked tasks'), color: warning,
+      hint: t('所有暂停或受阻的任务，均不计入 T。', 'All paused or blocked tasks are excluded from T.') }
+    case 'inProgress': return { label: t('进行中', 'In progress'), title: t('进行中任务', 'Tasks in progress'), color: deliveryBlue,
+      hint: t('正在办理或已签收待归还的任务，不含阻塞项。', 'Active work, including accepted tasks awaiting return. Blocked tasks are separate.') }
+    case 'completed': return { label: t('完成', 'Done'), title: t('已完成任务', 'Completed tasks'), color: 'var(--wf-completed, var(--dsw-alias-state-success-primary, inherit))',
+      hint: t('交付文档已记录归还，这些任务不再占用文档 T。', 'The document records these tasks as returned. They no longer occupy document T.') }
   }
 }
 
@@ -99,7 +99,7 @@ function NodeCard({ row, t }: { row: NodeRow; t: DecisionText }): ReactElement {
     row.reason || blocked ? h('p', { style: { margin: '7px 0 0', fontSize: '13px', lineHeight: 1.6 } },
       h('strong', { style: { color: blocked ? warning : muted, marginInlineEnd: 8 } }, blocked ? t('阻塞原因', 'Blocker') : t('说明', 'Note')),
       h('span', null, row.reason || t('文档未注明', 'Not recorded in the document'))) : null,
-    h('details', { style: { marginTop: 5 } }, h('summary', { style: summary }, t('节点标识', 'Node identifiers')),
+    h('details', { style: { marginTop: 5 } }, h('summary', { style: summary }, t('任务标识', 'Task identifiers')),
       h('div', { style: { ...wrap, ...meta } }, h('code', null, row.workflowId + ' · ' + row.localTicketId))))
 }
 
@@ -116,10 +116,10 @@ function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFi
           source.readAt !== null ? h('div', { style: meta }, h('time', { dateTime: new Date(source.readAt).toISOString() },
             t('读取于 ', 'Read at ') + new Date(source.readAt).toLocaleString())) : null)),
       source.status !== 'current' ? h('p', { role: 'status' }, source.status === 'stale'
-        ? t('版本过期或节点清单变化，进度未知。请核对文档和绑定。', 'Stale revision or a changed roster. Progress unknown; check the binding.')
+        ? t('版本过期或任务清单变化，进度未知。请核对文档和绑定。', 'Stale revision or a changed task list. Progress unknown; check the binding.')
         : t('未能读取有效记录，进度未知。请检查路径、格式与权限。', 'Progress unknown. Check the file, format and permissions.'))
         : rows.length === 0 ? h('p', { style: meta }, filter === 'inProgress'
-          ? t('当前没有进行中节点。', 'No nodes in progress.') : t('这一版没有节点。', 'No nodes in this revision.'))
+          ? t('当前没有进行中任务。', 'No tasks in progress.') : t('这一版没有任务。', 'No tasks in this revision.'))
         : rows.map(row => h(NodeCard, { key: row.node, row, t })))
   })
 }
@@ -141,14 +141,14 @@ export function DeliveryRows({ map, t, filter, openSource }: DeliveryProps): Rea
     const count = map.progress?.[filter]
     return h('div', { style: grid }, h('p', { style: { ...meta, margin: 0 } }, hint),
       count === undefined ? h('p', { role: 'status' }, t('进度未知，请核对交付文档及绑定。', 'Progress unknown. Check the document and binding.'))
-        : count === 0 ? h('p', { role: 'status' }, t(`当前没有${title}。`, 'No matching nodes in the current revision.'))
+        : count === 0 ? h('p', { role: 'status' }, t(`当前没有${title}。`, 'No matching tasks in the current revision.'))
         : deliveryNodes(map, t, filter, openSource))
   }
   const active = filter === 'inProgress'
   return h(active ? 'div' : 'section', { 'aria-label': active ? undefined : t('映射的任务引用', 'Mapped references'), style: grid },
     heading(active ? deliveryStatus(filter, t).title + (map.used === null ? '' : ' · ' + map.used)
       : t('文档任务引用', 'Document references') + (map.used === null ? t(' · 覆盖未知', ' · coverage unknown')
-        : t(' · 全部 ' + map.rows.length + ' 个节点', ' · all ' + map.rows.length + ' nodes')),
+        : t(' · 全部 ' + map.rows.length + ' 个任务', ' · all ' + map.rows.length + ' tasks')),
       active ? mappedDescription(map, t) : t('只读快照 · 可能滞后；以最新交付文档为准。', 'Read-only snapshot · may lag. Check the current delivery document.'), deliveryBlue),
     h('strong', { style: { color: deliveryBlue } }, mappedLabel(map, t)),
     deliveryNodes(map, t, filter, openSource))

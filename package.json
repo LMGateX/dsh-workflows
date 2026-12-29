@@ -1,6 +1,6 @@
 {
   "name": "@lmgatex/dsh-workflows",
-  "version": "0.33.0",
+  "version": "0.34.0",
   "private": true,
   "publishConfig": {
     "executableFiles": [
@@ -64,16 +64,12 @@
     "lib/controls/index.js",
     "lib/controls/policy.js",
     "lib/controls/supervision-audit.js",
-    "lib/controls/supervision-config.js",
-    "lib/controls/supervision-ledger.js",
     "lib/controls/state.js",
     "lib/controls/storage.js",
     "lib/controls/validation.js",
     "lib/types/controls/index.d.ts",
     "lib/types/controls/policy.d.ts",
     "lib/types/controls/supervision-audit.d.ts",
-    "lib/types/controls/supervision-config.d.ts",
-    "lib/types/controls/supervision-ledger.d.ts",
     "lib/types/controls/state.d.ts",
     "lib/types/controls/storage.d.ts",
     "lib/types/controls/validation.d.ts",

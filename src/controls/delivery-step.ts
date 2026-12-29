@@ -2,7 +2,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { isDeepStrictEqual } from 'node:util'
 import type { Message, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
-import { directReturn, type mountRoles } from '../workflows/role.js'
+import type { mountRoles } from '../workflows/role.js'
 import type { DeliveryProposal } from './delivery-service.js'
 import { applyDeliverySurface, clearDeliverySurface, deliverySurfaceWitness, hasDeliverySurface, planDeliverySurface, type DeliverySurfacePlan } from './delivery-surface.js'
 
@@ -61,7 +61,6 @@ interface Witness extends Position {
   shed: boolean
   reason?: string
   restored?: readonly UserMessage[]
-  pending?: number | null
   recoveryMs?: number
   originals?: DeliveryProposal['current']
   reminder?: { message: UserMessage; seen(): Promise<void> }
@@ -70,11 +69,10 @@ interface Witness extends Position {
 /** No message is queued by this component. The plan is applied only after a real
  * step/start or the native loop’s explicit decision to retry that exact step. */
 export function deliverySteps(roles: Roles,
-  offer: (position: Position, hints: boolean, claimed: readonly UserMessage[], quiet: boolean) => Promise<DeliveryProposal | undefined>,
+  offer: (position: Position, claimed: readonly UserMessage[], quiet: boolean) => Promise<DeliveryProposal | undefined>,
   optional: (message: UserMessage) => boolean,
   warn: () => void, roleEvents: boolean, report: (value: unknown) => void,
-  estimate?: (message: Message) => number | undefined,
-  factsOffered: (position: Position) => boolean = () => true) {
+  estimate?: (message: Message) => number | undefined) {
   const previous = new WeakMap<Agent, string>()
   const meters = new WeakMap<Session, ReturnType<typeof requestMeter>>()
   const active = new WeakMap<Agent, Witness>()
@@ -86,16 +84,9 @@ export function deliverySteps(roles: Roles,
     const began = performance.now()
     let plan: DeliverySurfacePlan | undefined, proposal: DeliveryProposal | undefined
     try {
-      // Only direct native returns make a step eligible for an unsolicited L1 fact.
-      // User input and unrelated steps may still need explicitly selected originals.
-      let hints = false
-      if (!retry && claimed.length && factsOffered(position) && !messages.some(m => m.source.kind === 'user')) {
-        try { hints = !!await directReturn(session, claimed, messages) }
-        catch { signal.throwIfAborted(); warn() } // No catalog evidence: keep the inbox path independent.
-      }
       const quiet = !retry && step > 1 && !claimed.length && !messages.some(m => m.source.kind === 'user'
         || m.source.kind === 'agent-message' || m.source.kind === 'subagent-settled' || m.source.kind === 'workflows-inbox')
-      proposal = await offer(position, hints, claimed, quiet)
+      proposal = await offer(position, claimed, quiet)
       if (proposal || hasDeliverySurface(session)) {
         plan = await planDeliverySurface(session, proposal?.current ?? [], proposal?.reminder?.text ?? undefined, proposal?.missing,
           proposal?.reuse ? { turn, step, ...(estimate && { estimate }), ...(proposal.reload && { reload: proposal.reload }) } : undefined,
@@ -124,7 +115,6 @@ export function deliverySteps(roles: Roles,
           plan.append = [...budget.current, ...(budget.hint ? [budget.hint] : []), ...(budget.gap ? [budget.gap] : [])]
           ok = applyDeliverySurface(session, plan, turn, step)
           if (ok && proposal) {
-            witness.pending = proposal.pending
             witness.restored = budget.current
             if (budget.current.length) witness.recoveryMs = Math.round(performance.now() - began)
           }
@@ -172,7 +162,7 @@ export function deliverySteps(roles: Roles,
         if (w.retry || shown || counts.recovered || counts.firstChanged !== null && counts.firstChanged < (counts.oldLength ?? 0) || signature !== previous.get(agent) && (selected || reminder || metrics.uses || previous.has(agent))) {
           previous.set(agent, signature)
           report({ ...metrics, ...counts, selected, present, reminder, shed: w.shed, retry: w.retry,
-            recoveryMs: w.recoveryMs ?? null, unexplained: w.pending ?? null })
+            recoveryMs: w.recoveryMs ?? null })
         }
         if (present !== selected) warn()
       } catch { warn() }

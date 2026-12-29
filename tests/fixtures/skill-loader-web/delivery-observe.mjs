@@ -34,8 +34,8 @@ async function grant(rpc, agent, turn) {
   await turn()
   const { leadRef, workspaceId, policyRevision } = await rpc(agent.id, 'deliverySettings')
   await rpc(agent.id, 'configureDelivery', { workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, operationId: 'observe', expectedGrantRevision: 0,
-    enabled: true, leadRef, level: 'L0', grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'],
-      member: [], operator: ['facts', 'inboxBody'] } })
+    enabled: true, leadRef, level: 'L0', grants: { lead: ['inboxBody', 'inboxUpdate'],
+      member: [], operator: ['inboxBody'] } })
 }
 
 async function observe(rpc, preset, { agent, turn, child, call, requests, summaries }) {

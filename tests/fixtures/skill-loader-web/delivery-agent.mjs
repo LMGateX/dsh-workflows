@@ -78,11 +78,13 @@ export async function leadSession(ctx, { peer, createUserMessage }, preset, resu
   const { requests, summaries, script } = peer(agent.id)
   async function turn(call, message = 'Read current assignments.') {
     const start = requests.length
-    if (call) script.push(() => call)
+    // Chained tool requests must not insert another user input between them.
+    const replies = Array.isArray(call) ? call : call ? [() => call] : []
+    script.push(...replies)
     agent.followup(createUserMessage({ content: [block(message)], source: { kind: 'user' } }))
     await agent.whenIdle()
     const steps = requests.slice(start)
-    assert.equal(steps.length, call ? 2 : 1, `${preset} expected only scheduled work requests`)
+    assert.equal(steps.length, replies.length + 1, `${preset} expected only scheduled work requests`)
     return steps
   }
   async function call(name, request, excerpt = false) {

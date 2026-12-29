@@ -10,7 +10,7 @@ const options = { skip: enabled ? false : 'Explicit native policy test requires 
 async function click(element) { assert(element, 'expected accessible control'); await host.React.act(async () => { element.click(); await host.settle() }) }
 function button(container, text) { return [...container.querySelectorAll('button')].find(node => node.textContent === text) }
 function assertUnboundBase(container) {
-  assert.equal(container.querySelector('[aria-label="查看 T 进行中节点"]'), null, 'a legacy T counter is not a delivery binding')
+  assert.equal(container.querySelector('[aria-label="查看 T 进行中任务"]'), null, 'a legacy T counter is not a delivery binding')
   assert.equal(container.querySelector('[aria-label="查看 S 在跑子代理"]')?.textContent, 'S 1/8')
   assert.equal(container.querySelector('[aria-label="查看待你裁决事项"]')?.getAttribute('aria-expanded'), 'true')
 }
@@ -166,6 +166,33 @@ test('old-only server may mount both codecs but actual read is unsupported and b
   assert.equal(remote.calls.length, 0)
 })
 
+for (const mode of ['Team lead', 'child']) test(mode + ' settings allow reading and closing an existing policy, never reopening it', options, async t => {
+  const view = native.snapshot()
+  if (mode === 'Team lead') view.team = { role: 'lead', used: null }
+  else view.sessionId = 'child'
+  view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
+  const epoch = { epochId: 'previous-policy', policyRevision: 2, scope: 'new-decisions', enabledAt: 1000, expiresAt: null, authorizedBy: view.caller }
+  const remote = rpc.policyRemote(t, { snapshot: { schemaVersion: 1, instance: view.instance, revision: 2,
+    saved: { enabled: true, epoch }, effective: { status: 'feature-disabled', reason: 'feature-disabled' } } })
+  const f = await native.mount(t, { settings: true, view, installRemote: remote.install, api: { listWorkspaces: async () => ({ ok: true,
+    value: [{ id: 'workspace', title: 'Workspace', status: 'ok', sessionIds: [view.sessionId] }] }) } })
+  await click(button(f.container, '裁决与授权'))
+  await click(button(f.container, '推荐支持预授权'))
+  const selector = f.container.querySelector('[aria-label="选择预授权会话"]')
+  await host.React.act(async () => { selector.value = view.sessionId; selector.dispatchEvent(new host.window.Event('change', { bubbles: true })); await host.settle() })
+  assert.deepEqual(remote.reads.map(row => row.id), [view.sessionId])
+  assert.equal(remote.calls.length, 0)
+  const toggle = () => f.container.querySelector('[role="switch"]')
+  assert.equal(toggle().getAttribute('aria-checked'), 'true')
+  assert.equal(toggle().disabled, false)
+  await click(toggle())
+  assert.deepEqual(remote.calls.map(({ id, request }) => [id, request.action, request.expectedRevision, request.expectedScope]),
+    [[view.sessionId, 'disable', 2, view.instance]])
+  assert.equal(toggle().getAttribute('aria-checked'), 'false')
+  assert.equal(toggle().disabled, true)
+  assert.ok(!button(f.container, '确认开启'))
+})
+
 test('feature OFF preserves stored enable intent and permits only closing the existing epoch', options, async t => {
   const epoch = { epochId: 'old-epoch', policyRevision: 1, scope: 'new-decisions', enabledAt: 1000, expiresAt: 3601000, authorizedBy: { kind: 'user', principalId: 'operator', sessionId: null } }
   const remote = rpc.policyRemote(t, { snapshot: { schemaVersion: 1, instance: native.snapshot().instance, revision: 1, saved: { enabled: true, epoch }, effective: { status: 'feature-disabled', reason: 'feature-disabled' } } })
@@ -247,7 +274,7 @@ test('an old confirmation click rechecks actual feature state before React commi
   assert.equal(remote.calls.length, 0, 'UI must not use the old configured closure to open an epoch')
 })
 
-for (const boundary of ['caller', 'grant', 'scope', 'instance', 'display']) test('old confirmation cannot cross current ' + boundary + ' before React commits', options, async t => {
+for (const boundary of ['caller', 'grant', 'scope', 'instance', 'display', 'Team mode']) test('old confirmation cannot cross current ' + boundary + ' before React commits', options, async t => {
   const view = native.snapshot(); view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
   const remote = rpc.policyRemote(t), f = await native.mount(t, { view, installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
@@ -261,6 +288,7 @@ for (const boundary of ['caller', 'grant', 'scope', 'instance', 'display']) test
   if (boundary === 'scope') next.records.scope = { kind: 'assigned', workflowId: 'wf', ticketIds: ['task'] }
   if (boundary === 'instance') { next.instance.instrumentInstanceId = 'new-instance'; next.records.instance = next.instance; next.windows.instance = next.instance }
   if (boundary === 'display') next.policy.display.inputSummary = false
+  if (boundary === 'Team mode') next.team = { role: 'lead', used: null }
   f.view = next; await f.refresh(); await host.React.act(host.settle)
   assert(exercised, 'actual ready observer boundary was exercised'); assert.equal(remote.calls.length, 0)
 })
@@ -288,10 +316,10 @@ test('optional mount errors leave both the decision reader and mapped delivery c
   const f = await native.mount(t, { view, installRemote: remote.install })
   await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
   assert.match(f.container.textContent, /不可用或不支持/)
-  const occupancy = f.container.querySelector('[aria-label="查看 T 进行中节点"]')
+  const occupancy = f.container.querySelector('[aria-label="查看 T 进行中任务"]')
   assert.equal(occupancy?.textContent, 'T 1/4')
   await click(occupancy)
-  assert.match(f.container.querySelector('[aria-label="进行中节点"]').textContent, /trial\/node-a/)
+  assert.match(f.container.querySelector('[aria-label="进行中任务"]').textContent, /trial\/node-a/)
   assert.equal(remote.calls.length, 0)
 })
 

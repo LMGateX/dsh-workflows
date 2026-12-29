@@ -7,7 +7,7 @@ import { stripSilentPtcSdk } from '../src/silent-ptc-sdk.ts'
 
 const owned = [
   'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_delegate',
-  'workflows_history', 'workflows_inbox', 'workflows_record', 'workflows_mapping', 'workflows_responsibility', 'workflows_team',
+  'workflows_history', 'workflows_inbox', 'workflows_recommendation', 'workflows_record', 'workflows_mapping', 'workflows_responsibility', 'workflows_team',
   // Stale historical declarations must also disappear from replay.
   'workflows_window', 'workflows_resource', 'workflows_worktree', 'workflows_decision',
 ]
@@ -79,6 +79,11 @@ test('exact 0.4.0-rc.1 renderer: paired projection is identical to rendering wit
     }
   }
 
+  for (const name of ['workflows_team', 'workflows_record', 'workflows_mapping']) {
+    const previous = renderToolsSdk([tool(name), tool('team_task_get')])
+    const scope = { names: [name, 'workflows_inbox'], prior: new Set() }
+    assert.deepEqual(stripSilentPtcSdk(previous, scope), { status: 'stripped', text: renderToolsSdk([tool('team_task_get')]) })
+  }
   const collaboration = owned.map(name => tool(name)).reverse()
   for (const format of ['function-body', 'repl', 'script', 'scoped-repl']) {
     for (const remaining of [other, other.filter(({ name }) => name !== 'bash'), []]) {

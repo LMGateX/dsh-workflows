@@ -17,8 +17,8 @@ const client = registration.factory(name => {
   if (name === PRIMITIVES_ID) return primitives
   throw new Error('Unexpected runtime dependency ' + name)
 })
-const labels = { T: '查看 T 进行中节点', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
-const regions = { T: '进行中节点', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
+const labels = { T: '查看 T 进行中任务', S: '查看 S 在跑子代理', pending: '查看待你裁决事项', awaiting: '查看记录核对' }
+const regions = { T: '进行中任务', S: 'S 在跑详情', pending: '待你裁决详情', awaiting: '记录核对详情' }
 const author = { kind: 'user', principalId: 'user:test', sessionId: null }
 function snapshot() {
   const instance = { instrumentInstanceId: 'inline-instance', ownerSessionId: 'inline-owner', controlWorkspaceId: 'inline-workspace' }
@@ -148,7 +148,8 @@ test('expanding a decision shows the full question and background before choices
   const detail = region(f.container, 'pending'), item = detail.querySelector('details[data-decision-item]')
   assert(item, 'each item has a native collapsed disclosure')
   assert.equal(item.open, false)
-  assert.match(visibleText(detail), /可读决策工作流.*任务自定状态/)
+  assert.match(visibleText(detail), /decision-flow · long · 任务自定状态/)
+  assert.doesNotMatch(visibleText(detail), /可读决策工作流/)
   assert.match(visibleText(detail), /题面版本 3/)
   assert(!visibleText(detail).includes(question), 'preview does not flood the first screen')
   assert.doesNotMatch(visibleText(detail), /背景长文|推荐保留甲|原始结果|evidence-ref/)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as React from 'react'
-import { ok, mount, page, original } from './delivery-panel-fixture.mjs'
+import { ok, mount, openInbox, page, original } from './delivery-panel-fixture.mjs'
 
 test('session settings identify current read coverage independently of the grant start', async t => {
   const f = await mount(t, { settings: true, access: { startSeq: 41 } })
@@ -36,7 +36,7 @@ test('delivery settings target only the selected main session and submit explici
   assert.equal(f.get('member-inboxBody'), undefined)
   assert.equal(f.get('member-link'), undefined)
   assert.equal(f.get('operator-inboxUpdate').disabled, true)
-  await f.click('enabled'); await f.click('lead-facts'); await f.click('lead-link')
+  await f.click('enabled'); await f.click('lead-inboxBody'); await f.click('lead-inboxUpdate')
   await f.click('operator-inboxBody'); await f.click('operator-inboxUpdate'); await f.select('level', 'L1')
   assert.equal(f.writes.length, 0)
   await f.click('save')
@@ -48,21 +48,21 @@ test('delivery settings target only the selected main session and submit explici
   assert.equal(request.leadRef, 'verified')
   assert.equal(request.enabled, true)
   assert.equal(request.level, 'L1')
-  assert.deepEqual(request.grants, { lead: ['facts', 'link'], operator: ['inboxBody', 'inboxUpdate'], member: [] })
+  assert.deepEqual(request.grants, { lead: ['inboxBody', 'inboxUpdate'], operator: ['inboxBody', 'inboxUpdate'], member: [] })
   assert.match(f.get('settings').textContent, /Saved[.]/)
-  await f.click('lead-link')
+  await f.click('lead-inboxUpdate')
   assert.doesNotMatch(f.get('settings').textContent, /Saved[.]/)
 })
 
 test('restoring a session previews inherited rights and confirms only the selected scope and revisions', async t => {
-  const policy = { enabled: true, level: 'L1', grants: { lead: ['facts'], member: [], operator: [] } }
+  const policy = { enabled: true, level: 'L1', grants: { lead: ['inboxBody'], member: [], operator: [] } }
   const f = await mount(t, { settings: true, inherited: { ...policy, source: 'global' }, remote: {
     readDeliveryPolicy: async () => ok({ workspaceId: 'w', revision: 7, policy, source: 'global', supportedRights }),
   } })
   await f.select('session', 'a')
-  assert.match(f.get('settings').textContent, /会话例外/)
+  assert.match(f.get('settings').textContent, /会话覆盖/)
   await f.click('inherit')
-  assert.match(f.get('settings').textContent, /全局默认.*L1.*查看事实/)
+  assert.match(f.get('settings').textContent, /全局默认.*L1.*查看原文/)
   assert.equal(f.writes.length, 0)
   const leadRef = f.access.leadRef
   await f.click('save')
@@ -73,7 +73,7 @@ test('restoring a session previews inherited rights and confirms only the select
 
 test('workspace policy shows actual source and saves an independently confirmed role matrix', async t => {
   const writes = []
-  const policy = { enabled: true, level: 'L1', grants: { lead: ['facts'], operator: [], member: [] } }
+  const policy = { enabled: true, level: 'L1', grants: { lead: ['inboxBody'], operator: [], member: [] } }
   const f = await mount(t, { settings: true, lang: 'en', remote: {
     readDeliveryPolicy: async () => ok({ workspaceId: 'w', revision: 7, source: 'global', supportedRights, policy }),
     saveDeliveryPolicy: async input => {
@@ -82,14 +82,14 @@ test('workspace policy shows actual source and saves an independently confirmed 
     },
   } })
   assert.match(f.get('policy-source')?.textContent ?? '', /Global default.*Enabled.*L1/)
-  assert.equal(f.get('policy-lead-facts').checked, true)
+  assert.equal(f.get('policy-lead-inboxBody').checked, true)
   assert.equal(f.get('policy-operator-inboxUpdate').disabled, true)
   assert.equal(f.get('policy-member-link'), undefined)
   await f.click('policy-operator-inboxBody'); await f.click('policy-operator-inboxUpdate')
   assert.deepEqual(writes, [])
   await f.click('policy-save')
   assert.deepEqual(writes, [{ workspaceId: 'w', expectedRevision: 7, confirmed: true, policy: { ...policy,
-    grants: { lead: ['facts'], operator: ['inboxBody', 'inboxUpdate'], member: [] } } }])
+    grants: { lead: ['inboxBody'], operator: ['inboxBody', 'inboxUpdate'], member: [] } } }])
   assert.match(f.get('policy-source').textContent, /Workspace override/)
   assert.equal(f.get('policy-save').disabled, true)
   assert.deepEqual(f.writes, [])
@@ -140,7 +140,7 @@ test('a global policy conflict locks the draft until reload, with no workspace c
     readDeliveryPolicy: async ({ workspaceId }) => ok({ workspaceId, revision, source: 'none', supportedRights, policy: null }),
     saveDeliveryPolicy: async input => { writes.push(input); revision++; return { ok: false, error: 'revision-conflict' } },
   } })
-  await f.click('policy-enabled'); await f.click('policy-member-facts')
+  await f.click('policy-enabled'); await f.click('policy-operator-inboxBody')
   await React.act(async () => {
     const target = f.window.document.querySelector('select[aria-label="配置编辑范围"]')
     target.value = ''; target.dispatchEvent(new f.window.Event('change', { bubbles: true }))
@@ -161,11 +161,11 @@ test('a stale session confirmation is never reported as saved and needs reload',
   const access = { source: 'session', workspaceId: 'w', policyRevision: 7, enabled: true, level: 'L0', grantRevision: 3, leadRef: 'verified',
     startSeq: 12, eligible: true, grants: { lead: [], operator: [], member: [] } }
   const f = await mount(t, { settings: true, access, remote: { configureDelivery: async () => ok(access) } })
-  await f.select('session', 'a'); await f.click('lead-facts'); await f.click('save')
+  await f.select('session', 'a'); await f.click('lead-inboxBody'); await f.click('save')
   assert.doesNotMatch(f.get('settings').textContent, /已保存。/)
   assert.match(f.get('settings').textContent, /保存未确认.*重读/)
   await f.click('reload')
-  assert.equal(f.get('lead-facts').checked, false)
+  assert.equal(f.get('lead-inboxBody').checked, false)
 })
 
 test('clearing the global policy warns about separate lead inbox rights before confirmation', async t => {
@@ -206,7 +206,7 @@ test('responses from a different workspace cannot provide a policy or session gr
   assert.equal(!!f.get('leadRef'), false)
 })
 
-const supportedRights = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate', 'propose', 'decide', 'delivery', 'inquire']
+const supportedRights = ['inboxBody', 'inboxUpdate']
 test('the permission editor rejects an operator grant outside the Host role matrix', async t => {
   const f = await mount(t, { settings: true, access: { supportedRights, grants: { lead: [], operator: ['facts', 'decide'], member: [] } } })
   await f.select('session', 'a')
@@ -214,152 +214,95 @@ test('the permission editor rejects an operator grant outside the Host role matr
   assert.match(f.get('settings').textContent, /暂时无法确认授权/)
 })
 
-test('session grants require explicit host support and facts for each permitted follow-up role', async t => {
-  const f = await mount(t, { settings: true, access: { grants: { lead: [], operator: [], member: [] } } })
+test('inbox grants show only lead and operator rights; removing originals also removes updates', async t => {
+  const f = await mount(t, { settings: true, access: { supportedRights, grants: { lead: [], operator: [], member: [] } } })
   await f.select('session', 'a')
-  assert.equal(f.get('lead-decide'), undefined)
-  f.access.supportedRights = supportedRights
-  await f.click('reload')
-  for (const role of ['lead', 'member', 'operator']) {
-    for (const right of ['propose', 'decide', 'delivery', 'inquire']) {
-      const control = f.get(`${role}-${right}`)
-      if (right === 'inquire' || role === 'lead' || role === 'member' && right !== 'decide') {
-        assert.ok(control, `${role}-${right}`)
-        assert.equal(control.checked, false)
-        assert.equal(control.disabled, true)
-      } else assert.equal(control, undefined)
-    }
+  assert.ok(f.get('lead-inboxBody'))
+  assert.doesNotMatch(f.get('settings').textContent, /查看事实|报告例外|提交申请|询证|责任|成员（/)
+  for (const role of ['lead', 'operator']) {
+    assert.equal(f.get(role + '-inboxUpdate').disabled, true)
+    await f.click(role + '-inboxBody'); await f.click(role + '-inboxUpdate')
+    assert.equal(f.get(role + '-inboxUpdate').checked, true)
   }
-  await f.click('lead-facts'); await f.click('lead-decide')
-  await f.click('member-facts'); await f.click('member-propose'); await f.click('member-facts')
-  assert.match(f.get('operator-inquire').parentElement.textContent, /定向询证.*只读.*不授权/)
-  await f.click('operator-facts'); await f.click('operator-inquire')
+  await f.click('lead-inboxBody')
+  assert.equal(f.get('lead-inboxUpdate').disabled, true)
+  assert.equal(f.get('lead-inboxUpdate').checked, false)
   await f.click('save')
-  assert.deepEqual(f.writes[0].request.grants, { lead: ['facts', 'decide'], operator: ['facts', 'inquire'], member: [] })
+  assert.deepEqual(f.writes[0].request.grants, { lead: [], operator: ['inboxBody', 'inboxUpdate'], member: [] })
 })
 
-test('inbox-only access explains why zero open replies cannot clear work and reads no facts', async t => {
-  const requests = []
-  const f = await mount(t, { access: { grants: { lead: ['facts'], operator: ['inboxBody'], member: [] } }, remote: {
-    inbox: async () => ok(page([])), responsibility: async args => requests.push(args),
+test('empty mail does not close work or offer unauthorized access to evidence', async t => {
+  const f = await openInbox(t, { access: { grants: { lead: ['inboxBody'], operator: ['inboxBody'], member: [] } }, remote: {
+    inbox: async () => ok(page([])),
   } })
-  assert.match(f.get('panel').textContent, /未结回件 0.*已办.*待办动作.*未授权/)
-  assert.deepEqual(requests, [])
+  assert.match(f.get('panel').textContent, /未结回件 0.*已办.*待办动作.*原渠道/)
+  assert.equal(f.get('evidence'), undefined)
+  assert.deepEqual(f.reads, [{ sessionId: 'a', request: {} }])
 })
 
-function proposalFacts() {
-  const data = facts('more')
-  Object.assign(data.rows[0].exceptions[0], { responsibleOwner: 'team7', nextActor: 'coordinator', followup: 'return-due', proposalRevision: 3,
-    proposal: { proposalRef: 'proposal7', scopeRef: 'limit7', roleNeed: 'reviewer', basisRef: 'base7', returnWhen: { kind: 'message', ref: 'return7' }, recheckRef: 'verify7' },
-    decision: { decision: 'approve', scopeRef: 'limit7', basisRef: 'rule7', conditionRef: 'condition7' },
-    delivery: { stage: 'decision', state: 'sent', eventRef: 'event7', source: 'report', at: 955, revision: 3, exceptionRevision: 2 } })
-  return data
-}
-test('a reported send leaves the approved proposal with the coordinator and preserves its owner and scope', async t => {
-  const f = await mount(t, { remote: { responsibility: async () => ok(proposalFacts()) } })
-  const field = name => f.get('exception')?.querySelector(`[data-delivery="${name}"]`)?.textContent
-  assert.equal(field('owner'), '任务主责：team7')
-  assert.match(field('nextActor'), /协调者.*lead/)
-  assert.match(field('followup'), /处置待回传.*proposal7.*limit7.*批准.*limit7.*申报.*已发.*event7/)
-  assert.match(field('followup'), /event7.*收发申报时间：.*例外 r2/)
-  assert.equal(f.get('submit'), undefined)
-})
-
-for (const lang of ['zh', 'en']) test(`a different consumer is never labelled as the task owner (${lang})`, async t => {
-  const data = facts('more')
-  Object.assign(data.rows[0].exceptions[0], { slot: 'review', responsibleOwner: 'A', consumerRef: 'B', nextActor: 'consumer', nextRef: 'B' })
-  const f = await mount(t, { lang, remote: { responsibility: async () => ok(data) } })
-  assert.equal(f.get('owner').textContent, lang === 'zh' ? '任务主责：A' : 'Task owner: A')
-  assert.equal(f.get('nextActor').textContent, lang === 'zh' ? '下一行动者：消费方 · B' : 'Next actor: Consumer · B')
-  assert.match(f.get('exception').textContent, lang === 'zh' ? /供方 → 原消费方：p → B/ : /Producer → original consumer: p → B/)
-})
-
-test('verified waits count only matched starts and never label legacy activity as delivery work', async t => {
-  const data = facts('more'), row = data.rows[0]
-  row.l0.reason = 'waiting'
-  row.exceptions = ['matched', 'reported', undefined].map((startEvidence, i) => ({ ...row.exceptions[0], exceptionId: `e${i}`, status: 'waiting', startEvidence }))
-  const f = await mount(t, { lang: 'en', remote: { responsibility: async () => ok(data) } })
-  assert.match(f.get('counts')?.textContent ?? '', /Verified waits ≥1.*Review ≥2/)
-  assert.deepEqual(f.all('exception').map(el => el.querySelector('strong').textContent), ['Started with return path', 'Start unverified', 'Start unverified'])
-})
-
-test('current authority opens the full review history on its own cut and revocation clears it', async t => {
-  const data = proposalFacts(), row = data.rows[0], requests = []
-  const timeline = ['spec', 'standards', 'spec', 'advice', 'qualification', 'other'].map((axisRef, i) => ({
-    action: 'report', revision: i + 1, at: 500 + i, review: { axisRef, comparisonRef: 'build8', causeRef: i < 5 ? 'original' : 'corrected', impactRef: 'scope', dispositionRef: 'review' },
-  }))
-  const f = await mount(t, { access: { supportedRights }, remote: { responsibility: async ({ request }) => {
-    if (request.action === 'list') return ok(data)
-    requests.push(request)
-    const part = { ...row.exceptions[0], revision: 6, partialException: true, timeline: request.cursor ? timeline.slice(2) : timeline.slice(0, 2) }
-    return ok({ ...data, asOf: 2000, next: request.cursor ? null : 'next', rows: [{ ...row, partialRow: true, exceptions: [part] }] })
-  } } })
-  assert.ok(f.get('history'))
+const handle = { workflowId: 'release', localTicketId: 'B07/D20' }
+const evidenceOnly = { source: 'session', workspaceId: 'w', policyRevision: 7, enabled: true, level: 'L0', grantRevision: 3, leadRef: 'verified',
+  startSeq: 12, eligible: true, grants: { lead: [], operator: [], member: [] }, supportedRights, canReadEvidence: true }
+const link = { handle, historyId: '0', role: 'owner', slot: 'owner', memberRef: 'team7', delegationRef: 'doc-7',
+  delegationVersion: 'v3', scopeRef: 'scope7', revision: 6, linkedAt: 300, authorRef: 'lead' }
+async function lookup(f) {
+  await f.click('evidence')
+  assert.equal(f.get('history').disabled, true)
+  for (const [name, value] of Object.entries(handle)) {
+    const node = f.get(name)
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(f.window.HTMLInputElement.prototype, 'value').set.call(node, value)
+      node.dispatchEvent(new f.window.Event('input', { bubbles: true }))
+    })
+  }
   await f.click('history')
-  assert.deepEqual(requests, [{ action: 'get', handle: row.handle }, { action: 'get', handle: row.handle, cursor: 'next' }])
+}
+
+test('only an explicit exact task query reads legacy evidence; revocation clears the merged history', async t => {
+  const requests = [], mail = []
+  const reports = ['spec', 'standards', 'spec', 'advice', 'qualification', 'other'].map((axisRef, i) => ({
+    revision: i + 1, at: 500 + i, review: { axisRef, comparisonRef: 'build8', causeRef: i < 5 ? 'original' : 'corrected', impactRef: 'scope', dispositionRef: 'review' },
+  }))
+  const access = { ...evidenceOnly }
+  const f = await mount(t, { remote: { inbox: async req => mail.push(req), deliverySettings: async ({ request }) => {
+    if (!request.action) return ok(access)
+    requests.push(request)
+    return ok({ grantRevision: 3, next: request.cursor ? null : 'next', history: [{ ...link,
+      reports: request.cursor ? reports.slice(2) : reports.slice(0, 2), proposals: request.cursor ? [{ proposalRef: 'proposal7' }] : [] }] })
+  } } })
+  assert.equal(f.get('history'), undefined)
+  assert.ok(f.get('evidence'))
+  assert.deepEqual(requests, [])
+  await lookup(f)
+  assert.deepEqual(requests, [{ action: 'evidence', handle }, { action: 'evidence', handle, cursor: 'next' }])
   assert.equal(f.all('timeline').length, 1)
-  assert.equal(f.all('event').length, 6)
-  assert.match(f.get('timeline').textContent, /spec.*original.*standards.*qualification.*corrected/s)
-  assert.doesNotMatch(f.get('timeline').textContent, /6 轮/)
-  f.access.grants.operator = ['inboxBody']
+  assert.match(f.get('timeline').textContent, /team7.*spec.*original.*standards.*qualification.*corrected.*proposal7/s)
+  assert.doesNotMatch(f.get('panel').textContent, /待审批|处置待回传|6 轮/)
+  assert.equal(f.get('submit'), undefined)
+  assert.deepEqual(mail, [])
+  access.canReadEvidence = false
   await React.act(async () => f.window.dispatchEvent(new f.window.Event('online')))
   assert.equal(f.get('timeline'), undefined)
+  assert.equal(f.get('history'), undefined)
   assert.doesNotMatch(f.window.document.body.textContent, /corrected|proposal7/)
 })
 
-test('a denied history continuation removes both the list and the incomplete review', async t => {
-  const data = proposalFacts()
-  const f = await mount(t, { access: { supportedRights }, remote: { responsibility: async ({ request }) => {
-    if (request.action === 'list') return ok(data)
-    if (request.cursor) return { ok: false, error: 'access-denied' }
-    return ok({ ...data, next: 'remaining' })
+for (const fault of ['denied', 'revision', 'handle', 'link', 'cursor']) test(`legacy evidence withholds partial results after a ${fault} continuation failure`, async t => {
+  let pages = 0
+  const f = await mount(t, { remote: { deliverySettings: async ({ request }) => {
+    if (!request.action) return ok(evidenceOnly)
+    if (++pages > 2) throw new Error('repeated cursor')
+    if (request.cursor && fault === 'denied') return { ok: false, error: 'access-denied' }
+    return ok({ grantRevision: request.cursor && fault === 'revision' ? 4 : 3, next: !request.cursor || fault === 'cursor' ? 'next' : null,
+      history: [{ ...link, reports: [{ revision: request.cursor ? 2 : 1 }], proposals: [],
+        ...(request.cursor && fault === 'handle' && { handle: { ...handle, localTicketId: 'different' } }),
+        ...(request.cursor && fault === 'link' && { delegationVersion: 'different' }) }] })
   } } })
-  assert.ok(f.get('exception'))
-  await f.click('history')
-  assert.equal(!!f.get('exception'), false)
-  assert.doesNotMatch(f.get('panel').textContent, /proposal7|team7|event7/)
-  assert.match(f.get('panel').textContent, /刷新/)
-})
-
-test('a historical approval without a current follow-up does not reopen the proposal', async t => {
-  const data = proposalFacts(), item = data.rows[0].exceptions[0]
-  delete item.followup
-  delete item.nextActor
-  delete item.nextRef
-  Object.assign(item, { status: 'rechecked', observation: 'rechecked', result: 'passed' })
-  const f = await mount(t, { lang: 'en', remote: { responsibility: async () => ok(data) } })
-  assert.match(f.get('followup').textContent, /Proposal history.*proposal7/)
-  assert.doesNotMatch(f.get('followup').textContent, /Pending decision|Decision return due|Review/)
-})
-
-test('an outdated approval still needs return but cannot approve a revised exception', async t => {
-  const data = proposalFacts(), item = data.rows[0].exceptions[0]
-  Object.assign(item, { revision: 3, proposalStale: true })
-  item.proposal.exceptionRevision = 2
-  const f = await mount(t, { remote: { responsibility: async () => ok(data) } })
-  assert.match(f.get('followup').textContent, /处置待回传.*例外 r2.*已过时.*不适用于当前例外 r3.*旧答复：批准/)
-  assert.equal(f.get('submit'), undefined)
-})
-
-function facts(cursor) {
-  return { asOf: 1000, coverage: 'partial', counts: { running: 2, runningOwners: 1, unlinked: 1, noReturn: 1, pending: 2 },
-    members: cursor ? [] : [{ name: 'Provider', memberRef: 'p', running: false }], next: cursor ? null : 'more',
-    rows: (cursor ? [7] : [1, 2, 3, 4, 5, 6]).map(n => ({ sourceToken: String(n).repeat(64), handle: { workflowId: 'release', localTicketId: 'task-' + n },
-      links: [], history: [], l0: { targetRef: 'lead', reason: 'review-wait' }, pending: true, exceptions: n !== 7 ? [] : [
-        { slot: 'owner', exceptionId: 'e7', revision: 2, actionRef: 'gate-7', causeRef: 'shared', producerRef: 'p', consumerRef: 'team7',
-          evidenceRef: 'artifact7', assertionRef: 'expect7', observation: 'gap', firstAt: 300, updatedAt: 870, status: 'review-wait', nextRef: 'lead' },
-      ] })) }
-}
-test('authorized facts include the last exception beyond page one without reading inbox bodies', async t => {
-  const pages = [], inbox = []
-  const f = await mount(t, { remote: { responsibility: async ({ request }) => { pages.push(request); return ok(facts(request.cursor)) },
-    inbox: async () => { inbox.push(true); throw new Error() } } })
-  assert.equal(f.all('row').length, 7)
-  assert.deepEqual(pages, [{ action: 'list' }, { action: 'list', cursor: 'more' }])
-  assert.match(f.get('panel').textContent, /部分/)
-  assert.match(f.get('panel').textContent, /原等待需复核/)
-  assert.match(f.all('row')[6].textContent, /expect7/)
-  assert.deepEqual(inbox, [])
+  await lookup(f)
+  assert.equal(pages, 2)
+  assert.equal(f.get('timeline'), undefined)
+  assert.doesNotMatch(f.get('panel').textContent, /team7|different/)
+  assert.match(f.get('panel').textContent, /未取得完整/)
 })
 
 test('sender grouping preserves receive order and independent selection across interleaved settlements and reused names', async t => {
@@ -368,7 +311,7 @@ test('sender grouping preserves receive order and independent selection across i
     previousBySender: { basis: 'same-sender', seq: 101, messageId: 'msg-a' } }
   const items = [settlement, mail(101, 'A', 10), mail(102, 'B', 20), mail(104, 'A', 40)]
   const calls = []
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
+  const f = await openInbox(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
     remote: { inbox: async ({ request }) => { calls.push(request); return ok(page(items)) } } })
   const order = () => f.all('item').map(el => el.dataset.itemId)
   assert.deepEqual(order(), ['101', '103', '102', '104'])
@@ -386,7 +329,7 @@ test('inbox identifies verified reply targets, distinguishes host settlements an
     form: 'relay', delivery: 'notice', continuable: true, replyTo: { agent: 'Scribe' } }
   const b = { ...original('B', '3'), senderSessionId: 'agent-B', senderCreatedAt: 200, agentName: 'Reader',
     kind: 'subagent-settled', form: 'notice', seq: 16, continuable: false, stopReason: 'error', summary: 'Additional risk', delivery: 'uncertain' }
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } },
+  const f = await openInbox(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } },
     remote: { inbox: async () => ok(page([a, b, { ...original('C', '4'), seq: 17 }])) } })
   const [message, settlement, native] = f.all('item')
   assert.match(message.textContent, /Scribe.*agent-A.*短通知.*可续聊.*send_message.*Scribe/)
@@ -397,24 +340,27 @@ test('inbox identifies verified reply targets, distinguishes host settlements an
   assert.equal(f.get('select'), undefined)
 })
 
-test('inbox shows all receipt-time links only with operator facts access', async t => {
-  const responsibilities = [
-    { workflowId: 'book', localTicketId: 'chapter', slot: 'owner', role: 'owner', delegationVersion: 'v3', revision: 2 },
-    { workflowId: 'book', localTicketId: 'proof', slot: 'qa', role: 'reviewer', delegationVersion: 'v8', revision: 9 },
-  ]
-  const f = await mount(t, { lang: 'en', remote: { responsibility: async () => ok(facts('more')),
-    inbox: async () => ok(page([{ ...original('A', '2'), responsibilities }])) } })
-  await f.click('inbox')
-  assert.match(f.get('item').textContent, /At arrival.*book.*chapter.*owner.*v3.*book.*proof.*reviewer.*v8/)
-  f.access.grants.operator = ['inboxBody']
-  await f.render('b')
+test('mail never includes old links; authorized evidence is independent of the inbox', async t => {
+  const f = await openInbox(t, { lang: 'en', access: { canReadEvidence: true }, remote: {
+    inbox: async () => ok(page([{ ...original('A', '2'), responsibilities: [{ workflowId: 'book', localTicketId: 'chapter' }] }])),
+  } })
   assert.ok(f.get('item'))
-  assert.doesNotMatch(f.get('item').textContent, /At arrival|chapter|book|proof|v8/)
+  assert.doesNotMatch(f.get('item').textContent, /At arrival|chapter|book/)
+  await f.click('evidence')
+  assert.equal(f.get('item'), undefined)
+  assert.ok(f.get('history').disabled)
+  assert.deepEqual(f.reads, [{ sessionId: 'a', request: {} }])
+  f.access.canReadEvidence = false
+  await f.render('b')
+  assert.equal(f.get('item'), undefined)
+  await f.click('inbox')
+  assert.ok(f.get('item'))
+  assert.equal(f.get('evidence'), undefined)
 })
 
 test('an inconsistent sender receipt cannot expose an unverified reply address or actionable mail', async t => {
   const item = { ...original('A', '1'), senderSessionId: 'someone-else', senderCreatedAt: 15, continuable: true, replyTo: { agent: 'wrong-target' } }
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
+  const f = await openInbox(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
     remote: { inbox: async () => ok(page([item])) } })
   assert.doesNotMatch(f.get('panel').textContent, /wrong-target/)
   assert.match(f.get('panel').textContent, /未取得完整原件/)
@@ -424,14 +370,13 @@ test('an inconsistent sender receipt cannot expose an unverified reply address o
 test('an explicit mixed disposition changes only the selected exact versions, names conflicts and preserves new arrivals', async t => {
   const writes = []
   const A = original('A', '2', 1), B = original('B', '1'), C = original('C', '4', 7)
-  const f = await mount(t, { remote: { responsibility: async () => ok(facts('more')), inbox: async ({ request }) => {
+  const f = await openInbox(t, { remote: { inbox: async ({ request }) => {
     if (request.action === 'list') return ok(page([A, B, C]))
     writes.push(request)
     return ok({ schemaVersion: 2, representationVersion: 2, kind: 'receipt', action: 'update', operationId: request.operationId,
       results: [{ itemId: 'A', version: '2', status: 'conflict', stateRevision: 2 }, { itemId: 'C', version: '4', status: 'applied', stateRevision: 8 }],
       refresh: page([original('A', '3'), B, original('D', '1')]) })
   } } })
-  await f.click('inbox')
   assert.equal(f.all('item').length, 3)
   assert.equal(f.get('done').disabled, true)
   assert.deepEqual(f.all('block').map(b => b.textContent), [A, B, C].flatMap(m => m.blocks.map(b => b.text)))
@@ -454,7 +399,7 @@ test('inbox continues exact UTF-8 fragments and discards a broken sequence inste
   const text = JSON.stringify(blocks), first = text.slice(0, text.indexOf('件'))
   const chunk = { digest: createHash('sha256').update(text).digest('hex'), totalBytes: Buffer.byteLength(text) }
   let broken = false
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
+  const f = await openInbox(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
     remote: { inbox: async ({ request }) => request.cursor === 'part-2'
       ? ok(page([{ ...item, chunk: { ...chunk, text: text.slice(first.length), offset: Buffer.byteLength(first) + Number(broken), complete: true } }]))
       : ok(page([{ ...item, chunk: { ...chunk, text: first, offset: 0, complete: false } }], { next: 'part-2', complete: false })) } })
@@ -475,13 +420,12 @@ test('inbox verifies the separate settlement metadata before showing a body or o
   const { blocks, ...mail } = original('A', '2')
   const item = { ...mail, kind: 'subagent-settled', form: 'notice' }
   const summary = '核对🧩'.repeat(10000)
-  const text = JSON.stringify({ summary, responsibilities: [{ workflowId: 'book', localTicketId: 'report',
-    role: 'assistant', slot: 'proof', revision: 1, delegationVersion: 'extra-fact' }] })
+  const text = JSON.stringify({ summary })
   const digest = createHash('sha256').update(text).digest('hex')
   const split = text.indexOf('核', 30000), offset = Buffer.byteLength(text.slice(0, split))
   const meta = { digest, totalBytes: Buffer.byteLength(text) }
   let fault
-  const f = await mount(t, { remote: { responsibility: async () => ok(facts('more')), inbox: async ({ request }) => {
+  const f = await openInbox(t, { remote: { inbox: async ({ request }) => {
     if (request.cursor === 'end') return ok(page([{ ...item, ...(fault === 'version' && { version: '3' }),
       metadataChunk: { ...meta, offset, complete: true, text: text.slice(split).replace('核', fault === 'bytes' ? '改' : '核') } }]))
     if (request.cursor === 'start') return ok(page([{ ...item, metadataChunk: { ...meta, offset: 0, complete: false,
@@ -497,9 +441,9 @@ test('inbox verifies the separate settlement metadata before showing a body or o
       await React.act(async () => new Promise(resolve => setImmediate(resolve)))
     }
   }
-  await f.click('inbox'); await settle()
+  await settle()
   assert.deepEqual(f.all('block').map(b => b.textContent), blocks.map(b => b.text))
-  assert.ok(f.get('item').textContent.includes(summary) && f.get('item').textContent.includes('extra-fact'))
+  assert.ok(f.get('item').textContent.includes(summary))
   for (fault of ['missing', 'digest', 'bytes', 'version']) {
     await f.click('refresh'); await settle()
     assert.equal(f.get('select'), undefined, fault)
@@ -508,214 +452,15 @@ test('inbox verifies the separate settlement metadata before showing a body or o
   }
 })
 
-test('a split responsibility row preserves the earlier roster, both live fragments and one merged historical link', async t => {
-  const link = { slot: 'owner', revision: 3, role: 'owner', memberRef: 'p', delegationVersion: '2', running: true }
-  const base = facts('more'), [task] = base.rows
-  const f = await mount(t, { remote: { responsibility: async ({ request }) => {
-    const late = !!request.cursor
-    const prior = { ...link, historyId: 'history1', partialLink: true, exceptions: [{ evidenceRef: late ? 'olderB' : 'olderA' }] }
-    return ok({ ...base, next: late ? null : 'continue', members: late ? [] : facts().members, rows: [
-      { ...task, partialRow: true, links: late ? [link] : [], exceptions: late ? [] : task.exceptions, history: [prior] },
-    ] })
-  } } })
-  assert.equal(f.all('row').length, 1)
-  const body = f.get('row').textContent
-  assert.match(body, /Provider/); assert.match(body, /expect7/); assert.match(body, /olderA/); assert.match(body, /olderB/)
-  assert.equal(body.split('partialLink').length - 1, 1)
-})
-
-const linkAccess = { grants: { lead: [], member: [], operator: ['facts', 'link'] } }
-
-async function fillOwner(f, ref, action = 'link') {
-  await f.select('action', action)
-  await f.select(action === 'link' ? 'role' : 'slot', 'owner')
-  await f.select('memberRef', 'p')
-  await React.act(async () => {
-    for (const key of ['delegationRef', 'delegationVersion', 'scopeRef']) {
-      const node = f.get(key)
-      Object.getOwnPropertyDescriptor(f.window.HTMLInputElement.prototype, 'value').set.call(node, ref)
-      node.dispatchEvent(new f.window.Event('input', { bubbles: true }))
-    }
-  })
-}
-
-for (const lang of ['zh', 'en']) test(`an empty slot draft cannot follow a changed source: refresh and enter a new link (${lang})`, async t => {
-  const data = facts('more'), [row] = data.rows, writes = []
-  row.exceptions = []; data.members = facts().members
-  const f = await mount(t, { lang, access: linkAccess, remote: { responsibility: async ({ request }) => {
-    if (request.action === 'list') return ok(data)
-    writes.push(request)
-    return request.expectedSource === row.sourceToken ? ok({ revision: 1, changed: true }) : { ok: false, error: 'revision-conflict' }
-  } } })
-  await fillOwner(f, 'old')
-  row.sourceToken = 'a'.repeat(64)
-  await f.click('submit')
-  assert.deepEqual(writes.map(w => w.expectedSource), ['7'.repeat(64)])
-  assert.match(f.get('row').textContent, lang === 'zh' ? /刷新重读.*核对来源和修订.*不要重复提交/ : /Refresh to reread and verify the source and revision.*Do not resubmit/)
-  assert.equal(f.get('submit').disabled, true)
-  await f.click('refresh')
-  assert.equal(f.get('action').value, '')
-  assert.equal(f.get('delegationRef'), undefined)
-  assert.equal(f.get('submit').disabled, true)
-  await fillOwner(f, 'new')
-  await f.click('submit')
-  assert.deepEqual(writes.map(w => [w.action, w.expectedSource, w.expectedRevision, w.value.delegationRef]), [
-    ['link', '7'.repeat(64), 0, 'old'], ['link', 'a'.repeat(64), 0, 'new'],
-  ])
-  assert.match(f.get('panel').textContent, lang === 'zh' ? /已保存，责任修订 1/ : /Saved, responsibility revision 1/)
-})
-
-test('a refresh without a valid source discards the draft and withholds the editor', async t => {
-  const data = facts('more'), [row] = data.rows, writes = []
-  data.members = facts().members
-  const f = await mount(t, { access: linkAccess, remote: { responsibility: async ({ request }) => {
-    if (request.action === 'list') return ok(data)
-    writes.push(request)
-  } } })
-  await fillOwner(f, 'old')
-  assert.equal(f.get('submit').disabled, false)
-  for (const token of [undefined, 'a'.repeat(63), 'A'.repeat(64), 'g'.repeat(64), ['a'.repeat(64)]]) {
-    row.sourceToken = token
-    await f.click('refresh')
-    assert.equal(!!f.get('submit'), false)
-    assert.match(f.get('panel').textContent, /截面已变.*刷新/)
-  }
-  assert.deepEqual(writes, [])
-})
-
-for (const change of ['list continuation', 'history']) test(`a changed source on ${change} invalidates the same handle and its editor`, async t => {
-  const data = proposalFacts(), [row] = data.rows, requests = []
-  const f = await mount(t, { access: { ...linkAccess, supportedRights }, remote: { responsibility: async ({ request }) => {
-    requests.push(request.action)
-    if (change === 'history' && request.action === 'list') return ok(data)
-    const first = change === 'list continuation' && !request.cursor
-    return ok({ ...data, next: first ? 'next' : null, rows: [{ ...row, ...(change === 'list continuation' && { partialRow: true }),
-      sourceToken: first ? row.sourceToken : 'b'.repeat(64), exceptions: first ? [] : row.exceptions }] })
-  } } })
-  if (change === 'history') {
-    assert.ok(f.get('submit'))
-    await f.click('history')
-  }
-  assert.deepEqual(requests, ['list', change === 'history' ? 'get' : 'list'])
-  assert.equal(!!f.get('submit'), false)
-  assert.doesNotMatch(f.get('panel').textContent, /proposal7|team7|event7/)
-  assert.match(f.get('panel').textContent, /截面已变.*刷新/)
-})
-
-test('a transfer receipt cannot appear on another source during automatic refresh', async t => {
-  const data = facts('more'), [row] = data.rows, writes = []
-  data.members = facts().members
-  row.links = [{ slot: 'owner', role: 'owner', revision: 9, delegationVersion: 'v1', memberRef: 'old' }]
-  const f = await mount(t, { access: linkAccess, remote: { responsibility: async ({ request }) => {
-    if (request.action === 'list') return ok(data)
-    writes.push(request)
-    row.sourceToken = 'f'.repeat(64)
-    return ok({ revision: 10, changed: true })
-  } } })
-  await fillOwner(f, 'v2', 'supersede')
-  await f.click('submit')
-  assert.deepEqual(writes.map(w => [w.action, w.expectedSource, w.expectedRevision, w.expectedDelegationVersion]),
-    [['supersede', '7'.repeat(64), 9, 'v1']])
-  assert.match(f.get('panel').textContent, /已收到回执.*只刷新.*不重做/)
-  assert.equal(!!f.get('submit'), false)
-  await f.click('refresh')
-  assert.equal(f.get('action').value, '')
-  assert.doesNotMatch(f.get('panel').textContent, /已保存|已收到回执/)
-  assert.equal(writes.length, 1)
-})
-
-for (const lang of ['zh', 'en']) test(`only complete coverage can confirm zero responsibility rows (${lang})`, async t => {
-  const data = { ...facts('more'), rows: [], counts: { running: 0, runningOwners: 0, unlinked: 0, noReturn: 0, pending: 0 } }
-  const f = await mount(t, { lang, access: linkAccess, remote: { responsibility: async () => ok(data) } })
-  assert.match(f.get('panel').textContent, lang === 'zh' ? /覆盖不足，未见可核行/ : /No verified rows in partial coverage/)
-  assert.match(f.get('counts').textContent, lang === 'zh' ? /S [?].*待核 [?]/ : /S [?].*Review [?]/)
-  assert.doesNotMatch(f.get('counts').textContent, /0/)
-  assert.equal(!!f.get('submit'), false)
-  data.coverage = 'complete'
-  await f.click('refresh')
-  assert.match(f.get('panel').textContent, lang === 'zh' ? /当前无在办行/ : /No active rows/)
-  assert.match(f.get('counts').textContent, lang === 'zh' ? /S 0.*待核 0/ : /S 0.*Review 0/)
-})
-
-test('operator transfer and ending use the original delegation without lease generations, never a guessed owner', async t => {
-  const requests = []
-  const data = facts('more'), row = data.rows[0]
-  Object.assign(row, { links: [
-    { slot: 'owner', role: 'owner', revision: 9, delegationVersion: 'approved-v1', memberRef: 'old' },
-  ] })
-  data.members = [{ name: 'Supply', memberRef: 'p', running: false }]
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['facts', 'link'] } }, remote: {
-    responsibility: async ({ request }) => {
-      if (request.action === 'list') return ok(data)
-      requests.push(request); return ok({ revision: 10, changed: true })
-    },
-  } })
-  assert.equal(f.get('row').querySelector('summary').textContent, '组 release · 本地句柄 task-7 · 任务主责：old · 原等待需复核 · 待核')
-  assert.match(f.get('row').textContent, /任务主责 · old · 未知 · 委派版本 approved-v1 · 槽修订 9/)
-  assert.ok(f.get('action'))
-  assert.equal(f.get('submit').disabled, true)
-  assert.deepEqual([...f.get('action').options].map(o => o.value), ['', 'link', 'supersede', 'end'])
-  await f.select('action', 'end'); await f.select('slot', 'owner')
-  assert.equal(requests.length, 0)
-  await f.click('submit')
-  assert.deepEqual(requests, [{ action: 'end', operationId: requests[0].operationId, handle: row.handle, expectedSource: '7'.repeat(64), slot: 'owner', expectedRevision: 9, expectedDelegationVersion: 'approved-v1' }])
-})
-
-for (const lang of ['zh', 'en']) test(`report consumer follows the selected slot and mismatched history stays read-only (${lang})`, async t => {
-  const data = facts('more'), row = data.rows[0]
-  row.links = ['owner', 'review'].map((slot, i) => ({ slot, role: i ? 'reviewer' : 'owner', revision: 9,
-    delegationVersion: 'v1', memberRef: i ? 'team7' : 'worker' }))
-  row.exceptions[0].recheckRoute = 'manual'
-  const f = await mount(t, { lang, access: { grants: { lead: [], member: [], operator: ['facts', 'report'] } },
-    remote: { responsibility: async () => ok(data) } })
-  assert.match(f.get('exception').textContent, lang === 'zh' ? /旧例外.*消费方.*另报/ : /Legacy exception.*consumer.*separately/)
-  await f.select('action', 'report'); await f.select('slot', 'owner')
-  assert.equal(!!f.get('consumerRef'), false)
-  assert.match(f.get('reportConsumer').textContent, /worker/)
-  await f.select('existing', 'e7')
-  assert.equal(f.get('submit').disabled, true)
-  assert.equal(!!f.get('observation'), false)
-  await f.select('slot', 'review')
-  assert.match(f.get('reportConsumer').textContent, /team7/)
-})
-
-test('an operator can record receipt against the original revision but cannot recheck for the consumer', async t => {
-  const requests = []
-  const data = facts('more'), row = data.rows[0]
-  row.links = [{ slot: 'owner', role: 'owner', revision: 9, delegationVersion: 'v1', memberRef: 'team7' }]
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['facts', 'report'] } }, remote: {
-    responsibility: async ({ request }) => {
-      if (request.action === 'list') return ok(data)
-      requests.push(request); return ok({ revision: 9, exceptionRevision: 3, changed: true })
-    },
-  } })
-  assert.deepEqual([...f.get('action').options].map(o => o.value), ['', 'report'])
-  await f.select('action', 'report'); await f.select('slot', 'owner')
-  assert.ok(f.get('existing'))
-  await f.select('existing', 'e7')
-  assert.deepEqual([...f.get('observation').options].map(o => o.value), ['', 'gap', 'supply', 'received'])
-  await f.select('observation', 'received')
-  assert.equal(f.get('submit').disabled, true)
-  await React.act(async () => {
-    const node = f.get('evidenceRef')
-    Object.getOwnPropertyDescriptor(f.window.HTMLInputElement.prototype, 'value').set.call(node, 'artifact8')
-    node.dispatchEvent(new f.window.Event('input', { bubbles: true }))
-  })
-  await f.click('submit')
-  assert.deepEqual(requests, [{ action: 'report', operationId: requests[0].operationId, handle: row.handle, expectedSource: '7'.repeat(64), slot: 'owner',
-    expectedRevision: 9, expectedExceptionRevision: 2, exceptionId: 'e7', observation: 'received', actionRef: 'gate-7', causeRef: 'shared',
-    producerRef: 'p', consumerRef: 'team7', assertionRef: 'expect7', evidenceRef: 'artifact8' }])
-})
-
 test('a disconnected settings form discards the old grant draft and reauthenticates before enabling Save', async t => {
   const f = await mount(t, { settings: true })
-  await f.select('session', 'a'); await f.click('lead-facts')
-  assert.equal(f.get('lead-facts').checked, true)
+  await f.select('session', 'a'); await f.click('lead-inboxBody')
+  assert.equal(f.get('lead-inboxBody').checked, true)
   await React.act(async () => f.window.dispatchEvent(new f.window.Event('offline')))
   assert.equal(!!f.get('save'), false)
   f.access.grantRevision++; f.access.leadRef = 'replacement'
   await React.act(async () => f.window.dispatchEvent(new f.window.Event('online')))
-  assert.equal(f.get('lead-facts').checked, false)
+  assert.equal(f.get('lead-inboxBody').checked, false)
   assert.match(f.get('leadRef').textContent, /replacement/)
   assert.equal(f.writes.length, 0)
 })
@@ -727,7 +472,11 @@ test('switching sessions or losing native connection cancels a pending list and 
     access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } }, remote: {
       inbox: ({ sessionId }, signal) => new Promise(resolve => begun.push({ sessionId, resolve, signal })),
     } })
+  assert.deepEqual(begun, [])
+  await f.click('inbox')
   await f.render('b')
+  assert.equal(begun.length, 1)
+  await f.click('inbox')
   assert.deepEqual(begun.map(x => x.sessionId), ['a', 'b'])
   assert.equal(begun[0].signal.aborted, true)
   await React.act(async () => { begun[0].resolve(ok(page([original('A', '1')]))); begun[1].resolve(ok(page([original('B', '2')]))) })
@@ -737,6 +486,8 @@ test('switching sessions or losing native connection cancels a pending list and 
   assert.equal(!!f.get('item'), false)
   f.access.grantRevision++; f.access.grants.operator = ['inboxBody']
   await React.act(async () => { generation = {}; notify() })
+  assert.equal(begun.length, 2)
+  await f.click('inbox')
   await React.act(async () => begun[2].resolve(ok(page([original('B', '2')]))))
   assert.ok(f.get('item'))
   assert.equal(f.get('select'), undefined)
@@ -751,7 +502,7 @@ test('switching sessions or losing native connection cancels a pending list and 
 test('the inbox preserves a verified receipt when refresh fails and never resends the update', async t => {
   const calls = []
   const unavailable = { ...original('B', '3'), unavailable: 'source-conflict' }; delete unavailable.blocks
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } }, remote: {
+  const f = await openInbox(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } }, remote: {
     inbox: async ({ request }) => {
       calls.push(request)
       return request.action === 'list' ? ok(page([original('A', '1'), unavailable])) : ok({
@@ -784,29 +535,10 @@ test('an unchanged grant does not save twice; only newly entered carry IDs are s
   assert.equal(f.get('save').disabled, true)
 })
 
-test('a repeated observation is not a newly saved responsibility or a reopened gap', async t => {
-  const data = facts('more'), row = data.rows[0]
-  row.links = [{ slot: 'owner', role: 'owner', revision: 9, delegationVersion: 'v1', memberRef: 'team7' }]
-  row.exceptions[0].observation = 'received'
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['facts', 'report'] } }, remote: {
-    responsibility: async ({ request }) => request.action === 'list' ? ok(data) : ok({ revision: 9, exceptionRevision: 2, changed: false }),
-  } })
-  await f.select('action', 'report'); await f.select('slot', 'owner')
-  await f.select('existing', 'e7'); await f.select('observation', 'gap')
-  await React.act(async () => {
-    const node = f.get('evidenceRef')
-    Object.getOwnPropertyDescriptor(f.window.HTMLInputElement.prototype, 'value').set.call(node, 'initial')
-    node.dispatchEvent(new f.window.Event('input', { bubbles: true }))
-  })
-  await f.click('submit')
-  assert.match(f.get('panel').textContent, /未变化，例外修订 2/)
-  assert.doesNotMatch(f.get('panel').textContent, /已保存，责任修订/)
-})
-
 test('an oversized receipt leaves every selected original intact and asks for a smaller batch', async t => {
   const originals = Array.from({ length: 60 }, (_, i) => original(String(i).padStart(43, 'a'), 'v'.repeat(43)))
   let writes = 0
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
+  const f = await openInbox(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody', 'inboxUpdate'] } },
     remote: { inbox: async ({ request }) => { if (request.action !== 'list') writes++; return ok(page(originals)) } } })
   for (let i = 0; i < originals.length; i++) await f.click('select', i)
   assert.equal(f.get('done').disabled, true)
@@ -817,20 +549,22 @@ test('an oversized receipt leaves every selected original intact and asks for a 
   assert.equal(f.get('done').disabled, false)
 })
 
-test('session selection names the workspace and warns when the lead lacks facts for L1', async t => {
-  const f = await mount(t, { settings: true, access: { level: 'L1' } })
+test('session selection names the workspace and explains takeover requirements for L1', async t => {
+  const f = await mount(t, { settings: true, access: { level: 'L1', canReadEvidence: true } })
   assert.match(f.get('session').options[1].textContent, /Workspace.*a/)
   await f.select('session', 'a')
   assert.match(f.get('settings').textContent, /L1 未生效/)
-  assert.equal(f.get('lead-facts').checked, false)
-  await f.click('lead-facts')
+  await f.click('lead-inboxBody')
+  assert.match(f.get('settings').textContent, /L1 未生效/)
+  await f.click('lead-inboxUpdate')
   assert.doesNotMatch(f.get('settings').textContent, /L1 未生效/)
+  assert.match(f.get('settings').textContent, /撤销旧交付证据.*不能重新授予/)
   assert.equal(f.writes.length, 0)
 })
 
 test('the inbox distinguishes a returned or cancelled claim from an empty history', async t => {
   const phases = { uncommitted: 2, entered: 1, returned: 3, canceled: 4, duplicates: 5 }
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } }, remote: {
+  const f = await openInbox(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } }, remote: {
     inbox: async () => ok(page([], { coverage: { ...page([]).coverage, phases } })),
   } })
   assert.match(f.get('panel').textContent, /未提交 2.*已入步 1.*退回 3.*取消 4.*重复 5/)
@@ -843,7 +577,7 @@ test('the inbox distinguishes a returned or cancelled claim from an empty histor
 test('the previous sender link includes its batch position even when current is first', async t => {
   const item = n => ({ ...original(String(n), 'v' + n), sender: 'A', senderSessionId: 'A', senderCreatedAt: 10, arrivalSeq: 15, arrivalIndex: n })
   const items = [{ ...item(2), state: 'current', previousBySender: { basis: 'same-sender', seq: 15, arrivalIndex: 1, messageId: 'message-v1' } }, item(0), item(1)]
-  const f = await mount(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } }, remote: { inbox: async () => ok(page(items)) } })
+  const f = await openInbox(t, { access: { grants: { lead: [], member: [], operator: ['inboxBody'] } }, remote: { inbox: async () => ok(page(items)) } })
   await f.select('order', 'sequence')
   assert.deepEqual(f.all('item').map(el => el.dataset.itemId), ['0', '1', '2'])
   assert.match(f.all('item')[2].textContent, /#15[.]2.*上一件：#15[.]1.*message-v1/)
@@ -856,40 +590,20 @@ test('a revoked session displays its historical cutoff without implying current 
   assert.doesNotMatch(f.get('settings').textContent, /当前读取覆盖起点：41/)
 })
 
-for (const lang of ['zh', 'en']) test(`current waiting never counts a superseded manual exception and history identifies its original check (${lang})`, async t => {
-  const data = facts('more'), row = data.rows[0], zh = lang === 'zh'
-  const original = { ...row.exceptions[0], status: 'legacy-review', recheckRoute: 'manual', nextRef: undefined }
-  const wait = { ...original, slot: 'review', assertionRef: 'newCheck', evidenceRef: 'newProof', status: 'waiting',
-    startEvidence: 'matched', recheckRoute: undefined, nextRef: 'p', nextActor: 'producer' }
-  Object.assign(data, { coverage: 'complete', counts: { ...data.counts, pending: 0 } })
-  Object.assign(row, { pending: false, l0: { reason: 'waiting' }, exceptions: [wait],
-    history: [{ slot: 'owner', historyId: 'history2', revision: 1, exceptions: [original] }] })
-  const f = await mount(t, { lang, access: { supportedRights }, remote: { responsibility: async () => ok(data) } })
-  assert.match(f.get('counts').textContent, zh ? /已核等待 1.*待核 0/ : /Verified waits 1.*Review 0/)
-  const summary = f.get('row').querySelector('summary')
-  assert.doesNotMatch(summary.textContent, /待核|manual|Review/)
-  await f.click('history')
-  const [current, past] = f.all('timeline')
-  assert.match(current.querySelector('summary').textContent, zh ? /当前.*review/ : /Current.*review/)
-  assert.match(past.querySelector('summary').textContent, zh ? /旧例外待人工核对/ : /Legacy exception needs manual review/)
-  assert.match(past.textContent, /expect7.*artifact7/)
-  assert.match(past.textContent, zh ? /原任务.*正式处置/ : /disposition.*source task/)
-  assert.doesNotMatch(current.textContent, /expect7|artifact7/)
-  assert.doesNotMatch(past.textContent, /newCheck|newProof/)
-})
-
-test('a current manual review and a verified wait both remain reachable from one collapsed task', async t => {
-  const data = facts('more'), row = data.rows[0]
-  const manual = { ...row.exceptions[0], consumerRef: 'other', status: 'legacy-review', recheckRoute: 'manual', nextRef: undefined }
-  const wait = { ...row.exceptions[0], slot: 'review', status: 'waiting', startEvidence: 'matched', nextRef: 'p' }
-  Object.assign(data, { coverage: 'complete', counts: { ...data.counts, pending: 1, noReturn: 0 } })
-  Object.assign(row, { l0: { reason: 'legacy-review' }, exceptions: [wait, manual] })
-  const f = await mount(t, { access: { supportedRights }, remote: { responsibility: async () => ok(data) } })
-  assert.match(f.get('counts').textContent, /已核等待 1.*待核 1/)
-  assert.match(f.get('row').querySelector('summary').textContent, /旧例外待人工核对.*待核/)
-  assert.deepEqual(f.all('exception').map(el => el.querySelector('strong').textContent), ['已见启动及回流条件', '旧例外待人工核对'])
-  await f.click('history')
-  const summaries = f.all('timeline').map(el => el.querySelector('summary').textContent)
-  assert.match(summaries[0], /当前关联.*review/)
-  assert.match(summaries[1], /当前关联.*owner.*旧例外待人工核对/)
+for (const lang of ['zh', 'en']) test(`separate historical links retain their own checks without inferring current work (${lang})`, async t => {
+  const f = await mount(t, { lang, remote: { deliverySettings: async ({ request }) => {
+    if (!request.action) return ok(evidenceOnly)
+    return ok({ grantRevision: 3, next: null, history: [
+      { ...link, closed: { action: 'supersede', authorRef: 'lead', at: 500 }, proposals: [], reports: [{ assertionRef: 'expect7', evidenceRef: 'artifact7' }] },
+      { ...link, historyId: '1', delegationVersion: 'v4', proposals: [], reports: [{ assertionRef: 'newCheck', evidenceRef: 'newProof' }] },
+    ] })
+  } } })
+  await lookup(f)
+  const [prior, later] = f.all('timeline')
+  assert.match(prior.textContent, /supersede.*expect7.*artifact7/s)
+  assert.doesNotMatch(prior.textContent, /newCheck|newProof/)
+  assert.match(later.textContent, /newCheck.*newProof/s)
+  assert.doesNotMatch(later.textContent, /expect7|artifact7/)
+  assert.match(f.get('panel').textContent, lang === 'zh' ? /不表示当前任务状态或授权/ : /not current task status or authorization/)
+  assert.equal(f.get('submit'), undefined)
 })

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { registerHooks, createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
@@ -128,17 +127,17 @@ test('original WorkspaceId survives registration removal but unregistered roots 
   assert.deepEqual(await port.authority.resolveSession('owner'), { kind: 'owner', controlWorkspaceId: 'W' })
   assert.equal(await port.authority.verifyWorkspace('W'), false)
 })
-test('policy writes default denied for agents, exact operator grants are revisioned and revocable', options, async () => {
+test('retained agent policy grants cannot authorize a write', options, async () => {
   const f = authorityFixture(), port = api.createHostAuthority(f.ctx, f.storage, f.grants)
-  await port.authority.authorizePolicy('agent:owner', 'read')
+  await port.authority.authorizePolicy('user:operator', 'write')
   await assert.rejects(port.authority.authorizePolicy('agent:owner', 'write'), { code: 'access-denied' })
   await f.grants.compareAndSwap(0, { schemaVersion: 1, revision: 1, grants: [{ sessionId: 'owner', enabled: true }] })
-  await port.authority.authorizePolicy('agent:owner', 'write')
+  await assert.rejects(port.authority.authorizePolicy('agent:owner', 'write'), { code: 'access-denied' })
   await assert.rejects(port.authority.authorizeSession('agent:owner', 'fork', 'read'), { code: 'access-denied' })
   await f.grants.compareAndSwap(1, { schemaVersion: 1, revision: 2, grants: [{ sessionId: 'owner', enabled: false }] })
   await assert.rejects(port.authority.authorizePolicy('agent:owner', 'write'), { code: 'access-denied' })
 })
-const collaborationPolicy = { revision: 0, extensionEnabled: true, defaults: {}, workspaceOverrides: { W: { workspace: { enabled: true } } } }
+const collaborationPolicy = { revision: 0, extensionEnabled: true, defaults: { windows: { enabled: true }, pendingDecisions: { enabled: true } }, workspaceOverrides: { W: { workspace: { enabled: true } } } }
 const enabledUnits = (seedUnits = new Map()) => new Map([...seedUnits, ['workflows_controls', new Map([['state', { schemaVersion: 1, revision: 0, policy: collaborationPolicy, instances: [], associations: [] }]])]])
 async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map(), connectionShape = 'operator') {
   const ctx = new sdk.Context(), f = authorityFixture()
@@ -176,8 +175,6 @@ async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map
     },
     // Explicit current-only Host facade fixture. Production has its own actual-runtime seam tests.
     async readModelIdentity(caller, sessionId) { return { caller, sessionId, instance: { instrumentInstanceId: 'I', ownerSessionId: 'owner', controlWorkspaceId: 'W' }, scope: { kind: 'coordinator' } } },
-    async readModelCurrent(caller, sessionId) { return { ...await this.readModelIdentity(caller, sessionId), policy: { configurationRevision: 0 }, revisions: {}, records: null, windows: null, nativeCount: null, collections: {} } },
-    async readModelSource(caller, sessionId, selector) { const current = await this.readSession(caller, sessionId); return { identity: await this.readModelIdentity(caller, sessionId), source: { ...selector, sourceVersion: '0', value: current.policy ?? { extensionEnabled: true, workspaceEnabled: true } } } },
     async created() {}, async observe(event) { events.push(event) }, async preStep() { return [owned] },
     async postExecute() {}, context() { return '' }, async dispose() { events.push({ kind: 'runtime-dispose' }) }, ...runtimeExtras,
   }
@@ -195,7 +192,7 @@ test('host mount derives the same operator principal from the alpha.3+ browserPe
   const f = await collaborationAssembly(t, {}, undefined, new Map(), 'browserPeer')
   assert.equal((await f.invoke('readPolicy')).revision, 0)
   assert.equal(f.calls[0].principalId, 'user:operator')
-  assert.equal((await executeModelTool(f.ctx, { name: 'workflows_controls', arguments: { request: { action: 'read' } }, callId: 'browser-peer-call', agent: f.owner, signal: signal() }, load)).isError, false)
+  assert.equal((await executeModelTool(f.ctx, { name: 'workflows_recommendation', arguments: { request: { action: 'help' } }, callId: 'browser-peer-call', agent: f.owner, signal: signal() }, load)).isError, false)
 })
 test('mounted Remote accepts a distinct owner credential and observes its revocation', options, async t => {
   const { Peer } = await load('@deepseek-ai/dsh-client-connection')
@@ -220,13 +217,13 @@ test('mounted Remote accepts a distinct owner credential and observes its revoca
   assert.ok((await outcome).error)
 })
 
-test('mounted record offers only observation and help', options, async t => {
+test('mounted recommendation supports preparation, adoption and help only', options, async t => {
   const f = await assembly(t)
-  const { description, parameters } = f.ctx.tools.get('workflows_record')
+  const { description, parameters } = f.ctx.tools.get('workflows_recommendation')
   assert.match(description, /Output schemaVersion:2/)
   assert.doesNotMatch(description, /put-workflow|put-task-reference|put-decision|put-ticket|set-task-progress|set-decision-view|adopt-decision-recommendation/)
   const variants = parameters.properties.request.oneOf
-  assert.deepEqual(variants.map(row => row.properties.action.const), ['read', 'detail', 'help'])
+  assert.deepEqual(variants.map(row => row.properties.action.const), ['prepare', 'prepare', 'adopt', 'help'])
   for (const variant of variants) assert.equal(variant.additionalProperties, false)
 })
 
@@ -244,11 +241,11 @@ test('actual Cordis/Typert gateway dispatches strict bound Remote and rejects fo
   assert.equal((await f.invoke('readSession', { sessionId: 'owner' })).sessionId, 'owner')
   const command = { action: 'put-workflow', workflowId: 'flow', operationId: 'O', expectedRevision: 0, value: { title: 'Catalog', axes: [] } }
   await assert.rejects(f.invoke('applyInstrument', { sessionId: 'owner', command }))
-  assert.equal(f.units.size, 4, 'mount opens only the documents it reads')
-  assert.deepEqual([...f.units.keys()].sort(), ['workflows_authoring_sessions', 'workflows_controls', 'workflows_policy_grants', 'workflows_supervision_config'])
+  assert.equal(f.units.size, 2, 'mount opens only the documents it reads')
+  assert.deepEqual([...f.units.keys()].sort(), ['workflows_authoring_sessions', 'workflows_controls'])
   assert.equal(await f.mounted.ports.instrumentStorage.read('missing'), undefined)
   assert.equal(await f.mounted.ports.windowStorage.read('missing'), undefined)
-  assert.equal(f.units.size, 6, 'only instrument and window reads open additional domains')
+  assert.equal(f.units.size, 4, 'only instrument and window reads open additional domains')
   assert.equal(api.createAuthorizedGitRunner, undefined)
   for (const name of ['resourceStorage', 'captureResourceStorage', 'resourceLifecycle', 'gitRunnerForSession']) {
     assert.equal(name in f.mounted.ports, false, name)
@@ -293,15 +290,13 @@ test('PTC-style post-execute passes peer contexts through without publishing or 
 test('actual registry native/nested tool execution authenticates caller and cannot self-grant policy', options, async t => {
   const f = await collaborationAssembly(t)
   const execute = (name, args, agent = f.owner) => executeModelTool(f.ctx, { name, arguments: args, callId: 'fixture-call', agent, signal: signal() }, load)
-  assert.equal((await execute('workflows_controls', { request: { action: 'read' } })).isError, false)
+  assert.equal((await execute('workflows_recommendation', { request: { action: 'help' } })).isError, false)
   assert.equal((await execute('workflows_controls', { request: { action: 'save', intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {} }, expectedRevision: 0 } })).isError, true)
   assert.equal((await execute('workflows_record', { request: { action: 'read', principal: 'user:operator' } })).isError, true)
-  const noCaller = await executeRegistryTool(f.ctx, { name: 'workflows_controls', arguments: { request: { action: 'read' } }, callId: 'no-caller', signal: signal() }, load)
+  const noCaller = await executeRegistryTool(f.ctx, { name: 'workflows_recommendation', arguments: { request: { action: 'help' } }, callId: 'no-caller', signal: signal() }, load)
   assert.equal(noCaller.isError, true)
-  await f.invoke('grantPolicy', { sessionId: 'owner', enabled: true, expectedRevision: 0 })
-  assert.equal((await execute('workflows_controls', { request: { action: 'save', intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {} }, expectedRevision: 0 } })).isError, false)
-  await f.invoke('grantPolicy', { sessionId: 'owner', enabled: false, expectedRevision: 1 })
-  assert.equal((await execute('workflows_controls', { request: { action: 'save', intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {} }, expectedRevision: 0 } })).isError, true)
+  await assert.rejects(f.invoke('grantPolicy', { sessionId: 'owner', enabled: true, expectedRevision: 0 }), /no active Remote method/)
+  assert.equal(f.units.has('workflows_policy_grants'), false)
 })
 test('next admitted native pre-step appends a separate snapshot; post-result preserves original identities', options, async t => {
   const f = await collaborationAssembly(t)
@@ -329,7 +324,7 @@ test('telemetry forwards real event identities without parsing report text and d
   await f.mounted.dispose()
   assert(f.events.some(event => event.kind === 'subagent-start' && event.runId === 'epoch-1'))
   assert(f.events.some(event => event.kind === 'subagent-end' && !Object.hasOwn(event, 'lastAssistantMessage')))
-  assert.equal(f.ctx.tools.get('workflows_controls'), undefined)
+  assert.equal(f.ctx.tools.get('workflows_recommendation'), undefined)
   assert.equal(f.events.at(-1).kind, 'runtime-dispose')
 })
 
@@ -340,7 +335,7 @@ test('shared Client contribution is browser-safe strict schema data without reti
     assert.equal(descriptor.result.mode, 'strict')
     for (const parameter of descriptor.parameters) assert.equal(parameter.codec.mode, 'strict')
   }
-  for (const name of ['applyInstrument', 'applyTicketWindow', 'resourceAction', 'worktreeAction']) {
+  for (const name of ['applyInstrument', 'applyTicketWindow', 'resourceAction', 'worktreeAction', 'responsibility', 'grantPolicy', 'saveSupervisionConfig', 'readSupervisionConfig']) {
     assert.equal(contract.REMOTE_METHODS.includes(name), false, name)
     assert.equal(contract.REMOTE_CONTRIBUTION.descriptors.some(d => d.method === name), false, name)
   }
@@ -429,7 +424,7 @@ test('actual Client Remote cancels conditional session reads without serializing
   assert.deepEqual(Object.keys(wire.at(-1)), ['request']); assert.deepEqual(wire.at(-1).request, request)
 })
 
-test('mounted full observation at browser cadence transfers 3000 versions once, but rechecks access and source health every time', options, async t => {
+test('mounted observation transfers a large decision source once without leaking 3000 retired versions, but rechecks access and source health every time', options, async t => {
   const { createRuntime } = await import('../src/runtime.ts')
   const instance = { instrumentInstanceId: 'I', ownerSessionId: 'owner', controlWorkspaceId: 'W' }
   const author = { kind: 'agent', principalId: 'agent:owner', sessionId: 'owner' }
@@ -446,20 +441,31 @@ test('mounted full observation at browser cadence transfers 3000 versions once, 
   const f = await assembly(t, {}, async (ports, _fixture, ctx, owner) => {
     owner.session = await mountTestSession(ctx, createTestSessionStore(ctx), 'owner', { cwd: '/fixture' })
     ctx.provide('subagents', { listDescendants: async () => [] })
+    // Large bodies, not a wide graph: equality is intentionally bounded for unfamiliar projections.
+    const decisions = Array.from({ length: 125 }, (_, i) => ({ id: `question-${i}`, questionRevision: 1,
+      addressee: 'user', question: 'Q'.repeat(4000), context: 'C'.repeat(4000), events: [{ kind: 'proposed', ref: `p${i}` }] }))
+    const text = JSON.stringify({ revision: 1, decisions })
+    ports.readDeliverySource = async () => ({ root: '/fixture', text })
     const read = ports.instrumentStorage.read.bind(ports.instrumentStorage)
     ports.instrumentStorage.read = id => { reads++; if (brokenRecords) throw new Error('records source unavailable'); return read(id) }
     return queueRuntime = await createRuntime(ports)
   }, units)
   const observe = (token, peer) => f.invoke('readObservedSession', { request: { sessionId: 'owner', ...(token === undefined ? {} : { token }) } }, peer)
+  await f.invoke('documentMapping', { sessionId: 'owner', request: { kind: 'decisions', action: 'map', operationId: 'observe-map',
+    expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.md' } } })
   const first = await observe()
   assert.equal(first.status, 'current')
   assert(first.snapshot.records, JSON.stringify(first.snapshot.health))
-  assert.equal(first.snapshot.records.taskReferences[0].history.length, 3000)
-  assert.equal(first.snapshot.records.taskReferences[0].value.locator, 'fixture-3000')
+  assert.equal(first.snapshot.records.decisions.length, 125)
+  assert.equal(first.snapshot.records.decisions.at(-1).value.question, 'Q'.repeat(4000))
+  assert.equal(first.snapshot.records.businessRevision, 3001)
+  assert.deepEqual(first.snapshot.records.taskReferences, [])
+  assert.doesNotMatch(JSON.stringify(first), /fixture-3000|historical label/)
   assert.deepEqual(first.snapshot, await f.invoke('readSession', { sessionId: 'owner' }), 'legacy read remains complete and unwrapped')
   const before = reads
   elapsed = 5000
   const unchanged = await observe(first.token)
+  assert.equal(unchanged.status, 'unchanged')
   assert.deepEqual(unchanged, { status: 'unchanged', sessionId: 'owner', token: first.token })
   assert.equal(Buffer.byteLength(JSON.stringify(unchanged)) < 130, true)
   assert(Buffer.byteLength(JSON.stringify(first)) > 1_000_000)
@@ -468,19 +474,20 @@ test('mounted full observation at browser cadence transfers 3000 versions once, 
   const entered = Promise.withResolvers(), gate = Promise.withResolvers()
   const blocker = queueRuntime.serializePolicyPermission(async () => { entered.resolve(); await gate.promise })
   await entered.promise
-  const grant = f.invoke('grantPolicy', { sessionId: 'owner', enabled: true, expectedRevision: 0 })
+  const write = f.invoke('savePolicy', { intent: { extensionEnabled: true, defaults: { workspace: { enabled: true }, windows: { ticketWindowSize: 7 } }, workspaceOverrides: {} }, expectedRevision: 0 })
   await new Promise(resolve => setImmediate(resolve))
-  const afterGrant = observe(first.token)
-  gate.resolve(); await blocker; await grant
-  const changed = await afterGrant
+  const afterSave = observe(first.token)
+  gate.resolve(); await blocker; await write
+  const changed = await afterSave
   assert.equal(changed.status, 'current')
-  assert.equal(changed.snapshot.policyGrants.revision, 1, 'old hint never overtakes the FIFO grant change')
+  assert.equal(changed.snapshot.policy.configurationRevision, 1, 'old hint never overtakes the FIFO policy change')
+  assert.deepEqual(changed.snapshot.policyGrants, { schemaVersion: 1, revision: 0, grants: [] })
   assert.notEqual(changed.token, first.token)
   brokenRecords = true; elapsed = 10_000
   const degraded = await observe(changed.token)
   assert.equal(degraded.status, 'current')
   assert.equal(degraded.snapshot.records, null, 'a previous baseline cannot hide a current source failure')
-  await f.invoke('savePolicy', { intent: { extensionEnabled: false, defaults: {}, workspaceOverrides: {} }, expectedRevision: 0 })
+  await f.invoke('savePolicy', { intent: { extensionEnabled: false, defaults: {}, workspaceOverrides: {} }, expectedRevision: 1 })
   await assert.rejects(observe(changed.token))
 })
 
@@ -547,35 +554,30 @@ test('a local subagent/end after registry loss is still delivered without a fabr
 })
 test('instrument tool rejects forged principal fields at both outer and business argument envelopes', options, async t => {
   const f = await collaborationAssembly(t)
-  for (const args of [{ request: { action: 'read' }, principal: 'user:operator' }, { request: { action: 'read', sessionId: 'another-root' } }]) {
-    const outcome = await executeModelTool(f.ctx, { name: 'workflows_controls', arguments: args, callId: 'forged-envelope', agent: f.owner, signal: signal() }, load)
+  for (const args of [{ request: { action: 'prepare' }, principal: 'user:operator' }, { request: { action: 'prepare', sessionId: 'another-root' } }]) {
+    const outcome = await executeModelTool(f.ctx, { name: 'workflows_recommendation', arguments: args, callId: 'forged-envelope', agent: f.owner, signal: signal() }, load)
     assert.equal(outcome.isError, true)
   }
 })
 
-test('operator revocation and agent policy commits share one permission-effect queue, never stale authorization', options, async t => {
-  const f = await collaborationAssembly(t)
-  const core = await import('../src/controls/index.ts')
-  const controls = new core.WorkspaceControls(f.mounted.ports.controlsStorage, f.mounted.ports.authority)
-  await f.invoke('grantPolicy', { sessionId: 'owner', enabled: true, expectedRevision: 0 })
-  let release, revokeQueuedResolve, policyQueuedResolve
-  const pause = new Promise(resolve => { release = resolve }), revokeQueued = new Promise(resolve => { revokeQueuedResolve = resolve }), policyQueued = new Promise(resolve => { policyQueuedResolve = resolve })
-  const original = f.runtime.serializePolicyPermission; let count = 0
-  f.runtime.serializePolicyPermission = effect => { count++; if(count === 2) revokeQueuedResolve(); if(count === 3) policyQueuedResolve(); return original(effect) }
-  const blocker = f.runtime.serializePolicyPermission(() => pause)
-  const revocation = f.invoke('grantPolicy', { sessionId: 'owner', enabled: false, expectedRevision: 1 })
-  await revokeQueued
-  f.runtime.savePolicy = (caller, intent, expected) => f.runtime.serializePolicyPermission(() => controls.savePolicy(caller.principalId, intent, expected))
-  const policy = executeModelTool(f.ctx, { name: 'workflows_controls', arguments: { request: { action: 'save', intent: { extensionEnabled: false, defaults: {}, workspaceOverrides: {} }, expectedRevision: 0 } }, callId: 'revoked-save', agent: f.owner, signal: signal() }, load)
-  try {
-    await Promise.race([policyQueued, policy.then(result => assert.fail('save never reached the permission queue: ' + result.error?.message))])
-  } finally { release() }
-  await blocker; await revocation
-  const denied = await policy
-  assert.equal(denied.isError, true)
-  assert.match(denied.error.message, /agent policy write requires explicit operator delegation/)
-  assert.equal((await controls.readPolicy(f.mounted.ports.operatorPrincipal)).revision, 0)
-  assert.equal((await f.mounted.ports.readPolicyGrants()).grants[0].enabled, false)
+test('a stale agent save cannot consume a legacy grant even while an operator save is queued', options, async t => {
+  const grants = { schemaVersion: 1, revision: 1, grants: [{ sessionId: 'owner', enabled: true }] }
+  const { createRuntime } = await import('../src/runtime.ts')
+  let runtime
+  const f = await collaborationAssembly(t, {}, async ports => runtime = await createRuntime(ports),
+    new Map([['workflows_policy_grants', new Map([['state', grants]])]]))
+  const gate = Promise.withResolvers()
+  const blocker = runtime.serializePolicyPermission(() => gate.promise)
+  const save = f.invoke('savePolicy', { intent: { extensionEnabled: true, defaults: { workspace: { enabled: true } }, workspaceOverrides: {} }, expectedRevision: 0 })
+  const intent = { extensionEnabled: false, defaults: {}, workspaceOverrides: {} }
+  const stale = executeRegistryTool(f.ctx, { name: 'workflows_controls', arguments: { request: { action: 'save', intent, expectedRevision: 1 } }, callId: 'stale-save', agent: f.owner, signal: signal() }, load)
+  gate.resolve(); await blocker; await save
+  assert.equal((await stale).isError, true)
+  await assert.rejects(runtime.savePolicy(api.agentCaller(f.ctx, f.owner), intent, 1, signal()), { code: 'access-denied' })
+  const current = await f.invoke('readPolicy')
+  assert.equal(current.revision, 1)
+  assert.equal(current.extensionEnabled, true)
+  assert.deepEqual(f.units.get('workflows_policy_grants').get('state'), grants)
 })
 
 test('operator workspace navigation exposes actual sessionIds without loading cold sessions or creating instruments', options, async t => {
@@ -670,117 +672,6 @@ test('runtime unit suffix and exact parser share one pending/open handle, not a 
   assert.equal(await f.mounted.ports.openRuntimeStorage(parser), one)
   await assert.rejects(f.mounted.ports.openRuntimeStorage(value => parser(value)), { code: 'invalid-state' })
   assert.equal(opens, 1)
-})
-
-test('supervision config remote is operator-only, independently revisioned and does not alter policy', options, async t => {
-  const f = await assembly(t)
-  const initial = await f.invoke('readSupervisionConfig')
-  assert.deepEqual(initial, { schemaVersion: 1, revision: 0, defaults: {}, workspaceOverrides: {} })
-  const saved = await f.invoke('saveSupervisionConfig', { intent: { defaults: { enabled: true, scheduledIntervalMinutes: 30 }, workspaceOverrides: { W: { reviewer: { maxTokens: 1024 } } } }, expectedRevision: 0 })
-  assert.equal(saved.revision, 1)
-  assert.equal(saved.defaults.enabled, true)
-  assert.equal(saved.workspaceOverrides.W.reviewer.maxTokens, 1024)
-  await assert.rejects(f.invoke('saveSupervisionConfig', { intent: { defaults: {}, workspaceOverrides: {} }, expectedRevision: 0 }), { code: 'revision-conflict' })
-  assert.equal((await f.invoke('readPolicy')).revision, 0)
-  await assert.rejects(f.invoke('readSupervisionConfig', {}, operatorPeer(f.ctx, { id: 'stranger' })), { code: 'access-denied' })
-  await assert.rejects(f.invoke('saveSupervisionConfig', { intent: { defaults: { reviewer: { routeMode: 'explicit', provider: 'p' } }, workspaceOverrides: {} }, expectedRevision: 1 }), { code: 'gateway/input-invalid' })
-})
-
-test('audit tool is absent by default, appears only with enabled config and separates memory and durable observations', options, async t => {
-  const off = await assembly(t)
-  assert.equal(off.ctx.tools.get('workflows_audit'), undefined)
-  const config = new Map([['state', { schemaVersion: 1, revision: 0, defaults: { enabled: true, deliverableRoots: ['src'] }, workspaceOverrides: {} }]])
-  const f = await collaborationAssembly(t, {
-    async readSession() { return { instance: { ownerSessionId: 'owner', controlWorkspaceId: 'W' }, policy: { extensionEnabled: true, workspaceEnabled: true } } },
-  }, undefined, new Map([['workflows_supervision_config', config]]))
-  assert.ok(f.ctx.tools.get('workflows_audit'))
-  const result = Object.freeze({ isError: false, value: null, content: [] })
-  await f.ctx.waterfall('tools/post-execute', { agent: f.owner, signal: signal(), name: 'write', callId: 'audit-write-1', arguments: { path: 'src/a.ts' } }, result, async () => ({ kind: 'accept' }))
-  await f.ctx.waterfall('tools/post-execute', { agent: f.owner, signal: signal(), name: 'write', callId: 'audit-write-2', rootCallId: 'ptc-outer', arguments: { path: 'src/b.ts' } }, result, async () => ({ kind: 'accept' }))
-  const audited = await executeModelTool(f.ctx, { name: 'workflows_audit', arguments: { request: { action: 'read' } }, callId: 'audit-read-1', agent: f.owner, signal: signal() }, load)
-  assert.equal(audited.isError, false)
-  assert.equal(audited.value.coverage.persistence, 'mixed')
-  assert.deepEqual(audited.value.coverage.summary, { persistence: 'memory-only', status: 'current' })
-  assert.equal(audited.value.coverage.episodes.persistence, 'durable')
-  assert.equal(audited.value.coverage.episodes.status, 'not-recorded')
-  assert.equal(audited.value.coverage.episodes.retained, null)
-  assert.equal(audited.value.summary.productWrites, 2)
-  assert.equal(audited.value.schemaVersion, 2)
-  assert.equal(audited.value.kind, 'current')
-  assert.deepEqual(audited.value.summary.productFiles.rows, [{ path: 'src/a.ts' }, { path: 'src/b.ts' }])
-  assert.equal(audited.value.summary.productFiles.total, 2)
-  assert.equal(audited.value.summary.productFiles.more, false)
-  assert.match(audited.value.note, /no model call/i)
-  await f.invoke('saveSupervisionConfig', { intent: { defaults: { enabled: false }, workspaceOverrides: {} }, expectedRevision: 0 })
-  assert.equal(f.ctx.tools.get('workflows_audit'), undefined)
-})
-
-
-test('scheduled dry-run persists one episode and exposes it through the read-only remote', options, async t => {
-  const hash = createHash('sha256').update('owner').digest('hex').slice(0, 32)
-  const config = { schemaVersion: 1, revision: 0, defaults: { enabled: true, dryRun: true, deliverableRoots: ['src'], checkIntervalMinutes: 5, scheduledIntervalMinutes: 15 }, workspaceOverrides: {} }
-  const state = { schemaVersion: 1, revision: 0, ownerSessionId: 'owner', workspaceId: 'W', createdAt: 0, lastScheduledAt: 0,
-    lastSuspicionAt: null, consecutiveOnTrack: 0, backoffUntil: null, hourKey: '2026-10-30T08', hourCalls: 0, dailyKey: '2026-10-30', dailyCalls: 0, dailyTokens: 0, episodes: [] }
-  const f = await collaborationAssembly(t, {
-    async readSession() { return { instance: { ownerSessionId: 'owner', controlWorkspaceId: 'W' }, policy: { extensionEnabled: true, workspaceEnabled: true } } },
-  }, undefined, new Map([
-    ['workflows_supervision_config', new Map([['state', config]])],
-    ['workflows_supervision_state_' + hash, new Map([['state', state]])],
-  ]))
-  const result = Object.freeze({ isError: false, value: null, content: [] })
-  await f.ctx.waterfall('tools/post-execute', { agent: f.owner, signal: signal(), name: 'write', callId: 'scheduled-write', arguments: { path: 'src/a.ts' } }, result, async () => ({ kind: 'accept' }))
-  await new Promise(resolve => setTimeout(resolve, 20))
-  const document = await f.invoke('readSupervision', { sessionId: 'owner' })
-  assert.equal(document.episodes.length, 1)
-  assert.equal(document.episodes[0].trigger, 'scheduled')
-  assert.equal(document.episodes[0].delivery, 'none')
-})
-
-
-test('optional reviewer records adapter token usage without a real provider', options, async t => {
-  const hash = createHash('sha256').update('owner').digest('hex').slice(0, 32)
-  const config = { schemaVersion: 1, revision: 0, defaults: { enabled: true, dryRun: false, deliverableRoots: ['src'], checkIntervalMinutes: 5, scheduledIntervalMinutes: 15 }, workspaceOverrides: {} }
-  const state = { schemaVersion: 1, revision: 0, ownerSessionId: 'owner', workspaceId: 'W', createdAt: 0, lastScheduledAt: 0,
-    lastSuspicionAt: null, consecutiveOnTrack: 0, backoffUntil: null, hourKey: '2026-10-30T08', hourCalls: 0, dailyKey: '2026-10-30', dailyCalls: 0, dailyTokens: 0, episodes: [] }
-  const injected = []
-  const fakeLlm = { async *stream() {
-    yield { type: 'text-delta', text: JSON.stringify({ verdict: 'on-track', severity: 'info', observed: 'fixture review', possibleIssue: 'fixture possible issue', confidence: 0.2 }) }
-    yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }
-  } }
-  const f = await collaborationAssembly(t, {
-    async readSession() { return { instance: { ownerSessionId: 'owner', controlWorkspaceId: 'W' }, policy: { extensionEnabled: true, workspaceEnabled: true } } },
-  }, (_ports, _runtime, ctx, owner) => { ctx.provide('llm', fakeLlm); owner.model = { current: () => ({ provider: 'fixture', model: 'fixture' }) }; owner.inject = message => injected.push(message) }, new Map([
-    ['workflows_supervision_config', new Map([['state', config]])],
-    ['workflows_supervision_state_' + hash, new Map([['state', state]])],
-  ]))
-  await f.ctx.waterfall('tools/post-execute', { agent: f.owner, signal: signal(), name: 'write', callId: 'review-write', arguments: { path: 'src/a.ts' } }, Object.freeze({ isError: false, value: null, content: [] }), async () => ({ kind: 'accept' }))
-  await new Promise(resolve => setTimeout(resolve, 30))
-  const saved = f.units.get('workflows_supervision_state_' + hash).get('state')
-  assert.equal(saved.dailyTokens, 15)
-  assert.equal(saved.episodes.length, 1)
-  assert.equal(saved.episodes[0].verdict, 'on-track')
-  assert.equal(injected.length, 0)
-})
-
-
-test('assigned ticket off marks the scheduled episode as research/review', options, async t => {
-  const hash = createHash('sha256').update('owner').digest('hex').slice(0, 32)
-  const config = { schemaVersion: 1, revision: 0, defaults: { enabled: true, dryRun: true, deliverableRoots: ['src'], checkIntervalMinutes: 5, scheduledIntervalMinutes: 15 }, workspaceOverrides: {} }
-  const state = { schemaVersion: 1, revision: 0, ownerSessionId: 'owner', workspaceId: 'W', createdAt: 0, lastScheduledAt: 0,
-    lastSuspicionAt: null, consecutiveOnTrack: 0, backoffUntil: null, hourKey: '2026-10-30T08', hourCalls: 0, dailyKey: '2026-10-30', dailyCalls: 0, dailyTokens: 0, episodes: [] }
-  const f = await collaborationAssembly(t, {
-    async readSession() { return { instance: { ownerSessionId: 'owner', controlWorkspaceId: 'W' }, policy: { extensionEnabled: true, workspaceEnabled: true },
-      assignment: { workflowId: 'flow', ticketIds: ['T1'] }, records: { tickets: [{ workflowId: 'flow', localTicketId: 'T1', revision: 1, value: { title: 'research', statuses: {}, suspicionMode: 'off' }, history: [] }] } } },
-  }, undefined, new Map([
-    ['workflows_supervision_config', new Map([['state', config]])],
-    ['workflows_supervision_state_' + hash, new Map([['state', state]])],
-  ]))
-  await f.ctx.waterfall('tools/post-execute', { agent: f.owner, signal: signal(), name: 'write', callId: 'research-write', arguments: { path: 'src/a.ts' } }, Object.freeze({ isError: false, value: null, content: [] }), async () => ({ kind: 'accept' }))
-  await new Promise(resolve => setTimeout(resolve, 20))
-  const document = await f.invoke('readSupervision', { sessionId: 'owner' })
-  assert.equal(document.episodes.length, 1)
-  assert.equal(document.episodes[0].ticketId, 'T1')
-  assert.equal(document.episodes[0].research, true)
 })
 
 test('cached runtime unit preserves table-wide indeterminate latch after committed-but-rejected write', options, async t => {

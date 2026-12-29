@@ -1,6 +1,5 @@
 import { token, text as textRef, only } from './delivery-archive-state.js';
 import { type ArchiveState } from './delivery-archive.js';
-import { type MailLink } from './delivery-responsibility.js';
 import { type Original, type InboxSource, type InboxPhases } from './delivery-inbox-source.js';
 export { InboxCache, type InboxSource, carryInbox } from './delivery-inbox-source.js';
 type Chunk = {
@@ -31,7 +30,6 @@ export interface InboxState {
 export interface InboxItem extends Original, Entry {
     archived?: true;
     focused?: true;
-    responsibilities?: MailLink[];
     previousBySender?: {
         basis: 'same-sender';
         seq: number;

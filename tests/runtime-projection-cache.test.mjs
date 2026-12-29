@@ -33,18 +33,14 @@ test('completed empty replay preserves an unchanged coordinator projection insid
   assert.equal(reads, baseline, 'hot reads must not rebuild the business snapshot')
 })
 
-test('cached projections refresh on a document grant and at the freshness deadline', async t => {
+test('cached child projections obey freshness without inheriting owner bindings', async t => {
   const clock = freezeFreshness(t)
   const f = await fixture(t, { initialPolicy: policy() })
   await bindTasks(f, 'flow', ['A', 'B'])
-  await f.assign('old-child', 'flow', ['A'])
-  const before = await warm(f, 'old-child')
-  assert.deepEqual(before.assignment, { workflowId: 'flow', ticketIds: ['A'] })
-  await f.assign('old-child', 'flow', ['B'])
-  const changed = await f.read('old-child')
-  assert.notStrictEqual(changed, before)
-  assert.deepEqual(changed.assignment, { workflowId: 'flow', ticketIds: ['B'] })
-  assert.equal((await f.read()).records.businessRevision, 0, 'grants never register business data')
+  const changed = await warm(f, 'old-child')
+  assert.equal(changed.assignment, undefined)
+  assert.equal(changed.deliveryMap, undefined)
+  assert.equal((await f.read()).records.businessRevision, 0)
   clock.tick(1_999)
   assert.strictEqual(await f.read('old-child'), changed)
   clock.tick(1)
@@ -63,7 +59,7 @@ test('a new document binding refreshes only the hot projection of the affected o
   assert.strictEqual(await f.read('other'), other, 'a write in root must not dirty an unrelated owner')
   const changed = await f.read()
   assert.notStrictEqual(changed, root)
-  assert.equal(changed.deliveryMap, undefined)
+  assert.equal(changed.deliveryMap.rows.length, 1)
   assert.equal(changed.records.businessRevision, root.records.businessRevision)
   assert.equal((await f.read('root', operator)).deliveryMap.rows.length, 1)
 })
@@ -104,7 +100,7 @@ test('an observed decision projection never masks a same-count edit or failed re
   const row = { id: 'Q', questionRevision: 1, addressee: 'user', question: 'Which scope?', events: [{ kind: 'proposed', ref: 'p1' }] }
   const doc = { revision: 1, decisions: [row] }
   f.ports.readDeliverySource = async () => ({ root: '/fixture', text: ['## decisions', '```yaml', JSON.stringify(doc), '```'].join('\n') })
-  await f.runtime.deliveryMap(caller('root'), 'root', { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
+  await f.runtime.deliveryMap(operator, 'root', { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
     mapping: { workflowId: 'flow', source: 'decisions.md', section: 'decisions' } }, signal())
   const read = async () => (await f.runtime.readObservedSession(operator, 'root', signal())).records
   const before = await read()

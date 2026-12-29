@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mountedFixture, caller, signal, actualAgent, deferred, policy } from './fixtures/runtime-host.mjs'
+import { operator, mountedFixture, signal, actualAgent, deferred, policy } from './fixtures/runtime-host.mjs'
 
 const settle = async () => { for (let i = 0; i < 4; i += 1) await new Promise(resolve => setImmediate(resolve)) }
 const waitFor = async predicate => {
@@ -22,7 +22,7 @@ test('mounted readSession accepts ordinary direct-child catalog rows without a k
       async listDescendants() { walks += 1; throw new Error('whole-subtree listing is forbidden') },
     })
   } })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   await read(); await settle()
   const snapshot = await read()
   assert.equal(snapshot.windows.S.used, 1)
@@ -41,8 +41,8 @@ test('mounted named continuable and external catalog rows retain complete covera
       { id: 'remote', createdAt: 1, mode: 'external', name: 'remote-worker' },
     ] } })
   } })
-  await f.runtime.readSession(caller('root'), 'root', signal()); await settle()
-  const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.readSession(operator, 'root', signal()); await settle()
+  const snapshot = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snapshot.windows.S.used, 1)
   assert.equal(snapshot.windows.S.countKnown, true)
   assert.equal(snapshot.windows.S.countReason, null)
@@ -56,8 +56,8 @@ test('an unknown direct-child mode states an unsupported lower bound beside read
       { id: 'unknown-child', createdAt: 1, mode: 'unknown' },
     ] } })
   } })
-  await f.runtime.readSession(caller('root'), 'root', signal()); await settle()
-  const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.readSession(operator, 'root', signal()); await settle()
+  const snapshot = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snapshot.windows.S.used, 1)
   assert.equal(snapshot.windows.S.countKnown, false)
   assert.equal(snapshot.windows.S.countReason, 'native-subagent-diagnostic-unsupported')
@@ -85,8 +85,8 @@ test('malformed direct rows and recursive-shaped rows never certify a known dire
         { id: 'child', createdAt: 0, mode: 'continuable', label: 'readable' }, row,
       ] } })
     } })
-    await f.runtime.readSession(caller('root'), 'root', signal()); await settle()
-    const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+    await f.runtime.readSession(operator, 'root', signal()); await settle()
+    const snapshot = await f.runtime.readSession(operator, 'root', signal())
     assert.equal(snapshot.windows.S.used, 1, 'a malformed row does not erase the live running lower bound')
     assert.equal(snapshot.windows.S.countKnown, false, 'bad row: ' + JSON.stringify(row))
     assert.equal(snapshot.windows.S.countReason, 'native-subagent-diagnostic-invalid')
@@ -106,7 +106,7 @@ test('direct one-shot and continuable membership still counts only live running 
       async listDescendants() { walks += 1; throw new Error('whole-subtree listing is forbidden') },
     })
   } })
-  const read = () => f.runtime.readSession(caller('root'), 'root', signal())
+  const read = () => f.runtime.readSession(operator, 'root', signal())
   await read(); await settle()
   const before = await read()
   assert.equal(before.windows.S.countKnown, true)
@@ -126,8 +126,8 @@ test('an empty direct catalog is a known zero when no live descendants exist', a
     agents.delete('child')
     ctx.provide('subagents', { async listChildren() { return [] } })
   } })
-  await f.runtime.readSession(caller('root'), 'root', signal()); await settle()
-  const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.readSession(operator, 'root', signal()); await settle()
+  const snapshot = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snapshot.windows.S.used, 0)
   assert.equal(snapshot.windows.S.countKnown, true)
   assert.equal(snapshot.windows.S.countReason, null)
@@ -143,8 +143,8 @@ test('recursive-only diagnostics retain the existing fallback and published reas
         { kind: 'diagnostic', id: 'unreadable', parentId: 'root', depth: 1, reason },
       ] } })
     } })
-    await f.runtime.readSession(caller('root'), 'root', signal()); await settle()
-    const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+    await f.runtime.readSession(operator, 'root', signal()); await settle()
+    const snapshot = await f.runtime.readSession(operator, 'root', signal())
     assert.equal(snapshot.windows.S.used, 1)
     assert.equal(snapshot.windows.S.countKnown, false)
     assert.equal(snapshot.windows.S.countReason, 'native-subagent-diagnostic-' + reason)
@@ -158,8 +158,8 @@ test('malformed direct envelopes degrade instead of certifying an empty catalog'
       child.status = 'running'
       ctx.provide('subagents', { async listChildren() { return value } })
     } })
-    await f.runtime.readSession(caller('root'), 'root', signal()); await settle()
-    const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+    await f.runtime.readSession(operator, 'root', signal()); await settle()
+    const snapshot = await f.runtime.readSession(operator, 'root', signal())
     assert.equal(snapshot.windows.S.used, 1)
     assert.equal(snapshot.windows.S.countKnown, false)
     assert.equal(snapshot.windows.S.countReason, 'native-subagent-diagnostic-invalid')
@@ -175,8 +175,8 @@ test('a rejected direct query preserves the running lower bound and never falls 
       async listDescendants() { walks += 1; return [] },
     })
   } })
-  await f.runtime.readSession(caller('root'), 'root', signal()); await settle()
-  const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.readSession(operator, 'root', signal()); await settle()
+  const snapshot = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snapshot.windows.S.used, 1)
   assert.equal(snapshot.windows.S.countKnown, false)
   assert.equal(snapshot.windows.S.countReason, 'native-subagent-listing-rejected')
@@ -215,7 +215,7 @@ test('a temporary catalog rejection recovers on one backed-off demand without a 
   assert.equal(calls, 2, 'overlapping demand schedules one retry')
   retry.resolve([direct('child')])
   await waitFor(async () => (await read()).known)
-  const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+  const snapshot = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snapshot.windows.S.countKnown, true)
   assert.equal(snapshot.windows.S.used, 1)
   shift += 120_000
@@ -273,11 +273,11 @@ test('a timed-out direct query stays off the read path and its late public rows 
     })
   } })
   const started = performance.now()
-  const first = await f.runtime.readSession(caller('root'), 'root', signal())
+  const first = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(first.windows.S.used, 1)
   assert.ok(performance.now() - started < 500, 'the initial read never waits for the 1500ms catalog budget')
   await waitFor(async () => (await f.mounted.ports.nativeSubagentActivity('root')).reason === 'native-subagent-listing-timeout')
-  const degraded = await f.runtime.readSession(caller('root'), 'root', signal())
+  const degraded = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(degraded.windows.S.used, 1)
   assert.equal(degraded.windows.S.countKnown, false)
   assert.equal(degraded.windows.S.countReason, 'native-subagent-listing-timeout')
@@ -287,7 +287,7 @@ test('a timed-out direct query stays off the read path and its late public rows 
   assert.equal(calls, 1, 'membership nodes during cooldown do not repeat the in-flight build')
   finish([direct('child'), direct('cold', 'one-shot')])
   await waitFor(async () => (await f.mounted.ports.nativeSubagentActivity('root')).known)
-  const restored = await f.runtime.readSession(caller('root'), 'root', signal())
+  const restored = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(restored.windows.S.countKnown, true)
   assert.equal(restored.windows.S.countReason, null)
   assert.equal(restored.windows.S.used, 1)
@@ -305,7 +305,7 @@ test('an older late direct result cannot replace a newer published diagnostic', 
       return calls === 1 ? new Promise(resolve => { finish = resolve }) : Promise.resolve([direct('child'), direct('unknown', 'unknown')])
     } })
   } })
-  await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.readSession(operator, 'root', signal())
   await waitFor(async () => (await f.mounted.ports.nativeSubagentActivity('root')).reason === 'native-subagent-listing-timeout')
   // Advance the retry clock only; AbortSignal.timeout keeps its real 1500ms budget.
   const elapsed = performance.now.bind(performance), wall = Date.now.bind(Date)
@@ -315,7 +315,7 @@ test('an older late direct result cannot replace a newer published diagnostic', 
   await waitFor(async () => (await f.mounted.ports.nativeSubagentActivity('root')).reason === 'native-subagent-diagnostic-unsupported')
   assert.equal(calls, 2)
   finish([direct('child')]); await settle()
-  const snapshot = await f.runtime.readSession(caller('root'), 'root', signal())
+  const snapshot = await f.runtime.readSession(operator, 'root', signal())
   assert.equal(snapshot.windows.S.used, 1)
   assert.equal(snapshot.windows.S.countKnown, false)
   assert.equal(snapshot.windows.S.countReason, 'native-subagent-diagnostic-unsupported')

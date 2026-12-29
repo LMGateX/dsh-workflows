@@ -1,25 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
 
-import { caller, mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
-
-// Model-facing contract: publish usable request shapes and safe rejections. An omitted
-// optional field and explicit null are equivalent only where the request contract says so.
-
-const FIXED_TOOLS = ['workflows_controls', 'workflows_record', 'workflows_mapping', 'workflows_assign', 'workflows_history']
-const OPT_IN_TOOLS = ['workflows_delegate']
-
-async function readyMounted(t, options) {
-  const f = await mountedFixture(t, options)
-  await f.saveEnabledFixturePolicy(policy())
-  f.ctx.tools.register(sdk.defineTool({ name: 'send_message', description: 'mechanical native fixture',
-    parameters: { agent_id: { type: 'string', required: true }, message: { type: 'string', required: true } },
-    output: { schema: { type: 'null' }, render: () => [] },
-    async execute() { return null } }))
-  return f
-}
-
-const text = result => JSON.stringify([result.error?.message ?? null, result.content ?? null])
+const retired = ['record', 'assign', 'delegate', 'responsibility', 'team', 'audit', 'controls', 'history', 'mapping']
+const recommendation = 'workflows_recommendation'
 
 async function modelSchemas(f) {
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
@@ -27,73 +11,31 @@ async function modelSchemas(f) {
 }
 const collaborationNames = schemas => schemas.map(row => row.name).filter(name => name.startsWith('workflows_')).sort()
 
-test('only active collaboration advertises the five fixed tools; delegate and audit remain conditional', async t => {
-  const f = await mountedFixture(t)
-  for (const name of FIXED_TOOLS) assert.ok(f.ctx.tools.get(name), name + ' must be registered')
-  assert.equal(FIXED_TOOLS.length, 5)
-  for (const name of ['workflows_window', 'workflows_decision', 'workflows_resource', 'workflows_worktree'])
-    assert.equal(f.ctx.tools.get(name), undefined, name + ' must not be registered')
-  for (const name of OPT_IN_TOOLS) assert.equal(f.ctx.tools.get(name), undefined, name + ' is opt-in and must stay unregistered by default')
-  assert.equal(f.ctx.tools.get('workflows_execute'), undefined, 'execute is retired and must not be a model tool')
-  assert.equal(f.ctx.tools.get('workflows_audit'), undefined, 'audit is conditional and stays off by default')
-  assert.equal(f.ctx.tools.get('workflows_execute', f.root), undefined)
-  assert.deepEqual(collaborationNames(await modelSchemas(f)), [], 'registry definitions are not model exposure while collaboration is OFF')
-  await f.saveEnabledFixturePolicy(policy())
-  assert.deepEqual(collaborationNames(await modelSchemas(f)), [...FIXED_TOOLS].sort())
-
-  const opted = await mountedFixture(t, { delegate: true })
-  for (const name of OPT_IN_TOOLS) assert.ok(opted.ctx.tools.get(name), name + ' must be registered when opted in')
-  assert.deepEqual(collaborationNames(await modelSchemas(opted)), [], 'delegate opt-in is not workspace collaboration permission')
-  await opted.saveEnabledFixturePolicy(policy())
-  assert.deepEqual(collaborationNames(await modelSchemas(opted)), [...FIXED_TOOLS, ...OPT_IN_TOOLS].sort())
-})
-
-test('delegate config is opt-in and defaults off', async () => {
-  const { Config } = await import('../src/index.ts')
-  assert.equal(Config({}).delegate, false)
-  assert.equal(Config({ delegate: true }).delegate, true)
-})
-
-test('delegate documents native dispatch without a separate checkout registry', async t => {
-  const f = await mountedFixture(t, { delegate: true })
-  const description = f.ctx.tools.get('workflows_delegate').description
-  assert.match(description, /Opt-in creation/)
-  assert.doesNotMatch(description, /Ordinary lanes should|DSH 0[.]2[.]3/)
-  assert.doesNotMatch(description, /worktree|binding/i)
-  assert.match(description, /native subagent\/subagent_fork and workflows_assign/)
-  assert.match(description, /operationId/)
-  assert.match(description, /ticketIds/)
-  assert.match(description, /authorized.*current.*delivery.*workflowId.*localTicketId.*batch\/node/i)
-  assert.match(description, /never fall back to ticketless/i)
-  assert.match(description, /not a completed assignment/)
-  assert.match(description, /use that existing child/, 'an accepted or uncertain creation reuses its existing child')
-  assert.match(description, /never create it again/, 'metadata failure is never a reason for a second creation')
-  assert.match(description, /grant it explicitly to the same child with workflows_assign/, 'a missing or failed grant is completed explicitly, not reparsed as creation')
-  assert.doesNotMatch(description, /child starts there/, 'the absolute directory claim is removed')
-  assert.doesNotMatch(description, /Preferred flow/)
-  assert.doesNotMatch(description, /let the lane create its own tree/)
-})
-
-test('the runtime snapshot reports trusted delegate registration instead of inferring it from cwd capability', async t => {
-  const withoutDelegate = await readyMounted(t)
-  assert.equal(withoutDelegate.ctx.tools.get('workflows_delegate'), undefined)
-  const defaultSnapshot = await withoutDelegate.runtime.readSession(caller('root'), 'root', signal())
-  assert.equal(defaultSnapshot.delegateRegistered, false)
-  const opted = await readyMounted(t, { delegate: true })
-  assert.ok(opted.ctx.tools.get('workflows_delegate'))
-  const optedSnapshot = await opted.runtime.readSession(caller('root'), 'root', signal())
-  assert.equal(optedSnapshot.delegateRegistered, true, 'registration comes from the trusted Host option')
-  assert.ok(optedSnapshot.capabilities.some(row => row.key === 'nativeInitialChildCwd'),
-    'the cwd capability remains a separate report, never the source of the delegate flag')
+test('old preferences cannot restore retired registrations or stale requests', async t => {
+  const f = await mountedFixture(t, { seedUnits: new Map([['workflows_supervision_config', new Map([['state',
+    { schemaVersion: 1, revision: 0, defaults: { enabled: true, dryRun: true }, workspaceOverrides: {} }]])]]) })
+  assert.deepEqual(collaborationNames(await modelSchemas(f)), [])
+  await f.saveEnabledFixturePolicy(policy(undefined, { tools: { record: true, window: true, assign: true,
+    delegate: true, team: true, audit: true, controls: true, history: true } }))
+  assert.deepEqual(collaborationNames(await modelSchemas(f)), [recommendation])
+  const before = f.snapshotUnits()
+  for (const suffix of [...retired, 'execute', 'window', 'decision', 'resource', 'worktree']) {
+    const name = 'workflows_' + suffix
+    for (const scope of [undefined, f.root, f.child]) assert.equal(f.ctx.tools.get(name, scope), undefined, name)
+    const result = await f.execute(name, { request: { action: 'help' } })
+    assert.equal(result.isError, true, name)
+  }
+  assert.deepEqual(f.snapshotUnits(), before)
 })
 
 test('recommendation guidance and schema stay fixed across active and withdrawn owner policy', async t => {
-  const f = await readyMounted(t)
-  const surface = async () => (await modelSchemas(f)).find(row => row.name === 'workflows_mapping')
+  const f = await mountedFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  const surface = async () => (await modelSchemas(f)).find(row => row.name === recommendation)
   const baseline = await surface()
-  assert.ok(baseline, 'an enabled workspace advertises the mapping schema')
+  assert.ok(baseline, 'an enabled workspace advertises the recommendation schema')
   const before = JSON.stringify(baseline)
-  const description = f.ctx.tools.get('workflows_mapping').description
+  const description = f.ctx.tools.get(recommendation).description
   assert.doesNotMatch(description, /ownerDecisionPolicy|current active owner authorization/)
   assert.match(description, /personal confirmation/)
   assert.match(description, /Never self-enable or renew recommendation authorization/)
@@ -105,54 +47,18 @@ test('recommendation guidance and schema stay fixed across active and withdrawn 
   const disabled = await f.runtime.saveOwnerDecisionPolicy(operator, 'root', { operationId: 'disable', expectedRevision: 1, expectedScope: initial.instance, action: 'disable' }, signal())
   assert.equal(disabled.snapshot.effective.status, 'disabled')
   assert.equal(JSON.stringify(await surface()), before)
-  assert.equal(f.ctx.tools.get('workflows_mapping').description, description)
-})
-
-test('an assignment grant accepts an omitted workflowId and omitted ticketIds', async t => {
-  const f = await readyMounted(t)
-  // The rejection is the real session check, never the ticket parser: the omitted fields parsed.
-  const outcome = await f.runtime.assign(caller('root'), { sessionId: 'ghost' }, signal()).then(() => null, error => error)
-  assert.notEqual(outcome, null, 'a ghost child must still be rejected')
-  assert.doesNotMatch(String(outcome.message), /workflowId|ticketIds/)
-})
-
-test('model-facing rejections name the accepted values', async t => {
-  const f = await readyMounted(t, { delegate: true })
-  const provider = await f.execute('workflows_delegate', { request: { description: 'x', prompt: 'y', provider: 'bogus' } })
-  assert.equal(provider.isError, true)
-  assert.match(text(provider), /accepted provider values: spawn, fork/)
-  const worktree = await f.execute('workflows_delegate', { request: { description: 'x', prompt: 'y', worktree: '/unused' } })
-  assert.equal(worktree.isError, true)
-  const history = await f.execute('workflows_history', { request: { action: 'bogus' } })
-  assert.equal(history.isError, true)
-  assert.match(text(history), /accepted actions: query, detail, set-context, purge/)
+  assert.equal(f.ctx.tools.get(recommendation).description, description)
 })
 
 test('retired lease actions never mutate a mapping or echo input', async t => {
-  const f = await readyMounted(t)
+  const f = await mountedFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
   const before = f.snapshotUnits()
-  for (const action of ['reserve', 'reacquire', 'release', 'sync']) {
-    const result = await f.execute('workflows_mapping', { request: { action, operationId: 'fixture-private-key' } })
+  for (const action of ['reserve', 'reacquire', 'release', 'sync', 'map', 'unmap', 'mapped', 'read', 'content', 'save']) {
+    const result = await f.execute(recommendation, { request: { action, operationId: 'fixture-private-key' } })
     assert.equal(result.isError, true)
-    assert.match(result.error.message, /mapped/)
+    assert.match(result.error.message, /published request schema.*request.action=help/)
     assert.doesNotMatch(result.error.message, /fixture-private-key/)
   }
   assert.deepEqual(f.snapshotUnits(), before)
-})
-
-test('model tool descriptions publish the top-level action requests they accept', async t => {
-  const f = await mountedFixture(t)
-  const description = name => f.ctx.tools.get(name).description
-  for (const name of FIXED_TOOLS) {
-    assert.doesNotMatch(description(name), /\b(?:read|save|apply)=\{/u,
-      name + ' must not describe a nested request-key envelope')
-  }
-  assert.match(description('workflows_controls'), /\{action:"read"/u)
-  assert.match(description('workflows_controls'), /save/u)
-  assert.match(description('workflows_record'), /\{action:"read"/u)
-  assert.match(description('workflows_record'), /\{action:"detail"/u)
-  assert.doesNotMatch(description('workflows_record'), /\{action:"apply"/u)
-  assert.match(description('workflows_history'), /\{action:"query"/u)
-  assert.match(description('workflows_history'), /\{action:"detail"/u)
-  assert.match(description('workflows_history'), /purge-source/u)
 })

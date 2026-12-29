@@ -40,11 +40,11 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 ## 实包、冷启动、实页与尾查（V02、V04–05、V10–11、V14）
 
-目标为 Workflows **0.33.0**。以下四项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
+目标为 Workflows **0.34.0**。以下四项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
 
 | 变量 | 原版 CLI | 使用阶段 |
 |---|---|---|
-| `DSH_CONTROLS_HOST_ROOT` | `0.4.0-rc.1` | 候选、实页、v0.28.0、v0.29.0、v0.29.1、v0.29.2、v0.30.0、v0.31.0、v0.32.0 同宿主升级及所有 `upgrade`、`cold`、`reopen`、`refresh`、`install-disabled`、`verify-disabled` |
+| `DSH_CONTROLS_HOST_ROOT` | `0.4.0-rc.1` | 候选、实页、v0.28.0、v0.29.0、v0.29.1、v0.29.2、v0.30.0、v0.31.0、v0.32.0、v0.33.0 同宿主升级及所有 `upgrade`、`cold`、`reopen`、`refresh`、`install-disabled`、`verify-disabled` |
 | `DSH_CONTROLS_ALPHA2_HOST_ROOT` | `0.4.0-alpha.2` | v0.26.0、v0.27.0、v0.27.1 安装旧包、建态和停用 |
 | `DSH_CONTROLS_ALPHA1_HOST_ROOT` | `0.4.0-alpha.1` | v0.23.0、v0.24.0、v0.25.0、v0.25.1 安装旧包及建立旧态 |
 | `DSH_CONTROLS_OLD_HOST_ROOT` | `0.3.0-rc.4` | v0.16.0 至 v0.22.0 安装旧包及建立旧态；v0.18.1 停用；独立 v0.15.0 历史对照 |
@@ -59,11 +59,11 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 `skill-loader-upgrade` 在原宿主建态，换目标 CLI 冷开同一隔离目录。跨引擎时先核旧包因版本被拒，再安装；同引擎直接更新。每个起点核对[固定提交及重包散列](../../skill-loader-upgrade.test.mjs)。禁用入口保留禁用；启用入口核升级和两次冷开、原生加载器、会话原引用与旧证据。仅验证管理器从新文件路径原位更新。
 
-旧主动窗口只在 0.29.2 及更早的前态使用。0.30.0 至 0.32.0 核单文档、部分答复和无租约责任。另核 0.31.0 的 T 9 → 8、0.32.0 的 T 8 → 8，交付原件和绑定不变。常规 12 次直升、5 次停用升级及一次 0.23.0 冷热切换。`DSH_UPGRADE_MATRIX=all` 可扩展到 21 + 11 + 1；[覆盖分界](../../../docs/adr/0005-passive-slots-and-test-scope.md)。
+旧主动窗口只在 0.29.2 及更早的前态使用。0.30.0 起核单文档与部分答复，另核 0.31.0 的 T 9 → 8、0.32.0 和 0.33.0 的 T 8 → 8，交付原件和绑定不变。常规 13 次直升、6 次停用升级及一次 0.23.0 冷热切换。`DSH_UPGRADE_MATRIX=all` 可扩展到 22 + 12 + 1；[覆盖分界](../../../docs/adr/0005-passive-slots-and-test-scope.md)。
 
-旧包用当时的入口写入任务引用，向真实直属子会话授权。升级后分开核对两件事：停进程读盘，确认原始引用、授权与责任记录未改写；两次冷开，确认无对应交付来源的旧授权不再生效，也不能凭旧引用重新授权。责任目录只列绑定原文中的节点，旧责任按原柄 `get` 查历史。`workflows_record` 仍可读，但不能再 `apply`，Remote 不再导出 `applyInstrument`。
+仅在对应旧包中用当时的入口建立任务引用、真实直属子会话授权与责任记录。0.33.0 改用交付原件建立任务身份，另有旧模型配置授权及保留与已清理的历史；0.32.0 覆盖清理中断后换浏览器身份：新进程不得接续原操作者的删除，原件及中断凭据保全；同身份接续另见 `source-cleanup-cancel.test.mjs`。升级后停进程读盘核对旧资料，两次冷开验证旧模型授权无效、历史仍按原权查阅。旧责任证据由获权用户通过 `deliverySettings` 的 `evidence` 请求按原柄核对，不再使用责任目录、旧记录工具或模型配置授权接口。
 
-`delivery-web` 中核 L1 责任代次的用例为目标工作区显式开启 `windows.injectT`；其他路径保持缺省关闭。该组在原版 Standard 与 PTC 上走真实直属发信、结算、回件选择、当前投递、压缩重开和撤权。`delivery-interleaved` 另查同人多轮、结算及忙闲实收；`delivery-switch` 查在途切换。`delivery-web` 的进程中断只接受阶段回执与退出码 86 同时匹配，再用同一私有 HOME 冷开。`delivery.spec.mjs` 通过同一个浏览器入口直连授权、在办全表与未结原件。开发时可在同一归档环境单独运行 `node --test tests/delivery-web*.test.mjs`，不要以无归档的默认跳过代替。
+`delivery-web` 中交付文档与收件并用的用例为目标工作区显式开启 `windows.injectT`；其他路径保持缺省关闭。该组在原版 Standard 与 PTC 上走真实直属发信、结算、回件选择、当前投递、压缩重开和撤权。`delivery-interleaved` 另查同人多轮、结算及忙闲实收；`delivery-switch` 查在途切换。`delivery-web` 的进程中断只接受阶段回执与退出码 86 同时匹配，再用同一私有 HOME 冷开。`delivery.spec.mjs` 通过同一个浏览器入口直连用户授权、文档映射与未结原件。开发时可在同一归档环境单独运行 `node --test tests/delivery-web*.test.mjs`，不要以无归档的默认跳过代替。
 
 `delivery-web-groups` 以同一位发送者的申请和撤回为对照，在真实 Standard / PTC 上核零增量、按组未办与历史、L1 随步摘要及压缩后冷重开的逐块供文。`delivery.spec.mjs` 另核只读和书签、65 件跨页预览、双窗口冲突与后到新件、冷启整批恢复、圈定后同人三轮五件及单件撤销。仅用合成输入和隔离工作区。
 
@@ -109,7 +109,9 @@ node "$PW/node_modules/@playwright/test/cli.js" install chromium --only-shell
 node scripts/skill-loader-browser.mjs
 ```
 
-`skill-loader-settings.spec.mjs` 核设置导航、预设确认、多范围草稿，以及 T 摘要只对选定工作区保存、冷开和关闭。`delivery.spec.mjs` 用原生 `workflows_mapping` 的 `map` 绑定一次 `.agents/worktrees/` 中的隔离项目文档，在「数据与历史 → 会话状态查看」刷新任务引用与文档占位，对照 8/8 进行中、暂停、签收、归还和旧修订；核对设置页原表、输入区 T 详情和仅配置的模型读面；裁决映射另验部分答复、原件失效及聊天草稿不写原文。该文件也覆盖中英文设置、深浅主题下十分类的宽度、监督跨范围提示、独立授权、会话恢复与输入区折叠（桌面及 320/390 CSS px，折叠高度、水平边界、偏好、待裁决与展开后操作）。`delivery-policy.test.mjs` 验证独立修订、成员工具和拒绝水位；`delivery-mounted.test.mjs` 验证实际调用与历史切点。输入框的文档来源与进度文字分开操作：分别核对完成、T、阻塞的文字色、筛选后的节点与原因、标题和正文层次、键盘连续切换与 Esc 回焦、手机宽度及桌面单行高度。
+`skill-loader-settings.spec.mjs` 核设置导航、预设确认、多范围草稿、隐藏旧工具键的保存与冷读、T 参考值的工作区隔离和开关。`delivery.spec.mjs` 通过用户的「文档映射」选择普通主会话，核对首次绑定、同内容换源、陈旧解绑拒绝、冷开和最终解绑。仅检查已绑定视图的场景用用户 Remote `documentMapping` 准备前态。对照「数据与历史」与输入区，检查 8/8 进行中、暂停、签收、归还、新增任务和旧修订，以及中英文、深浅主题、桌面和 320/390 CSS px 下的布局、计数、明细、键盘操作、回焦和折叠偏好。
+
+裁决覆盖单文件、集合跨月、交接、部分答复、原件失效及聊天草稿不写原文。用户在实页开启推荐支持后，脚本模型在同一轮调用 `workflows_recommendation` 的 `prepare` 和 `adopt`；两次调用之间由夹具将带凭据的新题写入项目原件。分别核采用回执、原件未被采用动作改写、待答计数仍包含该题。`recommendation-policy.spec.mjs` 另核期限、关闭、跨页冲突和失败重试。
 
 `authoring-session.spec.mjs` 在两个浏览器上下文分别操作工作流设置和原生工作区侧栏，按宿主实际新增的会话 ID 对账。先核未发言时的一次性消费和输入区标记，再由隔离宿主投递相同斜杠输入推进首轮（原生「新会话」会复用空会话）。对照原生 `skills/list`、送到脚本模型的首轮目录、正文、归属与工具，特别核对只有专用创作主会话在首次请求就有 `workflows_edit`；复查后续普通会话、窄屏刷新、再指定后取消及冷开身份。
 

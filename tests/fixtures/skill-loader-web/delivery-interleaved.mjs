@@ -163,7 +163,7 @@ function verifyPage(page, incoming, a, b) {
     assert.equal(item.stopReason, message.source.stopReason)
     assert.equal(item.summary, message.source.summary)
     assert.deepEqual(item.blocks, message.content)
-    assert(!('responsibilities' in item)) // no facts grant
+    assert(!('responsibilities' in item))
   }
 }
 

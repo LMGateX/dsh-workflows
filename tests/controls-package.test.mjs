@@ -108,7 +108,8 @@ test('development pack has exact closed inventory and a dependency-free controls
     const consumed = await consumption.readForConsumption({ principalId: 'user', sessionId: 'S',
       instrumentInstanceId: session.instance.instrumentInstanceId, ownerSessionId: 'S' })
     assert.equal(consumed.freshness, 'current')
-    assert.match(consumed.text, /native-admission/)
+    assert.match(consumed.text, /Current runtime facts/)
+    assert.doesNotMatch(consumed.text, /native-admission|standalone-core|workflows_record/)
     assert.equal(typeof controls.parseHostJson, 'function')
     assert.equal(typeof controls.parseRuntimeDocument, 'function')
     // Exercise Node's package resolver from outside the extracted package. The

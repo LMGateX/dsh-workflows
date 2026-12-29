@@ -147,13 +147,13 @@ async function fixture(t, { beforeChildDirectory, mounted = false } = {}) {
   return { ctx, parent, pathA, pathB, start, temp, unregister, host, childInitializations, starts }
 }
 
-test('mounted creation port starts one real child per reserved id in the inherited effective cwd', options, async t => {
+test('mounted plugin preserves native child creation and inherited effective cwd without delegating', options, async t => {
   const f = await fixture(t, { mounted: true })
   const ids = ['mounted-spawn', 'mounted-fork', 'mounted-inherited']
   await f.ctx.workingDirectory.set(f.parent, f.pathB)
   for (const [index, childId] of ids.entries()) {
     const provider = index === 1 ? 'fork' : 'spawn'
-    const receipt = await f.host.ports.createContinuable({ agent: f.parent, signal: signal() }, { provider, childId, label: 'Mounted native cwd', prompt: 'No model' })
+    const receipt = await f.start(undefined, { provider, childId })
     const initialized = f.childInitializations[index]
     assert.equal(initialized.agent.session.header.parentSession, f.parent.id)
     assert.equal(f.ctx.agents.get(initialized.agent.session.header.parentSession), f.parent)
@@ -166,7 +166,8 @@ test('mounted creation port starts one real child per reserved id in the inherit
     const child = f.ctx.agents.get(childId)
     assert(child, 'real registry must contain the reserved child')
     assert.equal(initialized.agent, child)
-    assert(f.ctx.tools.get('workflows_controls', child), 'agent/created admits the verified child before its first tool step')
+    assert.equal(f.ctx.tools.get('workflows_controls', child), undefined)
+    assert.equal(f.ctx.tools.get('workflows_recommendation', child), undefined)
     assert.equal(f.ctx.workingDirectory.get(child.session), f.pathB)
     assert.equal(f.ctx.sandboxPolicy.resolve({ session: child.session }).mode, 'read-only', 'directory selection never widens inherited file policy')
     assert.equal(child.session.header.cwd, f.pathA, 'header is the inherited source, not effective cwd')
@@ -180,23 +181,8 @@ test('mounted creation port starts one real child per reserved id in the inherit
   assert.equal(new Set(f.starts.map(info => String(info.id))).size, 3)
   assert.equal(f.parent.session.header.cwd, f.pathA)
   await f.host.dispose()
-  await assert.rejects(f.host.ports.createContinuable({ agent: f.parent, signal: signal() }, { provider: 'spawn', childId: 'after-dispose', label: 'Stopped', prompt: 'No model' }))
+  assert.equal(f.host.ports.createContinuable, undefined)
   assert.equal(f.childInitializations.length, 3)
-})
-
-test('mounted creation rejects all explicit cwd including the matching header, impostor and pre-cancel', options, async t => {
-  const f = await fixture(t, { mounted: true })
-  const request = { provider: 'spawn', childId: 'denied-mounted', label: 'Denied', prompt: 'No model' }
-  assert.equal(f.host.ports.capabilities.nativeInitialChildCwd, 'unsupported')
-  for (const cwd of [f.pathA, f.pathB, join(f.temp, 'missing'), join(f.pathA, 'marker.txt')]) {
-    await assert.rejects(f.host.ports.createContinuable({ agent: f.parent, signal: signal() }, { ...request, cwd }), { code: 'unsupported' })
-  }
-  await assert.rejects(f.host.ports.createContinuable({ agent: { ...f.parent }, signal: signal() }, request), { code: 'access-denied' })
-  const control = new AbortController(); control.abort(new Error('cancelled before native activation'))
-  await assert.rejects(f.host.ports.createContinuable({ agent: f.parent, signal: control.signal }, request), /cancelled before native activation/)
-  assert.equal(f.childInitializations.length, 0)
-  assert.equal(f.starts.length, 0)
-  assert.equal(f.ctx.agents.get(request.childId), undefined)
 })
 
 test('mounted native cancellation during awaited child setup cleans partial resources without another child', options, async t => {
@@ -204,7 +190,7 @@ test('mounted native cancellation during awaited child setup cleans partial reso
   t.after(() => proceed.resolve())
   const f = await fixture(t, { mounted: true, beforeChildDirectory: async access => { entered.resolve(access); await proceed.promise } })
   const control = new AbortController()
-  const operation = f.host.ports.createContinuable({ agent: f.parent, signal: control.signal }, { provider: 'spawn', childId: 'cancelled-mounted', label: 'Cancel native', prompt: 'No model' })
+  const operation = f.start(undefined, { provider: 'spawn', childId: 'cancelled-mounted', signal: control.signal })
   const access = await Promise.race([entered.promise, operation.then(() => assert.fail('activation accepted before entering child setup'))])
   assert.equal(access.agent.id, 'cancelled-mounted')
   assert.equal(f.ctx.agents.get(access.agent.id), undefined, 'the native child has not been published at the latch')

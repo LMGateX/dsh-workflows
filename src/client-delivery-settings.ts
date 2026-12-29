@@ -58,13 +58,13 @@ export function InboxSettingsCard(props: Props): ReactElement {
     online && h(InboxScope, { ...props, t, key: epoch, workspaceId: null, refresh: globalTick, invalidatePeer: () => reloadWorkspace(n => n + 1) }),
     h('h5', { style: { margin: '16px 0 0', fontSize: 14 } }, t('查阅与处理回件', 'Review and handle replies')),
     h('p', { style: props.hint }, t(
-      '在普通主会话的右栏「协作」中，进「未结回件」查看原件，进「在办与例外」查看申请和处置。若入口不可用，请到「责任与交付」核对本人查看原文、处置回件和查看事实的权限，以及申请相关角色授权。',
-      'In the main session’s right sidebar, choose Collaboration → Open inbox for replies or Work & exceptions for proposals and decisions. If unavailable, check Responsibility & delivery for operator access to originals, inbox updates and facts, and review role permissions for proposals.')),
+      '在普通主会话的右栏「协作」中查看「未结回件」。若入口不可用，请到「收件与回流」→「会话授权」核对本人查看原文、处置回件的权限。',
+      'In the ordinary main session’s right sidebar, open Collaboration → Open inbox. If unavailable, check your access to originals and updates under Inbox & follow-up → Session grants.')),
     h('p', { style: props.hint }, t('在「未结回件」中按发送者查看，或进「归档管理」预览、恢复。自动归档按主会话单独设置，默认关闭；须先确认圈定普通待办。',
       'In Open inbox, browse senders or choose Manage archives to preview and restore. Auto-archive is off by default per main session. Confirm ordinary pending items first.')),
     h('h5', { style: { margin: '16px 0 0', fontSize: 14 } }, t('接管权限与投递方式', 'Takeover permissions and routing')),
-    h('p', { style: props.hint }, t('开启后，普通模式的主协调者默认可读取和处置本会话的直属回件。原有拒绝或撤权优先，操作员权限需单独授予。接管不授予责任权限，已办不代表例外已解决。',
-      'In ordinary mode, leads can read and update direct replies to their own session by default. Prior denials and revocations take precedence. Operator access requires a separate grant. Takeover grants no responsibility rights. Done does not resolve exceptions.')),
+    h('p', { style: props.hint }, t('开启后，普通模式的主协调者默认可读取和处置本会话的直属回件。原有拒绝或撤权优先，操作员权限需单独授予。',
+      'In ordinary mode, leads can read and update direct replies to their own session by default. Prior denials and revocations take precedence. Operator access requires a separate grant.')),
     h('p', { style: props.hint }, t('新主会话沿用此设置。已有会话从下一安全边界起对新件使用短通知，关闭后新件回到原生投递。在途消息不改道。',
       'New main sessions inherit this choice. Existing sessions switch at the next safe boundary. New arrivals use short notices when enabled and native delivery when off. In-flight messages keep their route.')))
 }
@@ -123,7 +123,7 @@ function InboxScope(props: Scope): ReactElement {
     off: t('接管已关闭', 'Takeover off'),
     'workspace-disabled': t('请开启协作管理', 'Enable collaboration'),
     'decision-only': t('仅待你裁决模式，请改为完整协作', 'Decision-only mode. Enable full collaboration'),
-    'record-disabled': t('请允许完整记录工具', 'Allow full record tool access'),
+    'record-disabled': t('请开启协作观测权限', 'Enable Collaboration observations'),
     unverified: t('工作区未核实', 'Workspace not verified'),
   }
   const label = global ? t('全局默认', 'Global default') : t('工作区设置', 'Workspace override')

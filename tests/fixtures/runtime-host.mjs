@@ -223,7 +223,7 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
     units, grants, observations, gitCalls, guards, notificationCalls,
     setNotify(fn) { notify = fn },
     async reopen() { await runtime.dispose(); runtime = wrapRuntime(await createRuntime(ports, { runtimeId: 'fixture-' + ++serial, consumptionTimeoutMs, ...(now ? { now } : {}) })); f.runtime = runtime; return runtime },
-    async read(id = 'root', who = caller(id)) { return runtime.readSession(who, id, signal()) },
+    async read(id = 'root', who = operator) { return runtime.readSession(who, id, signal()) },
     async save(intent) { return runtime.savePolicy(operator, intent, (await runtime.readPolicy(operator, signal())).revision, signal()) },
     async apply(action, fields, id = 'root', who = caller(id)) {
       const before = await runtime.legacySnapshot(who, id)
@@ -231,12 +231,6 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
     },
     async window(action, localTicketId, fields = {}, id = 'root') {
       return runtime.applyTicketWindow(caller(id), id, { operationId: 'ticket-' + ++serial, workflowId: 'flow', localTicketId, action, ...fields }, signal())
-    },
-    async assign(sessionId, workflowId, ticketIds = [], from = 'root') {
-      return runtime.assign(caller(from), { sessionId, workflowId, ticketIds }, signal())
-    },
-    exec(id = 'root', callId = 'delegate-' + ++serial) {
-      return { name: 'workflows_delegate', arguments: {}, callId, rootCallId: callId, token: {}, agent: agents.get(id), signal: signal(), deferContext() {}, concludeTurn() {} }
     },
     stop(item) { stops.push(item); stopRevision += 1 },
     async created(a) { agents.set(a.id, a); await runtime.created(caller(a.id), signal(), a) },
@@ -268,12 +262,47 @@ export function withLegacySeed(instance, ports) {
   return instance
 }
 
-// Supply a document at the Host file boundary. Identity and permissions must be
-// resolved by the real map and grant paths, not by an instrument write.
+// Upgrade input only. Derive retained copies from the versioned originals, never
+// from the result of the read or cleanup operation under test.
+export async function seedLegacyHistory(f, sessionId = 'root') {
+  const { createHash } = await import('node:crypto')
+  const { SessionHistory, parseHistoryDocument } = await import('../../src/controls/history.ts')
+  const { referenceIdentityHistory } = await import('../../src/controls/instruments.ts')
+  const ports = f.runtimePorts ?? f.ports
+  const records = await f.runtime.legacySnapshot(operator, sessionId)
+  const key = records.instance.instrumentInstanceId
+  const table = 'history_' + createHash('sha256').update(key).digest('hex').slice(0, 56)
+  const storage = await ports.openUnitStorage(table, parseHistoryDocument)
+  const history = new SessionHistory(records.instance, storage)
+  const observations = []
+  for (const row of [...records.workflows, ...records.taskReferences]) {
+    const task = 'localTicketId' in row
+    const recordId = task ? JSON.stringify([row.workflowId, row.localTicketId]) : row.workflowId
+    for (const h of task ? referenceIdentityHistory(row) : row.history) observations.push({
+      kind: task ? 'task-reference' : 'workflow', recordId, recordKey: recordId, version: h.revision,
+      snapshot: { ...h.value, references: h.references },
+      source: { kind: 'authored', domain: 'instruments', author: h.author, recordedAt: h.recordedAt, coverage: 'recorded-history' },
+    })
+  }
+  const windows = await ports.windowStorage.read(key)
+  for (const op of [...(windows?.retainedOperations ?? []), ...(windows?.operations ?? [])]) {
+    if (op.kind !== 'knowledge') continue
+    observations.push({
+      kind: 'runtime-knowledge', recordId: key, recordKey: op.operationId, version: op.revision,
+      snapshot: { operation: op, payload: JSON.parse(op.fingerprint) },
+      source: { kind: 'program', domain: 'windows', author: op.caller === null ? null : { principalId: op.caller },
+        recordedAt: null, coverage: 'recorded-history' },
+    })
+  }
+  await history.capture(observations)
+  return history
+}
+
+// Supply the source at the Host file boundary; bind through the real user path.
 export async function bindTasks(f, workflowId, ticketIds, root = f.root?.id ?? 'root') {
   const ports = f.runtimePorts ?? f.ports ?? f.mounted.ports
   const fallback = ports.readDeliverySource ??= async () => { throw new Error('unknown fixture document') }
-  const { configuration } = await f.runtime.deliveryMap(caller(root), root, { action: 'mapped' }, signal())
+  const { configuration } = await f.runtime.deliveryMap(operator, root, { action: 'mapped' }, signal())
   const batch = 'Fixture' + configuration, source = `plans/${batch}/delivery.md`
   const nodes = ticketIds.map((_, i) => ({ node: 'D' + i, stage: 'ready' }))
   const handles = Object.fromEntries(nodes.map(({ node }, i) => [node, ticketIds[i]]))
@@ -282,12 +311,12 @@ export async function bindTasks(f, workflowId, ticketIds, root = f.root?.id ?? '
     ? { root: '/fixture', text } : fallback(who, path, ...args)
   const mapping = { workflowId, batch, source, section: 'delivery', rows: 'nodes', key: ['batch', 'node'],
     handles, display: { stage: 'stage' }, occupancy: { idle: ['ready'] } }
-  return f.runtime.deliveryMap(caller(root), root, { action: 'map', operationId: 'bind-' + batch,
+  return f.runtime.deliveryMap(operator, root, { action: 'map', operationId: 'bind-' + batch,
     expectedRevision: configuration, mapping }, signal())
 }
 
 // Installed SDK registries + actual mountHost/RuntimeFacade composition. No GUI/profile boot.
-export async function mountedFixture(t, { workspacePath = '/fixture', futureNativeActivityKnown = false, delegate = false, seedUnits = new Map(), sessionLogs = new Map(), configureBeforeMount, onWorkflows, workflowManager, runtimeCreated, enabledNativeCounter = false } = {}) {
+export async function mountedFixture(t, { workspacePath = '/fixture', futureNativeActivityKnown = false, seedUnits = new Map(), sessionLogs = new Map(), configureBeforeMount, onWorkflows, workflowManager, runtimeCreated, enabledNativeCounter = false } = {}) {
   const ctx = new sdk.Context(), agents = new Map(), nativeLive = new Set()
   const root = actualAgent('root', { cwd: workspacePath }), child = actualAgent('child', { cwd: workspacePath, parent: 'root', managed: true })
   agents.set(root.id, root); agents.set(child.id, child)
@@ -330,7 +359,7 @@ export async function mountedFixture(t, { workspacePath = '/fixture', futureNati
       return [...nativeLive].map(id => ({ kind: 'child', id, mode: 'continuable', label: 'fixture-live', activity: 'running', hasChildren: false }))
     } })
   }
-  const mounted = await host.mountHost(ctx, { delegate, onWorkflows, workflowManager, async createRuntime(ports) {
+  const mounted = await host.mountHost(ctx, { onWorkflows, workflowManager, async createRuntime(ports) {
     const openRuntime = ports.openRuntimeStorage.bind(ports)
     ports.openRuntimeStorage = async parse => { runtimeStorage = await openRuntime(parse); return runtimeStorage }
     // Only nativeActivity is simulated here; nativeSubagentActivity stays the host counter
@@ -374,6 +403,12 @@ export async function mountedFixture(t, { workspacePath = '/fixture', futureNati
   if (enabledNativeCounter) await saveEnabledFixturePolicy(policy())
   withLegacySeed(runtime, fixturePorts)
   return { runtimePorts: fixturePorts, ctx, root, child, agents, nativeLive, peer, runtime, mounted, sessionLogs, sessionReads, saveEnabledFixturePolicy,
+    async documentMapping(request, sessionId = 'root', control = signal()) {
+      const { TypertGatewayService } = await load('@deepseek-ai/dsh-api-gateway')
+      const gateway = ctx.get('typertGateway') ?? new TypertGatewayService(ctx, {})
+      return gateway.invoke({ namespace: 'workflowsControls', method: 'documentMapping',
+        args: { sessionId, request }, peer, signal: control })
+    },
     // Write fixture input at the raw KV boundary, never through a product adapter.
     seedUnopenedUnit(name, key, value) {
       assert.equal(openedUnits.has(name), false, `already opened: ${name}`)

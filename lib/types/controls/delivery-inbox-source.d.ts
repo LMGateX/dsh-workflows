@@ -1,5 +1,4 @@
 import type { ComputePool } from '../compute/pool.js';
-import type { InboxResponsibility } from './delivery-responsibility.js';
 export declare const partialReviewLimit = 64;
 /** Host snapshots authority and an exclusive log bound before entering this module. */
 export interface InboxSource {
@@ -16,8 +15,6 @@ export interface InboxSource {
     memberModes?: ReadonlyMap<string, 'continuable' | 'external'>;
     memberNames?: ReadonlyMap<string, string>;
     replyAgents?: ReadonlyMap<string, string>;
-    /** Present only on a separately facts-authorized read. Never retained in Index. */
-    responsibility?: InboxResponsibility;
     readEvents(from: number, end: number): readonly unknown[] | Promise<readonly unknown[]>;
     intervals?: readonly {
         from: number;

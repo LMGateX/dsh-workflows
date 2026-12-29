@@ -7,4 +7,4 @@ Read the request and current behavior. Separate confirmed scope, non-goals and a
 
 Ask only questions that change an observable outcome. For example, should an export contain all matching rows or only the current page? Give a concrete example where the answers differ.
 
-Use `workflows_decision` if available and authorized, otherwise ask directly. Do not treat a recommendation or silence as agreement. Hand confirmed cases to `technical-design`; mark blocked cases explicitly.
+Check the original question and any replies first. Ask directly about what remains. Do not treat a recommendation or silence as agreement. Hand confirmed cases to `technical-design`; mark blocked cases explicitly.

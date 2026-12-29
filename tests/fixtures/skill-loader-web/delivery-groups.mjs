@@ -28,7 +28,7 @@ async function check(ctx, peer, preset, { agent, turn, requests }) {
   const { workspaceId, policyRevision, leadRef } = await rpc(agent.id, 'deliverySettings')
   await rpc(agent.id, 'configureDelivery', { operationId: 'enable-hints', workspaceId, expectedPolicyRevision: policyRevision,
     confirmed: true, expectedGrantRevision: 0, enabled: true, leadRef, level: 'L1',
-    grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'], operator: [], member: [] } })
+    grants: { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] } })
   const a = await paused(ctx, peer.peer, agent, 'standard', 'alpha', 'A1', false)
   try {
     await send(ctx, peer, agent, 'bravo', 'OTHER-B1')

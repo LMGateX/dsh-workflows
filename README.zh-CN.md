@@ -1,10 +1,10 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.33.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.33.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.33.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.34.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.34.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.34.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。普通会话中的模型可见主工作流和附加包的有效成员归属，不注入流程指令，也不自动加载入口。协作控制独立于工作流选择。
 
-**0.33.0 · [只绑定原件](CONTROLS.md#delivery-map)。** 任务授权、责任和 Team 关联从当前交付原文核实，不再创建会话业务分组或逐项登记任务。旧身份保留为历史，不自动承接权限。
+**0.34.0 · [在设置中绑定原件](CONTROLS.md#delivery-map)。** 用户管理交付和裁决来源。Agent 读原件，用 DSH 原生委派和消息，可选收件箱核直属回件。原生 Team 共享板不变。插件不再登记任务、跟踪责任或自动监督交付。
 
 **0.32.0 · [并行槽位](CONTROLS.md#delivery-map)。** S 看运行中的子代理，T 看进行中的节点，阻塞不计入 T。悬停或聚焦看组成，点 T 打开进行中列表。
 
@@ -12,7 +12,7 @@
 
 **0.30.0 · [文档映射](CONTROLS.md#delivery-map)。** 交付和待决问题只在项目原文维护，不再另建会话账。可独立绑定一种或两种来源，界面据此显示进度、T 占用与待答问题。插件不再跟踪工作树，改用工作流约定、Git 和 DSH 原生工具。
 
-**升级前先[清点交接](MIGRATION.md#source-identity)。** 替换插件前保全在办责任、未决题、凭据和工作树保管关系。旧数据不是现役备用来源。装包不移交委派、不授予清退权。
+**升级前先[清点交接](MIGRATION.md#management-cutover)。** 替换插件前保全在办责任、未决题、凭据和工作树保管关系。旧数据不是现役备用来源。装包不移交委派、不授予清退权。
 
 [只指定下一个新会话用于创作](#authoring-session)。改写工作流时不加载主工作流和附加包。旧会话照常工作，之后再新建的会话自动恢复普通模式。
 
@@ -28,14 +28,14 @@
 
 在 Web 插件设置顶部核对「配置编辑范围」，从「概览」看实际值与来源。可选「仅工作流」「轻量协作」「完整协作（推荐）」或「自定义」。预览差异后「确认加入草稿」，跨分类、切换范围仍保留普通策略草稿。核对所有范围的变更后统一保存或放弃。恢复继承会移除覆盖，不是照抄全局值。
 
-- **工作流管理、Skill 加载**：管理绑定和加载器。**协作与资源**：核对 T/S、协作身份和文档映射工具；在「概览」检查插件和协作开关，预设不代开总闸。
-- **责任与交付 → 交付策略**：选全局默认或已核实的工作区。核对跟踪、提醒和整组本人、协调者、成员权限，尤其是读原文和处置，再点「确认并保存策略」。只影响仍继承的范围。工作区或会话要固定当前值（包括关闭），先勾选「即使值相同，也单独保存整组，不跟随上级」再确认。若某个主会话要例外，在「责任与交付 → 会话授权」中单独关闭并保存；想重新跟随，选「恢复继承」后再确认保存。委派、收件和历史各自独立，不补授过去无权读取的原文。
-- **收件与回流**：设置接管。在主会话右栏「协作 → 未结回件」看原件，到「在办与例外」核对申请和处置。**裁决与授权**：另行确认推荐支持。预设和模型工具不能代授交付权限或推荐支持。切换目标或退出会丢弃未保存的授权草稿，离开前分别核对保存回执；冲突时重读并核实来源再改。
+- **工作流管理、Skill 加载**：管理来源和加载器。展示进度或待裁决问题时，在「概览」核对插件和协作开关，在「协作与资源 → 访问权限」核对「协作观测」和「文档映射」。预设不代开总闸。
+- **收件与回流**：分别保存收件路由、收件策略和会话授权。在主会话右栏「协作 → 未结回件」看回件。切换目标前核实每次保存的回执；冲突后重读设置，保留明确拒绝。
+- **裁决与授权**：用户另行确认推荐支持。策略和历史由用户管理。预设和模型工具不能代授收件权限或推荐支持。
 - **界面与通知、数据与历史、高级与诊断**：调整显示、查看留存记录或排查异常。会话状态详情仍在右栏。
 
 **输入框上方**点「展开 Workflows 摘要」或首行右侧的 ▴「收起 Workflows 摘要」。窄屏默认收起，宽屏默认展开，浏览器分别记住选择；存储不可用时仍可切换。收起保留待裁决提示，不改变权限、订阅、计数或通知。下文输入区操作请先展开摘要。
 
-**绑定一次。** 获权普通主会话用 `workflows_mapping` 的 `action: "mapped"` 核对配置和来源健康，`map` 绑定、`unmap` 解绑。`kind` 默认 `delivery`，问题用 `decisions`。见[示例与条件](CONTROLS.md#delivery-map)。显示无需同步或逐项登记。映射不授权。
+**绑定一次。** 打开「文档映射」，选择普通主会话，选「交付」「裁决单文件」或「裁决集合」。填工作区相对路径，核实[格式声明](CONTROLS.md#delivery-format)，点「核对绑定 → 确认绑定」，再查已保存的来源。工作流可以建议格式，不授予读取权、不改已有绑定。无需逐项登记。
 
 **读数。** 点状态查节点和原因。T 只计进行中。暂停不解除责任。S 看原生运行。缺数据不按零算。Agent 直接读原文；按工作区选择 `injectT` 只提示配置参考值，不提供占用、节点状态或余量。轮内 T/S 调值随下一次自然请求更新，不唤醒 Agent。
 
@@ -47,17 +47,17 @@
 
 **当前收件箱**显示工作区已保存的开关和来源，动态生效，无需重启。可在同一卡片的「查看主会话」中选择会话，核对新件走 Workflows 短通知还是原生投递及原因。没有选择时只显示工作区状态；无法确认时标为未核实。
 
-在 Web 插件设置的「收件与回流」找到**收件箱 → 由 Workflows 接管收件箱**。无需先选会话或切换加载器。全局默认初始为「关」。选工作区，选「继承全局」「开」或「关」，点「保存工作区设置」。继承会移除本区覆盖。核对来源和投递说明；保存未确认先重读，已保存不等于已接管。
+在 Web 插件设置的「收件与回流」找到**收件路由 → 由 Workflows 接管收件箱**。无需先选会话或切换加载器。全局默认初始为「关」。选工作区，选「继承全局」「开」或「关」，点「保存工作区设置」。继承会移除本区覆盖。核对来源和投递说明；保存未确认先重读，已保存不等于已接管。
 
-- **关时走原生投递。** 开启后，合格的直属消息和宿主结算首次进入模型时以短通知代替全文。回执、唤醒和取消仍归 DSH。普通主会话须启用协作、允许完整记录且本步收件工具实际可用。Team 和无法核实的情形仍走原生。新建普通会话沿用；已有会话从下一安全边界起切换新件，在途不改道。
-- **未配置交付策略或会话例外时**，接管默认只授予协调者读取和处置本主会话直属回件的权限。会话例外优先于工作区和全局策略。明确关闭跟踪或缺少上述任一权限都会阻止接管。右栏「在办与例外」记录已有责任，关联不派工。L0 不关闭短通知。按名称限制工具时请覆盖 `workflows_inbox`、`workflows_responsibility`。
-- **先看原件再处置。** `workflows_inbox` 的 `list` 一次查当前和待选原文；同一请求内重复查阅复用相同版本，压缩后按预算补回仍有权且缺失的 `current` 和聚焦组未办原文。本人获权后在右栏「未结回件」按发送者或接收序号核对原文、停止原因，有事实权可查入队时责任。只有核实 `replyTo.agent` 才按该地址用原生 `send_message` 回信。办完某版不连带办结另一份结算，也不等于签收。
+- **关时走原生投递。** 开启后，合格的直属消息和宿主结算首次进入模型时以短通知代替全文。回执、唤醒和取消仍归 DSH。普通主会话须启用协作、允许协作观测且本步收件工具实际可用。Team 和无法核实的情形仍走原生。新建普通会话沿用；已有会话从下一安全边界起切换新件，在途不改道。
+- **未配置策略或会话例外时**，接管默认只授予协调者读取和处置本主会话直属回件的权限。会话例外优先于工作区和全局策略。明确关闭跟踪或缺少上述任一权限都会阻止接管。用户本人的权限另核。
+- **先看原件再处置。** `workflows_inbox` 的 `list` 一次查当前和待选原文；同一请求内重复查阅复用相同版本，压缩后按预算补回仍有权且缺失的 `current` 和聚焦组未办原文。本人获权后在右栏「未结回件」按发送者或接收序号核对原文、停止原因。只有核实 `replyTo.agent` 才按该地址用原生 `send_message` 回信。办完某版不连带办结另一份结算，也不等于签收。
 - **按发送者办理。** 用 `groups` 核全部未办，`group` 加 `includeHistory:true` 查更正，`focus` / `unfocus` 只设或清除组书签。面板可预览已选版本或跨页全部匹配，确认后分段归档；可能部分成功，从批次历史核实、续办或恢复。归档不是已办。自动归档默认关，先圈定已核实的普通件再启用；同人后续至少五件办妥且跨三个新收件轮次，单纯经过时间不算。
 - **异常中断后**，已持久化的取消有效；未落盘的取消可能按原 ID 退回。已入步却交接不明的件保留原件引用，在下一次合格原生工作请求提示待核（`delivery=uncertain`）。请人工核对原生记录，不自动重发、不另唤醒。要退回原生投递，请在工作区保存「关」，不直接降级。原权限下仍可找回未结件。
 
 **待你裁决**：展开原题，核对背景、选项和影响。点选只插入草稿，须亲自发送；右栏只读。指定写者核实真实答复后追加到同一道原题；部分答复保留未决范围。无映射可以直接问，不建插件账。
 
-**[推荐支持](CONTROLS.md#decision-map)** 须用户另行授权并核实新题确版凭据。推荐意见、草稿或旧文档都不能证明已采用。缺凭据或须本人确认就直接问用户。采用不等于用户新答复或执行许可。
+**[推荐支持预授权](CONTROLS.md#recommendation)** 默认关闭，仅获权用户可为已打开的普通主会话开启，12 小时只是预选时长。获权普通主会话在提新题前用 `workflows_recommendation` 的 `prepare` 取证，逐题按确版 `adopt`。真人答复优先。缺证、过期或须本人确认均不新采用。指定写者核回执后记回原件；回执本身不关题、不授执行权。
 
 持续方法按窗口净余量供给，不再把宿主触压线当作第二个上限。见[操作说明](CONTROLS.md#session-delivery)及[升级注意事项](MIGRATION.md)。
 
@@ -67,12 +67,12 @@
 
 要让模型调用 Skill 或协作工具，请新建**标准模式**会话。内置**聊天模式**只向模型提供可用的网页工具；出现斜杠菜单候选不代表聊天模式能加载 Skill。
 
-以下为 **0.33.0 示例**，请在对应发行附件和校验清单可用后执行：
+以下为 **0.34.0 示例**，请在对应发行附件和校验清单可用后执行：
 
 ```sh
-gh release download v0.33.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.33.0.tgz' -p 'SHA256SUMS'
+gh release download v0.34.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.34.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.33.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.34.0.tgz"
 ```
 
 按插件管理器提示完成安装，刷新 Web 后确认加载的是对应版本。保留在用的 DSH 和资料；不要为接管编辑预设。目录位于 **DSH Host 所在机器**，仅选择模型获准读取的可信内容。
@@ -83,19 +83,18 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.33.0.tgz"
 
 ## 本会话工作方法
 
-作者可在 Skill 提供可选短指导。受托人通过 `workflows_role` 明确[选用或清除](docs/workflow-guide.md#personal-role)，仅查阅其他 Skill 不换职责。提示不授予权限；普通与 Team 模式只提供协作事实，派工方式由工作流决定。
+作者可在 Skill 提供可选短指导。受托人通过 `workflows_role` 明确[选用或清除](docs/workflow-guide.md#personal-role)，仅查阅其他 Skill 不换职责。提示不授予权限；派工方式由工作流决定。
 
-**可选模型提示（默认关闭）。** 操作者可在启动目标 profile 时用 `--patch <路径>` 配置覆盖层设置 Host 行 `dsh-workflows` 的 `eventReminders`。不是工作区或浏览器的复选框，不弹窗。覆盖会替换整行 `config`，请保留现用渠道、委派等字段。以下示例仅适用于其他选项均为默认值的配置：
+**可选模型提示（默认关闭）。** 操作者可在启动目标 profile 时用 `--patch <路径>` 配置覆盖层设置 Host 行 `dsh-workflows` 的 `eventReminders`。不是工作区或浏览器的复选框，不弹窗。覆盖会替换整行 `config`，请保留现用渠道等字段。以下示例仅适用于其他选项均为默认值的配置：
 
 ```yaml
 - id: dsh-workflows
   config:
     channel: stable
-    delegate: false
     eventReminders: true
 ```
 
-启用协作，允许完整记录且本步可用 `workflows_record`。获权协调端还须明确选用[声明事件提示的工作方法](docs/workflow-author-guide.md#event-reminders)。收到直属消息或结束通知时，本步可附一条指路语，不额外唤醒或自动执行。关闭不影响原生消息。
+启用协作并允许协作观测。获权协调端还须明确选用[声明事件提示的工作方法](docs/workflow-author-guide.md#event-reminders)。收到直属消息或结束通知时，本步可附一条指路语，不额外唤醒或自动执行。关闭不影响原生消息。
 
 ## 版本化工作流
 
@@ -154,6 +153,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.33.0.tgz"
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.33.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.33.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.33.0/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.34.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.34.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.34.0/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

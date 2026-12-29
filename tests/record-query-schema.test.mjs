@@ -1,58 +1,27 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
+import { mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
 
-test('mounted record machine schema accepts only one matching selector form', async t => {
+test('mounted recommendation accepts only the exact credential, continuation and adoption forms', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
   const assembled = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
-  const schema = assembled.tools.find(tool => tool.name === 'workflows_record')
-  assert.ok(schema, 'the admitted record tool advertises the machine schema')
-  assert.doesNotMatch(schema.description, /put-workflow|put-task-reference/)
-  const reference = { source: { kind: 'unverified' }, locator: 'plan' }
-  const validateReference = value => sdk.validateJsonSchemaValue(schema.parameters, { request: { action: 'apply', command: {
-    action: 'put-task-reference', workflowId: 'flow', localTicketId: 'B07/D20', expectedRevision: 1, operationId: 'ref', value,
-  } } })
-  assert.notEqual(validateReference(reference).length, 0)
-  for (const key of ['nodeId', 'batch', 'requirements', 'after', 'owner', 'statuses'])
-    assert.notEqual(validateReference({ ...reference, [key]: 'extra' }).length, 0, key)
-  if (process.env.DSH_CONTROLS_HOST_ROOT) {
-    const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
-    assert.doesNotMatch(renderToolsSdk([schema]), /put-workflow|put-task-reference|action: "apply"/)
-    t.diagnostic('Record PTC SDK bytes: ' + Buffer.byteLength(renderToolsSdk([schema])))
-    t.diagnostic('Record parameter JSON bytes: ' + Buffer.byteLength(JSON.stringify(schema.parameters)))
+  const schema = assembled.tools.find(tool => tool.name === 'workflows_recommendation')
+  assert.ok(schema, 'the ordinary owner receives the scoped recommendation tool')
+  const validate = request => sdk.validateJsonSchemaValue(schema.parameters, { request })
+  const adopt = { action: 'adopt', workflowId: 'flow', decisionId: 'q', questionRevision: 1, documentRevision: 2,
+    optionKey: 'A', policyEpochId: 'epoch', policyRevision: 1, challenge: 'a'.repeat(32), operationId: 'op' }
+  for (const request of [{ action: 'prepare' }, { action: 'prepare', offset: 4, version: 'v' }, { action: 'help' }, adopt])
+    assert.deepEqual(validate(request), [], JSON.stringify(request))
+  for (const field of Object.keys(adopt)) {
+    const incomplete = { ...adopt }
+    delete incomplete[field]
+    assert.notEqual(validate(incomplete).length, 0, field)
   }
-  const validate = query => sdk.validateJsonSchemaValue(schema.parameters, { request: { action: 'read', query } })
-  for (const query of [
-    { kind: 'workflow' },
-    { kind: 'window-execution', limit: null },
-    { kind: 'task-reference', workflowId: 'flow', recordId: '["flow","ticket"]', cursor: 'opaque' },
-    { kind: 'workflow', target: { workflowId: 'flow' } },
-    { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'ticket' } },
-  ]) assert.deepEqual(validate(query), [], JSON.stringify(query))
-
-  for (const [query, repair] of [
-    ...['ticket', 'decision', 'status-count', 'window-ticket', 'pending-release', 'worktree-binding', 'worktree-observation', 'resource']
-      .map(kind => [{ kind }, /request[.]query[.]kind must be one of/u]),
-    [{ kind: 'task-reference', recordId: 'legacy', target: { workflowId: 'flow', localTicketId: 'decision' } }, /cannot be combined/u],
-    [{ kind: 'workflow', workflowId: 'legacy', target: { workflowId: 'flow' } }, /cannot be combined/u],
-    [{ kind: 'task-reference', target: { workflowId: 'flow', decisionId: 'ticket' } }, /matching kind-specific field/u],
-    [{ kind: 'workflow', target: { workflowId: 'flow', axisKey: 'axis' } }, /matching kind-specific field/u],
-    [{ kind: 'task-reference', target: { workflowId: 'flow' } }, /request[.]query[.]target[.]localTicketId/u],
-    [{ kind: 'window-execution', target: { workflowId: 'flow' } }, /target is supported for/u],
-  ]) {
-    assert.notEqual(validate(query).length, 0, JSON.stringify(query))
-    const result = await f.execute('workflows_record', { request: { action: 'read', query } })
-    assert.equal(result.isError, true)
-    assert.match(result.error.message, repair)
-  }
-})
-
-test('Team requests use a positive task revision without any lease generation', async () => {
-  const { parseTeamRequest } = await import('../src/model-tool-contract.ts')
-  const link = { action: 'link', workflowId: 'flow', localTicketId: 'task', taskId: 'id', taskRevision: 1 }
-  assert.deepEqual(parseTeamRequest(link), link)
-  assert.throws(() => parseTeamRequest({ ...link, generation: 1 }), { code: 'invalid-input' })
-  assert.throws(() => parseTeamRequest({ ...link, taskRevision: 0 }), { code: 'invalid-input' })
+  for (const request of [
+    { action: 'prepare', offset: 4 }, { action: 'prepare', version: 'v' }, { action: 'help', workflowId: 'flow' },
+    { action: 'prepare', kind: 'decisions' }, { ...adopt, kind: 'decisions' }, { ...adopt, documentRevision: '2' },
+    { ...adopt, challenge: null }, { action: 'mapped' }, { action: 'map' }, { action: 'unmap' }, { action: 'apply' },
+  ]) assert.notEqual(validate(request).length, 0, JSON.stringify(request))
 })

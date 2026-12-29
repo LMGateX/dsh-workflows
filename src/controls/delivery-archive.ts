@@ -1,7 +1,7 @@
 import { type InboxItem, type InboxState, type InboxUpdate, view } from './delivery-inbox.js'
 import { digest, groupRef, natural, record, resolve, senderKey, type InboxSource } from './delivery-inbox-source.js'
 import { createModelOutput, jsonBytes, MODEL_READ_LIMIT, MODEL_RECEIPT_LIMIT } from './model-output.js'
-import { freezeBatch, latest, key, only, progressAt, summary, text, threshold, token, type ArchiveState, type Batch, type Key, type Row } from './delivery-archive-state.js'
+import { freezeBatch, latest, key, only, progressAt, summary, text, threshold, token, type ArchiveState, type Key, type Row } from './delivery-archive-state.js'
 export { type ArchiveState, validateArchive, parseArchiveReceipt, archiveRevisions } from './delivery-archive-state.js'
 
 function scopeOf(source: InboxSource) {
@@ -42,7 +42,7 @@ function activeSenders(state: InboxState, items: InboxItem[]) {
 
 function automaticBlock(item: InboxItem, busy: Set<string>) {
   if (item.stateRevision !== 0 || item.archived) return 'retained'
-  if (item.kind !== 'agent-message' || item.responsibilities?.length) return 'ineligible'
+  if (item.kind !== 'agent-message') return 'ineligible'
   if (busy.has(senderKey(item))) return 'focused'
 }
 

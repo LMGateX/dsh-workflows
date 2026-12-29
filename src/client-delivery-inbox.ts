@@ -4,7 +4,7 @@ import type { CSSProperties, ChangeEvent, ReactElement } from 'react'
 import { DeliveryArchive } from './client-delivery-archive.js'
 
 export type Props = {
-  t(zh: string, en: string): string; writable: boolean; canReadFacts: boolean; operationId(): string
+  t(zh: string, en: string): string; writable: boolean; operationId(): string
   field: CSSProperties; line: CSSProperties; group: CSSProperties
   button(name: string, label: string, click: () => void, disabled: boolean): ReactElement
   request<T>(command: object, signal: AbortSignal): Promise<T>
@@ -22,8 +22,6 @@ type Item = Exact & {
   form: 'relay' | 'notice'; sender: string; senderSessionId: string; senderCreatedAt?: number; agentName?: string; continuable?: boolean; replyTo?: { agent: string }
   stopReason?: string; summary?: string; delivery?: 'uncertain' | 'notice'; enqueuedAt?: number; receivedAt?: number
   previousBySender?: { basis: 'same-sender'; seq: number; arrivalIndex?: number; messageId: string }
-  responsibilities?: { workflowId: string; localTicketId: string
-    role: string; slot: string; delegationVersion: string; revision: number }[]
 }
 type Page = { action: 'list'; items: Item[]; total: number; next: string | null; complete: boolean;
   coverage: { startSeq: number; end: number; gap: boolean; newer: boolean; from?: number; through?: number;
@@ -80,10 +78,7 @@ function check(page: Page, history: boolean) {
       || item.replyTo !== undefined && (item.continuable !== true || !valid(item.senderCreatedAt) || typeof item.replyTo.agent !== 'string' || !item.replyTo.agent)
       || item.previousBySender !== undefined && (!valid(item.senderCreatedAt) || !valid(item.previousBySender.seq)
         || item.previousBySender.arrivalIndex !== undefined && !valid(item.previousBySender.arrivalIndex) || typeof item.previousBySender.messageId !== 'string')
-      || [item.agentName, item.summary, item.stopReason].some(text => text !== undefined && typeof text !== 'string')
-      || item.responsibilities !== undefined && (!Array.isArray(item.responsibilities) || item.responsibilities.some(link =>
-        !valid(link.revision)
-        || [link.workflowId, link.localTicketId, link.role, link.slot, link.delegationVersion].some(v => typeof v !== 'string')))) throw new Error()
+      || [item.agentName, item.summary, item.stopReason].some(text => text !== undefined && typeof text !== 'string')) throw new Error()
     if (item.unavailable) continue
     if (!Array.isArray(item.blocks) || !item.blocks.length || item.blocks.some(block => block.type !== 'text' || typeof block.text !== 'string')) throw new Error()
   }
@@ -110,8 +105,7 @@ async function assemble(first: Page, request: Props['request'], signal: AbortSig
         if (!metadataChunk || chunk || metadataDigest !== undefined || metadataChunk.digest !== waiting.digest
           || JSON.stringify(item) !== waiting.header) throw new Error()
       } else if (metadataChunk || (chunk && (item.unavailable || item.blocks))) throw new Error()
-      if (metadataDigest !== undefined && (!/^[a-f0-9]{64}$/.test(metadataDigest)
-        || item.summary !== undefined || item.responsibilities !== undefined)) throw new Error()
+      if (metadataDigest !== undefined && (!/^[a-f0-9]{64}$/.test(metadataDigest) || item.summary !== undefined)) throw new Error()
       let body = item
       if (piece) {
         if (!valid(piece.totalBytes) || typeof piece.text !== 'string' || !piece.text || !/^[a-f0-9]{64}$/.test(piece.digest)) throw new Error()
@@ -132,7 +126,7 @@ async function assemble(first: Page, request: Props['request'], signal: AbortSig
         const value = JSON.parse(content)
         if (waiting) {
           if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length
-            || Object.keys(value).some(key => key !== 'summary' && key !== 'responsibilities')) throw new Error()
+            || Object.keys(value).some(key => key !== 'summary')) throw new Error()
           items.push({ ...waiting.body, ...value })
           waiting = undefined
           continue
@@ -186,7 +180,7 @@ function ordered(items: Item[], bySender: boolean) {
 }
 
 export function DeliveryInbox(props: Props) {
-  const { t, canReadFacts, writable, operationId, field, line, group, button, request } = props
+  const { t, writable, operationId, field, line, group, button, request } = props
   const [archive, manage] = useState<{ selected: Exact[]; groupIds: string[] }>()
   const [checked, mark] = useState<string[]>([])
   const active = useRef<AbortController | null>(null)
@@ -289,8 +283,8 @@ export function DeliveryInbox(props: Props) {
     state === 'refreshFailed' && h('div', { role: 'alert' }, t('已收到逐项回执，刷新失败。请只刷新，不重做处置。', 'Item receipts received, refresh failed. Refresh only; do not repeat the update.')),
     page && h('div', { style: group },
       h('strong', null, page.coverage.gap ? t('覆盖有缺口，已见 ', 'Coverage gaps. Visible: ') : query.action === 'group' ? t('本组回件 ', 'Group items ') : t('未结回件 ', 'Open inbox '), page.total),
-      h('small', null, t('已办与归档不同，均不关闭待办动作。', 'Done and archived are distinct. Neither closes outstanding work.'),
-        canReadFacts ? t('请另查在办与例外。', ' Check Work & exceptions separately.') : t('未授权查看责任事实，请通过原渠道核实。', ' No access to responsibility facts. Check through the original channel.')),
+      h('small', null, t('已办与归档不同，均不关闭待办动作。请通过原渠道核实。',
+        'Done and archived are distinct. Neither closes outstanding work. Verify through the original channel.')),
       h('small', null, t('当前读取覆盖起点 ', 'Current read coverage starts at '), page.coverage.startSeq,
         t(' · 上界（不含）', ' · Exclusive end: '), page.coverage.end, page.coverage.newer && t(' · 有新件，请刷新', ' · New arrivals; refresh')),
       h('small', null, t('接回的旧件可能早于起点。', 'Carried items may predate this interval.')),
@@ -323,9 +317,6 @@ export function DeliveryInbox(props: Props) {
           h('div', null, item.messageId, ' · ', exact(item), ' · r', item.stateRevision),
           item.enqueuedAt !== undefined && h('div', null, t('入队：', 'Queued: '), new Date(item.enqueuedAt).toLocaleString()),
           item.receivedAt !== undefined && h('div', null, t('接收：', 'Received: '), new Date(item.receivedAt).toLocaleString())),
-        canReadFacts && !!item.responsibilities?.length && h('div', null, h('strong', null, t('入队时责任', 'At arrival')),
-          item.responsibilities.map((link, index) => h('div', { key: index }, link.workflowId, ' / ', link.localTicketId, ' · ',
-            link.role, link.slot !== link.role && ' / ' + link.slot, t(' · 委派版本 ', ' · Delegation '), link.delegationVersion, ' · r', link.revision))),
         item.previousBySender?.basis === 'same-sender' && h('small', null, t('同一发送者的上一件：#', 'Previous from same sender: #'),
           sequenceLabel(item.previousBySender), ' · ', item.previousBySender.messageId,
           t('。仅同一发送者，不证明同次运行或回复关系。', '. Same sender only; not proof of the same run or a reply.')),

@@ -38,7 +38,7 @@ async function flushEffects(f) {
   await f.runtime.serializePolicyPermission(async () => undefined)
 }
 
-test('cancelling a selected historical read frees the FIFO before storage returns and never writes or notifies', async t => {
+test('cancelling an operator history query frees the FIFO before storage returns and never writes or notifies', async t => {
   const f = await mountedRecords(t)
   const notices = []
   f.root.steer = message => { notices.push(message) }
@@ -52,7 +52,7 @@ test('cancelling a selected historical read frees the FIFO before storage return
   t.mock.method(store, 'compareAndSwap', (...args) => { calls++; return cas(...args) })
   const stop = new AbortController(), reason = new Error('cancel selected read')
   let disposition = 'pending'
-  const selected = control => f.runtime.readModelCurrent(caller('root'), 'root', control, 'task-reference')
+  const selected = control => f.runtime.historyAction(operator, 'root', { action: 'query', query: { kind: 'task-reference' } }, control)
   const pending = selected(stop.signal).then(
     () => { disposition = 'fulfilled' }, error => { disposition = error })
   let whileHeld, laterEffectPassed = false
@@ -67,15 +67,16 @@ test('cancelling a selected historical read frees the FIFO before storage return
     await next
   } finally { permit.resolve(); await pending }
   await flushEffects(f)
-  const cancelledView = await f.runtime.readSession(operator, 'root', signal())
+  const cancelledView = await f.runtime.legacySnapshot(operator, 'root')
   assert.deepEqual({ outcome: disposition instanceof Error ? disposition.message : disposition, casCalls: calls,
-    taskReferences: cancelledView.records.taskReferences.length, notices: notices.length, intents: (await f.runtimeStorage.read())?.notifications.length ?? 0 },
+    taskReferences: cancelledView.taskReferences.length, notices: notices.length, intents: (await f.runtimeStorage.read())?.notifications.length ?? 0 },
   { outcome: reason.message, casCalls: 0, taskReferences: 1, notices: 0, intents: 0 })
   assert.equal(whileHeld[0], reason, 'preserve the exact caller reason before the original read settles')
   assert.equal(whileHeld[1], true, 'the already-open pure read no longer holds the policy FIFO')
 
   const recovered = await selected(signal())
-  assert.equal(recovered.collections['task-reference'].rows.length, 1)
+  assert.equal(recovered.sourceRevisions.records, 2)
+  assert.deepEqual(recovered.rows, [], 'source reads never backfill historical copies')
   assert.equal(calls, 0)
   assert.equal(notices.length, 0)
 })
@@ -100,7 +101,7 @@ for (const outcome of ['committed', 'receipt lost', 'conflict']) {
     })
     const stop = new AbortController(), reason = new Error('cancel after record dispatch')
     let settled = false, laterEffectPassed = false
-    const compact = control => f.runtime.historyAction(caller('root'), 'root', {
+    const compact = control => f.runtime.historyAction(operator, 'root', {
       action: 'compact-source', domain: 'records', request: { operationId: 'compact-history', expectedRevision: 2 },
     }, control)
     const operation = compact(stop.signal).finally(() => { settled = true })
@@ -119,7 +120,9 @@ for (const outcome of ['committed', 'receipt lost', 'conflict']) {
     const view = await f.runtime.readSession(operator, 'root', signal())
     assert.equal(calls, 1, 'an aborted CAS conflict must not retry')
     assert.equal(view.records.revision, outcome === 'conflict' ? 2 : 3)
-    assert.equal(view.records.taskReferences[0].value.locator, 'tasks:A')
+    assert.deepEqual(view.records.taskReferences, [])
+    const retained = await f.runtime.legacySnapshot(operator, 'root')
+    assert.equal(retained.taskReferences[0].value.locator, 'tasks:A')
     if (outcome === 'committed') {
       assert.equal(result.sourceOutcome, 'completed')
       assert.equal(result.appliedRevision, 3)
@@ -180,7 +183,9 @@ test('historical references retain workflow identity without exposing a ticket, 
     value: { ...reference.value, locator: 'other:A', label: 'Independent identity' } })
   const read = () => f.runtime.readSession(operator, 'root', signal())
   const before = await read()
-  assert.deepEqual(before.records.taskReferences.map(row => [row.workflowId, row.localTicketId, row.value.locator]).sort(),
+  assert.deepEqual(before.records.taskReferences, [])
+  const retained = await f.runtime.legacySnapshot(operator, 'root')
+  assert.deepEqual(retained.taskReferences.map(row => [row.workflowId, row.localTicketId, row.value.locator]).sort(),
     [['flow', 'A', 'tasks:A'], ['other', 'A', 'other:A']])
   assert.equal(before.windows.T, undefined)
   assert.equal(before.pendingRelease, undefined)
@@ -199,4 +204,5 @@ test('historical references retain workflow identity without exposing a ticket, 
   const after = await read()
   assert.equal(after.records.businessRevision, 4)
   assert.deepEqual(after.records.taskReferences, before.records.taskReferences)
+  assert.deepEqual((await f.runtime.legacySnapshot(operator, 'root')).taskReferences, retained.taskReferences)
 })

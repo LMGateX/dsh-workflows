@@ -1,5 +1,3 @@
-import type { SupervisionSettings } from './supervision-config.js';
-import type { SupervisionLedgerSummary } from './supervision-ledger.js';
 export declare const SUPERVISION_TRIGGERS: readonly ["scheduled", "suspicion"];
 export declare const SUPERVISION_VERDICTS: readonly ["on-track", "suspicion", "uncertain"];
 export declare const SUPERVISION_SEVERITIES: readonly ["info", "concern", "alert"];
@@ -57,21 +55,4 @@ export interface SupervisionDocument {
     readonly dailyTokens: number;
     readonly episodes: readonly SupervisionEpisode[];
 }
-export declare function initialSupervisionDocument(ownerSessionId: string, workspaceId: string, now: number): SupervisionDocument;
 export declare function parseSupervisionDocument(value: unknown): SupervisionDocument;
-/** A short support surge is not authority to push an alert into the owner's input. */
-export declare function hasSupervisionDeliveryEvidence(summary: SupervisionLedgerSummary, settings: SupervisionSettings, now: number): boolean;
-export declare function decideSupervisionTrigger(document: SupervisionDocument, settings: SupervisionSettings, summary: SupervisionLedgerSummary, now: number, ticketSuspicionMode?: 'auto' | 'off', suspicionEvidence?: SupervisionLedgerSummary | null): SupervisionTrigger | null;
-export declare function deterministicReview(trigger: SupervisionTrigger, summary: SupervisionLedgerSummary): SupervisionReview;
-export declare function makeSupervisionEpisode(input: {
-    readonly document: SupervisionDocument;
-    readonly trigger: SupervisionTrigger;
-    readonly review: SupervisionReview;
-    readonly summary: SupervisionLedgerSummary;
-    readonly now: number;
-    readonly delivery: SupervisionDelivery;
-    readonly ticketId?: string | null;
-    readonly research?: boolean;
-}): SupervisionEpisode;
-export declare function withSupervisionEpisode(document: SupervisionDocument, episode: SupervisionEpisode, settings: SupervisionSettings, now: number, tokens?: number): SupervisionDocument;
-export declare function supervisionAgentText(episode: SupervisionEpisode): string;

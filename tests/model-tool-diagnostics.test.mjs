@@ -1,67 +1,41 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { caller, signal, loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
+import { loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
 
-const record = 'workflows_record'
-for (const [kind, repair] of [
-  ['policy.detail', /response field.*locator.*action:"detail"/u],
-  ['window-summary', /action:"read".*overview.*window-execution for execution details/u],
-]) {
-  test(`mounted record explains how to repair an invalid ${kind} query`, async t => {
-    const f = await mountedFixture(t)
-    await f.saveEnabledFixturePolicy(policy())
-    const result = await f.execute(record, { request: { action: 'read', query: { kind } } })
-    assert.equal(result.isError, true)
-    assert.match(result.error.message, /request.query.kind/u)
-    assert.match(result.error.message, repair)
-    assert.ok(result.content.some(block => block.type === 'text' && repair.test(block.text)), 'repair reaches model-facing rendered output')
-  })
-}
+const recommendation = 'workflows_recommendation'
+const retired = ['record', 'assign', 'delegate', 'responsibility', 'team', 'audit', 'controls', 'history', 'mapping']
 
-test('admitted record action and query shapes are discoverable through the public PTC SDK', async t => {
+test('standard and PTC declarations advertise only scoped recommendation operations; replay withdrawal preserves native tools', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const toolStep = sdk.ToolStep.capture(f.ctx.tools, f.root)
   const { tools } = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
-  const schema = tools.find(tool => tool.name === record)
-  assert.ok(schema, 'the actual admitted model schema is visible')
+  const schema = tools.find(tool => tool.name === recommendation)
   const variants = schema.parameters.properties.request.oneOf
-  assert.ok(variants, 'request must not be opaque JSON')
-  const actions = Object.fromEntries(variants.map(variant => [variant.properties.action.const, variant]))
-  assert.deepEqual(Object.keys(actions).sort(), ['detail', 'help', 'read'])
-  assert.deepEqual(actions.help.required, ['action'])
-  assert.equal(actions.help.additionalProperties, false)
-  const query = actions.read.properties.query.oneOf.find(variant => !Object.hasOwn(variant.properties, 'target'))
-  assert.ok(query, 'the schema retains the legacy/unfiltered selector branch')
-  assert.deepEqual(query.required, ['kind'])
-  assert.deepEqual(query.properties.kind.enum, ['workflow', 'task-reference', 'window-execution',
-    'native-execution', 'native-stop', 'capability', 'health'])
-  assert.ok(query.properties.kind.enum.includes('window-execution'))
-  assert.ok(!query.properties.kind.enum.includes('window-summary'))
-  assert.ok(!query.properties.kind.enum.includes('policy.detail'))
-  assert.ok(actions.detail.required.includes('locator'))
-  assert.ok(variants.every(variant => !Object.hasOwn(variant.properties, 'command')))
-  await t.test('SDK declaration exposes these same fields', { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the exact Host SDK external dependency' }, async () => {
-    const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
-    // Inspect only the input signature, not the tool description, field docs or result type.
-    const declaration = renderToolsSdk([schema]).match(/^tools\.workflows_record: \(args: (\{[\s\S]*?)\) => Promise</mu)?.[1]
-      ?.replace(/\/\*\*[\s\S]*?\*\//gu, '')
-    assert.ok(declaration)
-    assert.match(declaration, /action:\s*"help"/u)
-    assert.match(declaration, /action:\s*"read"/u)
-    assert.match(declaration, /kind:\s*"workflow".*"task-reference".*"window-execution"/u)
-    assert.match(declaration, /locator:\s*string/u)
-    assert.match(declaration, /action:\s*"detail"/u)
-    assert.doesNotMatch(declaration, /"(?:apply|put-workflow|put-task-reference|put-decision|put-ticket|window-ticket|worktree-binding|set-task-progress|pending-release)"/u)
-    const { stripSilentPtcSdk } = await import('../src/silent-ptc-sdk.ts')
-    const native = { name: 'native_fixture', description: 'Non-plugin tool', parameters: { type: 'object' }, output: { type: 'string' } }
-    const switchedOff = stripSilentPtcSdk(renderToolsSdk([schema, native]))
-    assert.deepEqual(switchedOff, { status: 'stripped', text: renderToolsSdk([native]) },
-      'withdrawal removes the entire structured declaration without altering the unrelated binding')
-  })
+  assert.deepEqual(variants.map(v => v.properties.action.const).sort(), ['adopt', 'help', 'prepare', 'prepare'])
+  assert.ok(variants.every(v => v.additionalProperties === false))
+  assert.doesNotMatch(JSON.stringify(schema), /workflows_(record|mapping|controls|history)|locator|action:"(?:map|mapped|unmap)"/)
+  const { PtcToolRegistry, renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
+  const registry = new PtcToolRegistry(f.ctx, { name: 'run_code', runtime: { language: 'typescript', programFormat: 'function-body' } })
+  registry.register(f.ctx.tools.get(recommendation, f.root))
+  const sdkText = registry.renderSdk(sdk.ToolStep.capture(registry, f.root))
+  const declaration = sdkText.match(/^tools\.workflows_recommendation: \(args: (\{[\s\S]*?)\) => Promise</mu)?.[1]
+  assert.ok(declaration, sdkText)
+  for (const action of ['prepare', 'help', 'adopt']) assert.ok(declaration.includes('action: "' + action + '"'))
+  for (const field of ['operationId', 'policyEpochId', 'policyRevision', 'challenge', 'decisionId', 'questionRevision', 'documentRevision', 'optionKey'])
+    assert.ok(declaration.includes(field + ':'), field)
+  assert.doesNotMatch(declaration, /locator|mapping|kind:|unmap|content/)
+  const { stripSilentPtcSdk } = await import('../src/silent-ptc-sdk.ts')
+  const native = { name: 'native_fixture', description: 'Non-plugin tool', parameters: { type: 'object' }, output: { type: 'string' } }
+  const legacy = retired.map(suffix => ({ ...native, name: 'workflows_' + suffix, description: 'Historical contract with a locator' }))
+  for (const format of [undefined, 'function-body']) {
+    const historical = renderToolsSdk([schema, ...legacy, native], format)
+    assert.deepEqual(stripSilentPtcSdk(historical), { status: 'stripped', text: renderToolsSdk([native], format) })
+  }
+  t.diagnostic(`Recommendation first step: native ${Buffer.byteLength(JSON.stringify(schema))} bytes; PTC ${Buffer.byteLength(sdkText)} bytes`)
 })
 
-test('mounted record names expected fields without echoing rejected argument keys or values', async t => {
+test('mounted recommendation directs invalid requests to help without echoing rejected argument keys or values', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const before = f.snapshotUnits()
@@ -69,41 +43,14 @@ test('mounted record names expected fields without echoing rejected argument key
   for (const request of [
     { action: privateText },
     { action: 'help', [privateText]: true },
-    { action: 'read', query: { kind: privateText } },
+    { action: 'prepare', [privateText]: privateText },
     { action: 'detail', locator: privateText, [privateText]: true },
     { action: 'apply', command: { action: 'put-workflow', operationId: 'op', workflowId: 'wf', expectedRevision: 0, value: { [privateText]: privateText } } },
   ]) {
-    const result = await f.execute(record, { request })
+    const result = await f.execute(recommendation, { request })
     assert.equal(result.isError, true)
-    assert.match(result.error.message, /request\.(action|query\.kind)|request must/u)
+    assert.match(result.error.message, /published request schema.*request.action=help/u)
     assert.ok(!JSON.stringify({ error: result.error, content: result.content }).includes(privateText), 'input is not diagnostic text')
   }
   assert.deepEqual(f.snapshotUnits(), before, 'rejected arguments never change storage')
-})
-
-test('mounted structured schema preserves null defaults, opaque locators, and returned pagination', async t => {
-  const f = await mountedFixture(t)
-  await f.saveEnabledFixturePolicy(policy())
-  const invoke = async request => {
-    const result = await f.execute(record, { request })
-    assert.notEqual(result.isError, true, JSON.stringify(result.error ?? null))
-    return result.value
-  }
-  const overview = await invoke({ action: 'read' })
-  assert.ok(overview.windows.S, 'omit query for live S')
-  assert.equal(overview.windows.T, undefined)
-  const locator = overview.policy.detail.locator
-  const detail = await invoke({ action: 'detail', locator, offset: null })
-  assert.equal(detail.offset, 0)
-  assert.equal(JSON.parse(detail.data).workspaceEnabled, true)
-  for (const [index, workflowId] of ['w1', 'w2'].entries()) {
-    await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'op-' + index, expectedRevision: index, workflowId, references: null, value: { title: workflowId, axes: [] } }, signal())
-  }
-  const page = await invoke({ action: 'read', query: { kind: 'workflow', limit: null } })
-  assert.equal(page.total, 2)
-  const first = await invoke({ action: 'read', query: { kind: 'workflow', limit: 1 } })
-  assert.equal(first.next.tool, record)
-  const second = await invoke(first.next.request)
-  assert.equal(second.next, null)
-  assert.deepEqual([first.rows[0].recordId, second.rows[0].recordId].sort(), ['w1', 'w2'])
 })

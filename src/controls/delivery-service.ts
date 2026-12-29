@@ -7,10 +7,11 @@ import { rememberFocus } from './delivery-current.js'
 import { deliveryWindow } from './delivery-metrics.js'
 import { planHandoff, type HandoffPlan } from './delivery-handoff.js'
 import type { RuntimeFacade } from '../host.js'
-import { DELIVERY_RIGHTS, responsibilityRead, parseHostJson, type HostCaller, type HostJson } from './remote-contract.js'
+import { INBOX_RIGHTS, parseHostJson, type HostCaller, type HostJson } from './remote-contract.js'
 import { ControlsError, id, invalid, record } from './validation.js'
 import { createDomainVersionedStorage, type VersionedTable, versionedStorageProof } from './versioned-storage.js'
-import type { InboxConfiguration } from './inbox-settings.js'
+import { readEvidence } from './delivery-facts.js'
+import { inboxGrants, type InboxConfiguration } from './inbox-settings.js'
 import { configureDelivery, deliveryKey, effectiveGrant, mutateDelivery, parseDeliveryDocument, permitsTakeover,
   readDelivery, readDeliveryGrant, recordDelivery, switchReceiver, verifyReceiver,
   needsDeliverySync, syncDeliveryPolicy, verifyDeliveryPolicy,
@@ -20,18 +21,15 @@ import { digest, project as inboxIndex } from './delivery-inbox-source.js'
 import { groupsInbox, focusInbox } from './delivery-groups.js'
 import { archiveRead, archiveWrite } from './delivery-archive.js'
 import { jsonBytes, MODEL_RECEIPT_LIMIT } from './model-output.js'
-import { responsibilitySourceToken } from './delivery-facts.js'
-import { assertReportScope, changeResponsibility, currentLink, matchesSource, parseHandle, same, type DeliveryContext, observeResponsibilityRuns, readResponsibilities, responsibilityFacts } from './delivery-responsibility.js'
 import { carryInbox, currentInbox, listInbox, refreshInbox, updateInbox, type InboxItem, type InboxUpdate } from './delivery-inbox.js'
 import { openDeliverySource, type DeliveryLease } from './delivery-source.js'
-import { needsInboxSummary, planInboxReminder, planReminder, reminded, witnessReminder, type ReminderPlan } from './delivery-reminders.js'
+import { needsInboxSummary, planInboxReminder, reminded, witnessReminder, type ReminderPlan } from './delivery-reminders.js'
 
-export type DeliveryAction = 'deliverySettings' | 'configureDelivery' | 'responsibility' | 'inbox'
+export type DeliveryAction = 'deliverySettings' | 'configureDelivery' | 'inbox'
 type PublicationChecks = Array<() => boolean>
 export interface DeliveryProposal {
   current: readonly InboxItem[]
   missing: boolean
-  pending: number | null
   reminder?: ReminderPlan
   reuse?: boolean
   handoff?: HandoffPlan
@@ -65,34 +63,15 @@ function changed(): never {
 function requireGrant(grant: DeliveryDocument['grant'], group: keyof Grants, permission: string) {
   if (!grant.enabled || !grant.grants[group].some(p => p === permission)) deny()
 }
-/** No reverse directory: a lookup must name one scope or handle, and resolve to a
- * single current delegation in the caller's own cut. A directory hit is not delivery. */
-function inquire(doc: DeliveryDocument, ctx: DeliveryContext, raw: Record<string, unknown>, self: string | undefined) {
-  record(raw, 'inquiry', ['action', 'handle', 'scopeRef', 'slot'])
-  if ((raw.handle === undefined) === (raw.scopeRef === undefined)) invalid('choose one inquiry target')
-  const handle = raw.handle === undefined ? undefined : parseHandle(raw.handle)
-  const scope = raw.scopeRef === undefined ? undefined : id(raw.scopeRef, 'scopeRef')
-  const slot = raw.slot === undefined ? undefined : id(raw.slot, 'slot')
-  const key = (h: { workflowId: string; localTicketId: string }) => JSON.stringify([h.workflowId, h.localTicketId])
-  const authorized = new Set(ctx.handles.map(key))
-  const matches = doc.responsibility.links.filter(link => currentLink(link) && authorized.has(key(link.handle)) && matchesSource(link, ctx)
-    && (ctx.coordinator || link.memberRef === ctx.actorRef) && (!slot || slot === link.slot)
-    && (handle ? same(handle, link.handle) : scope === link.scopeRef))
-  if (matches.length !== 1) return { status: 'unknown' }
-  const link = matches[0]!
-  const { role, scopeRef, delegationVersion, revision } = link
-  const contact = link.memberRef === self ? 'self'
-    : ctx.members.some(m => m.memberRef === link.memberRef) ? 'directory' : 'unknown'
-  return { status: 'matched', summary: { role, slot: link.slot, scopeRef, delegationVersion, revision, contact } }
-}
-
 type Workspace = ReturnType<InboxConfiguration['forWorkspace']>
 function settings(doc: DeliveryDocument, workspace: Workspace) {
   const { configured, delivery } = workspace
   const { inherited, enabled, grants, leadRef, grantRevision, level } = effectiveGrant(doc)
   const source = inherited?.source ?? (grantRevision ? 'session' : 'none')
-  return { enabled, grants, leadRef, grantRevision, level, source, policyRevision: delivery.revision, workspaceId: doc.identity.workspaceId,
-    supportedRights: DELIVERY_RIGHTS, startSeq: coverage(doc, enabled && grants.operator.includes('inboxBody') ? 'operator' : 'lead').startSeq ?? doc.intervals.at(-1)?.startSeq ?? null, eligible: true,
+  return { enabled, grants: inboxGrants(grants), canReadEvidence: enabled && grants.operator.includes('facts'),
+    leadRef, grantRevision, level, source, policyRevision: delivery.revision, workspaceId: doc.identity.workspaceId,
+    supportedRights: INBOX_RIGHTS,
+    startSeq: coverage(doc, enabled && grants.operator.includes('inboxBody') ? 'operator' : 'lead').startSeq ?? doc.intervals.at(-1)?.startSeq ?? null, eligible: true,
     takeover: configured && permitsTakeover(doc.grant) && doc.route?.ranges.at(-1)?.end === null }
 }
 // Legacy coverage uses commit offsets, takeover uses enqueue offsets. Clip both
@@ -130,7 +109,7 @@ function publicFailure(error: unknown): never {
   throw new ControlsError('storage-uncertain', 'Delivery unavailable. Recheck the source and recover uncertain writes with the same operation ID.')
 }
 
-/** Shared by operator RPC, the two model tools and on-request restoration. Registry
+/** Shared by operator RPC, the inbox tool and on-request restoration. Registry
  * visibility is a hint only: each operation enters the runtime permission queue,
  * binds the owner creation and instance, and checks the current grant afresh. */
 export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open: () => Promise<Table>,
@@ -142,17 +121,14 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
   }
   function names(agent: Agent, owner: string, workspaceId: string) {
     const root = ctx.agents.get(SessionId(owner))
-    if (!table || !root || root.session.header.id !== owner || (agent !== root && agent.session.header.parentSession !== owner)) return []
+    if (!table || !root || root.session.header.id !== owner || agent !== root) return []
     let grant: ReturnType<typeof readDeliveryGrant>
     try {
       if (!settingsStore) return []
       grant = readDeliveryGrant(table, { workspaceId, ownerSessionId: owner, ownerCreatedAt: root.session.header.createdAt },
         settingsStore.forWorkspace(workspaceId))
     } catch { return [] }
-    if (!grant?.enabled) return []
-    const rights: readonly string[] = agent === root ? grant.grants.lead : grant.grants.member
-    return [...(rights.includes('facts') ? ['workflows_responsibility'] : []),
-      ...(agent === root && rights.includes('inboxBody') ? ['workflows_inbox'] : [])]
+    return grant?.enabled && grant.grants.lead.includes('inboxBody') ? ['workflows_inbox'] : []
   }
 
   async function bind(cut: DeliveryRuntimeCut, caller: HostCaller, signal: AbortSignal, synchronizing = false) {
@@ -194,7 +170,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     return { identity, storage, writer, group, doc, workspace, grant: effectiveGrant(doc), actor, stamp, receiver, source, guard, valid } as const
   }
   type Binding = Awaited<ReturnType<typeof bind>>
-  async function authorizedSource(cut: DeliveryRuntimeCut, b: Binding, lease: DeliveryLease, doc = b.doc) {
+  function authorizedSource(cut: DeliveryRuntimeCut, b: Binding, lease: DeliveryLease, doc = b.doc) {
     if (b.group === 'member') deny()
     const source = sourceOf(doc, lease, b.stamp, b.group)
     // A settings revision fences an in-flight read across the whole table. Only
@@ -204,11 +180,6 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     if (cut.modelInboxAllowed && b.workspace.configured && permitsTakeover(b.grant)
       && b.grant.grants.operator.includes('inboxUpdate') && b.grant.grants.operator.includes('inboxBody')
       && digest(coverage(doc, 'operator')) === digest(coverage(doc, 'lead'))) source.archiveAuthority = source.archiveScope
-    // An inbox grant does not require task mappings. Without a sourced interval,
-    // even a historical message cannot acquire a responsibility annotation.
-    if (b.grant.grants[b.group].includes('facts') && doc.responsibility.links.some(link => link.taskSource)) {
-      source.responsibility = { state: doc.responsibility, instanceId: cut.instance.instrumentInstanceId, ...await meter.measure('factsMs', () => cut.facts('mail')) }
-    }
     return source
   }
 
@@ -262,49 +233,6 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     } finally { lease.close() }
   }
 
-  async function responsibility(cut: DeliveryRuntimeCut, b: Binding, raw: Record<string, unknown>, write: boolean) {
-    requireGrant(b.doc.grant, b.group, 'facts')
-    if (raw.action === 'inquire') requireGrant(b.doc.grant, b.group, 'inquire')
-    const observation = raw.action === 'report' || raw.action === 'propose' || raw.action === 'decide' || raw.action === 'delivery'
-    if (write) {
-      if (!observation && raw.action !== 'link' && raw.action !== 'end' && raw.action !== 'supersede') invalid('unknown action')
-      requireGrant(b.doc.grant, b.group, observation ? raw.action as string : 'link')
-      // Operator RPC shares the coordinator's cut, not the lead's personal attestations.
-      if (b.group === 'operator' && raw.action === 'report'
-        && (raw.observation === 'rechecked' || raw.start !== undefined || raw.review !== undefined)) deny()
-    }
-    const { context } = await meter.measure('factsMs', () => cut.facts())
-    const facts = { ...context, scopeToken: digest([b.stamp, context.scopeToken]), inspectHistory: b.group === 'operator' }
-    const self = b.group === 'operator' ? undefined : facts.actorRef
-    if (raw.action === 'capabilities') {
-      record(raw, 'capabilities', ['action'])
-      const view = responsibilityFacts(b.doc.responsibility, facts)
-      return { subject: b.group, rights: b.doc.grant.grants[b.group], grantRevision: b.doc.grant.grantRevision,
-        hintLevel: b.group === 'lead' ? b.doc.grant.level : 'L0', coverage: view.coverage,
-        linked: view.rows.some(row => row.links.some(link => link.memberRef === self)) }
-    }
-    if (raw.action === 'inquire') return inquire(b.doc, facts, raw, self)
-    if (!write) return readResponsibilities(b.doc.responsibility, facts, raw)
-    const target = parseHandle(raw.handle)
-    // Replays skip the mutation callback; never skip the current assignment check.
-    if ('generation' in raw || 'lastGeneration' in raw) invalid('unsupported responsibility fields')
-    const taskSource = context.taskSource(target)
-    if (!taskSource || !context.handles.some(h => same(h, target))) deny()
-    // Bind the first submission as well as replays to the source shown to the writer.
-    const { expectedSource, ...input } = raw
-    if (expectedSource !== responsibilitySourceToken(taskSource)) changed()
-    if (observation) assertReportScope(b.doc.responsibility, facts, input)
-    const command = { actor: b.actor, operationId: id(raw.operationId, 'operationId'), command: { raw, taskSource }, grantRevision: b.doc.grant.grantRevision }
-    // Keep the draft pure. The writer rechecks the original at CAS; invoke also
-    // rechecks before returning a receipt, including a replay that skips CAS.
-    const saved = await mutateDelivery(b.writer(), b.identity, command, async current => {
-      const responsibility = structuredClone(current.responsibility)
-      const receipt = changeResponsibility(responsibility, facts, input)
-      return { responsibility, receipt }
-    }, b.guard)
-    return { ...record(saved.receipt, 'delivery receipt'), appliedRevision: saved.appliedRevision, replayed: saved.replayed }
-  }
-
   async function inbox(cut: DeliveryRuntimeCut, b: Binding, raw: Record<string, unknown>, write: boolean,
     publish?: PublicationChecks) {
     if (!cut.coordinator || b.group === 'member') return deny()
@@ -314,7 +242,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     if (archive && b.group !== 'operator') return deny()
     const lease = await b.source('tool')
     try {
-      const source = await authorizedSource(cut, b, lease)
+      const source = authorizedSource(cut, b, lease)
       if (!write) {
         const reader = raw.action === 'groups' ? groupsInbox : archive ? archiveRead : listInbox
         const result = await reader(b.doc.inbox, source, raw)
@@ -357,7 +285,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       try {
         const fresh = await b.source('refresh')
         try {
-          const result = await refreshInbox(saved.document.inbox, await authorizedSource(cut, b, fresh, saved.document), receipt)
+          const result = await refreshInbox(saved.document.inbox, authorizedSource(cut, b, fresh, saved.document), receipt)
           if (fresh.valid()) return result
         } finally { fresh.close() }
       } catch { b.guard() }
@@ -367,21 +295,22 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
 
   async function invoke(action: DeliveryAction, caller: HostCaller, sessionId: string, request: unknown, signal: AbortSignal,
     publish?: PublicationChecks): Promise<HostJson> {
-    if (!runtime.withDeliveryContext) return deny()
+    if (!runtime.withDeliveryContext || !['inbox', 'deliverySettings', 'configureDelivery'].includes(action)) return deny()
     try {
       const raw = record(parseHostJson(request), 'delivery')
       const write = action === 'configureDelivery' || action === 'inbox'
         && !['list', 'groups', 'group', 'archiveHistory'].includes(String(raw.action))
-        || action === 'responsibility' && !responsibilityRead(raw.action)
       const result = await runtime.withDeliveryContext(caller, sessionId, signal, write, async cut => {
         if (caller.kind === 'user' && sessionId !== cut.instance.ownerSessionId) return deny()
         const b = await bind(cut, caller, signal)
         let response: unknown
-        if (action === 'responsibility') response = await responsibility(cut, b, raw, write)
-        else if (action === 'inbox') response = await inbox(cut, b, raw, write, publish)
+        if (action === 'inbox') response = await inbox(cut, b, raw, write, publish)
         else {
           if (b.group !== 'operator' || !cut.coordinator) return deny()
-          if (action === 'deliverySettings') {
+          if (action === 'deliverySettings' && raw.action === 'evidence') {
+            requireGrant(b.doc.grant, 'operator', 'facts')
+            response = readEvidence(b.doc, caller.principalId, b.stamp, raw)
+          } else if (action === 'deliverySettings') {
             record(request, 'settings', [])
             response = settings(b.doc, { ...b.workspace, configured: cut.modelInboxAllowed && b.workspace.configured })
           } else response = await configure(cut, b, raw)
@@ -396,10 +325,10 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     } catch (error) { signal.throwIfAborted(); return publicFailure(error) }
   }
 
-  async function propose(caller: HostCaller, signal: AbortSignal, turn: number, originals: boolean, hints: boolean,
+  async function propose(caller: HostCaller, signal: AbortSignal, turn: number,
     claimed: readonly UserMessage[] = [], quiet = false): Promise<DeliveryProposal | undefined> {
     const sessionId = caller.sessionId
-    if (!runtime.withDeliveryContext || !sessionId || !(originals || hints)) return
+    if (!runtime.withDeliveryContext || !sessionId) return
     const queued = performance.now()
     return runtime.withDeliveryContext(caller, sessionId, signal, false, async cut => {
       const metrics = meter.counts
@@ -415,10 +344,10 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       const valid = () => b.valid() && versionedStorageProof(b.storage) === proof && publish.every(check => check())
       let current: readonly InboxItem[] = []
       let missing = false
-      const restore = originals && grant.grants.lead.includes('inboxBody')
+      const restore = grant.grants.lead.includes('inboxBody')
         && (!!b.doc.inbox.focus || b.doc.inbox.entries.some(i => i.state === 'current'))
       const route = b.doc.route
-      const reuse = originals && !!route && grant.grants.lead.includes('inboxBody')
+      const reuse = !!route && grant.grants.lead.includes('inboxBody')
       let handoff: HandoffPlan | undefined
       let transfer = false
       if (reuse && permitsTakeover(grant) && (b.workspace.configured || route.ranges.at(-1)?.end !== null)) {
@@ -432,12 +361,12 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
       }
       // A quiet continuation is an existing admitted step, never a stop hook.
       const summaryScope = quiet ? JSON.stringify([turn, b.stamp, b.doc.revision]) : undefined
-      const summarize = summaryScope && b.receiver && !claimed.length && !hints && !transfer && reuse && cut.modelInboxAllowed
+      const summarize = summaryScope && b.receiver && !claimed.length && !transfer && reuse && cut.modelInboxAllowed
         && b.workspace.configured && permitsTakeover(grant) && grant.level === 'L1'
         && !reminded(b.doc.reminders, cut.leadRef, String(turn))
         && await needsInboxSummary(b.receiver, summaryScope, metrics).catch(() => false)
       // One immutable log cut per proposal. A targeted read is never a directory
-      // for claims, and the facts-enriched view never feeds the handoff plan.
+      // for claims.
       let lease: (DeliveryLease & { current?: readonly InboxItem[] }) | undefined
       try {
         if (restore || transfer || summarize) {
@@ -454,7 +383,6 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
               check()
               if (fixed.current) { metrics.precise++; return fixed.current }
               // Only body and original identity participate in automatic recovery.
-              // Responsibility timelines belong to explicit reads, not the prompt.
               const source = sourceOf(b.doc, fixed, b.stamp)
               const selected = await currentInbox(b.doc.inbox, source)
               rememberFocus(source, b.doc.inbox, selected)
@@ -479,19 +407,11 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
           return (page as unknown as Awaited<ReturnType<typeof listInbox>>).items
         }
         let reminder: ReminderPlan | undefined
-        let pending: number | null = null
         if (summarize && fixed && !missing) {
           try {
             reminder = await planInboxReminder(b.doc.reminders, b.doc.inbox, sourceOf(b.doc, fixed, b.stamp),
               cut.leadRef, String(turn), grant.grantRevision, b.receiver, summaryScope)
           } catch { b.guard() } // Optional facts cannot withdraw selected originals.
-        }
-        if (hints && grant.grants.lead.some(p => p === 'facts')) {
-          const { context } = await meter.measure('factsMs', () => cut.facts())
-          const facts = responsibilityFacts(b.doc.responsibility, context)
-          pending = facts.counts.pending
-          reminder = planReminder(b.doc.reminders, { facts, taskSource: context.taskSource, turn: String(turn), recipient: cut.leadRef, role: 'lead',
-            level: grant.level, eligible: true })
         }
         await meter.measure('authorizationMs', () => cut.verify())
         if (!valid()) return
@@ -506,9 +426,9 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
           await runtime.withDeliveryContext(caller, sessionId, signal, true, async fresh => {
             if (fresh.proof !== cut.proof) return
             const next = await bind(fresh, caller, signal)
-            requireGrant(next.doc.grant, 'lead', summarize ? 'inboxBody' : 'facts')
-            if (summarize && (!fresh.coordinator || !fresh.modelInboxAllowed || !next.workspace.configured
-              || next.stamp !== b.stamp || next.grant.level !== 'L1' || !permitsTakeover(next.grant))) return
+            requireGrant(next.doc.grant, 'lead', 'inboxBody')
+            if (!fresh.coordinator || !fresh.modelInboxAllowed || !next.workspace.configured
+              || next.stamp !== b.stamp || next.grant.level !== 'L1' || !permitsTakeover(next.grant)) return
             await fresh.verify()
             await recordDelivery(next.writer(), next.identity, grant.grantRevision, doc => {
               if (reminded(doc.reminders, cut.leadRef, String(turn))) return
@@ -517,26 +437,12 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
             }, next.guard)
           })
         }
-        return { current, missing, pending, valid, witnessed, ...(reuse && { reuse, reload }), ...(handoff && { handoff }), ...(reminder && { reminder }) }
+        return { current, missing, valid, witnessed, ...(reuse && { reuse, reload }), ...(handoff && { handoff }), ...(reminder && { reminder }) }
       } finally { lease?.close() }
     })
   }
 
-  async function observe(caller: HostCaller, signal: AbortSignal) {
-    if (!caller.sessionId || !runtime.withDeliveryContext) return
-    await runtime.withDeliveryContext(caller, caller.sessionId, signal, true, async cut => {
-      if (!cut.coordinator) return
-      const b = await bind(cut, caller, signal)
-      requireGrant(b.doc.grant, b.group, 'facts')
-      const { context } = await meter.measure('factsMs', () => cut.facts())
-      await cut.verify()
-      await recordDelivery(b.writer(), b.identity, b.doc.grant.grantRevision, doc => {
-        const responsibility = structuredClone(doc.responsibility)
-        return observeResponsibilityRuns(responsibility, context) ? { responsibility } : undefined
-      }, b.guard)
-    })
-  }
-  return { ready, names, observe, synchronize, refresh, metrics: meter.snapshot,
+  return { ready, names, synchronize, refresh, metrics: meter.snapshot,
     invoke: (action: DeliveryAction, caller: HostCaller, sessionId: string, request: unknown, signal: AbortSignal) =>
       meter.track('invokes', () => invoke(action, caller, sessionId, request, signal)),
     propose: (...args: Parameters<typeof propose>) => meter.track('proposals', () => propose(...args)) }

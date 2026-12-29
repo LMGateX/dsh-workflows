@@ -59,7 +59,6 @@ async function setup(t, en = false) {
   const publication = { mode: 'auto', state: 'pending', revision: 'stable' }
   const remote = {
     readPolicy: async () => ok({ revision: 1, extensionEnabled: false, defaults: {}, workspaceOverrides: {} }),
-    readSupervisionConfig: async () => ok({ schemaVersion: 1, revision: 0, defaults: {}, workspaceOverrides: {} }),
     listWorkspaces: async () => ok([{ id: 'alpha', title: 'Alpha', status: 'ok', sessionIds: ['owner', 'other'] }]),
     workflows: async request => {
       calls.push(request)

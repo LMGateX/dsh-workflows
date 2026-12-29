@@ -4,7 +4,7 @@ import { ComputePool, roomy } from './fixtures/compiled-compute.mjs'
 import { signal } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
-const { deliveryOrdinary, openDeliverySource, deliveryDirectory } = await import('../src/controls/delivery-source.ts')
+const { deliveryOrdinary, openDeliverySource } = await import('../src/controls/delivery-source.ts')
 const grant = { sessionId: 'root', createdAt: 11, workspaceId: 'work', valid: () => true }
 
 test('an invalid grant rejects before any Session or directory lookup', async () => {
@@ -66,14 +66,18 @@ test('the reply address uses the direct catalog, never message text, a shadowed 
 test('the direct directory returns only current creation identities and marks partial coverage', async () => {
   const { ctx, current, child, metrics } = fixture()
   current.values.subagentCatalog.push({ id: 'retired', mode: 'continuable', label: 'old', createdAt: 9 })
-  const rows = await deliveryDirectory(ctx, grant.sessionId, signal())
-  assert.deepEqual([...rows], [{ id: 'child', name: 'assistant', createdAt: 22 }])
-  assert.equal(rows.known, false)
+  const read = async () => {
+    const lease = await openDeliverySource(ctx, grant)
+    try { return lease.source({ stamp: 'reader', startSeq: 0 }) } finally { lease.close() }
+  }
+  const first = await read()
+  assert.deepEqual([...first.memberCreations], [['child', 22]])
+  assert.equal(first.gap, true)
   child.header.createdAt++
-  assert.equal((await deliveryDirectory(ctx, grant.sessionId, signal())).length, 0)
+  assert.equal((await read()).members.size, 0)
   child.header.createdAt--
   child.header.parentSession = 'elsewhere'
-  assert.equal((await deliveryDirectory(ctx, grant.sessionId, signal())).length, 0)
+  assert.equal((await read()).members.size, 0)
   assert.equal(metrics.disposed, 3)
 })
 
@@ -303,7 +307,7 @@ test('an abort discards the returned lease before even reading the roster or ent
     controller.abort()
     return lease
   }
-  await assert.rejects(deliveryDirectory(ctx, 'root', controller.signal))
+  await assert.rejects(openDeliverySource(ctx, { ...grant, signal: controller.signal }))
   assert.equal(reads, 0)
   assert.equal(metrics.disposed, 1)
 })

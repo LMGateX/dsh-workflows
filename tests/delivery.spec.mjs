@@ -1,9 +1,10 @@
 import { category, expect, settingsView, test } from './fixtures/skill-loader-web/browser-fixture.mjs'
+import { mapping, decisionMapping } from './fixtures/skill-loader-web/delivery-document.mjs'
 
 const worker = new URL('./fixtures/skill-loader-web/delivery-browser.mjs', import.meta.url)
 const field = (page, name) => page.locator(`[data-delivery="${name}"]`)
 async function sessionEditor(page, id) {
-  await category(page, 'delivery')
+  await category(page, 'inbox')
   await settingsView(page, 'grants')
   await expect(field(page, 'session')).toBeVisible()
   await field(page, 'session').selectOption(id)
@@ -14,14 +15,61 @@ const inboxCard = page => page.getByRole('region', { name: '收件箱', exact: t
 const scope = (page, key) => inboxCard(page).locator(`[data-inbox-scope="${key}"]`)
 const workspace = (page, label) => inboxCard(page).locator('[data-inbox-workspace]').selectOption({ label })
 
+const button = (panel, name) => panel.getByRole('button', { name, exact: true })
+const input = (panel, name) => panel.getByLabel(name, { exact: true })
+async function mappingEditor(open, current, type) {
+  const page = await open()
+  await input(page, '配置编辑范围').selectOption({ label: 'Consumption' })
+  await category(page, 'delivery')
+  await input(page, '选择映射会话').selectOption(current.id)
+  const panel = page.locator('section[aria-label=文档映射]')
+  await expect(panel).toContainText(current.id)
+  await input(panel, '文档类型').selectOption(type)
+  await expect(button(panel, '核对绑定')).toBeVisible()
+  return panel
+}
+
+async function review(panel, { workflowId, source, batch, collection, ...format }, transfer) {
+  await input(panel, '工作流 ID').fill(workflowId)
+  if (batch) await input(panel, '批次').fill(batch)
+  await input(panel, '相对路径').fill(source)
+  if (collection) {
+    await input(panel, '集合 ID').fill(collection.id)
+    await input(panel, '检出分支').fill(collection.branch)
+    if (transfer) {
+      await input(panel, '交接集合').check()
+      await input(panel, '原目录').fill(transfer.source)
+      await input(panel, '原集合观察修订').fill(String(transfer.revision))
+    }
+  } else await input(panel, '格式 JSON').fill(JSON.stringify(format))
+  await button(panel, '核对绑定').click()
+  await expect(panel.locator('pre')).toContainText(source)
+  await expect(button(panel, '确认绑定')).toBeVisible()
+}
+
+async function confirmBinding(panel, source) {
+  await button(panel, '确认绑定').click()
+  await expect(panel).toContainText('已绑定')
+  await expect(button(panel, '解绑')).toBeVisible()
+  await expect(panel).toContainText(source)
+}
+
+async function unbind(panel, source) {
+  await button(panel, '解绑').click()
+  await expect(panel).toContainText(source)
+  await button(panel, '确认解绑').click()
+  await expect(panel).toContainText('已解绑')
+  await expect(panel).toContainText('尚未绑定来源')
+}
+
 async function saveRoute(section, value) {
   await section.locator('[data-inbox-setting]').selectOption(value)
   await section.locator('[data-inbox-save]').click()
   await expect(section.getByRole('status')).toContainText('已保存')
 }
 
-test('English settings keep workflow binding, delivery grants, follow-up and supervision reachable', async ({ boot }) => {
-  await boot({ inbox: true }, async ({ open }) => {
+test('English settings separate document mapping, inbox access and historical evidence', async ({ boot }) => {
+  await boot({ worker }, async ({ open, current }) => {
     const page = await open('dark', undefined, 'en-US')
     await category(page, 'workflows')
     await expect(page.locator('[data-workflow-editor]').getByLabel('Workspace', { exact: true })).toBeVisible()
@@ -29,16 +77,19 @@ test('English settings keep workflow binding, delivery grants, follow-up and sup
     await expect(page.getByLabel('Binding mode', { exact: true })).toBeVisible()
     await expect(page.getByLabel('Binding mode', { exact: true })).toBeEnabled()
     await category(page, 'delivery')
-    await expect(field(page, 'policy-save')).toHaveAccessibleName('Confirm and save policy')
-    await settingsView(page, 'supervision')
-    await expect(field(page, 'policy-save')).toBeHidden()
-    const picker = page.getByLabel('Settings scope', { exact: true })
-    await picker.selectOption({ label: 'Consumption' })
-    await page.getByLabel('Request delivery supervision').selectOption('on')
-    await picker.selectOption({ label: 'Project B' })
-    await expect(page.getByLabel('Pending supervision scopes')).toHaveText('Consumption')
+    await expect(page.locator('[data-settings-category=delivery]')).toHaveText('Document mappings')
+    await input(page, 'Settings scope').selectOption({ label: 'Consumption' })
+    await input(page, 'Session for document mappings').selectOption(current.id)
+    await expect(input(page, 'Document type')).toHaveValue('delivery')
+    await expect(button(page, 'Review binding')).toBeVisible()
     await category(page, 'inbox')
-    await expect(page.getByText(/right sidebar.*Open inbox.*Work & exceptions.*proposals/)).toBeVisible()
+    await expect(page.getByText(/right sidebar.*Open inbox.*Session grants/)).toBeVisible()
+    await settingsView(page, 'policy')
+    await expect(field(page, 'policy-save')).toHaveAccessibleName('Confirm and save policy')
+    await settingsView(page, 'grants')
+    await expect(field(page, 'policy-save')).toBeHidden()
+    await expect(field(page, 'session')).toBeVisible()
+    await expect(page.getByLabel('Request delivery supervision')).toHaveCount(0)
     await category(page, 'history')
     await expect(page.getByLabel('Session to inspect', { exact: true })).toBeVisible()
     await expect(page.getByRole('region', { name: 'Delivery supervision history' })).toContainText('Select a session')
@@ -57,7 +108,7 @@ for (const theme of ['light', 'dark']) {
       const picker = settings.locator('[data-settings-picker]')
       await expect(rail.locator('[role=group]')).toHaveCount(3)
       await expect(picker.locator('optgroup')).toHaveCount(3)
-      const views = { collaboration: ['features', 'tools'], delivery: ['policy', 'grants', 'supervision'],
+      const views = { collaboration: ['features', 'access'], inbox: ['routing', 'policy', 'grants'],
         decisions: ['interaction', 'authorization'], display: ['placements', 'alerts'] }
       let sawRail = false
       const sizes = await rail.isVisible() ? [1440, 390, 320] : [1920, 1440, 390, 320]
@@ -77,7 +128,11 @@ for (const theme of ['light', 'dark']) {
           const key = await item.getAttribute('data-settings-category')
           await category(page, key)
           await expect(settings.locator('[data-settings-panel]:visible')).toHaveCount(1)
-          if (key === 'inbox') await expect(scope(page, 'workspace').locator('select[data-inbox-setting]')).toBeVisible()
+          if (key === 'delivery') {
+            await input(page, '配置编辑范围').selectOption({ label: 'Consumption' })
+            await expect(settings).toContainText('此工作区尚未列出会话，请先打开普通主会话')
+            await expect(input(page, '选择映射会话')).toHaveCount(0)
+          }
           if (key === 'workflows') {
             await expect(page.getByLabel('目标工作区', { exact: true })).toBeVisible()
             await expect(page.locator('[data-workflow-scopes] button:visible')).toHaveText(['工作区配置', '工作流库', '全局默认'])
@@ -88,18 +143,16 @@ for (const theme of ['light', 'dark']) {
           if (key === 'advanced') await expect(settings.getByText(/独立的第二行会话标题/)).toBeVisible()
           for (const view of views[key] ?? [null]) {
             if (view) await settingsView(page, view)
-            if (view === 'tools') {
-              const tools = page.getByRole('region', { name: '模型工具', exact: true })
-              await expect(tools.getByLabel('模型工具：协作身份', { exact: true })).toBeVisible()
-              const assignments = tools.locator('details[aria-label=任务与委派]')
-              if (!(await assignments.evaluate(group => group.open))) await assignments.locator('summary').click()
-              await expect(tools.getByLabel('模型工具：文档映射', { exact: true })).toBeVisible()
-              await expect(tools).toContainText('workflows_mapping')
-              await expect(tools).not.toContainText(/workflows_(?:window|decision|worktree|resource)\b/)
+            if (view === 'access') {
+              await expect(input(page, '访问权限：协作观测')).toBeVisible()
+              await expect(input(page, '访问权限：文档映射')).toBeVisible()
+              await expect(settings).not.toContainText(/workflows_(?:record|assign|delegate|responsibility|team|audit|mapping|controls|history|window|decision|worktree|resource)\b/)
+              await expect(page.locator('[aria-label^=模型工具]')).toHaveCount(0)
             }
+            if (view === 'routing') await expect(scope(page, 'workspace').locator('select[data-inbox-setting]')).toBeVisible()
             if (view === 'features') await expect(page.getByLabel('在办参考值（T）', { exact: true })).toBeVisible()
             if (view === 'grants') await expect(field(page, 'session')).toBeVisible()
-            if (view === 'supervision') await expect(page.getByLabel('请求启用交付监督', { exact: true })).toBeVisible()
+            if (view === 'policy') await expect(field(page, 'policy-save')).toBeVisible()
             if (view === 'authorization') await expect(page.getByLabel('选择预授权会话')).toBeVisible()
             if (view === 'alerts') await expect(page.getByRole('button', { name: '保存本浏览器提醒' })).toBeVisible()
             const overflow = await settings.evaluate(async root => {
@@ -122,7 +175,8 @@ test('inbox takeover is scoped before any session exists and stale editors canno
     await category(page, 'inbox')
     const card = inboxCard(page)
     await expect(card.getByRole('heading', { name: '收件箱' })).toBeVisible()
-    await expect(card).toContainText(/右栏.*未结回件.*在办与例外.*申请.*责任与交付.*原文.*事实/)
+    await expect(card).toContainText(/右栏.*未结回件.*会话授权.*查看原文.*处置回件/)
+    await expect(card).not.toContainText(/在办与例外|责任与交付/)
     await expect(card.getByRole('group', { name: '当前收件箱' })).toContainText('动态生效，无需重启')
     await expect(card).toContainText(/直属回件.*操作员权限需单独授予/)
     await workspace(page, 'Consumption')
@@ -189,6 +243,69 @@ test('inbox takeover is scoped before any session exists and stale editors canno
     await expect(local.locator('[data-inbox-setting]')).toHaveValue('off')
     await workspace(page, 'Consumption')
     await expect(local.getByRole('status')).toContainText(/工作区独立设置.*短通知/)
+  })
+})
+
+test('a user replaces a mapped source; an older editor cannot unbind its replacement even with identical content', async ({ boot }) => {
+  let resume
+  const replacement = 'replacement/B07/delivery.md'
+  const read = command => command({ kind: 'delivery' })
+  await boot({ worker, documentMap: true, bindInPage: true }, async ({ open, current, command }) => {
+    resume = current.id
+    const panel = await mappingEditor(open, current, 'delivery')
+    await expect(panel).toContainText('尚未绑定来源')
+    await review(panel, mapping)
+    expect(await read(command)).toMatchObject({ configuration: 0, sources: [] })
+    await confirmBinding(panel, mapping.source)
+    expect(await command('map-state')).toEqual({ revision: 1, used: 8, configuration: 1, status: 'current' })
+    const stale = await mappingEditor(open, current, 'delivery')
+    await button(stale, '解绑').click()
+    await expect(button(stale, '确认解绑')).toBeVisible()
+    await unbind(panel, mapping.source)
+    expect(await read(command)).toMatchObject({ configuration: 2, sources: [] })
+    await review(panel, { ...mapping, source: replacement })
+    await confirmBinding(panel, replacement)
+    await button(stale, '确认解绑').click()
+    await expect(stale.getByRole('alert')).toContainText('未确认')
+    expect(await read(command)).toMatchObject({ configuration: 3, sources: [{ source: replacement, status: 'current' }] })
+  })
+  await boot({ worker, resume }, async ({ open, current, command }) => {
+    expect(current.id).toBe(resume)
+    const panel = await mappingEditor(open, current, 'delivery')
+    await expect(panel).toContainText(replacement)
+    await expect(panel).not.toContainText(mapping.source)
+    expect(await command('map-state')).toEqual({ revision: 1, used: 8, configuration: 3, status: 'current' })
+    await unbind(panel, replacement)
+    expect(await read(command)).toMatchObject({ configuration: 4, sources: [] })
+  })
+})
+
+test('a user binds the decision file and enables support; the lead adopts a new proposal without answering it', async ({ boot }) => {
+  const decision = { question: '核对目录和正文？', context: '新版已排版。', impact: '延迟一天',
+    options: [{ key: 'A', label: '确认' }, { key: 'B', label: '重排' }], recommendation: 'A' }
+  await boot({ worker, decision, bindInPage: true }, async ({ open, current, command }) => {
+    const panel = await mappingEditor(open, current, 'decisions')
+    await review(panel, decisionMapping)
+    await confirmBinding(panel, decisionMapping.source)
+    const page = await open('dark', current)
+    await button(page, '查看待你裁决事项').click()
+    const dock = page.getByRole('region', { name: '待你裁决详情' })
+    await dock.getByRole('switch').click()
+    await button(dock, '确认开启').click()
+    await expect(dock.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
+    const policy = await command('recommendation')
+    expect(policy).toMatchObject({ revision: 1, status: 'active', expiresAt: expect.any(Number) })
+    await button(panel, '重新读取来源').click()
+    await expect(button(panel, '解绑')).toBeVisible()
+    const currentPage = await command({ kind: 'decisions' })
+    expect(currentPage).not.toHaveProperty('recommendations')
+    expect(currentPage).toMatchObject({ configuration: 1, sources: [{ source: decisionMapping.source, status: 'current' }] })
+    expect(await command('adopt')).toMatchObject({ status: 'adopted', replayed: false, receipt: {
+      operationId: 'index-choice', workflowId: 'articles', decisionId: 'index', optionKey: 'A',
+      policyRevision: 1, documentRevision: 2, questionRevision: 1 } })
+    expect(await command('recommendation')).toEqual(policy)
+    expect(await command('decision-state')).toEqual({ source: 'current', count: 2, pending: ['index', 'publication'] })
+    await expect(page.locator('[data-input-entrance=pending]')).toHaveText('待你裁决 2', { timeout: 15_000 })
   })
 })
 
@@ -346,6 +463,12 @@ test('mapped questions follow additions, partial answers, resolution and loss of
 test('a mapped decision collection pages across months, keeps partial replies pending and flags missing originals', async ({ boot }) => {
   const collection = new URL('./fixtures/skill-loader-web/decision-collection.mjs', import.meta.url)
   await boot({ worker: collection }, async ({ open, current, command }) => {
+    const panel = await mappingEditor(open, current, 'collection')
+    const originalSource = { workflowId: 'articles', source: 'docs/decisions', collection: { id: 'project', branch: 'main' } }
+    await review(panel, originalSource)
+    expect(await command('sources')).toMatchObject({ configuration: 0, sources: [] })
+    await confirmBinding(panel, originalSource.source)
+    expect(await command('sources')).toMatchObject({ configuration: 1, sources: [{ source: originalSource.source, status: 'current' }], next: null })
     const page = await open('light', current, 'en-US')
     const summary = page.locator('[data-workflows-input-summary]')
     const pending = summary.locator('[data-input-entrance=pending]')
@@ -442,6 +565,20 @@ test('a mapped decision collection pages across months, keeps partial replies pe
     await zh.setViewportSize({ width: 390, height: 640 })
     await keyboardPages(dock)
 
+    // Transfer the complete cut, using the observed collection revision rather than a file revision.
+    const [cut] = (await command('sources')).sources
+    expect(cut.revision).toBeGreaterThan(2)
+    await button(panel, '重新读取来源').click()
+    await expect(panel).toContainText('观察修订 ' + cut.revision)
+    await unbind(panel, originalSource.source)
+    expect(await command('sources')).toMatchObject({ configuration: 2, sources: [] })
+    await command('move')
+    const moved = { ...originalSource, source: 'replacement/decisions' }
+    await review(panel, moved, cut)
+    await confirmBinding(panel, moved.source)
+    expect(await command('sources')).toMatchObject({ configuration: 3, sources: [{ source: moved.source, status: 'current' }] })
+    expect(await command('decision-state')).toEqual({ source: 'current', count: 11, ids: expected })
+    await expect(pending).toHaveText('Pending your decision 11', refresh)
     await command('missing')
     await expect(summary.getByText(/Decision source unknown/).first()).toBeVisible(refresh)
     await expect(summary).not.toContainText(/Pending your decision\s*\d|No pending questions/)
@@ -464,7 +601,7 @@ test('the composer pairs running subagents with T and separates blocked nodes fr
     const t = dock.locator('[data-input-entrance=T]')
     const s = dock.locator('[data-input-entrance=S]')
     const sHint = /宿主在跑数：0.*参考值 8.*直属 0.*更深 0.*深度未知 0/
-    const tHint = /仅统计进行中节点.*占用 8.*参考值 8.*阻塞 1.*未开始 1.*已完成 0.*不计入 T.*交付文档/
+    const tHint = /仅统计进行中任务.*占用 8.*参考值 8.*阻塞 1.*未开始 1.*已完成 0.*不计入 T.*交付文档/
     const tooltip = pattern => page.getByRole('tooltip').filter({ hasText: pattern })
     const blocked = strip.getByRole('button', { name: '阻塞 1', exact: true })
     async function hue(button) {
@@ -482,7 +619,7 @@ test('the composer pairs running subagents with T and separates blocked nodes fr
       await expect(gear).toHaveAttribute('title', '裁决设置')
       await expect(strip.locator('[data-input-entrance=pending]')).toHaveCount(0)
       await expect(strip.getByRole('button')).toHaveText(['', '', 'S 0/8', 'T 8/8', '阻塞 1'])
-      await expect(strip).toContainText('共 10 个节点')
+      await expect(strip).toContainText('共 10 个任务')
       await expect(strip.locator('[data-node-status=inProgress]')).toHaveCount(0)
       await expect(blocked).toBeVisible()
       await expect(strip).not.toContainText('完成 0')
@@ -491,7 +628,7 @@ test('the composer pairs running subagents with T and separates blocked nodes fr
       await expect(s).toHaveAccessibleDescription(sHint)
       await expect(t).toHaveAccessibleDescription(tHint)
       await expect(s).toHaveText(/^S 0\//)
-      await expect(dock.locator('[aria-label=常驻协作提醒]')).not.toContainText(/旧票|文档节点|业务报告|其他引用|直属 0|更深 0/)
+      await expect(dock.locator('[aria-label=常驻协作提醒]')).not.toContainText(/旧票|文档任务|业务报告|其他引用|直属 0|更深 0/)
       expect(await strip.locator('[data-node-status]').evaluateAll(nodes => nodes.every(n =>
         !n.closest('summary') && !n.querySelector('svg') && ['none', 'normal'].includes(getComputedStyle(n, '::before').content)))).toBe(true)
       expect(await hue(t)).toBe('blue')
@@ -542,11 +679,11 @@ test('the composer pairs running subagents with T and separates blocked nodes fr
     await path.press('Escape')
     await expect(heading).toBeFocused()
     await blocked.press('Enter')
-    const detail = dock.getByRole('region', { name: '阻塞节点', exact: true })
+    const detail = dock.getByRole('region', { name: '阻塞任务', exact: true })
     await expect(detail).toBeFocused()
     await expect(blocked).toHaveAttribute('aria-expanded', 'true')
     await expect(detail.getByRole('article')).toHaveCount(1)
-    await expect(detail.getByRole('heading', { level: 3 })).toContainText('阻塞节点')
+    await expect(detail.getByRole('heading', { level: 3 })).toContainText('阻塞任务')
     await expect(detail).toContainText('均不计入 T')
     await expect(detail).not.toContainText(/占用 T|未占用|保位/)
     await expect(detail.getByRole('heading', { level: 5 })).toContainText('Layout review')
@@ -559,12 +696,12 @@ test('the composer pairs running subagents with T and separates blocked nodes fr
     expect(hierarchy[0]).toBeGreaterThan(hierarchy[1])
     expect(hierarchy[1]).toBeGreaterThan(hierarchy[2])
     await expect(detail.getByText('flow · legacy')).toBeHidden()
-    await detail.getByText('节点标识').click()
+    await detail.getByText('任务标识').click()
     await expect(detail.getByText('flow · legacy')).toBeVisible()
     await detail.getByRole('button', { name: '关闭详情' }).click()
     await expect(blocked).toBeFocused()
     await t.press('Space')
-    const doing = dock.getByRole('region', { name: '进行中节点', exact: true })
+    const doing = dock.getByRole('region', { name: '进行中任务', exact: true })
     await expect(doing.getByRole('article')).toHaveCount(8)
     await expect(doing).toContainText(tHint)
     await expect(t).toHaveAttribute('aria-expanded', 'true')
@@ -613,18 +750,18 @@ test('the composer pairs running subagents with T and separates blocked nodes fr
     const en = await open('light', current, 'en-US', true)
     const next = en.locator('[data-wf-document]')
     const touchS = next.getByRole('button', { name: 'View running subagents' })
-    const touchT = next.getByRole('button', { name: 'View T nodes in progress' })
+    const touchT = next.getByRole('button', { name: 'View in-progress tasks' })
     await expect(touchT).toHaveText('T 9/8')
     await expect(next.locator('[data-node-status=inProgress]')).toHaveCount(0)
     await expect(next).not.toContainText(/Done|Blocked/)
     const runningHint = /running subagents: 0.*target 8.*Direct 0.*Deeper 0.*Unknown depth 0/
-    const activeHint = /only nodes in progress.*9 in use.*target 8.*Blocked 0.*Not started 1.*Completed 0.*do not count.*delivery document/
+    const activeHint = /only tasks in progress.*9 in use.*target 8.*Blocked 0.*Not started 1.*Completed 0.*do not count.*delivery document/
     await expect(touchS).toHaveAccessibleDescription(runningHint)
     await touchS.tap()
     await expect(en.getByRole('region', { name: 'Running subagents', exact: true })).toContainText(runningHint)
     await expect(touchT).toHaveAccessibleDescription(activeHint)
     await touchT.tap()
-    const activePanel = en.getByRole('region', { name: 'Nodes in progress', exact: true })
+    const activePanel = en.getByRole('region', { name: 'Tasks in progress', exact: true })
     await expect(activePanel).toContainText(activeHint)
     await expect(activePanel.getByRole('article')).toHaveCount(9)
     await activePanel.getByText('Document source', { exact: true }).click()
@@ -649,7 +786,7 @@ test('the composer pairs running subagents with T and separates blocked nodes fr
       return Math.abs(parseFloat(style.fontSize) / parseFloat(base.fontSize) - 0.85) < 0.01 && Number(style.opacity) < 1 && Number(style.opacity) >= 0.8
     })).toBe(true)
     await done.click()
-    await expect(returned.getByRole('region', { name: '已完成节点', exact: true }).getByRole('article')).toHaveCount(9)
+    await expect(returned.getByRole('region', { name: '已完成任务', exact: true }).getByRole('article')).toHaveCount(9)
     await expect(running).toHaveText('S 1+1/8')
   })
 })
@@ -667,7 +804,7 @@ test('one document drives both task references and T through a block, acceptance
     const reader = await open('dark', current)
     const dock = reader.locator('[data-workflows-input-summary]')
     await dock.locator('[data-input-entrance=T]').click()
-    const active = dock.getByRole('region', { name: '进行中节点', exact: true })
+    const active = dock.getByRole('region', { name: '进行中任务', exact: true })
     const observed = { timeout: 15_000 } // foreground refresh interval plus Remote deadline
     async function refresh(change) {
       expect(await command({ change })).toBe(true)
@@ -684,7 +821,7 @@ test('one document drives both task references and T through a block, acceptance
         await expect(view).not.toContainText('宿主占位')
         if (view === active && stage !== 'accepted') {
           await expect(view).not.toContainText(/B07\/D01|Awaiting figures/)
-          if (!used) await expect(view).toContainText('当前没有进行中节点')
+          if (!used) await expect(view).toContainText('当前没有进行中任务')
           continue
         }
         const row = view.getByRole('article').filter({ hasText: 'B07/D01' })
@@ -731,14 +868,15 @@ test('workspace grants need separate confirmation and a disabled session resumes
   await boot({ worker }, async ({ open, command, current }) => {
     const page = await open()
     await page.getByLabel('配置编辑范围').selectOption({ label: 'Consumption' })
-    await category(page, 'delivery')
+    await category(page, 'inbox')
+    await settingsView(page, 'policy')
     const initial = await command('settings')
     expect(initial).toMatchObject({ enabled: false, source: 'none' })
     await expect(field(page, 'policy-source')).toContainText('未配置')
     await field(page, 'policy-enabled').check()
-    await expect(field(page, 'policy-lead-link')).toBeDisabled()
-    await field(page, 'policy-lead-facts').check()
-    await field(page, 'policy-lead-link').check()
+    await expect(field(page, 'policy-lead-inboxUpdate')).toBeDisabled()
+    await field(page, 'policy-lead-inboxBody').check()
+    await field(page, 'policy-lead-inboxUpdate').check()
     await field(page, 'policy-level').selectOption('L1')
     await expect(page.getByText(/整组覆盖.*收件接管另设.*撤销协调者原文或处置权将阻止接管/)).toBeVisible()
     await expect(field(page, 'policy-save')).toHaveAccessibleName('确认并保存策略')
@@ -746,20 +884,20 @@ test('workspace grants need separate confirmation and a disabled session resumes
     await field(page, 'policy-save').click()
     await expect(field(page, 'policy-source')).toContainText('工作区覆盖')
     expect(await command('settings')).toMatchObject({ enabled: true, source: 'workspace', level: 'L1',
-      grants: { lead: ['facts', 'link'], operator: [], member: [] }, takeover: false })
+      grants: { lead: ['inboxBody', 'inboxUpdate'], operator: [], member: [] }, takeover: false })
     const reopened = await open('dark')
     await reopened.getByLabel('配置编辑范围').selectOption({ label: 'Consumption' })
     await sessionEditor(reopened, current.id)
     const source = field(reopened, 'session-source')
     await expect(source).toContainText('工作区覆盖')
     await settingsView(reopened, 'policy')
-    await expect(field(reopened, 'policy-lead-link')).toBeChecked()
+    await expect(field(reopened, 'policy-lead-inboxUpdate')).toBeChecked()
     await settingsView(reopened, 'grants')
     await expect(field(reopened, 'session')).toHaveValue(current.id)
     await expect(source).toContainText('工作区覆盖')
     await field(reopened, 'enabled').uncheck()
     await field(reopened, 'save').click()
-    await expect(source).toContainText('会话例外', { timeout: 12_000 })
+    await expect(source).toContainText('会话覆盖', { timeout: 12_000 })
     const denied = await command('settings')
     expect(denied).toMatchObject({ source: 'session', enabled: false })
     await field(reopened, 'inherit').click()
@@ -817,14 +955,10 @@ test('one workspace save gives existing and new leads separate mailboxes without
   })
 })
 
-test('operator grants facts before mail, must redraft after a source change, selects a batch and revokes access after a cold reopen', async ({ boot }) => {
+test('inbox access is separate from document access; operator selects a batch and revokes access after a cold reopen', async ({ boot }) => {
   let resume
-  const articles = { configuration: 3, used: 7, handles: [
-    ['articles', 'B07/D20'], ['articles', 'B08/D20'], ['articles', 'chapter-3'], ['articles', 'chapter-4'],
-    ['articles', 'C09/D05'], ['articles', 'C09/D06'], ['articles', 'chapter-7'],
-  ] }
   await boot({ worker }, async ({ open, current, command }) => {
-    expect(await command('article-state')).toEqual(articles)
+    expect(await command({ kind: 'delivery' })).toMatchObject({ configuration: 0, sources: [] })
     const view = await open('dark', current)
     await collaboration(view).click()
     const page = await open()
@@ -837,73 +971,24 @@ test('operator grants facts before mail, must redraft after a source change, sel
     await expect(field(page, 'level')).toHaveValue('L0')
     await expect(field(page, 'operator-inboxUpdate')).toBeDisabled()
     await field(page, 'enabled').check()
-    await field(page, 'lead-facts').check()
-    await field(page, 'operator-facts').check()
+    for (const right of ['lead-facts', 'member-propose', 'operator-link', 'operator-facts']) {
+      await expect(field(page, right)).toHaveCount(0)
+    }
+    await field(page, 'lead-inboxBody').check()
     const read = []
     view.on('request', request => {
       if (new URL(request.url()).pathname === '/api/workflowsControls/inbox') read.push(request.method())
     })
     await save(page, command, 1)
-    await expect(field(view, 'row')).toHaveCount(7, { timeout: 12_000 })
-    await expect(field(view, 'panel')).toContainText(/未关联 7.*L0|L0.*未关联 7/)
-    await expect(field(view, 'row').last()).toContainText('chapter-7')
-    for (const handle of ['B07/D20', 'B08/D20']) {
-      const summary = field(view, 'row').filter({ hasText: handle }).locator(':scope > summary')
-      await expect(summary).toContainText(`组 articles · 本地句柄 ${handle}`)
-    }
     await expect(field(view, 'inbox')).toHaveCount(0)
     expect(read).toEqual([])
     await field(page, 'level').selectOption('L1')
-    await field(page, 'operator-link').check()
     await field(page, 'operator-inboxBody').check()
     await field(page, 'operator-inboxUpdate').check()
     expect((await save(page, command, 2)).level).toBe('L1')
     await command('deliver')
     await expect(field(view, 'inbox')).toBeVisible({ timeout: 12_000 })
-    await field(view, 'refresh').click()
-    const seventh = field(view, 'row').filter({ hasText: 'chapter-7' })
-    const chapter = facts => facts.rows.find(row => row.handle.localTicketId === 'chapter-7')
-    const originalFacts = await command('responsibility')
-    const member = originalFacts.members.find(m => m.name === 'source')
-    const initial = chapter(originalFacts)
-    expect(initial.sourceToken).toMatch(/^[0-9a-f]{64}$/)
-    expect(initial.links).toEqual([])
-    const draft = async delegationRef => {
-      await seventh.locator(':scope > summary').click()
-      await seventh.getByText('记录责任与例外').click()
-      await expect(field(seventh, 'action')).toHaveValue('')
-      await expect(field(seventh, 'submit')).toBeDisabled()
-      await field(seventh, 'action').selectOption('link')
-      await field(seventh, 'role').selectOption('owner')
-      await field(seventh, 'memberRef').selectOption(member.memberRef)
-      await field(seventh, 'delegationRef').fill(delegationRef)
-      await field(seventh, 'delegationVersion').fill('1')
-      await expect(field(seventh, 'submit')).toBeDisabled()
-      await field(seventh, 'scopeRef').fill('whole-chapter')
-      await expect(field(seventh, 'submit')).toBeEnabled()
-    }
-    await draft('old-source')
-    await command('replace-chapters')
-    expect(await command('article-state')).toEqual({ ...articles, configuration: 5 })
-    const replacement = chapter(await command('responsibility'))
-    expect(replacement.sourceToken).toMatch(/^[0-9a-f]{64}$/)
-    expect(replacement.sourceToken).not.toBe(initial.sourceToken)
-    expect(replacement).toEqual({ ...initial, sourceToken: replacement.sourceToken })
-    await expect(field(seventh, 'delegationRef')).toHaveValue('old-source')
-    await field(seventh, 'submit').click()
-    await expect(seventh).toContainText('未确认，先刷新重读并核对来源和修订，不要重复提交。')
-    await expect(field(seventh, 'submit')).toBeDisabled()
-    expect(chapter(await command('responsibility'))).toEqual(replacement)
-
-    await field(view, 'refresh').click()
-    await draft('proposal-7')
-    await field(seventh, 'submit').click()
-    await expect(field(view, 'panel')).toContainText('已保存，责任修订 1')
-    await expect(seventh.locator(':scope > summary')).toContainText(/组 articles · 本地句柄 chapter-7 · 任务主责：source · (任务主责运行中|未见任务主责运行|运行未知)/)
-    const linked = chapter(await command('responsibility'))
-    expect(linked.sourceToken).toBe(replacement.sourceToken)
-    expect(linked.links).toMatchObject([{ memberRef: member.memberRef, role: 'owner', scopeRef: 'whole-chapter',
-      delegationRef: 'proposal-7', revision: 1 }])
+    await expect(field(view, 'row')).toHaveCount(0)
     await command('settle')
     await field(view, 'inbox').click()
     const items = field(view, 'item')
@@ -929,7 +1014,7 @@ test('operator grants facts before mail, must redraft after a source change, sel
     await expect(items.nth(2)).toContainText('不证明同次运行或回复关系')
     await expect(items.nth(3)).toContainText('停止原因：completed')
     await expect(items.nth(1)).not.toContainText('chapter-7')
-    await expect(items.nth(3)).toContainText(/入队时责任.*articles \/ chapter-7.*owner.*委派版本 1/)
+    await expect(items.nth(3)).not.toContainText(/入队时责任|委派版本/)
     expect(read).toHaveLength(1)
     await expect(field(view, 'done')).toBeDisabled()
     await field(items.nth(0), 'select').check()
@@ -952,17 +1037,13 @@ test('operator grants facts before mail, must redraft after a source change, sel
     const view = await open('light', { ...current, locale: 'en-US' })
     await collaboration(view, 'Collaboration').click()
     await expect(field(view, 'inbox')).toHaveText('Open inbox')
-    const seventh = field(view, 'row').filter({ hasText: 'chapter-7' })
-    await seventh.locator(':scope > summary').click()
-    await expect(seventh.locator(':scope > summary')).toContainText('Group articles · Local handle chapter-7 · Task owner: source')
-    await expect(seventh).toContainText(/Task owner · source · .*Delegation version 1 · Slot revision 1/)
     await field(view, 'inbox').click()
     await expect(field(view, 'item')).toHaveCount(3)
     await expect(field(view, 'item').first()).toContainText('Report: 证据')
     await expect(field(view, 'order')).toHaveValue('sender')
-    await expect(field(view, 'item').nth(1)).toContainText(/Host settlement.*At arrival.*chapter-7/)
+    await expect(field(view, 'item').nth(1)).toContainText('Host settlement')
     await expect(field(view, 'panel')).not.toContainText('Paper: 报告')
-    expect(await command('article-state')).toEqual({ ...articles, configuration: 5 })
+    expect(await command({ kind: 'delivery' })).toMatchObject({ configuration: 0, sources: [] })
     // Disconnect only this real reader; it must discard the open view until reauthorized.
     await view.context().setOffline(true)
     try {
@@ -979,77 +1060,11 @@ test('operator grants facts before mail, must redraft after a source change, sel
     const page = await open('dark')
     await sessionEditor(page, current.id)
     await expect(field(page, 'operator-inboxBody')).toBeChecked()
-    await field(page, 'operator-link').uncheck()
     await field(page, 'operator-inboxBody').uncheck()
     await expect(field(page, 'operator-inboxUpdate')).not.toBeChecked()
-    expect((await save(page, command, 3)).grants.operator).toEqual(['facts'])
+    expect((await save(page, command, 3)).grants.operator).toEqual([])
     await expect(field(view, 'inbox')).toHaveCount(0, { timeout: 12_000 })
     await expect(field(view, 'item')).toHaveCount(0)
-    await expect(field(view, 'row')).toHaveCount(7)
-  })
-})
-
-test('operator sees independent proposal rights only for eligible actors', async ({ boot }) => {
-  await boot({ worker }, async ({ open, command, current }) => {
-    const page = await open()
-    await sessionEditor(page, current.id)
-    await field(page, 'enabled').check()
-    for (const right of ['operator-decide', 'operator-delivery', 'operator-propose', 'member-decide']) {
-      await expect(field(page, right)).toHaveCount(0)
-    }
-    for (const actor of ['lead', 'member', 'operator']) {
-      const right = field(page, actor + '-inquire')
-      await expect(right).toBeDisabled()
-      await field(page, actor + '-facts').check()
-      await expect(right).not.toBeChecked()
-      await right.check()
-    }
-    await field(page, 'lead-decide').check()
-    await field(page, 'member-propose').check()
-    await field(page, 'member-delivery').check()
-    expect((await save(page, command, 1)).grants).toEqual({
-      lead: ['facts', 'decide', 'inquire'], member: ['facts', 'propose', 'delivery', 'inquire'], operator: ['facts', 'inquire'],
-    })
-  })
-})
-
-test('operator can inspect a member proposal but revocation clears it across a cold reopen', async ({ boot }) => {
-  let resume
-  await boot({ worker }, async ({ open, current, command }) => {
-    resume = current.id
-    const page = await open()
-    await sessionEditor(page, current.id)
-    await field(page, 'enabled').check()
-    for (const right of ['lead-facts', 'lead-link', 'member-facts', 'member-report', 'operator-facts', 'member-propose', 'lead-decide']) {
-      await field(page, right).check()
-    }
-    await save(page, command, 1)
-    await command('submit')
-    const view = await open('dark', current)
-    await collaboration(view).click()
-    const row = field(view, 'row').filter({ hasText: 'chapter-3' })
-    await row.locator(':scope > summary').click()
-    const issue = field(row, 'exception')
-    await expect(issue).toContainText('redraw-figure')
-    await expect(field(issue, 'owner')).toContainText('writer')
-    await expect(field(issue, 'nextActor')).toContainText('协调者')
-    await expect(field(issue, 'followup')).toContainText('待审批')
-    expect(await command('approve')).toBe(2)
-    await field(view, 'refresh').click()
-    await expect(field(issue, 'followup')).toContainText('处置待回传')
-    await expect(issue).toContainText('redraw-only')
-    await expect(field(view, 'inbox')).toHaveCount(0)
-    await field(page, 'operator-facts').uncheck()
-    expect((await save(page, command, 2)).grants.operator).toEqual([])
-    await expect(field(view, 'row')).toHaveCount(0, { timeout: 12_000 })
-    await expect(field(view, 'panel')).toHaveCount(0)
-  })
-  await boot({ worker, resume }, async ({ open, current, command }) => {
-    const view = await open('light', current)
-    await collaboration(view).click()
-    await expect(view.getByRole('region', { name: '协作详情' })).toBeVisible()
-    expect((await command('settings')).grants.operator).toEqual([])
-    expect(await command('verifyRevoke')).toEqual(['return-due'])
     await expect(field(view, 'panel')).toHaveCount(0)
   })
 })
@@ -1064,59 +1079,13 @@ async function save(page, command, revision) {
   return settings
 }
 
-test('operator reports to two own slots; each assigned consumer personally rechecks only their exception', async ({ boot }) => {
-  await boot({ worker }, async ({ open, current, command }) => {
-    const settings = await open()
-    await sessionEditor(settings, current.id)
-    await field(settings, 'enabled').check()
-    for (const right of ['lead-facts', 'lead-link', 'member-facts', 'member-report', 'operator-facts', 'operator-report']) {
-      await field(settings, right).check()
-    }
-    await save(settings, command, 1)
-    await command('prepareConsumers')
-    const page = await open('light', current)
-    await collaboration(page).click()
-    const row = field(page, 'row').filter({ hasText: 'chapter-4' })
-    const { links } = (await command('responsibility')).rows.find(r => r.handle.localTicketId === 'chapter-4')
-    for (const [index, slot] of ['owner', 'review'].entries()) {
-      await row.locator(':scope > summary').click()
-      await row.getByText('记录责任与例外').click()
-      await field(row, 'action').selectOption('report')
-      await field(row, 'slot').selectOption(slot)
-      await expect(field(row, 'consumerRef')).toHaveCount(0)
-      await expect(field(row, 'reportConsumer')).toContainText(links.find(l => l.slot === slot).memberRef)
-      for (const [key, value] of Object.entries({ exceptionId: 'fix', actionRef: 'draw', causeRef: 'figure', assertionRef: 'shape', evidenceRef: 'gap' })) {
-        await field(row, key).fill(value)
-      }
-      await field(row, 'observation').selectOption('gap')
-      await field(row, 'submit').click()
-      await expect(field(row, 'exception')).toHaveCount(index + 1)
-    }
-    expect(await command('review')).toEqual(['no-return', 'rechecked'])
-    expect(await command('owner')).toEqual(['rechecked', 'rechecked'])
-    await command('endReview')
-    await field(page, 'refresh').click()
-    await expect(field(row, 'exception')).toHaveCount(1)
-    await row.locator(':scope > summary').click()
-    await field(row, 'history').click()
-    const timelines = field(row, 'timeline')
-    await expect(timelines).toHaveCount(2)
-    await expect(timelines.nth(0).locator(':scope > summary')).toContainText('当前关联 · owner / fix')
-    const past = timelines.nth(1)
-    await expect(past.locator(':scope > summary')).toContainText('历史关联 · review / fix')
-    await past.locator(':scope > summary').click()
-    await expect(past.getByText('原复验点与依据：shape · verified')).toBeVisible()
-    await expect(field(past, 'event')).toHaveCount(2)
-  })
-})
-
 test('sender focus survives a cold reopen without changing message state or granting writes to readers', async ({ boot }) => {
   let resume, original
   await boot({ worker }, async ({ open, current, command }) => {
     resume = current.id
     const editor = await open()
     await sessionEditor(editor, resume)
-    for (const right of ['enabled', 'operator-facts', 'operator-inboxBody']) await field(editor, right).check()
+    for (const right of ['enabled', 'operator-inboxBody']) await field(editor, right).check()
     await save(editor, command, 1)
     await command('deliver')
     await command('settle')
@@ -1172,7 +1141,7 @@ test('a frozen cross-page archive skips concurrent changes and restores exact or
     resume = current.id
     const editor = await open()
     await sessionEditor(editor, resume)
-    for (const right of ['enabled', 'operator-facts', 'operator-inboxBody', 'operator-inboxUpdate']) {
+    for (const right of ['enabled', 'operator-inboxBody', 'operator-inboxUpdate']) {
       await field(editor, right).check()
     }
     await save(editor, command, 1)
@@ -1247,11 +1216,11 @@ test('auto-archive requires an explicit allow batch; a manual archive restores j
   await boot({ worker }, async ({ open, command, current }) => {
     const editor = await open('dark')
     await sessionEditor(editor, current.id)
-    for (const right of ['enabled', 'lead-inboxBody', 'lead-inboxUpdate', 'operator-facts', 'operator-inboxBody', 'operator-inboxUpdate']) {
+    for (const right of ['enabled', 'lead-inboxBody', 'lead-inboxUpdate', 'operator-inboxBody', 'operator-inboxUpdate']) {
       await field(editor, right).check()
     }
     await save(editor, command, 1)
-    await category(editor, 'inbox')
+    await settingsView(editor, 'routing')
     await workspace(editor, 'Consumption')
     await saveRoute(scope(editor, 'workspace'), 'on')
     await command('deliver')

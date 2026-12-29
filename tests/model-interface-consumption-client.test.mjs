@@ -71,10 +71,9 @@ test('partial document answers survive Remote decode and render the remaining sc
       answer: 'Pilot approved', remaining: 'Verify other users' }],
   }] }
   host.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text: JSON.stringify(document) })
-  const bound = await host.execute('workflows_mapping', { request: { action: 'map', kind: 'decisions', operationId: 'bind',
-    expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.yaml' } } })
-  assert.notEqual(bound.isError, true, bound.error?.message)
-  assert.equal(bound.value.kind, 'receipt')
+  const bound = await host.documentMapping({ action: 'map', kind: 'decisions', operationId: 'bind',
+    expectedRevision: 0, mapping: { workflowId: 'flow', source: 'decisions.yaml' } })
+  assert.equal(bound.configuration, 1)
   const endpoint = core.REMOTE_CONTRIBUTION.descriptors.find(row => row.method === 'readSession')
   const initial = endpoint.result.create().parse(await host.runtime.readSession(operator, 'root', signal()))
   const structured = { answer: 'Pilot approved', source: { kind: 'document', position: 'message-42' }, excluded: 'Verify other users' }

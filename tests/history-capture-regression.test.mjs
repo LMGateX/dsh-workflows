@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { withLegacySeed, caller, createRuntime, fixture, host, mountedFixture, operator, policy, sdk, signal, actualAgent } from './fixtures/runtime-host.mjs'
+import { seedLegacyHistory, withLegacySeed, caller, createRuntime, fixture, host, mountedFixture, operator, policy, sdk, signal, actualAgent } from './fixtures/runtime-host.mjs'
 import { operatorPeer } from './fixtures/peer.mjs'
 import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
 
@@ -12,7 +12,7 @@ const workflow = { title: 'History identities', axes: [] }
 const { MemoryHistoryStorage, SessionHistory, parseHistoryDocument } = await import('../src/controls/history.ts')
 
 const seed = (f, command) => f.runtime.seedLegacyIdentity(caller('root'), 'root', command, signal())
-const call = (f, tool, request) => f.execute(tool, { request })
+const call = (f, request) => f.runtime.historyAction(operator, 'root', request, signal())
 const reference = (f, workflowId, localTicketId, expectedRevision, locator = 'fixture') => seed(f, { action: 'put-task-reference', operationId: 'ref-' + expectedRevision, expectedRevision, workflowId, localTicketId, value: { source: { kind: 'unverified' }, locator } })
 
 async function upgradedReference(t) {
@@ -33,7 +33,7 @@ async function upgradedReference(t) {
   await write(1, { action: 'put-task-reference', localTicketId: 'A', value: value('original') })
   await write(2, { action: 'set-task-progress', localTicketId: 'A', value: { status: 'delivered' }, references: ['hidden-progress-evidence'] })
   await f.reopen()
-  const history = request => f.runtime.historyAction(root, 'root', request, signal())
+  const history = request => call(f, request)
   const change = locator => f.apply('put-task-reference', { localTicketId: 'A', value: value(locator), references: [locator + '-evidence'] })
   return { f, legacy, root, instance, write, value, history, change }
 }
@@ -41,15 +41,15 @@ async function upgradedReference(t) {
 test('a historical locator after a legacy marker retains identity evidence across compaction without publishing the marker', async t => {
   const { f, history, change } = await upgradedReference(t)
   await change('moved')
+  await seedLegacyHistory(f)
   const check = async () => {
     const page = await history({ action: 'query', query: { kind: 'task-reference' } })
     assert.equal(page.sourceRefresh.status, 'current')
     assert.deepEqual(page.rows.map(r => r.version), [2, 4])
     const detail = await history({ action: 'detail', historyIds: page.rows.map(r => r.historyId) })
     assert.deepEqual(detail.rows.map(r => [r.snapshot.locator, r.snapshot.references]), [['original', []], ['moved', ['moved-evidence']]])
-    const row = (await f.read()).records.taskReferences[0]
-    assert.deepEqual(row.history.map(h => h.revision), [2, 4])
-    assert.doesNotMatch(JSON.stringify([row, detail]), /progress|delivered/i)
+    assert.deepEqual((await f.read()).records.taskReferences, [])
+    assert.doesNotMatch(JSON.stringify(detail), /progress|delivered/i)
   }
   await check()
   await history({ action: 'compact-source', domain: 'records', request: { operationId: 'compact', expectedRevision: 4 } })
@@ -60,6 +60,7 @@ test('a historical locator after a legacy marker retains identity evidence acros
 test('source cleanup refuses a cut containing hidden progress before suppressing any visible identity', async t => {
   const { f, instance, history, change } = await upgradedReference(t)
   await change('relocated')
+  await seedLegacyHistory(f)
   const target = { kind: 'task-reference', workflowId: 'flow', localTicketId: 'A' }
   const purge = (operationId, throughRevision) => history({ action: 'purge-source', domain: 'records', request: {
     operationId, expectedRevision: 4, throughRevision, targets: [target],
@@ -95,6 +96,7 @@ test('an older mixed history copy stays byte-stable while the verified address c
   const before = JSON.stringify((await store.read()).rows)
   const { createHash } = await import('node:crypto')
   f.units.set('history_' + createHash('sha256').update(instance.instrumentInstanceId).digest('hex').slice(0, 56), store)
+  await seedLegacyHistory(f) // The identity-only projection was already retained before cutover.
   await f.reopen()
   const query = () => history({ action: 'query', query: { kind: 'task-reference', recordId } })
   const page = await query()
@@ -123,25 +125,22 @@ test('authored references follow workflow and task identity versions into histor
   for (const [expectedRevision, fields] of versions.entries()) {
     await seed(f, { ...fields, expectedRevision, workflowId: 'flow', operationId: 'authored-ref-' + expectedRevision })
   }
-  await f.runtime.readSession(caller('root'), 'root', signal())
-  const page = await call(f, 'workflows_history', { action: 'query', query: {} })
-  const rows = page.value.rows.filter(row => row.sourceDomain === 'instruments')
-  const detail = await call(f, 'workflows_history', { action: 'detail', historyIds: rows.map(row => row.historyId) })
-  const snapshots = []
-  for (const row of detail.value.rows) {
-    const body = await call(f, row.detail.tool, { action: 'detail', locator: row.detail.locator })
-    const { version, snapshot } = JSON.parse(body.value.data)
-    snapshots.push([version, snapshot.references])
-  }
+  await seedLegacyHistory(f)
+  await f.runtime.readSession(operator, 'root', signal())
+  const page = await call(f, { action: 'query', query: {} })
+  const rows = page.rows.filter(row => row.sourceDomain === 'instruments')
+  const detail = await call(f, { action: 'detail', historyIds: rows.map(row => row.historyId) })
+  const snapshots = detail.rows.map(({ version, snapshot }) => [version, snapshot.references])
   assert.deepEqual(snapshots.sort(([a], [b]) => a - b), [[1, ['workflow-source']], [2, ['task-source']], [3, ['second-source']], [4, []]])
-  assert.deepEqual(detail.value.rows.map(row => row.referenceCoverage), ['captured', 'captured', 'captured', 'captured'])
-  assert.equal(rows.length, 4, 'same-version captures must deduplicate')
+  assert.deepEqual(detail.referenceCoverage.map(row => row.status), ['captured', 'captured', 'captured', 'captured'])
+  assert.equal(rows.length, 4, 'reading a session must not add duplicate rows')
 })
 
 test('legacy authored history stays byte-stable, reports missing coverage, and cannot be resurrected by capture', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
   await f.apply('put-workflow', { value: workflow, references: ['legacy-source-only'] })
-  await f.read() // Populate the derived copy through normal capture before removing the old coverage field.
+  await f.apply('put-workflow', { value: { ...workflow, title: 'new version' }, references: [] })
+  await seedLegacyHistory(f)
   const [unit, currentStorage] = [...f.units].find(([name]) => name.startsWith('history_'))
   const legacyDocument = structuredClone(await currentStorage.read())
   const legacy = legacyDocument.rows.find(row => row.kind === 'workflow')
@@ -150,12 +149,11 @@ test('legacy authored history stays byte-stable, reports missing coverage, and c
   const before = JSON.stringify((await oldStorage.read()).rows.find(row => row.historyId === legacy.historyId))
   f.units.set(unit, oldStorage)
   await f.reopen()
-  const history = request => f.runtime.historyAction(caller('root'), 'root', request, signal())
+  const history = request => f.runtime.historyAction(operator, 'root', request, signal())
   const prior = await history({ action: 'detail', historyIds: [legacy.historyId] })
-  assert.equal(prior.sourceRefresh.status, 'current', 'a matching legacy row must not conflict on source refresh')
+  assert.equal(prior.sourceRefresh, undefined, 'reading a retained body never refreshes the source')
   assert.deepEqual(prior.referenceCoverage, [{ historyId: legacy.historyId, status: 'not-captured' }])
   assert.equal(Object.hasOwn(prior.rows[0].snapshot, 'references'), false)
-  await f.apply('put-workflow', { value: { ...workflow, title: 'new version' }, references: [] })
   const page = await history({ action: 'query', query: { kind: 'workflow' } })
   assert.equal(page.total, 2)
   assert.equal(JSON.stringify((await oldStorage.read()).rows.find(row => row.historyId === legacy.historyId)), before)
@@ -189,39 +187,37 @@ test('mounted history retains task references on both sides of the old composite
   }
   const [shortKey,longKey] = [124,125].map(n => JSON.stringify([workflowId, 'd'.repeat(n)]).length)
   assert.deepEqual([shortKey,longKey], [256,257])
-  const current = await call(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference' } })
-  const history = await call(f, 'workflows_history', { action: 'query', query: { kind: 'task-reference' } })
-  assert.equal(current.isError, false); assert.equal(history.isError, false)
-  assert.equal(current.value.total, 3)
-  assert.equal(history.value.total, 3, 'three committed, source-available task references must retain all three derived observations')
-  assert.deepEqual(history.value.rows.map(row => row.version), [2, 3, 4])
-  assert.equal(history.value.sourceRefresh.status, 'current')
-  assert.equal(history.value.rows[0].recordId, JSON.stringify([workflowId, 'd'.repeat(124)]))
+  await seedLegacyHistory(f)
+  const current = await f.runtime.readSession(operator, 'root', signal())
+  const query = filter => call(f, { action: 'query', query: { kind: 'task-reference', ...filter } })
+  const history = await query()
+  assert.deepEqual(current.records.taskReferences, [])
+  assert.equal(history.total, 3)
+  assert.deepEqual(history.rows.map(row => row.version), [2, 3, 4])
+  assert.equal(history.sourceRefresh.status, 'current')
+  assert.equal(history.rows[0].recordId, JSON.stringify([workflowId, 'd'.repeat(124)]))
   const localTicketId = 'd'.repeat(125), recordId = JSON.stringify([workflowId, localTicketId])
   await reference(f, workflowId, localTicketId, 4, 'Updated fixture body')
-  const first = await call(f, 'workflows_history', { action: 'query', query: { kind: 'task-reference', recordId, limit: 1 } })
-  assert.equal(first.isError, false)
-  assert.equal(first.value.total, 2)
-  assert.equal(first.value.nextCursor.recordId, recordId)
+  await seedLegacyHistory(f)
+  const first = await query({ recordId, limit: 1 })
+  assert.equal(first.total, 2)
+  assert.equal(first.nextCursor.recordId, recordId)
   await reference(f, workflowId, localTicketId, 5, 'Beyond the frozen cut')
-  const advanced = await call(f, 'workflows_history', { action: 'query', query: { kind: 'task-reference', recordId } })
-  assert.deepEqual(advanced.value.rows.map(row => row.version), [3, 5, 6])
-  const continued = await call(f, first.value.next.tool, first.value.next.request)
-  assert.equal(continued.isError, false)
-  assert.equal(continued.value.cut, first.value.cut)
-  assert.equal(continued.value.next, null)
-  const [row] = continued.value.rows
+  await seedLegacyHistory(f)
+  const advanced = await query({ recordId })
+  assert.deepEqual(advanced.rows.map(row => row.version), [3, 5, 6])
+  const resume = () => query({ recordId, cursor: first.nextCursor, limit: 1 })
+  const continued = await resume()
+  assert.equal(continued.cut, first.cut)
+  assert.equal(continued.nextCursor, null)
+  const [row] = continued.rows
   assert.equal(row.version, 5)
-  const detail = { action: 'detail', locator: row.detail.locator }
-  const body = await call(f, 'workflows_record', detail)
-  assert.equal(body.isError, false)
-  assert.equal(JSON.parse(body.value.data).snapshot.locator, 'Updated fixture body')
-  const context = await call(f, 'workflows_history', { action: 'set-context', kind: 'task-reference', recordId, included: false })
-  assert.equal(context.isError, false)
-  const purge = await call(f, 'workflows_history', { action: 'purge', historyIds: [row.historyId] })
-  assert.equal(purge.isError, false)
-  assert.equal((await call(f, 'workflows_record', detail)).isError, true)
-  assert.equal((await call(f, first.value.next.tool, first.value.next.request)).value.rows[0].purged, true)
+  const body = async () => (await call(f, { action: 'detail', historyIds: [row.historyId] })).rows[0]
+  assert.equal((await body()).snapshot.locator, 'Updated fixture body')
+  await assert.rejects(call(f, { action: 'set-context', kind: 'task-reference', recordId, included: false }), { code: 'invalid-input' })
+  await call(f, { action: 'purge', historyIds: [row.historyId], archivedOnly: false })
+  assert.equal((await body()).snapshot, null)
+  assert.equal((await resume()).rows[0].purged, true)
 })
 
 test('maximally escaped keys reopen with persisted context, suppression and old opaque identities', async () => {
@@ -282,8 +278,8 @@ async function mountedJson(t, openHistory) {
   await withLegacySeed({}, mounted.ports).seedLegacyIdentity(who, owner.id, {
     action: 'put-workflow', operationId: 'historical-workflow', expectedRevision: 0, workflowId: 'flow', value: workflow,
   }, signal())
-  const read = () => runtime.readSession(who, owner.id, signal())
-  return { runtime, mounted, attempts, directory, who, owner, read }
+  const read = () => runtime.readSession(operator, owner.id, signal())
+  return { runtime: withLegacySeed(runtime, mounted.ports), ports: mounted.ports, mounted, attempts, directory, who, owner, read }
 }
 
 test('same mounted host retries the exact rejected history open and persists the acknowledged source', exactStorage, async t => {
@@ -294,7 +290,8 @@ test('same mounted host retries the exact rejected history open and persists the
   })
   const view = await f.read()
   assert.equal(view.records.businessRevision, 1)
-  assert.ok(view.health.some(row => row.scope === 'history' && row.status === 'unknown'))
+  assert.equal(f.attempts.length, 0)
+  await assert.rejects(call(f, { action: 'query', query: {} }), /synthetic pre-open fault/)
   const rejected = f.attempts.length
   assert.ok(rejected > 0)
   unavailable = false
@@ -302,8 +299,9 @@ test('same mounted host retries the exact rejected history open and persists the
   assert.equal((await readSource()).revision, 1)
   const suffix = f.attempts[0].slice('workflows_'.length)
   await assert.rejects(f.mounted.ports.openUnitStorage(suffix, value => value), error => error.code === 'invalid-state')
-  await f.runtime.preStep(f.who, signal(), [], '1:1')
-  await f.runtime.preStep(f.who, signal(), [], '1:2')
+  assert.equal((await call(f, { action: 'query', query: {} })).total, 0)
+  await seedLegacyHistory(f)
+  assert.equal((await call(f, { action: 'query', query: {} })).total, 1)
   assert.equal(f.attempts.length, rejected + 1, 'only the rejected open is retried')
   assert.equal(new Set(f.attempts).size, 1)
   const durable = JSON.parse(await readFile(join(f.directory, f.attempts[0] + '.json'), 'utf8'))
@@ -321,29 +319,35 @@ test('history corruption rejects without resetting or opening a fresh handle', e
   })
   const view = await f.read()
   assert.equal(view.records.businessRevision, 1)
-  assert.ok(view.health.some(row => row.scope === 'history' && row.status === 'unknown'))
+  assert.equal(f.attempts.length, 0)
+  await assert.rejects(call(f, { action: 'query', query: {} }), { code: 'invalid-record' })
   const path = join(f.directory, f.attempts[0] + '.json'), bytes = await readFile(path, 'utf8')
   assert.deepEqual(JSON.parse(bytes).tables.records.state, corrupt)
   await f.runtime.preStep(f.who, signal(), [], '1:1')
-  await assert.rejects(f.runtime.historyAction(f.who, f.owner.id, { action: 'query', query: {} }, signal()), error => error.code === 'invalid-record')
+  await assert.rejects(f.runtime.historyAction(operator, f.owner.id, { action: 'query', query: {} }, signal()), error => error.code === 'invalid-record')
   assert.equal(f.attempts.length, 1)
   assert.equal(await readFile(path, 'utf8'), bytes)
 })
 
 test('a mounted history write with a lost receipt retains the uncertain live handle', exactStorage, async t => {
+  let lose = false
   const f = await mountedJson(t, async (_descriptor, _attempt, open) => {
     const unit = await open(), put = unit.putRecord.bind(unit)
     unit.putRecord = async (...args) => {
       await put(...args)
-      throw new Error('synthetic lost receipt after durable history write')
+      if (lose) throw new Error('synthetic lost receipt after durable history write')
     }
     return unit
   })
   const view = await f.read()
   assert.equal(view.records.businessRevision, 1)
-  assert.ok(view.health.some(row => row.scope === 'history' && row.status === 'unknown'))
+  await seedLegacyHistory(f)
+  const page = await call(f, { action: 'query', query: {} })
+  lose = true
+  await assert.rejects(call(f, { action: 'purge', historyIds: [page.rows[0].historyId], archivedOnly: false }))
   const path = join(f.directory, f.attempts[0] + '.json'), bytes = await readFile(path, 'utf8')
   assert.equal(JSON.parse(bytes).tables.records.state.rows[0].recordId, 'flow')
+  assert.equal(JSON.parse(bytes).tables.records.state.rows[0].purged, true)
   const suffix = f.attempts[0].slice('workflows_'.length)
   const [first, second] = await Promise.all([f.mounted.ports.openUnitStorage(suffix, parseHistoryDocument), f.mounted.ports.openUnitStorage(suffix, parseHistoryDocument)])
   assert.equal(first, second)

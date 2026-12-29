@@ -49,10 +49,7 @@ function assertRegistered(f, seats) {
   for (const seat of seats) {
     const entries = f.ctx.slots.entriesOfSlot(seat)
     if (seat === 'tool.call.toolview') {
-      assert.deepEqual(entries.map(row => row.options.key).sort(), [
-        'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_delegate',
-        'workflows_history', 'workflows_mapping', 'workflows_record', 'workflows_team',
-      ])
+      assert.deepEqual(entries.map(row => row.options.key), ['workflows_recommendation'])
     } else {
       assert.equal(entries.length, ['conversation.session.header.utilities', 'conversation.input.dock'].includes(seat) ? 2 : 1, seat)
     }
@@ -200,9 +197,9 @@ test('published Client loader shares the immediate React provider between the bu
       const container = shell.document.getElementById('root')
       root = reactDOMClient.createRoot(container)
       const unknown = { status: 'unknown' }, noop = () => {}
-      reactDOM.flushSync(() => root.render(react.createElement(client.SourceCard, { toolName: 'workflows_record', phase: 'preparing', block: { time: 1 }, callId: 'fixture',
+      reactDOM.flushSync(() => root.render(react.createElement(client.SourceCard, { toolName: 'workflows_recommendation', phase: 'preparing', block: { time: 1 }, callId: 'fixture',
         summary: { sessionId: 'fixture', getSnapshot: () => unknown, retain: () => noop, subscribe: () => noop }, useDisclosure: () => ({ expanded: false, toggle: noop }) })))
-      assert.match(container.querySelector('[data-tool="workflows_record"]')?.textContent ?? '', /workflows_record/u)
+      assert.match(container.querySelector('[data-tool="workflows_recommendation"]')?.textContent ?? '', /workflows_recommendation/u)
     } finally {
       try { root?.unmount() } finally { await modules.dispose() }
     }
