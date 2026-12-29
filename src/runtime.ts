@@ -817,8 +817,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if (!source) throw new ControlsError('invalid-input', 'task handle is not in a current, verified delivery mapping for this workflow')
     return source
   }
-  const mappedTaskSource = async (instance: InstrumentInstance, workflowId: string, localTicketId: string, signal: AbortSignal): Promise<string> =>
-    requireSource(await mappedTaskSources(instance, signal), workflowId, localTicketId)
   const authorizedTaskSources = async (view: SessionControlsView, signal: AbortSignal, verified?: TaskSources,
     granting?: 'assign' | 'delegate'): Promise<TaskSources> => {
     const { policy, instance } = policyView(view)
@@ -853,10 +851,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   const optionalTicketId=(value:unknown,where:string):string|null=>{
     if(value===undefined||value===null)return null
     try{return id(value,where)}catch{throw new ControlsError('invalid-input',where+' must be a non-empty opaque id, or null when this work belongs to no ticket')}
-  }
-  const requireRegisteredTicket = async (caller: HostCaller, sessionId: string, workflowId: string, localTicketId: string) => {
-    const { instance } = await controls.readSession(caller.principalId, sessionId)
-    return mappedTaskSource(instance, workflowId, localTicketId, new AbortController().signal)
   }
   /** Raw grants are upper bounds, not independent owner overrides. Verify every real edge
    * on each read/CAS attempt; restoring a parent scope intentionally restores its raw grants. */
