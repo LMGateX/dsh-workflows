@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { proposalFacts, type ProposalEvent } from './delivery-proposals.js'
 import { record } from './validation.js'
-import { currentLink, fail, parseHandle, same, selfPassed, strict } from './delivery-responsibility.js'
+import { currentLink, fail, matchesSource, parseHandle, same, selfPassed, strict } from './delivery-responsibility.js'
 import type { DeliveryContext, Handle, Link, Member, Report, ResponsibilityState, Run } from './delivery-responsibility.js'
 
 const attention = ['review-wait', 'review-receipt', 'no-return', 'unverified']
@@ -72,7 +72,7 @@ function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, 
     const run = start && history.find(item => item.runId === start.runId)
     const source = run?.start?.linkIndex === undefined ? undefined : links[run.start.linkIndex]
     const matched = !!(ctx.coordinator && ctx.known && start && source && currentLink(source) && currentLink(link)
-      && source.role === 'producer' && same(link.handle, source.handle)
+      && source.taskSource === link.taskSource && source.role === 'producer' && same(link.handle, source.handle)
       && source.memberRef === ref && source.slot === start.slot && source.revision === start.revision
       && producer?.running && producer.runId === start.runId && producer.endedAt === undefined
       && !run?.end && !run?.conflict && run?.start && run.start.at === producer.startedAt && run.start.at <= r.at
@@ -99,9 +99,12 @@ function exceptionsFor(link: Link, ctx: DeliveryContext, directory: Map<string, 
 
 export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryContext, details = false, focus?: Handle) {
   const handleKey = (h: Handle) => JSON.stringify([h.workflowId, h.localTicketId])
+  const inspect = ctx.coordinator && ctx.inspectHistory && focus
   const byHandle = new Map<string, Link[]>()
   for (const link of state.links) {
-    if (!ctx.coordinator && (link.epoch !== 'delegation' || link.memberRef !== ctx.actorRef)) continue
+    if (!ctx.coordinator && link.memberRef !== ctx.actorRef) continue
+    // Only an explicit operator lookup may include disconnected historical evidence.
+    if (!matchesSource(link, ctx) && !(inspect && same(inspect, link.handle))) continue
     const key = handleKey(link.handle), slots = byHandle.get(key) ?? []
     slots.push(link); byHandle.set(key, slots)
   }
@@ -123,7 +126,7 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
   }
   const project = (link: Link) => {
     const observed = observation(byLink.get(link))
-    const { epoch: _epoch, reports: _reports, proposals: _proposals, ...fields } = link
+    const { epoch: _epoch, taskSource: _taskSource, reports: _reports, proposals: _proposals, ...fields } = link
     return { ...fields, ...observed }
   }
   const visible = ctx.members.filter(m => ctx.coordinator || m.memberRef === ctx.actorRef)
@@ -140,13 +143,15 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
   const runningOwners = new Set<string>()
   let unlinked = 0
   // A focused lookup narrows the output, not the evidence needed for recovery.
+  const activeLink = (link: Link) => currentLink(link) && matchesSource(link, ctx)
   const complete = ctx.known && ctx.coordinator && ctx.handles.every(h =>
-    byHandle.get(handleKey(h))?.every(l => !currentLink(l) || running(l.memberRef) !== null) ?? true)
-  const rows = ctx.handles.flatMap(h => {
+    byHandle.get(handleKey(h))?.every(l => !activeLink(l) || running(l.memberRef) !== null) ?? true)
+  const handles = inspect && byHandle.has(handleKey(inspect)) ? [inspect] : ctx.handles
+  const rows = handles.flatMap(h => {
     if (focus && !same(h, focus)) return []
     const handle = { workflowId: h.workflowId, localTicketId: h.localTicketId }
     const scoped = byHandle.get(handleKey(h)) ?? []
-    const active = scoped.filter(currentLink)
+    const active = scoped.filter(activeLink)
     const links = active.map(l => ({ ...project(l), running: running(l.memberRef) }))
     if (!ctx.coordinator && !links.length) return []
     const owner = links.find(l => l.role === 'owner')
@@ -169,8 +174,8 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
       : owner?.running === null ? 'unknown' : owner?.running ? 'running' : 'not-running')
     const l0 = ctx.coordinator ? { targetRef: ctx.leadRef ?? ctx.actorRef, reason } : { reason }
     // A local ordinal distinguishes equally revised historical slots across page fragments.
-    const history = scoped.filter(l => !currentLink(l)).map((l, index) => ({ ...project(l), historyId: String(index),
-      ...(l.epoch !== 'delegation' && { legacy: true }),
+    const history = scoped.filter(l => !activeLink(l)).map((l, index) => ({ ...project(l), historyId: String(index),
+      ...(!matchesSource(l, ctx) && { legacy: true }),
       exceptions: exceptionsFor(l, ctx, new Map(), new Map(), state.links, details, l.role === 'owner' ? l.memberRef : undefined, true) }))
     return [{ handle, links, history, l0, exceptions, pending: reason !== 'running' && reason !== 'waiting' }]
   })

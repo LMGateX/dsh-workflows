@@ -75,13 +75,10 @@ test('denial watermarks track each reader across missed cuts, ignoring global ed
 
 test('an existing assigned member gains the inherited tool after the owner cut, and loses it on revocation', async t => {
   const { setup } = await import('./fixtures/delivery-mounted.mjs')
-  const { operator, signal } = await import('./fixtures/runtime-host.mjs')
+  const { bindTasks } = await import('./fixtures/runtime-host.mjs')
   const f = await setup(t)
   const { save } = await gateway(t, undefined, f)
-  const apply = (expectedRevision, command) => f.runtime.applyInstrument(operator, 'root', { workflowId: 'proof',
-    operationId: 'setup-' + expectedRevision, expectedRevision, ...command }, signal())
-  await apply(0, { action: 'put-workflow', value: { title: 'Test', axes: [] } })
-  await apply(1, { action: 'put-task-reference', localTicketId: 'cut', value: { locator: 'claim', source: { kind: 'unverified' } } })
+  await bindTasks(f, 'proof', ['cut'])
   const assigned = await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'proof', ticketIds: ['cut'] } })
   assert.notEqual(assigned.isError, true)
   const tool = () => f.ctx.tools.get('workflows_responsibility', f.child)

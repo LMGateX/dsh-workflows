@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Handle, DeliveryContext, Member } from './delivery-responsibility.js'
-import type { InstrumentCurrentSnapshot } from './instruments.js'
+import type { InstrumentScope } from './instruments.js'
+import type { DeliveryMapView } from './delivery-map.js'
 import type { RuntimeSnapshot } from './remote-contract.js'
 import type { HostPorts } from '../host.js'
 import type { NativeExecutionFact } from './native-executions.js'
@@ -32,9 +33,15 @@ export function deliveryMemberRef(instanceId: string, sessionId: string, created
   return createHash('sha256').update(JSON.stringify([instanceId, sessionId, createdAt])).digest('hex')
 }
 
-/** This is an identity projection of the caller’s authorized records, never document rows. */
-export function deliveryHandles(records: InstrumentCurrentSnapshot): Handle[] {
-  return [...records.tickets, ...records.taskReferences].map(({ workflowId, localTicketId }) => ({ workflowId, localTicketId }))
+/** Preserve binding and document order; never expose progress fields in a grant. */
+export function deliveryHandles(view: DeliveryMapView | undefined, scope: InstrumentScope): Handle[] {
+  const assigned = scope.kind === 'assigned' ? new Set(scope.ticketIds) : undefined
+  const handles: Handle[] = []
+  for (const { workflowId, localTicketId } of view?.rows ?? []) {
+    if (scope.kind === 'coordinator' || scope.workflowId === workflowId && assigned?.has(localTicketId))
+      handles.push({ workflowId, localTicketId })
+  }
+  return handles
 }
 
 /** The old native table has no creation identity. Never graft a pre-restart or

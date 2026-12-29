@@ -302,7 +302,7 @@ test('proposal replay preserves only the revision tuple; lost history and stale 
   function save(actor, action, fields) {
     const command = { ...fields, action, operationId: action }
     const context = { actorRef: actor, leadRef: lead, coordinator: actor === lead, now: 100,
-      handles: [{ ...task }], members: [{ memberRef: 'worker', running: true }] }
+      taskSource: () => 'a'.repeat(64), handles: [{ ...task }], members: [{ memberRef: 'worker', running: true }] }
     return store.mutateDelivery(storage, identity, { actor, operationId: action, grantRevision: 1, command }, doc => {
       const responsibility = structuredClone(doc.responsibility)
       return { responsibility, receipt: changeResponsibility(responsibility, context, command) }
@@ -325,6 +325,8 @@ test('proposal replay preserves only the revision tuple; lost history and stale 
   assert.equal(result.replayed, true)
   assert.deepEqual(result.receipt, { revision: 1, changed: true, exceptionRevision: 1, proposalRevision: 1 })
   for (const damage of [
+    row => { row.responsibility.links[0].taskSource = 'not-a-source' },
+    row => { row.responsibility.links[0].epoch = 1 },
     row => { row.responsibility.links[0].proposals[1].authorRef = 'outsider' },
     row => { row.operations.at(-1).receipt.proposalRef = 'private-ref' },
     row => { row.operations.at(-1).receipt.proposalRevision = 0 },
@@ -581,7 +583,7 @@ test('responsibility link and original slot receipt survive same-id races withou
   const handle = table(), storage = adapter(handle)
   await store.configureDelivery(storage, identity, 'user', configure, { seq: 40 })
   const task = { workflowId: 'flow', localTicketId: 'a' }
-  const context = { actorRef: 'lead', coordinator: true, now: 100, handles: [{ ...task }],
+  const context = { actorRef: 'lead', coordinator: true, now: 100, taskSource: () => 'a'.repeat(64), handles: [{ ...task }],
     members: [{ memberRef: 'worker', running: true }] }
   const command = { action: 'link', handle: task, slot: 'owner', expectedRevision: 0, operationId: 'link',
     value: { role: 'owner', memberRef: 'worker', delegationRef: 'd', delegationVersion: 'v', scopeRef: 'a' } }

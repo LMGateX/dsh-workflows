@@ -520,7 +520,7 @@ test('only a facts reader sees the sender’s authorized delegations at enqueue,
   const instanceId = 'instance', memberRef = deliveryMemberRef(instanceId, 'child', 1)
   const state = emptyResponsibilities()
   const handle = { workflowId: 'flow', localTicketId: 'A' }, second = { ...handle, localTicketId: 'B' }
-  const context = { coordinator: true, actorRef: 'leader', members: [{ memberRef, name: 'agent' }], now: 90,
+  const context = { coordinator: true, actorRef: 'leader', taskSource: () => 'a'.repeat(64), members: [{ memberRef, name: 'agent' }], now: 90,
     handles: [handle, second].map(h => ({ ...h })) }
   const responsibility = { instanceId, state, context, members: new Map([['child', memberRef]]) }
   const value = { role: 'owner', memberRef, delegationRef: 'private', delegationVersion: 'v1', scopeRef: 'private' }
@@ -537,7 +537,7 @@ test('only a facts reader sees the sender’s authorized delegations at enqueue,
   assert.deepEqual(item.responsibilities, expected)
   assert.ok(!('responsibilities' in old))
   for (const denied of [undefined, { ...responsibility, instanceId: 'another' }, { ...responsibility, members: new Map() },
-    ...[{ coordinator: false }, { handles: [] }, { now: 100 }].map(change => ({ ...responsibility, context: { ...context, ...change } }))]) {
+    ...[{ taskSource: () => 'b'.repeat(64) }, { coordinator: false }, { handles: [] }, { now: 100 }].map(change => ({ ...responsibility, context: { ...context, ...change } }))]) {
     const [hidden] = (await read(denied)).items
     assert.deepEqual(pick(hidden), pick(item))
     assert.ok(!('responsibilities' in hidden) && !JSON.stringify(hidden).includes('"delegationVersion"'))
@@ -558,7 +558,7 @@ test('fifty authorized assistant slots can be read completely by list and exact 
   const log = (await f.session.readEvents()).map(e => ({ ...e, time: 100 + e.seq }))
   const instanceId = 'instance', memberRef = deliveryMemberRef(instanceId, 'child', 1)
   const state = emptyResponsibilities(), handle = { workflowId: 'flow', localTicketId: 'A' }
-  const context = { coordinator: true, actorRef: 'leader', members: [{ memberRef, name: 'agent' }], now: 90,
+  const context = { coordinator: true, actorRef: 'leader', taskSource: () => 'a'.repeat(64), members: [{ memberRef, name: 'agent' }], now: 90,
     handles: [{ ...handle }] }
   const options = { memberCreations: new Map([['child', 1]]), memberModes: new Map([['child', 'continuable']]),
     readEvents: (a, b) => log.slice(a, b), responsibility: { instanceId, state, context, members: new Map([['child', memberRef]]) } }

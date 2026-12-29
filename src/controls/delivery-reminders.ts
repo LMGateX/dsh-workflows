@@ -26,6 +26,7 @@ export interface ReminderFacts {
 }
 export interface ReminderInput {
   facts: ReminderFacts
+  taskSource?: (handle: FactRow['handle']) => string | undefined
   recipient: string
   role: string
   turn: string
@@ -156,7 +157,8 @@ export function planReminder(state: ReminderState, input: ReminderInput): Remind
   if (!active.length) return skip('unchanged')
   const rows: Record<string, Entry> = {}
   const candidates = active.map(row => {
-    const id = key(row.handle), prior = previous?.rows[id]
+    const source = input.taskSource?.(row.handle)
+    const id = key(source ? [row.handle, source] : row.handle), prior = previous?.rows[id]
     const version = rowVersion(row)
     const changed = version !== prior?.version
     const missed = changed || prior.missed

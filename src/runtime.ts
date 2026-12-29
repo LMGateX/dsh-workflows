@@ -2345,7 +2345,26 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       try { ports.reportDeliveryWait?.(performance.now() - queuedAt) }
       catch { /* A diagnostic sink cannot alter the grant or block a receipt. */ }
       const conflict = (): never => { throw new ControlsError('revision-conflict', 'delivery view changed') }
-      const readAuthority = async () => {
+      // A binding reservation is not proof of a current row. Hold only the storage
+      // adapters and version token for this call; verification rereads the original.
+      const readTasks = async (view: SessionControlsView) => {
+        const stores: object[] = []
+        const { policy, instance } = view
+        const store = ports.readDeliverySource && deliveryEnabled(policy) && policy.tools.window && policy.tools.record === true
+          ? await openDeliveryMap(instance, async (name, parse) => {
+            const storage = await ports.openUnitStorage(name, parse)
+            stores.push(storage)
+            return storage
+          }, ports.readDeliverySource, signal) : undefined
+        const mapped = await store?.taskSources()
+        const current = mapped?.current
+        const lookup = current && mapped ? await authorizedTaskSources(view, signal, mapped.lookup) : noTaskSources
+        const version = sourceVersion([store?.configuration ?? null, lookup !== noTaskSources,
+          current?.sources.map(({ batch, status, revision }) => [batch, status, revision]) ?? []])
+        return { current: lookup === noTaskSources ? undefined : current, lookup, version,
+          storage: () => stores.map(s => versionedStorageProof(s)) }
+      }
+      const readAuthority = async (withTasks = false) => {
         const agent = ports.liveAgent(sessionId), session = agent?.session
         if (caller.kind === 'agent' && !agent) denied('live delivery reader required')
         await check(caller, sessionId, signal, false)
@@ -2377,7 +2396,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         const ownerCreatedAt = header.createdAt, actorCreatedAt = session?.header.createdAt ?? ownerCreatedAt
         const leadRef = deliveryMemberRef(key, owner, ownerCreatedAt)
         const actorRef = coordinator ? leadRef : deliveryMemberRef(key, sessionId, actorCreatedAt)
-        const permission: InstrumentScope = coordinator ? { kind: 'coordinator' } : await scope(caller.principalId, sessionId, view, signal)
+        const tasks = withTasks ? await readTasks(view) : undefined
+        const permission: InstrumentScope = coordinator ? { kind: 'coordinator' }
+          : await effectiveScope(await load(signal), sessionId, view, signal, tasks?.lookup)
         if (!coordinator && (!session || permission.kind !== 'assigned' || !permission.ticketIds.length)) denied('delivery assignment required')
         if (!root && !await ports.deliveryOrdinary?.(owner, signal, ownerCreatedAt)) denied('ordinary session required')
         const proof = sourceVersion([caller, instance, association, policy.configurationRevision, leadRef, actorRef, permission, epoch, modeEpoch])
@@ -2392,7 +2413,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           if (mode && (root || mode.summary.role !== 'unknown')) denied('ordinary session required')
         }
         current()
-        return { view, permission, coordinator, leadRef, actorRef, ownerCreatedAt, proof, current }
+        return { view, permission, tasks, coordinator, leadRef, actorRef, ownerCreatedAt, proof, current }
       }
       const before = await readAuthority()
       let open = true
@@ -2400,41 +2421,48 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const current = () => {
         try { before.current(); return checkFacts?.() ?? true } catch { return false }
       }
-      const verify = async () => {
+      let taskVersion: string | undefined
+      const recheck = async (withTasks = false) => {
         signal.throwIfAborted()
-        if (!open || (await readAuthority()).proof !== before.proof) conflict()
+        if (!open) conflict()
         if (recheckDirectory && !await recheckDirectory()) conflict()
+        const latest = await readAuthority(withTasks || taskVersion !== undefined)
+        if (latest.proof !== before.proof || taskVersion !== undefined && latest.tasks?.version !== taskVersion) conflict()
         before.current()
         if (checkFacts && !checkFacts()) conflict()
+        return latest.tasks
       }
+      const verify = async () => { await recheck() }
       try {
         const { view, coordinator, leadRef, actorRef, ownerCreatedAt, proof } = before
         const result = await effect({ instance: view.instance, coordinator, leadRef, actorRef, ownerCreatedAt, proof, verify, current,
           modelInboxAllowed: view.policy.tools.record === true,
           async facts(purpose) {
-            await verify()
-            const records = await instruments.readCurrent(caller.principalId, sessionId, signal)
-            assertProjectionScope({ records, windows: null }, before.permission)
-            const handles = deliveryHandles(records)
+            const tasks = await recheck(true) ?? conflict()
+            taskVersion = tasks.version
+            const handles = deliveryHandles(tasks.current, before.permission)
             const executions = coordinator ? (await load(signal)).nativeExecutions : []
             const roster = await deliveryRoster({ ...before, instance: view.instance }, ports, sessionId, signal, executions, deliveryStarts)
             // The FIFO holds local writers; externally observed identity, native status and
             // provider health can still change. A delivery-table CAS is not an input here.
             const { ownerSessionId, controlWorkspaceId, instrumentInstanceId } = view.instance
-            const sources = () => ports.consumptionStorageProof?.(instrumentInstanceId, false, controlWorkspaceId) ?? []
+            const sources = () => [...tasks.storage(),
+              ...ports.consumptionStorageProof?.(instrumentInstanceId, false, controlWorkspaceId) ?? []]
             // Historical mail links depend on the creation-bound directory, handles and
-            // leases, not live S. In particular a cold owner may hydrate its counter
+            // delegation intervals, not live S. In particular a cold owner may hydrate its counter
             // while we read the original. Keep the independent directory recheck below.
             const live = () => purpose === 'mail' ? undefined
               : coordinator ? captureLiveCut(ownerSessionId).token([]) : ports.liveAgent(sessionId)?.status
             const token = live(), storage = sources(), epoch = modelEpoch.epoch(instrumentInstanceId)
             // Unlike CAS-time checks, a staged publication no longer owns the FIFO.
             checkFacts = () => (open || !stateWriting(instrumentInstanceId) && epoch === modelEpoch.epoch(instrumentInstanceId))
-              && token === live() && sameSources(storage, sources())
+              && token === live() && !storage.includes(null) && sameSources(storage, sources())
             recheckDirectory = roster.recheck
             before.current()
-            return { context: { coordinator, leadRef, actorRef, scopeToken: proof, handles,
-              members: roster.rows, known: roster.known, running: roster.running, now: now() }, members: roster.members }
+            return { context: { coordinator, leadRef, actorRef, scopeToken: sourceVersion([proof, tasks.version]), handles,
+              taskSource: h => tasks.lookup(h.workflowId, h.localTicketId),
+              members: roster.rows, known: roster.known && !tasks.current?.sources.some(row => row.status !== 'current'),
+              running: roster.running, now: now() }, members: roster.members }
           },
           async commit(issue) {
             if (!write) denied('read-only delivery scope')

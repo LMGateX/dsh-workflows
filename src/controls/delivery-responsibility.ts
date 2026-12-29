@@ -21,6 +21,9 @@ export interface DeliveryContext {
   leadRef?: string
   scopeToken?: string
   handles: readonly Handle[]
+  /** Private resolver for the verified cut. Never accepted from a request. */
+  taskSource: (handle: Handle) => string | undefined
+  inspectHistory?: boolean
   members: readonly Member[]
   known: boolean
   running: number
@@ -59,6 +62,8 @@ export function selfPassed(report: Report, leadRef?: string) {
 }
 export interface Link extends Delegation {
   handle: Handle
+  /** Absent on historical delegations that predate source verification. */
+  taskSource?: string
   // Numeric values partition pre-upgrade history only. Never infer a live grant from them.
   epoch: number | 'delegation'
   slot: string
@@ -98,7 +103,7 @@ export function mailResponsibilities({ state, context, members, instanceId }: In
   const authorized = new Set(context.handles.map(key))
   const byMember = new Map<string, Link[]>()
   for (const link of state.links) {
-    if (link.epoch !== 'delegation' || !authorized.has(key(link.handle))) continue
+    if (!authorized.has(key(link.handle)) || !matchesSource(link, context)) continue
     const group = byMember.get(link.memberRef) ?? []
     group.push(link)
     byMember.set(link.memberRef, group)
@@ -137,7 +142,7 @@ export function observeResponsibilityRuns(state: ResponsibilityState, ctx: Deliv
     if (run.conflict) continue
     if (m.startedAt !== undefined && !run.start) {
       const at = revision(m.startedAt, 'startedAt')
-      const matches = state.links.filter(l => l.memberRef === memberRef && currentLink(l) && l.linkedAt <= at
+      const matches = state.links.filter(l => l.memberRef === memberRef && currentLink(l) && matchesSource(l, ctx) && l.linkedAt <= at
         && ctx.handles.some(h => same(h, l.handle)))
       run.start = { at, observedAt, ...(matches.length === 1 ? { linkIndex: state.links.indexOf(matches[0]!) } : {}) }
       changed = true
@@ -163,6 +168,9 @@ export function parseHandle(input: unknown): Handle {
 }
 export function same(a: Handle, b: Handle): boolean {
   return a.workflowId === b.workflowId && a.localTicketId === b.localTicketId
+}
+export function matchesSource(link: Link, ctx: DeliveryContext): boolean {
+  return link.epoch === 'delegation' && !!link.taskSource && link.taskSource === ctx.taskSource(link.handle)
 }
 export function currentLink(link: Link): boolean {
   return link.epoch === 'delegation' && !link.closed
@@ -267,7 +275,9 @@ function targetSlot(state: ResponsibilityState, ctx: DeliveryContext, cmd: Recor
   const h = ctx.handles.find(item => same(item, handle))
   const proposal = proposalKeys(cmd.action)
   if (!h || (!ctx.coordinator && cmd.action !== 'report' && !proposal)) fail('access-denied')
-  const previous = state.links.filter(l => same(l.handle, h) && l.epoch === 'delegation' && l.slot === slot).at(-1)
+  const taskSource = ctx.taskSource(h)
+  if (!taskSource) fail('access-denied')
+  const previous = state.links.filter(l => same(l.handle, h) && l.taskSource === taskSource && l.slot === slot).at(-1)
   const current = previous?.closed ? undefined : previous
   if (!ctx.coordinator && current?.memberRef !== ctx.actorRef) fail('access-denied')
   if (cmd.action === 'report' || proposal) {
@@ -277,7 +287,7 @@ function targetSlot(state: ResponsibilityState, ctx: DeliveryContext, cmd: Recor
       || (cmd.observation === 'rechecked' && cmd.consumerRef !== ctx.actorRef)) fail('access-denied')
     if (revision(cmd.expectedRevision, 'expectedRevision') !== current.revision) fail('revision-conflict')
   }
-  return { handle, slot, previous, current }
+  return { handle, taskSource, slot, previous, current }
 }
 
 /** A replay skips changeResponsibility, but must not skip current member authorization. */
@@ -300,7 +310,7 @@ export function changeResponsibility(state: ResponsibilityState, ctx: DeliveryCo
       : proposal ?? (action === 'link' ? ['value'] : action === 'end' ? ['expectedDelegationVersion'] : ['expectedDelegationVersion', 'value'])
     const cmd = record(request, 'request', [...baseKeys, ...extras])
     id(cmd.operationId, 'operationId')
-    const { handle, slot, previous, current } = targetSlot(state, ctx, cmd)
+    const { handle, taskSource, slot, previous, current } = targetSlot(state, ctx, cmd)
     if (action === 'report') return report(ctx, current!, cmd)
     if (proposal) return changeProposal(current!, ctx, cmd)
     const expected = previous?.closed?.action === 'end' ? increment(previous.revision) : previous?.revision ?? 0
@@ -313,7 +323,7 @@ export function changeResponsibility(state: ResponsibilityState, ctx: DeliveryCo
       && value.scopeRef === current.scopeRef && value.delegationRef === current.delegationRef
       && value.delegationVersion === current.delegationVersion) return { revision: expected, changed: false }
     if (current && (action === 'supersede' || action === 'end')) current.closed = { action, at, authorRef }
-    if (value) state.links.push({ ...value, handle, epoch: 'delegation', slot, revision: next, authorRef, linkedAt: at, reports: [] })
+    if (value) state.links.push({ ...value, handle, taskSource, epoch: 'delegation', slot, revision: next, authorRef, linkedAt: at, reports: [] })
     return { revision: next, changed: true }
   })
 }
@@ -349,11 +359,12 @@ export function validateResponsibilities(input: unknown, schema = 2, leadRef?: s
     const slots = new Map<string, { next: number | null; required: boolean }>()
     for (const item of array(state.links, 'links')) {
       const l = record(item, 'link', ['handle', 'slot', 'epoch', 'revision', 'linkedAt', 'authorRef', 'closed',
-        'role', 'memberRef', 'delegationRef', 'delegationVersion', 'scopeRef', 'reports', ...(schema === 2 ? ['proposals'] : [])])
+        'role', 'memberRef', 'delegationRef', 'delegationVersion', 'scopeRef', 'reports', ...(schema === 2 ? ['proposals', 'taskSource'] : [])])
       validateReports(l.reports, schema, leadRef)
       const slot = id(l.slot, 'slot')
       if (l.epoch === 'delegation' ? schema !== 2 : !Number.isSafeInteger(l.epoch) || Object.is(l.epoch, -0)) fail()
-      const key = JSON.stringify([parseHandle(l.handle), l.epoch, slot])
+      if (l.taskSource !== undefined && (l.epoch !== 'delegation' || !/^[a-f0-9]{64}$/u.test(id(l.taskSource, 'taskSource')))) fail()
+      const key = JSON.stringify([parseHandle(l.handle), l.epoch, l.taskSource, slot])
       const expected = slots.get(key)
       const rev = capacity(l.revision, 'revision')
       if (rev !== (expected ? expected.next : 1)) fail()

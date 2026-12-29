@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { actualAgent, caller, fixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
+import { actualAgent, bindTasks, caller, fixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
 
-const workflow = { title: 'Delivery', axes: [] }
 const context = (f, who, session, read, write = false, control = signal()) =>
   f.runtime.withDeliveryContext(who, session, control, write, read)
 
@@ -30,16 +29,15 @@ test('only a verified ordinary reader reaches delivery; checking eligibility nev
 
 test('authorized handles stay scoped to the reader without lease or progress fields', async t => {
   const f = await fixture(t, { initialPolicy: policy({ enabled: true, ticketWindowSize: 8 }) })
-  await f.apply('put-workflow', { value: workflow })
-  for (const localTicketId of ['1', '2', '3', '4', '5', '6', '7']) {
-    await f.apply('put-task-reference', { localTicketId, value: { locator: 'task', source: { kind: 'unverified' } } })
-  }
-  await f.assign('old-child', 'flow', ['7'])
+  await bindTasks(f, 'flow', ['7', '2', '5', '1'])
+  await bindTasks(f, 'other', ['7', '2', '8'])
   const read = id => context(f, caller(id), id, async cut => (await cut.facts()).context)
   const all = await read('root')
-  assert.equal(all.handles.length, 7)
-  assert.deepEqual([...all.handles].sort((a, b) => a.localTicketId.localeCompare(b.localTicketId)),
-    [...'1234567'].map(localTicketId => ({ workflowId: 'flow', localTicketId })))
+  assert.deepEqual(all.handles, [
+    ...['7', '2', '5', '1'].map(localTicketId => ({ workflowId: 'flow', localTicketId })),
+    ...['7', '2', '8'].map(localTicketId => ({ workflowId: 'other', localTicketId })),
+  ])
+  await f.assign('old-child', 'flow', ['7'])
   assert.deepEqual((await read('old-child')).handles, [{ workflowId: 'flow', localTicketId: '7' }])
   await f.assign('old-child', null)
   await assert.rejects(read('old-child'))
@@ -47,8 +45,7 @@ test('authorized handles stay scoped to the reader without lease or progress fie
 
 test('direct creation identity binds run edges; S counts all running descendants without exposing siblings to a member', async t => {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
-  await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-task-reference', { localTicketId: '1', value: { locator: 'task', source: { kind: 'unverified' } } })
+  await bindTasks(f, 'flow', ['1'])
   await f.assign('old-child', 'flow', ['1'])
   const a = f.agents.get('old-child')
   const b = actualAgent('new-child', { parent: 'root', managed: true })
@@ -84,6 +81,43 @@ test('direct creation identity binds run edges; S counts all running descendants
   assert.ok(!replacement.context.members.some(m => m.runId))
 })
 
+test('a document change after the handle read fences a write and never falls back to historical references', async t => {
+  const f = await fixture(t, { initialPolicy: policy() })
+  await f.apply('put-workflow', { value: { title: 'Prior', axes: [] } })
+  await f.apply('put-task-reference', { localTicketId: 'A', value: { locator: 'old', source: { kind: 'unverified' } } })
+  await f.reopen()
+  await bindTasks(f, 'flow', ['A'])
+  let writes = 0
+  const read = () => context(f, operator, 'root', cut => cut.facts())
+  await assert.rejects(context(f, operator, 'root', async cut => {
+    assert.deepEqual((await cut.facts()).context.handles, [{ workflowId: 'flow', localTicketId: 'A' }])
+    const source = f.ports.readDeliverySource
+    f.ports.readDeliverySource = async (...args) => ({ ...await source(...args), root: '/another' })
+    return cut.commit(async () => { writes++ })
+  }, true), { code: 'revision-conflict' })
+  assert.equal(writes, 0)
+  assert.deepEqual((await read()).context.handles, [])
+  f.ports.readDeliverySource = async () => { throw Error('missing') }
+  assert.deepEqual((await read()).context.handles, [])
+})
+
+test('an unavailable source cannot make the remaining mapped rows appear complete', async t => {
+  const f = await fixture(t, { initialPolicy: policy(), known: true })
+  f.ports.deliveryDirectory = async () => []
+  await bindTasks(f, 'flow', ['A'])
+  await bindTasks(f, 'flow', ['B'])
+  const facts = () => context(f, operator, 'root', async cut => (await cut.facts()).context)
+  assert.equal((await facts()).known, true)
+  const read = f.ports.readDeliverySource
+  f.ports.readDeliverySource = async (instance, source, ...args) => {
+    if (source === 'plans/Fixture0/delivery.md') throw Error('unavailable')
+    return read(instance, source, ...args)
+  }
+  const partial = await facts()
+  assert.deepEqual(partial.handles, [{ workflowId: 'flow', localTicketId: 'B' }])
+  assert.equal(partial.known, false)
+})
+
 test('membership replacement or lost directory proof invalidates the prepared candidate before a write', async t => {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
   await f.read()
@@ -115,12 +149,11 @@ test('an unavailable native count keeps positive direct evidence but never prove
 
 test('a delayed publication is valid after returning from the queue but not after identity or authority changes', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
-  await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-task-reference', { localTicketId: 'A', value: { locator: 'task', source: { kind: 'unverified' } } })
+  await bindTasks(f, 'flow', ['A'])
   const publish = () => context(f, caller('root'), 'root', async cut => { await cut.facts(); return cut.current })
   const first = await publish()
   assert.equal(first(), true)
-  await f.apply('put-task-reference', { localTicketId: 'B', value: { locator: 'task', source: { kind: 'unverified' } } })
+  await bindTasks(f, 'flow', ['B'])
   assert.equal(first(), false)
   const next = await publish()
   assert.equal(next(), true)

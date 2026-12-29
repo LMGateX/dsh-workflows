@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { actualAgent, caller, loadSDK, mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
+import { actualAgent, bindTasks, caller, loadSDK, mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
 import { createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
 import { setup } from './fixtures/delivery-mounted.mjs'
 
@@ -67,6 +67,23 @@ function mailSender(f) {
     return message.id
   }
 }
+
+test('ticketless mail stays readable without a binding and never opens unrelated originals', async t => {
+  const f = await setup(t)
+  const { leadRef } = await f.invoke('deliverySettings')
+  await f.invoke('configureDelivery', { ...confirmed, enabled: true, operationId: 'start', leadRef, expectedGrantRevision: 0,
+    level: 'L0', grants: { lead: [], member: [], operator: ['facts', 'inboxBody'] } })
+  const id = mailSender(f)('reply', 1)
+  const read = () => f.invoke('inbox', { action: 'list' })
+  assert.equal((await read()).items[0].messageId, id)
+  await bindTasks(f, 'unrelated', ['ticket'])
+  let opened = false
+  f.runtimePorts.readDeliverySource = async () => { opened = true; throw Error('not available') }
+  const item = (await read()).items[0]
+  assert.equal(item.messageId, id)
+  assert.equal(item.responsibilities, undefined)
+  assert.equal(opened, false)
+})
 
 test('a seen outstanding request remains grouped beside its handled withdrawal', async t => {
   const f = await setup(t)
@@ -555,9 +572,7 @@ test('only the operator can open delivery for this instance; a facts grant does 
 test('concurrent responsibility writes share one slot; role replacement blocks replay by the former assignee', async t => {
   const f = await setup(t)
   const handle = { workflowId: 'proof', localTicketId: 'cut' }
-  const apply = (expectedRevision, command) => f.runtime.applyInstrument(operator, 'root', { workflowId: 'proof', operationId: 'setup-' + expectedRevision, expectedRevision, ...command }, signal())
-  await apply(0, { action: 'put-workflow', value: { title: 'Test', axes: [] } })
-  await apply(1, { action: 'put-task-reference', ...handle, value: { locator: 'claim', source: { kind: 'unverified' } } })
+  await bindTasks(f, handle.workflowId, [handle.localTicketId])
   const { leadRef } = await f.invoke('deliverySettings')
   const grants = { lead: ['facts', 'link'], member: ['facts', 'report'], operator: ['facts', 'link'] }
   await f.invoke('configureDelivery', { ...confirmed, enabled: true, operationId: 'start', leadRef, expectedGrantRevision: 0, level: 'L0', grants })

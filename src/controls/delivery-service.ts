@@ -20,7 +20,7 @@ import { digest, project as inboxIndex } from './delivery-inbox-source.js'
 import { groupsInbox, focusInbox } from './delivery-groups.js'
 import { archiveRead, archiveWrite } from './delivery-archive.js'
 import { jsonBytes, MODEL_RECEIPT_LIMIT } from './model-output.js'
-import { assertReportScope, changeResponsibility, currentLink, parseHandle, same, type DeliveryContext, observeResponsibilityRuns, readResponsibilities, responsibilityFacts } from './delivery-responsibility.js'
+import { assertReportScope, changeResponsibility, currentLink, matchesSource, parseHandle, same, type DeliveryContext, observeResponsibilityRuns, readResponsibilities, responsibilityFacts } from './delivery-responsibility.js'
 import { carryInbox, currentInbox, listInbox, refreshInbox, updateInbox, type InboxItem, type InboxUpdate } from './delivery-inbox.js'
 import { openDeliverySource, type DeliveryLease } from './delivery-source.js'
 import { needsInboxSummary, planInboxReminder, planReminder, reminded, witnessReminder, type ReminderPlan } from './delivery-reminders.js'
@@ -74,7 +74,7 @@ function inquire(doc: DeliveryDocument, ctx: DeliveryContext, raw: Record<string
   const slot = raw.slot === undefined ? undefined : id(raw.slot, 'slot')
   const key = (h: { workflowId: string; localTicketId: string }) => JSON.stringify([h.workflowId, h.localTicketId])
   const authorized = new Set(ctx.handles.map(key))
-  const matches = doc.responsibility.links.filter(link => currentLink(link) && authorized.has(key(link.handle))
+  const matches = doc.responsibility.links.filter(link => currentLink(link) && authorized.has(key(link.handle)) && matchesSource(link, ctx)
     && (ctx.coordinator || link.memberRef === ctx.actorRef) && (!slot || slot === link.slot)
     && (handle ? same(handle, link.handle) : scope === link.scopeRef))
   if (matches.length !== 1) return { status: 'unknown' }
@@ -203,7 +203,9 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     if (cut.modelInboxAllowed && b.workspace.configured && permitsTakeover(b.grant)
       && b.grant.grants.operator.includes('inboxUpdate') && b.grant.grants.operator.includes('inboxBody')
       && digest(coverage(doc, 'operator')) === digest(coverage(doc, 'lead'))) source.archiveAuthority = source.archiveScope
-    if (b.grant.grants[b.group].includes('facts')) {
+    // An inbox grant does not require task mappings. Without a sourced interval,
+    // even a historical message cannot acquire a responsibility annotation.
+    if (b.grant.grants[b.group].includes('facts') && doc.responsibility.links.some(link => link.taskSource)) {
       source.responsibility = { state: doc.responsibility, instanceId: cut.instance.instrumentInstanceId, ...await meter.measure('factsMs', () => cut.facts('mail')) }
     }
     return source
@@ -271,7 +273,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
         && (raw.observation === 'rechecked' || raw.start !== undefined || raw.review !== undefined)) deny()
     }
     const { context } = await meter.measure('factsMs', () => cut.facts())
-    const facts = { ...context, scopeToken: b.stamp }
+    const facts = { ...context, scopeToken: digest([b.stamp, context.scopeToken]), inspectHistory: b.group === 'operator' }
     const self = b.group === 'operator' ? undefined : facts.actorRef
     if (raw.action === 'capabilities') {
       record(raw, 'capabilities', ['action'])
@@ -282,12 +284,13 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     }
     if (raw.action === 'inquire') return inquire(b.doc, facts, raw, self)
     if (!write) return readResponsibilities(b.doc.responsibility, facts, raw)
-    const target = record(raw.handle, 'handle', ['workflowId', 'localTicketId'])
+    const target = parseHandle(raw.handle)
     // Replays skip the mutation callback; never skip the current assignment check.
     if ('generation' in raw || 'lastGeneration' in raw) invalid('unsupported responsibility fields')
-    if (!context.handles.some(h => h.workflowId === target.workflowId && h.localTicketId === target.localTicketId)) deny()
+    const taskSource = context.taskSource(target)
+    if (!taskSource || !context.handles.some(h => same(h, target))) deny()
     if (observation) assertReportScope(b.doc.responsibility, facts, raw)
-    const command = { actor: b.actor, operationId: id(raw.operationId, 'operationId'), command: raw, grantRevision: b.doc.grant.grantRevision }
+    const command = { actor: b.actor, operationId: id(raw.operationId, 'operationId'), command: { raw, taskSource }, grantRevision: b.doc.grant.grantRevision }
     await cut.verify()
     const saved = await mutateDelivery(b.writer(), b.identity, command, async current => {
       const responsibility = structuredClone(current.responsibility)
@@ -483,7 +486,7 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
           const { context } = await meter.measure('factsMs', () => cut.facts())
           const facts = responsibilityFacts(b.doc.responsibility, context)
           pending = facts.counts.pending
-          reminder = planReminder(b.doc.reminders, { facts, turn: String(turn), recipient: cut.leadRef, role: 'lead',
+          reminder = planReminder(b.doc.reminders, { facts, taskSource: context.taskSource, turn: String(turn), recipient: cut.leadRef, role: 'lead',
             level: grant.level, eligible: true })
         }
         await meter.measure('authorizationMs', () => cut.verify())

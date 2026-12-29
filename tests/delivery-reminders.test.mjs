@@ -35,6 +35,17 @@ test('L1 shows only independent ownership and exceptions even when the T referen
   assert.deepEqual(planReminder(state, request), planReminder(state, { ...request, injectT: false }))
 })
 
+test('a new source at the same handle does not inherit the prior reminder receipt', () => {
+  const request = { ...input(1), taskSource: () => 'a'.repeat(64) }
+  const state = emptyReminders()
+  const seen = witnessReminder(state, planReminder(state, request))
+  request.turn = '2'
+  assert.equal(planReminder(seen, request).text, null)
+  const next = planReminder(seen, { ...request, taskSource: () => 'b'.repeat(64) })
+  assert.match(next.text, /flow[/]T1:not-running/)
+  assert.doesNotMatch(next.text, /b{64}/)
+})
+
 test('withdrawing T does not report that the previously held table has become empty', () => {
   const request = input(3, false), state = emptyReminders()
   const seen = witnessReminder(state, planReminder(state, request))

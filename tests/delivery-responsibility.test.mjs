@@ -7,17 +7,18 @@ const url = root ? pathToFileURL(root + '/lib/controls/delivery-responsibility.j
 const { emptyResponsibilities, changeResponsibility: change, readResponsibilities: read, responsibilityFacts: facts,
   observeResponsibilityRuns: observe, assertReportScope, validateResponsibilities: valid } = await import(url)
 const handle = { workflowId: 'flow', localTicketId: 'A' }
+const taskSource = () => 'a'.repeat(64)
 const context = () => ({ actorRef: 'lead', coordinator: true, now: 100, known: true, running: 1,
-  handles: [{ ...handle }],
+  handles: [{ ...handle }], taskSource,
   members: ['lead', 'worker', 'supplier', 'reviewer'].map(memberRef => ({ memberRef, name: memberRef, running: memberRef === 'supplier' })) })
 const value = { role: 'owner', memberRef: 'worker', delegationRef: 'd1', delegationVersion: 'v1', scopeRef: 'scope-A' }
 const link = { action: 'link', operationId: 'link', handle, slot: 'owner', expectedRevision: 0, value }
 const list = { action: 'list' }
 // Schema 1 stored numeric partitions, never the new delegation discriminator.
-const legacyState = state => ({ ...state, links: state.links.map(l => ({ ...l, epoch: 1 })) })
+const legacyState = state => ({ ...state, links: state.links.map(({ taskSource, ...l }) => ({ ...l, epoch: 1 })) })
 
 test('assignment candidates are not owners; explicit link is local, versioned and does not change T or S', () => {
-  const ctx = context(), state = emptyResponsibilities(), before = structuredClone(ctx)
+  const ctx = context(), state = emptyResponsibilities(), before = context()
   const view = read(state, ctx, list)
   assert.deepEqual(view.rows[0].links, [])
   assert.equal(view.members[1].memberRef, 'worker')
@@ -56,11 +57,12 @@ test('numeric legacy slots retain open evidence without granting current members
   const child = { ...ctx, coordinator: false, actorRef: 'worker' }
   for (const epoch of [1, -1, 0]) {
     change(state, ctx, link); change(state, ctx, report)
+    delete state.links.at(-1).taskSource
     state.links.at(-1).epoch = epoch
   }
   const prior = structuredClone(state)
   assert.equal(valid(prior, 1), true); assert.equal(valid(prior, 2), true)
-  const row = read(state, ctx, { action: 'get', handle }).rows[0]
+  const row = read(state, { ...ctx, inspectHistory: true }, { action: 'get', handle }).rows[0]
   assert.deepEqual(row.links, []); assert.deepEqual(row.exceptions, [])
   assert.deepEqual(row.history.map(l => [l.legacy, l.historyId, l.exceptions[0].timeline[0].evidenceRef]),
     ['0', '1', '2'].map(id => [true, id, 'gap-ref']))
@@ -74,6 +76,27 @@ test('numeric legacy slots retain open evidence without granting current members
   assert.equal(valid(state), true)
 })
 
+
+test('unbound delegations are retained for explicit operator inspection but do not authorize a new map', () => {
+  const ctx = context(), state = emptyResponsibilities(), get = { action: 'get', handle }
+  change(state, ctx, link); change(state, ctx, report)
+  delete state.links[0].taskSource // schema 2 before mapped authorizations
+  const prior = structuredClone(state)
+  assert.equal(valid(prior, 2), true)
+  const operator = { ...ctx, inspectHistory: true, handles: [], taskSource: () => undefined }
+  assert.deepEqual(read(state, operator, list).rows, [])
+  const row = read(state, operator, get).rows[0]
+  assert.deepEqual(row.links, [])
+  assert.equal(row.history[0].legacy, true)
+  assert.equal(row.history[0].exceptions[0].timeline[0].evidenceRef, 'gap-ref')
+  assert.deepEqual(read(state, ctx, get).rows[0].history, [])
+  assert.throws(() => change(state, ctx, report), /access-denied/)
+  assert.deepEqual(state, prior)
+  change(state, ctx, link)
+  assert.equal(valid(state), true)
+  assert.equal(read(state, ctx, get).rows[0].links[0].revision, 1)
+  assert.deepEqual(state.links[0], prior.links[0])
+})
 
 test('reopening accepts real revisions only, not injected fields, getters, holes or orphan handoffs', () => {
   const ctx = context(), state = emptyResponsibilities()
@@ -741,11 +764,13 @@ test('two review axes and a corrected cause keep the original comparison and ver
 
 test('historyId keeps equally revised legacy links and their same-ID exception timelines separate across pages', () => {
   const ctx = context(), state = emptyResponsibilities()
+  ctx.inspectHistory = true
   const series = ['first', 'second'].map(label => Array.from({ length: 80 }, (_, i) => `${label}-${i}-${'证'.repeat(210)}`))
   for (const [index, evidence] of series.entries()) {
     change(state, ctx, link)
     for (const [i, evidenceRef] of evidence.entries()) change(state, ctx, { ...report,
       operationId: `gap-${index}-${i}`, expectedExceptionRevision: i, evidenceRef })
+    delete state.links.at(-1).taskSource
     state.links.at(-1).epoch = index + 1 // Pre-upgrade partitions each had revision 1.
   }
   assert.equal(valid(state, 1), true)
