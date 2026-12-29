@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { actualAgent, caller, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
+import { bindTasks, actualAgent, caller, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
 import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
@@ -12,8 +12,18 @@ const propose = (f, step, messages = [], agent = f.root) => f.ctx.waterfall('age
   { agent, messages, turn: 1, step, signal: signal() }, async () => ({ kind: 'enter', messages }))
 const confirm = (f, message) => f.root.session.append('user/message', message, { surfaceOp: 'append' })
 
-async function ready(t, lister = { async listDescendants() { return [] } }, configureTeam) {
-  const f = await mountedFixture(t, { delegate: true, async configureBeforeMount({ ctx, agents, root, child }) {
+async function seedLegacyReferences(f, titles) {
+  const root = caller('root')
+  const write = (expectedRevision, command) => f.runtime.applyInstrument(root, 'root', { workflowId: 'flow', expectedRevision, ...command }, signal())
+  await write(0, { action: 'put-workflow', operationId: 'flow', value: { title: 'Assignments', axes: [] } })
+  for (const [index, localTicketId] of ['A', 'B'].entries()) {
+    await write(index + 1, { action: 'put-task-reference', operationId: 'ref-' + localTicketId, localTicketId,
+      value: { source: { kind: 'unverified' }, locator: 'task#' + localTicketId, ...(titles && { label: titles[index] }) } })
+  }
+}
+
+async function host(t, lister = { async listDescendants() { return [] } }, configureTeam, seedUnits) {
+  const f = await mountedFixture(t, { seedUnits, delegate: true, async configureBeforeMount({ ctx, agents, root, child }) {
     const sibling = actualAgent('sibling', { parent: 'root', managed: true })
     const spare = actualAgent('spare', { parent: 'root', managed: true })
     agents.set(sibling.id, sibling); agents.set(spare.id, spare)
@@ -26,15 +36,17 @@ async function ready(t, lister = { async listDescendants() { return [] } }, conf
     if (lister !== null) ctx.provide('subagents', lister)
     configureTeam?.({ ctx, agents, root, child })
   } })
+  if (seedUnits) return f
   const initial = configureTeam === undefined ? policy() : policy(undefined, { display: { inputSummary: true } })
   await f.saveEnabledFixturePolicy({ ...initial, policyVersion: 2, workspaceOverrides: { W: { windows: { injectT: true } } } })
+  return f
+}
+
+async function ready(t, lister, configureTeam, seed) {
+  const f = await host(t, lister, configureTeam)
+  await seed?.(f)
   const root = caller('root')
-  const write = (expectedRevision, command) => f.runtime.applyInstrument(root, 'root', { workflowId: 'flow', expectedRevision, ...command }, signal())
-  await write(0, { action: 'put-workflow', operationId: 'flow', value: { title: 'Assignments', axes: [] } })
-  for (const [index, localTicketId] of ['A', 'B'].entries()) {
-    await write(index + 1, { action: 'put-task-reference', operationId: 'ref-' + localTicketId, localTicketId,
-      value: { source: { kind: 'unverified' }, locator: 'task#' + localTicketId } })
-  }
+  await bindTasks(f, 'flow', ['A', 'B'])
   await f.runtime.assign(root, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   await f.runtime.assign(root, { sessionId: 'sibling', workflowId: 'flow', ticketIds: ['B'] }, signal())
   return f
@@ -212,16 +224,11 @@ test('Team keeps incomplete run coverage visible without declaring an idle owner
 
 test('running engineering and bibliography tasks do not turn a status question into dispatch in either mode', async t => {
   let board
+  const titles = ['Engineering: verify a build', 'Bibliography: check citations']
   const f = await ready(t, null, host => {
     host.agents.get('sibling').status = 'running'
     board = teamFixture(host, { enabled: false })
-  })
-  const titles = ['Engineering: verify a build', 'Bibliography: check citations']
-  for (const [i, localTicketId] of ['A', 'B'].entries()) {
-    await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-task-reference', workflowId: 'flow', localTicketId,
-      operationId: 'title-' + localTicketId, expectedRevision: 3 + i,
-      value: { source: { kind: 'unverified' }, locator: 'task#' + localTicketId, label: titles[i] } }, signal())
-  }
+  }, f => seedLegacyReferences(f, titles))
   const question = sdk.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Status only. Do not resume or delegate the whole ticket.' }] })
   for (const step of [1, 2]) {
     if (step === 2) {
@@ -293,7 +300,7 @@ test('a legal outer copy retains the publication check when the live roster chan
 })
 
 test('unassigned runs count toward S but do not widen task reference access', async t => {
-  const f = await ready(t)
+  const f = await ready(t, undefined, undefined, seedLegacyReferences)
   f.agents.get('spare').status = 'running'
   const [partial] = owned(await propose(f, 1))
   assert.equal(facts(partial).windows.S.countKnown, true)
@@ -302,7 +309,8 @@ test('unassigned runs count toward S but do not widen task reference access', as
   const locator = facts(partial).records.taskReferences.query
   assert.equal(locator.query.kind, 'task-reference')
   const read = agent => f.execute(locator.tool, { request: { action: locator.action, query: locator.query } }, agent)
-  for (const [agent, ids] of [[f.root, ['A', 'B']], [f.child, ['A']]]) {
+  // The mapped grant does not confer access to even a same-name legacy reference.
+  for (const [agent, ids] of [[f.root, ['A', 'B']], [f.child, []]]) {
     const result = await read(agent)
     assert.notEqual(result.isError, true, result.error?.message)
     assert.deepEqual(result.value.rows.map(row => row.localTicketId).sort(), ids)
@@ -332,15 +340,16 @@ test('an unproved zero remains a lower bound; there is no ticket lease continuat
   }
 })
 
-test('budget omissions retain a real identity continuation and refresh on an omitted label change', async t => {
-  const f = await ready(t)
+test('a cold reopen retains identity continuation and distinguishes an omitted legacy label change', async t => {
+  const f = await host(t)
+  await seedLegacyReferences(f)
   const who = caller('root')
   const ids = Array.from({ length: 8 }, (_, index) => String(index) + '-extra-ticket'.repeat(16))
-  const declare = (localTicketId, expectedRevision, label) => f.runtime.applyInstrument(who, 'root', {
+  const declare = (target, localTicketId, expectedRevision, label) => target.runtime.applyInstrument(who, 'root', {
     action: 'put-task-reference', workflowId: 'flow', localTicketId, expectedRevision, operationId: 'extra-ref-' + expectedRevision,
     value: { source: { kind: 'unverified' }, locator: 'task#extra', label },
   }, signal())
-  for (const [index, id] of ids.entries()) await declare(id, index + 3, 'Initial')
+  for (const [index, id] of ids.entries()) await declare(f, id, index + 3, 'Initial')
   const [initial] = owned(await propose(f, 1))
   confirm(f, initial)
   const page = facts(initial).records.taskReferences
@@ -352,8 +361,10 @@ test('budget omissions retain a real identity continuation and refresh on an omi
   const recovered = await f.execute(loc.tool, { request: { action: loc.action, query: { ...loc.query, target: { workflowId: 'flow', localTicketId: omitted } } } })
   assert.notEqual(recovered.isError, true, recovered.error?.message)
   assert.deepEqual(recovered.value.rows.map(row => row.recordId), [JSON.stringify(['flow', omitted])])
-  await declare(omitted, ids.length + 3, 'Updated')
-  const [changed] = owned(await propose(f, 2))
+  // The second input is a separate historical snapshot, not a write to the live session.
+  const reopened = await host(t, undefined, undefined, f.snapshotUnits())
+  await declare(reopened, omitted, ids.length + 3, 'Updated')
+  const [changed] = owned(await propose(reopened, 2))
   const next = facts(changed).records.taskReferences
   assert.deepEqual(next.rows, page.rows)
   assert.notEqual(next.currentFactsSignature, page.currentFactsSignature)

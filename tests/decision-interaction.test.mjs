@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, mountedFixture, actualAgent, core, caller, operator, signal, policy, sdk, teamFixture, loadSDK } from './fixtures/runtime-host.mjs'
+import { bindTasks, fixture, mountedFixture, actualAgent, core, caller, operator, signal, policy, sdk, teamFixture, loadSDK } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
 const workflow = { title: 'Task identities', axes: [] }
@@ -34,10 +34,7 @@ test('Team preserves delivery order and native ownership without directing the L
   // Existing members were created while collaboration was off. Do not pre-register them.
   await runtime.savePolicy(operator, { ...base, defaults: { ...base.defaults, display: { inputSummary: true } } }, 0, signal())
   const rootCaller = caller(root.id)
-  const write = (expectedRevision, command) => runtime.applyInstrument(rootCaller, root.id, { workflowId: 'flow', expectedRevision, ...command }, signal())
-  await write(0, { action: 'put-workflow', operationId: 'flow', value: workflow })
-  await write(1, { action: 'put-task-reference', operationId: 'A', localTicketId: 'A',
-    value: { source: { kind: 'unverified' }, locator: 'task#A' } })
+  await bindTasks(f, 'flow', ['A'])
   const team = ctx.get('agentTeams')
   await team.setEnabled(root, true)
   const make = (subject, blockedBy = []) => team.createTask(root, { subject, description: subject, blockedBy })

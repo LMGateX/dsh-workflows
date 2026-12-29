@@ -9,17 +9,21 @@ import { parseTeamReport, type TeamReport } from './remote-contract.js'
 export interface TeamLink {
   readonly linkId: string; readonly instrumentInstanceId: string; readonly rootSessionId: string; readonly taskId: string
   readonly workflowId: string; readonly localTicketId: string
+  readonly taskSource?: string
   readonly report?: { readonly revision: number; readonly taskRevision: number; readonly modeEpoch: number; readonly authorSessionId: string; readonly value: TeamReport }
 }
-// Preserve lease-bound links as historical evidence, never as current Team associations.
+// Lease-bound and registered-only links remain historical evidence, never current associations.
 type LegacyTeamLink = TeamLink & { readonly generation: number }
 function parseTeamLink(value: unknown): TeamLink | LegacyTeamLink {
-  const r = record(value, 'Team link', ['linkId', 'instrumentInstanceId', 'rootSessionId', 'taskId', 'workflowId', 'localTicketId', 'generation', 'report'])
+  const r = record(value, 'Team link', ['linkId', 'instrumentInstanceId', 'rootSessionId', 'taskId', 'workflowId', 'localTicketId', 'taskSource', 'generation', 'report'])
+  if (r.taskSource !== undefined && (typeof r.taskSource !== 'string' || !/^[a-f0-9]{64}$/.test(r.taskSource)))
+    throw new ControlsError('invalid-state', 'invalid Team task source')
   const generation = r.generation === undefined ? undefined : revision(r.generation, 'Team link generation')
   if (generation === 0) throw new ControlsError('invalid-state', 'Team link generation must be positive')
   const report = r.report === undefined ? undefined : record(r.report, 'current Team report', ['revision', 'taskRevision', 'modeEpoch', 'authorSessionId', 'value'])
   return { linkId: id(r.linkId, 'linkId'), instrumentInstanceId: id(r.instrumentInstanceId, 'instrumentInstanceId'), rootSessionId: id(r.rootSessionId, 'rootSessionId'),
     taskId: id(r.taskId, 'taskId'), workflowId: id(r.workflowId, 'workflowId'), localTicketId: id(r.localTicketId, 'localTicketId'),
+    ...(r.taskSource === undefined ? {} : { taskSource: r.taskSource }),
     ...(generation === undefined ? {} : { generation }),
     ...(report === undefined ? {} : { report: { revision: revision(report.revision, 'report revision'), taskRevision: revision(report.taskRevision, 'task revision'),
       modeEpoch: revision(report.modeEpoch, 'Team mode epoch'), authorSessionId: id(report.authorSessionId, 'report author'), value: parseTeamReport(report.value) } }) }
@@ -92,7 +96,9 @@ export const parseRuntimeDocument = immutableDocumentParser((value): RuntimeDocu
     // Preserve the original array, including ordering and every retired report.
     const teamLinks = array(r.teamLinks === undefined ? [] : r.teamLinks, 'Team links').map(parseTeamLink)
     const ids = teamLinks.map(row => row.linkId)
-    const byFormat = [teamLinks.filter(row => 'generation' in row), teamLinks.filter(row => !('generation' in row))]
+    const byFormat = [teamLinks.filter(row => 'generation' in row),
+      teamLinks.filter(row => !('generation' in row) && row.taskSource === undefined),
+      teamLinks.filter(row => !('generation' in row) && row.taskSource !== undefined)]
     if (new Set(ids).size !== ids.length || byFormat.some(rows => [
       rows.map(row => JSON.stringify([row.instrumentInstanceId,row.rootSessionId,row.taskId])),
       rows.map(row => JSON.stringify([row.instrumentInstanceId,row.workflowId,row.localTicketId])),

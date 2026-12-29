@@ -365,9 +365,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   const captureModelLiveCut=(owner:string,decisionOnly=false)=>decisionOnly?{token:()=> 'decisions'}:captureLiveCut(owner)
   /** Start from the count-source roster, not recent execution rows or a set of the same size.
    * Each counted member needs a verifiable, effective assignment before proving a negative. */
-  const effectiveLiveTicket=(owner:string,instanceId:string,assignments:ReadonlyMap<string,TaskAssignment>,cut:ReturnType<typeof captureLiveCut>,childId:string)=>{
+  const effectiveLiveTicket=(owner:string,instanceId:string,assignments:ReadonlyMap<string,TaskAssignment>,cut:ReturnType<typeof captureLiveCut>,childId:string,source:TaskSources)=>{
     const assignment=assignments.get(childId)
-    if(assignment===undefined)return undefined
+    if(assignment?.workflowId==null)return undefined
     const ticketIds=new Set(assignment.ticketIds),seen=new Set<string>()
     let cursor=childId
     while(cursor!==owner){
@@ -375,13 +375,17 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       if(seen.has(cursor)||seen.size>=64||live?.origin!=='subagent'||live.parent===undefined||live.headerId!==cursor||live.sessionId!==cursor
         ||grant?.instrumentInstanceId!==instanceId||grant.parentSessionId!==live.parent||grant.workflowId!==assignment.workflowId)return undefined
       seen.add(cursor)
-      if(cursor!==childId){const allowed=new Set(grant.ticketIds);for(const ticket of ticketIds)if(!allowed.has(ticket))ticketIds.delete(ticket)}
+      const allowed=new Map(grant.ticketIds.map((ticket,index)=>[ticket,grant.taskSources?.[index]]))
+      for(const ticket of ticketIds){
+        const expected=allowed.get(ticket)
+        if(expected===undefined||source(assignment.workflowId,ticket)!==expected)ticketIds.delete(ticket)
+      }
       cursor=live.parent
     }
     return {workflowId:assignment.workflowId,ticketIds}
   }
   const teamTicketKey=(row:Pick<TeamLink,'workflowId'|'localTicketId'>)=>canonical([row.workflowId,row.localTicketId])
-  const linkMatches=(link:TeamLink,instance:InstrumentInstance)=>!('generation' in link)&&link.instrumentInstanceId===instance.instrumentInstanceId&&link.rootSessionId===instance.ownerSessionId
+  const linkMatches=(link:TeamLink,instance:InstrumentInstance)=>!('generation' in link)&&link.taskSource!==undefined&&link.instrumentInstanceId===instance.instrumentInstanceId&&link.rootSessionId===instance.ownerSessionId
   type TeamAt=NonNullable<ReturnType<NonNullable<HostPorts['teamState']>>>
   const teamVersion=(team:TeamAt|undefined)=>team?.board?.proof??team?.token
   type Board=NonNullable<TeamAt['board']>
@@ -390,11 +394,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const report=link.report
     return task.status==='in_progress'&&report?.authorSessionId===task.ownerId&&report.taskRevision===task.revision&&report.modeEpoch===board.modeEpoch?report:undefined
   }
-  const teamDeliveryAtCut=(team:TeamAt,instance:InstrumentInstance,doc:RuntimeDocument|undefined,cut:ReturnType<typeof captureLiveCut>,detail:boolean):TeamDelivery|undefined=>{
+  const teamDeliveryAtCut=async(team:TeamAt,view:SessionControlsView,doc:RuntimeDocument|undefined,cut:ReturnType<typeof captureLiveCut>,detail:boolean,signal:AbortSignal):Promise<TeamDelivery|undefined>=>{
     if(team.summary.role!=='lead'||ports.teamRole===undefined)return undefined
-    const {board}=team,root=instance.ownerSessionId
-    const links=(doc?.teamLinks??[]).filter(link=>linkMatches(link,instance))
+    const {board}=team,{instance}=view,root=instance.ownerSessionId
+    const scoped=(doc?.teamLinks??[]).filter(link=>linkMatches(link,instance))
+    const source=await teamSources(view,signal,scoped.length>0)
+    const links=scoped.filter(link=>sourceMatches(link,source))
     const known=board!==undefined&&doc!==undefined
+    const completeSources=links.length===scoped.length
     const owners=new Set<string>(),owned=new Map<string,number>()
     if(board)for(const task of board.tasks.values())if(task.status==='in_progress'&&task.ownerId!==null&&task.ownerId!==root)owned.set(task.ownerId,(owned.get(task.ownerId)??0)+1)
     const nativeFacts=new Map(doc?.nativeExecutions.filter(row=>row.instrumentInstanceId===instance.instrumentInstanceId).map(row=>[row.sessionId,row])??[])
@@ -412,7 +419,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       }
       if(cursor!==root){complete=false;continue}
       // A complete roster need not carry a unique assignment for every running helper.
-      const lane=effectiveLiveTicket(root,instance.instrumentInstanceId,assignments,cut,sid)
+      const lane=effectiveLiveTicket(root,instance.instrumentInstanceId,assignments,cut,sid,source)
       if(lane?.workflowId==null||lane.ticketIds.size!==1){
         for(const id of ancestors)unattributed.add(id)
         continue
@@ -420,7 +427,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const key=teamTicketKey({workflowId:lane.workflowId,localTicketId:[...lane.ticketIds][0]!})
       const prior=helpers.get(key)??new Set<string>();for(const id of ancestors)prior.add(id);helpers.set(key,prior)
     }
-    let ownerCoverage=known
+    let ownerCoverage=known&&completeSources
     const rows=links.map((link):TeamDeliveryRow=>{
       const key=teamTicketKey(link),task=board?.tasks.get(link.taskId)
       const row={workflowId:link.workflowId,localTicketId:link.localTicketId,taskId:link.taskId,ownerId:null,report:null}
@@ -446,7 +453,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     })
     const needsReview=(row:TeamDeliveryRow)=>row.activity==='unknown'||row.activity==='assigned-unconfirmed'&&row.report===null
       ||row.activity==='no-visible-run'&&(row.report===null||row.report.value.state==='progress')
-    const count=(test:(row:TeamDeliveryRow)=>boolean)=>known?rows.filter(test).length:null
+    const count=(test:(row:TeamDeliveryRow)=>boolean)=>known&&completeSources?rows.filter(test).length:null
     const counts={owners:ownerCoverage?owners.size:null,review:count(needsReview),waiting:count(row=>row.report?.value.state==='waiting'),candidates:count(row=>row.report?.value.state==='candidate')}
     if(!detail)return counts
     rows.sort((a,b)=>Number(needsReview(b)||b.report?.value.state==='candidate')-Number(needsReview(a)||a.report?.value.state==='candidate')||teamTicketKey(a).localeCompare(teamTicketKey(b)))
@@ -1156,9 +1163,16 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const report=currentTeamReport(link,board,task)
     return {taskId:link.taskId,linkId:link.linkId,taskRevision:task.revision,modeToken:teamModeToken(link,board),reportRevision:report?.revision??0,report:report?.value??null}
   }
-  const currentOwnedTeamLink=(doc:RuntimeDocument,instance:InstrumentInstance,board:Board,sid:string,taskId:string)=>{
+  const sourceMatches=(link:TeamLink,source:TaskSources)=>link.taskSource!==undefined&&link.taskSource===source(link.workflowId,link.localTicketId)
+  const teamSources=async(view:SessionControlsView,signal:AbortSignal,needed=true):Promise<TaskSources>=>{
+    if(!needed||!view.policy.tools.team)return noTaskSources
+    try{return await authorizedTaskSources(view,signal)}catch{signal.throwIfAborted();return noTaskSources}
+  }
+  const currentOwnedTeamLink=async(doc:RuntimeDocument,view:SessionControlsView,board:Board,sid:string,taskId:string,signal:AbortSignal)=>{
+    const {instance}=view
     const link=doc.teamLinks?.find(row=>linkMatches(row,instance)&&row.taskId===taskId),task=board.tasks.get(taskId)
-    if(link===undefined||task?.status!=='in_progress'||task.revision===null||task.revision<1||task.ownerId!==sid)
+    if(link===undefined||task?.status!=='in_progress'||task.revision===null||task.revision<1||task.ownerId!==sid
+      ||!sourceMatches(link,await teamSources(view,signal)))
       throw new ControlsError('access-denied','no current linked Team ticket owned by this member')
     return {link,task}
   }
@@ -1168,7 +1182,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const effect=async()=>{
       const actor=await teamActor(caller,signal,lead),instance=actor.view.instance
       if(initial.agent!==actor.agent||initial.session!==actor.session||!sameObservedBody(initial.view.instance,instance))denied('Team caller identity changed')
-      if(request.action==='link')await requireRegisteredTicket(caller,actor.sid,request.workflowId,request.localTicketId)
       const board=actor.board()
       if(board===undefined)throw new ControlsError('association-conflict','native Team board unavailable')
       const task=board.tasks.get(request.taskId)
@@ -1179,13 +1192,14 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       }
       if(request.action==='status'){
         const doc=await load(signal);fence()
-        const owned=currentOwnedTeamLink(doc,instance,board,actor.sid,request.taskId)
+        const owned=await currentOwnedTeamLink(doc,actor.view,board,actor.sid,request.taskId,signal)
+        fence()
         return parseHostJson(teamStatusView(owned.link,board,owned.task))
       }
       if((task!==undefined&&task.revision!==request.taskRevision)||(task===undefined&&request.action!=='unlink'))
         throw new ControlsError('revision-conflict','native task revision changed; reread the task')
       let result:HostJson=null
-      await update(doc=>{
+      await update(async doc=>{
         fence();const all=doc.teamLinks??[], scoped=all.filter(row=>linkMatches(row,instance))
         const byTask=scoped.find(row=>row.taskId===request.taskId)
         if(request.action==='unlink'){
@@ -1195,18 +1209,23 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         }
         if(request.action==='link'){
           if(task?.status!=='pending'&&task?.status!=='in_progress')throw new ControlsError('invalid-input','link a pending or in-progress Team task')
+          const sources=await authorizedTaskSources(actor.view,signal)
+          if(sources===noTaskSources)denied('Team linking requires an authorized delivery mapping')
+          const taskSource=requireSource(sources,request.workflowId,request.localTicketId)
+          fence()
           const sameTicket=scoped.find(row=>teamTicketKey(row)===teamTicketKey(request))
           if(byTask!==undefined||sameTicket!==undefined){
-            if(byTask===undefined||byTask!==sameTicket)
+            if(byTask===undefined||byTask!==sameTicket||byTask.taskSource!==taskSource)
               throw new ControlsError('operation-conflict','Team task or ticket already has a live link; unlink it first')
             result={status:'linked',taskId:byTask.taskId,linkId:byTask.linkId};return doc
           }
           const row:TeamLink={linkId:randomUUID(),instrumentInstanceId:instance.instrumentInstanceId,rootSessionId:instance.ownerSessionId,taskId:request.taskId,
-            workflowId:request.workflowId,localTicketId:request.localTicketId}
+            workflowId:request.workflowId,localTicketId:request.localTicketId,taskSource}
           result={status:'linked',taskId:row.taskId,linkId:row.linkId}
           return {...doc,teamLinks:[...all,row]}
         }
-        const owned=currentOwnedTeamLink(doc,instance,board,actor.sid,request.taskId),{link}=owned
+        const owned=await currentOwnedTeamLink(doc,actor.view,board,actor.sid,request.taskId,signal),{link}=owned
+        fence()
         if(link.linkId!==request.linkId)throw new ControlsError('revision-conflict','Team delivery link changed; read status')
         if(request.modeToken!==teamModeToken(link,board))throw new ControlsError('revision-conflict','Team mode changed; read status')
         const previous=currentTeamReport(link,board,owned.task)
@@ -1223,6 +1242,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   const teamMemberContext=async(caller:HostCaller,signal:AbortSignal)=>queue.read(signal,async()=>{
     const actor=await teamActor(caller,signal,false),instance=actor.view.instance
     const storageProof=versionedStorageProof(storage)
+    const epoch=modelEpoch.epoch(instance.instrumentInstanceId),reader=ports.readDeliverySource
     if(typeof storageProof!=='number')return undefined
     const doc=await load(signal)
     const links=doc.teamLinks?.filter(row=>linkMatches(row,instance))??[]
@@ -1230,8 +1250,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const board=actor.board()
     if(board===undefined)return undefined
     const owned=links.filter(row=>board.tasks.get(row.taskId)?.status==='in_progress'&&board.tasks.get(row.taskId)?.ownerId===actor.sid)
-    if(owned.length===0)return undefined
-    const rows=owned.slice(0,3).flatMap(link=>{
+    const source=await teamSources(actor.view,signal,owned.length>0)
+    const verified=owned.filter(link=>sourceMatches(link,source))
+    const rows=verified.slice(0,3).flatMap(link=>{
       const task=board.tasks.get(link.taskId)!
       if(task.revision===null||task.revision<1)return []
       const status=teamStatusView(link,board,task)
@@ -1239,6 +1260,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     })
     if(rows.length===0)return undefined
     const current=()=>actor.board()?.proof===board.proof&&storageProof===versionedStorageProof(storage)
+      &&reader===ports.readDeliverySource&&epoch===modelEpoch.epoch(instance.instrumentInstanceId)&&!stateWriting(instance.instrumentInstanceId)
     return current()?{current,text:'Current verified linked Team tasks (yours only, up to 3): '+JSON.stringify(rows)
       +'. workflows_team status returns the current link, mode token, task revision and reportRevision for a report. Reports are authored states, not run receipts or native messages.'}:undefined
   })
@@ -1257,9 +1279,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       return { read: () => waitForAbort(signal, () => store.read()), compareAndSwap: store.compareAndSwap.bind(store) }
     }, (owner, path, control, preserveBom) => waitForAbort(control, () => read(owner, path, control, preserveBom)), signal, ports.readDecisionDirectory, options.consumptionTimeoutMs ?? 1000)
   }
-  const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope) =>
+  const projectionOwner = (view: SessionControlsView, sessionId: string, permission: InstrumentScope, allowTeamDelivery = false) =>
     sessionId === view.instance.ownerSessionId && permission.kind === 'coordinator' && view.policy.workspaceVerified
-    && view.policy.collaborationEnabled && !view.policy.decisionOnly && !readTeamAt(view, sessionId)
+    && view.policy.collaborationEnabled && !view.policy.decisionOnly
+    && (!readTeamAt(view, sessionId) || allowTeamDelivery && view.policy.tools.team && ports.teamRole?.(sessionId, view.instance.ownerSessionId) === 'lead')
   const deliveryEnabled = (policy: SessionControlsView['policy']) =>
     policy.features.ticketProgress.status === 'configured' && policy.features.windows.requested
   async function readDecisions(view: SessionControlsView, sessionId: string, permission: InstrumentScope, signal: AbortSignal) {
@@ -1332,7 +1355,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(team?.summary.role==='lead'&&permission.kind==='coordinator'&&ports.teamRole!==undefined){
       let doc:RuntimeDocument|undefined
       try{teamRuntimeProof=versionedStorageProof(storage);doc=await load(signal)}catch{signal.throwIfAborted()}
-      const delivery=teamDeliveryAtCut(team,view.instance,doc,captureLiveCut(sessionId),false)
+      const delivery=await teamDeliveryAtCut(team,view,doc,captureLiveCut(sessionId),false,signal)
       teamSummary={...team.summary,...(delivery===undefined?{}:{delivery})}
     }
     const decisionPolicy=suppressed?undefined:await readOwnerPolicy({...view,policy:p},signal)
@@ -1691,8 +1714,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     // End the wait on abort without abandoning accepted writes or publishing a late cut.
     const grants=await waitForAbort(signal,()=>ports.readPolicyGrants());signal.throwIfAborted()
     const managed=new Set([view.instance.ownerSessionId,...runtimeDocument.assignments.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId).map(row=>row.sessionId)])
+    // Neither a native board proof nor a runtime revision covers edits to linked documents.
+    documentLanes ||= team?.summary.role==='lead'&&runtimeDocument.teamLinks?.some(link=>linkMatches(link,view.instance))===true
     const delivery=team?.summary.role==='lead'&&permission.kind==='coordinator'
-      ?teamDeliveryAtCut(team,view.instance,runtimeDocument,liveCut,true):undefined
+      ?await teamDeliveryAtCut(team,view,runtimeDocument,liveCut,true,signal):undefined
     const renderedTeam=team?.summary.role==='lead'&&delivery!==undefined?{...team.summary,delivery}:team?.summary
     const deliveryMap = tasks?.current
     if (records) {
@@ -2562,10 +2587,12 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         await check(caller, sessionId, signal)
         const { identity: who, view: live } = await modelIdentity(caller, sessionId, signal)
         requireManagementTool(live, caller, 'window')
-        if (!projectionOwner(live, sessionId, who.scope) || live.policy.tools.record !== true
+        const teamDelivery = caller.kind === 'agent' && caller.sessionId === sessionId
+          && (request.kind === undefined || request.kind === 'delivery')
+        if (!projectionOwner(live, sessionId, who.scope, teamDelivery) || live.policy.tools.record !== true
             || !live.policy.features.windows.requested || (request.kind === 'decisions' ? !recommendationConfigured(live) : !deliveryEnabled(live.policy))
             || canonical(view.instance) !== canonical(live.instance))
-          denied('document mapping requires an authorized ordinary owner and enabled source')
+          denied('document mapping requires an authorized owner and enabled source; Team Leads can map delivery only')
       }
       const run = async () => {
         await authorize()
