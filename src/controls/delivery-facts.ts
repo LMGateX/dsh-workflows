@@ -178,7 +178,7 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
       ...(!matchesSource(l, ctx) && { legacy: true }),
       exceptions: exceptionsFor(l, ctx, new Map(), new Map(), state.links, details, l.role === 'owner' ? l.memberRef : undefined, true) }))
     const source = ctx.taskSource(handle)
-    const precondition = source ? { sourceToken: responsibilitySourceToken(source) } : {}
+    const precondition: { sourceToken?: string } = source ? { sourceToken: responsibilitySourceToken(source) } : {}
     return [{ handle, ...precondition, links, history, l0, exceptions, pending: reason !== 'running' && reason !== 'waiting' }]
   })
   const counts = { running: ctx.coordinator ? ctx.running : members.filter(m => m.running).length,
