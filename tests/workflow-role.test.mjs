@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
 import { operatorPeer } from './fixtures/peer.mjs'
-import { caller, createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
+import { createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 const { WorkflowManager } = await import('../src/workflows/manager.ts')
 
@@ -1687,8 +1687,6 @@ test('real PTC binds questions and adopts an exact recommendation without copyin
   const { instance, revision } = await run.runtime.readOwnerDecisionPolicy(operator, sessionId, signal())
   await run.runtime.saveOwnerDecisionPolicy(operator, sessionId, { operationId: 'fixture-enable', expectedRevision: revision,
     expectedScope: instance, action: 'enable', durationMs: null }, signal())
-  await run.runtime.applyInstrument(caller(sessionId), sessionId, { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
-    action: 'put-workflow', value: { title: 'Choose a format', axes: [] } }, signal())
   const file = join(source.root, 'decisions.md')
   const document = (revision, decisions) => ['## Questions', '```yaml', JSON.stringify({ revision, decisions }), '```'].join('\n')
   await writeFile(file, document(1, []))

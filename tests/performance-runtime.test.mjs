@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, core, caller, signal, policy } from './fixtures/runtime-host.mjs'
+import { bindTasks, fixture, core, caller, signal, policy } from './fixtures/runtime-host.mjs'
 
 const { upgradeInstrumentDocument } = await import('../src/controls/instrument-state.ts')
 
@@ -29,6 +29,7 @@ async function seeded(t, { worker = false } = {}) {
     assert(await f.instrumentStorage.compareAndSwap(instance.instrumentInstanceId, revision - 1,
       { ...base, revision, events: events.slice(0, revision) }))
   }
+  if (worker) await bindTasks(f, 'flow', ['A', 'B'])
   return Object.assign(f, { instance })
 }
 function countFullReads(t) {
@@ -70,18 +71,18 @@ test('alternating unchanged owner and assigned consumers retain their bounded su
     assert.match(text(owner), /Current source/)
     await f.runtime.serializePolicyPermission(async () => {})
     const child = await f.runtime.preStep(caller('old-child'), signal(), [], 'child-hot-' + step)
-    assert.match(text(child), /Worker source A/)
-    assert.doesNotMatch(text(child), /Current source|Worker source B|ref-2/, 'assigned child sees only its own reference')
+    assert.match(text(child), /"ticketIds":\["A"\]/)
+    assert.doesNotMatch(text(child), /Current source|Worker source|ref-2/, 'document grants do not include legacy records, even with matching names')
   }
   assert.equal(reads(), 2, 'switching consumers must not forget previously captured unchanged scopes')
   await f.assign('old-child', null, [])
   assert.deepEqual(await f.runtime.preStep(caller('old-child'), signal(), [], 'child-revoked'), [])
   assert.equal(reads(), 2, 'a revoked worker scope stays silent without capturing another full source version')
   await f.assign('old-child', 'flow', ['B'])
-  const beforeReassignedStep = reads() // explicit assign already verifies its registered handle
+  const beforeReassignedStep = reads()
   const reassigned = text(await f.runtime.preStep(caller('old-child'), signal(), [], 'child-reassigned'))
-  assert.match(reassigned, /Worker source B/)
-  assert.doesNotMatch(reassigned, /Worker source A/)
+  assert.match(reassigned, /"ticketIds":\["B"\]/)
+  assert.doesNotMatch(reassigned, /"ticketIds":\["A"\]|Worker source/)
   assert.equal(reads(), beforeReassignedStep + 1, 'a newly eligible scope rechecks and captures its own current version')
 })
 
@@ -153,7 +154,8 @@ test('concurrent consumers recover from one failed open without discarding the s
   const [failed, recovered] = await Promise.all([first, second])
   assert.match(text(failed), /history-unavailable/)
   assert.doesNotMatch(text(failed), /isolated concurrent open fault/)
-  assert.match(text(recovered), /Worker source A/)
+  assert.match(text(recovered), /"ticketIds":\["A"\]/)
+  assert.doesNotMatch(text(recovered), /Worker source/)
   assert.doesNotMatch(text(recovered), /isolated concurrent open fault/)
   assert.equal(attempts, 2, 'FIFO successor opens a fresh handle after the first rejection')
   await f.runtime.serializePolicyPermission(async () => {})

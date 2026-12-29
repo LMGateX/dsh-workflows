@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {Session as HeapInspector} from 'node:inspector/promises'
 import {test} from 'node:test'
-import {core,fixture,mountedFixture,caller,signal,actualAgent,policy} from './fixtures/runtime-host.mjs'
+import {bindTasks,core,fixture,mountedFixture,caller,signal,actualAgent,policy} from './fixtures/runtime-host.mjs'
 
 const workflow = { title: 'Cooperation', axes: [] }
 const ref = (label = 'Source task') => ({ source: { kind: 'unverified' }, locator: 'fixture', label })
@@ -22,9 +22,7 @@ function installCreation(f,{supported=true}={}) {
 
 test('RuntimeFacade native-created assignment never widens a parent grant revoked during child creation',async t=>{
  const f=await fixture(t,{initialPolicy:policy()}),calls=installCreation(f),native=f.ports.createContinuable
- await f.apply('put-workflow',{value:workflow})
- await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
- await f.apply('put-task-reference',{localTicketId:'B',value:{source:{kind:'unverified'},locator:'fixture'}})
+ await bindTasks(f, 'flow', ['A', 'B'])
  await f.assign('old-child','flow',['A'])
  f.ports.createContinuable=async(exec,request)=>{
   await f.assign('old-child','flow',['B'])
@@ -54,8 +52,7 @@ test('RuntimeFacade native-created assignment never widens a parent grant revoke
 
 test('a failed header checkpoint keeps the accepted child and recovers through an explicit grant',async t=>{
  const f=await fixture(t,{initialPolicy:policy()}),calls=installCreation(f)
- await f.apply('put-workflow',{value:workflow})
- await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
+ await bindTasks(f, 'flow', ['A'])
  f.ports.flushSession=async()=>false
  let assignCalls=0
  const assign=f.runtime.assign
@@ -91,8 +88,7 @@ test('a failed header checkpoint keeps the accepted child and recovers through a
 
 test('a native child identity mismatch keeps the receipt child and never assigns',async t=>{
  const f=await fixture(t,{initialPolicy:policy()}),calls=installCreation(f)
- await f.apply('put-workflow',{value:workflow})
- await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
+ await bindTasks(f, 'flow', ['A'])
  let actualChildId
  f.ports.createContinuable=async(exec,request)=>{
   calls.push(request)
@@ -117,8 +113,7 @@ test('a native child identity mismatch keeps the receipt child and never assigns
 
 test('an uncertain assignment keeps child identity and replay never re-assigns',async t=>{
  const f=await fixture(t,{initialPolicy:policy()}),calls=installCreation(f)
- await f.apply('put-workflow',{value:workflow})
- await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
+ await bindTasks(f, 'flow', ['A'])
  let assignCalls=0
  f.runtime.assign=async()=>{assignCalls+=1;throw new core.ControlsError('storage-uncertain','assignment commit outcome is unknown')}
  const request={description:'Build A',prompt:'Implement A',operationId:'assign-uncertain',workflowId:'flow',ticketIds:['A']},exec=f.exec('root')
@@ -145,8 +140,7 @@ test('an uncertain assignment keeps child identity and replay never re-assigns',
 test('delegate preserves an accepted child and distinguishes lost acknowledgements from known non-commit',async t=>{
  for(const ack of ['lost','false','not-committed'])await t.test(`assignment: ${ack}`,async t=>{
   const f=await fixture(t,{initialPolicy:policy()}),calls=installCreation(f),native=f.ports.createContinuable
-  await f.apply('put-workflow',{value:workflow})
-  await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
+  await bindTasks(f, 'flow', ['A'])
   let row=await f.units.get('runtime_bindings').read()
   let submitted=0,armed=true
   const isEffect=next=>next.assignments.length>0
@@ -188,8 +182,7 @@ test('delegate preserves an accepted child and distinguishes lost acknowledgemen
 
 test('replaying a legacy failed result reports conservative effects and never dispatches or grants',async t=>{
  const f=await fixture(t,{initialPolicy:policy()}),calls=installCreation(f)
- await f.apply('put-workflow',{value:workflow})
- await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
+ await bindTasks(f, 'flow', ['A'])
  f.ports.flushSession=async()=>false
  const request={description:'Build A',prompt:'Implement A',operationId:'legacy-failed',workflowId:'flow',ticketIds:['A']},exec=f.exec('root')
  const first=await f.runtime.delegate(caller('root'),request,exec)
@@ -219,8 +212,7 @@ test('replaying a legacy failed result reports conservative effects and never di
 test('managed delegate creation records S before the header checkpoint without granting the ticket',async t=>{
  for(const confirmed of [false,true])await t.test(confirmed?'confirmed header':'unavailable header checkpoint',async t=>{
   const f=await fixture(t,{initialPolicy:policy()}),calls=installCreation(f),native=f.ports.createContinuable
-  await f.apply('put-workflow',{value:workflow})
-  await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
+  await bindTasks(f, 'flow', ['A'])
   const rowsFor=async childId=>(await f.units.get('runtime_bindings').read()).assignments.filter(row=>row.sessionId===childId)
   const beforeConfirmation=[]
   f.ports.createContinuable=async(exec,request)=>{
@@ -255,8 +247,7 @@ test('managed delegate creation records S before the header checkpoint without g
 
 test('a result journal write failure preserves actual effects and marks only persistence failed',async t=>{
  const f=await fixture(t,{initialPolicy:policy()}),calls=installCreation(f)
- await f.apply('put-workflow',{value:workflow})
- await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
+ await bindTasks(f, 'flow', ['A'])
  const open=f.ports.openUnitStorage.bind(f.ports),patched=new WeakSet()
  f.ports.openUnitStorage=async(name,parse)=>{
   const store=await open(name,parse)
@@ -376,10 +367,10 @@ test('RuntimeFacade scopes policy grants to this owner and confirmed children an
  const f=await fixture(t,{initialPolicy:policy()})
  await f.apply('put-workflow',{value:workflow})
  await f.apply('put-task-reference',{localTicketId:'A',value:ref()})
+ await bindTasks(f, 'flow', ['A'])
  await f.assign('old-child','flow',['A'])
  await f.grants.compareAndSwap(0,{schemaVersion:1,revision:1,grants:[{sessionId:'root',enabled:true},{sessionId:'old-child',enabled:false},{sessionId:'other',enabled:true},{sessionId:'stranger',enabled:true}]})
  assert.deepEqual((await f.read()).policyGrants.grants.map(row=>row.sessionId),['root','old-child'])
- await assert.rejects(f.runtime.applyInstrument({kind:'user',principalId:'user:operator',sessionId:null},'root',{action:'set-decision-view',operationId:'private-reading',expectedRevision:0,workflowId:'flow',decisionId:'private-view',value:{read:true,hidden:true}},signal()),{code:'invalid-input'})
  await assert.rejects(f.runtime.historyAction(caller('root'),'root',{action:'query',query:{kind:'viewer'}},signal()),/personal|viewer|unsupported/)
  const page=await f.runtime.historyAction(caller('root'),'root',{action:'query',query:{kind:'task-reference'}},signal())
  assert.equal(page.total,1)
@@ -387,20 +378,16 @@ test('RuntimeFacade scopes policy grants to this owner and confirmed children an
  assert(detail.rows.every(row=>!Object.hasOwn(row.snapshot,'view')&&!Object.hasOwn(row.snapshot,'hidden')))
 })
 
-test('RuntimeFacade reports history and notification recording uncertainty without denying committed business input',async t=>{
+test('RuntimeFacade reports unavailable history without hiding committed document grants or retained identities',async t=>{
  const f=await fixture(t,{initialPolicy:policy()})
  await f.apply('put-workflow',{value:workflow})
- const journal=f.units.get('runtime_bindings'),save=journal.compareAndSwap.bind(journal)
- journal.compareAndSwap=async()=>{throw new Error('outbox persistence failed after business commit')}
- const result=await f.apply('put-task-reference',{localTicketId:'committed',value:ref('still saved')},'root',{kind:'user',principalId:'user:operator',sessionId:null})
- assert.equal(result.snapshot.taskReferences[0].value.label,'still saved')
- assert.equal(result.notificationRecording,'failed')
- journal.compareAndSwap=save
+ await f.apply('put-task-reference',{localTicketId:'committed',value:ref('still saved')})
+ await bindTasks(f, 'flow', ['A'])
  const open=f.ports.openUnitStorage.bind(f.ports)
  f.ports.openUnitStorage=async(name,parse)=>{const store=await open(name,parse);if(name.startsWith('history_'))store.compareAndSwap=async()=>{throw new Error('history recording unavailable')};return store}
  await f.reopen()
- const next=await f.apply('put-task-reference',{localTicketId:'A',value:ref()})
- assert(next.snapshot.taskReferences.some(row=>row.localTicketId==='A'))
+ await f.assign('old-child','flow',['A'])
+ assert.deepEqual((await f.read('old-child')).assignment.ticketIds,['A'])
  const current=await f.read()
  assert(current.health.some(row=>row.scope==='history'&&row.status==='unknown'))
  assert.equal(current.records.taskReferences.find(row=>row.localTicketId==='committed').value.label,'still saved')
@@ -413,9 +400,7 @@ test('RuntimeFacade rejects unsupported cwd and forged routing before effects, a
  assert.equal(calls.length,0)
  assert.equal([...f.units.keys()].some(key=>key.startsWith('delegation_')),false)
  for(const forged of [{childId:'spoof'},{model:'override'},{modelOptions:{}},{ownerSessionId:'other'}])await assert.rejects(delegate({description:'Build',prompt:'Implement',...forged}),/unknown|unsupported|invalid|field/)
- await f.apply('put-workflow',{value:workflow})
- await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
- await f.apply('put-task-reference',{localTicketId:'B',value:{source:{kind:'unverified'},locator:'fixture'}})
+ await bindTasks(f, 'flow', ['A', 'B'])
  await f.assign('old-child','flow',['A'])
  await assert.rejects(f.runtime.delegate(caller('old-child'),{description:'Build',prompt:'Implement',workflowId:'flow',ticketIds:['B']},f.exec('old-child')),/assignment|scope|grant/)
  assert.equal(calls.length,0)
@@ -443,6 +428,7 @@ test('RuntimeFacade retries unconfirmed context, excludes hidden references and 
  await f.apply('put-workflow',{value:workflow})
  await f.apply('put-task-reference',{localTicketId:'A',value:ref('ticket-secret')})
  await f.apply('put-task-reference',{localTicketId:'B',value:ref('visible-task')})
+ await f.apply('put-task-reference',{localTicketId:'A',value:ref('latest reference')})
  const act=request=>f.runtime.historyAction(caller('root'),'root',request,signal())
  const toggle=included=>act({action:'set-context',kind:'task-reference',recordId:JSON.stringify(['flow','A']),included})
  await toggle(false)
@@ -450,14 +436,13 @@ test('RuntimeFacade retries unconfirmed context, excludes hidden references and 
  const messages=await preStep('1:1')
  assert.equal(messages.length,1)
  const text=messages[0].content[0].text
- assert(!text.includes('ticket-secret'))
+ assert(!text.includes('ticket-secret')&&!text.includes('latest reference'))
  assert(text.includes('visible-task'))
  assert.equal((await f.read()).records.taskReferences.length,2,'UI keeps full current records')
  const retry=await preStep('1:2')
  assert.equal(retry.length,1,'the next step still has no actual surface visibility proof')
  assert.equal(retry[0].content[0].text,text)
  assert(!f.runtime.context(caller('root')).includes('visible-task'),'system context is short tool pointers, not repeated instrument payload')
- await f.apply('put-task-reference',{localTicketId:'A',value:ref('latest reference')})
  await toggle(true)
  assert.deepEqual(await preStep('1:2'),[],'only one bounded current view per admitted step')
  const changed=await preStep('1:3')
@@ -468,8 +453,7 @@ test('RuntimeFacade retries unconfirmed context, excludes hidden references and 
 
 test('RuntimeFacade history preserves assignment changes and real configuration changes without claiming old history',async t=>{
  const f=await fixture(t,{initialPolicy:policy()})
- await f.apply('put-workflow',{value:workflow})
- await f.apply('put-task-reference',{localTicketId:'A',value:ref()})
+ await bindTasks(f, 'flow', ['A'])
  await f.assign('old-child','flow',['A'])
  await f.assign('old-child',null,[])
  const page=await f.runtime.historyAction(caller('root'),'root',{action:'query',query:{kind:'assignment',recordId:'old-child'}},signal())
@@ -535,8 +519,7 @@ test('RuntimeFacade delegates an uninstrumented child with native inherited cwd 
 
 test('a cold reload re-admits existing managed leases without changing their business assignments',async t=>{
  const f=await fixture(t,{known:true,initialPolicy:policy()}),calls=installCreation(f),native=f.ports.createContinuable
- await f.apply('put-workflow',{value:workflow})
- await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
+ await bindTasks(f, 'flow', ['A'])
  f.ports.createContinuable=async(exec,request)=>{const receipt=await native(exec,request);await f.created(f.agents.get(receipt.childId));return receipt}
  const first=await f.runtime.delegate(caller('root'),{description:'Reloaded lane',prompt:'Keep working',operationId:'reload-lane',workflowId:'flow',ticketIds:['A']},f.exec())
  assert.equal(first.accepted,true)
@@ -566,8 +549,7 @@ test('a cold reload re-admits existing managed leases without changing their bus
 
 test('an assigned lane may run ticketless research but never work outside its ticket scope',async t=>{
  const f=await fixture(t,{known:true,initialPolicy:policy()}),calls=installCreation(f)
- await f.apply('put-workflow',{value:workflow})
- await f.apply('put-task-reference',{localTicketId:'A',value:{source:{kind:'unverified'},locator:'fixture'}})
+ await bindTasks(f, 'flow', ['A'])
  const child=await f.runtime.delegate(caller('root'),{description:'lane',prompt:'w',workflowId:'flow',ticketIds:['A']},f.exec())
  assert.equal(child.accepted,true)
  const research=await f.runtime.delegate(caller(child.childId),{description:'research',prompt:'w'},f.exec(child.childId))
@@ -576,5 +558,5 @@ test('an assigned lane may run ticketless research but never work outside its ti
  // Both native sessions are resident; the count is the host's, not our two reservations.
  f.nativeLive.add(child.childId); f.nativeLive.add(research.childId)
  assert.equal((await f.read()).windows.S.used,2,'both native lanes are running')
- await assert.rejects(f.runtime.delegate(caller(child.childId),{description:'escape',prompt:'w',workflowId:'other',ticketIds:['A']},f.exec(child.childId)),/not registered in workflow|assignment|scope/)
+ await assert.rejects(f.runtime.delegate(caller(child.childId),{description:'escape',prompt:'w',workflowId:'other',ticketIds:['A']},f.exec(child.childId)),{code:'access-denied'})
 })

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { test } from 'node:test'
-import { fixture, mountedFixture, actualAgent, caller, core, operator, policy, signal, deferred } from './fixtures/runtime-host.mjs'
+import { bindTasks, fixture, mountedFixture, actualAgent, caller, core, operator, policy, signal, deferred } from './fixtures/runtime-host.mjs'
 
 async function until(check, timeout = 3000) {
   const started = Date.now()
@@ -307,8 +307,7 @@ test('delegation rejects tree routing before creation and inherits native cwd wi
 
 test('execution facts are coordinator-only and keep S, nativeStops and owner notices intact', async t => {
   const f = await fixture(t, { known: true, initialPolicy: policy() })
-  await f.apply('put-workflow', { value: { title: 'Execution lane', axes: [] } })
-  await f.apply('put-task-reference', { localTicketId: 'T1', value: { source: { kind: 'unverified' }, locator: 'task-document#execution-lane' } })
+  await bindTasks(f, 'flow', ['T1'])
   const child = actualAgent('native-scope', { parent: 'root', managed: true, cwd: '/trees/S' })
   await f.created(child)
   await f.assign(child.id, 'flow', ['T1'])
@@ -316,6 +315,7 @@ test('execution facts are coordinator-only and keep S, nativeStops and owner not
   assert.equal(root.windows.S.used, 1)
   assert.equal(execution(root, child.id).sessionId, child.id)
   const restricted = await f.read(child.id)
+  assert.deepEqual(restricted.assignment, { workflowId: 'flow', ticketIds: ['T1'] })
   assert.equal(restricted.nativeExecutions, undefined, 'an assigned child never receives sibling execution facts')
   assert.deepEqual(restricted.health.filter(row => row.scope === 'native-executions'), [
     { scope: 'native-executions', status: 'restricted', reason: 'coordinator registry is not assigned-child task data' },
@@ -513,7 +513,7 @@ test('native execution stays within the existing record and Remote read surfaces
   assert.deepEqual(core.REMOTE_METHODS.filter(method => !delivery.includes(method)), [
     'workflows', 'authoringSession', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy',
     'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession',
-    'readSummaries', 'readInputProgress', 'applyInstrument', 'grantPolicy', 'historyAction', 'readObservedSession',
+    'readSummaries', 'readInputProgress', 'grantPolicy', 'historyAction', 'readObservedSession',
   ])
   assert.equal(core.REMOTE_METHODS.includes('readNativeExecutions'), false)
 })

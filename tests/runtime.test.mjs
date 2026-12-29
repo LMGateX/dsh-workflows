@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
 import { setImmediate as nextImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
-import { fixture, mountedFixture, loadSDK, host, sdk, core, caller, operator, actualAgent, signal, deferred, policy } from './fixtures/runtime-host.mjs'
+import { bindTasks, fixture, mountedFixture, loadSDK, host, sdk, core, caller, operator, actualAgent, signal, deferred, policy } from './fixtures/runtime-host.mjs'
 import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 const rejectsCode = (promise, code) => assert.rejects(promise, error => error.code === code)
 
 const workflow = { title: 'Cooperation', axes: [] }
 const ref = (label = 'Source task') => ({ source: { kind: 'unverified' }, locator: 'fixture', label })
 
-async function ready(t, options = {}) {
-  const f = await fixture(t, { initialPolicy: policy(), ...options })
+const ready = (t, options = {}) => fixture(t, { initialPolicy: policy(), ...options })
+async function withHistory(t, options) {
+  const f = await ready(t, options)
   await f.apply('put-workflow', { value: workflow })
   return f
 }
@@ -35,20 +36,20 @@ test('runtime default-off is non-destructive; trusted metadata isolates owners/f
   assert.equal((await f.read()).instance.controlWorkspaceId, 'W')
 })
 
-test('actual agent and operator author business updates; old child assignment narrows scope without owner leakage', async t => {
-  const f = await ready(t)
+test('document grants never disclose retained identity history to an old child or another owner', async t => {
+  const f = await withHistory(t)
   await f.apply('put-task-reference', { localTicketId: 'A', value: ref() })
-  await f.apply('put-task-reference', { localTicketId: 'B', value: ref() })
+  await f.apply('put-task-reference', { localTicketId: 'B', value: ref('用户业务判定') }, 'root', operator)
+  await bindTasks(f, 'flow', ['A', 'B'])
   await f.assign('old-child', 'flow', ['A'])
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref('repair') }, 'old-child')
   const c = await f.read('old-child')
   assert.deepEqual(c.records.scope, { kind: 'assigned', workflowId: 'flow', ticketIds: ['A'] })
-  assert.deepEqual(c.records.taskReferences.map(row => row.localTicketId), ['A'])
-  assert.deepEqual(c.records.taskReferences[0].history.at(-1).author, caller('old-child'))
-  await rejectsCode(f.apply('put-task-reference', { localTicketId: 'B', value: ref('repair') }, 'old-child'), 'access-denied')
+  assert.deepEqual(c.records.taskReferences, [])
+  assert.deepEqual(c.records.workflows, [])
+  assert.doesNotMatch(JSON.stringify(c.records), /用户业务判定|Source task/)
   await rejectsCode(f.assign('fork', 'flow', ['A']), 'access-denied')
-  await f.apply('put-task-reference', { localTicketId: 'B', value: ref('用户业务判定') }, 'root', operator)
   const root = await f.read()
+  assert.deepEqual(root.records.taskReferences.find(row => row.localTicketId === 'A').history.at(-1).author, caller('root'))
   assert.deepEqual(root.records.taskReferences.find(row => row.localTicketId === 'B').history.at(-1).author, operator)
   assert.deepEqual((await f.read('other')).records.taskReferences, [])
   await rejectsCode(f.runtime.savePolicy(caller('root'), policy(), 1, signal()), 'access-denied')
@@ -79,24 +80,27 @@ test('native subagent plus assign: ticketless research shares root S without T a
 })
 
 test('native subagent plus assign narrows new child permissions without a second child', async t => {
-  const f = await ready(t, { known: true })
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref() })
-  await f.apply('put-task-reference', { localTicketId: 'B', value: ref() })
+  const f = await fixture(t, { initialPolicy: policy(), known: true })
+  await bindTasks(f, 'flow', ['A', 'B'])
   const child = await nativeChild(f)
   const afterNative = [...f.agents.keys()]
   await f.assign(child.id, 'flow', ['A'])
   assert.deepEqual([...f.agents.keys()], afterNative, 'assign reuses the actual direct child')
   const childView = await f.read(child.id)
   assert.deepEqual(childView.records.scope, { kind: 'assigned', workflowId: 'flow', ticketIds: ['A'] })
-  assert.deepEqual(childView.records.taskReferences.map(t => t.localTicketId), ['A'])
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref('repair') }, child.id)
-  await rejectsCode(f.apply('put-task-reference', { localTicketId: 'B', value: ref('repair') }, child.id), 'access-denied')
+  assert.deepEqual(childView.records.taskReferences, [])
+  assert.equal((await f.read()).records.businessRevision, 0, 'binding and granting do not create identity records')
+  const grandchild = await nativeChild(f, 'grandchild', child.id)
+  await rejectsCode(f.assign(grandchild.id, 'flow', ['B'], child.id), 'access-denied')
+  await f.assign(grandchild.id, 'flow', ['A'], child.id)
+  assert.deepEqual((await f.read(grandchild.id)).assignment.ticketIds, ['A'])
 })
 
 
 test('only a disposed resident session releases S; idle/end/business text do not', async t => {
-  const f = await ready(t, { known: true })
-  for (const id of ['A', 'B', 'C']) await f.apply('put-task-reference', { localTicketId: id, value: ref() })
+  const f = await withHistory(t, { known: true })
+  await f.apply('put-task-reference', { localTicketId: 'C', value: ref('completed') })
+  await bindTasks(f, 'flow', ['A', 'B'])
   const first = await nativeChild(f, 'same-session')
   await f.assign(first.id, 'flow', ['A'])
   await f.event(first, 'agent-status', { status: 'running' })
@@ -104,7 +108,6 @@ test('only a disposed resident session releases S; idle/end/business text do not
   await f.event(first, 'subagent-end', { runId: 'ended', provider: 'spawn', local: true, stopReason: 'completed' })
   let root = await f.read()
   assert.equal(root.windows.S.used, 1, 'Idle, end and business text never release a resident native session')
-  await f.apply('put-task-reference', { localTicketId: 'C', value: ref('completed') })
   root = await f.read()
   assert.equal(root.windows.S.used, 1)
   const replacement = await nativeChild(f, first.id)
@@ -118,7 +121,7 @@ test('only a disposed resident session releases S; idle/end/business text do not
   await f.event(replacement)
   root = await f.read()
   assert.equal(root.windows.S.used, 0)
-  assert.equal(root.records.taskReferences.length, 3)
+  assert.equal(root.records.taskReferences[0].value.label, 'completed')
   await nativeChild(f, 'refill')
   await f.assign('refill', 'flow', ['B'])
   assert.equal((await f.read()).windows.S.used, 1)
@@ -152,8 +155,7 @@ test('actual installed host runs the native subagent directly; no execute wrappe
   assert.equal(activity.known, false)
   assert.equal(activity.reason, 'native-subagent-service-unavailable')
   assert.equal(activity.running, 0); assert.equal(activity.total, 0)
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'installed-wf', expectedRevision: 0, action: 'put-workflow', workflowId: 'flow', value: workflow }, signal())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'installed-tk-A', expectedRevision: 1, action: 'put-task-reference', workflowId: 'flow', localTicketId: 'A', value: ref() }, signal())
+  await bindTasks(f, 'flow', ['A'])
   assert.equal(f.ctx.tools.get('workflows_window'), undefined)
   let nativeCalls = 0
   f.ctx.tools.register(sdk.defineTool({ name: 'subagent', description: 'mechanical native', parameters: {},
@@ -296,13 +298,18 @@ test('a host exposing only direct children resolves the resident subtree without
   assert.deepEqual(f.sessionReads, [], 'neither catalog walk reads descendant logs')
 })
 
-test('fresh pre-step snapshots retain source authors; disabled/hide does not erase obligations', async t => {
-  const f = await ready(t, { known: true })
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref() })
+test('pre-step snapshots respect context selection; disabling does not erase retained records', async t => {
+  const f = await withHistory(t, { known: true })
+  await f.apply('put-task-reference', { localTicketId: 'A', value: ref('最新业务报告-watermark') })
+  await bindTasks(f, 'flow', ['A'])
+  const include = included => f.runtime.historyAction(caller('root'), 'root', {
+    action: 'set-context', kind: 'task-reference', recordId: JSON.stringify(['flow', 'A']), included,
+  }, signal())
+  await include(false)
   const child = await nativeChild(f)
   await f.assign(child.id, 'flow', ['A'])
   const before = await f.runtime.preStep(caller('root'), signal(), [], '1:1')
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref('最新业务报告-watermark') })
+  await include(true)
   const sameStep = await f.runtime.preStep(caller('root'), signal(), [], '1:1')
   assert.equal(sameStep.length, 0, 'a later pass of the same admitted step is not installed again')
   const after = await f.runtime.preStep(caller('root'), signal(), [], '1:2')
@@ -365,8 +372,7 @@ test('default-off controls leave actual immutable Skill provider registered and 
 
 test('T-only configured capacity remains usable with S unset and does not invent an S limit', async t => {
   const f = await fixture(t, { known: true, initialPolicy: policy({ enabled: true, ticketWindowSize: 1 }) })
-  await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref() })
+  await bindTasks(f, 'flow', ['A'])
   const snap = await f.read()
   assert.equal(snap.policy.windows.ticketWindowSize, 1)
   assert.equal(snap.windows.T, undefined)
@@ -384,14 +390,13 @@ test('S-only configured capacity permits ticketless native work with T unset and
   assert.equal(snap.windows.S.used, 1); assert.equal(snap.windows.S.capacity, 1)
   assert.equal(snap.policy.windows.ticketWindowSize, null)
   assert.equal(snap.windows.T, undefined)
-  await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref() })
+  await bindTasks(f, 'flow', ['A'])
   assert.equal((await f.read()).policy.windows.ticketWindowSize, null)
 })
 
 test('assignment grant must recheck the direct parent permission after a queued assignment revocation', async t => {
-  const f = await ready(t)
-  for (const localTicketId of ['A', 'B']) await f.apply('put-task-reference', { localTicketId, value: ref() })
+  const f = await fixture(t, { initialPolicy: policy() })
+  await bindTasks(f, 'flow', ['A', 'B'])
   await f.assign('old-child', 'flow', ['A'])
   const grandchild = actualAgent('old-grandchild', { parent: 'old-child', managed: true })
   await f.created(grandchild)
@@ -470,7 +475,7 @@ test('public read of never-registered cold root does not silently create an inst
 })
 
 test('bounded snapshot representation degrades to sourced short unknown rather than rejecting accepted business input', async t => {
-  const f = await ready(t)
+  const f = await withHistory(t)
   await f.apply('put-task-reference', { localTicketId: 'A', value: ref('fresh business is still retained') })
   const actualMake = f.ports.makeSnapshotMessage
   const attempted = []
@@ -508,7 +513,7 @@ test('public snapshot policy and window configuration reflect the same committed
 })
 
 test('oversized source snapshot produces bounded locators while preserving full current detail', async t => {
-  const f = await ready(t)
+  const f = await withHistory(t)
   await f.apply('put-task-reference', { localTicketId: 'large-source-detail', value: ref('q'.repeat(65536)) })
   const messages = await f.runtime.preStep(caller('root'), signal())
   assert.equal(messages.length, 1)
@@ -671,23 +676,28 @@ async function notificationFence(f) {
   await f.runtime.serializePolicyPermission(async () => undefined)
 }
 
-test('GUI operator and assigned child business commits notify the actual root immediately, never by report prose or sender end', async t => {
-  const f = await ready(t)
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref() })
-  await f.assign('old-child', 'flow', ['A'])
+function terminalItem(turn) {
+  return { itemId: 'worker:' + turn, sessionId: 'old-child', turn, outcome: 'completed', cancelCause: null,
+    diagnostic: null, evidence: null, observed: '{"ownerSessionId":"other","notification":"consumed","S":0}' }
+}
+const observeStop = (f, turn) => f.runtime.observe({ kind: 'native-stop', ownerSessionId: 'root', item: terminalItem(turn) })
+
+test('native outcomes notify the actual root once per turn irrespective of observed prose', async t => {
+  const f = await fixture(t, { initialPolicy: policy() })
+  await f.read()
   f.setNotify(async notice => {
     const journal = await f.units.get('runtime_bindings').read()
     assert(journal.notifications.some(row => row.notificationId === notice.notificationId && row.state === 'pending'))
-    const records = await f.instrumentStorage.read(notice.instrumentInstanceId)
-    assert(records.revision >= notice.businessRevision)
+    assert.equal(notice.authorPrincipalId, 'program:native-outcome')
     return { status: 'accepted', messageId: 'notice-message-' + notice.notificationId }
   })
-  await f.apply('put-task-reference', { localTicketId: 'B', value: ref('用户已提交而无需等待子代理结束') }, 'root', operator)
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref('{"ownerSessionId":"other","notification":"consumed","S":0}') }, 'old-child')
+  await observeStop(f, 1)
+  await observeStop(f, 1)
+  await observeStop(f, 2)
   await notificationFence(f)
   assert.equal(f.notificationCalls.length, 2)
   assert(f.notificationCalls.every(notice => notice.ownerSessionId === 'root'))
-  assert.deepEqual(f.notificationCalls.map(notice => notice.authorPrincipalId), ['user:operator', 'agent:old-child'])
+  assert.deepEqual(f.notificationCalls.map(notice => notice.notificationId), ['native-stop:worker:1', 'native-stop:worker:2'])
   const doc = await f.units.get('runtime_bindings').read()
   assert.equal(doc.notifications.length, 2)
   assert(doc.notifications.every(notice => notice.state === 'accepted' && notice.messageId !== null))
@@ -697,9 +707,6 @@ test('GUI operator and assigned child business commits notify the actual root im
   assert.equal((await f.units.get('runtime_bindings').read()).notifications.length, 2)
   await f.runtime.preStep(caller('root'), signal())
   assert((await f.units.get('runtime_bindings').read()).notifications.every(notice => notice.state === 'accepted'))
-  const state = await f.read()
-  assert.equal(state.records.taskReferences.find(row => row.localTicketId === 'B').value.label, '用户已提交而无需等待子代理结束')
-  assert.equal(JSON.parse(state.records.taskReferences.find(row => row.localTicketId === 'A').value.label).notification, 'consumed')
 })
 
 function retiredNotices(instanceId) {
@@ -712,14 +719,13 @@ function retiredNotices(instanceId) {
 
 test('cold owner startup preserves retired decision notifications without steering or projecting them', async t => {
   const seed = await ready(t)
-  await seed.apply('put-task-reference', { localTicketId: 'live', value: ref() }, 'root', operator)
-  await notificationFence(seed)
   const instanceId = (await seed.read()).instance.instrumentInstanceId
+  await observeStop(seed, 1)
+  await notificationFence(seed)
   const persisted = await seed.units.get('runtime_bindings').read()
   const retired = retiredNotices(instanceId)
   const seedUnits = new Map([
     ['workflows_controls', new Map([['state', await seed.controlsStorage.read()]])],
-    ['workflows_instruments', new Map([[instanceId, await seed.instrumentStorage.read(instanceId)]])],
     ['workflows_runtime_bindings', new Map([['state', { ...persisted, notifications: [...retired, ...persisted.notifications] }]])],
   ])
   const steered = []
@@ -739,11 +745,12 @@ test('cold owner startup preserves retired decision notifications without steeri
   assert.deepEqual((await f.runtimeStorage.read()).notifications.slice(0, 2), retired)
 })
 
-test('offline owner recovery retries identity notices but leaves legacy decision attempts untouched', async t => {
+test('offline owner recovery retries native notices but leaves legacy decision attempts untouched', async t => {
   const f = await ready(t)
+  await f.read()
   const owner = f.agents.get('root')
   f.cold.set('root', owner); f.agents.delete('root')
-  await f.apply('put-task-reference', { localTicketId: 'offline', value: ref() }, 'root', operator)
+  await observeStop(f, 1)
   await notificationFence(f)
   const unit = f.units.get('runtime_bindings'), old = await unit.read()
   const retired = retiredNotices(old.notifications[0].instrumentInstanceId)
@@ -752,11 +759,11 @@ test('offline owner recovery retries identity notices but leaves legacy decision
   await f.reopen()
   await notificationFence(f)
   assert.equal(f.notificationCalls.length, before, 'no cold activation')
-  f.setNotify(async () => ({ status: 'accepted', messageId: 'current-identity' }))
+  f.setNotify(async () => ({ status: 'accepted', messageId: 'current-native' }))
   await f.created(owner)
   await notificationFence(f)
   assert.deepEqual(f.notificationCalls.slice(before).map(row => row.notificationId), [old.notifications[0].notificationId])
-  assert.deepEqual((await unit.read()).notifications, [...retired, { ...old.notifications[0], state: 'accepted', messageId: 'current-identity' }])
+  assert.deepEqual((await unit.read()).notifications, [...retired, { ...old.notifications[0], state: 'accepted', messageId: 'current-native' }])
 })
 
 test('Host refuses retired decision steering even through a direct program call', async t => {
@@ -808,11 +815,13 @@ test('owner compaction does not feed a retired notice back to the model', async 
 })
 
 test('offline owner notifications persist pending across actual source-memory reopen and retry on live owner created', async t => {
-  const f = await ready(t)
+  const f = await withHistory(t)
+  await f.apply('put-task-reference', { localTicketId: 'offline-D', value: ref('离线仍需保留') }, 'root', operator)
+  await f.read()
   const owner = f.agents.get('root')
   f.cold.set('root', owner); f.agents.delete('root')
   f.setNotify(async () => ({ status: 'offline', messageId: null }))
-  await f.apply('put-task-reference', { localTicketId: 'offline-D', value: ref('离线仍需保留') }, 'root', operator)
+  await observeStop(f, 1)
   await notificationFence(f)
   let doc = await f.units.get('runtime_bindings').read()
   assert.equal(doc.notifications.length, 1)
@@ -835,8 +844,9 @@ test('offline owner notifications persist pending across actual source-memory re
 
 test('notification consumption requires exact owner/message program receipt, never preStep or model business claims', async t => {
   const f = await ready(t)
+  await f.read()
   f.setNotify(async () => ({ status: 'accepted', messageId: 'exact-program-message' }))
-  await f.apply('put-task-reference', { localTicketId: 'D', value: ref('待裁决') }, 'root', operator)
+  await observeStop(f, 1)
   await notificationFence(f)
   const notice = (await f.units.get('runtime_bindings').read()).notifications[0]
   assert.equal(notice.state, 'accepted')
@@ -849,13 +859,12 @@ test('notification consumption requires exact owner/message program receipt, nev
   assert.equal((await f.units.get('runtime_bindings').read()).notifications[0].state, 'accepted')
   await f.runtime.notificationCommitted('root', notice.notificationId, notice.messageId)
   assert.equal((await f.units.get('runtime_bindings').read()).notifications[0].state, 'consumed')
-  const state = await f.read()
-  assert.equal(state.records.taskReferences[0].localTicketId, 'D')
+  assert.equal(notice.notificationId, 'native-stop:worker:1')
 })
 
 test('actual Host steering notice is accepted immediately but consumed only by owned native user-message commit and flush', async t => {
   const f = await mountedFixture(t)
-  await f.runtime.savePolicy(operator, policy(), 0, signal())
+  await f.saveEnabledFixturePolicy(policy())
   const notices = [], ownedEvents = []
   const flushEntered = deferred(), flushPermit = deferred()
   let flushCalls = 0
@@ -863,14 +872,14 @@ test('actual Host steering notice is accepted immediately but consumed only by o
   t.after(() => flushPermit.resolve())
   f.root.steer = message => { notices.push(message) }
   f.root.session.ownEvents = () => [...ownedEvents]
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'host-notification-flow', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
-  await f.runtime.applyInstrument(operator, 'root', { action: 'put-task-reference', operationId: 'host-notification-D', expectedRevision: 1, workflowId: 'flow', localTicketId: 'D', value: ref('GUI 所属 root 通知') }, signal())
+  await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.observe({ kind: 'native-stop', ownerSessionId: 'root', item: { ...terminalItem(1), sessionId: 'child' } })
   await notificationFence(f)
   assert.equal(notices.length, 1)
   const unit = f.runtimeStorage
   let notice = (await unit.read()).notifications[0]
   assert.equal(notice.ownerSessionId, 'root')
-  assert.equal(notice.authorPrincipalId, 'user:operator')
+  assert.equal(notice.authorPrincipalId, 'program:native-outcome')
   assert.equal(notice.state, 'accepted')
   assert.equal(notice.messageId, notices[0].id)
   const wireAck = await f.execute('workflows_record', { request: { action: 'notificationCommitted', notificationId: notice.notificationId, messageId: notice.messageId } })
@@ -897,8 +906,7 @@ test('actual Host steering notice is accepted immediately but consumed only by o
   notice = (await unit.read()).notifications[0]
   assert.equal(notice.state, 'consumed')
   assert.equal(notice.messageId, notices[0].id)
-  const state = await f.runtime.readSession(caller('root'), 'root', signal())
-  assert.equal(state.records.taskReferences[0].value.label, 'GUI 所属 root 通知')
+  assert.equal(notice.notificationId, 'native-stop:worker:1')
 })
 
 test('actual runtime notification journal accepts legacy absence but refuses accepted rows without program message identity', () => {
@@ -913,25 +921,27 @@ test('actual runtime notification journal accepts legacy absence but refuses acc
 
 test('trusted notification receipt arriving before notifyOwner returns cannot be lost behind later accepted-state persistence', async t => {
   const f = await ready(t)
+  await f.read()
   f.setNotify(async notice => {
     // Controlled native program callback: the receiver has committed/flushed
     // this exact message before its steer acceptance callback returns.
     await f.runtime.notificationCommitted(notice.ownerSessionId, notice.notificationId, 'early-program-message')
     return { status: 'accepted', messageId: 'early-program-message' }
   })
-  await f.apply('put-task-reference', { localTicketId: 'early-D', value: ref('不能丢接收端已提交通知') }, 'root', operator)
+  await observeStop(f, 1)
   await notificationFence(f)
   const doc = await f.units.get('runtime_bindings').read()
   assert.equal(f.notificationCalls.length, 1)
   assert.equal(doc.notifications[0].state, 'consumed')
   assert.equal(doc.notifications[0].messageId, 'early-program-message')
-  assert.equal((await f.read()).records.taskReferences[0].localTicketId, 'early-D')
+  assert.equal(doc.notifications[0].notificationId, 'native-stop:worker:1')
 })
 
 test('already-live root constructor retries persisted outbox without another created event or cold activation', async t => {
   const f = await ready(t)
+  await f.read()
   f.setNotify(async () => ({ status: 'offline', messageId: null }))
-  await f.apply('put-task-reference', { localTicketId: 'startup-D', value: ref('重启前保留的通知') }, 'root', operator)
+  await observeStop(f, 1)
   await notificationFence(f)
   const before = (await f.units.get('runtime_bindings').read()).notifications[0]
   assert.equal(before.state, 'pending')
@@ -945,20 +955,19 @@ test('already-live root constructor retries persisted outbox without another cre
   assert.equal(after.state, 'accepted')
   assert.equal(after.messageId, 'startup-already-live-message')
   assert.equal(f.agents.get('root'), root)
-  assert.equal((await f.read()).records.taskReferences[0].value.label, '重启前保留的通知')
+  assert.equal(after.notificationId, 'native-stop:worker:1')
 })
 
 test('actual Host startup outbox waits for factory receipt observers before steering an already-live owner', async t => {
   const seed = await ready(t)
   seed.setNotify(async () => ({ status: 'offline', messageId: null }))
-  await seed.apply('put-task-reference', { localTicketId: 'factory-ready-D', value: ref('启动通知必须可核验消费') }, 'root', operator)
+  await seed.read()
+  await observeStop(seed, 1)
   await notificationFence(seed)
-  const instanceId = (await seed.read()).instance.instrumentInstanceId
   const persisted = await seed.units.get('runtime_bindings').read()
   assert.equal(persisted.notifications[0].state, 'pending')
   const seedUnits = new Map([
     ['workflows_controls', new Map([['state', await seed.controlsStorage.read()]])],
-    ['workflows_instruments', new Map([[instanceId, await seed.instrumentStorage.read(instanceId)]])],
     ['workflows_runtime_bindings', new Map([['state', persisted]])],
   ])
   let factoryReturned = false, flushCalls = 0
@@ -985,11 +994,12 @@ test('actual Host startup outbox waits for factory receipt observers before stee
   assert.equal(notice.notificationId, persisted.notifications[0].notificationId)
   assert.equal(notice.state, 'consumed')
   assert.equal(notice.messageId, steered[0].id)
-  assert.equal((await f.runtime.readSession(caller('root'), 'root', signal())).records.taskReferences[0].localTicketId, 'factory-ready-D')
+  assert.equal(notice.notificationId, 'native-stop:worker:1')
 })
 
 test('exact native ACK after accepted return but before blocked accepted CAS persists must still consume the notification', async t => {
   const f = await ready(t)
+  await f.read()
   await notificationFence(f)
   const entered = deferred(), permit = deferred(), portReturned = deferred()
   let intent, blocker
@@ -1000,7 +1010,7 @@ test('exact native ACK after accepted return but before blocked accepted CAS per
     portReturned.resolve()
     return { status: 'accepted', messageId: 'queued-program-message' }
   })
-  await f.apply('put-task-reference', { localTicketId: 'queued-receipt-D', value: ref('真实回执不能卡在accepted落盘窗口中丢失') }, 'root', operator)
+  await observeStop(f, 1)
   await portReturned.promise
   try {
     // One event-loop handoff lets the accepted receipt return and enqueue its
@@ -1013,15 +1023,14 @@ test('exact native ACK after accepted return but before blocked accepted CAS per
     const notice = (await f.units.get('runtime_bindings').read()).notifications[0]
     assert.equal(notice.state, 'consumed')
     assert.equal(notice.messageId, 'queued-program-message')
-    assert.equal((await f.read()).records.taskReferences[0].localTicketId, 'queued-receipt-D')
+    assert.equal(notice.notificationId, 'native-stop:worker:1')
   } finally { permit.resolve() }
 })
 
-test('a rejected authored command never turns the next snapshot into unknown durability', async t => {
+test('a rejected unmapped grant never turns the next snapshot into unknown durability', async t => {
   const f = await ready(t)
   assert.equal((await f.runtime.preStep(caller('root'), signal())).length, 1)
-  await rejectsCode(f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'stale-authored-command',
-    expectedRevision: 99, action: 'put-task-reference', workflowId: 'flow', localTicketId: 'A', value: ref() }, signal()), 'revision-conflict')
+  await rejectsCode(f.assign('old-child', 'flow', ['A']), 'invalid-input')
   const messages = await f.runtime.preStep(caller('root'), signal())
   assert.equal(messages.length, 1)
   const text = messages[0].content.map(part => part.text).join('')
@@ -1032,12 +1041,11 @@ test('a rejected authored command never turns the next snapshot into unknown dur
 
 test('a real storage write rejection still reports unknown durability', async t => {
   const f = await ready(t)
-  const realCas = f.instrumentStorage.compareAndSwap.bind(f.instrumentStorage)
-  f.instrumentStorage.compareAndSwap = async () => { throw new Error('backend write rejected after rename') }
-  const revision = (await f.read()).records.businessRevision
-  await assert.rejects(f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'uncertain-write',
-    expectedRevision: revision, action: 'put-task-reference', workflowId: 'flow', localTicketId: 'A', value: ref() }, signal()))
-  f.instrumentStorage.compareAndSwap = realCas
+  await bindTasks(f, 'flow', ['A'])
+  const store = f.units.get('runtime_bindings')
+  const realCas = store.compareAndSwap.bind(store)
+  store.compareAndSwap = async () => { throw new Error('backend write rejected after rename') }
+  try { await assert.rejects(f.assign('old-child', 'flow', ['A'])) } finally { store.compareAndSwap = realCas }
   const messages = await f.runtime.preStep(caller('root'), signal())
   assert.equal(messages.length, 1)
   assert.match(messages[0].content.map(part => part.text).join(''), /durability-commit-failed/)
@@ -1045,7 +1053,7 @@ test('a real storage write rejection still reports unknown durability', async t 
 test('a failing refresh installs the stale notice once while it stays visible', async t => {
   const f = await ready(t)
   assert.equal((await f.runtime.preStep(caller('root'), signal())).length, 1)
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref() })
+  await f.assign('old-child', null)
   f.ports.snapshotVisible = () => true
   f.ports.readPolicyGrants = async () => { throw new Error('synthetic ledger outage') }
   const first = await f.runtime.preStep(caller('root'), signal())
@@ -1055,7 +1063,7 @@ test('a failing refresh installs the stale notice once while it stays visible', 
   assert.equal(repeated.length, 0, 'an identical stale notice already in context is not repeated')
 })
 test('timeout freshness remains observable to programs without superseding visible state', async t => {
-  const f = await ready(t, { known: true, consumptionTimeoutMs: 150 })
+  const f = await withHistory(t, { known: true, consumptionTimeoutMs: 150 })
   const root = caller('root'), visible = new Set(), timings = []
   const read = f.ports.readPolicyGrants.bind(f.ports)
   f.ports.reportConsumptionTiming = sample => timings.push(sample)
@@ -1123,13 +1131,14 @@ test('an admitted owner silently reaches its read deadline while an unrelated co
   const f = await ready(t, { known: true, consumptionTimeoutMs: 150 })
   const other = caller('other'), root = caller('root'), timings = []
   f.ports.reportConsumptionTiming = sample => timings.push(sample)
-  await f.apply('put-workflow', { value: workflow }, 'other', other)
+  await bindTasks(f, 'flow', ['B'], 'other')
+  await nativeChild(f, 'other-child', 'other')
   assert.equal((await f.runtime.preStep(root, signal(), [], '30:1')).length, 1)
-  const cas = f.instrumentStorage.compareAndSwap.bind(f.instrumentStorage)
+  const store = f.units.get('runtime_bindings'), cas = store.compareAndSwap.bind(store)
   const entered = deferred(), release = deferred()
-  f.instrumentStorage.compareAndSwap = async (...args) => { entered.resolve(); await release.promise; return cas(...args) }
-  const write = f.apply('put-task-reference', { localTicketId: 'B', value: ref() }, 'other', other)
-  await entered.promise
+  store.compareAndSwap = async (...args) => { entered.resolve(); await release.promise; return cas(...args) }
+  const write = f.assign('other-child', 'flow', ['B'], other.sessionId)
+  await Promise.race([entered.promise, write.then(() => assert.fail('expected an assignment write'))])
   now = 2500 // Force an actual refresh rather than reuse the formerly verified read.
   const abort = AbortSignal.timeout(3000)
   try {
@@ -1209,17 +1218,23 @@ test('ordinary child without concrete assigned tasks receives no automatic snaps
   const f = await ready(t, { known: true })
   const child = caller('old-child')
   assert.deepEqual(await f.runtime.preStep(child, signal(), [], '4:1'), [])
-  await f.assign('old-child', 'flow', [])
+  await rejectsCode(f.assign('old-child', 'flow', []), 'invalid-input')
   assert.deepEqual(await f.runtime.preStep(child, signal(), [], '4:2'), [], 'a workflow alone is not a task assignment')
   const [coordinator] = await f.runtime.preStep(caller('root'), signal(), [], '4:2')
   assert.match(coordinator.content[0].text, /Current runtime facts/)
 })
 
 test('one bounded current view per admitted step, newest facts at the next step', async t => {
-  const f = await ready(t)
-  f.ports.snapshotVisible = () => false
-  assert.equal((await f.runtime.preStep(caller('root'), signal(), [], '95:1')).length, 1)
+  const f = await withHistory(t)
   await f.apply('put-task-reference', { localTicketId: 'T9', value: ref() })
+  const include = included => f.runtime.historyAction(caller('root'), 'root', {
+    action: 'set-context', kind: 'task-reference', recordId: JSON.stringify(['flow', 'T9']), included,
+  }, signal())
+  await include(false)
+  f.ports.snapshotVisible = () => false
+  const [initial] = await f.runtime.preStep(caller('root'), signal(), [], '95:1')
+  assert.doesNotMatch(initial.content[0].text, /T9/)
+  await include(true)
   const sameStep = await f.runtime.preStep(caller('root'), signal(), [], '95:1')
   assert.equal(sameStep.length, 0, 'a later pass of the same admitted step is not installed again')
   const changed = await f.runtime.preStep(caller('root'), signal(), [], '96:1')
@@ -1229,43 +1244,44 @@ test('one bounded current view per admitted step, newest facts at the next step'
   assert.equal(repeat.length, 0)
 })
 
-test('a ticket id is only valid inside the workflow that registered it', async t => {
+test('a ticket id is only valid inside a workflow with a current mapping for that handle', async t => {
   const f = await fixture(t, { known: true, initialPolicy: policy({ enabled: true, ticketWindowSize: 2 }) })
-  await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-workflow', { workflowId: 'other', value: { ...workflow, title: 'other' } })
-  await f.apply('put-task-reference', { workflowId: 'other', localTicketId: 'X', value: ref() })
-  await assert.rejects(f.assign('old-child', 'flow', ['X']), /not registered in workflow "flow"/)
+  await bindTasks(f, 'other', ['X'])
+  await rejectsCode(f.assign('old-child', 'flow', ['X']), 'invalid-input')
   assert.deepEqual((await f.read('old-child')).records.scope.ticketIds, [])
-  await f.apply('put-task-reference', { localTicketId: 'X', value: ref() })
+  await bindTasks(f, 'flow', ['X'])
   await f.assign('old-child', 'flow', ['X'])
-  assert.deepEqual((await f.read('old-child')).records.taskReferences.map(row => row.workflowId), ['flow'])
+  assert.deepEqual((await f.read('old-child')).assignment, { workflowId: 'flow', ticketIds: ['X'] })
 })
 
 test('a delivered snapshot message is appended and never rewritten in place', async t => {
-  const f = await ready(t, { known: true })
+  const f = await withHistory(t, { known: true })
   await f.apply('put-task-reference', { localTicketId: 'A', value: ref() })
   const first = await f.runtime.preStep(caller('root'), signal(), [], '1:1')
   assert.equal(first.length, 1)
   const message = first[0]
   const recorded = JSON.stringify({ source: message.source, content: message.content })
-  await f.apply('put-task-reference', { localTicketId: 'A', value: ref('repair') })
+  await f.runtime.historyAction(caller('root'), 'root', { action: 'set-context', kind: 'task-reference', recordId: JSON.stringify(['flow', 'A']), included: false }, signal())
   const second = await f.runtime.preStep(caller('root'), signal(), [message], '2:1')
   assert.equal(second.length, 1)
+  assert.notEqual(second[0].content[0].text, message.content[0].text)
   assert.notEqual(second[0], message, 'the next delivery is a new message object')
   assert.equal(JSON.stringify({ source: message.source, content: message.content }), recorded, 'the previously delivered message is never rewritten')
 })
 
 test('terminal axes and manual status cannot create a second progress or release ledger', async t => {
-  const f = await fixture(t, { known: true, initialPolicy: policy({ enabled: true, ticketWindowSize: 2 }) })
+  const f = await mountedFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
   const terminalWorkflow = { title: '任务自定义', axes: [{ axisKey: 'delivery', label: '业务交付', counting: 'exclusive',
     statuses: [{ statusKey: 'partial', label: '部分交付' }, { statusKey: 'delivered', label: '已交付', terminal: true }] }] }
   const terminalTicket = status => ({ title: '任务票', statuses: { delivery: [status] }, summary: '原样业务报告' })
-  await rejectsCode(f.apply('put-workflow', { value: terminalWorkflow }), 'invalid-input')
-  assert.equal((await f.read()).records.businessRevision, 0)
-  await f.apply('put-workflow', { value: workflow })
-  await rejectsCode(f.apply('put-ticket', { localTicketId: 'A', value: terminalTicket('delivered') }), 'invalid-input')
-  const snap = await f.read()
-  assert.equal(snap.records.businessRevision, 1)
+  const apply = command => f.execute('workflows_record', { request: { action: 'apply', command: {
+    operationId: 'manual-' + command.action, expectedRevision: 0, workflowId: 'flow', ...command,
+  } } })
+  assert.equal((await apply({ action: 'put-workflow', value: terminalWorkflow })).isError, true)
+  assert.equal((await apply({ action: 'put-ticket', localTicketId: 'A', value: terminalTicket('delivered') })).isError, true)
+  const snap = await f.runtime.readSession(caller('root'), 'root', signal())
+  assert.equal(snap.records.businessRevision, 0)
   assert.equal(snap.windows.T, undefined)
   assert.equal(snap.pendingRelease, undefined)
 })

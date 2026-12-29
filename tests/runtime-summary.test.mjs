@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, mountedFixture, caller, policy, signal, operator, actualAgent, loadSDK, core } from './fixtures/runtime-host.mjs'
+import { bindTasks, fixture, mountedFixture, caller, policy, signal, operator, actualAgent, loadSDK, core } from './fixtures/runtime-host.mjs'
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
@@ -34,7 +34,6 @@ test('input decision visibility follows policy and Team role even with an unchan
 
 test('summary reads count authorized pending-user matters without building full runtime detail', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
-  await f.apply('put-workflow', { value: { title: 'Summary task', axes: [] } })
   await bindQuestions(f, [matter('D', 'Do not transfer the decision body')])
   await settle()
   assert.equal(typeof f.runtime.readSummaries, 'function')
@@ -85,14 +84,13 @@ async function bindQuestions(f, decisions = [matter()]) {
 }
 
 async function pendingMatter(f, ticketIds = []) {
-  await f.apply('put-workflow', { value: { title: 'Task', axes: [] } })
-  for (const localTicketId of ticketIds) await f.apply('put-task-reference', { localTicketId, value: { source: { kind: 'unverified' }, locator: 'task:' + localTicketId } })
-  return bindQuestions(f)
+  const questions = await bindQuestions(f)
+  if (ticketIds.length) await bindTasks(f, 'flow', ticketIds)
+  return questions
 }
 
 test('unreadable question source invalidates a known summary without switching to an empty or cached source', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
-  await f.apply('put-workflow', { value: { title: 'Task', axes: [] } })
   const [unbound] = (await read(f)).rows
   assert.equal(unbound.summary.records.summary.decisionSource, 'unbound')
   const doc = await bindQuestions(f)
@@ -268,7 +266,8 @@ test('summary known-version lookup waits for queued assignment revocation and ha
   const after = (await pending).rows[0]
   assert.equal(after.status, 'current'); assert.equal(after.summary.records.summary.pendingUserDecisionCount, 0)
   assert.notEqual(after.version, before.version)
-  await f.assign('old-child', 'flow', [])
+  await assert.rejects(f.assign('old-child', 'flow', []), { code: 'invalid-input' })
+  await f.assign('old-child', null, [])
   const sameCountNewScope = (await read(f, 'old-child', after.version)).rows[0]
   assert.equal(sameCountNewScope.status, 'current')
   assert.equal(sameCountNewScope.summary.records.summary.pendingUserDecisionCount, 0)
@@ -500,8 +499,6 @@ test('operator Remote summaries are silent while collaboration is OFF and recove
   const gateway = new TypertGatewayService(f.ctx, {})
   const invoke = (method, args) => gateway.invoke({ namespace: 'workflowsControls', method, args, peer: f.peer, signal: signal() })
   const remoteRead = async version => (await invoke('readSummaries', { request: request('root', version) })).rows[0]
-  const who = caller('root')
-  await f.runtime.applyInstrument(who, 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Task', axes: [] } }, signal())
   await bindQuestions(f)
   const before = await remoteRead()
   assert.equal(before.status, 'current')

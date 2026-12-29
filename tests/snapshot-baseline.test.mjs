@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { actualAgent, fixture, mountedFixture, loadSDK, caller, operator, signal, policy } from './fixtures/runtime-host.mjs'
+import { bindTasks, actualAgent, fixture, mountedFixture, loadSDK, caller, operator, signal, policy } from './fixtures/runtime-host.mjs'
 import { createTestSession, createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
 
 const workflow = { title: 'Assignment identities', axes: [] }
@@ -160,17 +160,12 @@ test('a revalidated exact snapshot in the same admitted batch keeps its original
 
 test('a child whose assignment is revoked after prepare cannot receive its former task at native admission', async t => {
   const f = await ready(t)
-  const create = async command => {
-    const current = await f.runtime.readSession(caller('root'), 'root', signal())
-    await f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision: current.records.businessRevision, workflowId: 'flow', ...command }, signal())
-  }
-  await create({ action: 'put-workflow', operationId: 'revoke-flow', value: workflow })
-  await create({ action: 'put-task-reference', operationId: 'revoke-ticket', localTicketId: 'A', value: { locator: 'FORMER-SCOPE-ONLY', source: { kind: 'unverified' } } })
+  await bindTasks(f, 'flow', ['A'])
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const pre = f.runtime.preStep.bind(f.runtime)
   f.runtime.preStep = async (...args) => {
     const candidates = await pre(...args)
-    assert.match(body(candidates[0]), /FORMER-SCOPE-ONLY/)
+    assert.match(body(candidates[0]), /"ticketIds":\["A"\]/)
     await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())
     return candidates
   }
@@ -181,15 +176,13 @@ test('a child whose assignment is revoked after prepare cannot receive its forme
 
 test('revocation outside the plugin waterfall also fences the exact native message iteration', async t => {
   const f = await ready(t)
-  const write = (expectedRevision, command) => f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
-  await write(0, { action: 'put-workflow', operationId: 'outer-revoke-flow', value: workflow })
-  await write(1, { action: 'put-task-reference', operationId: 'outer-revoke-ticket', localTicketId: 'A', value: { locator: 'outer scope fixture', source: { kind: 'unverified' } } })
+  await bindTasks(f, 'flow', ['A'])
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const peer = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'unrelated peer input' }] })
   let messagesBeforeRevocation
   outerPreStep(t, f, async (_payload, next) => {
     const decision = await next()
-    assert.match(body(snapshots(decision)[0]), /outer scope fixture/)
+    assert.match(body(snapshots(decision)[0]), /"ticketIds":\["A"\]/)
     messagesBeforeRevocation = decision.messages // what native copies during proposal
     await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())
     return decision
@@ -293,37 +286,32 @@ test('fresh child snapshots never reuse owner payload and assignment changes rep
   const descriptor = f.child.session.ownEvents()[0]
   f.child.session = createTestSession(f.child.id, [], f.child.session.header)
   f.child.session.append(descriptor.type, descriptor.data)
-  let operation = 0
-  const apply = async fields => {
-    const view = await f.runtime.readSession(caller('root'), 'root', signal())
-    return f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'synthetic-business-' + ++operation,
-      expectedRevision: view.records.businessRevision, workflowId: 'flow', ...fields }, signal())
-  }
-  await apply({ action: 'put-workflow', value: workflow })
-  await apply({ action: 'put-task-reference', localTicketId: 'A', value: { locator: 'synthetic-alpha-details', source: { kind: 'unverified' } } })
-  await apply({ action: 'put-task-reference', localTicketId: 'B', value: { locator: 'synthetic-beta-owner-details', source: { kind: 'unverified' } } })
+  await f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision: 0, workflowId: 'flow',
+    action: 'put-workflow', operationId: 'owner-flow', value: workflow }, signal())
+  await f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision: 1, workflowId: 'flow',
+    action: 'put-task-reference', operationId: 'owner-ref', localTicketId: 'A',
+    value: { locator: 'synthetic-alpha-details', source: { kind: 'unverified' } } }, signal())
+  await bindTasks(f, 'flow', ['A', 'B'])
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const owner = snapshots(await propose(f))[0]
   f.root.session.append('user/message', owner, { surfaceOp: 'append' })
   const child = snapshots(await propose({ ...f, root: f.child }))
   assert.equal(child.length, 1)
-  assert.match(body(child[0]), /synthetic-alpha-details/)
-  assert.doesNotMatch(body(child[0]), /synthetic-beta-owner-details/)
+  assert.match(body(owner), /synthetic-alpha-details/)
+  assert.match(body(child[0]), /"ticketIds":\["A"\]/)
+  assert.doesNotMatch(body(child[0]), /synthetic-alpha-details|Assignment identities/)
   assert.notEqual(child[0].id, owner.id)
   assert.equal(f.mounted.ports.snapshotVisible(caller('child'), f.child, owner), false)
   f.child.session.append('user/message', child[0], { surfaceOp: 'append' })
   assert.equal(snapshots(await propose({ ...f, root: f.child })).length, 0)
-  await apply({ action: 'put-task-reference', localTicketId: 'A', value: { locator: 'same-scope-update', source: { kind: 'unverified' } } })
-  const [updated] = snapshots(await propose({ ...f, root: f.child }, signal(), [], 3))
-  assert.match(body(updated), /same-scope-update/)
-  assert.ok(body(updated).startsWith('{"assignment":'))
-  f.child.session.append('user/message', updated, { surfaceOp: 'append' })
+  await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
+  assert.deepEqual(snapshots(await propose({ ...f, root: f.child }, signal(), [], 3)), [], 'reissuing the same grant leaves the visible baseline intact')
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['B'] }, signal())
   const changed = snapshots(await propose({ ...f, root: f.child }, signal(), [], 4))
   assert.equal(changed.length, 1)
   assert.match(body(changed[0]), /^Assigned worker instrument state:/)
-  assert.match(body(changed[0]), /synthetic-beta-owner-details/)
-  assert.doesNotMatch(body(changed[0]), /synthetic-alpha-details/)
+  assert.match(body(changed[0]), /"ticketIds":\["B"\]/)
+  assert.doesNotMatch(body(changed[0]), /synthetic-alpha-details|"A"/)
   assert.ok(body(changed[0]).length <= 24000)
 })
 
@@ -514,9 +502,15 @@ test('a transport ACK never replaces verified reference details or repeats a vis
     workflowId: 'flow', expectedRevision: 0, value: workflow }, signal())
   await f.runtime.applyInstrument(operator, 'root', { action: 'put-task-reference', operationId: 'ack-reference',
     workflowId: 'flow', localTicketId: 'A', expectedRevision: 1, value: { source: { kind: 'unverified' }, locator: 'Distinct actionable detail' } }, signal())
+  await f.runtime.readSession(caller('root'), 'root', signal())
+  await f.runtime.observe({ kind: 'native-stop', ownerSessionId: 'root', item: {
+    itemId: 'ack-worker', sessionId: 'child', turn: 1, outcome: 'completed', cancelCause: null,
+    diagnostic: null, evidence: null, observed: 'completed',
+  } })
   await fence()
   const [notice] = notices
   assert.equal(notice.source.kind, 'workflows-controls-notification')
+  assert.equal(notice.source.notificationId, 'native-stop:ack-worker')
   assert.equal((await f.runtimeStorage.read()).notifications[0].state, 'accepted')
   const [first] = snapshots(await propose(f, signal(), [notice]))
   assert.match(body(first), /Distinct actionable detail/)
@@ -695,9 +689,7 @@ test('role-specific guidance never asks an unassigned child to recover a missing
   const rootCaller = caller('root'), childCaller = caller('child')
   assert.deepEqual(snapshots(await propose(child)), [])
   assert.equal(f.runtime.context(childCaller), '')
-  const write = (expectedRevision, command) => f.runtime.applyInstrument(rootCaller, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
-  await write(0, { action: 'put-workflow', operationId: 'pointer-flow', value: workflow })
-  await write(1, { action: 'put-task-reference', operationId: 'pointer-ticket', localTicketId: 'A', value: { locator: 'task-A', source: { kind: 'unverified' } } })
+  await bindTasks(f, 'flow', ['A'])
   await f.runtime.assign(rootCaller, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const [assigned] = snapshots(await propose(child, signal(), [], 2))
   assert.match(body(assigned), /workflows_record/)
@@ -715,9 +707,7 @@ test('role-specific guidance never asks an unassigned child to recover a missing
 test('a restored assigned child is silent on its first timed-out read', async t => {
   const { f, source, entered } = await timeoutFixture(t)
   const root = caller('root')
-  const write = (expectedRevision, command) => f.runtime.applyInstrument(root, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
-  await write(0, { action: 'put-workflow', operationId: 'cold-child-flow', value: workflow })
-  await write(1, { action: 'put-task-reference', operationId: 'cold-child-A', localTicketId: 'A', value: { locator: 'COLD-ASSIGNED-DETAIL', source: { kind: 'unverified' } } })
+  await bindTasks(f, 'flow', ['A'])
   await f.runtime.assign(root, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const descriptor = f.child.session.ownEvents()[0]
   const former = createTestSession(f.child.id, [], f.child.session.header)
@@ -733,16 +723,14 @@ test('a restored assigned child is silent on its first timed-out read', async t 
   assert.deepEqual(f.child.session.deriveMessages(), [])
   await source(true)
   const [recovered] = snapshots(await propose(target, signal(), [], 2))
-  assert.match(body(recovered), /COLD-ASSIGNED-DETAIL/)
+  assert.match(body(recovered), /"ticketIds":\["A"\]/)
   assert.doesNotMatch(body(recovered), /Current runtime facts/)
 })
 
 test('inherited visible history never replaces a fresh assigned-child baseline', async t => {
   const f = await ready(t)
   const root = caller('root')
-  const write = (expectedRevision, command) => f.runtime.applyInstrument(root, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
-  await write(0, { action: 'put-workflow', operationId: 'inherited-flow', value: workflow })
-  await write(1, { action: 'put-task-reference', operationId: 'inherited-ticket', localTicketId: 'A', value: { locator: 'Assigned now', source: { kind: 'unverified' } } })
+  await bindTasks(f, 'flow', ['A'])
   const [parent] = snapshots(await propose(f))
   const inherited = f.root.session.append('user/message', parent, { surfaceOp: 'append' })
   const descriptor = f.child.session.ownEvents()[0]
@@ -754,13 +742,13 @@ test('inherited visible history never replaces a fresh assigned-child baseline',
   await f.runtime.assign(root, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const child = { ...f, root: f.child }
   const [assigned] = snapshots(await propose(child))
-  assert.match(body(assigned), /Assigned now/)
+  assert.match(body(assigned), /"ticketIds":\["A"\]/)
   assert.doesNotMatch(body(assigned), /Current runtime facts/)
   f.child.session.append('user/message', assigned, { surfaceOp: 'append' })
   assert.deepEqual(snapshots(await propose(child, signal(), [], 2)), [])
 })
 
-test('same-author ticket re-observation is silent for both owner and assigned child', async t => {
+test('retained identity changes affect owner deduplication but never the mapped worker baseline', async t => {
   const f = await ready(t)
   const root = caller('root'), child = { ...f, root: f.child }
   const descriptor = f.child.session.ownEvents()[0]
@@ -777,21 +765,21 @@ test('same-author ticket re-observation is silent for both owner and assigned ch
   const same = { locator: sharedPrefix + 'visible only through detail A', source: { kind: 'unverified' } }
   await write(root, 0, { action: 'put-workflow', operationId: 'semantic-flow', value: workflow })
   await report(root, 1, 'semantic-original', same)
+  await bindTasks(f, 'flow', ['A'])
   await f.runtime.assign(root, { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const first = await both(1)
   assert.deepEqual(first.map(messages => messages.length), [1, 1])
   append(first)
-  const repeated = await report(root, 2, 'semantic-repeat', same)
-  assert.equal(repeated.snapshot.businessRevision, 3, 'audit/CAS revision still advances on a legal new observation')
+  await report(root, 2, 'semantic-repeat', same)
   assert.deepEqual((await both(2)).map(messages => messages.length), [0, 0], 'the same authored claim is not a new action')
   const changed = { locator: sharedPrefix + 'visible only through detail B', source: { kind: 'unverified' } }
   await report(root, 3, 'semantic-tail-change', changed)
   const newValue = await both(3)
-  assert.deepEqual(newValue.map(messages => messages.length), [1, 1], 'preserve a change beyond each display limit')
+  assert.deepEqual(newValue.map(messages => messages.length), [1, 0], 'only the owner can see a change beyond the historical display limit')
   append(newValue)
   await report(operator, 4, 'semantic-new-author', changed)
   const newAuthor = await both(4)
-  assert.deepEqual(newAuthor.map(messages => messages.length), [1, 1], 'a different actual source of the claim is meaningful')
+  assert.deepEqual(newAuthor.map(messages => messages.length), [1, 0], 'a change of historical author is meaningful only to the owner')
   append(newAuthor)
   assert.deepEqual((await both(5)).map(messages => messages.length), [0, 0])
 })
