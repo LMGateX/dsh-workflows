@@ -1,8 +1,10 @@
 # DSH Workflows
 
-[中文](README.zh-CN.md) · [Download v0.32.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.32.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.32.0/docs/workflow-guide.md)
+[中文](README.zh-CN.md) · [Download v0.33.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.33.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.33.0/docs/workflow-guide.md)
 
 Use different Skills in different DeepSeek Harness workspaces. Keep the bundled Matt Pocock set in one project, use a local team library in another, or read a workflow from `main` while coding on a feature branch. Collaboration controls are independent.
+
+**0.33.0 · [Bind the original](CONTROLS.md#delivery-map).** Task grants, responsibility and Team links use current delivery sources. No separate group or task registration. Historical identities are not grants.
 
 **0.32.0 · [Parallel slots](CONTROLS.md#delivery-map).** S counts running subagents. T counts active nodes, not blocked work. Hover or focus for the breakdown; select T to open active nodes.
 
@@ -10,7 +12,7 @@ Use different Skills in different DeepSeek Harness workspaces. Keep the bundled 
 
 **0.30.0 · [Document mappings](CONTROLS.md#delivery-map).** Maintain delivery and open questions in your project, not a second session ledger. Map either source or both. The UI derives progress, T occupancy and pending questions. The plugin no longer tracks worktrees; use your workflow, Git and native DSH tools.
 
-**Upgrading? [Reconcile before switching](MIGRATION.md#projection-cutover).** Preserve active holds, open questions, receipts and worktree custody before replacing the plugin. Old data is not a live fallback. Installing a package does not transfer assignments or authorize cleanup.
+**Upgrading? [Reconcile before switching](MIGRATION.md#source-identity).** Preserve active duties, open questions, receipts and worktree custody before replacing the plugin. Old data is not a live fallback. Installing a package does not transfer assignments or authorize cleanup.
 
 [Designate one new session for authoring](#authoring-session) to revise a workflow without loading the primary workflow or extra packs. Existing sessions keep working; later sessions use the usual workspace settings.
 
@@ -65,12 +67,12 @@ Persistent methods use the available window, not the automatic compaction thresh
 
 ## Install into the intended profile
 
-Before starting DSH 0.4, stop writes and back up the complete profile, storage and sessions together. Workspace membership now uses IDs, not matching paths. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.32.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
+Before starting DSH 0.4, stop writes and back up the complete profile, storage and sessions together. Workspace membership now uses IDs, not matching paths. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.33.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
 
 ```sh
-gh release download v0.32.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.32.0.tgz' -p 'SHA256SUMS'
+gh release download v0.33.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.33.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.32.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.33.0.tgz"
 ```
 
 Follow any restart notice from the plugin manager, then reload Web. In the plugin settings open **Workflow management**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New ordinary sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
@@ -166,6 +168,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.32.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.32.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.32.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.32.0/CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.33.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.33.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.33.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.33.0/CHANGELOG.md).
 
 Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek, Matt Pocock or Jesse Vincent.

@@ -1,5 +1,20 @@
 # Migration · 迁移与回退
 
+<a id="source-identity"></a>
+## 0.32.0 → 0.33.0｜撤掉身份登记 / No identity register
+
+**先保全，不自动接权。** 获权停写，核对并备份同一时点的可信旧包、配置档、存储、会话、项目原件与在途凭据。先核业务写者、子代理授权、责任和 Team 关联。变更会影响当前配置档的所有会话；协调好调用方再升级。只支持原版 DSH 0.4.0-rc.1。
+
+- 删除 `workflows_record` 的 `apply`（`put-workflow` / `put-task-reference`）和 Remote `applyInstrument`。保留查询、帮助、历史与原生运行观察。停止所有旧写入，不换通道补录。配置工作流库与此无关。
+- 既有绑定不需重建。新会话获权后直接[绑定交付原件](CONTROLS.md#delivery-map)。核 `workflowId`、批次、节点及可选别名；核实际父链、授权与来源健康后，按授权重新授予需要的访问并核原责任或 Team 关联。旧无来源指纹的任务授权、责任和 Team 关联不自动沿用。旧引用只供获权追溯；工具不可见、同名或来源失效不能视为授权、任务结束或可以重派。
+- 业务原件、委派、工作树和停令不因安装、解绑或重绑而改变。未绑定或不能核源时，不得用无票路径规避限制。按管理器回执处理，保持 Host 和 Web 同版，刷新后核工具与原件。若仍有旧写入口，停用该路径并协调重启，不发起试写。
+
+**Back up before changing consumers.** Coordinate a write stop and a consistent, recoverable copy of the old package, profile, storage, sessions, originals and in-flight evidence. This profile-wide update requires stock DSH 0.4.0-rc.1. Retire `workflows_record.apply` and Remote `applyInstrument` callers. Read-only lookups and native observation remain. No import, replay or automatic grant. Existing bindings stay in place. Verify the original, its mapped keys and aliases, the actual parent chain, duty holders and rights. Reauthorize necessary access and reconcile ordinary and Team links explicitly; old unbound identities are historical. No ticketless fallback. Follow the manager receipt, refresh matching Host/Web versions and check the tools without attempting retired writes.
+
+**回退另行授权。** 停写并独立保全升级后新增的消息、委派、授权、回执、文档和变更。核保管、可恢复性和增量对账方案，另获明确授权后才可成套恢复匹配的旧包和完整备份；不可直接降版读取新存储。核清在途事项、原件与权限再复写。缺原件、冲突或权限不清就保留现场，不回退。
+
+**Rollback needs separate explicit authority.** Stop writes, separately preserve and verify every post-upgrade change, including messages, delegations, grants, receipts and documents. Check custody, recoverability and reconciliation before seeking permission to restore the matched previous package and complete backup. Never point an old package at new storage. Reconcile originals, in-flight work and permissions before resuming writes. If evidence is missing, conflicting or authority unclear, do not roll back.
+
 ## 0.31.0 → 0.32.0｜并行槽位 / Parallel slots
 
 升级前，保留可恢复的旧包和配套的配置档、存储、会话及项目原文备份。原位更新，不必重绑或改写交付事件。T 不再包含暂停节点，数字下降不代表已归还或获准派工。Host 和客户端使用同一版本，按管理器回执处理，刷新后核对实际入口。

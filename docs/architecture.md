@@ -1,5 +1,9 @@
 # DSH Workflows 实现说明
 
+## 0.33.0 · [身份回到交付原件](adr/0006-document-authority.md)
+
+普通主会话和有权 Team Lead 直接绑定交付原件。登记写入和 Remote 入口退出；获权读取的旧身份只供历史核查。授权、责任、Team 关联需重新核对来源与父链。下述旧版登记契约不再适用。
+
 ## 0.32.0 · [并行槽位和测试范围](adr/0005-passive-slots-and-test-scope.md)
 
 交付原文按同版事件算 `progress.inProgress`，作为 GUI 唯一 T；摘要若与进行中不同则拒绝。阻塞不计 T，不改变委派。已移除旧树注册与资源执行实现，不接触用户旧账。以下为版本沿革。

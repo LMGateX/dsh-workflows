@@ -1,5 +1,9 @@
 # dsh-workflows：设计约定与实施计划
 
+## 0.33.0 · [身份回到交付原件](adr/0006-document-authority.md)
+
+普通主会话和有权 Team Lead 直接绑定交付原件。登记写入和 Remote 入口退出；获权读取的旧身份只供历史核查。授权、责任、Team 关联需重新核对来源与父链。下述旧版登记契约不再适用。
+
 ## 0.32.0 · [并行槽位和测试范围](adr/0005-passive-slots-and-test-scope.md)
 
 S 数在跑子代理，T 数进行中节点，阻塞不计 T。旧有阻塞保位公式仅描述旧版。见[验证入口](skill-loading-plan.md#tests)。

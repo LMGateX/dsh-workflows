@@ -1,11 +1,11 @@
-# DSH Workflows 0.32.0 · 协作指南 / Collaboration guide
+# DSH Workflows 0.33.0 · 协作指南 / Collaboration guide
 
 <a id="delivery-map"></a>
 ## 文档映射 / Document mappings
 
-**先决定谁写原件。** 交付和裁决可以分别绑定。只在工作流指定的原文维护进度和结论；插件不写项目文件、不扫描仓库、不运行文档代码。只用 Skills 或临时问用户不必建文档。升级前先看[旧接口清单与切换条件](MIGRATION.md#projection-cutover)。
+**先决定谁写原件。** 交付和裁决可以分别绑定。只在工作流指定的原文维护进度和结论；插件不写项目文件、不扫描仓库、不运行文档代码。只用 Skills 或临时问用户不必建文档。升级前先看[旧接口清单与切换条件](MIGRATION.md#source-identity)。
 
-**Choose the authoritative writer first.** Delivery and decisions bind independently. Maintain progress and conclusions only in the workflow’s source. The plugin does not write project files, scan the repository or run document code. Skills and direct questions require no mapping. [Reconcile before upgrading](MIGRATION.md#projection-cutover).
+**Choose the authoritative writer first.** Delivery and decisions bind independently. Maintain progress and conclusions only in the workflow’s source. The plugin does not write project files, scan the repository or run document code. Skills and direct questions require no mapping. [Reconcile before upgrading](MIGRATION.md#source-identity).
 
 ### 按需查看工具说明
 
@@ -15,11 +15,11 @@ Send `{"request":{"action":"help"}}` to an available tool above for its own stat
 
 ### 核源、绑定、解绑 / Check, bind, detach
 
-1. 获权普通主会话核对工作区协作、窗口功能、完整协作身份记录权限与文档映射工具。交付另须开启交付文档进度，裁决另须开启待裁决事项。`workflows_mapping` 先查 `{"action":"mapped"}`（默认 `kind: "delivery"`）或 `{"action":"mapped","kind":"decisions"}`。只核对 `configuration` 和绑定来源健康，按原样续读 `next` 直到 `null`；换版从头读。无节点、阶段、题单、计数或余量。推荐凭据例外见下。
+1. 获权普通主会话核对工作区协作、窗口功能、完整记录读取权限与文档映射工具。交付另须开启交付文档进度，裁决另须开启待裁决事项。`workflows_mapping` 先查 `{"action":"mapped"}`（默认 `kind: "delivery"`）或 `{"action":"mapped","kind":"decisions"}`。只核对 `configuration` 和绑定来源健康，按原样续读 `next` 直到 `null`；换版从头读。无节点、阶段、题单、计数或余量。推荐凭据例外见下。
 2. 用本类当前 `configuration` 作 `expectedRevision`，每次变更用新 `operationId`。先备好下例原件再 `map`。写入结果不明用原号原参核实，冲突重读。不要把绑定修订、原文 `revision`、题面版本或授权修订混用。
-3. 只撤展示时用 `{"action":"unmap","batch":"B07","operationId":"detach-b07","expectedRevision":1}` 或 `{"action":"unmap","kind":"decisions","workflowId":"export","operationId":"detach-export","expectedRevision":1}`，示例假设相应配置仍为 1。无同步操作，不改原件或授权。
+3. 解绑用 `{"action":"unmap","batch":"B07","operationId":"detach-b07","expectedRevision":1}` 或 `{"action":"unmap","kind":"decisions","workflowId":"export","operationId":"detach-export","expectedRevision":1}`，示例假设相应配置仍为 1。不改项目原件；相关按源授权和关联不再可用。
 
-In an authorized ordinary main session, check workspace collaboration, window support, full record access and the mapping tool. Enable delivery progress for delivery mappings or pending decisions for decision mappings. Call `workflows_mapping` → `mapped` for the right kind (default `delivery`). Follow `next` unchanged to `null`; restart if the version changes. It reports binding configuration and source health, not rows, phases, question lists, totals or capacity. See the credential exception below. Prepare each source, then `map` with that kind’s current `configuration` as `expectedRevision`, not a document, question or policy revision. Use a fresh operation ID per change; verify an uncertain write with the same ID and arguments. Re-read on conflict. The `unmap` examples assume configuration 1. Detaching removes the view only. There is no sync or grant.
+In an authorized ordinary main session, check workspace collaboration, window support, full record access and the mapping tool. Enable delivery progress for delivery mappings or pending decisions for decision mappings. Call `workflows_mapping` → `mapped` for the right kind (default `delivery`). Follow `next` unchanged to `null`; restart if the version changes. It reports binding configuration and source health, not rows, phases, question lists, totals or capacity. See the credential exception below. Prepare each source, then `map` with that kind’s current `configuration` as `expectedRevision`, not a document, question or policy revision. Use a fresh operation ID per change; verify an uncertain write with the same ID and arguments. Re-read on conflict. The `unmap` examples assume configuration 1. Detaching does not edit documents. Dependent grants and links become unavailable.
 
 **来源。** 只用主工作区内的本地相对路径，可明确指定 `.agents/worktrees/<名称>/…`。不用绝对路径、其他隐藏目录、软链接或 `..`。每份文件不超过 1 MiB。字段按字面读取。改动递增正整数 `revision`；合法新增条目不用重绑。重复键、未知事件、同版异文、回退、不可读或混版时先核源，受影响合计按未知处理，不填零、不补位、不恢复旧会话账。撤权停止展示；换会话重新核源与权限。 同一工作区的同一来源和节，交接或解绑后也不能改用不同字段重新解释旧内容。多源汇总再核一遍工作区与原文；这不是跨文件事务，写者仍应协调发布。
 
@@ -286,12 +286,12 @@ inspect(page)
 <a id="team-project-rules"></a>
 ## 普通与 Team：状态不是派单 / Status is not dispatch
 
-- 映射不需要登记每个节点。确需身份关联时，`workflows_record` 只以 `put-workflow`（`axes: []`）、`put-task-reference` 维护分组和引用。用 `workflowId` 和 `localTicketId` 确认身份，如 `flow` 下的 `B07/D20` 与 `B08/D20` 不同。映射不授权；`workflows_assign` 只向真实直属子代理授予父链允许的范围。交件、复验、签收和归还仍按原委派办理。
-- Team 由 Lead 用 `workflows_team` 的 `link` 关联已登记的 `workflowId`、`localTicketId` 与原生 `taskId`、`taskRevision`，`unlink` 指定 `taskId`、`taskRevision`、`linkId`。改板不发信、不唤醒。当前直属持有人用 `status` 查 `taskId`，按原 `taskRevision`、`linkId`、`modeToken` 和 `reportRevision`（写作 `expectedReportRevision`）提交 `report`。不传 T 代次，候选报告不等于验收。
+- 不登记分组或任务。`workflows_record` 只读。使用交付映射的 `workflowId` 与 `localTicketId`（默认 `批次/节点` 或已声明的别名）。同一组的 `B07/D20` 和 `B08/D20` 不同。`workflows_assign` 只向实际直属子代理授予父链及原文允许的范围；按任务委派也要先核源。空白会话可直接绑定。历史引用不能授权；未绑定、失效、换源不凭同名承接，不回落到无票路径。
+- 具备完整读取、窗口、交付进度与 Team 权限的真实 Team Lead 还可绑定交付来源，不开放 Team 裁决绑定。由 Lead 用 `workflows_team` 的 `link` 关联交付原文当前映射的 `workflowId`、`localTicketId` 与原生 `taskId`、`taskRevision`，`unlink` 指定 `taskId`、`taskRevision`、`linkId`。改板不发信、不唤醒。当前直属持有人用 `status` 查 `taskId`，按原 `taskRevision`、`linkId`、`modeToken` 和 `reportRevision`（写作 `expectedReportRevision`）提交 `report`。不传 T 代次，候选报告不等于验收。
 - 工作树由工作流和 Git 管理。使用获权的原生 `enter_worktree`、`exit_worktree`，另查规范路径、仓库、分支、提交、实际使用和保管。名称与退出都不是清退许可或删除证据。插件不登记、探测或回放建树事件。
 - [本人工作方法提醒](docs/workflow-guide.md#personal-role)用 `workflows_role`，不授予业务权限。`workflows_history` 只按授权处理仍支持的记录；不从旧记录、历史或恢复提示找回已退役操作。完整读取按 `next` 续读，核同版同权；不能用预览覆盖正文。
 
-Only register task references for actual identity links, not for display. Scope child access to the real direct child within the parent chain. Team leads link registered identities to native task revisions; holders check `status` before reporting. Neither linking nor changing a board sends mail, wakes a member or grants access. Original lead and owner duties still govern submission, rechecks, acceptance and return. Use native DSH and Git for worktrees. Check path, repository, branch, commit, users and custody; a name or exit proves neither cleanup rights nor deletion. Personal reminders grant no permissions. Follow authorized continuations for supported history only; never write from previews.
+Bind the original directly; record queries are read-only. Use mapped workflow and node keys; history cannot grant access. Scope child access to the real direct child within the parent chain. Authorized Team leads may bind delivery only and link current mapped identities to native task revisions; holders check `status` before reporting. Neither linking nor changing a board sends mail, wakes a member or grants access. Original lead and owner duties still govern submission, rechecks, acceptance and return. Use native DSH and Git for worktrees. Check path, repository, branch, commit, users and custody; a name or exit proves neither cleanup rights nor deletion. Personal reminders grant no permissions. Follow authorized continuations for supported history only; never write from previews.
 
 ## 通知与历史 / Notifications and history
 
