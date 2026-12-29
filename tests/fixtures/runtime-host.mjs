@@ -214,7 +214,7 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
       }
       return await observe(event)
     }
-    return instance
+    return withLegacySeed(instance, ports)
   }
   runtime = wrapRuntime(await createRuntime(ports, { runtimeId: 'fixture-' + ++serial, consumptionTimeoutMs, ...(now ? { now } : {}) }))
   t.after(() => runtime.dispose())
@@ -226,8 +226,8 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
     async read(id = 'root', who = caller(id)) { return runtime.readSession(who, id, signal()) },
     async save(intent) { return runtime.savePolicy(operator, intent, (await runtime.readPolicy(operator, signal())).revision, signal()) },
     async apply(action, fields, id = 'root', who = caller(id)) {
-      const before = await runtime.readSession(who, id, signal())
-      return runtime.applyInstrument(who, id, { operationId: 'business-' + ++serial, expectedRevision: before.records.businessRevision, workflowId: 'flow', action, ...fields }, signal())
+      const before = await runtime.legacySnapshot(who, id)
+      return runtime.applyInstrument(who, id, { operationId: 'business-' + ++serial, expectedRevision: before.businessRevision, workflowId: 'flow', action, ...fields }, signal())
     },
     async window(action, localTicketId, fields = {}, id = 'root') {
       return runtime.applyTicketWindow(caller(id), id, { operationId: 'ticket-' + ++serial, workflowId: 'flow', localTicketId, action, ...fields }, signal())
@@ -243,6 +243,46 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
     async event(a, kind = 'agent-disposed', fields = {}) { return runtime.observe({ kind, sessionId: a.id, actualAgent: a, ...fields }) },
   }
   return f
+}
+
+// Test setup for historical inputs only. This writer is not mounted or packaged.
+export function withLegacySeed(instance, ports) {
+  const controls = new core.WorkspaceControls(ports.controlsStorage, ports.authority)
+  const legacy = new core.SessionInstruments(controls, ports.instrumentStorage, {
+    async resolveAccess(principalId, sessionId, owner) {
+      assert.equal(sessionId, owner.ownerSessionId, 'legacy seeds must belong to the owner')
+      const author = principalId === operator.principalId ? operator : caller(sessionId)
+      assert.equal(principalId, author.principalId)
+      return { author, scope: { kind: 'coordinator' } }
+    },
+  })
+  instance.legacySnapshot = async (who, id) => {
+    await controls.ensureSession(operator.principalId, id)
+    return legacy.read(who.principalId, id)
+  }
+  instance.applyInstrument = async (who, id, command, control) => {
+    await controls.ensureSession(operator.principalId, id)
+    return legacy.apply(who.principalId, id, command, control)
+  }
+  return instance
+}
+
+// Supply a document at the Host file boundary. Identity and permissions must be
+// resolved by the real map and grant paths, not by an instrument write.
+export async function bindTasks(f, workflowId, ticketIds, root = f.root?.id ?? 'root') {
+  const ports = f.runtimePorts ?? f.ports ?? f.mounted.ports
+  const fallback = ports.readDeliverySource ??= async () => { throw new Error('unknown fixture document') }
+  const { configuration } = await f.runtime.deliveryMap(caller(root), root, { action: 'mapped' }, signal())
+  const batch = 'Fixture' + configuration, source = `plans/${batch}/delivery.md`
+  const nodes = ticketIds.map((_, i) => ({ node: 'D' + i, stage: 'ready' }))
+  const handles = Object.fromEntries(nodes.map(({ node }, i) => [node, ticketIds[i]]))
+  const text = ['## delivery', '```json', JSON.stringify({ batch, revision: 1, nodes }), '```'].join('\n')
+  ports.readDeliverySource = async (who, path, ...args) => path === source && who.ownerSessionId === root
+    ? { root: '/fixture', text } : fallback(who, path, ...args)
+  const mapping = { workflowId, batch, source, section: 'delivery', rows: 'nodes', key: ['batch', 'node'],
+    handles, display: { stage: 'stage' }, occupancy: { idle: ['ready'] } }
+  return f.runtime.deliveryMap(caller(root), root, { action: 'map', operationId: 'bind-' + batch,
+    expectedRevision: configuration, mapping }, signal())
 }
 
 // Installed SDK registries + actual mountHost/RuntimeFacade composition. No GUI/profile boot.
@@ -279,7 +319,7 @@ export async function mountedFixture(t, { workspacePath = '/fixture', futureNati
   } } }
   ctx.provide('storage', { backend: { get: () => backend } })
   const domain = new sdk.DomainFacility(ctx, { backend: 'fixture' }); ctx.provide('storageDomain', domain)
-  let runtime, runtimeStorage
+  let runtime, runtimeStorage, fixturePorts
   await configureBeforeMount?.({ ctx, root, child, agents })
   // The opt-in mechanical simulator asserts known activity and a catalog over live fixture
   // children, so the host's event-driven counter stays the one S source. Tests that configure
@@ -297,6 +337,7 @@ export async function mountedFixture(t, { workspacePath = '/fixture', futureNati
     const runtimePorts = futureNativeActivityKnown ? { ...ports,
       async nativeActivity() { return { known: true, reason: null, liveAgents: [...agents.values()] } },
     } : ports
+    fixturePorts = runtimePorts
     runtime = await createRuntime(runtimePorts); runtimeCreated?.(runtime, runtimePorts); return runtime
   } })
   // The mounted host is the native side here too: a created child becomes a live
@@ -330,7 +371,8 @@ export async function mountedFixture(t, { workspacePath = '/fixture', futureNati
   // Counter-specific fixtures start with collaboration admitted; ordinary fixture
   // mounts intentionally remain OFF until an individual test enables them.
   if (enabledNativeCounter) await saveEnabledFixturePolicy(policy())
-  return { ctx, root, child, agents, nativeLive, peer, runtime, mounted, sessionLogs, sessionReads, saveEnabledFixturePolicy,
+  withLegacySeed(runtime, fixturePorts)
+  return { runtimePorts: fixturePorts, ctx, root, child, agents, nativeLive, peer, runtime, mounted, sessionLogs, sessionReads, saveEnabledFixturePolicy,
     // Write fixture input at the raw KV boundary, never through a product adapter.
     seedUnopenedUnit(name, key, value) {
       assert.equal(openedUnits.has(name), false, `already opened: ${name}`)
