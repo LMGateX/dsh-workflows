@@ -1,5 +1,6 @@
-import type { Handle, DeliveryContext, Member } from './delivery-responsibility.js';
-import type { InstrumentCurrentSnapshot } from './instruments.js';
+import type { DeliveryContext, Member } from './delivery-responsibility.js';
+import type { InstrumentScope } from './instruments.js';
+import type { DeliveryMapView } from './delivery-map.js';
 import type { RuntimeSnapshot } from './remote-contract.js';
 import type { HostPorts } from '../host.js';
 import type { NativeExecutionFact } from './native-executions.js';
@@ -23,8 +24,8 @@ export interface DeliveryRuntimeCut {
     commit<V>(write: () => Promise<V>): Promise<V>;
 }
 export declare function deliveryMemberRef(instanceId: string, sessionId: string, createdAt: number): string;
-/** This is an identity projection of the caller’s authorized records, never document rows. */
-export declare function deliveryHandles(records: InstrumentCurrentSnapshot): Handle[];
+/** Preserve binding and document order; never expose progress fields in a grant. */
+export declare function deliveryHandles(view: DeliveryMapView | undefined, scope: InstrumentScope, lookup: (workflowId: string, localTicketId: string) => string | undefined): Pick<DeliveryContext, 'handles' | 'taskSource'>;
 /** The old native table has no creation identity. Never graft a pre-restart or
  * unpaired native row onto a reused id. Confirmed associations are separately
  * persisted by the delivery service, not rebuilt here from the latest 64 rows. */

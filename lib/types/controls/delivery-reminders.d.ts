@@ -38,6 +38,7 @@ export interface ReminderFacts {
 }
 export interface ReminderInput {
     facts: ReminderFacts;
+    taskSource?: (handle: FactRow['handle']) => string | undefined;
     recipient: string;
     role: string;
     turn: string;

@@ -22,6 +22,9 @@ export interface DeliveryContext {
     leadRef?: string;
     scopeToken?: string;
     handles: readonly Handle[];
+    /** Private resolver for the verified cut. Never accepted from a request. */
+    taskSource: (handle: Handle) => string | undefined;
+    inspectHistory?: boolean;
     members: readonly Member[];
     known: boolean;
     running: number;
@@ -74,6 +77,8 @@ export interface Report extends Observation {
 export declare function selfPassed(report: Report, leadRef?: string): boolean;
 export interface Link extends Delegation {
     handle: Handle;
+    /** Absent on historical delegations that predate source verification. */
+    taskSource?: string;
     epoch: number | 'delegation';
     slot: string;
     revision: number;
@@ -125,6 +130,7 @@ export declare function observeResponsibilityRuns(state: ResponsibilityState, ct
 export declare function fail(code?: string): never;
 export declare function parseHandle(input: unknown): Handle;
 export declare function same(a: Handle, b: Handle): boolean;
+export declare function matchesSource(link: Link, ctx: DeliveryContext): boolean;
 export declare function currentLink(link: Link): boolean;
 export declare function strict<T>(work: () => T): T;
 /** A replay skips changeResponsibility, but must not skip current member authorization. */

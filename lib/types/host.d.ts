@@ -18,7 +18,6 @@ import { type TeamRequest } from './model-tool-contract.js';
 import type { ControlsStorage } from './controls/storage.js';
 import { type ControlsAuthority, type SessionControlsView, type TrustedSession } from './controls/index.js';
 import type { InstrumentStorage } from './controls/instrument-storage.js';
-import type { InstrumentCommand } from './controls/instrument-state.js';
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './controls/policy.js';
 import type { SupervisionConfigSnapshot } from './controls/supervision-config.js';
 import type { SupervisionEpisode } from './controls/supervision-audit.js';
@@ -243,7 +242,6 @@ export interface RuntimeFacade {
     readInputProgress?(caller: HostCaller, sessionId: string, signal: AbortSignal): Promise<InputProgress>;
     /** Operator-only audited owner read; callback must only read the audit source. */
     withSupervisionOwner?<T>(caller: HostCaller, sessionId: string, signal: AbortSignal, read: (ownerSessionId: string) => Promise<T>): Promise<T>;
-    applyInstrument(caller: HostCaller, sessionId: string, command: InstrumentCommand, signal: AbortSignal): Promise<unknown>;
     teamAction?(caller: HostCaller, request: TeamRequest, signal: AbortSignal): Promise<HostJson>;
     admitTeamMember?(caller: HostCaller, signal: AbortSignal): Promise<void>;
     teamMemberContext?(caller: HostCaller, signal: AbortSignal): Promise<{
@@ -477,7 +475,6 @@ export declare class MattPocockControlsService extends TypertRemoteService {
     readObservedSession(request: unknown, suppliedSignal?: AbortSignal): Promise<ObservedSessionResult>;
     readSummaries(request: unknown, suppliedSignal?: AbortSignal): Promise<SessionSummaryBatch>;
     readInputProgress(sessionId: unknown, suppliedSignal?: AbortSignal): Promise<InputProgress>;
-    applyInstrument(sessionId: unknown, command: unknown): Promise<HostJson>;
     historyAction(sessionId: unknown, request: unknown, suppliedSignal?: AbortSignal): Promise<HostJson>;
     grantPolicy(sessionId: unknown, enabled: unknown, expectedRevision: unknown): Promise<PolicyGrants>;
 }

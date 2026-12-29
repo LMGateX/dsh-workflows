@@ -54,8 +54,6 @@ interface RecordPageQuery {
 /** Shapes and compatibility defaults only; callers must still authorize every actual read. */
 export declare function parseRecordReadQuery(value: unknown): RecordPageQuery | undefined;
 export declare const recordToolParameters: ParameterSchemaSpec;
-/** Only static, recognized action and field names can enter model diagnostics. */
-export declare function recordCommandShape(command: unknown): string;
 export declare function modelToolDescription(name: string, purpose: string): string;
 export declare function modelToolHelp(name: string, purpose: string): string | undefined;
 export {};

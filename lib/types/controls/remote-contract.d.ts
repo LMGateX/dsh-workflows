@@ -7,10 +7,9 @@ import type { WindowSnapshot, WindowUsageProjection } from './windows.js';
 import type { OwnerDecisionPolicyStatus } from './recommendation-contract.js';
 import type { InstrumentInstance } from './state.js';
 import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol';
-import type { InstrumentCommand } from './instrument-state.js';
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export declare const REMOTE_NAMESPACE: "workflowsControls";
-export declare const REMOTE_METHODS: readonly ["workflows", "authoringSession", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "applyInstrument", "grantPolicy", "historyAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "readDeliveryPolicy", "saveDeliveryPolicy", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
+export declare const REMOTE_METHODS: readonly ["workflows", "authoringSession", "readLoader", "readLoaderImpact", "saveLoader", "readPolicy", "savePolicy", "readSupervisionConfig", "saveSupervisionConfig", "readSupervision", "listWorkspaces", "readSession", "readSummaries", "readInputProgress", "grantPolicy", "historyAction", "readObservedSession", "readInboxSettings", "saveInboxSettings", "readDeliveryPolicy", "saveDeliveryPolicy", "deliverySettings", "configureDelivery", "responsibility", "inbox"];
 export type RemoteMethod = typeof REMOTE_METHODS[number];
 export type HostJson = null | boolean | number | string | HostJson[] | {
     [key: string]: HostJson;
@@ -265,11 +264,6 @@ export interface PolicyGrants {
     readonly revision: number;
     readonly grants: readonly PolicyGrant[];
 }
-export type IdentityCommand = Extract<InstrumentCommand, {
-    action: 'put-workflow' | 'put-task-reference';
-}>;
-/** Keep the durable event decoder broad; live callers can only declare identity. */
-export declare function parseIdentityCommand(value: unknown): IdentityCommand;
 export interface LoaderImpact {
     revision: number;
     cleanup: 'none' | 'confirmed' | 'pending' | 'unknown';
@@ -369,7 +363,6 @@ export interface ControlsRemote {
     readObservedSession(request: ObservedSessionRequest, signal?: AbortSignal): Promise<ObservedSessionResult>;
     readSummaries(request: SessionSummaryRequest, signal?: AbortSignal): Promise<SessionSummaryBatch>;
     readInputProgress?(sessionId: string, signal?: AbortSignal): Promise<InputProgress>;
-    applyInstrument(sessionId: string, command: IdentityCommand): Promise<HostJson>;
     grantPolicy(sessionId: string, enabled: boolean, expectedRevision: number): Promise<PolicyGrants>;
     historyAction(sessionId: string, request: HostJson, signal?: AbortSignal): Promise<HostJson>;
 }

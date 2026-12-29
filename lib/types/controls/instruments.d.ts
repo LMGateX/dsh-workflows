@@ -18,6 +18,8 @@ export interface InstrumentAccess {
 }
 /** The authenticated host derives actual author and delegated assignment, never the command. */
 export interface InstrumentAuthority {
+    /** Document grants never authorize same-name records or leases in the legacy store. */
+    readonly assignmentSource?: 'delivery';
     resolveAccess(principal: string, sessionId: string, instance: InstrumentInstance, access: 'read' | 'write', signal?: AbortSignal): Promise<InstrumentAccess>;
 }
 export interface InstrumentFilter {
@@ -203,6 +205,7 @@ export declare class SessionInstruments {
     private cleanupAccess;
     private cleanupResult;
     private context;
+    private visibleDocument;
     private load;
     private viewerRevision;
     private checkChange;

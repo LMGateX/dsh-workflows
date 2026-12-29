@@ -9,6 +9,7 @@ export interface TeamLink {
     readonly taskId: string;
     readonly workflowId: string;
     readonly localTicketId: string;
+    readonly taskSource?: string;
     readonly report?: {
         readonly revision: number;
         readonly taskRevision: number;
@@ -27,6 +28,8 @@ export interface TaskAssignment {
     readonly instrumentInstanceId: string;
     readonly workflowId: string | null;
     readonly ticketIds: readonly string[];
+    /** Aligned with ticketIds. A legacy grant without provenance cannot identify a mapped task. */
+    readonly taskSources?: readonly string[];
 }
 export interface ExecutionBinding extends ExecutionToken {
     readonly sessionId: string;

@@ -32,6 +32,10 @@ export declare function openDeliveryMap(instance: InstrumentInstance, open: <T e
         replayed: boolean;
     }>;
     view: (capacity: number | null) => Promise<DeliveryMapView | undefined>;
+    taskSources: (capacity?: number | null) => Promise<{
+        current: DeliveryMapView | undefined;
+        lookup: (workflowId: string, localTicketId: string) => string | undefined;
+    }>;
     includes: (workflowId: string, localTicketId: string) => boolean;
 }>;
 /** Agent-facing pages describe only bindings and source health, never GUI facts. */
