@@ -390,7 +390,7 @@ function DeliveryView(props: Props & { access: Access; t: Text }) {
       request: (request, signal) => call(props, 'inbox', request, signal) }) : h(DeliveryFacts, { ...props, key: revision }))
 }
 
-type Fact = { handle: { workflowId: string; localTicketId: string }; partialRow?: true; pending: boolean;
+type Fact = { sourceToken: string; handle: { workflowId: string; localTicketId: string }; partialRow?: true; pending: boolean;
   links: Link[]; history: Link[]; exceptions: ExceptionFact[]; l0: { targetRef?: string; reason: string } }
 type Link = { slot: string; revision: number; role: string; memberRef: string; delegationVersion: string; delegationRef: string; scopeRef: string;
   historyId: string; legacy?: true; partialLink?: true; exceptions?: ExceptionFact[]; closed?: { action: 'end' | 'supersede' };
@@ -420,8 +420,9 @@ function joinTimeline(parts: ExceptionFact[]) {
   }
   return joined
 }
-async function readFacts(props: Props, signal: AbortSignal, handle?: Fact['handle']) {
-  const request = handle ? { action: 'get', handle } : { action: 'list' }
+const factKey = ({ handle, sourceToken }: Fact) => JSON.stringify([handle.workflowId, handle.localTicketId, sourceToken])
+async function readFacts(props: Props, signal: AbortSignal, expected?: Fact) {
+  const request = expected ? { action: 'get', handle: expected.handle } : { action: 'list' }
   const first = await call<Facts>(props, 'responsibility', request, signal)
   const rows = [...first.rows], members = [...first.members], seen = new Set<string>()
   let cursor = first.next
@@ -433,11 +434,16 @@ async function readFacts(props: Props, signal: AbortSignal, handle?: Fact['handl
     rows.push(...page.rows); members.push(...page.members); cursor = page.next
   }
   if (!first.counts || !Array.isArray(first.members) || !valid(first.asOf) || !['complete', 'partial'].includes(first.coverage)
-    || rows.some(row => !row.handle || !row.l0 || !Array.isArray(row.links) || !Array.isArray(row.history) || !Array.isArray(row.exceptions))) throw new Error()
-  const joined: Fact[] = []
+    || rows.some(row => typeof row.sourceToken !== 'string' || !/^[0-9a-f]{64}$/.test(row.sourceToken)
+      || !row.handle || !row.l0 || !Array.isArray(row.links) || !Array.isArray(row.history) || !Array.isArray(row.exceptions))) throw new Error()
+  const joined: Fact[] = [], handles = new Set<string>()
   for (const part of rows) {
     const last = joined.at(-1)
-    if (!last || !part.partialRow || !last.partialRow || part.handle.workflowId !== last.handle.workflowId || part.handle.localTicketId !== last.handle.localTicketId) {
+    if (!last || !part.partialRow || !last.partialRow || factKey(part) !== factKey(last)) {
+      // One handle can have only one current source, even across pages.
+      const id = JSON.stringify([part.handle.workflowId, part.handle.localTicketId])
+      if (handles.has(id)) throw new Error()
+      handles.add(id)
       joined.push({ ...part, links: [...part.links], exceptions: [...part.exceptions], history: [...part.history] }); continue
     }
     last.links.push(...part.links); last.exceptions.push(...part.exceptions)
@@ -448,9 +454,9 @@ async function readFacts(props: Props, signal: AbortSignal, handle?: Fact['handl
       } else last.history.push(link)
     }
   }
-  if (handle) {
+  if (expected) {
     const [row] = joined
-    if (joined.length !== 1 || !row || row.handle.workflowId !== handle.workflowId || row.handle.localTicketId !== handle.localTicketId) throw new Error()
+    if (joined.length !== 1 || !row || factKey(row) !== factKey(expected)) throw new Error()
     row.exceptions = joinTimeline(row.exceptions)
     for (const link of row.history) link.exceptions = joinTimeline(link.exceptions ?? [])
   }
@@ -476,14 +482,14 @@ function roleName(t: Text, role: string) {
 function versions(t: Text, revision: number, delegation?: string) {
   return t('委派版本 ', 'Delegation version ') + (delegation ?? '—') + t(' · 槽修订 ', ' · Slot revision ') + revision
 }
-function ReviewHistory(props: FactsProps & { handle: Fact['handle']; onFailure(): void }) {
-  const { t, handle } = props, lifetime = useLifetime()
+function ReviewHistory(props: FactsProps & { row: Fact; onFailure(): void }) {
+  const { t } = props, lifetime = useLifetime()
   const [history, set] = useState<Facts | 'loading'>()
   async function open() {
     const signal = lifetime.current!.signal
     set('loading')
     try {
-      const value = await readFacts(props, signal, handle)
+      const value = await readFacts(props, signal, props.row)
       if (!signal.aborted) set(value)
     } catch { if (!signal.aborted) props.onFailure() }
   }
@@ -541,14 +547,15 @@ const verifiedWait = (e: ExceptionFact) => e.status === 'waiting' && e.startEvid
 const statusKey = (e: ExceptionFact) => e.status === 'waiting' && !verifiedWait(e) ? 'unverified' : e.status
 function DeliveryFacts(props: FactsProps) {
   const { t } = props
-  const [reload, refresh] = useState(0)
-  const [receipt, saveReceipt] = useState<FactReceipt>()
+  const [receipt, saveReceipt] = useState<FactReceipt & { rowKey: string }>()
   const [facts, set] = useState<Facts | null>()
   useLayoutEffect(() => {
     const scope = new AbortController()
-    void readFacts(props, scope.signal).then(value => { if (!scope.signal.aborted) set(value) }, () => { if (!scope.signal.aborted) set(null) })
+    void readFacts(props, scope.signal).then(value => {
+      if (!scope.signal.aborted) set(!receipt || value.rows.some(row => factKey(row) === receipt.rowKey) ? value : null)
+    }, () => { if (!scope.signal.aborted) set(null) })
     return () => scope.abort()
-  }, [props.remote, props.sessionId, reload])
+  }, [props.remote, props.sessionId, receipt])
   if (!facts) return facts === null ? note(receipt === undefined ? t('截面已变或取数失败，请刷新。', 'View changed or unavailable. Refresh.')
     : t('已收到回执，刷新失败。请只刷新，不重做。', 'Receipt received, refresh failed. Refresh only.')) : h('progress')
   const { counts, rows, coverage, members } = facts
@@ -560,7 +567,10 @@ function DeliveryFacts(props: FactsProps) {
     inactive: t('已报交付，当前无待核', 'Reported delivered; no review pending'), unknown: t('运行未知', 'Run unknown'), unlinked: t('未关联任务主责', 'No task owner link') }
   const name = (ref?: string) => members.find(m => m.memberRef === ref)?.name ?? ref ?? '—'
   const running = (value?: boolean | null) => value === true ? t('在跑', 'Running') : value === false ? t('未在跑', 'Not running') : t('未知', 'Unknown')
-  const count = (n: number) => valid(n) ? (coverage === 'partial' ? '≥' : '') + n : '?'
+  const count = (n: number) => {
+    if (!valid(n) || (coverage === 'partial' && !rows.length && n === 0)) return '?'
+    return (coverage === 'partial' ? '≥' : '') + n
+  }
   const exceptions = rows.flatMap(row => row.exceptions)
   const waits = exceptions.some(e => e.status === 'waiting' && !e.startEvidence) && !exceptions.some(verifiedWait)
     ? '?' : count(exceptions.filter(verifiedWait).length)
@@ -581,14 +591,14 @@ function DeliveryFacts(props: FactsProps) {
     h('details', null, h('summary', null, t('成员与运行观察', 'Members & runs')), members.map(m => h('div', { key: m.memberRef }, m.name, ' · ', running(m.running), ' · ', m.memberRef, evidence(t, m)))),
     [...causes].filter(([, ids]) => ids.length > 1).map(([cause, ids]) => h('div', { key: cause }, t('共因 ', 'Shared cause '), cause, ': ', ids.join(', '))),
     !rows.length && note(coverage === 'complete' ? t('当前无在办行。', 'No active rows.') : t('覆盖不足，未见可核行。', 'No verified rows in partial coverage.')),
-    rows.map(row => h('details', { ...tag('row'), key: JSON.stringify([row.handle.workflowId, row.handle.localTicketId]), style: { borderTop: field.border, paddingTop: 8 } },
+    rows.map(row => h('details', { ...tag('row'), key: factKey(row), style: { borderTop: field.border, paddingTop: 8 } },
       h('summary', { style: { cursor: 'pointer' } }, h('strong', null, taskHandle(t, row.handle.workflowId, row.handle.localTicketId)),
         t(' · 任务主责：', ' · Task owner: '), name(row.links.find(link => link.role === 'owner')?.memberRef),
         ' · ', labels[row.l0.reason === 'waiting' && !row.exceptions.some(verifiedWait) ? 'unverified' : row.l0.reason] ?? row.l0.reason, row.pending && t(' · 待核', ' · Review')),
       h('div', { style: group },
         h('div', null, t('观察对象：', 'Observation target: '), name(row.l0.targetRef)),
         (props.access.grants.operator.includes('link') || props.access.grants.operator.includes('report') && row.links.length > 0)
-          && h(ResponsibilityEdit, { ...props, row, members, onSave: result => { saveReceipt(result); set(undefined); refresh(n => n + 1) } }),
+          && h(ResponsibilityEdit, { ...props, row, members, onSave: result => { saveReceipt({ ...result, rowKey: factKey(row) }); set(undefined) } }),
         row.links.map(link => h('div', { key: link.slot }, roleName(t, link.role), ' · ', name(link.memberRef), ' · ', running(link.running), ' · ', versions(t, link.revision, link.delegationVersion),
           h('div', null, t('委派范围：', 'Delegated scope: '), link.scopeRef, ' · ', link.delegationRef),
           h('div', null, link.runConflict ? t('运行证据冲突', 'Run conflict') : [link.runId ?? '—', when(link.startedAt), when(link.endedAt), link.stopReason ?? '—'].join(' · ')),
@@ -601,7 +611,7 @@ function DeliveryFacts(props: FactsProps) {
           h('div', null, t('原复验点与依据：', 'Original check & evidence: '), e.assertionRef, ' · ', e.evidenceRef),
           h('small', null, t('首报 ', 'First reported '), when(e.firstAt), t(' · 例外报告更新 ', ' · Exception report updated '), when(e.updatedAt)), evidence(t, e))),
         props.access.supportedRights?.includes('propose') && (row.exceptions.length > 0 || row.history.length > 0)
-          && h(ReviewHistory, { ...props, handle: row.handle, onFailure: () => set(null) }),
+          && h(ReviewHistory, { ...props, row, onFailure: () => set(null) }),
         row.history.length > 0 && h('details', null, h('summary', null, t('历史关联与运行', 'Previous links & runs')), row.history.map((link, i) => h('div', { key: i }, roleName(t, link.role), ' · ', name(link.memberRef), ' · ', versions(t, link.revision, link.delegationVersion), evidence(t, link))))))))
 }
 
@@ -659,7 +669,7 @@ function ResponsibilityEdit(props: EditorProps) {
       assertionRef: original?.assertionRef ?? get('assertionRef'), evidenceRef: get('evidenceRef'), observation: get('observation'),
       ...(get('producerRef') && { producerRef: get('producerRef') }), ...(get('kind') && { returnWhen: { kind: get('kind'), ref: get('ref') } }) }
 
-    const command = { action, operationId: operationId(), handle: row.handle, slot, expectedRevision,
+    const command = { action, operationId: operationId(), handle: row.handle, expectedSource: row.sourceToken, slot, expectedRevision,
       ...(action === 'report' ? report : { ...(action === 'link' ? {} : { expectedDelegationVersion }), ...(action === 'end' ? {} : { value }) }) }
     change('busy')
     try {
@@ -693,6 +703,7 @@ function ResponsibilityEdit(props: EditorProps) {
             h('small', null, t('复验由消费方本人报告，操作员不能代验。', 'The consumer must report their own recheck.')))),
 
       slot && h('small', null, slot, ' · ', versions(t, expectedRevision, expectedDelegationVersion)),
-      button('submit', t('确认记录此项', 'Confirm this record'), () => void save(), !canSave),
-      state === 'busy' ? h('progress') : state === 'unknown' ? note(t('未确认，先刷新核对，不要重复提交。', 'Unconfirmed. Refresh and verify before resubmitting.')) : null))
+      button('submit', t('确认记录此项', 'Confirm this record'), () => void save(), !canSave || state !== 'ready'),
+      state === 'busy' ? h('progress') : state === 'unknown' ? note(t('未确认，先刷新重读并核对来源和修订，不要重复提交。',
+        'Unconfirmed. Refresh to reread and verify the source and revision. Do not resubmit.')) : null))
 }

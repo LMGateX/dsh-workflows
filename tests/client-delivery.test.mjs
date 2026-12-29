@@ -344,7 +344,7 @@ test('an outdated approval still needs return but cannot approve a revised excep
 function facts(cursor) {
   return { asOf: 1000, coverage: 'partial', counts: { running: 2, runningOwners: 1, unlinked: 1, noReturn: 1, pending: 2 },
     members: cursor ? [] : [{ name: 'Provider', memberRef: 'p', running: false }], next: cursor ? null : 'more',
-    rows: (cursor ? [7] : [1, 2, 3, 4, 5, 6]).map(n => ({ handle: { workflowId: 'release', localTicketId: 'task-' + n },
+    rows: (cursor ? [7] : [1, 2, 3, 4, 5, 6]).map(n => ({ sourceToken: String(n).repeat(64), handle: { workflowId: 'release', localTicketId: 'task-' + n },
       links: [], history: [], l0: { targetRef: 'lead', reason: 'review-wait' }, pending: true, exceptions: n !== 7 ? [] : [
         { slot: 'owner', exceptionId: 'e7', revision: 2, actionRef: 'gate-7', causeRef: 'shared', producerRef: 'p', consumerRef: 'team7',
           evidenceRef: 'artifact7', assertionRef: 'expect7', observation: 'gap', firstAt: 300, updatedAt: 870, status: 'review-wait', nextRef: 'lead' },
@@ -524,6 +524,119 @@ test('a split responsibility row preserves the earlier roster, both live fragmen
   assert.equal(body.split('partialLink').length - 1, 1)
 })
 
+const linkAccess = { grants: { lead: [], member: [], operator: ['facts', 'link'] } }
+
+async function fillOwner(f, ref, action = 'link') {
+  await f.select('action', action)
+  await f.select(action === 'link' ? 'role' : 'slot', 'owner')
+  await f.select('memberRef', 'p')
+  await React.act(async () => {
+    for (const key of ['delegationRef', 'delegationVersion', 'scopeRef']) {
+      const node = f.get(key)
+      Object.getOwnPropertyDescriptor(f.window.HTMLInputElement.prototype, 'value').set.call(node, ref)
+      node.dispatchEvent(new f.window.Event('input', { bubbles: true }))
+    }
+  })
+}
+
+for (const lang of ['zh', 'en']) test(`an empty slot draft cannot follow a changed source: refresh and enter a new link (${lang})`, async t => {
+  const data = facts('more'), [row] = data.rows, writes = []
+  row.exceptions = []; data.members = facts().members
+  const f = await mount(t, { lang, access: linkAccess, remote: { responsibility: async ({ request }) => {
+    if (request.action === 'list') return ok(data)
+    writes.push(request)
+    return request.expectedSource === row.sourceToken ? ok({ revision: 1, changed: true }) : { ok: false, error: 'revision-conflict' }
+  } } })
+  await fillOwner(f, 'old')
+  row.sourceToken = 'a'.repeat(64)
+  await f.click('submit')
+  assert.deepEqual(writes.map(w => w.expectedSource), ['7'.repeat(64)])
+  assert.match(f.get('row').textContent, lang === 'zh' ? /刷新重读.*核对来源和修订.*不要重复提交/ : /Refresh to reread and verify the source and revision.*Do not resubmit/)
+  assert.equal(f.get('submit').disabled, true)
+  await f.click('refresh')
+  assert.equal(f.get('action').value, '')
+  assert.equal(f.get('delegationRef'), undefined)
+  assert.equal(f.get('submit').disabled, true)
+  await fillOwner(f, 'new')
+  await f.click('submit')
+  assert.deepEqual(writes.map(w => [w.action, w.expectedSource, w.expectedRevision, w.value.delegationRef]), [
+    ['link', '7'.repeat(64), 0, 'old'], ['link', 'a'.repeat(64), 0, 'new'],
+  ])
+  assert.match(f.get('panel').textContent, lang === 'zh' ? /已保存，责任修订 1/ : /Saved, responsibility revision 1/)
+})
+
+test('a refresh without a valid source discards the draft and withholds the editor', async t => {
+  const data = facts('more'), [row] = data.rows, writes = []
+  data.members = facts().members
+  const f = await mount(t, { access: linkAccess, remote: { responsibility: async ({ request }) => {
+    if (request.action === 'list') return ok(data)
+    writes.push(request)
+  } } })
+  await fillOwner(f, 'old')
+  assert.equal(f.get('submit').disabled, false)
+  for (const token of [undefined, 'a'.repeat(63), 'A'.repeat(64), 'g'.repeat(64), ['a'.repeat(64)]]) {
+    row.sourceToken = token
+    await f.click('refresh')
+    assert.equal(!!f.get('submit'), false)
+    assert.match(f.get('panel').textContent, /截面已变.*刷新/)
+  }
+  assert.deepEqual(writes, [])
+})
+
+for (const change of ['list continuation', 'history']) test(`a changed source on ${change} invalidates the same handle and its editor`, async t => {
+  const data = proposalFacts(), [row] = data.rows, requests = []
+  const f = await mount(t, { access: { ...linkAccess, supportedRights }, remote: { responsibility: async ({ request }) => {
+    requests.push(request.action)
+    if (change === 'history' && request.action === 'list') return ok(data)
+    const first = change === 'list continuation' && !request.cursor
+    return ok({ ...data, next: first ? 'next' : null, rows: [{ ...row, ...(change === 'list continuation' && { partialRow: true }),
+      sourceToken: first ? row.sourceToken : 'b'.repeat(64), exceptions: first ? [] : row.exceptions }] })
+  } } })
+  if (change === 'history') {
+    assert.ok(f.get('submit'))
+    await f.click('history')
+  }
+  assert.deepEqual(requests, ['list', change === 'history' ? 'get' : 'list'])
+  assert.equal(!!f.get('submit'), false)
+  assert.doesNotMatch(f.get('panel').textContent, /proposal7|team7|event7/)
+  assert.match(f.get('panel').textContent, /截面已变.*刷新/)
+})
+
+test('a transfer receipt cannot appear on another source during automatic refresh', async t => {
+  const data = facts('more'), [row] = data.rows, writes = []
+  data.members = facts().members
+  row.links = [{ slot: 'owner', role: 'owner', revision: 9, delegationVersion: 'v1', memberRef: 'old' }]
+  const f = await mount(t, { access: linkAccess, remote: { responsibility: async ({ request }) => {
+    if (request.action === 'list') return ok(data)
+    writes.push(request)
+    row.sourceToken = 'f'.repeat(64)
+    return ok({ revision: 10, changed: true })
+  } } })
+  await fillOwner(f, 'v2', 'supersede')
+  await f.click('submit')
+  assert.deepEqual(writes.map(w => [w.action, w.expectedSource, w.expectedRevision, w.expectedDelegationVersion]),
+    [['supersede', '7'.repeat(64), 9, 'v1']])
+  assert.match(f.get('panel').textContent, /已收到回执.*只刷新.*不重做/)
+  assert.equal(!!f.get('submit'), false)
+  await f.click('refresh')
+  assert.equal(f.get('action').value, '')
+  assert.doesNotMatch(f.get('panel').textContent, /已保存|已收到回执/)
+  assert.equal(writes.length, 1)
+})
+
+for (const lang of ['zh', 'en']) test(`only complete coverage can confirm zero responsibility rows (${lang})`, async t => {
+  const data = { ...facts('more'), rows: [], counts: { running: 0, runningOwners: 0, unlinked: 0, noReturn: 0, pending: 0 } }
+  const f = await mount(t, { lang, access: linkAccess, remote: { responsibility: async () => ok(data) } })
+  assert.match(f.get('panel').textContent, lang === 'zh' ? /覆盖不足，未见可核行/ : /No verified rows in partial coverage/)
+  assert.match(f.get('counts').textContent, lang === 'zh' ? /S [?].*待核 [?]/ : /S [?].*Review [?]/)
+  assert.doesNotMatch(f.get('counts').textContent, /0/)
+  assert.equal(!!f.get('submit'), false)
+  data.coverage = 'complete'
+  await f.click('refresh')
+  assert.match(f.get('panel').textContent, lang === 'zh' ? /当前无在办行/ : /No active rows/)
+  assert.match(f.get('counts').textContent, lang === 'zh' ? /S 0.*待核 0/ : /S 0.*Review 0/)
+})
+
 test('operator transfer and ending use the original delegation without lease generations, never a guessed owner', async t => {
   const requests = []
   const data = facts('more'), row = data.rows[0]
@@ -545,7 +658,7 @@ test('operator transfer and ending use the original delegation without lease gen
   await f.select('action', 'end'); await f.select('slot', 'owner')
   assert.equal(requests.length, 0)
   await f.click('submit')
-  assert.deepEqual(requests, [{ action: 'end', operationId: requests[0].operationId, handle: row.handle, slot: 'owner', expectedRevision: 9, expectedDelegationVersion: 'approved-v1' }])
+  assert.deepEqual(requests, [{ action: 'end', operationId: requests[0].operationId, handle: row.handle, expectedSource: '7'.repeat(64), slot: 'owner', expectedRevision: 9, expectedDelegationVersion: 'approved-v1' }])
 })
 
 for (const lang of ['zh', 'en']) test(`report consumer follows the selected slot and mismatched history stays read-only (${lang})`, async t => {
@@ -589,7 +702,7 @@ test('an operator can record receipt against the original revision but cannot re
     node.dispatchEvent(new f.window.Event('input', { bubbles: true }))
   })
   await f.click('submit')
-  assert.deepEqual(requests, [{ action: 'report', operationId: requests[0].operationId, handle: row.handle, slot: 'owner',
+  assert.deepEqual(requests, [{ action: 'report', operationId: requests[0].operationId, handle: row.handle, expectedSource: '7'.repeat(64), slot: 'owner',
     expectedRevision: 9, expectedExceptionRevision: 2, exceptionId: 'e7', observation: 'received', actionRef: 'gate-7', causeRef: 'shared',
     producerRef: 'p', consumerRef: 'team7', assertionRef: 'expect7', evidenceRef: 'artifact8' }])
 })
