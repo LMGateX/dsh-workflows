@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, caller, policy, operator, signal } from './fixtures/runtime-host.mjs'
-
-const workflow = { title: 'Task identities', axes: [] }
+import { bindTasks, fixture, caller, policy, operator, signal } from './fixtures/runtime-host.mjs'
 
 const settled = () => new Promise(resolve => setImmediate(resolve))
 function freezeFreshness(t) {
@@ -35,42 +33,56 @@ test('completed empty replay preserves an unchanged coordinator projection insid
   assert.equal(reads, baseline, 'hot reads must not rebuild the business snapshot')
 })
 
-test('cached projections still refresh on a business mutation and at the freshness deadline', async t => {
+test('cached projections refresh on a document grant and at the freshness deadline', async t => {
   const clock = freezeFreshness(t)
   const f = await fixture(t, { initialPolicy: policy() })
-  const before = await warm(f)
-  await f.apply('put-workflow', { value: workflow })
-  const changed = await f.read()
+  await bindTasks(f, 'flow', ['A', 'B'])
+  await f.assign('old-child', 'flow', ['A'])
+  const before = await warm(f, 'old-child')
+  assert.deepEqual(before.assignment, { workflowId: 'flow', ticketIds: ['A'] })
+  await f.assign('old-child', 'flow', ['B'])
+  const changed = await f.read('old-child')
   assert.notStrictEqual(changed, before)
-  assert.equal(changed.records.workflows[0].value.title, workflow.title)
-  assert.equal(changed.records.businessRevision, before.records.businessRevision + 1)
+  assert.deepEqual(changed.assignment, { workflowId: 'flow', ticketIds: ['B'] })
+  assert.equal((await f.read()).records.businessRevision, 0, 'grants never register business data')
   clock.tick(1_999)
-  assert.strictEqual(await f.read(), changed)
+  assert.strictEqual(await f.read('old-child'), changed)
   clock.tick(1)
-  const refreshed = await f.read()
+  const refreshed = await f.read('old-child')
   assert.notStrictEqual(refreshed, changed, 'the existing 2-second reconciliation window is preserved')
   assert.deepEqual(refreshed.records, changed.records)
 })
 
-test('an owner-local business write does not rebuild another owner hot projection', async t => {
-  const clock = freezeFreshness(t)
+test('a new document binding refreshes only the hot projection of the affected owner', async t => {
+  freezeFreshness(t)
   const f = await fixture(t, { initialPolicy: policy() })
-  await warm(f)
+  const root = await warm(f)
   const other = await warm(f, 'other')
-  await f.apply('put-workflow', { value: workflow })
-  assert.equal(await f.read('other') === other, true, 'a write in root must not dirty an unrelated owner')
-  assert.equal((await f.read()).records.workflows.length, 1, 'the affected owner still refreshes')
+  assert.strictEqual(await f.read(), root)
+  await bindTasks(f, 'flow', ['A'])
+  assert.strictEqual(await f.read('other'), other, 'a write in root must not dirty an unrelated owner')
+  const changed = await f.read()
+  assert.notStrictEqual(changed, root)
+  assert.equal(changed.deliveryMap, undefined)
+  assert.equal(changed.records.businessRevision, root.records.businessRevision)
+  assert.equal((await f.read('root', operator)).deliveryMap.rows.length, 1)
 })
 
 test('owner notification bookkeeping does not invalidate unrelated owner projections', async t => {
-  const clock = freezeFreshness(t)
+  freezeFreshness(t)
   const f = await fixture(t, { initialPolicy: policy() })
-  await warm(f)
+  const root = await warm(f)
   const other = await warm(f, 'other')
-  await f.runtime.applyInstrument(operator, 'root', { operationId: 'operator-write', expectedRevision: 0, action: 'put-workflow', workflowId: 'flow', value: workflow }, signal())
+  assert.strictEqual(await f.read(), root)
+  await f.runtime.observe({ kind: 'native-stop', ownerSessionId: 'root', item: {
+    itemId: 'worker:1', sessionId: 'old-child', turn: 1, outcome: 'completed', cancelCause: null,
+    diagnostic: null, evidence: null, observed: 'completed',
+  } })
   assert.equal((await f.units.get('runtime_bindings').read()).notifications.length, 1)
-  assert.equal(await f.read('other') === other, true, 'a root notification is not a change to another owner')
-  assert.equal((await f.read()).records.workflows.length, 1)
+  assert.strictEqual(await f.read('other'), other, 'a root notification is not a change to another owner')
+  const status = snapshot => snapshot.health.find(row => row.scope === 'notifications').status
+  assert.equal(status(root), 'current')
+  assert.equal(status(await f.read()), 'pending')
 })
 
 test('completed empty replays in another initialized owner do not invalidate a hot projection', async t => {

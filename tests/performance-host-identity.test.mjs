@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, operator, signal, caller, actualAgent, policy, deferred, loadSDK, host } from './fixtures/runtime-host.mjs'
+import { bindTasks, fixture, operator, signal, caller, actualAgent, policy, deferred, loadSDK, host } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
 const descriptorData = { version: 3, mode: 'continuable', provider: 'spawn', label: 'synthetic' }
@@ -384,18 +384,27 @@ test('hot compact identity still rechecks assignment and policy before a known-v
   await f.apply('put-workflow', { value: { title: 'Task', axes: [] } })
   for (const localTicketId of ['A', 'B']) await f.apply('put-task-reference', { localTicketId,
     value: { source: { kind: 'unverified' }, locator: 'Private source ' + localTicketId } })
-  const visible = async () => (await f.read(f.child.id)).records.taskReferences.map(row => row.value.locator)
+  await bindTasks(f, 'flow', ['A', 'B'])
+  assert.deepEqual((await f.read()).records.taskReferences.map(row => row.value.locator), ['Private source A', 'Private source B'])
+  const checkScope = async ticket => {
+    const child = await f.read(f.child.id)
+    assert.deepEqual(child.assignment, { workflowId: 'flow', ticketIds: [ticket] })
+    assert.deepEqual(child.records.scope, { kind: 'assigned', workflowId: 'flow', ticketIds: [ticket] })
+    assert.deepEqual(child.records.taskReferences, [], 'a matching document handle does not grant legacy history')
+    assert.doesNotMatch(JSON.stringify(child), /Private source/)
+  }
   await f.assign(f.child.id, 'flow', ['A'])
   const before = await readAssigned(), observations = f.observes
   assert.equal(before.status, 'current')
   assert.equal(before.summary.records.summary.countingScope, 'assignment')
-  assert.deepEqual(await visible(), ['Private source A'])
+  assert.doesNotMatch(JSON.stringify(before.summary), /Private source/)
+  await checkScope('A')
   await f.assign(f.child.id, 'flow', ['B'])
   const after = await readAssigned(before.version)
   assert.equal(after.status, 'current'); assert.notEqual(after.version, before.version)
   assert.deepEqual(after.summary.records, before.summary.records, 'even identical numeric summaries require a new authorized cut')
   assert.doesNotMatch(JSON.stringify(after.summary), /Private source/)
-  assert.deepEqual(await visible(), ['Private source B'])
+  await checkScope('B')
   const reads = f.observes
   assert.equal((await readAssigned(after.version)).status, 'unchanged')
   assert.equal(f.observes, reads, 'authorization is fresh without refolding stable source')

@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { caller, core, deferred, loadSDK, mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
+import { bindTasks, caller, core, deferred, loadSDK, mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
 import { createTestSession, createTestSessionStore, mountTestSession } from './fixtures/session-sdk.mjs'
-
-const workflow = { title: 'Assignment identities', axes: [] }
 
 const { createUserMessage } = await loadSDK('@deepseek-ai/dsh-llm')
 const { WorkspaceRegistry } = await loadSDK('@deepseek-ai/dsh-workspace')
@@ -190,19 +188,15 @@ for (const lost of ['owner workspace', 'registered parent Session', 'cold parent
     const descriptor = child.session.ownEvents()[0]
     child.session = createTestSession(child.id, [], child.session.header)
     child.session.append(descriptor.type, descriptor.data)
-    let sequence = 0
-    const apply = async command => {
-      const current = await runtime.readSession(caller('root'), 'root', signal())
-      await runtime.applyInstrument(caller('root'), 'root', { operationId: 'child-cut-' + ++sequence,
-        expectedRevision: current.records.businessRevision, workflowId: 'flow', ...command }, signal())
-    }
-    await apply({ action: 'put-workflow', value: workflow })
-    await apply({ action: 'put-task-reference', localTicketId: 'A', value: { locator: 'fixture-assigned-detail', source: { kind: 'unverified' } } })
-    await runtime.assign(caller('root'), { sessionId: child.id, workflowId: 'flow', ticketIds: ['A'] }, signal())
+    await bindTasks(f, 'flow', ['fixture-assigned-detail', 'unassigned-neighbour'])
+    await runtime.assign(caller('root'), { sessionId: child.id, workflowId: 'flow', ticketIds: ['fixture-assigned-detail'] }, signal())
     if (coldParent) f.agents.delete(f.root.id)
     t.after(f.ctx.on('agent/pre-step', async (_payload, next) => {
       const decision = await next(), before = decision.messages
-      assert.match(before[1]?.content[0].text, /fixture-assigned-detail/)
+      assert.equal(before[1]?.source.kind, 'workflows-controls')
+      const text = before[1].content[0].text
+      assert.match(text, /"workflowId":"flow","ticketIds":\["fixture-assigned-detail"\]/)
+      assert.doesNotMatch(text, /unassigned-neighbour/)
       if (lost === 'owner workspace') f.ctx.workspaceRegistry.get = () => undefined
       else if (coldParent) f.ctx.sessionPersistence = { identity: Symbol('fixture-replacement'), async stat() { return undefined } }
       else {
