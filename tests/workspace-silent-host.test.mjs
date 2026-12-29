@@ -1,7 +1,7 @@
 import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { actualAgent, caller, createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
+import { bindTasks, actualAgent, caller, createRuntime, host, loadSDK, mountedFixture, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
 import { operatorPeer } from './fixtures/peer.mjs'
 import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
@@ -34,6 +34,7 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   await runtime.applyInstrument(caller(root.id), root.id, { action: 'put-workflow', workflowId: 'flow', expectedRevision: 0, operationId: 'flow', value: { title: 'Team', axes: [] } }, signal())
   const reference = { source: { kind: 'unverified' }, locator: 'fixture-A' }
   await runtime.applyInstrument(caller(root.id), root.id, { action: 'put-task-reference', workflowId: 'flow', localTicketId: 'A', expectedRevision: 1, operationId: 'ticket', value: reference }, signal())
+  await bindTasks(f, 'flow', ['A'])
   await runtime.assign(caller(root.id), { sessionId: child.id, workflowId: 'flow', ticketIds: ['A'] }, signal())
   await runtime.assign(caller(child.id), { sessionId: nested.id, workflowId: 'flow', ticketIds: ['A'] }, signal())
   const pre = (agent, step, messages = []) => ctx.waterfall('agent/pre-step', { agent, turn: 1, step, signal: signal() }, async () => ({ kind: 'enter', messages }))
@@ -43,7 +44,10 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   assert.ok(owned(old).includes('workflows_record'))
   const ordinary = await f.execute('workflows_record', { request: { action: 'read' } }, child)
   assert.notEqual(ordinary.isError, true, ordinary.error?.message)
-  assert.equal((await pre(child, 1)).messages.filter(message => message.source.kind === 'workflows-controls').length, 1)
+  assert.equal(ordinary.value.scope.ticketCount, 1)
+  const messages = (await pre(child, 1)).messages.filter(message => message.source.kind === 'workflows-controls')
+  assert.equal(messages.length, 1)
+  assert.doesNotMatch(JSON.stringify([ordinary.value, messages]), /fixture-A/)
   board.setMode(true)
   const readsBeforeMemberUse = board.reads
   for (const agent of [child, nested]) {
@@ -101,7 +105,10 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   const lead = await runtime.readSession(operator, root.id, signal())
   assert.equal(lead.records.taskReferences[0].value.locator, 'fixture-A')
   assert.equal(lead.windows.T, undefined)
-  assert.ok(!owned(capture(ctx, root)).includes('workflows_mapping'))
+  assert.ok(owned(capture(ctx, root)).includes('workflows_mapping'))
+  const mapped = kind => f.execute('workflows_mapping', { request: { action: 'mapped', kind } })
+  assert.equal((await mapped('delivery')).isError, false, 'Team Lead retains delivery mapping')
+  assert.equal((await mapped('decisions')).isError, true, 'Team mode grants no decision mapping')
   assert.equal(lead.windows.S.used, 1, 'native running observation remains available to Lead')
   board.rootUnavailable = true
   assert.doesNotMatch(await promptFor(child), /Team direct member/)

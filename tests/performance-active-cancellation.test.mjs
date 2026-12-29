@@ -207,14 +207,16 @@ test('real RC1 Session own descriptor uses the same cancellable authority and ba
   assert.equal(f.counts.observes, f.counts.releases)
 })
 
-test('read cancellation leaves accepted instrument CAS, consumption frontier and retained history intact', async t => {
+test('read cancellation leaves accepted source compaction, consumption frontier and retained history intact', async t => {
   const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 2000 })
-  await f.read()
-  await new Promise(resolve => setImmediate(resolve))
+  await f.apply('put-workflow', { value: { title: 'Historical source', axes: [] } })
+  await f.reopen()
+  const before = await f.read()
   const entered = deferred(), release = deferred(), control = new AbortController(), reason = new Error('cancel frontier consumer')
   const swap = f.instrumentStorage.compareAndSwap.bind(f.instrumentStorage)
   f.instrumentStorage.compareAndSwap = async (...args) => { entered.resolve(); await release.promise; return swap(...args) }
-  const writing = f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'accepted-producer', expectedRevision: 0, workflowId: 'surviving', value: { title: 'Committed despite consumer abort', axes: [] } }, signal())
+  const writing = f.runtime.historyAction(caller('root'), 'root', { action: 'compact-source', domain: 'records',
+    request: { operationId: 'accepted-producer', expectedRevision: before.records.revision } }, signal())
   await entered.promise
   const reading = f.runtime.preStep(caller('root'), control.signal, [], 'frontier-cancel')
   const rejected = assert.rejects(reading, error => error === reason)
@@ -223,13 +225,18 @@ test('read cancellation leaves accepted instrument CAS, consumption frontier and
   // The global effect FIFO remains intact: cancellation does not skip the pending producer.
   release.resolve(); await rejected
   const committed = await writing
-  assert.equal(committed.appliedRevision, 1)
+  assert.equal(committed.sourceOutcome, 'completed')
+  assert.equal(committed.appliedRevision, 2)
+  assert.equal((await f.instrumentStorage.read(before.instance.instrumentInstanceId)).checkpoint.throughRevision, 2)
   const fresh = await f.runtime.preStep(caller('root'), signal(), [], 'frontier-recover')
   const text = fresh.flatMap(message => message.content.map(part => part.text ?? '')).join('')
-  assert.match(text, /Committed despite consumer abort/)
+  assert.match(text, /Historical source/)
   assert.doesNotMatch(text, /durability-commit-failed|consumption-timeout/)
   const retained = await f.runtime.historyAction(caller('root'), 'root', { action: 'query', query: { kind: 'workflow' } }, signal())
   assert.equal(retained.total, 1)
+  assert.equal(retained.sourceRevisions.records, 2)
+  const detail = await f.runtime.historyAction(caller('root'), 'root', { action: 'detail', historyIds: [retained.rows[0].historyId] }, signal())
+  assert.equal(detail.rows[0].snapshot.title, 'Historical source')
 })
 
 test('registration already accepted by ensureSession survives caller cancellation', async t => {

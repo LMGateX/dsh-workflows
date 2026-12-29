@@ -4,16 +4,16 @@ import { test } from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { caller, createRuntime, fixture, host, mountedFixture, operator, policy, sdk, signal, actualAgent } from './fixtures/runtime-host.mjs'
+import { withLegacySeed, caller, createRuntime, fixture, host, mountedFixture, operator, policy, sdk, signal, actualAgent } from './fixtures/runtime-host.mjs'
 import { operatorPeer } from './fixtures/peer.mjs'
 import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
 
 const workflow = { title: 'History identities', axes: [] }
 const { MemoryHistoryStorage, SessionHistory, parseHistoryDocument } = await import('../src/controls/history.ts')
 
-const apply = (f, command) => f.execute('workflows_record', { request: { action: 'apply', command } })
+const seed = (f, command) => f.runtime.applyInstrument(caller('root'), 'root', command, signal())
 const call = (f, tool, request) => f.execute(tool, { request })
-const reference = (f, workflowId, localTicketId, expectedRevision, locator = 'fixture') => apply(f, { action: 'put-task-reference', operationId: 'ref-' + expectedRevision, expectedRevision, workflowId, localTicketId, value: { source: { kind: 'unverified' }, locator } })
+const reference = (f, workflowId, localTicketId, expectedRevision, locator = 'fixture') => seed(f, { action: 'put-task-reference', operationId: 'ref-' + expectedRevision, expectedRevision, workflowId, localTicketId, value: { source: { kind: 'unverified' }, locator } })
 
 async function upgradedReference(t) {
   // Seed a V6 source with the retired writer at the storage boundary, not the runtime API.
@@ -38,10 +38,9 @@ async function upgradedReference(t) {
   return { f, legacy, root, instance, write, value, history, change }
 }
 
-test('a locator update after a legacy marker retains identity evidence across compaction without publishing the marker', async t => {
+test('a historical locator after a legacy marker retains identity evidence across compaction without publishing the marker', async t => {
   const { f, history, change } = await upgradedReference(t)
-  const moved = await change('moved')
-  assert.equal(f.runtime.modelMutationOutcome(moved).historyCapture.status, 'recorded')
+  await change('moved')
   const check = async () => {
     const page = await history({ action: 'query', query: { kind: 'task-reference' } })
     assert.equal(page.sourceRefresh.status, 'current')
@@ -115,25 +114,26 @@ test('an older mixed history copy stays byte-stable while the verified address c
 test('authored references follow workflow and task identity versions into history detail', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  const writes = [
+  const versions = [
     { action: 'put-workflow', value: workflow, references: ['workflow-source'] },
     { action: 'put-task-reference', localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'A' }, references: ['task-source'] },
     { action: 'put-task-reference', localTicketId: 'D', value: { source: { kind: 'unverified' }, locator: 'D' }, references: ['second-source'] },
     { action: 'put-task-reference', localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'A refreshed' }, references: [] },
   ]
-  for (const [expectedRevision, fields] of writes.entries()) {
-    const result = await apply(f, { ...fields, expectedRevision, workflowId: 'flow', operationId: 'authored-ref-' + expectedRevision })
-    assert.equal(result.value.historyCapture.status, 'recorded')
+  for (const [expectedRevision, fields] of versions.entries()) {
+    await seed(f, { ...fields, expectedRevision, workflowId: 'flow', operationId: 'authored-ref-' + expectedRevision })
   }
+  await f.runtime.readSession(caller('root'), 'root', signal())
   const page = await call(f, 'workflows_history', { action: 'query', query: {} })
   const rows = page.value.rows.filter(row => row.sourceDomain === 'instruments')
   const detail = await call(f, 'workflows_history', { action: 'detail', historyIds: rows.map(row => row.historyId) })
   const snapshots = []
   for (const row of detail.value.rows) {
     const body = await call(f, row.detail.tool, { action: 'detail', locator: row.detail.locator })
-    snapshots.push(JSON.parse(body.value.data).snapshot.references)
+    const { version, snapshot } = JSON.parse(body.value.data)
+    snapshots.push([version, snapshot.references])
   }
-  assert.deepEqual(snapshots, [['workflow-source'], ['task-source'], ['second-source'], []])
+  assert.deepEqual(snapshots.sort(([a], [b]) => a - b), [[1, ['workflow-source']], [2, ['task-source']], [3, ['second-source']], [4, []]])
   assert.deepEqual(detail.value.rows.map(row => row.referenceCoverage), ['captured', 'captured', 'captured', 'captured'])
   assert.equal(rows.length, 4, 'same-version captures must deduplicate')
 })
@@ -141,6 +141,7 @@ test('authored references follow workflow and task identity versions into histor
 test('legacy authored history stays byte-stable, reports missing coverage, and cannot be resurrected by capture', async t => {
   const f = await fixture(t, { initialPolicy: policy() })
   await f.apply('put-workflow', { value: workflow, references: ['legacy-source-only'] })
+  await f.read() // Populate the derived copy through normal capture before removing the old coverage field.
   const [unit, currentStorage] = [...f.units].find(([name]) => name.startsWith('history_'))
   const legacyDocument = structuredClone(await currentStorage.read())
   const legacy = legacyDocument.rows.find(row => row.kind === 'workflow')
@@ -182,13 +183,10 @@ test('mounted history retains task references on both sides of the old composite
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const workflowId = 'w'.repeat(125)
-  const ok = await apply(f, { action: 'put-workflow', operationId: 'wf', expectedRevision: 0, workflowId, value: workflow })
-  assert.equal(ok.isError, false); assert.equal(ok.value.appliedRevision, 1)
-  const short = await reference(f, workflowId, 'd'.repeat(124), 1)
-  const long = await reference(f, workflowId, 'd'.repeat(125), 2)
-  const ordinary = await reference(f, workflowId, 'ordinary', 3)
-  assert.equal(short.isError, false); assert.equal(long.isError, false); assert.equal(ordinary.isError, false)
-  assert.deepEqual([short, long, ordinary].map(x => x.value.appliedRevision), [2, 3, 4])
+  await seed(f, { action: 'put-workflow', operationId: 'wf', expectedRevision: 0, workflowId, value: workflow })
+  for (const [index, id] of ['d'.repeat(124), 'd'.repeat(125), 'ordinary'].entries()) {
+    await reference(f, workflowId, id, index + 1)
+  }
   const [shortKey,longKey] = [124,125].map(n => JSON.stringify([workflowId, 'd'.repeat(n)]).length)
   assert.deepEqual([shortKey,longKey], [256,257])
   const current = await call(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference' } })
@@ -196,18 +194,18 @@ test('mounted history retains task references on both sides of the old composite
   assert.equal(current.isError, false); assert.equal(history.isError, false)
   assert.equal(current.value.total, 3)
   assert.equal(history.value.total, 3, 'three committed, source-available task references must retain all three derived observations')
-  assert.deepEqual([short, long, ordinary].map(x => x.value.historyCapture.status), ['recorded', 'recorded', 'recorded'])
+  assert.deepEqual(history.value.rows.map(row => row.version), [2, 3, 4])
   assert.equal(history.value.sourceRefresh.status, 'current')
   assert.equal(history.value.rows[0].recordId, JSON.stringify([workflowId, 'd'.repeat(124)]))
   const localTicketId = 'd'.repeat(125), recordId = JSON.stringify([workflowId, localTicketId])
-  const updated = await reference(f, workflowId, localTicketId, 4, 'Updated fixture body')
-  assert.equal(updated.value.historyCapture.status, 'recorded')
+  await reference(f, workflowId, localTicketId, 4, 'Updated fixture body')
   const first = await call(f, 'workflows_history', { action: 'query', query: { kind: 'task-reference', recordId, limit: 1 } })
   assert.equal(first.isError, false)
   assert.equal(first.value.total, 2)
   assert.equal(first.value.nextCursor.recordId, recordId)
-  const next = await reference(f, workflowId, localTicketId, 5, 'Beyond the frozen cut')
-  assert.equal(next.value.historyCapture.status, 'recorded')
+  await reference(f, workflowId, localTicketId, 5, 'Beyond the frozen cut')
+  const advanced = await call(f, 'workflows_history', { action: 'query', query: { kind: 'task-reference', recordId } })
+  assert.deepEqual(advanced.value.rows.map(row => row.version), [3, 5, 6])
   const continued = await call(f, first.value.next.tool, first.value.next.request)
   assert.equal(continued.isError, false)
   assert.equal(continued.value.cut, first.value.cut)
@@ -281,31 +279,33 @@ async function mountedJson(t, openHistory) {
   mounted = await host.mountHost(ctx, { async createRuntime(ports) { return runtime = await createRuntime(ports) } })
   await runtime.savePolicy(operator, policy(), 0, signal())
   const who = caller(owner.id)
-  return {
-    runtime, mounted, attempts, directory, who, owner,
-    createWorkflow: () => runtime.applyInstrument(who, owner.id, {
-      action: 'put-workflow', operationId: 'create-workflow', expectedRevision: 0, workflowId: 'flow', value: workflow,
-    }, signal()),
-  }
+  await withLegacySeed({}, mounted.ports).applyInstrument(who, owner.id, {
+    action: 'put-workflow', operationId: 'historical-workflow', expectedRevision: 0, workflowId: 'flow', value: workflow,
+  }, signal())
+  const read = () => runtime.readSession(who, owner.id, signal())
+  return { runtime, mounted, attempts, directory, who, owner, read }
 }
 
 test('same mounted host retries the exact rejected history open and persists the acknowledged source', exactStorage, async t => {
-  const f = await mountedJson(t, async (_descriptor, attempt, open) => {
-    if (attempt === 1) throw new Error('synthetic pre-open fault')
+  let unavailable = true
+  const f = await mountedJson(t, async (_descriptor, _attempt, open) => {
+    if (unavailable) throw new Error('synthetic pre-open fault')
     return open()
   })
-  const outcome = await f.createWorkflow()
-  assert.equal(outcome.appliedRevision, 1)
-  assert.equal(f.runtime.modelMutationOutcome(outcome).historyCapture.status, 'failed')
-  assert.equal(f.attempts.length, 1)
-  const readSource = () => f.mounted.ports.instrumentStorage.read(outcome.snapshot.instance.instrumentInstanceId)
+  const view = await f.read()
+  assert.equal(view.records.businessRevision, 1)
+  assert.ok(view.health.some(row => row.scope === 'history' && row.status === 'unknown'))
+  const rejected = f.attempts.length
+  assert.ok(rejected > 0)
+  unavailable = false
+  const readSource = () => f.mounted.ports.instrumentStorage.read(view.instance.instrumentInstanceId)
   assert.equal((await readSource()).revision, 1)
   const suffix = f.attempts[0].slice('workflows_'.length)
   await assert.rejects(f.mounted.ports.openUnitStorage(suffix, value => value), error => error.code === 'invalid-state')
   await f.runtime.preStep(f.who, signal(), [], '1:1')
   await f.runtime.preStep(f.who, signal(), [], '1:2')
-  assert.equal(f.attempts.length, 2, 'only the rejected open is retried')
-  assert.equal(f.attempts[0], f.attempts[1])
+  assert.equal(f.attempts.length, rejected + 1, 'only the rejected open is retried')
+  assert.equal(new Set(f.attempts).size, 1)
   const durable = JSON.parse(await readFile(join(f.directory, f.attempts[0] + '.json'), 'utf8'))
   assert.equal(durable.tables.records.state.rows.filter(row =>
     row.kind === 'workflow' && row.recordId === 'flow' && row.version === 1 && !row.purged).length, 1)
@@ -319,9 +319,9 @@ test('history corruption rejects without resetting or opening a fresh handle', e
     if (attempts === 1) await unit.putRecord('records', 'state', corrupt)
     return unit
   })
-  const outcome = await f.createWorkflow()
-  assert.equal(f.runtime.modelMutationOutcome(outcome).historyCapture.status, 'failed')
-  assert.equal(outcome.appliedRevision, 1)
+  const view = await f.read()
+  assert.equal(view.records.businessRevision, 1)
+  assert.ok(view.health.some(row => row.scope === 'history' && row.status === 'unknown'))
   const path = join(f.directory, f.attempts[0] + '.json'), bytes = await readFile(path, 'utf8')
   assert.deepEqual(JSON.parse(bytes).tables.records.state, corrupt)
   await f.runtime.preStep(f.who, signal(), [], '1:1')
@@ -339,9 +339,9 @@ test('a mounted history write with a lost receipt retains the uncertain live han
     }
     return unit
   })
-  const outcome = await f.createWorkflow()
-  assert.equal(f.runtime.modelMutationOutcome(outcome).historyCapture.status, 'failed')
-  assert.equal(outcome.appliedRevision, 1)
+  const view = await f.read()
+  assert.equal(view.records.businessRevision, 1)
+  assert.ok(view.health.some(row => row.scope === 'history' && row.status === 'unknown'))
   const path = join(f.directory, f.attempts[0] + '.json'), bytes = await readFile(path, 'utf8')
   assert.equal(JSON.parse(bytes).tables.records.state.rows[0].recordId, 'flow')
   const suffix = f.attempts[0].slice('workflows_'.length)

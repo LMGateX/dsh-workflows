@@ -6,7 +6,10 @@ async function remote(t) {
   const f = await mountedFixture(t)
   const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
   const gateway = new TypertGatewayService(f.ctx, {})
-  return { ...f, invoke: () => gateway.invoke({ namespace: 'workflowsControls', method: 'readSession', args: { sessionId: 'root' }, peer: f.peer, signal: signal() }) }
+  const invoke = (method = 'readSession', args = { sessionId: 'root' }) => gateway.invoke({
+    namespace: 'workflowsControls', method, args, peer: f.peer, signal: signal(),
+  })
+  return { ...f, invoke }
 }
 test('mounted Remote reuses only a strictly validated immutable representation and keeps authorization before reuse', async t => {
   const f = await remote(t)
@@ -44,13 +47,12 @@ test('mounted Remote never caches mutable descendants and rejects frozen non-JSO
 })
 test('mounted complete Remote keeps actual Runtime identity histories and wire bytes lossless without exposing the raw journal', async t => {
   const f = await remote(t)
-  await f.runtime.savePolicy(operator, policy(), 0, signal())
-  const apply = (operationId, expectedRevision, action, value, more = {}) => f.runtime.applyInstrument(operator, 'root', { operationId, expectedRevision, workflowId: 'flow', action, value, ...more }, signal())
-  await apply('flow', 0, 'put-workflow', { title: 'Task', axes: [] })
+  await f.saveEnabledFixturePolicy(policy())
+  const seed = (operationId, expectedRevision, action, value, more = {}) => f.runtime.applyInstrument(operator, 'root', { operationId, expectedRevision, workflowId: 'flow', action, value, ...more }, signal())
+  await seed('flow', 0, 'put-workflow', { title: 'Task', axes: [] })
   const reference = label => ({ source: { kind: 'unverified' }, locator: 'tasks:A', label })
-  await apply('A1', 1, 'put-task-reference', reference('Old label'), { localTicketId: 'A' })
-  await apply('A2', 2, 'put-task-reference', reference('Current label'), { localTicketId: 'A' })
-  await new Promise(resolve => setImmediate(resolve))
+  await seed('A1', 1, 'put-task-reference', reference('Old label'), { localTicketId: 'A' })
+  await seed('A2', 2, 'put-task-reference', reference('Current label'), { localTicketId: 'A' })
   const full = await f.runtime.readSession(operator, 'root', signal())
   const wire = await f.invoke()
   assert.equal(JSON.stringify(wire), JSON.stringify(full))
@@ -64,4 +66,12 @@ test('mounted complete Remote keeps actual Runtime identity histories and wire b
   assert.deepEqual(row.history.map(change => change.revision), [2, 3])
   assert.equal(wire.records.workflows[0].history[0].revision, 1)
   assert.notEqual(row.history, full.records.taskReferences[0].history)
+})
+test('the authenticated Remote reads the owner but no longer exports identity writes', async t => {
+  const f = await remote(t)
+  await f.saveEnabledFixturePolicy(policy())
+  assert.equal((await f.invoke()).records.businessRevision, 0)
+  const command = { action: 'put-workflow', operationId: 'old-remote', expectedRevision: 0, workflowId: 'flow', value: { title: 'Old call', axes: [] } }
+  await assert.rejects(f.invoke('applyInstrument', { sessionId: 'root', command }), { code: 'gateway/invocation-unavailable' })
+  assert.equal((await f.invoke()).records.businessRevision, 0)
 })

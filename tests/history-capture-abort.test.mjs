@@ -17,6 +17,25 @@ const unitName = (kind, instance, length) => kind + '_' + createHash('sha256').u
 const referenceWrite = (sessionId, revision, localTicketId) => ({
   operationId: `${sessionId}-${localTicketId}`, expectedRevision: revision, workflowId: 'flow', localTicketId, action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: localTicketId },
 })
+// An actual, independent source-maintenance write must traverse the same effect FIFO.
+const compactOther = (f, expectedRevision, operationId) => f.runtime.historyAction(caller('other'), 'other', {
+  action: 'compact-source', domain: 'records', request: { expectedRevision, operationId },
+}, signal())
+async function failInitialCapture(f, first, history, id) {
+  const root = caller('root')
+  await f.runtime.applyInstrument(root, 'root', referenceWrite('root', first.records.businessRevision, id), signal())
+  history.compareAndSwap = async () => { throw new Error('fixture private initial fault before CAS') }
+  const page = await f.runtime.historyAction(root, 'root', { action: 'query', query: { kind: 'task-reference' } }, signal())
+  assert.equal(page.sourceRefresh.status, 'unknown')
+  assert.deepEqual(page.rows, [])
+  // A full read also reports the missing history, so the next step must not reuse a diagnostic cache entry.
+  const observed = await f.runtime.readObservedSession(root, 'root', signal())
+  assert.equal(observed.records.taskReferences[0].localTicketId, id)
+  assert.ok(observed.health.some(row => row.scope === 'history' && row.status === 'unknown'))
+  assert.match(text(await f.runtime.preStep(root, signal(), [], '0:1')), /durability-commit-failed/,
+    'an issued history CAS failure is reported once before retrying capture')
+}
+
 const assertSilentTimeout = (messages, samples) => {
   assert.deepEqual(messages, [], 'no unverified facts or timeout diagnostic enters the model')
   assert.equal(samples.at(-1)?.mode, 'refresh')
@@ -28,18 +47,14 @@ test('timed-out history catch-up releases other scopes without a late CAS; the n
   const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 200 })
   const root = caller('root'), other = caller('other')
   for (const id of ['root', 'other']) await f.apply('put-workflow', { value: workflow }, id)
+  await f.reopen()
   const first = await f.read('root'), independent = await f.read('other')
   const history = f.units.get(unitName('history', first.instance.instrumentInstanceId, 56))
   assert.ok(history, 'the Runtime has already opened this history handle')
   const read = history.read.bind(history), cas = history.compareAndSwap.bind(history)
   const originalRevision = (await read()).revision
-  // A successful business write whose derived history did not make it to storage.
-  history.compareAndSwap = async () => { throw new Error('fixture private initial fault before CAS') }
-  const seeded = await f.runtime.applyInstrument(root, 'root', referenceWrite('root', first.records.businessRevision, 'NEEDS-HISTORY'), signal())
-  assert.equal(f.runtime.modelMutationOutcome(seeded).historyCapture.status, 'failed')
+  await failInitialCapture(f, first, history, 'NEEDS-HISTORY')
   assert.equal((await read()).revision, originalRevision)
-  assert.match(text(await f.runtime.preStep(root, signal(), [], '0:1')), /durability-commit-failed/,
-    'an issued history CAS failure is reported once before retrying capture')
 
   const entered = deferred(), release = deferred(), physicalRead = deferred()
   let reads = 0, writes = 0
@@ -56,11 +71,11 @@ test('timed-out history catch-up releases other scopes without a late CAS; the n
   let writing, consuming
   try {
     await entered.promise
-    writing = f.runtime.applyInstrument(other, 'other', referenceWrite('other', independent.records.businessRevision, 'OTHER'), signal())
+    writing = compactOther(f, independent.records.revision, 'OTHER')
     assertSilentTimeout(await preparing, samples)
     consuming = f.runtime.preStep(other, signal(), [], '2:1')
     assert.match(text(await consuming), /Current runtime facts/, 'other scope is current while the abandoned read is still gated')
-    assert.equal((await writing).snapshot.taskReferences[0].localTicketId, 'OTHER')
+    assert.equal((await writing).sourceOutcome, 'completed')
     assert.deepEqual({ reads, writes }, { reads: 1, writes: 0 })
   } finally {
     release.resolve()
@@ -98,8 +113,8 @@ test('mounted pre-step abort frees the FIFO while an opened history read is stil
   assert.ok(registry, 'root history storage already opened during the full Runtime read')
   await propose(f, otherAgent, signal(), [], 1) // admit the independent owner and its storage
   const otherView = await f.runtime.readSession(other, 'other', signal())
-  const otherWorkflow = await f.runtime.applyInstrument(other, 'other', {
-    operationId: 'other-workflow', expectedRevision: otherView.records.businessRevision, workflowId: 'flow', action: 'put-workflow', value: workflow,
+  await f.runtime.applyInstrument(other, 'other', {
+    operationId: 'other-workflow', expectedRevision: otherView.records.businessRevision, workflowId: 'flow', action: 'put-workflow', value: { ...workflow, title: 'MOUNTED-OTHER' },
   }, signal())
 
   const entered = deferred(), release = deferred(), physicalRead = deferred()
@@ -123,17 +138,18 @@ test('mounted pre-step abort frees the FIFO while an opened history read is stil
     await entered.promise
     const rejected = assert.rejects(preparing, error => error === reason)
     control.abort(reason)
-    writing = f.runtime.applyInstrument(other, 'other', referenceWrite('other', otherWorkflow.snapshot.businessRevision, 'MOUNTED-OTHER'), signal())
+    writing = compactOther(f, 1, 'other-compact')
     await rejected
     // Prove FIFO progress before starting admission. A step racing this writer may
     // render a body but legitimately drop it if its source changes before publication.
-    assert.equal((await writing).snapshot.taskReferences[0].localTicketId, 'MOUNTED-OTHER', 'the independent write settles before releasing the abandoned read')
+    assert.equal((await writing).sourceOutcome, 'completed', 'the independent write settles before releasing the abandoned read')
     consuming = propose(f, otherAgent, signal(), [native], 2)
     const current = await consuming
     assert.equal(current.kind, 'enter')
     assert.equal(current.messages[0], native)
     assert.match(text(current.messages.slice(1)), /Current runtime facts/, 'another admitted session is current before the late read settles')
-    assert.match(text(current.messages.slice(1)), /MOUNTED-OTHER/, 'the verified step sees the settled independent write')
+    assert.match(text(current.messages.slice(1)), /MOUNTED-OTHER/, 'the verified step sees the retained independent source')
+    assert.equal((await f.runtime.readSession(other, 'other', signal())).records.revision, 2)
     assert.equal(physicalSettled, false, 'the abandoned physical read remains in flight through publication')
     assert.equal(reads, 1)
   } finally {
@@ -193,6 +209,8 @@ test('mounted capture does not start an unsubmitted history CAS after the owner 
 test('configuration catch-up abandons only its opened history read and leaves the revision retryable', { timeout: 8000 }, async t => {
   const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 350 })
   const root = caller('root'), other = caller('other')
+  await f.apply('put-workflow', { value: workflow }, 'other')
+  await f.reopen()
   const first = await f.read(), otherView = await f.read('other')
   const history = f.units.get(unitName('history', first.instance.instrumentInstanceId, 56))
   assert.ok(history)
@@ -219,13 +237,11 @@ test('configuration catch-up abandons only its opened history read and leaves th
   let writing, consuming
   try {
     await entered.promise
-    writing = f.runtime.applyInstrument(other, 'other', {
-      operationId: 'other-policy-stage', expectedRevision: otherView.records.businessRevision, workflowId: 'flow', action: 'put-workflow', value: workflow,
-    }, signal())
+    writing = compactOther(f, otherView.records.revision, 'other-policy-stage')
     assertSilentTimeout(await preparing, samples)
     consuming = f.runtime.preStep(other, signal(), [], '4:1')
     assert.match(text(await consuming), /Current runtime facts/, 'the permission FIFO is free before the stale read answers')
-    await writing
+    assert.equal((await writing).sourceOutcome, 'completed')
     assert.deepEqual({ reads, writes }, { reads: 1, writes: 0 })
   } finally {
     release.resolve()
@@ -246,7 +262,9 @@ for (const stage of ['scope', 'observation']) test(`an already-open runtime bind
   const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 250 })
   const root = caller('root'), other = caller('other')
   for (const id of ['root', 'other']) await f.apply('put-workflow', { value: workflow }, id)
-  const first = await f.read('root'), independent = await f.read('other')
+  await f.reopen()
+  await f.read('root')
+  const independent = await f.read('other')
   await f.runtime.serializePolicyPermission(async () => {})
   const runtime = f.units.get('runtime_bindings')
   assert.ok(runtime)
@@ -276,10 +294,10 @@ for (const stage of ['scope', 'observation']) test(`an already-open runtime bind
   try {
     await entered.promise
     assertSilentTimeout(await preparing, samples)
-    write = f.runtime.applyInstrument(other, 'other', referenceWrite('other', independent.records.businessRevision, 'AFTER-PREP'), signal())
+    write = compactOther(f, independent.records.revision, 'AFTER-PREP')
     nextRead = f.runtime.preStep(other, signal(), [], '2:1')
     assert.match(text(await nextRead), /Current runtime facts/, 'an independent scope must render while the abandoned read is still gated')
-    assert.equal((await write).snapshot.taskReferences[0].localTicketId, 'AFTER-PREP')
+    assert.equal((await write).sourceOutcome, 'completed')
   } finally {
     release.resolve()
     await finished.promise
@@ -295,18 +313,16 @@ for (const stage of ['scope', 'observation']) test(`an already-open runtime bind
 for (const outcome of ['acknowledged', 'revision conflict', 'unknown acknowledgement']) {
   test(`a started history CAS stays serialized through timeout: ${outcome}`, { timeout: 8000 }, async t => {
     const f = await fixture(t, { known: true, initialPolicy: policy(), consumptionTimeoutMs: 350 })
-    const root = caller('root'), other = caller('other')
+    const root = caller('root')
     for (const id of ['root', 'other']) await f.apply('put-workflow', { value: workflow }, id)
+    await f.reopen()
     const first = await f.read(), otherView = await f.read('other')
     const history = f.units.get(unitName('history', first.instance.instrumentInstanceId, 56))
     assert.ok(history)
     const read = history.read.bind(history), cas = history.compareAndSwap.bind(history)
     const version = (await read()).revision
-    history.compareAndSwap = async () => { throw new Error('fixture private seed failure') }
-    await f.runtime.applyInstrument(root, 'root', referenceWrite('root', first.records.businessRevision, 'ACTIVE-CAS'), signal())
+    await failInitialCapture(f, first, history, 'ACTIVE-CAS')
     assert.equal((await read()).revision, version)
-    assert.match(text(await f.runtime.preStep(root, signal(), [], '0:1')), /durability-commit-failed/,
-      'the failed seed receipt is consumed before testing retry at a held CAS')
 
     const entered = deferred(), release = deferred(), order = []
     let attempts = 0
@@ -327,7 +343,7 @@ for (const outcome of ['acknowledged', 'revision conflict', 'unknown acknowledge
     let writing
     try {
       await entered.promise
-      writing = f.runtime.applyInstrument(other, 'other', referenceWrite('other', otherView.records.businessRevision, 'QUEUED'), signal()).then(result => {
+      writing = compactOther(f, otherView.records.revision, 'QUEUED').then(result => {
         order.push('unrelated write finished')
         return result
       })
@@ -340,7 +356,7 @@ for (const outcome of ['acknowledged', 'revision conflict', 'unknown acknowledge
       await Promise.allSettled([preparing, writing])
     }
     assert.deepEqual(order, ['CAS finished', 'unrelated write finished'])
-    assert.equal((await writing).snapshot.taskReferences[0].localTicketId, 'QUEUED')
+    assert.equal((await writing).sourceOutcome, 'completed')
     assert.equal(attempts, 1, 'even a false CAS cannot retry under the aborted scope')
     assert.equal((await read()).revision, outcome === 'revision conflict' ? version : version + 1)
     const cut = await f.runtime.readModelCurrent(root, 'root', signal())

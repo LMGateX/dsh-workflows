@@ -1,7 +1,7 @@
 import { fakeWorkspaceRegistry } from './fixtures/workspace-registry.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, createRuntime, core, host, caller, operator, actualAgent, signal, deferred, policy } from './fixtures/runtime-host.mjs'
+import { withLegacySeed, fixture, createRuntime, core, host, caller, operator, actualAgent, signal, deferred, policy } from './fixtures/runtime-host.mjs'
 
 const onlyB = () => ({ ...policy(), workspaceOverrides: { A: { workspace: { enabled: false } } } })
 const stopItem = (sessionId, itemId) => ({ sessionId, itemId, status: 'unsupported', reason: 'failed', turn: 1 })
@@ -76,16 +76,26 @@ test('silent and uncertain startup, creation, native edges and native stops leav
   assert.deepEqual(await f.runtimeDoc(), enabled, 'read failure must not use live or retained enabled evidence')
 })
 
+test('a collaboration-enabled runtime has no legacy identity writer', async t => {
+  const f = await runtimeWithPolicy(t, policy())
+  assert.equal(f.runtime.applyInstrument, undefined)
+})
+
 test('existing silent summary omits records and health, preserves prior facts, and a cold reopen does not resume its outbox', async t => {
   const f = await runtimeWithPolicy(t, policy())
   const a = actualAgent('a-new', { parent: 'a', managed: true, cwd: '/b' })
   await f.created(a)
-  await f.runtime.applyInstrument(operator, 'a', { action: 'put-workflow', operationId: 'business', expectedRevision: 0, workflowId: 'flow', value: { title: 'Silent workspace', axes: [] } }, signal())
+  await withLegacySeed({}, f.ports).applyInstrument(operator, 'a', { action: 'put-workflow', operationId: 'business', expectedRevision: 0, workflowId: 'flow', value: { title: 'Silent workspace', axes: [] } }, signal())
   const before = await f.summary('a')
   assert.equal(before.summary.policy.collaborationEnabled, true)
   assert.equal(before.summary.records.businessRevision, 1)
+  // Seeded historical records do not enqueue notices. A real native stop does.
+  await f.runtime.observe({ kind: 'native-stop', ownerSessionId: 'a', item: stopItem(a.id, 'prior-stop') })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.notificationCalls.at(-1)?.notificationId, 'native-stop:prior-stop')
   await f.save(onlyB())
   const retained = await f.runtimeDoc()
+  assert.equal(retained.notifications.find(row => row.notificationId === 'native-stop:prior-stop')?.state, 'pending')
   const factReads = f.factReads.length
   const read = f.instrumentStorage.read.bind(f.instrumentStorage)
   f.instrumentStorage.read = () => { throw new Error('silent summary must not read instruments') }

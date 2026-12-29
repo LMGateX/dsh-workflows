@@ -64,8 +64,7 @@ test('mounted cleanup receipt distinguishes actual removal and leaves the native
  }})
  await f.saveEnabledFixturePolicy(policy())
  for(const [expectedRevision,fields] of [{action:'put-workflow',value:workflow},{action:'put-task-reference',localTicketId:'A',value:reference('shared old wording')},{action:'put-task-reference',localTicketId:'A',value:reference('current')}].entries()){
-  const result=await f.execute('workflows_record',{request:{action:'apply',command:{...fields,operationId:'native-control-'+expectedRevision,expectedRevision,workflowId:'flow'}}})
-  assert.equal(result.isError,false)
+  await f.runtime.applyInstrument(caller('root'),'root',{...fields,operationId:'native-control-'+expectedRevision,expectedRevision,workflowId:'flow'},signal())
  }
  const action=request=>f.execute('workflows_history',{request})
  const page=await action({action:'query',query:{kind:'task-reference'}}),rev=page.value.sourceRevisions.records

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mountedFixture, fixture, caller, operator, policy, signal, actualAgent, deferred } from './fixtures/runtime-host.mjs'
+import { bindTasks, mountedFixture, fixture, caller, operator, policy, signal, actualAgent, deferred } from './fixtures/runtime-host.mjs'
 
 const workflow = { title: 'Flow', axes: [] }
 // Recovery uses the authorized Runtime source-read seams or the SDK tool pipeline's typed value
@@ -57,13 +57,15 @@ test('fixed invalid record query shapes do not trigger business reads', async t 
 
 test('a queued selected read sees assignment revocation, and cancelled reads publish nothing', { timeout: 10000 }, async t => {
   const f = await fixture(t, { initialPolicy: policy() })
-  await f.apply('put-workflow', { value: workflow })
-  await f.apply('put-task-reference', { localTicketId: 'T1', value: { source: { kind: 'unverified' }, locator: 'task' } })
+  await bindTasks(f, 'flow', ['T1'])
   await f.assign('old-child', 'flow', ['T1'])
   const child = caller('old-child')
   const { createModelTools } = await import('../src/model-tools.ts')
   const model = createModelTools(f.runtime), query = { kind: 'task-reference' }
-  assert.equal((await model.current(child, query, signal())).rows[0].localTicketId, 'T1')
+  const before = await model.current(child, query, signal())
+  assert.equal(before.scope.workflowId, 'flow')
+  assert.equal(before.scope.ticketCount, 1)
+  assert.deepEqual(before.rows, [], 'a document grant does not manufacture historical references')
 
   const store = f.units.get('runtime_bindings'), compareAndSwap = store.compareAndSwap.bind(store)
   const writing = deferred(), release = deferred()
@@ -115,7 +117,7 @@ async function modelRead(f, query, agent = f.root) {
   return result.value
 }
 
-test('mounted selected pages keep their CAS revisions and separate FIFO, projection, and dispatch', { timeout: 10000 }, async t => {
+test('mounted selected pages keep their historical revisions and separate FIFO, projection, and dispatch', { timeout: 10000 }, async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   for (let index = 0; index < 6; ++index) {
@@ -180,9 +182,8 @@ test('mounted selected pages keep their CAS revisions and separate FIFO, project
   const continuation = await f.execute(page.next.tool, { request: page.next.request })
   assert.equal(continuation.error, undefined)
   assert(continuation.value.rows.every(row => !page.rows.some(prior => prior.recordId === row.recordId)))
-  const write = await f.execute('workflows_record', { request: { action: 'apply', command: { action: 'put-workflow', operationId: 'from-page-cas', expectedRevision: page.revisions.business, workflowId: 'next-flow', value: workflow } } })
-  assert.equal(write.error, undefined)
-  assert.equal(write.value.businessRevision, 7)
+  assert.equal(continuation.value.revisions.business, 6)
+  assert.equal(continuation.value.total, 6)
 })
 
 test('mounted record pages skip unrelated owner decision policy and live occupancy sources', async t => {
@@ -292,18 +293,6 @@ test('record recovery reports an unknown positive running lower bound rather tha
   assert.equal(current.collections['native-stop'].total, 0)
 })
 
-let operation = 0
-async function apply(f, action, fields, agent = f.root) {
-  const current = await modelRead(f, undefined, agent)
-  const result = await f.execute('workflows_record', { request: { action: 'apply', command: {
-    operationId: 'recovery-op-' + ++operation, expectedRevision: current.revisions.business,
-    workflowId: 'flow', action, ...fields,
-  } } }, agent)
-  assert.equal(result.error, undefined)
-  assert.equal(result.value.kind, 'receipt')
-  assert(Buffer.byteLength(JSON.stringify(result.value)) <= 8192)
-  return result.value
-}
 async function pages(f, kind, filter = {}, agent = f.root) {
   const rows = [], cursors = new Set()
   let cursor
@@ -478,18 +467,35 @@ test('record recovery does not create tree navigation after native tool events',
   assert.doesNotMatch(JSON.stringify(current), /recovery-tree|worktree-observation|worktree-binding/)
 })
 
-test('assigned model recovery preserves task-reference scope without opening coordinator history or registries', async t => {
+test('document scope does not grant access to matching historical references, workflows or coordinator registries', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await apply(f, 'put-workflow', { value: workflow })
-  for (const localTicketId of ['T1', 'T2']) await apply(f, 'put-task-reference', { localTicketId, value: { source: { kind: 'unverified' }, locator: 'task' } })
+  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'historical-flow', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
+  for (const [index, localTicketId] of ['T1', 'T2'].entries()) {
+    await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-task-reference', workflowId: 'flow', localTicketId,
+      operationId: 'historical-' + localTicketId, expectedRevision: index + 1, value: { source: { kind: 'unverified' }, locator: 'private-' + localTicketId } }, signal())
+  }
+  await bindTasks(f, 'flow', ['T1', 'T2'])
+  const prior = await pages(f, 'task-reference')
+  assert.deepEqual(prior.map(row => row.localTicketId), ['T1', 'T2'])
+  const locator = prior[0].detail.locator
+  const request = { action: 'detail', locator }
+  assert.match((await f.execute('workflows_record', { request })).value.data, /private-T1/)
   const assign = await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'flow', ticketIds: ['T1'] } })
   assert.equal(assign.error, undefined)
   const current = await modelRead(f, undefined, f.child)
   assert.equal(current.scope.kind, 'assigned')
   assert.equal(current.scope.workflowId, 'flow')
   assert.equal(current.scope.ticketCount, 1)
-  assert.deepEqual((await pages(f, 'task-reference', {}, f.child)).map(row => row.localTicketId), ['T1'])
+  const scopeRequest = { action: 'detail', locator: current.scopeDetail.locator }
+  const scope = await f.execute('workflows_record', { request: scopeRequest }, f.child)
+  assert.equal(scope.value.done, true)
+  assert.deepEqual(JSON.parse(scope.value.data).ticketIds, ['T1'])
+  assert.deepEqual(await pages(f, 'workflow', {}, f.child), [])
+  assert.deepEqual(await pages(f, 'task-reference', {}, f.child), [])
+  const denied = await f.execute('workflows_record', { request }, f.child)
+  assert.equal(denied.isError, true)
+  assert.doesNotMatch(JSON.stringify([current, denied]), /private-T[12]/)
   for (const kind of ['native-execution']) {
     const restricted = current.collections[kind]
     assert.equal(restricted.coverage, 'restricted')
@@ -509,5 +515,7 @@ test('assigned model recovery preserves task-reference scope without opening coo
   assert.equal(empty.scope.kind, 'assigned')
   assert.equal(empty.scope.workflowId, null)
   assert.equal(empty.scope.ticketCount, 0)
+  assert.equal((await f.execute('workflows_record', { request: scopeRequest }, f.child)).isError, true)
   assert.deepEqual(await pages(f, 'task-reference', {}, f.child), [])
+  assert.deepEqual((await pages(f, 'task-reference')).map(row => row.localTicketId), ['T1', 'T2'])
 })

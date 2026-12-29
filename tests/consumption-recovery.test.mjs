@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, mountedFixture, caller, operator, policy, signal } from './fixtures/runtime-host.mjs'
+import { bindTasks, fixture, mountedFixture, caller, operator, policy, signal } from './fixtures/runtime-host.mjs'
 
 const facts = messages => {
   assert.equal(messages.length, 1)
@@ -107,41 +107,49 @@ test('an already-open binding read can time out without holding the next documen
   } finally { clearTimeout(watchdog); blocked.resolve() }
 })
 
-test('assignment permits reference recovery but never access to the retired decision reader', async t => {
+test('document assignment admits recovery without exposing matching historical references or the retired decision reader', async t => {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true })
   await f.saveEnabledFixturePolicy(policy())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
     action: 'put-workflow', value: { title: 'Recovery task', axes: [] } }, signal())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'task', expectedRevision: 1, workflowId: 'flow',
     action: 'put-task-reference', localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
+  await bindTasks(f, 'flow', ['A'])
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   // A scoped child is not an unbound owner: even checking the owner's binding is off limits.
-  const open = f.mounted.ports.openUnitStorage.bind(f.mounted.ports)
+  const open = f.runtimePorts.openUnitStorage.bind(f.runtimePorts)
   let probes = 0
-  f.mounted.ports.openUnitStorage = (name, parse) => {
+  f.runtimePorts.openUnitStorage = (name, parse) => {
     if (name.startsWith('decision_map_')) probes++
     return open(name, parse)
   }
   const [message] = await f.runtime.preStep(caller('child'), signal(), [], 'recovery:1')
   const text = message.content[0].text
   assert.ok(Buffer.byteLength(text) <= 4096)
-  const { records } = JSON.parse(text.split('\n')[1])
+  const { assignment, records } = JSON.parse(text.split('\n')[1])
+  assert.equal(assignment.workflowId, 'flow')
+  assert.deepEqual(assignment.ticketIds, ['A'])
   assert.equal(records.decisionSource, 'unknown')
   assert.equal(records.pendingUserDecisionCount, null)
   const observed = await f.runtime.readSession(caller('child'), 'child', signal())
   assert.equal(observed.records.summary.decisionSource, 'unknown')
   assert.deepEqual(observed.records.decisions, [])
+  assert.deepEqual(observed.records.workflows, [])
+  assert.deepEqual(observed.records.taskReferences, [])
+  assert.equal(observed.records.scope.workflowId, 'flow')
+  assert.deepEqual(observed.records.scope.ticketIds, ['A'])
+  assert.doesNotMatch(text, /task:A|Recovery task/)
+  const request = { action: 'read', query: { kind: 'task-reference' } }
+  const recovered = value(await f.execute('workflows_record', { request }, f.child))
+  assert.deepEqual(recovered.rows, [])
   assert.equal(probes, 0)
-  const { query } = records.taskReferences
-  const request = { action: query.action, query: query.query }
-  const recovered = value(await f.execute(query.tool, { request }, f.child))
-  assert.equal(recovered.rows.length, 1)
-  const denied = await f.execute(query.tool, { request: { action: 'read', query: { kind: 'decision' } } }, f.child)
+  const denied = await f.execute('workflows_record', { request: { action: 'read', query: { kind: 'decision' } } }, f.child)
   assert.equal(denied.isError, true)
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())
   assert.deepEqual(await f.runtime.preStep(caller('child'), signal(), [], 'recovery:2'), [])
-  const revoked = value(await f.execute(query.tool, { request }, f.child))
-  assert.equal(revoked.rows.length, 0, 'the locator is navigation, never a retained authorization token')
+  const revoked = value(await f.execute('workflows_record', { request }, f.child))
+  assert.deepEqual(revoked.rows, [])
+  assert.equal(revoked.scope.ticketCount, 0)
 })
 
 test('an expired collection census resumes across natural model steps without exposing a partial answer', async t => {

@@ -186,8 +186,8 @@ test('warm history continuation reauthorizes and rereads its source without hash
     }
   } })
   await f.saveEnabledFixturePolicy(policy())
-  await read(f, 'workflows_record', { action: 'apply', command: { action: 'put-workflow', operationId: 'content-flow', expectedRevision: 0, workflowId: 'flow', value: workflow } })
-  await read(f, 'workflows_record', { action: 'apply', command: { action: 'put-workflow', operationId: 'content-workflow', expectedRevision: 1, workflowId: 'large', value: { ...workflow, title: marker + '漢😀'.repeat(12000) } } })
+  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'content-flow', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
+  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'content-workflow', expectedRevision: 1, workflowId: 'large', value: { ...workflow, title: marker + '漢😀'.repeat(12000) } }, signal())
   const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'workflow', recordId: 'large' } })
   const row = page.rows[0], locator = row.detail.locator
   const first = await read(f, 'workflows_record', { action: 'detail', locator })
@@ -209,7 +209,7 @@ test('warm history continuation reauthorizes and rereads its source without hash
 test('a warm history locator cannot continue after collaboration policy revocation', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await read(f, 'workflows_record', { action: 'apply', command: { action: 'put-workflow', operationId: 'revoked-flow', expectedRevision: 0, workflowId: 'flow', value: workflow } })
+  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'revoked-flow', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
   const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'workflow' } })
   const request = { action: 'detail', locator: page.rows[0].detail.locator }
   await read(f, 'workflows_record', request)
