@@ -396,19 +396,19 @@ function protocol(snapshot: ConsumptionSnapshot, tools: GuidanceTools): string {
     team ? 'Team Lead: only the Lead can reassign native tasks. Board edits do not wake agents. Inbox acceptance is not proof of execution. Team used (M) counts distinct non-Lead owners of in-progress shared tasks, not S. runningDiagnostic counts running descendants, a lower bound when countKnown is false.'
       : 'Ordinary mode: S is the host live run status (running descendants, not idle residents). countKnown false means S.used is a lower bound. S.depth: direct=1, deeper>=2, unknown=unmeasurable; sum=S.used, levels=exact distances. Native activation capacity also counts idle residents. Host permissions prevail.',
     'Native execution lanes are inferred, not task-completion proof; header cwd is a recorded source value, not proof of the effective initial directory. Execution records are not live S.',
-    'Task references are authored source/navigation reports for identity and access, not progress or delivery. Source state remains unknown without an authorized source observation.',
+    'Old task references are historical, not grants or live status. Use current mapped document handles; never register tasks.',
     'Pending user questions come only from the document projection. For unbound decisions, use an allowed DSH native question or pause dependent work and ask the user directly. If unknown, retain replies and verify the original; do not replace the question.',
     'Check replies against the exact original question and source; partial replies remain pending. Silence, skip or cancellation is not approval. Neither replies nor preauthorization receipts grant execution permission. A recommendation is not an answer. Never infer adoption from a file.',
     '[] means known empty; null/coverage are not zero. OFF: no new records or self-enabling.',
     `${overviewCall} (no query): top-level scope applies to records and windows. For execution rows use window-execution.`,
     `Policy sources: use the returned policy.detail.locator, if present, in ${detailCall}. policy.detail is a response field, not a query kind.`]
   if (on && tools.mapping) {
-    lines.push(snapshot.policy.features.pendingDecisions.status === 'configured'
+    lines.push(!team && snapshot.policy.features.pendingDecisions.status === 'configured'
       ? 'Use workflows_mapping({request:{action:"mapped",kind:"decisions"}}) to check binding configuration and source health only (default kind: delivery). Read the authorized original for details. Before proposing a new recommendation, check current preauthorization; only a verified adoption receipt for the exact question and option counts. Check earlier human replies first. Personal confirmation takes precedence; if proof is missing ask the user. Adoption is not a new user reply; the writer must record it in the original.'
       : 'Use workflows_mapping({request:{action:"mapped"}}) to check delivery configuration and source health only. Read the authorized original for details.')
   }
   if (team && snapshot.team?.role === 'lead' && snapshot.team.delivery !== undefined) lines.push(
-    (tools.team ? 'workflows_team link requires a reference and current native task ID/revision. ' : '')
+    (tools.team ? 'workflows_team link requires a current mapped handle and current native task ID/revision. ' : '')
     + 'Team delivery reports are authored separately from live run evidence. A link grants no task access.')
   if (on && !team) {
     if (tools.assign) lines.push('workflows_assign grants instrument scope to an actual direct child, subject to ancestor permissions.')

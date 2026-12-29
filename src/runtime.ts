@@ -33,7 +33,7 @@ import { applyNativeExecutionEvent, latestNativeExecutions, projectNativeExecuti
 import type { NativeExecutionEvent } from './controls/native-executions.js'
 import { parseHostJson, parseSessionSummaryRequest, SUMMARY_RESPONSE_LIMIT, parseInputProgress, TEAM_DELIVERY_ROW_LIMIT } from './controls/remote-contract.js'
 import type { HostCaller, HostJson, RuntimeSnapshot, SessionSummary, SessionSummaryRequest, SessionSummaryResult, SessionSummaryBatch, InputProgress, TeamDelivery, TeamDeliveryRow } from './controls/remote-contract.js'
-import type { InstrumentAuthor, InstrumentCommand, InstrumentCompactInput, InstrumentPurgeHistoryInput } from './controls/instrument-state.js'
+import type { InstrumentAuthor, InstrumentCompactInput, InstrumentPurgeHistoryInput } from './controls/instrument-state.js'
 import type { EffectivePolicy, PolicyIntent } from './controls/policy.js'
 import { array, ControlsError, freeze, id, increment, isPreCommitRejection, record, revision , memoized } from './controls/validation.js'
 import { RefreshGate } from './controls/refresh-gate.js'
@@ -2617,34 +2617,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         return { ...page, recommendations: recommendations.filter(item => page.sources.some(s => s.workflowId === item.workflowId)) }
       }
       return request.action === 'mapped' ? queue.run(run) : track(view.instance.instrumentInstanceId, run)
-    },
-    async applyInstrument(caller,sessionId,command:InstrumentCommand,signal){
-      const view=await identity(caller,sessionId,signal)
-      const instanceId=view.instance.instrumentInstanceId
-      const result=await queue.run(async()=>{
-        signal.throwIfAborted();await check(caller,sessionId,signal).catch(error=>{signal.throwIfAborted();throw error})
-        // Preparation, denial and a known replay have not issued a durable write.
-        // Register synchronously before the adapter call, but keep the whole effect on this FIFO.
-        const issueCommit=(write:()=>Promise<boolean>)=>committing(instanceId,write)
-        const current=policyView(view)
-        if (current.policy.decisionOnly || caller.kind === 'agent' && recordTool(current.policy)!==true) denied('identity tool unavailable')
-        if (command.action !== 'put-task-reference' && !(command.action === 'put-workflow' && command.value.axes.length === 0))
-          throw new ControlsError('invalid-input','only a task reference or an empty identity group can be recorded')
-        const applied=await instruments.apply(caller.principalId,sessionId,command,signal,issueCommit)
-        let notificationFailure:string|null=null
-        const canNotify=async()=>await allowsView(view,sessionId)&&await allowsView(view,view.instance.ownerSessionId)
-        if((caller.kind==='user'||sessionId!==view.instance.ownerSessionId)&&await canNotify()){
-          const notificationId=createHash('sha256').update(JSON.stringify([view.instance.instrumentInstanceId,command.operationId])).digest('hex')
-          try{await update(old=>old.notifications.some(n=>n.notificationId===notificationId)?old:{...old,notifications:[...old.notifications,{notificationId,instrumentInstanceId:view.instance.instrumentInstanceId,ownerSessionId:view.instance.ownerSessionId,businessRevision:applied.snapshot.businessRevision,authorPrincipalId:caller.principalId,state:'pending',messageId:null}]},canNotify)}catch(error){notificationFailure=String(error).slice(0,1024)}
-        }
-        const historyCapture=await captureSafely(current,()=>captureBusiness(current,applied.snapshot,undefined,issueCommit))
-        const completed = { ...applied, snapshot: documentRecords(applied.snapshot),
-          ...(notificationFailure === null ? {} : {notificationRecording:'failed',diagnostic:notificationFailure}) }
-        modelMutationOutcomes.set(completed,{historyCapture})
-        return completed
-      })
-      scheduleNotification(view.instance.ownerSessionId)
-      return result
     },
     async notificationCommitted(ownerSessionId,notificationId,messageId){
       if (retiredNotification(notificationId)) return
