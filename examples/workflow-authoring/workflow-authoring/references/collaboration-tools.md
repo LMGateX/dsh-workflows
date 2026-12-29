@@ -4,9 +4,9 @@ Write the desired outcome before choosing tools. These are examples for the futu
 
 ## Five common choices
 
-- `workflows_record` reads collaboration identities. Only use `put-workflow` with empty `axes` and `put-task-reference` for authorized identity or access needs, not to report progress.
+- `workflows_record` is read-only. Use node identities from the current delivery document; do not create groups or register tasks. Historical references grant no access.
 - `workflows_mapping` binds authorized structured documents with `map`, checks the source with `mapped` and detaches with `unmap`. Read actual work and unresolved questions from their original documents. For an unmapped question use ordinary user input.
-- `workflows_assign`: supply the real direct child’s `sessionId` plus `workflowId` and `ticketIds` for a scoped assignment. This does not create a child. Omitting the workflow does not grant access to tickets.
+- `workflows_assign`: scope access to the real direct child’s `sessionId` using the delivery mapping’s `workflowId` and `ticketIds`. Verify current sources and the actual parent chain. Do not reuse a name after source loss, replacement or revocation. This does not create a child. Never use a ticketless fallback to bypass restrictions.
 - Use native Git facilities to check worktrees. A path or a name does not grant permission to remove a checkout.
 - `workflows_history`: coordinators may query with `{"action":"query","query":{"limit":5}}`. Assigned children use authorized current records instead. Do not add cleanup to a read workflow.
 

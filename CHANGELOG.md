@@ -1,3 +1,9 @@
+# DSH Workflows 0.33.0
+
+- **0.33.0 · [只绑定原件](CONTROLS.md#delivery-map)。** 任务授权、责任和 Team 关联从当前交付原文核实，不再创建会话业务分组或逐项登记任务。旧身份保留为历史，不自动承接权限。
+- **0.33.0 · [Bind the original](CONTROLS.md#delivery-map).** Task grants, responsibility and Team links use current delivery sources. No separate group or task registration. Historical identities are not grants.
+- [升级与回退 / Migration](MIGRATION.md#source-identity) · [决议 / Design](docs/adr/0006-document-authority.md)（仓库 / repository）。
+
 # DSH Workflows 0.32.0
 
 - **0.32.0 · [并行槽位](CONTROLS.md#delivery-map)。** S 看运行中的子代理，T 看进行中的节点，阻塞不计入 T。悬停或聚焦看组成，点 T 打开进行中列表。

@@ -4,9 +4,9 @@
 
 ## 五个常用选择
 
-- `workflows_record` 查协作身份。只为获权的身份或访问需要使用 `put-workflow`（空 `axes`）及 `put-task-reference`，不用它们报告进度。
+- `workflows_record` 只读。直接使用当前交付原件中的节点身份，不另建分组或登记任务。历史引用不能授予权限。
 - `workflows_mapping` 用 `map` 绑定获准的结构化文档，用 `mapped` 核来源，用 `unmap` 解绑。直接查原文核实在办和未决问题。未映射时通过正常用户输入询问。
-- `workflows_assign`：用真实直属子代理的 `sessionId` 和 `workflowId`、`ticketIds` 限定分配范围。该工具不创建子代理，省略工作流不会授予票据访问权。
+- `workflows_assign`：用真实直属子代理的 `sessionId`、交付映射的 `workflowId` 和 `ticketIds` 限权。逐项核当前原文和真实父链；源失效、换源或撤权时不凭同名授权。不创建子代理，不用无票模式规避限制。
 - 用原生 Git 能力核工作树。名称或路径不授予清退权限。
 - `workflows_history`：协调者可用 `{"action":"query","query":{"limit":5}}` 查询。获分配的子代理改用获准的当前记录。查阅流程不附带清理操作。
 

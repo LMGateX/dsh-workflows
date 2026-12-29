@@ -72,7 +72,7 @@ test('optional authoring pack exposes only the English entry and its three refer
     assert.match(text, /references\/collaboration-tools(?:\.zh-CN)?\.md/)
   }
   for (const text of [skill.content, companion, guide, translated]) {
-    assert.doesNotMatch(text, /workflows_(?:window|worktree|resource|decision)\b|put-ticket|set-task-progress|put-decision|adopt-decision-recommendation/)
+    assert.doesNotMatch(text, /workflows_(?:window|worktree|resource|decision)\b|put-workflow|put-task-reference|put-ticket|set-task-progress|put-decision|adopt-decision-recommendation/)
   }
   assert.deepEqual((await readdir(skill.resourcePath)).sort(), ['SKILL.md', 'references'])
   assert.deepEqual((await readdir(join(skill.resourcePath, 'references'))).sort(), ['collaboration-tools.md', 'terminology.md', 'versioned-release.md'])
