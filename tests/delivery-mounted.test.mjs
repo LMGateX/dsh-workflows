@@ -579,14 +579,14 @@ test('concurrent responsibility writes share one slot; role replacement blocks r
   const read = () => f.invoke('responsibility', { action: 'get', handle })
   const initial = await read()
   const memberRef = initial.members.find(row => row.name === 'assistant').memberRef
-  const link = { action: 'link', operationId: 'link', slot: 'owner', handle, expectedRevision: 0,
+  const link = { action: 'link', operationId: 'link', slot: 'owner', handle, expectedSource: initial.rows[0].sourceToken, expectedRevision: 0,
     value: { role: 'owner', memberRef, delegationRef: 'ref', delegationVersion: '1', scopeRef: 'whole' } }
   const send = request => f.invoke('responsibility', request)
   const writes = await Promise.allSettled([send(link), send({ ...link, operationId: 'other' })])
   assert.equal(writes.filter(r => r.status === 'fulfilled').length, 1)
   const row = (await read()).rows[0]
   assert.equal(row.links.length, 1)
-  const report = { action: 'report', operationId: 'observed', handle, slot: 'owner', expectedRevision: 1,
+  const report = { action: 'report', operationId: 'observed', handle, expectedSource: row.sourceToken, slot: 'owner', expectedRevision: 1,
     exceptionId: 'missing', expectedExceptionRevision: 0, actionRef: 'read', causeRef: 'source', consumerRef: memberRef,
     assertionRef: 'missing-doc', evidenceRef: 'initial', observation: 'gap' }
   const childReport = () => f.execute('workflows_responsibility', { request: report }, f.child)

@@ -177,7 +177,9 @@ export function responsibilityFacts(state: ResponsibilityState, ctx: DeliveryCon
     const history = scoped.filter(l => !activeLink(l)).map((l, index) => ({ ...project(l), historyId: String(index),
       ...(!matchesSource(l, ctx) && { legacy: true }),
       exceptions: exceptionsFor(l, ctx, new Map(), new Map(), state.links, details, l.role === 'owner' ? l.memberRef : undefined, true) }))
-    return [{ handle, links, history, l0, exceptions, pending: reason !== 'running' && reason !== 'waiting' }]
+    const source = ctx.taskSource(handle)
+    const precondition = source ? { sourceToken: responsibilitySourceToken(source) } : {}
+    return [{ handle, ...precondition, links, history, l0, exceptions, pending: reason !== 'running' && reason !== 'waiting' }]
   })
   const counts = { running: ctx.coordinator ? ctx.running : members.filter(m => m.running).length,
     runningOwners: runningOwners.size, unlinked, noReturn: rows.filter(r => r.exceptions.some(e => e.status === 'no-return')).length,
@@ -256,6 +258,11 @@ function page(view: View, ctx: DeliveryContext, action: string, cursor: unknown)
   if (offset === start) fail('output-budget-exceeded')
   if (offset < members.length + rows.length) out.next = token(asOf, offset)
   return out
+}
+
+/** A write precondition, not a credential. The reader independently rechecks scope. */
+export function responsibilitySourceToken(taskSource: string): string {
+  return createHash('sha256').update('responsibility-source:').update(taskSource).digest('hex')
 }
 
 export function readResponsibilities(state: ResponsibilityState, ctx: DeliveryContext, request: unknown): unknown {

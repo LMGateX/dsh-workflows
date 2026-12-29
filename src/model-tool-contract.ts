@@ -156,7 +156,7 @@ const taskScope = 'For scoped work use the authorized, currently bound delivery 
 
 const contracts: Readonly<Record<string, ToolContract>> = {
   workflows_responsibility: {
-    shared: 'Handle = {workflowId:string,localTicketId:string}. Writes also require operationId:string, handle:Handle, slot:string and expectedRevision:number (slot revision, initially 0).',
+    shared: 'Handle = {workflowId:string,localTicketId:string}. Before writing, read list/get. Echo that row’s sourceToken as expectedSource:string; after a source change reread and reconfirm. Writes also require operationId:string, handle:Handle, slot:string and expectedRevision:number (slot revision, initially 0).',
     actions: [
       { shape: '{action:"list",cursor?:string} or {action:"get",handle:Handle,cursor?:string}', example: { action: 'list' },
         rules: 'Collect members across pages. Merge partialRow by handle. Within each handle, join partialLink history only by matching historyId, slot and revision. Join partialException timelines (get) by slot and exceptionId within the same current or historical link.' },

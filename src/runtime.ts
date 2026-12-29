@@ -2460,7 +2460,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
             recheckDirectory = roster.recheck
             before.current()
             return { context: { coordinator, leadRef, actorRef, scopeToken: sourceVersion([proof, tasks.version]), handles, taskSource,
-              members: roster.rows, known: roster.known && !tasks.current?.sources.some(row => row.status !== 'current'),
+              members: roster.rows, known: roster.known && tasks.current !== undefined && tasks.current.sources.every(row => row.status === 'current'),
               running: roster.running, now: now() }, members: roster.members }
           },
           async commit(issue) {

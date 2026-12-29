@@ -40,9 +40,11 @@ async function assigned(t, grants) {
   const f = await fixture(t)
   await bindTasks(f, handle.workflowId, [handle.localTicketId])
   await f.configure(0, grants)
-  const { members } = await f.agent({ action: 'get', handle })
+  const { members, rows } = await f.agent({ action: 'get', handle })
   const memberRef = members.find(row => row.name === 'assistant').memberRef
-  const target = { handle, slot: 'owner', expectedRevision: 1 }
+  const expectedSource = rows[0].sourceToken
+  assert.match(expectedSource, /^[a-f0-9]{64}$/)
+  const target = { handle, slot: 'owner', expectedRevision: 1, expectedSource }
   const value = { role: 'owner', memberRef, delegationRef: 'private-reference', delegationVersion: '1', scopeRef: 'panel' }
   await f.agent({ ...target, action: 'link', operationId: 'link', expectedRevision: 0, value })
   const assigned = await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'proof', ticketIds: ['cut'] } })
@@ -51,7 +53,7 @@ async function assigned(t, grants) {
 }
 
 test('a new source with the same handle inherits neither ownership, inquiry, child access nor receipts', async t => {
-  const f = await assigned(t, { lead: ['facts', 'link', 'inquire'], operator: ['facts'], member: ['facts'] })
+  const f = await assigned(t, { lead: ['facts', 'link', 'inquire'], operator: ['facts'], member: ['facts', 'report'] })
   const get = { action: 'get', handle }
   assert.equal((await f.agent(get, true)).rows[0].links.length, 1)
   await f.runtime.deliveryMap(caller('root'), 'root', { action: 'unmap', operationId: 'remove',
@@ -72,18 +74,37 @@ test('a new source with the same handle inherits neither ownership, inquiry, chi
   const renewed = await f.execute('workflows_assign', { request: { sessionId: 'child', workflowId: 'proof', ticketIds: ['cut'] } })
   assert.notEqual(renewed.isError, true, renewed.error?.message)
   assert.deepEqual((await f.agent({ action: 'list' }, true)).rows, [])
-  await f.agent({ ...link, operationId: 'renew' })
+  assert.notEqual(row.sourceToken, f.target.expectedSource)
+  for (const expectedSource of [f.target.expectedSource, undefined, 'malformed']) {
+    const draft = { ...link, operationId: 'stale-empty', expectedSource }
+    if (expectedSource === undefined) delete draft.expectedSource
+    assert.equal((await f.execute(tool, { request: draft })).isError, true)
+  }
+  assert.deepEqual(f.snapshotUnits().get('workflows_delivery'), before)
+  await f.agent({ ...link, expectedSource: row.sourceToken, operationId: 'renew' })
   const newRow = (await f.agent(get, true)).rows[0]
   assert.equal(newRow.links[0].revision, 1)
   assert.deepEqual(newRow.history, [])
+  const staleEnd = { ...f.target, action: 'end', operationId: 'late-first-end', expectedDelegationVersion: '1' }
+  const staleReport = { ...f.target, action: 'report', operationId: 'late-first-report', consumerRef: f.memberRef,
+    exceptionId: 'missing', expectedExceptionRevision: 0, actionRef: 'build', causeRef: 'A', assertionRef: 'read',
+    evidenceRef: 'prior', observation: 'gap' }
+  const committed = f.snapshotUnits().get('workflows_delivery')
+  assert.equal((await f.execute(tool, { request: staleEnd })).isError, true, 'A must not close B on first delivery')
+  assert.equal((await f.execute(tool, { request: staleReport }, f.child)).isError, true, 'A must not report on B')
+  assert.deepEqual(f.snapshotUnits().get('workflows_delivery'), committed)
   assert.doesNotMatch(JSON.stringify(newRow), /taskSource/)
+  const currentReport = { ...staleReport, expectedSource: newRow.sourceToken, operationId: 'current-first-report' }
+  assert.equal((await f.agent(currentReport, true)).exceptionRevision, 1)
+  assert.equal((await f.agent({ ...staleEnd, expectedSource: row.sourceToken, operationId: 'current-end' })).changed, true)
 })
 
 test('a direct member cannot focus another mapped handle held by the same member', async t => {
   const f = await assigned(t, { lead: ['facts', 'link'], operator: [], member: ['facts'] })
   const second = { ...handle, localTicketId: 'outside' }
   await bindTasks(f, second.workflowId, [second.localTicketId])
-  await f.agent({ ...f.target, action: 'link', handle: second, operationId: 'outside', expectedRevision: 0, value: f.value })
+  const [outside] = (await f.agent({ action: 'get', handle: second })).rows
+  await f.agent({ ...f.target, action: 'link', handle: second, expectedSource: outside.sourceToken, operationId: 'outside', expectedRevision: 0, value: f.value })
   assert.deepEqual((await f.agent({ action: 'list' }, true)).rows.map(r => r.handle), [handle])
   const denied = await f.execute(tool, { request: { action: 'get', handle: second } }, f.child)
   assert.equal(denied.isError, true)
@@ -160,7 +181,7 @@ test('proposal and decision require separate actors and current grants even on r
 test('the operator shares the directory cut, never the lead identity for personal assertions', async t => {
   const f = await assigned(t, { lead: ['facts', 'link'], operator: ['facts', 'report', 'inquire'], member: [] })
   const call = request => f.invoke('responsibility', request)
-  await f.agent({ action: 'link', handle, expectedRevision: 0, slot: 'coordinator', operationId: 'coordinate',
+  await f.agent({ action: 'link', handle, expectedSource: f.target.expectedSource, expectedRevision: 0, slot: 'coordinator', operationId: 'coordinate',
     value: { ...f.value, role: 'coordinator', memberRef: f.leadRef } })
   const before = f.snapshotUnits().get('workflows_delivery')
   assert.equal((await call({ action: 'capabilities' })).linked, false)

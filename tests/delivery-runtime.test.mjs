@@ -105,6 +105,20 @@ test('a document change after the handle read fences a write and never falls bac
   assert.deepEqual((await read()).context.handles, [])
 })
 
+test('losing source permission cannot turn known responsibilities into complete empty coverage', async t => {
+  const f = await fixture(t, { initialPolicy: policy(), known: true })
+  f.ports.deliveryDirectory = async () => []
+  await bindTasks(f, 'flow', ['A'])
+  const facts = () => context(f, operator, 'root', async cut => (await cut.facts()).context)
+  assert.equal((await facts()).known, true)
+  await f.save(policy(undefined, { tools: { window: false } }))
+  const unavailable = await facts()
+  assert.deepEqual(unavailable.handles, [])
+  assert.equal(unavailable.known, false)
+  await f.save(policy())
+  assert.equal((await facts()).known, true)
+})
+
 test('an unavailable source cannot make the remaining mapped rows appear complete', async t => {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
   f.ports.deliveryDirectory = async () => []

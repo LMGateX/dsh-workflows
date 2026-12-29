@@ -20,6 +20,7 @@ import { digest, project as inboxIndex } from './delivery-inbox-source.js'
 import { groupsInbox, focusInbox } from './delivery-groups.js'
 import { archiveRead, archiveWrite } from './delivery-archive.js'
 import { jsonBytes, MODEL_RECEIPT_LIMIT } from './model-output.js'
+import { responsibilitySourceToken } from './delivery-facts.js'
 import { assertReportScope, changeResponsibility, currentLink, matchesSource, parseHandle, same, type DeliveryContext, observeResponsibilityRuns, readResponsibilities, responsibilityFacts } from './delivery-responsibility.js'
 import { carryInbox, currentInbox, listInbox, refreshInbox, updateInbox, type InboxItem, type InboxUpdate } from './delivery-inbox.js'
 import { openDeliverySource, type DeliveryLease } from './delivery-source.js'
@@ -289,13 +290,16 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     if ('generation' in raw || 'lastGeneration' in raw) invalid('unsupported responsibility fields')
     const taskSource = context.taskSource(target)
     if (!taskSource || !context.handles.some(h => same(h, target))) deny()
-    if (observation) assertReportScope(b.doc.responsibility, facts, raw)
+    // Bind the first submission as well as replays to the source shown to the writer.
+    const { expectedSource, ...input } = raw
+    if (expectedSource !== responsibilitySourceToken(taskSource)) changed()
+    if (observation) assertReportScope(b.doc.responsibility, facts, input)
     const command = { actor: b.actor, operationId: id(raw.operationId, 'operationId'), command: { raw, taskSource }, grantRevision: b.doc.grant.grantRevision }
     // Keep the draft pure. The writer rechecks the original at CAS; invoke also
     // rechecks before returning a receipt, including a replay that skips CAS.
     const saved = await mutateDelivery(b.writer(), b.identity, command, async current => {
       const responsibility = structuredClone(current.responsibility)
-      const receipt = changeResponsibility(responsibility, facts, raw)
+      const receipt = changeResponsibility(responsibility, facts, input)
       return { responsibility, receipt }
     }, b.guard)
     return { ...record(saved.receipt, 'delivery receipt'), appliedRevision: saved.appliedRevision, replayed: saved.replayed }
