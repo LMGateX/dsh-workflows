@@ -34,14 +34,17 @@ export function deliveryMemberRef(instanceId: string, sessionId: string, created
 }
 
 /** Preserve binding and document order; never expose progress fields in a grant. */
-export function deliveryHandles(view: DeliveryMapView | undefined, scope: InstrumentScope): Handle[] {
+export function deliveryHandles(view: DeliveryMapView | undefined, scope: InstrumentScope,
+  lookup: (workflowId: string, localTicketId: string) => string | undefined): Pick<DeliveryContext, 'handles' | 'taskSource'> {
   const assigned = scope.kind === 'assigned' ? new Set(scope.ticketIds) : undefined
+  const allowed = (workflowId: string, localTicketId: string) => scope.kind === 'coordinator'
+    || scope.workflowId === workflowId && assigned?.has(localTicketId)
   const handles: Handle[] = []
   for (const { workflowId, localTicketId } of view?.rows ?? []) {
-    if (scope.kind === 'coordinator' || scope.workflowId === workflowId && assigned?.has(localTicketId))
-      handles.push({ workflowId, localTicketId })
+    if (allowed(workflowId, localTicketId)) handles.push({ workflowId, localTicketId })
   }
-  return handles
+  return { handles, taskSource: ({ workflowId, localTicketId }) =>
+    allowed(workflowId, localTicketId) ? lookup(workflowId, localTicketId) : undefined }
 }
 
 /** The old native table has no creation identity. Never graft a pre-restart or

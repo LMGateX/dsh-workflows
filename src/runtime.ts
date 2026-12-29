@@ -2440,7 +2440,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           async facts(purpose) {
             const tasks = await recheck(true) ?? conflict()
             taskVersion = tasks.version
-            const handles = deliveryHandles(tasks.current, before.permission)
+            const { handles, taskSource } = deliveryHandles(tasks.current, before.permission, tasks.lookup)
             const executions = coordinator ? (await load(signal)).nativeExecutions : []
             const roster = await deliveryRoster({ ...before, instance: view.instance }, ports, sessionId, signal, executions, deliveryStarts)
             // The FIFO holds local writers; externally observed identity, native status and
@@ -2459,8 +2459,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
               && token === live() && !storage.includes(null) && sameSources(storage, sources())
             recheckDirectory = roster.recheck
             before.current()
-            return { context: { coordinator, leadRef, actorRef, scopeToken: sourceVersion([proof, tasks.version]), handles,
-              taskSource: h => tasks.lookup(h.workflowId, h.localTicketId),
+            return { context: { coordinator, leadRef, actorRef, scopeToken: sourceVersion([proof, tasks.version]), handles, taskSource,
               members: roster.rows, known: roster.known && !tasks.current?.sources.some(row => row.status !== 'current'),
               running: roster.running, now: now() }, members: roster.members }
           },

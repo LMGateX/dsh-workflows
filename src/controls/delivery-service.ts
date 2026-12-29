@@ -291,11 +291,11 @@ export function createDeliveryService(ctx: Context, runtime: RuntimeFacade, open
     if (!taskSource || !context.handles.some(h => same(h, target))) deny()
     if (observation) assertReportScope(b.doc.responsibility, facts, raw)
     const command = { actor: b.actor, operationId: id(raw.operationId, 'operationId'), command: { raw, taskSource }, grantRevision: b.doc.grant.grantRevision }
-    await cut.verify()
+    // Keep the draft pure. The writer rechecks the original at CAS; invoke also
+    // rechecks before returning a receipt, including a replay that skips CAS.
     const saved = await mutateDelivery(b.writer(), b.identity, command, async current => {
       const responsibility = structuredClone(current.responsibility)
       const receipt = changeResponsibility(responsibility, facts, raw)
-      await cut.verify()
       return { responsibility, receipt }
     }, b.guard)
     return { ...record(saved.receipt, 'delivery receipt'), appliedRevision: saved.appliedRevision, replayed: saved.replayed }

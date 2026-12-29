@@ -38,7 +38,11 @@ test('authorized handles stay scoped to the reader without lease or progress fie
     ...['7', '2', '8'].map(localTicketId => ({ workflowId: 'other', localTicketId })),
   ])
   await f.assign('old-child', 'flow', ['7'])
-  assert.deepEqual((await read('old-child')).handles, [{ workflowId: 'flow', localTicketId: '7' }])
+  const child = await read('old-child')
+  assert.deepEqual(child.handles, [{ workflowId: 'flow', localTicketId: '7' }])
+  assert.ok(child.taskSource(child.handles[0]))
+  assert.equal(child.taskSource({ workflowId: 'flow', localTicketId: '2' }), undefined)
+  assert.equal(child.taskSource({ workflowId: 'other', localTicketId: '7' }), undefined)
   await f.assign('old-child', null)
   await assert.rejects(read('old-child'))
 })
