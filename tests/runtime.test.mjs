@@ -714,10 +714,11 @@ function retiredNotices(instanceId) {
   return [
     { ...common, notificationId: 'decision:pending', state: 'pending', messageId: null },
     { ...common, notificationId: 'decision:accepted', state: 'accepted', messageId: 'previous-attempt' },
+    { ...common, notificationId: 'a'.repeat(64), state: 'pending', messageId: null },
   ]
 }
 
-test('cold owner startup preserves retired decision notifications without steering or projecting them', async t => {
+test('cold owner startup preserves retired decision and identity notifications without steering or projecting them', async t => {
   const seed = await ready(t)
   const instanceId = (await seed.read()).instance.instrumentInstanceId
   await observeStop(seed, 1)
@@ -742,7 +743,7 @@ test('cold owner startup preserves retired decision notifications without steeri
   assert.equal(history.isError, false, history.error?.message)
   assert.ok(history.value.rows.some(row => row.recordId === persisted.notifications[0].notificationId))
   assert.doesNotMatch(JSON.stringify(history.value), /decision:(pending|accepted)/)
-  assert.deepEqual((await f.runtimeStorage.read()).notifications.slice(0, 2), retired)
+  assert.deepEqual((await f.runtimeStorage.read()).notifications.slice(0, retired.length), retired)
 })
 
 test('offline owner recovery retries native notices but leaves legacy decision attempts untouched', async t => {

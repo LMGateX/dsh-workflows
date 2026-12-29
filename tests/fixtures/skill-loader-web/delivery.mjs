@@ -270,11 +270,12 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
       const cold = await api('inbox', list)
       assert.deepEqual(cold.items.map(({ itemId, version, stateRevision, state }) => ({ itemId, version, stateRevision, state })), states)
       assert.equal((await api('inbox', done)).replayed, true)
-      const { deliveryMap } = await readUnregistered(ctx, id)
-      assert.equal(deliveryMap.configuration, 3)
-      assert.equal(deliveryMap.used, 7)
+      // Reopen the actual lead before asking for a view gated on live workspace and Team identity.
       await leadSession(ctx, peer, preset, id, async ({ agent, turn }) => {
         const [before] = await turn()
+        const { deliveryMap } = await readUnregistered(ctx, id)
+        assert.equal(deliveryMap.configuration, 3)
+        assert.equal(deliveryMap.used, 7)
         tools(before, preset, true)
         const restored = delivery(before).filter(m => m.source.form === 'current')
         assert.equal(restored.length, 1)
