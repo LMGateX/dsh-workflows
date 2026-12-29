@@ -53,7 +53,7 @@ function contextFixture() {
   const remote = { $mount: async contribution => { mounts.push(contribution); return async () => {} },
     workflowsControls: { readPolicy: async () => ok(policy), savePolicy: async intent => ok({ ...intent, revision: 5 }),
       listWorkspaces: async () => ok([]), readSession: async id => ok(snapshot(id)), readSupervision: async () => ok(null),
-      readSummaries: async request => ok({ rows: request.sessions.map(({ sessionId }) => ({ sessionId, status: 'current', version: 'a'.repeat(64), summary: summarySnapshot(sessionId) })) }), applyInstrument: async () => ok({}),
+      readSummaries: async request => ok({ rows: request.sessions.map(({ sessionId }) => ({ sessionId, status: 'current', version: 'a'.repeat(64), summary: summarySnapshot(sessionId) })) }),
       historyAction: async () => ok({}), worktreeAction: async () => ok({}) } }
   const ctx = { remote, inject: (dependencies, callback) => {
     if (dependencies.length === 1 && ['sessions', 'remote:workflowsRecommendationSupport'].includes(dependencies[0])) return // optional services are absent in this legacy read fixture
@@ -311,12 +311,12 @@ test('header unknown does not counterfeit a pending count and details opens only
   stop(); end(); for (const effect of fixture.effects.reverse()) effect?.(); unknown.dispose()
 })
 
-test('client has no session answer command, worktree or resource write surface', async t => {
+test('client has no identity, session answer, worktree or resource write surface', async t => {
   const fixture = contextFixture()
   t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   await client.apply(fixture.ctx)
   const methods = fixture.mounts[0].descriptors.map(row => row.method)
-  assert(methods.includes('readSession') && methods.includes('applyInstrument'))
+  assert(methods.includes('readSession') && !methods.includes('applyInstrument'))
   assert(!methods.includes('worktreeAction') && !methods.includes('resourceAction'))
   assert.equal(client.decisionAnswerCommand, undefined)
 })
@@ -654,7 +654,7 @@ test('mounted Session history is explicit, summary-paged with lossless cursor, f
   const mounted = hookFixture(); t.after(() => mounted.unmount())
   let projected = mounted.render(client.HistoryPanel, history.props); mounted.mountEffects(); await settle()
   assert.equal(calls.length, 0, 'history is never automatically injected or fetched on mounting')
-  assert.match(JSON.stringify(projected), /主动查询.*不.*自动注入/)
+  assert.match(JSON.stringify(projected), /主动查询.*不.*自动注入.*不改写项目原件/)
   button(projected, '查询历史').props.onClick(); await settle()
   projected = mounted.render(client.HistoryPanel, history.props)
   assert.deepEqual(calls[0], ['session-one', { action: 'query', query: { limit: 20 } }])

@@ -90,9 +90,25 @@ for (const seat of ['ObservedInputSummary', 'ObservedHeaderEntry', 'SettingsInsp
   assert.doesNotMatch(container.textContent, /T 19|obsolete reason|任务标记|待放位|宿主回执/)
 })
 
+for (const seat of ['SettingsInspection', 'Details']) test(seat + ' separates read-only history from the document, even for a reused handle', async t => {
+  const view = mappedView()
+  Object.assign(view.records.taskReferences[0], { workflowId: 'lab', localTicketId: 'T9' })
+  const f = await mount(t, seat, view)
+  const current = named(f.container, '映射的任务引用')
+  assert.match(current.textContent, /Fall\/K.*Design/)
+  assert.doesNotMatch(current.textContent, /External task reference/)
+  const history = named(f.container, '历史任务引用')
+  assert.match(history.textContent, /历史任务引用 1.*只读.*External task reference/)
+  assert.doesNotMatch(history.textContent, /Design|T 1\/2/)
+  delete view.deliveryMap
+  await f.refresh(view)
+  assert.doesNotMatch(f.container.textContent, /显式登记|Design|T 1\/2/)
+  assert.match(f.container.textContent, /无法确认交付文档绑定.*历史任务引用 1.*只读.*External task reference/)
+})
+
 test('settings reads task reference source identity, locator and authored provenance without business status', async t => {
   const { container } = await mount(t, 'SettingsInspection')
-  const references = named(container, '任务引用')
+  const references = named(container, '历史任务引用')
   assert.match(references.textContent, /任务引用 1/)
   assert.doesNotMatch(references.textContent, /旧票/)
   assert.match(references.textContent, /External task reference/)
@@ -121,7 +137,7 @@ test('sidebar preserves all declared source kinds and separates legacy business 
   view.records.summary.totalTickets = 1
   view.records.tickets.push({ workflowId: 'work', localTicketId: 'old', revision: 2, value: { title: 'Preserved legacy', statuses: {}, summary: 'Historical authored body', disposition: 'delivered' }, history: [] })
   const { container } = await mount(t, 'Details', view)
-  const references = named(container, '任务引用')
+  const references = named(container, '历史任务引用')
   assert.match(references.textContent, /任务引用 3/)
   assert.match(references.textContent, /Repository scope/)
   assert.match(references.textContent, /authored-repository.*tasks\/plan.md.*scope/)
@@ -137,7 +153,7 @@ test('current reference provenance is read directly without guessing from a miss
   delete row.history
   row.provenance = { author: { ...author, principalId: 'current-reference-author' }, recordedAt: 1234, references: ['current proof'] }
   const { container } = await mount(t, 'SettingsInspection', view)
-  const item = named(container, '任务引用').querySelector('details')
+  const item = named(container, '历史任务引用').querySelector('details')
   await expand(item)
   assert.match(item.textContent, /current-reference-author/)
   assert.equal(item.querySelector('time').dateTime, '1970-01-01T00:00:01.234Z')
@@ -149,7 +165,7 @@ test('long authored label and locator remain complete selectable text in native 
   row.value.label = '长任务标签'.repeat(220)
   row.value.locator = 'data:text/html,<img src=https://do-not-fetch.invalid onerror=alert(1)>' + '很长位置'.repeat(220)
   const f = await mount(t, 'SettingsInspection', view)
-  const item = named(f.container, '任务引用').querySelector('details'), summary = item.querySelector('summary')
+  const item = named(f.container, '历史任务引用').querySelector('details'), summary = item.querySelector('summary')
   summary.focus()
   assert.equal(summary.textContent, '组 work · 本地句柄 source-ref · ' + row.value.label, 'no loss in long labels')
   await expand(item)
@@ -182,6 +198,10 @@ for (const entry of ['SettingsInspection', 'Details']) {
     await f.refresh(unsupported)
     assert.match(f.container.textContent, /任务引用 未知/)
     assert.doesNotMatch(f.container.textContent, /External task reference/)
+    const incomplete = mappedView(); delete incomplete.records.taskReferences; incomplete.records.summary.totalTaskReferences = 0
+    await f.refresh(incomplete)
+    assert.match(named(f.container, '映射的任务引用').textContent, /T 1\/2.*Fall\/K.*Design/)
+    assert.match(named(f.container, '历史任务引用').textContent, /历史任务引用 未知/)
     const zero = snapshot(); zero.records.taskReferences = []; zero.records.summary.totalTaskReferences = 0
     await f.refresh(zero)
     assert.match(f.container.textContent, /任务引用 0/)
@@ -201,7 +221,7 @@ test('unmapping a delivery document closes T immediately and never revives a sta
 for (const change of ['instance', 'caller', 'scope', 'grant', 'session']) {
   test('settings reference reading fences old bodies and disclosure state after ' + change, async t => {
     const f = await mount(t, 'SettingsInspection')
-    await expand(named(f.container, '任务引用').querySelector('details'))
+    await expand(named(f.container, '历史任务引用').querySelector('details'))
     const next = snapshot()
     next.records.taskReferences[0].value.label = 'New authorized body'
     if (change === 'instance') { next.instance.instrumentInstanceId = 'next-instance'; next.records.instance = next.windows.instance = next.instance }
@@ -209,7 +229,7 @@ for (const change of ['instance', 'caller', 'scope', 'grant', 'session']) {
     if (change === 'scope') next.records.scope = { kind: 'assigned', workflowId: 'work', ticketIds: ['source-ref'] }
     if (change === 'grant') next.policyGrants.revision++
     if (change === 'session') { next.sessionId = 'new-session'; await f.switchSession(next) } else await f.refresh(next)
-    const references = named(f.container, '任务引用')
+    const references = named(f.container, '历史任务引用')
     assert.doesNotMatch(references.textContent, /External task reference/)
     assert.match(references.textContent, /New authorized body/)
     assert.equal(references.querySelector('details').open, false, 'identity change resets prior disclosure')
@@ -321,6 +341,19 @@ test('unknown delivery coverage cannot show an empty host window as unused', asy
   assert.match(toggle.getAttribute('aria-description'), /占用未知.*参考值 2/)
   await click(toggle)
   assert.match(named(container, '进行中节点').textContent, /过期/)
+})
+
+test('a blank session reads mapped nodes without identities and loses progress when the source expires', async t => {
+  const view = mappedView()
+  Object.assign(view.records, { workflows: [], taskReferences: [], focusedWorkflowId: null })
+  view.records.summary.totalTaskReferences = 0
+  const f = await mount(t, 'Details', view)
+  const tasks = () => named(f.container, '映射的任务引用')
+  assert.match(tasks().textContent, /全部 2 个节点.*T 1\/2.*Fall\/K.*Design.*Fall\/N.*Write/)
+  view.deliveryMap = mappedView(false).deliveryMap
+  await f.refresh(view)
+  assert.match(tasks().textContent, /覆盖未知.*T 未知.*进度未知/)
+  assert.doesNotMatch(tasks().textContent, /Design|Write|T 0|全部 0 个节点/)
 })
 
 test('task references show all document rows and ignore obsolete host receipts, without conflating the totals', async t => {

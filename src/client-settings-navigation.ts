@@ -137,7 +137,7 @@ const english: Readonly<Record<string, string>> = {
   '协作配置': 'Policy',
   '监督记录': 'Audit records',
   '团队协作': 'Team',
-  '维护工作流身份和任务引用。': 'Maintain workflow identities and task references.',
+  '只读查询会话身份、原生运行和授权范围。': 'Read-only access to session identity, native runs and authorized scope.',
   '绑定、解绑或核对交付与裁决文档。': 'Bind, unbind or check delivery and decision documents.',
   '指定子代理可以查看和处理的任务。': 'Specify tasks available to subagents.',
   '创建受管子代理，需在插件中另行开启。': 'Create managed subagents. Requires separate enablement.',

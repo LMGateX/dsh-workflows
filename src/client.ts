@@ -1257,13 +1257,6 @@ function decisionSummaryMismatch(t: DecisionText, summary: unknown, listLength: 
   return diagnostic(t(`待你裁决摘要计数 ${summary} 与当前可显示列表 ${listLength} 条不一致；不从列表重算计数，请刷新后核实授权快照。`,
     `The summary shows ${summary} pending decisions, but the authorized list shows ${listLength}. Refresh to check the count.`))
 }
-/** Capability absence is an old endpoint, never evidence of zero references. */
-function taskReferenceRows(records: InstrumentSnapshot | null): InstrumentSnapshot['taskReferences'] | null {
-  return records?.capabilities?.taskReferences === true && Array.isArray(records.taskReferences) ? records.taskReferences : null
-}
-function taskReferenceCount(records: InstrumentSnapshot | null, t: DecisionText = zh => zh): string {
-  return records?.capabilities?.taskReferences === true ? countText(records.summary.totalTaskReferences) : t('未知', 'Unknown')
-}
 function TaskReferenceItem(props: { readonly t: DecisionText; readonly row: InstrumentSnapshot['taskReferences'][number] | InstrumentCurrentTaskReference }): ReactElement {
   const { t } = props
   const row = props.row, value = row.value
@@ -1307,13 +1300,19 @@ function decisionNotice(view: ClientSessionSnapshot | null, t: DecisionText): st
 
 function TaskReferences(props: { readonly t?: DecisionText; readonly view: ClientSessionSnapshot }): ReactElement {
   const t: DecisionText = props.t ?? (zh => zh)
-  const records = inputRecords(props.view), rows = taskReferenceRows(records)
-  return h('section', { 'aria-label': t('任务引用', 'Task references'), style: { minWidth: 0, overflowWrap: 'anywhere' } },
+  const records = inputRecords(props.view)
+  // Missing capabilities or rows do not establish an empty historical inventory.
+  const history = records?.capabilities?.taskReferences === true && Array.isArray(records.taskReferences) ? records : null
+  const count = history && history.summary.totalTaskReferences === history.taskReferences.length
+    ? String(history.summary.totalTaskReferences) : t('未知', 'Unknown')
+  return h(Fragment, null,
     props.view.deliveryMap ? h(DeliveryRows, { map: props.view.deliveryMap, t, filter: 'all' }) : diagnostic(deliveryNotice(props.view, t)),
-    h('h4', null, t('任务引用 ', 'Task references ') + taskReferenceCount(records, t)),
-    rows === null ? diagnostic(t('任务引用读取能力未知或不支持（旧端可能缺少能力标记）；不是 0，不创建替代业务票。', 'Task reference support is unknown or unavailable. This does not mean zero; no substitute tickets are created.'))
-      : h('div', null, diagnostic(t(countingScopeText(records!.summary.countingScope), records!.summary.countingScope === 'assignment' ? 'Assignment scope' : records!.summary.countingScope === 'instance' ? 'Instance scope' : 'Unknown scope') + t('；仅本地引用，不是外部任务总数或完成率。', '; local references only, not an external task count or completion rate.')),
-        rows.length === 0 ? props.view.deliveryMap ? null : diagnostic(t('本次授权投影没有任务引用。', 'No task references in the authorized view.')) : rows.map(row => h(TaskReferenceItem, { t, key: JSON.stringify([row.workflowId, row.localTicketId]), row }))))
+    h('section', { 'aria-label': t('历史任务引用', 'Historical task references'), style: { minWidth: 0, overflowWrap: 'anywhere' } },
+      h('h4', null, t('历史任务引用 ', 'Historical task references ') + count),
+      history === null ? diagnostic(t('无法读取历史引用。', 'Historical references unavailable.'))
+        : h(Fragment, null, diagnostic(t('只读，不代表当前任务或进度。', 'Read only. Not current tasks or progress.') + ' ' +
+            t(countingScopeText(history.summary.countingScope), history.summary.countingScope === 'assignment' ? 'Assignment scope' : history.summary.countingScope === 'instance' ? 'Instance scope' : 'Unknown scope')),
+          history.taskReferences.map(row => h(TaskReferenceItem, { t, key: JSON.stringify([row.workflowId, row.localTicketId]), row })))))
 }
 function inputTicketDetails(view: ClientSessionSnapshot, t: DecisionText, openSource?: OpenSource): ReactElement | null {
   return view.deliveryMap ? h(DeliveryRows, { map: view.deliveryMap, t, filter: 'inProgress', openSource }) : null
@@ -1446,7 +1445,8 @@ function DecisionReadingItem(props: {
   const source = props.onOpen && row.source
   const showBody = !props.paged || props.open
   const { remaining, recorded } = showBody ? decisionReadingResult(value) : {}
-  const workflow = props.records.workflows?.find(item => item.workflowId === row.workflowId)?.value.title ?? row.workflowId
+  // A document key can coincide with a historical group from a different source.
+  const workflow = row.source ? row.workflowId : props.records.workflows?.find(item => item.workflowId === row.workflowId)?.value.title ?? row.workflowId
   const excerpt = Array.from(value.question.slice(0, 194)) // At most two UTF-16 units per code point.
   const preview = excerpt.slice(0, 96).join('') + (excerpt.length > 96 ? '…' : '')
   return h('details', { 'data-decision-item': decisionRecordKey(row), open: props.open, onToggle: (event: SyntheticEvent<HTMLDetailsElement>) => { if (event.target === event.currentTarget) props.onOpen?.(event.currentTarget.open) }, style: { borderTop: decisionBorder, padding: '10px 0', minWidth: 0, color: 'var(--dsw-alias-label-primary, CanvasText)', overflowWrap: 'anywhere' } },
@@ -2010,7 +2010,7 @@ export function Details(props: DetailsProps & { readonly summaryIdentity?: strin
     view.team?.role === 'lead' ? h(TeamMembers, { team: view.team }) : null,
     h(WindowProjection, { t, view }),
     h('h4', null, '能力与健康（观测标签）'), diagnostic('能力与健康标签是宿主观测，不是操作许可或业务裁决。'), pretty({ capabilities: view.capabilities, health: view.health }),
-    h(HistoryPanel, { key: props.sessionId + ':history', sessionId: props.sessionId, instance: view.instance, remote: props.remote, refresh: observer.refresh }),
+    h(HistoryPanel, { t, key: props.sessionId + ':history', sessionId: props.sessionId, instance: view.instance, remote: props.remote, refresh: observer.refresh }),
     h(SupervisionHistory, { remote: props.remote, sessionId: props.sessionId }),
     h(PolicyDelegation, { key: props.sessionId + ':policy-grants', view, remote: props.remote, refresh: observer.refresh }),
     h('details', null, h('summary', null, t('有效策略及来源', 'Effective policy and sources')), pretty(view.policy)))
@@ -2150,7 +2150,7 @@ export function HistoryPanel(props: { readonly t?: DecisionText; readonly sessio
   const changeFilter = (set: (value: string) => void, value: string): void => { lifetime.generation++; lifetime.controller?.abort(); set(value); setPage(null); setDetails({}); setBusy(false); setMessage(null) }
   if (lifetime.sessionId !== props.sessionId || lifetime.instanceId !== props.instance.instrumentInstanceId) return diagnostic(t('所选会话 历史状态未知；等待重新选择查询。', 'History unknown. Select the session and query again.'))
   return h('section', { 'aria-label': t('主动历史查询', 'History query') }, h('h4', null, t('会话历史（按需查询）', 'Session history (on demand)')),
-    diagnostic(t('主动查询历史不等于自动注入；摘要页不包含正文，详情按行展开。', 'Querying history does not add it to context. Expand a summary for details.')),
+    diagnostic(t('主动查询历史不会自动注入，详情按行展开。上下文和清理操作只管理插件记录，不改写项目原件。', 'Querying history does not add it to context. Expand a summary for details. Context and cleanup actions manage plugin records only, not project documents.')),
     diagnostic(t('永久删除此条历史副本不可恢复，不等于 Git 删除、工作树磁盘清理，也不声称删除源事件或原生会话历史；仅提供单条显式操作。', 'Deleting a history copy is permanent and affects one copy only. It does not delete Git data, worktrees, source events or native session history.')),
     diagnostic(t('源旧历史删除是独立操作：仅删除所选对象截至本版本的源旧载荷与关联副本，保留最新/当前；不删除原生会话、Git 或磁盘，不自动清理或设置默认保留期限。源修订未知不可用。', 'Deleting older source history separately removes only older data and linked copies through the selected version, preserving current state. It does not delete native sessions, Git data or files. No automatic cleanup or default retention period. Requires a known source revision.')),
     h('label', null, t('类别（留空全部） ', 'Kind (blank for all) '), h('input', { 'aria-label': t('历史类别', 'History kind'), value: kind, onChange: (event: ChangeEvent<HTMLInputElement>) => changeFilter(setKind, event.target.value) })),
@@ -2262,11 +2262,11 @@ export function ObservedSettingsInspection(props: { readonly workflowLocale?: Wo
   if (hint !== null) return h('section', { key }, diagnostic(hint),
     h('button', { type: 'button', onClick: () => { void observer.refresh() } }, t('刷新所选会话', 'Refresh selected session')))
   return h('section', { key: JSON.stringify([key, decisionReadingIdentity(view)]), 'aria-label': t('设置页会话仪器', 'Session instruments'), style: { maxHeight: '50vh', overflow: 'auto' } },
-    h('h4', null, t('所选会话 ', 'Selected session ') + props.sessionId + t(' · 当前投影与显式登记', ' · Current view and explicit records')),
+    h('h4', null, t('所选会话 ', 'Selected session ') + props.sessionId),
     diagnostic(t('实例 ', 'Instance ') + view.instance.instrumentInstanceId + t(' · 主会话 ', ' · Main session ') + view.instance.ownerSessionId + t(' · 真实调用者 ', ' · Authenticated caller ') + view.caller.kind + ':' + view.caller.principalId),
     h('button', { type: 'button', onClick: () => { void observer.refresh() } }, t('刷新所选会话', 'Refresh selected session')),
     recoveryObservationText(view, t),
-    h('h4', null, t('任务引用、交付文档与裁决', 'Task references, delivery documents and decisions')),
+    h('h4', null, t('交付文档与裁决', 'Delivery documents and decisions')),
     h(TaskReferences, { t, key: decisionReadingIdentity(view) + ':references', view }),
     h('section', { 'aria-label': t('设置页裁决记录', 'Session decisions') }, h(DecisionQueues, { t, labels: t, key: decisionReadingIdentity(view), view })),
     h(WindowProjection, { t, view }),
@@ -2297,7 +2297,7 @@ const ACTIVE_TOOLS = TOOL_NAMES.filter(name => name !== 'worktree' && name !== '
 const ACTIVE_FEATURES = FEATURE_NAMES.filter(name => name !== 'binding')
 const FEATURE_LABELS = { lifecycle: '子代理生命周期观测', windows: '任务与子代理参考窗口', ticketProgress: '交付文档进度', pendingDecisions: '待裁决事项' }
 const TOOL_LABELS = {
-  record: ['协作身份', '维护工作流身份和任务引用。'],
+  record: ['协作身份', '只读查询会话身份、原生运行和授权范围。'],
   window: ['文档映射', '绑定、解绑或核对交付与裁决文档。'],
   assign: ['任务分配', '指定子代理可以查看和处理的任务。'],
   delegate: ['托管委派', '创建受管子代理，需在插件中另行开启。'],
@@ -2401,8 +2401,8 @@ function ModelToolsSettings(props: { readonly text: DecisionText; readonly previ
         h('strong', { style: { fontWeight: 600 } }, label),
         h('code', { style: { ...settingsCaption, marginLeft: '8px' } }, 'workflows_' + tool),
         h('span', { style: { ...settingsHint, display: 'block', margin: '2px 0 0' } }, hint, name === 'window' && text(
-          '仅普通主会话可用。需同时启用协作身份和任务与子代理参考窗口，并按来源开启交付文档进度或待裁决事项。',
-          ' Available only in an ordinary main session. Enable Collaboration identity and Task and subagent windows, plus Delivery document progress or Pending decisions for the source.'))),
+          '普通主会话可用，获权 Team Lead 仅可映射交付文档。需同时启用协作身份和任务与子代理参考窗口，并按来源开启交付文档进度或待裁决事项。',
+          ' Available in an ordinary main session. An authorized Team Lead can map delivery only. Enable Collaboration identity and Task and subagent windows, plus Delivery document progress or Pending decisions for the source.'))),
       h('span', { style: { display: 'flex', gap: '6px 12px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', minWidth: 0 } },
         h('span', { style: settingsCaption }, settingLabel(text, SOURCE_LABELS[preview.sources[field]]) + ' · ', settingsState(policyImpactText(tools[name], field, text), tools[name] ? 'accent' : 'muted')),
         h('select', { style: settingsSelect, 'aria-label': text('模型工具：', 'Model tool: ') + label, value: selected, disabled: busy,
@@ -2706,8 +2706,8 @@ export interface WorkflowLocale {
   subscribe(fn: () => void): () => void
 }
 function mappingRequirements(t: DecisionText): string {
-  return t('普通主会话需先启用工作区协作。在「协作与资源 → 功能与上限」开启「任务与子代理参考窗口」，按文档类型开启「交付文档进度」或「待裁决事项」。再到「模型工具」开启「记录与查阅 → 协作身份」和「任务与委派 → 文档映射」（workflows_mapping）。',
-    'Enable workspace collaboration for the ordinary main session. In Collaboration & resources → Features & limits, enable Task and subagent windows and either Delivery document progress or Pending decisions for the corresponding document. In Model tools, enable Records & lookup → Collaboration identity and Tasks & delegation → Document mapping (workflows_mapping).')
+  return t('普通主会话可映射交付与裁决文档，获权 Team Lead 仅可映射交付文档。请先启用工作区协作。在「协作与资源 → 功能与上限」开启「任务与子代理参考窗口」，按文档类型开启「交付文档进度」或「待裁决事项」。再到「模型工具」开启「记录与查阅 → 协作身份」和「任务与委派 → 文档映射」（workflows_mapping）。',
+    'An ordinary main session can map delivery and decisions. An authorized Team Lead can map delivery only. Enable workspace collaboration first. In Collaboration & resources → Features & limits, enable Task and subagent windows and either Delivery document progress or Pending decisions for the corresponding document. In Model tools, enable Records & lookup → Collaboration identity and Tasks & delegation → Document mapping (workflows_mapping).')
 }
 
 const presetLabels = {

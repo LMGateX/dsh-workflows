@@ -623,7 +623,7 @@ for (const english of [false, true]) test('session status language through failu
   assert.match(panel.textContent, english ? /No supervision records/ : /暂无监督记录/)
   first = false
   await click(button(panel, english ? 'Reload selected session' : '重新读取所选会话'))
-  assert.match(panel.textContent, english ? /Selected session owner-X.*Refresh selected session.*Task references.*Collaboration is disabled.*Session history.*Capabilities/ : /所选会话 owner-X.*刷新所选会话.*任务引用.*协作管理已关闭.*会话历史.*能力、健康观测/)
+  assert.match(panel.textContent, english ? /Selected session owner-X.*Refresh selected session.*Delivery documents and decisions.*Collaboration is disabled.*Historical task references.*Session history.*Capabilities/ : /所选会话 owner-X.*刷新所选会话.*交付文档与裁决.*协作管理已关闭.*历史任务引用.*会话历史.*能力、健康观测/)
   if (english) assert.doesNotMatch(normalText(panel), /[一-龥]/)
   const scope = { kind: 'coordinator' }
   const usage = { used: 0, capacity: 3, available: 3, overcommitted: false, overage: 0, gap: 3 }
@@ -755,6 +755,15 @@ for (const english of [false, true]) test('partial answer lists the outstanding 
   assert.doesNotMatch(text, /Excluded:|排除：/)
   assert.match(text, /已确认甲组/)
   assert.deepEqual(f.row.value.result.excluded, ['乙组是否同时开放？'], 'rendering does not mutate the source')
+})
+
+test('document questions use the document key, not a historical group title with the same ID', async t => {
+  const f = await projectedQuestion(t)
+  f.view.records.workflows.push({ workflowId: 'report', value: { title: 'Unrelated legacy group', axes: [] } })
+  await f.refresh()
+  const summary = f.question().querySelector('summary').textContent
+  assert.match(summary, /report · Q7/)
+  assert.doesNotMatch(summary, /Unrelated legacy group/)
 })
 
 test('English sidebar shows the partial answer, remaining scope and both revisions without an editor', async t => {
@@ -2072,9 +2081,12 @@ for (const english of [false, true]) test('light preset explains how an owner ca
   const path = english ? /Collaboration & resources.*Features & limits.*Task and subagent windows.*Model tools.*Collaboration identity.*Tasks & delegation.*Document mapping.*workflows_mapping/ : /协作与资源.*功能与上限.*任务与子代理参考窗口.*模型工具.*协作身份.*任务与委派.*文档映射.*workflows_mapping/
   assert.match(delta.textContent, path)
   await click(button(container, english ? 'Apply to draft' : '确认加入草稿'))
+  const identity = named(container, english ? 'Model tool: Collaboration identity' : '模型工具：协作身份')
+  assert.match(identity.closest('label').textContent, english ? /Read-only.*session/ : /只读.*会话/)
   const tool = named(container, english ? 'Model tool: Document mapping' : '模型工具：文档映射')
   assert.equal(tool.value, 'off')
-  assert.match(tool.closest('label').textContent, english ? /ordinary main session.*Delivery document progress.*Pending decisions/ : /普通主会话.*交付文档进度.*待裁决事项/)
+  assert.match(tool.closest('label').textContent, english ? /ordinary main session.*Team Lead.*delivery only.*Delivery document progress.*Pending decisions/ : /普通主会话.*Team Lead.*仅可映射交付文档.*交付文档进度.*待裁决事项/)
+  assert.match(delta.textContent, english ? /Team Lead.*delivery only/ : /Team Lead.*仅可映射交付文档/)
   assert.match(container.querySelector('[data-settings-panel=decisions]').textContent, path)
   assert.deepEqual(f.calls.policy, [])
 })

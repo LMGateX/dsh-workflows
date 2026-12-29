@@ -242,10 +242,11 @@ async function mountedInputFixture(t) {
   const gateway = new TypertGatewayService(host.ctx, {})
   const remote = (method, args, readSignal = signal()) => gateway.invoke({ namespace: 'workflowsControls', method, args, peer: host.peer, signal: readSignal })
   const sessionId = host.root.id
-  await remote('applyInstrument', { sessionId, command: { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
-    action: 'put-workflow', value: { title: 'Fixture workflow', axes: [] } } })
-  // Exercise the actual authorized S action; no decision ledger needs seeding.
-  const f = await inputFixture(t, await remote('readSession', { sessionId }))
+  // Exercise the authorized S action in an empty session, without an identity write.
+  const view = await remote('readSession', { sessionId })
+  assert.deepEqual(view.records.workflows, [], 'warm input starts without a registered group')
+  assert.deepEqual(view.records.taskReferences, [], 'warm input starts without any registered task')
+  const f = await inputFixture(t, view)
   const query = call => remote('readSummaries', { request: call.request }, call.signal)
   function queueOff() {
     const admitted = deferred(), permit = deferred(), storage = host.mounted.ports.controlsStorage
