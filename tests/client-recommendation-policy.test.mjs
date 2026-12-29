@@ -104,6 +104,20 @@ test('real optional Remote read confirms OFF; explicit switch saves server-scope
   assert(remote.mounts.includes('@lmgatex/dsh-workflows/recommendation-support'))
 })
 
+test('light settings distinguish an active policy from access to recommendation adoption', options, async t => {
+  const view = native.snapshot()
+  view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
+  view.policy.features.windows = { status: 'disabled', requested: false, reason: null }
+  view.policy.tools = { ...view.policy.tools, window: false }
+  const remote = rpc.policyRemote(t)
+  const f = await native.mount(t, { view, installRemote: remote.install })
+  await click(f.container.querySelector('[aria-label="查看待你裁决事项"]'))
+  await enable(f.container)
+  assert.match(f.container.textContent, /服务端.*生效/)
+  assert.match(f.container.textContent, /当前无法采用推荐项.*协作观测.*文档映射.*参考窗口/)
+  assert.equal(remote.calls.length, 1)
+})
+
 test('persistent mode saves a null duration and the same switch disables it', options, async t => {
   const remote = rpc.policyRemote(t), view = native.snapshot(); view.policy.features.pendingDecisions = { status: 'configured', requested: true, reason: null }
   const f = await native.mount(t, { view, installRemote: remote.install })

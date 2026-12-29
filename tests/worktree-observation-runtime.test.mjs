@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, actualAgent, policy, signal, caller } from './fixtures/runtime-host.mjs'
+import { fixture, actualAgent, policy } from './fixtures/runtime-host.mjs'
 
 const oid = 'a'.repeat(40)
 const success = (over = {}) => ({ isError: false, value: { path: '/trees/A', branch: 'worktree-A', baseCommit: oid, repositoryRoot: '/repo', ...over } })
@@ -48,10 +48,9 @@ test('native creation history is never scanned or probed on child creation, read
     assert.equal(view.worktreeBindings, undefined)
     assert.equal('resources' in view, false)
     assert.equal(view.capabilities.some(row => row.key === 'multiRootGitWriteScopes'), false)
-    const { collections } = await f.runtime.readModelCurrent(caller('root'), 'root', signal())
-    for (const key of ['resource', 'worktree-observation', 'worktree-binding']) assert.equal(collections[key], undefined)
-    assert.equal(collections['native-execution'].rows.some(row => row.recordId === child.id), true)
-    assert.doesNotMatch(f.runtime.context(caller('root')), /workflows_worktree|workflows_resource/)
+    assert.equal('readModelCurrent' in f.runtime, false)
+    assert.equal('readModelSource' in f.runtime, false)
+    assert.equal('context' in f.runtime, false)
   }
   assert.equal(scans, 0)
   assert.deepEqual(f.gitCalls, [])

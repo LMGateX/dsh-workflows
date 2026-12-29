@@ -1928,12 +1928,12 @@ export function Details(props: DetailsProps & { readonly summaryIdentity?: strin
       ? h(DeliveryPanel, { key: JSON.stringify([view.policy.configurationRevision, view.instance.instrumentInstanceId, view.instance.controlWorkspaceId]),
           workspaceId: view.instance.controlWorkspaceId, sessionId: props.sessionId, remote: props.remote, locale: props.workflowLocale, deliveryGeneration: props.deliveryGeneration }) : null,
     h(OwnerDecisionPolicyPanel, { t, view, observer, source: props.recommendationPolicy, display: 'rightPanel' }),
-    diagnostic('实例 ' + view.instance.instrumentInstanceId + ' · Session ' + props.sessionId + (tab.tab.visible ? '' : ' · 非前台')),
+    diagnostic(t('实例 ', 'Instance ') + view.instance.instrumentInstanceId + ' · Session ' + props.sessionId + (tab.tab.visible ? '' : t(' · 非前台', ' · Inactive'))),
     h('button', { type: 'button', onClick: () => { void observer.refresh() } }, t('刷新已提交投影', 'Refresh current projection')),
     h(DeliveryDocument, { t, view }),
     queue,
     h(WindowProjection, { t, view }),
-    h('h4', null, '能力与健康（观测标签）'), diagnostic('能力与健康标签是宿主观测，不是操作许可或业务裁决。'), pretty({ capabilities: view.capabilities, health: view.health }),
+    h('h4', null, t('能力与健康（观测标签）', 'Capabilities and health')), diagnostic(t('能力与健康标签是宿主观测，不是操作许可或业务裁决。', 'Host observations are not permissions or decisions.')), pretty({ capabilities: view.capabilities, health: view.health }),
     h(HistoryPanel, { t, key: props.sessionId + ':history', sessionId: props.sessionId, instance: view.instance, remote: props.remote, refresh: observer.refresh }),
     h('details', null, h('summary', null, t('有效策略及来源', 'Effective policy and sources')), pretty(visiblePolicy(view.policy))))
 }

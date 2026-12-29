@@ -202,7 +202,6 @@ export interface RuntimeFacade {
         readonly explicitWrite: true;
     }): Promise<T>;
     notificationCommitted?(ownerSessionId: string, notificationId: string, messageId: string): Promise<void>;
-    context?(caller: HostCaller): string;
     dispose(): Promise<void>;
 }
 export interface OwnerNotificationInput {

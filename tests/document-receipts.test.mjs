@@ -124,7 +124,7 @@ async function liveProposal(t) {
   const source = { revision: 1, decisions: [] }
   f.ports.readDeliverySource = async () => ({ root: '/fixture', text: JSON.stringify(source) })
   const call = request => f.runtime.deliveryMap(caller(root.id), root.id, { kind: 'decisions', ...request }, signal())
-  await call({ action: 'map', operationId: 'map', expectedRevision: 0, mapping: { workflowId: 'pilot', source: 'questions.yaml' } })
+  await f.runtime.deliveryMap(operator, root.id, { kind: 'decisions', action: 'map', operationId: 'map', expectedRevision: 0, mapping: { workflowId: 'pilot', source: 'questions.yaml' } }, signal())
   const [grant] = (await call({ action: 'mapped' })).recommendations
   assert.match(grant.challenge, /^[0-9a-f]{32}$/u)
   source.revision++

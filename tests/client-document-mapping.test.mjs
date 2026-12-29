@@ -87,6 +87,26 @@ test('Delivery shows the verified local source and submits only on confirmation,
   } })
 })
 
+test('confirmation identifies a newly bound second batch even when the first page still shows only the first batch', async t => {
+  let saved = false
+  const { body, fill, click } = await mount(t, request => {
+    if (request.action === 'map') {
+      saved = true
+      return ok({ action: 'map', operationId: request.operationId, appliedRevision: 7, configuration: 7, replayed: false })
+    }
+    return page([{ batch: 'B01', source: 'a/delivery.md', revision: 1, status: 'current' }], saved ? 7 : 6,
+      saved ? { action: 'mapped', offset: 1, version: 'v1' } : null)
+  })
+  await fill('Workflow ID', 'project')
+  await fill('Batch', 'B02')
+  await fill('Relative path', 'b/delivery.md')
+  await click('Review binding')
+  await click('Confirm binding')
+  assert.match(body.textContent, /a[/]delivery[.]md/)
+  assert.match(body.querySelector('[role=status]')?.textContent ?? '', /Bound.*B02.*b[/]delivery[.]md/)
+  assert.match(body.textContent, /Load more sources/)
+})
+
 test('分页带原版本，界面区分失效与未绑定，解绑只提交被核对的批次', async t => {
   const next = { action: 'mapped', offset: 1, version: 'v1' }
   let detached = false

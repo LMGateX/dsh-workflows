@@ -96,7 +96,7 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
   const privateBrowserSources = ['client-document-mapping.ts', 'client-delivery.ts', 'client-delivery-map.ts', 'client-delivery-inbox.ts', 'client-delivery-archive.ts', 'client-delivery-settings.ts', 'client-loader.ts', 'client-workflows.ts', 'client-notifications.ts', 'client-notification-sounds.ts', 'client-notification-sound-data.ts', 'client-subagents.ts', 'client-recommendation-policy.ts', 'client-settings-navigation.ts', 'client-input-overview.ts', 'client-input-progress.ts', 'client-task-progress.ts']
   assert.deepEqual(sources.filter(path => path.startsWith('client-')), [...privateBrowserSources].sort())
   assert.equal(sources.filter(path => !path.includes('/')).length, 19 + privateBrowserSources.length)
-  assert.equal(sources.filter(path => path.startsWith('controls/')).length, 55)
+  assert.equal(sources.filter(path => path.startsWith('controls/')).length, 53)
   for (const file of ['recommendation-contract', 'owner-decision-policy', 'read-wait', 'delivery-map', 'delivery-map-source', 'decision-map', 'decision-map-source', 'decision-directory', 'decision-collection', 'document-receipts', 'document-view']) {
     for (const path of ['lib/controls/' + file + '.js', 'lib/types/controls/' + file + '.d.ts']) {
       for (const inventory of [packageJson.files, PACKAGE_FILES_ALLOWLIST, FIXED_PACKED_FILES]) {

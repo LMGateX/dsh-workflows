@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
-import { actualAgent, caller, deferred, loadSDK, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, operator, deferred, loadSDK, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
 import { createTestSession } from './fixtures/session-sdk.mjs'
 
 const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
@@ -28,8 +28,8 @@ async function mounted(t, seedUnits) {
 test('mounted session reads never open a registry or offer a registry facade', async t => {
   const retained = new Map([['resources', { schemaVersion: 1, revision: 1, resources: [], leases: [] }]])
   const f = await mounted(t, new Map([['workflows_resources', retained]]))
-  await f.runtime.readSession(caller('root'), 'root', signal())
-  await f.runtime.readModelCurrent(caller('root'), 'root', signal())
+  await f.remote('readSession', { sessionId: 'root' })
+  assert.equal('readModelCurrent' in f.runtime, false)
   assert.equal(f.source.size, 0)
   assert.deepEqual([...f.openedUnits].filter(name => /^workflows_(worktree|resources)/.test(name)), [])
   assert.deepEqual(f.snapshotUnits().get('workflows_resources'), retained)
@@ -49,14 +49,14 @@ test('cancellation of the first-use read does not abandon its started associatio
     writes++; entered.resolve(); await release.promise
     const result = await cas(...args); completed++; return result
   }
-  const reading = f.runtime.historyAction(caller(owner.id), owner.id, { action: 'query', query: {} }, control.signal).then(value => { outcome = value }, error => { outcome = error })
+  const reading = f.runtime.deliveryMap(operator, owner.id, { action: 'mapped' }, control.signal).then(value => { outcome = value }, error => { outcome = error })
   let permission
   try {
     await entered.promise
     control.abort(reason)
-    permission = f.remote('grantPolicy', { sessionId: f.child.id, enabled: true, expectedRevision: 0 }).then(value => { granted = true; return value })
+    permission = f.remote('saveInboxSettings', { input: { workspaceId: 'W', enabled: false, expectedRevision: 0 } }).then(value => { granted = true; return value })
     await tick()
-    assert.equal(outcome, undefined, 'first-use history admission remains ordered behind its CAS')
+    assert.equal(outcome, undefined, 'first-use mapping admission remains ordered behind its CAS')
     assert.deepEqual({ writes, completed, granted }, { writes: 1, completed: 0, granted: false })
     assert.equal(f.source.size, 0)
   } finally {

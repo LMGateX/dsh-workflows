@@ -131,6 +131,9 @@ function PolicyControl(props: PanelProps): ReactElement {
   }
   const owner = ordinaryOwner(props.view)
   const cannotEnable = !snapshot?.saved.enabled && (!owner || props.view.policy.features.pendingDecisions?.status !== 'configured')
+  const { policy } = props.view
+  const canUseMappings = policy.collaborationEnabled && !policy.decisionOnly && policy.workspaceVerified
+    && policy.features.windows?.requested && policy.tools?.record === true && policy.tools.window
   const body = props.view.caller.kind !== 'user' ? status(t('仅真实 operator 用户可配置；agent 不能自行开启或延长。', 'Only the operator can change this setting. Agents cannot enable or extend it.'))
     : port === null ? status(t('当前推荐支持控制不可用或不支持；不是已确认关闭。', 'Recommendation support is unavailable or unsupported. This does not mean it is off.'))
     : snapshot === null || basePort.current !== port ? status(message ?? (reading ? t('正在读取服务端策略…', 'Loading policy…') : t('策略状态未知；不是关闭。', 'Policy status unknown. This does not mean it is off.')))
@@ -138,6 +141,9 @@ function PolicyControl(props: PanelProps): ReactElement {
       status(t('已保存：', 'Saved: ') + (snapshot.saved.enabled ? t('开启意图', 'enabled (saved preference)') : t('关闭', 'off')) + t(' · 策略修订 ', ' · Policy revision ') + snapshot.revision + t('；服务端当前有效状态：', ' · Current server status: ') + ({ active: t('生效', 'active'), disabled: t('关闭', 'off'), expired: t('已到期', 'expired'), 'feature-disabled': t('功能关闭，策略未生效', 'feature disabled, policy inactive'), unknown: t('未知', 'unknown') }[snapshot.effective.status])),
       status(t('草稿依据策略修订 ', 'Draft based on policy revision ') + base.current?.revision + t('；后台事实刷新不会升级保存 CAS。', '. A background refresh does not change this version.')),
       snapshot.effective.reason === null ? null : status(t('原因：', 'Reason: ') + snapshot.effective.reason),
+      owner && !canUseMappings ? status(t(
+        '当前无法采用推荐项。请在「协作与资源」开启协作观测、文档映射和任务与子代理参考窗口，再绑定裁决来源。预授权不会自动续期。',
+        'Recommendations cannot be adopted right now. Under Collaboration & resources, enable Collaboration observations, Document mapping and Task and subagent windows, then bind a decision source. Preauthorization does not renew automatically.')) : null,
       h('p', null, t('范围：仅普通主会话 ', 'Scope: ordinary main session only · ') + snapshot.instance.ownerSessionId + t(' / 实例 ', ' / instance ') + snapshot.instance.instrumentInstanceId + t('。仅限开启后新建的事项，不适用于已有事项、子会话、其他会话或分叉。', '. Only new decisions are covered, not existing items, child sessions, other sessions or forks.')),
       snapshot.saved.epoch === null ? null : h('p', null, t('服务端期限：', 'Server expiry: '), snapshot.saved.epoch.expiresAt === null ? t('持续生效（无固定到期）', 'Until you turn it off (no fixed expiry)') : serverTime(snapshot.saved.epoch.expiresAt, t), ' · epoch ' + snapshot.saved.epoch.epochId + t(' · 授权者 user / ', ' · Authorized by user / ') + snapshot.saved.epoch.authorizedBy.principalId),
       h('label', null, t('新期限 ', 'New duration '), h('select', { 'aria-label': t('预授权时长', 'Preauthorization duration'), value: String(duration), disabled: busy || !owner, onChange: (event: ChangeEvent<HTMLSelectElement>) => { const value = event.target.value; setConfirming(false); setDuration(value === 'persistent' ? 'persistent' : Number(value)) } },

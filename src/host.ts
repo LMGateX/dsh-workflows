@@ -1384,7 +1384,6 @@ export interface RuntimeFacade {
   /** Explicit-write callers validate and reread inside the FIFO before issuing a real write. */
   serializePolicyPermission?<T>(effect: (issueWrite?: <R>(write: () => Promise<R>) => Promise<R>) => Promise<T>, options?: { readonly explicitWrite: true }): Promise<T>
   notificationCommitted?(ownerSessionId: string, notificationId: string, messageId: string): Promise<void>
-  context?(caller: HostCaller): string
   dispose(): Promise<void>
 }
 export interface OwnerNotificationInput { readonly notificationId: string; readonly ownerSessionId: string; readonly instrumentInstanceId: string; readonly businessRevision: number; readonly authorPrincipalId: string }
@@ -2847,8 +2846,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       await refreshDeliveryScopes(agents)
       options.onPolicyChanged?.()
     }, compute)
-    const assembledAdmission = new WeakMap<Agent, { readonly signal: AbortSignal; readonly surface: ToolSurface; readonly pointer: boolean }>()
-    const pointerAdmission = new WeakMap<Agent, AbortSignal>()
+    const assembledAdmission = new WeakMap<Agent, { readonly signal: AbortSignal; readonly surface: ToolSurface }>()
+    const passiveAdmission = new WeakMap<Agent, AbortSignal>()
     const onPolicyChanged = () => options.onPolicyChanged?.()
     // Running is a lifetime observation only. A child waiting for its first
     // lookup or denied an unavailable root still prevents a family-wide switch.
@@ -3163,7 +3162,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         async execute(args, exec) {
           try { return await definition.execute(args, exec) }
           catch (error) {
-            if (error instanceof ToolArgsError) throw new RequestError('Invalid arguments. Use the published request schema or request.action=help.')
+            if (error instanceof ToolArgsError) throw new RequestError(name === 'workflows_inbox'
+              ? 'Invalid arguments. Use the published inbox action contract.'
+              : 'Invalid arguments. Use the published request schema or request.action=help.')
             throw error
           }
         },
@@ -3342,7 +3343,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       pendingSnapshotAppends.delete(session)
       const silentDecision = (): PreStepDecision => {
         signal.throwIfAborted()
-        pointerAdmission.delete(agent)
+        passiveAdmission.delete(agent)
         const rebased = scheduleReplay(agent, signal, turn, step)
         const messages = decision.messages.filter(message => !isOwnedCollaborationReplayMessage(message))
         return !rebased && messages.length === decision.messages.length ? decision
@@ -3355,8 +3356,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           const messages = decision.messages.filter(message => !isOwnedSnapshot(message))
           return messages.length === decision.messages.length ? decision : { ...decision, messages }
         }
-        if (assembled?.pointer === true) pointerAdmission.set(agent, signal)
-        else pointerAdmission.delete(agent)
+        if (assembled?.surface.passive) passiveAdmission.set(agent, signal)
+        else passiveAdmission.delete(agent)
         // Admission is pinned, but generating a new plugin observation or snapshot
         // remains an effect and requires current permission both before and after it.
         const noNewEffects = () => assembled === undefined ? silentDecision() : withoutOwned()
@@ -3457,26 +3458,14 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       }
     }, { prepend: true }))
     // Passive context is a workspace permission, not a model tool declaration.
-    const toolAdmission = (agent: Agent) => {
-      const surface = hasVerifiedToolScope(agent) ? surfaces.get(agent) ?? noTools : noTools
-      return { surface, pointer: surface.passive }
-    }
     disposers.push(ctx.on('system-prompt/assemble', async (_assembly, { agent, modelSelection, signal, toolStep }, next) => {
       // Capture even if a separate native setting suppresses dynamic context.
       if (agent !== undefined && toolStep?.agent === agent && modelSelection !== undefined && signal !== undefined) {
-        assembledAdmission.set(agent, { signal, ...toolAdmission(agent) })
+        const surface = hasVerifiedToolScope(agent) ? surfaces.get(agent) ?? noTools : noTools
+        assembledAdmission.set(agent, { signal, surface })
       }
       return next()
     }, { prepend: true }))
-    if (active.context) disposers.push(ctx.systemPrompt.context({ name: 'workflows-controls', order: 130,
-      text: ({ agent, modelSelection, signal, toolStep }) => {
-        if (agent === undefined || modelSelection === undefined || signal === undefined || !hasVerifiedToolScope(agent)) return ''
-        const pointer = toolStep?.agent === agent ? toolAdmission(agent).pointer : pointerAdmission.get(agent) === signal
-        // Same-step attempts refresh dynamic context without the ToolStep. They
-        // retain its pointer decision and never borrow another signal's proof.
-        return pointer ? active.context!(agentCaller(ctx, agent)) : ''
-      },
-    }))
     const observe = (event: HostEvent) => {
       void track(() => active.observe(Object.freeze(event))).catch(error => ctx.logger('workflows-controls').warn(error))
     }
@@ -3538,7 +3527,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
             recovery: cut.policy.recovery,
             events: () => options.eventReminders === true && cut.ownerSessionId === agent.id
               && agent.session.header.origin !== 'subagent' && fullCollaboration(cut.policy) && cut.policy.tools.record === true
-              && pointerAdmission.get(agent) === signal && mayUseInstruments(agent, agent.id)
+              && passiveAdmission.get(agent) === signal && mayUseInstruments(agent, agent.id)
               && stepKey !== undefined && active.coordinatorAdmissible?.(agent, stepKey, signal) === true }
         },
       }, disposers)

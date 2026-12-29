@@ -233,7 +233,9 @@ function MappingEditor({ t, view, remote, observer, active = true, mode }: Props
           throw new Error(t('回执不符', 'Receipt mismatch'))
         committed = receipt.configuration
         const action = change.action === 'map' ? t('已绑定', 'Bound') : t('已解绑', 'Unbound')
-        setMessage(action + t(' · 操作修订 ', ' · Applied revision ') + receipt.appliedRevision + ' · ' + String(receipt.operationId))
+        const target = review?.detach ?? { id: kind === 'delivery' ? draft.batch : draft.workflowId, path: draft.source }
+        setMessage(action + ' · ' + target.id + ' · ' + target.path + t(' · 操作修订 ', ' · Applied revision ')
+          + receipt.appliedRevision + ' · ' + String(receipt.operationId))
         setDraft(emptyDraft(mode))
         void observer.refresh().catch(() => {})
       }
@@ -275,7 +277,7 @@ function MappingEditor({ t, view, remote, observer, active = true, mode }: Props
   return h('div', { style: grid },
     h('div', { style: row }, button(t('重新读取来源', 'Reload sources'), () => void request(), busy),
       page && h('span', null, t('配置修订 ', 'Configuration revision ') + page.configuration)),
-    message && h('div', { role: 'status' }, message),
+    message && h('div', { role: 'status', style: { overflowWrap: 'anywhere' } }, message),
     busy ? h('progress', { 'aria-label': t('正在核对来源…', 'Checking sources…') }) : page && (review
       ? h('div', { style: grid }, h('strong', null, review.detach ? t('请核对要解绑的来源', 'Check the source to unbind') : t('请核对来源和格式', 'Check the source and format')),
         h(MappingReview, { draft, mode, t, review }),
