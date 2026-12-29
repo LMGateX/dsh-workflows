@@ -261,7 +261,20 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     const used = sources.every(row => row.status === 'current') ? progress.inProgress : null
     return { configuration: doc.configuration, rows, sources, used, capacity, progress: used === null ? null : progress }
   }
-  return { get active() { return !!doc.bindings.length }, get configuration() { return doc.configuration }, apply, view,
+  // Reserved handles survive a stale or unreadable document. Only rows from this
+  // verified read, never the reservation index, can establish a grant identity.
+  async function taskSources(capacity: number | null = null) {
+    const current = await view(capacity)
+    const bindings = new Map(doc.bindings.map(binding => [binding.mapping.batch, binding]))
+    const sources = new Map<string, string>()
+    for (const { batch, node, workflowId, localTicketId } of current?.rows ?? []) {
+      const { rootHash, mapping } = bindings.get(batch)!
+      sources.set(keyOf(workflowId, localTicketId),
+        digest(JSON.stringify([key, rootHash, sourceKey(mapping), batch, node, workflowId, localTicketId])))
+    }
+    return { current, lookup: (workflowId: string, localTicketId: string) => sources.get(keyOf(workflowId, localTicketId)) }
+  }
+  return { get active() { return !!doc.bindings.length }, get configuration() { return doc.configuration }, apply, view, taskSources,
     includes: (workflowId: string, localTicketId: string) => handles.has(keyOf(workflowId, localTicketId)) }
 }
 

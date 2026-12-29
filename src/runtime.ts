@@ -103,10 +103,16 @@ async function decisionInputCut(ports: HostPorts, sessionId: string, signal: Abo
   }
 }
 
-interface DelegationJournal { readonly revision:number; readonly rows:readonly {readonly operationId:string;readonly parentSessionId:string;readonly fingerprint:string;readonly childId:string;readonly result:HostJson|null}[] }
+interface DelegationJournal { readonly revision:number; readonly rows:readonly {readonly operationId:string;readonly parentSessionId:string;readonly fingerprint:string;readonly taskStamp?:string;readonly childId:string;readonly result:HostJson|null}[] }
 function parseDelegationJournal(input:unknown):DelegationJournal {
   const d=record(input,'delegation journal',['revision','rows'])
-  return freeze({revision:revision(d.revision,'delegation revision'),rows:array(d.rows,'delegations').map(value=>{const r=record(value,'delegation',['operationId','parentSessionId','fingerprint','childId','result']);return {operationId:id(r.operationId,'operationId'),parentSessionId:id(r.parentSessionId,'parent'),fingerprint:id(r.fingerprint,'fingerprint'),childId:id(r.childId,'childId'),result:r.result===null?null:parseHostJson(r.result)}})})
+  return freeze({ revision: revision(d.revision, 'delegation revision'), rows: array(d.rows, 'delegations').map(value => {
+    const r = record(value, 'delegation', ['operationId','parentSessionId','fingerprint','childId','result','taskStamp'])
+    return { operationId: id(r.operationId, 'operationId'), parentSessionId: id(r.parentSessionId, 'parent'),
+      fingerprint: id(r.fingerprint, 'fingerprint'), childId: id(r.childId, 'childId'),
+      ...(r.taskStamp === undefined ? {} : { taskStamp: id(r.taskStamp, 'task stamp') }),
+      result: r.result === null ? null : parseHostJson(r.result) }
+  }) })
 }
 type DelegationAssignment = 'granted' | 'not-attempted' | 'failed' | 'unknown'
 interface DelegationRecovery { readonly assignment: DelegationAssignment }
@@ -191,11 +197,6 @@ function modelNativeStop<T extends Pick<OutcomeView,'outcome'|'observed'>>(stop:
   return safe.observed===observed?safe:{...safe,observed}
 }
 function denied(message: string): never { throw new ControlsError('access-denied',message) }
-/** This admission read failed before any write; keep the source unknown without inventing
- * an unacknowledged runtime mutation in the consumption durability frontier. */
-class LocalHandleReadUnavailable extends ControlsError {
-  constructor(){super('storage-uncertain','local task handles unavailable; no referenced admission was granted')}
-}
 function callerFor(principalId: string, sessionId: string, operator: string): HostCaller {
   return {kind:principalId===operator?'user':'agent',principalId,sessionId:principalId===operator?null:sessionId}
 }
@@ -242,6 +243,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   interface CurrentProof extends LiveProjectionProof {
     readonly key:string; readonly epoch:number; readonly sources:StorageProof; readonly history:number|null|undefined
     readonly teamToken?:string
+    readonly documentLanes?: boolean
     /** Only an unchanged, verified absence can skip re-reading an external decision source. */
     readonly unboundDecisions?: { readonly storage: object; readonly version: number }
     readonly observedAt:number; readonly eventDriven:boolean; readonly decisionOnly?:boolean
@@ -482,7 +484,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   },ports.authority)
   const storage=await ports.openRuntimeStorage(parseRuntimeDocument)
   const nativeDispatch=new AsyncLocalStorage<Dispatch>()
-  const delegateAssignmentWrite=new AsyncLocalStorage<true>()
+  const delegateAssignmentWrite=new AsyncLocalStorage<string>()
   const cachedSessions=new Map<string,SessionControlsView>(), nativeWindows=new Map<string,boolean>()
   // Trusted launch configuration, not a cwd capability inference: the Host tells the runtime
   // whether the optional delegate tool was actually registered.
@@ -744,7 +746,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           const beforeAssignments=new Set(old.assignments),afterAssignments=new Set(candidate.assignments)
           const affected=new Set([...beforeAssignments,...afterAssignments].filter(row=>!beforeAssignments.has(row)||!afterAssignments.has(row)).map(row=>row.instrumentInstanceId))
           const write=()=>storage.compareAndSwap(old.revision,next)
-          swapped=await writeSnapshotAuthority(affected,()=>delegateAssignmentWrite.getStore()===true?delegationCAS(write):write())
+          swapped=await writeSnapshotAuthority(affected,()=>delegateAssignmentWrite.getStore()!==undefined?delegationCAS(write):write())
         }else swapped=await storage.compareAndSwap(old.revision,next)
       }finally{for(const finish of settle)finish()}
       if(swapped){
@@ -796,11 +798,34 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     // read-only revalidation is also called by operations already holding the FIFO.
     return register&&ports.readSessionPolicy!==undefined?queue.run(readIdentity):readIdentity()
   }
-  /** Referenced admission requires a current local handle; native ticketless work stays unrestricted. */
-  /** Registered (workflow, ticket) pairs; a ticket id is only meaningful inside its own workflow. */
-  const registeredTickets=async(caller:HostCaller,sessionId:string):Promise<ReadonlySet<string>|null>=>{
-    try{const read=await instruments.read(caller.principalId,sessionId);return new Set(read.taskReferences.map(row=>row.workflowId+'\u0000'+row.localTicketId))}
-    catch{return null}
+  type TaskSources = (workflowId: string, localTicketId: string) => string | undefined
+  const noTaskSources: TaskSources = () => undefined
+  // Already inside the caller's permission cut: never re-enter the mapping tool's FIFO.
+  const mappedTaskSources = async (instance: InstrumentInstance, signal: AbortSignal): Promise<TaskSources> => {
+    const bindings = await deliveryBindings(instance, signal)
+    return bindings ? (await bindings.taskSources()).lookup : noTaskSources
+  }
+  const requireSource = (sources: TaskSources, workflowId: string, localTicketId: string) => {
+    const source = sources(workflowId, localTicketId)
+    if (!source) throw new ControlsError('invalid-input', 'task handle is not in a current, verified delivery mapping for this workflow')
+    return source
+  }
+  const mappedTaskSource = async (instance: InstrumentInstance, workflowId: string, localTicketId: string, signal: AbortSignal): Promise<string> =>
+    requireSource(await mappedTaskSources(instance, signal), workflowId, localTicketId)
+  const authorizedTaskSources = async (view: SessionControlsView, signal: AbortSignal, verified?: TaskSources,
+    granting?: 'assign' | 'delegate'): Promise<TaskSources> => {
+    const { policy, instance } = policyView(view)
+    const permitted = (current: EffectivePolicy | undefined) => !closing && fullCollaboration(current)
+      && current.controlWorkspaceId === instance.controlWorkspaceId && current.configurationRevision === policy.configurationRevision
+      && current.workspaceVerified && deliveryEnabled(current) && current.tools.record === true && current.tools.window
+      && (!granting || current.tools[granting])
+    const live = async () => permitted(policyView(view).policy) && (!ports.readSessionPolicy
+      || permitted(await readSessionPolicy(instance.ownerSessionId, signal)))
+    const unavailable = () => granting ? denied('current delivery mapping permission required') : noTaskSources
+    if (!await live()) return unavailable()
+    if (verified) return verified
+    const sources = await mappedTaskSources(instance, signal)
+    return await live() ? sources : unavailable()
   }
 /**
  * Mechanical outcome text for the main-agent health row. 'unobservable' states the absence of a
@@ -822,37 +847,78 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(value===undefined||value===null)return null
     try{return id(value,where)}catch{throw new ControlsError('invalid-input',where+' must be a non-empty opaque id, or null when this work belongs to no ticket')}
   }
-    const requireRegisteredTicket=async(caller:HostCaller,sessionId:string,workflowId:string,localTicketId:string):Promise<void>=>{
-    const known=await registeredTickets(caller,sessionId)
-    if(known===null)throw new LocalHandleReadUnavailable()
-    if(known.has(workflowId+'\u0000'+localTicketId))return
-    throw new ControlsError('invalid-input','task handle "'+localTicketId+'" is not registered in workflow "'+workflowId+'"; register a minimal workflows_record put-task-reference first, or omit workflowId for a ticketless research lane')
+  const requireRegisteredTicket = async (caller: HostCaller, sessionId: string, workflowId: string, localTicketId: string) => {
+    const { instance } = await controls.readSession(caller.principalId, sessionId)
+    return mappedTaskSource(instance, workflowId, localTicketId, new AbortController().signal)
   }
   /** Raw grants are upper bounds, not independent owner overrides. Verify every real edge
    * on each read/CAS attempt; restoring a parent scope intentionally restores its raw grants. */
-  const effectiveScope=async(doc:RuntimeDocument,sessionId:string,view:SessionControlsView,signal?:AbortSignal):Promise<InstrumentScope>=>{
+  const effectiveScope = async (doc: RuntimeDocument, sessionId: string, view: SessionControlsView, signal?: AbortSignal,
+    sources?: TaskSources, grants?: ReadonlyMap<string, TaskAssignment>): Promise<InstrumentScope> => {
     signal?.throwIfAborted()
-    const chain:string[]=[],seen=new Set<string>()
+    const chain: (TaskAssignment | undefined)[] = [], seen = new Set<string>()
     let cursor=sessionId
     while(cursor!==view.instance.ownerSessionId){
       if(seen.has(cursor))denied('cyclic task delegation chain')
-      seen.add(cursor);chain.push(cursor)
+      seen.add(cursor)
       const fact=await ports.authority.resolveSession(cursor,signal)
       signal?.throwIfAborted()
       if(fact?.kind!=='managed-child')denied('task delegation parent chain unavailable')
-      const row=doc.assignments.find(a=>a.sessionId===cursor)
+      const row = grants ? grants.get(cursor) : doc.assignments.find(a => a.sessionId === cursor)
+      chain.push(row)
       if(row&&(row.instrumentInstanceId!==view.instance.instrumentInstanceId||row.parentSessionId!==fact.parentSessionId))denied('task delegation parent or instance conflict')
       cursor=fact.parentSessionId
     }
-    let permission:InstrumentScope={kind:'coordinator'}
-    for(const child of chain.reverse()){
-      const row=doc.assignments.find(a=>a.sessionId===child)
-      const workflowId=row?.workflowId??null,ticketIds=row?.ticketIds??[]
-      permission=permission.kind==='coordinator'?{kind:'assigned',workflowId,ticketIds}
-        :permission.workflowId!==workflowId?{kind:'assigned',workflowId:null,ticketIds:[]}
-        :{kind:'assigned',workflowId,ticketIds:ticketIds.filter(ticket=>permission.kind==='assigned'&&permission.ticketIds.includes(ticket))}
+    if (!chain.length) return { kind: 'coordinator' }
+    const empty = { kind: 'assigned' as const, workflowId: null, ticketIds: [] }
+    const child = chain[0]
+    if (!child?.taskSources || child.workflowId === null) return empty
+    const workflowId = child.workflowId
+    const current = sources ?? await authorizedTaskSources(view, signal ?? new AbortController().signal)
+    let ticketIds = child.ticketIds
+    for (const grant of chain) {
+      if (grant?.workflowId !== workflowId || !grant.taskSources) return empty
+      const { taskSources } = grant
+      const allowed = new Set(grant.ticketIds.filter((ticket, i) => current(workflowId, ticket) === taskSources[i]))
+      ticketIds = ticketIds.filter(ticket => allowed.has(ticket))
+      if (!ticketIds.length) return empty
     }
-    return permission
+    return { kind: 'assigned', workflowId, ticketIds }
+  }
+  // Native observations survive an unavailable assignment. Check provenance once per
+  // collection, and resolve only real, currently associated delegation chains.
+  const nativeProjection = async (doc: RuntimeDocument, view: SessionControlsView, signal: AbortSignal,
+    facts: RuntimeDocument['nativeExecutions'], verified?: TaskSources) => {
+    const grants = new Map(doc.assignments.map(row => [row.sessionId, row]))
+    const documentLanes = facts.some(fact => grants.get(fact.sessionId)?.taskSources !== undefined)
+    const rows: ReturnType<typeof projectNativeExecution>[] = []
+    const sources = documentLanes ? await authorizedTaskSources(view, signal, verified).catch(() => {
+      signal.throwIfAborted()
+      return noTaskSources
+    }) : noTaskSources
+    for (const fact of facts) {
+      const grant = grants.get(fact.sessionId)
+      let assignment: Pick<TaskAssignment, 'workflowId' | 'ticketIds'> | undefined
+      if (grant?.instrumentInstanceId === view.instance.instrumentInstanceId && grant.parentSessionId === fact.parentSessionId) {
+        if (grant.workflowId === null) assignment = grant
+        else if (grant.taskSources) {
+          try {
+            const permission = await effectiveScope(doc, fact.sessionId, view, signal, sources, grants)
+            if (permission.kind === 'assigned' && permission.ticketIds.length) assignment = permission
+          } catch { signal.throwIfAborted() }
+        }
+      }
+      rows.push(projectNativeExecution(fact, assignment, ports.liveAgent(fact.sessionId) as unknown as { readonly status?: string } | undefined))
+    }
+    return { rows, documentLanes }
+  }
+  const grantSources = async (doc: RuntimeDocument, view: SessionControlsView, parent: string,
+    workflowId: string | null, ticketIds: readonly string[], signal: AbortSignal, tool: 'assign' | 'delegate') => {
+    const sources = workflowId === null ? noTaskSources : await authorizedTaskSources(view, signal, undefined, tool)
+    const permission = await effectiveScope(doc, parent, view, signal, sources)
+    if (permission.kind === 'assigned' && workflowId !== null && (permission.workflowId !== workflowId
+        || ticketIds.some(ticket => !permission.ticketIds.includes(ticket)))) denied('delegation exceeds current actual parent assignment')
+    return workflowId === null ? [] : ticketIds.map(ticket => requireSource(sources, workflowId, ticket))
   }
   const scope=async(principal:string,sessionId:string,view:SessionControlsView,signal?:AbortSignal):Promise<InstrumentScope>=>{
     signal?.throwIfAborted()
@@ -863,7 +929,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     signal?.throwIfAborted()
     return effectiveScope(current,sessionId,view,signal)
   }
-  const authority:InstrumentAuthority={async resolveAccess(principal,sessionId,instance,_access,signal){
+  const authority:InstrumentAuthority={assignmentSource: 'delivery', async resolveAccess(principal,sessionId,instance,_access,signal){
     const caller=callerFor(principal,sessionId,ports.operatorPrincipal)
     await check(caller,sessionId,signal)
     const view=await controls.readSession(principal,sessionId,signal)
@@ -1380,11 +1446,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     if(coordinator&&wants('native-execution')&&runtime!==undefined){
       // The durable collection already has one current fact per child; the injection/UI cap is not a model query limit.
       const facts=runtime.nativeExecutions.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId)
-      const nativeRows=facts.map(fact=>{
-        const assignment=runtime.assignments.find(row=>row.sessionId===fact.sessionId&&row.instrumentInstanceId===view.instance.instrumentInstanceId)
-        const value=projectNativeExecution(fact,assignment,ports.liveAgent(fact.sessionId) as unknown as {readonly status?:string}|undefined)
-        return {...modelSource('native-execution',[fact.sessionId],sourceVersion([runtime.revision,value.activity,fact.recordedAt]),value),recordId:fact.sessionId,durable:false,preview:{...value}}
-      })
+      const nativeRows=(await nativeProjection(runtime, view, signal, facts)).rows.map(value => ({
+        ...modelSource('native-execution', [value.sessionId], sourceVersion([runtime.revision, value.activity, value.recordedAt, value.lane]), value),
+        recordId: value.sessionId, durable: false, preview: { ...value },
+      }))
       add('native-execution',nativeRows,nativeRows.map(row=>[row.key,row.sourceVersion]))
     }else if(coordinator&&wants('native-execution'))add('native-execution',[],null,'unknown',runtimeMissing)
     const stops=(stopFacts??[]).map(stop=>{
@@ -1448,7 +1513,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         const allowed=row.sessionId===sessionId||row.parentSessionId===sessionId
         if(!allowed)denied('assignment detail requires self or authenticated direct parent')
         const permission=await effectiveScope(runtime,row.sessionId,view,signal)
-        const effective=permission.kind==='coordinator'?row:{...row,workflowId:permission.workflowId,ticketIds:permission.ticketIds}
+        const { taskSources: _, ...visible } = row
+        const effective=permission.kind==='coordinator'?visible:{...visible,workflowId:permission.workflowId,ticketIds:permission.ticketIds}
         if(who.scope.kind==='assigned'&&(effective.workflowId!==null&&effective.workflowId!==who.scope.workflowId||effective.ticketIds.some(ticket=>who.scope.kind==='assigned'&&!who.scope.ticketIds.includes(ticket))))throw new ControlsError('revision-conflict','assignment body exceeds model authorization cut')
         source=modelSource(domain,[row.sessionId],sourceVersion(effective),effective);break
       }
@@ -1558,12 +1624,13 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     // Native execution facts are owner-coordinator data. An assigned child gets one restricted
     // health row, never sibling facts; a recorded write failure is surfaced, never hidden.
     let nativeExecutions:NonNullable<RuntimeSnapshot['nativeExecutions']>=[]
+    const tasks = await maps?.taskSources(view.policy.windows.ticketWindowSize)
+    let documentLanes = false
     if(permission.kind==='coordinator'){
       const ownerFacts=runtimeDocument.nativeExecutions.filter(row=>row.instrumentInstanceId===view.instance.instrumentInstanceId)
-      nativeExecutions=latestNativeExecutions(ownerFacts).map(fact=>{
-        const assignment=runtimeDocument.assignments.find(row=>row.sessionId===fact.sessionId&&row.instrumentInstanceId===view.instance.instrumentInstanceId)
-        return projectNativeExecution(fact,assignment,ports.liveAgent(fact.sessionId) as unknown as {readonly status?:string}|undefined)
-      })
+      const projection = await nativeProjection(runtimeDocument, view, signal, latestNativeExecutions(ownerFacts), tasks?.lookup)
+      nativeExecutions = projection.rows
+      documentLanes = projection.documentLanes
       const failure=[...nativeExecutionFailures].find(([sessionId,row])=>row.owner===view.instance.instrumentInstanceId
         ||row.owner===null&&cachedSessions.get(sessionId)?.instance.instrumentInstanceId===view.instance.instrumentInstanceId)
       if(failure!==undefined)health.push({scope:'native-executions',status:'unknown',reason:failure[1].reason})
@@ -1618,6 +1685,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     }
     signal.throwIfAborted()
     const assignment=runtimeDocument.assignments.find(row=>row.sessionId===sessionId),assignmentScope=assignment===undefined?null:await effectiveScope(runtimeDocument,sessionId,view,signal)
+    // The operator may inspect a child as coordinator; its own scope key never reflects the child grant.
+    documentLanes ||= permission.kind === 'coordinator' && assignment?.taskSources !== undefined
     // This adapter was opened at Host mount and only reads an immutable value.
     // End the wait on abort without abandoning accepted writes or publishing a late cut.
     const grants=await waitForAbort(signal,()=>ports.readPolicyGrants());signal.throwIfAborted()
@@ -1625,7 +1694,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const delivery=team?.summary.role==='lead'&&permission.kind==='coordinator'
       ?teamDeliveryAtCut(team,view.instance,runtimeDocument,liveCut,true):undefined
     const renderedTeam=team?.summary.role==='lead'&&delivery!==undefined?{...team.summary,delivery}:team?.summary
-    const deliveryMap = await maps?.view(view.policy.windows.ticketWindowSize)
+    const deliveryMap = tasks?.current
     if (records) {
       const decisions = await decisionView(view, projectionOwner(view, sessionId, permission) ? decisionStore : null)
       records = documentRecords(records, decisions, deliveryMap ? maps?.includes : undefined) as typeof records
@@ -1667,13 +1736,15 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       return frozen
     }
     const current:CurrentProof|undefined=currentOnly?{key:projectionKey,liveToken,dependencies,epoch,sources,history:undefined,observedAt:performance.now(),
+      documentLanes,
       ...(team===undefined?{}:{teamToken:teamVersion(team)!}),
       ...(!decisionStore?.active && unboundDecisions && { unboundDecisions }),
       eventDriven:liveCut.reusable&&sources.every(proof=>typeof proof==='number')&&windowView?.S.countKnown===true
         &&ownerDecisionPolicy.status!=='unknown'&&!health.some(row=>['stale','unknown','unavailable','error','failed'].includes(row.status))}:undefined
     attachCurrentCut(value,current)
     if(!currentOnly)project.record(projectionBase,epoch,view.instance.instrumentInstanceId)
-    projectionCache.delete(projectionBase);projectionCache.set(projectionBase,{key:projectionKey,liveToken,dependencies,value,...(current===undefined?{}:{current})})
+    projectionCache.delete(projectionBase)
+    if (!documentLanes) projectionCache.set(projectionBase,{key:projectionKey,liveToken,dependencies,value,...(current===undefined?{}:{current})})
     while(projectionCache.size>64)projectionCache.delete(projectionCache.keys().next().value as string)
     return value
     }
@@ -1723,7 +1794,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       if(value.health.some(row=>row.status==='unknown'&&readScopes.has(row.scope)))throw new Error('current instrument sources could not be read')
       return attachCurrentCut({...value,authorizationScope:current.scope},verifiedCurrentCuts.get(value))
     }})
-  const preCommit=(error:unknown):boolean=>isPreCommitRejection(error)||error instanceof HostOperationError||error instanceof LocalHandleReadUnavailable
+  const preCommit=(error:unknown):boolean=>isPreCommitRejection(error)||error instanceof HostOperationError
   const track=<T>(instanceId:string,effect:()=>Promise<T>):Promise<T>=>{
     const settle=stateWrite(instanceId)
     // Also invalidate after settlement: an earlier read may still be resolving identity
@@ -2187,7 +2258,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const unbound = priorCut?.unboundDecisions
     const refreshMapped = owner && !decisionOnly && !team && ports.readDeliverySource !== undefined
       && (!unbound || versionedStorageProof(unbound.storage) !== unbound.version)
-    const held=!refreshMapped&&priorCut!==undefined&&priorCut.key===projectionKey&&priorCut.epoch===prepareEpoch&&!stateWriting(instanceId)&&(decisionOnly||!historyFailures.has(instanceId))
+    const held=!refreshMapped&&priorCut!==undefined&&!priorCut.documentLanes&&priorCut.key===projectionKey&&priorCut.epoch===prepareEpoch&&!stateWriting(instanceId)&&(decisionOnly||!historyFailures.has(instanceId))
       &&(priorCut.failure===true||!initialSources.includes(null)&&initialHistory!==null)
       &&sameSources(priorCut.sources,initialSources)&&initialHistory===priorCut.history
       &&priorCut.liveToken===initialLive.token(priorCut.dependencies)
@@ -2365,7 +2436,11 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     // actual call still needs the full current lineage and grant check above.
     async deliveryAssigned(sessionId, ownerSessionId, signal) {
       const doc = await load(signal)
-      return doc.assignments.some(row => row.sessionId === sessionId && row.parentSessionId === ownerSessionId && row.ticketIds.length > 0)
+      if (!doc.assignments.some(row => row.sessionId === sessionId && row.parentSessionId === ownerSessionId && row.taskSources)) return false
+      const view = await controls.readSession(ports.operatorPrincipal, sessionId, signal)
+      if (view.instance.ownerSessionId !== ownerSessionId || view.association.parentSessionId !== ownerSessionId) return false
+      const permission = await effectiveScope(doc, sessionId, view, signal)
+      return permission.kind === 'assigned' && permission.ticketIds.length > 0
     },
     withDeliveryContext,
     async serializePolicyPermission(effect,options){
@@ -2984,22 +3059,28 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const operationId=id(r.operationId??exec.callId,'operationId'),view=await identity(caller,caller.sessionId,exec.signal)
       const requireDelegationPolicy=async()=>{requireManagementTool(view,caller,'delegate');if(!await managingView(view,caller.sessionId!))throw new ControlsError('feature-disabled','collaboration is unavailable for this session')}
       const workflowId=r.workflowId===undefined?null:id(r.workflowId,'workflowId'),ticketIds=r.ticketIds===undefined?[]:array(r.ticketIds,'ticketIds').map(value=>id(value,'ticketId'))
-      if(new Set(ticketIds).size!==ticketIds.length||workflowId===null&&ticketIds.length>0)throw new ControlsError('invalid-input','invalid assignment set: ticketIds must be unique and require an explicit workflowId')
-      const checkGrant=async()=>{await check(caller,caller.sessionId!,exec.signal);requireManagementTool(view,caller,'delegate');const permission=await scope(caller.principalId,caller.sessionId!,await controls.readSession(caller.principalId,caller.sessionId!));if(permission.kind==='assigned'&&((workflowId!==null&&permission.workflowId!==workflowId)||ticketIds.some(ticket=>!permission.ticketIds.includes(ticket))))denied('delegation exceeds actual parent assignment scope');if(workflowId!==null)for(const ticket of ticketIds)await requireRegisteredTicket(caller,caller.sessionId!,workflowId,ticket)}
-      await checkGrant()
-      if(workflowId!==null){
-        if(ticketIds.length===0)throw new ControlsError('invalid-input','delegation on workflow "'+workflowId+'" must name recorded ticketIds; record the ticket first, or omit workflowId for a ticketless research lane')
+      if (new Set(ticketIds).size !== ticketIds.length || (workflowId === null) !== (ticketIds.length === 0))
+        throw new ControlsError('invalid-input', 'ticketIds must be unique and supplied together with workflowId')
+      const checkGrant = async () => {
+        await check(caller, caller.sessionId!, exec.signal)
+        const parent = await controls.readSession(caller.principalId, caller.sessionId!, exec.signal)
+        requireManagementTool(parent, caller, 'delegate')
+        if (parent.instance.instrumentInstanceId !== view.instance.instrumentInstanceId) denied('delegation owner changed')
+        const doc = await load(exec.signal)
+        const sources = await grantSources(doc, parent, caller.sessionId!, workflowId, ticketIds, exec.signal, 'delegate')
+        return { doc, stamp: sourceVersion(sources) }
       }
       // Preserve the request identity of existing ordinary delegations across upgrades.
       const fingerprint=createHash('sha256').update(JSON.stringify([caller.sessionId,r.description,r.prompt,provider,null,r.workflowId??null,r.ticketIds??[]])).digest('hex')
       const journal=await ports.openUnitStorage('delegation_'+createHash('sha256').update(view.instance.instrumentInstanceId).digest('hex').slice(0,48),parseDelegationJournal)
       const intent=await queue.run(async()=>{
-        await check(caller,caller.sessionId!,exec.signal)
+        const { stamp } = await checkGrant()
         const raw=await journal.read(),old=raw===undefined?{revision:0,rows:[]}:parseDelegationJournal(raw),prior=old.rows.find(row=>row.operationId===operationId)
         if(prior){if(prior.fingerprint!==fingerprint)throw new ControlsError('operation-conflict','delegation operationId changed request');return {row:prior,replayed:true}}
         // Read existing receipts even when creation is no longer supported.
         if(!ports.createContinuable)throw new HostOperationError('unsupported','native continuable creation is unavailable; no child was requested')
-        const row={operationId,parentSessionId:caller.sessionId!,fingerprint,childId:randomUUID(),result:null}
+        const row={operationId,parentSessionId:caller.sessionId!,fingerprint,childId:randomUUID(),result:null,
+          ...(workflowId === null ? {} : { taskStamp: stamp })}
         if(!await journal.compareAndSwap(old.revision,{revision:increment(old.revision),rows:[...old.rows,row]}))throw new ControlsError('concurrent-update','delegation intent changed')
         return {row,replayed:false}
       })
@@ -3008,9 +3089,17 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       // it never creates, grants or rewrites history. An unreadable recovery is null, not a failure.
       const recoveryFor=async(childId:string):Promise<DelegationRecovery|null>=>{
         try{
-          const assignmentRow=(await load()).assignments.find(row=>row.sessionId===childId&&row.parentSessionId===caller.sessionId)
-          await checkGrant()
-          return freeze({assignment:delegationAssignment(assignmentRow,view.instance.instrumentInstanceId,workflowId,ticketIds)})
+          return await queue.run(async () => {
+            const { doc, stamp } = await checkGrant()
+            const row = doc.assignments.find(row => row.sessionId === childId && row.parentSessionId === caller.sessionId)
+            if (workflowId !== null && intent.row.taskStamp !== stamp) return null
+            if (row && workflowId !== null) {
+              const ordered = ticketIds.map(ticket => row.taskSources?.[row.ticketIds.indexOf(ticket)])
+              if (ordered.includes(undefined) || sourceVersion(ordered) !== stamp) return null
+            }
+            if (row && (await ports.sessionFacts(childId, exec.signal)).header.parentSession !== caller.sessionId) return null
+            return freeze({ assignment: delegationAssignment(row, view.instance.instrumentInstanceId, workflowId, ticketIds) })
+          })
         }catch{return null}
       }
       if(intent.replayed){
@@ -3025,7 +3114,6 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         }
         return parseHostJson({accepted:null,childId:intent.row.childId,replayed:true,recording:'unknown',assignment:'unknown',recovery:await recoveryFor(intent.row.childId)})
       }
-      await checkGrant()
       let dispatch:Dispatch|null=null
       if(view.policy.extensionEnabled&&view.policy.features.windows.requested){
         try{
@@ -3035,7 +3123,15 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         }catch(error){exec.signal.throwIfAborted();if(error instanceof ControlsError&&['access-denied','invalid-input','operation-conflict','feature-disabled'].includes(error.code))throw error}
       }
       let receipt:Awaited<ReturnType<NonNullable<HostPorts['createContinuable']>>>
-      try{exec.signal.throwIfAborted();await requireDelegationPolicy();const create=()=>ports.createContinuable!(exec,{provider,label:r.description as string,prompt:r.prompt as string,childId:intent.row.childId});receipt=await (dispatch?nativeDispatch.run(dispatch,create):create())}
+      let stamp: string
+      try {
+        exec.signal.throwIfAborted()
+        await requireDelegationPolicy()
+        stamp = (await queue.run(checkGrant)).stamp
+        if (workflowId !== null && stamp !== intent.row.taskStamp) denied('delegation task source changed before creation')
+        const create = () => ports.createContinuable!(exec,{provider,label:r.description as string,prompt:r.prompt as string,childId:intent.row.childId})
+        receipt = await (dispatch ? nativeDispatch.run(dispatch,create) : create())
+      }
       catch(error){if(dispatch)try{await track(view.instance.instrumentInstanceId,async()=>{if(await managingView(view,caller.sessionId!))await sendReceipt(dispatch!.execution.token,'unknown')})}catch{}throw error}
       finally{if(dispatch)dispatch.accepting=false}
       if(dispatch&&!dispatch.observed)try{await track(view.instance.instrumentInstanceId,async()=>{if(await managingView(view,caller.sessionId!))await sendReceipt(dispatch!.execution.token,'unknown')})}catch{}
@@ -3050,7 +3146,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         if(facts.header.id!==receipt.childId)throw new ControlsError('association-conflict','native header differs from accepted child identity')
         if(facts.header.origin!=='subagent'||facts.header.parentSession!==caller.sessionId)throw new ControlsError('association-conflict','native parent differs from actual caller')
         await requireDelegationPolicy()
-        try{await delegateAssignmentWrite.run(true,()=>facade.assign!(caller,{sessionId:receipt.childId,workflowId,ticketIds},exec.signal))}
+        try{await delegateAssignmentWrite.run(stamp,()=>facade.assign!(caller,{sessionId:receipt.childId,workflowId,ticketIds},exec.signal))}
         catch(error){assignment=storageUncertain(error)?'unknown':'failed';throw error}
         assignment='granted'
       }catch(error){
@@ -3067,24 +3163,30 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     async assign(caller,input,signal){
       const r=record(input,'task delegation',['sessionId','workflowId','ticketIds']),target=id(r.sessionId,'child sessionId'),workflowId=optionalTicketId(r.workflowId,'workflowId')
       const ticketIds=r.ticketIds===undefined?[]:array(r.ticketIds,'ticketIds').map(value=>id(value,'ticketId'))
-      if(new Set(ticketIds).size!==ticketIds.length||workflowId===null&&ticketIds.length>0)throw new ControlsError('invalid-input','invalid assignment set: ticketIds must be unique and require an explicit workflowId')
+      if(new Set(ticketIds).size!==ticketIds.length||(workflowId===null)!==(ticketIds.length===0))throw new ControlsError('invalid-input','ticketIds must be unique and supplied together with workflowId')
       const parent=await identity(caller,caller.sessionId!,signal),facts=await ports.sessionFacts(target,signal)
       if(facts.header.origin!=='subagent'||facts.header.parentSession!==caller.sessionId)denied('task grant requires actual direct managed child')
       const child=await queue.run(async()=>{requireManagementTool(parent,caller,'assign');await requireCollaboration(target,signal);return ensureSession(ports.operatorPrincipal,target,signal)})
       if(child.instance.instrumentInstanceId!==parent.instance.instrumentInstanceId)denied('cannot grant another owner instance')
-      return track(parent.instance.instrumentInstanceId,async()=>{
+      const saved = await track(parent.instance.instrumentInstanceId,async()=>{
         await check(caller,caller.sessionId!,signal);requireManagementTool(parent,caller,'assign');signal.throwIfAborted()
         const currentParent=await controls.readSession(caller.principalId,caller.sessionId!),currentChild=await controls.readSession(ports.operatorPrincipal,target)
         if(currentParent.instance.instrumentInstanceId!==currentChild.instance.instrumentInstanceId)denied('task grant identity changed')
         return update(async old=>{
-          const permission=await effectiveScope(old,caller.sessionId!,currentParent)
+          const taskSources = await grantSources(old, currentParent, caller.sessionId!, workflowId, ticketIds, signal, 'assign')
+          const expected = delegateAssignmentWrite.getStore()
+          if (expected !== undefined && sourceVersion(taskSources) !== expected) denied('delegation task source changed during creation')
           const actual=await ports.sessionFacts(target,signal)
           if(actual.header.origin!=='subagent'||actual.header.parentSession!==caller.sessionId)denied('task grant parent changed')
-          if(permission.kind==='assigned'&&((workflowId!==null&&permission.workflowId!==workflowId)||ticketIds.some(t=>!permission.ticketIds.includes(t))))denied('delegation exceeds current actual parent assignment')
-          if(workflowId!==null)for(const ticket of ticketIds)await requireRegisteredTicket(caller,caller.sessionId!,workflowId,ticket)
-          return {...old,assignments:[...old.assignments.filter(a=>a.sessionId!==target),{sessionId:target,parentSessionId:caller.sessionId!,instrumentInstanceId:currentParent.instance.instrumentInstanceId,workflowId,ticketIds}]}
+          const provenance = workflowId === null ? {} : { taskSources }
+          return {...old,assignments:[...old.assignments.filter(a=>a.sessionId!==target),{sessionId:target,parentSessionId:caller.sessionId!,instrumentInstanceId:currentParent.instance.instrumentInstanceId,workflowId,ticketIds,...provenance}]}
         })
       })
+      const { taskSources: _, ...assignment } = saved.assignments.find(row => row.sessionId === target)!
+      const receipt = freeze({ assignments: [assignment] })
+      const outcome = modelMutationOutcomes.get(saved)
+      if (outcome) modelMutationOutcomes.set(receipt, outcome)
+      return receipt
     },
     async dispose(){closing=true;notificationLifetime.abort();guard();await Promise.allSettled([...notificationFlights.values()]);await queue.drain();nativeDispatch.disable();cachedSessions.clear();nativeWindows.clear();baselines.clear();managedExecutions.clear()}
   }

@@ -30,6 +30,8 @@ export interface TaskAssignment {
   readonly sessionId: string; readonly parentSessionId: string
   readonly instrumentInstanceId: string; readonly workflowId: string | null
   readonly ticketIds: readonly string[]
+  /** Aligned with ticketIds. A legacy grant without provenance cannot identify a mapped task. */
+  readonly taskSources?: readonly string[]
 }
 export interface ExecutionBinding extends ExecutionToken {
   readonly sessionId: string; readonly parentSessionId: string
@@ -55,11 +57,15 @@ export const parseRuntimeDocument = immutableDocumentParser((value): RuntimeDocu
     const r = record(value, 'runtime bindings', ['schemaVersion', 'revision', 'assignments', 'bindings', 'notifications', 'nativeExecutions', 'teamLinks'])
     if(r.schemaVersion !== 1) throw new ControlsError('invalid-state','unsupported runtime binding schema')
     const assignments = array(r.assignments, 'assignments').map(value => {
-      const a = record(value, 'assignment', ['sessionId','parentSessionId','instrumentInstanceId','workflowId','ticketIds'])
+      const a = record(value, 'assignment', ['sessionId','parentSessionId','instrumentInstanceId','workflowId','ticketIds','taskSources'])
       const workflowId = a.workflowId === null ? null : id(a.workflowId, 'workflowId')
       const ticketIds = array(a.ticketIds, 'ticketIds').map(value => id(value, 'ticketId'))
       if (new Set(ticketIds).size !== ticketIds.length || workflowId === null && ticketIds.length > 0) throw new ControlsError('invalid-state','invalid task permission set')
-      return { sessionId: id(a.sessionId,'sessionId'), parentSessionId: id(a.parentSessionId,'parentSessionId'), instrumentInstanceId: id(a.instrumentInstanceId,'instrumentInstanceId'), workflowId, ticketIds }
+      const taskSources = a.taskSources === undefined ? undefined : array(a.taskSources, 'taskSources').map(value => id(value, 'task source'))
+      if (taskSources && (!ticketIds.length || taskSources.length !== ticketIds.length || taskSources.some(value => !/^[a-f0-9]{64}$/u.test(value))))
+        throw new ControlsError('invalid-state','invalid task source fingerprints')
+      return { sessionId: id(a.sessionId,'sessionId'), parentSessionId: id(a.parentSessionId,'parentSessionId'), instrumentInstanceId: id(a.instrumentInstanceId,'instrumentInstanceId'), workflowId, ticketIds,
+        ...(taskSources ? { taskSources } : {}) }
     })
     const bindings = array(r.bindings, 'bindings').map(value => {
       const b = record(value, 'binding', ['sessionId','parentSessionId','instrumentInstanceId','executionId','generation','leaseId','runtimeId','released'])

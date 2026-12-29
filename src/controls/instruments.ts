@@ -18,6 +18,8 @@ export type InstrumentScope = { readonly kind: 'coordinator' }
 export interface InstrumentAccess { readonly author: InstrumentAuthor; readonly scope: InstrumentScope }
 /** The authenticated host derives actual author and delegated assignment, never the command. */
 export interface InstrumentAuthority {
+  /** Document grants never authorize same-name records or leases in the legacy store. */
+  readonly assignmentSource?: 'delivery'
   resolveAccess(principal: string, sessionId: string, instance: InstrumentInstance, access: 'read' | 'write', signal?: AbortSignal): Promise<InstrumentAccess>
 }
 export interface InstrumentFilter { readonly workflowId?: string; readonly afterRevision?: number }
@@ -420,7 +422,7 @@ export class SessionInstruments {
     signal?.throwIfAborted()
     const parsedFilter = this.filter(filter)
     const context = await this.context(principal, sessionId, 'read', signal)
-    const document = await this.load(context.controls.instance, signal)
+    const document = await this.visibleDocument(context.controls.instance, context.access, signal)
     const policy = await this.policyState(context.controls.instance)
     signal?.throwIfAborted()
     return this.supportSnapshot(this.snapshot(document, context.access, parsedFilter, context.controls.policy.decisionOnly),context.controls,policy)
@@ -431,7 +433,7 @@ export class SessionInstruments {
    * reusing a projection of that exact parsed document and current reader/policy. */
   async readObserved(principal: string, sessionId: string, signal: AbortSignal): Promise<InstrumentSnapshot> {
     const { controls, access } = await this.context(principal, sessionId, 'read', signal)
-    const document = await this.load(controls.instance, signal)
+    const document = await this.visibleDocument(controls.instance, access, signal)
     const policy = await this.policyState(controls.instance, signal)
     signal.throwIfAborted()
     const now = this.now(), feature = controls.policy.features.pendingDecisions.status === 'configured'
@@ -447,7 +449,7 @@ export class SessionInstruments {
   private async currentCut(principal: string, sessionId: string, signal?: AbortSignal) {
     const { controls, access } = await this.context(principal, sessionId, 'read', signal)
     const { instance } = controls
-    const document = await this.load(instance, signal)
+    const document = await this.visibleDocument(instance, access, signal)
     signal?.throwIfAborted()
     const state = currentIndex(document), { scope, author } = access
     const withinWorkflow = (row: { workflowId: string }): boolean => scope.kind === 'coordinator' || row.workflowId === scope.workflowId
@@ -508,7 +510,7 @@ export class SessionInstruments {
   /** @internal Projection of one freshly authorized read cut. The Runtime owns both
    * authorization barriers; this source method has no Remote or model tool entry point. */
   async readSummaryAtCut(instance: InstrumentInstance, access: InstrumentAccess, signal?: AbortSignal): Promise<InstrumentSummary> {
-    const document = await this.load(instance, signal)
+    const document = await this.visibleDocument(instance, access, signal)
     const current = currentDecisionIndex(document)
     let pendingUserDecisionCount = 0
     for (const decision of current.decisions) {
@@ -528,7 +530,7 @@ export class SessionInstruments {
       return freeze({ workflows: [], needsRecordCheck: false,
         summary: { ...summary, totalTickets: 0, totalTaskReferences: 0, awaitingImplementationCount: 0 } })
     }
-    const document = await this.load(instance, signal)
+    const document = await this.visibleDocument(instance, access, signal)
     signal.throwIfAborted()
     const state = currentIndex(document), { scope } = access
     const withinWorkflow = (workflowId: string) => scope.kind === 'coordinator' || workflowId === scope.workflowId
@@ -784,7 +786,14 @@ export class SessionInstruments {
     const rawAccess=await this.authority.resolveAccess(actor, session, controls.instance, mode, mode === 'read' ? signal : undefined)
     signal?.throwIfAborted()
     const access = parseAccess(rawAccess, actor, session)
+    if (mode === 'write' && this.authority.assignmentSource === 'delivery' && access.scope.kind === 'assigned')
+      throw new ControlsError('access-denied', 'document assignment does not authorize legacy records')
     return { controls, access }
+  }
+  private async visibleDocument(instance: InstrumentInstance, access: InstrumentAccess, signal?: AbortSignal) {
+    const document = await this.load(instance, signal)
+    return this.authority.assignmentSource === 'delivery' && access.scope.kind === 'assigned'
+      ? initialInstrumentDocument(instance) : document
   }
   private async load(instance: InstrumentInstance, signal?:AbortSignal): Promise<InstrumentDocument> {
     signal?.throwIfAborted()

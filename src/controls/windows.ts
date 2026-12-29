@@ -826,12 +826,18 @@ export class SessionWindows {
     const depth = S.depth === null ? null : { direct: S.depth.direct, deeper: S.depth.deeper, unknown: S.depth.unknown }
     return { S: { ...S, depth } }
   }
+  // Lease rows lack document provenance. Their handles alone cannot prove that a
+  // new assignment is entitled to read an earlier execution. Ticketless reads stay unchanged.
+  #visible(scope: InstrumentScope, row: { workflowId: string | null; localTicketId: string | null }) {
+    if (this.#authority.assignmentSource === 'delivery' && scope.kind === 'assigned' && row.workflowId !== null) return false
+    return allowed(scope, row)
+  }
   async #readModelRows(principal: string, sessionId: string, selection: WindowModelRowSelection, signal?: AbortSignal): Promise<WindowModelRows> {
     const { controls: { instance }, scope } = await this.#context(principal, sessionId, 'read', signal)
     const document = await this.#load(instance, signal)
     signal?.throwIfAborted()
     return freeze({ instance, revision: document.revision, scope,
-      ...(selection.executions ? { executions: document.executions.filter(row => allowed(scope, row)).map(row => projectExecution(row, this.#runtimeId)) } : {}),
+      ...(selection.executions ? { executions: document.executions.filter(row => this.#visible(scope, row)).map(row => projectExecution(row, this.#runtimeId)) } : {}),
     })
   }
   async #reserve(principal: string, sessionId: string, input: ExecutionRequest): Promise<ExecutionReservation> {
@@ -1055,7 +1061,7 @@ export class SessionWindows {
     return freeze({ instance: { instrumentInstanceId: document.instrumentInstanceId, ownerSessionId: document.ownerSessionId, controlWorkspaceId: document.controlWorkspaceId },
       revision: document.revision, configurationRevision: policy.configurationRevision, capability: this.#capability, status,
       reason: unknown ? (knowledgeUnknown ? runtimeKnowledge.reason : 'execution-reconciliation-required') : this.#capability === 'unsupported' ? 'host-admission-unsupported' : feature.reason,
-      scope: context.scope, runtimeKnowledge, nativeBaseline, executions: executions.filter(row => allowed(context.scope, row)), S })
+      scope: context.scope, runtimeKnowledge, nativeBaseline, executions: executions.filter(row => this.#visible(context.scope, row)), S })
   }
   #contention(): never { throw new ControlsError('concurrent-update', 'window changed repeatedly; retry against durable state') }
 }
