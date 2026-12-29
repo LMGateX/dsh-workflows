@@ -40,11 +40,11 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 ## 实包、冷启动、实页与尾查（V02、V04–05、V10–11、V14）
 
-目标为 Workflows **0.32.0**。以下四项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
+目标为 Workflows **0.33.0**。以下四项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
 
 | 变量 | 原版 CLI | 使用阶段 |
 |---|---|---|
-| `DSH_CONTROLS_HOST_ROOT` | `0.4.0-rc.1` | 候选、实页、v0.28.0、v0.29.0、v0.29.1、v0.29.2、v0.30.0、v0.31.0 同宿主升级及所有 `upgrade`、`cold`、`reopen`、`refresh`、`install-disabled`、`verify-disabled` |
+| `DSH_CONTROLS_HOST_ROOT` | `0.4.0-rc.1` | 候选、实页、v0.28.0、v0.29.0、v0.29.1、v0.29.2、v0.30.0、v0.31.0、v0.32.0 同宿主升级及所有 `upgrade`、`cold`、`reopen`、`refresh`、`install-disabled`、`verify-disabled` |
 | `DSH_CONTROLS_ALPHA2_HOST_ROOT` | `0.4.0-alpha.2` | v0.26.0、v0.27.0、v0.27.1 安装旧包、建态和停用 |
 | `DSH_CONTROLS_ALPHA1_HOST_ROOT` | `0.4.0-alpha.1` | v0.23.0、v0.24.0、v0.25.0、v0.25.1 安装旧包及建立旧态 |
 | `DSH_CONTROLS_OLD_HOST_ROOT` | `0.3.0-rc.4` | v0.16.0 至 v0.22.0 安装旧包及建立旧态；v0.18.1 停用；独立 v0.15.0 历史对照 |
@@ -59,7 +59,9 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 `skill-loader-upgrade` 在原宿主建态，换目标 CLI 冷开同一隔离目录。跨引擎时先核旧包因版本被拒，再安装；同引擎直接更新。每个起点核对[固定提交及重包散列](../../skill-loader-upgrade.test.mjs)。禁用入口保留禁用；启用入口核升级和两次冷开、原生加载器、会话原引用与旧证据。仅验证管理器从新文件路径原位更新。
 
-旧主动窗口只在 0.29.2 及更早的前态使用。0.30.0 与 0.31.0 核单文档、部分答复和无租约责任；0.31.0 另以同一文档核 T 9 → 8。常规 11 次直升、4 次停用升级及一次 0.23.0 冷热切换。`DSH_UPGRADE_MATRIX=all` 可扩展到 20 + 10 + 1；[覆盖分界](../../../docs/adr/0005-passive-slots-and-test-scope.md)。
+旧主动窗口只在 0.29.2 及更早的前态使用。0.30.0 至 0.32.0 核单文档、部分答复和无租约责任。另核 0.31.0 的 T 9 → 8、0.32.0 的 T 8 → 8，交付原件和绑定不变。常规 12 次直升、5 次停用升级及一次 0.23.0 冷热切换。`DSH_UPGRADE_MATRIX=all` 可扩展到 21 + 11 + 1；[覆盖分界](../../../docs/adr/0005-passive-slots-and-test-scope.md)。
+
+旧包用当时的入口写入任务引用，向真实直属子会话授权。升级后分开核对两件事：停进程读盘，确认原始引用、授权与责任记录未改写；两次冷开，确认无对应交付来源的旧授权不再生效，也不能凭旧引用重新授权。责任目录只列绑定原文中的节点，旧责任按原柄 `get` 查历史。`workflows_record` 仍可读，但不能再 `apply`，Remote 不再导出 `applyInstrument`。
 
 `delivery-web` 中核 L1 责任代次的用例为目标工作区显式开启 `windows.injectT`；其他路径保持缺省关闭。该组在原版 Standard 与 PTC 上走真实直属发信、结算、回件选择、当前投递、压缩重开和撤权。`delivery-interleaved` 另查同人多轮、结算及忙闲实收；`delivery-switch` 查在途切换。`delivery-web` 的进程中断只接受阶段回执与退出码 86 同时匹配，再用同一私有 HOME 冷开。`delivery.spec.mjs` 通过同一个浏览器入口直连授权、在办全表与未结原件。开发时可在同一归档环境单独运行 `node --test tests/delivery-web*.test.mjs`，不要以无归档的默认跳过代替。
 

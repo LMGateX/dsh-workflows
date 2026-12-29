@@ -122,7 +122,7 @@ async function observe(rpc, agent, child, documents, previous) {
   }
   const view = await rpc('readSession', { sessionId: child })
   assert.deepEqual(view.instance, instance)
-  assert.deepEqual(view.assignment, grant)
+  assert.deepEqual(view.assignment, previous ? { workflowId: null, ticketIds: [] } : grant)
   const notices = agent.session.ownEvents().filter(({ type, data }) => type === 'user/message'
     && data.source.kind === 'subagent-settled' && data.source.senderSessionId === child)
   assert.equal(notices.length, 1)
@@ -172,8 +172,28 @@ async function verifySlots(rpc, sessionId, used) {
   assert.equal(map.used, used)
 }
 
+// Use well-formed old requests at the live revision. Authorization failures or
+// stale commands alone cannot establish that the write endpoints are gone.
+async function verifyReadOnly(rpc, call, saved, revision) {
+  const { before, output } = await call({ name: 'workflows_record', args: { request: { action: 'read' } } })
+  assert.equal(JSON.parse(output).revisions.business, revision)
+  const record = before.tools.find(tool => tool.name === 'workflows_record')
+  assert.ok(before.tools.some(tool => tool.name === 'workflows_assign'))
+  assert.doesNotMatch(JSON.stringify(record.parameters), /"apply"|put-workflow|put-task-reference/)
+  const command = { action: 'put-workflow', workflowId: 'after', operationId: 'after-upgrade',
+    expectedRevision: revision, value: { title: 'New workflow', axes: [] } }
+  const retired = await call({ name: 'workflows_record', args: { request: { action: 'apply', command } } }, undefined, true)
+  assert.match(retired.output, /request[.]action.*read, detail, or help/)
+  await assert.rejects(rpc('applyInstrument', { sessionId: saved.session, command }), {
+    code: 'gateway/invocation-unavailable', endpoint: 'workflowsControls/applyInstrument',
+  })
+  const denied = await call({ name: 'workflows_assign', args: { request: { sessionId: saved.child, ...grant } } }, undefined, true)
+  assert.match(denied.output, /invalid-input|Invalid request/)
+}
+
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const documents = oldVersion === '0.30.0' || oldVersion === '0.31.0'
+  const documents = ['0.30.0', '0.31.0', '0.32.0'].includes(oldVersion)
+  const slots = oldVersion === '0.31.0' || oldVersion === '0.32.0'
   const checksAuthoring = documents || ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2'].includes(oldVersion)
   const supportsClosedUses = checksAuthoring || ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
@@ -236,10 +256,10 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       child = await seed(ctx, agent, calls(turn, agent), documents)
       state = await observe(rpc, agent, child, documents)
       if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child, documents)
-      if (oldVersion === '0.31.0') {
+      if (slots) {
         const call = calls(turn, agent)
         await bindDocument('project', async (name, request) => JSON.parse((await call({ name, args: { request } })).output))
-        await verifySlots(rpc, agent.id, 9)
+        await verifySlots(rpc, agent.id, oldVersion === '0.31.0' ? 9 : 8)
       }
     })
     result = { workspace, session, selected, child, state, delivery, revoked, closed }
@@ -288,8 +308,8 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     const run = await driver(ctx, load)
     await run('standard', saved.session, async (turn, agent) => {
       await observe(rpc, agent, saved.child, documents, saved.state)
-      if (supportsDelivery) await restoreDelivery(rpc, saved, documents)
-      if (oldVersion === '0.31.0') await verifySlots(rpc, agent.id, 8)
+      if (supportsDelivery) await restoreDelivery(rpc, saved, slots)
+      if (slots) await verifySlots(rpc, agent.id, 8)
       const call = calls(turn, agent)
       const prior = await call(use({ action: 'operation', operationId: 'before' }))
       assert.deepEqual(JSON.parse(prior.output).use, saved.selected)
@@ -306,6 +326,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
         assert.equal(names.includes(retired), false, retired)
       }
       if (documents) await mapQuestion(call, true)
+      await verifyReadOnly(rpc, call, saved, documents ? 2 : 3)
       if (phase === 'cold') return
       const ended = await call(use({ action: 'end', useId: saved.selected.useId, expectedRevision: saved.closed?.revision ?? 1, operationId: 'after' }))
       assert.equal(JSON.parse(ended.output).status, 'ended')

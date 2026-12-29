@@ -55,14 +55,32 @@ async function denied(call, version) {
   }
 }
 
-async function snapshot(call, archived, proxy, mode) {
+async function historicalRows(call, mapped) {
+  const { rows } = await call('responsibility', list)
+  // Only live document identities belong in the directory. In particular,
+  // the old responsibility must not attach to an unrelated mapped row.
+  const handles = mapped ? ['legacy', 'B07/D02', 'B07/D03', 'B07/D04', 'B07/D05',
+    'B07/D06', 'B07/D07', 'B07/D08', 'B07/D09', 'B07/D10'] : []
+  assert.deepEqual(rows.map(row => row.handle), handles.map(localTicketId => ({ workflowId: 'flow', localTicketId })))
+  for (const row of rows) {
+    assert.deepEqual(row.links, [])
+    assert.deepEqual(row.exceptions, [])
+    assert.deepEqual(row.history, [])
+  }
+  const handle = { workflowId: 'upgrade', localTicketId: 'review-item' }
+  const history = await call('responsibility', { action: 'get', handle })
+  assert.deepEqual(history.rows.map(row => row.handle), [handle])
+  return history.rows
+}
+
+async function snapshot(call, archived, proxy, mode, mapped) {
   const historical = mode === 'historical'
   const { leadRef, grantRevision, enabled, level, grants, startSeq } = await call('deliverySettings')
   const { items, complete, coverage } = await call('inbox', list)
   assert.equal(complete, true)
   assert.equal(coverage.startSeq, startSeq)
   const done = await call('inbox', { ...list, versions: [archived] })
-  const { rows } = await call('responsibility', list)
+  const rows = historical ? await historicalRows(call, mapped) : (await call('responsibility', list)).rows
   assert.equal(rows.length, 1)
   const [row] = rows
   const links = historical ? row.history : row.links
@@ -79,7 +97,10 @@ async function snapshot(call, archived, proxy, mode) {
       assert.equal(Object.hasOwn(row, field) || Object.hasOwn(links[0], field), false, field)
     }
   }
-  const exceptions = historical ? links[0].exceptions : row.exceptions
+  const exceptions = historical ? links[0].exceptions.map(({ timeline, ...summary }) => {
+    assert.deepEqual(timeline.map(event => event.action), ['report'])
+    return summary
+  }) : row.exceptions
   assert.equal(exceptions.length, proxy ? 3 : 1)
   const { memberRef, delegationRef, delegationVersion, revision, slot, linkedAt } = links[0]
   return { settings: { leadRef, grantRevision, enabled, level, grants, startSeq },
@@ -149,7 +170,7 @@ export async function seedDelivery(ctx, rpc, agent, state, child, documents) {
   return { archived, before, update, receipt, carry, link, report, ...(proxy && { proxy, mismatch }) }
 }
 
-export async function restoreDelivery(rpc, saved, documents) {
+export async function restoreDelivery(rpc, saved, mapped) {
   const { revoked, session, delivery } = saved
   const { before, archived, update, receipt, carry, proxy, mismatch } = delivery
   const call = api(rpc, session)
@@ -157,23 +178,19 @@ export async function restoreDelivery(rpc, saved, documents) {
   assert.equal(settings.takeover, false)
   const supportedRights = ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate', 'propose', 'decide', 'delivery', 'inquire']
   assert.deepEqual(settings.supportedRights, supportedRights)
-  // 0.30.0 links are current. Only lease-bound links from earlier versions become history.
-  const mode = documents ? 'current' : 'historical'
-  let restored = before
-  if (!documents) {
-    const { generation, ...prior } = before
-    assert.equal(generation, 2)
-    restored = { ...prior, exceptions: before.exceptions.map(entry => {
-      const { nextRef, nextActor, ...original } = entry
-      return { ...original, proposalRevision: 0, startEvidence: 'unknown', responsibleOwner: before.link.memberRef,
-        ...(original.consumerRef !== before.link.memberRef && { status: 'legacy-review', recheckRoute: 'manual' }) }
-    }) }
-  }
+  // Neither a legacy ticket lease nor a later unbound delegation is live.
+  const read = () => snapshot(call, archived, proxy, 'historical', mapped)
+  const { generation, ...prior } = before
+  const restored = { ...prior, exceptions: before.exceptions.map(entry => {
+    const { nextRef, nextActor, ...original } = entry
+    return { ...original, proposalRevision: 0, startEvidence: 'unknown', responsibleOwner: before.link.memberRef,
+      ...(original.consumerRef !== before.link.memberRef && { status: 'legacy-review', recheckRoute: 'manual' }) }
+  }) }
   if (proxy) {
     assert.equal(before.exceptions[1].consumerRef, settings.leadRef)
     assert.equal(before.exceptions[2].nextRef, mismatch.consumerRef)
   }
-  assert.deepEqual(await snapshot(call, archived, proxy, mode), restored)
+  assert.deepEqual(await read(), restored)
   assert.equal(settings.source, 'session')
   assert.equal(settings.workspaceId, saved.workspace)
   assert.equal(settings.policyRevision, 0)
@@ -188,7 +205,7 @@ export async function restoreDelivery(rpc, saved, documents) {
     assert.equal(keep.results[0].status, 'unchanged')
     assert.equal(keep.appliedRevision > receipt.appliedRevision, true)
   }
-  assert.deepEqual(await snapshot(call, archived, proxy, mode), restored)
+  assert.deepEqual(await read(), restored)
   const other = api(rpc, revoked.session)
   assert.deepEqual(await other('deliverySettings'), { ...revoked.settings, takeover: false, supportedRights,
     workspaceId: saved.workspace, policyRevision: 0, source: 'session' })
