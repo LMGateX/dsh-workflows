@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {fixture,policy,caller,signal,actualAgent} from './fixtures/runtime-host.mjs'
+import {bindTasks,fixture,policy,caller,signal,actualAgent} from './fixtures/runtime-host.mjs'
 
 const {sourceKey} = await import('../src/model-tools.ts')
 
@@ -9,11 +9,12 @@ async function assigned(t) {
  await f.apply('put-workflow',{value:{title:'Scope',axes:[]}})
  for(const id of ['A','B'])await f.apply('put-task-reference',{localTicketId:id,
   value:{source:{kind:'unverified'},locator:'source-'+id,label:id==='A'?'assigned-task':'private-sibling-task'}})
+ await bindTasks(f,'flow',['A','B'])
  await f.assign('old-child','flow',['A'])
  return f
 }
 
-test('assigned descendants receive only their own references and no sibling task or directory',async t=>{
+test('assigned descendants receive only their own scope and no sibling task or directory',async t=>{
  const f=await assigned(t)
  f.ports.flushSession=async()=>true
  f.ports.createContinuable=async(exec,r)=>{
@@ -26,12 +27,16 @@ test('assigned descendants receive only their own references and no sibling task
  const root=await f.read()
  assert.equal(root.worktreeBindings,undefined)
  assert.equal(root.nativeExecutions.find(row=>row.sessionId===result.childId).headerCwd,'/private-sibling-tree')
- assert.deepEqual((await f.read(result.childId)).records.taskReferences.map(row=>row.localTicketId),['B'])
+ const sibling=await f.read(result.childId)
+ assert.deepEqual(sibling.assignment,{workflowId:'flow',ticketIds:['B']})
+ assert.deepEqual(sibling.records.taskReferences,[])
  const child=await f.read('old-child')
  assert.equal(child.worktreeBindings,undefined)
- assert.deepEqual(child.records.taskReferences.map(row=>row.localTicketId),['A'])
+ assert.deepEqual(child.assignment,{workflowId:'flow',ticketIds:['A']})
+ assert.deepEqual(child.records.taskReferences,[])
  const messages=await f.runtime.preStep(caller('old-child'),signal())
- assert.match(JSON.stringify(messages),/assigned-task/)
+ assert.ok(messages.length>0)
+ assert.doesNotMatch(JSON.stringify([child,messages]),/assigned-task|source-A/)
  assert.doesNotMatch(JSON.stringify([child,messages]),/private-sibling-task|private-sibling-tree|source-B/)
  const selector={domain:'records',key:sourceKey('records','task-reference','flow','B')}
  assert.equal((await f.runtime.readModelSource(caller('old-child'),'old-child',selector,signal())).source,null)

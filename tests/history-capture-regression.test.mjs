@@ -11,7 +11,7 @@ import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
 const workflow = { title: 'History identities', axes: [] }
 const { MemoryHistoryStorage, SessionHistory, parseHistoryDocument } = await import('../src/controls/history.ts')
 
-const seed = (f, command) => f.runtime.applyInstrument(caller('root'), 'root', command, signal())
+const seed = (f, command) => f.runtime.seedLegacyIdentity(caller('root'), 'root', command, signal())
 const call = (f, tool, request) => f.execute(tool, { request })
 const reference = (f, workflowId, localTicketId, expectedRevision, locator = 'fixture') => seed(f, { action: 'put-task-reference', operationId: 'ref-' + expectedRevision, expectedRevision, workflowId, localTicketId, value: { source: { kind: 'unverified' }, locator } })
 
@@ -279,7 +279,7 @@ async function mountedJson(t, openHistory) {
   mounted = await host.mountHost(ctx, { async createRuntime(ports) { return runtime = await createRuntime(ports) } })
   await runtime.savePolicy(operator, policy(), 0, signal())
   const who = caller(owner.id)
-  await withLegacySeed({}, mounted.ports).applyInstrument(who, owner.id, {
+  await withLegacySeed({}, mounted.ports).seedLegacyIdentity(who, owner.id, {
     action: 'put-workflow', operationId: 'historical-workflow', expectedRevision: 0, workflowId: 'flow', value: workflow,
   }, signal())
   const read = () => runtime.readSession(who, owner.id, signal())

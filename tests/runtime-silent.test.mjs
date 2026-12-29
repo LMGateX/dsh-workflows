@@ -85,7 +85,7 @@ test('existing silent summary omits records and health, preserves prior facts, a
   const f = await runtimeWithPolicy(t, policy())
   const a = actualAgent('a-new', { parent: 'a', managed: true, cwd: '/b' })
   await f.created(a)
-  await withLegacySeed({}, f.ports).applyInstrument(operator, 'a', { action: 'put-workflow', operationId: 'business', expectedRevision: 0, workflowId: 'flow', value: { title: 'Silent workspace', axes: [] } }, signal())
+  await withLegacySeed({}, f.ports).seedLegacyIdentity(operator, 'a', { action: 'put-workflow', operationId: 'business', expectedRevision: 0, workflowId: 'flow', value: { title: 'Silent workspace', axes: [] } }, signal())
   const before = await f.summary('a')
   assert.equal(before.summary.policy.collaborationEnabled, true)
   assert.equal(before.summary.records.businessRevision, 1)

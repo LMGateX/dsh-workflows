@@ -37,7 +37,7 @@ function interceptCaptureRead(storage, lateFailure) {
 }
 
 async function assertOtherProgress(f, independent) {
-  const writing = f.runtime.applyInstrument(other, 'other', {
+  const writing = f.runtime.seedLegacyIdentity(other, 'other', {
     operationId: 'independent-mutation', workflowId: 'flow', localTicketId: 'OTHER',
     action: 'put-task-reference', expectedRevision: independent.records.businessRevision, value: { source: { kind: 'unverified' }, locator: 'OTHER' },
   }, signal())

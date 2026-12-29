@@ -121,7 +121,7 @@ test('mounted selected pages keep their historical revisions and separate FIFO, 
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   for (let index = 0; index < 6; ++index) {
-    await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'seed-' + index, expectedRevision: index, workflowId: 'flow-' + index, value: workflow }, signal())
+    await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'seed-' + index, expectedRevision: index, workflowId: 'flow-' + index, value: workflow }, signal())
   }
   const unrelated = await modelRead(f, { kind: 'capability' })
   assert.equal(unrelated.revisions.business, null, 'do not claim an unread revision is current')
@@ -202,7 +202,7 @@ test('mounted record pages skip unrelated owner decision policy and live occupan
     ports.nativeSubagentActivity = (...args) => { nativeActivityReads++; return native(...args) }
   } })
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'no-broadcast', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'no-broadcast', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
   await t.test('record rows', async () => {
     for (const kind of ['workflow', 'task-reference']) {
       decisionPolicyReads = 0; nativeActivityReads = 0
@@ -241,7 +241,7 @@ test('mounted health checks source faults and exact revisions without consulting
     }
   } })
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'health-source', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'health-source', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
   const overview = await modelRead(f)
   const { instrumentStorage } = f.mounted.ports
   policyReads = 0
@@ -470,9 +470,9 @@ test('record recovery does not create tree navigation after native tool events',
 test('document scope does not grant access to matching historical references, workflows or coordinator registries', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'historical-flow', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'historical-flow', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
   for (const [index, localTicketId] of ['T1', 'T2'].entries()) {
-    await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-task-reference', workflowId: 'flow', localTicketId,
+    await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-task-reference', workflowId: 'flow', localTicketId,
       operationId: 'historical-' + localTicketId, expectedRevision: index + 1, value: { source: { kind: 'unverified' }, locator: 'private-' + localTicketId } }, signal())
   }
   await bindTasks(f, 'flow', ['T1', 'T2'])

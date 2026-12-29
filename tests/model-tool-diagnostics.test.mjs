@@ -97,7 +97,7 @@ test('mounted structured schema preserves null defaults, opaque locators, and re
   assert.equal(detail.offset, 0)
   assert.equal(JSON.parse(detail.data).workspaceEnabled, true)
   for (const [index, workflowId] of ['w1', 'w2'].entries()) {
-    await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'op-' + index, expectedRevision: index, workflowId, references: null, value: { title: workflowId, axes: [] } }, signal())
+    await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'op-' + index, expectedRevision: index, workflowId, references: null, value: { title: workflowId, axes: [] } }, signal())
   }
   const page = await invoke({ action: 'read', query: { kind: 'workflow', limit: null } })
   assert.equal(page.total, 2)

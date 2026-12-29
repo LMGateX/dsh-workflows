@@ -6,7 +6,7 @@ const workflow = { title: 'Flow', axes: [] }
 const record = 'workflows_record'
 const invoke = (f, request, agent) => f.execute(record, { request }, agent)
 const value = result => { assert.notEqual(result.isError, true, result.error?.message); return result.value }
-const put = async (f, action, expectedRevision, fields) => f.runtime.applyInstrument(caller('root'), 'root', { action, expectedRevision, operationId: 'seed-' + expectedRevision, ...fields }, signal())
+const put = async (f, action, expectedRevision, fields) => f.runtime.seedLegacyIdentity(caller('root'), 'root', { action, expectedRevision, operationId: 'seed-' + expectedRevision, ...fields }, signal())
 
 function observeReads(ports) {
   const reads = []

@@ -58,11 +58,11 @@ test('the owner prompt separates live S from supported window detail pages', asy
 test('a worker recovers only the authorized scope and policy, not same-name historical records', async t => {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true })
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0,
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0,
     workflowId: 'flow', action: 'put-workflow', value: workflow }, signal())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'A', expectedRevision: 1,
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'A', expectedRevision: 1,
     workflowId: 'flow', localTicketId: 'A', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'B', expectedRevision: 2,
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'B', expectedRevision: 2,
     workflowId: 'flow', localTicketId: 'B', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:B' } }, signal())
   await bindTasks(f, 'flow', ['A', 'B'])
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())

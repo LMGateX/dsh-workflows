@@ -132,7 +132,7 @@ test('published examples for current tools execute through real mounted tools wi
   ]) })
   await f.saveEnabledFixturePolicy(policy())
   const published = suffix => examples(f.ctx.tools.get('workflows_' + suffix).description)
-  const seed = command => f.runtime.applyInstrument(caller('root'), 'root', command, signal())
+  const seed = command => f.runtime.seedLegacyIdentity(caller('root'), 'root', command, signal())
   await seed({ operationId: 'example-flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Reply task', axes: [] } })
   await seed({ operationId: 'example-reference', expectedRevision: 1, workflowId: 'flow', action: 'put-task-reference', localTicketId: 'task-1', value: { source: { kind: 'unverified' }, locator: 'task:one' } })
   for (const suffix of ['controls', 'history', 'mapping', 'audit']) await execute(f, suffix, published(suffix)[0])

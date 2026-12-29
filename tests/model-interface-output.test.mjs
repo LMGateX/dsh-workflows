@@ -19,14 +19,14 @@ async function execute(f, tool, request, agent = f.root) {
 async function setup(t) {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0, action: 'put-workflow', workflowId: 'flow', value: workflow }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0, action: 'put-workflow', workflowId: 'flow', value: workflow }, signal())
   return f
 }
 
 test('mounted v2 keeps small exact fields and omits long fields into separate explicit previews', async t => {
   const f = await setup(t)
   const label = 'Long 漢😀'.repeat(1000)
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ref', expectedRevision: 1, workflowId: 'flow', localTicketId: 'T', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:T', label } }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'ref', expectedRevision: 1, workflowId: 'flow', localTicketId: 'T', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:T', label } }, signal())
   const page = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference' } })
   assert.deepEqual(page.rows[0].source, { kind: 'unverified' })
   assert.equal(page.rows[0].locator, 'task:T')
@@ -40,7 +40,7 @@ test('mounted v2 keeps small exact fields and omits long fields into separate ex
 
 test('mounted current target selects composite identities exactly and rejects ambiguous selectors', async t => {
   const f = await setup(t)
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ref', expectedRevision: 1, workflowId: 'flow', localTicketId: 'T', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'ref', expectedRevision: 1, workflowId: 'flow', localTicketId: 'T', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
   for (const [kind, target, recordId] of [
     ['workflow', { workflowId: 'flow' }, 'flow'],
     ['task-reference', { workflowId: 'flow', localTicketId: 'T' }, '["flow","T"]'],
@@ -68,7 +68,7 @@ test('mounted current target selects composite identities exactly and rejects am
 
 test('mounted next requests execute unchanged across current pages and canonical UTF-8 body chunks', async t => {
   const f = await setup(t)
-  for (let index = 0; index < 3; index++) await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ticket-' + index, expectedRevision: index + 1, workflowId: 'flow', localTicketId: 'T' + index, action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
+  for (let index = 0; index < 3; index++) await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'ticket-' + index, expectedRevision: index + 1, workflowId: 'flow', localTicketId: 'T' + index, action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
   const ids = []
   let next = { tool: 'workflows_record', request: { action: 'read', query: { kind: 'task-reference', workflowId: 'flow', limit: 1 } } }
   while (next !== null) {
@@ -84,7 +84,7 @@ test('mounted next requests execute unchanged across current pages and canonical
   }
   assert.deepEqual(new Set(ids), new Set(['["flow","T0"]', '["flow","T1"]', '["flow","T2"]']))
   const context = '漢😀\n\\"'.repeat(6000)
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'large', expectedRevision: 4, workflowId: 'flow', localTicketId: 'D', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: context } }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'large', expectedRevision: 4, workflowId: 'flow', localTicketId: 'D', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: context } }, signal())
   const page = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'D' } } })
   const chunks = []
   next = { tool: 'workflows_record', request: { action: 'detail', locator: page.rows[0].detail.locator } }
@@ -112,7 +112,7 @@ test('mounted next requests execute unchanged across current pages and canonical
 
 test('mounted history next preserves its structured cut/filter and absent summaries remain null', async t => {
   const f = await setup(t)
-  for (let index = 0; index < 3; index++) await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ref-' + index, expectedRevision: index + 1, workflowId: 'flow', localTicketId: 'D' + index, action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
+  for (let index = 0; index < 3; index++) await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'ref-' + index, expectedRevision: index + 1, workflowId: 'flow', localTicketId: 'D' + index, action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
   const ids = []
   let next = { tool: 'workflows_history', request: { action: 'query', query: { kind: 'task-reference', limit: 1 } } }, cut
   while (next !== null) {
@@ -305,7 +305,7 @@ test('mapped exposes only binding health and decision challenges; write projecti
 
 test('mounted target supports reference selectors without granting history or task state', async t => {
   const f = await setup(t)
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'reference', expectedRevision: 1, workflowId: 'flow', localTicketId: 'R', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:R' } }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'reference', expectedRevision: 1, workflowId: 'flow', localTicketId: 'R', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:R' } }, signal())
   const reference = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'R' } } })
   assert.deepEqual(reference.rows[0].source, { kind: 'unverified' })
   assert.equal(reference.rows[0].sourceObservation, 'authored-unverified')
@@ -323,7 +323,7 @@ test('mounted target supports reference selectors without granting history or ta
 test('mounted oversized structured fields are omitted with previews and authorized detail retains the exact object', async t => {
   const f = await setup(t)
   const source = { kind: 'repository', repositoryAnchor: 'root', relativePath: 'docs/' + '字'.repeat(200) }
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ref', expectedRevision: 1, workflowId: 'flow', localTicketId: 'T', action: 'put-task-reference', value: { source, locator: 'local' } }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'ref', expectedRevision: 1, workflowId: 'flow', localTicketId: 'T', action: 'put-task-reference', value: { source, locator: 'local' } }, signal())
   const page = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'T' } } })
   assert.equal(Object.hasOwn(page.rows[0], 'source'), false)
   assert.equal(page.rows[0].previews.source.truncated, true)

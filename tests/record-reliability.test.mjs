@@ -27,9 +27,9 @@ test('even a current owner cannot create an identity through a stale record acti
 async function mountedRecords(t, options = {}) {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true, ...options })
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'define-flow',
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'define-flow',
     expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
-  await f.runtime.applyInstrument(caller('root'), 'root', reference, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', reference, signal())
   return f
 }
 
@@ -174,7 +174,7 @@ test('retired replay and update actions leave a proven model cut warm without is
 
 test('historical references retain workflow identity without exposing a ticket, a T lease or a release query', async t => {
   const f = await mountedRecords(t)
-  const seed = command => f.runtime.applyInstrument(caller('root'), 'root', command, signal())
+  const seed = command => f.runtime.seedLegacyIdentity(caller('root'), 'root', command, signal())
   await seed({ action: 'put-workflow', operationId: 'other-flow', expectedRevision: 2, workflowId: 'other', value: workflow })
   await seed({ ...reference, operationId: 'other-A', expectedRevision: 3, workflowId: 'other',
     value: { ...reference.value, locator: 'other:A', label: 'Independent identity' } })

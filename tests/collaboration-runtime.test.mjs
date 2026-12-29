@@ -281,7 +281,7 @@ test('a result journal write failure preserves actual effects and marks only per
 test('mounted native public history uses the RuntimeFacade with authenticated caller scope',async t=>{
  const f=await mountedFixture(t)
  await f.runtime.savePolicy({kind:'user',principalId:'user:operator',sessionId:null},policy(),0,signal())
- await f.runtime.applyInstrument(caller('root'),'root',{action:'put-workflow',operationId:'mounted-history-flow',expectedRevision:0,workflowId:'flow',value:workflow},signal())
+ await f.runtime.seedLegacyIdentity(caller('root'),'root',{action:'put-workflow',operationId:'mounted-history-flow',expectedRevision:0,workflowId:'flow',value:workflow},signal())
  const history=await f.execute('workflows_history',{request:{action:'query',query:{kind:'workflow'}}})
  assert.equal(history.isError,false)
  assert.equal(history.value.total,1)

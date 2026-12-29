@@ -372,7 +372,7 @@ test('plugin errors stay bounded and cancellation releases the content read perm
   const bad=await f.execute('workflows_mapping',{request:{action:'x'.repeat(200000)}})
   assert.equal(bad.isError,true)
   assert.ok(Buffer.byteLength(JSON.stringify({error:bad.error,content:bad.content}))<=8192)
-  await f.runtime.applyInstrument(caller('root'),'root',{action:'put-workflow',operationId:'flow',expectedRevision:0,workflowId:'flow',value:workflow},signal())
+  await f.runtime.seedLegacyIdentity(caller('root'),'root',{action:'put-workflow',operationId:'flow',expectedRevision:0,workflowId:'flow',value:workflow},signal())
   const page=value(await f.execute('workflows_record',{request:{action:'read',query:{kind:'workflow'}}}))
   const original=f.runtime.readModelSource.bind(f.runtime),entered=deferred(),release=deferred()
   f.runtime.readModelSource=async(...args)=>{const result=await original(...args);entered.resolve();await release.promise;return result}

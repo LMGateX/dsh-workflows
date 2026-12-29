@@ -87,7 +87,7 @@ test('a different owner registering and writing does not dirty the current model
   await f.next(); await setImmediate(); await f.next()
   const other = actualAgent('unrelated-owner')
   f.agents.set(other.id, other)
-  await f.runtime.applyInstrument(caller(other.id), other.id, { operationId: 'unrelated', expectedRevision: 0,
+  await f.runtime.seedLegacyIdentity(caller(other.id), other.id, { operationId: 'unrelated', expectedRevision: 0,
     action: 'put-workflow', workflowId: 'other-flow', value: workflow }, signal())
   const before = f.reads()
   f.advance(5_000)
@@ -141,7 +141,7 @@ test('an uncertain write in a shared mounted table withdraws another owner’s w
   const other = actualAgent('independent-writer')
   f.agents.set(other.id, other)
   injectFault = true
-  await assert.rejects(f.runtime.applyInstrument(caller(other.id), other.id, { operationId: 'failed-write', expectedRevision: 0,
+  await assert.rejects(f.runtime.seedLegacyIdentity(caller(other.id), other.id, { operationId: 'failed-write', expectedRevision: 0,
     action: 'put-workflow', workflowId: 'other-flow', value: workflow }, signal()), /synthetic failure inside instrument table CAS/)
   const [text] = await f.next()
   assert.match(text, /^Instrument state stale: snapshot-read-failed/)

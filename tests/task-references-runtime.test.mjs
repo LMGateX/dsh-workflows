@@ -171,7 +171,7 @@ test('mounted owner history locators and cursors never grant access to a mapped 
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   let revision = 0
-  const seed = command => f.runtime.applyInstrument(caller('root'), 'root', {
+  const seed = command => f.runtime.seedLegacyIdentity(caller('root'), 'root', {
     operationId: 'reference-' + revision, expectedRevision: revision++, workflowId: 'flow', ...command,
   }, signal())
   await seed({ action: 'put-workflow', value: { title: 'References', axes: [] } })

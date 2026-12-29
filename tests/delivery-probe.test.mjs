@@ -169,9 +169,11 @@ test('automatic body restoration never joins the responsibility directory just b
   }
   assert.equal(service.metrics().facts, 0)
   assert.equal(service.metrics().precise, 1)
-  // Explicit list still requests the separate facts cut. This fixture deliberately lacks it.
-  await assert.rejects(invoke({ action: 'list' }))
-  assert.equal(service.metrics().facts, 1)
+  // There is no sourced responsibility to look up, even on an explicit read.
+  const page = await invoke({ action: 'list' })
+  assert.deepEqual(page.items[0].blocks, item.content)
+  assert.equal(page.items[0].responsibilities, undefined)
+  assert.equal(service.metrics().facts, 0)
 })
 
 test('incomplete and advancing reads publish no new cursor', async () => {

@@ -110,9 +110,9 @@ test('an already-open binding read can time out without holding the next documen
 test('document assignment admits recovery without exposing matching historical references or the retired decision reader', async t => {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true })
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0, workflowId: 'flow',
     action: 'put-workflow', value: { title: 'Recovery task', axes: [] } }, signal())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'task', expectedRevision: 1, workflowId: 'flow',
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'task', expectedRevision: 1, workflowId: 'flow',
     action: 'put-task-reference', localTicketId: 'A', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
   await bindTasks(f, 'flow', ['A'])
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())

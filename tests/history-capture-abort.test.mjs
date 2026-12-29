@@ -23,7 +23,7 @@ const compactOther = (f, expectedRevision, operationId) => f.runtime.historyActi
 }, signal())
 async function failInitialCapture(f, first, history, id) {
   const root = caller('root')
-  await f.runtime.applyInstrument(root, 'root', referenceWrite('root', first.records.businessRevision, id), signal())
+  await f.runtime.seedLegacyIdentity(root, 'root', referenceWrite('root', first.records.businessRevision, id), signal())
   history.compareAndSwap = async () => { throw new Error('fixture private initial fault before CAS') }
   const page = await f.runtime.historyAction(root, 'root', { action: 'query', query: { kind: 'task-reference' } }, signal())
   assert.equal(page.sourceRefresh.status, 'unknown')
@@ -113,7 +113,7 @@ test('mounted pre-step abort frees the FIFO while an opened history read is stil
   assert.ok(registry, 'root history storage already opened during the full Runtime read')
   await propose(f, otherAgent, signal(), [], 1) // admit the independent owner and its storage
   const otherView = await f.runtime.readSession(other, 'other', signal())
-  await f.runtime.applyInstrument(other, 'other', {
+  await f.runtime.seedLegacyIdentity(other, 'other', {
     operationId: 'other-workflow', expectedRevision: otherView.records.businessRevision, workflowId: 'flow', action: 'put-workflow', value: { ...workflow, title: 'MOUNTED-OTHER' },
   }, signal())
 

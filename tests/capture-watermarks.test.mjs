@@ -26,10 +26,13 @@ test('an unchanged projection does not re-enter history capture', async t => {
   assert.ok(reads - before <= 1, 'only the projection context read; no capture re-read (got ' + (reads - before) + ')')
 
   await f.apply('put-task-reference', { localTicketId: 'T1', value: { source: { kind: 'unverified' }, locator: 'T1' } })
+  // An independent pre-upgrade writer does not notify the running projection.
+  await f.reopen()
+  await f.runtime.preStep(c, s, [], '2:1')
   const recorded = (await read()).rows.filter(row => row.kind === 'task-reference')
   assert.deepEqual(recorded.map(row => row.recordId), [JSON.stringify(['flow', 'T1'])])
   const afterApply = reads
-  await f.runtime.preStep(c, s, [], '1:3')
+  await f.runtime.preStep(c, s, [], '2:2')
   assert.ok(reads - afterApply <= 1, 'the new watermark prevents redundant capture')
   assert.deepEqual((await read()).rows.filter(row => row.kind === 'task-reference'), recorded)
 })

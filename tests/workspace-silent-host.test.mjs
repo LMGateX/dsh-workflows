@@ -31,9 +31,9 @@ test('Team v2 admits role guidance without global instruments and restores ordin
   const intent = policy(undefined, { display: { inputSummary: true } })
   await f.saveEnabledFixturePolicy(intent)
   await runtime.created(caller(fork.id), signal(), fork)
-  await runtime.applyInstrument(caller(root.id), root.id, { action: 'put-workflow', workflowId: 'flow', expectedRevision: 0, operationId: 'flow', value: { title: 'Team', axes: [] } }, signal())
+  await runtime.seedLegacyIdentity(caller(root.id), root.id, { action: 'put-workflow', workflowId: 'flow', expectedRevision: 0, operationId: 'flow', value: { title: 'Team', axes: [] } }, signal())
   const reference = { source: { kind: 'unverified' }, locator: 'fixture-A' }
-  await runtime.applyInstrument(caller(root.id), root.id, { action: 'put-task-reference', workflowId: 'flow', localTicketId: 'A', expectedRevision: 1, operationId: 'ticket', value: reference }, signal())
+  await runtime.seedLegacyIdentity(caller(root.id), root.id, { action: 'put-task-reference', workflowId: 'flow', localTicketId: 'A', expectedRevision: 1, operationId: 'ticket', value: reference }, signal())
   await bindTasks(f, 'flow', ['A'])
   await runtime.assign(caller(root.id), { sessionId: child.id, workflowId: 'flow', ticketIds: ['A'] }, signal())
   await runtime.assign(caller(child.id), { sessionId: nested.id, workflowId: 'flow', ticketIds: ['A'] }, signal())

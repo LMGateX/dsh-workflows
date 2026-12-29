@@ -17,7 +17,7 @@ test('mounted historical reads retain reference provenance through bounded curre
     assert.ok(Buffer.byteLength(rendered) <= (output.value.kind === 'receipt' ? 8192 : 65536))
     return output.value
   }
-  const seed = command => f.runtime.applyInstrument(caller('root'), 'root', command, signal())
+  const seed = command => f.runtime.seedLegacyIdentity(caller('root'), 'root', command, signal())
   await seed({
     operationId: 'workflow', expectedRevision: 0, action: 'put-workflow', workflowId: 'flow',
     value: { title: 'Scoped integration', axes: [] },

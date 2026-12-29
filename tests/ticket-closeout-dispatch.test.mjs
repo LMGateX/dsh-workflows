@@ -14,7 +14,7 @@ const confirm = (f, message) => f.root.session.append('user/message', message, {
 
 async function seedLegacyReferences(f, titles) {
   const root = caller('root')
-  const write = (expectedRevision, command) => f.runtime.applyInstrument(root, 'root', { workflowId: 'flow', expectedRevision, ...command }, signal())
+  const write = (expectedRevision, command) => f.runtime.seedLegacyIdentity(root, 'root', { workflowId: 'flow', expectedRevision, ...command }, signal())
   await write(0, { action: 'put-workflow', operationId: 'flow', value: { title: 'Assignments', axes: [] } })
   for (const [index, localTicketId] of ['A', 'B'].entries()) {
     await write(index + 1, { action: 'put-task-reference', operationId: 'ref-' + localTicketId, localTicketId,
@@ -345,7 +345,7 @@ test('a cold reopen retains identity continuation and distinguishes an omitted l
   await seedLegacyReferences(f)
   const who = caller('root')
   const ids = Array.from({ length: 8 }, (_, index) => String(index) + '-extra-ticket'.repeat(16))
-  const declare = (target, localTicketId, expectedRevision, label) => target.runtime.applyInstrument(who, 'root', {
+  const declare = (target, localTicketId, expectedRevision, label) => target.runtime.seedLegacyIdentity(who, 'root', {
     action: 'put-task-reference', workflowId: 'flow', localTicketId, expectedRevision, operationId: 'extra-ref-' + expectedRevision,
     value: { source: { kind: 'unverified' }, locator: 'task#extra', label },
   }, signal())

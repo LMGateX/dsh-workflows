@@ -48,7 +48,7 @@ test('mounted Remote never caches mutable descendants and rejects frozen non-JSO
 test('mounted complete Remote keeps actual Runtime identity histories and wire bytes lossless without exposing the raw journal', async t => {
   const f = await remote(t)
   await f.saveEnabledFixturePolicy(policy())
-  const seed = (operationId, expectedRevision, action, value, more = {}) => f.runtime.applyInstrument(operator, 'root', { operationId, expectedRevision, workflowId: 'flow', action, value, ...more }, signal())
+  const seed = (operationId, expectedRevision, action, value, more = {}) => f.runtime.seedLegacyIdentity(operator, 'root', { operationId, expectedRevision, workflowId: 'flow', action, value, ...more }, signal())
   await seed('flow', 0, 'put-workflow', { title: 'Task', axes: [] })
   const reference = label => ({ source: { kind: 'unverified' }, locator: 'tasks:A', label })
   await seed('A1', 1, 'put-task-reference', reference('Old label'), { localTicketId: 'A' })

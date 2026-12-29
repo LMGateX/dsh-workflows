@@ -68,10 +68,10 @@ test('large history pages advance from the emitted row; detail distinguishes mis
   await f.saveEnabledFixturePolicy(policy())
   // Tracer fails on the old model contract before creating the large fixture.
   await read(f, 'workflows_record', { action: 'read' })
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'history-flow', expectedRevision: 0,
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'history-flow', expectedRevision: 0,
     workflowId: 'flow', action: 'put-workflow', value: workflow }, signal())
   const count = 100
-  for (let index = 0; index < count; index++) await f.runtime.applyInstrument(caller('root'), 'root', {
+  for (let index = 0; index < count; index++) await f.runtime.seedLegacyIdentity(caller('root'), 'root', {
     operationId: 'history-task-reference-' + index, expectedRevision: index + 1, workflowId: 'flow',
     action: 'put-task-reference', localTicketId: 'D' + '\\'.repeat(64) + index, value: {
       source: { kind: 'unverified' }, label: 'Question-' + index + ' ' + '\n'.repeat(9000),
@@ -186,8 +186,8 @@ test('warm history continuation reauthorizes and rereads its source without hash
     }
   } })
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'content-flow', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'content-workflow', expectedRevision: 1, workflowId: 'large', value: { ...workflow, title: marker + '漢😀'.repeat(12000) } }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'content-flow', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'content-workflow', expectedRevision: 1, workflowId: 'large', value: { ...workflow, title: marker + '漢😀'.repeat(12000) } }, signal())
   const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'workflow', recordId: 'large' } })
   const row = page.rows[0], locator = row.detail.locator
   const first = await read(f, 'workflows_record', { action: 'detail', locator })
@@ -209,7 +209,7 @@ test('warm history continuation reauthorizes and rereads its source without hash
 test('a warm history locator cannot continue after collaboration policy revocation', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'revoked-flow', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'revoked-flow', expectedRevision: 0, workflowId: 'flow', value: workflow }, signal())
   const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'workflow' } })
   const request = { action: 'detail', locator: page.rows[0].detail.locator }
   await read(f, 'workflows_record', request)
@@ -224,7 +224,7 @@ test('an oversized immutable history body encodes only the requested range on wa
   const references = Array.from({ length: 64 }, (_, index) => `${index}:${text}`)
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'large-workflow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: workflow, references }, signal())
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { operationId: 'large-workflow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: workflow, references }, signal())
   const page = await read(f, 'workflows_history', { action: 'query', query: { kind: 'workflow' } })
   const row = page.rows[0], locator = row.detail.locator
   const source = await f.runtime.historyAction(caller('root'), 'root', { action: 'detail', historyIds: [row.historyId] }, signal())

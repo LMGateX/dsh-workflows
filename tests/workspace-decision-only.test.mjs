@@ -46,7 +46,7 @@ test('legacy decision-only policy cannot open a session ledger or mapping tools'
 })
 
 async function seedHistory(f) {
-  const seed = command => f.runtime.applyInstrument(operator, 'root', command, signal())
+  const seed = command => f.runtime.seedLegacyIdentity(operator, 'root', command, signal())
   await seed({ action: 'put-workflow', workflowId: 'w', operationId: 'w', expectedRevision: 0, value: { ...workflow, axes: [] } })
   await seed({ action: 'put-task-reference', workflowId: 'w', localTicketId: 'old', operationId: 't', expectedRevision: 1,
     value: { source: { kind: 'unverified' }, locator: 'must-not-leak' } })

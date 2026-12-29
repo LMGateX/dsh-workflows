@@ -227,7 +227,7 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
     async save(intent) { return runtime.savePolicy(operator, intent, (await runtime.readPolicy(operator, signal())).revision, signal()) },
     async apply(action, fields, id = 'root', who = caller(id)) {
       const before = await runtime.legacySnapshot(who, id)
-      return runtime.applyInstrument(who, id, { operationId: 'business-' + ++serial, expectedRevision: before.businessRevision, workflowId: 'flow', action, ...fields }, signal())
+      return runtime.seedLegacyIdentity(who, id, { operationId: 'business-' + ++serial, expectedRevision: before.businessRevision, workflowId: 'flow', action, ...fields }, signal())
     },
     async window(action, localTicketId, fields = {}, id = 'root') {
       return runtime.applyTicketWindow(caller(id), id, { operationId: 'ticket-' + ++serial, workflowId: 'flow', localTicketId, action, ...fields }, signal())
@@ -247,6 +247,7 @@ export async function fixture(t, { known = false, initialPolicy, consumptionTime
 
 // Test setup for historical inputs only. This writer is not mounted or packaged.
 export function withLegacySeed(instance, ports) {
+  assert.equal(instance.applyInstrument, undefined, 'identity writes must not be exposed by the real runtime')
   const controls = new core.WorkspaceControls(ports.controlsStorage, ports.authority)
   const legacy = new core.SessionInstruments(controls, ports.instrumentStorage, {
     async resolveAccess(principalId, sessionId, owner) {
@@ -260,7 +261,7 @@ export function withLegacySeed(instance, ports) {
     await controls.ensureSession(operator.principalId, id)
     return legacy.read(who.principalId, id)
   }
-  instance.applyInstrument = async (who, id, command, control) => {
+  instance.seedLegacyIdentity = async (who, id, command, control) => {
     await controls.ensureSession(operator.principalId, id)
     return legacy.apply(who.principalId, id, command, control)
   }

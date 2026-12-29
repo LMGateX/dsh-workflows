@@ -117,7 +117,7 @@ test('controls and history independently recover bounded bodies; old and cross-t
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const title = '四🧭'.repeat(14000)
-  await f.runtime.applyInstrument(operator, 'root', { action: 'put-workflow', workflowId: 'flow', value: { ...workflow, axes: [], title }, operationId: 'flow', expectedRevision: 0 }, signal())
+  await f.runtime.seedLegacyIdentity(operator, 'root', { action: 'put-workflow', workflowId: 'flow', value: { ...workflow, axes: [], title }, operationId: 'flow', expectedRevision: 0 }, signal())
   const query = { action: 'query', query: { kind: 'workflow' } }
   const prior = (await run(f, 'workflows_history', query)).rows[0].detail
   assert.equal(prior.tool, 'workflows_record')

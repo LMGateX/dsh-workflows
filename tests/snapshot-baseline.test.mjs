@@ -62,7 +62,7 @@ test('changed facts omit only visible guidance and restore it when the original 
   const f = await ready(t)
   const [first] = snapshots(await propose(f))
   const original = f.root.session.append('user/message', first, { surfaceOp: 'append' })
-  const write = (expectedRevision, command) => f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
+  const write = (expectedRevision, command) => f.runtime.seedLegacyIdentity(caller('root'), 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
   await write(0, { action: 'put-workflow', operationId: 'add-flow', value: workflow })
   const [second] = snapshots(await propose(f, signal(), [], 2))
   assert.ok(body(second).startsWith('Current runtime notices:'))
@@ -90,7 +90,7 @@ test('handoff restores full current facts if the visible protocol disappears aft
   const f = await ready(t)
   const [first] = snapshots(await propose(f))
   const original = f.root.session.append('user/message', first, { surfaceOp: 'append' })
-  await f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision: 0, workflowId: 'flow',
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { expectedRevision: 0, workflowId: 'flow',
     action: 'put-workflow', operationId: 'add-flow', value: workflow }, signal())
   const prepared = (await propose(f, signal(), [], 2)).messages
   const [short] = prepared
@@ -286,9 +286,9 @@ test('fresh child snapshots never reuse owner payload and assignment changes rep
   const descriptor = f.child.session.ownEvents()[0]
   f.child.session = createTestSession(f.child.id, [], f.child.session.header)
   f.child.session.append(descriptor.type, descriptor.data)
-  await f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision: 0, workflowId: 'flow',
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { expectedRevision: 0, workflowId: 'flow',
     action: 'put-workflow', operationId: 'owner-flow', value: workflow }, signal())
-  await f.runtime.applyInstrument(caller('root'), 'root', { expectedRevision: 1, workflowId: 'flow',
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { expectedRevision: 1, workflowId: 'flow',
     action: 'put-task-reference', operationId: 'owner-ref', localTicketId: 'A',
     value: { locator: 'synthetic-alpha-details', source: { kind: 'unverified' } } }, signal())
   await bindTasks(f, 'flow', ['A', 'B'])
@@ -475,8 +475,8 @@ test('a new obligation is sent on the first successful read after timeout', asyn
   const [initial] = await step(1)
   append(initial)
   const root = caller('root')
-  await f.runtime.applyInstrument(root, 'root', { action: 'put-workflow', expectedRevision: 0, operationId: 'timeout-flow', workflowId: 'flow', value: workflow }, signal())
-  await f.runtime.applyInstrument(root, 'root', { action: 'put-task-reference', expectedRevision: 1, operationId: 'timeout-reference', workflowId: 'flow', localTicketId: 'D',
+  await f.runtime.seedLegacyIdentity(root, 'root', { action: 'put-workflow', expectedRevision: 0, operationId: 'timeout-flow', workflowId: 'flow', value: workflow }, signal())
+  await f.runtime.seedLegacyIdentity(root, 'root', { action: 'put-task-reference', expectedRevision: 1, operationId: 'timeout-reference', workflowId: 'flow', localTicketId: 'D',
     value: { locator: 'NEW-OBLIGATION-AFTER-TIMEOUT', source: { kind: 'unverified' } } }, signal())
   await source(false)
   assert.deepEqual(await step(2), [], 'a timeout neither asserts unknown obligations nor clears the pending item')
@@ -498,9 +498,9 @@ test('a transport ACK never replaces verified reference details or repeats a vis
   })
   const fence = async () => { await new Promise(setImmediate); await f.runtime.serializePolicyPermission(async () => {}) }
   const append = message => f.root.session.append('user/message', message, { surfaceOp: 'append' })
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'ack-flow',
+  await f.runtime.seedLegacyIdentity(caller('root'), 'root', { action: 'put-workflow', operationId: 'ack-flow',
     workflowId: 'flow', expectedRevision: 0, value: workflow }, signal())
-  await f.runtime.applyInstrument(operator, 'root', { action: 'put-task-reference', operationId: 'ack-reference',
+  await f.runtime.seedLegacyIdentity(operator, 'root', { action: 'put-task-reference', operationId: 'ack-reference',
     workflowId: 'flow', localTicketId: 'A', expectedRevision: 1, value: { source: { kind: 'unverified' }, locator: 'Distinct actionable detail' } }, signal())
   await f.runtime.readSession(caller('root'), 'root', signal())
   await f.runtime.observe({ kind: 'native-stop', ownerSessionId: 'root', item: {
@@ -754,7 +754,7 @@ test('retained identity changes affect owner deduplication but never the mapped 
   const descriptor = f.child.session.ownEvents()[0]
   f.child.session = createTestSession(f.child.id, [], f.child.session.header)
   f.child.session.append(descriptor.type, descriptor.data)
-  const write = (who, expectedRevision, command) => f.runtime.applyInstrument(who, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
+  const write = (who, expectedRevision, command) => f.runtime.seedLegacyIdentity(who, 'root', { expectedRevision, workflowId: 'flow', ...command }, signal())
   const report = (who, previous, operationId, value) => write(who, previous, { action: 'put-task-reference', localTicketId: 'A', operationId, value })
   const both = async step => Promise.all([propose(f, signal(), [], step), propose(child, signal(), [], step)].map(async decision => snapshots(await decision)))
   const append = ([owner, assigned]) => {
