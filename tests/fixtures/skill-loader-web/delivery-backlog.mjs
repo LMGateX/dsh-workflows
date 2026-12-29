@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { sources, text } from './consumption-agent.mjs'
-import { initialize, offersResponsibility, readUnregistered } from './delivery.mjs'
+import { initialize, offersResponsibility, readUnregistered, responsibilityTarget } from './delivery.mjs'
 import { bindArticles } from './delivery-document.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
 
@@ -23,9 +23,9 @@ async function observe(ctx, preset, rpc, { agent, call, child, turn, requests, s
   const initial = await record(list)
   assert.equal(initial.rows.length, 5)
   for (let n = 1; n <= 5; n++) {
-    const { handle } = initial.rows.find(row => row.handle.localTicketId === 'C09/D0' + n)
+    const row = initial.rows.find(row => row.handle.localTicketId === 'C09/D0' + n)
     const { memberRef } = initial.members.find(member => member.name === 'writer-' + n)
-    const target = { handle, slot: 'owner' }
+    const target = { ...responsibilityTarget(row), slot: 'owner' }
     await record({ ...target, action: 'link', operationId: 'bind-' + n, expectedRevision: 0, value: { role: 'owner',
       memberRef, delegationVersion: '1', delegationRef: 'assignment-' + n, scopeRef: 'chapter' } })
     await record({ ...target, action: 'report', operationId: 'gap-' + n, expectedRevision: 1,

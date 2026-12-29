@@ -58,9 +58,9 @@ export async function bindArticles(agent, call, { workflowId = 'articles', cross
   // Default batch/node identities and selected explicit aliases share the same source.
   const handles = crossBatch ? { D03: workflowId === 'flow' ? 'X91/../private' : 'chapter-3',
     D04: 'chapter-4', D07: 'chapter-7' } : undefined
-  batches.push({ batch: 'C09', nodes, handles })
-  for (const [expectedRevision, { batch, nodes, handles }] of batches.entries()) {
-    const source = `plans/${batch}/delivery.md`
+  const chapters = { batch: 'C09', nodes, handles }
+  batches.push(chapters)
+  async function map({ batch, nodes, handles }, expectedRevision, source, operationId) {
     const file = join(root, source)
     const document = { batch, revision: 1, nodes: nodes.map(node => ({ node, title: 'Chapter ' + node, stage: 'claimed' })) }
     const original = ['## delivery', '```json', JSON.stringify(document), '```'].join('\n')
@@ -69,12 +69,22 @@ export async function bindArticles(agent, call, { workflowId = 'articles', cross
       if (error.code !== 'EEXIST') throw error
       assert.equal(await readFile(file, 'utf8'), original)
     }
-    const receipt = await call('workflows_mapping', { action: 'map', operationId: 'bind-' + batch, expectedRevision,
+    const receipt = await call('workflows_mapping', { action: 'map', operationId, expectedRevision,
       mapping: { workflowId, source, batch, section: 'delivery', key: ['batch', 'node'], rows: 'nodes',
         display: { stage: 'stage', title: 'title' }, occupancy: { acquire: ['claimed'] }, ...(handles && { handles }) } })
     assert.equal(receipt.appliedRevision, expectedRevision + 1)
     assert.equal(receipt.replayed, false)
     assert.equal(await readFile(file, 'utf8'), original)
+  }
+  for (const [index, entry] of batches.entries()) {
+    await map(entry, index, `plans/${entry.batch}/delivery.md`, 'bind-' + entry.batch)
+  }
+  // Keep the document, batch, aliases and revision identical; only the source path changes.
+  return async () => {
+    const removed = await call('workflows_mapping', { action: 'unmap', operationId: 'detach-chapters',
+      batch: chapters.batch, expectedRevision: batches.length })
+    assert.equal(removed.appliedRevision, batches.length + 1)
+    await map(chapters, removed.appliedRevision, 'replacement/C09/delivery.md', 'replace-chapters')
   }
 }
 

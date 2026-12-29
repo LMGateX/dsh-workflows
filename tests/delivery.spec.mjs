@@ -817,7 +817,7 @@ test('one workspace save gives existing and new leads separate mailboxes without
   })
 })
 
-test('operator grants facts before mail, selects a batch, and revokes access after a cold reopen', async ({ boot }) => {
+test('operator grants facts before mail, must redraft after a source change, selects a batch and revokes access after a cold reopen', async ({ boot }) => {
   let resume
   const articles = { configuration: 3, used: 7, handles: [
     ['articles', 'B07/D20'], ['articles', 'B08/D20'], ['articles', 'chapter-3'], ['articles', 'chapter-4'],
@@ -862,21 +862,48 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
     await expect(field(view, 'inbox')).toBeVisible({ timeout: 12_000 })
     await field(view, 'refresh').click()
     const seventh = field(view, 'row').filter({ hasText: 'chapter-7' })
-    await seventh.locator(':scope > summary').click()
-    await seventh.getByText('记录责任与例外').click()
-    await field(seventh, 'action').selectOption('link')
-    await field(seventh, 'role').selectOption('owner')
-    const member = (await command('responsibility')).members.find(m => m.name === 'source')
-    await field(seventh, 'memberRef').selectOption(member.memberRef)
-    await field(seventh, 'delegationRef').fill('proposal-7')
-    await field(seventh, 'delegationVersion').fill('1')
+    const chapter = facts => facts.rows.find(row => row.handle.localTicketId === 'chapter-7')
+    const originalFacts = await command('responsibility')
+    const member = originalFacts.members.find(m => m.name === 'source')
+    const initial = chapter(originalFacts)
+    expect(initial.sourceToken).toMatch(/^[0-9a-f]{64}$/)
+    expect(initial.links).toEqual([])
+    const draft = async delegationRef => {
+      await seventh.locator(':scope > summary').click()
+      await seventh.getByText('记录责任与例外').click()
+      await expect(field(seventh, 'action')).toHaveValue('')
+      await expect(field(seventh, 'submit')).toBeDisabled()
+      await field(seventh, 'action').selectOption('link')
+      await field(seventh, 'role').selectOption('owner')
+      await field(seventh, 'memberRef').selectOption(member.memberRef)
+      await field(seventh, 'delegationRef').fill(delegationRef)
+      await field(seventh, 'delegationVersion').fill('1')
+      await expect(field(seventh, 'submit')).toBeDisabled()
+      await field(seventh, 'scopeRef').fill('whole-chapter')
+      await expect(field(seventh, 'submit')).toBeEnabled()
+    }
+    await draft('old-source')
+    await command('replace-chapters')
+    expect(await command('article-state')).toEqual({ ...articles, configuration: 5 })
+    const replacement = chapter(await command('responsibility'))
+    expect(replacement.sourceToken).toMatch(/^[0-9a-f]{64}$/)
+    expect(replacement.sourceToken).not.toBe(initial.sourceToken)
+    expect(replacement).toEqual({ ...initial, sourceToken: replacement.sourceToken })
+    await expect(field(seventh, 'delegationRef')).toHaveValue('old-source')
+    await field(seventh, 'submit').click()
+    await expect(seventh).toContainText('未确认，先刷新重读并核对来源和修订，不要重复提交。')
     await expect(field(seventh, 'submit')).toBeDisabled()
-    await field(seventh, 'scopeRef').fill('whole-chapter')
+    expect(chapter(await command('responsibility'))).toEqual(replacement)
+
+    await field(view, 'refresh').click()
+    await draft('proposal-7')
     await field(seventh, 'submit').click()
     await expect(field(view, 'panel')).toContainText('已保存，责任修订 1')
     await expect(seventh.locator(':scope > summary')).toContainText(/组 articles · 本地句柄 chapter-7 · 任务主责：source · (任务主责运行中|未见任务主责运行|运行未知)/)
-    const linked = (await command('responsibility')).rows.find(row => row.handle.localTicketId === 'chapter-7')
-    expect(linked.links).toMatchObject([{ memberRef: member.memberRef, role: 'owner', scopeRef: 'whole-chapter' }])
+    const linked = chapter(await command('responsibility'))
+    expect(linked.sourceToken).toBe(replacement.sourceToken)
+    expect(linked.links).toMatchObject([{ memberRef: member.memberRef, role: 'owner', scopeRef: 'whole-chapter',
+      delegationRef: 'proposal-7', revision: 1 }])
     await command('settle')
     await field(view, 'inbox').click()
     const items = field(view, 'item')
@@ -935,7 +962,7 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
     await expect(field(view, 'order')).toHaveValue('sender')
     await expect(field(view, 'item').nth(1)).toContainText(/Host settlement.*At arrival.*chapter-7/)
     await expect(field(view, 'panel')).not.toContainText('Paper: 报告')
-    expect(await command('article-state')).toEqual(articles)
+    expect(await command('article-state')).toEqual({ ...articles, configuration: 5 })
     // Disconnect only this real reader; it must discard the open view until reauthorized.
     await view.context().setOffline(true)
     try {

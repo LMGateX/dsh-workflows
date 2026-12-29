@@ -39,6 +39,11 @@ export async function readUnregistered(ctx, sessionId) {
   return view
 }
 
+export function responsibilityTarget({ handle, sourceToken }) {
+  assert.match(sourceToken, /^[0-9a-f]{64}$/)
+  return { handle, expectedSource: sourceToken }
+}
+
 const list = { action: 'list' }
 const grants = { lead: ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'], member: [], operator: ['facts', 'inboxBody', 'inboxUpdate'] }
 const delivery = request => sources(request, 'workflows-delivery')
@@ -143,8 +148,8 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   // Reading the document grants no responsibility. Link the owners explicitly before L1.
   const earlier = facts.members.find(m => m.name === 'charlie')
   assert(earlier?.memberRef)
-  for (const [i, { handle }] of facts.rows.entries()) {
-    const receipt = await call('workflows_responsibility', { action: 'link', handle, slot: 'owner',
+  for (const [i, row] of facts.rows.entries()) {
+    const receipt = await call('workflows_responsibility', { action: 'link', ...responsibilityTarget(row), slot: 'owner',
       operationId: 'prior-' + i, expectedRevision: 0, value: { role: 'owner', memberRef: earlier.memberRef,
         delegationVersion: '1', delegationRef: 'draft-' + i, scopeRef: 'draft' } })
     assert.equal(receipt.revision, 1)
@@ -164,7 +169,7 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
     assert.equal(hint?.id, initialHints[i].data.id)
     return text(hint)
   })
-  const link = { action: 'supersede', handle: seventh.handle, expectedDelegationVersion: '1', operationId: 'owner-seven',
+  const link = { action: 'supersede', ...responsibilityTarget(seventh), expectedDelegationVersion: '1', operationId: 'owner-seven',
     slot: 'owner', expectedRevision: 1, value: { role: 'owner', memberRef: author.memberRef,
       delegationVersion: '2', delegationRef: 'proposal-7', scopeRef: 'whole-chapter' } }
   const linked = await call('workflows_responsibility', link)
@@ -234,7 +239,7 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
       assert.deepEqual(rows.map(row => row.handle.localTicketId),
         ['C09/D01', 'C09/D02', 'C09/D03', 'C09/D04', 'C09/D05', 'C09/D06', 'C09/D07'])
       const { memberRef } = members.find(m => m.name === 'editor')
-      await call('workflows_responsibility', { action: 'link', handle: rows[0].handle, slot: 'owner',
+      await call('workflows_responsibility', { action: 'link', ...responsibilityTarget(rows[0]), slot: 'owner',
         operationId: 'editor', expectedRevision: 0, value: { role: 'owner', memberRef,
           delegationRef: 'intro', delegationVersion: '1', scopeRef: 'draft' } })
       const { steps, entries } = await burst(takeover)
