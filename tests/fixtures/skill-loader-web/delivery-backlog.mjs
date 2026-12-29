@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { sources, text } from './consumption-agent.mjs'
-import { initialize, offersResponsibility, seedTasks } from './delivery.mjs'
+import { initialize, offersResponsibility, readUnregistered } from './delivery.mjs'
+import { bindArticles } from './delivery-document.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
 
 const list = { action: 'list' }
@@ -8,8 +9,9 @@ const grants = { lead: ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'], 
 
 async function observe(ctx, preset, rpc, { agent, call, child, turn, requests, summaries }) {
   await turn()
-  await seedTasks(ctx, agent.id, 5)
-  await agent.whenIdle()
+  await bindArticles(agent, call, { count: 5 })
+  const { deliveryMap } = await readUnregistered(ctx, agent.id)
+  assert.equal(deliveryMap.used, 5)
   const { leadRef, workspaceId, policyRevision } = await rpc(agent.id, 'deliverySettings')
   const grant = (level, expectedGrantRevision) => rpc(agent.id, 'configureDelivery', { workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, enabled: true, level,
     operationId: 'grant-' + level, expectedGrantRevision, leadRef, grants })
@@ -21,7 +23,7 @@ async function observe(ctx, preset, rpc, { agent, call, child, turn, requests, s
   const initial = await record(list)
   assert.equal(initial.rows.length, 5)
   for (let n = 1; n <= 5; n++) {
-    const { handle } = initial.rows.find(row => row.handle.localTicketId === 'chapter-' + n)
+    const { handle } = initial.rows.find(row => row.handle.localTicketId === 'C09/D0' + n)
     const { memberRef } = initial.members.find(member => member.name === 'writer-' + n)
     const target = { handle, slot: 'owner' }
     await record({ ...target, action: 'link', operationId: 'bind-' + n, expectedRevision: 0, value: { role: 'owner',
@@ -61,7 +63,7 @@ async function observe(ctx, preset, rpc, { agent, call, child, turn, requests, s
     assert(fresh[0].id)
     seen.add(fresh[0].id)
     const message = text(fresh[0])
-    const ids = [...message.matchAll(/articles[/]chapter-([0-9]+):/g)].map(m => Number(m[1]))
+    const ids = [...message.matchAll(/articles[/]C09[/]D0([1-5]):/g)].map(m => Number(m[1]))
     assert(message.includes('total=5 omitted=' + (5 - ids.length)))
     assert(message.includes('workflows_responsibility'))
     return ids

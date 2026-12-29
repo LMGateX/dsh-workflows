@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { on } from 'node:events'
 import { join } from 'node:path'
-import { bindDecisions, bindDocument } from './delivery-document.mjs'
+import { bindArticles, bindDecisions, bindDocument } from './delivery-document.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
 import { paused } from './delivery-interleaved.mjs'
 import { send } from './delivery-takeover.mjs'
-import { initialize, seedHandles } from './delivery.mjs'
+import { initialize, readUnregistered } from './delivery.mjs'
 import { operatorGateway, verifyInstalledArchive } from './switch.mjs'
 export { prepare } from './browser-host.mjs'
 
@@ -125,7 +125,7 @@ async function submit(ctx, peer, session) {
   } finally { await author.dispose() }
 }
 
-export async function exercise(ctx, { install, resume, decision, recommendation, documentMap, extraWorkflows = [] }, load) {
+export async function exercise(ctx, { install, resume, decision, recommendation, documentMap }, load) {
   const origin = ctx.webServer.getOrigin()
   assert.equal(new URL(origin).hostname, '127.0.0.1')
   const peer = await offline(ctx, load)
@@ -151,21 +151,14 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
       for (const retired of ['workflows_window', 'workflows_decision', 'workflows_resource', 'workflows_worktree']) {
         assert(!names.includes(retired), retired)
       }
-      if (documentMap || decision) assert(names.includes('workflows_mapping'))
-      if (documentMap) {
+      if (!recommendation) {
+        assert(names.includes('workflows_mapping'))
         const root = ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)
         assert.equal(root, join(process.cwd(), 'project'))
-        writeDocument = await bindDocument(root, session.call)
-      } else if (decision) {
-        const root = ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)
-        assert.equal(root, join(process.cwd(), 'project'))
-        writeDecisions = await bindDecisions(root, session.call, decision)
-        for (const [i, title] of extraWorkflows.entries()) {
-          await operatorGateway(ctx)('applyInstrument', { sessionId: agent.id, command: { action: 'put-workflow',
-            workflowId: 'appendix-' + i, operationId: 'setup-' + i, expectedRevision: i, value: { title, axes: [] } } })
-        }
-      } else if (!recommendation) await seedHandles(ctx, agent.id, 'articles',
-        ['B07/D20', 'B08/D20', 'chapter-3', 'chapter-4', 'chapter-5', 'chapter-6', 'chapter-7'])
+        if (documentMap) writeDocument = await bindDocument(root, session.call)
+        else if (decision) writeDecisions = await bindDecisions(root, session.call, decision)
+        else await bindArticles(agent, session.call, { crossBatch: true })
+      }
       await agent.whenIdle()
     }
     const entries = []
@@ -187,7 +180,7 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
           await writeDocument(command.change)
           process.send(true)
         } else if (writeDocument && command === 'map-state') {
-          const { deliveryMap, windows } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
+          const { deliveryMap, windows } = await readUnregistered(ctx, agent.id)
           const [{ revision, status }] = deliveryMap.sources
           assert(!Object.hasOwn(windows, 'T'))
           process.send({ revision, status, configuration: deliveryMap.configuration, used: deliveryMap.used })
@@ -211,10 +204,14 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
           const { ownerDecisionPolicy } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
           process.send(ownerDecisionPolicy)
         } else if (command === 'decision-state') {
-          const { records } = await operatorGateway(ctx)('readSession', { sessionId: agent.id })
+          const { records } = await readUnregistered(ctx, agent.id)
           const { decisionSource, pendingUserDecisionCount } = records.summary
           process.send({ source: decisionSource, count: pendingUserDecisionCount,
             pending: records.decisions.filter(row => row.value.pending).map(row => row.decisionId).sort() })
+        } else if (command === 'article-state') {
+          const { deliveryMap } = await readUnregistered(ctx, agent.id)
+          process.send({ configuration: deliveryMap.configuration, used: deliveryMap.used,
+            handles: deliveryMap.rows.map(row => [row.workflowId, row.localTicketId]) })
         } else if (command === 'prepareConsumers') {
           for (const slot of ['owner', 'review']) {
             const child = await paused(ctx, peer.peer, agent, 'standard', slot, slot, false)

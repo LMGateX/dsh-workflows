@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { leadSession, offline } from './delivery-agent.mjs'
-import { initialize, seedTasks } from './delivery.mjs'
+import { initialize } from './delivery.mjs'
 import { enable } from './delivery-takeover.mjs'
 import { program, text } from './consumption-agent.mjs'
 
@@ -29,18 +29,17 @@ function copies(request, original) {
   return count
 }
 
-async function grant(ctx, rpc, agent, turn) {
+async function grant(rpc, agent, turn) {
+  // This control measures mail only, without any task binding.
   await turn()
-  await seedTasks(ctx, agent.id)
-  await agent.whenIdle()
   const { leadRef, workspaceId, policyRevision } = await rpc(agent.id, 'deliverySettings')
   await rpc(agent.id, 'configureDelivery', { workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, operationId: 'observe', expectedGrantRevision: 0,
     enabled: true, leadRef, level: 'L0', grants: { lead: ['facts', 'inboxBody', 'inboxUpdate'],
       member: [], operator: ['facts', 'inboxBody'] } })
 }
 
-async function observe(ctx, rpc, preset, { agent, turn, child, call, requests, summaries }) {
-  await grant(ctx, rpc, agent, turn)
+async function observe(rpc, preset, { agent, turn, child, call, requests, summaries }) {
+  await grant(rpc, agent, turn)
   const [event] = await child('source', marker, false)
   const { items: [original] } = await rpc(agent.id, 'inbox', list)
   assert.equal(original.messageId, event.data.id)
@@ -179,7 +178,7 @@ export async function exercise(ctx, input, load) {
   const result = {}
   for (const preset of ['standard', 'ptc']) {
     await leadSession(ctx, peer, preset, undefined, async session => {
-      result[preset] = await observe(ctx, rpc, preset, session)
+      result[preset] = await observe(rpc, preset, session)
     })
   }
   return result

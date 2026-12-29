@@ -5,6 +5,7 @@ import { configure, sources, text } from './consumption-agent.mjs'
 import { sdk } from './consumption-policy.mjs'
 import { installArchive, operatorGateway, ready } from './switch.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
+import { bindArticles } from './delivery-document.mjs'
 
 export function deliveryPolicy(workspaceId, { injectT = false, ticketWindowSize = 7, inputSummary = false } = {}) {
   const defaults = { workspace: { enabled: true }, ticketProgress: { enabled: true },
@@ -28,20 +29,14 @@ export async function initialize(ctx, install, options) {
   return (sessionId, method, request = {}) => rpc(method, { input: { sessionId, request } })
 }
 
-export async function seedTasks(ctx, sessionId, count = 7) {
-  return seedHandles(ctx, sessionId, 'articles', Array.from({ length: count }, (_, i) => 'chapter-' + (i + 1)))
-}
-
-export async function seedHandles(ctx, sessionId, workflowId, localTicketIds) {
-  const rpc = operatorGateway(ctx)
-  const apply = (expectedRevision, command) => rpc('applyInstrument', { sessionId,
-    command: { workflowId, expectedRevision, operationId: 'setup-' + expectedRevision, ...command } })
-  await apply(0, { action: 'put-workflow', value: { title: 'Articles', axes: [] } })
-  for (const [index, localTicketId] of localTicketIds.entries()) {
-    const n = index + 1
-    await apply(n, { action: 'put-task-reference', localTicketId,
-      value: { source: { kind: 'unverified' }, locator: 'Title ' + n, ...(localTicketId.includes('/') ? { label: '价格预览' } : {}) } })
-  }
+// A mapped row must never cause a write to the historical identity ledger.
+export async function readUnregistered(ctx, sessionId) {
+  const view = await operatorGateway(ctx)('readSession', { sessionId })
+  assert.equal(view.records.businessRevision, 0)
+  assert.deepEqual(view.records.workflows, [])
+  assert.deepEqual(view.records.taskReferences, [])
+  assert.deepEqual(view.records.tickets, [])
+  return view
 }
 
 const list = { action: 'list' }
@@ -60,6 +55,10 @@ function tools(request, preset, expected) {
   const names = preset === 'ptc' ? sdk(request).split('\n').map(line => /^tools\.(workflows_\w+): \(args: [{]/.exec(line)?.[1])
     : request.tools.map(t => t.name)
   assert(names.includes('workflows_record'))
+  const declaration = preset === 'ptc' ? sdk(request).match(/^tools\.workflows_record: .*?\) => Promise</ms)?.[0]
+    : JSON.stringify(request.tools.find(t => t.name === 'workflows_record').parameters)
+  assert.match(declaration, /"read"/)
+  assert.doesNotMatch(declaration, /"apply"|put-workflow|put-task-reference/)
   for (const retired of ['workflows_configureDelivery', 'workflows_window', 'workflows_decision', 'workflows_worktree', 'workflows_resource']) {
     assert(!names.includes(retired), retired)
   }
@@ -85,9 +84,10 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   const api = (method, request) => rpc(agent.id, method, request)
   const inbox = request => api('inbox', request ?? list)
   tools((await turn())[0], preset, false)
-  const handles = ['B07/D20', 'B08/D20', 'C09/../private', 'chapter-4', 'chapter-5', 'chapter-6', 'chapter-7']
-  await seedHandles(ctx, agent.id, 'flow', handles)
-  await agent.whenIdle()
+  const handles = ['B07/D20', 'B08/D20', 'X91/../private', 'chapter-4', 'C09/D05', 'C09/D06', 'chapter-7']
+  await bindArticles(agent, call, { workflowId: 'flow', crossBatch: true })
+  const { deliveryMap } = await readUnregistered(ctx, agent.id)
+  assert.deepEqual(deliveryMap.rows.map(row => row.localTicketId), handles)
   const old = await child('before', 'Before cut', false)
   const initial = await api('deliverySettings')
   assert.equal(initial.enabled, false)
@@ -140,7 +140,7 @@ async function deliver(ctx, preset, rpc, { agent, turn, child, call, requests, s
   const seventh = facts.rows.find(row => row.handle.localTicketId === 'chapter-7')
   const author = facts.members.find(m => m.name === 'alpha')
   assert(author?.memberRef)
-  // References alone are not responsibilities. Seed seven real owner links before L1.
+  // Reading the document grants no responsibility. Link the owners explicitly before L1.
   const earlier = facts.members.find(m => m.name === 'charlie')
   assert(earlier?.memberRef)
   for (const [i, { handle }] of facts.rows.entries()) {
@@ -214,11 +214,14 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
     const options = { injectT: true }
     if (takeover) await (await import('./delivery-takeover.mjs')).enable(ctx, install, options)
     const rpc = await initialize(ctx, takeover ? undefined : install, options)
+    assert.ok(ctx.typert.local.get('workflowsControls/readSession'))
+    assert.equal(ctx.typert.local.get('workflowsControls/applyInstrument'), undefined)
     let result
     await leadSession(ctx, peer, 'standard', undefined, async ({ agent, turn, burst, summaries, call }) => {
       await turn()
-      await seedTasks(ctx, agent.id)
-      await agent.whenIdle()
+      await bindArticles(agent, call)
+      const { deliveryMap } = await readUnregistered(ctx, agent.id)
+      assert.equal(deliveryMap.used, 7)
       const { leadRef, workspaceId, policyRevision } = await rpc(agent.id, 'deliverySettings')
       await rpc(agent.id, 'configureDelivery', { operationId: 'start', workspaceId, expectedPolicyRevision: policyRevision, confirmed: true, expectedGrantRevision: 0, enabled: true, leadRef, level, grants })
       // A caller-delivered child supplies a real member without adding mail to the burst.
@@ -228,6 +231,8 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
         signal: new AbortController().signal, delivery: 'caller' })
       try { assert.equal((await run.result).stopReason, 'completed') } finally { await run.dispose() }
       const { members, rows } = await call('workflows_responsibility', list)
+      assert.deepEqual(rows.map(row => row.handle.localTicketId),
+        ['C09/D01', 'C09/D02', 'C09/D03', 'C09/D04', 'C09/D05', 'C09/D06', 'C09/D07'])
       const { memberRef } = members.find(m => m.name === 'editor')
       await call('workflows_responsibility', { action: 'link', handle: rows[0].handle, slot: 'owner',
         operationId: 'editor', expectedRevision: 0, value: { role: 'owner', memberRef,
@@ -265,6 +270,9 @@ export async function exercise(ctx, { phase, install, sessions, level }, load) {
       const cold = await api('inbox', list)
       assert.deepEqual(cold.items.map(({ itemId, version, stateRevision, state }) => ({ itemId, version, stateRevision, state })), states)
       assert.equal((await api('inbox', done)).replayed, true)
+      const { deliveryMap } = await readUnregistered(ctx, id)
+      assert.equal(deliveryMap.configuration, 3)
+      assert.equal(deliveryMap.used, 7)
       await leadSession(ctx, peer, preset, id, async ({ agent, turn }) => {
         const [before] = await turn()
         tools(before, preset, true)

@@ -194,8 +194,7 @@ test('inbox takeover is scoped before any session exists and stale editors canno
 
 test('compact summary retains the pending decision and remembers phone and desktop choices separately', async ({ boot }) => {
   const decision = { question: '核对出版日期？' + 'LongTitle'.repeat(40), context: '已完成排版。', impact: '影响出刊日期。', options: [{ key: 'A', label: '今日出版' }, { key: 'B', label: '下周出版' }] }
-  const extraWorkflows = ['Appendix '.repeat(18).trim(), 'Footnotes'.repeat(20)]
-  await boot({ worker, decision, extraWorkflows }, async ({ open, current, command }) => {
+  await boot({ worker, decision }, async ({ open, current, command }) => {
     const page = await open('dark', current)
     const summary = page.locator('[data-workflows-input-summary]')
     const toggle = summary.locator('[data-workflows-input-toggle]')
@@ -707,6 +706,17 @@ test('one document drives both task references and T through a block, acceptance
     await verify(2, 'accepted', 9)
     await refresh('return')
     await verify(3, 'return_verified', 0)
+    // A new node and a renamed one require only a project edit, not a new binding.
+    await refresh('extend')
+    for (const view of [tasks, active]) {
+      await expect(view.getByText('修订 4', { exact: true })).toBeVisible(observed)
+      await expect(view).toContainText('T 1/8')
+      await expect(view.getByRole('article')).toHaveCount(view === tasks ? 11 : 1)
+      await expect(view.getByRole('article').filter({ hasText: 'B07/D11' })).toContainText('Addendum')
+    }
+    await expect(tasks.getByRole('article').filter({ hasText: 'B07/D01' })).toContainText('Final layout')
+    await expect(tasks).not.toContainText('Layout review')
+    expect(await command('map-state')).toEqual({ revision: 4, used: 1, configuration: 1, status: 'current' })
     await refresh('stale')
     for (const view of [tasks, active]) {
       await expect(view.getByText('T 未知', { exact: true })).toBeVisible(observed)
@@ -809,7 +819,12 @@ test('one workspace save gives existing and new leads separate mailboxes without
 
 test('operator grants facts before mail, selects a batch, and revokes access after a cold reopen', async ({ boot }) => {
   let resume
+  const articles = { configuration: 3, used: 7, handles: [
+    ['articles', 'B07/D20'], ['articles', 'B08/D20'], ['articles', 'chapter-3'], ['articles', 'chapter-4'],
+    ['articles', 'C09/D05'], ['articles', 'C09/D06'], ['articles', 'chapter-7'],
+  ] }
   await boot({ worker }, async ({ open, current, command }) => {
+    expect(await command('article-state')).toEqual(articles)
     const view = await open('dark', current)
     await collaboration(view).click()
     const page = await open()
@@ -818,6 +833,7 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
     await expect(field(page, 'enabled')).not.toBeChecked()
     resume = current.id
     expect((await command('settings')).enabled).toBe(false)
+    await expect(field(view, 'row')).toHaveCount(0)
     await expect(field(page, 'level')).toHaveValue('L0')
     await expect(field(page, 'operator-inboxUpdate')).toBeDisabled()
     await field(page, 'enabled').check()
@@ -905,6 +921,7 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
     expect((await command('inbox')).items.map(i => i.itemId)).toEqual(chosen.items.slice(1).map(i => i.itemId))
   })
   await boot({ worker, resume }, async ({ open, current, command }) => {
+    expect(current.id).toBe(resume)
     const view = await open('light', { ...current, locale: 'en-US' })
     await collaboration(view, 'Collaboration').click()
     await expect(field(view, 'inbox')).toHaveText('Open inbox')
@@ -918,6 +935,7 @@ test('operator grants facts before mail, selects a batch, and revokes access aft
     await expect(field(view, 'order')).toHaveValue('sender')
     await expect(field(view, 'item').nth(1)).toContainText(/Host settlement.*At arrival.*chapter-7/)
     await expect(field(view, 'panel')).not.toContainText('Paper: 报告')
+    expect(await command('article-state')).toEqual(articles)
     // Disconnect only this real reader; it must discard the open view until reauthorized.
     await view.context().setOffline(true)
     try {

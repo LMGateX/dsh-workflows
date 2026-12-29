@@ -27,13 +27,54 @@ export async function bindDocument(root, call) {
   const first = document(1)
   await writeFile(file, first, { flag: 'wx' })
   await bind(call, mapping)
+  let revision = 1
   return async change => {
+    assert.equal(await readFile(file, 'utf8'), document(revision))
     if (change === 'stale') return writeFile(file, first)
+    if (change === 'extend') {
+      nodes[0].title = 'Final layout'
+      nodes.push({ node: 'D11', title: 'Addendum', events: [{ kind: 'claimed' }] })
+      return writeFile(file, document(++revision))
+    }
     if (change === 'accept') events.push({ kind: 'lifted', target: 'B' }, { kind: 'accepted' })
     else if (change === 'return') events.push({ kind: 'return_verified' })
     else assert.fail('Unknown document change')
     for (const peer of peers) peer.events.push({ kind: change === 'accept' ? 'accepted' : 'return_verified' })
-    await writeFile(file, document(change === 'accept' ? 2 : 3))
+    await writeFile(file, document(++revision))
+  }
+}
+
+// The same project may be bound by two independent leads (Standard and PTC).
+// Supply the original once and reject changes instead of silently resetting it.
+export async function bindArticles(agent, call, { workflowId = 'articles', crossBatch = false, count = 7 } = {}) {
+  const root = agent.session.header.cwd
+  assert.equal(root, join(process.cwd(), 'project'))
+  const batches = []
+  if (crossBatch) {
+    for (const batch of ['B07', 'B08']) batches.push({ batch, nodes: ['D20'] })
+  }
+  const first = crossBatch ? 3 : 1
+  const nodes = Array.from({ length: count - first + 1 }, (_, i) => 'D0' + (first + i))
+  // Default batch/node identities and selected explicit aliases share the same source.
+  const handles = crossBatch ? { D03: workflowId === 'flow' ? 'X91/../private' : 'chapter-3',
+    D04: 'chapter-4', D07: 'chapter-7' } : undefined
+  batches.push({ batch: 'C09', nodes, handles })
+  for (const [expectedRevision, { batch, nodes, handles }] of batches.entries()) {
+    const source = `plans/${batch}/delivery.md`
+    const file = join(root, source)
+    const document = { batch, revision: 1, nodes: nodes.map(node => ({ node, title: 'Chapter ' + node, stage: 'claimed' })) }
+    const original = ['## delivery', '```json', JSON.stringify(document), '```'].join('\n')
+    await mkdir(dirname(file), { recursive: true })
+    try { await writeFile(file, original, { flag: 'wx' }) } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      assert.equal(await readFile(file, 'utf8'), original)
+    }
+    const receipt = await call('workflows_mapping', { action: 'map', operationId: 'bind-' + batch, expectedRevision,
+      mapping: { workflowId, source, batch, section: 'delivery', key: ['batch', 'node'], rows: 'nodes',
+        display: { stage: 'stage', title: 'title' }, occupancy: { acquire: ['claimed'] }, ...(handles && { handles }) } })
+    assert.equal(receipt.appliedRevision, expectedRevision + 1)
+    assert.equal(receipt.replayed, false)
+    assert.equal(await readFile(file, 'utf8'), original)
   }
 }
 

@@ -16,7 +16,7 @@ function verifyResponsibilityHints(shown) {
   assert(shown.length === 2 || shown.length === 3)
   const batches = shown.map(message => {
     assert(Buffer.byteLength(message) < 1024)
-    assert.doesNotMatch(message, /C09|private/)
+    assert.doesNotMatch(message, /X91|private/)
     const match = /^Responsibility facts coverage=(?:complete|partial) total=7 omitted=(\d+) (.+) active=7 ref=[a-f0-9]{12} workflows_responsibility\(\{request:\{action:"list"\}\}\)$/.exec(message)
     assert(match, message)
     const rows = match[2].split(' ')
@@ -30,7 +30,7 @@ function verifyResponsibilityHints(shown) {
   assert.deepEqual(first.slice(3), ['flow/chapter-4'])
   // If the second native return lacked the tool, the next eligible request
   // must carry the changed seventh row together with the two unseen rows.
-  const unseen = ['flow/chapter-5', 'flow/chapter-6']
+  const unseen = ['flow/C09/D05', 'flow/C09/D06']
   if (batches.length === 3) {
     assert.deepEqual(supplement, [...unseen, 'flow/chapter-7'])
     assert.equal(batches[2].length, 1)
