@@ -5,7 +5,7 @@ import * as React from 'react'
 import { Window } from 'happy-dom'
 import { buildClient } from '../scripts/build-client.mjs'
 import { PRIMITIVES_ID, clientPrimitives } from './fixtures/client-primitives.mjs'
-import { mountedFixture, caller, operator, policy, signal, core } from './fixtures/runtime-host.mjs'
+import { mountedFixture, operator, policy, signal, core } from './fixtures/runtime-host.mjs'
 
 // Agreed seam: closed client bundle, Remote decode and actual React reading; no live Profile.
 // No formatter-only proof, private state probes, live Profile or graphical-browser claims.
@@ -64,8 +64,6 @@ async function mount(t, initial) {
 test('partial document answers survive Remote decode and render the remaining scope without writes', async t => {
   const host = await mountedFixture(t)
   await host.saveEnabledFixturePolicy(policy(undefined, { display: { inputSummary: true } }))
-  await host.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0,
-    action: 'put-workflow', workflowId: 'flow', value: { title: 'Scoped runtime', axes: [] } }, signal())
   const document = { revision: 1, decisions: [{ id: 'D', questionRevision: 1, addressee: 'user',
     question: 'Choose runtime input', context: 'Choose the rollout scope', impact: 'Pilot limits risk',
     options: [{ key: 'A', label: 'Pilot' }, { key: 'B', label: 'Everyone' }], recommendation: 'A',

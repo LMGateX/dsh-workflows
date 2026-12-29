@@ -171,11 +171,9 @@ test('legacy decisions selection cannot reopen retired tools or disable the inde
 test('receipt-only tools omit links to disabled tools without losing committed facts', async t => {
   const f = await mountedFixture(t, { delegate: true })
   await f.saveEnabledFixturePolicy(selected({ record: false, worktree: false }))
-  const apply = command => f.runtime.applyInstrument(operator, 'root', { workflowId: 'flow', ...command }, signal())
-  await apply({ action: 'put-workflow', operationId: 'flow', expectedRevision: 0, value: { ...workflow, axes: [] } })
-  await apply({ action: 'put-task-reference', operationId: 'ref', localTicketId: 'A', expectedRevision: 1, value: { source: { kind: 'unverified' }, locator: 'task' } })
   assert.equal(f.ctx.tools.get('workflows_mapping', f.root), undefined)
-  const assigned = await run(f, 'workflows_assign', { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] })
+  const assigned = await run(f, 'workflows_assign', { sessionId: 'child' })
+  assert.equal(assigned.ticketCount, 0)
   assert.equal(assigned.detail, undefined)
   assert.equal(assigned.assignment, 'granted')
   f.mounted.ports.flushSession = async () => true
@@ -218,9 +216,27 @@ test('team preference never bypasses native Team roles, all-off or decision-only
   assert.doesNotMatch(JSON.stringify(prompt), /workflows_team|Team direct member/)
 })
 
-test('Team lead cannot use document mapping even with all preferences enabled', async t => {
-  const f = await mountedFixture(t, { configureBeforeMount(host) { teamFixture(host, { enabled: true }) } })
+test('only an authorized Team lead sees delivery mapping; decisions and members stay excluded', async t => {
+  let board
+  const f = await mountedFixture(t, { configureBeforeMount(host) { board = teamFixture(host, { enabled: true }) } })
   await f.saveEnabledFixturePolicy(policy())
   assert.ok(f.ctx.tools.get('workflows_team', f.root))
-  for (const scope of [f.root, f.child]) assert.equal(f.ctx.tools.get('workflows_mapping', scope), undefined)
+  assert.match(f.ctx.tools.get('workflows_mapping', f.root).description, /Team Lead.*delivery only/)
+  assert.equal(f.ctx.tools.get('workflows_mapping', f.child), undefined)
+  for (const name of ['workflows_team', 'workflows_assign']) {
+    const { description } = f.ctx.tools.get(name, f.root)
+    assert.match(description, /authorized.*current.*delivery.*workflowId.*localTicketId.*batch\/node/i)
+    assert.doesNotMatch(description, /taskReferences|legacy tickets/)
+  }
+  const request = { action: 'mapped', kind: 'decisions' }
+  assert.equal((await f.execute('workflows_mapping', { request })).isError, true)
+  for (const [index, key] of ['team', 'record', 'window'].entries()) {
+    await f.runtime.savePolicy(operator, selected({ [key]: false }), index + 1, signal())
+    assert.equal(f.ctx.tools.get('workflows_mapping', f.root), undefined, key)
+  }
+  board.setMode(false)
+  await f.runtime.savePolicy(operator, policy(undefined, { ticketProgress: { enabled: false } }), 4, signal())
+  assert.ok(f.ctx.tools.get('workflows_mapping', f.root), 'ordinary owners can still map decisions')
+  board.setMode(true)
+  assert.equal(f.ctx.tools.get('workflows_mapping', f.root), undefined, 'a Team lead cannot use decisions-only mapping')
 })

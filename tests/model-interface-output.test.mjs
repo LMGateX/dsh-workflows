@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
-import { caller, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
+import { caller, bindTasks, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
 
 const workflow = { title: 'Flow', axes: [] }
 // Approved seam: real mountHost SDK registry execute, typed output and rendered JSON.
@@ -309,9 +309,10 @@ test('mounted target supports reference selectors without granting history or ta
   const reference = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'R' } } })
   assert.deepEqual(reference.rows[0].source, { kind: 'unverified' })
   assert.equal(reference.rows[0].sourceObservation, 'authored-unverified')
+  await bindTasks(f, 'flow', ['R'])
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['R'] }, signal())
   const child = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference', target: { workflowId: 'flow', localTicketId: 'R' } } }, f.child)
-  assert.equal(child.rows.length, 1)
+  assert.deepEqual(child.rows, [], 'a grant for a mapped node never grants access to a same-named historical reference')
   const unrelated = await execute(f, 'workflows_record', { action: 'read', query: { kind: 'task-reference', target: { workflowId: 'done', localTicketId: 'T' } } }, f.child)
   assert.deepEqual(unrelated.rows, [])
   assert.equal((await f.execute('workflows_history', { request: { action: 'query' } }, f.child)).isError, true)

@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { caller, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
 
-// Cross-lane regression: real registry writes, task identity persistence, current target and exact next requests.
+// Cross-lane regression: historical fixture input, real registry reads, current target and exact next requests.
 // This does not assert production-session repair or authenticate an authored source report.
-test('mounted identity writes retain reference provenance through bounded current and UTF-8 body continuations', async t => {
+test('mounted historical reads retain reference provenance through bounded current and UTF-8 body continuations', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const execute = async (tool, request) => {
@@ -17,21 +17,22 @@ test('mounted identity writes retain reference provenance through bounded curren
     assert.ok(Buffer.byteLength(rendered) <= (output.value.kind === 'receipt' ? 8192 : 65536))
     return output.value
   }
-  await execute('workflows_record', { action: 'apply', command: {
+  const seed = command => f.runtime.applyInstrument(caller('root'), 'root', command, signal())
+  await seed({
     operationId: 'workflow', expectedRevision: 0, action: 'put-workflow', workflowId: 'flow',
     value: { title: 'Scoped integration', axes: [] },
-  } })
+  })
   let revision = 1
   for (const locator of ['Allow isolated reads only', '漢'.repeat(60000)]) {
     const reference = { locator, label: 'Qualified read-only input',
       source: { kind: 'external', instance: 'local', project: 'tests', taskId: 'runtime' } }
-    const receipt = await execute('workflows_record', { action: 'apply', command: {
+    await seed({
       operationId: 'report-' + revision, expectedRevision: revision, action: 'put-task-reference',
       workflowId: 'flow', localTicketId: 'R', references: ['source:message-42'], value: reference,
-    } })
+    })
     revision++
-    assert.equal(receipt.businessRevision, revision)
     const current = await execute('workflows_record', { action: 'read' })
+    assert.equal(current.revisions.business, revision)
     assert.deepEqual(current.records.capabilities, { taskReferences: true })
     assert.equal(current.collections['task-reference'].total, 1)
     assert.equal(current.collections.decision, undefined)
@@ -68,7 +69,7 @@ test('mounted identity writes retain reference provenance through bounded curren
   }
 })
 
-test('a new identity write preserves V5 structured reply evidence without reopening a legacy model read or write path', async t => {
+test('rejecting identity writes preserves V5 structured reply evidence without reopening a legacy model read or write path', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const { instance } = await f.runtime.readModelIdentity(caller('root'), 'root', signal())
@@ -99,15 +100,14 @@ test('a new identity write preserves V5 structured reply evidence without reopen
   const write = await f.execute('workflows_record', { request: { action: 'apply', command: {
     operationId: 'identity', action: 'put-task-reference', expectedRevision: 2, workflowId: 'flow', localTicketId: 'R',
     value: { source: { kind: 'unverified' }, locator: 'scope:R' } } } })
-  assert.notEqual(write.isError, true, write.error?.message)
-  assert.equal(write.value.businessRevision, 3)
+  assert.equal(write.isError, true)
+  assert.match(write.error.message, /read, detail, or help/)
   const history = await f.execute('workflows_history', { request: { action: 'query', query: { kind: 'decision' } } })
   assert.notEqual(history.isError, true, history.error?.message)
   assert.deepEqual(history.value.rows, [])
   assert.doesNotMatch(JSON.stringify([current, write, history]), /漢漢漢|message-42|Which boundary/)
   const after = parseInstrumentDocument(await instrumentStorage.read(instance.instrumentInstanceId))
-  assert.equal(after.revision, 3)
-  assert.deepEqual(after.events.slice(0, 2), before.events)
+  assert.deepEqual(after, before)
   assert.deepEqual(after.events[1].command.value.result, result)
   assert.equal(after.events[1].decisionPolicy, undefined)
 })

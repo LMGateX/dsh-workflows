@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mountedFixture, actualAgent, caller, operator, policy, signal } from './fixtures/runtime-host.mjs'
+import { bindTasks, mountedFixture, actualAgent, caller, operator, policy, signal } from './fixtures/runtime-host.mjs'
 
 const workflow = { title: 'Flow', axes: [] }
 const facts = messages => {
@@ -55,15 +55,16 @@ test('the owner prompt separates live S from supported window detail pages', asy
 
 // Agreed public seam: real Runtime injection -> mounted current-read tool under assigned ACL.
 // Synthetic records only; this does not grant history access or prove source-current business data.
-test('a worker reference pointer and explicit current reads recover authorized workflows, references and policy', async t => {
+test('a worker recovers only the authorized scope and policy, not same-name historical records', async t => {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true })
-  await f.runtime.savePolicy(operator, policy(), 0, signal())
+  await f.saveEnabledFixturePolicy(policy())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'flow', expectedRevision: 0,
     workflowId: 'flow', action: 'put-workflow', value: workflow }, signal())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'A', expectedRevision: 1,
-    workflowId: 'flow', localTicketId: 'A', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task' } }, signal())
+    workflowId: 'flow', localTicketId: 'A', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:A' } }, signal())
   await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'B', expectedRevision: 2,
-    workflowId: 'flow', localTicketId: 'B', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task' } }, signal())
+    workflowId: 'flow', localTicketId: 'B', action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task:B' } }, signal())
+  await bindTasks(f, 'flow', ['A', 'B'])
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
   const messages = await f.runtime.preStep(caller('child'), signal(), [], 'locator:1')
   assert.equal(messages.length, 1)
@@ -73,55 +74,47 @@ test('a worker reference pointer and explicit current reads recover authorized w
     'the worker brief must not advertise owner-wide policy, window or history recovery')
   const current = JSON.parse(text.slice(text.indexOf('\n') + 1))
   assert.equal(current.windows, undefined, 'held windows are not in the automatic worker brief')
-  assert.equal(current.records.summary, undefined, 'global counts are not in the automatic worker brief')
+  assert.equal(current.records?.summary, undefined, 'global counts are not in the automatic worker brief')
   assert.equal(current.policy, undefined, 'full policy is not in the automatic worker brief')
-  assert.deepEqual(current.records.taskReferences.rows.map(row => row.localTicketId), ['A'])
-  const pointer = current.records.taskReferences.query
-  assert.equal(pointer.tool, 'workflows_record', 'assigned readers must not be directed to owner history')
-  assert.equal(pointer.action, 'read')
-  assert.equal(pointer.query.kind, 'task-reference')
-  const workflowId = current.assignment.workflowId
-  const localTicketId = current.records.taskReferences.rows[0].localTicketId
+  assert.equal(current.assignment.workflowId, 'flow')
+  assert.deepEqual(current.assignment.ticketIds, ['A'])
+  assert.doesNotMatch(text, /task:B|task:A/)
+  const read = (query, agent = f.child) => f.execute('workflows_record', { request: { action: 'read', ...(query && { query }) } }, agent).then(value)
   for (const [kind, target, id] of [
-    ['workflow', { workflowId }, 'flow'],
-    ['task-reference', { workflowId, localTicketId }, '["flow","A"]'],
+    ['workflow', { workflowId: 'flow' }, 'flow'],
+    ['task-reference', { workflowId: 'flow', localTicketId: 'A' }, '["flow","A"]'],
   ]) {
-    const query = { ...pointer.query, kind }
-    const listed = value(await f.execute(pointer.tool, { request: { action: pointer.action, query } }, f.child))
-    assert.equal(listed.rows.length, 1, kind + ' respects the assigned scope')
-    const recovered = value(await f.execute(pointer.tool, { request: { action: pointer.action, query: { ...query, target } } }, f.child))
-    assert.equal(recovered.rows.length, 1)
-    assert.equal(recovered.rows[0].recordId, id)
+    assert.deepEqual((await read({ kind })).rows, [])
+    assert.deepEqual((await read({ kind, target })).rows, [])
+    const historical = await read({ kind, target }, f.root)
+    assert.deepEqual(historical.rows.map(row => row.recordId), [id])
   }
-  const overview = value(await f.execute(pointer.tool, { request: { action: pointer.action } }, f.child))
+  const overview = await read()
+  const scope = await content(f, overview.scopeDetail, f.child)
+  assert.equal(scope.workflowId, 'flow')
+  assert.deepEqual(scope.ticketIds, ['A'])
   assert.equal(overview.scope.kind, 'assigned')
   assert.ok(Object.keys(overview.policy.sources).length > 0)
   const detail = overview.policy.detail
   const policyBody = value(await f.execute(detail.tool, { request: { action: detail.action, locator: detail.locator } }, f.child))
   assert.equal(policyBody.done, true)
   assert.deepEqual(JSON.parse(policyBody.data).sources, overview.policy.sources)
-  const ownerOverview = value(await f.execute(pointer.tool, { request: { action: pointer.action } }))
+  const ownerOverview = await read(undefined, f.root)
   const ownerDetail = ownerOverview.policy.detail
   const crossCaller = await f.execute(ownerDetail.tool, { request: { action: ownerDetail.action, locator: ownerDetail.locator } }, f.child)
   assert.equal(crossCaller.isError, true, 'a locator issued to the owner is not a worker access credential')
   await assert.rejects(f.runtime.historyAction(caller('child'), 'child', { action: 'query', query: { kind: 'task-reference' } }, signal()), e => e.code === 'access-denied')
-  const retained = { action: pointer.action, query: { ...pointer.query, target: { workflowId, localTicketId } } }
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: null, ticketIds: [] }, signal())
-  assert.equal(value(await f.execute(pointer.tool, { request: retained }, f.child)).rows.length, 0,
-    'navigation never retains revoked authorization')
+  const stale = await f.execute('workflows_record', { request: { action: 'detail', locator: overview.scopeDetail.locator } }, f.child)
+  assert.equal(stale.isError, true, 'navigation never retains revoked authorization')
 })
 
 test('a worker can recover long omitted assignment handles without receiving unassigned scope', async t => {
   const f = await mountedFixture(t, { futureNativeActivityKnown: true })
-  await f.runtime.savePolicy(operator, policy(), 0, signal())
+  await f.saveEnabledFixturePolicy(policy())
   const workflowId = '合成长工作流'.repeat(32)
   const localTicketId = 'assigned-ticket-'.repeat(12)
-  await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'long-flow', expectedRevision: 0,
-    workflowId, action: 'put-workflow', value: workflow }, signal())
-  for (const [index, id] of [localTicketId, 'unassigned-ticket'].entries()) {
-    await f.runtime.applyInstrument(caller('root'), 'root', { operationId: 'ticket-' + index, expectedRevision: index + 1,
-      workflowId, localTicketId: id, action: 'put-task-reference', value: { source: { kind: 'unverified' }, locator: 'task' } }, signal())
-  }
+  await bindTasks(f, workflowId, [localTicketId, 'unassigned-ticket'])
   await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId, ticketIds: [localTicketId] }, signal())
   const messages = await f.runtime.preStep(caller('child'), signal(), [], 'omitted-assignment')
   assert.equal(messages.length, 1)

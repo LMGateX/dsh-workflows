@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
-import { actualAgent, loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, signal, loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
 
 const fixed = ['controls', 'record', 'mapping', 'assign', 'history']
 // 5b436e62, seven mounted descriptions on DSH 0.4.0-rc.1 (formerly 26,556 bytes on 4dbff5d).
@@ -54,7 +54,8 @@ test('record publishes action types in the schema, not a second copy in the desc
   assert.doesNotMatch(record.description, /CommandFields|Apply<|DecisionResult =|operationId: string/u)
   assert.match(record.description, /\{"request":\{"action":"help"\}\}/u)
   const { contract } = await execute(f, 'record', { action: 'help' })
-  for (const field of ['operationId: string', 'expectedRevision: number', 'workflowId: string, references?: string[]']) {
+  assert.doesNotMatch(contract, /CommandFields|Apply<|operationId|expectedRevision|put-workflow|put-task-reference|put-ticket|put-decision|status-count|CAS/u)
+  for (const field of ['query?: {kind: string', 'locator: string', 'offset?: number | null']) {
     assert.equal(contract.split(field).length - 1, 1, field + ' is defined once in help')
   }
   assert.ok(Buffer.byteLength(record.description) < 5000, 'mounted record was 9101 bytes')
@@ -89,7 +90,7 @@ async function execute(f, suffix, request) {
 }
 
 const helpCases = {
-  record: [/CommandFields = .*references[?]: string\[\]/u, /Apply<.*put-task-reference/u],
+  record: [/target needs workflowId for workflow/u, /offset defaults to 0/u],
   controls: [/\{action:"save", expectedRevision: number/u, /workspaceOverrides: .*PolicyPatch/u, /windows[.]injectT/u],
   mapping: [/\{action:"map".*mapping:.*occupancy:/u, /\{action:"unmap"/u, /\{action:"adopt"/u],
   history: [/\{action:"purge".*archivedOnly/u, /\{action:"compact-source"/u, /\{action:"purge-source".*throughRevision.*SourceTarget/u],
@@ -131,9 +132,9 @@ test('published examples for current tools execute through real mounted tools wi
   ]) })
   await f.saveEnabledFixturePolicy(policy())
   const published = suffix => examples(f.ctx.tools.get('workflows_' + suffix).description)
-  const apply = command => execute(f, 'record', { action: 'apply', command })
-  await apply({ operationId: 'example-flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Reply task', axes: [] } })
-  await apply({ operationId: 'example-reference', expectedRevision: 1, workflowId: 'flow', action: 'put-task-reference', localTicketId: 'task-1', value: { source: { kind: 'unverified' }, locator: 'task:one' } })
+  const seed = command => f.runtime.applyInstrument(caller('root'), 'root', command, signal())
+  await seed({ operationId: 'example-flow', expectedRevision: 0, workflowId: 'flow', action: 'put-workflow', value: { title: 'Reply task', axes: [] } })
+  await seed({ operationId: 'example-reference', expectedRevision: 1, workflowId: 'flow', action: 'put-task-reference', localTicketId: 'task-1', value: { source: { kind: 'unverified' }, locator: 'task:one' } })
   for (const suffix of ['controls', 'history', 'mapping', 'audit']) await execute(f, suffix, published(suffix)[0])
   const [overview] = examples((await execute(f, 'record', { action: 'help' })).contract)
   await execute(f, 'record', overview)

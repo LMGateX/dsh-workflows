@@ -4,18 +4,13 @@ import { test } from 'node:test'
 import ts from 'typescript'
 import { mountedFixture, policy } from './fixtures/runtime-host.mjs'
 
-test('record publishes identity-only declarations and rejects legacy writes', async t => {
+test('record rejects all identity and legacy writes without changing storage', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  const description = f.ctx.tools.get('workflows_record', f.root).description
-  const { contract } = (await f.execute('workflows_record', { request: { action: 'help' } })).value
-  assert.ok(contract.includes('references?: string[]'))
-  assert.equal(description.split('Delivery nodes: localTicketId=mapped handle (B07/D20), not requirement ID.').length, 2)
-  assert.doesNotMatch(description + contract, /put-ticket|put-decision|set-decision-view|set-task-progress|adopt-decision|window-ticket|worktree-binding|status-count/)
-  assert.match(contract, /axes: \[\]/)
-  assert.match(description, /put-\* declares this operation’s references without merging history/u)
   const before = f.snapshotUnits()
   for (const command of [
+    { action: 'put-workflow', value: { title: 'x', axes: [] } },
+    { action: 'put-task-reference', localTicketId: 'x', value: { source: { kind: 'unverified' }, locator: 'task:x' } },
     { action: 'put-workflow', value: { title: 'x', axes: [{ axisKey: 'a', label: 'a', counting: 'exclusive', statuses: [{ statusKey: 's', label: 's' }] }] } },
     { action: 'put-ticket', localTicketId: 'x', value: { title: 'legacy', statuses: {} } },
     { action: 'put-decision', decisionId: 'x', value: { question: 'Proceed?', status: 'pending' } },
@@ -26,7 +21,7 @@ test('record publishes identity-only declarations and rejects legacy writes', as
     const request = { action: 'apply', command: { workflowId: 'flow', operationId: 'op', expectedRevision: 0, ...command } }
     const result = await f.execute('workflows_record', { request })
     assert.equal(result.isError, true, command.action)
-    assert.match(result.error.message, /put-workflow/)
+    assert.match(result.error.message, /read, detail, or help/)
   }
   assert.deepEqual(f.snapshotUnits(), before)
 })
@@ -175,9 +170,8 @@ test('one action contract owns request mechanics while legacy authority and reco
     assert.doesNotMatch(purpose, /Requests are|Request: \{|Request keys:|Value shapes:|Each sparse PolicyPatch accepts|The request is one of these shapes/u, suffix)
   }
   const record = f.ctx.tools.get('workflows_record').description
-  for (const safety of ['Source identity is immutable', 'No statuses/summary/disposition/claim/body/author/time']) {
-    assert.ok(record.includes(safety), safety)
-  }
+  assert.match(record, /Historical references.*not current authority/u)
+  assert.doesNotMatch(record, /put-workflow|put-task-reference|expectedRevision|operationId|apply|CAS/u)
   assert.match(f.ctx.tools.get('workflows_controls').description, /explicitly delegated policy change/u)
   assert.match(f.ctx.tools.get('workflows_history').description, /source cleanup preserving current state/u)
   assert.doesNotMatch(f.ctx.tools.get('workflows_delegate').description, /worktree|binding/u)

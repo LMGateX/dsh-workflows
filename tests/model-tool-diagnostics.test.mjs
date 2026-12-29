@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
+import { caller, signal, loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
 
 const record = 'workflows_record'
 for (const [kind, repair] of [
@@ -28,7 +28,7 @@ test('admitted record action and query shapes are discoverable through the publi
   const variants = schema.parameters.properties.request.oneOf
   assert.ok(variants, 'request must not be opaque JSON')
   const actions = Object.fromEntries(variants.map(variant => [variant.properties.action.const, variant]))
-  assert.deepEqual(Object.keys(actions).sort(), ['apply', 'detail', 'help', 'read'])
+  assert.deepEqual(Object.keys(actions).sort(), ['detail', 'help', 'read'])
   assert.deepEqual(actions.help.required, ['action'])
   assert.equal(actions.help.additionalProperties, false)
   const query = actions.read.properties.query.oneOf.find(variant => !Object.hasOwn(variant.properties, 'target'))
@@ -36,13 +36,11 @@ test('admitted record action and query shapes are discoverable through the publi
   assert.deepEqual(query.required, ['kind'])
   assert.deepEqual(query.properties.kind.enum, ['workflow', 'task-reference', 'window-execution',
     'native-execution', 'native-stop', 'capability', 'health'])
-  assert.deepEqual(actions.apply.properties.command.oneOf.map(row => row.properties.action.const).sort(),
-    ['put-task-reference', 'put-workflow'])
   assert.ok(query.properties.kind.enum.includes('window-execution'))
   assert.ok(!query.properties.kind.enum.includes('window-summary'))
   assert.ok(!query.properties.kind.enum.includes('policy.detail'))
   assert.ok(actions.detail.required.includes('locator'))
-  assert.ok(actions.apply.required.includes('command'))
+  assert.ok(variants.every(variant => !Object.hasOwn(variant.properties, 'command')))
   await t.test('SDK declaration exposes these same fields', { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the exact Host SDK external dependency' }, async () => {
     const { renderToolsSdk } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
     // Inspect only the input signature, not the tool description, field docs or result type.
@@ -53,8 +51,8 @@ test('admitted record action and query shapes are discoverable through the publi
     assert.match(declaration, /action:\s*"read"/u)
     assert.match(declaration, /kind:\s*"workflow".*"task-reference".*"window-execution"/u)
     assert.match(declaration, /locator:\s*string/u)
-    assert.match(declaration, /action:\s*"put-task-reference"/u)
-    assert.doesNotMatch(declaration, /"(?:put-decision|put-ticket|window-ticket|worktree-binding|set-task-progress|pending-release)"/u)
+    assert.match(declaration, /action:\s*"detail"/u)
+    assert.doesNotMatch(declaration, /"(?:apply|put-workflow|put-task-reference|put-decision|put-ticket|window-ticket|worktree-binding|set-task-progress|pending-release)"/u)
     const { stripSilentPtcSdk } = await import('../src/silent-ptc-sdk.ts')
     const native = { name: 'native_fixture', description: 'Non-plugin tool', parameters: { type: 'object' }, output: { type: 'string' } }
     const switchedOff = stripSilentPtcSdk(renderToolsSdk([schema, native]))
@@ -64,12 +62,9 @@ test('admitted record action and query shapes are discoverable through the publi
 })
 
 test('mounted record names expected fields without echoing rejected argument keys or values', async t => {
-  let applyCalls = 0
-  const f = await mountedFixture(t, { runtimeCreated(runtime) {
-    const apply = runtime.applyInstrument.bind(runtime)
-    runtime.applyInstrument = (...args) => { applyCalls += 1; return apply(...args) }
-  } })
+  const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
+  const before = f.snapshotUnits()
   const privateText = 'fixture-private-opaque-input'
   for (const request of [
     { action: privateText },
@@ -80,10 +75,10 @@ test('mounted record names expected fields without echoing rejected argument key
   ]) {
     const result = await f.execute(record, { request })
     assert.equal(result.isError, true)
-    assert.match(result.error.message, /request\.(action|query\.kind|command\.value)|request must/u)
+    assert.match(result.error.message, /request\.(action|query\.kind)|request must/u)
     assert.ok(!JSON.stringify({ error: result.error, content: result.content }).includes(privateText), 'input is not diagnostic text')
   }
-  assert.equal(applyCalls, 0, 'an SDK-rejected command is diagnosed but never dispatched')
+  assert.deepEqual(f.snapshotUnits(), before, 'rejected arguments never change storage')
 })
 
 test('mounted structured schema preserves null defaults, opaque locators, and returned pagination', async t => {
@@ -102,7 +97,7 @@ test('mounted structured schema preserves null defaults, opaque locators, and re
   assert.equal(detail.offset, 0)
   assert.equal(JSON.parse(detail.data).workspaceEnabled, true)
   for (const [index, workflowId] of ['w1', 'w2'].entries()) {
-    await invoke({ action: 'apply', command: { action: 'put-workflow', operationId: 'op-' + index, expectedRevision: index, workflowId, references: null, value: { title: workflowId, axes: [] } } })
+    await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', operationId: 'op-' + index, expectedRevision: index, workflowId, references: null, value: { title: workflowId, axes: [] } }, signal())
   }
   const page = await invoke({ action: 'read', query: { kind: 'workflow', limit: null } })
   assert.equal(page.total, 2)

@@ -92,7 +92,6 @@ async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map
     async readModelIdentity(caller, sessionId) { return modelIdentity(caller, sessionId) },
     async readModelCurrent(caller, sessionId) { return modelCurrent(caller, sessionId) },
     async readModelSource(caller, sessionId) { return { identity: modelIdentity(caller, sessionId), source: null } },
-    async applyInstrument(caller, sessionId, command) { return { sessionId, author: caller, command } },
     async created() {}, async observe(event) { events.push(event) }, async preStep() { return [owned] },
     async postExecute() {}, context() { return '' }, async dispose() { events.push({ kind: 'runtime-dispose' }) }, ...runtimeExtras,
   }
@@ -553,12 +552,14 @@ test('host without a native activation seam fails closed and creates no child, w
 test('retired tools and Remote endpoints cannot reach a retained adapter', options, async t => {
   const requests = []
   const retained = (...args) => { requests.push(args) }
-  const f = await collaborationAssembly(t, { resourceAction: retained, worktreeAction: retained, applyTicketWindow: retained })
+  const f = await collaborationAssembly(t, { resourceAction: retained, worktreeAction: retained, applyTicketWindow: retained, applyInstrument: retained })
   for (const name of ['workflows_resource', 'workflows_worktree', 'workflows_window', 'workflows_decision']) {
     assert.equal(f.ctx.tools.get(name), undefined)
     assert.equal((await execute(f, name, { action: 'read' })).isError, true)
   }
-  for (const method of ['resourceAction', 'worktreeAction', 'applyTicketWindow']) {
+  const command = { action: 'put-workflow', workflowId: 'flow', operationId: 'O', expectedRevision: 0, value: { title: 'Catalog', axes: [] } }
+  assert.equal((await execute(f, 'workflows_record', { action: 'apply', command })).isError, true)
+  for (const method of ['resourceAction', 'worktreeAction', 'applyTicketWindow', 'applyInstrument']) {
     await assert.rejects(f.invoke(method, { sessionId: 'owner', request: { action: 'read' } }), /no active Remote method/)
   }
   assert.deepEqual(requests, [])

@@ -105,32 +105,9 @@ const nil = { type: 'null' } as const
 const literal = (value: string) => ({ type: 'string', const: value } as const)
 const enumeration = (values: readonly string[]) => ({ type: 'string', enum: values } as const)
 const closed = (properties: ParameterSchemaSpec) => ({ type: 'object', properties, additionalProperties: false } as const)
-const listOf = (items: ValueSchemaSpec) => ({ type: 'array', items } as const)
 const choice = (...oneOf: [ValueSchemaSpec, ValueSchemaSpec, ...ValueSchemaSpec[]]) => ({ oneOf })
 const required = <T extends ValueSchemaSpec>(spec: T) => ({ ...spec, required: true } as const)
 
-const source = choice(
-  closed({ kind: required(literal('external')), instance: required(text), project: required(text), taskId: required(text) }),
-  closed({ kind: required(literal('repository')), repositoryAnchor: required(text), relativePath: required(text), anchor: text }),
-  closed({ kind: required(literal('unverified')) }),
-)
-// The SDK has no maxItems. parseIdentityCommand enforces the empty array at both live boundaries.
-const recordCommandValues = {
-  'put-workflow': closed({ title: required(text), axes: required({ type: 'array', description: 'Must be empty: []' }) }),
-  'put-task-reference': closed({ source: required(source), locator: required(text), label: text }),
-} as const
-type RecordCommandAction = keyof typeof recordCommandValues
-
-function commandTarget(action: RecordCommandAction) {
-  return action === 'put-task-reference' ? 'localTicketId' : undefined
-}
-const commandFields = {
-  operationId: required(text), expectedRevision: required(integer), workflowId: required(text), references: choice(listOf(text), nil),
-}
-function commandSchema(action: RecordCommandAction, value: ValueSchemaSpec = recordCommandValues[action]) {
-  const target = commandTarget(action)
-  return closed({ action: required(literal(action)), ...commandFields, ...(target === undefined ? {} : { [target]: required(text) }), value: required(value) })
-}
 const paging = { cursor: text, limit: choice(integer, nil) }
 function targetedQuery(field: RecordTargetField | null) {
   return closed({
@@ -153,38 +130,8 @@ export const recordToolParameters: ParameterSchemaSpec = {
   request: required(choice(
     closed({ action: required(literal('read')), query: recordQuerySchema }),
     closed({ action: required(literal('detail')), locator: required(text), offset: choice(integer, nil) }),
-    closed({ action: required(literal('apply')), command: required(choice(
-      commandSchema('put-workflow'), commandSchema('put-task-reference'),
-    )) }),
     helpRequest,
   )),
-}
-
-/** Only static, recognized action and field names can enter model diagnostics. */
-export function recordCommandShape(command: unknown): string {
-  let raw: Record<string, unknown>
-  try { raw = record(command, 'record command') }
-  catch (error) { if (error instanceof ControlsError) return 'request.command must be an object with action, operationId, expectedRevision, workflowId and value.'; throw error }
-  const actions: readonly string[] = Object.keys(recordCommandValues)
-  if (typeof raw.action !== 'string' || !actions.includes(raw.action))
-    return 'request.command.action must be one of: ' + actions.join(', ') + '.'
-  const action = raw.action as RecordCommandAction, target = commandTarget(action)
-  for (const field of ['operationId', 'workflowId', ...(target === undefined ? [] : [target])] as const) {
-    try { id(raw[field], field) } catch (error) {
-      if (!(error instanceof ControlsError)) throw error
-      return 'request.command.' + field + ' must be a nonempty opaque ID (1..256 characters, without edge whitespace or control characters).'
-    }
-  }
-  try { revision(raw.expectedRevision, 'expectedRevision') } catch (error) {
-    if (!(error instanceof ControlsError)) throw error
-    return 'request.command.expectedRevision must be a nonnegative safe integer; use the revision for the applicable domain.'
-  }
-  if (raw.references != null && (!Array.isArray(raw.references) || raw.references.length > 256 || raw.references.some(value => typeof value !== 'string' || !value.trim() || value.length > 65536 || value.includes('\0'))))
-    return 'request.command.references must be an array of at most 256 nonempty text strings (or omitted/null for no declarations).'
-  const keys = ['action', 'value', ...Object.keys(commandFields), ...(target === undefined ? [] : [target])]
-  if (Object.keys(raw).some(key => !keys.includes(key))) return 'request.command accepts only these fields for ' + action + ': ' + keys.join(', ') + '.'
-  const shape = recordApplyContracts[action].valueShape
-  return 'request.command.value must match the ' + action + ' object shape: ' + shape + '.'
 }
 
 /** Fixed model guidance: no caller, policy state or authorization is captured here. */
@@ -204,19 +151,8 @@ interface ToolContract {
 
 const query = 'query?: {kind?: string, recordId?: string, limit?: number, cursor?: string}'
 const queryLimit = 'limit is 1..100 (default 20).'
-const command = 'operationId: string, expectedRevision: number, workflowId: string, references?: string[] | null'
-const referenceGuidance = 'Delivery nodes: localTicketId=mapped handle (B07/D20), not requirement ID. Source identity is immutable; locator/label: nonempty text, not authority. No statuses/summary/disposition/claim/body/author/time.'
-const commandGuidance = 'Use revisions.business as expectedRevision. Reuse operationId only for identical requests.'
-const recordApplyContracts: Record<RecordCommandAction, Omit<ActionContract, 'shape'> & { readonly valueShape: string }> = {
-  'put-workflow': { valueShape: '{title: string, axes: []}', rules: 'Identity group only; axes must be empty.' },
-  'put-task-reference': { valueShape: '{source:object,locator:string,label?:string}',
-    rules: 'source: {kind:"external",instance:string,project:string,taskId:string}|{kind:"repository",repositoryAnchor:string,relativePath:string,anchor?:string}|{kind:"unverified"}. ' + referenceGuidance },
-}
 
-function recordApplyContract(action: RecordCommandAction): ActionContract {
-  const { valueShape, ...guidance } = recordApplyContracts[action], target = commandTarget(action)
-  return { shape: `Apply<{action:"${action}", ${target === undefined ? '' : `${target}: string, `}value:${valueShape}}>`, ...guidance }
-}
+const taskScope = 'For scoped work use the authorized, currently bound delivery document’s workflowId and ticketIds (localTicketId values, default batch/node). Never fall back to ticketless or historical references if verification fails.'
 
 const contracts: Readonly<Record<string, ToolContract>> = {
   workflows_responsibility: {
@@ -268,20 +204,11 @@ const contracts: Readonly<Record<string, ToolContract>> = {
     ],
   },
   workflows_record: {
-    brief: [
-      '{action:"read"} gives the overview; policy.detail supplies a locator, not a kind. Use query.target or workflowId/recordId; keep filters with cursors.',
-      '{action:"apply",command}: put-workflow (axes:[]) or put-task-reference for identity only.', referenceGuidance,
-    ].join(' '),
-    shared: 'CommandFields = {' + command + '}. Apply<A> = {action:"apply", command: CommandFields & A}; each Apply below supplies only action-specific fields.',
+    brief: '{action:"read"} gives the overview; policy.detail supplies a locator, not a kind. Use query.target or workflowId/recordId; keep filters with cursors.',
     actions: [
       { shape: '{action:"read", query?: {kind: string, workflowId?: string, recordId?: string, target?: {workflowId: string, localTicketId?: string}, limit?: number | null, cursor?: string}}',
         rules: 'Kinds: ' + RECORD_QUERY_KINDS.join(', ') + '. target needs workflowId for workflow, plus localTicketId for task-reference. Use target or workflowId/recordId, never both. Keep filters with opaque cursors.', example: { action: 'read' } },
       { shape: '{action:"detail", locator: string, offset?: number | null}', rules: 'Use only the returned authorized locator; offset defaults to 0. It is not an arbitrary file/key/JSONPath selector.' },
-      ...(Object.keys(recordApplyContracts) as RecordCommandAction[]).map(recordApplyContract),
-    ],
-    rules: [
-      commandGuidance,
-      'references defaults to []; put-* declares this operation’s references without merging history.',
     ],
   },
   workflows_mapping: {
@@ -305,7 +232,7 @@ const contracts: Readonly<Record<string, ToolContract>> = {
   },
   workflows_assign: {
     actions: [{ shape: '{sessionId: string, workflowId?: string|null, ticketIds?: string[]}', example: { sessionId: 'actual-direct-child' } }],
-    rules: ['ticketIds: string[] defaults to []; missing/null workflowId is ticketless. Neither grants unrestricted task access or external rights.'],
+    rules: [taskScope, 'ticketIds: string[] defaults to []; missing/null workflowId is ticketless. Neither grants unrestricted task access or external rights.'],
   },
   workflows_history: {
     primary: [
@@ -325,9 +252,9 @@ const contracts: Readonly<Record<string, ToolContract>> = {
   },
   workflows_delegate: {
     actions: [{ shape: '{description: string, prompt: string, provider?: "spawn"|"fork", operationId?: string, workflowId?: string, ticketIds?: string[]}',
-      rules: 'provider defaults to spawn; operationId may be omitted and the host uses the tool-call identity. workflowId requires nonempty existing local ticketIds. No workflowId means a ticketless lane.',
+      rules: 'provider defaults to spawn; operationId may be omitted and the host uses the tool-call identity. workflowId requires nonempty ticketIds. No workflowId means a ticketless lane.',
       example: { description: 'Focused child', prompt: 'Read the agreed contract', operationId: 'create-one-child' } }],
-    rules: ['This tool is opt-in managed creation, never required for ordinary native dispatch. Native acceptance and assignment are independent outcomes; accepted/unknown creation reuses that same child and never creates another on retry.'],
+    rules: [taskScope, 'This tool is opt-in managed creation, never required for ordinary native dispatch. Native acceptance and assignment are independent outcomes; accepted/unknown creation reuses that same child and never creates another on retry.'],
   },
   workflows_audit: {
     actions: [{ shape: '{action:"read", ' + query + '}', rules: queryLimit + ' query.kind is session or episode; read only the current authenticated owner. Unknown/not-recorded sources cannot promise an exhaustive continuation.', example: { action: 'read' } }],
@@ -342,20 +269,22 @@ function outputGuidance(name: string, brief: boolean): string {
   }
   const detailTool = 'workflows_record'
   if (brief) return [
-    'Output schemaVersion:2, representationVersion:2. Reads <=64KiB; receipts/errors <=8KiB. CAS uses current domain revision, not appliedRevision. Never edit from previews. Follow next:{tool,request} unchanged; null can mean unknown coverage.',
+    name === detailTool
+      ? 'Output schemaVersion:2, representationVersion:2. Reads <=64KiB; errors <=8KiB. Follow next:{tool,request} unchanged; null can mean unknown coverage.'
+      : 'Output schemaVersion:2, representationVersion:2. Reads <=64KiB; receipts/errors <=8KiB. CAS uses current domain revision, not appliedRevision. Never edit from previews. Follow next:{tool,request} unchanged; null can mean unknown coverage.',
     'Locator is not a credential. Use ' + detailTool + ' {action:"detail",locator,offset?}' + (name === detailTool
       ? '. Join canonical JSON by UTF-8 byte offset; after done and complete reassembly verify totalBytes/contentHash before parsing. Reopen on source/scope changes.'
       : ' if enabled, else this tool {action:"content",locator,offset?}. Join UTF-8 chunks before parsing JSON.'),
   ].join(' ')
   const receiptOnly = ['workflows_assign', 'workflows_delegate'].includes(name)
-  const readOnly = name === 'workflows_audit'
+  const readOnly = name === 'workflows_audit' || name === detailTool
   return [
-    'Output schemaVersion:2, representationVersion:2; never result.snapshot. Errors/receipts <=8KiB UTF-8 JSON.',
+    'Output schemaVersion:2, representationVersion:2; never result.snapshot. ' + (readOnly ? 'Errors' : 'Errors/receipts') + ' <=8KiB UTF-8 JSON.',
     !readOnly && 'CAS: use current domain revision; appliedRevision is the original receipt watermark.',
     receiptOnly ? 'Returns a bounded receipt.' : 'Reads <=64KiB. Previews are not edit values. Follow next:{tool,request}; null may mean unknown coverage.',
     !receiptOnly && 'Locator is not an authorization credential. Use ' + detailTool + ' {action:"detail",locator,offset?}' +
       (name === detailTool ? '.' : ' if enabled; otherwise use this tool {action:"content",locator,offset?}. Join UTF-8 chunks before JSON parsing.'),
-    name === detailTool && 'Detail data is canonical JSON in UTF-8 string chunks (contentType/encoding identify it). sourceVersion/contentHash identify content, not business CAS. Preserve order; offsets/nextOffset are UTF-8 byte positions at code-point boundaries. Follow next unchanged; after done and complete reassembly verify totalBytes/contentHash before parsing. Reopen after source/scope changes; never stitch versions or bypass authorization.',
+    name === detailTool && 'Detail data is canonical JSON in UTF-8 string chunks (contentType/encoding identify it). sourceVersion/contentHash identify content. Preserve order; offsets/nextOffset are UTF-8 byte positions at code-point boundaries. Follow next unchanged; after done and complete reassembly verify totalBytes/contentHash before parsing. Reopen after source/scope changes; never stitch versions or bypass authorization.',
   ].filter(Boolean).join(' ')
 }
 

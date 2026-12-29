@@ -17,7 +17,6 @@ async function bind(t) {
   const f = await fixture(t, { initialPolicy: policy(), known: true })
   const document = { revision: 1, decisions: [decision()] }
   f.ports.readDeliverySource = async () => ({ root: '/fixture', text: JSON.stringify(document) })
-  await f.apply('put-workflow', { value: { title: 'Access group', axes: [] } })
   await f.runtime.deliveryMap(owner, 'root', { action: 'map', kind: 'decisions', operationId: 'bind', expectedRevision: 0,
     mapping: { workflowId: 'flow', source: 'decisions.yaml' } }, signal())
   return { f, document }
@@ -49,6 +48,7 @@ test('a partial document answer remains pending; guidance directs the writer to 
 test('reopen keeps mapped answer scope and separate reference inclusion choices without an editable decision history', async t => {
   const { f } = await bind(t)
   const history = request => f.runtime.historyAction(owner, 'root', request, signal())
+  await f.apply('put-workflow', { value: { title: 'Historical group', axes: [] } })
   const selections = ['included', 'excluded'].map(localTicketId => ({ action: 'set-context', kind: 'task-reference',
     recordId: JSON.stringify(['flow', localTicketId]), included: localTicketId === 'included' }))
   for (const choice of selections) {

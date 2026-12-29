@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
-import { actualAgent, caller, mountedFixture, operator, policy, signal, sdk, loadSDK, deferred } from './fixtures/runtime-host.mjs'
+import { actualAgent, caller, bindTasks, mountedFixture, operator, policy, signal, sdk, loadSDK, deferred } from './fixtures/runtime-host.mjs'
 import { executeModelTool, executeRegistryTool } from './fixtures/nested-tool.mjs'
 
 const workflow = { title: 'Flow', axes: [] }
+function mapRequest(f) {
+  const document = { revision: 1, batch: 'B07', nodes: [{ node: 'D20', stage: 'ready' }] }
+  const text = ['## Delivery', '```json', JSON.stringify(document), '```'].join('\n')
+  f.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text })
+  return { action: 'map', operationId: 'map-once', expectedRevision: 0, mapping: {
+    workflowId: 'flow', batch: 'B07', source: 'plans/B07/delivery.md', section: 'Delivery',
+    rows: 'nodes', key: ['batch', 'node'], display: { stage: 'stage' }, occupancy: { idle: ['ready'] },
+  } }
+}
+
 const enableWorkspace = (f, features = {}) => f.saveEnabledFixturePolicy({ extensionEnabled: true, defaults: {}, workspaceOverrides: { W: { workspace: { enabled: true }, ...features } } })
 
 const value = result => {
@@ -32,15 +42,16 @@ test('mounted overview does not expose the recommendation setting, while the ope
 test('model execute returns a current-only schema2 value and a small committed receipt', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  const written = value(await f.execute('workflows_record', { request: { action: 'apply', command: { operationId: 'flow', expectedRevision: 0, action: 'put-workflow', workflowId: 'wf', references: [], value: workflow } } }))
+  const written = value(await f.execute('workflows_mapping', { request: mapRequest(f) }))
   assert.equal(written.schemaVersion, 2)
   assert.equal(written.kind, 'receipt')
   assert.equal(written.appliedRevision, 1)
-  assert.equal(written.businessRevision, 1)
+  assert.equal(written.configuration, 1)
   assert.equal(written.snapshot, undefined)
   const current = value(await f.execute('workflows_record', { request: { action: 'read' } }))
   assert.equal(current.schemaVersion, 2)
   assert.equal(current.kind, 'current')
+  assert.equal(current.revisions.business, 0)
   assert.ok(current.instance.instrumentInstanceId)
   assert.ok(current.windows.S)
   assert.ok(current.collections.health)
@@ -103,10 +114,7 @@ test('policy pages and content fully reconstruct one revision without becoming a
 test('assignment receipts expose only the authenticated target and content rechecks narrowed scope', async t => {
   const f=await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  let revision=0
-  for(const command of [{action:'put-workflow',value:workflow}, ...['A','B'].map(localTicketId=>({action:'put-task-reference',localTicketId,value:{source:{kind:'unverified'},locator:localTicketId}}))]){
-    const written=await f.runtime.applyInstrument(caller('root'),'root',{operationId:'seed-'+revision,expectedRevision:revision,workflowId:'flow',...command},signal());revision=written.snapshot.businessRevision
-  }
+  await bindTasks(f, 'flow', ['A', 'B'])
   await f.runtime.assign(caller('root'),{sessionId:'child'},signal())
   const old=await f.runtimeStorage.read()
   await f.runtimeStorage.compareAndSwap(old.revision,{...old,revision:old.revision+1,assignments:[...old.assignments,{sessionId:'SECRET-other-owner-child',parentSessionId:'SECRET-other-owner-parent',instrumentInstanceId:'SECRET-other-owner-instance',workflowId:'SECRET-other-owner-workflow',ticketIds:['SECRET-other-owner-ticket']}]})
@@ -119,11 +127,9 @@ test('assignment receipts expose only the authenticated target and content reche
   const childCurrent=value(await f.execute('workflows_record',{request:{action:'read'}},f.child))
   assert.equal(childCurrent.scope.kind,'assigned');assert.equal(childCurrent.scope.ticketCount,1)
   assert.deepEqual((await content(f,childCurrent.scopeDetail.locator,f.child)).ticketIds,['A'])
-  const tickets=value(await f.execute('workflows_record',{request:{action:'read',query:{kind:'task-reference'}}},f.child))
-  const ticketLocator=tickets.rows[0].detail.locator
-  assert.equal((await content(f,ticketLocator,f.child)).localTicketId,'A')
+  const { locator } = childCurrent.scopeDetail
   await f.runtime.assign(caller('root'),{sessionId:'child',workflowId:'flow',ticketIds:['B']},signal())
-  const revoked=await f.execute('workflows_record',{request:{action:'detail',locator:ticketLocator}},f.child)
+  const revoked=await f.execute('workflows_record',{request:{action:'detail',locator}},f.child)
   assert.equal(revoked.isError,true)
   const registry=await f.execute('workflows_worktree',{request:{action:'read'}},f.child)
   assert.equal(registry.isError,true)
@@ -131,22 +137,30 @@ test('assignment receipts expose only the authenticated target and content reche
   assert.equal(native.coverage,'restricted')
 })
 
-test('projection failure after a committed business action returns its real receipt without another write', async t => {
+test('projection failure after a committed mapping action returns its real receipt without another write', async t => {
   const f=await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  const apply=f.runtime.applyInstrument.bind(f.runtime)
-  let calls=0
-  f.runtime.applyInstrument=async(...args)=>{calls++;return {...await apply(...args),diagnostic:{notJson:1n}}}
-  const receipt=value(await f.execute('workflows_record',{request:{action:'apply',command:{operationId:'once',expectedRevision:0,workflowId:'flow',action:'put-workflow',value:workflow}}}))
-  assert.equal(receipt.projection,'failed')
-  assert.equal(receipt.commit,'confirmed')
-  assert.equal(receipt.appliedRevision,1)
-  assert.equal(receipt.businessRevision,1)
-  assert.equal(receipt.replayed,false)
-  assert.equal(calls,1)
-  const current=value(await f.execute('workflows_record',{request:{action:'read'}}))
-  assert.equal(current.revisions.business,1)
-  assert.equal(current.collections.workflow.total,1)
+  const apply = f.runtime.deliveryMap.bind(f.runtime)
+  let calls = 0
+  f.runtime.deliveryMap = async (...args) => {
+    const result = await apply(...args)
+    if (args[2].action !== 'map') return result
+    calls++
+    return { ...result, diagnostic: { notJson: 1n } }
+  }
+  const request = mapRequest(f)
+  const receipt = value(await f.execute('workflows_mapping', { request }))
+  assert.equal(receipt.projection, 'failed')
+  assert.equal(receipt.commit, 'confirmed')
+  assert.equal(receipt.appliedRevision, 1)
+  assert.equal(receipt.replayed, false)
+  assert.equal(calls, 1)
+  const current = value(await f.execute('workflows_mapping', { request: { action: 'mapped' } }))
+  assert.equal(current.configuration, 1)
+  assert.deepEqual(current.sources.map(row => row.batch), ['B07'])
+  const replay = value(await f.execute('workflows_mapping', { request }))
+  assert.equal(replay.replayed, true)
+  assert.equal(replay.appliedRevision, 1)
 })
 
 test('projection failure keeps an accepted delegate child and all separate effect facts on retry', async t => {
@@ -179,8 +193,7 @@ test('current tools plus optional delegate and standalone audit bound direct and
   const config={schemaVersion:1,revision:0,defaults:{enabled:true,dryRun:true},workspaceOverrides:{}}
   const f=await mountedFixture(t,{delegate:true,seedUnits:new Map([['workflows_supervision_config',new Map([['state',config]])]])})
   await f.saveEnabledFixturePolicy(policy())
-  const flow=await f.runtime.applyInstrument(caller('root'),'root',{operationId:'flow',expectedRevision:0,workflowId:'flow',action:'put-workflow',value:workflow},signal())
-  await f.runtime.applyInstrument(caller('root'),'root',{operationId:'task-reference',expectedRevision:flow.snapshot.businessRevision,workflowId:'flow',localTicketId:'A',action:'put-task-reference',value:{ source: { kind: 'unverified' }, locator: 'task:A' }},signal())
+  await bindTasks(f, 'flow', ['A'])
   let creations=0
   f.mounted.ports.flushSession=async()=>true
   f.mounted.ports.createContinuable=async(exec,request)=>{creations++;f.agents.set(request.childId,actualAgent(request.childId,{parent:'root',managed:true}));return {childId:request.childId,messageId:'accepted'}}
@@ -227,18 +240,17 @@ test('current tools plus optional delegate and standalone audit bound direct and
 test('detail encoding and a concurrent assignment revocation share the permission FIFO through completion', async t => {
   const f=await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'),'root',{operationId:'flow',expectedRevision:0,workflowId:'flow',action:'put-workflow',value:workflow},signal())
-  await f.runtime.applyInstrument(caller('root'),'root',{operationId:'task-reference',expectedRevision:1,workflowId:'flow',localTicketId:'A',action:'put-task-reference',value:{source:{kind:'unverified'},locator:'中😀'.repeat(16000)}},signal())
-  await f.runtime.assign(caller('root'),{sessionId:'child',workflowId:'flow',ticketIds:['A']},signal())
-  const page=value(await f.execute('workflows_record',{request:{action:'read',query:{kind:'task-reference'}}},f.child))
-  const locator=page.rows[0].detail.locator
+  await bindTasks(f, 'flow', ['A'])
+  await f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds: ['A'] }, signal())
+  const current = value(await f.execute('workflows_record', { request: { action: 'read' } }, f.child))
+  const { locator } = current.scopeDetail
   const entered=deferred(),release=deferred(),source=f.runtime.readModelSource.bind(f.runtime)
   let revoked=false,encodedBeforeRevocation=false
   if(f.runtime.withModelRead){const permit=f.runtime.withModelRead.bind(f.runtime);f.runtime.withModelRead=(who,session,control,effect)=>permit(who,session,control,async()=>{const output=await effect();encodedBeforeRevocation=!revoked;return output})}
-  f.runtime.readModelSource=async(...args)=>{const selected=await source(...args);if(args[2].domain==='records'){entered.resolve();await release.promise}return selected}
+  f.runtime.readModelSource=async(...args)=>{const selected=await source(...args);if(args[2].domain==='assignment'){entered.resolve();await release.promise}return selected}
   const reading=f.execute('workflows_record',{request:{action:'detail',locator}},f.child)
   await entered.promise
-  const revocation=f.runtime.assign(caller('root'),{sessionId:'child',workflowId:'flow',ticketIds:[]},signal()).then(()=>{revoked=true})
+  const revocation=f.runtime.assign(caller('root'),{sessionId:'child',workflowId:null,ticketIds:[]},signal()).then(()=>{revoked=true})
   // Deliberate event-loop handoff exposes an in-flight encoder; this is not polling or sleeping.
   await new Promise(resolve=>setImmediate(resolve))
   release.resolve()
@@ -252,8 +264,7 @@ test('detail encoding and a concurrent assignment revocation share the permissio
 test('native recovery discovers more than the injection cap and fences assignment changes', async t => {
   const f=await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await f.runtime.applyInstrument(caller('root'),'root',{operationId:'seed-flow',expectedRevision:0,workflowId:'flow',action:'put-workflow',value:workflow},signal())
-  await f.runtime.applyInstrument(caller('root'),'root',{operationId:'seed-ticket',expectedRevision:1,workflowId:'flow',action:'put-task-reference',localTicketId:'A',value:{ source: { kind: 'unverified' }, locator: 'task:A' }},signal())
+  await bindTasks(f, 'flow', ['A'])
   await f.runtime.assign(caller('root'),{sessionId:'child'},signal())
   const who=await f.runtime.readModelIdentity(caller('root'),'root',signal())
   const old=await f.runtimeStorage.read()
@@ -284,21 +295,27 @@ test('a history capture failure is associated with the committed receipt even if
   const historyModule=await import('../src/controls/history.ts')
   const history=await f.mounted.ports.openUnitStorage('history_'+createHash('sha256').update(who.instance.instrumentInstanceId).digest('hex').slice(0,56),historyModule.parseHistoryDocument)
   const writeHistory=history.compareAndSwap.bind(history)
-  let fail=true,businessWrites=0
-  history.compareAndSwap=async(...args)=>{if(fail){fail=false;throw new Error('injected history capture failure')}return writeHistory(...args)}
-  const writeBusiness=f.mounted.ports.instrumentStorage.compareAndSwap.bind(f.mounted.ports.instrumentStorage)
-  f.mounted.ports.instrumentStorage.compareAndSwap=async(...args)=>{businessWrites++;return writeBusiness(...args)}
-  const request={action:'apply',command:{operationId:'business-once',expectedRevision:0,workflowId:'flow',action:'put-workflow',value:workflow}}
-  const first=value(await f.execute('workflows_record',{request}))
-  assert.equal(first.appliedRevision,1)
-  assert.equal(first.businessRevision,1)
-  assert.equal(first.historyCapture.status,'failed')
-  assert.equal(first.historyCapture.diagnostic,'history-capture-unavailable')
-  assert.doesNotMatch(JSON.stringify(first),/injected history capture failure/)
-  const replay=value(await f.execute('workflows_record',{request}))
-  assert.equal(replay.replayed,true)
-  assert.equal(replay.appliedRevision,1)
-  assert.equal(businessWrites,1,'capture failure never repeats the business effect')
+  const { TypertGatewayService } = await loadSDK('@deepseek-ai/dsh-api-gateway')
+  const gateway = new TypertGatewayService(f.ctx, {})
+  await gateway.invoke({ namespace: 'workflowsControls', method: 'grantPolicy', peer: f.peer, signal: signal(),
+    args: { sessionId: 'root', enabled: true, expectedRevision: (await f.mounted.ports.readPolicyGrants()).revision } })
+  let fail = true, writes = 0
+  history.compareAndSwap = async (...args) => {
+    if (fail) { fail = false; throw new Error('injected history capture failure') }
+    return writeHistory(...args)
+  }
+  const controls = f.mounted.ports.controlsStorage
+  const write = controls.compareAndSwap.bind(controls)
+  controls.compareAndSwap = async (...args) => { writes++; return write(...args) }
+  const request = { action: 'save', intent: { ...policy(undefined, { display: { inputSummary: true } }), policyVersion: 2 }, expectedRevision: 1 }
+  const first = value(await f.execute('workflows_controls', { request }))
+  assert.equal(first.configurationRevision, 2)
+  assert.equal(first.historyCapture.status, 'failed')
+  assert.equal(first.historyCapture.diagnostic, 'history-capture-unavailable')
+  assert.doesNotMatch(JSON.stringify(first), /injected history capture failure/)
+  assert.equal((await f.execute('workflows_controls', { request })).isError, true, 'stale retry must fail')
+  assert.equal((await f.runtime.readPolicy(operator, signal())).revision, 2)
+  assert.equal(writes, 1, 'capture failure never repeats the configuration commit')
 })
 
 test('standalone audit pages every retained episode and never resurrects an evicted observation', async t => {

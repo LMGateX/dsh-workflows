@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { caller, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
+import { caller, bindTasks, mountedFixture, policy, signal } from './fixtures/runtime-host.mjs'
 
 const workflow = { title: 'Flow', axes: [] }
 const record = 'workflows_record'
 const invoke = (f, request, agent) => f.execute(record, { request }, agent)
 const value = result => { assert.notEqual(result.isError, true, result.error?.message); return result.value }
-const put = async (f, action, expectedRevision, fields) => value(await invoke(f, { action: 'apply', command: { action, expectedRevision, operationId: 'seed-' + expectedRevision, ...fields } }))
+const put = async (f, action, expectedRevision, fields) => f.runtime.applyInstrument(caller('root'), 'root', { action, expectedRevision, operationId: 'seed-' + expectedRevision, ...fields }, signal())
 
 function observeReads(ports) {
   const reads = []
@@ -76,13 +76,10 @@ test('mounted record binds continuations to the caller and filters, then checks 
 test('mounted record rechecks the cursor scope if a grant narrows before the runtime read', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
-  await put(f, 'put-workflow', 0, { workflowId: 'flow', value: workflow })
-  for (const [index, localTicketId] of ['A', 'B'].entries()) {
-    await put(f, 'put-task-reference', index + 1, { workflowId: 'flow', localTicketId, value: { source: { kind: 'unverified' }, locator: 'task:' + localTicketId } })
-  }
+  await bindTasks(f, 'flow', ['A', 'B'])
   const grant = ticketIds => f.runtime.assign(caller('root'), { sessionId: 'child', workflowId: 'flow', ticketIds }, signal())
   await grant(['A', 'B'])
-  const request = { action: 'read', query: { kind: 'task-reference', limit: 1 } }
+  const request = { action: 'read', query: { kind: 'capability', limit: 1 } }
   const first = value(await invoke(f, request, f.child))
   const original = f.runtime.readModelCurrent.bind(f.runtime)
   f.runtime.readModelCurrent = async (...args) => {
@@ -96,7 +93,10 @@ test('mounted record rechecks the cursor scope if a grant narrows before the run
   assert.equal(stale.value, undefined)
   const fresh = value(await invoke(f, request, f.child))
   assert.equal(fresh.sourceVersion, first.sourceVersion, 'only scope changed, not the record cut')
-  assert.deepEqual(fresh.rows.map(row => row.localTicketId), ['A'])
+  assert.deepEqual(fresh.rows.map(row => row.recordId), first.rows.map(row => row.recordId))
+  const overview = value(await invoke(f, { action: 'read' }, f.child))
+  const exact = value(await invoke(f, { action: 'detail', locator: overview.scopeDetail.locator }, f.child))
+  assert.deepEqual(JSON.parse(exact.data).ticketIds, ['A'])
 })
 
 test('retired locator domains and standalone readers cannot recover old business or tree content', async () => {

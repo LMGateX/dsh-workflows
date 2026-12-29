@@ -178,7 +178,6 @@ async function assembly(t, runtimeExtras = {}, factorySetup, seedUnits = new Map
     async readModelIdentity(caller, sessionId) { return { caller, sessionId, instance: { instrumentInstanceId: 'I', ownerSessionId: 'owner', controlWorkspaceId: 'W' }, scope: { kind: 'coordinator' } } },
     async readModelCurrent(caller, sessionId) { return { ...await this.readModelIdentity(caller, sessionId), policy: { configurationRevision: 0 }, revisions: {}, records: null, windows: null, nativeCount: null, collections: {} } },
     async readModelSource(caller, sessionId, selector) { const current = await this.readSession(caller, sessionId); return { identity: await this.readModelIdentity(caller, sessionId), source: { ...selector, sourceVersion: '0', value: current.policy ?? { extensionEnabled: true, workspaceEnabled: true } } } },
-    async applyInstrument(caller, sessionId, command) { return { sessionId, author: caller, command } },
     async created() {}, async observe(event) { events.push(event) }, async preStep() { return [owned] },
     async postExecute() {}, context() { return '' }, async dispose() { events.push({ kind: 'runtime-dispose' }) }, ...runtimeExtras,
   }
@@ -221,19 +220,14 @@ test('mounted Remote accepts a distinct owner credential and observes its revoca
   assert.ok((await outcome).error)
 })
 
-test('mounted record declares only identity writes and keeps progress in documents', options, async t => {
+test('mounted record offers only observation and help', options, async t => {
   const f = await assembly(t)
-  const description = f.ctx.tools.get('workflows_record').description
-  assert.match(description, /put-workflow.*axes:\[\].*put-task-reference/)
-  assert.doesNotMatch(description, /put-decision|put-ticket|set-task-progress|set-decision-view|adopt-decision-recommendation/)
-  const request = f.ctx.tools.get('workflows_record').parameters.properties.request
-  const apply = request.oneOf.find(row => row.properties.action.const === 'apply')
-  const commands = apply.properties.command.oneOf
-  assert.deepEqual(commands.map(row => row.properties.action.const), ['put-workflow', 'put-task-reference'])
-  assert.deepEqual(commands[0].properties.value.required, ['title', 'axes'])
-  assert.deepEqual(commands[1].properties.value.required, ['source', 'locator'])
-  assert.equal(commands[1].properties.value.additionalProperties, false)
+  const { description, parameters } = f.ctx.tools.get('workflows_record')
   assert.match(description, /Output schemaVersion:2/)
+  assert.doesNotMatch(description, /put-workflow|put-task-reference|put-decision|put-ticket|set-task-progress|set-decision-view|adopt-decision-recommendation/)
+  const variants = parameters.properties.request.oneOf
+  assert.deepEqual(variants.map(row => row.properties.action.const), ['read', 'detail', 'help'])
+  for (const variant of variants) assert.equal(variant.additionalProperties, false)
 })
 
 test('actual Cordis/Typert gateway dispatches strict bound Remote and rejects forged operator/unknown fields', options, async t => {
@@ -248,6 +242,8 @@ test('actual Cordis/Typert gateway dispatches strict bound Remote and rejects fo
   await assert.rejects(f.invoke('readPolicy', { principal: 'user:operator' }))
   await assert.rejects(f.invoke('savePolicy', { intent: { extensionEnabled: true, defaults: { workspace: { enabled: true },}, workspaceOverrides: {}, principal: 'fake' }, expectedRevision: 0 }))
   assert.equal((await f.invoke('readSession', { sessionId: 'owner' })).sessionId, 'owner')
+  const command = { action: 'put-workflow', workflowId: 'flow', operationId: 'O', expectedRevision: 0, value: { title: 'Catalog', axes: [] } }
+  await assert.rejects(f.invoke('applyInstrument', { sessionId: 'owner', command }))
   assert.equal(f.units.size, 4, 'mount opens only the documents it reads')
   assert.deepEqual([...f.units.keys()].sort(), ['workflows_authoring_sessions', 'workflows_controls', 'workflows_policy_grants', 'workflows_supervision_config'])
   assert.equal(await f.mounted.ports.instrumentStorage.read('missing'), undefined)
@@ -337,19 +333,17 @@ test('telemetry forwards real event identities without parsing report text and d
   assert.equal(f.events.at(-1).kind, 'runtime-dispose')
 })
 
-test('shared Client contribution is browser-safe strict schema data and rejects execution/author claims', options, async () => {
+test('shared Client contribution is browser-safe strict schema data without retired execution or identity writes', options, async () => {
   const contract = await import('../src/controls/remote-contract.ts')
   assert.deepEqual(api.hostRemoteContribution().invocations, contract.REMOTE_CONTRIBUTION.descriptors)
   for (const descriptor of contract.REMOTE_CONTRIBUTION.descriptors) {
     assert.equal(descriptor.result.mode, 'strict')
     for (const parameter of descriptor.parameters) assert.equal(parameter.codec.mode, 'strict')
   }
-  for (const name of ['applyTicketWindow', 'resourceAction', 'worktreeAction']) assert.equal(contract.REMOTE_METHODS.includes(name), false)
-  const codec = contract.REMOTE_CONTRIBUTION.descriptors.find(d => d.method === 'applyInstrument').parameters[1].codec.create()
-  const command = { action: 'put-workflow', workflowId: 'flow', operationId: 'O', expectedRevision: 0, value: { title: 'Catalog', axes: [] } }
-  assert.equal(codec.parse(command).workflowId, 'flow')
-  assert.throws(() => codec.parse({ ...command, author: 'forged' }))
-  assert.throws(() => codec.parse({ ...command, action: 'put-decision' }))
+  for (const name of ['applyInstrument', 'applyTicketWindow', 'resourceAction', 'worktreeAction']) {
+    assert.equal(contract.REMOTE_METHODS.includes(name), false, name)
+    assert.equal(contract.REMOTE_CONTRIBUTION.descriptors.some(d => d.method === name), false, name)
+  }
   assert.throws(() => contract.parseHostJson({ value: undefined }))
   assert.throws(() => contract.parseHostJson(-0))
   const sparse = []; sparse.length = 1; assert.throws(() => contract.parseHostJson(sparse))

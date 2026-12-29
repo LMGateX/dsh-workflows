@@ -5,19 +5,17 @@ import { parsePolicyIntent, parsePolicySnapshot, DISPLAY_NAMES } from './policy.
 import { parseSupervisionConfigIntent, parseSupervisionConfigSnapshot } from './supervision-config.js'
 import type { SupervisionConfigIntent, SupervisionConfigSnapshot } from './supervision-config.js'
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './policy.js'
-import { parseInstrumentCommand } from './instrument-state.js'
 import type { InstrumentScope, InstrumentSnapshot } from './instruments.js'
 import type { WindowSnapshot, WindowUsage, WindowUsageProjection } from './windows.js'
 import type { OwnerDecisionPolicyStatus } from './recommendation-contract.js'
 import type { InstrumentInstance } from './state.js'
 import type { InvocationDescriptor, TypertCodec, TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
-import type { InstrumentCommand } from './instrument-state.js'
 import { array, boundedArray, boolean, freeze, id, invalid, record, revision } from './validation.js'
 
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export const REMOTE_NAMESPACE = 'workflowsControls' as const
 const deliveryMethods = ['deliverySettings', 'configureDelivery', 'responsibility', 'inbox'] as const
-export const REMOTE_METHODS = ['workflows', 'authoringSession', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'applyInstrument', 'grantPolicy', 'historyAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', ...deliveryMethods] as const
+export const REMOTE_METHODS = ['workflows', 'authoringSession', 'readLoader', 'readLoaderImpact', 'saveLoader', 'readPolicy', 'savePolicy', 'readSupervisionConfig', 'saveSupervisionConfig', 'readSupervision', 'listWorkspaces', 'readSession', 'readSummaries', 'readInputProgress', 'grantPolicy', 'historyAction', 'readObservedSession', 'readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', ...deliveryMethods] as const
 export type RemoteMethod = typeof REMOTE_METHODS[number]
 export type HostJson = null | boolean | number | string | HostJson[] | { [key: string]: HostJson }
 export interface HostCaller { readonly kind: 'user' | 'agent'; readonly principalId: string; readonly sessionId: string | null }
@@ -393,14 +391,6 @@ export function parseInputProgress(value: unknown): InputProgress {
 }
 export interface PolicyGrant { readonly sessionId: string; readonly enabled: boolean }
 export interface PolicyGrants { readonly schemaVersion: 1; readonly revision: number; readonly grants: readonly PolicyGrant[] }
-export type IdentityCommand = Extract<InstrumentCommand, { action: 'put-workflow' | 'put-task-reference' }>
-/** Keep the durable event decoder broad; live callers can only declare identity. */
-export function parseIdentityCommand(value: unknown): IdentityCommand {
-  const command = parseInstrumentCommand(value)
-  if (command.action === 'put-task-reference' || command.action === 'put-workflow' && command.value.axes.length === 0) return command
-  return invalid('expected put-task-reference or put-workflow with empty axes')
-}
-
 export interface LoaderImpact {
   revision: number
   cleanup: 'none' | 'confirmed' | 'pending' | 'unknown'
@@ -557,7 +547,6 @@ export interface ControlsRemote {
   readObservedSession(request: ObservedSessionRequest, signal?: AbortSignal): Promise<ObservedSessionResult>
   readSummaries(request: SessionSummaryRequest, signal?: AbortSignal): Promise<SessionSummaryBatch>
   readInputProgress?(sessionId: string, signal?: AbortSignal): Promise<InputProgress>
-  applyInstrument(sessionId: string, command: IdentityCommand): Promise<HostJson>
   grantPolicy(sessionId: string, enabled: boolean, expectedRevision: number): Promise<PolicyGrants>
   historyAction(sessionId: string, request: HostJson, signal?: AbortSignal): Promise<HostJson>
 }
@@ -671,7 +660,6 @@ export const REMOTE_CONTRIBUTION: TypertRemoteContribution = Object.freeze({
     descriptor('listWorkspaces', [], jsonCodec), descriptor('readSession', [['sessionId', sessionCodec]], jsonCodec),
     descriptor('readSummaries', [['request', strict('SessionSummaryRequest', parseSessionSummaryRequest)]], strict('SessionSummaryBatch', parseSessionSummaryBatch)),
     descriptor('readInputProgress', [['sessionId', sessionCodec]], strict('InputProgress', parseInputProgress)),
-    descriptor('applyInstrument', [['sessionId', sessionCodec], ['command', strict('IdentityCommand', parseIdentityCommand)]], jsonCodec),
     descriptor('historyAction', [['sessionId', sessionCodec], ['request', jsonCodec]], jsonCodec),
     descriptor('readObservedSession', [['request', strict('ObservedSessionRequest', parseObservedSessionRequest)]], strict('ObservedSessionResult', parseObservedSessionResult)),
     descriptor('grantPolicy', [['sessionId', sessionCodec], ['enabled', strict('Boolean', value => boolean(value, 'enabled'))], ['expectedRevision', revisionCodec]], strict('PolicyGrants', parsePolicyGrants)),

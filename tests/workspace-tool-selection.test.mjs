@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { caller, core, mountedFixture, operator, policy, signal, workflow, sdk, loadSDK } from './fixtures/runtime-host.mjs'
+import { caller, core, mountedFixture, operator, policy, signal, sdk, loadSDK } from './fixtures/runtime-host.mjs'
 import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 
 const allOff = Object.fromEntries(core.TOOL_NAMES.map(key => [key, false]))
@@ -64,7 +64,7 @@ test('retired or coupled choices alone never publish a tool; application, childr
   assert.deepEqual(shown(f), [])
 })
 
-test('only an ordinary owner with both record and window can inspect mapping configuration', async t => {
+test('ordinary mode: only an owner with both record and window can inspect mapping configuration', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(selected({ record: true, window: true }))
   assert.deepEqual(shown(f), ['workflows_mapping', 'workflows_record'])
@@ -91,10 +91,14 @@ test('disabling individual tools denies stale mutations without withdrawing full
   assert.doesNotMatch(f.runtime.context(caller('root')), /workflows_history|workflows_worktree/)
   await assert.rejects(f.runtime.assign(caller('root'), { sessionId: 'child', ticketIds: [] }, signal()), { code: 'access-denied' })
   await assert.rejects(f.runtime.historyAction(caller('root'), 'root', { action: 'query', query: {} }, signal()), { code: 'access-denied' })
-  await f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', workflowId: 'work', operationId: 'setup', expectedRevision: 0, value: { ...workflow, axes: [] } }, signal())
+  const request = { action: 'read' }
+  assert.equal((await f.execute('workflows_record', { request })).isError, false)
   await save(f, selected({ history: true }), 2)
-  await assert.rejects(f.runtime.applyInstrument(caller('root'), 'root', { action: 'put-workflow', workflowId: 'work', operationId: 'mutate', expectedRevision: 1, value: { ...workflow, axes: [] } }, signal()), { code: 'access-denied' })
-  assert.equal((await f.runtime.readSession(operator, 'root', signal())).records.businessRevision, 1)
+  const before = f.snapshotUnits()
+  const withdrawn = await executeRegistryTool(f.ctx, { name: 'workflows_record', toolStep: captured, arguments: { request }, callId: 'stale-record', agent: f.root, signal: signal() }, loadSDK)
+  assert.equal(withdrawn.isError, true)
+  assert.deepEqual(f.snapshotUnits(), before)
+  assert.equal((await f.runtime.readSession(operator, 'root', signal())).records.businessRevision, 0)
 })
 
 test('disabled window feature cannot be reopened by tool preferences', async t => {

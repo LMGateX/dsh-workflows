@@ -334,17 +334,13 @@ export function createModelTools(runtime: RuntimeFacade) {
       throw new ModelOutputError('invalid-content', 'Unexpected diagnostic shape')
   }
   function receipt(name:string,who:ModelIdentity,raw:Record<string,unknown>,data:Record<string,unknown>) {
-    const command=object(raw.command),snapshot=object(data.snapshot),action=raw.action??name.replace('workflows_','')
-    const operationId=command.operationId??raw.operationId??(name==='workflows_history'?data.operationId:undefined)
-    const target={workflowId:command.workflowId??raw.workflowId,localTicketId:command.localTicketId??raw.localTicketId}
+    const snapshot=object(data.snapshot),action=raw.action??name.replace('workflows_','')
+    const operationId=raw.operationId??(name==='workflows_history'?data.operationId:undefined)
+    const target={workflowId:raw.workflowId,localTicketId:raw.localTicketId}
     const facts:Record<string,unknown>={action,...(operationId===undefined?{}:{operationId}),...Object.fromEntries(Object.entries(target).filter(([,value])=>value!==undefined)),...mutationOutcome(data)}
     for(const key of ['appliedRevision','replayed','revision','businessRevision','viewerRevision','phase','domain','derivedHistoryDeleted','derivedOutcome','derivedPurgedRows','acknowledgedSuppressionRows','sourceRecordsDeleted','sourceOutcome','sourceRemovedVersions','nativeConversationDeleted','checkpointAppliedRevision','receiptRecording','removedVersions','checkpointRev','checkpointRevision','compactedThroughRevision','notificationRecording','recording','persistence','accepted','creation','assignment','childId','messageId','recovery'])if(data[key]!==undefined)facts[key]=data[key]
     for(const key of ['revision','businessRevision','viewerRevision'])if(snapshot[key]!==undefined)facts[key]=snapshot[key]
     if(data.scope!==undefined)facts.sourceScope=data.scope
-    if (name === recordTool) facts.read = { tool: recordTool, action: 'read', query: {
-      kind: command.action === 'put-workflow' ? 'workflow' : 'task-reference',
-      target: pick(command, ['workflowId', 'localTicketId']),
-    } }
     if(name==='workflows_history')facts.read={tool:'workflows_history',action:'query',query:{limit:20}}
     if(name==='workflows_assign'){
       const assignment=list(data.assignments).map(object).find(row=>row.sessionId===raw.sessionId&&row.parentSessionId===who.sessionId&&row.instrumentInstanceId===who.instance.instrumentInstanceId)
@@ -431,7 +427,6 @@ export function createModelTools(runtime: RuntimeFacade) {
 
   const isMutation = (name: string, raw: Record<string, unknown>) =>
     name === mappingTool && ['map', 'unmap', 'adopt'].includes(String(raw.action)) || name === 'workflows_assign' || name === 'workflows_delegate'
-    || name === recordTool && raw.action === 'apply'
     || name === 'workflows_controls' && raw.action === 'save'
     || name === inboxTool && ['update', 'focus', 'unfocus'].includes(String(raw.action))
     || name === 'workflows_responsibility' && !responsibilityRead(raw.action)
@@ -465,14 +460,13 @@ export function createModelTools(runtime: RuntimeFacade) {
         ...(confirmed && { appliedRevision }), ...(typeof replayed === 'boolean' && { replayed }),
         diagnostic: modelDiagnosticCode(error, 'model-projection-unavailable') })
     }
-    const data=object(result),snapshot=object(data.snapshot),command=object(raw.command)
+    const data=object(result),snapshot=object(data.snapshot)
     const facts:Record<string,unknown>={action:raw.action??name.replace('workflows_',''),projection:'failed',effect:'action-returned',commit:data.accepted===null||data.phase==='partial'||data.sourceOutcome==='failed-or-uncertain'||data.persistence==='failed'?'unknown':data.appliedRevision!==undefined||data.revision!==undefined?'confirmed':'not-reported',diagnostic:modelDiagnosticCode(error,'model-projection-unavailable')}
     for(const key of ['appliedRevision','replayed','revision','businessRevision','viewerRevision','phase','domain','derivedHistoryDeleted','derivedOutcome','derivedPurgedRows','acknowledgedSuppressionRows','sourceRecordsDeleted','sourceOutcome','sourceRemovedVersions','nativeConversationDeleted','checkpointAppliedRevision','receiptRecording','notificationRecording','recording','persistence','accepted','creation','assignment','childId','messageId'])if(data[key]!==undefined)facts[key]=data[key]
     for(const key of ['revision','businessRevision','viewerRevision'])if(snapshot[key]!==undefined)facts[key]=snapshot[key]
     Object.assign(facts,mutationOutcome(data))
     if(data.recovery!==undefined)facts.recovery=previewFields(object(data.recovery),128)
-    const operationId=command.operationId??raw.operationId??(name==='workflows_history'?data.operationId:undefined);if(operationId!==undefined)facts.operationId=operationId
-    for(const key of ['workflowId','localTicketId'])if(command[key]!==undefined)facts[key]=command[key]
+    const operationId=raw.operationId??(name==='workflows_history'?data.operationId:undefined);if(operationId!==undefined)facts.operationId=operationId
     if(name==='workflows_assign'){delete facts.revision;const target=list(data.assignments).map(object).find(row=>row.sessionId===raw.sessionId&&row.parentSessionId===who.sessionId&&row.instrumentInstanceId===who.instance.instrumentInstanceId);facts.sessionId=raw.sessionId;facts.assignment=target===undefined?'unknown':'granted';if(target)Object.assign(facts,{parentSessionId:target.parentSessionId,workflowId:target.workflowId,ticketCount:list(target.ticketIds).length})}
     return modelReceipt(identityFields(who),facts)
   }
