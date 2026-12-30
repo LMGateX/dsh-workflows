@@ -20,7 +20,7 @@ export declare function registerLoader(ctx: Context, tool: ToolDefinition): () =
 export declare function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (scope: object) => boolean, workspace?: (scope: object) => string | undefined): () => void;
 export declare function observeNativeReader(ctx: Context, disposers: (() => unknown)[]): (agent: Agent, actual?: ToolDefinition) => boolean | undefined;
 export declare function managementPosition(ctx: Context, exec: ToolRunContext): Position | undefined;
-export declare function refreshLoaderAccess(ctx: Context, scope: object, position?: Pick<Position, 'turn' | 'step'>): void;
+export declare function refreshLoaderAccess(ctx: Context, scope: object, position?: Pick<Position, 'turn' | 'step'>, ordinaryOnly?: () => boolean): void;
 export declare function persistentAllowed(ctx: Context, scope?: object): boolean;
 export declare function loaderRequest(exec: ToolRunContext, args: unknown): boolean;
 export declare function persist(ctx: Context, exec: ToolRunContext, skill: string, required: unknown): Promise<unknown>;

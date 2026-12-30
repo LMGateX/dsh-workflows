@@ -2308,6 +2308,16 @@ async function verifyAccess(run, original, { uses = true, reminder = true } = {}
   assertSupplied(run.requests.at(-2).messages, uses, reminder)
 }
 
+async function resumeAccess(t, source, ready = false) {
+  const version = { ...currentVersion, workspaceRegistry(workspace, ctx) {
+    const registry = currentVersion.workspaceRegistry(workspace, ctx)
+    return { ...registry, resolveBySession: id => ready ? registry.resolveBySession(id) : undefined }
+  } }
+  const run = await loop(t, source, { ...accessLoop, resume: true, version })
+  ready = true
+  return run
+}
+
 for (const scenario of ['ready', 'late', 'late without calls']) {
   test(`real PTC access on resume: ${scenario}`, installed, async t => {
     const source = await skills(t, { persistent: 'plan' })
@@ -2315,13 +2325,7 @@ for (const scenario of ['ready', 'late', 'late without calls']) {
     const original = await openAccess(first)
     await first.close()
 
-    let ready = scenario === 'ready'
-    const version = { ...currentVersion, workspaceRegistry(workspace, ctx) {
-      const registry = currentVersion.workspaceRegistry(workspace, ctx)
-      return { ...registry, resolveBySession: id => ready ? registry.resolveBySession(id) : undefined }
-    } }
-    const run = await loop(t, source, { ...accessLoop, resume: true, version })
-    ready = true
+    const run = await resumeAccess(t, source, scenario === 'ready')
     let sdk
     run.ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
       const prompt = await next()
@@ -2411,8 +2415,8 @@ const roleCases = [
   [clear(2), undefined, 3],
 ]
 
-async function usualSource(t) {
-  const source = await skills(t)
+async function usualSource(t, options) {
+  const source = await skills(t, options)
   // Even a matching guidance string is not a role name.
   for (const [name, field, body] of [
     ['owner', 'role-context: ORGANIZE', 'Owner method'],
@@ -2456,6 +2460,34 @@ for (const managed of [false, true]) {
     }
   })
 }
+
+for (const realPtc of [false, true]) {
+  test(`ordinary external Skill survives disabled workflow distribution (${realPtc ? 'PTC' : 'standard'})`, installed, async t => {
+    const run = await loop(t, await skills(t), { managed: true, realPtc })
+    run.ctx.skills.register({ name: 'outside', source: 'runtime', description: '[mode=persistent] External', content: 'Outside body' })
+    await run.runtime.savePolicy(operator, policy(undefined, { skills: { enabled: false } }), 0, signal())
+    const calls = realPtc ? program('inspect((await tools.skill({ name: "outside" })).content)') : [['skill', { name: 'outside' }]]
+    const messages = await run.follow('Read the external method.', calls)
+    const catalog = messages.findLast(m => m.source?.kind === 'skill-catalog').source.entries
+    assert.ok(catalog.some(e => e.name === 'outside' && e.description === 'External'))
+    assert.ok(!catalog.some(e => e.name === 'review'))
+    assert.match(JSON.stringify(messages.findLast(m => m.role === 'tool').content), /Outside body/)
+  })
+}
+
+test('usual role on a direct read uses current evidence after an incomplete catalog', installed, async t => {
+  const source = await usualSource(t, { persistent: 'plan' })
+  const first = await loop(t, source, accessLoop)
+  const [selected] = await ptcReceipts(first, roleCall(select('owner')))
+  assertRole(selected, 'owner', 1)
+  await first.close()
+  const run = await resumeAccess(t, source)
+  const gap = await run.follow('Resume before the first verified workspace cut.')
+  assert.ok(gap.findLast(m => m.source?.kind === 'skill-catalog').source.incomplete)
+  const restored = await run.follow('/owner-delivery /notes')
+  assert.match(JSON.stringify(restored.filter(m => m.source?.kind === 'runtime-context')), /ORGANIZE/)
+  assertUsual(restored.filter(m => m.source?.kind === 'skill-invocation').slice(-2).map(m => m.content[0].text).join('\n'), 'owner')
+})
 
 test('usual role follows a same-program PTC change before a typed ordinary read', installed, async t => {
   const run = await loop(t, await usualSource(t), accessLoop)

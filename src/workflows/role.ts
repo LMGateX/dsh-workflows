@@ -92,7 +92,9 @@ export function mountRoles(ctx: Context, ports: RolePorts, disposers: (() => unk
     const key = selectionKey(agent, expected.workspace)
     if (!store.hasContext(key)) return
     const saved = await store.read(key)
-    if (!matches(saved.value.selected) || !visibleState(agent, []).visible?.has(expected.skill)) return
+    if (!matches(saved.value.selected)) return
+    // Slash injection precedes catalog admission. For this advisory comparison
+    // use the current complete snapshot, not the previous step’s catalog.
     const snapshot = await ctx.skills.snapshot(view)
     const winner = snapshot.skills.find(row => row.name === expected.skill)
     if (!snapshot.complete || winner?.provider !== PROVIDER_NAME || !winner.invocation.modelInvocable) return

@@ -2587,7 +2587,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       }
       if (cut?.policy.persistentUse.allowed) persistentScopes.add(agent)
       else persistentScopes.delete(agent)
-      refreshLoaderAccess(ctx, agent, position)
+      refreshLoaderAccess(ctx, agent, position,
+        cut && (!cut.policy.skillsEnabled || cut.authoringSession) ? cut.proofCurrent : undefined)
       const surface = surfaceFor(agent, cut?.policy)
       applyToolVisibility(agent, surface)
       return surface !== noTools && cut !== undefined && mayUseInstruments(agent, cut.ownerSessionId)

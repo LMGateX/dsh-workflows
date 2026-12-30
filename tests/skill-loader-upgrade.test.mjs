@@ -126,12 +126,12 @@ async function persistedEvidence(home, saved, oldVersion) {
     assert.equal(JSON.stringify(source).includes('retire-this-copy'), true)
   }
   const userBound = oldVersion === '0.34.0'
-  const fromDocuments = oldVersion === '0.33.0'
-  const instruments = fromDocuments || userBound ? null : await read('instruments')
+  const legacyDocumentAssignments = oldVersion === '0.33.0'
+  const instruments = legacyDocumentAssignments || userBound ? null : await read('instruments')
   const assignments = userBound ? null : (await table('runtime_bindings')).state.assignments
   // Preserve the raw grant even though it no longer confers effective access.
   const target = { sessionId: saved.child, parentSessionId: saved.session, instrumentInstanceId: id }
-  if (fromDocuments) {
+  if (legacyDocumentAssignments) {
     assert.match(assignments[0].taskSources[0], /^[a-f0-9]{64}$/)
     assert.deepEqual(assignments, [{ ...target, workflowId: 'flow', ticketIds: ['legacy'], taskSources: [assignments[0].taskSources[0]] }])
   } else if (!userBound) assert.deepEqual(assignments, [{ ...target, workflowId: 'upgrade', ticketIds: ['review-item'] }])
@@ -145,12 +145,12 @@ async function persistedEvidence(home, saved, oldVersion) {
       assert.equal(links.length, 1)
       assert.equal(links[0].memberRef, saved.delivery.before.link.memberRef)
       assert.equal(links[0].reports.length, saved.delivery.before.exceptions.length)
-      if (fromDocuments) assert.equal(links[0].taskSource, assignments[0].taskSources[0])
+      if (legacyDocumentAssignments) assert.equal(links[0].taskSource, assignments[0].taskSources[0])
     }
     evidence.links = links
   }
   if (mapped(oldVersion)) {
-    if (fromDocuments) {
+    if (legacyDocumentAssignments) {
       const { state: grants } = await table('policy_grants')
       assert.deepEqual(grants, saved.history.grants)
       const digest = createHash('sha256').update(id).digest('hex')

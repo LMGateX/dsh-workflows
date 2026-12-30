@@ -311,7 +311,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     const skills = snapshot.skills.filter(skill => isModelInvocable(skill) && !excludedSkills.has(skill.name) && usable(lookup, skill))
     const mode = loaderMode(ctx, agent, reader, enhanced, signal)
     const offered = mode === 'missing' ? [] : mode === 'pending' ? skills.filter(s => !requiresPersistent(s.description)) : skills
-    return withCatalog(agent, decision, offered, !snapshot.complete || mode === 'pending' || mode === 'missing',
+    // A reader-only step can still have a complete ordinary catalog when no
+    // method needed to be withheld. This does not grant persistent access.
+    return withCatalog(agent, decision, offered, !snapshot.complete || offered.length !== skills.length || mode === 'missing',
       catalogDescriptionMaxLength, mode === 'enhanced' && !restricted.has(agent))
   })
 }

@@ -94,6 +94,7 @@ interface Capture {
   registrations: Map<string, ToolDefinition | undefined>
   names?: ReadonlySet<string>
   position?: Pick<Position, 'turn' | 'step'>
+  ordinaryOnly?: () => boolean
 }
 const access = new WeakMap<Context, {
   tool: ToolDefinition; allowed(scope: object): boolean; refresh(scope: object): void
@@ -125,7 +126,18 @@ export function loaderMode(ctx: Context, agent: Agent, reader: ToolDefinition, e
     || proof.registrations.get('skill') !== current || (proof.ptc
       ? !proof.names?.has('skill') || !projectedBinding(proof.step, current)
       : !proof.step.declares(current)))) return 'missing'
-  if (proof && (!proof.workspace || proof.workspace !== entry.workspace(agent))) return 'pending'
+  // A verified distribution opt-out (including authoring) deliberately has no
+  // Skill scope. It does not turn off ordinary reads from other providers.
+  if (current === reader && proof?.ordinaryOnly?.()) return 'ordinary'
+  if (proof && (!proof.workspace || proof.workspace !== entry.workspace(agent))) {
+    if (signal) {
+      ctx.logger('workflows-skill-use').info('Skill access: %s', JSON.stringify({ ...proof.position,
+        binding: 'skill', declared: true, registered: true, registrationMatches: true,
+        readyAtCapture: !!proof.workspace, ready: !!entry.workspace(agent), decision: 'suspend',
+        reason: 'workspace-unverified', affected: null }))
+    }
+    return 'pending'
+  }
   if (!entry.persistent(agent)) return 'ordinary'
   const result = offeredTool(ctx, agent, name, undefined, signal, true)
   return result === false ? 'ordinary' : result ? 'enhanced' : 'pending'
@@ -364,10 +376,15 @@ export function managementPosition(ctx: Context, exec: ToolRunContext) {
   return position
 }
 
-export function refreshLoaderAccess(ctx: Context, scope: object, position?: Pick<Position, 'turn' | 'step'>) {
+export function refreshLoaderAccess(ctx: Context, scope: object, position?: Pick<Position, 'turn' | 'step'>,
+  ordinaryOnly?: () => boolean) {
   const entry = access.get(ctx[Context.root])
   const proof = entry?.captures.get(scope)
-  if (proof && position) proof.position = position
+  if (proof && position) {
+    proof.position = position
+    if (ordinaryOnly) proof.ordinaryOnly = ordinaryOnly
+    else delete proof.ordinaryOnly
+  }
   entry?.refresh(scope)
 }
 
