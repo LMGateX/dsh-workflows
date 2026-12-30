@@ -127,7 +127,7 @@ export async function ready(ctx) {
 
 const stock = '@deepseek-ai/dsh-tool-skill'
 const selected = bundle + '/skill'
-const presets = ['standard', 'ptc', 'cordis', 'chat', 'minimal']
+const presets = ['standard', 'ptc', 'chat', 'minimal']
 
 async function modules(ctx) {
   const result = {}
@@ -205,7 +205,7 @@ export async function exercise(ctx, { install, save, cancel, reattach, remove, o
       for (const enabled of [false, true]) {
         const result = await ctx.pluginManager.setPluginEnabled(row.entryId, enabled)
         assert.equal(result.application, 'applied', JSON.stringify(result))
-        assert.equal(!!ctx.loader.resolve(target).fiber?.uid, enabled)
+        assert.equal(!!ctx.loader.resolve(target).fiber?.isReady, enabled)
       }
       assert.notEqual(ctx.loader.resolve(target).fiber, previous)
       await ctx.loader.resolve('include:preset-standard').fiber.restart()

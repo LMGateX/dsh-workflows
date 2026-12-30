@@ -8,6 +8,7 @@ import { restoreHistory, seedHistory, interruptCleanup, verifyInterruptedCleanup
 import { sameEngine, upgradeHost } from './upgrade-host.mjs'
 import { body, calls, configure, driver, program, section, sources, use } from './consumption-agent.mjs'
 import { sdk } from './consumption-policy.mjs'
+import { observeRequest } from './request-proof.mjs'
 import { operatorGateway, ready, verifyInstalledArchive } from './switch.mjs'
 import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade-delivery.mjs'
 export { prepare } from './browser-host.mjs'
@@ -54,6 +55,18 @@ function checkReceipt(receipt, replayed) {
   assert.equal(receipt.appliedRevision, 1)
   assert.equal(receipt.configuration, 1)
   assert.equal(receipt.replayed, replayed)
+}
+
+// From 0.34.0 the operator binds both originals. Neither a task assignment
+// nor the former model-facing mapping tool is available on this source CLI.
+const bindDelivery = { action: 'map', kind: 'delivery', operationId: 'bind', expectedRevision: 0, mapping }
+async function seedUserBindings(ctx, rpc, agent) {
+  await writeFile(join('project', bind.mapping.source), document, { flag: 'wx' })
+  await writeDocument('project')
+  for (const request of [bind, bindDelivery]) {
+    checkReceipt(await rpc('documentMapping', { sessionId: agent.id, request }), false)
+  }
+  return settle(ctx, agent, 'reviewer')
 }
 
 // These operations run exclusively on the archived package. 0.33.0 needs
@@ -114,7 +127,7 @@ async function historicalIdentity(rpc, sessionId) {
 }
 
 // Independent operator reads must succeed before installation and on cold restart.
-async function observe(rpc, agent, child, documents, fromDocuments, previous) {
+async function observe(rpc, agent, child, { documents, fromDocuments, userBound }, previous) {
   const sessionId = agent.id
   const { records, windows, instance, policyGrants } = await rpc('readSession', { sessionId })
   assert.equal(records.businessRevision, fromDocuments ? 0 : documents ? 2 : 3)
@@ -170,7 +183,7 @@ async function observe(rpc, agent, child, documents, fromDocuments, previous) {
   }
   const view = await rpc('readSession', { sessionId: child })
   assert.deepEqual(view.instance, instance)
-  if (previous) assert.equal(Object.hasOwn(view, 'assignment'), false)
+  if (previous || userBound) assert.equal(Object.hasOwn(view, 'assignment'), false)
   else assert.deepEqual(view.assignment, fromDocuments ? documentGrant : grant)
   const notices = agent.session.ownEvents().filter(({ type, data }) => type === 'user/message'
     && data.source.kind === 'subagent-settled' && data.source.senderSessionId === child)
@@ -209,7 +222,7 @@ async function verifyNative(ctx, rpc) {
   const state = await rpc('readLoader', {})
   assert.equal(state.startup, false)
   assert.equal(state.next, false)
-  assert.deepEqual(Object.keys(state.presets).sort(), ['cordis', 'ptc', 'standard'])
+  assert.deepEqual(Object.keys(state.presets).sort(), ['ptc', 'standard'])
   for (const row of Object.values(state.presets)) assert.equal(row.current, 'native')
 }
 
@@ -260,9 +273,11 @@ async function verifyCutover(rpc, call, saved) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const fromDocuments = oldVersion === '0.33.0'
+  const userBound = oldVersion === '0.34.0'
+  const fromDocuments = userBound || oldVersion === '0.33.0'
   const slots = fromDocuments || oldVersion === '0.31.0' || oldVersion === '0.32.0'
   const documents = slots || oldVersion === '0.30.0'
+  const schema = { documents, fromDocuments, userBound }
   const checksAuthoring = documents || ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2'].includes(oldVersion)
   const supportsClosedUses = checksAuthoring || ['0.19.0', '0.20.0', '0.21.0', '0.22.0', '0.24.0', '0.25.0', '0.25.1'].includes(oldVersion)
   const supportsInbox = supportsClosedUses || oldVersion === '0.18.0' || oldVersion === '0.18.1'
@@ -296,7 +311,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
   } else if (phase === 'seed') {
     await ready(ctx)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, oldVersion)
-    const workspace = await configure(ctx, rpc)
+    const workspace = await configure(ctx, rpc, { reminder: userBound })
     await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: true, defaults: {},
       workspaceOverrides: { [workspace]: { workspace: { enabled: true }, ticketProgress: { enabled: true },
         pendingDecisions: { enabled: true }, windows: { enabled: true, ticketWindowSize: 2, runningSubagentLimit: 2 } } } } })
@@ -307,7 +322,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     const run = await driver(ctx, load)
     const cleanup = oldVersion === '0.32.0' ? await interruptCleanup(ctx, rpc, run) : undefined
     let selected, child, state, delivery, closed, history
-    const revoked = supportsDelivery ? await revokeDelivery(ctx, rpc, run) : undefined
+    const revoked = supportsDelivery ? await revokeDelivery(ctx, rpc, run, userBound) : undefined
     const session = await run('standard', undefined, async (turn, agent) => {
       const selection = await calls(turn, agent)(use({ action: 'select', skill: 'review', reason: 'Read back',
         expectedRevision: 0, operationId: 'before' }))
@@ -324,16 +339,22 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
         assert.deepEqual(closed.uses.map(row => row.skill), ['editor'])
       }
       const call = calls(turn, agent)
-      child = await seed(ctx, agent, call, documents, fromDocuments)
-      state = await observe(rpc, agent, child, documents, fromDocuments)
-      if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child, documents, fromDocuments ? documentHandle : undefined)
+      if (userBound) {
+        const role = await call({ name: 'workflows_role', args: { request: { action: 'select', skill: 'review' } } })
+        assert.equal(observeRequest(role.after).role, true)
+        child = await seedUserBindings(ctx, rpc, agent)
+      } else child = await seed(ctx, agent, call, documents, fromDocuments)
+      state = await observe(rpc, agent, child, schema)
+      if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child, {
+        documents, documentHandle: fromDocuments ? documentHandle : undefined, inboxOnly: userBound,
+      })
       if (slots) {
         if (!fromDocuments) await bindLegacyDocument(call)
         await verifySlots(rpc, agent.id, oldVersion === '0.31.0' ? 9 : 8)
       }
-      if (fromDocuments) history = await seedHistory(rpc, agent.id, workspace, call)
+      if (oldVersion === '0.33.0') history = await seedHistory(rpc, agent.id, workspace, call)
     })
-    const ptc = fromDocuments ? await run('ptc', undefined, async (turn, agent) => {
+    const ptc = oldVersion === '0.33.0' ? await run('ptc', undefined, async (turn, agent) => {
       const { before } = await calls(turn, agent)({ name: 'workflows_record', args: { request: { action: 'read' } } })
       assert.match(sdk(before), /^tools\.workflows_record:/m)
     }) : undefined
@@ -382,7 +403,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
     }
     const run = await driver(ctx, load)
     await run('standard', saved.session, async (turn, agent) => {
-      await observe(rpc, agent, saved.child, documents, fromDocuments, saved.state)
+      await observe(rpc, agent, saved.child, schema, saved.state)
       if (supportsDelivery) await restoreDelivery(rpc, saved)
       if (slots) await verifySlots(rpc, agent.id, 8)
       const call = calls(turn, agent)
@@ -396,6 +417,12 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
         assert.deepEqual(JSON.parse((await call(use({ action: 'check', required: ['review'] }))).output), { status: 'complete' })
       }
       if (documents) checkReceipt(await rpc('documentMapping', { sessionId: agent.id, request: bind }), true)
+      if (userBound) {
+        checkReceipt(await rpc('documentMapping', { sessionId: agent.id, request: bindDelivery }), true)
+        assert.equal(observeRequest(prior.before).role, true)
+        const current = await call({ name: 'workflows_role', args: { request: { action: 'current' } } })
+        assert.equal(JSON.parse(current.output).skill, 'review')
+      }
       verifySurface(ctx, agent, prior.before)
       await verifyCutover(rpc, call, saved)
       if (saved.history) await restoreHistory(rpc, saved)

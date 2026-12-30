@@ -5,7 +5,7 @@ import { type Session, type UserMessage } from '@deepseek-ai/dsh-session';
 import type { RolePorts } from './role.js';
 import { type UseExtras } from './use-pressure.js';
 import { type Use } from './use-storage.js';
-export declare function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() => unknown)[], offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean) => boolean | undefined, epoch: () => number): {
+export declare function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() => unknown)[], offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean, affected?: () => number) => boolean | undefined, epoch: () => number): {
     delivery: (agent: Agent, turn: number, step: number) => {
         budget: {
             mode: "unknown";

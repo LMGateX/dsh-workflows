@@ -1,3 +1,9 @@
+# DSH Workflows 0.35.0
+
+- **0.35.0 · [Skill 接续](MIGRATION.md#skill-continuity)。** 工作区暂未核实不再等同撤权。工作流可声明 Skill 通常由谁调用，只提示方法惯例，不认定调用者身份。仅支持原版 DSH 0.4.1-alpha.1。
+- **0.35.0 · [Skill continuity](MIGRATION.md#skill-continuity).** A late workspace check is not a revocation. A workflow can name a usual caller for a Skill; a short note describes the method, never assigns the reader a role. Stock DSH 0.4.1-alpha.1 only.
+- [声明通常调用角色 / Usual caller](docs/workflow-author-guide.md#usual-role) · [升级与回退 / Migration](MIGRATION.md#skill-continuity)
+
 # DSH Workflows 0.33.0
 
 - **0.33.0 · [只绑定原件](CONTROLS.md#delivery-map)。** 任务授权、责任和 Team 关联从当前交付原文核实，不再创建会话业务分组或逐项登记任务。旧身份保留为历史，不自动承接权限。

@@ -206,7 +206,7 @@ test('durable effects require both an effective flush participant and a material
 // Exercise the installed Store, Query, durable writer, Team and catalog projections.
 // Synthetic original events are prior state here, not proof of AgentLoop delivery.
 test('native JSONL reopens exactly the selected old original, and Team activation invalidates the lease', {
-  skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the installed rc.4 Session services',
+  skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the installed Session services',
 }, async t => {
   const { mkdtemp, realpath, rm } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
@@ -252,7 +252,7 @@ test('native JSONL reopens exactly the selected old original, and Team activatio
   const chosen = send('requested\n原件。')
   const lease = await openDeliverySource(ctx, grant)
   const range = { startSeq: lease.end, stamp: 'reader' }
-  // Only the caller registry is a fixture. Exercise rc.4's real address resolver
+  // Only the caller registry is a fixture. Exercise the stock address resolver
   // against the published catalog; actual send and recipient are Web obligations.
   const caller = { id: session.id, session }
   agents.set(session.id, caller)

@@ -5,7 +5,7 @@ import type { ControlsRemote, WorkflowLocale, WorkspaceChoice } from './client.j
 import type { LoaderImpact } from './controls/remote-contract.js'
 import type { LoaderState, Preset } from './loader-state.js'
 
-const presets = { standard: 'Standard', ptc: 'PTC', cordis: 'Creator' } as const
+const presets = { standard: 'Standard', ptc: 'PTC' } as const
 const keys = Object.keys(presets) as Preset[]
 const known = (value: unknown) => value === null || typeof value === 'boolean'
 const readers = new Set(['native', 'workflows', 'unknown', 'absent'])

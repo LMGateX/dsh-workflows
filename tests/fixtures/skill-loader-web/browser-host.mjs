@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { body, calls, configure, driver, persist, skill, sources, text } from './consumption-agent.mjs'
 import { offline } from './delivery-agent.mjs'
+import { sdk } from './consumption-policy.mjs'
 import { installArchive, verifyInstalledArchive, operatorGateway, ready } from './switch.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
@@ -36,7 +37,7 @@ async function remount(ctx) {
   for (const enabled of [false, true]) {
     const result = await ctx.pluginManager.setPluginEnabled(row.entryId, enabled)
     assert.equal(result.application, 'applied')
-    assert.equal(!!entry()?.uid, enabled)
+    assert.equal(!!entry()?.isReady, enabled)
   }
   assert.notEqual(entry(), previous)
   await ctx.loader.resolve('include:preset-standard').fiber.restart()
@@ -70,11 +71,14 @@ async function observeAuthoring(ctx, rpc, { peer, createUserMessage }, command) 
   await agent.whenIdle()
   assert.equal(requests.length, 1)
   const [request] = requests
+  assert.equal(ctx.agentPresets.composedPreset(agent.ctx), 'ptc')
+  assert.ok(request.tools.some(tool => tool.name === 'run_code'))
+  const tools = Array.from(sdk(request).matchAll(/^tools\.(workflows_\w+):/gm), match => match[1])
   return { ...view, catalogs: sources(request, 'skill-catalog').map(m => m.source.entries.map(e => e.name)),
     invocations: sources(request, 'skill-invocation').map(m => m.source.name),
     reviewBody: request.messages.some(m => text(m).includes(body('review'))),
     memberships: sources(request, 'workflows-identity').map(text),
-    tools: request.tools.map(t => t.name).filter(name => name.startsWith('workflows_')) }
+    tools }
 }
 
 export async function exercise(ctx, { install, retain, removed, inbox, authoring, legacyAccess }, load) {

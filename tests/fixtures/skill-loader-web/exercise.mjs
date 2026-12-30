@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 
 const bundle = '@fixture/skill-loader-web'
 const target = 'include:skill-loader-probe'
-const presets = ['standard', 'ptc', 'cordis', 'chat', 'minimal']
+const presets = ['standard', 'ptc', 'chat', 'minimal']
 
 export function skillBindings(prompt) {
   const section = /Available `run_code` tool `skill`:\n\n([^\n]+)\n```ts\ntools\.skill: \(args: [{]\n([\s\S]*?)\n[}]\) => Promise<([\s\S]*?)>\n```/g
@@ -19,15 +19,16 @@ export async function prepare({ overrides }, load, sdk) {
   }
   const standard = preset('standard')
   if (overrides === 'identical') return [standard]
-  standard.config.name = 'My Standard'
-  const creator = preset('cordis')
-  creator.config.plugins = creator.config.plugins.filter(row => row.id !== 'tool-skill')
-  return [standard, creator]
+  if (overrides === 'removed') standard.config.plugins = standard.config.plugins.filter(row => row.id !== 'tool-skill')
+  else standard.config.name = 'My Standard'
+  return [standard]
 }
 
 async function composition(ctx) {
   const roster = await ctx.agentPresets.list()
-  assert.deepEqual(roster.map(row => row.id), ['standard', 'chat', 'ptc', 'minimal', 'cordis'])
+  assert.deepEqual(roster.map(row => row.id), ['ptc', 'chat', 'standard', 'minimal'])
+  assert.equal((await ctx.agentPresets.resolve()).id, 'ptc')
+  assert.equal((await ctx.agentPresets.resolve('cordis')).id, 'standard')
   for (const row of roster) assert.equal(row.broken, undefined, row.broken)
   for (const id of presets) {
     const entry = ctx.loader.resolve('include:preset-' + id)
@@ -65,8 +66,7 @@ async function consume(ctx, load) {
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   }())
-  // Register a user-invocable namesake so Creator's exclusion (not a
-  // provider-level user restriction) is the only reason to filter it.
+  // Register a user-invocable namesake on both stock readers.
   for (const name of ['probe', 'official-plugins']) {
     ctx.skills.register({ name, provider: 'probe', source: 'runtime', description: 'Read ' + name, content: 'BODY ' + name })
   }
@@ -130,14 +130,14 @@ export async function exercise(ctx, { install, save, toggle, remove, cancel, ove
     for (const enabled of [false, true]) {
       const result = await ctx.pluginManager.setPluginEnabled(plugin.entryId, enabled)
       assert.equal(result.application, 'applied', JSON.stringify(result))
-      assert.equal(ctx.loader.resolve(target).fiber?.uid != null, enabled)
+      assert.equal(!!ctx.loader.resolve(target).fiber?.isReady, enabled)
     }
     assert.notEqual(ctx.loader.resolve(target).fiber, previous)
     await ctx.loader.resolve('include:preset-standard').fiber.restart()
     assert.deepEqual(await composition(ctx), before)
   }
   if (toggle !== undefined || remove) {
-    for (const id of ['standard', 'ptc', 'cordis']) assert.equal(before[id].includes(bundle + '/skill'), !toggle)
+    for (const id of ['standard', 'ptc']) assert.equal(before[id].includes(bundle + '/skill'), !toggle)
     const result = remove ? await ctx.pluginManager.removeBundle(bundle) : await ctx.pluginManager.setBundleEnabled(bundle, toggle)
     assert.equal(result.application, 'applied', JSON.stringify(result))
     const item = (await ctx.pluginManager.listBundles()).find(row => row.name === bundle)

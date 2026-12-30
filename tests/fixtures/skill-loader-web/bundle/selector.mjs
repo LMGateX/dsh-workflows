@@ -1,7 +1,6 @@
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 
 export const inject = ['agents', 'tools', 'skills', 'workingDirectory']
-const active = 2 // Cordis 4.3.0 FiberState.ACTIVE is a const enum.
 
 // Dispose partial registrations before handing the same scope back to DSH.
 export async function apply(ctx, config) {
@@ -11,13 +10,13 @@ export async function apply(ctx, config) {
   try {
     attempt = ctx.plugin(await import('./consumer.mjs'), config)
     await attempt
-    if (attempt.state !== active) throw new Error('Reader not active')
+    if (!attempt.isReady) throw new Error('Reader not active')
     mounted?.set(key, 'probe')
   } catch {
     await attempt?.dispose()
     const native = await ctx.fiber.entry.parent.tree.import('@deepseek-ai/dsh-tool-skill')
     const reader = await ctx.plugin(native, config)
-    if (reader.state === active && reader.runtime.callback === native.apply) mounted?.set(key, 'native-fallback')
+    if (reader.isReady && reader.runtime.callback === native.apply) mounted?.set(key, 'native-fallback')
   }
   ctx.effect(() => () => { mounted?.delete(key) })
 }

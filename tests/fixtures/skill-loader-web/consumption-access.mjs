@@ -31,7 +31,7 @@ export async function direct(ctx, run) {
       resourceBase: { kind: 'url', url }, content: body('lazy-guide') }),
   }))
   const command = '/private-note /editor /private-note /model-note /official-plugins'
-  for (const preset of ['standard', 'cordis']) {
+  for (const preset of ['standard', 'ptc']) {
     await run(preset, undefined, async (turn, agent) => {
       const call = calls(turn, agent)
       const external = (await turn(undefined, command, 'external')).before
@@ -41,21 +41,18 @@ export async function direct(ctx, run) {
       const entries = sources(before, 'skill-catalog').at(-1).source.entries.map(row => row.name)
       assert.equal(entries.includes('private-note'), false)
       assert.equal(entries.includes('model-note'), true)
-      assert.equal(entries.includes('official-plugins'), preset === 'standard')
+      assert.equal(entries.includes('official-plugins'), true)
       const invocations = sources(before, 'skill-invocation')
-      const names = ['private-note', 'editor']
-      if (preset === 'standard') names.push('official-plugins')
+      const names = ['private-note', 'editor', 'official-plugins']
       assert.deepEqual(invocations.map(m => m.source.name), names)
       for (const m of invocations) assert.ok(text(m).includes(body(m.source.name)))
       const ordinary = await call(skill('lazy-guide'))
       assert.ok(ordinary.output.includes(body('lazy-guide')) && ordinary.output.includes(url))
       const refused = await call(persist('lazy-guide'), undefined, true)
       assert.doesNotMatch(refused.output, /BEGIN-lazy-guide|example\.invalid/)
-      for (const name of ['private-note', ...(preset === 'cordis' ? ['official-plugins'] : [])]) {
-        for (const attempt of [skill(name), persist(name)]) {
-          const failed = await call(attempt, undefined, true)
-          assert.doesNotMatch(failed.output, /BEGIN-/)
-        }
+      for (const attempt of [skill('private-note'), persist('private-note')]) {
+        const failed = await call(attempt, undefined, true)
+        assert.doesNotMatch(failed.output, /BEGIN-/)
       }
       await empty(call)
       const role = await call({ name: 'workflows_role', args: { request: { action: 'current' } } })

@@ -1,6 +1,6 @@
 # dsh-workflows：设计约定与实施计划
 
-## 已确认，待实现 · Skill 暂时不可用与用途失效
+## 0.35.0 · Skill 暂时不可用与用途失效
 
 当前目录列出的方法应能按标明的方式读取，无需用户逐项授权。暂时无法核实只暂停本步供应，不据此关闭已有用途或角色。明确撤权仍立即生效。见 [ADR-0007](adr/0007-skill-access-continuity.md) 和 [0.34.0 修复前复现](release-validation.md#skill-access-gap)。
 

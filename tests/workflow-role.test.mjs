@@ -18,7 +18,7 @@ const current = { action: 'current' }
 const select = (skill, expectedRevision) => ({ action: 'select', skill, ...(expectedRevision === undefined ? {} : { expectedRevision }) })
 const clear = expectedRevision => ({ action: 'clear', expectedRevision })
 
-async function skills(t, { cleanup = true } = {}) {
+async function skills(t, { cleanup = true, persistent } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'roles-'))
   const sessions = []
   if (cleanup) t.after(async () => {
@@ -31,7 +31,8 @@ async function skills(t, { cleanup = true } = {}) {
     await mkdir(join(path, name), { recursive: true })
     const meta = reminder ? `metadata:\n  dsh-workflows-role-context: ${reminder}\n` : ''
     const events = name === 'plan' ? '  dsh-workflows-on-message: PLAN_REPLY\n  dsh-workflows-on-settled: PLAN_STOP\n' : ''
-    await writeFile(join(path, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Use ${name}\n${meta}${events}---\n${name} body`)
+    const description = name === persistent ? '"[mode=persistent] Required method"' : `Use ${name}`
+    await writeFile(join(path, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n${meta}${events}---\n${name} body`)
   }
   return { root, path, sessions }
 }
@@ -1459,7 +1460,8 @@ async function loop(t, { root, path, sessions }, { resume = false, continuable =
   })
   await ctx.plugin(await loadSDK('@deepseek-ai/dsh-tool-registry-' + (ptc || realPtc ? 'ptc' : 'native')))
   await ctx.plugin((await loadSDK('@deepseek-ai/dsh-skill')).default)
-  await ctx.plugin(managed ? await import('../src/loader.ts') : await loadSDK('@deepseek-ai/dsh-tool-skill'))
+  const loader = ctx.plugin(managed ? await import('../src/loader.ts') : await loadSDK('@deepseek-ai/dsh-tool-skill'))
+  await loader
   if (ordinary) await ctx.plugin(await loadSDK('@deepseek-ai/dsh-skill-filesystem'), {
     includeDefaultRoots: false, customSkillDirs: [ordinary], watch: false, dshHome: root, agentsHome: root,
   })
@@ -1660,7 +1662,7 @@ async function loop(t, { root, path, sessions }, { resume = false, continuable =
     return remove
   }
   const refuseUse = () => ctx.tools.guard(exec => exec.name === useTool ? 'Refused temporary use' : undefined)
-  return { ctx, enableChildren, childCalls, childSteps, workflows: mounted.workflows, agent: parent.agent, session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission, shadow, shadowFile, refuseUse,
+  return { ctx, loader, enableChildren, childCalls, childSteps, workflows: mounted.workflows, agent: parent.agent, session, actions, follow, inject, fork, close, requests, runtime, compactions, delegate, deny, allow, beforeCommit, bypass, rebind, retryNext, changeSiblingToolsAtAdmission, shadow, shadowFile, refuseUse,
     async reject(message) {
       beforeCommit(() => ({ kind: 'reject' }))
       const before = requests.length
@@ -2254,6 +2256,248 @@ test('conflicting selections, late durable commit and uncertain clear do not cre
   assert.deepEqual(await restored.call(current), { status: 'none', revision: active.revision + 1 })
   assert.equal((await restored.executeRole(select('review', 0))).isError, true)
 })
+
+// ADR-0007: trust the SDK pinned for this ToolStep, not a later registry lookup.
+const accessLoop = { managed: true, realPtc: true }
+const program = code => [['run_code', { description: 'Check Skill access in the current request', code }]]
+const roleCall = request => [role, { request }]
+async function ptcReceipts(run, ...calls) {
+  const start = run.session.seq
+  const messages = await run.follow('Check the current selections.', program(calls.map(([tool, args]) =>
+    `await tools.${tool}(${JSON.stringify(args)})`).join('\n')))
+  const result = messages.findLast(m => m.role === 'tool')
+  assert.ok(!result.isError, JSON.stringify(result.content))
+  const events = run.session.ownEvents().filter(e => e.seq >= start && e.type === 'tool/ptc-dispatch')
+  assert.deepEqual(events.map(e => e.data.name), calls.map(([tool]) => tool))
+  return events.map(e => JSON.parse(e.data.content[0].text))
+}
+
+function assertSupplied(messages, expected, reminder = expected) {
+  const context = messages.filter(m => m.source?.kind === 'runtime-context')
+  assert.equal(JSON.stringify(context).includes('REVIEW_R1'), reminder, 'personal reminder')
+  for (const name of ['review', 'plan']) assert.equal(section(messages).includes(`${name} body`), expected, name)
+}
+
+async function openAccess(run) {
+  const [,, selected, active] = await ptcReceipts(run, useCall(pickUse('review', 'Check')),
+    useCall(pickUse('plan', 'Prepare', 'second', 1)), roleCall(select('review')), listActive)
+  assert.deepEqual(active.uses.map(u => u.skill), ['review', 'plan'])
+  assert.equal(active.revision, 2)
+  assert.equal(selected.skill, 'review')
+  assert.equal(selected.revision, 1)
+  assertSupplied(run.requests.at(-1).messages, true)
+  return { active, selected }
+}
+
+async function verifyAccess(run, original, { uses = true, reminder = true } = {}) {
+  const [active, closed, selected, check] = await ptcReceipts(run, listActive, useCall({ action: 'list', state: 'closed' }),
+    roleCall(current), useCall({ action: 'check', required: ['review', 'plan'] }))
+  if (!uses) {
+    assert.equal(active.revision, 3)
+    assert.deepEqual(active.uses, [])
+    assert.deepEqual(closed.uses.map(u => [u.useId, u.state, u.cause]),
+      original.active.uses.map(u => [u.useId, 'invalidated', 'access-revoked']))
+    assert.equal(check.status, 'incomplete')
+  } else {
+    assert.deepEqual(active, original.active)
+    assert.deepEqual(closed.uses, [])
+    assert.deepEqual(check, { status: 'complete' })
+  }
+  assert.deepEqual(selected, reminder ? original.selected : { status: 'invalidated', revision: 2 })
+  // The proof must come from the first request, not the follow-up after the calls.
+  assertSupplied(run.requests.at(-2).messages, uses, reminder)
+}
+
+for (const scenario of ['ready', 'late', 'late without calls']) {
+  test(`real PTC access on resume: ${scenario}`, installed, async t => {
+    const source = await skills(t, { persistent: 'plan' })
+    const first = await loop(t, source, accessLoop)
+    const original = await openAccess(first)
+    await first.close()
+
+    let ready = scenario === 'ready'
+    const version = { ...currentVersion, workspaceRegistry(workspace, ctx) {
+      const registry = currentVersion.workspaceRegistry(workspace, ctx)
+      return { ...registry, resolveBySession: id => ready ? registry.resolveBySession(id) : undefined }
+    } }
+    const run = await loop(t, source, { ...accessLoop, resume: true, version })
+    ready = true
+    let sdk
+    run.ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
+      const prompt = await next()
+      if (agent === run.agent && toolStep) sdk ??= prompt.sections.find(s => s.name === 'tools:sdk')?.text
+      return prompt
+    })
+    const read = scenario !== 'late without calls'
+    const messages = await run.follow('Resume.', read ? program([
+      'inspect((await tools.skill({ name: "notes" })).content)',
+      'try { inspect((await tools.skill({ name: "plan" })).content) } catch (error) { inspect(error.message) }',
+    ].join('\n')) : [])
+    await verifyAccess(run, original)
+    assert.match(sdk, /tools[.]skill:/)
+    const enhanced = sdk.includes('tools.workflows_skill_use:')
+    assert.equal(sdk.includes('tools.workflows_role:'), enhanced)
+    if (scenario === 'ready') assert.ok(enhanced)
+    const request = run.requests[0].messages
+    assertSupplied(request, enhanced)
+    const catalog = request.findLast(m => m.source?.kind === 'skill-catalog')
+    assert.equal(catalog.content[0].text.includes('Loader: Workflows (normal / persistent).'), enhanced)
+    assert.ok(catalog.source.entries.some(entry => entry.name === 'notes'))
+    const plan = catalog.source.entries.find(entry => entry.name === 'plan')
+    assert.equal(plan?.description, enhanced ? '[mode=persistent] Required method' : undefined)
+    if (read) {
+      assertSupplied(run.requests[1].messages, true)
+      const result = messages.findLast(m => m.role === 'tool')
+      assert.ok(!result.isError, JSON.stringify(result.content))
+      assert.match(JSON.stringify(result.content), /notes body.*Requires mode=/)
+    }
+  })
+}
+
+for (const gap of [false, true]) {
+  test(`real PTC access survives loader replacement ${gap ? 'across a missing step' : 'before dispatch'}`, installed, async t => {
+    const run = await loop(t, await skills(t), accessLoop)
+    const original = await openAccess(run)
+    const remount = async () => { await run.ctx.plugin(await import('../src/loader.ts')) }
+    run.beforeCommit(async () => {
+      await run.loader.dispose()
+      if (!gap) await remount()
+    })
+    const changed = await run.follow('Loader changes after capture.', program('inspect(await tools.skill({ name: "notes" }))'))
+    const dispatch = run.session.ownEvents().findLast(e => e.type === 'tool/ptc-dispatch').data
+    assert.equal(dispatch.name, 'skill')
+    assert.equal(dispatch.error?.code, 'UNKNOWN_TOOL')
+    assertSupplied(run.requests.at(-2).messages, false)
+    assertSupplied(changed, !gap)
+    if (gap) await remount()
+    await verifyAccess(run, original)
+  })
+}
+
+test('real PTC access survives a sibling change but a local restriction still closes both uses and the role', installed, async t => {
+  const source = await skills(t)
+  const run = await loop(t, source, accessLoop)
+  const original = await openAccess(run)
+  await run.changeSiblingToolsAtAdmission()
+  await run.follow('Only the sibling changed.')
+  await verifyAccess(run, original)
+  const restore = run.deny('skill')
+  await run.changeSiblingToolsAtAdmission()
+  try { assertSupplied(await run.follow('Skill restricted locally.'), false) }
+  finally { restore() }
+  await run.close()
+  const cold = await loop(t, source, { ...accessLoop, resume: true })
+  await verifyAccess(cold, original, { uses: false, reminder: false })
+})
+
+for (const [tool, expected] of [[useTool, { uses: false, reminder: true }], [role, { uses: true, reminder: false }]]) {
+  test(`real PTC access revokes only the selection controlled by ${tool}`, installed, async t => {
+    const run = await loop(t, await skills(t), accessLoop)
+    const original = await openAccess(run)
+    const restore = run.deny(tool)
+    try { assertSupplied(await run.follow('One management tool restricted.'), expected.uses, expected.reminder) }
+    finally { restore() }
+    await verifyAccess(run, original, expected)
+  })
+}
+
+const deliverySkill = 'owner-delivery'
+const deliveryText = 'Start delivery.\nPreserve the original.\nFinish delivery.'
+const usualHint = 'owner-delivery is usually used by owner.'
+const roleCases = [
+  [current, undefined, 0],
+  [select('owner-review'), 'owner-review', 1],
+  [select('owner', 1), 'owner', 2],
+  [clear(2), undefined, 3],
+]
+
+async function usualSource(t) {
+  const source = await skills(t)
+  // Even a matching guidance string is not a role name.
+  for (const [name, field, body] of [
+    ['owner', 'role-context: ORGANIZE', 'Owner method'],
+    ['owner-review', 'role-context: owner', 'Reviewer method'],
+    [deliverySkill, 'usual-role: owner', deliveryText],
+  ]) {
+    await mkdir(join(source.path, name))
+    await writeFile(join(source.path, name, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: Read ${name}\nmetadata:\n  dsh-workflows-${field}\n---\n${body}`)
+  }
+  return source
+}
+
+function assertUsual(text, chosen) {
+  assert.equal(text.split(deliveryText).length, 2, 'one intact original')
+  assert.equal(text.split('notes body').length, 2, 'one undeclared method')
+  if (chosen !== 'owner') assert.ok(text.includes(`${usualHint}\n${deliveryText}`))
+  assert.deepEqual(text.split('\n').filter(line => line.includes('is usually used by')), chosen === 'owner' ? [] : [usualHint])
+}
+
+function assertRole(receipt, skill, revision) {
+  assert.deepEqual(receipt, skill ? { status: 'selected', skill, revision, guidance: 'personal-context' } : { status: 'none', revision })
+}
+
+for (const managed of [false, true]) {
+  test(`usual role follows explicit selection on ordinary and direct reads (${managed ? 'enhanced' : 'native'})`, installed, async t => {
+    const run = await loop(t, await usualSource(t), { managed })
+    for (const [request, chosen, revision] of roleCases) {
+      await run.follow('Choose a reminder.', [roleCall(request)])
+      const messages = await run.follow('/owner-delivery /notes', [
+        ['skill', { name: deliverySkill }], ['skill', { name: 'notes' }], roleCall(current), listActive,
+      ])
+      const direct = messages.filter(m => m.source?.kind === 'skill-invocation').slice(-2)
+      assertUsual(direct.map(m => m.content[0].text).join('\n'), chosen)
+      // Inspect original returns, even if a repeated body was folded on the request surface.
+      const [delivery, notes, selected, active] = run.session.ownEvents().filter(e => e.type === 'tool/result' && e.surfaceOp === 'append')
+        .slice(-4).map(e => e.data.message.content[0].text)
+      assertUsual(`${delivery}\n${notes}`, chosen)
+      assertRole(JSON.parse(selected), chosen, revision)
+      assert.equal(JSON.parse(active).revision, 0)
+    }
+  })
+}
+
+test('usual role follows a same-program PTC change before a typed ordinary read', installed, async t => {
+  const run = await loop(t, await usualSource(t), accessLoop)
+  for (const [request, chosen] of roleCases) {
+    await run.follow('Load the two methods.', program([
+      `await tools.workflows_role(${JSON.stringify({ request })})`,
+      'inspect((await tools.skill({ name: "owner-delivery" })).content)',
+      'inspect((await tools.skill({ name: "notes" })).content)',
+    ].join('\n')))
+    const result = run.session.ownEvents().findLast(e => e.type === 'tool/result' && e.surfaceOp === 'append').data.message
+    assert.ok(!result.isError, JSON.stringify(result.content))
+    assertUsual(result.content.map(b => b.text).join('\n'), chosen)
+  }
+})
+
+test('usual role changes the supplied persistent text, never the use or its evidence', installed, async t => {
+  const source = await usualSource(t)
+  let run = await loop(t, source, accessLoop)
+  const [,, original] = await ptcReceipts(run, ['skill', { name: deliverySkill, mode: 'persistent' }],
+    useCall(pickUse('notes', 'Also needed', 'extra', 1)), listActive)
+  assert.equal(original.revision, 2)
+  const check = useCall({ action: 'check', required: [deliverySkill, 'notes'] })
+  for (const [request, chosen, revision] of roleCases) {
+    await ptcReceipts(run, roleCall(request))
+    assertUsual(section(run.requests.at(-1).messages), chosen)
+    if (chosen === 'owner') {
+      // A cold read must not reinstate the pre-switch hint from history.
+      await run.close()
+      run = await loop(t, source, { ...accessLoop, resume: true })
+    }
+    const [proof, active, selected] = await ptcReceipts(run, check, listActive, roleCall(current))
+    assertUsual(section(run.requests.at(-2).messages), chosen)
+    assert.deepEqual(proof, { status: 'complete' })
+    assert.deepEqual(active, original)
+    assertRole(selected, chosen, revision)
+  }
+  const useId = original.uses.find(u => u.skill === deliverySkill).useId
+  await ptcReceipts(run, useCall({ action: 'end', useId, expectedRevision: 2, operationId: 'done' }))
+  const [ended] = await ptcReceipts(run, check)
+  assert.deepEqual(ended, { status: 'incomplete', missing: [{ skill: deliverySkill, reason: 'not-selected' }] })
+})
+
 test('PTC lookup carries only a receipt and clears reminder text independently of controls', installed, async t => {
   const run = await loop(t, await skills(t), { ptc: true })
   try {

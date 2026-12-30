@@ -41,7 +41,7 @@ test('a confirmed old block counts only once; exact safe edge admits, one unit o
   assert.equal(render({ logRevision: 10 }).budget.replacedTokens, 0)
 })
 
-test('real rc.4 estimates include wrapping, pending declaration notices and reasons, deduplicate only exact versions', {
+test('real DSH estimates include wrapping, pending declaration notices and reasons, deduplicate only exact versions', {
   skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed DSH meter',
 }, async () => {
   const { estimateMessage } = await loadSDK('@deepseek-ai/dsh-token-meter/estimate')
@@ -85,7 +85,7 @@ test('real rc.4 estimates include wrapping, pending declaration notices and reas
   assert.equal(projectUses(current(), methods, 4, wide).text, '')
 })
 
-test('rc.4 live measurement credits the exact replaced node, not other context nor an earlier log revision', {
+test('DSH live measurement credits the exact replaced node, not other context nor an earlier log revision', {
   skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires installed DSH meter',
 }, async t => {
   const ctx = new sdk.Context()

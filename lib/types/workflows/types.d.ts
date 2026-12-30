@@ -30,6 +30,7 @@ export interface LoadedSkill extends SkillInfo, EventReminders {
     content: string;
     resourcePath: string;
     roleContext?: string;
+    usualRole?: string;
 }
 export interface Info {
     companions?: {

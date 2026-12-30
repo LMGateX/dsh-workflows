@@ -152,7 +152,7 @@ async function worker(scenario, tarball) {
     const entry = id => { try { return ctx.loader.resolve('include:' + id) } catch { return undefined } }
     assert.equal(entry('webserver')?.disabled, true, 'bounded fixture must not mount the Web server')
     const token = value => value?.[cordis.symbols.original] ?? value
-    const initial = token(ctx.subagents), uid = entry('subagent').fiber.uid
+    const initial = token(ctx.subagents), fiber = entry('subagent').fiber
     assert(initial instanceof native.default, 'the stock native subagent must be the selected provider')
     assert.equal(entry('mattpocock-native-subagent'), undefined, 'retired compatibility row must not exist')
     const pluginRow = () => ctx.pluginManager.listPlugins().then(rows => rows.find(row => row.moduleName === pluginName))
@@ -295,7 +295,8 @@ async function worker(scenario, tarball) {
       assert.equal(resumed.session.sessionMode, 'follow')
       assert.equal(entry('webserver')?.disabled, true, 'manager recomposition must retain the no-listen overlay')
       assert.equal(token(ctx.subagents), initial, 'manager install must not replace the stock provider')
-      assert.equal(entry('subagent').fiber.uid, uid)
+      assert.equal(entry('subagent').fiber, fiber)
+      assert.ok(fiber.isReady)
       assert.throws(() => profileRequire.resolve(pluginName + '/native-subagent'), /Package subpath|ERR_PACKAGE_PATH_NOT_EXPORTED/)
       return { installedByManager: true, stockRetained: true, realDefaultWebComposition: true, skillsMounted: true, noCompatRow: true }
     }
@@ -309,7 +310,8 @@ async function worker(scenario, tarball) {
       for (let attempt = 0; attempt < 100 && await skillMounted(); attempt++) await new Promise(resolve => setTimeout(resolve, 20))
       assert.equal(await skillMounted(), false)
       assert.equal(token(ctx.subagents), initial, 'bundle disable keeps the live stock provider')
-      assert.equal(entry('subagent').fiber.uid, uid)
+      assert.equal(entry('subagent').fiber, fiber)
+      assert.ok(fiber.isReady)
       return { persistedDisabled: true }
     }
     if (scenario === 'stock-next') {
@@ -320,7 +322,8 @@ async function worker(scenario, tarball) {
       assert.equal(await skillMounted(), true)
       await startupLookup()
       assert.equal(token(ctx.subagents), initial, 'live reenable must not replace the already active stock provider')
-      assert.equal(entry('subagent').fiber.uid, uid)
+      assert.equal(entry('subagent').fiber, fiber)
+      assert.ok(fiber.isReady)
       await packageMetadata(ctx, true)
       return { nextBootSkillsOff: true, liveReenableSkillsOn: true, stockRetained: true }
     }

@@ -189,7 +189,7 @@ test('browser alerts and session authorization never share the policy picker or 
 })
 
 test('switches precede presets and profile loader drafts stay separate from scoped policy edits', async t => {
-  const presets = Object.fromEntries(['standard', 'ptc', 'cordis'].map(id => [id, { current: 'native' }]))
+  const presets = Object.fromEntries(['standard', 'ptc'].map(id => [id, { current: 'native' }]))
   const { page, category, named, button, read } = await settings(t, {
     readLoader: async () => ok({ next: false, startup: false, pending: false, presets }),
     saveLoader: async next => ok({ next, startup: false, pending: true, presets }),

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { SourceCache } from '../lib/workflows/cache.js'
 import { describe } from '../lib/workflows/settings.js'
-import { loadSource, sourceChanged } from '../lib/workflows/loader.js'
+import { encodeSnapshot, loadSource, restoreSnapshot, sourceChanged } from '../lib/workflows/loader.js'
 
 const source = { id: 'team', name: 'Team', path: 'engineering/process' }
 const body = '---\r\nname: plan\r\ndescription: >-\r\n  Plan changes\r\n---\r\n# Plan\r\n'
@@ -42,6 +42,34 @@ test('role context is a bounded optional string, not a description, body or clie
   for (const value of ['[]', 'false', 'null', '"  "', 'x'.repeat(513), 'A\n  dsh-workflows-role-context: B']) {
     await write(`metadata:\n  dsh-workflows-role-context: ${value}`)
     await assert.rejects(load(), /plan[/]SKILL.md/)
+  }
+})
+
+test('usual role is one exact Skill name; publication restores the declaration without changing the body', async t => {
+  const { put, cache, load } = await fixture(t)
+  const key = 'dsh-workflows-usual-role'
+  const write = value => put('plan/SKILL.md', body.replace('description:', `metadata:\n  ${key}: ${value}\ndescription:`))
+  await put('plan/SKILL.md', body)
+  const legacy = await load()
+  const role = 'owner-' + 'x'.repeat(58)
+  await write(role) // A role entry may come from another package.
+  const current = await load()
+  assert.notEqual(current.revision, legacy.revision)
+  assert.deepEqual(describe(current).skills, describe(legacy).skills)
+  const published = await encodeSnapshot(current)
+  await write('other')
+  const restored = await restoreSnapshot(source, current.revision, published, join(cache, 'cold'))
+  for (const { skills: [skill] } of [current, restored]) {
+    assert.equal(skill.usualRole, role)
+    assert.equal(skill.content, legacy.skills[0].content)
+    assert.equal(skill.roleContext, undefined)
+  }
+  const previous = await restoreSnapshot(source, legacy.revision, await encodeSnapshot(legacy), join(cache, 'cold'))
+  assert.equal('usualRole' in previous.skills[0], false)
+  for (const invalid of ['null', 'false', '7', '[owner]', '{skill: owner}', '""', '" owner "', '"owner\\n"',
+    'Owner', 'owner role', 'owner--lead', '/owner', '<owner>', role + 'x']) {
+    await write(invalid)
+    await assert.rejects(load(), /plan[/]SKILL[.]md[.]metadata[.]dsh-workflows-usual-role/)
   }
 })
 

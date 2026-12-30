@@ -1,5 +1,13 @@
 # DSH Workflows 实现说明
 
+## 0.35.0 · 工具就绪与用途失效分开判断
+
+目标为 [DSH 0.4.1-alpha.1](host-capabilities.md)。Web 出厂接管只含 PTC 与传统 Standard，旧 Creator 由宿主解析。以下历史版本的预设和版本范围不再适用。
+
+- [步骤证据](../src/loader-access.ts)按 Agent、Session、首次 ToolStep 记录可见注册、工作区、工具代次和实际投影。PTC 对照最终 SDK 与插件定义身份，重试不能增加权限。预设或全局均看不到加载器时，单凭缺名不永久关闭用途；仍能核实继承定义而本人被明确限制时，按受影响的工具撤回。工具代次不代替作用域和注册核对。
+- [加载器](../src/loader.ts)遇到归属晚就绪时，保留本步已捕获的普通定义，不在中途换成增强定义。仅提供可核实的普通读取，不把要求持续加载的方法降为普通方法。下个合格步骤重新核对。外部加载器在派发前被替换，仍可收到宿主 `UNKNOWN_TOOL`；插件不代为重放。
+- [方法来源](../src/workflows/manager.ts)在实际读取时根据显式角色选择决定是否附一行惯例。它不修改原文件、共享目录、来源版本或持久引用。角色选择和方法持续使用是两条独立路径。见[声明示例](workflow-author-guide.md#usual-role)与 [ADR-0007](adr/0007-skill-access-continuity.md)。
+
 ## 0.34.0 · 文档管理、推荐采用与自动观测分离
 
 [用户入口和样例](../CONTROLS.md#delivery-map) · [切换与历史边界](../MIGRATION.md#management-cutover) · [自动输入](CONSUMPTION.md)

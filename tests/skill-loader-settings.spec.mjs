@@ -6,7 +6,7 @@ const persistence = page => page.getByLabel('允许持久化加载', { exact: tr
 
 function checkModules(current, enabled) {
   const name = enabled ? '@lmgatex/dsh-workflows/skill' : '@deepseek-ai/dsh-tool-skill'
-  expect(current).toEqual({ standard: [name], ptc: [name], cordis: [name], chat: [], minimal: [] })
+  expect(current).toEqual({ standard: [name], ptc: [name], chat: [], minimal: [] })
 }
 
 async function checkLoader(page, active, next = active) {
@@ -15,7 +15,7 @@ async function checkLoader(page, active, next = active) {
   const pending = next === active ? '无待重启变更' : '待重启'
   await expect(card.getByRole('heading', { name: /Skill 加载器/ })).toBeVisible()
   await expect(card).toContainText(`本次启动：${current} · 下次启动：${next ? 'Workflows' : '原生'} · ${pending}`)
-  await expect(card.getByRole('listitem')).toHaveText(['Standard', 'PTC', 'Creator'].map(id =>
+  await expect(card.getByRole('listitem')).toHaveText(['Standard', 'PTC'].map(id =>
     new RegExp(`^${id} · ${current}(；旧修订会话：${current})?$`)))
   await expect(card).toContainText('不会重启 DSH')
   await expect(saveChoice(page)).toBeDisabled()

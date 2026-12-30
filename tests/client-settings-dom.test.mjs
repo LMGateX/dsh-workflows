@@ -1587,8 +1587,7 @@ test('inbox settings keep guidance in English with missing Remote methods and do
 })
 
 test('loader preview distinguishes preset evidence, retained revisions and partial rollback impact', async t => {
-  const presets = { standard: { current: 'workflows', retained: ['native'] }, ptc: { current: 'native', reason: 'modified' },
-    cordis: { current: 'unknown', reason: 'unverified' } }
+  const presets = { standard: { current: 'workflows', retained: ['native'] }, ptc: { current: 'native', reason: 'modified' } }
   const initial = { next: true, startup: true, pending: false, presets }
   const saves = []
   const f = fixture({ readLoader: async () => ok(initial),
@@ -1596,7 +1595,8 @@ test('loader preview distinguishes preset evidence, retained revisions and parti
     saveLoader: async next => { saves.push(next); return ok({ ...initial, next, pending: true }) } })
   const { container } = await mount(t, client.SettingsPage, f.props)
   const card = named(container, 'Skill 加载器')
-  assert.match(card.textContent, /Standard · Workflows.*旧修订.*原生.*PTC · 原生.*其他声明.*Creator · 未能确认/)
+  assert.match(card.textContent, /Standard · Workflows.*旧修订.*原生.*PTC · 原生.*其他声明/)
+  assert.doesNotMatch(card.textContent, /Creator/)
   await click(named(card, '由 Workflows 接管 Skill 加载器（重启生效）'))
   assert.match(card.textContent, /活动用途.*审计工作区.*audit.*2.*其他范围未知/)
   assert.equal(button(card, '保存加载器选择').disabled, true)
@@ -1627,12 +1627,13 @@ test('an older cleanup confirmation is never appended to a failed save for anoth
 
 test('unverified coverage and a conflicting loader save never imply no active uses or success', async t => {
   const initial = { next: true, startup: true, pending: false, presets: { standard: { current: 'native', reason: 'fallback' },
-    ptc: { current: 'unknown' }, cordis: { current: 'absent', reason: 'modified' } } }
+    ptc: { current: 'unknown' } } }
   const f = fixture({ readLoader: async () => ok(initial), readLoaderImpact: async () => ({ ok: false }),
     saveLoader: async () => ({ ok: false }) })
   const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: { resolveText: ({ en }) => en } })
   const card = named(container, 'Skill loader')
-  assert.match(card.textContent, /Native restored.*PTC · Unverified.*Creator · Not configured/)
+  assert.match(card.textContent, /Native restored.*PTC · Unverified/)
+  assert.doesNotMatch(card.textContent, /Creator/)
   await click(named(card, 'Use the Workflows Skill loader after restart'))
   assert.match(card.textContent, /Partial list; other scopes unknown/)
   await click(named(card, 'I understand the effect of reverting'))

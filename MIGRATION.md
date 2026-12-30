@@ -1,5 +1,15 @@
 # Migration · 迁移与回退
 
+<a id="skill-continuity"></a>
+## 0.34.0 → 0.35.0｜DSH 0.4.1-alpha.1 · Skill 接续 / Skill continuity
+
+1. 获准停写后一起备份宿主、插件包、配置档、存储及会话。先切换宿主，再更新同一配置档的插件。0.35.0 只支持 `0.4.1-alpha.1`；留在 `0.4.0-rc.1` 的用户请保留 0.34.0。不要做版本豁免。
+2. [新版会话模式](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.1-alpha.1/docs/upgrade-guide/v0.4.1-alpha.1/session-modes/guide.zh.md)：Web 默认智能体（`ptc`），传统模式为 `standard`。内置 Creator 已移除；无同名自定义声明时旧 `cordis` 转由 `standard` 处理。旧 `preset-cordis` 覆盖会被跳过。**续聊或恢复定时任务前先恢复并核实原工具限制。** 插件不修改自定义预设。
+3. 核对当前加载器、实际目录及首次合格请求的正文。短暂缺少工具时先暂停依赖该方法的工作，恢复后核验原用途和个人提醒。已经失效的旧引用不会复活；仍需使用时重新选用、等待正文，勿重放结果未知的写入。旧 `access-revoked` 不是用户撤权证明。
+4. 无需迁移业务原件或修改既有 Skill。若回退，停写后成套恢复升级前的宿主、插件和同一时点备份，不要将新写入的存储交给旧版。
+
+Back up the host, plugin, profile, storage and sessions together before the cutover. Upgrade DSH first, then Workflows in the same profile. Keep 0.34.0 on DSH 0.4.0-rc.1. Web now defaults to PTC; legacy Creator sessions resolve to Standard unless customized. Old `preset-cordis` overrides are skipped. Restore and verify tool restrictions before resuming sessions or schedules. Verify actual Skill delivery after a temporary gap; reselect only closed uses still needed. No business data migration. Roll back the entire matched backup, not just the plugin.
+
 <a id="management-cutover"></a>
 ## 0.33.0 → 0.34.0｜管理归用户，协作回原件 / User-managed mappings and policy
 

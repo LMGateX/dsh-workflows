@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
 const list = { action: 'list' }
-const grants = { lead: ['facts', 'inboxBody', 'inboxUpdate'], member: [],
+const inboxRights = ['inboxBody', 'inboxUpdate']
+const inboxGrants = { lead: inboxRights, member: [], operator: inboxRights }
+const legacyGrants = { lead: ['facts', 'inboxBody', 'inboxUpdate'], member: [],
   operator: ['facts', 'link', 'report', 'inboxBody', 'inboxUpdate'] }
 const api = (rpc, sessionId) => (method, request = {}) => rpc(method, { input: { sessionId, request } })
 const key = ({ itemId, version }) => ({ itemId, version })
@@ -20,7 +22,8 @@ export async function settle(ctx, parent, name) {
   } finally { await activation.dispose() }
 }
 
-async function enable(call) {
+async function enable(call, inboxOnly) {
+  const grants = inboxOnly ? inboxGrants : legacyGrants
   const { leadRef, grantRevision, workspaceId, policyRevision } = await call('deliverySettings')
   assert.equal(grantRevision, 0)
   const command = { operationId: 'enable', leadRef, ...(workspaceId && { workspaceId, expectedPolicyRevision: policyRevision, confirmed: true }), expectedGrantRevision: 0, enabled: true, level: 'L0', grants }
@@ -31,12 +34,12 @@ async function enable(call) {
 }
 
 // One active grant, one explicitly revoked grant in the same workspace. No candidate writes the prior state.
-export async function revokeDelivery(ctx, rpc, run) {
+export async function revokeDelivery(ctx, rpc, run, inboxOnly) {
   let revoked
   const session = await run('standard', undefined, async (turn, agent) => {
     await turn()
     const call = api(rpc, agent.id)
-    const command = await enable(call)
+    const command = await enable(call, inboxOnly)
     const child = await settle(ctx, agent, 'withdrawn')
     const { items } = await call('inbox', list)
     assert.deepEqual(items.map(row => row.sender), [child])
@@ -83,13 +86,7 @@ async function snapshot(call, archived, proxy, mode, handle) {
     link: { memberRef, delegationRef, delegationVersion, revision, slot, linkedAt } }
 }
 
-export async function seedDelivery(ctx, rpc, agent, state, child, documents, documentHandle) {
-  const call = api(rpc, agent.id)
-  const enabled = await enable(call)
-  assert.deepEqual((await call('inbox', list)).items, [])
-  const carry = { ...enabled, operationId: 'carry', expectedGrantRevision: 1, carryRefs: [state.noticeId] }
-  const saved = await call('configureDelivery', carry)
-  assert.equal(saved.grantRevision, 2)
+async function seedResponsibility(ctx, call, enabled, documents, documentHandle) {
   const { rows, members } = await call('responsibility', list)
   const memberRef = members.find(row => row.name === 'reviewer')?.memberRef
   assert.ok(memberRef)
@@ -115,7 +112,18 @@ export async function seedDelivery(ctx, rpc, agent, state, child, documents, doc
       observation: 'rechecked', result: 'passed', evidenceRef: 'operator', versionRef: 'v1' }
     assert.equal((await call('responsibility', proxy)).exceptionRevision, 1)
   }
+  return { memberRef, link, report, proxy }
+}
 
+export async function seedDelivery(ctx, rpc, agent, state, child, { documents, documentHandle, inboxOnly }) {
+  const call = api(rpc, agent.id)
+  const enabled = await enable(call, inboxOnly)
+  assert.deepEqual((await call('inbox', list)).items, [])
+  const carry = { ...enabled, operationId: 'carry', expectedGrantRevision: 1, carryRefs: [state.noticeId] }
+  const saved = await call('configureDelivery', carry)
+  assert.equal(saved.grantRevision, 2)
+  const { memberRef, link, report, proxy } = inboxOnly ? {}
+    : await seedResponsibility(ctx, call, enabled, documents, documentHandle)
   const second = await settle(ctx, agent, 'second')
   const third = await settle(ctx, agent, 'third')
   let mismatch
@@ -139,12 +147,14 @@ export async function seedDelivery(ctx, rpc, agent, state, child, documents, doc
   const receipt = await call('inbox', update)
   assert.deepEqual(receipt.results.map(row => row.status), ['applied', 'applied'])
   const archived = key(items[1])
-  const before = await snapshot(call, archived, proxy, documents ? 'current' : 'lease', documentHandle)
+  const before = inboxOnly ? await inboxSnapshot(call, archived)
+    : await snapshot(call, archived, proxy, documents ? 'current' : 'lease', documentHandle)
   if (proxy) assert.equal(before.exceptions[1].status, 'rechecked')
   assert.deepEqual(before.inbox, [
     { ...item(items[2]), state: 'current', stateRevision: 1 }, { ...item(items[0]), state: 'pending', stateRevision: 0 },
   ])
   assert.deepEqual(before.archived, [{ ...item(items[1]), state: 'done', stateRevision: 1 }])
+  if (inboxOnly) return { archived, before, update, receipt, carry }
   assert.equal(before.link.memberRef, memberRef)
   if (!documents) assert.equal(before.generation, 2)
   assert.equal(before.exceptions[0].status, 'no-return')
@@ -183,21 +193,22 @@ export async function restoreDelivery(rpc, saved) {
   const call = api(rpc, session)
   const settings = await call('deliverySettings')
   assert.equal(settings.takeover, false)
-  assert.equal(settings.canReadEvidence, true)
-  const supportedRights = ['inboxBody', 'inboxUpdate']
+  const legacy = !!delivery.link
+  assert.equal(settings.canReadEvidence, legacy)
+  const supportedRights = inboxRights
   assert.deepEqual(settings.supportedRights, supportedRights)
-  const projected = { lead: supportedRights, operator: supportedRights, member: [] }
+  const projected = inboxGrants
   const restored = { settings: { ...before.settings, grants: projected }, inbox: before.inbox, archived: before.archived }
   const read = () => inboxSnapshot(call, archived)
   assert.deepEqual(await read(), restored)
-  await verifyEvidence(call, delivery)
+  if (legacy) await verifyEvidence(call, delivery)
   assert.equal(settings.source, 'session')
   assert.equal(settings.workspaceId, saved.workspace)
   assert.equal(settings.policyRevision, 0)
   const original = { ...carry, confirmed: true, workspaceId: saved.workspace, expectedPolicyRevision: 0 }
   assert.equal((await call('configureDelivery', original)).replayed, true)
   // Same session, current revision: historical rights cannot be minted again.
-  await assert.rejects(call('configureDelivery', { ...original, operationId: 'new-grant',
+  await assert.rejects(call('configureDelivery', { ...original, grants: legacyGrants, operationId: 'new-grant',
     expectedGrantRevision: settings.grantRevision }), { code: 'invalid-input' })
   assert.deepEqual(await call('inbox', update), { ...receipt, replayed: true })
   if (proxy) {
@@ -211,8 +222,8 @@ export async function restoreDelivery(rpc, saved) {
   }
   assert.deepEqual(await read(), restored)
   const other = api(rpc, revoked.session)
-  await verifyEvidence(call, delivery)
-  await assert.rejects(other('deliverySettings', { action: 'evidence', handle: delivery.link.handle }), { code: 'access-denied' })
+  if (legacy) await verifyEvidence(call, delivery)
+  await assert.rejects(other('deliverySettings', { action: 'evidence', handle: delivery.link?.handle ?? { workflowId: 'flow', localTicketId: 'legacy' } }), { code: 'access-denied' })
   assert.deepEqual(await other('deliverySettings'), { ...revoked.settings, takeover: false, supportedRights,
     grants: projected, canReadEvidence: false,
     workspaceId: saved.workspace, policyRevision: 0, source: 'session' })

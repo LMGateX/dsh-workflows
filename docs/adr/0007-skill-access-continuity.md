@@ -5,7 +5,7 @@ date: 2026-12-30
 
 # ADR-0007｜本步无法读取 Skill，不等于撤销旧用途
 
-已确认的修复方向，**尚未实施**。在 [0.34.0 隔离复现](../release-validation.md#skill-access-gap)中，仅延迟工作区归属核验，未改变策略，插件就关闭了全部活动用途。决定把“能否在本步提供正文”和“是否应永久关闭原用途”分开判断。
+0.35.0 的实现与验收契约。在 [0.34.0 隔离复现](../release-validation.md#skill-access-gap)中，仅延迟工作区归属核验，未改变策略，插件就关闭了全部活动用途。决定把“能否在本步提供正文”和“是否应永久关闭原用途”分开判断。
 
 ## 当前目录是读取承诺，不是永久授权
 
@@ -22,12 +22,12 @@ date: 2026-12-30
 
 | Skill 声明的通常调用角色 | 会话当前角色 | 额外提示 |
 | --- | --- | --- |
-| Owner | Reviewer | `owner-delivery` 通常由 Owner 调用。 |
-| Owner | 未设置 | `owner-delivery` 通常由 Owner 调用。 |
-| Owner | Owner | 无 |
+| `owner` | `reviewer` | `owner-delivery is usually used by owner.` |
+| `owner` | 未设置 | `owner-delivery is usually used by owner.` |
+| `owner` | `owner` | 无 |
 | 未声明 | 任意或未设置 | 无 |
 
-这与[本人主动选用的个人提醒](../workflow-guide.md#personal-role)是两件事。现有 [`dsh-workflows-role-context`](../../src/workflows/loader.ts#L127-L144) 是自由文本指导，不是结构化的通常调用角色声明。不能从指导文字、Skill 名称、调用行为或读取历史猜测角色。声明格式与比对方式待实现前确定。
+这与[本人主动选用的个人提醒](../workflow-guide.md#personal-role)是两件事。现有 [`dsh-workflows-role-context`](../../src/workflows/loader.ts#L131-L152) 是自由文本指导，不是结构化的通常调用角色声明。不能从指导文字、Skill 名称、调用行为或读取历史猜测角色。[声明](../workflow-author-guide.md#usual-role)为 `metadata.dsh-workflows-usual-role`，只接受单个合法入口名，按本会话有效选择的入口名精确比对。
 
 ## 区分本步可用性和旧用途的去留
 

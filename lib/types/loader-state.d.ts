@@ -2,7 +2,7 @@ import { type Context, type Fiber } from '@deepseek-ai/cordis';
 export declare const bundle = "@lmgatex/dsh-workflows";
 export declare const native = "@deepseek-ai/dsh-tool-skill";
 export declare const selector: string;
-export declare const presets: readonly ["standard", "ptc", "cordis"];
+export declare const presets: readonly ["standard", "ptc"];
 export type Preset = typeof presets[number];
 export declare const active = 2;
 type Reader = 'native' | 'workflows';

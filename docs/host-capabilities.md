@@ -1,4 +1,35 @@
-# Workflows 0.33.0 · DSH 0.4.0-rc.1
+# Workflows 0.35.0 · DSH 0.4.1-alpha.1
+
+只支持 [CLI `0.4.1-alpha.1`](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/apps/cli/package.json#L1-L5)（`c66d0951`）。从 0.34.0 的宿主逐段比较 [rc.1 → rc.2](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.4.0-rc.1...dsh-v0.4.0-rc.2)、[rc.2 → 0.4.1-alpha.1](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.4.0-rc.2...dsh-v0.4.1-alpha.1)。按离开的版本查指南：目标树无 `v0.4.0-rc.1` 目录，`v0.4.0-rc.2` 有一项；另按[目标目录](https://github.com/deepseek-ai/deepseek-harness/tree/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1)筛查该预发布标签的变更。
+
+[宿主版本检查](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/boot/app-boot/src/plugin-compatibility.ts#L44-L68)优先采用 `engines.dsh`。旧包的精确声明不匹配，不能只换 CLI。插件清单、SDK 依赖和[启动桥](../src/bridge.ts)一起切换，桥还核对 Web 包、原生 Skill 工具和完整出厂声明。旧 CLI 只用来重建升级前的状态。
+
+## Web 预设：只有两个内置加载器入口
+
+- [会话模式](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1/session-modes/guide.zh.md)：Web [出厂默认](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/bundle/web-app/cordis.patch.yml#L721-L724)改为 `ptc`（智能体）；`standard`（传统）默认关闭，`minimal` 默认隐藏。[随包预设](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/bundle/web-app/package.json#L51-L60)中只有 [PTC](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/bundle/web-app/presets/ptc.patch.yml#L35-L49) 和 [Standard](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/bundle/web-app/presets/standard.patch.yml#L36-L50) 声明 `tool-skill`。[加载器状态](../src/loader-state.ts)和[设置页](../src/client-loader.ts)只显示这两项。旧会话以实际挂载的版本为准，不看选择器是否显示；`chat` 和 `minimal` 不补装。
+- 内置 Creator 及 `presets/cordis.patch.yml` 已删除。旧会话和定时任务保留记录的 ID；[预设注册表](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/preset/agent-preset-registry/src/index.ts#L120-L145)仅在没有自定义同名声明时把 `cordis` 解析为 `standard`，不是第三个出厂入口。**已有 `preset-cordis` 覆盖会被跳过，续聊或恢复定时任务前须重新核实原工具限制。** 插件不改用户预设；[预设切换](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1/agent-preset-select/guide.zh.md)移除的 `recompose` 不在本插件调用路径。
+- 不沿用旧版整行配置。保留 [PTC 工具根、Cordis 工具与按条件启用的市场工具](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/bundle/web-app/presets/ptc.patch.yml#L119-L132)和两预设各自的 [电脑操作声明](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1/cua-preset-tools/guide.zh.md)；只在选用 Workflows 加载器并核实为原版时替换 `tool-skill`，不替修改过的列表补工具或提高 Provider 优先级。
+
+## 为什么本步缺工具不能单独证明撤权
+
+两段标签差异均未改动 AgentLoop 的 `agent.ts`、Tools、原生与 PTC 工具根、Skill Registry 和 `tool-skill` 的 `src`。因此仍须处理[旧版复现](release-validation.md#skill-access-gap)中的时序，不能靠升级宿主代替插件修复。
+
+1. [Agent 创建](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent/src/index.ts#L521-L536)串行等待 `agent/created`，但 Web [先创建、再挂工作区](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/api/session-controller/src/commands.ts#L142-L163)。[步骤准备](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/agent-loop/src/agent.ts#L291-L353)先捕获 `ToolStep`，再装配系统提示、执行 `agent/pre-step`，实际进入才追加 `step/start`。到 pre-step 才核实工作区，不能改变本步已经固定的工具。
+2. [原生根声明](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/src/step.ts#L7-L45)按定义对象匹配；PTC 根只暴露 `run_code`，[内层绑定](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tool-registry-ptc/src/index.ts#L192-L213)在该步首次查询时固定，派发时仍比对当前对象。[注册查询](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/src/index.ts#L333-L371) `ctx.tools.getRegistration(name, agent)` 不经过工具根，不能代替步骤证据；返回空也可能只是继承项被限制。不能从 [include 回调](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/core/tools/src/index.ts#L240-L253)重入注册查询。
+3. [原生目录和斜杠注入](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/skill/tool-skill/src/index.ts#L214-L264)与工具派发是不同路径，目录可在工具受限时出现。[Registry](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/skill/skill/src/index.ts#L504-L545) 的 `snapshot.complete` 表示发现是否完整，`get` 只向胜出方取正文。按 [ADR-0007](adr/0007-skill-access-continuity.md)，单次缺名、同名换对象或 `UNKNOWN_TOOL` 不能单独解释为用户撤权；未核实不供文，独立证实的限制仍生效。
+
+## 其他接入点与证据范围
+
+- Cordis `4.3.1-alpha.1`：[存活与就绪](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/vendor/cordis/src/fiber.ts#L378-L390)不同，加载中也可注册，确认读取器可用则要求 `ACTIVE`。[卸载同步中止](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/vendor/cordis/src/fiber.ts#L665-L675)，不得在中止回调里重启或释放同一 fiber。插件不依赖旧 `CordisError`、`uid` 或 `runtime.fibers` 数组。[bail / serial](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/vendor/cordis/src/events.ts#L251-L279) 遇 `false` 也停止；[创建监听](../src/index.ts)返回 `undefined`，让后续监听器继续运行。
+- [收件准入投影](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1/inbox-admitting-projection/guide.zh.md)不替代日志：[真人输入核验](../src/runtime.ts)仍读 Agent 队列和原生事件，不读已删除的客户端 `pendingSubmissions`。[浏览器二进制结果](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1/browser-binary-results/guide.zh.md)改为 Blob；[打开交付原件](../src/client-delivery-map.ts)只传资源地址给宿主，不解码浏览器二进制或指定[旧纯文本查看器](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1/sidebar-text-preview/guide.zh.md)。[出厂 Web](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/packages/bundle/web-app/cordis.patch.yml#L380-L386)已挂代码查看器。
+- [rc.2 新文件权限](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.0-rc.2/new-text-file-permissions/guide.zh.md)及 [整文件写入](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1/file-creation-mode/guide.zh.md)涉及宿主工具和 `ctx.fs.writeText/writeBytes`；[快照资源](../src/workflows/loader.ts)用 Node 独占创建并显式设权限。插件不创建工作区、不更新环境目录，不代用户确认[安装目录](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1/workspace-installation-directory/guide.zh.md)。
+- [Auto 审查](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1/auto-review-response-review/guide.zh.md)按整次回复裁决，不把同批停止当作永久撤权；[模型目录](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1/pi-ai-1-12-model-catalog/guide.zh.md)容量可能变化，[预算](../src/workflows/use-pressure.ts)按实际路由核实。其余指南按摘要排除：不实现账号凭据、定时源清理或本地 Shell 提供方。
+
+以上是源码核对。另从隔离 npm CLI 解析依赖，比对 Web 主补丁与四个预设、预设注册表、AgentLoop、Tools、PTC、Skill Registry、原生 Skill 工具及 Cordis 的相关源文件，抽查的 16 个文件文本与标签一致。不据此声称浏览器、真实模型、第三方预设、远程主机或旧会话升级已实测；执行结果见[验收记录](release-validation.md)。
+
+## 历史适配基线（不代表当前受支持版本）
+
+### Workflows 0.33.0 · DSH 0.4.0-rc.1
 
 只支持 [dsh-v0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)（[源码 a27af8b2](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc)）。引擎、Web 预设及 SDK 版本必须一致，旧 CLI 仅用于重建历史升级输入。
 
@@ -10,8 +41,6 @@
 - 文档映射只认受控工作区 ID 和当前主环境。经真宿主文件系统和会话策略核定目录、目标与提供方；不把模型传入的根、子会话路径或其他执行世界当作本地文件。缺失、远程不等价、链接或读中变化不提供映射数。
 - 自动压力提示按该宿主阈值；摘要自身的可用预算是独立条件。降额截断后的延迟压缩由宿主先做，随后再准备本次重试可用的正文。不向真实会话补写历史，不把脚本模型的结果当成外部模型能力。
 - **创建与挂接：** `session/created` 可先于预设内的挂接，Web 的 `agent/created` 也可早于 `attachSession`。只把无继承前缀、非恢复、非分叉、无来源与父会话的真实新实例作为候选。`domain/changed` 的工作区 `put` 已持久化，旧成员投影在同步通知返回后才更新；消费以新增登记为准。`getSessionHeaders()` 只是仍在列的成员，不能重建离线次序。见[验收范围与限制](authoring-session.md#checks)。
-
-## 历史适配基线（不代表当前受支持版本）
 
 ### Workflows 0.24.0 · DSH 0.4.0-alpha.1
 

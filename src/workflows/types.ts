@@ -5,7 +5,7 @@ export interface Source { git?: { branch: string; commit: string; tree: string }
 export interface SkillInfo { name: string; description: string }
 export interface ActiveUseCount { workspaceId: string; skill: string; count: number }
 export interface EventReminders { onMessage?: string; onSettled?: string }
-export interface LoadedSkill extends SkillInfo, EventReminders { content: string; resourcePath: string; roleContext?: string }
+export interface LoadedSkill extends SkillInfo, EventReminders { content: string; resourcePath: string; roleContext?: string; usualRole?: string }
 export interface Info { companions?: { paired: number; excluded: number }; sourceCommit?: string; id: string; name: string; revision: string; skills: SkillInfo[] }
 export interface Loaded extends Info { skills: LoadedSkill[] }
 // primary: 'matt' or SUPERPOWERS_ID = built-in, null = disabled, 'local' = inline, otherwise library id.

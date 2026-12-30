@@ -2246,11 +2246,18 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         // A Web startup can announce the Agent before its workspace exists.
         // Resolve only after the synchronous workspace projection catches up;
         // sessionMode awaits this exact assignment before returning a cut.
-        const epoch = toolPolicyEpoch
+        const epoch = toolPolicyEpoch, token = refreshTokens.get(agent)
         await Promise.resolve()
         const [cut] = await Promise.all([readSessionPolicyCut(agent.id, lifetime.signal, true), attached])
-        if (epoch === toolPolicyEpoch && cut?.authoringSession && cut.proofCurrent?.() && liveScope(agent) === agent && agent.session === session) {
-          refreshEditScope(agent, cut)
+        if (epoch !== toolPolicyEpoch || !cut?.proofCurrent?.() || liveScope(agent) !== agent || agent.session !== session) return
+        if (cut.authoringSession) refreshEditScope(agent, cut)
+        // Reuse the attachment check before the first synchronous ToolStep capture.
+        // Never supersede a newer refresh, or upgrade a step already in flight.
+        else if (refreshTokens.get(agent) === token && agent.status === 'idle' && cut.policy.skillsEnabled) {
+          skillScopes.set(agent, cut.policy.controlWorkspaceId)
+          if (cut.policy.persistentUse.allowed) persistentScopes.add(agent)
+          else persistentScopes.delete(agent)
+          refreshLoaderAccess(ctx, agent)
         }
       })
         .catch(error => ctx.logger('workflows-controls').warn('authoring session assignment needs verification', error))
@@ -2550,7 +2557,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       surfaces.set(agent, surface)
       collaborationTools.set(agent, surface.names.filter(name => toolNames.has(name)))
     }
-    const refreshToolVisibility = async (agent: Agent, signal?: AbortSignal, read?: typeof readPreStepPolicy, boundary = true): Promise<boolean> => {
+    const refreshToolVisibility = async (agent: Agent, signal?: AbortSignal, read?: typeof readPreStepPolicy, boundary = true, position?: { turn: number; step: number }): Promise<boolean> => {
       const epoch = toolPolicyEpoch, token = {}
       refreshTokens.set(agent, token)
       if (liveScope(agent) === undefined) return false
@@ -2580,7 +2587,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       }
       if (cut?.policy.persistentUse.allowed) persistentScopes.add(agent)
       else persistentScopes.delete(agent)
-      refreshLoaderAccess(ctx, agent)
+      refreshLoaderAccess(ctx, agent, position)
       const surface = surfaceFor(agent, cut?.policy)
       applyToolVisibility(agent, surface)
       return surface !== noTools && cut !== undefined && mayUseInstruments(agent, cut.ownerSessionId)
@@ -3302,7 +3309,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const observed = assembledAdmission.get(agent)
       assembledAdmission.delete(agent)
       const assembled = observed?.signal === signal ? observed : undefined
-      const allowedNow = await refreshToolVisibility(agent, signal, readPreStepPolicy)
+      const allowedNow = await refreshToolVisibility(agent, signal, readPreStepPolicy, true, { turn, step })
       signal.throwIfAborted()
       const modelRoleAllowed = () => {
         const owner = toolOwner.get(agent)

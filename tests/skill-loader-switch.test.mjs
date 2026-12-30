@@ -9,7 +9,7 @@ export const { test, titles } = webCases(import.meta.url)
 
 const worker = new URL('./fixtures/skill-loader-web/switch.mjs', import.meta.url)
 
-const modes = ['standard', 'ptc', 'cordis']
+const modes = ['standard', 'ptc']
 
 const stock = '@deepseek-ai/dsh-tool-skill'
 const selected = '@lmgatex/dsh-workflows/skill'
@@ -26,8 +26,8 @@ function checkReaders({ agents, modules, state }, current) {
     if (!a.workflows && id !== 'ptc') assert.deepEqual(Object.keys(a.definition[0].parameters.properties), ['name'])
     assert.equal(a.entries.length, 1)
     assert.equal(a.entries[0].filter(skill => skill.name === 'probe').length, 1)
-    assert.equal(a.entries[0].some(skill => skill.name === 'official-plugins'), id !== 'cordis')
-    assert.deepEqual(a.invocations, id === 'cordis' ? ['probe'] : ['probe', 'official-plugins'])
+    assert.equal(a.entries[0].some(skill => skill.name === 'official-plugins'), true)
+    assert.deepEqual(a.invocations, ['probe', 'official-plugins'])
     assert.match(a.bodies[0], /BODY probe/)
     assert.match(a.output, /BODY probe/)
   }
@@ -66,18 +66,19 @@ test('Customized declarations, a deleted reader and an identical override stay u
   const custom = await cold(worker, { overrides: true })
   assert.deepEqual(custom.state.presets, {
     standard: { current: 'native', reason: 'modified' }, ptc: { current: 'workflows' },
-    cordis: { current: 'absent', reason: 'modified' },
   })
   assert.deepEqual(custom.agents.standard, baseline.agents.standard)
   assert.deepEqual(custom.modules.standard, baseline.modules.standard)
-  assert.deepEqual(custom.modules.cordis, baseline.modules.cordis.filter(name => name !== stock))
-  assert.deepEqual(custom.agents.cordis, baseline.agents.chat)
+  const removed = await cold(worker, { overrides: 'removed' })
+  assert.deepEqual(removed.state.presets.standard, { current: 'absent', reason: 'modified' })
+  assert.deepEqual(removed.modules.standard, baseline.modules.standard.filter(name => name !== stock))
+  assert.deepEqual(removed.agents.standard, baseline.agents.chat)
   assert.equal(custom.agents.ptc.workflows, true)
   assert.match(custom.agents.ptc.output, /BODY probe/)
   const identical = await cold(worker, { overrides: 'identical' })
   assert.deepEqual(identical.state.presets.standard, { current: 'native', reason: 'overridden' })
   assert.deepEqual(identical.agents.standard, baseline.agents.standard)
-  for (const id of ['ptc', 'cordis']) assert.equal(identical.agents[id].workflows, true)
+  assert.equal(identical.agents.ptc.workflows, true)
 })
 
 test('Disabling the Workflows provider prevents adoption; uninstall restores the native modules', options, async t => {

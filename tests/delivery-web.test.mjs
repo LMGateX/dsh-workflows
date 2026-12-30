@@ -63,7 +63,7 @@ test('I1 control: repeated inbox reads accumulate full originals in the same wor
   }
 })
 
-test('rc.4 control: cold resume cannot distinguish clear from keep after claiming the sole input', archiveOptions, async t => {
+test('stock DSH control: cold resume cannot distinguish clear from keep after claiming the sole input', archiveOptions, async t => {
   for (const preset of ['standard', 'ptc']) {
     const results = {}
     for (const stage of ['claimed', 'entered', 'cancel', 'clear', 'keep']) {
@@ -74,7 +74,7 @@ test('rc.4 control: cold resume cannot distinguish clear from keep after claimin
     }
     assert.deepEqual(results.claimed, { queued: 1, committed: 0, requests: 0,
       transitions: ['insert', 'claim', 'turn/end', 'insert'] })
-    // Characterize rc.4. Neither branch establishes reliable handoff.
+    // Characterize the installed host. Neither branch establishes reliable handoff.
     assert.deepEqual(results.entered, { queued: 0, committed: 0, requests: 0,
       transitions: ['insert', 'claim', 'step/start', 'step/end', 'turn/end'] })
     assert.deepEqual(results.cancel, results.entered)

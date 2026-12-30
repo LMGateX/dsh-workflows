@@ -1,8 +1,10 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.34.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.34.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.34.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.35.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.35.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.35.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。普通会话中的模型可见主工作流和附加包的有效成员归属，不注入流程指令，也不自动加载入口。协作控制独立于工作流选择。
+
+**0.35.0 · [Skill 接续](MIGRATION.md#skill-continuity)。** 工作区暂未核实不再等同撤权。工作流可声明 Skill 通常由谁调用，只提示方法惯例，不认定调用者身份。仅支持原版 DSH 0.4.1-alpha.1。
 
 **0.34.0 · [在设置中绑定原件](CONTROLS.md#delivery-map)。** 用户管理交付和裁决来源。Agent 读原件，用 DSH 原生委派和消息，可选收件箱核直属回件。原生 Team 共享板不变。插件不再登记任务、跟踪责任或自动监督交付。
 
@@ -63,21 +65,21 @@
 
 ## 安装
 
-仅支持 [DSH 0.4.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.1)。以下示例面向 Linux Web 配置，需 GitHub CLI。启动新版 DSH 前，按授权停写并同时备份完整配置、存储及会话。工作区归属按 ID，不按目录。**只有从旧 Matt Pocock 适配器迁移时**才先停用 `@lmgatex/dsh-mattpocock-skills` 以避免重名；同包升级不需要先禁用或卸载 `@lmgatex/dsh-workflows`。如必须保留降级可能，升级前先看[迁移与回退](MIGRATION.md)。请下载发行附件，不是 GitHub 自动生成的源码压缩包。
+仅支持 [DSH 0.4.1-alpha.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.1-alpha.1)。以下示例面向 Linux Web 配置，需 GitHub CLI。启动新版 DSH 前，按授权停写并同时备份完整配置、存储及会话。工作区归属按 ID，不按目录。**只有从旧 Matt Pocock 适配器迁移时**才先停用 `@lmgatex/dsh-mattpocock-skills` 以避免重名；同包升级不需要先禁用或卸载 `@lmgatex/dsh-workflows`。如必须保留降级可能，升级前先看[迁移与回退](MIGRATION.md)。请下载发行附件，不是 GitHub 自动生成的源码压缩包。
 
 要让模型调用 Skill 或协作工具，请新建**标准模式**会话。内置**聊天模式**只向模型提供可用的网页工具；出现斜杠菜单候选不代表聊天模式能加载 Skill。
 
-以下为 **0.34.0 示例**，请在对应发行附件和校验清单可用后执行：
+以下为 **0.35.0 示例**，请在对应发行附件和校验清单可用后执行：
 
 ```sh
-gh release download v0.34.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.34.0.tgz' -p 'SHA256SUMS'
+gh release download v0.35.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.35.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.34.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.35.0.tgz"
 ```
 
 按插件管理器提示完成安装，刷新 Web 后确认加载的是对应版本。保留在用的 DSH 和资料；不要为接管编辑预设。目录位于 **DSH Host 所在机器**，仅选择模型获准读取的可信内容。
 
-如需接管 Skill 加载器，勾选「由 Workflows 接管 Skill 加载器（重启生效）」并单独保存，获准重启同一 Web 配置档后，逐项核对 Standard、PTC、Creator 的 **当前加载器** 和会话工具。仅支持出厂声明，不抢占自定义，不给 Chat、Minimal 补工具。实际有 `mode` 时可直接持续选用，`[mode=persistent]` 前缀要求显式 `persistent`。下一步见完整正文才能复用；`check` 的 `complete` 不是业务通过。
+如需接管 Skill 加载器，勾选「由 Workflows 接管 Skill 加载器（重启生效）」并单独保存，获准重启同一 Web 配置档后，逐项核对 Standard（传统模式）、PTC 的 **当前加载器** 和会话工具。仅支持出厂声明，不抢占自定义，不给 Chat、Minimal 补工具。实际有 `mode` 时可直接持续选用，`[mode=persistent]` 前缀要求显式 `persistent`。下一步见完整正文才能复用；`check` 的 `complete` 不是业务通过。
 
 退回时取消勾选、核对活动用途与未知范围、确认影响并保存，重启后核实原生。退回不结束用途；关闭持久化则使范围内用途失效。**降级不要直接换包**，见[迁移与回退](MIGRATION.md)。
 
@@ -153,6 +155,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.34.0.tgz"
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.34.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.34.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.34.0/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.35.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.35.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.35.0/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

@@ -301,7 +301,7 @@ test('a session refusal survives reopening until the operator confirms the curre
 })
 
 test('restoring inheritance at the same log offset cannot share operator-only carry references', {
-  skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the installed rc.4 Session services',
+  skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the installed Session services',
 }, async t => {
   const { mkdtemp, realpath, rm } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')

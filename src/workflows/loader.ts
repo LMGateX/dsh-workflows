@@ -111,6 +111,10 @@ function textOf(file: FileData) {
   catch { throw new Error(`${file.path}: invalid UTF-8`) }
 }
 
+function validSkillName(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)
+}
+
 function skill(file: FileData): LoadedSkill {
   const path = file.path
   const text = textOf(file)
@@ -122,7 +126,7 @@ function skill(file: FileData): LoadedSkill {
   if (!content.trim()) throw new Error(`${path}: empty Skill body`)
   const resourcePath = posix.dirname(path)
   const name = header ? field(header.name, `${path}.name`) : posix.basename(resourcePath)
-  if (name.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) throw new Error(`${path}: invalid Skill name ${name}`)
+  if (!validSkillName(name)) throw new Error(`${path}: invalid Skill name ${name}`)
   const description = header ? field(header.description, `${path}.description`) : content.trim().split('\n')[0]!.trim().slice(0, 256)
   const metadata = header?.metadata
   const result: LoadedSkill = { name, description, resourcePath, content }
@@ -133,6 +137,12 @@ function skill(file: FileData): LoadedSkill {
     const value = field((metadata as Record<string, unknown>)[key], label)
     if (value.length > limit || value.includes('\0')) throw new Error(`${label}: expected at most ${limit} characters, no NUL`)
     return value
+  }
+  const usual = 'dsh-workflows-usual-role'
+  if (Object.hasOwn(metadata, usual)) {
+    const role = (metadata as Record<string, unknown>)[usual]
+    if (!validSkillName(role)) throw new Error(`${path}.metadata.${usual}: expected an exact Skill name`)
+    result.usualRole = role
   }
   const roleContext = guidance('dsh-workflows-role-context', 512)
   const onMessage = guidance('dsh-workflows-on-message', 256)

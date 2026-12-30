@@ -4,14 +4,14 @@ import Schema from '@deepseek-ai/schemastery'
 import { getDshRuntimeVersion, loadOverlayPatches, readProfilePatches } from '@deepseek-ai/dsh-app-boot'
 
 export const Config = Schema.object({ next: Schema.boolean().default(false).volatile() })
-const version = '0.4.0-rc.1'
+const version = '0.4.1-alpha.1'
 const bundle = '@fixture/skill-loader-web'
 const web = '@deepseek-ai/dsh-web-app'
 const native = '@deepseek-ai/dsh-tool-skill'
-const candidates = ['standard', 'ptc', 'cordis']
+const candidates = ['standard', 'ptc']
 const decisions = new WeakMap()
 
-// rc.4's launcher calls onReady synchronously for late subscribers. Neither
+// The launcher calls onReady synchronously for late subscribers. Neither
 // hot install nor re-enabling a row after startup may elect a new loader.
 function election(ctx, config) {
   const root = ctx[Symbol.for('cordis.root')]

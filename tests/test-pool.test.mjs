@@ -56,12 +56,12 @@ test('the release plan dispatches every upgrade as an independent case, retainin
   assert.equal(jobs.filter(job => !job.title).length, 1)
   const upgrades = jobs.filter(job => job.title)
   const full = process.env.DSH_UPGRADE_MATRIX === 'all'
-  assert.equal(upgrades.length, full ? 35 : 20)
+  assert.equal(upgrades.length, full ? 37 : 22)
   assert.equal(new Set(upgrades.map(job => job.title)).size, upgrades.length)
-  for (const version of ['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0']) {
-    assert.ok(upgrades.some(job => job.title.startsWith(`Web upgrades ${version} directly to 0.34.0`)))
+  for (const version of ['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0']) {
+    assert.ok(upgrades.some(job => job.title.startsWith(`Web upgrades ${version} directly to 0.35.0`)))
   }
-  for (const version of ['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0']) {
+  for (const version of ['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0']) {
     assert.ok(upgrades.some(job => job.title.startsWith(`a disabled ${version} installation stays disabled`)))
   }
   assert.ok(upgrades.some(job => job.title.includes('disabled 0.18.1')))

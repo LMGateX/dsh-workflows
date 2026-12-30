@@ -10,7 +10,7 @@ import { ControlsError, invalid, record, revision } from '../controls/validation
 import { PROVIDER_NAME } from '../provider.js'
 import { SKILL_USE_SECTION as section, skillUseSnapshot } from '../silent-replay.js'
 import { isWorkflowScope } from '../loader-state.js'
-import { loaderBinding, loaderRequest, managementPosition, observeNativeReader, ownsLoader, ownsReader, publicError, registerAccess } from '../loader-access.js'
+import { loaderBinding, loaderRequest, managementPosition, observeNativeReader, ownsReader, publicError, registerAccess } from '../loader-access.js'
 import { filesystemOrigin, mountSkillResults } from './skill-results.js'
 import { authoringOrigin } from './edit-access.js'
 import { AUTHORING } from './settings.js'
@@ -124,7 +124,7 @@ function replace(session: Session, turn: number, step: number, proof?: Prepared)
 }
 
 export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() => unknown)[],
-  offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean) => boolean | undefined, epoch: () => number) {
+  offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean, affected?: () => number) => boolean | undefined, epoch: () => number) {
   const recovery = mountRecovery(ctx, disposers)
   const pressure = mountUsePressure(ctx, disposers)
   const nativeReader = observeNativeReader(ctx, disposers)
@@ -314,14 +314,13 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     if (value.revision && value.workspace !== permit.workspace) throw unavailable()
     const start = epoch()
     const needsLoader = loading || request?.action === 'check' && permit.persistent && ports.persistent(agent)
-    const eligible = () => {
-      const ptc = ctx.tools.get('run_code', agent)
-      const manager = ptc ? offered(agent, name, request ? undefined : signal, needsLoader) : ctx.tools.get(name, agent) === tool
-      if (!manager || !needsLoader) return manager
-      if (!isWorkflowScope(agent)) return nativeReader(agent)
-      return ptc ? manager : ownsLoader(ctx, ctx.tools.get('skill', agent))
+    const eligible = (affected?: () => number) => {
+      const manager = offered(agent, name, request ? undefined : signal, needsLoader, affected)
+      if (!manager || !needsLoader || isWorkflowScope(agent)) return manager
+      return nativeReader(agent)
     }
-    const entitled = eligible()
+    let admission: ReturnType<typeof project> | undefined
+    const entitled = eligible(request ? undefined : () => (admission ??= project(value)).active.size)
     if (entitled === undefined || !entitled && request) throw unavailable()
     const allowed = () => !signal.aborted && !ports.lifetime.aborted && session === agent.session && permit.current()
       && (!automatic || automatic()) && (!loading || ports.persistent(agent)) && ports.workspace(agent) === permit.workspace && epoch() === start && eligible() === entitled
@@ -390,7 +389,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       if (!automatic && request.expectedRevision !== value.revision) conflict()
     }
     const methods = new Map<string, Method>()
-    const { active, closed, opening, remainingMoves } = project(value)
+    const { active, closed, opening, remainingMoves } = admission ?? project(value)
     if (!request) {
       if (!value.revision) return
       const losses: Invalidation[] = []
@@ -579,7 +578,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       }
     },
   }))
-  disposers.push(registerAccess(ctx, tool, scope => !ports.lifetime.aborted && ports.persistent(scope)))
+  disposers.push(registerAccess(ctx, tool, scope => !ports.lifetime.aborted && ports.persistent(scope), scope => ports.workspace(scope)))
   disposers.push(ctx.tools.include({ get: (key, scope) => key === name && visible(scope) ? tool : undefined,
     getAll: scope => visible(scope) ? [tool] : [] }))
   return {

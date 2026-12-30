@@ -8,7 +8,7 @@ const installed = { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires insta
 const route = { provider: 'local', model: 'wide' }
 const user = (text, source = { kind: 'user' }) => sdk.createUserMessage({ source, content: [{ type: 'text', text }] })
 
-// Exercise the rc.4 assembly waterfall without dispatching a model request.
+// Exercise the native assembly waterfall without dispatching a model request.
 async function prepare(ctx, agent, pressure, modelSelection, declarations) {
   const control = signal()
   const presentation = { sections: [], variables: {}, contexts: [] }
@@ -227,7 +227,7 @@ test('a PTC audit-only tail preserves the pressure proof until a real surface or
   assert.equal(same.measurement.totalTokens, ctx.tokenMeter.measure(session).totalTokens)
   assert.deepEqual([...same.replaced], [old])
   assert.equal(same.measurement.nodes.find(node => node.seq === old), sample.measurement.nodes.find(node => node.seq === old),
-    'rc.4 deep-clones every priced node on every measure; do not remeasure for audit-only children')
+    'the native meter deep-clones every priced node on every measure; do not remeasure for audit-only children')
   session.append('user/message', user('new user input'), { surfaceOp: 'append' })
   assert.ok(pressure(agent).measurement.totalTokens > same.measurement.totalTokens)
   session.append('request/header', { header: { config: { ...route, maxTokens: 500 } }, reason: 'change' })

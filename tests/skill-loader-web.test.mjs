@@ -10,7 +10,7 @@ const options = { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires origina
 const worker = new URL('./fixtures/skill-loader-web/exercise.mjs', import.meta.url)
 const native = '@deepseek-ai/dsh-tool-skill'
 const selected = '@fixture/skill-loader-web/skill'
-const modes = ['standard', 'ptc', 'cordis']
+const modes = ['standard', 'ptc']
 
 async function setup(t, omit) {
   const { home, cold } = await isolatedWeb(t)
@@ -22,7 +22,7 @@ async function setup(t, omit) {
 }
 
 function checkProbe(id, a) {
-  const names = id === 'cordis' ? ['probe'] : ['probe', 'official-plugins']
+  const names = ['probe', 'official-plugins']
   assert.deepEqual(a.catalogText, ['LOADER-PROBE'])
   assert.deepEqual(a.catalogs, [names.map(name => ({ name, description: 'LOADER-PROBE' }))])
   if (id === 'ptc') {
@@ -62,8 +62,8 @@ function checkStock({ modules, agents }) {
     assert.match(a.catalogText[0], /<available_skills>/)
     assert.equal(a.catalogs.length, 1)
     assert(a.catalogs[0].some(skill => skill.name === 'probe'))
-    assert.equal(a.catalogs[0].some(skill => skill.name === 'official-plugins'), id !== 'cordis')
-    assert.deepEqual(a.invocations, id === 'cordis' ? ['probe'] : ['probe', 'official-plugins'])
+    assert.equal(a.catalogs[0].some(skill => skill.name === 'official-plugins'), true)
+    assert.deepEqual(a.invocations, ['probe', 'official-plugins'])
     assert.match(a.direct[0], /BODY probe/)
     assert.match(a.results[0], /BODY probe/)
   }
@@ -81,7 +81,7 @@ test('Web saves a pending Skill loader, switches only at startup and restores st
   assert.deepEqual(await cold(worker, { save: true }), stock)
   const adopted = await cold(worker)
   assert.deepEqual(adopted.reasons, {})
-  assert.deepEqual(adopted.mounted, { standard: 'probe', ptc: 'probe', cordis: 'probe' })
+  assert.deepEqual(adopted.mounted, { standard: 'probe', ptc: 'probe' })
   for (const id of ['chat', 'minimal']) {
     assert.deepEqual(adopted.modules[id], stock.modules[id])
     assert.deepEqual(adopted.agents[id], stock.agents[id])
@@ -102,15 +102,17 @@ test('Web preserves a customized preset and a removed Skill loader; an unrelated
   assert.deepEqual(changed.mounted, { ptc: 'probe' })
   assert.deepEqual(changed.modules.standard, stock.modules.standard)
   assert.deepEqual(changed.agents.standard, stock.agents.standard)
-  assert.deepEqual(changed.modules.cordis, stock.modules.cordis.filter(name => name !== native))
-  assert.deepEqual(changed.agents.cordis, stock.agents.chat)
-  assert.deepEqual(changed.reasons, { standard: 'modified', cordis: 'modified' })
+  assert.deepEqual(changed.reasons, { standard: 'modified' })
+  const removed = await cold(worker, { overrides: 'removed' })
+  assert.deepEqual(removed.modules.standard, stock.modules.standard.filter(name => name !== native))
+  assert.deepEqual(removed.agents.standard, stock.agents.chat)
+  assert.deepEqual(removed.reasons, { standard: 'modified' })
   checkProbe('ptc', changed.agents.ptc)
   const identical = await cold(worker, { overrides: 'identical' })
   assert.deepEqual(identical.reasons, { standard: 'overridden' })
   assert.deepEqual(identical.agents.standard, stock.agents.standard)
-  assert.deepEqual(identical.mounted, { ptc: 'probe', cordis: 'probe' })
-  for (const id of ['ptc', 'cordis']) checkProbe(id, identical.agents[id])
+  assert.deepEqual(identical.mounted, { ptc: 'probe' })
+  checkProbe('ptc', identical.agents.ptc)
 })
 
 test('Web bundle disable and removal leave the stock reader available on reboot', options, async t => {
@@ -128,7 +130,7 @@ test('Web keeps native readers when the selector export is missing', options, as
   const { install, cold } = await setup(t, 'selector.mjs')
   const stock = await cold(worker, { install, save: true })
   const missing = await cold(worker)
-  assert.deepEqual(missing, { ...stock, reasons: { standard: 'missing', ptc: 'missing', cordis: 'missing' } })
+  assert.deepEqual(missing, { ...stock, reasons: { standard: 'missing', ptc: 'missing' } })
 })
 
 test('Web disposes a failed reader and loads the original module in the same scope', options, async t => {
@@ -142,6 +144,6 @@ test('Web disposes a failed reader and loads the original module in the same sco
   const stock = await cold(worker, { install, save: true })
   const fallback = await cold(worker)
   for (const id of modes) assert(fallback.modules[id].includes(selected))
-  assert.deepEqual(fallback.mounted, { standard: 'native-fallback', ptc: 'native-fallback', cordis: 'native-fallback' })
+  assert.deepEqual(fallback.mounted, { standard: 'native-fallback', ptc: 'native-fallback' })
   assert.deepEqual(fallback.agents, stock.agents)
 })

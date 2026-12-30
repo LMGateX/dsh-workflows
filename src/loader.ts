@@ -9,8 +9,7 @@ import { defineTool, projectToolSchema, ToolArgsError, validateJsonSchemaValue, 
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import { declaredBindings, ordinarySkillSdk } from './silent-ptc-sdk.js'
-import { isWorkflowScope } from './loader-state.js'
-import { loaderBinding, persist, persistentAllowed, projectedBinding, projectedManagement, registerLoader, registerReader } from './loader-access.js'
+import { loaderBinding, loaderMode, persist, persistentAllowed, pinnedReader, projectedBinding, projectedManagement, registerLoader, registerReader } from './loader-access.js'
 import { filesystemOrigin, observeSkillRead } from './workflows/skill-results.js'
 import { requiredMethods } from './workflows/use-storage.js'
 import { invokedSkillNames, requiresPersistent, withCatalog } from './loader-catalog.js'
@@ -183,7 +182,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
   }
 
-  const reader = defineTool({
+  const reader = loaderBinding(defineTool({
     name: 'skill',
     host: 'independent',
     description: 'Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.',
@@ -191,12 +190,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     output: { schema: ordinarySchema, render: (_, value) => [{ type: 'text', text: renderSkillContent(value) }] },
     async execute(args, exec) {
       if (Object.keys(args).some(field => field !== 'name')) throw new ToolArgsError(['expected only name'])
-      return ordinary(args, exec)
+      return ordinary(args, exec, !!exec.agent && loaderMode(ctx, exec.agent, reader, enhanced) !== 'ordinary')
     },
     presentCall(args) {
       return { card: 'generic', title: `Load skill ${args.name}`, kind: 'read', rawInput: args.name }
     },
-  })
+  }))
   // Keep an ordinary-only projection attached to its exact PTC step.
   const restricted = new WeakMap<Agent, ToolStep>()
   const enhanced = loaderBinding(defineTool({
@@ -219,7 +218,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (!persistentAllowed(ctx, exec.agent)) throw new Error('Skill permissions changed. Check the current catalog.')
       if (exec.agent && exec.toolStep && restricted.get(exec.agent) === exec.toolStep) {
         if (args.mode !== undefined || args.required !== undefined) throw new ToolArgsError(['expected only name'])
-        return ordinary(args, exec)
+        return ordinary(args, exec, loaderMode(ctx, exec.agent, reader, enhanced) !== 'ordinary')
       }
       if (args.mode !== 'persistent') {
         if (args.required !== undefined) throw new ToolArgsError(['required is only for persistent loads'])
@@ -248,13 +247,13 @@ export function apply(ctx: Context, config: Config = {}): void {
   // across lookups and let a policy transition invalidate the old declaration.
   ctx.effect(() => registerLoader(ctx, enhanced))
   ctx.effect(() => registerReader(ctx, reader))
-  const select = (scope?: object) => persistentAllowed(ctx, scope) ? enhanced : reader
+  const select = (scope?: object) => persistentAllowed(ctx, scope) && !pinnedReader(ctx, scope, reader) ? enhanced : reader
   ctx.tools.include({ get: (name, scope) => name === 'skill' ? select(scope) : undefined, getAll: scope => [select(scope)] })
 
   ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
     const prompt = await next()
     if (!agent || toolStep?.agent !== agent || !toolStep.declarations.some(t => t.name === 'run_code')) return prompt
-    if (!projectedBinding(toolStep, enhanced) || !isWorkflowScope(agent)) return prompt
+    if (!projectedBinding(toolStep, enhanced)) return prompt
     restricted.delete(agent)
     const sdk = prompt.sections.find(s => s.name === 'tools:sdk' && !s.retire)
     const names = sdk && declaredBindings(sdk.text)
@@ -310,7 +309,10 @@ export function apply(ctx: Context, config: Config = {}): void {
     const snapshot = await ctx.skills.snapshot(lookup)
     signal.throwIfAborted()
     const skills = snapshot.skills.filter(skill => isModelInvocable(skill) && !excludedSkills.has(skill.name) && usable(lookup, skill))
-    return withCatalog(agent, decision, skills, !snapshot.complete, catalogDescriptionMaxLength, persistentAllowed(ctx, agent) && !restricted.has(agent))
+    const mode = loaderMode(ctx, agent, reader, enhanced, signal)
+    const offered = mode === 'missing' ? [] : mode === 'pending' ? skills.filter(s => !requiresPersistent(s.description)) : skills
+    return withCatalog(agent, decision, offered, !snapshot.complete || mode === 'pending' || mode === 'missing',
+      catalogDescriptionMaxLength, mode === 'enhanced' && !restricted.has(agent))
   })
 }
 
