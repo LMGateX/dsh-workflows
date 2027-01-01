@@ -38,26 +38,44 @@ function label(value: unknown, limit: number | null) {
   return value === null || limit !== null && typeof value === 'string' && value.length <= limit && !/[\u0000-\u001f\u007f]/u.test(value)
 }
 
-// Pauses and transfers can preserve an earlier stage. Check both vocabularies independently.
+type Row = Projection['rows'][number]
+
+// Tables report the last event. An overlay may keep an earlier phase, whereas
+// an explicit non-overlay stage always decides the phase of a valid row.
+function tableRules(map: Extract<DeliveryMapping, { occupancy: unknown }>, legacy: boolean) {
+  const { acquire, retain, release, idle, overlay } = map.occupancy
+  const stream = map.display.stage.includes('[].')
+  const pause = pauseRules(map, legacy)
+  const active = new Set([...acquire, ...retain])
+  const holds = new Set(pause.start.filter(stage => [...active, ...idle, ...overlay].includes(stage)))
+  function accepts({ stage, status }: Row) {
+    const keepsPhase = stream && overlay.includes(stage)
+    if (status === 'completed') return release.includes(stage) || keepsPhase && release.length > 0
+    const running = active.has(stage) || keepsPhase && active.size > 0
+    const waiting = idle.includes(stage) || keepsPhase && idle.length > 0
+    if (status === 'blocked') return (running || waiting) && (holds.has(stage) || stream && holds.size > 0)
+    if (holds.has(stage)) return false
+    return status === 'idle' && waiting || status === 'inProgress' && running
+  }
+  return { fields: map.display, accepts }
+}
+
+// Grouped logs report the retained base stage, not the last event. Without a
+// base, only a live hold can turn a reference into a classified node.
 function replyRules({ mapping: map, legacyPause }: DeliveryTask) {
-  const statuses = new Set<string>()
-  if ('occupancy' in map) {
-    const { acquire, retain, release, idle } = map.occupancy
-    if (acquire.length || retain.length) statuses.add('inProgress')
-    if (release.length) statuses.add('completed')
-    if (idle.length) statuses.add('idle')
-    if (pauseRules(map, legacyPause).start.length) statuses.add('blocked')
-    return { fields: map.display, stages: new Set(Object.values(map.occupancy).flat()), statuses }
-  }
+  if ('occupancy' in map) return tableRules(map, legacyPause)
   const fields = map.mode === 'control' ? legacyProjection : map.projection
-  const { states } = fields
-  if (map.mode === 'control') statuses.add('reference')
-  else {
-    for (const state of ['idle', 'inProgress', 'completed'] as const) if (states[state].length) statuses.add(state)
-    if (states.hold.length) statuses.add('blocked')
-    if (states.label.length || states.ignore.length || states.transfer.length || states.lift.length) statuses.add('reference')
+  const actions = new Map(Object.entries(fields.states).flatMap(([action, terms]) => terms.map(term => [term, action] as const)))
+  function accepts({ stage, status, reason, title }: Row) {
+    const action = actions.get(stage)
+    if (!action || title !== null && !fields.states.label.length) return false
+    const held = action === 'hold' || fields.states.hold.length > 0 && (action === 'idle' || action === 'inProgress')
+    if (map.mode === 'control') return status === 'reference' && (reason ? held : action !== 'hold')
+    if (status === 'blocked') return held && !!reason
+    if (action === 'hold' || reason !== null) return false
+    return action === 'completed' || action === 'idle' || action === 'inProgress' ? status === action : status === 'reference'
   }
-  return { fields, stages: new Set(Object.values(states).flat()), statuses }
+  return { fields, accepts }
 }
 
 // Validate the bounded reply, not the source. No parsing or event replay on the host.
@@ -73,7 +91,7 @@ function matchesProjection(input: DeliveryTask, value: Projection) {
   } else if (!revision || !rows.length) return false
   if (!('handles' in map) && revision > 4096) return false
   array(rows, 'projection rows')
-  const { fields, stages, statuses } = replyRules(input)
+  const { fields, accepts } = replyRules(input)
   const nodes = new Set<string>(), handles = new Set<string>()
   const counts = { completed: 0, blocked: 0, inProgress: 0 }
   let partial = map.mode === 'control'
@@ -82,7 +100,7 @@ function matchesProjection(input: DeliveryTask, value: Projection) {
     if (row.batch !== map.batch || row.workflowId !== map.workflowId
       || nodes.has(segment(row.node))
       || row.localTicketId !== handleFor(map, row.node) || handles.has(row.localTicketId)
-      || !stages.has(row.stage) || !statuses.has(row.status)
+      || !accepts(row)
       || !label(row.title, fields.title ? 512 : null) || !label(row.owner, fields.owner ? 512 : null)) return false
     // A pause can synthesize a reason from references even without a reason selector.
     const reasonLimit = row.status === 'blocked' || map.mode === 'control' ? MAX_SOURCE_BYTES

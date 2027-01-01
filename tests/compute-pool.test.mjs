@@ -226,6 +226,27 @@ test('an empty grouped source is a complete observation at revision zero', async
   assert.deepEqual({ rows, progress, revision }, { rows: [], progress: empty.progress, revision: 0 })
 })
 
+// Both terms exist in the rule and each fabricated count agrees with its row.
+const paired = { ...grouped, projection: { ...grouped.projection, target: 'target', states: {
+  ...grouped.projection.states, completed: ['return_verified'], inProgress: ['start'], idle: ['waiting'],
+  lift: ['lift'], transfer: ['transfer'], ignore: ['info'],
+} } }
+const tablePairs = { ...mapping, occupancy: { ...mapping.occupancy, idle: ['waiting'] } }
+for (const [map, stage, status] of [
+  [paired, 'display', 'completed'], [paired, 'display', 'idle'], [paired, 'info', 'inProgress'],
+  [paired, 'transfer', 'completed'], [paired, 'lift', 'completed'], [paired, 'start', 'completed'],
+  [paired, 'waiting', 'inProgress'], [paired, 'return_verified', 'blocked'], [paired, 'start', 'reference'],
+  [paired, 'hold', 'completed'], [paired, 'hold', 'reference'], [paired, 'return_verified', 'inProgress'],
+  [tablePairs, 'done', 'inProgress'], [tablePairs, 'start', 'completed'], [tablePairs, 'waiting', 'completed'],
+  [tablePairs, 'done', 'blocked'], [tablePairs, 'hold', 'inProgress'],
+]) test(`worker rejects a contradictory ${map.batch} ${stage} / ${status} pair`, async t => {
+  const progress = status === 'reference' ? null : { completed: 0, inProgress: 0, blocked: 0 }
+  if (progress && status !== 'idle') progress[status]++
+  const hash = createHash('sha256').update(journal('A', 1)).digest('hex')
+  const rows = [{ ...row, node: 'A1', localTicketId: 'spring/A1', stage, status, reason: status === 'blocked' ? '[P:1] —' : null }]
+  await assert.rejects(reply(t, map, { kind: 'delivery', value: { hash, revision: 1, rows, progress } }), /compute-failed/)
+})
+
 test('a pause can mask the stage preserved across a transfer', async t => {
   const pool = new ComputePool({ probe: roomy })
   t.after(() => pool.dispose())
