@@ -41,6 +41,19 @@ const mapping = { workflowId: 'demo', batch: 'spring', source: 'work.yaml', sect
   occupancy: { acquire: ['start'], release: ['done'], retain: [], idle: [], overlay: ['hold', 'lifted'] } }
 const options = lane => ({ lane, signal: new AbortController().signal })
 
+test('a legacy release term may leave a hold active when work starts again', async t => {
+  const pool = new ComputePool({ probe: roomy })
+  t.after(() => pool.dispose())
+  const prior = { ...mapping, occupancy: { acquire: ['start'], release: ['blocked'], retain: [], idle: [], overlay: [] } }
+  const events = ['start', 'blocked', 'start'].map(kind => ({ kind }))
+  const text = JSON.stringify({ plan: 'spring', version: 1, items: [{ node: 'A', events }] })
+  const result = await pool.project(text, prior, true, options('legacy'))
+  assert.equal(result.rows[0].stage, 'start')
+  assert.equal(result.rows[0].status, 'blocked')
+  assert.deepEqual(result.progress, { completed: 0, inProgress: 0, blocked: 1 })
+  assert.equal((await pool.project(text, prior, false, options('current'))).rows[0].status, 'inProgress')
+})
+
 test('delivery workers honor the legacy pause flag and return the full projection', async t => {
   const pool = new ComputePool({ probe: roomy })
   t.after(() => pool.dispose())
@@ -239,7 +252,7 @@ for (const [map, stage, status] of [
   [paired, 'hold', 'completed'], [paired, 'hold', 'reference'], [paired, 'return_verified', 'inProgress'],
   [tablePairs, 'done', 'inProgress'], [tablePairs, 'start', 'completed'], [tablePairs, 'waiting', 'completed'],
   [tablePairs, 'done', 'blocked'], [tablePairs, 'hold', 'inProgress'],
-]) test(`worker rejects a contradictory ${map.batch} ${stage} / ${status} pair`, async t => {
+]) test(`worker rejects a contradictory ${map === paired ? 'grouped' : 'table'} ${stage} / ${status} pair`, async t => {
   const progress = status === 'reference' ? null : { completed: 0, inProgress: 0, blocked: 0 }
   if (progress && status !== 'idle') progress[status]++
   const hash = createHash('sha256').update(journal('A', 1)).digest('hex')

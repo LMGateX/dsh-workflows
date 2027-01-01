@@ -47,7 +47,10 @@ function tableRules(map: Extract<DeliveryMapping, { occupancy: unknown }>, legac
   const stream = map.display.stage.includes('[].')
   const pause = pauseRules(map, legacy)
   const active = new Set([...acquire, ...retain])
-  const holds = new Set(pause.start.filter(stage => [...active, ...idle, ...overlay].includes(stage)))
+  // Old implicit hold terms can occur in any class, even release. A later
+  // start restores the base phase, not a lift of the outstanding hold.
+  const declared = new Set(Object.values(map.occupancy).flat())
+  const holds = new Set(pause.start.filter(stage => declared.has(stage)))
   function accepts({ stage, status }: Row) {
     const keepsPhase = stream && overlay.includes(stage)
     if (status === 'completed') return release.includes(stage) || keepsPhase && release.length > 0
