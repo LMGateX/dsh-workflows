@@ -297,6 +297,30 @@ async function publish(cache: string, files: FileData[], revision: string, signa
   return { revision, target }
 }
 
+async function releaseTree(source: Source, signal: AbortSignal) {
+  const repo = await verifyReleaseRoot(source, signal)
+  return objectTree(repo, source.git!.commit, source.git!.tree, signal)
+}
+
+// A durable snapshot has no manifest. Only a pinned Git object can prove its
+// original package again. Compare the execution projection without publishing
+// files, replacing restored bytes, or consulting the branch or working tree.
+export async function recheckGitManifest(source: Source, value: Loaded, signal: AbortSignal) {
+  if (!source.versioned || !source.git || !isVersion(source.subdir) || source.subdir !== value.releaseVersion ||
+      source.git.commit !== value.sourceCommit) return
+  try {
+    const tree = await releaseTree(source, signal)
+    const { collected } = await readCollection(tree, signal)
+    const projected = source.hideCompanions ? executionFiles(collected) : collected
+    if (!projected.length || digest(projected) !== value.revision ||
+        (value.companions && value.companions.excluded !== collected.length - projected.length)) return
+    return await verifyManifest(tree, source.subdir, collected, maxFiles, maxBytes, signal)
+  } catch {
+    signal.throwIfAborted()
+    return
+  }
+}
+
 export async function loadSource(source: Source, root: string, cacheDir: string, signal?: AbortSignal,
   checkRelease = true): Promise<Loaded> {
   signal?.throwIfAborted()
@@ -304,8 +328,7 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   const subdir = relativeDir(source.subdir ?? '.', 'subdir')
   let tree: Tree
   if (source.git) {
-    const repo = await verifyReleaseRoot(source, signal ?? new AbortController().signal)
-    tree = await objectTree(repo, source.git.commit, source.git.tree, signal)
+    tree = await releaseTree(source, signal ?? new AbortController().signal)
   } else {
     tree = source.branch === undefined ? await diskTree(base, subdir, signal) : await gitTree(base, source.branch, subdir, signal)
   }

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { encodeSnapshot, loadSource, publicationIdentity, restoreSnapshot, sourceStamp } from './loader.js'
+import { encodeSnapshot, loadSource, publicationIdentity, recheckGitManifest, restoreSnapshot, sourceStamp } from './loader.js'
 import { releaseDetails } from './release-evidence.js'
 import type { Guard, WorkflowHost } from './host.js'
 import type { Loaded, Operation, Publication, Source } from './types.js'
@@ -23,6 +23,7 @@ interface Entry {
   guard?: Guard
   observer?: WorkflowHost
   value?: Loaded
+  pendingGitProof?: true
   stamp?: string
   dirtyAt?: number
   failure?: string
@@ -186,6 +187,13 @@ export class SourceCache {
       row.source = source
       row.root = root
       await this.init(row, host)
+      // Only an authorized foreground read can reopen the pinned tree. A failed
+      // check is sticky until refresh; observers and hot lookups stay offline.
+      if (host && source.git && row.value && (row.pendingGitProof || force)) {
+        const manifest = await recheckGitManifest(source, row.value, this.controller.signal)
+        row.value = { ...row.value, ...releaseDetails(source, row.value.revision, row.value.sourceCommit, manifest) }
+        delete row.pendingGitProof
+      }
       if (observe && host) row.observer = host
       try { return identify(await this.observe(row, force, host, defer), source) }
       finally { row.observed ||= observe }
@@ -206,10 +214,12 @@ export class SourceCache {
     delete row.failure
     delete row.stamp
     delete row.value
+    delete row.pendingGitProof
     if (!guard.payload || !guard.active) return
     this.directory ??= mkdtemp(join(tmpdir(), 'dsh-workflows-'))
     try {
       row.value = await restoreSnapshot(row.source, guard.active, guard.payload, await this.directory, this.controller.signal)
+      if (row.source.git) row.pendingGitProof = true
       row.stamp = guard.stamp!
       if (row.observed && previous !== guard.active) this.invalidate()
     } catch (error) {

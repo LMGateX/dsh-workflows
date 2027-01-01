@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { createWorkflowHost } from '../lib/workflows/host.js'
 import { WorkflowManager } from '../lib/workflows/manager.js'
 import { SourceCache } from '../lib/workflows/cache.js'
 import { encodeSnapshot, loadSource, publicationIdentity, restoreSnapshot } from '../lib/workflows/loader.js'
@@ -37,13 +38,18 @@ test('only an explicitly versioned source labels a release, even when an ordinar
   }
 })
 
-test('the raw full release manifest identifies both actual projections, independently of the checkout for Git', async t => {
+async function gitFixture(t) {
   const { root, manifest, put, load } = await fixture(t)
   await put('SHA256SUMS', manifest)
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
   git('init', '-q', '-b', 'main')
   git('add', 'v1.0.0')
   git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.org', 'commit', '-qm', 'release', '--no-gpg-sign')
+  return { root, manifest, put, load, git }
+}
+
+test('the raw full release manifest identifies both actual projections, independently of the checkout for Git', async t => {
+  const { manifest, put, load, git } = await gitFixture(t)
   const pinned = { branch: 'main', commit: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD:v1.0.0') }
   const all = await load()
   const filtered = await load({ hideCompanions: true })
@@ -245,4 +251,122 @@ test('a legacy idle session needs its own still-authorized live observation, not
   host.scope = prior
   agent.session = {}
   assert.equal((await read()).sessionReleases, undefined)
+})
+
+async function registeredGit(t) {
+  const { root, manifest, put, git } = await gitFixture(t)
+  const signal = new AbortController().signal
+  const agent = { id: 'session', session: {} }
+  const scope = { root, workspaceId: 'w', sessionId: agent.id, agent, running: false }
+  const records = new Map()
+  const store = async key => ({
+    read: async () => records.get(key),
+    async compareAndSwap(revision, next) {
+      if ((records.get(key)?.revision ?? 0) !== revision) return false
+      records.set(key, structuredClone(next))
+      return true
+    },
+  })
+  const host = createWorkflowHost(() => store('bindings'), async who => who === agent ? scope : undefined,
+    signal, undefined, undefined, store)
+  const setup = new WorkflowManager('stable', () => {}, () => {})
+  const parent = { id: 'inspect', path: root, name: 'Plan', branch: 'main' }
+  const request = { workspaceId: 'w', source: parent }
+  try {
+    const { inspection, revision } = await setup.request(host, scope, { ...request, action: 'inspect' }, signal)
+    const saved = await setup.request(host, scope, { ...request, action: 'subscribe', inspection, revision }, signal)
+    const [source] = saved.library.sources
+    const binding = { primary: source.id, extras: [], winners: {}, sessionMode: 'pin' }
+    await host.bind(agent.id, binding, 'w')
+    const key = publicationIdentity(source, root).key
+    const guard = await host.guard(key)
+    assert.ok(guard.payload)
+    return { root, manifest, put, git, agent, host, source, key, guard, records }
+  } finally { await setup.close() }
+}
+
+test('first Skill lookup after Git registration and cold reopen proves the exact projection without publishing', async t => {
+  const { manifest, put, agent, host, source, guard, records } = await registeredGit(t)
+  const before = structuredClone(records)
+  await put('skills/plan/SKILL.md', 'checkout only')
+  const manager = new WorkflowManager('stable', () => {}, () => {})
+  t.after(() => manager.close())
+  const provider = manager.provider(async () => host)
+  const [candidate] = await provider.list({ scope: agent })
+  const def = await provider.get(candidate, { scope: agent })
+  assert.equal(def.content, 'Plan')
+  assert.deepEqual(manager.originOf(def).releaseEvidence, { status: 'verified', sourceKind: 'git',
+    workflowId: source.id, sourceCommit: source.git.commit, hideCompanions: true, revision: guard.active,
+    manifestSha256: hash(manifest) })
+  assert.deepEqual(records, before)
+})
+
+test('an offline Git restore stays usable and rechecks provenance only on explicit refresh', async t => {
+  const { root, source, host, guard, manifest, records } = await registeredGit(t)
+  const cache = new SourceCache(() => {})
+  t.after(() => cache.close())
+  const before = structuredClone(records)
+  const read = force => cache.read(source, root, true, force, host)
+  const repo = join(root, '.git'), offline = join(root, 'offline')
+  await rename(repo, offline)
+  const restored = await read(false)
+  assert.equal(restored.skills[0].content, 'Plan')
+  assert.equal(restored.releaseEvidence.status, 'unverified')
+  await rename(offline, repo)
+  assert.equal((await read(false)).releaseEvidence.status, 'unverified')
+  const online = await read(true)
+  assert.equal(online.releaseEvidence.manifestSha256, hash(manifest))
+  await rename(repo, offline)
+  assert.deepEqual((await read(false)).releaseEvidence, online.releaseEvidence)
+  const unavailable = await read(true)
+  assert.equal(unavailable.revision, guard.active)
+  assert.deepEqual(unavailable.skills, restored.skills)
+  assert.equal(unavailable.releaseEvidence.status, 'unverified')
+  assert.equal(unavailable.releaseEvidence.manifestSha256, undefined)
+  assert.deepEqual(records, before)
+})
+
+test('a matching commit and body cannot certify another projection or a mismatched pinned tree', async t => {
+  const { root, source, git, guard, host, key, records } = await registeredGit(t)
+  const cache = new SourceCache(() => {})
+  t.after(() => cache.close())
+  const wrong = { ...source, git: { ...source.git, tree: git('rev-parse', 'HEAD^{tree}') } }
+  const wrongKey = publicationIdentity(wrong, root).key
+  records.set(wrongKey, { ...guard, key: wrongKey })
+  // Same commit and SKILL.md, different resource paths in the execution projection.
+  const inner = await loadSource({ id: 'other', name: 'Other', path: root, branch: 'main',
+    subdir: 'v1.0.0/skills', hideCompanions: true }, root, join(root, 'cache'))
+  assert.equal(inner.sourceCommit, source.git.commit)
+  assert.notEqual(inner.revision, guard.active)
+  records.set(key, { ...guard, active: inner.revision, payload: await encodeSnapshot(inner) })
+  const before = structuredClone(records)
+  for (const input of [source, wrong]) {
+    const row = await cache.read(input, root, false, false, host)
+    assert.equal(row.skills[0].content, 'Plan')
+    assert.equal(row.releaseEvidence.status, 'unverified')
+    assert.equal(row.releaseEvidence.manifestSha256, undefined)
+  }
+  assert.deepEqual(records, before)
+})
+
+test('revoking Skill access prevents both cold Git snapshot reads and reuse of a verified candidate', async t => {
+  const { host, agent, records } = await registeredGit(t)
+  const manager = new WorkflowManager('stable', () => {}, () => {})
+  t.after(() => manager.close())
+  const before = structuredClone(records)
+  let allowed = false, guards = 0
+  const restricted = { ...host, scope: who => allowed ? host.scope(who) : undefined,
+    guard: key => { guards++; return host.guard(key) } }
+  const provider = manager.provider(async () => restricted)
+  assert.deepEqual(await provider.list({ scope: agent }), { candidates: [], complete: false })
+  assert.equal(guards, 0)
+  allowed = true
+  const [candidate] = await provider.list({ scope: agent })
+  const def = await provider.get(candidate, { scope: agent })
+  assert.equal(manager.originOf(def).releaseEvidence.status, 'verified')
+  const prior = guards
+  allowed = false
+  assert.equal(await provider.get(candidate, { scope: agent }), undefined)
+  assert.equal(guards, prior)
+  assert.deepEqual(records, before)
 })
