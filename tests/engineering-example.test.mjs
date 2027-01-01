@@ -77,3 +77,22 @@ test('optional authoring pack exposes only the English entry and its three refer
   assert.deepEqual((await readdir(skill.resourcePath)).sort(), ['SKILL.md', 'references'])
   assert.deepEqual((await readdir(join(skill.resourcePath, 'references'))).sort(), ['collaboration-tools.md', 'terminology.md', 'versioned-release.md'])
 })
+
+test('document mapping is a standalone ordinary lookup, not a persistent or authoring method', async t => {
+  const cache = await mkdtemp(join(tmpdir(), 'workflows-mapping-'))
+  t.after(() => rm(cache, { recursive: true, force: true }))
+  const path = 'examples/workflows-mapping'
+  const loaded = await loadSource({ ...source, path, hideCompanions: true }, root, cache)
+  assert.deepEqual(loaded.skills.map(s => s.name), ['workflows-mapping'])
+  const [skill] = loaded.skills
+  const companion = await readFile(join(root, path, skill.name, 'SKILL.zh-CN.md'), 'utf8')
+  assert.deepEqual(companion.match(/`[^`]+`/g), skill.content.match(/`[^`]+`/g))
+  assert.deepEqual(await readdir(skill.resourcePath), ['SKILL.md'])
+  for (const text of [skill.content, companion]) {
+    assert.doesNotMatch(text, /\[mode=persistent\]|workflows_edit/)
+    for (const key of ['workflows_mapping', 'help', 'mapped', 'next', 'configuration', 'expectedRevision',
+      'operationId', 'delivery', 'decisions', 'collection', 'current', 'control.yaml', 'return_verified']) {
+      assert.ok(text.includes(key), key)
+    }
+  }
+})

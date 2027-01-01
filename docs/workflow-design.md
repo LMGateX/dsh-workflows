@@ -1,5 +1,9 @@
 # dsh-workflows：设计约定与实施计划
 
+[ADR-0008：通用交付映射](adr/0008-generic-delivery-projection.md)已认可，尚未实现。将字段、事件顺序、分组和状态归类交给可配置规则，复杂情况可选经批准的隔离 TypeScript 模块；插件统一校验并汇总。不要求工作流另写进度文档。GW1 只读 `control.yaml`，不追读另两类原件，缺失阶段显示未知。现版 `mode: "control"` 仍只显示调度参考。
+
+文档接入通常只做一次。[`workflows-mapping`](../examples/workflows-mapping/workflows-mapping/SKILL.zh-CN.md) 是普通按需指南，不是 `workflow-authoring`，不随业务持续加载。指南随包与工具声明临时暴露是两件事；后者的目标、触发和退出见上述决策。
+
 ## 隔离原型：原生运行回执
 
 [按激活保留有限观察](run-receipts.md)，不替代最新执行行、原生结算、在途与原件判断。默认不开启，不新增 Remote 或主动行为。只开观察限受权操作员；[另授会话读权](run-receipts.md#reader)才向当步实际调用者提供本人或直属范围的有限投影。没有全树历史、派发、自动许可或业务推断。

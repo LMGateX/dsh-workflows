@@ -6,6 +6,16 @@ Write the desired outcome before choosing tools. These are examples for the futu
 
 - The designated writer updates the original. The workflow describes fields; it does not grant access or select a checkout. Use the actual assignment for role, write scope and recipient.
 
+## Choose what the dashboard can show
+
+**One source can be enough.** Ask which original the user wants to expose and what a human should learn from it. A binding is a read-only view, not a new journal, task grant, acceptance or source of scheduling authority. Do not change the workflow schema, add a progress file or require another role to repeat a fact.
+
+- For an ordinary node list, map the stable batch and node keys, title, optional owner, stage and reason. Translate business stages into the four display categories. For example, `unassigned` is idle; `claimed` or `adopted` starts work; `dispatched`, `received`, `transferred`, `submitted`, `integrated`, `rejected` and `accepted` retain it. Only `return_verified` counts as completed in this example. Pair each `hold` with its own `lifted` target. Two open holds on one node mean one blocked node; lifting one keeps it blocked. T counts only in-progress nodes. Use the actual project terms, not this example as a default.
+- For a dispatch journal, check the installed contract. In 0.37.0 the single-journal form below shows dispatch references only. Do not mix its format with ordinary field selectors. `current` means the source was readable, not that progress is complete. A `display` event names a node; it says nothing about completion. Missing stages are unknown, not idle or zero.
+- Example: GW1 exposes only `control.yaml`. Verify the designated checkout and its working copy. Do not bind or follow node reports, target dispositions or the legacy ledger, even if the journal names them. Four active holds on three nodes do not mean four blocked nodes. Do not promise a completion count from titles and holds. The separate decision binding is unaffected.
+
+**Design versus installed capability.** The general design uses declarative rules for fields, ordering, grouping and status translation. A complex mapping may use an explicitly approved, isolated TypeScript mapper only if the host supports it. It receives only authorized input and returns data, never authority. Never run pasted code or load project scripts to fill a gap. Do not send proposed branch, nested-selector or mapper options unless `help` supports them. If the requested view is unsupported, explain the missing facts or capability; leave bindings intact.
+
 ## Document mappings
 
 When the task includes binding, have the authorized agent in the ordinary main session do it directly. Settings are an alternative, not a required confirmation. Do not change permissions or use another session. If the tool is absent, read authorized originals and report what remains unbound.

@@ -9,6 +9,10 @@
 
 ### 核源、绑定、解绑 / Check, bind, detach
 
+**按需使用 / On demand.** 若目录已提供[一次性映射指南](examples/workflows-mapping/workflows-mapping/SKILL.zh-CN.md)，用 `/workflows-mapping` 或普通读取一次。通常在会话首次接入时核源、绑定、回读即可；不要持续加载、逐轮重绑或调用创作助手代办。设置页和工具共用原绑定。
+
+If the catalog offers the [one-time mapping guide](examples/workflows-mapping/workflows-mapping/SKILL.md), invoke `/workflows-mapping` or read it once in normal mode. Usually check, bind and verify at session setup. Do not keep it active, bind every turn or invoke the authoring assistant for this. Settings and the tool share the binding.
+
 **Agent 直接操作（推荐）。** 已启用对应功能且获准时，告诉普通主会话要绑定哪一份交付原件、哪一份裁决文件或目录。Agent 查指定检出，按工作流和原件填写字段，无需用户再粘贴 JSON。界面与工具共用绑定；访问权限和推荐支持授权仍由用户管理。
 
 ```js
@@ -46,6 +50,10 @@ Use local paths relative to the main workspace, optionally under `.agents/worktr
 **只看调度。** 单独绑定计划控制册时，在交付映射中填入其 `plan` 作为批次，使用裸 YAML 和 `{"mode":"control"}`。只支持 `delivery-reference/1` 的 P 册，发布组倒排，组内事件按序；组数是观察修订。已有普通交付来源不能混用。只读已知调度，不代表验收、完成率或 T，不要求另写总览。允许滞后，以原件为准。
 
 **One file.** Use a named section and fence in any allowed `.md` file. For `.yaml` or `.yml` read the whole mapping, omitting `section` or setting it to `root`. Opening the source shows the entire document. To view dispatch only, bind one plain YAML `delivery-reference/1` P journal, use its plan as batch and `{"mode":"control"}` as the format. Newest groups come first; the group count is the observed revision. Do not mix with ordinary mappings. This may lag and never supplies acceptance, completion or T.
+
+**只读一册的例子 / One-source example.** GW1 只绑定 `control.yaml`。不因其中有路径就读取其他角色原件或旧册，不增设进度文件。`display` 只有标题；`current` 只说明来源可读。不要把未见阶段的节点当作未开始或已完成。普通映射中若以 `return_verified` 为完成，`accepted` 仍在办。
+
+For GW1, bind only `control.yaml`. Do not follow links to other roles’ originals or a legacy ledger, or create a progress file. A `display` event gives a title; `current` only confirms readability. Missing stages are neither idle nor complete. In an ordinary mapping that completes at `return_verified`, `accepted` is still in progress.
 
 「交付」：工作流 ID / **Workflow ID** `flow`，批次 / **Batch** `B07`，相对路径 / **Relative path** `plans/B07/delivery.md`。格式声明 / **Format JSON**:
 

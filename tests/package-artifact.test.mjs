@@ -120,14 +120,14 @@ test('locale metadata verification rejects unknown structure and changed public 
   ]) assert.throws(() => validatePackageLocale('locale/en.json', candidate), /locale|metadata/i)
 })
 
-test('exact package inventory contains 560 fixed files, 85 vendor files and 210 JS/DTS outputs', async () => {
-  assert.equal(FIXED_PACKED_FILES.length, 560)
-  assert.equal(EXPECTED_PACKED_FILES, 645)
+test('exact package inventory contains 562 fixed files, 85 vendor files and 210 JS/DTS outputs', async () => {
+  assert.equal(FIXED_PACKED_FILES.length, 562)
+  assert.equal(EXPECTED_PACKED_FILES, 647)
   assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 210)
   const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
   assert.equal(inventory.fileCount, 85)
   const members = await expectedTarMembers(root, inventory)
-  assert.equal(members.size, 645)
+  assert.equal(members.size, 647)
   for (const name of ['resources', 'git-worktrees', 'worktree-bindings', 'worktree-observations']) {
     assert.equal(members.has(`package/lib/controls/${name}.js`), false)
     assert.equal(members.has(`package/lib/types/controls/${name}.d.ts`), false)
@@ -175,14 +175,14 @@ test('bilingual source rejects extra files and symlinked resources before packin
   await assert.rejects(expectedTarMembers(temporary, { entries: [] }), /unexpected bilingual file: .*LICENSE/)
 })
 
-test('authoring package includes all four collections and only their reviewed text files', () => {
+test('authoring package includes all five collections and only their reviewed text files', () => {
   const guides = ['docs/workflow-guide.md', 'docs/workflow-author-guide.md', 'docs/bilingual-authoring.md']
   for (const inventory of [packageJson.files, PACKAGE_FILES_ALLOWLIST, FIXED_PACKED_FILES]) {
     for (const guide of guides) assert(inventory.includes(guide), guide)
     const examples = inventory.filter(path => path.startsWith('examples/'))
-    assert.equal(examples.length, 40)
+    assert.equal(examples.length, 42)
     assert(examples.every(path => path.endsWith('.md')))
-    for (const [name, count] of Object.entries({ notes: 1, notice: 2, 'workflow-authoring': 1, 'engineering-workflow': 10 })) {
+    for (const [name, count] of Object.entries({ notes: 1, notice: 2, 'workflow-authoring': 1, 'workflows-mapping': 1, 'engineering-workflow': 10 })) {
       const skills = examples.filter(path => path.startsWith('examples/' + name + '/') && path.endsWith('/SKILL.md'))
       assert.equal(skills.length, count, name)
     }

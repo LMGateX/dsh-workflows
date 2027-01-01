@@ -57,6 +57,8 @@ Reuse the project glossary. For ambiguous terms or changes to obligations, consu
 
 For collaboration, consult the [tool guide](references/collaboration-tools.md). When a workflow uses document mappings, guide the authorized ordinary main-session agent through `workflows_mapping` and its `help`: inspect the originals, map fields and verify the result. Do not require a settings-page handoff. State the source and fallback if unavailable. Never bypass authority or duplicate facts in a tracker.
 
+For one-time session setup, use `workflows-mapping` in normal mode if available, not this authoring guide. When designing a workflow, choose only the requested originals. Never require a progress copy or infer completion from a title.
+
 ### Optional: lead with a Markdown decision map
 
 For branching methods or handoffs, try a text tree, a decision table or labeled steps with explicit returns. Simple methods can just use ordered steps.
