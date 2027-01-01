@@ -2191,8 +2191,8 @@ test('a missing initial write acknowledgement cannot hide a durable use from shu
   assert.equal(original.value.cause, 'skills-disabled')
 })
 
-for (const change of ['sibling Team', 'owner Team', 'same-name replacement']) {
-  test(`real PTC: ${change} between reading and showing the mapping guide`, installed, async t => {
+for (const phase of ['before provider read', 'before root append']) for (const change of ['sibling Team', 'owner Team', 'same-name replacement']) {
+  test(`real PTC: ${change} ${phase} of the mapping guide`, installed, async t => {
     const run = await loop(t, await skills(t), accessLoop)
     await run.runtime.savePolicy(operator, policy(), 0, signal())
     await run.follow('Check available methods.')
@@ -2202,10 +2202,7 @@ for (const change of ['sibling Team', 'owner Team', 'same-name replacement']) {
     const board = teamFixture({ ctx, agents: ctx.agents, root: target }, { enabled: false })
     const tool = 'workflows_mapping', name = 'workflows-mapping'
     let interrupted = false, early
-    ctx.on('tools/result', (exec, result) => {
-      if (interrupted || exec.agent !== agent || exec.name !== 'run_code' || result.isError) return
-      if (!session.ownEvents().some(e => e.type === 'tool/ptc-dispatch' && e.data.rootCallId === exec.callId
-        && e.data.name === 'skill' && !e.data.isError)) return
+    const disrupt = () => {
       early = ctx.tools.getRegistration(tool, agent)
       if (change !== 'same-name replacement') {
         board.enabled = true
@@ -2214,6 +2211,16 @@ for (const change of ['sibling Team', 'owner Team', 'same-name replacement']) {
         target.session.append('team/mode', { enabled: false })
       } else run.shadow(name)()
       interrupted = true
+    }
+    if (phase === 'before provider read') ctx.on('tools/execute', (exec, next) => {
+      if (!interrupted && exec.agent === agent && exec.name === 'skill') disrupt()
+      return next()
+    })
+    else ctx.on('tools/result', (exec, result) => {
+      if (interrupted || exec.agent !== agent || exec.name !== 'run_code' || result.isError) return
+      if (!session.ownEvents().some(e => e.type === 'tool/ptc-dispatch' && e.data.rootCallId === exec.callId
+        && e.data.name === 'skill' && !e.data.isError)) return
+      disrupt()
     })
     const messages = await run.follow('Check the binding.', [
       ...program(`inspect(await tools.skill({ name: "${name}" }))`),

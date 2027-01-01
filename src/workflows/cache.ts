@@ -18,6 +18,7 @@ export function startEdit(guard: Guard, owner: string): Guard {
 
 interface Entry {
   key: string
+  path: string
   source: Source
   root: string
   guard?: Guard
@@ -50,7 +51,8 @@ export class SourceCache {
   private readonly timer: NodeJS.Timeout
   private checking = false
 
-  constructor(private readonly invalidate: () => void) {
+  constructor(private readonly invalidate: (path: string) => void,
+    private readonly previouslyBound?: (path: string) => boolean) {
     this.timer = setInterval(() => { void this.check() }, 2000)
     this.timer.unref()
   }
@@ -67,10 +69,10 @@ export class SourceCache {
   }
 
   private entry(source: Source, root: string) {
-    const { key } = publicationIdentity(source, root)
+    const { key, path } = publicationIdentity(source, root)
     let row = this.entries.get(key)
     if (!row) {
-      row = { key, source, root, observed: false, usedAt: Date.now(), generation: 0 }
+      row = { key, path, source, root, observed: false, usedAt: Date.now(), generation: 0 }
       this.entries.set(key, row)
     }
     row.usedAt = Date.now()
@@ -129,13 +131,20 @@ export class SourceCache {
     return next
   }
 
+  private changed(row: Entry, previous: string | undefined, revision: string) {
+    // Stopping background observation is not a release of every pinned reader.
+    // An explicit later publication still replaces the previously bound bytes.
+    if (previous !== revision && (row.observed || previous !== undefined && this.previouslyBound?.(row.path)))
+      this.invalidate(row.path)
+  }
+
   private publish(row: Entry, next: Loaded, stamp: string) {
-    const changed = row.value?.revision !== next.revision
+    const previous = row.value?.revision
     row.value = next
     row.stamp = stamp
     delete row.failure
     delete row.dirtyAt
-    if (row.observed && changed) this.invalidate()
+    this.changed(row, previous, next.revision)
   }
 
   private async commit(row: Entry, next: Loaded, stamp: string, host?: WorkflowHost, expected?: number) {
@@ -221,7 +230,7 @@ export class SourceCache {
       row.value = await restoreSnapshot(row.source, guard.active, guard.payload, await this.directory, this.controller.signal)
       if (row.source.git) row.pendingGitProof = true
       row.stamp = guard.stamp!
-      if (row.observed && previous !== guard.active) this.invalidate()
+      this.changed(row, previous, guard.active)
     } catch (error) {
       row.failure = message(error)
       // A damaged protected snapshot cannot promote an unreviewed working tree.

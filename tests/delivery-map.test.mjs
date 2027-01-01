@@ -792,7 +792,8 @@ test('upgrading a dispatch reference requires an explicit same-cut handoff and r
   const request = { ...bind, operationId: 'upgrade', expectedRevision: 1, mapping: grouped }
   await assert.rejects(f.map(request), { code: 'revision-conflict' })
   const transfer = { ...request, upgrade: { source: control.source, revision: 3 } }
-  await assert.rejects(f.map({ ...transfer, upgrade: { source: control.source, revision: 2 } }), { code: 'revision-conflict' })
+  await assert.rejects(f.map({ action: 'preview', mapping: grouped, expectedRevision: 1,
+    upgrade: { source: control.source, revision: 2 } }), { code: 'revision-conflict' })
   await assert.rejects(f.map(transfer), { code: 'revision-conflict' })
   const check = await f.map({ action: 'preview', mapping: grouped, upgrade: transfer.upgrade, expectedRevision: 1 })
   transfer.previewPin = check.pin
@@ -815,10 +816,15 @@ test('upgrading a dispatch reference requires an explicit same-cut handoff and r
 test('an upgrade never reinterprets another session’s active dispatch binding', async t => {
   const f = await controlFixture(t)
   await f.map({ ...bind, mapping: control })
+  const upgrade = { source: control.source, revision: 3 }
+  const preview = { action: 'preview', mapping: grouped, upgrade, expectedRevision: 1 }
+  const { pin } = await f.map(preview)
   await f.map({ ...bind, mapping: control }, 'other')
+  await assert.rejects(f.map(preview), { code: 'revision-conflict' })
   await assert.rejects(f.map({ ...bind, operationId: 'convert', expectedRevision: 1, mapping: grouped,
-    upgrade: { source: control.source, revision: 3 } }), { code: 'revision-conflict' })
+    upgrade, previewPin: pin }), { code: 'revision-conflict' })
   assert.equal((await f.observe()).deliveryMap.mode, 'control')
+  assert.equal((await f.map({ action: 'mapped' }, 'other')).configuration, 1)
 })
 
 test('the mapping guide can verify conversion metadata, not dashboard counts or node text', async t => {
@@ -862,6 +868,22 @@ test('a failed refresh reports a bounded diagnosis but no business text or guess
   f.text = journal.replace('kind: claimed', 'kind: do-not-expose')
   const view = (await f.observe()).deliveryMap
   assert.match(view.sources[0].issue, /unknown projection event at sequence 5/)
+  for (const [changed, issue] of [
+    [journal.replace('events:', 'events:\n- published_in: 4\n  items: []'), /empty publication 4/],
+    [journal.replace('plan: orchard', 'plan: private-name'), /delivery batch mismatch/],
+    [journal.replace('events:', 'lost:'), /invalid publication list/],
+    [journal.replace('kind: claimed, node: serve', 'kind: lifted, node: serve'), /invalid pause target at sequence 5/],
+    [journal.replace('id: P:4', 'missing: P:4'), /invalid event reference at sequence 4/],
+    [journal.replace('node: serve', 'node: []'), /invalid node at sequence 5/],
+    [journal.replace('label: Juice', 'label: []'), /invalid title at sequence 4/],
+    [journal.replace('seq: 5', 'seq: bad'), /invalid sequence in publication 3 at position 2/],
+  ]) {
+    f.text = changed
+    const failed = (await f.observe()).deliveryMap
+    assert.match(failed.sources[0].issue, issue)
+    assert.doesNotMatch(JSON.stringify(failed), /private-name|Juice/)
+    assert.equal(failed.progress, null)
+  }
   assert.doesNotMatch(JSON.stringify(view), /do-not-expose|Juice/)
   assert.equal(view.used, null)
 })

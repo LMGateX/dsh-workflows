@@ -176,20 +176,23 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     if (release && !released.has(release)) released.add(release)
     else generation++
   }))
-  function observeGuide(agent: Agent, initial: number): Observation {
+  function observeGuide(agent: Agent, initial: number, wantsMapping: boolean): Observation {
+    // A pending mapping read is revocable but not callable. Capture its own
+    // scope before provider lookup; a sibling can invalidate global discovery
+    // during that await without changing this reader or granting it anything.
+    const reserved = wantsMapping ? mapping?.(agent) : undefined
     const { session } = agent
     const observation: Observation = { agent }
     if (!authoring && !mapping) return observation
     const policy = ctx.get('execHostPolicy')
     if (policy?.canSwitchHosts(session)) observation.localAlias = policy.localAlias
-    // Web may attach the workspace after Agent creation. Bind at the provider's
-    // actual return, after pre-step refreshed this owner's scope, not at entry.
+    // Only the actual provider result can attach a pending callback.
     observation.guide = name => {
-      if (initial !== generation || session !== agent.session) return
+      if (session !== agent.session) return
+      if (name === MAPPING && reserved) return reserved
+      // A first slash step can acquire its workspace only at provider return.
+      if (initial !== generation) return
       const show = (name === AUTHORING ? authoring : mapping)?.(agent)
-      // The mapping callback owns a per-session pending read. It observes both
-      // real provider loss and scoped changes through the same fence as an open
-      // operation. A global catalog refresh alone is not loss of that read.
       if (show) return () => { if ((name === MAPPING || initial === generation) && session === agent.session) show() }
     }
     return observation
@@ -207,7 +210,7 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     const names = invokedSkillNames(messages ?? []).filter(name => name === AUTHORING || name === MAPPING)
     if (!names.length) return next()
     const { session } = agent
-    const observation = observeGuide(agent, generation)
+    const observation = observeGuide(agent, generation, names.includes(MAPPING))
     observation.direct = new Map(names.map(name => [name, undefined]))
     const decision = await lookup.run(observation, next)
     if (decision.kind === 'enter' && !signal.aborted) {
@@ -228,7 +231,7 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     if (!call || call.ptc !== !!exec.parent) return next()
     const initial = generation
     const name = (exec.arguments as { name?: string })?.name
-    const observation: Observation = name === AUTHORING || name === MAPPING ? observeGuide(agent, initial) : { agent }
+    const observation: Observation = name === AUTHORING || name === MAPPING ? observeGuide(agent, initial, name === MAPPING) : { agent }
     const outcome = await lookup.run(observation, next)
     if (outcome.isError || signal.aborted || observation.ambiguous) return outcome
     try {

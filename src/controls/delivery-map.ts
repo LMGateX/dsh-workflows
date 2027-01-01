@@ -23,8 +23,12 @@ function conversion(value: unknown): Conversion {
 function issue(error: unknown) {
   if (error instanceof ControlsError && error.code === 'invalid-input') {
     // Only report known parser coordinates; arbitrary YAML, key names and I/O paths remain private.
-    if (/^(?:unknown projection event|unknown pause|duplicate event reference|invalid event reference|completion conflicts with a pause) at sequence [0-9]+$/u.test(error.message)
-      || /^expected (?:publication [0-9]+|sequence [0-9]+ in publication [0-9]+)$/u.test(error.message)) return error.message
+    if (error.message === 'delivery batch mismatch' || error.message === 'invalid publication list') return error.message
+    if (/^(?:unknown projection event|unknown pause|duplicate event reference|invalid (?:event reference|node|stage|pause target|title|owner|reason)|completion conflicts with a pause|too many nodes) at sequence [0-9]+$/u.test(error.message)
+      || /^(?:expected|empty) publication [0-9]+$/u.test(error.message)
+      || /^invalid (?:publication at position|items in publication) [0-9]+$/u.test(error.message)
+      || /^invalid sequence in publication [0-9]+ at position [0-9]+$/u.test(error.message)
+      || /^expected sequence [0-9]+ in publication [0-9]+$/u.test(error.message)) return error.message
     return 'invalid document or mapping rules'
   }
   return 'source or worker unavailable'

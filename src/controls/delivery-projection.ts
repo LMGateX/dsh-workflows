@@ -69,10 +69,20 @@ function text(row: ObjectData, path?: string): string | null {
   return displayValue(path && get(row, path))
 }
 
-function ordered(value: unknown, path: string, wire?: 'descending' | 'ascending') {
-  const entries = boundedArray(value, 'projection stream', 4096).map(item => {
-    const data = record(item, 'projection entry')
-    return { data, order: revision(get(data, path), 'projection order') }
+// Keep diagnostics at the first failed coordinate, never include document values.
+function checked<T>(read: () => T, field: string, at: number): T {
+  try { return read() } catch { return invalid(`invalid ${field} at sequence ${at}`) }
+}
+function ordered(value: unknown, path: string, wire?: 'descending' | 'ascending', group?: number) {
+  if (!Array.isArray(value) || value.length > 4096) invalid(group ? `invalid items in publication ${group}` : 'invalid publication list')
+  const entries = value.map((item, index) => {
+    try {
+      const data = record(item, 'projection entry')
+      return { data, order: revision(get(data, path), 'projection order') }
+    } catch {
+      return invalid(group ? `invalid sequence in publication ${group} at position ${index + 1}`
+        : `invalid publication at position ${index + 1}`)
+    }
   })
   // Prescribed wire order must already be valid; sorting would hide violations.
   if (wire) return wire === 'descending' ? entries.reverse() : entries
@@ -95,31 +105,32 @@ export function projectDelivery(doc: ObjectData, batch: string, rule: DeliveryPr
   const seen = new Set<string>()
   for (const [index, { data, order: publication }] of groups.entries()) {
     if (publication !== index + 1) invalid(`expected publication ${index + 1}`)
-    const items = ordered(get(data, rule.items), rule.sequence, wire && 'ascending')
+    const items = ordered(get(data, rule.items), rule.sequence, wire && 'ascending', publication)
     if (!items.length) invalid(`empty publication ${publication}`)
     for (const { data: item, order } of items) {
       if (order !== seen.size + 1) invalid(`expected sequence ${seen.size + 1} in publication ${publication}`)
-      const node = segment(get(item, rule.node)), stage = segment(get(item, rule.stage))
+      const node = checked(() => segment(get(item, rule.node)), 'node', order)
+      const stage = checked(() => segment(get(item, rule.stage)), 'stage', order)
       const action = actions.get(stage)
-      const ref = id(get(item, rule.id), 'event reference')
+      const ref = checked(() => id(get(item, rule.id), 'event reference'), 'event reference', order)
       if (wire && ref !== wire.idPrefix + order) invalid(`invalid event reference at sequence ${order}`)
       if (seen.has(ref)) invalid(`duplicate event reference at sequence ${order}`)
       seen.add(ref)
       const row: Entry = nodes.get(node) ?? { node, stage: null, last: stage, title: null, owner: null,
         status: 'reference', holds: new Map() }
       row.last = stage
-      if (action === 'label') row.title = text(item, rule.title)
-      else if (action === 'hold') row.holds.set(ref, { stage, reason: text(item, rule.reason) || '—' })
+      if (action === 'label') row.title = checked(() => text(item, rule.title), 'title', order)
+      else if (action === 'hold') row.holds.set(ref, { stage, reason: checked(() => text(item, rule.reason), 'reason', order) || '—' })
       else if (action === 'lift') {
-        const target = id(get(item, rule.target!), 'pause reference')
+        const target = checked(() => id(get(item, rule.target!), 'pause reference'), 'pause target', order)
         if (!row.holds.delete(target)) invalid(`unknown pause at sequence ${order}`)
       } else if (action === 'idle' || action === 'inProgress' || action === 'completed' || action === 'transfer') {
         if (action !== 'transfer') { row.status = action; row.stage = stage }
-        row.owner = text(item, rule.owner) ?? row.owner
+        row.owner = checked(() => text(item, rule.owner), 'owner', order) ?? row.owner
       } else if (action !== 'ignore') invalid(`unknown projection event at sequence ${order}`)
       if (row.status === 'completed' && row.holds.size) invalid(`completion conflicts with a pause at sequence ${order}`)
       nodes.set(node, row)
-      if (nodes.size > 512) invalid('too many projection nodes')
+      if (nodes.size > 512) invalid(`too many nodes at sequence ${order}`)
     }
   }
   const progress = { completed: 0, inProgress: 0, blocked: 0 }

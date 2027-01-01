@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { isDeepStrictEqual } from 'node:util'
-import { isAbsolute, join } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
 import { mappingOrigin, observeSkillRead } from './skill-results.js'
@@ -14,6 +15,8 @@ import { eligibleSources } from './protection.js'
 import { sourceBirth, type Guard, type WorkflowHost, type WorkflowScope } from './host.js'
 import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type ReleaseDetails, type WorkflowRequest, type Source, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
 
+type BindingChange = { sessionId: string } | { workspaceId: string }
+
 interface Snapshot {
   primary: string | null
   sources: Info[]
@@ -24,6 +27,7 @@ interface Snapshot {
   skills: WorkflowView['skills']
 }
 
+const maxPublicationScopes = 4096
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 function sourceToken(source: Source, root: string) {
@@ -110,10 +114,25 @@ export class WorkflowManager {
 
   originOf(definition: SkillDefinition) { return this.origins.get(definition) }
 
+  // A publication can be observed through several source IDs, scoped roots,
+  // companion filters and pins. Remember all authorized consumers, including
+  // pins surviving observer reset. Forgetting one must never imply exclusivity.
+  private readonly observers = new Map<string, string | null>()
+  private observeWorkspace(path: string, workspaceId: string | null) {
+    const prior = this.observers.get(path)
+    if (prior === undefined) {
+      if (this.observers.size < maxPublicationScopes) this.observers.set(path, workspaceId)
+    } else if (prior !== workspaceId) this.observers.set(path, null)
+  }
+
   constructor(private readonly channel: string, private readonly changed: () => void,
     private readonly warn: (error: string) => void,
     private readonly nativeNames?: (scope: WorkflowScope, signal: AbortSignal) => Promise<Set<string>>) {
-    this.cache = new SourceCache(changed)
+    this.cache = new SourceCache(path => {
+      const workspaceId = this.observers.get(path)
+      if (workspaceId && path !== resolve(mappingSource.path)) this.bindingChanged({ workspaceId })
+      else this.changed()
+    }, path => this.observers.has(path) || this.observers.size >= maxPublicationScopes)
     this.matt = createMattPocockSkillProvider(channel, { diagnostic: warn })
     this.bundled = this.matt.list({}).then(rows => 'candidates' in rows ? rows.candidates : rows)
   }
@@ -125,10 +144,32 @@ export class WorkflowManager {
 
   // SkillRegistry invalidates all scopes synchronously. Mark only a proven
   // single-owner or workspace binding write, never a shared library change.
-  private invalidating: { sessionId: string } | { workspaceId: string } | undefined
+  private invalidating: BindingChange | undefined
   get bindingInvalidation() { return this.invalidating }
 
-  private bindingChanged(scope: { sessionId: string } | { workspaceId: string }) {
+  // A provider lookup can straddle a settings write. Only an authorized
+  // built-in mapping read may survive, and only with positive evidence for
+  // every intervening revision. Global or evicted revisions have no proof.
+  private readonly scopedChanges = new Map<number, BindingChange>()
+  private settingsChanged(change?: BindingChange) {
+    this.generation++
+    if (!change) return this.changed()
+    if (this.scopedChanges.size >= 128) this.scopedChanges.delete(this.scopedChanges.keys().next().value!)
+    this.scopedChanges.set(this.generation, change)
+    this.bindingChanged(change)
+  }
+
+  private independentMappingRead(generation: number, who: WorkflowScope, candidate?: SkillCandidate) {
+    if (!who.mappingEnabled || !who.sessionId || who.agent?.id !== who.sessionId || who.authoringSession
+      || !candidate || this.origins.get(candidate)?.source !== mappingOrigin) return false
+    for (let i = generation + 1; i <= this.generation; i++) {
+      const change = this.scopedChanges.get(i)
+      if (!change || ('sessionId' in change ? change.sessionId === who.sessionId : change.workspaceId === who.workspaceId)) return false
+    }
+    return true
+  }
+
+  private bindingChanged(scope: BindingChange) {
     const previous = this.invalidating
     this.invalidating = scope
     try { this.changed() } finally { this.invalidating = previous }
@@ -367,6 +408,17 @@ export class WorkflowManager {
     const pinKey = sessionId && scope.running ? snapshotKey(workspaceId, root, binding, settings, true) : key
     const pin = sessionId && this.pinned.get(sessionId)
     if (pin && scope.running && pin.key === pinKey) return pin.snapshot
+    // Register consumers before resolving the selection, not from the last
+    // publisher. Only the base directory is a path we can canonicalize: Git
+    // subdirectories can be virtual and disk subdirectories disallow links.
+    await Promise.all(selection(settings, binding).map(async source => {
+      if (source === 'matt') return
+      const { path } = publicationIdentity(source, root)
+      const base = publicationIdentity({ ...source, subdir: '.' }, root).path
+      const physical = await realpath(base).catch(() => undefined)
+      this.observeWorkspace(path, physical === base ? workspaceId : null)
+      if (physical && physical !== base) this.observeWorkspace(join(physical, relative(base, path)), null)
+    }))
     const next = await this.resolve(host, settings, binding, root, true)
     let result: Snapshot
     if (next.errors.length) {
@@ -411,7 +463,9 @@ export class WorkflowManager {
           return
         }
         if (current?.sessionId === who.sessionId && current?.workspaceId === who.workspaceId && current?.root === who.root
-            && current?.mappingEnabled === who.mappingEnabled && host === await getHost(signal) && generation === this.generation) {
+            && current?.mappingEnabled === who.mappingEnabled && host === await getHost(signal)) {
+          if (generation !== this.generation && (name !== MAPPING || value.errors.length || who.agent !== scope
+              || current.agent !== who.agent || !this.independentMappingRead(generation, who, row))) return
           return { ...value, host, scope: who, generation, row }
         }
       } catch (error) { signal?.throwIfAborted(); this.warn(message(error)) }
@@ -501,22 +555,19 @@ export class WorkflowManager {
     if (action === 'companions') {
       await applyCompanionPolicy(host, scope, request, signal, this.cache)
       this.cache.resetObservers()
-      this.generation++
-      this.changed()
+      this.settingsChanged()
       return this.request(host, scope, { workspaceId, action: 'read' }, signal)
     }
     if (action === 'authoring') {
       signal.throwIfAborted()
       await host.setAuthoring(workspaceId, request.enabled!, request.revision!)
-      this.generation++
-      this.bindingChanged({ workspaceId })
+      this.settingsChanged({ workspaceId })
       return this.request(host, scope, { workspaceId, action: 'read' }, signal)
     }
     if (action === 'inspect' || action === 'subscribe') {
       const response = await subscriptionRequest(host, scope, request, signal, this.cache)
       if (action === 'inspect' || response.errors.length) return response
-      this.generation++
-      this.changed()
+      this.settingsChanged()
       return this.request(host, scope, { workspaceId, action: 'read' }, signal)
     }
     // Settings metadata is still real. Do not synchronize or resolve the old
@@ -648,10 +699,9 @@ export class WorkflowManager {
       this.pinned.delete(sessionId)
     }
     if (action === 'switch' || action === 'save') {
-      this.generation++
-      if (action === 'switch' && sessionId) this.bindingChanged({ sessionId })
-      else if (action === 'save' && isDeepStrictEqual(previousLibrary, stored.library)) this.bindingChanged({ workspaceId })
-      else this.changed()
+      if (action === 'switch' && sessionId) this.settingsChanged({ sessionId })
+      else if (action === 'save' && isDeepStrictEqual(previousLibrary, stored.library)) this.settingsChanged({ workspaceId })
+      else this.settingsChanged()
       return this.request(host, scope, { workspaceId, action: 'read' }, signal)
     }
     let lastGood: Info[] | undefined

@@ -5,12 +5,13 @@ export declare const ownerToken: (value: string) => string;
 export declare function startEdit(guard: Guard, owner: string): Guard;
 export declare class SourceCache {
     private readonly invalidate;
+    private readonly previouslyBound?;
     private readonly entries;
     private directory?;
     private readonly controller;
     private readonly timer;
     private checking;
-    constructor(invalidate: () => void);
+    constructor(invalidate: (path: string) => void, previouslyBound?: ((path: string) => boolean) | undefined);
     close(): Promise<void>;
     resetObservers(): void;
     private entry;
@@ -18,6 +19,7 @@ export declare class SourceCache {
     private check;
     private stamp;
     private candidate;
+    private changed;
     private publish;
     private commit;
     private observe;
