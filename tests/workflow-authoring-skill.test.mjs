@@ -2,6 +2,14 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
+test('the shipped bilingual guide follows the independent workflow authoring path', async () => {
+  const text = await readFile(new URL('../docs/bilingual-authoring.md', import.meta.url), 'utf8')
+  const section = text.split('## 从编辑到发布')[1].split('## ')[0]
+  assert.match(section, /独立.*作者指南.*等价校验/)
+  assert.match(section, /有工具时.*`prepare`.*`ready`.*`blocked`/)
+  assert.match(section, /检查执行树.*有工具时.*`validate`.*独立模式.*等价校验/)
+})
+
 const collection = new URL('../examples/workflow-authoring/workflow-authoring/', import.meta.url)
 for (const file of ['SKILL.md', 'SKILL.zh-CN.md']) {
   test(`${file}: scope and optional Guide discovery stay visible in both languages`, async () => {
