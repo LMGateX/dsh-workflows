@@ -187,7 +187,10 @@ export function mountSkillResults(ctx: Context, disposers: (() => unknown)[], el
     observation.guide = name => {
       if (initial !== generation || session !== agent.session) return
       const show = (name === AUTHORING ? authoring : mapping)?.(agent)
-      if (show) return () => { if (initial === generation && session === agent.session) show() }
+      // The mapping callback owns a per-session pending read. It observes both
+      // real provider loss and scoped changes through the same fence as an open
+      // operation. A global catalog refresh alone is not loss of that read.
+      if (show) return () => { if ((name === MAPPING || initial === generation) && session === agent.session) show() }
     }
     return observation
   }

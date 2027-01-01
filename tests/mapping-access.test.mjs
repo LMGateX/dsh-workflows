@@ -73,6 +73,50 @@ async function paged(t, options) {
   return { f, call, read, map, first, checkout, commit }
 }
 
+for (const action of ['switch', 'save']) test(`another ${action === 'switch' ? 'session switch' : 'workspace save'} preserves the current page and grant`, async t => {
+  const { f, read, first } = await paged(t)
+  const { ctx, root, manager, mounted: { workflows } } = f
+  const original = ctx.tools.getRegistration(tool, root)
+  const workspaceId = action === 'switch' ? 'W' : 'other-workspace'
+  const scope = { workspaceId, root: root.session.header.cwd, running: false }
+  const { library, revision } = await workflows.read(workspaceId)
+  if (action === 'switch') {
+    const sessionId = 'other-session'
+    await manager.request(workflows, { ...scope, sessionId }, { action, workspaceId, sessionId, revision }, signal())
+    assert.equal((await workflows.session(sessionId, workspaceId)).sessionMode, 'pin')
+  } else {
+    const binding = { primary: null, extras: [], winners: {} }
+    await manager.request(workflows, scope, { action, workspaceId, revision, scope: 'workspace', settings: { library, binding } }, signal())
+    assert.equal((await workflows.read(workspaceId)).binding.primary, null)
+  }
+  assert.equal((await read(first.next)).sources[0].batch, 'B')
+  assert.equal(ctx.tools.getRegistration(tool, root), original)
+  assert.equal((await read()).configuration, 2)
+})
+
+for (const change of ['own switch', 'own workspace', 'shared fallback']) {
+  test(`${change} still invalidates an open mapping operation`, async t => {
+    const f = await mappingFixture(t)
+    await f.saveEnabledFixturePolicy(policy())
+    await f.openMapping()
+    const { ctx, root, manager, mounted: { workflows } } = f
+    assert.ok(ctx.tools.getRegistration(tool, root))
+    const workspaceId = change === 'shared fallback' ? 'other-workspace' : 'W'
+    const scope = { workspaceId, root: root.session.header.cwd, running: false }
+    const { library, revision } = await workflows.read(workspaceId)
+    if (change === 'own switch') {
+      await manager.request(workflows, { ...scope, sessionId: root.id }, { action: 'switch', workspaceId, sessionId: root.id, revision }, signal())
+    } else {
+      const off = { primary: null, extras: [], winners: {} }
+      const shared = change === 'shared fallback'
+      const settings = shared ? { library: { ...library, fallback: off }, binding: null } : { library, binding: off }
+      await manager.request(workflows, scope, { action: 'save', workspaceId, revision, scope: shared ? 'global' : 'workspace', settings }, signal())
+    }
+    assert.equal(ctx.tools.getRegistration(tool, root), undefined)
+    assert.equal((await f.execute(tool, { request: { action: 'mapped' } })).isError, true)
+  })
+}
+
 test('another owner entering Team loses its guide without interrupting the current page or readback', async t => {
   const other = actualAgent('other')
   let board

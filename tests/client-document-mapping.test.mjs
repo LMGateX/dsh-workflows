@@ -329,7 +329,8 @@ test('Conversion preview verifies the old revision and carries its upgrade throu
 test('A current legacy reference can switch rules explicitly at the same source revision without an unbind', async t => {
   const source = 'plans/log.yaml'
   const old = { batch: 'A', source, status: 'current', revision: 7, mapping: { workflowId: 'team', mode: 'control' } }
-  const { body, requests, field, fill, click } = await mount(t, request => request.action === 'mapped' ? page([old]) : { ok: false, error: 'revision-conflict' })
+  const { body, requests, field, fill, click } = await mount(t, request => request.action === 'mapped' ? page([old])
+    : request.action === 'preview' ? ok({ ...reading, revision: 7, commit: 'a'.repeat(40) }) : { ok: false, error: 'revision-conflict' })
   await click('Prepare conversion to grouped log')
   assert.deepEqual(['Workflow ID', 'Batch', 'Relative path'].map(name => field(name).value), ['team', 'A', source])
   assert.equal(JSON.parse(field('Format JSON').value).projection.node, 'node')
@@ -343,14 +344,16 @@ test('A current legacy reference can switch rules explicitly at the same source 
   await click('Cancel')
   await click('Review binding')
   assert.deepEqual(requests.map(r => r.request.action), ['mapped'])
+  assert.ok([...body.querySelectorAll('button')].find(el => el.textContent === 'Confirm binding').disabled)
+  await click('Preview source')
   await click('Confirm binding')
-  const { mapping, upgrade, action, expectedRevision } = requests[1].request
+  const { mapping, upgrade, action, expectedRevision } = requests[2].request
   assert.deepEqual({ action, upgrade, expectedRevision }, { action: 'map', upgrade: { source, revision: 7 }, expectedRevision: 6 })
   assert.deepEqual(mapping.checkout, { branch: 'topic', read: 'working-tree' })
   assert.equal(mapping.mode, undefined)
   assert.equal(mapping.projection.node, 'node')
   assert.match(body.textContent, /Version conflict/)
-  assert.equal(requests.length, 2)
+  assert.equal(requests.length, 3)
 })
 
 test('Legacy dispatch stays branch-free until explicitly converted to a grouped log', async t => {

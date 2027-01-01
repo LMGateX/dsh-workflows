@@ -2524,7 +2524,13 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         else {
           lastProviderChange = editGeneration
           if (!permissionsOnly) {
-            for (const agent of mappingGrants.keys()) closeMapping(agent)
+            const change = options.workflowManager?.bindingInvalidation
+            const affected = change && !released.has(change) ? change : undefined
+            if (affected) released.add(affected)
+            for (const [agent, grant] of mappingGrants) {
+              if (!affected || ('sessionId' in affected ? affected.sessionId === agent.id : affected.workspaceId === grant.workspace))
+                closeMapping(agent)
+            }
           }
         }
       }))
@@ -2614,7 +2620,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     // A fresh definition per operation also fences frozen native steps and PTC bindings.
     // Nothing in history, persisted state or another Agent can reconstruct a grant.
     const mappingName = 'workflows_mapping'
-    const mappingGrants = new Map<Agent, { tool: ToolDefinition; reader: ToolDefinition; controller: AbortController; current(): boolean }>()
+    // Track the exact read from provider return through root append. A pending
+    // read is revocable but never a declaration or execution grant.
+    const mappingGrants = new Map<Agent, { workspace: string; shown: boolean; tool: ToolDefinition; reader: ToolDefinition;
+      controller: AbortController; current(): boolean }>()
     const closeMapping = (agent: Agent) => {
       const grant = mappingGrants.get(agent)
       mappingGrants.delete(agent)
@@ -2623,7 +2632,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const mappingFor = (agent: Agent) => {
       const grant = mappingGrants.get(agent)
       if (!grant) return
-      try { if (grant.current()) return grant.tool } catch { /* Fail closed on loss of identity. */ }
+      try { if (grant.current()) return grant.shown ? grant.tool : undefined } catch { /* Fail closed on loss of identity. */ }
       closeMapping(agent)
     }
     // Lookup outside the include callbacks: ToolsService rejects reentrant reads.
@@ -2631,7 +2640,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const grant = mappingGrants.get(agent)
       if (!grant) return
       try {
-        if (ctx.tools.getRegistration('skill', agent) === grant.reader && ctx.tools.getRegistration(mappingName, agent) === grant.tool) return grant
+        if (ctx.tools.getRegistration('skill', agent) === grant.reader) {
+          if (!grant.shown) return
+          if (ctx.tools.getRegistration(mappingName, agent) === grant.tool) return grant
+        }
       } catch { /* A missing or ambiguous registration is not a grant. */ }
       closeMapping(agent)
     }
@@ -2650,18 +2662,21 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const current = () => !closing && registered() && visibleInRole(agent) && surfaces.get(agent)?.mapping === access
         && skillScopes.get(agent) === workspace && ctx.workspaceRegistry.resolveBySession(agent.id) === row
         && workspaceRoot(ctx, row) === root
+      const base = collaborationTools.get(mappingName)
+      if (!base || !current()) return
+      const grant = mappingGrants.get(agent) ?? { workspace, shown: false, tool: { ...base }, reader, controller: new AbortController(), current }
+      mappingGrants.set(agent, grant)
       return () => {
-        const base = collaborationTools.get(mappingName)
-        if (!base || !current() || mappingFor(agent)) return
-        mappingGrants.set(agent, { tool: { ...base }, reader, controller: new AbortController(), current })
+        if (mappingGrants.get(agent) !== grant || !grant.current()) return
+        grant.shown = true
         admittedMapping(agent)
       }
     }
     disposers.push(() => { for (const agent of mappingGrants.keys()) closeMapping(agent) })
     disposers.push(ctx.on('session/event', (session, event) => {
-      if (event.type !== 'turn/end' && event.type !== 'turn/start') return
+      if (event.type !== 'turn/end' && event.type !== 'turn/start' && event.type !== 'step/end') return
       const agent = ctx.agents.get(session.id)
-      if (agent?.session === session) closeMapping(agent)
+      if (agent?.session === session && (event.type !== 'step/end' || !mappingGrants.get(agent)?.shown)) closeMapping(agent)
     }))
     disposers.push(ctx.tools.include({
       get: (name, scope) => !visibleInRole(scope) ? undefined : scope && name === mappingName
@@ -3533,8 +3548,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     tool('workflows_inbox', 'Recover direct returns or explicitly dispose of exact versions. Never marks business work complete.',
       (raw, caller, signal) => delivery!.invoke('inbox', caller, caller.sessionId!, raw, signal))
     tool('workflows_mapping', 'Inspect, bind or detach this main session’s delivery and decision sources.', (raw, caller, signal) => {
-      if (raw.action !== 'mapped' && raw.action !== 'map' && raw.action !== 'unmap')
-        throw new RequestError('Use mapped, map, unmap, help or end.')
+      if (raw.action !== 'mapped' && raw.action !== 'map' && raw.action !== 'unmap' && raw.action !== 'preview')
+        throw new RequestError('Use mapped, map, preview, unmap, help or end.')
       return active.deliveryMap(caller, caller.sessionId!, raw, signal)
     })
     tool('workflows_recommendation', 'Prepare or adopt a recommendation for a new decision under explicit user preauthorization.', async (raw, caller, signal) => {

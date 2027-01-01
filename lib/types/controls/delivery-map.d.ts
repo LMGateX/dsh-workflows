@@ -31,7 +31,7 @@ export interface DeliveryMapView {
 }
 export declare function openDeliveryMap(instance: InstrumentInstance, open: <T extends {
     revision: number;
-}>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>, read: DeliverySourceReader, signal: AbortSignal, pool?: Pick<import('../compute/pool.js').ComputePool, 'project'>, beforeCommit?: () => Promise<void>): Promise<{
+}>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>, read: DeliverySourceReader, signal: AbortSignal, pool?: Pick<import('../compute/pool.js').ComputePool, 'project'>, beforeCommit?: () => Promise<void>, persist?: (write: () => Promise<boolean>) => Promise<boolean>): Promise<{
     readonly active: boolean;
     readonly configuration: number;
     apply: (request: unknown, authorize: () => Promise<void>) => Promise<{

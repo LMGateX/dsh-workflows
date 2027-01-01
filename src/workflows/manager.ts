@@ -123,6 +123,17 @@ export class WorkflowManager {
   // The native catalog cache key has no policy or Team mode component.
   permissionsChanged() { this.changed() }
 
+  // SkillRegistry invalidates all scopes synchronously. Mark only a proven
+  // single-owner or workspace binding write, never a shared library change.
+  private invalidating: { sessionId: string } | { workspaceId: string } | undefined
+  get bindingInvalidation() { return this.invalidating }
+
+  private bindingChanged(scope: { sessionId: string } | { workspaceId: string }) {
+    const previous = this.invalidating
+    this.invalidating = scope
+    try { this.changed() } finally { this.invalidating = previous }
+  }
+
   pinnedRoot(owner: string, workspaceId: string) {
     const pin = this.pinned.get(owner)
     return pin?.workspaceId === workspaceId ? pin.root : undefined
@@ -135,7 +146,7 @@ export class WorkflowManager {
     const owner = this.runningOwners.get(id) ?? this.holds.get(id) ?? id
     this.runningOwners.delete(id)
     this.holds.delete(id)
-    if (this.unbound.delete(id)) this.changed()
+    if (this.unbound.delete(id)) this.bindingChanged({ sessionId: owner })
     const pin = this.pinned.get(owner)
     // Do not turn a denied or not-yet-started lookup into membership. Retain
     // only the owner ID so the last native idle/disposal can release the pin.
@@ -172,7 +183,10 @@ export class WorkflowManager {
         for (const [id, family] of members) if (family === owner) members.delete(id)
       }
     }
-    if (retired || previous !== undefined && previous !== authoring) this.changed()
+    if (retired || previous !== undefined && previous !== authoring) {
+      if (owner) this.bindingChanged({ sessionId: owner })
+      else this.changed()
+    }
   }
 
   // The native registry can satisfy a list from cache without calling us. Pin before
@@ -184,7 +198,7 @@ export class WorkflowManager {
         this.unbound.set(agent.id, agent)
         return
       }
-      if (this.unbound.delete(agent.id)) this.changed()
+      if (this.unbound.delete(agent.id)) this.bindingChanged({ sessionId: scope.sessionId })
       this.observeMode(agent, scope)
       if (scope.authoringSession || this.runningOwners.has(agent.id)) return
       this.runningOwners.set(agent.id, scope.sessionId)
@@ -292,7 +306,7 @@ export class WorkflowManager {
             if (attempt < 2 && error instanceof Error && 'code' in error && error.code === 'revision-conflict') continue
             throw error
           }
-          if (existing) this.changed()
+          if (existing) this.bindingChanged({ sessionId })
         }
         return { settings, binding }
       }
@@ -495,7 +509,7 @@ export class WorkflowManager {
       signal.throwIfAborted()
       await host.setAuthoring(workspaceId, request.enabled!, request.revision!)
       this.generation++
-      this.changed()
+      this.bindingChanged({ workspaceId })
       return this.request(host, scope, { workspaceId, action: 'read' }, signal)
     }
     if (action === 'inspect' || action === 'subscribe') {
@@ -521,6 +535,7 @@ export class WorkflowManager {
       ? await syncSubscriptions(host, workspaceId, root, signal, this.cache)
       : { stored: await host.read(workspaceId), warnings: [] as string[] }
     let stored = state.stored
+    const previousLibrary = stored.library
     const warnings = [...state.warnings]
     if (action === 'discover') {
       // Do not resolve the active workflow, observe sources, or write a session pin.
@@ -634,7 +649,9 @@ export class WorkflowManager {
     }
     if (action === 'switch' || action === 'save') {
       this.generation++
-      this.changed()
+      if (action === 'switch' && sessionId) this.bindingChanged({ sessionId })
+      else if (action === 'save' && isDeepStrictEqual(previousLibrary, stored.library)) this.bindingChanged({ workspaceId })
+      else this.changed()
       return this.request(host, scope, { workspaceId, action: 'read' }, signal)
     }
     let lastGood: Info[] | undefined

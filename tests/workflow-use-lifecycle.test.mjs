@@ -2190,3 +2190,39 @@ test('a missing initial write acknowledgement cannot hide a durable use from shu
   assert.equal(original.value.current, 'invalidated')
   assert.equal(original.value.cause, 'skills-disabled')
 })
+
+for (const change of ['sibling Team', 'owner Team', 'same-name replacement']) {
+  test(`real PTC: ${change} between reading and showing the mapping guide`, installed, async t => {
+    const run = await loop(t, await skills(t), accessLoop)
+    await run.runtime.savePolicy(operator, policy(), 0, signal())
+    await run.follow('Check available methods.')
+    const sibling = await run.fork()
+    const { ctx, agent, session } = run
+    const target = change === 'owner Team' ? agent : sibling.agent
+    const board = teamFixture({ ctx, agents: ctx.agents, root: target }, { enabled: false })
+    const tool = 'workflows_mapping', name = 'workflows-mapping'
+    let interrupted = false, early
+    ctx.on('tools/result', (exec, result) => {
+      if (interrupted || exec.agent !== agent || exec.name !== 'run_code' || result.isError) return
+      if (!session.ownEvents().some(e => e.type === 'tool/ptc-dispatch' && e.data.rootCallId === exec.callId
+        && e.data.name === 'skill' && !e.data.isError)) return
+      early = ctx.tools.getRegistration(tool, agent)
+      if (change !== 'same-name replacement') {
+        board.enabled = true
+        target.session.append('team/mode', { enabled: true })
+        board.enabled = false
+        target.session.append('team/mode', { enabled: false })
+      } else run.shadow(name)()
+      interrupted = true
+    })
+    const messages = await run.follow('Check the binding.', [
+      ...program(`inspect(await tools.skill({ name: "${name}" }))`),
+      ...program('inspect(typeof tools.workflows_mapping)'),
+    ])
+    assert.ok(interrupted)
+    assert.equal(early, undefined)
+    const output = messages.filter(m => m.role === 'tool').slice(-2).map(m => m.content[0].text)
+    assert.match(output[0], /workflows_mapping/)
+    assert.equal(output[1].trim(), change === 'sibling Team' ? 'function' : 'undefined')
+  })
+}

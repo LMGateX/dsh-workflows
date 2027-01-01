@@ -150,6 +150,43 @@ test('a failed preview is never a failed durable write on the next request', asy
   assert.doesNotMatch(text, /durability-commit-failed|state unknown/)
 })
 
+test('worker admission failures before a map CAS do not report unknown durability', async t => {
+  const f = await ready(t)
+  await f.runtime.preStep(caller('root'), signal())
+  f.ports.compute = { async project() { throw new Error('compute-unavailable') } }
+  await assert.rejects(f.map(), /compute-unavailable/)
+  const messages = await f.runtime.preStep(caller('root'), signal())
+  const text = messages.flatMap(message => message.content.map(part => part.text)).join('')
+  assert.doesNotMatch(text, /durability-commit-failed|state unknown/)
+  assert.match(text, /Instrument state/)
+  assert.equal((await f.map({action: 'mapped'})).configuration, 0)
+})
+
+test('preview cannot reinterpret an unconverted legacy pause at the same source', async t => {
+  const f = await ready(t)
+  const prior = { ...mapping, display: { stage: 'phase' },
+    occupancy: { acquire: [], retain: ['hold'], release: [], idle: ['blocked'], overlay: [] } }
+  const nodes = [{ node: 'D01', phase: 'hold' }, { node: 'D02', phase: 'blocked' }]
+  const { text } = await legacyBinding(f, 1, prior, nodes)
+  f.text = text
+  await assert.rejects(f.map({ action: 'preview', mapping: prior, expectedRevision: 1 }), { code: 'revision-conflict' })
+  assert.equal(await f.units.get('delivery_workspace_' + sha('W').slice(0, 40))?.read(), undefined)
+  assert.equal((await f.observe()).deliveryMap.progress.blocked, 2)
+})
+
+test('refresh distinguishes same-revision drift, rollback and lost node without exposing contents', async t => {
+  const f = await controlFixture(t)
+  await f.map({ ...bind, mapping: grouped })
+  f.text = journal.replace('Juice', 'sensitive')
+  const changed = (await f.observe()).deliveryMap.sources[0]
+  assert.match(changed.issue, /rule [0-9a-f]{12}: content changed at revision 3/)
+  assert.doesNotMatch(changed.issue, /sensitive/)
+  f.text = journal.replace(/- published_in: 3[\s\S]*?(?=- published_in: 2)/, '')
+  assert.match((await f.observe()).deliveryMap.sources[0].issue, /revision regressed from 3 to 2/)
+  f.text = journal.replace('node: serve', 'node: press').replace('events:', 'events:\n- published_in: 4\n  items:\n  - {id: last, seq: 6, node: press, kind: claimed}')
+  assert.match((await f.observe()).deliveryMap.sources[0].issue, /missing prior node/)
+})
+
 test('revocation during mapped read cannot advance the prior source version', async t => {
   const f = await ready(t)
   await f.map()
@@ -756,6 +793,9 @@ test('upgrading a dispatch reference requires an explicit same-cut handoff and r
   await assert.rejects(f.map(request), { code: 'revision-conflict' })
   const transfer = { ...request, upgrade: { source: control.source, revision: 3 } }
   await assert.rejects(f.map({ ...transfer, upgrade: { source: control.source, revision: 2 } }), { code: 'revision-conflict' })
+  await assert.rejects(f.map(transfer), { code: 'revision-conflict' })
+  const check = await f.map({ action: 'preview', mapping: grouped, upgrade: transfer.upgrade, expectedRevision: 1 })
+  transfer.previewPin = check.pin
   assert.equal((await f.map(transfer)).appliedRevision, 2)
   await f.reopen()
   assert.equal((await f.map(transfer)).replayed, true)
@@ -779,6 +819,23 @@ test('an upgrade never reinterprets another session’s active dispatch binding'
   await assert.rejects(f.map({ ...bind, operationId: 'convert', expectedRevision: 1, mapping: grouped,
     upgrade: { source: control.source, revision: 3 } }), { code: 'revision-conflict' })
   assert.equal((await f.observe()).deliveryMap.mode, 'control')
+})
+
+test('the mapping guide can verify conversion metadata, not dashboard counts or node text', async t => {
+  const f = await mappingFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  await f.openMapping()
+  f.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text: journal })
+  const call = request => f.execute('workflows_mapping', { request })
+  assert.equal((await call({ ...bind, mapping: control })).isError, false)
+  const upgrade = { source: control.source, revision: 3 }
+  const review = await call({ action: 'preview', expectedRevision: 1, mapping: grouped, upgrade })
+  assert.equal(review.isError, false, review.error?.message)
+  assert.match(review.value.pin, /^[a-f0-9]{64}$/)
+  assert.doesNotMatch(JSON.stringify(review.value), /counts|total|blocked|partial|press|Juice/)
+  const action = { ...bind, operationId: 'converted', expectedRevision: 1, mapping: grouped, upgrade }
+  assert.equal((await call(action)).isError, true)
+  assert.equal((await call({ ...action, previewPin: review.value.pin })).isError, false)
 })
 
 test('operator preview is read-only, never gives identities to an agent and pins the exact observation', async t => {

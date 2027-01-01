@@ -45,6 +45,13 @@ export declare class WorkflowManager {
     constructor(channel: string, changed: () => void, warn: (error: string) => void, nativeNames?: ((scope: WorkflowScope, signal: AbortSignal) => Promise<Set<string>>) | undefined);
     close(): Promise<void>;
     permissionsChanged(): void;
+    private invalidating;
+    get bindingInvalidation(): {
+        sessionId: string;
+    } | {
+        workspaceId: string;
+    } | undefined;
+    private bindingChanged;
     pinnedRoot(owner: string, workspaceId: string): string | undefined;
     private releasing;
     get idleInvalidation(): object | undefined;

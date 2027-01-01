@@ -62,7 +62,7 @@ test('retired or coupled choices alone never publish a tool; application, childr
   assert.deepEqual(shown(f), [])
 })
 
-test('only an ordinary owner with record and window gets mappings and recommendation preparation', async t => {
+test('only an ordinary owner with record and window gets recommendation preparation without an idle mapping tool', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(selected({ record: true, window: true }))
   assert.deepEqual(shown(f), ['workflows_recommendation'])

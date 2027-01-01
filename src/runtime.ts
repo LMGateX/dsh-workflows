@@ -659,13 +659,13 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   }
 
   const deliveryBindings = async (instance: InstrumentInstance, signal: AbortSignal, caller: HostCaller, sessionId: string,
-    cut = ordinaryOwnerCut(sessionId)) => {
+    cut = ordinaryOwnerCut(sessionId), trackWrites = false) => {
     if (!ports.readDeliverySource) return undefined
     return openDeliveryMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal, ports.compute, async () => {
       const { identity: who, view } = await modelIdentity(caller, sessionId, signal)
       if (!cut() || canonical(view.instance) !== canonical(instance) || !projectionOwner(view, sessionId, who.scope)
           || !deliveryEnabled(view.policy)) denied('delivery authority changed before publication')
-    })
+    }, trackWrites ? write => committing(instance.instrumentInstanceId, write) : undefined)
   }
   async function decisionBindings(instance: InstrumentInstance, signal: AbortSignal, consumption?: (storage: object) => void) {
     const read = ports.readDeliverySource
@@ -1647,13 +1647,20 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const run = async () => {
         await authorize()
         if (input.action !== 'mapped' && input.action !== 'map' && input.action !== 'unmap'
-            && !(caller.kind === 'user' && kind === 'delivery' && input.action === 'preview')
+            && !(kind === 'delivery' && input.action === 'preview' && (caller.kind === 'user' || input.upgrade !== undefined))
             && !(kind === 'decisions' && (input.action === 'prepare' || input.action === 'adopt')))
           throw new ControlsError('invalid-input','unsupported document operation')
         if (kind === 'delivery') {
-          const store = await deliveryBindings(view.instance, signal, caller, sessionId, currentOwner)
+          const store = await deliveryBindings(view.instance, signal, caller, sessionId, currentOwner, true)
           if (!store) denied('delivery source unsupported')
-          if (input.action !== 'mapped') return store.apply(input, authorize)
+          if (input.action !== 'mapped') {
+            const result = await store.apply(input, authorize)
+            if (caller.kind === 'agent' && 'counts' in result) {
+              const { counts: _humanOnly, ...metadata } = result
+              return metadata
+            }
+            return result
+          }
           const result = mappedPage(await store.view(null), store.configuration, input)
           await authorize()
           if (caller.kind === 'user') return { ...result, sources: result.sources.map(row => {
@@ -1703,7 +1710,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         return { next, recommendations: recommendations.filter(item => page.sources.some(s => s.workflowId === item.workflowId)) }
       }
       if (input.action === 'preview') return run()
-      return input.action === 'mapped' || input.action === 'prepare' ? queue.run(run) : track(view.instance.instrumentInstanceId, run)
+      return kind === 'delivery' || input.action === 'mapped' || input.action === 'prepare'
+        ? queue.run(run) : track(view.instance.instrumentInstanceId, run)
     },
     async notificationCommitted(ownerSessionId,notificationId,messageId){
       if (retiredNotification(notificationId)) return

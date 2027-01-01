@@ -328,8 +328,8 @@ function MappingReview({ draft, mode, t, review }: { draft: Draft; mode: Mode; t
   return h('div', { style: grid },
     h('strong', null, draft.source),
     object(review.request.upgrade) && h('strong', null, t(
-      `从调度参考转为分组日志 · 同一原件修订 ${review.request.upgrade.revision}。确认后按新规则显示已知状态，不解绑、不改原件。`,
-      `Convert dispatch reference to grouped log at source revision ${review.request.upgrade.revision}. Confirmation changes status rules without unbinding or editing the file.`)),
+      `从调度参考转为分组日志 · 同一原件修订 ${review.request.upgrade.revision}。请先预览原件再确认，不解绑、不改原件。`,
+      `Convert dispatch reference to grouped log at source revision ${review.request.upgrade.revision}. Preview the source before confirming. The original file stays unchanged.`)),
     object(review.request.mapping) && review.request.mapping.mode === 'control' && h('span', null,
       t('调度参考 · 仅供查看，不统计交付进度。', 'Dispatch reference · read only, no delivery metrics.')),
     h('span', null, t('工作流 ID：', 'Workflow ID: ') + draft.workflowId,
@@ -468,8 +468,9 @@ function MappingEditor({ t, view, remote, observer, active = true, mode }: Props
           mode === 'delivery' && object(review.request.mapping) && review.request.mapping.mode !== 'control'
             && button(t('预览原件', 'Preview source'), () => void preview(review), review.preview === 'loading'),
           button(review.detach ? t('确认解绑', 'Confirm unbind') : t('确认绑定', 'Confirm binding'), () => {
-            if (typeof review.preview !== 'string') void request(review.preview ? { ...review.request, previewPin: review.preview.pin } : review.request)
-          }, typeof review.preview === 'string', true)))
+            if (typeof review.preview !== 'string' && (!review.request.upgrade || review.preview))
+              void request(review.preview ? { ...review.request, previewPin: review.preview.pin } : review.request)
+          }, typeof review.preview === 'string' || (!!review.request.upgrade && !review.preview), true)))
       : h('div', { style: grid },
         page.sources.length === 0 ? h('span', null, t('尚未绑定来源', 'No sources bound')) : h('div', { style: grid },
           h('strong', null, kind === 'delivery' ? t('交付批次', 'Delivery batches') : t('裁决来源（单文件和集合）', 'Decision sources (files and collections)')),

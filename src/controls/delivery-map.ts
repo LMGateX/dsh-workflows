@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { ControlsError, boundedArray, freeze, id, increment, invalid, record, revision } from './validation.js'
 import { digest, extractDelivery, handleFor, parseDeliveryMapping, pauseRules } from './delivery-map-source.js'
 import type { DeliveryMapping, DeliveryProgress, DeliveryRow } from './delivery-map-source.js'
@@ -41,6 +42,8 @@ export interface DeliveryMapView {
 }
 const keyOf = (workflowId: string, localTicketId: string) => JSON.stringify([workflowId, localTicketId])
 const conflict = (): never => { throw new ControlsError('revision-conflict', 'delivery mapping changed; read mapped again') }
+// An unconfirmed preview expires on restart; durable receipt replay is checked first.
+const previewScope = randomBytes(32).toString('hex')
 function knownCounts(rows: readonly DeliveryRow[]) {
   const result = { total: rows.length, unknown: 0, completed: 0, inProgress: 0, blocked: 0, idle: 0 }
   for (const row of rows) result[row.status === 'reference' ? 'unknown' : row.status]++
@@ -125,6 +128,21 @@ function selectors({ mapping, legacyPause }: Binding) {
   const terms = (values: readonly string[]) => values.filter(term => declared.has(term)).sort()
   return digest(JSON.stringify([batch, revision, rows, key, display, phases, terms(pause.start), terms(pause.end), pause.ref, pause.target, ...location]))
 }
+function diagnosis(binding: Binding, problem: string) {
+  return 'projection' in binding.mapping || binding.mapping.checkout
+    ? { issue: `rule ${selectors(binding).slice(0, 12)}: ${problem}` } : {}
+}
+function difference(previous: Binding, current: Binding, barrier?: Barrier): string {
+  const floor = barrier && barrier.revision >= previous.revision ? barrier : mark(previous)
+  const observed = mark(current)
+  if (observed.rootHash !== floor.rootHash) return 'working root changed'
+  if (observed.selectors !== floor.selectors) return 'interpretation changed'
+  if (observed.revision < floor.revision) return `revision regressed from ${floor.revision} to ${observed.revision}`
+  if (observed.revision === floor.revision && observed.hash !== floor.hash) return `content changed at revision ${floor.revision}`
+  const ids = new Set(observed.nodes)
+  const missing = floor.nodes.findIndex(node => !ids.has(node))
+  return missing >= 0 ? `missing prior node at position ${missing + 1}` : 'source or identity conflict'
+}
 function mark(binding: Binding): Barrier {
   return { key: sourceKey(binding.mapping), rootHash: binding.rootHash, revision: binding.revision, hash: binding.hash,
     selectors: selectors(binding), nodes: binding.nodes.map(digest) }
@@ -163,7 +181,8 @@ const parseWorkspace = immutableDocumentParser<Workspace>(value => {
 export async function openDeliveryMap(instance: InstrumentInstance,
   open: <T extends { revision: number }>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>,
   read: DeliverySourceReader, signal: AbortSignal, pool?: Pick<import('../compute/pool.js').ComputePool, 'project'>,
-  beforeCommit?: () => Promise<void>) {
+  beforeCommit?: () => Promise<void>,
+  persist: (write: () => Promise<boolean>) => Promise<boolean> = write => write()) {
   const workspaceKey = digest(instance.controlWorkspaceId), key = sessionKey(instance)
   const store = await open('delivery_workspace_' + workspaceKey.slice(0, 40), parseWorkspace)
   const raw = await store.read()
@@ -203,7 +222,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     signal.throwIfAborted()
     if (beforeCommit) await beforeCommit()
     signal.throwIfAborted()
-    if (workspace !== snapshot || !await store.compareAndSwap(snapshot.revision, candidate)) conflict()
+    if (workspace !== snapshot || !await persist(() => store.compareAndSwap(snapshot.revision, candidate))) conflict()
     workspace = candidate
     doc = next
     handles = identityIndex(next.bindings).keys
@@ -256,7 +275,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     if (mapping) {
       const result = await load(mapping)
       const { binding } = result
-      if (old && !follows(old, binding)) conflict()
+      if (old && (!follows(old, binding) || !upgrade && selectors(old) !== selectors(binding))) conflict()
       if (upgrade) {
         // Only an explicit conversion of this session’s verified dispatch reference.
         // Retain the same file, bytes, publication, stable IDs and workspace watermark.
@@ -268,8 +287,8 @@ export async function openDeliveryMap(instance: InstrumentInstance,
         transition = { before: selectors(old), after: selectors(binding), revision: old.revision,
           content: old.hash, source: sourceKey(mapping) }
       } else if (!compatible(binding)) conflict()
-      const pin = digest(JSON.stringify([key, expected, mapping, upgrade, binding.hash, binding.rootHash, result.token]))
-      if (previewPin && pin !== previewPin) conflict()
+      const pin = digest(JSON.stringify([previewScope, key, expected, mapping, upgrade, binding.hash, binding.rootHash, result.token]))
+      if ((upgrade && !preview || previewPin !== undefined) && pin !== previewPin) conflict()
       if (preview || previewPin || upgrade || mapping.checkout || pool) {
         const last = await read(instance, mapping.source, signal, false, mapping.checkout)
         if (result.root !== last.root || result.text !== last.text || result.token !== last.token) conflict()
@@ -304,7 +323,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
         const current = follows(old, result.binding) && compatible(result.binding)
         sources[index] = { batch, source, ...location, ...(result.token ? { commit: result.token.split(':')[0]! } : {}),
           revision: result.binding.revision, readAt: Date.now(), status: current ? 'current' : 'stale',
-          ...(!current && 'projection' in old.mapping ? { issue: 'source revision or rule changed' } : {}) }
+          ...(!current ? diagnosis(old, difference(old, result.binding, workspace.barriers.find(b => b.key === sourceKey(old.mapping)))) : {}) }
         if (current) {
           loaded.set(batch, result)
           if (result.binding.revision > old.revision) bindings[index] = result.binding
@@ -312,7 +331,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
       } catch (error) {
         signal.throwIfAborted()
         sources[index] = { batch, source, ...location, revision: null, readAt: null, status: 'unavailable',
-          ...('projection' in old.mapping || checkout ? { issue: issue(error) } : {}) }
+          ...diagnosis(old, issue(error)) }
       }
     }))
     // A worker result is not a lease on the file or the branch. Reopen after
@@ -329,7 +348,8 @@ export async function openDeliveryMap(instance: InstrumentInstance,
       }
       loaded.delete(batch)
       bindings[index] = doc.bindings[index]!
-      sources[index] = { batch, source, ...(checkout ? { checkout } : {}), revision: null, readAt: null, status: 'unavailable' }
+      sources[index] = { batch, source, ...(checkout ? { checkout } : {}), revision: null, readAt: null, status: 'unavailable',
+        ...diagnosis(bindings[index]!, 'source changed or access lost on recheck') }
     }))
     // Test proposed additions together, retaining the reserved identities of unavailable sources.
     const { conflicts } = identityIndex(bindings)

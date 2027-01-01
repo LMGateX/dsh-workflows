@@ -31,5 +31,5 @@ export async function mappingFixture(t, options = {}) {
     for (const message of decision.messages) root.session.append('user/message', message, { surfaceOp: 'append' })
     return decision.messages
   }
-  return { ...f, openMapping }
+  return { ...f, manager, openMapping }
 }

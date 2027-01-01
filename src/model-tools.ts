@@ -99,6 +99,8 @@ function inboxResult(raw: Record<string, unknown>, data: Record<string, unknown>
 function mappingResult(who: ModelIdentity, raw: Record<string, unknown>, data: Record<string, unknown>) {
   const identity = identityFields(who)
   const documentKind = raw.kind ?? 'delivery'
+  if (documentKind === 'delivery' && raw.action === 'preview' && data.action === 'preview' && raw.upgrade !== undefined)
+    return modelEnvelope('detail', identity, { documentKind, ...pick(data, ['action', 'configuration', 'revision', 'pin', 'ruleVersion', 'commit']) })
   if (raw.action === 'mapped' && Array.isArray(data.sources) && Number.isSafeInteger(data.configuration)) {
     const sources = data.sources.map(value => {
       const row = object(value)

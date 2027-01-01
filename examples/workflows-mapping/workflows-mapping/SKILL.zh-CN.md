@@ -15,7 +15,7 @@ description: 普通 DSH 主会话一次性配置或修复交付、裁决文档�
 
 ## 只映射指定范围
 
-- **分组日志**：填 `workflowId`、`source`、`batch`、`projection`。按实际字段和 `states` 配置发布组、组内条目、顺序、节点、状态和暂停引用。不要求工作流改格式。GW1 **只读** `control.yaml`，不跟读旧册、节点报告或目标处置。`display` 只提供标题，不能证明完成或 T。可选 `checkout` 用实际 `branch` 与 `read`：`working-tree` 包含未提交内容，`git` 只读指定本地分支提交。旧 `mode:"control"` 保持调度参考；只有明确要求转换并核对同一原件、同版、无其他绑定阻碍时，才在映射请求顶层附 `upgrade:{source,revision}`，不先解绑。
+- **分组日志**：填 `workflowId`、`source`、`batch`、`projection`。按实际字段和 `states` 配置发布组、组内条目、顺序、节点、状态和暂停引用。不要求工作流改格式。GW1 **只读** `control.yaml`，不跟读旧册、节点报告或目标处置。`display` 只提供标题，不能证明完成或 T。可选 `checkout` 用实际 `branch` 与 `read`：`working-tree` 包含未提交内容，`git` 只读指定本地分支提交。旧 `mode:"control"` 保持调度参考。只有明确获准、同一原件同一修订且无其他读取者冲突时才转换，不先解绑。先用 `request: {action:"preview",kind:"delivery",expectedRevision,mapping,upgrade:{source,revision}}`，核对 `ruleVersion` 和原件修订。确认后沿用相同的 `mapping` 和 `upgrade`，在新操作的顶层加 `previewPin`（原样取 `pin`）。仅核映射元数据，内容或权限变化时停止重核。
 - **普通交付表**：声明 `rows`、`key`（批次、节点）、`revision`、`display`、互斥的 `occupancy` 分组及可选的 `pause` 规则。Markdown 另填 `section`。覆盖实际阶段。若 `accepted` 仍待归还，应保留在办；把 `return_verified` 映为释放。同一节点两条独立暂停仍只算一个阻塞节点。不猜缺失阶段，不传未支持的选择器或代码。
 - **裁决目录**：填 `workflowId`、`source` 和 `collection:{id,branch,layout:"monthly",prefix:"DEC",extension:"yaml"}`，沿用原集合 ID、实际检出分支、布局及文件约定。不从批次猜 ID，不覆盖章节或行字段。单份裁决文件省略 `collection`。一类绑定变了，不连带改另一类。
 
