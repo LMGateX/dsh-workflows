@@ -280,6 +280,71 @@ test('a user replaces a mapped source; an older editor cannot unbind its replace
   })
 })
 
+test('a grouped log in a working tree shows known holds without inventing progress', async ({ boot }) => {
+  let resume
+  const source = '.agents/worktrees/editorial/control.yaml'
+  const checkout = { branch: 'editorial', read: 'working-tree' }
+  async function check(command) {
+    expect(await command('grouped-state')).toMatchObject({
+      configuration: 1, sources: [{ source, revision: 1, status: 'current', checkout }],
+      used: null, progress: null,
+      partial: { total: 112, unknown: 109, blocked: 3, completed: 0, idle: 0, inProgress: 0 },
+    })
+  }
+  await boot({ worker, grouped: true }, async ({ open, current, command }) => {
+    resume = current.id
+    const panel = await mappingEditor(open, current, 'delivery')
+    await input(panel, '工作流 ID').fill('editorial')
+    await input(panel, '批次').fill('B08')
+    await input(panel, '相对路径').fill(source)
+    await input(panel, '分支').fill(checkout.branch)
+    await input(panel, '读取方式').selectOption(checkout.read)
+    await button(panel, '填入分组日志示例').click()
+    await button(panel, '核对绑定').click()
+    const { mapping } = JSON.parse(await panel.locator('pre').innerText())
+    expect(mapping).toMatchObject({ source, checkout, projection: { groups: 'events', items: 'items',
+      states: { label: ['display'], transfer: ['transferred'] } } })
+    expect(mapping).not.toHaveProperty('mode')
+    await button(panel, '预览原件').click()
+    const preview = panel.locator('[data-wf-source-preview]')
+    for (const fact of ['观察修订 1', '仅供参考', '共 112 个节点', '已知阻塞 3', '状态未知 109', 'T 未知'])
+      await expect(preview).toContainText(fact)
+    expect(await command({ kind: 'delivery' })).toMatchObject({ configuration: 0, sources: [] })
+    await confirmBinding(panel, source)
+    await expect(panel).toContainText('原文修订 1')
+    await check(command)
+    const page = await open('dark', current)
+    const strip = page.locator('[data-wf-document]')
+    const counts = strip.locator('[data-wf-counts]')
+    await expect(counts).toContainText('仅供参考')
+    await expect(counts).toContainText('状态未知 109')
+    await expect(counts).toContainText('共 112 个节点')
+    await expect(counts).not.toContainText(/未开始|完成|%/)
+    await expect(strip.locator('[data-input-entrance=T]')).toHaveText('T 未知')
+    const blocked = counts.locator('[data-node-status=blocked]')
+    await expect(blocked).toHaveText('已知阻塞 3')
+    await blocked.click()
+    const articles = page.locator('[data-wf-panel]').getByRole('article')
+    await expect(articles).toHaveCount(3)
+    const both = articles.filter({ hasText: 'Chapter 61' })
+    await expect(both).toContainText('Missing figures')
+    await expect(both).toContainText('Missing captions')
+    await strip.locator('[data-input-entrance=T]').click()
+    await expect(articles).toHaveCount(112)
+    await expect(articles.filter({ hasText: 'Chapter 112' })).toContainText('状态未知')
+  })
+  await boot({ worker, resume }, async ({ open, current, command }) => {
+    expect(current.id).toBe(resume)
+    await check(command)
+    const page = await open('light', current, 'en-US')
+    const strip = page.locator('[data-wf-document]')
+    await expect(strip).toContainText('For reference only')
+    await expect(strip).toContainText('Known blocked 3')
+    await expect(strip).toContainText('Status unknown 109')
+    await expect(strip.locator('[data-input-entrance=T]')).toHaveText('T unknown')
+  })
+})
+
 test('a user binds the decision file and enables support; the lead adopts a new proposal without answering it', async ({ boot }) => {
   const decision = { question: '核对目录和正文？', context: '新版已排版。', impact: '延迟一天',
     options: [{ key: 'A', label: '确认' }, { key: 'B', label: '重排' }], recommendation: 'A' }

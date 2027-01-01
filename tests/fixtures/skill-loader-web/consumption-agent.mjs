@@ -47,7 +47,7 @@ export async function configure(ctx, rpc, { cwd = project, reviewMetadata = '', 
 // AgentLoop, prompt assembly, provider registry and (for PTC) nested dispatcher.
 export async function driver(ctx, load) {
   const { LlmAdapter, createUserMessage } = await load('llm')
-  let pending, requests
+  let pending = [], requests
   ctx.llm.registerAdapter([provider], new class extends LlmAdapter {
     async resolveModel(provider, id) { return { provider, id, name: id, toolUpdate: 'in-history', context: id === 'unpriced' ? undefined : { contextWindow: windows[id] } } }
     async *stream(request) {
@@ -58,14 +58,13 @@ export async function driver(ctx, load) {
         return
       }
       requests.push(request)
-      if (pending?.retry) {
-        pending = pending.call
+      if (pending[0]?.retry) {
+        pending.shift()
         yield { type: 'finish', reason: { kind: 'error', failure: { code: 'UNKNOWN', message: 'offline attempt' } } }
         return
       }
-      if (pending) {
-        const { name, args } = pending
-        pending = undefined
+      if (pending.length) {
+        const { name, args } = pending.shift()
         yield { type: 'block-start', index: 0, blockType: 'tool-call' }
         yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: randomUUID(), name, arguments: JSON.stringify(args) } }
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
@@ -99,14 +98,18 @@ export async function driver(ctx, load) {
       async function turn(call, message = 'Continue.', kind = 'user', retry = false) {
         requests = []
         if (retry) ctx.once('agent/request-finish', async () => ({ kind: 'retry' }))
-        pending = retry ? { call, retry } : call
+        // Arrays script consecutive tool steps without injecting another user turn.
+        pending = Array.isArray(call) ? [...call] : call ? [call] : []
+        if (retry) pending.unshift({ retry })
+        const expected = pending.length + 1
         agent.followup(createUserMessage({ content: [{ type: 'text', text: message }], source: { kind } }))
         await agent.whenIdle()
-        if (requests.length !== (call ? 2 : 1) + Number(retry)) {
+        if (requests.length !== expected) {
           const tail = agent.session.ownEvents().slice(-6).map(e => [e.type, e.data?.error?.message, e.data?.reason])
           assert.fail(`${preset} ${call?.name ?? 'text'}: ${requests.length} requests; ${JSON.stringify(tail).slice(-600)}`)
         }
         const failedAttempt = retry ? requests.shift() : undefined
+        if (Array.isArray(call)) return requests
         const [before, after] = requests
         const result = after?.messages.findLast(m => m.role === 'tool')
         if (call) assert.ok(result)

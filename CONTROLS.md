@@ -1,4 +1,4 @@
-# DSH Workflows 0.37.0 · 协作指南 / Collaboration guide
+# DSH Workflows 0.38.0 · 协作指南 / Collaboration guide
 
 <a id="delivery-map"></a>
 ## 文档映射 / Document mappings
@@ -38,16 +38,87 @@ inspect(await call({ action: "mapped", kind: "decisions" }))
 3. Choose **Document type**, review source health and select **Load more sources** to the last page. No sources bound differs from a failed read. Fill in the identity and relative path separately. Paste a workflow declaration into **Format JSON** or provide your own. It describes fields, stages, pauses or layout, not a location, branch, identity or grant. Template updates never replace confirmed rules.
 4. Prepare the original, select **Review binding**, verify each field, **Confirm binding** and check the saved source. To replace a source, **Unbind → Confirm unbind**, then bind again. Before moving a collection, preserve its observation revision for [handoff](MIGRATION.md#document-handoff). Unbinding keeps files and version checks. If unconfirmed, stale or revoked, reread before acting; do not blindly retry or reuse credentials.
 
-**来源。** 只用主工作区内的本地相对路径，可明确指定 `.agents/worktrees/<名称>/…`。不用绝对路径、其他隐藏目录、软链接或 `..`。每份文件不超过 1 MiB。字段按字面读取。改动递增正整数 `revision`；合法新增条目不用重绑。重复键、未知事件、同版异文、回退、不可读或混版时先核源，受影响合计按未知处理，不填零、不补位、不恢复旧会话账。撤权停止展示；换会话重新核源与权限。 同一工作区的同一来源和节，交接或解绑后也不能改用不同字段重新解释旧内容。多源汇总再核一遍工作区与原文；这不是跨文件事务，写者仍应协调发布。
+**来源。** 只用主工作区内的本地相对路径，可明确指定 `.agents/worktrees/<名称>/…`。不用绝对路径、其他隐藏目录、软链接或 `..`。每份文件不超过 1 MiB。普通行表字段按字面读取。普通行表改动递增正整数 `revision`；合法新增条目不用重绑。重复键、未知事件、同版异文、回退、不可读或混版时先核源，受影响合计按未知处理，不填零、不补位、不恢复旧会话账。撤权停止展示；换会话重新核源与权限。 除下述旧调度参考显式转换外，同一工作区的同一来源和节，交接或解绑后也不能改用不同字段重新解释旧内容。多源汇总再核一遍工作区与原文；这不是跨文件事务，写者仍应协调发布。
 
-Use local paths relative to the main workspace, optionally under `.agents/worktrees/<name>/…`. No absolute paths, other hidden directories, symlinks or `..`. Use literal keys, at most 1 MiB per file and increasing positive `revision` values. Valid additions need no rebind. Duplicate keys, unknown events, conflicting or older revisions, unavailable or mixed sources mean unknown totals, not zero or a fallback ledger. Recheck the source. Stop display on revocation; verify rights and sources again on handoff. Keep selectors stable for the same workspace, source and section even across handoff or detach. Multiple sources are checked again against their original workspace and text. This is not a cross-file transaction; coordinate publication.
+Use local paths relative to the main workspace, optionally under `.agents/worktrees/<name>/…`. No absolute paths, other hidden directories, symlinks or `..`. At most 1 MiB per file. Ordinary row mappings use literal keys and increasing positive `revision` values. Valid additions need no rebind. Duplicate keys, unknown events, conflicting or older revisions, unavailable or mixed sources mean unknown totals, not zero or a fallback ledger. Recheck the source. Stop display on revocation; verify rights and sources again on handoff. Except for explicit dispatch conversion, keep selectors stable for the same workspace, source and section even across handoff or detach. Multiple sources are checked again against their original workspace and text. This is not a cross-file transaction; coordinate publication.
+
+<a id="grouped-delivery"></a>
+### 分组事件映射 / Grouped event logs
+
+在获权的普通主会话用 `/workflows-mapping`，或用 `skill` 普通读取同名内置指南。操作工具从下一次请求起可见；斜杠首步先核原件。看完、回读或取消后调用 `{"request":{"action":"end"}}`，不解绑。日常请求不带这个工具；缺权限、同名冲突或目录不可用时，核设置和实际来源，不用外部同名指南代替。裁决推荐的权限不随它改变。
+
+In an authorized ordinary main session, invoke `/workflows-mapping` or read the built-in Skill normally. The tool appears on the next request. Inspect the source first. After readback or cancellation call `{"request":{"action":"end"}}`. Turn end also closes the tool, not the binding. An external namesake cannot enable it. Settings remain available independently.
+
+**只选择一个入口。** 例如工作流 `software-engineering-workflow`、批次 `GW1`、工作区相对路径 `.agents/worktrees/workbench-center-integration/docs/implementation/delivery/plans/GW1/control.yaml`。选择「工作树」和实际检出分支 `workbench-center-integration`，把下面的规则放入「格式 JSON」，或点「填入分组日志示例」。不读其他角色文件，不生成进度表。
+
+```json
+{
+  "projection": {
+    "batch": "plan",
+    "groups": "events",
+    "items": "items",
+    "publication": "published_in",
+    "sequence": "seq",
+    "node": "node",
+    "stage": "kind",
+    "id": "id",
+    "target": "for",
+    "title": "label",
+    "owner": "owner",
+    "reason": "reason",
+    "states": {
+      "idle": [
+        "unassigned"
+      ],
+      "inProgress": [
+        "claimed",
+        "adopted",
+        "dispatched",
+        "received",
+        "submitted",
+        "integrated",
+        "rejected",
+        "accepted"
+      ],
+      "completed": [
+        "return_verified"
+      ],
+      "hold": [
+        "hold"
+      ],
+      "lift": [
+        "lifted"
+      ],
+      "label": [
+        "display"
+      ],
+      "ignore": [
+        "amend",
+        "permit_correction",
+        "review_route"
+      ],
+      "transfer": [
+        "transferred"
+      ]
+    }
+  }
+}
+```
+
+- 路径与分支不是格式字段。工具请求把 `checkout: {branch, read}` 与 `source`、`projection` 并列。指定 `working-tree` 使用实际检出，含未提交及未跟踪文件；`git` 读取指定本地分支的固定提交，不切分支、不拉远端。两者都要求本地 Git 提交，认工作区内的主树或真实登记的工作树。未选分支保留原文件读取方式。
+- `batch`、`groups` 从文档读取，`publication`、`items` 从各组读取，其余从单条事件读取，支持点分字段路径。字段可改名，不写代码。支持裸 YAML、严格 JSON、Markdown 指定二级标题下的单一围栏。组号及全局序号从 1 连续，按其升序归并；组数为修订。事件标识唯一。阶段集合不可重叠，不认识的事件拒绝而非忽略。
+- `label` 只改标题；`transfer` 不重算开工。`hold` 按节点和事件 ID 暂停，`lift` 的 `target` 只解除一条。完成与仍有效的暂停冲突则拒绝。仅 `display` 的行未知。原件有效但覆盖不全时显示已知数和未知项，T 未知，不以相减推算未开始。观察不代表可派工或技术签收。
+- 「核对绑定」检查参数；可点「预览原件」只读计算覆盖。确认时若预览内容变化，重新核对。旧调度绑定请先点「准备转为分组日志」，核对原件和规则后再确认；工具用同一来源 `upgrade:{source,revision}`，不是自动转换。保留旧修订和稳定节点，不允许其他会话仍绑定相同原件时换解释，不用解绑重置水位。
+- 映射只读数据，不接受脚本。各来源的解析和归并在共享工作线程池按负载调度。工作区、分支、原文或权限有疑点时，不拿旧进度补空。
+
+Select one authorized source. In the UI use the grouped-log example or the format above; provide the checkout separately. `working-tree` includes local edits; `git` reads a pinned local commit without switching branches. The tool takes `checkout:{branch,read}` beside `source` and `projection`. Fields can use dotted paths relative to the document, publication or item. Ascending contiguous group and event numbers start at one. Labels are not phases. A transfer keeps the stage, and a lift cancels only its referenced hold. Explicit release is completion. Partial coverage shows known counts and unknown entries, not a fabricated T. Preview reads the file without writing and pins confirmation. Convert a legacy dispatch reference only explicitly, at the same source and revision with no competing binding. No scripts or linked documents run.
 
 <a id="delivery-format"></a>
 ### 交付示例 / Delivery example
 
 **单文件。** 任意合规 `.md` 文件沿用下例唯一二级标题和围栏；`.yaml` / `.yml` 使用同样的数据，无需标题或围栏，格式 JSON 省略 `section` 或设为 `root`。打开来源会显示整份文件。
 
-**只看调度。** 单独绑定计划控制册时，在交付映射中填入其 `plan` 作为批次，使用裸 YAML 和 `{"mode":"control"}`。只支持 `delivery-reference/1` 的 P 册，发布组倒排，组内事件按序；组数是观察修订。已有普通交付来源不能混用。只读已知调度，不代表验收、完成率或 T，不要求另写总览。允许滞后，以原件为准。
+**旧版兼容：只看调度。** 单独绑定计划控制册时，在交付映射中填入其 `plan` 作为批次，使用裸 YAML 和 `{"mode":"control"}`。只支持 `delivery-reference/1` 的 P 册，发布组倒排，组内事件按序；组数是观察修订。已有普通交付来源不能混用。只读已知调度，不代表验收、完成率或 T，不要求另写总览。允许滞后，以原件为准。
 
 **One file.** Use a named section and fence in any allowed `.md` file. For `.yaml` or `.yml` read the whole mapping, omitting `section` or setting it to `root`. Opening the source shows the entire document. To view dispatch only, bind one plain YAML `delivery-reference/1` P journal, use its plan as batch and `{"mode":"control"}` as the format. Newest groups come first; the group count is the observed revision. Do not mix with ordinary mappings. This may lag and never supplies acceptance, completion or T.
 

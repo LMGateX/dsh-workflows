@@ -1,4 +1,4 @@
-# Workflows 0.37.0 · DSH 0.4.1-alpha.2
+# Workflows 0.38.0 · DSH 0.4.1-alpha.2
 
 精确匹配 [alpha.2 标签](https://github.com/deepseek-ai/deepseek-harness/tree/361c7c02f1cdfd9afb63042cbbdf7f909d127754)，对照 [alpha.1 到 alpha.2 的差异](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.4.1-alpha.1...dsh-v0.4.1-alpha.2)。以下 0.35.0 记录仅作历史对照。
 

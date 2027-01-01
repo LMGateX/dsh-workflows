@@ -315,7 +315,7 @@ test('mapped reminders keep settings first and put pending before S in compact a
 test('the document icon opens each bound file in this session’s right sidebar, never another workspace or session', { skip: !hostRoot }, async t => {
   const view = snapshot('native-owner')
   const sources = [{ batch: 'Fall', source: '.agents/worktrees/秋/Fall/plan.yaml' }, { batch: 'Winter', source: 'Winter/queue.yml' },
-    { batch: 'Spring', source: 'Spring/updates.md' }]
+    { batch: 'Spring', source: 'Spring/updates.md' }, { batch: 'Summer', source: 'Summer/log.json' }]
   const deliveryMap = { sources, used: 0, total: 1, capacity: 8, progress: { completed: 0, inProgress: 0, blocked: 1 } }
   const workspace = { workspaceId: view.instance.controlWorkspaceId, path: '/project #1', sessionIds: [view.sessionId] }
   let mounted = view.sessionId
@@ -338,13 +338,14 @@ test('the document icon opens each bound file in this session’s right sidebar,
     ['dsh-resource://file/session/native-owner//project%20%231/.agents/worktrees/%E7%A7%8B/Fall/plan.yaml', { destination: 'sidebar' }],
     ['dsh-resource://file/session/native-owner//project%20%231/Winter/queue.yml', { destination: 'sidebar' }],
     ['dsh-resource://file/session/native-owner//project%20%231/Spring/updates.md', { destination: 'sidebar' }],
+    ['dsh-resource://file/session/native-owner//project%20%231/Summer/log.json', { destination: 'sidebar' }],
   ])
   mounted = 'another-session'
   await React.act(async () => path(sources[0].source).click())
   assert.match(f.container.textContent, /无法打开文档/)
   mounted = view.sessionId; workspace.sessionIds = ['other-owner']
   await React.act(async () => path(sources[1].source).click())
-  assert.equal(opened.length, 3)
+  assert.equal(opened.length, 4)
   assert.equal(f.initial.fullCalls.length, 0)
 })
 
@@ -367,6 +368,20 @@ for (const status of ['current', 'stale', 'unavailable']) test(`Dispatch referen
   assert.equal(!!panel.querySelector('time'), status !== 'unavailable')
   assert.match(panel.textContent, status === 'current' ? /Fall[/]K.*Design.*已实收.*暂停.*hold A/ : status === 'stale' ? /过期/ : /无法读取/)
   assert.doesNotMatch(panel.textContent, /T 未知|切换到T|任务|未开始|完成|负责人|进行中/)
+})
+
+test('A partial reading shows known blockers and unknown nodes without a T estimate or a full read', { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  const source = { batch: 'Autumn', source: 'work/events.yaml', status: 'current' }
+  const partial = { total: 112, blocked: 3, unknown: 109, completed: 0, idle: 0, inProgress: 0 }
+  const deliveryMap = { sources: [source], used: null, total: null, capacity: 8, progress: null, partial }
+  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok({ ...progress(view), deliveryMap }) })
+  const strip = f.container.querySelector('[data-wf-document]')
+  assert.equal(strip.querySelector('[data-input-entrance=T]').textContent, 'T 未知')
+  assert.equal(strip.querySelector('[data-node-status=blocked]')?.textContent, '已知阻塞 3')
+  assert.match(strip.textContent, /仅供参考.*状态未知 109.*共 112 个节点/)
+  assert.doesNotMatch(strip.textContent, /T [03]|完成 0|未开始 0|进度未知/)
+  assert.equal(f.initial.fullCalls.length, 0)
 })
 
 test('the compact dock links only current sources while aggregate progress is unknown', { skip: !hostRoot }, async t => {

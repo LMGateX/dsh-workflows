@@ -1,5 +1,7 @@
+import type { IndexBatch, IndexPlan } from '../controls/delivery-index-batch.js';
+import type { DeliveryMapping } from '../controls/delivery-map-source.js';
 import { type Headroom } from './resources.js';
-import { type ComputeInput } from './task.js';
+import { type Projection } from './task.js';
 interface Options {
     probe?: () => Headroom;
     idleMs?: number;
@@ -15,12 +17,15 @@ export declare class ComputePool {
     private readonly retiring;
     private readonly lanes;
     private readonly busy;
+    private lastKind?;
     private queued;
     private serial;
     private ceiling;
+    private parserCeiling;
+    private projections;
     private sampleAt;
     private growAt;
-    private retryAt;
+    private readonly retryAt;
     private timer;
     private closed;
     private readonly counters;
@@ -39,15 +44,21 @@ export declare class ComputePool {
         bytesIn: number;
         bytesOut: number;
     };
-    run(input: ComputeInput, { lane, signal }: {
+    run(input: IndexBatch, options: {
         lane: string;
         signal?: AbortSignal | undefined;
-    }): Promise<import("../controls/delivery-index-batch.js").IndexPlan>;
+    }): Promise<IndexPlan>;
+    project(text: string, mapping: DeliveryMapping, legacyPause: boolean, options: {
+        lane: string;
+        signal: AbortSignal;
+    }): Promise<Projection>;
+    private submit;
     private spawn;
     private retire;
     private failure;
     private drain;
     private cancel;
+    private nextLane;
     private pump;
     dispose(): Promise<void>;
 }

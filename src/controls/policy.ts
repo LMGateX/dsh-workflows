@@ -104,14 +104,15 @@ export function recordTool(policy: EffectivePolicy): ToolSelection['record'] {
   return !policy.decisionOnly && policy.tools.record === true
 }
 
-/** Select names, not authority. Actual registration and caller authorization are still mandatory. */
+/** An authorization prerequisite, not a standing tool declaration. */
+export function mappingAllowed(policy: EffectivePolicy, owner: boolean): boolean {
+  return owner && fullCollaboration(policy) && recordTool(policy) && policy.tools.window && policy.features.windows.requested
+    && (policy.features.pendingDecisions.status === 'configured' || policy.features.ticketProgress.status === 'configured')
+}
+
+/** Select standing names only. Actual registration and caller authorization are still mandatory. */
 export function selectedTools(policy: EffectivePolicy, owner: boolean): string[] {
-  // Old sparse policy keys remain readable but cannot register retired tools.
-  if (!owner || !fullCollaboration(policy) || !recordTool(policy) || !policy.tools.window || !policy.features.windows.requested)
-    return []
-  const decisions = policy.features.pendingDecisions.status === 'configured'
-  if (decisions) return ['workflows_mapping', 'workflows_recommendation']
-  return policy.features.ticketProgress.status === 'configured' ? ['workflows_mapping'] : []
+  return mappingAllowed(policy, owner) && policy.features.pendingDecisions.status === 'configured' ? ['workflows_recommendation'] : []
 }
 
 /** No new-work automation and no guessed numeric capacities. */

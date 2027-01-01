@@ -102,6 +102,270 @@ for (const source of ['docs/progress.md', 'docs/进度.yaml', '.agents/worktrees
   })
 }
 
+test('The grouped log example fills only the format draft, never a source or a confirmed binding', async t => {
+  const { body, requests, field, fill, click } = await mount(t)
+  await fill('Workflow ID', 'my-project')
+  await fill('Batch', 'Autumn')
+  await fill('Relative path', 'project/events.yaml')
+  await click('Use grouped log example')
+  assert.match(body.textContent, /display.*title.*unknown/i)
+  assert.deepEqual(JSON.parse(field('Format JSON').value), { projection: {
+    batch: 'plan', groups: 'events', items: 'items', publication: 'published_in', sequence: 'seq', node: 'node', stage: 'kind',
+    id: 'id', target: 'for', title: 'label', owner: 'owner', reason: 'reason',
+    states: { idle: ['unassigned'], inProgress: ['claimed', 'adopted', 'dispatched', 'received', 'submitted', 'integrated', 'rejected', 'accepted'],
+      transfer: ['transferred'], completed: ['return_verified'], hold: ['hold'], lift: ['lifted'], label: ['display'], ignore: ['amend', 'permit_correction', 'review_route'] },
+  } })
+  assert.deepEqual(['Workflow ID', 'Batch', 'Relative path'].map(name => field(name).value), ['my-project', 'Autumn', 'project/events.yaml'])
+  assert.deepEqual(requests.map(r => r.request), [{ action: 'mapped', kind: 'delivery' }])
+})
+
+test('The grouped log example preserves an unfinished format until the user clears it', async t => {
+  const { body, requests, field, fill, click } = await mount(t)
+  const unfinished = '{"rows": "mine",'
+  await fill('Format JSON', unfinished)
+  const example = [...body.querySelectorAll('button')].find(node => node.textContent === 'Use grouped log example')
+  await act(async () => example.click())
+  assert.equal(field('Format JSON').value, unfinished)
+  assert.match(body.textContent, /clear.*format/i)
+  await fill('Format JSON', '')
+  await click('Use grouped log example')
+  assert.equal(JSON.parse(field('Format JSON').value).projection.node, 'node')
+  assert.equal(requests.length, 1)
+})
+
+for (const read of ['working-tree', 'git']) test(`Grouped log review separates ${read} scope from format and does not claim a reading`, async t => {
+  const source = read === 'git' ? 'plans/log.json' : '.agents/worktrees/next/plans/log.yml'
+  const checkout = { read, branch: 'delivery/autumn' }
+  const { body, requests, field, fill, click } = await mount(t, acknowledged({ batch: 'Autumn', source, revision: 1, status: 'current', checkout, commit: 'a'.repeat(40) }))
+  await fill('Workflow ID', 'my-project')
+  await fill('Batch', 'Autumn')
+  await fill('Relative path', source)
+  await fill('Branch', checkout.branch)
+  await fill('Read from', read)
+  await click('Use grouped log example')
+  const { projection } = JSON.parse(field('Format JSON').value)
+  await click('Review binding')
+  const preview = body.cloneNode(true)
+  preview.querySelector('pre').remove()
+  assert.match(preview.textContent, /events\[\]\.items\[\].*node.*published_in.*seq/s)
+  assert.match(preview.textContent, /delivery\/autumn/)
+  assert.match(preview.textContent, /display.*title only.*return_verified.*completed/i)
+  assert.match(body.textContent, /only this file.*not read/i)
+  assert.match(body.textContent, read === 'git' ? /excludes uncommitted/i : /includes uncommitted/i)
+  assert.deepEqual(requests.map(r => r.request.action), ['mapped'])
+  await click('Confirm binding')
+  assert.deepEqual(requests[1].request.mapping, { workflowId: 'my-project', batch: 'Autumn', source, checkout, projection })
+  assert.match(body.textContent, /delivery\/autumn.*aaaaaaaa/)
+})
+
+test('Grouped log review refuses mixed rules, embedded authority, ambiguous stages and incomplete checkouts', async t => {
+  const { body, requests, field, fill, click } = await mount(t)
+  await fill('Workflow ID', 'custom')
+  await fill('Batch', 'B')
+  await fill('Relative path', 'team/log.md')
+  await click('Use grouped log example')
+  const { projection } = JSON.parse(field('Format JSON').value)
+  for (const format of [{ projection, rows: 'nodes' }, { projection, checkout: { read: 'git', branch: 'main' } },
+    { projection: { ...projection, source: 'other.yaml' } }, { projection: { ...projection, groups: undefined } },
+    { projection: { ...projection, states: { idle: ['queued'], completed: ['queued'] } } },
+    { projection: { ...projection, states: { script: ['run'] } } }, { projection: { ...projection, target: undefined } }]) {
+    await fill('Format JSON', JSON.stringify({ section: 'work', ...format }))
+    await click('Review binding')
+    assert.match(body.querySelector('[role=alert]')?.textContent ?? '', /Format JSON|projection/)
+  }
+  await fill('Format JSON', JSON.stringify({ section: 'work', projection: { ...projection, groups: 'log', items: 'changes', node: 'unit.key', states: { label: ['title'] } } }))
+  await fill('Read from', 'git')
+  await click('Review binding')
+  assert.match(body.querySelector('[role=alert]')?.textContent ?? '', /branch/i)
+  await fill('Branch', 'main')
+  await click('Review binding')
+  assert.match(body.textContent, /log\[\]\.changes\[\].*unit.key/)
+  assert.equal(requests.length, 1)
+})
+
+const reading = { action: 'preview', configuration: 6, revision: 1, pin: 'f'.repeat(64),
+  counts: { total: 112, blocked: 3, unknown: 109, inProgress: 0, completed: 0, idle: 0 } }
+async function reviewDelivery(t, preview, grouped = false) {
+  const source = grouped ? 'plans/events.yaml' : 'work.md'
+  const reply = acknowledged({ batch: 'B', source, revision: 1, status: 'current' })
+  const panel = await mount(t, request => request.action === 'preview' ? preview() : reply(request))
+  await panel.fill('Workflow ID', 'user')
+  await panel.fill('Batch', 'B')
+  await panel.fill('Relative path', source)
+  if (grouped) await panel.click('Use grouped log example')
+  await panel.click('Review binding')
+  return panel
+}
+test('Optional source preview reads just the proposed grouped mapping and pins only its confirmation', async t => {
+  const { body, requests, click } = await reviewDelivery(t, () => ok(reading), true)
+  const mapping = JSON.parse(body.querySelector('pre').textContent).mapping
+  assert.deepEqual(requests.map(r => r.request.action), ['mapped'])
+  await click('Preview source')
+  assert.deepEqual(requests[1].request, { kind: 'delivery', action: 'preview', mapping, expectedRevision: 6 })
+  const result = body.querySelector('[data-wf-source-preview]').textContent
+  assert.match(result, /Observed revision 1.*For reference only.*112 nodes.*Known blocked 3.*Status unknown 109.*T unknown/)
+  assert.doesNotMatch(body.textContent, /does not read|T 0|[Cc]ompleted 0|[Nn]ot started 0|fff{20}/)
+  assert.equal(requests.length, 2)
+  await click('Confirm binding')
+  assert.deepEqual(requests.map(r => r.request.action), ['mapped', 'preview', 'map', 'mapped'])
+  assert.deepEqual(requests[2].request, { kind: 'delivery', action: 'map', expectedRevision: 6, mapping,
+    operationId: requests[2].request.operationId, previewPin: reading.pin })
+  assert.ok(requests[2].request.operationId)
+})
+
+test('Ordinary row preview shows full coverage and its commit; cancelling discards its pin', async t => {
+  const commit = 'ac'.repeat(20)
+  const counts = { total: 6, blocked: 1, unknown: 0, inProgress: 2, completed: 3, idle: 0 }
+  const { body, fill, click, requests } = await reviewDelivery(t, () => ok({ ...reading, counts, commit }))
+  await click('Cancel')
+  await fill('Read from', 'git')
+  await fill('Branch', 'branch-a')
+  await click('Review binding')
+  await click('Preview source')
+  assert.equal(requests[1].request.mapping.rows, 'nodes')
+  const result = body.querySelector('[data-wf-source-preview]').textContent
+  assert.ok(result.includes(commit))
+  assert.match(result, /Full coverage.*6 nodes.*Blocked 1.*In progress 2.*Completed 3.*Not started 0.*T 2/)
+  await click('Cancel')
+  await fill('Branch', 'branch-b')
+  await click('Review binding')
+  assert.ok(!body.querySelector('[data-wf-source-preview]'))
+  await click('Confirm binding')
+  assert.equal('previewPin' in requests[2].request, false)
+  assert.equal(requests[2].request.mapping.checkout.branch, 'branch-b')
+})
+
+test('An in-flight preview blocks writes but can be cancelled without its late result overwriting another review', async t => {
+  const pending = Promise.withResolvers()
+  const { body, requests, click, fill } = await reviewDelivery(t, () => pending.promise, true)
+  await click('Preview source')
+  assert.match(body.querySelector('[role=status]')?.textContent ?? '', /Reading source/)
+  for (const label of ['Reload sources', 'Preview source', 'Confirm binding']) {
+    const button = [...body.querySelectorAll('button')].find(n => n.textContent === label)
+    assert.ok(button.disabled, label)
+    await act(async () => button.click())
+  }
+  await click('Cancel')
+  assert.ok(requests[1].signal.aborted)
+  await fill('Relative path', 'other.yaml')
+  await click('Review binding')
+  await act(async () => pending.resolve(ok(reading)))
+  assert.ok(!body.querySelector('[data-wf-source-preview]'))
+  assert.match(body.textContent, /other.yaml/)
+  assert.equal(requests.length, 2)
+})
+
+test('A failed or malformed re-preview clears earlier counts and prevents unpinned confirmation until retry', async t => {
+  let reply = ok(reading)
+  const { body, click, requests } = await reviewDelivery(t, () => reply, true)
+  await click('Preview source')
+  assert.ok(body.querySelector('[data-wf-source-preview]'))
+  for (const bad of [{ ok: false, error: 'source changed' }, ok({ ...reading, configuration: 8 }), ok({ ...reading, pin: 'bad' }),
+    ok({ ...reading, counts: { ...reading.counts, completed: 1 } }), ok({ ...reading, commit: 'invalid' })]) {
+    reply = bad
+    await click('Preview source')
+    assert.ok(!body.querySelector('[data-wf-source-preview]'))
+    assert.match(body.querySelector('[role=alert]').textContent, /Preview failed/)
+    assert.ok([...body.querySelectorAll('button')].find(n => n.textContent === 'Confirm binding').disabled)
+  }
+  reply = ok({ ...reading, pin: 'b'.repeat(64), revision: 2 })
+  await click('Preview source')
+  assert.equal(body.querySelector('[role=alert]'), null)
+  assert.match(body.textContent, /Observed revision 2/)
+  await click('Confirm binding')
+  assert.deepEqual(requests.filter(r => r.request.action === 'map').map(r => r.request.previewPin), ['b'.repeat(64)])
+})
+
+test('Loss of permission while previewing cannot disclose the reply or keep the confirmation live', async t => {
+  const pending = Promise.withResolvers()
+  const { body, requests, click, observer, view } = await reviewDelivery(t, () => pending.promise, true)
+  await click('Preview source')
+  observer.getSnapshot = () => ({ status: 'ready', value: { ...view, policy: { ...view.policy, collaborationEnabled: false } } })
+  await act(async () => pending.resolve(ok(reading)))
+  assert.match(body.textContent, /permissions changed/)
+  assert.doesNotMatch(body.textContent, /112 nodes|Confirm binding|Preview source/)
+  assert.equal(requests.length, 2)
+})
+
+test('Conversion preview verifies the old revision and carries its upgrade through confirmation', async t => {
+  const old = { batch: 'B', source: 'team.yaml', status: 'current', revision: 4, mapping: { mode: 'control', workflowId: 'team' } }
+  let revision = 5
+  const { click, requests, body } = await mount(t, request => request.action === 'mapped' ? page([old])
+    : request.action === 'preview' ? ok({ ...reading, revision }) : { ok: false, error: 'revision-conflict' })
+  await click('Prepare conversion to grouped log')
+  await click('Review binding')
+  await click('Preview source')
+  const upgrade = { source: old.source, revision: old.revision }
+  assert.deepEqual(requests[1].request.upgrade, upgrade)
+  assert.equal('operationId' in requests[1].request, false)
+  assert.ok(!body.querySelector('[data-wf-source-preview]'))
+  revision = 4
+  await click('Preview source')
+  await click('Confirm binding')
+  assert.deepEqual(requests[3].request.upgrade, upgrade)
+  assert.equal(requests[3].request.previewPin, reading.pin)
+  assert.match(body.textContent, /Version conflict/)
+  assert.equal(requests.length, 4)
+})
+
+test('A current legacy reference can switch rules explicitly at the same source revision without an unbind', async t => {
+  const source = 'plans/log.yaml'
+  const old = { batch: 'A', source, status: 'current', revision: 7, mapping: { workflowId: 'team', mode: 'control' } }
+  const { body, requests, field, fill, click } = await mount(t, request => request.action === 'mapped' ? page([old]) : { ok: false, error: 'revision-conflict' })
+  await click('Prepare conversion to grouped log')
+  assert.deepEqual(['Workflow ID', 'Batch', 'Relative path'].map(name => field(name).value), ['team', 'A', source])
+  assert.equal(JSON.parse(field('Format JSON').value).projection.node, 'node')
+  await fill('Branch', 'topic')
+  await fill('Read from', 'git')
+  await click('Review binding')
+  assert.match(body.querySelector('[role=alert]')?.textContent ?? '', /working tree/i)
+  await fill('Read from', 'working-tree')
+  await click('Review binding')
+  assert.match(body.textContent, /dispatch reference.*grouped log.*revision 7/i)
+  await click('Cancel')
+  await click('Review binding')
+  assert.deepEqual(requests.map(r => r.request.action), ['mapped'])
+  await click('Confirm binding')
+  const { mapping, upgrade, action, expectedRevision } = requests[1].request
+  assert.deepEqual({ action, upgrade, expectedRevision }, { action: 'map', upgrade: { source, revision: 7 }, expectedRevision: 6 })
+  assert.deepEqual(mapping.checkout, { branch: 'topic', read: 'working-tree' })
+  assert.equal(mapping.mode, undefined)
+  assert.equal(mapping.projection.node, 'node')
+  assert.match(body.textContent, /Version conflict/)
+  assert.equal(requests.length, 2)
+})
+
+test('Legacy dispatch stays branch-free until explicitly converted to a grouped log', async t => {
+  const { body, requests, fill, click } = await mount(t)
+  await fill('Workflow ID', 'team')
+  await fill('Batch', 'Spring')
+  await fill('Relative path', 'plan/events.yaml')
+  await fill('Branch', 'book/next')
+  await fill('Read from', 'working-tree')
+  await fill('Format JSON', JSON.stringify({ mode: 'control' }))
+  await click('Review binding')
+  assert.match(body.querySelector('[role=alert]')?.textContent ?? '', /Legacy dispatch/i)
+  assert.equal(requests.length, 1)
+})
+
+test('A legacy source stays exclusive and cannot replace an unrelated draft or convert a stale reading', async t => {
+  const old = { batch: 'A', source: 'old.yaml', status: 'current', revision: 0, mapping: { workflowId: 'team', mode: 'control' } }
+  const { body, field, requests, fill, click } = await mount(t, () => page([old]))
+  await fill('Workflow ID', 'other')
+  await fill('Batch', 'B')
+  await fill('Relative path', 'another.yaml')
+  await click('Use grouped log example')
+  const conversion = () => [...body.querySelectorAll('button')].find(node => node.textContent === 'Prepare conversion to grouped log')
+  assert.ok(conversion().disabled)
+  await click('Review binding')
+  assert.match(body.querySelector('[role=alert]')?.textContent ?? '', /single source/)
+  old.status = 'stale'
+  await click('Reload sources')
+  assert.equal(conversion(), undefined)
+  assert.equal(field('Relative path').value, 'another.yaml')
+  assert.deepEqual(requests.map(r => r.request.action), ['mapped', 'mapped'])
+})
+
 test('Dispatch reference binds only the selected YAML plan and never submits progress rules', async t => {
   const source = 'plans/team-control.yml'
   const { requests, fill, click, body } = await mount(t, acknowledged({ batch: 'Fall', source, revision: 2, status: 'current' }))
@@ -118,6 +382,7 @@ test('Dispatch reference binds only the selected YAML plan and never submits pro
   await fill('Format JSON', JSON.stringify({ mode: 'control' }))
   await click('Review binding')
   assert.match(body.textContent, /Dispatch reference/)
+  assert.doesNotMatch(body.textContent, /Preview source/)
   await click('Confirm binding')
   assert.deepEqual(requests[1].request.mapping, { workflowId: 'project', batch: 'Fall', source, mode: 'control' })
 })
@@ -159,6 +424,7 @@ test('分页带原版本，界面区分失效与未绑定，解绑只提交被�
   assert.deepEqual(requests[1].request, { ...next, kind: 'delivery' })
   assert.match(body.textContent, /版本冲突/)
   await click('解绑')
+  assert.doesNotMatch(body.textContent, /预览原件/)
   assert.equal(requests.length, 2)
   assert.ok(body.textContent.includes('a/delivery.md'))
   await click('确认解绑')
@@ -184,6 +450,7 @@ test('Decision collection handoff keeps the observed revision distinct from conf
   await click('Review binding')
   assert.ok(body.textContent.includes('reports/old'))
   assert.ok(body.textContent.includes('handoff/next'))
+  assert.doesNotMatch(body.textContent, /Preview source/)
   await click('Confirm binding')
   const { request } = requests[2]
   assert.match(body.textContent, /Collection intake · Observed revision 42/)

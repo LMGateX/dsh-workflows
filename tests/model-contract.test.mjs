@@ -17,7 +17,7 @@ test('old preferences cannot restore retired registrations or stale requests', a
   assert.deepEqual(collaborationNames(await modelSchemas(f)), [])
   await f.saveEnabledFixturePolicy(policy(undefined, { tools: { record: true, window: true, assign: true,
     delegate: true, team: true, audit: true, controls: true, history: true } }))
-  assert.deepEqual(collaborationNames(await modelSchemas(f)), ['workflows_mapping', recommendation])
+  assert.deepEqual(collaborationNames(await modelSchemas(f)), [recommendation])
   const before = f.snapshotUnits()
   for (const suffix of [...retired, 'execute', 'window', 'decision', 'resource', 'worktree']) {
     const name = 'workflows_' + suffix

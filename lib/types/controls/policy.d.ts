@@ -102,7 +102,9 @@ export declare function fullCollaboration(policy: EffectivePolicy | undefined): 
     decisionOnly: false;
 };
 export declare function recordTool(policy: EffectivePolicy): ToolSelection['record'];
-/** Select names, not authority. Actual registration and caller authorization are still mandatory. */
+/** An authorization prerequisite, not a standing tool declaration. */
+export declare function mappingAllowed(policy: EffectivePolicy, owner: boolean): boolean;
+/** Select standing names only. Actual registration and caller authorization are still mandatory. */
 export declare function selectedTools(policy: EffectivePolicy, owner: boolean): string[];
 /** No new-work automation and no guessed numeric capacities. */
 export declare const INITIAL_POLICY: PolicySnapshot;

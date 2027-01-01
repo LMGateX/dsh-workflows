@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mappingFixture } from './fixtures/mapping.mjs'
+import { loadSDK, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
+import { executeRegistryTool } from './fixtures/nested-tool.mjs'
+
+const guide = 'workflows-mapping', tool = 'workflows_mapping'
+
+test('only the authorized ordinary owner discovers the standalone mapping guide without enabling authoring', async t => {
+  const f = await mappingFixture(t)
+  const get = agent => f.ctx.skills.get(guide, { scope: agent, cwd: agent.session.header.cwd })
+  assert.equal(await get(f.root), undefined)
+  await f.saveEnabledFixturePolicy(policy())
+  const messages = await f.openMapping('Check the catalog only.')
+  const catalog = messages.find(m => m.source.kind === 'skill-catalog')
+  assert.ok(catalog?.source.entries.some(e => e.name === guide))
+  assert.ok(!catalog.source.entries.some(e => e.name === 'workflow-authoring'))
+  const def = await get(f.root)
+  assert.equal(def.provider, 'dsh-workflows')
+  assert.match(def.content, /workflows_mapping/)
+  assert.doesNotMatch(def.description, /mode=persistent/)
+  assert.equal(await get(f.child), undefined)
+  assert.equal(messages.some(m => m.source.kind === 'skill-invocation'), false)
+})
+
+test('slash opens mapping only after the exact guide is committed; end retires the operation, not recommendations', async t => {
+  const f = await mappingFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  const { ctx, root, child } = f
+  const current = () => ctx.tools.get(tool, root)
+  const call = action => f.execute(tool, { request: { action } })
+  const recommendation = ctx.tools.get('workflows_recommendation', root)
+  assert.ok(recommendation)
+  assert.equal(current(), undefined)
+  assert.equal((await call('help')).isError, true)
+  const messages = await f.openMapping()
+  assert.ok(messages.some(m => m.source.kind === 'skill-invocation' && m.source.name === guide))
+  assert.ok(current())
+  assert.equal(ctx.tools.get(tool, child), undefined)
+  assert.equal((await call('help')).value.action, 'help')
+  assert.equal((await call('mapped')).value.configuration, 0)
+  assert.equal((await call('end')).value.action, 'end')
+  assert.equal(current(), undefined)
+  assert.equal((await call('mapped')).isError, true)
+  assert.equal(ctx.tools.get('workflows_recommendation', root), recommendation)
+})
+
+test('binding, page conflicts and reread retain mapping and expose checkout observations, not document contents', async t => {
+  const f = await mappingFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  await f.openMapping()
+  const checkout = { read: 'git', branch: 'main' }
+  const commit = 'a'.repeat(40)
+  f.mounted.ports.readDeliverySource = async (_, path) => ({ root: '/fixture', token: commit + ':opaque',
+    text: ['## delivery', '```json', JSON.stringify({ batch: path.split('.')[0], revision: 1,
+      nodes: [{ node: 'PRIVATE_NODE', events: [{ kind: 'claimed' }] }] }), '```'].join('\n') })
+  const call = request => f.execute(tool, { request })
+  const map = (batch, expectedRevision) => ({ action: 'map', operationId: batch, expectedRevision,
+    mapping: { batch, source: batch + '.md', checkout, workflowId: 'flow', section: 'delivery', rows: 'nodes',
+      key: ['batch', 'node'], revision: 'revision', display: { stage: 'events[].kind' },
+      occupancy: { acquire: ['claimed'], retain: [], release: [], idle: [], overlay: [] } } })
+  const read = async (request = { action: 'mapped' }) => {
+    const result = await call(request)
+    assert.equal(result.isError, false, result.error?.message)
+    assert.doesNotMatch(JSON.stringify(result.content), /PRIVATE_NODE|opaque/)
+    return result.value
+  }
+  await read(map('A', 0))
+  await read(map('B', 1))
+  const first = await read()
+  assert.ok(first.next)
+  assert.equal((await call(map('C', 1))).isError, true)
+  await read(map('C', (await read()).configuration))
+  assert.equal((await call(first.next)).isError, true)
+  const pages = []
+  for (let page = await read(); ; page = await read(page.next)) {
+    pages.push(...page.sources)
+    if (!page.next) break
+    assert.ok(pages.length < 3)
+  }
+  assert.deepEqual(pages.map(({ batch }) => batch), ['A', 'B', 'C'])
+  for (const row of pages) {
+    assert.deepEqual(row.checkout, checkout)
+    assert.equal(row.commit, commit)
+  }
+})
+
+test('native replacement, Team and policy loss end setup; no old step can use a later grant', async t => {
+  let board
+  const f = await mappingFixture(t, { configureBeforeMount(env) { board = teamFixture(env, { enabled: false }) } })
+  await f.saveEnabledFixturePolicy(policy())
+  const { ctx, root } = f
+  const get = () => ctx.tools.getRegistration(tool, root)
+  const listed = async () => (await ctx.skills.list({ scope: root, cwd: root.session.header.cwd })).some(row => row.name === guide)
+  await f.openMapping()
+  const first = sdk.ToolStep.capture(ctx.tools, root)
+  assert.ok(get())
+  const remove = ctx.skills.register({ name: guide, source: 'runtime', description: 'Other provider', content: 'Another guide' })
+  assert.equal(get(), undefined)
+  const messages = await f.openMapping()
+  assert.ok(messages.some(m => m.source.kind === 'skill-invocation' && m.content[0].text.includes('Another guide')))
+  assert.equal(get(), undefined)
+  remove()
+  assert.equal(get(), undefined)
+  await f.openMapping()
+  assert.ok(get())
+  const stale = await executeRegistryTool(ctx, { name: tool, arguments: { request: { action: 'end' } },
+    agent: root, toolStep: first, callId: 'stale', signal: signal() }, loadSDK)
+  assert.equal(stale.isError, true)
+  assert.ok(get())
+  board.enabled = true
+  root.session.append('team/mode', { enabled: true })
+  assert.equal(get(), undefined)
+  assert.equal(await listed(), false)
+  board.enabled = false
+  root.session.append('team/mode', { enabled: false })
+  assert.equal(get(), undefined)
+  await f.openMapping()
+  assert.ok(get())
+  await f.runtime.savePolicy(operator, policy({ enabled: false }), 1, signal())
+  assert.equal(get(), undefined)
+  assert.equal(await listed(), false)
+  await f.runtime.savePolicy(operator, policy(), 2, signal())
+  assert.equal(await listed(), true)
+  assert.equal(get(), undefined)
+})
+
+test('a user-bound copy of the same guide keeps its own identity and cannot open mapping', async t => {
+  const f = await mappingFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  const { mappingSource } = await import('../src/workflows/settings.ts')
+  const off = { primary: null, extras: [], winners: {} }
+  await f.mounted.workflows.save('W', { library: { sources: [mappingSource], fallback: off },
+    binding: { ...off, primary: mappingSource.id } }, 0)
+  const messages = await f.openMapping()
+  assert.ok(messages.some(m => m.source.kind === 'skill-invocation' && m.content[0].text.includes(tool)))
+  assert.equal(f.ctx.tools.get(tool, f.root), undefined)
+})

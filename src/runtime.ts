@@ -659,7 +659,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
   }
 
   const deliveryBindings = async (instance: InstrumentInstance, signal: AbortSignal) => ports.readDeliverySource === undefined ? undefined
-    : openDeliveryMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal)
+    : openDeliveryMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal, ports.compute)
   async function decisionBindings(instance: InstrumentInstance, signal: AbortSignal, consumption?: (storage: object) => void) {
     const read = ports.readDeliverySource
     if (!read) return undefined
@@ -750,9 +750,11 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       ...(mapped === undefined ? {} : { deliveryMap: { used: mapped.used, capacity: mapped.capacity, total: mapped.used === null ? null : mapped.rows.length,
         // Only the advisory control view carries observation times. Ordinary snapshots keep their wire format.
         ...(mapped.mode === 'control' ? { mode: 'control' } : {}),
-        progress: mapped.progress, sources: mapped.sources.map(({ batch, source, status, readAt }) =>
-          mapped.mode === 'control' ? { batch, source, status, readAt }
-            : mapped.used === null ? { batch, source, status } : { batch, source }) } }),
+        ...(mapped.partial ? { partial: mapped.partial } : {}),
+        progress: mapped.progress, sources: mapped.sources.map(({ batch, source, status, readAt, checkout, commit }) => ({
+          batch, source, ...(checkout ? { checkout } : {}), ...(commit ? { commit } : {}),
+          ...(mapped.mode === 'control' ? { status, readAt } : mapped.used === null ? { status } : {}),
+        })) } }),
       records,windows:windowUsage,health,...(team===undefined?{}:{team:team.summary}),...(decisionPolicy===undefined?{}:{ownerDecisionPolicy:{
         status:decisionPolicy.status==='active'&&decisionPolicy.expiresAt!==null&&decisionPolicy.expiresAt<=now()?'expired':decisionPolicy.status,expiresAt:decisionPolicy.expiresAt}})})
   }).catch(error=>{signal.throwIfAborted();throw error})
@@ -1638,6 +1640,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const run = async () => {
         await authorize()
         if (input.action !== 'mapped' && input.action !== 'map' && input.action !== 'unmap'
+            && !(caller.kind === 'user' && kind === 'delivery' && input.action === 'preview')
             && !(kind === 'decisions' && (input.action === 'prepare' || input.action === 'adopt')))
           throw new ControlsError('invalid-input','unsupported document operation')
         if (kind === 'delivery') {
@@ -1646,7 +1649,10 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           if (input.action !== 'mapped') return store.apply(input, authorize)
           const result = mappedPage(await store.view(null), store.configuration, input)
           await authorize()
-          if (caller.kind === 'user') return result
+          if (caller.kind === 'user') return { ...result, sources: result.sources.map(row => {
+            const mapping = store.mapping(row.batch)
+            return mapping?.mode === 'control' ? { ...row, mapping: { mode: mapping.mode, workflowId: mapping.workflowId } } : row
+          }) }
           return { ...result, sources: result.sources.map(row => ({ ...row, mapping: store.mapping(row.batch) })) }
         }
         if (kind !== 'decisions') throw new ControlsError('invalid-input','unknown mapping kind')

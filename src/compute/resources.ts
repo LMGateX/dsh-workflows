@@ -4,12 +4,18 @@ import { dirname, resolve } from 'node:path'
 
 export interface Headroom { parallelism: number; quota: number; idle: number; bytes: number }
 
+// A dense 1 MiB journal can exceed the inbox-only 32 MiB old generation.
+// Any worker may parse, but only reserve the larger working set on demand.
+export const parserHeapMb = 128
+export const maxWorkers = 16
+
 // Hard safety ceilings are not warm targets. Leave room for the host and other plugins.
-export function capacity({ parallelism, quota, idle, bytes }: Headroom) {
+export function capacity({ parallelism, quota, idle, bytes }: Headroom, parsing = false) {
   const cores = Math.min(parallelism, quota)
   const cpu = Math.max(1, Math.floor(cores * idle * 0.8))
-  const memory = Math.floor((bytes - 128 * 1024 ** 2) / (64 * 1024 ** 2))
-  return Math.max(0, Math.min(16, cpu, memory))
+  const workingSetMb = (parsing ? parserHeapMb : 32) + 32
+  const memory = Math.floor((bytes - 128 * 1024 ** 2) / (workingSetMb * 1024 ** 2))
+  return Math.max(0, Math.min(maxWorkers, cpu, memory))
 }
 
 // libuv accounts for affinity and rounds fractional quotas up. Also check the

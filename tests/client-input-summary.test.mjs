@@ -195,6 +195,67 @@ test('only definite zero overage disappears; positive advisory and unknown overa
   assert.doesNotMatch(f.container.textContent, /超出\s*0|禁止派发|必须批准/)
 })
 
+function partialLog() {
+  const view = snapshot()
+  view.instance.ownerSessionId = view.sessionId
+  view.deliveryMap = { configuration: 3, used: null, progress: null, capacity: 8,
+    partial: { total: 4, unknown: 2, blocked: 1, inProgress: 1, idle: 0, completed: 0 },
+    sources: [{ batch: 'B', source: 'plans/work.yaml', status: 'current', revision: 7, readAt: 300 }],
+    rows: ['reference', 'inProgress', 'blocked', 'reference'].map((status, i) => ({
+      batch: 'B', node: String(i), workflowId: 'flow', localTicketId: `B/${i}`, title: `Title ${i}`,
+      stage: ['display', 'accepted', 'hold', 'lifted'][i], status, reason: i === 2 ? 'Wait for review' : null, owner: null,
+    })),
+  }
+  return view
+}
+test('Partial T opens all node references with observed revision, without treating missing stages as idle', async t => {
+  const { container } = await mount(t, partialLog())
+  const trigger = container.querySelector('[data-input-entrance=T]')
+  assert.equal(trigger.textContent, 'T 未知')
+  assert.match(trigger.getAttribute('aria-description'), /仅供参考.*已知进行中 1.*状态未知 2/)
+  await click(trigger)
+  const panel = named(container, '节点状态（仅供参考）')
+  assert.match(visibleText(panel), /T 未知.*完成率未知.*观察修订 7/)
+  const cards = [...panel.querySelectorAll('article')].map(node => visibleText(node))
+  assert.equal(cards.length, 4)
+  assert.match(cards[0], /Title 0.*状态未知/)
+  assert.match(cards[1], /Title 1.*进行中/)
+  assert.match(cards[2], /Title 2.*阻塞.*Wait for review/)
+  assert.match(cards[3], /Title 3.*状态未知/)
+  assert.doesNotMatch(container.textContent, /T [01]|完成 0|未开始 0|当前没有进行中/)
+})
+
+test('Partial status details show known blockers only and drop the count after loss of coverage', async t => {
+  const view = partialLog()
+  const { container, refresh } = await mount(t, view)
+  await click(container.querySelector('[data-node-status=blocked]'))
+  const panel = named(container, '已知阻塞任务')
+  assert.match(visibleText(panel), /已知阻塞任务1.*仅供参考.*观察修订 7.*Title 2.*Wait for review/)
+  assert.equal(panel.querySelectorAll('article').length, 1)
+  delete view.deliveryMap.partial
+  view.deliveryMap.sources[0].status = 'stale'
+  view.deliveryMap.rows = []
+  await refresh(view)
+  assert.doesNotMatch(container.textContent, /已知阻塞|Title 2|Wait for review/)
+  assert.match(container.textContent, /进度未知/)
+})
+
+test('Git source details name the observed commit but never offer the working file instead', async t => {
+  const view = partialLog()
+  const commit = 'bea25b4d'.repeat(5)
+  Object.assign(view.deliveryMap.sources[0], { source: 'work.json', checkout: { branch: 'release/team', read: 'git' }, commit })
+  const { container } = await mount(t, view)
+  await click(container.querySelector('[data-wf-source]'))
+  const sources = container.querySelector('[data-wf-sources]')
+  assert.match(sources.textContent, /work.json.*release\/team.*Git/)
+  assert.ok(sources.textContent.includes(commit))
+  assert.equal(sources.querySelector('[data-wf-path]'), null)
+  await click(container.querySelector('[data-input-entrance=T]'))
+  const panel = container.querySelector('[data-wf-panel]')
+  assert.ok(panel.textContent.includes(commit))
+  assert.equal(panel.querySelector('[data-wf-path]'), null)
+})
+
 test('unbound delivery never exposes legacy occupancy, progress, or fallback navigation', async t => {
   const view = snapshot()
   view.records.summary.statusCounts = [{ workflowId: 'old', label: 'Obsolete', statuses: [{ label: 'legacy', count: 5 }] }]

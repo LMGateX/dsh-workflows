@@ -1,8 +1,10 @@
 # DSH Workflows
 
-[中文](README.zh-CN.md) · [Download v0.37.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.37.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.37.0/docs/workflow-guide.md)
+[中文](README.zh-CN.md) · [Download v0.38.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.38.0) · [Usage guide (中文)](https://github.com/LMGateX/dsh-workflows/blob/v0.38.0/docs/workflow-guide.md)
 
 Use different Skills in different DeepSeek Harness workspaces. Keep the bundled Matt Pocock set in one project, use a local team library in another, or read a workflow from `main` while coding on a feature branch. Collaboration controls are independent.
+
+**0.38.0 · [Grouped delivery mapping](CONTROLS.md#grouped-delivery).** Use `/workflows-mapping` on demand. Preview one working file or a committed branch snapshot. Unknown stages stay unknown. [Upgrade](MIGRATION.md#release-038).
 
 **0.37.0 · [Delegation and document mappings](MIGRATION.md#release-037).** Use the actual assignment to determine responsibilities. Load Skills directly. With document mapping enabled, agents in ordinary main sessions can inspect, bind and detach delivery and decision sources. Requires DSH 0.4.1-alpha.2.
 
@@ -45,7 +47,7 @@ In Web plugin settings, check **Settings scope** and **Overview**. Choose **Work
 
 **Above the input**, use **Expand Workflows summary** or **Collapse Workflows summary** (▴ at the right of the first line). Narrow screens start collapsed; wide screens start expanded. The browser remembers each choice separately. If storage is unavailable, you can still toggle. Collapsing keeps the pending decision indicator without changing permissions, subscriptions, counts or notifications. Expand first for the actions below.
 
-**Bind once.** Ask your ordinary main-session agent to [map the actual delivery file, decision file or directory](CONTROLS.md#delivery-map). It can use `workflows_mapping` to inspect existing bindings, supply field selectors and verify the saved source. No manual JSON or separate confirmation is needed. **Document mappings** in settings remains available. Access and recommendation authorization stay with the user.
+**Bind once.** Read the built-in `workflows-mapping` in an authorized ordinary main session. Check, bind and read back on the next request, then use `end` to close the tool without detaching. Or use [Document mappings](CONTROLS.md#delivery-map) in settings.
 
 **Read the numbers.** Select a status to inspect nodes and reasons. T counts only active nodes. A pause does not end ownership. S reflects native execution. Missing data is not zero. Agents read the original document; `injectT` optionally shares the configured reference only, never occupancy, node status or remaining capacity. Mid-turn T/S changes arrive at the next natural request; they do not wake an agent.
 
@@ -73,12 +75,12 @@ Persistent methods use the available window, not the automatic compaction thresh
 
 ## Install into the intended profile
 
-Before starting DSH 0.4, stop writes and back up the complete profile, storage and sessions together. Workspace membership now uses IDs, not matching paths. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.37.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
+Before starting DSH 0.4, stop writes and back up the complete profile, storage and sessions together. Workspace membership now uses IDs, not matching paths. Only disable the old `@lmgatex/dsh-mattpocock-skills` adapter if migrating from it, to avoid duplicate Skill names. Do not disable or remove `@lmgatex/dsh-workflows` just to upgrade it. See [Migration](MIGRATION.md) **before upgrading** if you must retain a downgrade path. The **0.38.0 example** below targets Web and requires GitHub CLI and `sha256sum`. Use it only once the matching release and checksums are available:
 
 ```sh
-gh release download v0.37.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.37.0.tgz' -p 'SHA256SUMS'
+gh release download v0.38.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.38.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.37.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.38.0.tgz"
 ```
 
 Follow any restart notice from the plugin manager, then reload Web. In the plugin settings open **Workflow management**. Select the workspace, customize its primary workflow and preview the result before saving. Global library registration alone does not activate a source. New ordinary sessions follow workspace settings. Previously saved bindings stay pinned until you choose to follow the workspace while idle.
@@ -164,6 +166,6 @@ node scripts/verify-vendor.mjs
 pnpm test
 ```
 
-Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.37.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.37.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.37.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.37.0/CHANGELOG.md).
+Some suites require an isolated host and the pinned distribution sources. [Verification](https://github.com/LMGateX/dsh-workflows/blob/v0.38.0/docs/release-validation.md) distinguishes these runs from default tests. See [architecture](https://github.com/LMGateX/dsh-workflows/blob/v0.38.0/docs/architecture.md), [requirements](https://github.com/LMGateX/dsh-workflows/blob/v0.38.0/docs/requirements.md) and [change log](https://github.com/LMGateX/dsh-workflows/blob/v0.38.0/CHANGELOG.md).
 
 Derived from [dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22). [MIT](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md). No affiliation with DeepSeek, Matt Pocock or Jesse Vincent.

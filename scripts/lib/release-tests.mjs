@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstatSync, readFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import ts from 'typescript'
 import { validatePackagePolicy } from '../verify-package.mjs'
@@ -68,6 +68,13 @@ export function prepareRelease(dir) {
   assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256, 'Release archive checksum mismatch')
   execFileSync('tar', ['-xzf', '-', '-C', dir, '--no-same-owner', '--no-same-permissions'], { input: bytes })
   const root = join(dir, 'package')
-  validatePackagePolicy(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')))
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  validatePackagePolicy(manifest)
+  // Workers use native ESM resolution, not the fixture’s in-process loader hooks.
+  // Mirror the installed dependency next to (never inside) the extracted package.
+  const yaml = realpathSync('node_modules/yaml')
+  assert.equal(JSON.parse(readFileSync(join(yaml, 'package.json'), 'utf8')).version, manifest.dependencies.yaml)
+  mkdirSync(join(dir, 'node_modules'))
+  symlinkSync(yaml, join(dir, 'node_modules/yaml'), 'dir')
   return { sha256, env: { DSH_MATTPOCOCK_BUNDLE_ROOT: root, DSH_CONTROLS_CLIENT_BUNDLE: join(root, 'lib/client.js') } }
 }

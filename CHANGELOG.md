@@ -1,3 +1,9 @@
+# DSH Workflows 0.38.0
+
+- [单源分组映射](CONTROLS.md#grouped-delivery)：指定工作树或提交，按可配置事件和暂停引用归并，显示部分覆盖与未知状态。保留旧绑定，支持显式转换和只读预览。
+- 普通主会话按需加载 `workflows-mapping`，不必持续附带工具声明。多源解析与收件索引共用可伸缩工作线程池，不执行项目脚本。
+- Map one grouped log from a working tree or local branch commit. Preview known and unknown states, convert dispatch references explicitly, and read `workflows-mapping` for on-demand setup. Shared workers handle parsing. [Upgrade notes](MIGRATION.md#release-038). DSH 0.4.1-alpha.2 only.
+
 # DSH Workflows 0.37.0
 
 - **[按委派工作，直接映射原件](MIGRATION.md#release-037)。** 移除个人角色工具、选岗元数据和事件提示。保留普通与持久 Skill、收件箱和原生消息。已授权的普通主会话可用 `workflows_mapping` 直接管理交付与裁决来源；推荐预授权仍独立。

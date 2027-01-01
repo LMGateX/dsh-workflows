@@ -2049,13 +2049,94 @@ test('real PTC retains the same methods and evidence across a cold resume until 
   assert.deepEqual(ended, { status: 'incomplete', missing: [{ skill: 'review', reason: 'not-selected' }] })
 })
 
-test('real PTC offers mapping and recommendation only with collaboration, independently of Skill use', installed, async t => {
+test('AgentLoop cannot keep the built-in setup guide persistent or revive it by lifting a scope restriction', installed, async t => {
+  const source = await skills(t)
+  const run = await loop(t, source, { managed: true })
+  await run.runtime.savePolicy(operator, policy(), 0, signal())
+  const name = 'workflows-mapping', tool = 'workflows_mapping'
+  await run.follow('Request a persistent use.', [['skill', { name, mode: 'persistent' }], listActive])
+  const results = run.session.ownEvents().filter(e => e.type === 'tool/result').map(e => e.data.message)
+  assert.equal(results[0].isError, true)
+  assert.deepEqual(JSON.parse(results[1].content[0].text).uses, [])
+  const restore = run.deny('skill')
+  const seen = []
+  run.ctx.on('system-prompt/assemble', async (_, { toolStep }, next) => {
+    if (toolStep) seen.push(toolStep.declarations.some(d => d.name === tool))
+    return next()
+  })
+  await run.follow('/workflows-mapping', [['fixture_action', {}]])
+  assert.deepEqual(seen, [false, false])
+  restore()
+  await run.follow('No additional setup requested.')
+  assert.equal(seen.at(-1), false)
+  const admit = run.deny(tool)
+  await run.follow('/workflows-mapping', [['fixture_action', {}]])
+  assert.deepEqual(seen.slice(-2), [false, false])
+  admit()
+  await run.follow('/workflows-mapping', [['fixture_action', {}]])
+  assert.deepEqual(seen.slice(-2), [false, true])
+  await run.close()
+  const next = await loop(t, source, { managed: true, resume: true })
+  await next.follow('Continue unrelated work.')
+  assert.ok(next.requests[0].tools.some(row => row.name === 'workflows_recommendation'))
+  assert.ok(!next.requests[0].tools.some(row => row.name === tool))
+  assert.equal(next.ctx.tools.getRegistration(tool, next.agent), undefined)
+})
+
+for (const realPtc of [false, true]) for (const managed of [false, true]) {
+  test(`AgentLoop ${realPtc ? 'PTC' : 'standard'} ${managed ? 'enhanced' : 'native'} mapping lasts for one explicit setup only`, installed, async t => {
+    const run = await loop(t, await skills(t), { realPtc, managed })
+    await run.runtime.savePolicy(operator, policy(), 0, signal())
+    const name = 'workflows-mapping', tool = 'workflows_mapping'
+    const seen = []
+    run.ctx.on('system-prompt/assemble', async (_, { agent, toolStep }, next) => {
+      const prompt = await next()
+      if (agent === run.agent && toolStep) seen.push(realPtc
+        ? prompt.sections.some(s => s.name === 'tools:sdk' && s.text.includes('tools.workflows_mapping:'))
+        : toolStep.declarations.some(d => d.name === tool))
+      return prompt
+    })
+    const call = (key, args) => realPtc ? ['run_code', { description: 'Inspect setup',
+      code: `inspect(await tools.${key}(${JSON.stringify(args)}))` }] : [key, args]
+    const action = action => call(tool, { request: { action } })
+    const first = await run.follow('Read the catalog.')
+    assert.ok(first.some(m => m.source?.kind === 'skill-catalog' && m.source.entries.some(e => e.name === name)))
+    assert.doesNotMatch(JSON.stringify(first), /tools[.]workflows_mapping:|<skill_content name="workflows-mapping">/)
+    if (realPtc) await run.follow('Do not inspect.', program(`await tools.skill({ name: "${name}" })`))
+    assert.ok(seen.every(flag => !flag))
+    seen.length = 0
+    const read = await run.follow('Inspect this binding.', [call('skill', { name }), action('help'), action('mapped'), action('end')])
+    assert.deepEqual(seen, [false, true, true, true, false])
+    const output = read.filter(m => m.role === 'tool').slice(-4).map(m => m.content[0].text)
+    assert.match(output[0], /workflows_mapping/)
+    assert.equal(JSON.parse(output[1]).action, 'help')
+    assert.equal(JSON.parse(output[2]).configuration, 0)
+    assert.equal(JSON.parse(output[3]).action, 'end')
+    if (realPtc && managed) {
+      seen.length = 0
+      await run.follow('Finish even with a pending reread.', [call('skill', { name }), ...program(
+        'inspect(await tools.skill({name:"workflows-mapping"})); inspect(await tools.workflows_mapping({request:{action:"end"}}))')])
+      assert.deepEqual(seen, [false, true, false])
+    }
+    seen.length = 0
+    const slash = await run.follow('/workflows-mapping', [call('fixture_action', {}), action('mapped')])
+    assert.ok(slash.some(m => m.source?.kind === 'skill-invocation' && m.source.name === name))
+    assert.deepEqual(seen, [false, true, true])
+    assert.equal(JSON.parse(slash.findLast(m => m.role === 'tool').content[0].text).configuration, 0)
+    const idle = await run.follow('Unrelated work.')
+    assert.equal(seen.at(-1), false)
+    if (realPtc) assert.doesNotMatch(JSON.stringify(idle), /tools[.]workflows_mapping: [(]args:/)
+    assert.equal(run.ctx.tools.getRegistration(tool, run.agent), undefined)
+  })
+}
+
+test('real PTC keeps recommendation independent of temporary mapping and Skill use', installed, async t => {
   const run = await loop(t, await skills(t), accessLoop)
   const original = await openAccess(run)
   await run.runtime.savePolicy(operator, policy(), 0, signal())
   const full = JSON.stringify(await run.follow('Full collaboration.'))
   assert.match(full, /tools\.workflows_recommendation: \(args: /)
-  assert.match(full, /tools\.workflows_mapping: \(args: /)
+  assert.doesNotMatch(full, /tools\.workflows_mapping: \(args: /)
   assert.doesNotMatch(full, /tools\.workflows_(?:record|controls|history|assign|delegate|responsibility|audit|team|window|decision|resource|worktree):/)
   await run.runtime.savePolicy(operator, { ...policy(), extensionEnabled: false }, 1, signal())
   const silent = JSON.stringify(await run.follow('Skills only.'))

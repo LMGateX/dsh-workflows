@@ -1,5 +1,15 @@
 # Migration · 迁移与回退
 
+<a id="release-038"></a>
+## 0.37.0 → 0.38.0 · 一次绑定与分组日志 / On-demand mapping
+
+原版 DSH 0.4.1-alpha.2。先保全配置和存储。既有普通绑定、旧调度参考、裁决目录和观察修订均保留。不要为升级重建项目原件。获权普通主会话用 `/workflows-mapping`，下一请求可用 `workflows_mapping`；核对后 `end`，后续业务不常驻。没有权限或同名冲突时核来源，不借其他会话。
+
+需要按事件显示进度时，在文档映射中核原配置并选择「准备转为分组日志」；检查单一来源、分支、阶段和逐条暂停规则，预览原件再确认。[操作说明](CONTROLS.md#grouped-delivery)。来源标识、原文修订或已见节点不一致时拒绝；不自动解绑或清水位。不跟读其他角色文件。旧版本不能解释新绑定；回退前停写并保全升级后的结果，须使用升级前的完整一致备份和相应程序，核对差异后再启用，不能单换旧包或覆盖新事实。
+
+Stock DSH 0.4.1-alpha.2 only. Preserve the whole profile and storage. Existing bindings, observations and decisions remain. Read the built-in `workflows-mapping` once for next-request access and close with `end`. Conversion from dispatch-only to grouped events is explicit and preserves the original document. Preview before confirming. Do not reset watermarks. An older binary cannot read new formats. Preserve later changes and reconcile them before restoring a complete matched backup, never just swap binaries.
+
+
 <a id="release-037"></a>
 ## 0.36.1 → 0.37.0 · 按委派使用 Skill / Follow the assignment
 

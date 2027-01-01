@@ -1,8 +1,8 @@
 import { loadSDK, mountedFixture, policy, signal } from './runtime-host.mjs'
 import { createTestSessionStore, mountTestSession } from './session-sdk.mjs'
 
-export async function setup(t, seedUnits, beforeDeliveryWrite) {
-  const f = await mountedFixture(t, { seedUnits, async configureBeforeMount({ ctx, root, child }) {
+export async function setup(t, seedUnits, beforeDeliveryWrite, mount = mountedFixture) {
+  const f = await mount(t, { seedUnits, async configureBeforeMount({ ctx, root, child }) {
     if (beforeDeliveryWrite) {
       const { kv } = ctx.storage.backend.get('fixture')
       const open = kv.open.bind(kv)

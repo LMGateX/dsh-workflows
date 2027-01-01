@@ -1,8 +1,8 @@
 # dsh-workflows：设计约定与实施计划
 
-[ADR-0008：通用交付映射](adr/0008-generic-delivery-projection.md)已认可，尚未实现。将字段、事件顺序、分组和状态归类交给可配置规则，复杂情况可选经批准的隔离 TypeScript 模块；插件统一校验并汇总。不要求工作流另写进度文档。GW1 只读 `control.yaml`，不追读另两类原件，缺失阶段显示未知。现版 `mode: "control"` 仍只显示调度参考。
+[ADR-0008：通用交付映射](adr/0008-generic-delivery-projection.md)在 0.38.0 落地声明式单源投影。将字段、事件顺序、分组和状态归类交给可配置规则，无受控隔离环境，不支持外部 TypeScript 模块；插件统一校验并汇总。不要求工作流另写进度文档。GW1 只读 `control.yaml`，不追读另两类原件，缺失阶段显示未知。现版 `mode: "control"` 仍只显示调度参考。
 
-文档接入通常只做一次。[`workflows-mapping`](../examples/workflows-mapping/workflows-mapping/SKILL.zh-CN.md) 是普通按需指南，不是 `workflow-authoring`，不随业务持续加载。指南随包与工具声明临时暴露是两件事；后者的目标、触发和退出见上述决策。
+文档接入通常只做一次。[`workflows-mapping`](../examples/workflows-mapping/workflows-mapping/SKILL.zh-CN.md) 是普通按需指南，不是 `workflow-authoring`，不随业务持续加载。指南随包与工具声明临时暴露是两件事；工具按真实普通读取在下一次请求开放，`end` 或轮次结束时关闭。
 
 ## 隔离原型：原生运行回执
 

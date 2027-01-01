@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { loadSDK, mountedFixture, operator, policy, signal } from './fixtures/runtime-host.mjs'
+import { mappingFixture } from './fixtures/mapping.mjs'
 
 const local = { skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the real SDK filesystem' }
 const source = 'docs/decisions'
@@ -15,14 +16,14 @@ const collection = { id: 'project', branch: 'main', layout: 'monthly', prefix: '
 const mapping = { workflowId: 'flow', source, collection, rows: 'decisions', revision: 'revision', fields: {} }
 const member = '2026-12/DEC-20261228-0001.yaml'
 
-async function directory(t) {
+async function directory(t, mount = mountedFixture) {
   const { default: LocalFs } = await loadSDK('@deepseek-ai/dsh-fs-local')
   const root = await mkdtemp(join(tmpdir(), 'decision-directory-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' })
   git('init', '-b', 'main')
   const permission = { mode: 'workspace-write', workspaceRoot: root }
-  const f = await mountedFixture(t, { workspacePath: root, async configureBeforeMount({ ctx }) {
+  const f = await mount(t, { workspacePath: root, async configureBeforeMount({ ctx }) {
     await ctx.plugin(LocalFs, { cwd: root, diffBasisMaxBytes: 10485760 })
     ctx.provide('sandboxPolicy', { resolve: () => ({ ...permission }) })
   } })
@@ -39,7 +40,8 @@ async function directory(t) {
 }
 
 test('agent binds a decision directory and reads selectors without preparing recommendations', local, async t => {
-  const f = await directory(t)
+  const f = await directory(t, mappingFixture)
+  await f.openMapping()
   const at = '2026-12-28T01:00:00Z'
   const original = JSON.stringify({ schema: 1, id: 'DEC-20261228-0001', createdAt: at, revision: 1, questionRevision: 1,
     addressee: 'user', prompt: 'original question', events: [{ kind: 'proposed', ref: 'p', at }] })

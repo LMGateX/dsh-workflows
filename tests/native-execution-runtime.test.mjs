@@ -470,7 +470,7 @@ test('native execution stays operator-only and the host exposes only current Rem
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   const visible = f.ctx.tools.getAll(f.root).map(row => row.name).filter(name => name.startsWith('workflows_')).sort()
-  assert.deepEqual(visible, ['workflows_mapping', 'workflows_recommendation'])
+  assert.deepEqual(visible, ['workflows_recommendation'])
   assert.equal(f.ctx.tools.get('workflows_delegate'), undefined)
   const delivery = ['readInboxSettings', 'saveInboxSettings', 'readDeliveryPolicy', 'saveDeliveryPolicy', 'deliverySettings', 'configureDelivery', 'inbox']
   for (const method of delivery.slice(0, 4)) assert.throws(() => f.mounted.service[method]({ workspaceId: 'W' }), /operator|invocation/)

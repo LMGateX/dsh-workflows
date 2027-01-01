@@ -82,7 +82,7 @@ test('native Team mode excludes recommendation and the retired board even for it
   } })
   const owned = agent => sdk.ToolStep.capture(f.ctx.tools, agent).declarations.map(row => row.name).filter(name => name.startsWith('workflows_'))
   await f.saveEnabledFixturePolicy(selected({ team: true }))
-  assert.deepEqual(owned(f.root), ['workflows_mapping', recommendation])
+  assert.deepEqual(owned(f.root), [recommendation])
   board.setMode(true)
   for (const agent of [f.root, f.child, helper]) assert.deepEqual(owned(agent), [])
   assert.equal((await f.execute(recommendation, { request: { action: 'prepare' } })).isError, true)
@@ -95,5 +95,5 @@ test('native Team mode excludes recommendation and the retired board even for it
   board.setMode(false)
   await f.ctx.waterfall('agent/pre-step', { agent: f.root, messages: [], turn: 1, step: 1, signal: signal() },
     async () => ({ kind: 'enter', messages: [] }))
-  assert.deepEqual(owned(f.root), ['workflows_mapping', recommendation])
+  assert.deepEqual(owned(f.root), [recommendation])
 })

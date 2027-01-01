@@ -21,7 +21,7 @@ async function pathExists(path) {
 
 test('declares one private installable DSH bundle', async () => {
   assert.equal(packageJson.name, '@lmgatex/dsh-workflows')
-  assert.equal(packageJson.version, '0.37.0')
+  assert.equal(packageJson.version, '0.38.0')
   assert.equal(packageJson.private, true)
   assert.equal(packageJson.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.deepEqual(packageJson.dsh?.client, EXPECTED_CLIENT)
@@ -94,9 +94,9 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
     .map(entry => join(entry.parentPath, entry.name).slice(join(root, 'src').length + 1).split('\\').join('/')).sort()
   const privateBrowserSources = ['client-document-mapping.ts', 'client-delivery.ts', 'client-delivery-map.ts', 'client-delivery-inbox.ts', 'client-delivery-archive.ts', 'client-delivery-settings.ts', 'client-loader.ts', 'client-workflows.ts', 'client-notifications.ts', 'client-notification-sounds.ts', 'client-notification-sound-data.ts', 'client-subagents.ts', 'client-recommendation-policy.ts', 'client-settings-navigation.ts', 'client-input-overview.ts', 'client-input-progress.ts', 'client-task-progress.ts']
   assert.deepEqual(sources.filter(path => path.startsWith('client-')), [...privateBrowserSources].sort())
-  assert.equal(sources.filter(path => !path.includes('/')).length, 19 + privateBrowserSources.length)
-  assert.equal(sources.filter(path => path.startsWith('controls/')).length, 54)
-  for (const file of ['run-receipts', 'recommendation-contract', 'owner-decision-policy', 'read-wait', 'delivery-map', 'delivery-map-source', 'decision-map', 'decision-map-source', 'decision-directory', 'decision-collection', 'document-receipts', 'document-view']) {
+  assert.equal(sources.filter(path => !path.includes('/')).length, 20 + privateBrowserSources.length)
+  assert.equal(sources.filter(path => path.startsWith('controls/')).length, 55)
+  for (const file of ['run-receipts', 'recommendation-contract', 'owner-decision-policy', 'read-wait', 'delivery-map', 'delivery-map-source', 'delivery-projection', 'decision-map', 'decision-map-source', 'decision-directory', 'decision-collection', 'document-receipts', 'document-view']) {
     for (const path of ['lib/controls/' + file + '.js', 'lib/types/controls/' + file + '.d.ts']) {
       for (const inventory of [packageJson.files, PACKAGE_FILES_ALLOWLIST, FIXED_PACKED_FILES]) {
         assert.ok(inventory.includes(path), 'installable bundle must include ' + path)
@@ -109,13 +109,13 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
     'lib/types/' + path.replace(/\.ts$/, '.d.ts'),
   ]).sort()
   const actual = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/')).flatMap(path => path.endsWith('/') ? expected.filter(item => item.startsWith(path)) : [path]).sort()
-  assert.equal(actual.length, 210)
+  assert.equal(actual.length, 214)
   assert.deepEqual(actual, expected)
   assert.deepEqual(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).sort(), expected)
   const inventory = JSON.parse(await readFile(join(root, 'vendor-files.json'), 'utf8'))
   assert.deepEqual(FIXED_PACKED_FILES.filter(path => path.startsWith('locale/')).sort(), ['locale/en.json', 'locale/zh.json'])
-  assert.equal(FIXED_PACKED_FILES.length, 562)
+  assert.equal(FIXED_PACKED_FILES.length, 566)
   assert.equal(inventory.entries.length, 85)
   assert.equal(EXPECTED_PACKED_FILES, FIXED_PACKED_FILES.length + inventory.entries.length)
-  assert.equal(EXPECTED_PACKED_FILES, 647)
+  assert.equal(EXPECTED_PACKED_FILES, 651)
 })

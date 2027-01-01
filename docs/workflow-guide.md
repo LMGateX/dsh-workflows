@@ -265,7 +265,7 @@ description: 根据用户给出的活动名称和主题拟三条中文标题。
 
 **协作另行保存。** 在「概览」核对插件总开关、全局协作总闸和工作区协作开关。只用 Skills 可关闭本工作区协作。需要管理文档时，启用完整协作，核对「协作与资源」下的参考窗口、对应功能与访问权限，保存后由 Agent 直接核原件并绑定，也可在「文档映射」操作。收件授权和[推荐支持预授权](../CONTROLS.md#recommendation)分别由用户确认。切换工作流不改变这些设置；关闭整个插件也不同于只关闭主工作流。
 
-**只需配置交付或裁决？** 选用[一次性映射指南](../examples/workflows-mapping/workflows-mapping/SKILL.zh-CN.md)，不是创作助手。新包中的 `examples/workflows-mapping` 可作为独立附加集合；仅在当前目录确有该项时用 `/workflows-mapping` 或普通读取一次，不持续加载。通常只在会话初次接入时使用；正常文档更新不重绑。没有该项时查[文档映射](../CONTROLS.md#delivery-map)，不要假定已启用。
+**只需配置交付或裁决？** 获权普通主会话用 `/workflows-mapping` 或普通读取[内置指南](../examples/workflows-mapping/workflows-mapping/SKILL.zh-CN.md)，无需启用创作助手或另绑附加包。下一次请求可用操作工具；完成用 `end` 关闭，保留绑定。正常文档更新不重绑。没有该项时查[文档映射](../CONTROLS.md#delivery-map)，先核权限与同名冲突。
 
 ## 按现象定位失败
 

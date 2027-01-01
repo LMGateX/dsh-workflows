@@ -3,13 +3,13 @@ import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, join } from 'node:path'
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
-import { observeSkillRead } from './skill-results.js'
+import { mappingOrigin, observeSkillRead } from './skill-results.js'
 import { authoringOrigin } from './edit-access.js'
 import { discoverReleases, publicationIdentity, usesWorkspaceRoot } from './loader.js'
 import { previousStable, sameFamily, sessionBinding, stableBinding, switchBinding } from './session-policy.js'
 import { applyCompanionPolicy, checkSubscriptionSave, normalizeNewSources, subscriptionRequest, syncSubscriptions } from './subscriptions.js'
 import { editOwner, ownerToken, SourceCache, startEdit } from './cache.js'
-import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
+import { AUTHORING, authoringConflicts, authoringSource, compose, describe, MAPPING, mappingSource, selection } from './settings.js'
 import { eligibleSources } from './protection.js'
 import { sourceBirth, type Guard, type WorkflowHost, type WorkflowScope } from './host.js'
 import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type ReleaseDetails, type WorkflowRequest, type Source, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
@@ -70,7 +70,7 @@ function customCandidate(skill: Loaded['skills'][number], revision: string): Ski
 }
 
 export class WorkflowManager {
-  private authoring?: Promise<{ candidate: SkillCandidate; content: string }>
+  private readonly guides = new Map<Source, Promise<{ candidate: SkillCandidate; content: string }>>()
   private readonly catalogModes = new WeakMap<object, boolean>()
   private readonly cache: SourceCache
   private readonly matt: SkillProvider
@@ -119,6 +119,9 @@ export class WorkflowManager {
   }
 
   async close() { await this.cache.close() }
+
+  // The native catalog cache key has no policy or Team mode component.
+  permissionsChanged() { this.changed() }
 
   pinnedRoot(owner: string, workspaceId: string) {
     const pin = this.pinned.get(owner)
@@ -298,20 +301,22 @@ export class WorkflowManager {
     try { return await read } finally { this.bindings.delete(key) }
   }
 
-  private async loadAuthoring(root: string) {
-    const loaded = await this.cache.preview(authoringSource, root)
-    const skill = loaded.skills.find(row => row.name === AUTHORING)
-    if (!skill) throw new Error('Missing built-in ' + AUTHORING)
+  private async loadGuide(source: Source, root: string) {
+    const loaded = await this.cache.preview(source, root)
+    const skill = loaded.skills.find(row => row.name === source.id)
+    if (!skill) throw new Error('Missing built-in ' + source.id)
     const candidate = customCandidate(skill, loaded.revision)
-    this.origins.set(candidate, { source: authoringOrigin, version: loaded.revision })
+    this.origins.set(candidate, { source: ownerToken(source.id), version: loaded.revision })
     return { candidate, content: skill.content }
   }
 
   private async current(host: WorkflowHost, scope: WorkflowScope, signal: AbortSignal, sync: boolean) {
     let snapshot: Snapshot & { settings?: Stored }
+    const guides: Source[] = []
     if (scope.authoringSession) {
       // Bypass even pending discovery, subscriptions, historical pins and last-good
       // fallbacks. There is no release registry or membership for an author.
+      guides.push(authoringSource)
       snapshot = { primary: null, sources: [], skills: [], candidates: [], bodies: new Map(), errors: [], conflicts: {} }
     } else {
       const { settings, binding } = await this.binding(host, scope, signal, sync)
@@ -321,19 +326,25 @@ export class WorkflowManager {
         this.loaded.set(scope.agent, { session: scope.agent.session, snapshot: new WeakRef(active) })
       }
       snapshot = { ...active, settings }
-      if (!settings.authoringEnabled || authoringConflicts(snapshot.sources, binding).length) return snapshot
+      if (settings.authoringEnabled && !authoringConflicts(snapshot.sources, binding).length) guides.push(authoringSource)
+      if (scope.mappingEnabled && binding.winners[MAPPING] !== '@host'
+          && !snapshot.sources.some(source => source.skills.some(skill => skill.name === MAPPING))) guides.push(mappingSource)
     }
-    // Guidance stays outside session pins, even for an ordinary workspace opt-in.
-    const guidance = this.authoring ??= this.loadAuthoring(scope.root)
-    try {
-      const { candidate, content } = await guidance
-      return { ...snapshot, candidates: [...snapshot.candidates, candidate],
-        bodies: new Map(snapshot.bodies).set(candidate, content) }
-    } catch (error) {
-      if (this.authoring === guidance) delete this.authoring
-      this.warn(message(error))
-      return scope.authoringSession ? { ...snapshot, errors: [message(error)] } : snapshot
+    // Neither guide belongs to a pinned release or a workspace selection.
+    for (const source of guides) {
+      const pending = this.guides.get(source) ?? this.loadGuide(source, scope.root)
+      this.guides.set(source, pending)
+      try {
+        const { candidate, content } = await pending
+        snapshot = { ...snapshot, candidates: [...snapshot.candidates, candidate],
+          bodies: new Map(snapshot.bodies).set(candidate, content) }
+      } catch (error) {
+        if (this.guides.get(source) === pending) this.guides.delete(source)
+        this.warn(message(error))
+        if (scope.authoringSession) snapshot.errors.push(message(error))
+      }
     }
+    return snapshot
   }
 
   private async boundSnapshot(host: WorkflowHost, scope: WorkflowScope, settings: WorkflowSettings, binding: Binding) {
@@ -386,7 +397,7 @@ export class WorkflowManager {
           return
         }
         if (current?.sessionId === who.sessionId && current?.workspaceId === who.workspaceId && current?.root === who.root
-            && host === await getHost(signal) && generation === this.generation) {
+            && current?.mappingEnabled === who.mappingEnabled && host === await getHost(signal) && generation === this.generation) {
           return { ...value, host, scope: who, generation, row }
         }
       } catch (error) { signal?.throwIfAborted(); this.warn(message(error)) }
@@ -423,7 +434,7 @@ export class WorkflowManager {
         // Custom collections can materialize the exact same bytes and path as
         // the assistant. Only its own immutable candidate is valid in this mode.
         const origin = this.origins.get(row)
-        if (candidate !== row && (snapshot.scope.authoringSession || origin?.source === authoringOrigin)) return
+        if (candidate !== row && (snapshot.scope.authoringSession || origin?.source === authoringOrigin || origin?.source === mappingOrigin)) return
         if (row.locator !== candidate.locator || row.path !== candidate.path || row.description !== candidate.description) return
         const body = snapshot.bodies.get(row)
         if (body === undefined) return

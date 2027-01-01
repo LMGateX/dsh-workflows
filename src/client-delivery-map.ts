@@ -3,11 +3,21 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { DeliveryMapView } from './controls/delivery-map.js'
 import type { InputProgress } from './controls/remote-contract.js'
 import type { DecisionText } from './client-recommendation-policy.js'
-import { workspacePath } from './client-document-mapping.js'
+import { checkoutLabel, workspacePath } from './client-document-mapping.js'
+
+function partialCounts(p: NonNullable<DeliveryMapView['partial']>, t: DecisionText) {
+  return [t('仅供参考', 'For reference only'), t(`共 ${p.total} 个节点`, `${p.total} nodes`),
+    p.blocked && t(`已知阻塞 ${p.blocked}`, `Known blocked ${p.blocked}`),
+    p.inProgress && t(`已知进行中 ${p.inProgress}`, `Known in progress ${p.inProgress}`),
+    p.completed && t(`已知完成 ${p.completed}`, `Known completed ${p.completed}`),
+    p.idle && t(`已知未开始 ${p.idle}`, `Known not started ${p.idle}`),
+    t(`状态未知 ${p.unknown}`, `Status unknown ${p.unknown}`)].filter(Boolean).join(' · ')
+}
 
 export function mappedCounts(map: DeliveryMapView, t: DecisionText): string {
   const batch = map.sources.map(item => item.batch).join(' / ')
   if (map.mode === 'control') return batch + ' · ' + referenceStatus(map.sources[0]!, t)
+  if (map.partial) return batch + ' · ' + partialCounts(map.partial, t)
   return batch + ' · ' + (map.used === null ? t('进度未知', 'Progress unknown') : t(`共 ${map.rows.length} 个任务`, `${map.rows.length} tasks`))
 }
 
@@ -19,6 +29,9 @@ export function mappedLabel(map: Pick<DeliveryMapView, 'used' | 'capacity' | 'mo
 export function mappedDescription(map: DeliveryMapView | NonNullable<InputProgress['deliveryMap']>, t: DecisionText): string {
   if (map.mode === 'control') return t('只读控制册，可能滞后。不代表当前工作状态或签收结果。',
     'Read-only control log. It may lag and does not establish current work or acceptance.')
+  if (map.partial) return partialCounts(map.partial, t) + t(
+    '。T 未知，完成总数、未开始总数和完成率未知。只统计所读原件能确认的状态。',
+    '. T unknown. Totals for completed and not started, and the completion rate, are unknown. Only documented states are counted.')
   const reference = map.capacity ?? t('未配置', 'not set')
   const total = 'total' in map ? map.total : map.rows.length
   if (map.used === null || !map.progress || total === null) return t(
@@ -72,7 +85,7 @@ export function openDeliveryDocument(ctx: Context, sessionId: string, workspaceI
     const workspace = workspaces?.list.getSnapshot().items.find(row => row.workspaceId === workspaceId)
     if (!workspace?.sessionIds.some(id => id === sessionId) || !workspace.path) return false
     const parts = source.split('/')
-    if (!workspacePath(source) || !/[.](md|ya?ml)$/u.test(source)) return false
+    if (!workspacePath(source) || !/[.](md|ya?ml|json)$/u.test(source)) return false
     const root = workspace.path.replaceAll('\\', '/').replace(/\/+$/, '')
     const encode = (segment: string) => encodeURIComponent(segment).replace(/%3A/gi, ':')
     const path = [...root.split('/'), ...parts].map(encode).join('/')
@@ -81,17 +94,20 @@ export function openDeliveryDocument(ctx: Context, sessionId: string, workspaceI
   } catch { return false }
 }
 
-export function DeliveryPath({ source, open, t }: { source: string; open: OpenSource | undefined; t: DecisionText }) {
+export function DeliveryPath({ item, open, t }: { item: ReferenceSource; open: OpenSource | undefined; t: DecisionText }) {
+  const { source } = item
+  const checkout = checkoutLabel(item, t)
   const [failed, setFailed] = useState(false)
-  if (!open) return h('code', { style: meta }, source)
+  if (!open || item.checkout?.read === 'git') return h('code', { style: meta }, source + checkout)
   return h('span', null, h('button', { type: 'button', 'data-wf-path': '',
     title: t('在右侧栏打开文档', 'Open document in the right sidebar'), onClick: () => setFailed(!open(source)),
-  }, h('code', null, source)),
+  }, h('code', null, source)), checkout,
   failed ? h('span', { role: 'status' }, t('无法打开文档，请检查当前会话和工作区。', 'Cannot open document. Check the session and workspace.')) : null)
 }
 
 function NodeCard({ row, t }: { row: NodeRow; t: DecisionText }): ReactElement {
-  const state = isDeliveryFilter(row.status) ? deliveryStatus(row.status, t) : { label: t('未开始', 'Not started'), color: muted }
+  const state = isDeliveryFilter(row.status) ? deliveryStatus(row.status, t)
+    : { label: row.status === 'idle' ? t('未开始', 'Not started') : t('状态未知', 'Status unknown'), color: muted }
   const blocked = row.status === 'blocked'
   return h('article', { style: card },
     h('div', { style: { ...wrap, justifyContent: 'space-between' } },
@@ -115,9 +131,9 @@ function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFi
     return h('section', { key: source.batch, style: grid },
       h('div', { style: wrap },
         h('h4', { style: { margin: 0, fontWeight: 650, fontSize: '14px' } }, source.batch),
-        source.revision !== null ? h('span', { style: meta }, t('修订 ', 'Rev. ') + source.revision) : null,
+        source.revision !== null ? h('span', { style: meta }, (map.partial ? t('观察修订 ', 'Observed revision ') : t('修订 ', 'Rev. ')) + source.revision) : null,
         h('details', { style: { minWidth: 0 } }, h('summary', { style: summary }, t('文档来源', 'Document source')),
-          h(DeliveryPath, { key: source.source, source: source.source, open: source.status === 'current' ? openSource : undefined, t }),
+          h(DeliveryPath, { key: source.source, item: source, open: source.status === 'current' ? openSource : undefined, t }),
           source.readAt !== null ? h('div', { style: meta }, h('time', { dateTime: new Date(source.readAt).toISOString() },
             t('读取于 ', 'Read at ') + new Date(source.readAt).toLocaleString())) : null)),
       source.status !== 'current' ? h('p', { role: 'status' }, source.status === 'stale'
@@ -165,7 +181,7 @@ function DispatchReference({ map, t, openSource }: DeliveryProps) {
   return h('section', { style: grid },
     heading(mappedLabel(map, t), mappedDescription(map, t), deliveryBlue),
     h('div', { style: wrap }, h('strong', null, source.batch),
-      h(DeliveryPath, { source: source.source, open: source.status === 'current' ? openSource : undefined, t }),
+      h(DeliveryPath, { item: source, open: source.status === 'current' ? openSource : undefined, t }),
       h('span', { role: 'status' }, referenceStatus(source, t)), referenceTime(source, t)),
     source.status !== 'current' ? null : map.rows.length === 0
       ? h('p', { style: meta }, t('本次未读到调度记录。', 'No dispatch events in this reading.'))
@@ -174,6 +190,13 @@ function DispatchReference({ map, t, openSource }: DeliveryProps) {
 
 export function DeliveryRows({ map, t, filter, openSource }: DeliveryProps): ReactElement {
   if (map.mode === 'control') return h(DispatchReference, { map, t, filter, openSource })
+  if (map.partial && filter !== 'all') return h('div', { style: grid },
+    h('p', { style: meta }, mappedDescription(map, t)),
+    map.partial[filter] ? deliveryNodes(map, t, filter, openSource)
+      : h('p', { role: 'status' }, t('未观察到此状态的节点。', 'No nodes observed in this state.')))
+  if (map.partial) return h('section', { style: grid },
+    heading(t('节点状态', 'Node status'), mappedDescription(map, t), deliveryBlue),
+    deliveryNodes(map, t, filter, openSource))
   if (filter === 'blocked' || filter === 'completed') {
     const { hint, title } = deliveryStatus(filter, t)
     const count = map.progress?.[filter]

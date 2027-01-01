@@ -1,12 +1,17 @@
 import { createHash } from 'node:crypto'
 import { parseDocument } from 'yaml'
-import { boundedArray, id, invalid, record, revision } from './validation.js'
+import { boundedArray, id, invalid, parseCheckout, record, revision } from './validation.js'
+import { displayValue, parseProjection, projectDelivery, simple, segment, type DeliveryProjection } from './delivery-projection.js'
 
+export { parseCheckout }
+export type DeliveryCheckout = Readonly<ReturnType<typeof parseCheckout>>
 interface Source {
+  readonly checkout?: DeliveryCheckout
   readonly workflowId: string; readonly batch: string; readonly source: string; readonly section: string
 }
 interface ControlMapping extends Source { readonly mode: 'control' }
-export type DeliveryMapping = NodeMapping | ControlMapping
+interface GroupedMapping extends Source { readonly mode?: never; readonly projection: DeliveryProjection }
+export type DeliveryMapping = NodeMapping | ControlMapping | GroupedMapping
 
 /** Selectors are literal keys, optionally the last matching field of one flat event stream. */
 interface NodeMapping extends Source {
@@ -25,16 +30,6 @@ export interface DeliveryRow {
 export interface DeliveryProgress { readonly completed: number; readonly inProgress: number; readonly blocked: number }
 export const MAX_SOURCE_BYTES = 1024 * 1024
 export const digest = (text: string): string => createHash('sha256').update(text).digest('hex')
-const simple = (x: unknown, name: string) => {
-  const key = id(x, name)
-  if (!/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u.test(key) || ['__proto__', 'constructor', 'prototype'].includes(key)) invalid('invalid delivery field name')
-  return key
-}
-const segment = (x: unknown): string => {
-  const key = id(x, 'delivery identity')
-  if (key.length > 96 || !/^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(key)) invalid('invalid delivery identity')
-  return key
-}
 function selector(value: unknown) {
   const parts = id(value, 'display selector').split('[].')
   if (parts.length > 2) invalid('invalid delivery selector')
@@ -61,24 +56,32 @@ function parsePause(value: unknown, occupancy: NodeMapping['occupancy'], stage: 
     invalid('invalid delivery pause mapping')
   return { start, end, ref, target }
 }
-export function parseDeliveryMapping(value: unknown): DeliveryMapping {
-  const control = record(value, 'delivery mapping').mode === 'control'
-  const raw = record(value, 'delivery mapping', control ? ['mode', 'workflowId', 'batch', 'source', 'section']
-    : ['workflowId', 'batch', 'source', 'section', 'revision', 'key', 'rows', 'handles', 'display', 'occupancy', 'pause'])
-  const source = id(raw.source, 'source'), parts = source.split('/')
+
+export function parseSourcePath(value: unknown): string {
+  const source = id(value, 'source'), parts = source.split('/')
   // The only hidden directory allowed is the leading worktree container.
   const worktree = parts[0] === '.agents' && parts[1] === 'worktrees' && parts.length >= 4
   const segments = worktree ? parts.slice(2) : parts
-  const markdown = source.endsWith('.md')
-  if (parts.length > 24 || !markdown && !/\.ya?ml$/u.test(source)
-      || segments.some(p => !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(p))) invalid('expected a workspace-relative Markdown or YAML file')
-  if (!markdown && raw.section !== undefined && raw.section !== 'root') invalid('bare YAML has no sections')
+  if (parts.length > 24 || !/\.(?:md|ya?ml|json)$/u.test(source)
+      || segments.some(p => !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(p))) invalid('expected a workspace-relative Markdown, JSON or YAML file')
+  return source
+}
+
+export function parseDeliveryMapping(value: unknown): DeliveryMapping {
+  const raw = record(value, 'delivery mapping')
+  const control = raw.mode === 'control', grouped = raw.projection !== undefined
+  const keys = control ? ['mode'] : grouped ? ['projection'] : ['revision', 'key', 'rows', 'handles', 'display', 'occupancy', 'pause']
+  record(raw, 'delivery mapping', ['workflowId', 'batch', 'source', 'section', 'checkout', ...keys])
+  const source = parseSourcePath(raw.source), markdown = source.endsWith('.md')
+  if (!markdown && raw.section !== undefined && raw.section !== 'root') invalid('bare file has no sections')
   const section = markdown ? segment(raw.section) : 'root'
-  const base = { workflowId: id(raw.workflowId, 'workflowId'), batch: segment(raw.batch), source, section }
+  const base = { workflowId: id(raw.workflowId, 'workflowId'), batch: segment(raw.batch), source, section,
+    ...(raw.checkout === undefined ? {} : { checkout: parseCheckout(raw.checkout) }) }
   if (control) {
-    if (markdown) invalid('expected a bare YAML control journal')
+    if (!/\.ya?ml$/u.test(source) || raw.checkout !== undefined) invalid('expected a bare YAML control journal without checkout')
     return { mode: 'control', ...base }
   }
+  if (grouped) return { ...base, projection: parseProjection(raw.projection) }
   const key = boundedArray(raw.key, 'key', 2)
   if (key.length !== 2 || key[0] === key[1]) invalid('expected distinct batch and node keys')
   const display = record(raw.display, 'display', ['stage', 'title', 'owner', 'reason'])
@@ -124,54 +127,47 @@ function selected(row: Record<string, unknown>, path: string | undefined): unkno
 function label(row: Record<string, unknown>, path: string | undefined, lastOnly = false): string | null {
   const values = selected(row, path)
   const value = lastOnly ? values.at(-1) : values.reverse().find(item => item !== undefined)
-  if (value === undefined || value === null) return null
-  if (typeof value !== 'string' || value.length > 512 || /[\u0000-\u001f\u007f]/u.test(value)) invalid('invalid display value')
-  return value
+  return displayValue(value)
 }
-export const handleFor = (map: DeliveryMapping, node: string) => map.mode !== 'control' && Object.hasOwn(map.handles, node)
+export const handleFor = (map: DeliveryMapping, node: string) => 'handles' in map && Object.hasOwn(map.handles, node)
   ? map.handles[node]! : map.batch + '/' + node
 
-// The coordinator journal publishes newest groups first, but items in ascending sequence.
-// Do not interpret coordinator activity as a task grant, a delivery or a window observation.
-function controlView(doc: Record<string, unknown>, map: ControlMapping, body: string) {
-  if (doc.schema !== 'delivery-reference/1' || doc.source !== 'P' || doc.role !== 'P' || doc.plan !== map.batch)
+// Compatibility is an input declaration plus wire constraints, never a second replay.
+const legacyProjection = parseProjection({
+  batch: 'plan', groups: 'events', items: 'items', publication: 'published_in', sequence: 'seq', node: 'node',
+  stage: 'kind', id: 'id', target: 'for', title: 'label', reason: 'reason',
+  states: { inProgress: ['claimed', 'dispatched', 'received'], label: ['display'], hold: ['hold'], lift: ['lifted'],
+    ignore: ['amend', 'permit_correction', 'review_route'] },
+})
+
+function groupedView(doc: Record<string, unknown>, map: ControlMapping | GroupedMapping, body: string) {
+  const referenceOnly = map.mode === 'control'
+  if (referenceOnly && (doc.schema !== 'delivery-reference/1' || doc.source !== 'P' || doc.role !== 'P'))
     invalid('expected the selected plan control journal')
-  const groups = boundedArray(doc.events, 'control groups', 4096)
-  if (!groups.length) invalid('empty control journal')
-  const nodes = new Map<string, { stage: string | null; last: string; title: string | null; holds: Map<string, string> }>()
-  let seq = 0
-  for (let i = groups.length; i > 0; i--) {
-    const group = record(groups[i - 1], 'control group')
-    const items = boundedArray(group.items, 'control items', 4096)
-    if (group.published_in !== groups.length - i + 1 || !items.length) invalid('invalid control publication')
-    for (const value of items) {
-      const item = record(value, 'control event'), node = segment(item.node), kind = segment(item.kind)
-      if (item.seq !== ++seq || item.id !== 'P:' + seq) invalid('invalid control sequence')
-      const row = nodes.get(node) ?? { stage: null, last: kind, title: null, holds: new Map<string, string>() }
-      row.last = kind
-      if (kind === 'claimed' || kind === 'dispatched' || kind === 'received') row.stage = kind
-      else if (kind === 'display') row.title = label(item, 'label')
-      else if (kind === 'hold') row.holds.set(item.id, label(item, 'reason') || '—')
-      else if (kind === 'lifted') {
-        if (!row.holds.delete(id(item.for, 'hold reference'))) invalid('unknown control hold')
-      } else if (!['amend', 'permit_correction', 'review_route'].includes(kind)) invalid('unknown control event')
-      nodes.set(node, row)
-      if (nodes.size > 512) invalid('too many control nodes')
-    }
-  }
-  const rows = Array.from(nodes, ([node, row]): DeliveryRow => ({ workflowId: map.workflowId, batch: map.batch, node,
-    localTicketId: handleFor(map, node), stage: row.stage ?? (row.holds.size ? 'hold' : row.last), title: row.title,
-    status: 'reference', owner: null, reason: [...row.holds].map(([ref, why]) => `[${ref}] ${why}`).join(' · ') || null }))
-  return { rows, progress: null, revision: groups.length, hash: digest(body) }
+  const result = referenceOnly
+    ? projectDelivery(doc, map.batch, legacyProjection, { newestFirst: true, idPrefix: 'P:' })
+    : projectDelivery(doc, map.batch, map.projection)
+  if (referenceOnly && !result.revision) invalid('empty control journal')
+  const rows = result.rows.map(({ node, stage, title, owner, status, reason }): DeliveryRow => ({
+    workflowId: map.workflowId, batch: map.batch, node, localTicketId: handleFor(map, node), stage, title,
+    status: referenceOnly ? 'reference' : status, owner, reason,
+  }))
+  return { rows, progress: referenceOnly ? null : result.progress, revision: result.revision, hash: digest(body) }
 }
 
 export function extractDelivery(text: string, map: DeliveryMapping, legacy = false) {
   if (Buffer.byteLength(text) > MAX_SOURCE_BYTES) invalid('delivery source too large')
   const body = map.source.endsWith('.md') ? sectionBody(text, map.section) : text
+  // JSON.parse enforces JSON syntax, but alone would silently keep the last duplicate key.
+  if (map.source.endsWith('.json')) {
+    try { JSON.parse(body) } catch { invalid('invalid delivery JSON') }
+  }
   const yaml = parseDocument(body, { schema: 'core', uniqueKeys: true, prettyErrors: false, logLevel: 'error' })
   if (yaml.errors.length || yaml.warnings.length) invalid('invalid delivery data')
-  const doc = record(yaml.toJS({ maxAliasCount: 0 }), 'delivery document')
-  if (map.mode === 'control') return controlView(doc, map, body)
+  let data: unknown
+  try { data = yaml.toJS({ maxAliasCount: 0 }) } catch { invalid('invalid delivery data') }
+  const doc = record(data, 'delivery document')
+  if (map.mode === 'control' || 'projection' in map) return groupedView(doc, map, body)
   if (doc[map.key[0]] !== map.batch) invalid('delivery batch mismatch')
   const version = revision(doc[map.revision], 'delivery revision')
   if (!version) invalid('expected positive delivery revision')

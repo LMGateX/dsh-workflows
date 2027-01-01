@@ -15,7 +15,7 @@ export declare class WorkflowManager {
     private readonly changed;
     private readonly warn;
     private readonly nativeNames?;
-    private authoring?;
+    private readonly guides;
     private readonly catalogModes;
     private readonly cache;
     private readonly matt;
@@ -44,6 +44,7 @@ export declare class WorkflowManager {
     }) | undefined;
     constructor(channel: string, changed: () => void, warn: (error: string) => void, nativeNames?: ((scope: WorkflowScope, signal: AbortSignal) => Promise<Set<string>>) | undefined);
     close(): Promise<void>;
+    permissionsChanged(): void;
     pinnedRoot(owner: string, workspaceId: string): string | undefined;
     private releasing;
     get idleInvalidation(): object | undefined;
@@ -57,7 +58,7 @@ export declare class WorkflowManager {
     private native;
     private automatic;
     private binding;
-    private loadAuthoring;
+    private loadGuide;
     private current;
     private boundSnapshot;
     provider(getHost: (signal?: AbortSignal) => Promise<WorkflowHost | undefined>): SkillProvider;

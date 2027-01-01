@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { admission, runPool } from '../scripts/lib/test-pool.mjs'
@@ -56,12 +56,12 @@ test('the release plan dispatches every upgrade as an independent case, retainin
   assert.equal(jobs.filter(job => !job.title).length, 1)
   const upgrades = jobs.filter(job => job.title)
   const full = process.env.DSH_UPGRADE_MATRIX === 'all'
-  assert.equal(upgrades.length, full ? 43 : 28)
+  assert.equal(upgrades.length, full ? 45 : 30)
   assert.equal(new Set(upgrades.map(job => job.title)).size, upgrades.length)
-  for (const version of ['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1']) {
-    assert.ok(upgrades.some(job => job.title.startsWith(`Web upgrades ${version} directly to 0.37.0 `)))
+  for (const version of ['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1', '0.37.0']) {
+    assert.ok(upgrades.some(job => job.title.startsWith(`Web upgrades ${version} directly to 0.38.0 `)))
   }
-  for (const version of ['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1']) {
+  for (const version of ['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1', '0.37.0']) {
     assert.ok(upgrades.some(job => job.title.startsWith(`a disabled ${version} installation stays disabled`)))
   }
   assert.ok(upgrades.some(job => job.title.includes('disabled 0.18.1')))
@@ -194,6 +194,8 @@ test('release requires one exact receipt per planned mode and the same cases on 
 
 test('one release command isolates source and package reads, runs archive consumers once and reports actual results', async t => {
   const { cwd, env, run } = await testProject(t)
+  await mkdir(join(cwd, 'node_modules'))
+  await symlink(await realpath('node_modules/yaml'), join(cwd, 'node_modules/yaml'), 'dir')
   await mkdir(join(cwd, 'package/lib'), { recursive: true })
   await copyFile('package.json', join(cwd, 'package/package.json'))
   await writeFile(join(cwd, 'package/lib/client.js'), 'packed client')

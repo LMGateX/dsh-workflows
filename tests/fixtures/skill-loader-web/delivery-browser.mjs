@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { on } from 'node:events'
 import { join } from 'node:path'
-import { mapping, decisionMapping, writeDecisions, writeDocument } from './delivery-document.mjs'
+import { mapping, decisionMapping, writeDecisions, writeDocument, writeGroupedLog, checkGroupedLog } from './delivery-document.mjs'
 import { text } from './consumption-agent.mjs'
 import { leadSession, offline } from './delivery-agent.mjs'
 import { paused } from './delivery-interleaved.mjs'
@@ -139,11 +139,12 @@ async function adopt({ turn, requests }, writeDecisions) {
   return outcome
 }
 
-export async function exercise(ctx, { install, resume, decision, recommendation, documentMap, bindInPage }, load) {
+export async function exercise(ctx, { install, resume, decision, recommendation, grouped, documentMap, bindInPage }, load) {
   const origin = ctx.webServer.getOrigin()
   assert.equal(new URL(origin).hostname, '127.0.0.1')
+  if (grouped) await writeGroupedLog(join(process.cwd(), 'project'))
   const peer = await offline(ctx, load)
-  const gateway = await initialize(ctx, install, documentMap ? { ticketWindowSize: 8, inputSummary: true } : undefined)
+  const gateway = await initialize(ctx, install, documentMap || grouped ? { ticketWindowSize: 8, inputSummary: true } : undefined)
   await verifyInstalledArchive(ctx)
   if (decision || recommendation) {
     const defaults = { workspace: { enabled: true }, display: { inputSummary: true },
@@ -198,6 +199,15 @@ export async function exercise(ctx, { install, resume, decision, recommendation,
           const page = await map({ kind: command.kind, action: 'mapped' })
           assert(!('recommendations' in page))
           process.send(page)
+        } else if (command === 'grouped-state') {
+          const { deliveryMap } = await readUnregistered(ctx, agent.id)
+          const commit = await checkGroupedLog(agent.session.header.cwd)
+          assert.equal(deliveryMap.sources[0].commit, commit)
+          assert.equal(deliveryMap.rows.length, 112)
+          assert.deepEqual(deliveryMap.rows.filter(r => r.status === 'blocked').map(r => r.node).sort(), ['D15', 'D36', 'D61'])
+          assert.equal(deliveryMap.rows.find(r => r.node === 'D112').status, 'reference')
+          const { configuration, sources, used, progress, partial } = deliveryMap
+          process.send({ configuration, sources, used, progress, partial })
         } else if (command === 'map-state') {
           const { deliveryMap, windows } = await readUnregistered(ctx, agent.id)
           const [{ revision, status }] = deliveryMap.sources

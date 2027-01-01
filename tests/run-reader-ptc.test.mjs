@@ -91,7 +91,7 @@ test('the owner gets the same minimal direct-child receipt natively and inside r
   fixture.grant(root)
   const direct = await fixture.execute(reader, { request }, root)
   const capture = await mountProgram(ctx, root), step = await capture()
-  assert.deepEqual(step.names, ['workflows_mapping', recommendation, reader])
+  assert.deepEqual(step.names, [recommendation, reader])
   const args = step.text.match(/^tools[.]workflows_run_receipts: [(]args: ([^]*?)[)] => Promise</mu)?.[1]
   assert.ok(args?.includes('request:') && args.includes('sessionId:'))
   for (const key of ['runId', 'after', 'wait']) assert.ok(args.includes(key + '?:'), key)
@@ -129,7 +129,7 @@ test('neither opt-in alone grants the reader or changes existing program binding
     const fixture = await setup(t, options)
     fixture.grant(fixture.root)
     const capture = await mountProgram(fixture.ctx, fixture.root), step = await capture()
-    assert.deepEqual(step.names, ['workflows_mapping', recommendation])
+    assert.deepEqual(step.names, [recommendation])
     assert.match(JSON.stringify(await step.invoke(recommendation, { action: 'help' })), /prepare/)
   }
 })

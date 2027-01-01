@@ -1,3 +1,13 @@
+export function parseCheckout(value: unknown): { branch: string; read: 'working-tree' | 'git' } {
+  const raw = record(value, 'checkout', ['branch', 'read'])
+  const branch = id(raw.branch, 'checkout.branch')
+  if (branch === 'HEAD' || branch === '@' || branch.startsWith('-') || branch.startsWith('refs/')
+      || branch.includes('..') || branch.endsWith('.') || branch.split('/').some(part =>
+        !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(part) || part.endsWith('.lock'))) invalid('invalid delivery branch')
+  if (raw.read !== 'working-tree' && raw.read !== 'git') invalid('invalid checkout read mode')
+  return { branch, read: raw.read }
+}
+
 export type ControlsErrorCode =
   | 'invalid-input' | 'invalid-state' | 'revision-conflict'
   | 'unknown-session' | 'unknown-workspace' | 'association-conflict' | 'concurrent-update' | 'storage-uncertain' | 'access-denied' | 'operation-conflict' | 'feature-disabled'
@@ -115,4 +125,3 @@ export function memoized<T>(value: unknown, parse: (input: unknown) => T): T {
     }
     return parsed
 }
-

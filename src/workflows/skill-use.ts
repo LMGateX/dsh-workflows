@@ -11,7 +11,7 @@ import { PROVIDER_NAME } from '../provider.js'
 import { SKILL_USE_SECTION as section, skillUseSnapshot } from '../silent-replay.js'
 import { isWorkflowScope } from '../loader-state.js'
 import { loaderBinding, loaderRequest, offeredTool, managementPosition, observeNativeReader, ownsReader, publicError, registerAccess } from '../loader-access.js'
-import { filesystemOrigin, mountSkillResults } from './skill-results.js'
+import { filesystemOrigin, mappingOrigin, mountSkillResults } from './skill-results.js'
 import { authoringOrigin } from './edit-access.js'
 import { AUTHORING } from './settings.js'
 import { visibleState } from './identity.js'
@@ -131,6 +131,7 @@ interface SkillUsePorts {
   readonly manager: WorkflowManager
   readonly lifetime: AbortSignal
   authoring?(agent: Agent): (() => void) | undefined
+  mapping?(agent: Agent): (() => void) | undefined
   workspace(scope: object): string | undefined
   persistent(scope: object): boolean
   authorize(agent: Agent, signal: AbortSignal): Promise<{ workspace: string; current(): boolean; persistent: boolean; recovery?: { mode: 'smart' | 'compression'; preference: 'cache' | 'balanced' | 'space' } } | undefined>
@@ -149,7 +150,7 @@ export function mountSkillUses(ctx: Context, ports: SkillUsePorts, disposers: ((
   const reuse = mountSkillResults(ctx, disposers, ({ agent, definition }) => {
     if (!agent || !definition || !ports.workspace(agent)) return false
     return ownsReader(ctx, definition) || nativeReader(agent, definition) === true
-  }, () => ports.manager.idleInvalidation, ports.authoring)
+  }, () => ports.manager.idleInvalidation, ports.authoring, ports.mapping)
   const prepared = new WeakMap<Agent, Prepared>()
   type Attempt = { session: Session; signal: AbortSignal; turn: number; step: number; proof?: Prepared
     witnessed?: Map<string, string>; verified?: { generation: number; length: number; present: Set<string> } }
@@ -198,6 +199,7 @@ export function mountSkillUses(ctx: Context, ports: SkillUsePorts, disposers: ((
     const origin = ports.manager.originOf(def)
     if (def.provider === PROVIDER_NAME) {
       if (!origin) return 'unverified'
+      if (origin.source === mappingOrigin) return 'source-unavailable' // Built-in setup is ordinary-only.
       const method = { ...origin, kind: 'workflow' as const, content: def.content, resources }
       // Proof belongs to this lookup only; only admission may persist a move.
       if (prior?.kind === 'workflow' && !sameOrigin(method, prior) && ports.manager.canRefresh(def, prior))

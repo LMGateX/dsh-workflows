@@ -4,21 +4,30 @@ import type { DeliveryMapping, DeliveryProgress, DeliveryRow } from './delivery-
 import type { InstrumentInstance } from './state.js'
 import { immutableDocumentParser, type VersionedStorage } from './versioned-storage.js'
 
-export type DeliverySourceReader = (instance: InstrumentInstance, source: string, signal: AbortSignal, preserveBom?: boolean) => Promise<{ root: string; text: string }>
+export type DeliverySourceReader = (instance: InstrumentInstance, source: string, signal: AbortSignal, preserveBom?: boolean,
+  checkout?: DeliveryMapping['checkout']) => Promise<{ root: string; text: string; token?: string }>
 type Binding = { readonly mapping: DeliveryMapping; readonly rootHash: string; readonly nodes: readonly string[];
   readonly revision: number; readonly hash: string; readonly legacyPause?: true }
 type Receipt = { readonly operationId: string; readonly hash: string; readonly appliedRevision: number }
 interface Document { readonly schemaVersion: 1; readonly revision: number; readonly key: string; readonly configuration: number;
   readonly bindings: readonly Binding[]; readonly receipts: readonly Receipt[] }
 export interface DeliveryMapView {
+  readonly partial?: DeliveryProgress & { readonly total: number; readonly unknown: number; readonly idle: number }
   readonly mode?: 'control'
   readonly configuration: number; readonly used: number | null; readonly capacity: number | null
   readonly progress: DeliveryProgress | null
-  readonly sources: readonly { readonly batch: string; readonly source: string; readonly revision: number | null; readonly readAt: number | null; readonly status: 'current' | 'stale' | 'unavailable' }[]
+  readonly sources: readonly { readonly batch: string; readonly source: string; readonly revision: number | null; readonly readAt: number | null;
+    readonly status: 'current' | 'stale' | 'unavailable'; readonly checkout?: DeliveryMapping['checkout']; readonly commit?: string }[]
   readonly rows: readonly DeliveryRow[]
 }
 const keyOf = (workflowId: string, localTicketId: string) => JSON.stringify([workflowId, localTicketId])
 const conflict = (): never => { throw new ControlsError('revision-conflict', 'delivery mapping changed; read mapped again') }
+function knownCounts(rows: readonly DeliveryRow[]) {
+  const result = { total: rows.length, unknown: 0, completed: 0, inProgress: 0, blocked: 0, idle: 0 }
+  for (const row of rows) result[row.status === 'reference' ? 'unknown' : row.status]++
+  return result
+}
+
 function identityIndex(bindings: readonly Binding[]) {
   if (bindings.length > 1 && bindings.some(b => b.mapping.mode === 'control')) invalid('control requires a single source')
   const keys = new Map<string, string>(), batches = new Set<string>(), sources = new Set<string>()
@@ -27,6 +36,7 @@ function identityIndex(bindings: readonly Binding[]) {
     if (mapping.mode === 'control') continue
     if (batches.has(mapping.batch) || sources.has(mapping.source)) invalid('duplicate batch or source')
     batches.add(mapping.batch); sources.add(mapping.source)
+    if ('projection' in mapping) continue // Display rows never establish task identities.
     for (const node of nodes) {
       const key = keyOf(mapping.workflowId, handleFor(mapping, node))
       const prior = keys.get(key)
@@ -50,8 +60,9 @@ const parse = immutableDocumentParser<Document>(value => {
     const b = record(v, 'binding', ['mapping', 'rootHash', 'nodes', 'revision', 'hash', 'legacyPause'])
     if (b.legacyPause !== undefined && b.legacyPause !== true) invalid('invalid pause compatibility flag')
     const nodes = boundedArray(b.nodes, 'nodes', 512).map(n => id(n, 'node'))
-    if (!nodes.length) invalid('missing bound nodes')
-    return { mapping: parseDeliveryMapping(b.mapping), rootHash: id(b.rootHash, 'root'), nodes, revision: revision(b.revision, 'revision'),
+    const mapping = parseDeliveryMapping(b.mapping)
+    if (!nodes.length && (!('projection' in mapping) || b.revision !== 0)) invalid('missing bound nodes')
+    return { mapping, rootHash: id(b.rootHash, 'root'), nodes, revision: revision(b.revision, 'revision'),
       hash: id(b.hash, 'hash'), ...(b.legacyPause ? { legacyPause: true as const } : {}) }
   })
   if (identityIndex(bindings).conflicts.size) invalid('duplicate or excessive mapped identities')
@@ -76,13 +87,15 @@ const sourceKey = (mapping: DeliveryMapping) => digest(JSON.stringify([mapping.s
 // A selector is not a new source. Preserve the meaning of a revision, even on handoff.
 // Workflow handles remain local; only stable document keys participate in the shared mark.
 function selectors({ mapping, legacyPause }: Binding) {
-  if (mapping.mode === 'control') return digest(JSON.stringify([mapping.mode, mapping.batch]))
+  const location = mapping.checkout ? [mapping.checkout] : []
+  if (mapping.mode === 'control') return digest(JSON.stringify([mapping.mode, mapping.batch, ...location]))
+  if ('projection' in mapping) return digest(JSON.stringify(['projection', mapping.batch, mapping.projection, ...location]))
   const { batch, revision, rows, key, display, occupancy } = mapping
   const pause = pauseRules(mapping, legacyPause)
   const phases = Object.values(occupancy).map(terms => [...terms].sort())
   const declared = new Set(phases.flat())
   const terms = (values: readonly string[]) => values.filter(term => declared.has(term)).sort()
-  return digest(JSON.stringify([batch, revision, rows, key, display, phases, terms(pause.start), terms(pause.end), pause.ref, pause.target]))
+  return digest(JSON.stringify([batch, revision, rows, key, display, phases, terms(pause.start), terms(pause.end), pause.ref, pause.target, ...location]))
 }
 function mark(binding: Binding): Barrier {
   return { key: sourceKey(binding.mapping), rootHash: binding.rootHash, revision: binding.revision, hash: binding.hash,
@@ -109,7 +122,7 @@ const parseWorkspace = immutableDocumentParser<Workspace>(value => {
   const barriers = boundedArray(raw.barriers, 'delivery barriers', 256).map(item => {
     const b = record(item, 'delivery barrier', ['key', 'rootHash', 'revision', 'hash', 'selectors', 'nodes'])
     const nodes = boundedArray(b.nodes, 'delivery identities', 512).map(n => id(n, 'identity hash'))
-    if (!nodes.length || new Set(nodes).size !== nodes.length) invalid('invalid delivery identities')
+    if ((!nodes.length && b.revision !== 0) || new Set(nodes).size !== nodes.length) invalid('invalid delivery identities')
     return { key: id(b.key, 'source key'), rootHash: id(b.rootHash, 'root'), hash: b.hash === null ? null : id(b.hash, 'source hash'),
       revision: revision(b.revision, 'source revision'), selectors: id(b.selectors, 'selectors'), nodes }
   })
@@ -121,7 +134,7 @@ const parseWorkspace = immutableDocumentParser<Workspace>(value => {
 
 export async function openDeliveryMap(instance: InstrumentInstance,
   open: <T extends { revision: number }>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>,
-  read: DeliverySourceReader, signal: AbortSignal) {
+  read: DeliverySourceReader, signal: AbortSignal, pool?: Pick<import('../compute/pool.js').ComputePool, 'project'>) {
   const workspaceKey = digest(instance.controlWorkspaceId), key = sessionKey(instance)
   const store = await open('delivery_workspace_' + workspaceKey.slice(0, 40), parseWorkspace)
   const raw = await store.read()
@@ -137,7 +150,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     ? { schemaVersion: 1, revision: 0, key, configuration: 0, bindings: [], receipts: [] } : parse(legacy))
   if (doc.key !== key) throw new ControlsError('invalid-state', 'wrong delivery map scope')
   if (legacy !== undefined) doc = parse({ ...doc, bindings: doc.bindings.map(b =>
-    b.mapping.mode === 'control' || b.mapping.pause ? b : { ...b, legacyPause: true }) })
+    b.mapping.mode === 'control' || 'projection' in b.mapping || b.mapping.pause ? b : { ...b, legacyPause: true }) })
   let handles = identityIndex(doc.bindings).keys
   const compatible = (binding: Binding) => {
     const barrier = workspace.barriers.find(b => b.key === sourceKey(binding.mapping))
@@ -148,13 +161,13 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     signal.throwIfAborted()
     if (workspace !== snapshot || (latest === undefined ? 0 : parseWorkspace(latest).revision) !== snapshot.revision) conflict()
   }
-  async function commit(snapshot: Workspace, changes?: Partial<Pick<Document, 'configuration' | 'bindings' | 'receipts'>>) {
+  async function commit(snapshot: Workspace, changes?: Partial<Pick<Document, 'configuration' | 'bindings' | 'receipts'>>, upgradeKey?: string) {
     const next = changes ? parse({ ...doc, ...changes, revision: increment(doc.revision) }) : doc
     const barriers = new Map(snapshot.barriers.map(b => [b.key, b]))
     for (const binding of next.bindings) {
       const prior = barriers.get(sourceKey(binding.mapping))
       if (prior && !changes) barriers.set(prior.key, reconcileLegacy(prior, mark(binding)))
-      else if (!prior || binding.revision > prior.revision && honors(prior, binding)) barriers.set(sourceKey(binding.mapping), mark(binding))
+      else if (!prior || prior.key === upgradeKey || binding.revision > prior.revision && honors(prior, binding)) barriers.set(sourceKey(binding.mapping), mark(binding))
     }
     const candidate = parseWorkspace({ ...snapshot, revision: increment(snapshot.revision), barriers: [...barriers.values()],
       sessions: [...snapshot.sessions.filter(s => s.key !== key), next] })
@@ -172,10 +185,14 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     return workspace
   }
   async function load(mapping: DeliveryMapping, legacyPause = false) {
-    const { root, text } = await read(instance, mapping.source, signal)
+    const { root, text, token } = await read(instance, mapping.source, signal, false, mapping.checkout)
     signal.throwIfAborted()
-    const { rows, progress, revision, hash } = extractDelivery(text, mapping, legacyPause)
-    return { root, text, rows, progress, binding: { mapping, revision, hash, rootHash: digest(root), nodes: rows.map(row => row.node).sort(),
+    if (mapping.checkout && !token?.match(/^(?:[a-f0-9]{40}|[a-f0-9]{64}):.+$/u)) invalid('unverified checkout')
+    const { rows, progress, revision, hash } = pool
+      ? await pool.project(text, mapping, legacyPause, { lane: 'delivery:' + key + ':' + sourceKey(mapping), signal })
+      : extractDelivery(text, mapping, legacyPause)
+    signal.throwIfAborted()
+    return { root, text, token, rows, progress, binding: { mapping, revision, hash, rootHash: digest(root), nodes: rows.map(row => row.node).sort(),
       ...(legacyPause ? { legacyPause: true as const } : {}) } }
   }
   async function apply(request: unknown, authorize: () => Promise<void>) {
@@ -183,13 +200,18 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     const snapshot = await prepare()
     const input = record(request, 'map request')
     const action = input.action
-    if (action !== 'map' && action !== 'unmap') invalid('expected map or unmap')
-    record(input, 'map request', ['action', 'operationId', 'expectedRevision', action === 'map' ? 'mapping' : 'batch'])
-    const operationId = id(input.operationId, 'operationId'), expected = revision(input.expectedRevision, 'expectedRevision')
-    const mapping = action === 'map' ? parseDeliveryMapping(input.mapping) : undefined
+    const preview = action === 'preview'
+    if (!preview && action !== 'map' && action !== 'unmap') invalid('expected map or unmap')
+    record(input, 'map request', ['action', 'expectedRevision', ...(preview ? ['mapping', 'upgrade']
+      : action === 'map' ? ['operationId', 'mapping', 'upgrade', 'previewPin'] : ['operationId', 'batch'])])
+    const previewPin = input.previewPin === undefined ? undefined : id(input.previewPin, 'previewPin')
+    const from = input.upgrade === undefined ? undefined : record(input.upgrade, 'upgrade', ['source', 'revision'])
+    const upgrade = from && { source: id(from.source, 'upgrade source'), revision: revision(from.revision, 'upgrade revision') }
+    const operationId = preview ? '' : id(input.operationId, 'operationId'), expected = revision(input.expectedRevision, 'expectedRevision')
+    const mapping = action === 'unmap' ? undefined : parseDeliveryMapping(input.mapping)
     const batch = mapping?.batch ?? id(input.batch, 'batch')
-    const hash = digest(JSON.stringify([action, expected, batch, mapping]))
-    const prior = doc.receipts.find(r => r.operationId === operationId)
+    const hash = digest(JSON.stringify([action, expected, batch, mapping, ...(upgrade ? [upgrade] : []), ...(previewPin ? [previewPin] : [])]))
+    const prior = !preview && doc.receipts.find(r => r.operationId === operationId)
     if (prior) {
       if (prior.hash !== hash) throw new ControlsError('operation-conflict', 'delivery map operationId already used')
       return { action, operationId, appliedRevision: prior.appliedRevision, configuration: doc.configuration, replayed: true }
@@ -197,14 +219,39 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     if (expected !== doc.configuration) conflict()
     const old = doc.bindings.find(b => b.mapping.batch === batch)
     const bindings = doc.bindings.filter(b => b !== old)
+    let upgradeKey: string | undefined
     if (mapping) {
-      const { binding } = await load(mapping)
-      if (old && !follows(old, binding) || !compatible(binding)) conflict()
+      const result = await load(mapping)
+      const { binding } = result
+      if (old && !follows(old, binding)) conflict()
+      if (upgrade) {
+        // Only an explicit conversion of this session’s verified dispatch reference.
+        // Retain the same file, bytes, publication, stable IDs and workspace watermark.
+        if (!old || old.mapping.mode !== 'control' || !('projection' in mapping) || mapping.checkout?.read === 'git'
+          || old.mapping.checkout && JSON.stringify(old.mapping.checkout) !== JSON.stringify(mapping.checkout)
+          || upgrade.source !== mapping.source || upgrade.revision !== old.revision || old.revision !== binding.revision
+          || old.hash !== binding.hash || !compatible(old) || snapshot.sessions.some(other => other.key !== key
+            && other.bindings.some(b => sourceKey(b.mapping) === sourceKey(mapping)))) conflict()
+        upgradeKey = sourceKey(mapping)
+      } else if (!compatible(binding)) conflict()
+      const pin = digest(JSON.stringify([key, expected, mapping, upgrade, binding.hash, binding.rootHash, result.token]))
+      if (previewPin && pin !== previewPin) conflict()
+      if (preview || previewPin || upgrade || mapping.checkout || pool) {
+        const last = await read(instance, mapping.source, signal, false, mapping.checkout)
+        if (result.root !== last.root || result.text !== last.text || result.token !== last.token) conflict()
+      }
       bindings.push(binding)
+      if (preview) {
+        if (identityIndex(bindings).conflicts.size) invalid('conflicting delivery identities')
+        await authorize()
+        await verify(snapshot)
+        return { action, configuration: expected, revision: binding.revision, pin, counts: knownCounts(result.rows),
+          ...(result.token ? { commit: result.token.split(':')[0] } : {}) }
+      }
     } else if (!old) conflict()
     const appliedRevision = increment(expected)
     await authorize()
-    await commit(snapshot, { configuration: appliedRevision, bindings, receipts: [...doc.receipts, { operationId, hash, appliedRevision }] })
+    await commit(snapshot, { configuration: appliedRevision, bindings, receipts: [...doc.receipts, { operationId, hash, appliedRevision }] }, upgradeKey)
     return { action, operationId, appliedRevision, configuration: appliedRevision, replayed: false }
   }
   async function view(capacity: number | null): Promise<DeliveryMapView | undefined> {
@@ -212,39 +259,41 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     if (!doc.bindings.length) return undefined
     const sources: DeliveryMapView['sources'][number][] = [], bindings = [...doc.bindings]
     const loaded = new Map<string, Awaited<ReturnType<typeof load>>>()
-    for (const [index, old] of doc.bindings.entries()) {
-      const { source, batch } = old.mapping
+    // Independent documents use independent worker lanes. Preserve original order
+    // in the result, regardless of which projection finishes first.
+    await Promise.all(doc.bindings.map(async (old, index) => {
+      const { source, batch, checkout } = old.mapping
+      const location = checkout ? { checkout } : {}
       try {
         const result = await load(old.mapping, old.legacyPause)
         const current = follows(old, result.binding) && compatible(result.binding)
-        sources.push({ batch, source, revision: result.binding.revision, readAt: Date.now(), status: current ? 'current' : 'stale' })
+        sources[index] = { batch, source, ...location, ...(result.token ? { commit: result.token.split(':')[0]! } : {}),
+          revision: result.binding.revision, readAt: Date.now(), status: current ? 'current' : 'stale' }
         if (current) {
           loaded.set(batch, result)
           if (result.binding.revision > old.revision) bindings[index] = result.binding
         }
       } catch {
         signal.throwIfAborted()
-        sources.push({ batch, source, revision: null, readAt: null, status: 'unavailable' })
+        sources[index] = { batch, source, ...location, revision: null, readAt: null, status: 'unavailable' }
       }
-    }
-    // Recheck the exact inputs after the last source read. Keep the first parse only
-    // if both the workspace and the full document still match; never save torn marks.
-    if (sources.length > 1) {
-      for (const [index, { batch, source }] of sources.entries()) {
-        const first = loaded.get(batch)
-        if (!first) continue
-        try {
-          const latest = await read(instance, source, signal)
-          signal.throwIfAborted()
-          if (latest.root === first.root && latest.text === first.text) continue
-        } catch {
-          signal.throwIfAborted()
-        }
-        loaded.delete(batch)
-        bindings[index] = doc.bindings[index]!
-        sources[index] = { batch, source, revision: null, readAt: null, status: 'unavailable' }
+    }))
+    // A worker result is not a lease on the file or the branch. Reopen after
+    // all reads, even for a single offloaded or explicitly scoped document.
+    await Promise.all(sources.map(async ({ batch, source, checkout }, index) => {
+      const first = loaded.get(batch)
+      if (!first || (!pool && !checkout && sources.length === 1)) return
+      try {
+        const latest = await read(instance, source, signal, false, checkout)
+        signal.throwIfAborted()
+        if (latest.root === first.root && latest.text === first.text && latest.token === first.token) return
+      } catch {
+        signal.throwIfAborted()
       }
-    }
+      loaded.delete(batch)
+      bindings[index] = doc.bindings[index]!
+      sources[index] = { batch, source, ...(checkout ? { checkout } : {}), revision: null, readAt: null, status: 'unavailable' }
+    }))
     // Test proposed additions together, retaining the reserved identities of unavailable sources.
     const { conflicts } = identityIndex(bindings)
     const rows: DeliveryRow[] = [], progress = { completed: 0, inProgress: 0, blocked: 0 }
@@ -266,7 +315,10 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     else await verify(snapshot)
     if (bindings[0]!.mapping.mode === 'control') return { mode: 'control', configuration: doc.configuration, rows, sources,
       used: null, capacity: null, progress: null }
-    const used = sources.every(row => row.status === 'current') ? progress.inProgress : null
+    const complete = sources.every(row => row.status === 'current')
+    const partial = complete && knownCounts(rows)
+    if (partial && partial.unknown) return { configuration: doc.configuration, rows, sources, used: null, capacity, progress: null, partial }
+    const used = complete ? progress.inProgress : null
     return { configuration: doc.configuration, rows, sources, used, capacity, progress: used === null ? null : progress }
   }
   // Reserved handles survive a stale or unreadable document. Only rows from this
@@ -277,6 +329,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     const sources = new Map<string, string>()
     for (const { batch, node, workflowId, localTicketId } of current?.mode === 'control' ? [] : current?.rows ?? []) {
       const { rootHash, mapping } = bindings.get(batch)!
+      if ('projection' in mapping) continue
       sources.set(keyOf(workflowId, localTicketId),
         digest(JSON.stringify([key, rootHash, sourceKey(mapping), batch, node, workflowId, localTicketId])))
     }
@@ -292,9 +345,10 @@ export function mappedPage(current: DeliveryMapView | undefined, configuration: 
   const raw = record(request, 'mapped', ['action', 'offset', 'version'])
   const offset = revision(raw.offset === undefined ? 0 : raw.offset, 'offset')
   const sources = current?.sources ?? []
-  const version = digest(JSON.stringify([configuration, sources.map(({ batch, source, status, revision }) => [batch, source, status, revision])]))
+  const version = digest(JSON.stringify([configuration, sources.map(({ batch, source, status, revision, commit }) => [batch, source, status, revision, commit])]))
   if (offset > sources.length || (offset || raw.version !== undefined) && raw.version !== version) conflict()
-  const page = sources.slice(offset, offset + 1).map(({ batch, source, status, revision, readAt }) => ({ batch, source, status, revision, readAt }))
+  const page = sources.slice(offset, offset + 1).map(({ batch, source, status, revision, readAt, checkout, commit }) =>
+    ({ batch, source, status, revision, readAt, ...(checkout ? { checkout } : {}), ...(commit ? { commit } : {}) }))
   const end = offset + page.length
   return { configuration, sources: page, version, next: end < sources.length ? { action: 'mapped', offset: end, version } : null }
 }

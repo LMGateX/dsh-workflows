@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { caller, mountedFixture, operator, policy, signal, sdk, loadSDK, deferred } from './fixtures/runtime-host.mjs'
+import { mappingFixture } from './fixtures/mapping.mjs'
 import { executeModelTool, executeRegistryTool } from './fixtures/nested-tool.mjs'
 
 const recommendation = 'workflows_recommendation'
@@ -16,8 +17,9 @@ const value = result => {
 }
 
 test('an owner maps a decision file with aliases; workers and mismatched revisions cannot change it', async t => {
-  const f = await mountedFixture(t)
+  const f = await mappingFixture(t)
   await f.saveEnabledFixturePolicy(policy())
+  await f.openMapping()
   const mapping = { workflowId: 'survey', source: 'plan/questions.yaml', rows: 'issues', revision: 'edition', fields: { id: 'code' } }
   const text = JSON.stringify({ edition: 8, issues: [{ code: 'D', question: 'Private question', addressee: 'user',
     questionRevision: 1, events: [{ kind: 'proposed', ref: 'p1' }] }] })
@@ -51,10 +53,11 @@ test('preparing a recommendation does not expose the recommendation setting, whi
 
 test('the independent inbox, mapping and recommendation bound direct and genuinely nested typed values', async t => {
   const { setup } = await import('./fixtures/delivery-mounted.mjs')
-  const f = await setup(t)
+  const f = await setup(t, undefined, undefined, mappingFixture)
   const gateway = f.ctx.get('typertGateway')
   await gateway.invoke({ namespace: 'workflowsControls', method: 'saveInboxSettings', peer: f.peer,
     args: { input: { workspaceId: 'W', enabled: true, expectedRevision: 0 } }, signal: signal() })
+  await f.openMapping()
   const requests = [['workflows_inbox', { action: 'list' }], ['workflows_mapping', { action: 'mapped', kind: 'decisions' }], [recommendation, { action: 'prepare' }]]
   const { PtcToolRegistry } = await loadSDK('@deepseek-ai/dsh-tool-registry-ptc')
   const registry = new PtcToolRegistry(f.ctx, { name: 'run_code', runtime: { language: 'typescript', programFormat: 'function-body' } })
@@ -103,6 +106,7 @@ test('the independent inbox, mapping and recommendation bound direct and genuine
   for (const { name, value: dto } of outer.value) assert.deepEqual(dto, direct.get(name))
   await f.runtime.savePolicy(operator, policy(undefined, { pendingDecisions: { enabled: false } }), 1, signal())
   assert.equal(f.ctx.tools.get(recommendation, f.root), undefined)
+  await f.openMapping()
   assert.equal((await f.execute('workflows_mapping', { request: { action: 'mapped', kind: 'decisions' } })).isError, true)
   assert.deepEqual(value(await f.execute('workflows_mapping', { request: { action: 'mapped', kind: 'delivery' } })).sources, [])
   assert.deepEqual(value(await f.execute('workflows_inbox', { request: { action: 'list' } })).items, [])

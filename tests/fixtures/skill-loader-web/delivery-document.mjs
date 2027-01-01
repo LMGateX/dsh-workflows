@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 export const mapping = { workflowId: 'flow', source: '.agents/worktrees/integration/plans/B07/delivery.md', batch: 'B07', section: 'delivery',
@@ -8,6 +9,40 @@ export const mapping = { workflowId: 'flow', source: '.agents/worktrees/integrat
   pause: { start: ['hold'], end: ['lifted'], target: 'target' },
   occupancy: { acquire: ['claimed'], retain: ['dispatched', 'transferred', 'accepted'], release: ['return_verified'],
     idle: ['unassigned'], overlay: ['hold', 'lifted'] } }
+
+// A real linked checkout, not a directory named after a branch. The journal
+// is untracked; falling back to HEAD or following its links cannot succeed.
+const checkout = '.agents/worktrees/editorial'
+function groupedSource() {
+  const items = []
+  function event(node, kind, attrs) {
+    const seq = items.length + 1
+    items.push({ seq, id: `P:${seq}`, node: `D${node}`, kind, ...attrs })
+  }
+  for (let n = 1; n <= 112; n++) event(n, 'display', { label: `Chapter ${n}` })
+  event(15, 'hold', { reason: 'Missing title' })
+  event(36, 'hold', { reason: 'Missing index' })
+  event(61, 'hold', { reason: 'Missing figures' })
+  event(61, 'hold', { reason: 'Missing captions' })
+  return JSON.stringify({ schema: 'delivery-reference/1', source: 'P', role: 'P', plan: 'B08',
+    legacy: 'unavailable.md', locations: ['unavailable.yaml'], events: [{ published_in: 1, items }] })
+}
+
+export async function writeGroupedLog(root) {
+  await mkdir(root)
+  const git = (...args) => execFileSync('git', args, { cwd: root, timeout: 5000 })
+  git('init', '--quiet', '-b', 'main')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', 'Start')
+  git('worktree', 'add', '--quiet', '-b', 'editorial', checkout, 'HEAD')
+  await writeFile(join(root, checkout, 'control.yaml'), groupedSource(), { flag: 'wx' })
+}
+
+export async function checkGroupedLog(root) {
+  const dir = join(root, checkout)
+  assert.deepEqual((await readdir(dir)).sort(), ['.git', 'control.yaml'])
+  assert.equal(await readFile(join(dir, 'control.yaml'), 'utf8'), groupedSource())
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, timeout: 5000, encoding: 'utf8' }).trim()
+}
 
 // The project writer supplies only the original. Binding is a separate user action.
 export async function writeDocument(root, source = mapping.source) {

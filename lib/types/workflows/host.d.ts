@@ -8,6 +8,8 @@ export interface WorkflowScope {
     sessionId?: string;
     /** Verified owner mode, inherited by its children. Not a workspace setting. */
     authoringSession?: boolean;
+    /** Live ordinary owner with document configuration enabled; never inherited. */
+    mappingEnabled?: boolean;
     agent?: Agent;
     running: boolean;
 }

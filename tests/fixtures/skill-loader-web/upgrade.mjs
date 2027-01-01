@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { dshVersion, workflowsVersion } from '../../../scripts/lib/release.mjs'
 import { mapping, writeDocument } from './delivery-document.mjs'
 import { restoreHistory, seedHistory, interruptCleanup, verifyInterruptedCleanup } from './upgrade-history.mjs'
-import { hasUserBindings, sameEngine, upgradeHost } from './upgrade-host.mjs'
-import { body, calls, configure, driver, program, section, sources, text, use } from './consumption-agent.mjs'
+import { hasRoleReminders, hasUserBindings, sameEngine, upgradeHost } from './upgrade-host.mjs'
+import { body, calls, configure, driver, program, section, skill, sources, text, use } from './consumption-agent.mjs'
 import { sdk } from './consumption-policy.mjs'
 import { operatorGateway, ready, verifyInstalledArchive } from './switch.mjs'
 import { restoreDelivery, revokeDelivery, seedDelivery, settle } from './upgrade-delivery.mjs'
@@ -56,8 +56,7 @@ function checkReceipt(receipt, replayed) {
   assert.equal(receipt.replayed, replayed)
 }
 
-// From 0.34.0 the operator binds both originals. Neither a task assignment
-// nor the former model-facing mapping tool is available on this source CLI.
+// From 0.34.0 the operator binds both originals without a task assignment.
 const bindDelivery = { action: 'map', kind: 'delivery', operationId: 'bind', expectedRevision: 0, mapping }
 async function seedUserBindings(ctx, rpc, agent) {
   await writeFile(join('project', bind.mapping.source), document, { flag: 'wx' })
@@ -68,18 +67,83 @@ async function seedUserBindings(ctx, rpc, agent) {
   return settle(ctx, agent, 'reviewer')
 }
 
-// The new model tool must read the operator’s existing bindings, not just appear in the catalog.
-async function verifyUserBindings(call) {
-  for (const { kind, mapping } of [bind, bindDelivery]) {
-    const request = { action: 'mapped', kind }
-    const page = JSON.parse((await call({ name: 'workflows_mapping', args: { request } })).output)
+// 0.37.0 restored the model tool. Its control binding belongs to another
+// session: the old reader explicitly forbids combining it with a row table.
+const bindControl = { ...bindDelivery, operationId: 'bind-control',
+  mapping: { mode: 'control', workflowId: 'flow', batch: 'B08', source: 'control.yaml' } }
+
+async function verifyControl(rpc, sessionId) {
+  const { deliveryMap: view } = await rpc('readSession', { sessionId })
+  assert.deepEqual([view.mode, view.configuration, view.progress, view.used], ['control', 1, null, null])
+  assert.deepEqual(view.sources.map(s => [s.source, s.revision, s.status]), [['control.yaml', 1, 'current']])
+  assert.deepEqual(view.rows.map(r => [r.node, r.title, r.stage, r.status, r.owner]), [
+    ['D01', 'Layout', 'claimed', 'reference', null],
+  ])
+}
+
+async function seedControl(rpc, turn, agent) {
+  await writeFile(join('project', bindControl.mapping.source), [
+    'schema: delivery-reference/1', 'source: P', 'role: P', 'actor: Editor', 'plan: B08', 'events:',
+    '- published_in: 1', '  items:',
+    '  - {seq: 1, id: P:1, kind: display, node: D01, label: Layout}',
+    '  - {seq: 2, id: P:2, kind: claimed, node: D01, scan: M:1}',
+  ].join('\n'), { flag: 'wx' })
+  const step = await calls(turn, agent)({ name: 'workflows_mapping', args: { request: bindControl } })
+  assert.match(sdk(step.before), /^tools\.workflows_mapping:/m)
+  checkReceipt(JSON.parse(step.output), false)
+  await verifyControl(rpc, agent.id)
+}
+
+// Read each old source in one configuration turn. Rely on the real guide
+// result, not on declarations in a previous request or a fixture tool.
+async function verifyUserBindings(turn, agent, bindings, slash = false) {
+  const ptc = agent.session.header.agentPreset === 'ptc'
+  const visible = request => ptc ? /^tools\.workflows_mapping:/m.test(sdk(request))
+    : request.tools.some(t => t.name === 'workflows_mapping')
+  const read = ptc ? program('inspect((await tools.skill({ name: "workflows-mapping" })).content)') : skill('workflows-mapping')
+  const queries = bindings.map(({ kind }) => {
+    const args = { request: { action: 'mapped', kind } }
+    return ptc ? program(`inspect(JSON.stringify(await tools.workflows_mapping(${JSON.stringify(args)})))`)
+      : { name: 'workflows_mapping', args }
+  })
+  // /name is committed during pre-step. Advance one real tool step before
+  // using the new declaration; do not insert another user request.
+  const script = slash ? [use({ action: 'list' }), ...queries,
+    { name: 'workflows_mapping', args: { request: { action: 'end' } } }] : [read, ...queries]
+  const steps = await turn(script, slash ? '/workflows-mapping' : 'Inspect the configured sources.')
+  assert.equal(visible(steps[0]), false)
+  const catalog = sources(steps[0], 'skill-catalog').at(-1).source.entries
+  assert.equal(catalog.filter(entry => entry.name === 'workflows-mapping').length, 1)
+  const output = request => {
+    const result = request.messages.findLast(m => m.role === 'tool')
+    assert.equal(result?.isError, false)
+    return text(result)
+  }
+  if (slash) {
+    const guide = sources(steps[0], 'skill-invocation').findLast(m => m.source.name === 'workflows-mapping')
+    assert.ok(guide)
+    assert.match(text(guide), /workflows_mapping/)
+    output(steps[1])
+  } else assert.match(output(steps[1]), /workflows_mapping/)
+  for (const [i, { kind, mapping }] of bindings.entries()) {
+    assert.equal(visible(steps[i + 1]), true)
+    const page = JSON.parse(output(steps[i + 2]))
     assert.equal(page.documentKind, kind)
     assert.equal(page.configuration, 1)
     assert.equal(page.next, null)
     assert.deepEqual(page.sources.map(row => [row.source, row.status]), [[mapping.source, 'current']])
     if (kind === 'decisions') assert.equal(page.sources[0].mapping.fields.id, mapping.fields.id)
+    else if (mapping.mode === 'control') assert.equal(page.sources[0].mapping.mode, 'control')
     else assert.deepEqual(page.sources[0].mapping.handles, mapping.handles)
   }
+  if (slash) {
+    assert.equal(visible(steps.at(-2)), true)
+    const ended = JSON.parse(output(steps.at(-1)))
+    assert.equal(ended.action, 'end')
+    assert.equal(ended.tool, 'workflows_mapping')
+    assert.equal(visible(steps.at(-1)), false)
+  }
+  assert.equal(visible((await turn()).before), false)
 }
 
 // These operations run exclusively on the archived package. 0.33.0 needs
@@ -269,8 +333,8 @@ function verifySurface(ctx, agent, request) {
     : request.tools.map(tool => tool.name)
   assert.ok(names.includes('workflows_skill_use'))
   assert.ok(names.includes('workflows_recommendation'))
-  assert.ok(names.includes('workflows_mapping'))
-  assert.ok(ctx.tools.getRegistration('workflows_mapping', agent))
+  assert.ok(!names.includes('workflows_mapping'))
+  assert.equal(ctx.tools.getRegistration('workflows_mapping', agent), undefined)
   for (const key of ['window', 'decision', 'resource', 'worktree', 'record', 'assign', 'delegate', 'responsibility',
     'team', 'audit', 'role', 'controls', 'history']) {
     const name = 'workflows_' + key
@@ -338,7 +402,7 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
   } else if (phase === 'seed') {
     await ready(ctx)
     assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, oldVersion)
-    const reviewMetadata = userBound ? 'metadata:\n  dsh-workflows-role-context: REVIEW_REMINDER\n' : ''
+    const reviewMetadata = hasRoleReminders(oldVersion) ? 'metadata:\n  dsh-workflows-role-context: REVIEW_REMINDER\n' : ''
     const workspace = await configure(ctx, rpc, { reviewMetadata })
     await rpc('savePolicy', { expectedRevision: 0, intent: { policyVersion: 2, extensionEnabled: true, defaults: {},
       workspaceOverrides: { [workspace]: { workspace: { enabled: true }, ticketProgress: { enabled: true },
@@ -367,13 +431,14 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
         assert.deepEqual(closed.uses.map(row => row.skill), ['editor'])
       }
       const call = calls(turn, agent)
-      if (userBound) {
+      if (hasRoleReminders(oldVersion)) {
         const role = await call({ name: 'workflows_role', args: { request: { action: 'select', skill: 'review' } } })
         const context = sources(role.after, 'runtime-context').at(-1)
         assert.ok(context.source.sections.some(s => s.name === 'workflows-personal-role' && s.text.includes('REVIEW_REMINDER')))
         assert.match(text(context), /REVIEW_REMINDER/)
-        child = await seedUserBindings(ctx, rpc, agent)
-      } else child = await seed(ctx, agent, call, documents, fromDocuments)
+      }
+      if (userBound) child = await seedUserBindings(ctx, rpc, agent)
+      else child = await seed(ctx, agent, call, documents, fromDocuments)
       state = await observe(rpc, agent, child, schema)
       if (supportsDelivery) delivery = await seedDelivery(ctx, rpc, agent, state, child, {
         documents, documentHandle: fromDocuments ? documentHandle : undefined, inboxOnly: userBound,
@@ -388,7 +453,9 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       const { before } = await calls(turn, agent)({ name: 'workflows_record', args: { request: { action: 'read' } } })
       assert.match(sdk(before), /^tools\.workflows_record:/m)
     }) : undefined
-    result = { workspace, session, selected, child, state, delivery, revoked, closed, history, cleanup, ptc }
+    const control = oldVersion === '0.37.0'
+      ? await run('ptc', undefined, (turn, agent) => seedControl(rpc, turn, agent)) : undefined
+    result = { workspace, session, selected, child, state, delivery, revoked, closed, history, cleanup, control, ptc }
   } else if (phase === 'upgrade') {
     if (sameEngine(oldVersion)) {
       await ready(ctx)
@@ -451,8 +518,8 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       if (documents) checkReceipt(await rpc('documentMapping', { sessionId: agent.id, request: bind }), true)
       if (userBound) {
         checkReceipt(await rpc('documentMapping', { sessionId: agent.id, request: bindDelivery }), true)
-        verifyRetiredReminder(agent, prior.before, /REVIEW_REMINDER/)
-        await verifyUserBindings(call)
+        if (hasRoleReminders(oldVersion)) verifyRetiredReminder(agent, prior.before, /REVIEW_REMINDER/)
+        await verifyUserBindings(turn, agent, [bind, bindDelivery], oldVersion === '0.37.0' && phase === 'reopen')
       }
       verifySurface(ctx, agent, prior.before)
       await verifyCutover(rpc, call, saved)
@@ -464,6 +531,11 @@ export async function exercise(ctx, { oldVersion, phase, saved }, load) {
       assert.ok(section(ended.after).includes(body('review')))
       assert.match(section(ended.after), /review: last use ended/)
       assert.deepEqual(JSON.parse((await call(use({ action: 'list' }))).output).uses, [])
+    })
+    if (saved.control) await run('ptc', saved.control, async (turn, agent) => {
+      await verifyControl(rpc, agent.id)
+      checkReceipt(await rpc('documentMapping', { sessionId: agent.id, request: bindControl }), true)
+      await verifyUserBindings(turn, agent, [bindControl])
     })
     if (saved.ptc) await run('ptc', saved.ptc, async (turn, agent) => {
       const start = agent.session.ownEvents().length

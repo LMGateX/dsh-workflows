@@ -1159,7 +1159,7 @@ function InputReadingSeat(props: PropsRuntime<'conversation.input.dock'> & Summa
     }
     const fallback = decisionCount === undefined && progress.state === 'ready' && authorized(progress.value)
       && teamInputHint(progress.value.team) === null && decisionSource(progress.value.records?.summary) === 'current' ? progress.value.records?.summary.pendingUserDecisionCount : undefined
-    const content = h(CompactInputProgress, { t, openDocument: props.openDocument, status: progress, decisionCount, authorized, labels: disclosureLabels(t, progress.state === 'ready' && progress.value.deliveryMap?.mode === 'control'), style: inputSummaryStyle,
+    const content = h(CompactInputProgress, { t, openDocument: props.openDocument, status: progress, decisionCount, authorized, labels: disclosureLabels(t, progress.state === 'ready' ? progress.value.deliveryMap : undefined), style: inputSummaryStyle,
       buttonStyle: inputTextButtonStyle, regionId,
       showFull: () => { if (stillPermits()) setExplicitFullKey(displayKey) },
       restoreFocus: section => {
@@ -1207,10 +1207,11 @@ const INPUT_DISCLOSURES = {
   S: { entrance: '查看 S 在跑子代理', region: 'S 在跑详情', color: 'var(--dsw-alias-state-done-primary, #7460c8)' },
   pending: { entrance: '查看待你裁决事项', region: '待你裁决详情', color: 'var(--dsw-alias-state-error-primary, #dc4444)' },
 } as const
-function disclosureLabels(t: DecisionText, control = false) {
+function disclosureLabels(t: DecisionText, map: Pick<NonNullable<InputProgress['deliveryMap']>, 'mode' | 'partial'> | undefined) {
   const { T, S, pending } = INPUT_DISCLOSURES
   return {
-    T: control ? { ...T, entrance: t('查看调度参考', 'View dispatch reference'), region: t('调度参考', 'Dispatch reference') }
+    T: map?.mode === 'control' ? { ...T, entrance: t('查看调度参考', 'View dispatch reference'), region: t('调度参考', 'Dispatch reference') }
+      : map?.partial ? { ...T, entrance: t('查看节点状态（T 未知）', 'View node status (T unknown)'), region: t('节点状态（仅供参考）', 'Node status (for reference only)') }
       : { ...T, entrance: t(T.entrance, 'View in-progress tasks'), region: t(T.region, 'Tasks in progress') },
     S: { ...S, entrance: t(S.entrance, 'View running subagents'), region: t(S.region, 'Running subagents') },
     pending: { ...pending, entrance: t(pending.entrance, 'View pending decisions'), region: t(pending.region, 'Pending decisions') },
@@ -1281,7 +1282,7 @@ function DeliveryDocument({ t, view }: { readonly t: DecisionText; readonly view
   return view.deliveryMap ? h(DeliveryRows, { map: view.deliveryMap, t, filter: 'all' }) : diagnostic(deliveryNotice(view, t))
 }
 function inputTicketDetails(view: ClientSessionSnapshot, t: DecisionText, openSource?: OpenSource): ReactElement | null {
-  return view.deliveryMap ? h(DeliveryRows, { map: view.deliveryMap, t, filter: 'inProgress', openSource }) : null
+  return view.deliveryMap ? h(DeliveryRows, { map: view.deliveryMap, t, filter: view.deliveryMap.partial ? 'all' : 'inProgress', openSource }) : null
 }
 const decisionBorder = '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.22))'
 const decisionSecondary = 'var(--dsw-alias-label-secondary, #61666b)'
@@ -1823,7 +1824,7 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
   const teamHint = teamInputHint(view.team, t)
   if (teamHint !== null) return frame(h('section', { ref: root, tabIndex: -1, 'aria-label': t('协作进度摘要', 'Collaboration progress'), style: inputSummaryStyle },
     h('p', { role: 'status' }, teamHint), props.readingControl?.returnToCompact ? h('button', { type: 'button', onClick: props.readingControl.returnToCompact, style: inputTextButtonStyle }, t('返回轻量摘要', 'Back to summary')) : null))
-  const labels = disclosureLabels(t, view.deliveryMap?.mode === 'control')
+  const labels = disclosureLabels(t, view.deliveryMap)
   const entrance = (category: keyof typeof INPUT_DISCLOSURES, text: string | WindowLabel) => h('button', {
     key: category, type: 'button', ref: category === 'pending' ? pendingRef : undefined, 'data-input-entrance': category, 'aria-label': labels[category].entrance, 'aria-expanded': selected === category,
     ...(typeof text === 'string' ? { children: text } : text),
@@ -1837,8 +1838,10 @@ export function ObservedInputSummary(props: PropsRuntime<'conversation.input.doc
   const windows = inputWindows(view)
   const windowEntrance = (category: 'T' | 'S') => inputWindow(category, windows, view.deliveryMap, t, entrance,
     windows === null || hasKnownNativeRunningTotal(windows))
-  const status = isDeliveryFilter(selected) ? { ...deliveryStatus(selected, t), count: view.deliveryMap?.progress?.[selected] } : null
-  const regionLabel = selected === null ? undefined : isDeliveryFilter(selected) ? status?.title
+  const partial = view.deliveryMap?.partial
+  const status = isDeliveryFilter(selected) ? { ...deliveryStatus(selected, t), count: (partial ?? view.deliveryMap?.progress)?.[selected] } : null
+  const regionLabel = selected === null ? undefined : isDeliveryFilter(selected)
+    ? partial && status ? t('已知' + status.title, 'Known ' + status.title.toLowerCase()) : status?.title
     : selected === 'settings' ? t('裁决设置', 'Decision settings')
     : labels[selected].region
   const settings = view.deliveryMap ? 'settings' : 'pending'

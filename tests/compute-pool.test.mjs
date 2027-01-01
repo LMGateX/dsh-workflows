@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { capacity, ComputePool, indexBatch, roomy } from './fixtures/compiled-compute.mjs'
@@ -32,6 +33,176 @@ test('new lanes get a turn before a busy producer takes another slice', async t 
   await Promise.all(['a', 'a', 'a', 'b', 'c'].map((lane, i) =>
     pool.run(batch(i), { lane }).then(plan => order.push(plan.from))))
   assert.deepEqual(order, [0, 3, 4, 1, 2])
+  assert.equal(pool.stats().peak, 1)
+})
+
+const mapping = { workflowId: 'demo', batch: 'spring', source: 'work.yaml', section: 'root',
+  rows: 'items', key: ['plan', 'node'], revision: 'version', handles: {}, display: { stage: 'events[].kind' },
+  occupancy: { acquire: ['start'], release: ['done'], retain: [], idle: [], overlay: ['hold', 'lifted'] } }
+const options = lane => ({ lane, signal: new AbortController().signal })
+
+test('delivery workers honor the legacy pause flag and return the full projection', async t => {
+  const pool = new ComputePool({ probe: roomy })
+  t.after(() => pool.dispose())
+  const text = 'plan: spring\nversion: 4\nitems: [{node: A, events: [{kind: start}, {kind: hold}]}]'
+  const result = await pool.project(text, mapping, true, options('book'))
+  const hash = createHash('sha256').update(text).digest('hex')
+  assert.deepEqual(result, { hash, revision: 4, progress: { inProgress: 0, completed: 0, blocked: 1 },
+    rows: [{ workflowId: 'demo', batch: 'spring', localTicketId: 'spring/A', node: 'A', title: null,
+      owner: null, stage: 'hold', status: 'blocked', reason: null }] })
+  assert.equal(pool.stats().completed, 1)
+})
+
+test('invalid documents reject only their own job without disclosing data or draining inbox work', async t => {
+  const pool = new ComputePool({ probe: () => ({ ...roomy(), quota: 1 }) })
+  t.after(() => pool.dispose())
+  const text = 'plan: spring\nversion: 4\nitems: [{node: A, events: [{kind: privateText}]}]'
+  await Promise.all([
+    assert.rejects(pool.project(text, mapping, false, options('book')),
+      { name: 'ControlsError', code: 'invalid-input', message: 'unknown or inconsistent occupancy' }),
+    pool.run(batch(), { lane: 'mail' }).then(result => assert.equal(result.end, 5)),
+  ])
+  await assert.rejects(pool.project('plan: [privateText', mapping, false, options('book')),
+    { code: 'invalid-input', message: 'invalid delivery data' })
+  assert.equal(pool.stats().failed, 0)
+})
+
+const control = { workflowId: 'demo', batch: 'spring', source: 'work.yaml', section: 'root', mode: 'control' }
+const grouped = { workflowId: 'demo', batch: 'spring', source: 'work.yaml', section: 'root', projection: {
+  batch: 'plan', groups: 'events', publication: 'published_in', items: 'items', sequence: 'seq',
+  node: 'node', stage: 'kind', id: 'id', title: 'label',
+  states: { label: ['display'], hold: ['hold'] },
+} }
+function journal(label, count) {
+  const holds = [15, 36, 61, 61]
+  const items = Array.from({ length: count }, (_, i) => {
+    const held = holds[i - 112]
+    return { seq: i + 1, id: 'P:' + (i + 1), node: 'A' + (held ?? i % 112 + 1), label, kind: held ? 'hold' : 'display' }
+  })
+  return JSON.stringify({ schema: 'delivery-reference/1', source: 'P', role: 'P', plan: 'spring',
+    events: [{ published_in: 1, items }] })
+}
+
+test('a full publication fits the worker budget and retains the meaning of a control binding', async t => {
+  const pool = new ComputePool({ probe: roomy })
+  t.after(() => pool.dispose())
+  const text = journal('publication'.repeat(12), 4096)
+  assert.ok(Buffer.byteLength(text) < 1024 ** 2)
+  const { rows, progress, revision } = await pool.project(text, control, false, options('control'))
+  assert.deepEqual([rows.length, progress, revision], [112, null, 1])
+  assert.ok(rows.every(row => row.status === 'reference'))
+})
+
+test('independent delivery sources use multiple workers while the host ticks, then retire', async t => {
+  const bench = process.env.WORKFLOWS_COMPUTE_BENCH === '1'
+  const pool = new ComputePool({ ...(bench ? {} : { probe: roomy }), idleMs: 250 })
+  t.after(() => pool.dispose())
+  const texts = Array.from({ length: 6 }, (_, i) => journal(`title-${i}`, bench ? 2048 : 512))
+  let beats = 0, lateMs = 0
+  const start = performance.now(), main = process.threadCpuUsage()
+  let last = start
+  const tick = () => {
+    const now = performance.now()
+    lateMs = Math.max(lateMs, now - last - 4)
+    last = now
+  }
+  const timer = setInterval(() => { tick(); beats++ }, 4)
+  try {
+    await Promise.all(texts.map(async (text, i) => {
+      const result = await pool.project(text, { ...grouped, source: `book-${i}.yaml` }, false, options(`book-${i}`))
+      assert.equal(result.progress, null)
+      assert.equal(result.rows.length, 112)
+      assert.deepEqual(result.rows.filter(row => row.status === 'blocked').map(row => row.node), ['A15', 'A36', 'A61'])
+      assert.equal(result.rows.filter(row => row.status === 'reference').length, 109)
+      assert.equal(result.rows[1].title, `title-${i}`)
+    }))
+  } finally { clearInterval(timer) }
+  tick()
+  const wallMs = last - start, cpu = process.threadCpuUsage(main)
+  const { contributors, completed, workerCpuUs, peak } = pool.stats()
+  t.diagnostic(JSON.stringify({ contributors, peak, completed, wallMs, mainMs: (cpu.user + cpu.system) / 1000,
+    workerMs: workerCpuUs / 1000, beats, lateMs }))
+  assert.equal(completed, texts.length)
+  assert.ok(contributors >= 2 && beats > 1 && workerCpuUs > 0)
+  if (bench) assert.ok(workerCpuUs / 1000 > wallMs)
+  await until(() => pool.stats().workers === 0)
+})
+
+test('a crashed projection worker neither retries on the host nor closes inbox admission', async t => {
+  const pool = new ComputePool({ probe: () => ({ ...roomy(), quota: 1 }),
+    workerURL: new URL('data:text/javascript,process.exit(1)') })
+  t.after(() => pool.dispose())
+  const project = () => pool.project(journal('A', 3), grouped, false, options('books'))
+  // The inbox must reach its own worker even when the projection worker dies.
+  await Promise.all([
+    assert.rejects(project(), /compute-failed/),
+    assert.rejects(project(), /compute-unavailable/),
+    assert.rejects(pool.run(batch(), { lane: 'mail' }), /compute-failed/),
+  ])
+  assert.equal(pool.stats().failed, 2)
+})
+
+test('a low-memory host still admits inbox slices but not parser heaps', async t => {
+  const pool = new ComputePool({ probe: () => ({ ...roomy(), bytes: 256 * 1024 ** 2 }) })
+  t.after(() => pool.dispose())
+  await assert.rejects(pool.project(journal('A', 3), grouped, false, options('books')), /compute-unavailable/)
+  assert.equal(pool.stats().peak, 0)
+  assert.equal((await pool.run(batch(), { lane: 'mail' })).end, 5)
+})
+
+test('a burst of projections leaves room for inbox admission and aborts discard queued and active results', async t => {
+  const pool = new ComputePool({ probe: () => ({ ...roomy(), quota: 1 }) })
+  t.after(() => pool.dispose())
+  const text = journal('A', 3)
+  const controllers = Array.from({ length: 65 }, () => new AbortController())
+  const pending = Promise.allSettled(controllers.map(({ signal }, i) =>
+    pool.project(text, grouped, false, { lane: `book-${i}`, signal })))
+  const mail = pool.run(batch(), { lane: 'mail' })
+  for (const c of controllers) c.abort()
+  assert.equal((await mail).end, 5)
+  const results = await pending
+  assert.ok(results.every(r => r.status === 'rejected'))
+  assert.ok(results.filter(r => r.reason.name === 'AbortError').length > 1)
+  assert.ok(results.some(r => r.reason.message === 'compute-unavailable'))
+  assert.equal(pool.stats().completed, 1)
+})
+
+test('a worker cannot turn an unknown row into a complete count', async t => {
+  const source = [
+    "import { parentPort } from 'node:worker_threads'",
+    "parentPort.on('message', ({ id }) => {",
+    "  const rows = [{ workflowId: 'demo', batch: 'spring', node: 'A', localTicketId: 'spring/A',",
+    "    status: 'reference', stage: 'display', title: 'A', owner: null, reason: null }]",
+    "  const value = { rows, revision: 1, hash: 'a'.repeat(64), progress: { completed: 1, inProgress: 0, blocked: 0 } }",
+    "  parentPort.postMessage({ id, start: 0, end: 0, cpuUs: 0, result: { kind: 'delivery', value } })",
+    "})",
+  ].join('\n')
+  const pool = new ComputePool({ probe: roomy, workerURL: new URL(`data:text/javascript,${encodeURIComponent(source)}`) })
+  t.after(() => pool.dispose())
+  await assert.rejects(pool.project(journal('A', 1), grouped, false, options('books')), /compute-failed/)
+})
+
+test('oversized UTF-8 and extra private mapping fields never reach a worker', async t => {
+  const pool = new ComputePool({ probe: roomy })
+  t.after(() => pool.dispose())
+  const invalid = { code: 'invalid-input' }
+  await assert.rejects(pool.project('文'.repeat(350000), grouped, false, options('books')), invalid)
+  const projection = { ...grouped.projection, extra: 'private' }
+  await assert.rejects(pool.project(journal('A', 1), { ...grouped, projection }, false, options('books')), invalid)
+  assert.equal(pool.stats().peak, 0)
+})
+
+test('on one core a late inbox slice gets a turn before the next independent publication', async t => {
+  const pool = new ComputePool({ probe: () => ({ ...roomy(), quota: 1 }) })
+  t.after(() => pool.dispose())
+  const order = []
+  const project = lane => pool.project(journal('A', 3), grouped, false, options(lane)).then(() => order.push(lane))
+  await Promise.all([
+    project('first'), project('second'), project('third'),
+    pool.run(batch(), { lane: 'mail-1' }).then(() => order.push('mail-1')),
+    pool.run(batch(), { lane: 'mail-2' }).then(() => order.push('mail-2')),
+  ])
+  assert.deepEqual(order, ['first', 'mail-1', 'second', 'mail-2', 'third'])
   assert.equal(pool.stats().peak, 1)
 })
 
@@ -111,6 +282,7 @@ test('a silent worker cannot hold a lane indefinitely', async t => {
   const pool = new ComputePool({ probe: roomy, timeoutMs: 100, workerURL: new URL('data:text/javascript,setInterval(()=>{},1000)') })
   t.after(() => pool.dispose())
   await assert.rejects(pool.run(batch(), { lane: 'x' }), /compute-timeout/)
+  await assert.rejects(pool.project(journal('A', 3), grouped, false, options('book')), /compute-timeout/)
   await until(() => pool.stats().workers === 0)
 })
 

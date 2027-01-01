@@ -8,7 +8,7 @@ import type { WindowSnapshot, WindowUsage, WindowUsageProjection } from './windo
 import type { OwnerDecisionPolicyStatus } from './recommendation-contract.js'
 import type { InstrumentInstance } from './state.js'
 import type { InvocationDescriptor, TypertCodec, TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
-import { array, boundedArray, boolean, freeze, id, invalid, record, revision } from './validation.js'
+import { array, boundedArray, boolean, freeze, id, invalid, parseCheckout, record, revision } from './validation.js'
 
 /** Shared by Host and Client; no Host SDK or Node imports enter the browser. */
 export const REMOTE_NAMESPACE = 'workflowsControls' as const
@@ -216,9 +216,9 @@ export interface InputProgressRecords {
   readonly needsRecordCheck: boolean
 }
 export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'caller' | 'instance' | 'policy'> {
-  readonly deliveryMap?: Pick<import('./delivery-map.js').DeliveryMapView, 'mode' | 'used' | 'capacity' | 'progress'> & {
+  readonly deliveryMap?: Pick<import('./delivery-map.js').DeliveryMapView, 'mode' | 'used' | 'capacity' | 'progress' | 'partial'> & {
     readonly total: number | null
-    readonly sources: readonly { readonly batch: string; readonly source: string; readonly readAt?: number | null; readonly status?: 'current' | 'stale' | 'unavailable' }[]
+    readonly sources: readonly { readonly batch: string; readonly source: string; readonly readAt?: number | null; readonly status?: 'current' | 'stale' | 'unavailable'; readonly checkout?: import('./delivery-map-source.js').DeliveryMapping['checkout']; readonly commit?: string }[]
   }
   readonly team?: TeamSummary
   readonly policyGrants: { readonly revision: number }
@@ -305,15 +305,20 @@ export function parseInputProgress(value: unknown): InputProgress {
   let deliveryMap: InputProgress['deliveryMap']
   if (raw.deliveryMap !== undefined) {
     if (team || decisions || scope.kind !== 'coordinator' || identity.sessionId !== identity.instance.ownerSessionId) invalid('unexpected delivery map')
-    const m = record(raw.deliveryMap, 'delivery map counts', ['mode', 'used', 'capacity', 'total', 'sources', 'progress'])
+    const m = record(raw.deliveryMap, 'delivery map counts', ['mode', 'used', 'capacity', 'total', 'sources', 'progress', 'partial'])
     if (m.mode !== undefined && m.mode !== 'control') invalid('unknown delivery mode')
     const control = m.mode === 'control'
     const total = m.total === null ? null : num(m.total), used = m.used === null ? null : num(m.used)
     const capacity = m.capacity === null ? null : num(m.capacity)
     if ((total === null) !== (used === null) || used !== null && used > total! || capacity === 0) invalid('inconsistent delivery map')
     const sources = summaryArray(m.sources, 'delivery sources', 8).map((value): NonNullable<InputProgress['deliveryMap']>['sources'][number] => {
-      const s = record(value, 'delivery source', control ? ['batch', 'source', 'status', 'readAt'] : ['batch', 'source', 'status'])
-      const source = { batch: id(s.batch, 'delivery batch'), source: id(s.source, 'delivery path') }
+      const s = record(value, 'delivery source', control ? ['batch', 'source', 'status', 'readAt'] : ['batch', 'source', 'status', 'checkout', 'commit'])
+      const checkout = s.checkout === undefined ? undefined : parseCheckout(s.checkout)
+      const commit = s.commit === undefined ? undefined : id(s.commit, 'source commit')
+      if (commit !== undefined && (!checkout || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit))
+        || checkout && (s.status === 'unavailable') !== (commit === undefined)) invalid('unverified delivery branch')
+      const source = { batch: id(s.batch, 'delivery batch'), source: id(s.source, 'delivery path'),
+        ...(checkout ? { checkout } : {}), ...(commit ? { commit } : {}) }
       if (!control && s.status === undefined) return source
       if (total !== null || s.status !== 'current' && s.status !== 'stale' && s.status !== 'unavailable') invalid('invalid partial source status')
       if (control) {
@@ -332,7 +337,17 @@ export function parseInputProgress(value: unknown): InputProgress {
       progress = { completed, inProgress, blocked }
     }
     if (control && (sources.length !== 1 || total !== null || capacity !== null)) invalid('invalid control summary')
-    deliveryMap = { ...(control ? { mode: 'control' as const } : {}), used, capacity, total, sources, progress }
+    let partial: NonNullable<InputProgress['deliveryMap']>['partial']
+    if (m.partial !== undefined) {
+      const p = record(m.partial, 'partial progress', ['total', 'unknown', 'idle', 'completed', 'inProgress', 'blocked'])
+      partial = { total: num(p.total), unknown: num(p.unknown), idle: num(p.idle), completed: num(p.completed),
+        inProgress: num(p.inProgress), blocked: num(p.blocked) }
+      if (control || total !== null || !partial.unknown || sources.some(s => s.status !== 'current')
+          || partial.total !== partial.unknown + partial.idle + partial.completed + partial.inProgress + partial.blocked)
+        invalid('inconsistent partial progress')
+    }
+    deliveryMap = { ...(control ? { mode: 'control' as const } : {}), used, capacity, total, sources, progress,
+      ...(partial ? { partial } : {}) }
   }
   const result: InputProgress = { ...identity, ...(deliveryMap === undefined ? {} : { deliveryMap }), policyGrants, scope, records, windows, ...(ownerDecisionPolicy === undefined ? {} : { ownerDecisionPolicy }), health, ...(team === undefined ? {} : { team }) }
   // Exact JSON payload bytes, not a cap on transport framing or cold storage validation.

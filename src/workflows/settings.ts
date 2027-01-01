@@ -4,6 +4,9 @@ import { SUPERPOWERS_ID } from './types.js'
 import type { Binding, Info, Loaded, Source, WorkflowSettings } from './types.js'
 
 export const AUTHORING = 'workflow-authoring'
+export const MAPPING = 'workflows-mapping'
+export const mappingSource: Source = Object.freeze({ id: MAPPING, name: MAPPING,
+  path: fileURLToPath(new URL('../../examples/workflows-mapping/', import.meta.url)), hideCompanions: true })
 // Not a selectable library entry: no binding, publication or user source ID is reserved.
 export const authoringSource: Source = Object.freeze({ id: AUTHORING, name: AUTHORING,
   path: fileURLToPath(new URL('../../examples/workflow-authoring/', import.meta.url)), hideCompanions: true })

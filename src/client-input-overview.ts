@@ -37,12 +37,12 @@ function DocumentProgress({ map, t, regionId, selected, onStatus, openSource, se
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const total = 'total' in map ? map.total : map.used === null ? null : map.rows.length
-  const counts = map.progress
+  const counts = map.partial ?? map.progress
   const parts: DeliveryFilter[] = ['blocked', 'completed']
   const source = map.sources.length === 1 ? map.sources[0]!.batch + ' / ' + map.sources[0]!.source.split('/').at(-1)
     : t(`${map.sources.length} 份交付文档`, `${map.sources.length} delivery files`)
   const label = (map.mode === 'control' ? t('调度参考：', 'Dispatch reference: ') : t('交付文档：', 'Delivery: ')) + source
-  const idle = counts && total !== null ? total - counts.completed - counts.inProgress - counts.blocked : null
+  const idle = !map.partial && counts && total !== null ? total - counts.completed - counts.inProgress - counts.blocked : null
   return h('div', { 'data-wf-document': '' },
     settings && h('div', { 'data-wf-controls': '' }, settings),
     h('button', { type: 'button', ref: trigger, 'data-wf-source': '', title: label, 'aria-label': label, 'aria-expanded': open,
@@ -53,14 +53,15 @@ function DocumentProgress({ map, t, regionId, selected, onStatus, openSource, se
       if (event.key !== 'Escape' || event.defaultPrevented) return
       event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus()
     } }, map.sources.map(item => h('div', { key: item.batch },
-      h('strong', null, item.batch), ' · ', h(DeliveryPath, { key: item.source, source: item.source, t,
+      h('strong', null, item.batch), ' · ', h(DeliveryPath, { key: item.source, item, t,
         open: item.status === 'current' || item.status === undefined && total !== null ? openSource : undefined }),
       map.mode === 'control' && referenceTime(item, t))),
       idle ? h('div', null, t(`未开始 ${idle}`, `Not started ${idle}`)) : null) : null,
     actions,
     map.mode === 'control' ? map.sources[0]!.status !== 'current' && h('span', { role: 'status', style: { color: warning } },
       referenceStatus(map.sources[0]!, t)) : h('div', { 'data-wf-counts': '' },
-      counts && total !== null ? parts.map(key => {
+      map.partial && h('span', { style: { color: warning } }, t('仅供参考', 'For reference only')),
+      counts ? parts.map(key => {
         const value = counts[key]
         if (!value) return null
         const { color, label } = deliveryStatus(key, t)
@@ -68,9 +69,11 @@ function DocumentProgress({ map, t, regionId, selected, onStatus, openSource, se
           title: deliveryStatus(key, t).hint,
           'aria-expanded': selected === key, 'aria-controls': regionId,
           onClick: (event: React.MouseEvent<HTMLButtonElement>) => onStatus(key, event.currentTarget.ownerDocument.activeElement === event.currentTarget),
-        }, label + ' ' + value)
+        }, (map.partial ? t('已知' + label, 'Known ' + label.toLowerCase()) : label) + ' ' + value)
       }) : null,
-      total === null ? h('span', { role: 'status', style: { color: warning } }, t('进度未知', 'Progress unknown'))
+      map.partial && h('span', null, t(`状态未知 ${map.partial.unknown}`, `Status unknown ${map.partial.unknown}`)),
+      map.partial ? h('span', null, t(`共 ${map.partial.total} 个节点`, `${map.partial.total} nodes`))
+        : total === null ? h('span', { role: 'status', style: { color: warning } }, t('进度未知', 'Progress unknown'))
         : h('span', null, t(`共 ${total} 个任务`, `${total} tasks`))),
     h('div', { 'data-wf-controls': '' }, children))
 }

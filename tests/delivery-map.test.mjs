@@ -1,3 +1,4 @@
+import { mappingFixture } from './fixtures/mapping.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
@@ -472,8 +473,9 @@ test('owner binds a batch once; task rows and T read the same fresh revision wit
 })
 
 test('owner tool and user Remote share one delivery binding, receipts and source health', async t => {
-  const f = await mountedFixture(t)
+  const f = await mappingFixture(t)
   await f.saveEnabledFixturePolicy(policy())
+  await f.openMapping()
   f.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text: original })
   const run = (request, id) => f.documentMapping({ kind: 'delivery', ...request }, id)
   const agent = async request => {
@@ -528,11 +530,12 @@ test('a local .agents worktree file feeds the same compact and detailed T; moved
   const nodes = [{ node: 'D01', events }, { node: 'D02', events: [{ kind: 'unassigned' }] }]
   const paused = document(1, nodes)
   await writeFile(file, paused)
-  const f = await mountedFixture(t, { workspacePath: root, async configureBeforeMount({ ctx }) {
+  const f = await mappingFixture(t, { workspacePath: root, async configureBeforeMount({ ctx }) {
     await ctx.plugin(LocalFs, { cwd: root, diffBasisMaxBytes: 10485760 })
     ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write', workspaceRoot: root }) })
   } })
   await f.saveEnabledFixturePolicy(policy(undefined, { display: { inputSummary: true } }))
+  await f.openMapping()
   const run = request => f.documentMapping({ kind: 'delivery', ...request })
   const full = () => f.runtime.readObservedSession(operator, 'root', signal())
   const compact = () => f.runtime.readInputProgress(operator, 'root', signal())
@@ -659,6 +662,107 @@ async function controlFixture(t) {
   f.ports.readDeliverySource = async (_, path) => ({ root: '/test', text: path === control.source ? f.text : original })
   return f
 }
+
+const journalFields = {"batch":"plan","groups":"events","items":"items","publication":"published_in","sequence":"seq","node":"node","stage":"kind","id":"id","target":"for","title":"label","owner":"owner","reason":"reason","states":{"idle":["unassigned"],"inProgress":["claimed","adopted","dispatched","received","submitted","integrated","rejected","accepted"],"completed":["return_verified"],"hold":["hold"],"lift":["lifted"],"label":["display"],"ignore":["amend","permit_correction","review_route"],"transfer":["transferred"]}}
+const grouped = { workflowId: 'flow', batch: 'orchard', source: control.source, projection: journalFields }
+
+test('one source projects known holds and unclassified titles without assuming capacity or a task grant', async t => {
+  const f = await controlFixture(t)
+  await f.save(policy(undefined, { display: { inputSummary: true } }))
+  f.text = journal.replace('kind: claimed, node: serve', 'kind: display, label: Pending, node: serve')
+  await f.map({ ...bind, mapping: grouped })
+  await f.reopen()
+  const { instance, deliveryMap: view } = await f.observe()
+  assert.deepEqual(view.partial, { total: 2, inProgress: 1, unknown: 1, blocked: 0, completed: 0, idle: 0 })
+  assert.equal(view.used, null)
+  assert.equal(view.progress, null)
+  const compact = await f.runtime.readInputProgress(operator, 'root', signal())
+  assert.deepEqual(compact.deliveryMap.partial, view.partial)
+  const config = await f.map({ action: 'mapped' })
+  assert.equal(config.sources[0].status, 'current')
+  assert.doesNotMatch(JSON.stringify(config), /partial|Pending|Juice|blocked|unknown|progress/)
+  const maps = await openDeliveryMap(instance, f.ports.openUnitStorage.bind(f.ports), f.ports.readDeliverySource, signal())
+  assert.equal(maps.includes('flow', 'orchard/press'), false)
+  assert.equal((await maps.taskSources()).lookup('flow', 'orchard/serve'), undefined)
+  f.text = journal.replace('kind: claimed, node: serve', 'kind: hold, reason: Wait, node: serve')
+  const stale = (await f.observe()).deliveryMap
+  assert.equal(stale.sources[0].status, 'stale')
+  assert.equal(stale.partial, undefined)
+})
+
+test('upgrading a dispatch reference requires an explicit same-cut handoff and retains its watermark', async t => {
+  const f = await controlFixture(t)
+  await f.map({ ...bind, mapping: control })
+  const request = { ...bind, operationId: 'upgrade', expectedRevision: 1, mapping: grouped }
+  await assert.rejects(f.map(request), { code: 'revision-conflict' })
+  const transfer = { ...request, upgrade: { source: control.source, revision: 3 } }
+  await assert.rejects(f.map({ ...transfer, upgrade: { source: control.source, revision: 2 } }), { code: 'revision-conflict' })
+  assert.equal((await f.map(transfer)).appliedRevision, 2)
+  await f.reopen()
+  assert.equal((await f.map(transfer)).replayed, true)
+  assert.equal((await f.observe()).deliveryMap.used, 2)
+  f.text = journal.replace('Juice', 'changed')
+  assert.equal((await f.observe()).deliveryMap.sources[0].status, 'stale')
+  f.text = journal
+  await assert.rejects(f.map({ ...request, operationId: 'downgrade', expectedRevision: 2, mapping: control }), { code: 'revision-conflict' })
+})
+
+test('an upgrade never reinterprets another session’s active dispatch binding', async t => {
+  const f = await controlFixture(t)
+  await f.map({ ...bind, mapping: control })
+  await f.map({ ...bind, mapping: control }, 'other')
+  await assert.rejects(f.map({ ...bind, operationId: 'convert', expectedRevision: 1, mapping: grouped,
+    upgrade: { source: control.source, revision: 3 } }), { code: 'revision-conflict' })
+  assert.equal((await f.observe()).deliveryMap.mode, 'control')
+})
+
+test('operator preview is read-only, never gives identities to an agent and pins the exact observation', async t => {
+  const f = await controlFixture(t)
+  const preview = { action: 'preview', mapping: grouped, expectedRevision: 0 }
+  const result = await f.map(preview)
+  assert.match(result.pin, /^[0-9a-f]{64}$/)
+  assert.deepEqual(result.counts, { total: 2, unknown: 0, idle: 0, inProgress: 2, completed: 0, blocked: 0 })
+  assert.doesNotMatch(JSON.stringify(result), /Juice|serve|press"/)
+  assert.equal((await f.map({ action: 'mapped' })).configuration, 0)
+  await assert.rejects(f.runtime.deliveryMap(caller('root'), 'root', preview, signal()))
+  const action = { ...bind, mapping: grouped, previewPin: result.pin }
+  f.text = journal.replace('Juice', 'Edited')
+  await assert.rejects(f.map(action), { code: 'revision-conflict' })
+  f.text = journal
+  assert.equal((await f.map(action)).configuration, 1)
+  assert.equal((await f.map(action)).replayed, true)
+})
+
+test('mounted source reads use the shared worker pool, including a branch with no working copy of its file', {
+  skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires the real SDK filesystem',
+}, async t => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { execFileSync } = await import('node:child_process')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { loadSDK } = await import('./fixtures/runtime-host.mjs')
+  const root = await mkdtemp(join(tmpdir(), 'checkout-mapping-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
+  git('init', '-b', 'plan')
+  const path = join(root, 'log.yaml')
+  await writeFile(path, journal)
+  git('add', '--', 'log.yaml'); git('commit', '-m', 'plan')
+  const commit = git('rev-parse', 'HEAD')
+  await rm(path)
+  const f = await mountedFixture(t, { workspacePath: root, async configureBeforeMount({ ctx }) {
+    await ctx.plugin((await loadSDK('@deepseek-ai/dsh-fs-local')).default, { cwd: root, diffBasisMaxBytes: 10485760 })
+    ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write', workspaceRoot: root }) })
+  } })
+  await f.saveEnabledFixturePolicy(policy(undefined, { display: { inputSummary: true } }))
+  const checkout = { read: 'git', branch: 'plan' }
+  await f.documentMapping({ ...bind, kind: 'delivery', mapping: { ...grouped, checkout, source: 'log.yaml' } })
+  const view = (await f.runtime.readInputProgress(operator, 'root', signal())).deliveryMap
+  assert.deepEqual(view.sources[0].checkout, checkout)
+  assert.equal(view.sources[0].commit, commit)
+  assert.equal(view.used, 2)
+  assert.ok(f.mounted.ports.compute.stats().completed >= 2)
+})
 
 test('one control journal folds dispatch by node without projecting tasks, completion or T', async t => {
   const f = await controlFixture(t)

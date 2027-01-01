@@ -12,8 +12,8 @@ const json = async path => JSON.parse(await readFile(new URL(path, import.meta.u
 test('the Web probe matches the release and package policy rejects stale bundle, engine or SDK pins', async () => {
   const release = await json('../package.json')
   const probe = await json('./fixtures/skill-loader-web/bundle/package.json')
-  assert.equal(validatePackagePolicy(release).version, '0.37.0')
-  assert.throws(() => validatePackagePolicy({ ...release, version: '0.36.1' }), /current release version/)
+  assert.equal(validatePackagePolicy(release).version, '0.38.0')
+  assert.throws(() => validatePackagePolicy({ ...release, version: '0.37.0' }), /current release version/)
   assert.equal(release.engines.dsh, '0.4.1-alpha.2')
   assert.equal(probe.engines.dsh, release.engines.dsh)
   for (const [name, version] of Object.entries(probe.peerDependencies)) {
@@ -42,11 +42,11 @@ test('silent probes and the isolated Web launcher admit the same exact CLI befor
 
 test('the upgrade worker targets the candidate release rather than its predecessor', async () => {
   const { version } = await import('./fixtures/skill-loader-web/upgrade.mjs')
-  assert.equal(version, '0.37.0')
+  assert.equal(version, '0.38.0')
 })
 
 test('upgrade sessions use the original CLI for setup and switch only when the candidate requires it', async () => {
-  const { hasUserBindings, sameEngine, upgradeHost } = await import('./fixtures/skill-loader-web/upgrade-host.mjs')
+  const { hasRoleReminders, hasUserBindings, sameEngine, upgradeHost } = await import('./fixtures/skill-loader-web/upgrade-host.mjs')
   for (const [version, expected] of [
     ['0.16.0', '0.3.0-rc.4'], ['0.17.0', '0.3.0-rc.4'], ['0.18.0', '0.3.0-rc.4'], ['0.18.1', '0.3.0-rc.4'],
     ['0.19.0', '0.3.0-rc.4'], ['0.20.0', '0.3.0-rc.4'], ['0.21.0', '0.3.0-rc.4'], ['0.22.0', '0.3.0-rc.4'],
@@ -55,10 +55,11 @@ test('upgrade sessions use the original CLI for setup and switch only when the c
     ['0.28.0', '0.4.0-rc.1'], ['0.29.0', '0.4.0-rc.1'], ['0.29.1', '0.4.0-rc.1'], ['0.29.2', '0.4.0-rc.1'],
     ['0.30.0', '0.4.0-rc.1'], ['0.31.0', '0.4.0-rc.1'], ['0.32.0', '0.4.0-rc.1'], ['0.33.0', '0.4.0-rc.1'],
     ['0.34.0', '0.4.0-rc.1'], ['0.35.0', '0.4.1-alpha.1'], ['0.36.0', '0.4.1-alpha.1'],
-    ['0.36.1', '0.4.1-alpha.2'],
+    ['0.36.1', '0.4.1-alpha.2'], ['0.37.0', '0.4.1-alpha.2'],
   ]) {
-    assert.equal(sameEngine(version), version === '0.36.1', version)
-    assert.equal(hasUserBindings(version), ['0.34.0', '0.35.0', '0.36.0', '0.36.1'].includes(version), version)
+    assert.equal(sameEngine(version), ['0.36.1', '0.37.0'].includes(version), version)
+    assert.equal(hasUserBindings(version), ['0.34.0', '0.35.0', '0.36.0', '0.36.1', '0.37.0'].includes(version), version)
+    assert.equal(hasRoleReminders(version), ['0.34.0', '0.35.0', '0.36.0', '0.36.1'].includes(version), version)
     for (const phase of ['install', 'seed', 'disable']) assert.equal(upgradeHost(version, phase), expected)
     for (const phase of ['upgrade', 'cold', 'reopen', 'install-disabled', 'verify-disabled']) {
       assert.equal(upgradeHost(version, phase), '0.4.1-alpha.2')

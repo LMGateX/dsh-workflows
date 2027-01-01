@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
+import { mappingFixture } from './fixtures/mapping.mjs'
 
 const retired = ['controls', 'record', 'assign', 'history', 'audit', 'delegate', 'responsibility', 'team', 'window', 'decision', 'resource', 'worktree']
 // 5b436e62, seven mounted descriptions on DSH 0.4.0-rc.1 (formerly 26,556 bytes on 4dbff5d).
@@ -62,8 +63,9 @@ async function execute(f, suffix, request) {
 }
 
 test('the mapping tool teaches the owner to bind both sources and detach by the right key', async t => {
-  const f = await mountedFixture(t)
+  const f = await mappingFixture(t)
   await f.saveEnabledFixturePolicy(policy())
+  await f.openMapping()
   const name = 'workflows_mapping'
   assert.match(f.ctx.tools.get(name, f.root).description, /help/)
   const before = f.snapshotUnits()

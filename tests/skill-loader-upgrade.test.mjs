@@ -5,7 +5,7 @@ import { chmod, copyFile, mkdir, readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { webCases } from '../scripts/lib/web-cases.mjs'
 import { promisify } from 'node:util'
-import { hasUserBindings, upgradeHost } from './fixtures/skill-loader-web/upgrade-host.mjs'
+import { hasRoleReminders, hasUserBindings, upgradeHost } from './fixtures/skill-loader-web/upgrade-host.mjs'
 import { isolatedWeb } from '../scripts/skill-loader-web.mjs'
 import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
 
@@ -14,6 +14,8 @@ export const { test, titles } = webCases(import.meta.url)
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.37.0', commit: '038690bfd6f082b8f2fbee25c98624e42c09fa2b',
+    sha256: '04059ad8d31e3de40739122240520acfc512fb8ea53c2f09600bcdeeddb97713' },
   { version: '0.36.1', commit: '582c218cb6bc52753f45fbdf942f8444d6c92603',
     sha256: '2f9ee184ccc930aec3e3a5f1d82e9e06f9cda5c3069b36ee844864148e4b7fb7' },
   { version: '0.36.0', commit: '6826eb0357f544770ccb47c3b9d79ebae8926763',
@@ -73,7 +75,7 @@ const releases = [
 const matrix = process.env.DSH_UPGRADE_MATRIX ?? 'representative'
 assert(['representative', 'all'].includes(matrix), 'unknown DSH_UPGRADE_MATRIX')
 const all = matrix === 'all'
-const representative = new Set(['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1'])
+const representative = new Set(['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1', '0.37.0'])
 const mapped = version => hasUserBindings(version) || ['0.30.0', '0.31.0', '0.32.0', '0.33.0'].includes(version)
 
 for (const { version, commit, sha256 } of releases) {
@@ -84,8 +86,8 @@ for (const { version, commit, sha256 } of releases) {
   const identity = userBound ? 'user bindings, inbox'
     : version === '0.33.0' ? 'document identity, configuration history'
     : version === '0.32.0' ? 'historical identity, interrupted cleanup' : 'historical identity'
-  const retired = userBound ? ' or replaying old reminders' : ''
-  test(`Web upgrades ${version} directly to 0.37.0 and restores the native reader, use, ${identity} and ${evidence}${delivery} without reviving old access${retired}`,
+  const retired = hasRoleReminders(version) ? ' or replaying old reminders' : ''
+  test(`Web upgrades ${version} directly to 0.38.0 and restores the native reader, use, ${identity} and ${evidence}${delivery} without reviving old access${retired}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -94,8 +96,8 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
   await upgrade(t, version, commit, sha256, true)
 })
 
-for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1']) {
-  if (!all && !['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1'].includes(prior)) continue
+for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1', '0.37.0']) {
+  if (!all && !['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1', '0.37.0'].includes(prior)) continue
   test(`a disabled ${prior} installation stays disabled after upgrading Workflows`, archiveOptions, async t => {
     const { version, commit, sha256 } = releases.find(entry => entry.version === prior)
     await upgrade(t, version, commit, sha256, true)
@@ -150,9 +152,11 @@ async function persistedEvidence(home, saved, oldVersion, disabled) {
     const { links } = entries[0].responsibility
     if (userBound) {
       assert.deepEqual(links, [])
-      // Retiring the tool must not delete or repurpose the archived selection.
-      evidence.roles = await table('role_context')
-      assert.deepEqual(Object.values(evidence.roles).map(row => row.selected?.skill), ['review'])
+      if (hasRoleReminders(oldVersion)) {
+        // Retiring the tool must not delete or repurpose the archived selection.
+        evidence.roles = await table('role_context')
+        assert.deepEqual(Object.values(evidence.roles).map(row => row.selected?.skill), ['review'])
+      }
       if (disabled) {
         // No live reader in this branch: compare both inbox grants and the use journal on disk.
         evidence.inbox = inbox
@@ -188,8 +192,14 @@ async function persistedEvidence(home, saved, oldVersion, disabled) {
     if (oldVersion === '0.30.0') return evidence
     const delivery = (await table('delivery_workspace_' + key.slice(0, 40))).state
     assert.equal(delivery.key, key)
-    assert.deepEqual(delivery.sessions.map(s => s.receipts.map(r => r.operationId)), [['bind']])
-    assert.deepEqual(delivery.barriers.map(b => b.revision), [1])
+    const control = oldVersion === '0.37.0'
+    if (control) {
+      assert.ok(saved.control && saved.control !== saved.session)
+      evidence.control = await readFile(join(home, 'project', 'control.yaml'))
+    }
+    assert.deepEqual(delivery.sessions.map(s => s.receipts.map(r => r.operationId)),
+      control ? [['bind'], ['bind-control']] : [['bind']])
+    assert.deepEqual(delivery.barriers.map(b => b.revision), control ? [1, 1] : [1])
     const original = await readFile(join(home, 'project', '.agents/worktrees/integration/plans/B07/delivery.md'))
     return { ...evidence, delivery, original }
   }
@@ -219,7 +229,7 @@ function checkOriginalInstall(version, result) {
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.37.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.38.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)

@@ -1,4 +1,9 @@
+import { parseCheckout } from './validation.js';
+import { type DeliveryProjection } from './delivery-projection.js';
+export { parseCheckout };
+export type DeliveryCheckout = Readonly<ReturnType<typeof parseCheckout>>;
 interface Source {
+    readonly checkout?: DeliveryCheckout;
     readonly workflowId: string;
     readonly batch: string;
     readonly source: string;
@@ -7,7 +12,11 @@ interface Source {
 interface ControlMapping extends Source {
     readonly mode: 'control';
 }
-export type DeliveryMapping = NodeMapping | ControlMapping;
+interface GroupedMapping extends Source {
+    readonly mode?: never;
+    readonly projection: DeliveryProjection;
+}
+export type DeliveryMapping = NodeMapping | ControlMapping | GroupedMapping;
 /** Selectors are literal keys, optionally the last matching field of one flat event stream. */
 interface NodeMapping extends Source {
     readonly mode?: never;
@@ -48,21 +57,16 @@ export interface DeliveryProgress {
 export declare const MAX_SOURCE_BYTES: number;
 export declare const digest: (text: string) => string;
 export declare function pauseRules(mapping: NodeMapping, legacy?: boolean): NonNullable<NodeMapping['pause']>;
+export declare function parseSourcePath(value: unknown): string;
 export declare function parseDeliveryMapping(value: unknown): DeliveryMapping;
 export declare const handleFor: (map: DeliveryMapping, node: string) => string;
 export declare function extractDelivery(text: string, map: DeliveryMapping, legacy?: boolean): {
-    rows: DeliveryRow[];
-    progress: null;
-    revision: number;
-    hash: string;
-} | {
     rows: DeliveryRow[];
     progress: {
         completed: number;
         inProgress: number;
         blocked: number;
-    };
+    } | null;
     revision: number;
     hash: string;
 };
-export {};

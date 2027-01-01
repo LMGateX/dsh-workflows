@@ -10,6 +10,7 @@ interface SkillUsePorts {
     readonly manager: WorkflowManager;
     readonly lifetime: AbortSignal;
     authoring?(agent: Agent): (() => void) | undefined;
+    mapping?(agent: Agent): (() => void) | undefined;
     workspace(scope: object): string | undefined;
     persistent(scope: object): boolean;
     authorize(agent: Agent, signal: AbortSignal): Promise<{

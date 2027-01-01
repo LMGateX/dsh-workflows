@@ -579,11 +579,12 @@ for (const kind of ['enhanced', 'native']) {
       const ordinary = async agent => {
         const step = await firstStep(f, agent)
         assert.ok(!step.tools.includes('workflows_edit'))
-        assert.deepEqual(step.names, ['independent', 'old-extra', 'old-main'])
+        assert.deepEqual(step.names, ['independent', 'old-extra', 'old-main', 'workflows-mapping'])
         assert.ok(!step.tools.includes('workflows_controls') && !step.tools.includes('workflows_record'))
         assert.ok(!step.tools.includes('workflows_role'))
         assert.doesNotMatch(step.text, /LEGACY_ROLE/)
-        for (const tool of ['skill', 'workflows_recommendation', 'workflows_mapping', 'workflows_skill_use']) {
+        assert.ok(!step.tools.includes('workflows_mapping'))
+        for (const tool of ['skill', 'workflows_recommendation', 'workflows_skill_use']) {
           assert.ok(step.tools.includes(tool), tool)
         }
         assert.match(step.text, /LEGACY_COLLECTION_main/)

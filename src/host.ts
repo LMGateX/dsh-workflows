@@ -3,6 +3,7 @@ import type { DeliveryRuntimeCut } from './controls/delivery-runtime.js'
 import { DecisionDirectoryHost } from './decision-directory-host.js'
 import type { InstrumentInstance } from './controls/state.js'
 import { ComputePool } from './compute/pool.js'
+import { readCheckout } from './delivery-checkout.js'
 import { recoveryObservation } from './workflows/recovery.js'
 import { createDeliveryService, type DeliveryService, type DeliveryAction } from './controls/delivery-service.js'
 import { parseDeliveryDocument } from './controls/delivery-store.js'
@@ -71,7 +72,7 @@ import { type ControlsAuthority, type SessionControlsView, type TrustedSession }
 import { createDomainInstrumentStorage } from './controls/instrument-storage.js'
 import type { InstrumentStorage } from './controls/instrument-storage.js'
 import { parseInstrumentDocument } from './controls/instrument-state.js'
-import { fullCollaboration, hasDisabledSkillUses, restoresSkillUses, skillUseBlock, INITIAL_POLICY, parsePolicyIntent, parsePolicySnapshot, resolvePolicy, selectedTools } from './controls/policy.js'
+import { fullCollaboration, mappingAllowed, hasDisabledSkillUses, restoresSkillUses, skillUseBlock, INITIAL_POLICY, parsePolicyIntent, parsePolicySnapshot, resolvePolicy, selectedTools } from './controls/policy.js'
 import type { EffectivePolicy, PolicyIntent, PolicySnapshot } from './controls/policy.js'
 import { parseSupervisionDocument } from './controls/supervision-audit.js'
 import { createDomainWindowStorage, parseWindowDocument } from './controls/windows.js'
@@ -1440,6 +1441,7 @@ export interface NativeSubagentCountState {
   readonly foreignSessionIds?: ReadonlySet<string>
 }
 export interface HostPorts {
+  readonly compute?: ComputePool
   readDecisionDirectory?: import('./controls/decision-directory.js').DecisionDirectoryReader
   stopDecisionDirectory?: (instance: InstrumentInstance) => void
   readDeliverySource?: import('./controls/delivery-map.js').DeliverySourceReader
@@ -1860,8 +1862,8 @@ export class MattPocockControlsService extends TypertRemoteService {
       const sid = id(sessionId, 'sessionId')
       await this.ports.authorizeCaller(caller, sid, signal)
       const input = record(parseHostJson(request), 'document mapping request')
-      if (input.action !== 'mapped' && input.action !== 'map' && input.action !== 'unmap')
-        throw new ControlsError('invalid-input', 'expected mapped, map or unmap')
+      if (input.action !== 'mapped' && input.action !== 'map' && input.action !== 'unmap' && input.action !== 'preview')
+        throw new ControlsError('invalid-input', 'expected mapped, preview, map or unmap')
       return parseHostJson(await this.runtime.deliveryMap(caller, sid, input, signal))
     }, suppliedSignal)
   }
@@ -2499,7 +2501,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const skillScopes = new WeakMap<Agent, string>()
     const editScopes = new Map<Agent, EditScope>()
     let editGeneration = 0, lastProviderChange = 0
-    if (options.onWorkflows) {
+    if (options.onWorkflows || options.workflowManager) {
       // Recheck the winner after any catalog refresh. A routine pin release
       // at idle alone shouldn't hide the editor in the next frozen ToolStep.
       // Count any reentrant notification as a real provider change.
@@ -2508,7 +2510,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         editGeneration++
         const release = options.workflowManager?.idleInvalidation
         if (release && !released.has(release)) released.add(release)
-        else lastProviderChange = editGeneration
+        else {
+          lastProviderChange = editGeneration
+          for (const agent of mappingGrants.keys()) closeMapping(agent)
+        }
       }))
     }
     const editScope = (agent: Agent) => {
@@ -2551,7 +2556,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (entry.loaded === loaded) entry.loaded = undefined
     }
     const persistentScopes = new WeakSet<Agent>()
-    type ToolSurface = { readonly workspace?: string; readonly key: string; readonly names: readonly string[]; readonly passive: boolean }
+    type ToolSurface = { readonly workspace?: string; readonly key: string; readonly names: readonly string[]; readonly mapping?: boolean; readonly passive: boolean }
     const noTools: ToolSurface = { key: 'off', names: [], passive: false }
     const surfaces = new WeakMap<Agent, ToolSurface>()
     let delivery: DeliveryService | undefined
@@ -2564,13 +2569,16 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const passive = ordinary && policy.tools.record === true
       const names = selectedTools(policy, ordinary)
       if (passive) names.push(...delivery?.names(agent, owner, policy.controlWorkspaceId) ?? [])
-      const key = JSON.stringify([policy.controlWorkspaceId, passive, policy.windows.injectT, names])
-      return { workspace: policy.controlWorkspaceId, key, names, passive }
+      const mapping = mappingAllowed(policy, ordinary)
+      const key = JSON.stringify([policy.controlWorkspaceId, passive, policy.windows.injectT, names, mapping])
+      return { workspace: policy.controlWorkspaceId, key, names, passive, mapping }
     }
     const requireTool = async (agent: Agent | undefined, name: string, signal: AbortSignal) => {
       if (!agent || liveScope(agent) !== agent) deny('collaboration is unavailable for this session')
       const cut = await readSessionPolicyCut(agent.id, signal)
-      if (!cut || liveScope(agent) !== agent || !surfaceFor(agent, cut.policy).names.includes(name)) deny('collaboration is unavailable for this session')
+      const surface = cut && surfaceFor(agent, cut.policy)
+      if (!cut || !surface || liveScope(agent) !== agent || !(name === mappingName ? surface.mapping && mappingFor(agent) : surface.names.includes(name)))
+        deny('collaboration is unavailable for this session')
       if (agent.id !== cut.ownerSessionId || teamState(agent.id, cut.ownerSessionId)) deny('ordinary main session required')
       return cut.policy.tools
     }
@@ -2587,9 +2595,66 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const agent = scope as Agent
       return toolOwner.get(agent) === agent.id && !teamState(agent.id, agent.id)
     }
+    // A fresh definition per operation also fences frozen native steps and PTC bindings.
+    // Nothing in history, persisted state or another Agent can reconstruct a grant.
+    const mappingName = 'workflows_mapping'
+    const mappingGrants = new Map<Agent, { tool: ToolDefinition; reader: ToolDefinition; controller: AbortController; current(): boolean }>()
+    const closeMapping = (agent: Agent) => {
+      const grant = mappingGrants.get(agent)
+      mappingGrants.delete(agent)
+      grant?.controller.abort()
+    }
+    const mappingFor = (agent: Agent) => {
+      const grant = mappingGrants.get(agent)
+      if (!grant) return
+      try { if (grant.current()) return grant.tool } catch { /* Fail closed on loss of identity. */ }
+      closeMapping(agent)
+    }
+    // Lookup outside the include callbacks: ToolsService rejects reentrant reads.
+    const admittedMapping = (agent: Agent) => {
+      const grant = mappingGrants.get(agent)
+      if (!grant) return
+      try {
+        if (ctx.tools.getRegistration('skill', agent) === grant.reader && ctx.tools.getRegistration(mappingName, agent) === grant.tool) return grant
+      } catch { /* A missing or ambiguous registration is not a grant. */ }
+      closeMapping(agent)
+    }
+    disposers.push(ctx.on('tools/change', () => {
+      for (const agent of mappingGrants.keys()) admittedMapping(agent)
+    }))
+    const openMapping = (agent: Agent) => {
+      const workspace = surfaces.get(agent)?.workspace, session = agent.session
+      const row = workspace && ctx.workspaceRegistry.get(WorkspaceId(workspace))
+      const reader = ctx.tools.getRegistration('skill', agent)
+      // A reread made while already open can be committed after an end in
+      // the same PTC call. It must not reopen the finished operation.
+      if (!row || !reader || !surfaces.get(agent)?.mapping || mappingFor(agent)) return
+      const root = workspaceRoot(ctx, row), registered = sessionStillRegistered(agent, session)
+      const current = () => !closing && registered() && visibleInRole(agent) && surfaces.get(agent)?.mapping === true
+        && skillScopes.get(agent) === workspace && ctx.workspaceRegistry.resolveBySession(agent.id) === row
+        && workspaceRoot(ctx, row) === root
+      return () => {
+        const base = collaborationTools.get(mappingName)
+        if (!base || !current() || mappingFor(agent)) return
+        mappingGrants.set(agent, { tool: { ...base }, reader, controller: new AbortController(), current })
+        admittedMapping(agent)
+      }
+    }
+    disposers.push(() => { for (const agent of mappingGrants.keys()) closeMapping(agent) })
+    disposers.push(ctx.on('session/event', (session, event) => {
+      if (event.type !== 'turn/end' && event.type !== 'turn/start') return
+      const agent = ctx.agents.get(session.id)
+      if (agent?.session === session) closeMapping(agent)
+    }))
     disposers.push(ctx.tools.include({
-      get: (name, scope) => visibleInRole(scope) ? collaborationTools.get(name, scope) : undefined,
-      getAll: scope => visibleInRole(scope) ? collaborationTools.getAll(scope) : [],
+      get: (name, scope) => !visibleInRole(scope) ? undefined : scope && name === mappingName
+        ? mappingFor(scope as Agent) : collaborationTools.get(name, scope),
+      getAll(scope) {
+        if (!visibleInRole(scope)) return []
+        const all = collaborationTools.getAll(scope)
+        const mapping = scope && mappingFor(scope as Agent)
+        return mapping ? [...all, mapping] : all
+      },
     }))
     const refreshTokens = new WeakMap<Agent, object>()
     let toolPolicyRevision: number | undefined
@@ -2643,11 +2708,13 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     withdrawToolPolicy = () => {
       toolPolicyEpoch += 1
       toolPolicyRevision = undefined
+      options.workflowManager?.permissionsChanged()
       for (const agent of ctx.agents.list()) { editScopes.delete(agent); skillScopes.delete(agent); persistentScopes.delete(agent); applyToolVisibility(agent, noTools) }
     }
     publishToolPolicy = async policy => {
       if (closing || (toolPolicyRevision !== undefined && policy.revision <= toolPolicyRevision)) return
       toolPolicyRevision = policy.revision
+      options.workflowManager?.permissionsChanged()
       toolPolicyEpoch += 1
       const agents = ctx.agents.list()
       // Withdraw immediately on the durable commit callback, before any of the
@@ -2723,7 +2790,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (elapsedMs >= 250) bucket.over250Ms++
       if (elapsedMs >= 1000) bucket.over1000Ms++
     }
+    const compute = new ComputePool()
+    disposers.push(() => compute.dispose())
     const ports: HostPorts = {
+      compute,
       controlsStorage, instrumentStorage, windowStorage, ...identity, readSessionPolicy, teamState,
       deliveryOrdinary: (owner, signal, createdAt) => deliveryOrdinary(ctx, owner, signal, createdAt),
       deliveryModeEpoch(owner) {
@@ -2825,7 +2895,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       nativeSubagentCountState(sessionId, live) { return nativeCounter.state(sessionId, live) },
       stopDecisionDirectory: instance => directories.stop(instance.ownerSessionId, instance.instrumentInstanceId),
       readDecisionDirectory: directories.read,
-      async readDeliverySource(instance, source, signal, preserveBom = false) {
+      async readDeliverySource(instance, source, signal, preserveBom = false, checkout) {
         const owner = SessionId(instance.ownerSessionId), agent = ctx.agents.get(owner)
         const row = ctx.workspaceRegistry.get(WorkspaceId(instance.controlWorkspaceId))
         const fs = ctx.get('fs'), policy = ctx.get('sandboxPolicy')
@@ -2838,33 +2908,54 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         // Never interpret a locator, a child cwd, or remote host paths as local authority.
         const base = await fs.resolve(root, { signal })
         signal.throwIfAborted()
-        let path = root
-        for (const segment of source.split('/')) {
-          path = join(path, segment)
-          const entry = await fs.lstat(path, {}, signal)
-          signal.throwIfAborted()
-          if (entry?.type !== (path === join(root, source) ? 'file' : 'directory')) throw new ControlsError('access-denied', 'delivery path unavailable')
+        const fileProvider = Reflect.get(fs, symbols.original) ?? fs
+        const policyProvider = Reflect.get(policy, symbols.original) ?? policy
+        const checkAccess = () => {
+          const provider = ctx.get('fs'), guard = ctx.get('sandboxPolicy')
+          const latest = guard?.resolve({ session })
+          if (!current() || ctx.agents.get(owner) !== agent || agent.session !== session || latest?.mode !== permission.mode
+              || latest.workspaceRoot !== permission.workspaceRoot || !provider || (Reflect.get(provider, symbols.original) ?? provider) !== fileProvider
+              || !guard || (Reflect.get(guard, symbols.original) ?? guard) !== policyProvider)
+            throw new ControlsError('revision-conflict', 'delivery authority changed during read')
         }
-        const target = await fs.resolve(path, { signal })
-        signal.throwIfAborted()
-        const before = await fs.stat(target, signal)
-        signal.throwIfAborted()
-        if (fs.processPath(base) !== root || !fs.contains(base, target) || fs.processPath(target) !== path
-            || fs.processPathFromHostPath(path) !== path || before?.type !== 'file' || (before.size ?? 0) > MAX_SOURCE_BYTES
-            || permission.mode === 'workspace-write' && !fs.contains(await fs.resolve(permission.workspaceRoot, { signal }), target))
-          throw new ControlsError('access-denied', 'delivery source must be a regular local workspace file')
-        signal.throwIfAborted()
-        const bytes = await fs.readBytes(target, signal, MAX_SOURCE_BYTES)
-        signal.throwIfAborted()
-        const latestTarget = await fs.resolve(path, { signal })
-        signal.throwIfAborted()
-        const after = await fs.stat(latestTarget, signal)
-        signal.throwIfAborted()
-        const latest = ctx.get('sandboxPolicy')?.resolve({ session })
-        if (!current() || ctx.agents.get(owner) !== agent || agent.session !== session || latest?.mode !== permission.mode
-            || latest.workspaceRoot !== permission.workspaceRoot || before.version !== after?.version || !ctx.get('fs'))
-          throw new ControlsError('revision-conflict', 'delivery authority or source changed during read')
-        return { root, text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: preserveBom }).decode(bytes) }
+        const working = async () => {
+          let path = root
+          for (const segment of source.split('/')) {
+            path = join(path, segment)
+            const entry = await fs.lstat(path, {}, signal)
+            signal.throwIfAborted()
+            if (entry?.type !== (path === join(root, source) ? 'file' : 'directory')) throw new ControlsError('access-denied', 'delivery path unavailable')
+          }
+          const target = await fs.resolve(path, { signal })
+          signal.throwIfAborted()
+          const before = await fs.stat(target, signal)
+          signal.throwIfAborted()
+          if (fs.processPath(base) !== root || !fs.contains(base, target) || fs.processPath(target) !== path
+              || fs.processPathFromHostPath(path) !== path || before?.type !== 'file' || (before.size ?? 0) > MAX_SOURCE_BYTES
+              || permission.mode === 'workspace-write' && !fs.contains(await fs.resolve(permission.workspaceRoot, { signal }), target))
+            throw new ControlsError('access-denied', 'delivery source must be a regular local workspace file')
+          signal.throwIfAborted()
+          const bytes = await fs.readBytes(target, signal, MAX_SOURCE_BYTES)
+          signal.throwIfAborted()
+          const latestTarget = await fs.resolve(path, { signal })
+          signal.throwIfAborted()
+          const after = await fs.stat(latestTarget, signal)
+          signal.throwIfAborted()
+          if (before.version !== after?.version) throw new ControlsError('revision-conflict', 'delivery source changed during read')
+          return new TextDecoder('utf-8', { fatal: true, ignoreBOM: preserveBom }).decode(bytes)
+        }
+        if (checkout) {
+          if (fs.processPath(base) !== root || fs.processPathFromHostPath(root) !== root
+              || permission.mode === 'workspace-write' && !fs.contains(await fs.resolve(permission.workspaceRoot, { signal }), base))
+            throw new ControlsError('access-denied', 'expected a local authorized checkout')
+          checkAccess()
+          const result = await readCheckout(root, source, checkout, signal, working)
+          checkAccess()
+          return { root, ...result }
+        }
+        const text = await working()
+        checkAccess()
+        return { root, text }
       },
       async openRuntimeStorage(parse) { return ports.openUnitStorage('runtime_bindings', parse) },
       async openUnitStorage<T extends { readonly revision: number }>(suffix: string, parse: (value: unknown) => T) {
@@ -2965,8 +3056,6 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const control = AbortSignal.any([signal, lifetime.signal])
       return receipts.read(sid, query, control, () => ports.authorizeCaller(caller, sid, control))
     }))
-    const compute = new ComputePool()
-    disposers.push(() => compute.dispose())
     delivery = createDeliveryService(ctx, active, deliveryTable, inboxConfig, async owner => {
       // A committed revocation invalidates the old registry before the next await.
       const agents = ctx.agents.list().filter(agent => owner === undefined || agent.id === owner || toolOwner.get(agent) === owner)
@@ -3013,7 +3102,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         if (!retained() || (await waitForAbort(signal, () => environments.unavailable([{ kind: 'dir', path: pinned }]))).length
             || !cut.proofCurrent?.() || !retained() || options.workflowManager?.pinnedRoot(owner, workspaceId) !== pinned) return undefined
       }
-      return { workspaceId, root: primary, sessionId: owner, running, ...(cut.authoringSession && { authoringSession: true }), ...(agent ? { agent } : {}) }
+      const mappingEnabled = provider && agent?.id === owner && agent.session.header.origin !== 'subagent'
+        && !teamState(agent.id, owner) && mappingAllowed(cut.policy, true)
+      return { workspaceId, root: primary, sessionId: owner, running, ...(cut.authoringSession && { authoringSession: true }),
+        ...(mappingEnabled && { mappingEnabled: true }), ...(agent ? { agent } : {}) }
     }
     const editNotices = new EditNotices()
     const { recordPrepared } = editNotices
@@ -3369,7 +3461,14 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const tool = (name: 'workflows_inbox' | 'workflows_mapping' | 'workflows_recommendation', description: string,
       action: (raw: Record<string, unknown>, caller: HostCaller, signal: AbortSignal) => Promise<unknown>) => {
       const run = async (args: unknown, exec: ToolRunContext) => {
-        const signal = AbortSignal.any([exec.signal, lifetime.signal])
+        const grant = name === mappingName && exec.agent ? admittedMapping(exec.agent) : undefined
+        if (name === mappingName) {
+          const step = exec.toolStep
+          if (!grant || grant.tool !== exec.definition || !step || step.agent !== exec.agent
+              || !(step.declares(grant.tool) || exec.parent && step.declarations.some(row => row.name === 'run_code')))
+            return deny('mapping operation unavailable')
+        }
+        const signal = AbortSignal.any(grant ? [exec.signal, lifetime.signal, grant.controller.signal] : [exec.signal, lifetime.signal])
         try {
           signal.throwIfAborted(); const caller = agentCaller(ctx, exec.agent), envelope = toolRecord(args, 'tool arguments', ['request']), raw = toolRecord(envelope.request, 'request')
           return parseHostJson(JSON.parse(JSON.stringify(await track(async () => {
@@ -3382,6 +3481,11 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
               toolRecord(raw, 'help request', ['action'])
             }
             await requireTool(exec.agent, name, signal)
+            if (name === mappingName && raw.action === 'end') {
+              toolRecord(raw, 'end request', ['action'])
+              closeMapping(exec.agent!)
+              return modelEnvelope('detail', {}, { action: 'end', tool: name })
+            }
             if (contract !== undefined) return modelEnvelope('detail', {}, { action: 'help', tool: name, contract })
             const result = await action(raw, caller, signal)
             let projected
@@ -3413,7 +3517,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       (raw, caller, signal) => delivery!.invoke('inbox', caller, caller.sessionId!, raw, signal))
     tool('workflows_mapping', 'Inspect, bind or detach this main session’s delivery and decision sources.', (raw, caller, signal) => {
       if (raw.action !== 'mapped' && raw.action !== 'map' && raw.action !== 'unmap')
-        throw new RequestError('Use mapped, map, unmap or help.')
+        throw new RequestError('Use mapped, map, unmap, help or end.')
       return active.deliveryMap(caller, caller.sessionId!, raw, signal)
     })
     tool('workflows_recommendation', 'Prepare or adopt a recommendation for a new decision under explicit user preauthorization.', async (raw, caller, signal) => {
@@ -3433,7 +3537,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           request.signal?.throwIfAborted()
           const surface = cut && surfaceFor(agent, cut.policy)
           const allowed = cut && surface?.passive && mayUseInstruments(agent, cut.ownerSessionId)
-          const visible = allowed && receiptToolFor?.(agent) ? [...surface.names, readerName] : allowed ? surface.names : false
+          const visible = allowed ? replayNames(agent, surface) : false
           const projection = projectSilentCompactionInput(request, visible)
           if (projection !== null) Object.assign(request, projection)
           if (allowed && !isAgentLoopRequest(request) && request.messages.some(retiredOwnerNotice)) {
@@ -3452,6 +3556,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (event.type === 'subagent/catalog') nativeCounter.catalog(String(session.id), event.data.childId === undefined ? undefined : String(event.data.childId))
       if (String(event.type) === 'team/mode' && ctx.agents.get(session.id)?.session === session) {
         teamModeEpoch.set(session, Number.isSafeInteger(event.seq) ? event.seq : (teamModeEpoch.get(session) ?? 0) + 1)
+        options.workflowManager?.permissionsChanged()
         // Re-read after the synchronous event feed has updated native projections.
         // Registry lookups and execution are independently fenced during this refresh.
         void track(async () => {
@@ -3501,6 +3606,12 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     // The host may assemble one model request several times (and a PTC step may complete several
     // nested dispatches); all of them share the same turn:step identity, which is the delivery step.
     const warnedReplay = new WeakMap<Session, Set<string>>()
+    const replayNames = (agent: Agent, surface: ToolSurface) => {
+      const names = [...surface.names]
+      if (surface.mapping && mappingFor(agent)) names.push(mappingName)
+      if (receiptToolFor?.(agent)) names.push(readerName)
+      return names
+    }
     const replayModes = new WeakMap<Session, string>()
     const pendingReplay = new WeakMap<Session, { turn: number; step: number; run(): void }>()
     disposers.push(ctx.on('session/event', (session, event) => {
@@ -3594,8 +3705,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (surface === noTools || !modelRoleAllowed()) return silentDecision()
       // Reader turnover affects historical declarations only. It must not silence
       // snapshots or native stops, nor enter the policy key used for those effects.
-      const replay = receiptToolFor?.(agent)
-        ? { ...surface, names: [...surface.names, readerName], key: surface.key + readerName } : surface
+      const names = replayNames(agent, surface)
+      const replay = { ...surface, names, key: surface.key + JSON.stringify(names) }
       const startsSeries = replayModes.get(session) !== replay.key && scheduleReplay(agent, signal, turn, step, replay)
       try {
         const withoutOwned = () => {
@@ -3723,6 +3834,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     disposers.push(ctx.on('agent/disposed', ({ agent }) => {
       editNotices.forget(agent)
       editScopes.delete(agent)
+      closeMapping(agent)
       directories.stop(agent.id)
       nativeCounter.disposed(agent)
       skillScopes.delete(agent)
@@ -3757,6 +3869,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const manager = options.workflowManager
     if (manager) {
       const uses = mountSkillUses(ctx, { manager, useStore, track, lifetime: lifetime.signal,
+        mapping: openMapping,
         authoring: agent => {
           const entry = editScope(agent)
           if (entry && !entry.author) return () => { if (editScope(agent) === entry) entry.loaded = editGeneration }

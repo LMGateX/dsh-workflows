@@ -1,6 +1,9 @@
 import { Worker } from 'node:worker_threads'
-import { capacity, resourceProbe, type Headroom } from './resources.js'
-import { matches, take, type ComputeInput, type ComputeOutput } from './task.js'
+import type { IndexBatch, IndexPlan } from '../controls/delivery-index-batch.js'
+import type { DeliveryMapping } from '../controls/delivery-map-source.js'
+import { invalid } from '../controls/validation.js'
+import { capacity, maxWorkers, parserHeapMb, resourceProbe, type Headroom } from './resources.js'
+import { matches, take, type ComputeInput, type ComputeOutput, type Projection } from './task.js'
 
 interface Options {
   probe?: () => Headroom
@@ -33,12 +36,15 @@ export class ComputePool {
   private readonly retiring = new Set<Promise<number>>()
   private readonly lanes = new Map<string, Job[]>()
   private readonly busy = new Set<string>()
+  private lastKind?: ComputeInput['kind']
   private queued = 0
   private serial = 0
   private ceiling = 0
+  private parserCeiling = 0
+  private projections = 0
   private sampleAt = 0
   private growAt = 0
-  private retryAt = 0
+  private readonly retryAt = { 'inbox-index': 0, delivery: 0 }
   private timer: NodeJS.Timeout | undefined
   private closed = false
   private readonly counters = { completed: 0, contributors: 0, computeMs: 0, peak: 0, failed: 0, workerCpuUs: 0, queueMs: 0, bytesIn: 0, bytesOut: 0 }
@@ -51,21 +57,41 @@ export class ComputePool {
     return { ...this.counters, workers: this.slots.size + this.retiring.size, active: this.busy.size, queued: this.queued }
   }
 
-  async run(input: ComputeInput, { lane, signal }: { lane: string; signal?: AbortSignal | undefined }) {
+  async run(input: IndexBatch, options: { lane: string; signal?: AbortSignal | undefined }): Promise<IndexPlan> {
+    if (input.kind !== 'inbox-index') throw new Error('invalid-compute-input')
+    const result = await this.submit(input, options)
+    if (result.kind !== 'inbox-index') throw new Error('compute-failed')
+    return result
+  }
+
+  async project(text: string, mapping: DeliveryMapping, legacyPause: boolean,
+    options: { lane: string; signal: AbortSignal }): Promise<Projection> {
+    const result = await this.submit({ kind: 'delivery', text, mapping, legacyPause }, options)
+    if (result.kind === 'invalid-input') invalid(result.message)
+    if (result.kind !== 'delivery') throw new Error('compute-failed')
+    return result.value
+  }
+
+  private async submit(input: ComputeInput, { lane, signal }: { lane: string; signal?: AbortSignal | undefined }) {
     if (this.closed || signal?.aborted) throw aborted()
     const jobs = this.lanes.get(lane) ?? []
-    if (!lane || lane.length > 4096 || jobs.length >= 8 || this.queued >= 64 || performance.now() < this.retryAt)
+    // Keep at most one full wave of source documents, leaving queue space for inbox slices.
+    if (!lane || lane.length > 4096 || jobs.length >= 8 || this.queued >= 64 || performance.now() < this.retryAt[input.kind]
+      || (input.kind === 'delivery' && this.projections >= maxWorkers))
       throw new Error('compute-unavailable')
     const owned = take(input)
     return new Promise<ComputeOutput>((resolve, reject) => {
       const cancel = () => this.cancel(job, aborted())
       const timeout = setTimeout(() => this.cancel(job, new Error('compute-timeout')), this.options.timeoutMs ?? 5000)
-      const job: Job = { id: ++this.serial, input: owned, end: owned.from + owned.codes.length, lane,
+      const end = owned.kind === 'inbox-index' ? owned.from + owned.codes.length : 0
+      const job: Job = { id: ++this.serial, input: owned, end, lane,
         submitted: performance.now(), resolve, reject, cleanup: () => {
+          if (owned.kind === 'delivery') this.projections--
           signal?.removeEventListener('abort', cancel)
           clearTimeout(timeout)
         } }
       signal?.addEventListener('abort', cancel, { once: true })
+      if (owned.kind === 'delivery') this.projections++
       jobs.push(job)
       this.lanes.set(lane, jobs)
       this.queued++
@@ -74,8 +100,10 @@ export class ComputePool {
   }
 
   private spawn() {
-    const worker = new Worker(this.options.workerURL ?? new URL('./worker.js', import.meta.url), {
-      env: {}, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8 },
+    // The source loader runs only on the host; workers always use the built entry.
+    const entry = import.meta.url.endsWith('.ts') ? '../../lib/compute/worker.js' : './worker.js'
+    const worker = new Worker(this.options.workerURL ?? new URL(entry, import.meta.url), {
+      env: {}, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: parserHeapMb, maxYoungGenerationSizeMb: 8 },
     })
     const slot: Slot = { worker, idleSince: performance.now() }
     let contributed = false
@@ -89,7 +117,7 @@ export class ComputePool {
       this.counters.completed++
       this.counters.computeMs += reply.end - reply.start
       this.counters.workerCpuUs += reply.cpuUs
-      this.counters.bytesOut += reply.result.offsets.byteLength
+      if (reply.result.kind === 'inbox-index') this.counters.bytesOut += reply.result.offsets.byteLength
       job.cleanup()
       job.resolve(reply.result)
       this.busy.delete(job.lane)
@@ -126,18 +154,27 @@ export class ComputePool {
   private failure(slot?: Slot) {
     if (slot && !this.slots.has(slot)) return
     this.counters.failed++
-    this.retryAt = performance.now() + 1000
+    // A parser failure must not evict unrelated replay jobs. Only startup or
+    // idle failures, which have no specific task, close both admission paths.
+    const kind = slot?.job?.input.kind, until = performance.now() + 1000
+    if (kind) this.retryAt[kind] = until
+    else this.retryAt['inbox-index'] = this.retryAt.delivery = until
     if (slot) this.retire(slot, new Error('compute-failed'))
-    this.drain()
+    this.drain(kind)
   }
 
-  private drain() {
-    for (const jobs of this.lanes.values()) for (const job of jobs) {
-      job.cleanup()
-      job.reject(this.closed ? aborted() : new Error('compute-unavailable'))
+  private drain(kind?: ComputeInput['kind']) {
+    for (const [lane, jobs] of this.lanes) {
+      const keep = []
+      for (const job of jobs) {
+        if (kind && job.input.kind !== kind) { keep.push(job); continue }
+        this.queued--
+        job.cleanup()
+        job.reject(this.closed ? aborted() : new Error('compute-unavailable'))
+      }
+      if (keep.length) this.lanes.set(lane, keep)
+      else this.lanes.delete(lane)
     }
-    this.lanes.clear()
-    this.queued = 0
   }
 
   private cancel(job: Job, reason: Error) {
@@ -151,35 +188,58 @@ export class ComputePool {
     job.reject(reason)
   }
 
+  // Alternate runnable classes so even a one-core host services an inbox slice
+  // between large documents. Only consider lane heads, in rotation order.
+  private nextLane() {
+    let first: string | undefined
+    for (const [lane, jobs] of this.lanes) {
+      if (this.busy.has(lane)) continue
+      if (!this.projections || jobs[0]!.input.kind !== this.lastKind) return lane
+      first ??= lane
+    }
+    return first
+  }
+
   private pump() {
     if (this.closed) return
     const now = performance.now()
     if (now >= this.sampleAt) {
-      try { this.ceiling = capacity(this.probe()) } catch { this.ceiling = 0 }
+      try {
+        const sample = this.probe()
+        this.ceiling = capacity(sample)
+        this.parserCeiling = capacity(sample, true)
+      } catch { this.ceiling = this.parserCeiling = 0 }
       this.sampleAt = now + 250
     }
+    if (this.projections && !this.parserCeiling) this.drain('delivery')
+    const ceiling = this.projections ? this.parserCeiling : this.ceiling
     const idleMs = this.options.idleMs ?? 2000
-    for (const slot of this.slots) if (!slot.job && (this.slots.size > this.ceiling || now - slot.idleSince >= idleMs))
+    for (const slot of this.slots) if (!slot.job && (this.slots.size > ceiling || now - slot.idleSince >= idleMs))
       this.retire(slot)
     if (!this.ceiling) this.drain()
-    for (const [lane, jobs] of this.lanes) {
-      if (this.busy.has(lane)) continue
+    while (this.queued) {
+      const lane = this.nextLane()
+      if (!lane) break
       let slot = [...this.slots].find(s => !s.job)
       if (!slot) {
-        if (this.slots.size + this.retiring.size >= this.ceiling || now < this.growAt) break
+        if (this.slots.size + this.retiring.size >= ceiling || now < this.growAt) break
         try { slot = this.spawn() } catch { this.failure(); break }
         this.growAt = now + 15
       }
-      const job = jobs.shift()!
+      const jobs = this.lanes.get(lane)!, job = jobs.shift()!
+      this.lastKind = job.input.kind
       this.queued--
       if (!jobs.length) this.lanes.delete(lane)
       this.busy.add(lane)
       slot.job = job
       slot.worker.ref()
       this.counters.queueMs += now - job.submitted
-      this.counters.bytesIn += job.input.codes.byteLength
+      const { input, id } = job
       try {
-        slot.worker.postMessage({ id: job.id, input: job.input }, [job.input.codes.buffer as ArrayBuffer])
+        if (input.kind === 'inbox-index') {
+          this.counters.bytesIn += input.codes.byteLength
+          slot.worker.postMessage({ id, input }, [input.codes.buffer as ArrayBuffer])
+        } else slot.worker.postMessage({ id, input })
       } catch { this.failure(slot); break }
     }
     clearTimeout(this.timer)
