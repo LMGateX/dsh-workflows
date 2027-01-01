@@ -24,6 +24,9 @@ function issue(error: unknown) {
   if (error instanceof ControlsError && error.code === 'invalid-input') {
     // Only report known parser coordinates; arbitrary YAML, key names and I/O paths remain private.
     if (error.message === 'delivery batch mismatch' || error.message === 'invalid publication list') return error.message
+    if (error.message === 'empty delivery table' || /^unresolved handle at position [0-9]+$/u.test(error.message)
+      || /^(?:duplicate node|duplicate handle|mixed delivery batches|missing occupancy|invalid (?:row|node|events|owner|title|reason)) at row [0-9]+$/u.test(error.message)
+      || /^(?:invalid (?:event|stage|reference|target|reason)|unknown or inconsistent occupancy|duplicate event reference|missing pause reference|ambiguous delivery pauses|pause reason must use the stage stream|unknown pause target) at row [0-9]+ event [0-9]+$/u.test(error.message)) return error.message
     if (/^(?:unknown projection event|unknown pause|duplicate event reference|invalid (?:event reference|node|stage|pause target|title|owner|reason)|completion conflicts with a pause|too many nodes) at sequence [0-9]+$/u.test(error.message)
       || /^(?:expected|empty) publication [0-9]+$/u.test(error.message)
       || /^invalid (?:publication at position|items in publication) [0-9]+$/u.test(error.message)
@@ -121,7 +124,8 @@ function sourceKey(mapping: DeliveryMapping) {
 }
 // A selector is not a new source. Preserve the meaning of a revision, even on handoff.
 // Workflow handles remain local; only stable document keys participate in the shared mark.
-function selectors({ mapping, legacyPause }: Binding) {
+type Rule = Pick<Binding, 'mapping' | 'legacyPause'>
+function selectors({ mapping, legacyPause }: Rule) {
   const location = mapping.checkout ? [mapping.checkout] : []
   if (mapping.mode === 'control') return digest(JSON.stringify([mapping.mode, mapping.batch, ...location]))
   if ('projection' in mapping) return digest(JSON.stringify(['projection', mapping.batch, mapping.projection, ...location]))
@@ -132,20 +136,26 @@ function selectors({ mapping, legacyPause }: Binding) {
   const terms = (values: readonly string[]) => values.filter(term => declared.has(term)).sort()
   return digest(JSON.stringify([batch, revision, rows, key, display, phases, terms(pause.start), terms(pause.end), pause.ref, pause.target, ...location]))
 }
-function diagnosis(binding: Binding, problem: string) {
-  return 'projection' in binding.mapping || binding.mapping.checkout
-    ? { issue: `rule ${selectors(binding).slice(0, 12)}: ${problem}` } : {}
+function diagnosis(binding: Rule, problem: string) {
+  return { issue: `rule ${selectors(binding).slice(0, 12)}: ${problem}` }
 }
-function difference(previous: Binding, current: Binding, barrier?: Barrier): string {
-  const floor = barrier && barrier.revision >= previous.revision ? barrier : mark(previous)
+// Only the currently bound reader may see its own previous revision or node position.
+function difference(previous: Binding | undefined, current: Binding, barrier?: Barrier, conversion = false): string {
+  const own = previous && mark(previous)
+  const floor = barrier && (!own || barrier.revision > own.revision) ? barrier : own
+  if (!floor) return 'source or identity conflict'
   const observed = mark(current)
+  if (observed.key !== floor.key) return 'source changed'
   if (observed.rootHash !== floor.rootHash) return 'working root changed'
-  if (observed.selectors !== floor.selectors) return 'interpretation changed'
-  if (observed.revision < floor.revision) return `revision regressed from ${floor.revision} to ${observed.revision}`
-  if (observed.revision === floor.revision && observed.hash !== floor.hash) return `content changed at revision ${floor.revision}`
+  if (!conversion && observed.selectors !== floor.selectors) return 'interpretation changed'
+  if (observed.revision < floor.revision) return floor === own
+    ? `revision regressed from ${floor.revision} to ${observed.revision}` : 'revision regressed'
+  if (observed.revision === floor.revision && observed.hash !== floor.hash) return floor === own
+    ? `content changed at revision ${floor.revision}` : 'content changed at same revision'
   const ids = new Set(observed.nodes)
   const missing = floor.nodes.findIndex(node => !ids.has(node))
-  return missing >= 0 ? `missing prior node at position ${missing + 1}` : 'source or identity conflict'
+  if (missing < 0) return 'source or identity conflict'
+  return floor === own ? `missing prior node at position ${missing + 1}` : 'missing prior node'
 }
 function mark(binding: Binding): Barrier {
   return { key: sourceKey(binding.mapping), rootHash: binding.rootHash, revision: binding.revision, hash: binding.hash,
@@ -249,7 +259,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     return { root, text, token, rows, progress, binding: { mapping, revision, hash, rootHash: digest(root), nodes: rows.map(row => row.node).sort(),
       ...(legacyPause ? { legacyPause: true as const } : {}) } }
   }
-  async function apply(request: unknown, authorize: () => Promise<void>) {
+  async function apply(request: unknown, authorize: () => Promise<void>, human = false) {
     await authorize()
     const input = record(request, 'map request')
     const action = input.action
@@ -277,9 +287,22 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     const bindings = doc.bindings.filter(b => b !== old)
     let transition: Conversion | undefined
     if (mapping) {
-      const result = await load(mapping)
+      const result = await load(mapping).catch(async error => {
+        if (!human || !(error instanceof ControlsError) || error.code !== 'invalid-input') throw error
+        await authorize()
+        await verify(snapshot)
+        return invalid(diagnosis({ mapping }, issue(error)).issue)
+      })
       const { binding } = result
-      if (old && (!follows(old, binding) || !upgrade && selectors(old) !== selectors(binding))) conflict()
+      const changed = async (): Promise<never> => {
+        if (!human) return conflict()
+        await authorize()
+        await verify(snapshot)
+        const barrier = snapshot.barriers.find(b => b.key === sourceKey(binding.mapping))
+        const reason = difference(old, binding, barrier, !!upgrade)
+        throw new ControlsError('revision-conflict', diagnosis(binding, reason).issue)
+      }
+      if (old && (!follows(old, binding) || !upgrade && selectors(old) !== selectors(binding))) return changed()
       if (upgrade) {
         // Only an explicit conversion of this session’s verified dispatch reference.
         // Retain the same file, bytes, publication, stable IDs and workspace watermark.
@@ -290,7 +313,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
             && other.bindings.some(b => sourceKey(b.mapping) === sourceKey(mapping)))) return conflict()
         transition = { before: selectors(old), after: selectors(binding), revision: old.revision,
           content: old.hash, source: sourceKey(mapping) }
-      } else if (!compatible(binding)) conflict()
+      } else if (!compatible(binding)) return changed()
       const pin = digest(JSON.stringify([previewScope, key, expected, mapping, upgrade, binding.hash, binding.rootHash, result.token]))
       if ((upgrade && !preview || previewPin !== undefined) && pin !== previewPin) conflict()
       if (preview || previewPin || upgrade || mapping.checkout || pool) {
@@ -362,7 +385,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
       const result = loaded.get(source.batch)
       if (!result) continue
       if (conflicts.has(source.batch)) {
-        sources[index] = { ...source, status: 'stale' }
+        sources[index] = { ...source, status: 'stale', ...diagnosis(bindings[index]!, 'delivery identity conflict across sources') }
         bindings[index] = doc.bindings[index]!
         continue
       }

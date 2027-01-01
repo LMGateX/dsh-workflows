@@ -60,6 +60,7 @@ export declare function pauseRules(mapping: NodeMapping, legacy?: boolean): NonN
 export declare function parseSourcePath(value: unknown): string;
 export declare function parseDeliveryMapping(value: unknown): DeliveryMapping;
 export declare const handleFor: (map: DeliveryMapping, node: string) => string;
+export declare const legacyProjection: DeliveryProjection;
 export declare function extractDelivery(text: string, map: DeliveryMapping, legacy?: boolean): {
     rows: DeliveryRow[];
     progress: {

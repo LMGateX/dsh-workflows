@@ -59,7 +59,7 @@ test('invalid documents reject only their own job without disclosing data or dra
   const text = 'plan: spring\nversion: 4\nitems: [{node: A, events: [{kind: privateText}]}]'
   await Promise.all([
     assert.rejects(pool.project(text, mapping, false, options('book')),
-      { name: 'ControlsError', code: 'invalid-input', message: 'unknown or inconsistent occupancy' }),
+      { name: 'ControlsError', code: 'invalid-input', message: 'unknown or inconsistent occupancy at row 1 event 1' }),
     pool.run(batch(), { lane: 'mail' }).then(result => assert.equal(result.end, 5)),
   ])
   await assert.rejects(pool.project('plan: [privateText', mapping, false, options('book')),
@@ -167,19 +167,80 @@ test('a burst of projections leaves room for inbox admission and aborts discard 
   assert.equal(pool.stats().completed, 1)
 })
 
-test('a worker cannot turn an unknown row into a complete count', async t => {
+const row = { workflowId: 'demo', batch: 'spring', node: 'A', localTicketId: 'spring/A',
+  status: 'inProgress', stage: 'start', title: null, owner: null, reason: null }
+const value = { rows: [row], revision: 1, hash: 'a'.repeat(64), progress: { completed: 0, inProgress: 1, blocked: 0 } }
+
+function reply(t, map, result) {
   const source = [
     "import { parentPort } from 'node:worker_threads'",
     "parentPort.on('message', ({ id }) => {",
-    "  const rows = [{ workflowId: 'demo', batch: 'spring', node: 'A', localTicketId: 'spring/A',",
-    "    status: 'reference', stage: 'display', title: 'A', owner: null, reason: null }]",
-    "  const value = { rows, revision: 1, hash: 'a'.repeat(64), progress: { completed: 1, inProgress: 0, blocked: 0 } }",
-    "  parentPort.postMessage({ id, start: 0, end: 0, cpuUs: 0, result: { kind: 'delivery', value } })",
+    `  parentPort.postMessage({ id, start: 0, end: 0, cpuUs: 0, result: ${JSON.stringify(result)} })`,
     "})",
   ].join('\n')
   const pool = new ComputePool({ probe: roomy, workerURL: new URL(`data:text/javascript,${encodeURIComponent(source)}`) })
   t.after(() => pool.dispose())
-  await assert.rejects(pool.project(journal('A', 1), grouped, false, options('books')), /compute-failed/)
+  return pool.project(journal('A', 1), map, false, options('books'))
+}
+
+const unknown = { ...row, status: 'reference', stage: 'display', title: 'A' }
+const reference = { ...value, rows: [unknown], progress: null }
+const empty = { ...value, rows: [], progress: { completed: 0, inProgress: 0, blocked: 0 } }
+for (const [fault, map, projection] of [
+  ['a complete count for an unknown row', grouped, { ...value, rows: [unknown] }],
+  ['a reference row for a table', mapping, { ...value, rows: [{ ...row, status: 'reference' }], progress: null }],
+  ['a non-segment node', mapping, { ...value, rows: [{ ...row, node: 'A/B', localTicketId: 'spring/A/B' }] }],
+  ['an unresolved handle', { ...mapping, handles: { B: 'spring/B' } }, value],
+  ['an undeclared table stage', mapping, { ...value, rows: [{ ...row, stage: 'display' }] }],
+  ['an undeclared grouped stage', grouped, { ...reference, rows: [{ ...unknown, stage: 'claimed' }] }],
+  ['an undeclared control stage', control, { ...reference, rows: [{ ...unknown, stage: 'start' }] }],
+  ['extra raw projection fields', mapping, { ...value, raw: 'private' }],
+  ['extra raw row fields', mapping, { ...value, rows: [{ ...row, raw: 'private' }] }],
+  ['extra raw counts', mapping, { ...value, progress: { ...value.progress, raw: 'private' } }],
+  ['an empty table', mapping, empty],
+  ['a zero table revision', mapping, { ...value, revision: 0 }],
+  ['an empty control journal', control, { ...empty, progress: null }],
+  ['a control journal without publications', control, { ...reference, revision: 0 }],
+  ['grouped rows without publications', grouped, { ...reference, revision: 0 }],
+  ['a publication without rows', grouped, empty],
+  ['an impossible publication count', grouped, { ...reference, revision: 4097 }],
+  ['a control owner', control, { ...reference, rows: [{ ...unknown, owner: 'someone' }] }],
+  ['a title without a selector', mapping, { ...value, rows: [{ ...row, title: 'private' }] }],
+  ['a reason without a selector or pause', mapping, { ...value, rows: [{ ...row, reason: 'private' }] }],
+  ['progress when only labels and holds are mapped', grouped, { ...value, rows: [{ ...row, stage: 'display' }] }],
+  ['idle without any idle rule', mapping, { ...empty, rows: [{ ...row, status: 'idle' }] }],
+]) test(`a worker cannot return ${fault}`, async t => {
+  await assert.rejects(reply(t, map, { kind: 'delivery', value: projection }), /compute-failed/)
+})
+
+for (const result of [{ kind: 'delivery', value }, { kind: 'invalid-input', message: 'invalid delivery data' }]) {
+  test(`a worker cannot attach extra fields to ${result.kind} replies`, async t => {
+    await assert.rejects(reply(t, mapping, { ...result, raw: 'private' }), /compute-failed/)
+  })
+}
+
+test('an empty grouped source is a complete observation at revision zero', async t => {
+  const pool = new ComputePool({ probe: roomy })
+  t.after(() => pool.dispose())
+  const { rows, progress, revision } = await pool.project('plan: spring\nevents: []', grouped, false, options('empty'))
+  assert.deepEqual({ rows, progress, revision }, { rows: [], progress: empty.progress, revision: 0 })
+})
+
+test('a pause can mask the stage preserved across a transfer', async t => {
+  const pool = new ComputePool({ probe: roomy })
+  t.after(() => pool.dispose())
+  const projection = { ...grouped.projection, owner: 'person',
+    states: { inProgress: ['start'], hold: ['hold'], transfer: ['move'] } }
+  const items = ['start', 'hold', 'move'].map((kind, i) => ({ kind, seq: i + 1, id: `P:${i + 1}`,
+    node: 'A', person: i === 2 ? 'next' : 'first' }))
+  const text = JSON.stringify({ plan: 'spring', events: [{ published_in: 1, items }] })
+  const { rows } = await pool.project(text, { ...grouped, projection }, false, options('transfer'))
+  assert.deepEqual(rows, [{ ...row, status: 'blocked', owner: 'next', reason: '[P:2] —' }])
+})
+
+test('a worker cannot forward a multiline diagnostic as an input error', async t => {
+  const result = { kind: 'invalid-input', message: 'invalid data\nprivate' }
+  await assert.rejects(reply(t, mapping, result), /compute-failed/)
 })
 
 test('oversized UTF-8 and extra private mapping fields never reach a worker', async t => {

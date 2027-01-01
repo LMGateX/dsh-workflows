@@ -133,7 +133,7 @@ export const handleFor = (map: DeliveryMapping, node: string) => 'handles' in ma
   ? map.handles[node]! : map.batch + '/' + node
 
 // Compatibility is an input declaration plus wire constraints, never a second replay.
-const legacyProjection = parseProjection({
+export const legacyProjection = parseProjection({
   batch: 'plan', groups: 'events', items: 'items', publication: 'published_in', sequence: 'seq', node: 'node',
   stage: 'kind', id: 'id', target: 'for', title: 'label', reason: 'reason',
   states: { inProgress: ['claimed', 'dispatched', 'received'], label: ['display'], hold: ['hold'], lift: ['lifted'],
@@ -155,6 +155,10 @@ function groupedView(doc: Record<string, unknown>, map: ControlMapping | Grouped
   return { rows, progress: referenceOnly ? null : result.progress, revision: result.revision, hash: digest(body) }
 }
 
+function tableField<T>(read: () => T, field: string, location: string): T {
+  try { return read() } catch { return invalid(`invalid ${field} ${location}`) }
+}
+
 export function extractDelivery(text: string, map: DeliveryMapping, legacy = false) {
   if (Buffer.byteLength(text) > MAX_SOURCE_BYTES) invalid('delivery source too large')
   const body = map.source.endsWith('.md') ? sectionBody(text, map.section) : text
@@ -174,49 +178,58 @@ export function extractDelivery(text: string, map: DeliveryMapping, legacy = fal
   const { workflowId, batch, display, occupancy } = map
   const pause = pauseRules(map, legacy)
   const progress = { completed: 0, inProgress: 0, blocked: 0 }
-  const rows = boundedArray(doc[map.rows], 'delivery rows', 512).map((value): DeliveryRow => {
-    const row = record(value, 'delivery row'), node = segment(row[map.key[1]])
-    if (Object.hasOwn(row, map.key[0]) && row[map.key[0]] !== batch) invalid('mixed delivery batches')
+  const nodes = new Set<string>(), handles = new Set<string>()
+  const rows = boundedArray(doc[map.rows], 'delivery rows', 512).map((value, offset): DeliveryRow => {
+    const at = `at row ${offset + 1}`
+    const row = tableField(() => record(value, 'delivery row'), 'row', at)
+    const node = tableField(() => segment(row[map.key[1]]), 'node', at)
+    const localTicketId = handleFor(map, node)
+    if (nodes.has(node)) invalid(`duplicate node ${at}`)
+    if (handles.has(localTicketId)) invalid(`duplicate handle ${at}`)
+    nodes.add(node); handles.add(localTicketId)
+    if (Object.hasOwn(row, map.key[0]) && row[map.key[0]] !== batch) invalid(`mixed delivery batches ${at}`)
     const [stream, kind] = display.stage.split('[].')
-    const events = kind === undefined ? [row] : boundedArray(row[stream!], 'delivery events', 4096).map(e => record(e, 'delivery event'))
-    const stages = events.map(event => segment(event[kind ?? stream!]))
+    const events = kind === undefined ? [row] : tableField(() => boundedArray(row[stream!], 'delivery events', 4096), 'events', at)
+    let stage: string | undefined
     let phase: 'idle' | 'inProgress' | 'completed' | undefined
     const active = new Map<string, string | null>(), seen = new Set<string>()
-    for (const [index, stage] of stages.entries()) {
+    for (const [index, value] of events.entries()) {
+      const location = `${at} event ${index + 1}`
+      const event = tableField(() => record(value, 'delivery event'), 'event', location)
+      stage = tableField(() => segment(event[kind ?? stream!]), 'stage', location)
       if (occupancy.acquire.includes(stage) || occupancy.retain.includes(stage)) phase = 'inProgress'
       else if (occupancy.release.includes(stage)) phase = 'completed'
       else if (occupancy.idle.includes(stage) && phase !== 'inProgress') phase = 'idle'
-      else if (!occupancy.overlay.includes(stage)) invalid('unknown or inconsistent occupancy')
+      else if (!occupancy.overlay.includes(stage)) invalid(`unknown or inconsistent occupancy ${location}`)
 
       if (!pause.start.length && !pause.end.length) continue
-      const event = events[index]!
-      const ref = kind === undefined || event[pause.ref] === undefined ? '' : id(event[pause.ref], 'event reference')
-      if (ref && seen.has(ref)) invalid('duplicate event reference')
+      const ref = kind === undefined || event[pause.ref] === undefined ? '' : tableField(() => id(event[pause.ref], 'event reference'), 'reference', location)
+      if (ref && seen.has(ref)) invalid(`duplicate event reference ${location}`)
       if (ref) seen.add(ref)
       if (pause.start.includes(stage)) {
         // Old single-pause documents used no references. Never guess which pause to lift.
-        if (kind && !legacy && !ref) invalid('missing pause reference')
-        if (active.size && (!ref || active.has(''))) invalid('ambiguous delivery pauses')
+        if (kind && !legacy && !ref) invalid(`missing pause reference ${location}`)
+        if (active.size && (!ref || active.has(''))) invalid(`ambiguous delivery pauses ${location}`)
         const [field, leaf] = display.reason?.split('[].') ?? []
-        if (leaf && field !== stream) invalid('pause reason must use the stage stream')
-        active.set(ref, leaf ? label(event, leaf) : label(row, field))
+        if (leaf && field !== stream) invalid(`pause reason must use the stage stream ${location}`)
+        active.set(ref, tableField(() => leaf ? label(event, leaf) : label(row, field), 'reason', location))
       } else if (pause.end.includes(stage)) {
-        const target = event[pause.target] === undefined ? '' : id(event[pause.target], 'pause target')
-        if ((!legacy && !target) || !active.delete(target)) invalid('unknown pause target')
+        const target = event[pause.target] === undefined ? '' : tableField(() => id(event[pause.target], 'pause target'), 'target', location)
+        if ((!legacy && !target) || !active.delete(target)) invalid(`unknown pause target ${location}`)
       }
     }
-    if (phase === undefined) invalid('missing occupancy')
-    const stage = stages.at(-1)!
+    if (phase === undefined || !stage) invalid(`missing occupancy ${at}`)
     const status = phase !== 'completed' && active.size ? 'blocked' : phase
     const reason = status === 'blocked'
       ? [...active].map(([ref, why]) => ref ? `[${ref}] ${why || '—'}` : why).filter(Boolean).join(' · ') || null
-      : label(row, display.reason, true)
+      : tableField(() => label(row, display.reason, true), 'reason', at)
     if (status !== 'idle') progress[status]++
-    return { workflowId, batch, node, localTicketId: handleFor(map, node), stage, status,
-      owner: label(row, display.owner), title: label(row, display.title), reason }
+    return { workflowId, batch, node, localTicketId, stage, status,
+      owner: tableField(() => label(row, display.owner), 'owner', at),
+      title: tableField(() => label(row, display.title), 'title', at), reason }
   })
-  const nodes = new Set(rows.map(row => row.node))
-  if (!rows.length || nodes.size !== rows.length || new Set(rows.map(row => row.localTicketId)).size !== rows.length
-      || Object.keys(map.handles).some(node => !nodes.has(node))) invalid('empty, duplicate or unresolved delivery identity')
+  if (!rows.length) invalid('empty delivery table')
+  const missing = Object.keys(map.handles).findIndex(node => !nodes.has(node))
+  if (missing >= 0) invalid(`unresolved handle at position ${missing + 1}`)
   return { rows, progress, revision: version, hash: digest(body) }
 }

@@ -31,13 +31,26 @@ function rateSuffix(completed: number, total: number, t: DecisionText) {
   return rate ? ' · ' + rate : ''
 }
 
-export function mappedDescription(map: DeliveryMapView | NonNullable<InputProgress['deliveryMap']>, t: DecisionText): string {
+type DeliverySummary = DeliveryMapView | NonNullable<InputProgress['deliveryMap']>
+
+// A failed sibling source suppresses aggregate counts, not current nodes without a stage.
+export function hasUnknownNodes(map: DeliverySummary): boolean {
+  if (map.mode === 'control' || map.progress) return false
+  if (map.partial) return true
+  return 'rows' in map && map.rows.some(row => row.status === 'reference'
+    && map.sources.some(source => source.batch === row.batch && source.status === 'current'))
+}
+
+export function mappedDescription(map: DeliverySummary, t: DecisionText): string {
   if (map.mode === 'control') return t('只读控制册，可能滞后。不代表当前工作状态或签收结果。',
     'Read-only control log. It may lag and does not establish current work or acceptance.')
   if (map.partial) return partialCounts(map.partial, t) + t(
     '。T 未知，完成总数、未开始总数和完成率未知。只统计所读原件能确认的状态。',
     '. T unknown. Totals for completed and not started, and the completion rate, are unknown. Only documented states are counted.')
   const reference = map.capacity ?? t('未配置', 'not set')
+  if (hasUnknownNodes(map)) return t(
+    `仅供参考。T 未知 / 参考值 ${reference}。部分来源不可用，仅列出可核实的节点。`,
+    `For reference only. T unknown / target ${reference}. Some sources are unavailable; only verified nodes are shown.`)
   const total = 'total' in map ? map.total : map.rows.length
   if (map.used === null || !map.progress || total === null) return t(
     `T 占用未知 / 参考值 ${reference}。请核对交付文档和绑定。`,
@@ -136,13 +149,14 @@ function sourceIssue(source: DeliveryMapView['sources'][number], t: DecisionText
 }
 
 function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFilter | 'all', openSource?: OpenSource) {
+  const observed = hasUnknownNodes(map)
   return map.sources.map(source => {
     const rows = map.rows.filter(row => row.batch === source.batch && (filter === 'all' || row.status === filter))
-    if (filter !== 'all' && filter !== 'inProgress' && !rows.length && source.status === 'current') return null
+    if (filter !== 'all' && (observed || filter !== 'inProgress') && !rows.length && source.status === 'current') return null
     return h('section', { key: source.batch, style: grid },
       h('div', { style: wrap },
         h('h4', { style: { margin: 0, fontWeight: 650, fontSize: '14px' } }, source.batch),
-        source.revision !== null ? h('span', { style: meta }, (map.partial ? t('观察修订 ', 'Observed revision ') : t('修订 ', 'Rev. ')) + source.revision) : null,
+        source.revision !== null ? h('span', { style: meta }, (observed ? t('观察修订 ', 'Observed revision ') : t('修订 ', 'Rev. ')) + source.revision) : null,
         h('details', { style: { minWidth: 0 } }, h('summary', { style: summary }, t('文档来源', 'Document source')),
           h(DeliveryPath, { key: source.source, item: source, open: source.status === 'current' ? openSource : undefined, t }),
           source.readAt !== null ? h('div', { style: meta }, h('time', { dateTime: new Date(source.readAt).toISOString() },
@@ -205,7 +219,7 @@ export function DeliveryRows({ map, t, filter, openSource }: DeliveryProps): Rea
     h('p', { style: meta }, mappedDescription(map, t)),
     map.partial[filter] ? deliveryNodes(map, t, filter, openSource)
       : h('p', { role: 'status' }, t('未观察到此状态的节点。', 'No nodes observed in this state.')))
-  if (map.partial) return h('section', { style: grid },
+  if (filter === 'all' && hasUnknownNodes(map)) return h('section', { style: grid },
     heading(t('节点状态', 'Node status'), mappedDescription(map, t), deliveryBlue),
     deliveryNodes(map, t, filter, openSource))
   const rate = map.progress && map.used !== null ? rateSuffix(map.progress.completed, map.rows.length, t) : ''

@@ -1654,7 +1654,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           const store = await deliveryBindings(view.instance, signal, caller, sessionId, currentOwner, true)
           if (!store) denied('delivery source unsupported')
           if (input.action !== 'mapped') {
-            const result = await store.apply(input, authorize)
+            const result = await store.apply(input, authorize, caller.kind === 'user')
             if (caller.kind === 'agent' && 'counts' in result) {
               const { counts: _humanOnly, ...metadata } = result
               return metadata

@@ -247,6 +247,40 @@ test('Partial T opens all node references with observed revision, without treati
   assert.doesNotMatch(container.textContent, /T [01]|完成 0|未开始 0|当前没有进行中/)
 })
 
+test('T keeps current display-only nodes visible when a second source fails or conflicts', async t => {
+  const view = partialLog()
+  const map = view.deliveryMap
+  delete map.partial
+  map.rows = [map.rows[0]]
+  const other = { batch: 'C', source: 'plans/other.yaml', status: 'unavailable', revision: null, readAt: null, issue: 'invalid event sequence' }
+  map.sources.push(other)
+  const { container, refresh } = await mount(t, view)
+  await click(container.querySelector('[data-input-entrance=T]'))
+  function check(issue) {
+    const text = visibleText(named(container, '节点状态（仅供参考）'))
+    assert.match(text, /仅供参考.*T 未知.*参考值 8.*观察修订 7.*B\/0.*Title 0.*状态未知/)
+    assert.ok(text.includes('诊断：' + issue))
+    assert.doesNotMatch(text, /当前没有进行中|共 \d+ 个|全部 \d+ 个|T \d|%/)
+  }
+  check(other.issue)
+  Object.assign(other, { status: 'stale', revision: 9, readAt: 310, issue: 'content changed at revision 9' })
+  await refresh(view)
+  check(other.issue)
+})
+
+test('T still filters ordinary current rows when another source is stale', async t => {
+  const view = partialLog()
+  const map = view.deliveryMap
+  delete map.partial
+  map.rows = map.rows.filter(row => row.status !== 'reference')
+  map.sources.push({ batch: 'C', source: 'plans/other.yaml', status: 'stale', revision: 9, readAt: 310 })
+  const { container } = await mount(t, view)
+  await click(entry(container, 'T'))
+  const text = visibleText(region(container, 'T'))
+  assert.match(text, /T 未知.*Title 1.*进行中.*进度未知/)
+  assert.doesNotMatch(text, /Title 2|共 \d+ 个|T \d|%/)
+})
+
 test('Partial status details show known blockers only and drop the count after loss of coverage', async t => {
   const view = partialLog()
   const { container, refresh } = await mount(t, view)

@@ -20,7 +20,7 @@ import { LoaderSettings, impactOf } from './client-loader.js'
 import type { LoaderImpact } from './controls/remote-contract.js'
 import { NativeSubagentTree, createSubagentNavigationSource } from './client-subagents.js'
 import { CompactInputProgress, teamInputHint, useInputProgress } from './client-input-progress.js'
-import { DeliveryRows, deliveryBlue, deliveryStatus, isDeliveryFilter, mappedLabel, mappedCounts, openDeliveryDocument, type OpenSource } from './client-delivery-map.js'
+import { DeliveryRows, deliveryBlue, deliveryStatus, hasUnknownNodes, isDeliveryFilter, mappedLabel, mappedCounts, openDeliveryDocument, type OpenSource } from './client-delivery-map.js'
 import { decisionSettings, InputOverview, inputWindow, runningDescription, overviewStyle, decisionSource, sourceNotice, type WindowLabel } from './client-input-overview.js'
 import type { InputProgressChoice } from './client-input-progress.js'
 import { taskHandle } from './client-task-progress.js'
@@ -1207,11 +1207,11 @@ const INPUT_DISCLOSURES = {
   S: { entrance: '查看 S 在跑子代理', region: 'S 在跑详情', color: 'var(--dsw-alias-state-done-primary, #7460c8)' },
   pending: { entrance: '查看待你裁决事项', region: '待你裁决详情', color: 'var(--dsw-alias-state-error-primary, #dc4444)' },
 } as const
-function disclosureLabels(t: DecisionText, map: Pick<NonNullable<InputProgress['deliveryMap']>, 'mode' | 'partial'> | undefined) {
+function disclosureLabels(t: DecisionText, map: InputProgress['deliveryMap'] | ClientSessionSnapshot['deliveryMap']) {
   const { T, S, pending } = INPUT_DISCLOSURES
   return {
     T: map?.mode === 'control' ? { ...T, entrance: t('查看调度参考', 'View dispatch reference'), region: t('调度参考', 'Dispatch reference') }
-      : map?.partial ? { ...T, entrance: t('查看节点状态（T 未知）', 'View node status (T unknown)'), region: t('节点状态（仅供参考）', 'Node status (for reference only)') }
+      : map && hasUnknownNodes(map) ? { ...T, entrance: t('查看节点状态（T 未知）', 'View node status (T unknown)'), region: t('节点状态（仅供参考）', 'Node status (for reference only)') }
       : { ...T, entrance: t(T.entrance, 'View in-progress tasks'), region: t(T.region, 'Tasks in progress') },
     S: { ...S, entrance: t(S.entrance, 'View running subagents'), region: t(S.region, 'Running subagents') },
     pending: { ...pending, entrance: t(pending.entrance, 'View pending decisions'), region: t(pending.region, 'Pending decisions') },
@@ -1282,7 +1282,7 @@ function DeliveryDocument({ t, view }: { readonly t: DecisionText; readonly view
   return view.deliveryMap ? h(DeliveryRows, { map: view.deliveryMap, t, filter: 'all' }) : diagnostic(deliveryNotice(view, t))
 }
 function inputTicketDetails(view: ClientSessionSnapshot, t: DecisionText, openSource?: OpenSource): ReactElement | null {
-  return view.deliveryMap ? h(DeliveryRows, { map: view.deliveryMap, t, filter: view.deliveryMap.partial ? 'all' : 'inProgress', openSource }) : null
+  return view.deliveryMap ? h(DeliveryRows, { map: view.deliveryMap, t, filter: hasUnknownNodes(view.deliveryMap) ? 'all' : 'inProgress', openSource }) : null
 }
 const decisionBorder = '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.22))'
 const decisionSecondary = 'var(--dsw-alias-label-secondary, #61666b)'

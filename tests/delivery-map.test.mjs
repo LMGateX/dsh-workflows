@@ -67,6 +67,27 @@ test('detach does not erase the source watermark or grant another owner a bindin
   assert.deepEqual(stale.rows, [])
 })
 
+for (const checkout of [undefined, { read: 'working-tree', branch: 'main' }]) {
+  test(`table refresh locates the first conflicting row without exposing values (${checkout?.read ?? 'default'})`, async t => {
+    const f = await ready(t)
+    f.ports.readDeliverySource = async () => ({ root: '/test', text: f.text, token: 'a'.repeat(40) + ':tree' })
+    await f.map({ ...bind, mapping: checkout ? { ...mapping, checkout } : mapping })
+    for (const [nodes, reason] of [
+      [[claimed('D01'), claimed('D01')], 'duplicate node at row 2'],
+      [[claimed('D01'), { node: 'D02', events: [{ kind: 'claimed' }, { kind: 'private' }] }], 'unknown or inconsistent occupancy at row 2 event 2'],
+      [[claimed('D02')], 'unresolved handle at position 1'],
+    ]) {
+      f.text = document(2, nodes)
+      const view = (await f.observe()).deliveryMap
+      assert.equal(view.sources[0].status, 'unavailable')
+      assert.match(view.sources[0].issue, new RegExp(`^rule [0-9a-f]{12}: ${reason}$`))
+      assert.equal(view.used, null)
+      assert.deepEqual(view.rows, [])
+      assert.doesNotMatch(JSON.stringify(await f.map({ action: 'mapped' })), /private|rule |issue|D01/)
+    }
+  })
+}
+
 test('redeclaring selectors cannot reinterpret the same source or conceal a lost node', async t => {
   const f = await ready(t)
   const nodes = ['D01', 'D02'].map(node => ({ ...claimed(node), alias: node, shadow: [{ kind: 'return_verified' }] }))
@@ -172,6 +193,48 @@ test('preview cannot reinterpret an unconverted legacy pause at the same source'
   await assert.rejects(f.map({ action: 'preview', mapping: prior, expectedRevision: 1 }), { code: 'revision-conflict' })
   assert.equal(await f.units.get('delivery_workspace_' + sha('W').slice(0, 40))?.read(), undefined)
   assert.equal((await f.observe()).deliveryMap.progress.blocked, 2)
+})
+
+test('an agent cannot recover a detached revision or diagnostics via a denied rebind', async t => {
+  const f = await controlFixture(t)
+  await f.map({ ...bind, mapping: grouped })
+  await f.map({ ...detach, batch: grouped.batch })
+  f.text = journal.replace('Juice', 'sensitive')
+  const command = { ...rebind, mapping: grouped }
+  await assert.rejects(f.runtime.deliveryMap(caller('root'), 'root', command, signal()),
+    { code: 'revision-conflict', message: 'delivery mapping changed; read mapped again' })
+  assert.deepEqual((await f.map({ action: 'mapped' })).sources, [])
+})
+
+test('invalid user previews name the attempted rule and first bad coordinate only', async t => {
+  const f = await ready(t)
+  f.text = document(1, [claimed('private'), claimed('private')])
+  await assert.rejects(f.map({ action: 'preview', mapping, expectedRevision: 0 }),
+    { code: 'invalid-input', message: /^rule [0-9a-f]{12}: duplicate node at row 2$/ })
+  assert.equal((await f.map({ action: 'mapped' })).configuration, 0)
+})
+
+test('a human preview after detach distinguishes regression and drift without revealing stored observations', async t => {
+  const f = await controlFixture(t)
+  await f.map({ ...bind, mapping: grouped })
+  await f.map({ ...detach, batch: grouped.batch })
+  await f.reopen()
+  const store = f.units.get('delivery_workspace_' + sha('W').slice(0, 40))
+  const before = await store.read()
+  const preview = { action: 'preview', mapping: grouped, expectedRevision: 2 }
+  for (const [text, problem] of [
+    [journal.replace('Juice', 'sensitive'), 'content changed at same revision'],
+    [journal.replace(/- published_in: 3[\s\S]*?(?=- published_in: 2)/, ''), 'revision regressed'],
+  ]) {
+    f.text = text
+    await assert.rejects(f.map(preview), error => {
+      assert.equal(error.code, 'revision-conflict')
+      assert.match(error.message, new RegExp(`^rule [0-9a-f]{12}: ${problem}$`))
+      return true
+    })
+    assert.deepEqual(await store.read(), before)
+    assert.deepEqual((await f.map({ action: 'mapped' })).sources, [])
+  }
 })
 
 test('refresh distinguishes same-revision drift, rollback and lost node without exposing contents', async t => {
