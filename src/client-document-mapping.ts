@@ -287,25 +287,30 @@ function projectionReview(projection: JsonObject, t: Text) {
     h('p', { style: hint }, t(`规则示例（${stage}）：`, `Rule examples (${stage}): `) + examples.join(' · ')))
 }
 interface Preview {
-  pin: string; revision: number; commit?: string
+  pin: string; ruleVersion: string; revision: number; commit?: string
   counts: { total: number; unknown: number; blocked: number; inProgress: number; completed: number; idle: number }
 }
 interface Review { request: JsonObject; detach?: Source; preview?: Preview | 'loading' | 'failed' }
 function parsePreview(value: JsonObject, request: JsonObject, t: Text): Preview {
-  const { revision, counts, pin, commit } = value
+  const { revision, counts, pin, ruleVersion, commit } = value
   const invalid = new Error(t('预览结果不完整或版本不符。', 'Incomplete or mismatched preview.'))
   if (value.action !== 'preview' || value.configuration !== request.expectedRevision || !validRevision(revision)
     || object(request.upgrade) && revision !== request.upgrade.revision
+    || typeof ruleVersion !== 'string' || !/^[a-f0-9]{64}$/u.test(ruleVersion)
     || typeof pin !== 'string' || !/^[a-f0-9]{64}$/u.test(pin) || !object(counts)
     || commit !== undefined && (typeof commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit))) throw invalid
   const { total, unknown, blocked, inProgress, completed, idle } = counts
   if (!validRevision(total) || !validRevision(unknown) || !validRevision(blocked) || !validRevision(inProgress)
     || !validRevision(completed) || !validRevision(idle) || total !== unknown + blocked + inProgress + completed + idle) throw invalid
-  return { revision, pin, ...(commit ? { commit } : {}), counts: { total, unknown, blocked, inProgress, completed, idle } }
+  return { revision, pin, ruleVersion, ...(commit ? { commit } : {}), counts: { total, unknown, blocked, inProgress, completed, idle } }
 }
-function previewResult({ revision, commit, counts }: Preview, t: Text) {
+export function completionRate(completed: number, total: number, t: Text) {
+  return total > 0 ? t('完成率 ', 'Completion rate ') + (completed * 100 / total).toFixed(2) + '%' : ''
+}
+function previewResult({ revision, ruleVersion, commit, counts }: Preview, t: Text) {
   const { total, unknown, blocked, inProgress, completed, idle } = counts
   const status = [t('仅此文件', 'This file only'), t(`观察修订 ${revision}`, `Observed revision ${revision}`), commit,
+    t('规则版本 ', 'Rule version ') + ruleVersion.slice(0, 12),
     unknown ? t('仅供参考', 'For reference only') : t('覆盖完整', 'Full coverage'), t(`共 ${total} 个节点`, `${total} nodes`),
     ...(unknown ? [blocked && t(`已知阻塞 ${blocked}`, `Known blocked ${blocked}`),
       inProgress && t(`已知进行中 ${inProgress}`, `Known in progress ${inProgress}`),
@@ -313,7 +318,7 @@ function previewResult({ revision, commit, counts }: Preview, t: Text) {
       idle && t(`已知未开始 ${idle}`, `Known not started ${idle}`),
       t(`状态未知 ${unknown}`, `Status unknown ${unknown}`), t('T 未知', 'T unknown')]
       : [t(`阻塞 ${blocked}`, `Blocked ${blocked}`), t(`进行中 ${inProgress}`, `In progress ${inProgress}`),
-        t(`完成 ${completed}`, `Completed ${completed}`), t(`未开始 ${idle}`, `Not started ${idle}`), `T ${inProgress}`])]
+        t(`完成 ${completed}`, `Completed ${completed}`), t(`未开始 ${idle}`, `Not started ${idle}`), `T ${inProgress}`, completionRate(completed, total, t)])]
   return h('p', { role: 'status', 'data-wf-source-preview': '', style: { margin: 0, overflowWrap: 'anywhere' } }, status.filter(Boolean).join(' · '))
 }
 function MappingReview({ draft, mode, t, review }: { draft: Draft; mode: Mode; t: Text; review: Review }) {

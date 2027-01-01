@@ -25,12 +25,13 @@ export interface DeliveryMapView {
         readonly status: 'current' | 'stale' | 'unavailable';
         readonly checkout?: DeliveryMapping['checkout'];
         readonly commit?: string;
+        readonly issue?: string;
     }[];
     readonly rows: readonly DeliveryRow[];
 }
 export declare function openDeliveryMap(instance: InstrumentInstance, open: <T extends {
     revision: number;
-}>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>, read: DeliverySourceReader, signal: AbortSignal, pool?: Pick<import('../compute/pool.js').ComputePool, 'project'>): Promise<{
+}>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>, read: DeliverySourceReader, signal: AbortSignal, pool?: Pick<import('../compute/pool.js').ComputePool, 'project'>, beforeCommit?: () => Promise<void>): Promise<{
     readonly active: boolean;
     readonly configuration: number;
     apply: (request: unknown, authorize: () => Promise<void>) => Promise<{
@@ -45,6 +46,7 @@ export declare function openDeliveryMap(instance: InstrumentInstance, open: <T e
         configuration: number;
         revision: number;
         pin: string;
+        ruleVersion: string;
         counts: {
             total: number;
             unknown: number;

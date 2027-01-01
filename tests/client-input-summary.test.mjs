@@ -208,6 +208,28 @@ function partialLog() {
   }
   return view
 }
+test('The T hint and details show completion for all nodes and discard the rate on an empty or partial reading', async t => {
+  const view = partialLog()
+  const map = view.deliveryMap
+  delete map.partial
+  map.used = 3
+  map.progress = { completed: 65, inProgress: 3, blocked: 3 }
+  map.rows = Array.from({ length: 112 }, (_, i) => ({ batch: 'B', node: String(i), workflowId: 'flow', localTicketId: `B/${i}`,
+    stage: i < 65 ? 'returned' : i < 68 ? 'started' : i < 71 ? 'hold' : 'queued',
+    status: i < 65 ? 'completed' : i < 68 ? 'inProgress' : i < 71 ? 'blocked' : 'idle', owner: null, title: null, reason: null }))
+  const { container, refresh } = await mount(t, view)
+  const hint = () => container.querySelector('[data-input-entrance=T]').getAttribute('aria-description')
+  assert.match(hint(), /完成率 58\.04%/)
+  await click(entry(container, 'T'))
+  assert.match(visibleText(region(container, 'T')), /完成率 58\.04%/)
+  map.rows = []; map.used = 0; map.progress = { completed: 0, inProgress: 0, blocked: 0 }
+  await refresh(view)
+  assert.doesNotMatch(hint() + visibleText(container), /%|NaN/)
+  await refresh(partialLog())
+  assert.match(hint(), /完成率未知/)
+  assert.doesNotMatch(hint() + visibleText(container), /%/)
+})
+
 test('Partial T opens all node references with observed revision, without treating missing stages as idle', async t => {
   const { container } = await mount(t, partialLog())
   const trigger = container.querySelector('[data-input-entrance=T]')
@@ -234,10 +256,29 @@ test('Partial status details show known blockers only and drop the count after l
   assert.equal(panel.querySelectorAll('article').length, 1)
   delete view.deliveryMap.partial
   view.deliveryMap.sources[0].status = 'stale'
+  view.deliveryMap.sources[0].issue = 'revision-conflict'
   view.deliveryMap.rows = []
   await refresh(view)
   assert.doesNotMatch(container.textContent, /已知阻塞|Title 2|Wait for review/)
   assert.match(container.textContent, /进度未知/)
+  assert.match(visibleText(panel), /诊断：revision-conflict/)
+})
+
+test('Only failed delivery details show the host diagnostic, never the raw source or stale node text', async t => {
+  const view = partialLog()
+  const map = view.deliveryMap
+  delete map.partial
+  Object.assign(map.sources[0], { status: 'unavailable', issue: 'invalid event sequence', revision: null, readAt: null, raw: 'PRIVATE DOCUMENT' })
+  const { container, refresh } = await mount(t, view)
+  assert.doesNotMatch(container.textContent, /invalid event sequence/)
+  await click(entry(container, 'T'))
+  const panel = container.querySelector('[data-wf-panel]')
+  assert.match(visibleText(panel), /进度未知.*诊断：invalid event sequence/)
+  assert.doesNotMatch(panel.textContent, /PRIVATE DOCUMENT|Title 2|Wait for review/)
+  const recovered = partialLog()
+  recovered.deliveryMap.sources[0].issue = 'outdated failure'
+  await refresh(recovered)
+  assert.doesNotMatch(container.textContent, /invalid event sequence|outdated failure/)
 })
 
 test('Git source details name the observed commit but never offer the working file instead', async t => {

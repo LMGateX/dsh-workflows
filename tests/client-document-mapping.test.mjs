@@ -183,7 +183,7 @@ test('Grouped log review refuses mixed rules, embedded authority, ambiguous stag
   assert.equal(requests.length, 1)
 })
 
-const reading = { action: 'preview', configuration: 6, revision: 1, pin: 'f'.repeat(64),
+const reading = { action: 'preview', configuration: 6, revision: 1, pin: 'f'.repeat(64), ruleVersion: 'abc123def456' + '1'.repeat(52),
   counts: { total: 112, blocked: 3, unknown: 109, inProgress: 0, completed: 0, idle: 0 } }
 async function reviewDelivery(t, preview, grouped = false) {
   const source = grouped ? 'plans/events.yaml' : 'work.md'
@@ -204,6 +204,8 @@ test('Optional source preview reads just the proposed grouped mapping and pins o
   assert.deepEqual(requests[1].request, { kind: 'delivery', action: 'preview', mapping, expectedRevision: 6 })
   const result = body.querySelector('[data-wf-source-preview]').textContent
   assert.match(result, /Observed revision 1.*For reference only.*112 nodes.*Known blocked 3.*Status unknown 109.*T unknown/)
+  assert.match(result, /Rule version abc123def456/)
+  assert.doesNotMatch(result, /%/)
   assert.doesNotMatch(body.textContent, /does not read|T 0|[Cc]ompleted 0|[Nn]ot started 0|fff{20}/)
   assert.equal(requests.length, 2)
   await click('Confirm binding')
@@ -235,6 +237,21 @@ test('Ordinary row preview shows full coverage and its commit; cancelling discar
   assert.equal(requests[2].request.mapping.checkout.branch, 'branch-b')
 })
 
+test('Preview calculates completion against all nodes only for nonempty, complete coverage', async t => {
+  let counts = { total: 112, unknown: 0, completed: 65, inProgress: 3, blocked: 3, idle: 41 }
+  const { body, click } = await reviewDelivery(t, () => ok({ ...reading, counts }), true)
+  const result = () => body.querySelector('[data-wf-source-preview]').textContent
+  await click('Preview source')
+  assert.match(result(), /Completion rate 58\.04%/)
+  counts = { ...counts, unknown: 41, idle: 0 }
+  await click('Preview source')
+  assert.doesNotMatch(result(), /%/)
+  counts = { total: 0, unknown: 0, completed: 0, inProgress: 0, blocked: 0, idle: 0 }
+  await click('Preview source')
+  assert.match(result(), /0 nodes/)
+  assert.doesNotMatch(result(), /%|NaN/)
+})
+
 test('An in-flight preview blocks writes but can be cancelled without its late result overwriting another review', async t => {
   const pending = Promise.withResolvers()
   const { body, requests, click, fill } = await reviewDelivery(t, () => pending.promise, true)
@@ -261,6 +278,7 @@ test('A failed or malformed re-preview clears earlier counts and prevents unpinn
   await click('Preview source')
   assert.ok(body.querySelector('[data-wf-source-preview]'))
   for (const bad of [{ ok: false, error: 'source changed' }, ok({ ...reading, configuration: 8 }), ok({ ...reading, pin: 'bad' }),
+    ok({ ...reading, ruleVersion: 'abc123def456' }), ok({ ...reading, ruleVersion: undefined }),
     ok({ ...reading, counts: { ...reading.counts, completed: 1 } }), ok({ ...reading, commit: 'invalid' })]) {
     reply = bad
     await click('Preview source')

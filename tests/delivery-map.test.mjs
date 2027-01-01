@@ -107,6 +107,65 @@ async function legacyBinding(f, revision, prior = mapping, nodes = ['D01', 'D02'
   return { legacy, seed, text }
 }
 
+test('successful and rejected previews leave a cold legacy sidecar and workspace untouched', async t => {
+  const f = await ready(t)
+  const { legacy, seed, text } = await legacyBinding(f, 7)
+  f.text = text
+  const workspace = () => f.units.get('delivery_workspace_' + sha('W').slice(0, 40))?.read()
+  assert.equal(await workspace(), undefined)
+  const request = { action: 'preview', mapping, expectedRevision: 1 }
+  await assert.rejects(f.map({ ...request, expectedRevision: 0 }), { code: 'revision-conflict' })
+  assert.equal(await workspace(), undefined)
+  assert.equal((await f.map(request)).revision, 7)
+  assert.equal(await workspace(), undefined)
+  assert.deepEqual(await legacy.read(), seed)
+  await f.map(detach)
+  assert.ok(await workspace())
+})
+
+test('two worktree paths reading the same Git branch blob share one interpretation watermark', async t => {
+  const f = await ready(t)
+  f.ports.readDeliverySource = async () => ({ root: '/test', text: original, token: 'a'.repeat(40) + ':observation' })
+  const selected = { ...mapping, checkout: { read: 'git', branch: 'main' } }
+  await f.map({ ...bind, mapping: selected })
+  await f.map(detach)
+  await f.reopen()
+  const alias = { ...selected, source: '.agents/worktrees/desk/' + selected.source }
+  const changed = { ...alias, display: { ...mapping.display, title: 'other' } }
+  await assert.rejects(f.map({ ...rebind, mapping: changed }), { code: 'revision-conflict' })
+  await assert.rejects(f.map({ ...bind, mapping: changed }, 'other'), { code: 'revision-conflict' })
+  assert.equal((await f.map({ ...rebind, mapping: alias })).configuration, 3)
+  const otherBranch = { ...changed, checkout: { read: 'git', branch: 'release' } }
+  assert.equal((await f.map({ ...bind, mapping: otherBranch }, 'other')).configuration, 1)
+})
+
+test('a failed preview is never a failed durable write on the next request', async t => {
+  const f = await ready(t)
+  await f.runtime.preStep(caller('root'), signal())
+  f.ports.readDeliverySource = async () => { throw new Error('compute-unavailable') }
+  await assert.rejects(f.map({ action: 'preview', mapping, expectedRevision: 0 }), /compute-unavailable/)
+  const messages = await f.runtime.preStep(caller('root'), signal())
+  const text = messages.flatMap(message => message.content.map(part => part.text)).join('')
+  assert.match(text, /Instrument state/)
+  assert.doesNotMatch(text, /durability-commit-failed|state unknown/)
+})
+
+test('revocation during mapped read cannot advance the prior source version', async t => {
+  const f = await ready(t)
+  await f.map()
+  const read = f.ports.readDeliverySource
+  let epoch = 1
+  f.ports.deliveryModeEpoch = () => epoch
+  f.ports.readDeliverySource = async () => {
+    epoch++
+    return { root: '/test', text: original.replace('revision: 1', 'revision: 2') }
+  }
+  await assert.rejects(f.map({ action: 'mapped' }))
+  f.ports.readDeliverySource = read
+  const view = await f.map({ action: 'mapped' })
+  assert.deepEqual([view.sources[0].status, view.sources[0].revision], ['current', 1])
+})
+
 test('a cold legacy binding remains a barrier even when the first operation is detach without source access', async t => {
   const f = await ready(t)
   const { legacy, seed, text } = await legacyBinding(f, 7)
@@ -700,6 +759,12 @@ test('upgrading a dispatch reference requires an explicit same-cut handoff and r
   assert.equal((await f.map(transfer)).appliedRevision, 2)
   await f.reopen()
   assert.equal((await f.map(transfer)).replayed, true)
+  const proof = (await f.units.get('delivery_workspace_' + sha('W').slice(0, 40)).read()).sessions[0].receipts.at(-1).conversion
+  assert.equal(proof.revision, 3)
+  assert.equal(proof.content, sha(journal))
+  assert.notEqual(proof.before, proof.after)
+  assert.match(proof.before, /^[a-f0-9]{64}$/)
+  assert.match(proof.after, /^[a-f0-9]{64}$/)
   assert.equal((await f.observe()).deliveryMap.used, 2)
   f.text = journal.replace('Juice', 'changed')
   assert.equal((await f.observe()).deliveryMap.sources[0].status, 'stale')
@@ -721,6 +786,7 @@ test('operator preview is read-only, never gives identities to an agent and pins
   const preview = { action: 'preview', mapping: grouped, expectedRevision: 0 }
   const result = await f.map(preview)
   assert.match(result.pin, /^[0-9a-f]{64}$/)
+  assert.match(result.ruleVersion, /^[0-9a-f]{64}$/)
   assert.deepEqual(result.counts, { total: 2, unknown: 0, idle: 0, inProgress: 2, completed: 0, blocked: 0 })
   assert.doesNotMatch(JSON.stringify(result), /Juice|serve|press"/)
   assert.equal((await f.map({ action: 'mapped' })).configuration, 0)
@@ -731,6 +797,16 @@ test('operator preview is read-only, never gives identities to an agent and pins
   f.text = journal
   assert.equal((await f.map(action)).configuration, 1)
   assert.equal((await f.map(action)).replayed, true)
+})
+
+test('a failed refresh reports a bounded diagnosis but no business text or guessed totals', async t => {
+  const f = await controlFixture(t)
+  await f.map({ ...bind, mapping: grouped })
+  f.text = journal.replace('kind: claimed', 'kind: do-not-expose')
+  const view = (await f.observe()).deliveryMap
+  assert.match(view.sources[0].issue, /unknown projection event at sequence 5/)
+  assert.doesNotMatch(JSON.stringify(view), /do-not-expose|Juice/)
+  assert.equal(view.used, null)
 })
 
 test('mounted source reads use the shared worker pool, including a branch with no working copy of its file', {

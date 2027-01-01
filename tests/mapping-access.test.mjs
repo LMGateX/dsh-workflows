@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mappingFixture } from './fixtures/mapping.mjs'
-import { loadSDK, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
+import { actualAgent, loadSDK, operator, policy, sdk, signal, teamFixture } from './fixtures/runtime-host.mjs'
+import { mountTestSession } from './fixtures/session-sdk.mjs'
 import { executeRegistryTool } from './fixtures/nested-tool.mjs'
 
 const guide = 'workflows-mapping', tool = 'workflows_mapping'
@@ -45,8 +46,8 @@ test('slash opens mapping only after the exact guide is committed; end retires t
   assert.equal(ctx.tools.get('workflows_recommendation', root), recommendation)
 })
 
-test('binding, page conflicts and reread retain mapping and expose checkout observations, not document contents', async t => {
-  const f = await mappingFixture(t)
+async function paged(t, options) {
+  const f = await mappingFixture(t, options)
   await f.saveEnabledFixturePolicy(policy())
   await f.openMapping()
   const checkout = { read: 'git', branch: 'main' }
@@ -69,6 +70,65 @@ test('binding, page conflicts and reread retain mapping and expose checkout obse
   await read(map('B', 1))
   const first = await read()
   assert.ok(first.next)
+  return { f, call, read, map, first, checkout, commit }
+}
+
+test('another owner entering Team loses its guide without interrupting the current page or readback', async t => {
+  const other = actualAgent('other')
+  let board
+  const { f, first, read } = await paged(t, { configureBeforeMount(env) {
+    env.agents.set(other.id, other)
+    board = teamFixture({ ...env, root: other }, { enabled: false })
+  } })
+  const { ctx, root } = f
+  other.session = await mountTestSession(ctx, ctx.sessions, other.id, { cwd: other.session.header.cwd, createdAt: 2 })
+  const listed = async agent => (await ctx.skills.list({ scope: agent, cwd: agent.session.header.cwd })).some(s => s.name === guide)
+  assert.equal(await listed(other), true)
+  const original = ctx.tools.getRegistration(tool, root)
+  assert.ok(original)
+  board.enabled = true
+  other.session.append('team/mode', { enabled: true })
+  assert.equal(await listed(other), false)
+  assert.equal(await listed(root), true)
+  assert.equal((await read(first.next)).sources[0].batch, 'B')
+  assert.equal(ctx.tools.getRegistration(tool, root), original)
+  assert.equal((await read()).configuration, 2)
+})
+
+test('a different workspace policy changes no grant here; losing a mapped kind requires a new read', async t => {
+  const { f, first, read } = await paged(t)
+  const { ctx, root } = f
+  const current = () => ctx.tools.getRegistration(tool, root)
+  const original = current()
+  const different = { ...policy(), workspaceOverrides: { elsewhere: { workspace: { enabled: false } } } }
+  await f.runtime.savePolicy(operator, different, 1, signal())
+  assert.equal((await read(first.next)).sources[0].batch, 'B')
+  assert.equal(current(), original)
+  await f.runtime.savePolicy(operator, policy(undefined, { ticketProgress: { enabled: false } }), 2, signal())
+  assert.equal(current(), undefined)
+  await f.runtime.savePolicy(operator, policy(), 3, signal())
+  assert.equal(current(), undefined)
+  await f.openMapping()
+  assert.equal((await read()).configuration, 2)
+})
+
+test('a reentrant same-name registration during a permission refresh still retires the reader', async t => {
+  const f = await mappingFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  await f.openMapping()
+  const { ctx, root } = f
+  assert.ok(ctx.tools.getRegistration(tool, root))
+  const stop = ctx.on('skills/change', () => {
+    stop()
+    ctx.skills.register({ name: guide, source: 'runtime', description: 'Other', content: 'Replaced' })
+  })
+  await f.runtime.savePolicy(operator, { ...policy(), workspaceOverrides: { elsewhere: { workspace: { enabled: false } } } }, 1, signal())
+  assert.equal((await ctx.skills.get(guide, { scope: root, cwd: root.session.header.cwd })).content, 'Replaced')
+  assert.equal(ctx.tools.getRegistration(tool, root), undefined)
+})
+
+test('binding, page conflicts and reread retain mapping and expose checkout observations, not document contents', async t => {
+  const { call, read, map, first, checkout, commit } = await paged(t)
   assert.equal((await call(map('C', 1))).isError, true)
   await read(map('C', (await read()).configuration))
   assert.equal((await call(first.next)).isError, true)

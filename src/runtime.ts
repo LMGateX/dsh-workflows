@@ -658,8 +658,15 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     return freeze({rows})
   }
 
-  const deliveryBindings = async (instance: InstrumentInstance, signal: AbortSignal) => ports.readDeliverySource === undefined ? undefined
-    : openDeliveryMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal, ports.compute)
+  const deliveryBindings = async (instance: InstrumentInstance, signal: AbortSignal, caller: HostCaller, sessionId: string,
+    cut = ordinaryOwnerCut(sessionId)) => {
+    if (!ports.readDeliverySource) return undefined
+    return openDeliveryMap(instance, ports.openUnitStorage.bind(ports), ports.readDeliverySource, signal, ports.compute, async () => {
+      const { identity: who, view } = await modelIdentity(caller, sessionId, signal)
+      if (!cut() || canonical(view.instance) !== canonical(instance) || !projectionOwner(view, sessionId, who.scope)
+          || !deliveryEnabled(view.policy)) denied('delivery authority changed before publication')
+    })
+  }
   async function decisionBindings(instance: InstrumentInstance, signal: AbortSignal, consumption?: (storage: object) => void) {
     const read = ports.readDeliverySource
     if (!read) return undefined
@@ -725,7 +732,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const author:InstrumentAuthor={kind:'user',principalId:caller.principalId,sessionId:null}
     if(suppressed)for(const source of ['records','windows'] as const)health.push({scope:source,status:'unknown',reason:'team-summary-not-shown'})
     const maps = !suppressed && deliveryEnabled(p) && projectionOwner(view, sessionId, permission)
-      ? await deliveryBindings(view.instance, signal) : undefined
+      ? await deliveryBindings(view.instance, signal, caller, sessionId) : undefined
     const mapped = await maps?.view(p.windows.ticketWindowSize)
     const records = suppressed ? null : await covered('records', async () => {
       // No registered workflow or task identity enters the passive progress view.
@@ -825,7 +832,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
     const epoch=(currentOnly?modelEpoch:project).epoch(view.instance.instrumentInstanceId)
     const sources=currentOnly?sourceProof(view.instance,permission):[]
     const showMap = caller.kind === 'user' && !currentOnly && deliveryEnabled(view.policy) && projectionOwner(view, sessionId, permission)
-    const maps = showMap ? await deliveryBindings(view.instance, signal) : undefined
+    const maps = showMap ? await deliveryBindings(view.instance, signal, caller, sessionId) : undefined
     let unboundDecisions: CurrentProof['unboundDecisions']
     const decisionStore = projectionOwner(view, sessionId, permission)
       ? await decisionBindings(view.instance, signal, currentOnly ? storage => {
@@ -1629,7 +1636,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       }
       const currentOwner = ordinaryOwnerCut(sessionId)
       if (!currentOwner()) denied('document access requires a live owner session')
-      const view = await identity(caller, sessionId, signal)
+      const view = await identity(caller, sessionId, signal, input.action !== 'preview')
       const authorize = async () => {
         const { identity: who, view: live } = await modelIdentity(caller, sessionId, signal)
         if (!projectionOwner(live, sessionId, who.scope)
@@ -1644,7 +1651,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
             && !(kind === 'decisions' && (input.action === 'prepare' || input.action === 'adopt')))
           throw new ControlsError('invalid-input','unsupported document operation')
         if (kind === 'delivery') {
-          const store = await deliveryBindings(view.instance, signal)
+          const store = await deliveryBindings(view.instance, signal, caller, sessionId, currentOwner)
           if (!store) denied('delivery source unsupported')
           if (input.action !== 'mapped') return store.apply(input, authorize)
           const result = mappedPage(await store.view(null), store.configuration, input)
@@ -1695,6 +1702,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         await authorize()
         return { next, recommendations: recommendations.filter(item => page.sources.some(s => s.workflowId === item.workflowId)) }
       }
+      if (input.action === 'preview') return run()
       return input.action === 'mapped' || input.action === 'prepare' ? queue.run(run) : track(view.instance.instrumentInstanceId, run)
     },
     async notificationCommitted(ownerSessionId,notificationId,messageId){

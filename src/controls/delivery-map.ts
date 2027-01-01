@@ -8,7 +8,26 @@ export type DeliverySourceReader = (instance: InstrumentInstance, source: string
   checkout?: DeliveryMapping['checkout']) => Promise<{ root: string; text: string; token?: string }>
 type Binding = { readonly mapping: DeliveryMapping; readonly rootHash: string; readonly nodes: readonly string[];
   readonly revision: number; readonly hash: string; readonly legacyPause?: true }
-type Receipt = { readonly operationId: string; readonly hash: string; readonly appliedRevision: number }
+type Conversion = { readonly before: string; readonly after: string; readonly revision: number; readonly content: string; readonly source: string }
+type Receipt = { readonly operationId: string; readonly hash: string; readonly appliedRevision: number; readonly conversion?: Conversion }
+function fingerprint(value: unknown) {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/u.test(value)) invalid('invalid mapping proof')
+  return value
+}
+function conversion(value: unknown): Conversion {
+  const item = record(value, 'conversion', ['before', 'after', 'revision', 'content', 'source'])
+  return { before: fingerprint(item.before), after: fingerprint(item.after), content: fingerprint(item.content),
+    source: fingerprint(item.source), revision: revision(item.revision, 'conversion revision') }
+}
+function issue(error: unknown) {
+  if (error instanceof ControlsError && error.code === 'invalid-input') {
+    // Only report known parser coordinates; arbitrary YAML, key names and I/O paths remain private.
+    if (/^(?:unknown projection event|unknown pause|duplicate event reference|invalid event reference|completion conflicts with a pause) at sequence [0-9]+$/u.test(error.message)
+      || /^expected (?:publication [0-9]+|sequence [0-9]+ in publication [0-9]+)$/u.test(error.message)) return error.message
+    return 'invalid document or mapping rules'
+  }
+  return 'source or worker unavailable'
+}
 interface Document { readonly schemaVersion: 1; readonly revision: number; readonly key: string; readonly configuration: number;
   readonly bindings: readonly Binding[]; readonly receipts: readonly Receipt[] }
 export interface DeliveryMapView {
@@ -17,7 +36,7 @@ export interface DeliveryMapView {
   readonly configuration: number; readonly used: number | null; readonly capacity: number | null
   readonly progress: DeliveryProgress | null
   readonly sources: readonly { readonly batch: string; readonly source: string; readonly revision: number | null; readonly readAt: number | null;
-    readonly status: 'current' | 'stale' | 'unavailable'; readonly checkout?: DeliveryMapping['checkout']; readonly commit?: string }[]
+    readonly status: 'current' | 'stale' | 'unavailable'; readonly checkout?: DeliveryMapping['checkout']; readonly commit?: string; readonly issue?: string }[]
   readonly rows: readonly DeliveryRow[]
 }
 const keyOf = (workflowId: string, localTicketId: string) => JSON.stringify([workflowId, localTicketId])
@@ -68,8 +87,9 @@ const parse = immutableDocumentParser<Document>(value => {
   if (identityIndex(bindings).conflicts.size) invalid('duplicate or excessive mapped identities')
   const configuration = revision(raw.configuration, 'delivery configuration')
   const receipts = boundedArray(raw.receipts, 'receipts', 4096).map(v => {
-    const r = record(v, 'receipt', ['operationId', 'hash', 'appliedRevision'])
-    return { operationId: id(r.operationId, 'operationId'), hash: id(r.hash, 'hash'), appliedRevision: revision(r.appliedRevision, 'appliedRevision') }
+    const r = record(v, 'receipt', ['operationId', 'hash', 'appliedRevision', 'conversion'])
+    return { operationId: id(r.operationId, 'operationId'), hash: id(r.hash, 'hash'), appliedRevision: revision(r.appliedRevision, 'appliedRevision'),
+      ...(r.conversion === undefined ? {} : { conversion: conversion(r.conversion) }) }
   })
   if (receipts.length !== configuration || receipts.some((r, index) => r.appliedRevision !== index + 1)
       || new Set(receipts.map(r => r.operationId)).size !== receipts.length) invalid('inconsistent delivery receipts')
@@ -83,7 +103,15 @@ type Barrier = { readonly key: string; readonly rootHash: string; readonly revis
 interface Workspace { readonly schemaVersion: 1; readonly revision: number; readonly key: string;
   readonly sessions: readonly Document[]; readonly barriers: readonly Barrier[] }
 const sessionKey = (owner: InstrumentInstance) => digest(JSON.stringify([owner.controlWorkspaceId, owner.instrumentInstanceId, owner.ownerSessionId]))
-const sourceKey = (mapping: DeliveryMapping) => digest(JSON.stringify([mapping.source, mapping.section]))
+function sourceKey(mapping: DeliveryMapping) {
+  if (mapping.checkout?.read === 'git') {
+    // A committed blob is read from the common repository, regardless of the
+    // worktree used to locate it. Local working copies remain distinct.
+    const path = mapping.source.replace(/^\.agents\/worktrees\/[^/]+\//u, '')
+    return digest(JSON.stringify(['git', mapping.checkout.branch, path, mapping.section]))
+  }
+  return digest(JSON.stringify([mapping.source, mapping.section]))
+}
 // A selector is not a new source. Preserve the meaning of a revision, even on handoff.
 // Workflow handles remain local; only stable document keys participate in the shared mark.
 function selectors({ mapping, legacyPause }: Binding) {
@@ -134,7 +162,8 @@ const parseWorkspace = immutableDocumentParser<Workspace>(value => {
 
 export async function openDeliveryMap(instance: InstrumentInstance,
   open: <T extends { revision: number }>(suffix: string, parse: (raw: unknown) => T) => Promise<VersionedStorage<T>>,
-  read: DeliverySourceReader, signal: AbortSignal, pool?: Pick<import('../compute/pool.js').ComputePool, 'project'>) {
+  read: DeliverySourceReader, signal: AbortSignal, pool?: Pick<import('../compute/pool.js').ComputePool, 'project'>,
+  beforeCommit?: () => Promise<void>) {
   const workspaceKey = digest(instance.controlWorkspaceId), key = sessionKey(instance)
   const store = await open('delivery_workspace_' + workspaceKey.slice(0, 40), parseWorkspace)
   const raw = await store.read()
@@ -172,6 +201,8 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     const candidate = parseWorkspace({ ...snapshot, revision: increment(snapshot.revision), barriers: [...barriers.values()],
       sessions: [...snapshot.sessions.filter(s => s.key !== key), next] })
     signal.throwIfAborted()
+    if (beforeCommit) await beforeCommit()
+    signal.throwIfAborted()
     if (workspace !== snapshot || !await store.compareAndSwap(snapshot.revision, candidate)) conflict()
     workspace = candidate
     doc = next
@@ -197,10 +228,12 @@ export async function openDeliveryMap(instance: InstrumentInstance,
   }
   async function apply(request: unknown, authorize: () => Promise<void>) {
     await authorize()
-    const snapshot = await prepare()
     const input = record(request, 'map request')
     const action = input.action
     const preview = action === 'preview'
+    // Preview must not migrate an old session journal, even on first access.
+    const snapshot = preview ? workspace : await prepare()
+    if (preview) await verify(snapshot)
     if (!preview && action !== 'map' && action !== 'unmap') invalid('expected map or unmap')
     record(input, 'map request', ['action', 'expectedRevision', ...(preview ? ['mapping', 'upgrade']
       : action === 'map' ? ['operationId', 'mapping', 'upgrade', 'previewPin'] : ['operationId', 'batch'])])
@@ -219,7 +252,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     if (expected !== doc.configuration) conflict()
     const old = doc.bindings.find(b => b.mapping.batch === batch)
     const bindings = doc.bindings.filter(b => b !== old)
-    let upgradeKey: string | undefined
+    let transition: Conversion | undefined
     if (mapping) {
       const result = await load(mapping)
       const { binding } = result
@@ -231,8 +264,9 @@ export async function openDeliveryMap(instance: InstrumentInstance,
           || old.mapping.checkout && JSON.stringify(old.mapping.checkout) !== JSON.stringify(mapping.checkout)
           || upgrade.source !== mapping.source || upgrade.revision !== old.revision || old.revision !== binding.revision
           || old.hash !== binding.hash || !compatible(old) || snapshot.sessions.some(other => other.key !== key
-            && other.bindings.some(b => sourceKey(b.mapping) === sourceKey(mapping)))) conflict()
-        upgradeKey = sourceKey(mapping)
+            && other.bindings.some(b => sourceKey(b.mapping) === sourceKey(mapping)))) return conflict()
+        transition = { before: selectors(old), after: selectors(binding), revision: old.revision,
+          content: old.hash, source: sourceKey(mapping) }
       } else if (!compatible(binding)) conflict()
       const pin = digest(JSON.stringify([key, expected, mapping, upgrade, binding.hash, binding.rootHash, result.token]))
       if (previewPin && pin !== previewPin) conflict()
@@ -245,13 +279,14 @@ export async function openDeliveryMap(instance: InstrumentInstance,
         if (identityIndex(bindings).conflicts.size) invalid('conflicting delivery identities')
         await authorize()
         await verify(snapshot)
-        return { action, configuration: expected, revision: binding.revision, pin, counts: knownCounts(result.rows),
+        return { action, configuration: expected, revision: binding.revision, pin, ruleVersion: selectors(binding), counts: knownCounts(result.rows),
           ...(result.token ? { commit: result.token.split(':')[0] } : {}) }
       }
     } else if (!old) conflict()
     const appliedRevision = increment(expected)
     await authorize()
-    await commit(snapshot, { configuration: appliedRevision, bindings, receipts: [...doc.receipts, { operationId, hash, appliedRevision }] }, upgradeKey)
+    const receipt: Receipt = { operationId, hash, appliedRevision, ...(transition ? { conversion: transition } : {}) }
+    await commit(snapshot, { configuration: appliedRevision, bindings, receipts: [...doc.receipts, receipt] }, transition?.source)
     return { action, operationId, appliedRevision, configuration: appliedRevision, replayed: false }
   }
   async function view(capacity: number | null): Promise<DeliveryMapView | undefined> {
@@ -268,14 +303,16 @@ export async function openDeliveryMap(instance: InstrumentInstance,
         const result = await load(old.mapping, old.legacyPause)
         const current = follows(old, result.binding) && compatible(result.binding)
         sources[index] = { batch, source, ...location, ...(result.token ? { commit: result.token.split(':')[0]! } : {}),
-          revision: result.binding.revision, readAt: Date.now(), status: current ? 'current' : 'stale' }
+          revision: result.binding.revision, readAt: Date.now(), status: current ? 'current' : 'stale',
+          ...(!current && 'projection' in old.mapping ? { issue: 'source revision or rule changed' } : {}) }
         if (current) {
           loaded.set(batch, result)
           if (result.binding.revision > old.revision) bindings[index] = result.binding
         }
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        sources[index] = { batch, source, ...location, revision: null, readAt: null, status: 'unavailable' }
+        sources[index] = { batch, source, ...location, revision: null, readAt: null, status: 'unavailable',
+          ...('projection' in old.mapping || checkout ? { issue: issue(error) } : {}) }
       }
     }))
     // A worker result is not a lease on the file or the branch. Reopen after

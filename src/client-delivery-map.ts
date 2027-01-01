@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { DeliveryMapView } from './controls/delivery-map.js'
 import type { InputProgress } from './controls/remote-contract.js'
 import type { DecisionText } from './client-recommendation-policy.js'
-import { checkoutLabel, workspacePath } from './client-document-mapping.js'
+import { checkoutLabel, completionRate, workspacePath } from './client-document-mapping.js'
 
 function partialCounts(p: NonNullable<DeliveryMapView['partial']>, t: DecisionText) {
   return [t('仅供参考', 'For reference only'), t(`共 ${p.total} 个节点`, `${p.total} nodes`),
@@ -26,6 +26,11 @@ export function mappedLabel(map: Pick<DeliveryMapView, 'used' | 'capacity' | 'mo
   return 'T ' + (map.used === null ? t('未知', 'unknown') : map.used + (map.capacity === null ? '' : '/' + map.capacity))
 }
 
+function rateSuffix(completed: number, total: number, t: DecisionText) {
+  const rate = completionRate(completed, total, t)
+  return rate ? ' · ' + rate : ''
+}
+
 export function mappedDescription(map: DeliveryMapView | NonNullable<InputProgress['deliveryMap']>, t: DecisionText): string {
   if (map.mode === 'control') return t('只读控制册，可能滞后。不代表当前工作状态或签收结果。',
     'Read-only control log. It may lag and does not establish current work or acceptance.')
@@ -40,7 +45,7 @@ export function mappedDescription(map: DeliveryMapView | NonNullable<InputProgre
   const { inProgress, blocked, completed } = map.progress
   const idle = total - inProgress - blocked - completed
   return t(`T 仅统计进行中任务（含已签收待归还）：占用 ${inProgress} / 参考值 ${reference}。阻塞 ${blocked}、未开始 ${idle}、已完成 ${completed}，均不计入 T。快照可能滞后，以最新交付文档为准。`,
-    `T counts only tasks in progress, including accepted tasks awaiting return: ${inProgress} in use / target ${reference}. Blocked ${blocked}, Not started ${idle}, Completed ${completed} do not count. This snapshot may lag. Check the latest delivery document.`)
+    `T counts only tasks in progress, including accepted tasks awaiting return: ${inProgress} in use / target ${reference}. Blocked ${blocked}, Not started ${idle}, Completed ${completed} do not count. This snapshot may lag. Check the latest delivery document.`) + rateSuffix(completed, total, t)
 }
 
 export type DeliveryFilter = keyof NonNullable<DeliveryMapView['progress']>
@@ -124,6 +129,12 @@ function NodeCard({ row, t }: { row: NodeRow; t: DecisionText }): ReactElement {
       h('div', { style: { ...wrap, ...meta } }, h('code', null, row.workflowId + ' · ' + row.localTicketId))))
 }
 
+function sourceIssue(source: DeliveryMapView['sources'][number], t: DecisionText) {
+  if (source.status === 'current' || !('issue' in source) || typeof source.issue !== 'string' || !source.issue) return null
+  return h('span', { key: source.batch, style: { display: 'block', color: warning } },
+    source.batch + t(' · 诊断：', ' · Diagnostic: '), source.issue)
+}
+
 function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFilter | 'all', openSource?: OpenSource) {
   return map.sources.map(source => {
     const rows = map.rows.filter(row => row.batch === source.batch && (filter === 'all' || row.status === filter))
@@ -138,7 +149,7 @@ function deliveryNodes(map: DeliveryMapView, t: DecisionText, filter: DeliveryFi
             t('读取于 ', 'Read at ') + new Date(source.readAt).toLocaleString())) : null)),
       source.status !== 'current' ? h('p', { role: 'status' }, source.status === 'stale'
         ? t('版本过期或任务清单变化，进度未知。请核对文档和绑定。', 'Stale revision or a changed task list. Progress unknown; check the binding.')
-        : t('未能读取有效记录，进度未知。请检查路径、格式与权限。', 'Progress unknown. Check the file, format and permissions.'))
+        : t('未能读取有效记录，进度未知。请检查路径、格式与权限。', 'Progress unknown. Check the file, format and permissions.'), sourceIssue(source, t))
         : rows.length === 0 ? h('p', { style: meta }, filter === 'inProgress'
           ? t('当前没有进行中任务。', 'No tasks in progress.') : t('这一版没有任务。', 'No tasks in this revision.'))
         : rows.map(row => h(NodeCard, { key: row.node, row, t })))
@@ -183,7 +194,7 @@ function DispatchReference({ map, t, openSource }: DeliveryProps) {
     h('div', { style: wrap }, h('strong', null, source.batch),
       h(DeliveryPath, { item: source, open: source.status === 'current' ? openSource : undefined, t }),
       h('span', { role: 'status' }, referenceStatus(source, t)), referenceTime(source, t)),
-    source.status !== 'current' ? null : map.rows.length === 0
+    source.status !== 'current' ? sourceIssue(source, t) : map.rows.length === 0
       ? h('p', { style: meta }, t('本次未读到调度记录。', 'No dispatch events in this reading.'))
       : map.rows.map(row => h(ReferenceCard, { key: row.node, row, t })))
 }
@@ -197,11 +208,13 @@ export function DeliveryRows({ map, t, filter, openSource }: DeliveryProps): Rea
   if (map.partial) return h('section', { style: grid },
     heading(t('节点状态', 'Node status'), mappedDescription(map, t), deliveryBlue),
     deliveryNodes(map, t, filter, openSource))
+  const rate = map.progress && map.used !== null ? rateSuffix(map.progress.completed, map.rows.length, t) : ''
   if (filter === 'blocked' || filter === 'completed') {
     const { hint, title } = deliveryStatus(filter, t)
     const count = map.progress?.[filter]
-    return h('div', { style: grid }, h('p', { style: { ...meta, margin: 0 } }, hint),
-      count === undefined ? h('p', { role: 'status' }, t('进度未知，请核对交付文档及绑定。', 'Progress unknown. Check the document and binding.'))
+    return h('div', { style: grid }, h('p', { style: { ...meta, margin: 0 } }, hint + rate),
+      count === undefined ? h('p', { role: 'status' }, t('进度未知，请核对交付文档及绑定。', 'Progress unknown. Check the document and binding.'),
+        map.sources.map(source => sourceIssue(source, t)))
         : count === 0 ? h('p', { role: 'status' }, t(`当前没有${title}。`, 'No matching tasks in the current revision.'))
         : deliveryNodes(map, t, filter, openSource))
   }
@@ -210,7 +223,7 @@ export function DeliveryRows({ map, t, filter, openSource }: DeliveryProps): Rea
     heading(active ? deliveryStatus(filter, t).title + (map.used === null ? '' : ' · ' + map.used)
       : t('文档任务引用', 'Document references') + (map.used === null ? t(' · 覆盖未知', ' · coverage unknown')
         : t(' · 全部 ' + map.rows.length + ' 个任务', ' · all ' + map.rows.length + ' tasks')),
-      active ? mappedDescription(map, t) : t('只读快照 · 可能滞后；以最新交付文档为准。', 'Read-only snapshot · may lag. Check the current delivery document.'), deliveryBlue),
+      active ? mappedDescription(map, t) : t('只读快照 · 可能滞后；以最新交付文档为准。', 'Read-only snapshot · may lag. Check the current delivery document.') + rate, deliveryBlue),
     h('strong', { style: { color: deliveryBlue } }, mappedLabel(map, t)),
     deliveryNodes(map, t, filter, openSource))
 }

@@ -75,7 +75,8 @@ test('closed lazy client only requests implicit baseline and inlines private pur
   assert.deepEqual([...new Set(requests)].sort(), [PRIMITIVES_ID, 'react'].sort())
   assert.deepEqual([...built.externals].sort(), [PRIMITIVES_ID, 'react'].sort())
   assert(built.modules.includes('src/controls/remote-contract.ts'))
-  assert(!built.code.includes('node:'))
+  // The grouped-log schema has a node: field. Reject the Node module protocol, not that key.
+  assert.doesNotMatch(built.code, /['"`]node:/u)
   assert.equal(typeof client.apply, 'function')
   assert(BASELINE_EXTERNALS.includes('@deepseek-ai/dsh-client-ui-slots'))
 })

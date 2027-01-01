@@ -2501,18 +2501,31 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const skillScopes = new WeakMap<Agent, string>()
     const editScopes = new Map<Agent, EditScope>()
     let editGeneration = 0, lastProviderChange = 0
+    // Our policy refresh only clears the shared Skill catalog cache. Its caller
+    // withdraws affected grants directly. Consume exactly one synchronous event;
+    // nested registrations and unknown invalidations still revoke stale readers.
+    let refreshingPermissions = false
+    const refreshPermissions = (notify: () => void) => {
+      const previous = refreshingPermissions
+      refreshingPermissions = true
+      try { notify() } finally { refreshingPermissions = previous }
+    }
     if (options.onWorkflows || options.workflowManager) {
       // Recheck the winner after any catalog refresh. A routine pin release
       // at idle alone shouldn't hide the editor in the next frozen ToolStep.
       // Count any reentrant notification as a real provider change.
       const released = new WeakSet<object>()
       disposers.push(ctx.on('skills/change', () => {
+        const permissionsOnly = refreshingPermissions
+        refreshingPermissions = false
         editGeneration++
         const release = options.workflowManager?.idleInvalidation
         if (release && !released.has(release)) released.add(release)
         else {
           lastProviderChange = editGeneration
-          for (const agent of mappingGrants.keys()) closeMapping(agent)
+          if (!permissionsOnly) {
+            for (const agent of mappingGrants.keys()) closeMapping(agent)
+          }
         }
       }))
     }
@@ -2556,7 +2569,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (entry.loaded === loaded) entry.loaded = undefined
     }
     const persistentScopes = new WeakSet<Agent>()
-    type ToolSurface = { readonly workspace?: string; readonly key: string; readonly names: readonly string[]; readonly mapping?: boolean; readonly passive: boolean }
+    type MappingAccess = false | 'delivery' | 'decisions' | 'both'
+    type ToolSurface = { readonly workspace?: string; readonly key: string; readonly names: readonly string[]; readonly mapping?: MappingAccess; readonly passive: boolean }
     const noTools: ToolSurface = { key: 'off', names: [], passive: false }
     const surfaces = new WeakMap<Agent, ToolSurface>()
     let delivery: DeliveryService | undefined
@@ -2569,7 +2583,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const passive = ordinary && policy.tools.record === true
       const names = selectedTools(policy, ordinary)
       if (passive) names.push(...delivery?.names(agent, owner, policy.controlWorkspaceId) ?? [])
-      const mapping = mappingAllowed(policy, ordinary)
+      // The remaining kind must not revive a revoked operation when policy is restored.
+      const mapping = mappingAllowed(policy, ordinary) && (policy.features.ticketProgress.status !== 'configured'
+        ? 'decisions' : policy.features.pendingDecisions.status === 'configured' ? 'both' : 'delivery')
       const key = JSON.stringify([policy.controlWorkspaceId, passive, policy.windows.injectT, names, mapping])
       return { workspace: policy.controlWorkspaceId, key, names, passive, mapping }
     }
@@ -2628,9 +2644,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const reader = ctx.tools.getRegistration('skill', agent)
       // A reread made while already open can be committed after an end in
       // the same PTC call. It must not reopen the finished operation.
-      if (!row || !reader || !surfaces.get(agent)?.mapping || mappingFor(agent)) return
+      const access = surfaces.get(agent)?.mapping
+      if (!row || !reader || !access || mappingFor(agent)) return
       const root = workspaceRoot(ctx, row), registered = sessionStillRegistered(agent, session)
-      const current = () => !closing && registered() && visibleInRole(agent) && surfaces.get(agent)?.mapping === true
+      const current = () => !closing && registered() && visibleInRole(agent) && surfaces.get(agent)?.mapping === access
         && skillScopes.get(agent) === workspace && ctx.workspaceRegistry.resolveBySession(agent.id) === row
         && workspaceRoot(ctx, row) === root
       return () => {
@@ -2714,7 +2731,6 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     publishToolPolicy = async policy => {
       if (closing || (toolPolicyRevision !== undefined && policy.revision <= toolPolicyRevision)) return
       toolPolicyRevision = policy.revision
-      options.workflowManager?.permissionsChanged()
       toolPolicyEpoch += 1
       const agents = ctx.agents.list()
       // Withdraw immediately on the durable commit callback, before any of the
@@ -2727,10 +2743,11 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         if (workspace && !resolvePolicy(policy, workspace, true).skillsEnabled) skillScopes.delete(agent)
         if (!workspace || skillUseBlock(policy, workspace)) persistentScopes.delete(agent)
         const current = surfaces.get(agent)
-        if (!current?.workspace || current.key !== surfaceFor(agent, resolvePolicy(policy, current.workspace, true)).key) {
-          applyToolVisibility(agent, noTools)
-        }
+        const next = current?.workspace ? surfaceFor(agent, resolvePolicy(policy, current.workspace, true)) : noTools
+        if (!next.mapping || next.mapping !== current?.mapping) closeMapping(agent)
+        if (current?.key !== next.key) applyToolVisibility(agent, noTools)
       }
+      refreshPermissions(() => options.workflowManager?.permissionsChanged())
       if (options.workflowManager && hasDisabledSkillUses(policy)) {
         try { await revokeSkillUses(policy) }
         catch { ctx.logger('workflows-skill-use').warn('Could not confirm revocation of persisted Skill uses.') }
@@ -3061,10 +3078,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const agents = ctx.agents.list().filter(agent => owner === undefined || agent.id === owner || toolOwner.get(agent) === owner)
       for (const agent of agents) applyToolVisibility(agent, noTools)
       await refreshDeliveryScopes(agents)
-      options.onPolicyChanged?.()
+      onPolicyChanged()
     }, compute)
     const assembledAdmission = new WeakMap<Agent, { readonly signal: AbortSignal; readonly surface: ToolSurface }>()
-    const onPolicyChanged = () => options.onPolicyChanged?.()
+    const onPolicyChanged = () => { if (options.onPolicyChanged) refreshPermissions(options.onPolicyChanged) }
     // Running is a lifetime observation only. A child waiting for its first
     // lookup or denied an unavailable root still prevents a family-wide switch.
     const runningMember = (candidate: Agent, owner: string, sessionId?: string) => {
@@ -3554,9 +3571,12 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     disposers.push(ctx.on('session/event', (session, event) => {
       // A parent-owned subagent/catalog fact is a membership-change node.
       if (event.type === 'subagent/catalog') nativeCounter.catalog(String(session.id), event.data.childId === undefined ? undefined : String(event.data.childId))
-      if (String(event.type) === 'team/mode' && ctx.agents.get(session.id)?.session === session) {
+      if (String(event.type) === 'team/mode') {
+        const owner = ctx.agents.get(session.id)
+        if (owner?.session !== session) return
         teamModeEpoch.set(session, Number.isSafeInteger(event.seq) ? event.seq : (teamModeEpoch.get(session) ?? 0) + 1)
-        options.workflowManager?.permissionsChanged()
+        closeMapping(owner)
+        refreshPermissions(() => options.workflowManager?.permissionsChanged())
         // Re-read after the synchronous event feed has updated native projections.
         // Registry lookups and execution are independently fenced during this refresh.
         void track(async () => {
