@@ -52,7 +52,9 @@ const update = (operationId, to, items) => ({ action: 'update', operationId, ref
 export function checkRetired(request, preset) {
   const names = preset === 'ptc' ? sdk(request).split('\n').map(line => /^tools\.(workflows_\w+): \(args: [{]/.exec(line)?.[1])
     : request.tools.map(t => t.name)
-  for (const retired of ['record', 'assign', 'delegate', 'responsibility', 'team', 'audit', 'mapping', 'controls',
+  // These main sessions can map documents independently of their inbox grant.
+  assert.ok(names.includes('workflows_mapping'))
+  for (const retired of ['record', 'assign', 'delegate', 'responsibility', 'team', 'audit', 'role', 'controls',
     'history', 'configureDelivery', 'window', 'decision', 'worktree', 'resource']) {
     assert(!names.includes('workflows_' + retired), retired)
   }

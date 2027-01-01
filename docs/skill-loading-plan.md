@@ -32,12 +32,12 @@
 | P0 · 证明可切可退的最小装配 | 无 | 独占隔离样机与切换夹具。由该项从同版出厂声明建立 Web 基线，给最小替换体一个可单独辨认的测试结果；验证真实模块归属、原生恢复、无双监听和热重挂不提前生效。V01、V03 与 V02 的装配部分，不等设置页面。返回精确可行边界和可复用夹具，不等业务加载器。 |
 | P1 · 策略与关闭语义 | 无 | [策略](../src/controls/policy.ts)、校验、持久化、[模型接口](../src/model-tool-contract.ts)、[控制页](../src/client.ts)与相应测试。由 0.15.0 产生旧稀疏设置、工作区覆盖和旧客户端请求；交纯解析、读写、页面草稿和关闭通知契约，独立核 V04–05 的策略部分；不等 P3 撤回接线或 P4 实页。 |
 | P2 · 一套可恢复用途与弹性预算 | 无 | [用途存储](../src/workflows/use-storage.ts)、预算计算和状态投影的新独立模块。用真实旧操作与可控制的压力快照，交无 UI、无需新加载器的恢复和并发测试，V09、V12、V13 的存储部分。 |
-| P3 · 唯一加载入口与上下文 | P0、P1、P2 | 由该项独占 [包声明](../package.json)、[补丁](../cordis.patch.yml)、[装配](../src/index.ts)、[Host](../src/host.ts)、[用途](../src/workflows/skill-use.ts)、[角色](../src/workflows/role.ts)、关联的目录与重放文件。接入 P0 已证明的适配方式，复用 P1/P2；V01、V03、V02 的实际装配部分及 V06–09、V12–13 的真实步骤；完整页面归 P4。 |
+| P3 · 唯一加载入口与上下文 | P0、P1、P2 | 由该项独占 [包声明](../package.json)、[补丁](../cordis.patch.yml)、[装配](../src/index.ts)、[Host](../src/host.ts)、[用途](../src/workflows/skill-use.ts)、关联的目录与重放文件。接入 P0 已证明的适配方式，复用 P1/P2；V01、V03、V02 的实际装配部分及 V06–09、V12–13 的真实步骤；完整页面归 P4。 |
 | P4 · 本步检查、尾查及运行状态展示 | P3 | 接续 P3 交还的 Host/用途写区和 P1 交还的设置页，按真实事实施行查询、停用、撤回与受约束检查。另核 PTC SDK 和首次/更新目录。实页完整 V02、V04–05 及 V10–11。 |
 | P5 · 双语作者规则与示例 | 无 | [创作助手](../examples/workflow-authoring/workflow-authoring/SKILL.md)和中文稿、作者指南、对应测试。以[定稿候选](skill-loading-authoring.md#chapter)和自建示例验证 V14 的文字与发现性；实际集成结果归 P6。独立助手不是工程集合第 32 项。 |
 | P6 · 同一候选整体交付 | P4、P5 | 统一运行说明、迁移/回退、包清单与验证记录。用完整候选和实际归档跑 V14–15 及受影响的高风险路径，核授权范围内的真实同版宿主。 |
 
-**输入和共享边界。** P0 自带启动选择的最小可保存载体和隔离 Profile；不能用替换真实宿主代码模拟成功。P1 只接策略和页面草稿，实际启动状态从 P3 接线后由 P4 接入；P1 不以 P3 的 UI 为先决。P2 先在现有调用面保持可读，引入独立候选计算；与旧 `maxActive` 关联的写路径在 P3 同步切换。共享测试 `workflow-role.test.mjs` 按 P3 → P4 移交；P0、P2 的独立夹具不抢写。P5 不依赖最终加载器；只有 P6 对两者的组合负责。验收不倒等 P6。
+**输入和共享边界。** P0 自带启动选择的最小可保存载体和隔离 Profile；不能用替换真实宿主代码模拟成功。P1 只接策略和页面草稿，实际启动状态从 P3 接线后由 P4 接入；P1 不以 P3 的 UI 为先决。P2 先在现有调用面保持可读，引入独立候选计算；与旧 `maxActive` 关联的写路径在 P3 同步切换。共享测试 `workflow-use-lifecycle.test.mjs` 按 P3 → P4 移交；P0、P2 的独立夹具不抢写。P5 不依赖最终加载器；只有 P6 对两者的组合负责。验收不倒等 P6。
 
 ## 实施要点和停止条件
 
@@ -51,7 +51,7 @@
 
 建议叶 `skills.persistentUse`，缺省允许，和插件总闸 `skills.enabled` 分开。同步更新封闭字段解析、来源标识、变更预览、授权保存、完整意图读写、客户端、模型参数说明和兼容检查。旧版声明不认识新叶，优先在已有配置域采用有版本的保存约定，封住旧客户端全量覆盖禁用规则的路径；空值与 false 不混用。不要为避冲突把整份策略改成默认值。
 
-[现有撤回](../src/host.ts#L2284-L2289)一起收回本人提醒与临时用途。拆出仅影响用途的谓词；总闸关闭才按原规则影响两者。持久策略先阻断，引用域再清退；确认失败必须继续阻断重开。`skills-disabled`、单项策略禁用、权限撤销和来源不明在状态与界面可区分。复查[重新开启前检查](../src/host.ts#L2232-L2247)。
+[撤回](../src/host.ts)区分普通读取与持久用途：关闭持久化只撤用途，Skills 总闸关闭才同时停止普通读取。持久策略先阻断，引用域再清退；确认失败必须继续阻断重开。`skills-disabled`、单项策略禁用、权限撤销和来源不明在状态与界面可区分。
 
 <a id="storage"></a>
 ### P2 · 容量和旧数据不能共用一个常量
@@ -69,7 +69,7 @@
 <a id="operations"></a>
 ### P3 / P4 · 操作一致性、使用期与查询
 
-- 共享解析、核权、来源和写入服务，不由内层工具在未授权时模拟一次外层批准。复用 `ToolStep` 和 [PTC 当前有效声明](../src/workflows/role.ts#L57-L92)。涉及普通读取和持续写入两种权限时核两者；若本机规则无法等效保护，拒该持续路径，说明缺口。
+- 共享解析、核权、来源和写入服务，不由内层工具在未授权时模拟一次外层批准。复用 `ToolStep` 和 [PTC 当前有效声明](../src/loader-access.ts)。涉及普通读取和持续写入两种权限时核两者；若本机规则无法等效保护，拒该持续路径，说明缺口。
 - 旧管理工具写入继续用显式操作号与修订。新 `skill` 的简式调用须有服务端可重查身份：优先用当前调用已验证的稳定 ID 关联同一操作，在会话内返回短操作号与 `useId`，重复提交同一调用不能重复写；不同调用同一有效方法默认复用，只有显式 `add` 新增。未知回执先用原号查 `operation`；若回执连号也没送达，用活动/关闭列表按方法找回原号，不能凭“未见”补写。若无法证明自动关联可靠，在持久化分支显式要求操作号和修订，并同步全部 SDK、示例和兼容说明后再验，不把缺标识的重试当成新选择。
 - 工作流调用方在成对方法开始持续使用时给出预期集合；P3 核实真实声明入口（可试在启动主要用途时传递所需名称并绑定该用途的有效期），P4 按作用域重核。不得按名称猜配对、仅按已选项反推需要哪些，或从任意描述自动扩大权限。先验只选甲而漏乙仍能提示，再验声明期结束不误报。若使用期协议需持久化组合字段，先由 P2 同步版本和回退契约。
 - `check(required)` 使用当前步骤、会话、方法来源版本、有效用途与真实区段。步骤准备成功不等于替换成功；[写入或复用](../src/workflows/skill-use.ts#L323-L342)后核实际投影。旧步骤、同一程序刚新选、已失效或被遮蔽的引用不能冒充完整。成功只回短状态。缺项原因至少区分未选择、尚未提供、不可用；无权披露时只回安全错误。只读调用不得写使用记录或自动恢复。
@@ -79,7 +79,7 @@
 <a id="tests"></a>
 ## 怎么跑，怎样收尾
 
-在干净的完整候选提交运行。前置：Linux，Node 24.22.3、pnpm 11.8.0，`dsh` 命令与 `DSH_CONTROLS_HOST_ROOT` 对应原版 npm CLI 0.4.1-alpha.2；另设 `DSH_CONTROLS_041_ALPHA1_HOST_ROOT` 为 0.4.1-alpha.1 根（0.35–0.36 起点），`DSH_CONTROLS_RC1_HOST_ROOT` 为 0.4.0-rc.1 根（0.28–0.34 起点）， `DSH_CONTROLS_ALPHA2_HOST_ROOT` 为 0.4.0-alpha.2 根（0.26–0.27.1 起点），`DSH_CONTROLS_ALPHA1_HOST_ROOT` 为原版 npm CLI 0.4.0-alpha.1 根（0.23–0.25.1 起点）， `DSH_CONTROLS_OLD_HOST_ROOT` 为原版 npm CLI 0.3.0-rc.4 根，专用于旧态；`RUN` 为私有磁盘上的空目录绝对路径。按[实页夹具](../tests/fixtures/skill-loader-web/README.md)准备固定的 Playwright 运行时与 `PLAYWRIGHT_BROWSERS_PATH`，不复用用户 Profile。以下 Bash 命令不发布、不重启在用服务。
+在干净的完整候选提交运行。前置：Linux，Node 24.22.3、pnpm 11.8.0，`dsh` 命令与 `DSH_CONTROLS_HOST_ROOT` 对应原版 npm CLI 0.4.1-alpha.2；另设 `DSH_CONTROLS_041_ALPHA1_HOST_ROOT` 为 0.4.1-alpha.1 根（0.35.0 与 0.36.0 起点；0.36.1 以目标宿主建态），`DSH_CONTROLS_RC1_HOST_ROOT` 为 0.4.0-rc.1 根（0.28–0.34 起点）， `DSH_CONTROLS_ALPHA2_HOST_ROOT` 为 0.4.0-alpha.2 根（0.26–0.27.1 起点），`DSH_CONTROLS_ALPHA1_HOST_ROOT` 为原版 npm CLI 0.4.0-alpha.1 根（0.23–0.25.1 起点）， `DSH_CONTROLS_OLD_HOST_ROOT` 为原版 npm CLI 0.3.0-rc.4 根，专用于旧态；`RUN` 为私有磁盘上的空目录绝对路径。按[实页夹具](../tests/fixtures/skill-loader-web/README.md)准备固定的 Playwright 运行时与 `PLAYWRIGHT_BROWSERS_PATH`，不复用用户 Profile。以下 Bash 命令不发布、不重启在用服务。
 
 ```bash
 set -euo pipefail
@@ -100,7 +100,7 @@ node scripts/verify-package.mjs --prepack
 git rev-parse HEAD > "$RUN/source-commit"
 pnpm --version > "$RUN/pnpm-version"
 pnpm pack --json --skip-manifest-obfuscation --pack-destination "$RUN" > "$RUN/pack.json"
-tgz="$RUN/lmgatex-dsh-workflows-0.36.1.tgz"
+tgz="$RUN/lmgatex-dsh-workflows-0.37.0.tgz"
 sha256sum "$tgz" > "$RUN/sha256"
 stat -c %s "$tgz" > "$RUN/size"
 chmod 444 "$tgz" "$RUN"/{source-commit,pnpm-version,sha256,size,pack.json}

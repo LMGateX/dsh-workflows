@@ -55,7 +55,7 @@ For bilingual work, identify the authoritative language. Pair `SKILL.md` with `S
 
 Reuse the project glossary. For ambiguous terms or changes to obligations, consult the [terminology checks](references/terminology.md). Preserve identifiers and compare actor, timing, scope, exceptions and stopping conditions.
 
-For collaboration, consult the [tool guide](references/collaboration-tools.md). Describe the outcome and its authoritative source. Do not hard-code optional plugins or repeat document facts in a separate tracker. Explain what to do when an integration is unavailable; never bypass authority.
+For collaboration, consult the [tool guide](references/collaboration-tools.md). When a workflow uses document mappings, guide the authorized ordinary main-session agent through `workflows_mapping` and its `help`: inspect the originals, map fields and verify the result. Do not require a settings-page handoff. State the source and fallback if unavailable. Never bypass authority or duplicate facts in a tracker.
 
 ### Optional: lead with a Markdown decision map
 

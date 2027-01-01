@@ -33,7 +33,7 @@
 ### 授权先于检索、计数和去重
 
 - 保留 [总闸及静默](WORKSPACE_SILENT_MODE.md)、[实际调用者](../src/host.ts#L1630) 和 [工具准入](../src/host.ts#L2622)。已认证 operator 按**主会话实例**确认接续起点及已受托 lead，拟在设置中增加用户专属 `configureDelivery(sessionId,expectedGrantRevision,operationId,{enabled,leadRef,grants,level,carryRefs?})`，`grants` 按已核主体列 `facts/link/report/inboxBody/inboxUpdate`，`level` 只允许 L0/L1。授权按主体分别核，`link` 含换手和终止，限所核协调者，`report` 限有关责任方，两者均须事实权；处置须有原文权；操作员身份本身不授正文。新权默认关闭，不能照搬[现有工具默认开启](../src/controls/policy.ts#L272)。模型还须已绑定、普通完整协作、对应工具实际可用，自动事实另须完整记录摘要权限。新工具同步纳入原生和 PTC 的声明、运行复核及静默回放清单。Skill 持久化仍按自己的策略。
-- 模型取实际 live Agent、Session、header 与工作区，GUI 取 operator 调用和所选 Session 真实归属；前端选择、角色提醒、`workflows_assign`、正文中的自称均不证明正式受托。事实按实例和当前真实父链 assignment 逐层求交；子级只见本人的受派事实，跨票共因逐边过滤。主会话是仪器归属，不等于整票 owner。
+- 模型取实际 live Agent、Session、header 与工作区，GUI 取 operator 调用和所选 Session 真实归属；前端选择、`workflows_assign`、正文中的自称均不证明正式受托。事实按实例和当前真实父链 assignment 逐层求交；子级只见本人的受派事实，跨票共因逐边过滤。主会话是仪器归属，不等于整票 owner。
 - 收件原文限核准的普通 lead 本人接收日志；GUI 须在该接收会话拥有同一范围的明确原文许可，不能借选中 child 代读。无权者不见条目、计数、指针、差异、旧回执或存在性错误；不经 record/detail、history、工具卡摘要、通知或错误转发。每页、重放、补送、效果提交和返回前复核；策略/父链/主体/模式变更即弃旧证明。关闭或不确定时停新效果和重供、撤下可辨认的插件区；不追删原生记录、普通工具结果或已获准请求，不能承诺收回此前暴露的文字。
 
 ## 2. 责任与例外不是业务状态（F1、F2）
@@ -54,7 +54,7 @@
 
 ### I1：不碰首次投递
 
-1. [接收侧](../src/host.ts#L3592)常规只收序号不早于起点、非继承、`surfaceOp:append` 的 `user/message`，用当时的直属 `subagent/catalog` 与当前可信归属复核 `source.senderSessionId`。跨起点按实际提交序号纳入，允许核实早于起点的目录依据。按[现有提示判据](../src/workflows/role.ts#L292)识别 `agent-message/relay`（continuable）和 `subagent-settled/notice`（另含 external）。直属已证、票关系未知可列未关联；不扩大到孙级。`agent/inbox/spliced`、claim、退回、取消、`step/start` 仅作阶段证据，未见原件提交不入未结；已结清申领却缺 append 时保留待核缺口，不以退回/重领增加件数；原生异常、用户输入、停令原路优先。
+1. [接收侧](../src/host.ts#L3592)常规只收序号不早于起点、非继承、`surfaceOp:append` 的 `user/message`，用当时的直属 `subagent/catalog` 与当前可信归属复核 `source.senderSessionId`。跨起点按实际提交序号纳入，允许核实早于起点的目录依据。按[收件来源判据](../src/controls/delivery-inbox-source.ts#L89-L92)识别 `agent-message/relay`（continuable）和 `subagent-settled/notice`（另含 external）。直属已证、票关系未知可列未关联；不扩大到孙级。`agent/inbox/spliced`、claim、退回、取消、`step/start` 仅作阶段证据，未见原件提交不入未结；已结清申领却缺 append 时保留待核缺口，不以退回/重领增加件数；原生异常、用户输入、停令原路优先。
 2. `D/subagent` 的 `lib/types/continuation-messages.js:8–29,90–116` 没有主题、票号或 `runId`；结算有停止原因，末文可能省略。`lib/types/manager.js:485–501,1218–1254` 先尝试通知驻留直属父再发 end，离线不保证收到。保留信、结算、运行结束三种事实；同人只并排，不靠时间/文字合并核销，不用 end 的输出补私信。不另发确认或唤醒。
 3. 内部 `ref=(接收会话创建身份,seq,messageId,kind,sender)`，`itemId` 为不透明收件标识；同接收者同消息 ID 且来源和有序块相同只算一次，异值冲突显缺口，同文新 ID 独立。`version` 绑定有序原块指纹及首个提交序号，`stateRevision` 独立计处置；补件新版本默认 pending，不继承旧版 done。原文只从该接收者原事件重取，核完整块、来源、版本与读取权，保留换行、块序和边界，作为引用数据而非新指令；不能无损表示或确实缺源，向仍有权者标 `unavailable`、短因及复查入口，不冒充空正文。
 
@@ -114,7 +114,7 @@
 
 **I2（另验，未过只用 I1）。** `D/agent-loop:36–140,176–221,705–778,857–877` 中 `agent/inbox/spliced` 的 `data.inserted` 含原输入，是候选取证点；claim 可退回、取消或随 step/start 结清，后者早于原件 append。只删 pre-step 原文可能连唯一输入和原件定位一起丢。须先证明原件持久可回读且撤权有效，再证明同一原生投递只提交指针通知或原文之一，保持发件人、回执、顺序、末文省略、退回、取消和唤醒。覆盖崩溃、停用、卸载、外层拒绝、断线与孤儿通知；无原件确认或未绑定走原生，提交不明先对账不双投。未找到保证这些条件的原子交接契约，不能以写插件侧表代替；确需宿主能力另议。
 
-**L0 → L1 → L2。** 观察默认 L0：只留候选对象、事实与跳过原因。L1 仅随已有适用工作请求合并一行变化与入口，按同一事实版本与现有事件提醒去重，拒绝、取消、未见请求不记送达；二者均不写消息队列，不影响 I1 显式取件与恢复。L2 默认关闭，首批另授权也仅普通 lead 本人。须证实仍受托、职责方法齐、当代新矛盾/交件且无可承载步骤，排除正常交付、真实等待、已有在途、咨询、停止、受限、限额、取消和抢先输入。对 `(责任版本,代次,事实版本)` 与 `(接收者,角色,宿主回合)` 同时原子占一次，任一已用即跳过，未知不重发。
+**L0 → L1 → L2。** 观察默认 L0：只留候选对象、事实与跳过原因。L1 仅随已有适用工作请求合并一行变化与入口，按同一事实版本去重，拒绝、取消、未见请求不记送达；二者均不写消息队列，不影响 I1 显式取件与恢复。L2 默认关闭，首批另授权也仅普通 lead 本人。须证实仍受托、职责方法齐、当代新矛盾/交件且无可承载步骤，排除正常交付、真实等待、已有在途、咨询、停止、受限、限额、取消和抢先输入。对 `(责任版本,代次,事实版本)` 与 `(接收者,角色,宿主回合)` 同时原子占一次，任一已用即跳过，未知不重发。
 
 `D/agent-loop:599–623,804–812,967–984` 与 `D/agent` 的 `lib/types/runtime-types.d.ts:407–427`：`agent/turn-stopping` 只给 agent、turn、signal，不给完整停因；随后重读 next-step，`inject` 也可延轮，`steer` 在取消竞争可转下一轮。未证实可原子判正常拟停、让位新输入、只投本轮且取消绝不遗留，**保持 L2 关闭**。不以结束后唤醒、发信、改票、派工或放位替代。
 

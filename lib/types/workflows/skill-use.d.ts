@@ -2,10 +2,28 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { type RequestMessage } from '@deepseek-ai/dsh-llm';
 import { type Session, type UserMessage } from '@deepseek-ai/dsh-session';
-import type { RolePorts } from './role.js';
+import type { WorkflowManager } from './manager.js';
 import { type UseExtras } from './use-pressure.js';
-import { type Use } from './use-storage.js';
-export declare function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() => unknown)[], offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean, affected?: () => number) => boolean | undefined, epoch: () => number): {
+import { type Use, type UseStore } from './use-storage.js';
+interface SkillUsePorts {
+    readonly useStore: () => Promise<UseStore>;
+    readonly manager: WorkflowManager;
+    readonly lifetime: AbortSignal;
+    authoring?(agent: Agent): (() => void) | undefined;
+    workspace(scope: object): string | undefined;
+    persistent(scope: object): boolean;
+    authorize(agent: Agent, signal: AbortSignal): Promise<{
+        workspace: string;
+        current(): boolean;
+        persistent: boolean;
+        recovery?: {
+            mode: 'smart' | 'compression';
+            preference: 'cache' | 'balanced' | 'space';
+        };
+    } | undefined>;
+    track<T>(work: () => Promise<T>): Promise<T>;
+}
+export declare function mountSkillUses(ctx: Context, ports: SkillUsePorts, disposers: (() => unknown)[], offered?: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean, affected?: () => number) => boolean | undefined): {
     delivery: (agent: Agent, turn: number, step: number) => {
         budget: {
             mode: "unknown";
@@ -71,3 +89,4 @@ export declare function mountSkillUses(ctx: Context, ports: RolePorts, disposers
     }>;
     reconcile(agent: Agent, signal: AbortSignal, turn: number, step: number, ok?: boolean): void;
 };
+export {};

@@ -24,10 +24,10 @@ async function fixture(root, name, description, content = body(name), metadata =
   await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n${metadata}---\n${content}`)
 }
 
-export async function configure(ctx, rpc, { cwd = project, reminder = false, extraMethods = [] } = {}) {
+export async function configure(ctx, rpc, { cwd = project, reviewMetadata = '', extraMethods = [] } = {}) {
   const path = join(cwd, 'methods')
   await fixture(path, 'editor', '[mode=persistent] Assigned editor only. ' + 'Check this. '.repeat(60))
-  await fixture(path, 'review', 'Review the changes.', body('review'), reminder ? 'metadata:\n  dsh-workflows-role-context: REVIEW_REMINDER\n' : '')
+  await fixture(path, 'review', 'Review the changes.', body('review'), reviewMetadata)
   await fixture(path, 'example', 'An ordinary method.')
   for (const name of extraMethods) await fixture(path, name, 'Another method.')
   await fixture(path, 'appendix', 'A large appendix.')

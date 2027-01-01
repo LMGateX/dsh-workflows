@@ -1,3 +1,10 @@
+# DSH Workflows 0.37.0
+
+- **[按委派工作，直接映射原件](MIGRATION.md#release-037)。** 移除个人角色工具、选岗元数据和事件提示。保留普通与持久 Skill、收件箱和原生消息。已授权的普通主会话可用 `workflows_mapping` 直接管理交付与裁决来源；推荐预授权仍独立。
+- **[Assignment-based Skills and source mappings](MIGRATION.md#release-037).** Removed personal role selection and event hints. Authorized agents in ordinary main sessions can manage document mappings. Native messages and persistent Skill uses stay independent.
+- 运行回执接口仅供受信程序显式装配的[实验](https://github.com/LMGateX/dsh-workflows/blob/v0.37.0/docs/run-receipts.md)，默认不启用。 / Run receipts are experimental and off by default.
+- DSH 0.4.1-alpha.2 only.
+
 # DSH Workflows 0.36.1
 
 - **[DSH 0.4.1-alpha.2](MIGRATION.md#release-0361)**：修复新版 PTC 共享输出类型导致 Skill 目录为空、持续加载失败的问题。适配 Cordis 的原生加载器回退、可选 Host 启动与客户端服务读取。
@@ -10,7 +17,7 @@
 
 - **0.35.0 · [Skill 接续](MIGRATION.md#skill-continuity)。** 工作区暂未核实不再等同撤权。工作流可声明 Skill 通常由谁调用，只提示方法惯例，不认定调用者身份。仅支持原版 DSH 0.4.1-alpha.1。
 - **0.35.0 · [Skill continuity](MIGRATION.md#skill-continuity).** A late workspace check is not a revocation. A workflow can name a usual caller for a Skill; a short note describes the method, never assigns the reader a role. Stock DSH 0.4.1-alpha.1 only.
-- [声明通常调用角色 / Usual caller](docs/workflow-author-guide.md#usual-role) · [升级与回退 / Migration](MIGRATION.md#skill-continuity)
+- [声明通常调用角色 / Usual caller](https://github.com/LMGateX/dsh-workflows/blob/3a6b946064c377c12c4140051191518916a5b258/docs/workflow-author-guide.md#usual-role) · [升级与回退 / Migration](MIGRATION.md#skill-continuity)
 
 # DSH Workflows 0.33.0
 

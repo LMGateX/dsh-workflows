@@ -49,7 +49,7 @@ function assertRegistered(f, seats) {
   for (const seat of seats) {
     const entries = f.ctx.slots.entriesOfSlot(seat)
     if (seat === 'tool.call.toolview') {
-      assert.deepEqual(entries.map(row => row.options.key), ['workflows_recommendation'])
+      assert.deepEqual(entries.map(row => row.options.key), ['workflows_mapping', 'workflows_recommendation'])
     } else {
       assert.equal(entries.length, ['conversation.session.header.utilities', 'conversation.input.dock'].includes(seat) ? 2 : 1, seat)
     }

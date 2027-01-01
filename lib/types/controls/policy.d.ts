@@ -118,8 +118,7 @@ export declare function protectSkillsTransition(previous: PolicyIntent, draft: P
 export declare function requiresPolicyVersion2(intent: PolicyIntent): boolean;
 export type SkillUseBlock = 'skills-disabled' | 'persistent-use-disabled';
 /** For administrative cleanup of saved references only, never for admission.
- * null selects the defaults for workspaces not mentioned in either snapshot.
- * Only skills-disabled also withdraws a personal role. */
+ * null selects the defaults for workspaces not mentioned in either snapshot. */
 export declare function skillUseBlock(policy: PolicyIntent, workspace: string | null): SkillUseBlock | null;
 /** After durable OFF, publish denial synchronously, then revoke affected uses.
  * Failed cleanup does not undo OFF and must not be reported as confirmed. */

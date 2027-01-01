@@ -1,5 +1,5 @@
 import { ownerToken } from './cache.js'
-import { conflict } from './role-storage.js'
+import { conflict } from './personal-storage.js'
 import { prepareOpening, project, sameOrigin, type Opening, type Origin, type UseDocument, type UseStore } from './use-storage.js'
 import type { SkillSource } from '../silent-replay.js'
 

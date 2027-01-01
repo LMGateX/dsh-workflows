@@ -25,6 +25,31 @@ export declare function createModelTools(runtime: RuntimeFacade): {
             kind: "coordinator" | "assigned";
         };
     } & {
+        documentKind: {};
+    } & {
+        schemaVersion: 2;
+        representationVersion: number;
+        kind: import("./controls/model-output.js").ModelKind;
+    }) | ({
+        instance: InstrumentInstance;
+        sessionId: string;
+        scope: {
+            kind: "coordinator" | "assigned";
+        };
+    } & {
+        omittedOptional: boolean;
+        projected: boolean;
+    } & {
+        schemaVersion: 2;
+        representationVersion: number;
+        kind: import("./controls/model-output.js").ModelKind;
+    }) | ({
+        instance: InstrumentInstance;
+        sessionId: string;
+        scope: {
+            kind: "coordinator" | "assigned";
+        };
+    } & {
         recommendations: {
             [k: string]: unknown;
         }[];
@@ -47,19 +72,6 @@ export declare function createModelTools(runtime: RuntimeFacade): {
         receipt: {
             [k: string]: unknown;
         };
-    } & {
-        schemaVersion: 2;
-        representationVersion: number;
-        kind: import("./controls/model-output.js").ModelKind;
-    }) | ({
-        instance: InstrumentInstance;
-        sessionId: string;
-        scope: {
-            kind: "coordinator" | "assigned";
-        };
-    } & {
-        omittedOptional: boolean;
-        projected: boolean;
     } & {
         schemaVersion: 2;
         representationVersion: number;

@@ -28,13 +28,10 @@ export const DEFAULT_CHANNEL: Channel = CHANNELS.includes('stable') ? 'stable' :
 
 export interface Config {
   channel: Channel
-  /** Show selected Skill guidance for new native child messages and settlements. */
-  eventReminders?: boolean
 }
 
 export const Config: Schema<Config> = Schema.object({
   channel: Schema.union([...CHANNELS]).default(DEFAULT_CHANNEL),
-  eventReminders: Schema.boolean().default(false).description('完整协作中，按当前选用的 Skill 提醒协调端处理直属回件和运行结束（默认关闭）'),
 }).description('选择 Matt Pocock 技能分发渠道')
 
 /** Settle only this bundle's policy Host activation, not the surrounding loader or profile. */
@@ -93,8 +90,7 @@ export function apply(ctx: Context, config: Config = { channel: DEFAULT_CHANNEL 
       const [{ mountHost }, { createRuntime }] = await Promise.all([import('./host.js'), import('./runtime.js')])
       if (!active) return
       const host = await mountHost(scope, { createRuntime, onPolicyChanged: () => invalidate(),
-        onWorkflows: manager.request.bind(manager), workflowManager: manager,
-        eventReminders: config.eventReminders === true })
+        onWorkflows: manager.request.bind(manager), workflowManager: manager })
       if (!active) return
       workflows = host.workflows
 

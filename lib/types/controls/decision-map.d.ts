@@ -1,7 +1,7 @@
 import { type VersionedStorage } from './versioned-storage.js';
 import type { InstrumentInstance } from './state.js';
 import type { DeliverySourceReader } from './delivery-map.js';
-import { type DecisionMapRow } from './decision-map-source.js';
+import { type DecisionMapping, type DecisionMapRow } from './decision-map-source.js';
 import type { DecisionDirectoryReader } from './decision-directory.js';
 export type { DecisionMapping, DecisionMapRow } from './decision-map-source.js';
 interface Source {
@@ -32,6 +32,7 @@ export declare function openDecisionMap(instance: InstrumentInstance, open: <T e
         replayed: boolean;
     }>;
     view: (force?: boolean) => Promise<DecisionMapView | undefined>;
+    mapping: (workflowId: string) => DecisionMapping | undefined;
 }>;
 export declare function mappedDecisionsPage(view: DecisionMapView | undefined, configuration: number, request: unknown): {
     configuration: number;

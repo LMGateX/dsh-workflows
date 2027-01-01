@@ -87,14 +87,15 @@ test('a structured runtime-context node keeps its unrelated sections and unknown
   const retained = { name: 'workspace', text: 'Root: /example; says workflows_record is a historical subject.' }
   const owned = { name: 'workflows-controls', text: 'OWNED_POINTER' }
   const next = { name: 'other', text: 'OTHER FACT' }
-  const source = { kind: 'runtime-context', form: 'snapshot', sections: [retained, owned, next] }
-  const mixed = user(session, '<system-reminder>\nThe following information describes your current session:\n\nRoot: /example; says workflows_record is a historical subject.\n\nOWNED_POINTER\n\nOTHER FACT\n</system-reminder>', source)
-  user(session, 'I, the user, quote OWNED_POINTER verbatim.')
+  const retired = [{ name: 'workflows-personal-role', text: 'OLD_GUIDANCE' }, { name: 'workflows-role-event', text: 'OLD_EVENT' }]
+  const source = { kind: 'runtime-context', form: 'snapshot', sections: [retained, ...retired, owned, next] }
+  const mixed = user(session, '<system-reminder>\nThe following information describes your current session:\n\nRoot: /example; says workflows_record is a historical subject.\n\nOLD_GUIDANCE\n\nOLD_EVENT\n\nOWNED_POINTER\n\nOTHER FACT\n</system-reminder>', source)
+  user(session, 'I, the user, quote OLD_GUIDANCE, OLD_EVENT and OWNED_POINTER verbatim.')
   const unknown = user(session, 'NONCANONICAL WRAPPER - OWNED_POINTER', source)
   const raw = session.snapshotEvents()
   const result = replay.stripOwnedCollaborationReplay(session, { turn: 1, step: 1 })
   assert.deepEqual(result, { startsRequestSeries: true, unsupported: ['runtime-context-format'] })
-  assert.deepEqual(visible(session), ['<system-reminder>\nThe following information describes your current session:\n\nRoot: /example; says workflows_record is a historical subject.\n\nOTHER FACT\n</system-reminder>', 'I, the user, quote OWNED_POINTER verbatim.', 'NONCANONICAL WRAPPER - OWNED_POINTER'])
+  assert.deepEqual(visible(session), ['<system-reminder>\nThe following information describes your current session:\n\nRoot: /example; says workflows_record is a historical subject.\n\nOTHER FACT\n</system-reminder>', 'I, the user, quote OLD_GUIDANCE, OLD_EVENT and OWNED_POINTER verbatim.', 'NONCANONICAL WRAPPER - OWNED_POINTER'])
   assert.deepEqual(session.deriveMessages()[0].source.sections, [retained, next])
   assert.deepEqual(session.eventAt(mixed.seq), mixed)
   assert.deepEqual(session.eventAt(unknown.seq), unknown)

@@ -283,6 +283,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     return { current, lookup: (workflowId: string, localTicketId: string) => sources.get(keyOf(workflowId, localTicketId)) }
   }
   return { get active() { return !!doc.bindings.length }, get configuration() { return doc.configuration }, apply, view, taskSources,
+    mapping: (batch: string) => doc.bindings.find(b => b.mapping.batch === batch)?.mapping,
     includes: (workflowId: string, localTicketId: string) => handles.has(keyOf(workflowId, localTicketId)) }
 }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mountedFixture, operator, policy, sdk, signal } from './fixtures/runtime-host.mjs'
 
-const retired = ['record', 'assign', 'delegate', 'responsibility', 'team', 'audit', 'controls', 'history', 'mapping']
+const retired = ['record', 'assign', 'delegate', 'responsibility', 'team', 'audit', 'controls', 'history']
 const recommendation = 'workflows_recommendation'
 
 async function modelSchemas(f) {
@@ -17,7 +17,7 @@ test('old preferences cannot restore retired registrations or stale requests', a
   assert.deepEqual(collaborationNames(await modelSchemas(f)), [])
   await f.saveEnabledFixturePolicy(policy(undefined, { tools: { record: true, window: true, assign: true,
     delegate: true, team: true, audit: true, controls: true, history: true } }))
-  assert.deepEqual(collaborationNames(await modelSchemas(f)), [recommendation])
+  assert.deepEqual(collaborationNames(await modelSchemas(f)), ['workflows_mapping', recommendation])
   const before = f.snapshotUnits()
   for (const suffix of [...retired, 'execute', 'window', 'decision', 'resource', 'worktree']) {
     const name = 'workflows_' + suffix

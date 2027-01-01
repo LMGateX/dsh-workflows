@@ -2,7 +2,7 @@ import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { isDeliverySurfaceMessage } from './controls/delivery-surface.js'
 import type { GenerateOptions, RequestMessage, ToolHistory, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { staleCollaborationTool, type DeclarationScope } from './silent-ptc-sdk.js'
-import { isNativeStopNotice, isOwnedCollaborationReplayMessage, skillUseSnapshot, stripPersonalContext, stripPtcSystemMessage, stripRuntimeContext } from './silent-replay.js'
+import { isNativeStopNotice, isOwnedCollaborationReplayMessage, skillUseSnapshot, stripPtcSystemMessage, stripRuntimeContext } from './silent-replay.js'
 
 type InputProjection = Partial<Pick<GenerateOptions<string>, 'tools' | 'toolHistory' | 'messages'>>
 
@@ -25,13 +25,7 @@ function projectHistory(history: ToolHistory, keepTool: (tool: ToolSchema) => bo
 }
 
 function projectMessage(message: RequestMessage, scope: DeclarationScope): RequestMessage | null {
-  // Guidance is reconstructible from the current reference, never from a summary.
-  if (message.role === 'user' && message.source !== undefined) {
-    if (skillUseSnapshot(message) || isDeliverySurfaceMessage(message)) return null
-    const kept = stripPersonalContext(message)
-    if (kept === null) return null
-    if (kept !== undefined && kept !== 'unsupported') message = { ...message, source: kept.source, content: kept.content }
-  }
+  if (message.role === 'user' && message.source !== undefined && (skillUseSnapshot(message) || isDeliverySurfaceMessage(message))) return null
   // Owned snapshots and notices are reconstructed from current authority, not summaries.
   if (message.role === 'system' && message.source.kind === 'system-prompt') {
     const stripped = stripPtcSystemMessage(message, scope)

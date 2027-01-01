@@ -1,10 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, join } from 'node:path'
-import type { SkillCandidate, SkillDefinition, SkillProvider, SkillSummary, SkillViewOptions } from '@deepseek-ai/dsh-skill'
+import type { SkillCandidate, SkillDefinition, SkillProvider, SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import { createMattPocockSkillProvider, PROVIDER_NAME } from '../provider.js'
 import { observeSkillRead } from './skill-results.js'
-import type { RoleReference } from './role-storage.js'
 import { authoringOrigin } from './edit-access.js'
 import { discoverReleases, publicationIdentity, usesWorkspaceRoot } from './loader.js'
 import { previousStable, sameFamily, sessionBinding, stableBinding, switchBinding } from './session-policy.js'
@@ -13,15 +12,7 @@ import { editOwner, ownerToken, SourceCache, startEdit } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
 import { eligibleSources } from './protection.js'
 import { sourceBirth, type Guard, type WorkflowHost, type WorkflowScope } from './host.js'
-import { SUPERPOWERS_ID, type Binding, type EventReminders, type Info, type Loaded, type ReleaseDetails, type WorkflowRequest, type Source, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
-
-export interface SkillRole extends Readonly<EventReminders> {
-  readonly source: string
-  readonly version: string
-  readonly text: string
-}
-
-type RoleCheck = (scope: WorkflowScope, view: SkillViewOptions, expected: RoleReference) => Promise<(() => boolean) | undefined>
+import { SUPERPOWERS_ID, type Binding, type Info, type Loaded, type ReleaseDetails, type WorkflowRequest, type Source, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
 
 interface Snapshot {
   primary: string | null
@@ -94,13 +85,6 @@ export class WorkflowManager {
   private readonly unbound = new Map<string, object>()
   private readonly holds = new Map<string, string>()
   private generation = 0
-  // Bind metadata privately to this Provider’s exact winning lookup. Never add it
-  // to native summaries, tool results, settings previews or the shared catalog.
-  private readonly usualRoles = new WeakMap<SkillCandidate, string>()
-  private readonly roleEntries = new WeakMap<SkillSummary['invocation'], SkillCandidate>()
-  private readonly roles = new WeakMap<SkillCandidate | SkillDefinition, SkillRole>()
-  private checkRole?: RoleCheck
-
   private readonly origins = new WeakMap<SkillCandidate | SkillDefinition, ReleaseDetails & { source: string; version: string }>()
   private readonly registrations = new WeakMap<SkillDefinition, { generation: number; index: ReturnType<typeof releaseIndex> }>()
   private indexed?: { host: WorkflowHost; workspaceId: string; root: string; revision: number; index: ReturnType<typeof releaseIndex> }
@@ -125,21 +109,6 @@ export class WorkflowManager {
   }
 
   originOf(definition: SkillDefinition) { return this.origins.get(definition) }
-  roleOf(definition: SkillDefinition) { return this.roles.get(definition) }
-
-  // The registry borrows each custom candidate’s unique frozen invocation in
-  // its summary. This is for matching an advisory hint only, never selection.
-  matchesRoleEntry(summary: SkillSummary, expected: RoleReference) {
-    const candidate = this.roleEntries.get(summary.invocation)
-    const role = candidate && this.roles.get(candidate)
-    return candidate?.name === expected.skill && candidate.resourceBase === summary.resourceBase
-      && role?.source === expected.source && role.version === expected.version
-  }
-
-  registerRoleCheck(check: RoleCheck) {
-    this.checkRole = check
-    return () => { if (this.checkRole === check) delete this.checkRole }
-  }
 
   constructor(private readonly channel: string, private readonly changed: () => void,
     private readonly warn: (error: string) => void,
@@ -248,15 +217,6 @@ export class WorkflowManager {
         const { releaseVersion, releaseEvidence } = loaded
         this.origins.set(candidate, releaseVersion && releaseEvidence
           ? { ...origin, releaseVersion, releaseEvidence } : origin)
-        if (skill.usualRole) this.usualRoles.set(candidate, skill.usualRole)
-        if (skill.roleContext) {
-          this.roleEntries.set(candidate.invocation, candidate)
-          this.roles.set(candidate, {
-            ...origin, text: skill.roleContext,
-            ...(skill.onMessage && { onMessage: skill.onMessage }),
-            ...(skill.onSettled && { onSettled: skill.onSettled }),
-          })
-        }
         bodies.set(candidate, skill.content)
         return candidate
       }))
@@ -417,15 +377,6 @@ export class WorkflowManager {
         this.observeMode(scope, who)
         const value = await this.current(host, who, signal ?? new AbortController().signal, sync)
         const row = name ? value.candidates.find(item => item.name === name) : undefined
-        const usual = row && this.usualRoles.get(row)
-        let matches: (() => boolean) | undefined
-        if (usual && this.checkRole) {
-          const entry = value.candidates.find(item => item.name === usual)
-          const role = entry && this.roles.get(entry)
-          if (role) try {
-            matches = await this.checkRole(who, options, { workspace: who.workspaceId, skill: usual, source: role.source, version: role.version })
-          } catch { /* A reminder is never a condition for reading a Skill. */ }
-        }
         signal?.throwIfAborted()
         const current = await host.scope(scope, signal)
         if (current && !!current.authoringSession !== authoring) {
@@ -436,7 +387,7 @@ export class WorkflowManager {
         }
         if (current?.sessionId === who.sessionId && current?.workspaceId === who.workspaceId && current?.root === who.root
             && host === await getHost(signal) && generation === this.generation) {
-          return { ...value, host, scope: who, generation, row, usual, matches }
+          return { ...value, host, scope: who, generation, row }
         }
       } catch (error) { signal?.throwIfAborted(); this.warn(message(error)) }
       return undefined
@@ -476,24 +427,14 @@ export class WorkflowManager {
         if (row.locator !== candidate.locator || row.path !== candidate.path || row.description !== candidate.description) return
         const body = snapshot.bodies.get(row)
         if (body === undefined) return
-        // Render once per lookup, before observing the exact output. The pin,
-        // publication version and saved references contain no session hint.
-        let content = body
-        if (snapshot.usual) {
-          let matches = false
-          try { matches = snapshot.matches?.() === true } catch { /* No verified selection. */ }
-          if (!matches) content = `${row.name} is usually used by ${snapshot.usual}.\n${body}`
-        }
         const { rank: _rank, locator: _locator, ...summary } = row
-        const definition = { ...summary, content }
+        const definition = { ...summary, content: body }
         if (origin && snapshot.settings) {
           this.origins.set(definition, origin)
           const { host, scope, settings, generation } = snapshot
           this.registrations.set(definition, { generation, index: this.releases(host, scope, settings) })
           observeSkillRead((options as SkillViewOptions).scope, definition, { ...origin, kind: 'workflow' })
         }
-        const role = this.roles.get(row)
-        if (role) this.roles.set(definition, role)
         return definition
       },
     }

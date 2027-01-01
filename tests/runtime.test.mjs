@@ -984,8 +984,9 @@ test('exact native ACK after accepted return but before blocked accepted CAS per
 
 test('a rejected model mapping never turns the next snapshot into unknown durability', async t => {
   const f = await ready(t)
+  f.ports.readDeliverySource = async () => { throw Error('invalid requests must not read a file') }
   assert.equal((await f.runtime.preStep(caller('root'), signal())).length, 1)
-  await rejectsCode(f.runtime.deliveryMap(caller('root'), 'root', { action: 'map' }, signal()), 'access-denied')
+  await rejectsCode(f.runtime.deliveryMap(caller('root'), 'root', { action: 'map' }, signal()), 'invalid-input')
   const messages = await f.runtime.preStep(caller('root'), signal())
   assert.equal(messages.length, 1)
   const text = messages[0].content.map(part => part.text).join('')

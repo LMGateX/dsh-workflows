@@ -4,13 +4,12 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { calls, driver, persist, section, sources, text, use } from './consumption-agent.mjs'
 import { installArchive, operatorGateway, ready, saveNext, verifyInstalledArchive } from './switch.mjs'
-import { install, verifyRefusal, version as target } from './upgrade.mjs'
+import { install, verifyRefusal, verifyRetiredReminder, version as target } from './upgrade.mjs'
 export { prepare } from './browser-host.mjs'
 
 const bundle = '@lmgatex/dsh-workflows'
 const pair = ['alpha', 'beta']
 const body = (name, id) => `BEGIN-${name}-${id}\nEvidence-${name}-${id}\nEND-${name}-${id}`
-const role = request => ({ name: 'workflows_role', args: { request } })
 
 async function configure(ctx, rpc) {
   const project = join(process.cwd(), 'project')
@@ -41,25 +40,29 @@ async function verify(request, id) {
     assert.equal(await readFile(join(base.path, 'proof.txt'), 'utf8'), `${name}-${id}`)
   }
   if (id === 'two') assert.doesNotMatch(managed, /BEGIN-(alpha|beta)-one|invalidated/)
+}
 
+function verifyArchivedReminder(request) {
   // Native context updates repeat the entire snapshot. Only the last snapshot is current.
   const snapshots = sources(request, 'runtime-context').filter(m => m.source.form === 'snapshot')
   assert.ok(snapshots.length)
   for (const message of snapshots) {
     const roles = message.source.sections.filter(s => s.name === 'workflows-personal-role')
-    const expected = roles.length || message === snapshots.at(-1) ? [`REMINDER-${id}`] : []
+    const expected = roles.length || message === snapshots.at(-1) ? ['REMINDER-one'] : []
     assert.equal(roles.length, expected.length)
     assert.deepEqual(text(message).match(/REMINDER-(?:one|two)/g) ?? [], expected)
     if (roles.length) assert.ok(roles[0].text.includes(expected[0]))
   }
 }
 
-async function sample(turn, agent, id) {
+async function sample(turn, agent, id, { archived = false } = {}) {
   // No tool call or repair is scripted on this turn. The driver requires exactly one request.
-  await verify((await turn()).before, id)
+  const { before } = await turn()
+  await verify(before, id)
+  if (archived) verifyArchivedReminder(before)
+  else verifyRetiredReminder(agent, before, /REMINDER-(?:one|two)/)
   const call = calls(turn, agent)
   assert.deepEqual(JSON.parse((await call(use({ action: 'check', required: pair }))).output), { status: 'complete' })
-  assert.equal(JSON.parse((await call(role({ action: 'current' }))).output).skill, 'alpha')
   const page = JSON.parse((await call(use({ action: 'list' }))).output)
   assert.deepEqual(page.uses.map(u => u.skill), pair)
   return page
@@ -87,8 +90,11 @@ async function exercisePhase(ctx, { phase, saved }, load) {
       const sessionId = await run(preset, undefined, async (turn, agent) => {
         const call = calls(turn, agent)
         for (const name of pair) assert.equal(JSON.parse((await call(persist(name, pair))).output).status, 'selected')
-        await call(role({ action: 'select', skill: 'alpha' }))
-        sessions.push({ preset, sessionId: agent.id, page: await sample(turn, agent, 'one') })
+        await call({ name: 'workflows_role', args: { request: { action: 'select', skill: 'alpha' } } })
+        const page = await sample(turn, agent, 'one', { archived: true })
+        const current = await call({ name: 'workflows_role', args: { request: { action: 'current' } } })
+        assert.equal(JSON.parse(current.output).skill, 'alpha')
+        sessions.push({ preset, sessionId: agent.id, page })
       })
       assert.equal(sessions.at(-1).sessionId, sessionId)
     }

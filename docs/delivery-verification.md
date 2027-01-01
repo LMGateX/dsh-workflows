@@ -37,7 +37,7 @@
 
 主责：`task-references-runtime`、`ticket-closeout-dispatch`、`native-execution-runtime`、`skill-loader-upgrade`。沿用[任务句柄与授权](TASK_REFERENCE_CONTRACT.md)；[现行运行关联](../src/runtime.ts#L459-L521)不是整票责任证明。
 
-- **双责不夺票**：同一持位任务，owner 负责整票，lead 协调一个共享写点，另有只交一次的审查者。通过拟议 `workflows_responsibility` 的 `link`、`get/list` 核原委派、角色、真实会话、版本、T 代次与本次运行分列；`report` 仅报具体例外。相同原因重复报不重开、不刷新年龄。审查退出、求助或回复均不转移整票，不改变票源、权限、进度、裁决或 T。仅有同名、`assign`、角色提醒、父子或同目录均不得自动补绑。 只授 `facts` 时拒绝关联和报告；仅有 `report` 的受派者不能改关联。以 `received`、未越过原停点的 `rechecked` 和有新证的复验区分到件与实际消费。
+- **双责不夺票**：同一持位任务，owner 负责整票，lead 协调一个共享写点，另有只交一次的审查者。通过拟议 `workflows_responsibility` 的 `link`、`get/list` 核原委派、角色、真实会话、版本、T 代次与本次运行分列；`report` 仅报具体例外。相同原因重复报不重开、不刷新年龄。审查退出、求助或回复均不转移整票，不改变票源、权限、进度、裁决或 T。仅有同名、`assign`、父子或同目录均不得自动补绑。 只授 `facts` 时拒绝关联和报告；仅有 `report` 的受派者不能改关联。以 `received`、未越过原停点的 `rechecked` 和有新证的复验区分到件与实际消费。
 - **迟到不追新**：分别试 `supersede` 换人、显式放位再领；重核新关联后才送达旧运行结束事件、重放旧版 `report/end`，新责任和例外不变。当前 `end` 只结束对应关联。验证关联不给工具权、无票研究不造票。
 - **切点两侧**：以 0.16.0 隔离样本作数据输入，含有效用途、正式委派、已退助手、历史结算和一条跨切点在途消息。记录启用水位，逐票核在办并显式补关联；不明列未知，不回灌历史队列、不自动唤醒。再选一条获准的旧未结原件加入 `carryRefs`，其余历史不可进入。伪造跨会话或已失权引用，不得写入或泄漏存在性。按实际提交核跨界消息，不能丢失或重复入账，冷启两次无重复；有效引用按原号复查，换源/撤权不冒充原版，分叉不继承授权。此为数据接续，不要求旧插件配新工作流。
 
@@ -53,7 +53,7 @@
 <a id="f3"></a>
 ## F3　直属 lead 收件箱
 
-复用 `workflow-role` 的直属事件、`bounded-model-recovery` 的续读、`consumption-mounted-authority` 的撤权；拟增 `inbox` 串联真实收投与冷恢复。[宿主边界](host-capabilities.md)：rc.4 的 `dsh-subagent/lib/types/manager.js:485–501,1214–1254` 分开发信与结算，`dsh-agent-loop/lib/index.js:764–778,855–879` 分开入步与写入。
+复用 `workflow-use-lifecycle` 的直属事件、`bounded-model-recovery` 的续读、`consumption-mounted-authority` 的撤权；拟增 `inbox` 串联真实收投与冷恢复。[宿主边界](host-capabilities.md)：rc.4 的 `dsh-subagent/lib/types/manager.js:485–501,1214–1254` 分开发信与结算，`dsh-agent-loop/lib/index.js:764–778,855–879` 分开入步与写入。
 
 1. **I1 原生对照**：保留原生投递。由真实测试子代理先发信后结算，分同一步、隔步、跨回合；结算分别省略末文、另带新风险、带结构化结果。仅以可信原生标识去重，原件、结束事实和新增风险都在；同一事件重放不重复入账，不按相邻时间、文字或发送者合并核销。注入原生提交后、索引落盘前中断，重开从授权来源补齐一次；证据丢失标未知。离线父未收到的结算不造原件。普通单条进度无必调工具或附加唤醒。
 2. **选 A、C，办旧 A**：`workflows_inbox list` 一次返回全部有权的 `pending` 和 `current` 原文及精确版本（无标题 A1、B、C）；只读不改状态。一次 `update` 选 A1、C 为 `current`；新事件 A2、D 到达后仅归档已看全的 A1。压缩重开再列应为 C 在办，B、A2、D 待选；C 可显式退回 `pending`，明确无需动作可按版 `done`。过期版本报冲突，不吞补件；无全清、逐条回执或插件代选。 对同一批中一项过期和一项仍匹配的情形核逐项结果；另以重复键、非法字段、越权键验整批零写，写入成功但刷新失败只能重读。
@@ -64,12 +64,12 @@
 <a id="f4"></a>
 ## F4　按实际效果分级
 
-主责：`workflow-role`、`native-event-owner-fences`、`native-child-outcome`、`consumption-activity`；拟增 `turn-intervention` 测真实循环。给同一 lead 一回合 11 次结束，混入进度、旧代和助手返回；人工事先标出合并后唯一需核的新矛盾，另造全为正常结束的一组。对照保留原生及[既有异常通知](../tests/native-running-count.test.mjs#L100-L133)，只把新增效果归给本功能。
+主责：`workflow-use-lifecycle`、`native-event-owner-fences`、`native-child-outcome`、`consumption-activity`；拟增 `turn-intervention` 测真实循环。给同一 lead 一回合 11 次结束，混入进度、旧代和助手返回；人工事先标出合并后唯一需核的新矛盾，另造全为正常结束的一组。对照保留原生及[既有异常通知](../tests/native-running-count.test.mjs#L100-L133)，只把新增效果归给本功能。
 
 | 等级 | 必查结果 |
 | --- | --- |
 | L0 观察 | 有权视图可查事实、拟提示对象及跳过原因；不追加纠偏消息、不写队列、不多发请求。 |
-| L1 随步 | 仅原本会发送且适用的请求附合并短提示，不 `inject/steer`，不与既有事件提醒重复或重写职责正文；拒入、取消、未实投不记送达。重放无重复。 |
+| L1 随步 | 仅原本会发送且适用的请求附合并短提示，不 `inject/steer`，不重复已有提醒或重写职责正文；拒入、取消、未实投不记送达。重放无重复。 |
 | L2 另批、默认关 | 首轮试验只限仍在授权交付的 lead 本人；正常拟结束、无现成步骤、角色/方法/责任版本/代次和矛盾都核实才可一次。按同一不变事实及同角色同宿主回合双限，重入钩子、重启和压缩不重置。核后继工具、请求和实际首动，不把一次提示算成只多一次调用。 |
 
 **禁止组**：真等、正常交件、审查/咨询、重复在途、无关联、方法缺供、已退出、暂停/拒绝、限额、错误、取消及更高优先级新输入抢先，均无主动纠偏、无跨轮排队。rc.4 `dsh-agent-loop/lib/index.js:599–613,803–812` 的拟停载荷无停因，队列还会复查；不能排除非正常停止或取消竞态，L2 就保持关，不能拿 L0 推演当通过。
@@ -80,7 +80,7 @@
 **Workflows 0.26.0 · DSH 0.4.0-alpha.2** 按[新版触压规则](delivery-architecture.md#pressure-alpha2)核验。下文 `256464` 及“触压只剪、再触压出摘要”属于 rc.4 的历史设计，不作为新版宿主预期。
 
 - [压力采样](../tests/workflow-use-pressure.test.mjs)：绑定同版 `DSH_CONTROLS_HOST_ROOT`，核默认策略下窗口 `110000` 的触压线 `77232`、大窗 `1048576` 的触压线 `943718`。单改请求输出上限，触压线不变；另核[独立预算](../tests/workflow-use-budget.test.mjs)、路由覆盖、摘要余量及保留尾段的无效配置。
-- [AgentLoop 对照](../tests/workflow-role.test.mjs)：普通触压在摘要请求中保留完整工具结果；溢出恢复在摘要前剪枝；单独剪枝不发摘要，在下一工作请求查剪过的结果。混放 `8192` 与早晚两条 `8193` 码点结果，剪枝只改后两条；三组都核下一工作请求仍有一份完整的 `10001` 码点方法正文，且当步检查通过。
+- [AgentLoop 对照](../tests/workflow-use-lifecycle.test.mjs)：普通触压在摘要请求中保留完整工具结果；溢出恢复在摘要前剪枝；单独剪枝不发摘要，在下一工作请求查剪过的结果。混放 `8192` 与早晚两条 `8193` 码点结果，剪枝只改后两条；三组都核下一工作请求仍有一份完整的 `10001` 码点方法正文，且当步检查通过。
 - 同套件对照上下文溢出与宿主调低输出上限后的截断。后者用原版 `LlmRuntime` 调低上限，适配器只报告 `max-tokens`。核一次摘要、重试前已恢复可用上限，首试与重试各一份有效正文和本次输入；以重试后的真实 `check` 回执核完整性。
 
 主责：`workflow-use-budget`、`workflow-use-pressure`、`workflow-use-storage`、`skill-loader-{access,consumption,check}`。沿用[加载器验证](skill-loading-verification.md)的来源、普通读、用户直调、显式持续调用、同名遮蔽和审批断言；不改工具语义。
@@ -112,7 +112,7 @@
 ## 运行入口与退回
 
 1. **先验环境**：获准后从干净固定提交，用 Linux、Node 24.22.3、pnpm 11.8.0 和同版 CLI/SDK。[重建步骤](skill-loading-plan.md#tests)只取方法：令 `RUN` 指向私有磁盘空目录，隔离 HOME、DSH_HOME、缓存、端口及 TMPDIR/TMP/TEMP，测试进程不继承 `DSH_PROFILE`、`DSH_PROFILE_DIR`，禁遥测和在线模型。先证隔离再启动；禁止读写使用者 Profile、私信或业务库。只留受限脱敏计数、短因和合成引用，关闭进程并核回收。
-2. **先校准入口**：[包脚本](../package.json#L689-L692)只有 `build/test`。`pnpm install --frozen-lockfile`、`pnpm run build`、`pnpm exec tsc -p tsconfig.client.json --noEmit`、`node scripts/verify-vendor.mjs`。候选号与清单同步核 [验包器](../scripts/verify-package.mjs#L466)、`engine-gate`、`scaffold`、`package-artifact`；[升级夹具](../tests/fixtures/skill-loader-web/upgrade.mjs#L10-L11)仍锁旧版对。`controls-persistence`、`workflow-role`、`workflow-use-storage` 等依赖 0.15 的用例按风险换前态或列明退役，不用缺旧根静默跳过。
+2. **先校准入口**：[包脚本](../package.json#L689-L692)只有 `build/test`。`pnpm install --frozen-lockfile`、`pnpm run build`、`pnpm exec tsc -p tsconfig.client.json --noEmit`、`node scripts/verify-vendor.mjs`。候选号与清单同步核 [验包器](../scripts/verify-package.mjs#L466)、`engine-gate`、`scaffold`、`package-artifact`；[升级夹具](../tests/fixtures/skill-loader-web/upgrade.mjs#L10-L11)仍锁旧版对。`controls-persistence`、`workflow-use-lifecycle`、`workflow-use-storage` 等依赖 0.15 的用例按风险换前态或列明退役，不用缺旧根静默跳过。
 3. **同包两列**：按上引步骤 `node scripts/verify-package.mjs --prepack`、`pnpm pack --json --skip-manifest-obfuscation --pack-destination "$RUN"`，按候选实际文件名绑定只读 tgz、散列、字节、源提交及 pnpm 版本，严格验包并走 `node scripts/verify-isolated-dsh.mjs --source "$PWD" "${proof[@]}" --evidence-dir "$RUN/isolated"`（`proof` 的五组参数按[已核命令](skill-loading-plan.md#L107-L108)，不复制其中旧的版本路径）。配置 `DSH_CONTROLS_HOST_ROOT`、恢复/导航根、`DSH_{RECOVERY_NATIVE,NAVIGATION_NATIVE,SKILL_LOADER}_REQUIRED` 和 `DSH_TEST_REQUIRE_ALL` 各置 1，绑定 [MATTPOCOCK_SKILLS_SOURCE](release-validation.md#L27) 及归档双参数 `DSH_CONTROLS_TARBALL`、`DSH_CONTROLS_TARBALL_SHA256`。源码与解包（`DSH_MATTPOCOCK_BUNDLE_ROOT`、`DSH_CONTROLS_CLIENT_BUNDLE`）各跑 `pnpm test`（`node scripts/test.mjs`，见[并行调度](skill-loading-plan.md#测试如何伸缩)），区分固定源码用例，不相加。另跑 `node scripts/verify-silent-request-readiness.mjs`，其两文件各 6 例为精确清单，改选例须同步核数。
 4. **实页另跑**：按[实页夹具](../tests/fixtures/skill-loader-web/README.md)用 Playwright Test 1.66.1 与匹配沙箱无头 Chromium，`node scripts/skill-loader-browser.mjs`。[现选择器](../tests/fixtures/skill-loader-web/browser-config.mjs)包含加载器、交付、推荐授权和创作会话四组场景，新增旅程须显式纳入；默认不开截图、录像或追踪。核预期、实选、实跑及实际断言；故意错一个合成标记须报对应失败，空选、跳过、取消或只启动不算通过。
 

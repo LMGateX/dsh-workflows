@@ -1621,10 +1621,9 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       const { kind = 'delivery', ...input } = record(request, 'document request')
       if (caller.kind === 'user') {
         requireUser(caller)
-        if (input.action === 'adopt') denied('recommendation adoption requires the owner agent')
-      } else if (caller.kind !== 'agent' || caller.sessionId !== sessionId || caller.principalId !== 'agent:' + sessionId
-        || kind !== 'decisions' || (input.action !== 'mapped' && input.action !== 'adopt')) {
-        denied('only the owner agent can prepare or adopt a recommendation')
+        if (input.action === 'prepare' || input.action === 'adopt') denied('recommendations require the owner agent')
+      } else if (caller.kind !== 'agent' || caller.sessionId !== sessionId || caller.principalId !== 'agent:' + sessionId) {
+        denied('document access requires the owner agent')
       }
       const currentOwner = ordinaryOwnerCut(sessionId)
       if (!currentOwner()) denied('document access requires a live owner session')
@@ -1638,7 +1637,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
       }
       const run = async () => {
         await authorize()
-        if (input.action !== 'mapped' && input.action !== 'map' && input.action !== 'unmap' && !(kind === 'decisions' && input.action === 'adopt'))
+        if (input.action !== 'mapped' && input.action !== 'map' && input.action !== 'unmap'
+            && !(kind === 'decisions' && (input.action === 'prepare' || input.action === 'adopt')))
           throw new ControlsError('invalid-input','unsupported document operation')
         if (kind === 'delivery') {
           const store = await deliveryBindings(view.instance, signal)
@@ -1646,7 +1646,8 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           if (input.action !== 'mapped') return store.apply(input, authorize)
           const result = mappedPage(await store.view(null), store.configuration, input)
           await authorize()
-          return result
+          if (caller.kind === 'user') return result
+          return { ...result, sources: result.sources.map(row => ({ ...row, mapping: store.mapping(row.batch) })) }
         }
         if (kind !== 'decisions') throw new ControlsError('invalid-input','unknown mapping kind')
         if (!recommendationConfigured(view)) denied('decision mapping disabled')
@@ -1672,9 +1673,11 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
           return adoptDocumentRecommendation(await storage(), {...await read(), recheck:read}, request)
         }
         const projected = await decisions.view(true)
-        const page = mappedDecisionsPage(projected, decisions.configuration, input)
+        const page = mappedDecisionsPage(projected, decisions.configuration, { ...input, action: 'mapped' })
         await authorize()
         if (caller.kind === 'user') return page
+        if (input.action === 'mapped') return { ...page,
+          sources: page.sources.map(row => ({ ...row, mapping: decisions.mapping(row.workflowId) })) }
         const next = page.next && { action: 'prepare', offset: page.next.offset, version: page.next.version }
         if (!projected || projected.pending === null) return { recommendations: [], next }
         const policy = await ownerPolicies.read(view.instance).catch(() => null)
@@ -1686,7 +1689,7 @@ export async function createRuntime(ports:HostPorts,options:RuntimeOptions={}):P
         await authorize()
         return { next, recommendations: recommendations.filter(item => page.sources.some(s => s.workflowId === item.workflowId)) }
       }
-      return input.action === 'mapped' ? queue.run(run) : track(view.instance.instrumentInstanceId, run)
+      return input.action === 'mapped' || input.action === 'prepare' ? queue.run(run) : track(view.instance.instrumentInstanceId, run)
     },
     async notificationCommitted(ownerSessionId,notificationId,messageId){
       if (retiredNotification(notificationId)) return

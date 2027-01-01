@@ -992,6 +992,7 @@ test('observation and document mapping permissions are independent of display, f
   assert.equal(panel.querySelectorAll('option[value="decisions"]').length, 0)
   const record = named(panel, '访问权限：协作观测'), window = named(panel, '访问权限：文档映射')
   assert.match(window.closest('label').textContent, /全局默认 · 禁用/)
+  assert.match(window.closest('label').textContent, /普通主会话.*Agent.*绑定/)
   await select(record, 'off'); await select(window, 'on')
   assert.match(summary.textContent, /已选 1 \/ 2/)
   assert.match(record.closest('label').textContent, /工作区覆盖 · 禁用/)
@@ -1649,7 +1650,7 @@ test('persistent loading shows the saved source separately from a blocking maste
   const { container } = await mount(t, client.SettingsPage, { ...f.props, workflowLocale: { resolveText: ({ en }) => en } })
   assert.equal(named(container, 'Allow persistent loading').value, 'on')
   assert.match(normalText(container), /Saved policy: On · workspace · Plugin disabled/)
-  assert.match(normalText(container), /Ordinary reads and personal reminders are unchanged/)
+  assert.match(normalText(container), /Ordinary reads are unchanged/)
 })
 
 test('English recovery preview keeps a conflicting draft separate and asks to reload before saving', async t => {

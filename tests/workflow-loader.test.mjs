@@ -26,75 +26,24 @@ async function fixture(t) {
   return { root, folder, cache, put, load: (args = source) => loadSource(args, root, cache) }
 }
 
-test('role context is a bounded optional string, not a description, body or client field', async t => {
-  const { put, load } = await fixture(t)
+test('legacy reminder metadata is inert in live and restored Skills', async t => {
+  const { put, load, cache } = await fixture(t)
   const path = 'plan/SKILL.md'
-  const write = metadata => put(path, ['---', 'name: plan', 'description: Scope', metadata, '---', 'Body'].join('\n'))
-  await write('metadata: legacy')
-  const legacy = await load()
-  assert.equal('roleContext' in legacy.skills[0], false)
-  await write('metadata:\n  author: [Ada]\n  dsh-workflows-role-context: >-\n    Review only\n    the assigned material.')
+  await put(path, body)
+  const plain = await load()
+  await put(path, body.replace('description:', ['metadata:',
+    '  dsh-workflows-role-context: obsolete', '  dsh-workflows-usual-role: review',
+    '  dsh-workflows-on-message: obsolete', '  dsh-workflows-on-settled: obsolete', 'description:'].join('\n')))
   const current = await load()
-  assert.equal(current.skills[0].roleContext, 'Review only the assigned material.')
-  assert.notEqual(current.revision, legacy.revision)
-  assert.equal(current.skills[0].content, 'Body')
-  assert.deepEqual(describe(current).skills, [{ name: 'plan', description: 'Scope' }])
-  for (const value of ['[]', 'false', 'null', '"  "', 'x'.repeat(513), 'A\n  dsh-workflows-role-context: B']) {
-    await write(`metadata:\n  dsh-workflows-role-context: ${value}`)
-    await assert.rejects(load(), /plan[/]SKILL.md/)
+  assert.notEqual(current.revision, plain.revision, 'source integrity still covers all bytes')
+  const restored = await restoreSnapshot(source, current.revision, await encodeSnapshot(current), join(cache, 'cold'))
+  for (const loaded of [current, restored]) {
+    assert.deepEqual(describe(loaded).skills, describe(plain).skills)
+    const { resourcePath, ...skill } = loaded.skills[0]
+    assert.deepEqual(skill, { name: 'plan', description: 'Plan changes', content: '# Plan\r\n' })
   }
-})
-
-test('usual role is one exact Skill name; publication restores the declaration without changing the body', async t => {
-  const { put, cache, load } = await fixture(t)
-  const key = 'dsh-workflows-usual-role'
-  const write = value => put('plan/SKILL.md', body.replace('description:', `metadata:\n  ${key}: ${value}\ndescription:`))
-  await put('plan/SKILL.md', body)
-  const legacy = await load()
-  const role = 'owner-' + 'x'.repeat(58)
-  await write(role) // A role entry may come from another package.
-  const current = await load()
-  assert.notEqual(current.revision, legacy.revision)
-  assert.deepEqual(describe(current).skills, describe(legacy).skills)
-  const published = await encodeSnapshot(current)
-  await write('other')
-  const restored = await restoreSnapshot(source, current.revision, published, join(cache, 'cold'))
-  for (const { skills: [skill] } of [current, restored]) {
-    assert.equal(skill.usualRole, role)
-    assert.equal(skill.content, legacy.skills[0].content)
-    assert.equal(skill.roleContext, undefined)
-  }
-  const previous = await restoreSnapshot(source, legacy.revision, await encodeSnapshot(legacy), join(cache, 'cold'))
-  assert.equal('usualRole' in previous.skills[0], false)
-  for (const invalid of ['null', 'false', '7', '[owner]', '{skill: owner}', '""', '" owner "', '"owner\\n"',
-    'Owner', 'owner role', 'owner--lead', '/owner', '<owner>', role + 'x']) {
-    await write(invalid)
-    await assert.rejects(load(), /plan[/]SKILL[.]md[.]metadata[.]dsh-workflows-usual-role/)
-  }
-})
-
-test('event reminders require a role, validate each 256-unit string, and stay out of descriptions and bodies', async t => {
-  const { put, load } = await fixture(t)
-  const write = fields => put('plan/SKILL.md', ['---', 'name: plan', 'description: Scope', 'metadata:',
-    ...fields.map(line => '  ' + line), '---', 'Body'].join('\n'))
-  const role = 'dsh-workflows-role-context: Selected method'
-  const full = '📝'.repeat(128)
-  await write([role, `dsh-workflows-on-message: ${full}`, 'dsh-workflows-on-settled: "  Check status  "'])
-  const loaded = await load()
-  assert.equal(loaded.skills[0].onMessage, full)
-  assert.equal(loaded.skills[0].onSettled, 'Check status')
-  assert.equal(loaded.skills[0].content, 'Body')
-  assert.deepEqual(describe(loaded).skills, [{ name: 'plan', description: 'Scope' }])
-  for (const key of ['dsh-workflows-on-message', 'dsh-workflows-on-settled']) {
-    await write([role, `${key}: Reminder`])
-    assert.notEqual((await load()).revision, loaded.revision)
-    await write([`${key}: Reminder`])
-    await assert.rejects(load(), /role-context/)
-    for (const value of ['[]', 'true', 'null', '"  "', '"a\\0b"', full + 'x', `A\n  ${key}: B`]) {
-      await write([role, `${key}: ${value}`])
-      await assert.rejects(load(), /plan[/]SKILL.md/)
-    }
-  }
+  await put(path, body.replace('description:', 'metadata:\n  dsh-workflows-on-message: 42\ndescription:'))
+  assert.equal((await load()).skills[0].content, plain.skills[0].content)
 })
 
 test('direct and repository paths; concurrent loads, binary resources and dirty updates', async t => {

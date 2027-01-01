@@ -396,7 +396,7 @@ for (const { executor, held } of requestProbes) test(
     for (const [selection, names, quick = false] of [
       [{ record: true, history: true }, []],
       [{ record: true }, []],
-      [{ record: true, window: true }, ['recommendation']],
+      [{ record: true, window: true }, ['mapping', 'recommendation']],
       [{ record: 'decisions', worktree: true }, []],
       [{}, [], true],
       [{ worktree: true, resource: true, window: true }, []],

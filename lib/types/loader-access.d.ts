@@ -15,7 +15,7 @@ interface Position {
 }
 export declare function pinnedReader(ctx: Context, scope: object | undefined, reader: ToolDefinition): boolean | undefined;
 export declare function loaderMode(ctx: Context, agent: Agent, reader: ToolDefinition, enhanced: ToolDefinition, signal?: AbortSignal): "missing" | "pending" | "ordinary" | "enhanced";
-export declare function offeredTool(ctx: Context, agent: Agent, key: string, roleTool?: ToolDefinition, admission?: AbortSignal, loading?: boolean, countAffected?: () => number): boolean | undefined;
+export declare function offeredTool(ctx: Context, agent: Agent, key: string, admission?: AbortSignal, loading?: boolean, countAffected?: () => number): boolean | undefined;
 export declare function registerLoader(ctx: Context, tool: ToolDefinition): () => void;
 export declare function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (scope: object) => boolean, workspace?: (scope: object) => string | undefined): () => void;
 export declare function observeNativeReader(ctx: Context, disposers: (() => unknown)[]): (agent: Agent, actual?: ToolDefinition) => boolean | undefined;

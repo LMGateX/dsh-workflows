@@ -1,6 +1,48 @@
 # DSH Workflows 验收计划与结果记录
 [0.36.1 宿主适配](#v0361) · [0.36.0 整包验收](#v0360) · [0.35.0 整包验收](#v0350) · [Skill 误失效复现](#skill-access-gap) · [0.34.0 整包验收](#v0340) · [0.33.0](#v0330) · [0.32.0](#v0320) · [0.31.0](#v0310) · [0.30.0](#v0300) · [0.28.0](#v0280) · [0.27.1](#v0271) · [0.27.0](#v0270) · [0.26.0](#v0260) · [0.25.1](#v0251) · [0.25.0](#v0250) · [0.24.0](#v0240) · [0.23.0](#v0230) · [0.20.0](#v0200) · [0.19.0](#v0190) · [0.18.1](#v0181) · [0.18.0](#v0180) · [0.17.0](#v0170)
 
+<a id="retire-personal-role"></a>
+## 移除个人角色提醒（2027-01-02，开发验证，非发行）
+
+实际委派决定职责，直接按需加载 Skill。插件不再注册 `workflows_role`，不读写旧选择，不解析惯例、角色或消息提示元数据。历史 SDK 和已识别的旧提示区段只在重放时剔除，原始消息不改。一般收件、文档映射、持久用途和浏览器通知仍各按自己的权限运行。见[升级说明](../MIGRATION.md)。
+
+- 修改前，原生与增强加载器仍提供角色工具，旧元数据进入有效定义；三项反例均失败。修改后 [首次加载与恢复](../tests/workflow-loader.test.mjs)、[工具注册与真实 PTC](../tests/workflow-use-lifecycle.test.mjs)、[原始引文及冷重放](../tests/silent-replay.test.mjs)通过。原 `workflow-role` 套件中的持久用途、预算、撤权、恢复、切版与重试移入 `workflow-use-lifecycle`。
+- 维护基线 `582c218c` 加工作区已有回执、映射和本次变更。独立开发快照 `ac7eff5f57b73768a8f0f80cd5561b6ea1d61072`，树 `b7143ca3e7352b479e23a94aa9dc560ae41466c1`，不含本条记录，非维护仓提交。Node 24.22.3、pnpm 11.8.0、原版 DSH 0.4.1-alpha.2。私有盘内按 `pnpm install --offline --frozen-lockfile --ignore-scripts` 恢复依赖并 `pnpm run build`；客户端类型和 `verify-vendor.mjs` 通过。0.15.0、0.23.0 的用途迁移分别从 Git 原版 `2958c6e4`、`f0357c89` 按各自锁重建依赖，另备 0.3.0-rc.4 CLI。
+- `DSH_TEST_REQUIRE_ALL=1`、`node scripts/test.mjs --files`，设置对应旧版根和只读归档及 SHA-256 后，63 套 **915/915**（含真实隔离 Web CLI 策略保存与重开）。解包后将 `DSH_MATTPOCOCK_BUNDLE_ROOT` 和 `DSH_CONTROLS_CLIENT_BUNDLE` 指向包和客户端，24 套 **399/399**。两列有重叠，不累加。
+- `verify-package.mjs --prepack`、`verify-package-e2e.mjs` 与 `pnpm pack`：645 件，1,473,064 字节，SHA-256 `66b164521a9eebf0075f90bae2d5c18202da2a7c17851d51089bffeff11d5eab`。开发树、复建和解包的 210 个编译文件完全相同。首轮包 `155982f8b7021c9c52d81cbd80776c5c5e8f4a73c9daae786cced3d2c480567c` 还以临时 HOME 运行加载、核验、切换、恢复和四套交付测试 **43/43**，两包解开仅使用指南和创作指南的措辞不同。以上均无失败、跳过或取消。未接入在用档案，未做浏览器或所有旧发行包直升验证。
+
+<a id="agent-document-mapping"></a>
+## 普通主会话直接映射（2027-01-02，开发验证，非发行）
+
+沿用已授权的文档映射服务，恢复 `workflows_mapping` 的 `help / mapped / map / unmap`，与设置页共用修订、原件检查和回执。未恢复 Team 例外、代理改策略或其他退役工具。`workflows_recommendation` 仍单独处理推荐预授权下的准备和采用；查映射不会生成推荐凭据。操作示例见[协作参考](../examples/workflow-authoring/workflow-authoring/references/collaboration-tools.zh-CN.md)。
+
+- 对照 `v0.33.0`（`5327bbe3`）及 `788689e` 的移除差异。0.36.1 源码初测工具不存在；只接通交付时裁决读取误入推荐视图；接入后补 `help`、普通主会话与撤权检查、界面提示及中英伴生稿。实测普通交付、控制册、裁决单文件和真实 Git 分支目录，覆盖别名、错分支、同号异参、旧修订、解绑后重放及原件不变。
+- 维护树 `582c218c` 加工作版（含原有运行回执在制差）；私盘临时检出 `5a6e80e41c0bd56d2d7fbb142a59abe3138c3450`，树 `f81e49944ea78219b044fcce874190004914ea9f`，不是维护仓提交或发行号。Node 24.22.3、pnpm 11.8.0、DSH 0.4.1-alpha.2。原目录已有 SDK 0.3.0-rc.4 与锁不符，独立根按 `pnpm install --offline --frozen-lockfile --ignore-scripts` 复建，`pnpm run build`。0.15.0 对照由 `2958c6e4` 导出，独立旧 CLI 0.3.0-rc.4。
+- `DSH_TEST_REQUIRE_ALL=1`，`node scripts/test.mjs --files`，指定当前及历史宿主和旧插件根。41 套 **707/707**，设 `DSH_MATTPOCOCK_BUNDLE_ROOT`、`DSH_CONTROLS_CLIENT_BUNDLE` 指向实际解包件再验 12 套 **210/210**（重叠不累加）。两列均无跳过、取消或失败。GNU tar 反例需要 Git 空检出为 0644，私有根 0700 内该套按标准 umask 022 执行。
+- `verify-package.mjs --prepack` 和 `verify-package-e2e.mjs` 通过，实际开发包 647 项，1,485,230 字节，SHA-256 `22da846bd1899e12c7843bb2b2b8a344dec10b23a94a4681f68ed3c9d294f209`。生成物 212 件与解包逐件相同。协作工具声明对照：原生估算 432 → 530，PTC 734 → 832；`help` 正文按需加载。仅本地 SDK、工具、DOM 和包检查，不代表在用会话已升级、保存绑定、实页验收或发布。
+
+<a id="run-receipt-reader"></a>
+## 按对象授权的运行回执消费（2027-01-01，隔离验证，非发行）
+
+仅限显式的[双选择与受限工具](run-receipts.md#reader)：观察不等于授予读者资格。操作员程序面不变。工具调用必须属于当前真实对象、当步声明与现行许可的交集。原始运行事件由宿主产生，工具只读已核投影，不判断交付或重派。未改在用插件、配置、绑定、DSH 本体或用户会话。
+
+- 先证四项实际分发 `UNKNOWN_TOOL`。独立复核后复现读权改变误停原通知和快照，修成只改变历史声明选择；名称与标识不同，误拼历史无名父级路径、跨代、失权、错误目标、预约、在途改名、共享水位、取消和未知结局均有正反检查。父级恢复过早仍可能只得缺口，不保证已发布即已存。
+- 维护树 `3a6b946064c3` 加未提交候选；Node `24.22.3`、pnpm `11.8.0`、装机 SDK `0.4.1-alpha.1`。独立私盘按原锁禁依赖脚本，`pnpm run build`；`node scripts/test.mjs --files`，始终 `DSH_TEST_REQUIRE_ALL=1`。首轮严格门禁拒绝一个跳过项，未降门槛；另以本地 `v0.15.0`（`2958c6e4d9dc`）和隔离的原 `0.3.0-rc.4` CLI 提供该套件的 `DSH_WORKFLOWS_PREVIOUS_ROOT`、`DSH_CONTROLS_OLD_HOST_ROOT`，原集合全量重跑。
+- 源码 63 套 **751** 项；`DSH_MATTPOCOCK_BUNDLE_ROOT` 指向解包根，23 套 **232** 项；清单、干净编译与归档 3 套 **35** 项。零失败、跳过、取消。新增 35 项与上一批 35 项均在源码和解包两列，不能相加。5 份生成物改变，三处 `lib` 全 210 份相同；开发包 645 项、1,469,070 字节，SHA-256 `d7a886e0a103780f6a4eb2a209cb76aaf1d3625017fda95eb68c4958177b0c62`。临时测试夹具提交 `2e7a1fd2f783`，树 `da964d7a84a5`，不是实际仓提交。
+- 真 AgentLoop 配本地脚本适配器：6 次原生调用均实际提交，4 个正例、2 个拒例。读取前后子运行 / 对象 / 唤醒 / 输入均为 3 / 4 / 4 / 4。真实 PTC 注册表、声明及嵌套派发，解释器脚本化；动态授撤的既有通知与快照保留另验到同信号预步候选，不称全部 PTC 历史已持久送达。
+- 对照同一对已落定的 `completed` 与 `refusal`：操作员直接查与受权直接委派者自己查均不必启动执行者，后者减少一次代查，不是减少一个必需唤醒。另发确认只造成一次新激活；共同的新输入均另送。只看本地适配器的当前声明，整段授权 7 次 × 1,004 字节，试验台窄窗口 1 次 × 1,024 字节；一次决策结果 379 字节。不推断总输入、模型账单、自动授权、工作完成或生产收益。
+
+<a id="run-receipts-prototype"></a>
+## 原生运行回执隔离原型（2027-01-01，非发行）
+
+基于维护树 `3a6b946064c3`，DSH `0.4.1-alpha.1`、Node `24.22.3`、pnpm `11.8.0`。新增[宿主程序端口](run-receipts.md)，封闭默认入口、用户配置、模型工具和 Remote 均不增加调用路径。未装入用户环境，未切换启用策略。
+
+- 首轮发现等待边界偏移；复核后补齐权限变更、冷目标访问、整链换代、实际根冲突、只读不改预约、历史缺尾、重挂旧游标与淘汰后重复的正反例。严格校验未退役的每一个观察序号。
+- 原目录现有 SDK 为 `0.3.0-rc.4`，原版和候选用它直接检查都出现相同的 65 项类型诊断（去位置比较）。独立根按原锁 `pnpm install --frozen-lockfile --ignore-scripts` 取同版 SDK 再 `pnpm run build`；修正新增的三处严格类型诊断，核 210 份生成物，未改原依赖或 SDK。
+- 源码 47 套 573 项（含新增 35），真实解包模块对照 12 套 164 项，构建清单及归档 3 套 35 项，均零失败、跳过和取消。解包列覆盖新增全部 35 项，不与源列相加。运行 `scripts/test.mjs --files`，设置 `DSH_CONTROLS_HOST_ROOT` 和 `DSH_TEST_REQUIRE_ALL=1`，解包列另设 `DSH_MATTPOCOCK_BUNDLE_ROOT`。
+- 临时独立 Git 夹具 `7a8cc34cabb8`，树 `d2ae5b5cb563`，只为开发归档测试。645 份输入包括 560 份固定文件和未变的 85 份 vendor。开发包 SHA-256 `479ca97d8d185951333b234f48097181fd56680f814f87d416cddbb5e86b8a1d`。编译、解包、源库三处 `lib` 逐件匹配。不是正式版或全部发布门槛，未发版、推送或安装。
+- 真实 SDK 的独立会话、JSONL、冷启和两次重挂：原创建者先退出，同一执行者首次空步正常结束、其次拒步。按两个激活各取回原结局，重挂标明连续性缺口。仅合成 KV 后端和授权、零真实模型调用。额外受控试验中，立即卸载丢了尚在处理的末次终点；先等当前查询截点落定则两次结束均可读。此原型不接管宿主退出。
+
 <a id="inbox-rc4"></a>
 ## 工作区收件箱接管前置实测 · 原版 rc.4（2026-12-22，非新版验收）
 
@@ -465,7 +507,7 @@ P0、P2 的隔离构建、专树及本地临时分支已正常清退，合入的
 - Linux ext4，独立检出、私有 HOME / DSH_HOME / 临时目录，Node 24.22.3、pnpm 11.8.0，原版 npm DSH 0.4.0-alpha.1，历史升级另用 0.3.0-rc.4。锁安装、客户端类型、vendor、prepack、五项身份和归档校验通过。`lmgatex-dsh-workflows-0.24.0.tgz`，1,577,146 字节、625 文件，SHA-256 `f79a3b22d4b8d46139025e975dfea521d2a18a5793e8eacb66b2e91b1d83385e`。另从无 lib 的冷检出重建，生成物无差异，两包逐字节一致。隔离 headless 检出与包报告一致；未核实工作区不供给。
 - 三项宿主强制开关，固定工程 v0.11.0、Matt 双标签、完整 v0.15.0、0.23.0 源码与发布包。`node --test --test-reporter=tap --test-concurrency=8 tests/*.test.mjs` 源码、解包绑定分别 **2,675/2,675**，两列均零失败、跳过、取消和待办。按原支持范围切换解包变量，不把固定源码测试重复计数。静默请求 12/12；Playwright Test 1.66.1 + 沙箱 Chromium 161.0.8219.4 实页 18/18。
 - [真实 Web](../tests/skill-loader-upgrade.test.mjs)：0.23.0 上建立两份持久正文与个人提醒，安装新包，在原会话分别跑 Standard 冷切和 PTC 热切。切版后的普通续办首请求无工具补载，完整 B 正文各一份，资源文件、角色和原用途号正确，随后重读验证通过。使用本地脚本模型，不推断模型遵循率；未动在用 Profile。
-- T1–T5：[绑定与真实目录](../tests/workflow-session-policy.test.mjs)、[子会话](../tests/workflow-role.test.mjs)。旧实现明确切 B 后仍为 0/2，报 source-changed。新实现父忙仍 A，空闲跟随、显式切换和回选按实际胜者；同字节也核来源和资源。删除方法与只删声明分开，普通来源、异族、同址重登不续用。反向重登核冷读代次，未单独跑其端到端。
+- T1–T5：[绑定与真实目录](../tests/workflow-session-policy.test.mjs)、[子会话](https://github.com/LMGateX/dsh-workflows/blob/4b25fdeac61328c5a07ead40f18f11a888457ade/tests/workflow-role.test.mjs)。旧实现明确切 B 后仍为 0/2，报 source-changed。新实现父忙仍 A，空闲跟随、显式切换和回选按实际胜者；同字节也核来源和资源。删除方法与只删声明分开，普通来源、异族、同址重登不续用。反向重登核冷读代次，未单独跑其端到端。
 - T6–T9：冷热原子会话 3 个用途、2 份正文、1 个提醒，退出、清除、撤权、容量、压缩重试、并发遮蔽及两表分别写前失败和落盘丢回执均有对照。只供可核一侧，重开不重复迁移。其他原生区段改变可能重发整份运行时快照；按每份有效提醒及整次请求的持久正文分别核。
 - T10：[用途存储](../tests/workflow-use-storage.test.mjs) 与 [登记代次](../tests/workflow-subscription-storage.test.mjs) 核旧行、新写、冷重开、损坏、限额和旧读取器拒读副本；不是整机降级演练。升级前同摘要注销重登无法追溯。
 - 最终代码的独立 Spec 和 Standards 复核通过。复审发现的读取失败误判、双向重登和分写恢复覆盖均已修正；`opening` 返回当前引用的命名建议非阻断。
@@ -663,7 +705,7 @@ DSH Web `0.4.0-rc.1`，Node `24.22.3`，Workflows 安装包 `0.34.0`，仓库 `3
 
 ### 隔离复现与对照
 
-从 [AgentLoop 夹具](../tests/workflow-role.test.mjs#L1433-L1589)在内存组装临时探针，使用真实宿主、安装包、PTC 与临时 JSON 存储，脚本模型。不是已提交的回归用例，也不是新版通过记录。
+从 [AgentLoop 夹具](https://github.com/LMGateX/dsh-workflows/blob/300bfc7a85ef4408a225bb1ff80e4ecf7a5d22e9/tests/workflow-role.test.mjs#L1433-L1589)在内存组装临时探针，使用真实宿主、安装包、PTC 与临时 JSON 存储，脚本模型。不是已提交的回归用例，也不是新版通过记录。
 
 1. `managed: true, realPtc: true`，同一会话选用 `review`、`plan`，另选 `review` 个人提醒。确认两项活动、角色已选，关闭后从同一临时存储恢复。
 2. 对照组在 `agents.resume` 时可以解析工作区；实验组仅在恢复期间让夹具的 `resolveBySession` 返回 `undefined`，恢复返回后、第一次 `follow` 前恢复原查询。工作区、策略、方法内容均不改。
@@ -679,12 +721,12 @@ DSH Web `0.4.0-rc.1`，Node `24.22.3`，Workflows 安装包 `0.34.0`，仓库 `3
 | 仅另一 Agent 变动工具 | 无本会话限制 | 2 / 保留 |
 | 本会话明确限制 `skill`，同时另一 Agent 变动工具 | 解除限制后再查 | 0 / 失效（符合预期） |
 
-误失效组的两条旧用途均记 `access-revoked`。同名替换和无调用两组说明，`UNKNOWN_TOOL` 既不是批量失效的必要条件，也不是充分条件。单独调整 `toolsEpoch` 判断顺序覆盖不了无事件的情况。另运行现有 [PTC 限制测试](../tests/workflow-role.test.mjs#L2257-L2296)，1 项通过，不能替代上述新场景。
+误失效组的两条旧用途均记 `access-revoked`。同名替换和无调用两组说明，`UNKNOWN_TOOL` 既不是批量失效的必要条件，也不是充分条件。单独调整 `toolsEpoch` 判断顺序覆盖不了无事件的情况。另运行现有 [PTC 限制测试](https://github.com/LMGateX/dsh-workflows/blob/300bfc7a85ef4408a225bb1ff80e4ecf7a5d22e9/tests/workflow-role.test.mjs#L2257-L2296)，1 项通过，不能替代上述新场景。
 
 ### 证据链
 
 - 宿主 `@deepseek-ai/dsh-tool-registry-ptc` 的 `src/index.ts:200–212` 固定步骤绑定并比对当前对象。插件[选择普通或增强定义](../src/loader.ts#L247-L252)，[步骤中刷新可见性](../src/host.ts#L3299-L3306)，[生成目录](../src/loader.ts#L302-L314)。注册对象变化可导致同名调用失败，未证明用户改变设置。
-- [工具资格判定](../src/workflows/role.ts#L83-L105)将本步明确缺名判为 `false`。[自动核对](../src/workflows/skill-use.ts#L394-L429)据此给每项活动用途写入失效，[个人提醒](../src/workflows/role.ts#L180-L203)另写失效。与[策略关闭原因](../src/controls/policy.ts#L260-L273)分开；[单项模型不可调用](../src/workflows/skill-use.ts#L162-L176)也会使用同一 `access-revoked` 标签。
+- [工具资格判定](https://github.com/LMGateX/dsh-workflows/blob/300bfc7a85ef4408a225bb1ff80e4ecf7a5d22e9/src/workflows/role.ts#L83-L105)将本步明确缺名判为 `false`。[自动核对](../src/workflows/skill-use.ts#L394-L429)据此给每项活动用途写入失效，[个人提醒](https://github.com/LMGateX/dsh-workflows/blob/300bfc7a85ef4408a225bb1ff80e4ecf7a5d22e9/src/workflows/role.ts#L180-L203)另写失效。与[策略关闭原因](../src/controls/policy.ts#L260-L273)分开；[单项模型不可调用](../src/workflows/skill-use.ts#L162-L176)也会使用同一 `access-revoked` 标签。
 - 修复要求见 [ADR-0007](adr/0007-skill-access-continuity.md)。历史已关闭项需在工具恢复后按需新选，并核实下一请求内容；不反推旧业务结论。
 
 ### 角色独立性对照
@@ -695,7 +737,7 @@ DSH Web `0.4.0-rc.1`，Node `24.22.3`，Workflows 安装包 `0.34.0`，仓库 `3
 ## 0.35.0｜DSH 0.4.1-alpha.1、Skill 接续和通常调用角色（2026-12-30）
 
 - **基线和范围。** 上一发行版 `300bfc7a85ef4408a225bb1ff80e4ecf7a5d22e9` → 候选 `239dcdb9c81c32f858197a376988216c4967aa12`。按 [ADR-0007](adr/0007-skill-access-continuity.md) 和[宿主迁移核对](host-capabilities.md)复核，源码标签 `dsh-v0.4.1-alpha.1`（`c66d0951286d8351e85186dc50d660ae2703ba4c`），隔离原版 npm CLI `0.4.1-alpha.1`。此验收记录不进入安装包。
-- **修复前后。** 同一目标宿主上旧资格实现可复现晚挂接（含无调用）和跨步卸载导致两项用途 r2 → r3 全部失效。新[真实 PTC 回归](../tests/workflow-role.test.mjs#L2260)确认临时缺席后原 ID、修订、正文、提醒和联合检查恢复；明确限制只关闭受影响的引用。若宿主在派发前替换了定义，本步仍可报 `UNKNOWN_TOOL`，不追认或自动重放。
+- **修复前后。** 同一目标宿主上旧资格实现可复现晚挂接（含无调用）和跨步卸载导致两项用途 r2 → r3 全部失效。新[真实 PTC 回归](https://github.com/LMGateX/dsh-workflows/blob/3a6b946064c377c12c4140051191518916a5b258/tests/workflow-role.test.mjs#L2260)确认临时缺席后原 ID、修订、正文、提醒和联合检查恢复；明确限制只关闭受影响的引用。若宿主在派发前替换了定义，本步仍可报 `UNKNOWN_TOOL`，不追认或自动重放。
 - **角色。** [声明解析与快照](../tests/workflow-loader.test.mjs#L48)核对合法入口名、非法值和旧快照。原生与接管的普通读取、斜杠、PTC 同程序变更、持久正文和冷恢复核实：仅声明了通常调用角色且缺失或不匹配时提示，提醒和用途互不代选。
 - **复核及修订。** 首轮 `96f62a7` 的两项创作场景把完整普通目录标为不完整，源码和解包共四次失败。规范和规格复核另发现：已关闭工作流分发时仍须保留其他来源的普通读；不完整目录后的斜杠调用须以当前选择判断。先补失败用例，再修正并重跑；两轴对同一最终比较复核无阻断。未查明受影响数量时诊断记 `null`，不猜零。
 - **制品。** Linux、Node 24.22.3、pnpm 11.8.0，[重建与测试入口](skill-loading-plan.md#tests)。两次隔离冻结依赖构建，严格核对生成物和归档，`lmgatex-dsh-workflows-0.35.0.tgz` 逐字节一致，1,459,833 字节，643 文件，SHA-256 `da0950414a843e12257483e4786e0db6c56d018d0c42212048d008ca3ef72d05`。独立临时配置档中源码与归档的 stable、beta 各 27 个 Skill，注册报告逐字节相同；未使用在用配置档。

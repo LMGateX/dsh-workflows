@@ -7,6 +7,7 @@ import type { InstrumentInstance } from './controls/state.js'
 import type { HostCaller } from './controls/remote-contract.js'
 
 const inboxTool = 'workflows_inbox'
+const mappingTool = 'workflows_mapping'
 const recommendationTool = 'workflows_recommendation'
 
 const controlsMessages: Record<ControlsErrorCode, string> = {
@@ -95,6 +96,26 @@ function inboxResult(raw: Record<string, unknown>, data: Record<string, unknown>
   throw new ModelOutputError('invalid-content', 'Invalid inbox result')
 }
 
+function mappingResult(who: ModelIdentity, raw: Record<string, unknown>, data: Record<string, unknown>) {
+  const identity = identityFields(who)
+  const documentKind = raw.kind ?? 'delivery'
+  if (raw.action === 'mapped' && Array.isArray(data.sources) && Number.isSafeInteger(data.configuration)) {
+    const sources = data.sources.map(value => {
+      const row = object(value)
+      const source = pick(row, ['batch', 'workflowId', 'source', 'collectionId', 'revision', 'readAt', 'status'])
+      // A legacy handle table can exceed the entire read budget. Never return a partial format.
+      return row.mapping !== undefined && jsonBytes(row.mapping) <= 12_288
+        ? { ...source, mapping: row.mapping } : { ...source, mappingOmitted: true }
+    })
+    const next = data.next === null ? null : pick(object(data.next), ['action', 'kind', 'offset', 'version'])
+    return modelEnvelope('page', identity, { documentKind, sources, configuration: data.configuration, version: data.version, next })
+  }
+  if ((raw.action === 'map' || raw.action === 'unmap') && data.action === raw.action && data.operationId === raw.operationId
+      && Number.isSafeInteger(data.appliedRevision) && Number.isSafeInteger(data.configuration) && typeof data.replayed === 'boolean')
+    return modelReceipt(identity, { documentKind, ...pick(data, ['action', 'operationId', 'appliedRevision', 'configuration', 'replayed']) })
+  throw new ModelOutputError('invalid-content', 'Invalid mapping result')
+}
+
 function recommendationResult(who: ModelIdentity, raw: Record<string, unknown>, data: Record<string, unknown>) {
   const identity = identityFields(who)
   if (raw.action === 'prepare' && Array.isArray(data.recommendations)) {
@@ -124,11 +145,13 @@ export function createModelTools(runtime: RuntimeFacade) {
   const project = async (name: string, who: ModelIdentity, raw: Record<string, unknown>, result: unknown, signal: AbortSignal) => {
     signal.throwIfAborted()
     if (name === inboxTool) return inboxResult(raw, object(result))
+    if (name === mappingTool) return mappingResult(who, raw, object(result))
     if (name === recommendationTool) return recommendationResult(who, raw, object(result))
     throw new ModelOutputError('invalid-content', 'Unsupported model result')
   }
   const isMutation = (name: string, raw: Record<string, unknown>) =>
     name === recommendationTool && raw.action === 'adopt'
+    || name === mappingTool && (raw.action === 'map' || raw.action === 'unmap')
     || name === inboxTool && ['update', 'focus', 'unfocus'].includes(String(raw.action))
   const finish = (value: unknown, name: string, raw: Record<string, unknown>) => {
     const dto = JSON.parse(JSON.stringify(value)) as Record<string, unknown>

@@ -326,7 +326,7 @@ export async function exercise(ctx, { install, phase, ids, takeover }, load) {
   await verifyInstalledArchive(ctx)
   if (install) {
     await ready(ctx)
-    await configure(ctx, operatorGateway(ctx), { reminder: true })
+    await configure(ctx, operatorGateway(ctx))
     await writeFile('project/proof.txt', evidence)
     await saveNext(ctx, true)
     return 'installed'

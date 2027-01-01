@@ -20,7 +20,7 @@ P1–P5 是建议的可独立核验结果，P0、P6 是共用的准入与合版�
 | **P2 可信责任与在办接续** · 事实 owner | 无新增硬前驱 | 拟 `controls/delivery` 的实例域、授权与责任槽；配置入口；[F1](delivery-verification.md#f1)、[F6](delivery-verification.md#f6) | 登录主体从默认关闭到显式允许，绑定真实子级、撤权、重开、换代。作用域不明、旧代命中新代或越权计数，禁止暴露。 |
 | **P3 全量可查的运行与例外** · 观察 owner | P2，依赖可信身份与归属 | [运行](../src/controls/native-executions.ts)、例外归并、全量投影、仪表主视图、L0；[F2](delivery-verification.md#f2)、[F4](delivery-verification.md#f4) | 七票四显反例能定位末票；助手不算 owner，供方退出触发待核，L0 不发消息。不得用稀疏摘要拼全表。 |
 | **P4 直属收件与恢复 I1** · 收件 owner | P2 的授权域及 P1 的完整块定位与净增计量 | 拟 `inbox` 原件定位、版本批处置、读写适配、收件与原文视图、current 补供；[F3](delivery-verification.md#f3)、F5/F6 联合 | 原生先发信后结算，A/C 同选，旧 A 办完不吞新件；冷重开找回未结。若原件可靠性或核权不明，保原生、报缺口，不转 I2。 |
-| **P5 已有请求中的变化 L1** · 消费 owner | P1、P3、P4，须能核完整性、已投变化及选中原件 | [消费](../src/controls/consumption.ts)、[已有提醒](../src/workflows/role.ts)、随步装配与对照；F2、F4–F6 联合 | L0 观察先与人工标签核对；L1 同一变化不叠加、旧项公平、无额外请求。不能证实就退 L0，报告 L1 未达标。 |
+| **P5 已有请求中的变化 L1** · 消费 owner | P1、P3、P4，须能核完整性、已投变化及选中原件 | [消费](../src/controls/consumption.ts)、[随步提醒](../src/controls/delivery-reminders.ts)、随步装配与对照；F2、F4–F6 联合 | L0 观察先与人工标签核对；L1 同一变化不叠加、旧项公平、无额外请求。不能证实就退 L0，报告 L1 未达标。 |
 
 **可并行顺序**：核完 P0 适用条件后 P1 与 P2 不互等；P2 已验收且同版可用可开 P3；P1、P2 均如此才开 P4。P3 不需先有收件箱，直接以责任槽、原生运行和具名例外验证；P4 用独立授权样例，无须等 P3 页面。P5 在前四项具备后才核真实合取。首批可串行，不以多代理为前提。I2、L2 都不是 P1–P6 的前驱。
 

@@ -125,7 +125,7 @@ async function liveProposal(t) {
   f.ports.readDeliverySource = async () => ({ root: '/fixture', text: JSON.stringify(source) })
   const call = request => f.runtime.deliveryMap(caller(root.id), root.id, { kind: 'decisions', ...request }, signal())
   await f.runtime.deliveryMap(operator, root.id, { kind: 'decisions', action: 'map', operationId: 'map', expectedRevision: 0, mapping: { workflowId: 'pilot', source: 'questions.yaml' } }, signal())
-  const [grant] = (await call({ action: 'mapped' })).recommendations
+  const [grant] = (await call({ action: 'prepare' })).recommendations
   assert.match(grant.challenge, /^[0-9a-f]{32}$/u)
   source.revision++
   source.decisions.push({ id: 'Q', questionRevision: 1, question: 'Which option?', context: 'Pick one.', impact: 'A costs less.', addressee: 'user',
@@ -148,7 +148,7 @@ test('a native queued human input fences an unrecorded answer before the next mo
 
 test('a direct prompt committed during the final document read prevents adoption, including after cold reopen', async t => {
   const { f, root, call, adopt, receipts } = await liveProposal(t)
-  await call({ action: 'mapped' }) // the source was already seen with the original creation proof
+  await call({ action: 'prepare' }) // the source was already seen with the original creation proof
   const read = f.ports.readDeliverySource, before = await receipts.read()
   let reads = 0
   f.ports.readDeliverySource = async (...args) => {
@@ -162,7 +162,7 @@ test('a direct prompt committed during the final document read prevents adoption
   root.session = createTestSession(root.id, await root.session.readEvents(), root.session.header)
   await f.reopen()
   await assert.rejects(adopt(), { code: 'revision-conflict' })
-  await call({ action: 'mapped' })
+  await call({ action: 'prepare' })
   await assert.rejects(adopt(), { code: 'revision-conflict' })
   assert.deepEqual((await receipts.read()).receipts, [])
 })
@@ -189,7 +189,7 @@ test('missing native log evidence neither issues a grant nor permits a new recei
   const { root, call, adopt, receipts } = await liveProposal(t)
   const before = await receipts.read()
   root.session = { id: root.id, header: root.session.header, ownEvents: () => [] }
-  assert.deepEqual((await call({ action: 'mapped' })).recommendations, [])
+  assert.deepEqual((await call({ action: 'prepare' })).recommendations, [])
   await assert.rejects(adopt(), { code: 'revision-conflict' })
   assert.deepEqual(await receipts.read(), before)
 })
@@ -199,11 +199,11 @@ test('a pending user input also blocks refreshing grants until the writer sees i
   const input = message()
   root.session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, inserted: [input] })
   root.inbox = { nextStep: [], nextTurn: [input] }
-  assert.deepEqual((await call({ action: 'mapped' })).recommendations, [])
+  assert.deepEqual((await call({ action: 'prepare' })).recommendations, [])
   root.inbox.nextTurn = []
   root.session.append('agent/inbox/spliced', { target: 'next-turn', start: 0, removedCount: 1, inserted: [] })
   root.session.append('user/message', input, { surfaceOp: 'append' })
-  assert.equal((await call({ action: 'mapped' })).recommendations.length, 1)
+  assert.equal((await call({ action: 'prepare' })).recommendations.length, 1)
   await assert.rejects(adopt(), { code: 'revision-conflict' })
 })
 

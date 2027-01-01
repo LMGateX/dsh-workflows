@@ -8,7 +8,7 @@ import { actualAgent, sdk } from './fixtures/runtime-host.mjs'
 import { loadStorageSdk } from './fixtures/storage-sdk.mjs'
 
 const api = await import('../src/workflows/use-storage.ts')
-const { selectionKey } = await import('../src/workflows/role-storage.ts')
+const { selectionKey } = await import('../src/workflows/personal-storage.ts')
 const host = process.env.DSH_CONTROLS_HOST_ROOT
 const old = process.env.DSH_WORKFLOWS_PREVIOUS_ROOT
 const installed = { skip: !host && 'requires installed DSH storage' }

@@ -10,7 +10,7 @@ test('installed Web isolates policy withdrawals, retained preset revisions and s
   const { home, cold } = await isolatedWeb(t)
   await archive(t, home)
   const scopes = await cold(worker, { install: join(home, 'workflows.tgz') })
-  await t.test('only inheriting workspaces lose uses; reminders remain independent', async () => {
+  await t.test('only inheriting workspaces lose uses; ordinary reads remain available', async () => {
     assert.equal(await cold(worker, { scopes, phase: 'inherit' }), 'inherit')
   })
   await t.test('a retained Agent and the current preset report their own actual modules', async () => {

@@ -81,10 +81,13 @@ test('the same complete methods still lead to different decisions and do not wai
   assert.match(guide, /0\.8\.0 .*每次调用.*0\.9\.0 .*加载器和生效工作流都允许.*不复用上次决定/)
 })
 
-test('authoring references distinguish a user binding from adoption of one recommendation', async () => {
+test('authoring references distinguish agent document bindings from adoption of one recommendation', async () => {
   for (const suffix of ['.md', '.zh-CN.md']) {
     const reference = await readFile(new URL('references/collaboration-tools' + suffix, collection), 'utf8')
     assert.match(reference, /Document mappings|文档映射/)
+    for (const item of ['workflows_mapping', 'help', 'mapped', 'next', 'expectedRevision', 'configuration', 'operationId',
+      'delivery', 'decisions', 'collection', 'branch', 'control', 'fields', 'unmap', 'handoff']) assert.ok(reference.includes(item), item)
+    assert.match(reference, /ordinary main session|普通主会话/)
     assert.match(reference, /`workflows_recommendation`.*`prepare`.*`adopt`/)
     assert.match(reference, /personal confirmation|本人确认/)
     assert.match(reference, /not a human reply|不是人工答复/)
@@ -92,7 +95,7 @@ test('authoring references distinguish a user binding from adoption of one recom
     const examples = await Promise.all(['requirement-analysis', 'task-planning'].map(name =>
       readFile(new URL(`../../engineering-workflow/skills/${name}/SKILL${suffix}`, collection), 'utf8')))
     for (const text of [reference, ...examples]) {
-      assert.doesNotMatch(text, /workflows_(?:record|assign|delegate|responsibility|team|audit|controls|mapping|history|decision|worktree)\b/)
+      assert.doesNotMatch(text, /workflows_(?:record|assign|delegate|responsibility|team|audit|controls|history|decision|worktree)\b/)
     }
   }
 })

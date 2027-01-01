@@ -19,9 +19,8 @@ import { withWorkflowIdentity } from './workflows/identity.js'
 import type { WorkflowManager } from './workflows/manager.js'
 import { refreshLoaderAccess } from './loader-access.js'
 import { readLoaderState, saveLoaderState } from './loader-state.js'
-import { mountRoles } from './workflows/role.js'
+import { mountSkillUses } from './workflows/skill-use.js'
 import { parseUseDocument, UseStore } from './workflows/use-storage.js'
-import { hasDisabledSkills, parseRoleDocument, restoresSkills, RoleStore } from './workflows/role-storage.js'
 import { EditNotices, observeCommits } from './workflows/edit-notices.js'
 import { authoringOrigin, EditScope } from './workflows/edit-access.js'
 import { AUTHORING } from './workflows/settings.js'
@@ -84,6 +83,7 @@ import type { OwnerDecisionPolicySaveRequest, OwnerDecisionPolicySnapshot, Owner
 import { REMOTE_NAMESPACE, REMOTE_CONTRIBUTION, parseHostJson, createHostJsonRepresentation, parseSessionSummaryRequest, parseSessionSummaryBatch, parseInputProgress, parseObservedSessionRequest } from './controls/remote-contract.js'
 import type { HostCaller, HostJson, LoaderImpact, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js'
 import { boolean, ControlsError, freeze, id, memoized, record, revision } from './controls/validation.js'
+import { RunReceipts, RunReceiptView, type RunReceiptQuery, type RunReceiptPage } from './controls/run-receipts.js'
 
 declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
@@ -1497,14 +1497,18 @@ export interface HostPorts {
   authorizeCaller(caller: HostCaller, sessionId?: string, signal?: AbortSignal): Promise<void>
 }
 export interface HostOptions {
+  /** Isolated observation and operator read. Absent from normal composition. */
+  readonly runReceipts?: boolean
+  /** Additionally opt in a live Agent. Return its stable grant; abort on withdrawal, never reuse. */
+  readonly runReceiptReader?: (agent: Agent) => AbortSignal | undefined
   readonly onWorkflows?: WorkflowHandler
   readonly workflowManager?: WorkflowManager
   createRuntime(ports: HostPorts): Promise<RuntimeFacade>
-  readonly eventReminders?: boolean
   /** Notified after a saved policy change so derived caches can be refreshed. */
   readonly onPolicyChanged?: () => void
 }
 export interface HostMount {
+  readRunReceipts?(caller: HostCaller, ownerSessionId: string, query: RunReceiptQuery, signal: AbortSignal): Promise<RunReceiptPage>
   readonly workflows: WorkflowHost
   /** Workspace Skill delivery follows the trusted session scope, not the current checkout. */
   readonly skillsEnabledForScope: (scope: object | undefined, signal?: AbortSignal) => Promise<boolean>
@@ -1594,6 +1598,10 @@ async function workspaceStatus(ctx: Context, row: Workspace, path: string, signa
 export function createHostAuthority(ctx: Context, storage: ControlsStorage): {
   readonly authority: ControlsAuthority; readonly sessionFacts: HostPorts['sessionFacts']; readonly authorizeCaller: HostPorts['authorizeCaller']; readonly operatorPrincipal: string
 } {
+  return hostIdentity(ctx, storage).identity
+}
+
+function hostIdentity(ctx: Context, storage: ControlsStorage) {
   const operatorPrincipal = 'user:' + id(connectionOperatorPeer(ctx).id, 'operator id')
   // Only compact, verified classification is retained. Public sessionFacts never pins logs.
   // Tokens are host capabilities, not a version-string or TTL assertion.
@@ -1806,7 +1814,7 @@ export function createHostAuthority(ctx: Context, storage: ControlsStorage): {
     authenticate(caller.principalId)
     if (sessionId !== undefined) await authority.authorizeSession(caller.principalId, id(sessionId, 'sessionId'), 'read', signal)
   }
-  return { authority, sessionFacts, authorizeCaller, operatorPrincipal }
+  return { identity: { authority, sessionFacts, authorizeCaller, operatorPrincipal }, sessionHeaderFacts }
 }
 
 /** A source-mode binding plus a strict descriptor contribution; no monkeypatch. */
@@ -2096,7 +2104,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       if (closing) { await domain.close(); throw new ControlsError('access-denied', 'host is disposing') }
       domains.push(domain); return domain.table('records')
     }
-    const storedControls = createDomainControlsStorage(await open('controls', parseControlsDocument))
+    const controlsTable = await open('controls', parseControlsDocument)
+    const storedControls = createDomainControlsStorage(controlsTable)
     let onNativePolicyCommitted: (policy: PolicySnapshot) => void = () => {}
     let onNativePolicyUnavailable: () => void = () => {}
     let publishToolPolicy: (policy: PolicySnapshot) => Promise<void> = async () => {}
@@ -2113,8 +2122,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           const raw = await storedControls.read()
           const previous = raw === undefined ? undefined : memoized(raw, parseControlsDocument)
           if ((previous?.revision ?? 0) !== expectedRevision) return false
-          if (previous && previous.policy.revision !== policy.revision && (restoresSkills(previous.policy, policy) || restoresSkillUses(previous.policy, policy))) {
-            try { await revokeSelections(previous.policy, policy) }
+          if (previous && previous.policy.revision !== policy.revision && restoresSkillUses(previous.policy, policy)) {
+            try { await revokeSkillUses(previous.policy) }
             catch { throw new ControlsError('storage-uncertain', 'Cannot restore access: previous selection cleanup is unconfirmed.') }
           }
         }
@@ -2147,17 +2156,12 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         return pendingOpen = generation
       }
     }
-    const roleStore = retryableDomain('role_context', parseRoleDocument, table => new RoleStore(table))
     const useStore = retryableDomain('skill_uses', parseUseDocument, table => new UseStore(table))
     const deliveryTable = retryableDomain('delivery', parseDeliveryDocument, table => table)
     const inboxConfig = retryableDomain('inbox_config', parseSettingsRow, inboxSettings)
-    const revokeSelections = async (policy: PolicySnapshot, reopening?: PolicySnapshot) => {
-      const roles = reopening ? restoresSkills(policy, reopening) : hasDisabledSkills(policy)
-      const uses = reopening ? restoresSkillUses(policy, reopening) : hasDisabledSkillUses(policy)
-      await Promise.all([
-        roles && roleStore().then(store => store.revoke(workspace => !resolvePolicy(policy, workspace, true).skillsEnabled)),
-        uses && useStore().then(store => store.revoke(workspace => skillUseBlock(policy, workspace))),
-      ])
+    const revokeSkillUses = async (policy: PolicySnapshot) => {
+      const store = await useStore()
+      await store.revoke(workspace => skillUseBlock(policy, workspace))
     }
     let proveInstruments: ((key: string) => number | null | undefined) | undefined
     let proveWindows: typeof proveInstruments
@@ -2179,7 +2183,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       read: async id => (await openWindows()).read(id),
       compareAndSwap: async (id, expectedRevision, next) => (await openWindows()).compareAndSwap(id, expectedRevision, next),
     }
-    const identity = createHostAuthority(ctx, controlsStorage)
+    const { identity, sessionHeaderFacts } = hostIdentity(ctx, controlsStorage)
     // One event-driven count per mount: membership walks happen only at membership-change
     // nodes, so the panel/tool read path is O(live agents) with no catalog IO.
     let forwardNativeStop: (event: NativeSubagentStopEvent, admission: NativeStopAdmission) => void = () => {}
@@ -2551,6 +2555,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const noTools: ToolSurface = { key: 'off', names: [], passive: false }
     const surfaces = new WeakMap<Agent, ToolSurface>()
     let delivery: DeliveryService | undefined
+    const readerName = 'workflows_run_receipts'
     const surfaceFor = (agent: Agent, policy?: EffectivePolicy): ToolSurface => {
       if (!fullCollaboration(policy)) return noTools
       const owner = toolOwner.get(agent)
@@ -2659,9 +2664,9 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           applyToolVisibility(agent, noTools)
         }
       }
-      if (options.workflowManager && (hasDisabledSkills(policy) || hasDisabledSkillUses(policy))) {
-        try { await revokeSelections(policy) }
-        catch { ctx.logger('workflows-role').warn('Could not confirm revocation of persisted Skill selections.') }
+      if (options.workflowManager && hasDisabledSkillUses(policy)) {
+        try { await revokeSkillUses(policy) }
+        catch { ctx.logger('workflows-skill-use').warn('Could not confirm revocation of persisted Skill uses.') }
       }
       // Policy publication already owns the permission FIFO. Commit receiver cuts
       // at creation or the next working step, never re-enter that FIFO here.
@@ -2881,6 +2886,85 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     }
     runtime = await options.createRuntime(ports)
     const active = runtime
+    // Explicit prototype. Do not infer rights from event delivery or a cached row.
+    const receipts = options.runReceipts === true ? new RunReceipts({
+      epoch: () => toolPolicyEpoch,
+      open: (suffix, parse) => ports.openUnitStorage(suffix, parse),
+      capture(sessionId, expectedOwner, reader) {
+        // Take a synchronous cut before any FIFO or policy await. An OFF scope is not a failure.
+        const stamp = versionedStorageProof(storedControls)
+        if (closing || typeof stamp !== 'number') return undefined
+        const raw = controlsTable.get('state')
+        if (raw === undefined) return undefined
+        const saved = memoized(raw, parseControlsDocument)
+        const child = saved.associations.find(a => a.sessionId === sessionId)
+        if (!child?.parentSessionId) return undefined
+        const { parentSessionId } = child
+        // No cold lookup for a caller-supplied peer, ancestor or more distant descendant.
+        if (reader !== undefined && reader.sessionId !== sessionId && reader.sessionId !== parentSessionId) return undefined
+        const owner = saved.instances.find(i => i.instrumentInstanceId === child.instrumentInstanceId)
+        if (!owner || expectedOwner !== undefined && expectedOwner !== owner.ownerSessionId) return undefined
+        const { ownerSessionId, controlWorkspaceId: workspace, instrumentInstanceId: instance } = owner
+        const policy = resolvePolicy(saved.policy, workspace, true)
+        // Negative precheck only. Verify the actual workspace and every source below.
+        if (!fullCollaboration(policy) || policy.tools.record !== true) return undefined
+        const root = ctx.agents.get(SessionId(ownerSessionId)), session = root?.session
+        const registered = ctx.workspaceRegistry.get(WorkspaceId(workspace))
+        if (!registered || !root || !session || session.header.id !== ownerSessionId || session.header.origin === 'subagent'
+            || teamState(ownerSessionId, ownerSessionId)) return undefined
+        const ordinary = authoring.captureOrdinary(registered, session.header)
+        if (!ordinary) return undefined
+        const mode = modeEpoch(session)
+        const lineage: (typeof child)[] = [], guards: (() => boolean)[] = []
+        for (let cursor: string | null = sessionId; cursor !== null;) {
+          const row = saved.associations.find(a => a.sessionId === cursor)
+          if (!row || row.instrumentInstanceId !== instance || lineage.length >= 32) return undefined
+          lineage.push(row)
+          const current = captureLineageSource(row.sessionId)
+          const live = ctx.agents.get(SessionId(row.sessionId)), birth = live?.session.header.createdAt
+          guards.push(() => current() && (!live || live.session.header.createdAt === birth && nativeRoot(live) === root))
+          cursor = row.parentSessionId
+        }
+        const valid = () => {
+          try {
+            return !closing && versionedStorageProof(storedControls) === stamp && ordinary()
+              && ctx.workspaceRegistry.get(WorkspaceId(workspace)) === registered
+              && guards.every(matches => matches()) && !teamState(ownerSessionId, ownerSessionId) && modeEpoch(session) === mode
+          } catch { return false }
+        }
+        if (!valid()) return undefined
+        return async signal => {
+          const control = signal === undefined ? lifetime.signal : AbortSignal.any([signal, lifetime.signal])
+          if (!valid()) return undefined
+          const location = await provePolicyWorkspace(workspace, control)
+          if (!location?.() || !valid()) return undefined
+          const births = await Promise.all(lineage.map(async row => {
+            const [source, facts] = await Promise.all([
+              identity.authority.resolveSession(row.sessionId, control), sessionHeaderFacts(row.sessionId, control),
+            ])
+            const { header } = facts
+            if (!Number.isSafeInteger(header.createdAt) || header.createdAt < 0 || (row.parentSessionId === null
+              ? source?.kind !== 'owner' || source.controlWorkspaceId !== workspace
+              : source?.kind !== 'managed-child' || source.parentSessionId !== row.parentSessionId
+                || header.origin !== 'subagent' || header.parentSession !== row.parentSessionId)) return undefined
+            return [row.sessionId, header.createdAt] as const
+          }))
+          if (births.some(b => !b)) return undefined
+          if (reader?.childCreatedAt !== undefined && births[0]?.[1] !== reader.childCreatedAt) return undefined
+          const scope = { ownerSessionId, parentSessionId, sessionId,
+            policyRevision: saved.policy.revision, ownerCreatedAt: session.header.createdAt,
+            workspace, instance, modeEpoch: mode, lineage: JSON.stringify(births) }
+          return { scope, valid: () => !control.aborted && valid() && location() }
+        }
+      },
+    }) : undefined
+    const readRunReceipts: HostMount['readRunReceipts'] = receipts && ((caller, owner, query, signal) => track(async () => {
+      const sid = id(owner, 'ownerSessionId')
+      if (caller.kind !== 'user' || caller.sessionId !== null || caller.principalId !== ports.operatorPrincipal)
+        deny('authenticated operator required')
+      const control = AbortSignal.any([signal, lifetime.signal])
+      return receipts.read(sid, query, control, () => ports.authorizeCaller(caller, sid, control))
+    }))
     const compute = new ComputePool()
     disposers.push(() => compute.dispose())
     delivery = createDeliveryService(ctx, active, deliveryTable, inboxConfig, async owner => {
@@ -2891,7 +2975,6 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       options.onPolicyChanged?.()
     }, compute)
     const assembledAdmission = new WeakMap<Agent, { readonly signal: AbortSignal; readonly surface: ToolSurface }>()
-    const passiveAdmission = new WeakMap<Agent, AbortSignal>()
     const onPolicyChanged = () => options.onPolicyChanged?.()
     // Running is a lifetime observation only. A child waiting for its first
     // lookup or denied an unavailable root still prevents a family-wide switch.
@@ -3031,6 +3114,118 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     const model = createModelTools(active)
     // Readable input diagnostics produced from the tool's own parser (not a backend exception).
     class RequestError extends ControlsError { constructor(message: string) { super('invalid-input', previewText(message, 768).text) } }
+    // Keep this optional reader out of the root-only collaboration registry.
+    // The host grants a particular live object, not an id or a model-supplied role.
+    let receiptToolFor: ((scope?: object) => ToolDefinition | undefined) | undefined
+    const grantReader = options.runReceiptReader
+    if (receipts && grantReader) {
+      type Binding = { grant: AbortSignal; session: Session; root: Agent; owner: Session; key: string; tool: ToolDefinition }
+      const bindings = new WeakMap<Agent, Binding>()
+      const unavailable = () => new RequestError('Run receipts unavailable. Check scope, arguments and cursor.')
+      // Native delegation returns a tree address, not a Session id. Resolve only
+      // the live caller’s own catalog, never a root-wide finder or a cold fallback.
+      const namedChild = (agent: Agent, root: Agent, address: string) => {
+        const addressOfReader = agent === root ? '' : ctx.subagents.namesOf(agent).self
+        // Historical unnamed parents return their id instead of a path. An
+        // indistinguishable string is not proof; require explicit sessionId.
+        if (agent !== root && (!addressOfReader || addressOfReader === agent.id)) throw unavailable()
+        const prefix = agent === root ? '' : addressOfReader + '/'
+        const snapshot = ctx.get('sessionProjections')?.getProjections(agent.session, ['subagentCatalog'])
+        if (!snapshot || 'error' in snapshot || !snapshot.values.subagentCatalog) throw unavailable()
+        const matches = snapshot.values.subagentCatalog.filter(row => 'name' in row && row.name && prefix + row.name === address)
+        const row = matches[0]
+        if (matches.length !== 1 || row?.mode !== 'continuable' || row.id === agent.id
+            || !Number.isSafeInteger(row.createdAt) || row.createdAt < 0) throw unavailable()
+        return row
+      }
+      const fields = { runId: { type: 'string' }, after: { type: 'string' }, wait: { type: 'boolean' } } as const
+      const target = { type: 'string', required: true } as const
+      const bind = (agent: Agent, root: Agent, grant: AbortSignal): ToolDefinition => {
+        const view = new RunReceiptView()
+        const base = defineTool({ name: readerName,
+          description: 'Read observed runs by exact childName from your own delegation, managed self:true or known sessionId. Optional runId filters one run; after is an opaque cursor. wait joins only observations already received. Check status, gaps and more. No task acknowledgement; do not poll.',
+          parameters: { request: { required: true, oneOf: [
+            { type: 'object', additionalProperties: false, properties: { childName: target, ...fields } },
+            { type: 'object', additionalProperties: false, properties: { self: { type: 'boolean', required: true, const: true }, ...fields } },
+            { type: 'object', additionalProperties: false, properties: { sessionId: target, ...fields } },
+          ] } },
+          output: { schema: { type: 'json' }, render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+          async execute({ request }, exec) {
+            const step = exec.toolStep
+            // Direct dispatch must declare this exact instance. The PTC registry
+            // independently pins each nested definition in the outer step.
+            if (exec.agent !== agent || step?.agent !== agent || (exec.parent === undefined
+              ? !step.declares(tool) : !step.declarations.some(entry => entry.name === 'run_code'))) throw unavailable()
+            const signal = AbortSignal.any([exec.signal, lifetime.signal, grant])
+            if (readerFor(agent) !== tool) throw unavailable()
+            const caller = agentCaller(ctx, agent)
+            const { childName, sessionId, self, ...filters } = record(request, 'run query',
+              ['childName', 'sessionId', 'self', 'after', 'wait', 'runId'])
+            const address = childName === undefined ? undefined : id(childName, 'childName')
+            const named = address === undefined ? undefined : namedChild(agent, root, address)
+            const selected = named?.id ?? (self === true ? agent.id : id(sessionId, 'sessionId'))
+            const reader = { sessionId: agent.id, ...(named && { childCreatedAt: named.createdAt }) }
+            const check = () => {
+              signal.throwIfAborted()
+              if (readerFor(agent) !== tool) throw unavailable()
+              if (address !== undefined) {
+                const current = namedChild(agent, root, address)
+                if (current.id !== selected || current.createdAt !== reader.childCreatedAt) throw unavailable()
+              }
+            }
+            check()
+            const result = await track(() => view.read(receipts, root.id, reader, { ...filters, sessionId: selected }, signal, async () => {
+              check()
+              await ports.authorizeCaller(caller, agent.id, signal)
+              check()
+            }))
+            check()
+            return result
+          },
+        })
+        const tool: ToolDefinition = { ...base, async execute(args, exec) {
+          try { return await base.execute(args, exec) }
+          catch { exec.signal.throwIfAborted(); throw unavailable() }
+        } }
+        return tool
+      }
+      const readerFor = (scope?: object): ToolDefinition | undefined => {
+        try {
+          const agent = liveScope(scope)
+          if (!agent) return undefined
+          const grant = grantReader(agent)
+          if (!(grant instanceof AbortSignal) || grant.aborted) return undefined
+          const root = nativeRoot(agent), workspaceId = surfaces.get(agent)?.workspace
+          if (!root || !workspaceId || toolOwner.get(agent) !== root.id || !mayUseInstruments(agent, root.id)
+              || typeof versionedStorageProof(storedControls) !== 'number') return undefined
+          const raw = controlsTable.get('state')
+          if (raw === undefined) return undefined
+          const saved = memoized(raw, parseControlsDocument), policy = resolvePolicy(saved.policy, workspaceId, true)
+          const instance = saved.instances.find(i => i.ownerSessionId === root.id && i.controlWorkspaceId === workspaceId)
+          const member = saved.associations.find(row => row.sessionId === agent.id)
+          if (!fullCollaboration(policy) || policy.tools.record !== true || !instance || !member
+              || member.instrumentInstanceId !== instance.instrumentInstanceId) return undefined
+          const registered = ctx.workspaceRegistry.get(WorkspaceId(workspaceId))
+          const { session } = agent, owner = root.session
+          if (!registered || owner.header.origin === 'subagent' || !authoring.captureOrdinary(registered, owner.header)
+              || (agent === root ? member.parentSessionId !== null : session.header.origin !== 'subagent'
+                || !member.parentSessionId || member.parentSessionId !== session.header.parentSession)) return undefined
+          const key = JSON.stringify([instance.instrumentInstanceId, saved.policy.revision, toolPolicyEpoch,
+            modeEpoch(owner), owner.header.createdAt, session.header.createdAt, member.parentSessionId])
+          const prior = bindings.get(agent)
+          if (prior && prior.grant === grant && prior.session === session && prior.root === root
+              && prior.owner === owner && prior.key === key) return prior.tool
+          const tool = bind(agent, root, grant)
+          bindings.set(agent, { grant, session, root, owner, key, tool })
+          return tool
+        } catch { return undefined }
+      }
+      receiptToolFor = readerFor
+      disposers.push(ctx.tools.include({
+        get: (name, scope) => name === readerName ? readerFor(scope) : undefined,
+        getAll(scope) { const tool = readerFor(scope); return tool ? [tool] : [] },
+      }))
+    }
     const boundedError = (error: unknown): Error => error instanceof RequestError ? error : modelAdapterError(error)
     const toolInput = <T,>(parse: () => T, guidance: string): T => {
       try { return parse() }
@@ -3171,7 +3366,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       disposers.push(ctx.tools.include({ get: (name, scope) => name === editTool.name && visible(scope) ? editTool : undefined,
         getAll: scope => visible(scope) ? [editTool] : [] }))
     }
-    const tool = (name: 'workflows_inbox' | 'workflows_recommendation', description: string,
+    const tool = (name: 'workflows_inbox' | 'workflows_mapping' | 'workflows_recommendation', description: string,
       action: (raw: Record<string, unknown>, caller: HostCaller, signal: AbortSignal) => Promise<unknown>) => {
       const run = async (args: unknown, exec: ToolRunContext) => {
         const signal = AbortSignal.any([exec.signal, lifetime.signal])
@@ -3216,10 +3411,15 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     }
     tool('workflows_inbox', 'Recover direct returns or explicitly dispose of exact versions. Never marks business work complete.',
       (raw, caller, signal) => delivery!.invoke('inbox', caller, caller.sessionId!, raw, signal))
+    tool('workflows_mapping', 'Inspect, bind or detach this main session’s delivery and decision sources.', (raw, caller, signal) => {
+      if (raw.action !== 'mapped' && raw.action !== 'map' && raw.action !== 'unmap')
+        throw new RequestError('Use mapped, map, unmap or help.')
+      return active.deliveryMap(caller, caller.sessionId!, raw, signal)
+    })
     tool('workflows_recommendation', 'Prepare or adopt a recommendation for a new decision under explicit user preauthorization.', async (raw, caller, signal) => {
       if (raw.action !== 'prepare' && raw.action !== 'adopt' || 'kind' in raw) throw new RequestError('Use prepare, adopt or help.')
       return active.deliveryMap(caller, caller.sessionId!, {
-        ...raw, kind: 'decisions', action: raw.action === 'prepare' ? 'mapped' : 'adopt',
+        ...raw, kind: 'decisions',
       }, signal)
     })
     // Native compaction sends a mutable one-shot envelope, unlike the
@@ -3233,7 +3433,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           request.signal?.throwIfAborted()
           const surface = cut && surfaceFor(agent, cut.policy)
           const allowed = cut && surface?.passive && mayUseInstruments(agent, cut.ownerSessionId)
-          const projection = projectSilentCompactionInput(request, allowed ? surface.names : false)
+          const visible = allowed && receiptToolFor?.(agent) ? [...surface.names, readerName] : allowed ? surface.names : false
+          const projection = projectSilentCompactionInput(request, visible)
           if (projection !== null) Object.assign(request, projection)
           if (allowed && !isAgentLoopRequest(request) && request.messages.some(retiredOwnerNotice)) {
             Object.assign(request, { messages: request.messages.filter(message => !retiredOwnerNotice(message)) })
@@ -3244,7 +3445,6 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     }, { prepend: true }))
     // Admission and in-memory append are distinct. Do not count replay, a seed,
     // a rewritten/discarded proposal or one of our other producer's notices.
-    const admittedSteps = new WeakMap<Agent, string>()
     const pendingSnapshotAppends = new WeakMap<Session, UserMessage>()
     const countedSnapshots = new WeakSet<UserMessage>()
     disposers.push(ctx.on('session/event', (session, event) => {
@@ -3383,25 +3583,25 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       const retainedInput = downstream.messages.filter(message => !retiredOwnerNotice(message)
         && (surface === noTools || !isOwnedCollaborationReplayMessage(message) || isOwnedSnapshot(message) || (passive && isNativeStopNotice(message))))
       const decision = retainedInput.length === downstream.messages.length ? downstream : { ...downstream, messages: retainedInput }
-      admittedSteps.set(agent, admittedStep)
       pendingSnapshotAppends.delete(session)
       const silentDecision = (): PreStepDecision => {
         signal.throwIfAborted()
-        passiveAdmission.delete(agent)
         const rebased = scheduleReplay(agent, signal, turn, step)
         const messages = decision.messages.filter(message => !isOwnedCollaborationReplayMessage(message))
         return !rebased && messages.length === decision.messages.length ? decision
           : { ...decision, messages, ...(rebased ? { startsRequestSeries: true as const } : {}) }
       }
       if (surface === noTools || !modelRoleAllowed()) return silentDecision()
-      const startsSeries = replayModes.get(session) !== surface.key && scheduleReplay(agent, signal, turn, step, surface)
+      // Reader turnover affects historical declarations only. It must not silence
+      // snapshots or native stops, nor enter the policy key used for those effects.
+      const replay = receiptToolFor?.(agent)
+        ? { ...surface, names: [...surface.names, readerName], key: surface.key + readerName } : surface
+      const startsSeries = replayModes.get(session) !== replay.key && scheduleReplay(agent, signal, turn, step, replay)
       try {
         const withoutOwned = () => {
           const messages = decision.messages.filter(message => !isOwnedSnapshot(message))
           return messages.length === decision.messages.length ? decision : { ...decision, messages }
         }
-        if (assembled?.surface.passive) passiveAdmission.set(agent, signal)
-        else passiveAdmission.delete(agent)
         // Admission is pinned, but generating a new plugin observation or snapshot
         // remains an effect and requires current permission both before and after it.
         const noNewEffects = () => assembled === undefined ? silentDecision() : withoutOwned()
@@ -3535,6 +3735,10 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     disposers.push(ctx.on('subagent/start', info => {
       const agent = info.local ? ctx.agents.get(info.id) : undefined
       nativeCounter.start(String(info.id), info.local, agent, info.runId, info.parentSessionId)
+      if (receipts && info.local) void track(() => receipts.observe({
+        kind: 'start', sessionId: info.id, parentSessionId: info.parentSessionId, provider: info.provider,
+        runId: info.runId,
+      })).catch(() => {})
       if (agent !== undefined) void track(() => refreshToolVisibility(agent, lifetime.signal))
         .catch(error => ctx.logger('workflows-controls').warn('subagent start tool refresh skipped', error))
       observe({ kind: 'subagent-start', sessionId: info.id, runId: info.runId, provider: info.provider, local: info.local, ...(agent ? { actualAgent: agent } : {}) } )
@@ -3542,13 +3746,17 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     disposers.push(ctx.on('subagent/end', info => {
       const agent = info.local ? ctx.agents.get(info.id) : undefined
       nativeCounter.end(String(info.id), info.local, agent, info.stopReason, info.runId, info.parentSessionId)
+      if (receipts && info.local) void track(() => receipts.observe({
+        kind: 'end', sessionId: info.id, parentSessionId: info.parentSessionId, provider: info.provider,
+        runId: info.runId, outcome: info.stopReason,
+      })).catch(() => {})
       // The published end is forwarded even when this mount no longer holds the Agent (dispose or
       // registry loss). The runtime records it from durable owner facts or reports an explicit gap.
       observe({ kind: 'subagent-end', sessionId: info.id, runId: info.runId, provider: info.provider, local: info.local, stopReason: info.stopReason, ...(agent ? { actualAgent: agent } : {}) } )
     }))
     const manager = options.workflowManager
     if (manager) {
-      const roles = mountRoles(ctx, { manager, store: roleStore, useStore, track, lifetime: lifetime.signal,
+      const uses = mountSkillUses(ctx, { manager, useStore, track, lifetime: lifetime.signal,
         authoring: agent => {
           const entry = editScope(agent)
           if (entry && !entry.author) return () => { if (editScope(agent) === entry) entry.loaded = editGeneration }
@@ -3564,22 +3772,17 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           return workspace && ctx.workspaceRegistry.get(WorkspaceId(workspace)) ? workspace : undefined
         },
         async authorize(agent, signal) {
-          const stepKey = admittedSteps.get(agent)
           const cut = await readPreStepPolicy(agent, signal)
           if (!cut?.policy.skillsEnabled || cut.authoringSession || !cut.proofCurrent()) return
           return { workspace: cut.policy.controlWorkspaceId, current: cut.proofCurrent, persistent: cut.policy.persistentUse.allowed,
-            recovery: cut.policy.recovery,
-            events: () => options.eventReminders === true && cut.ownerSessionId === agent.id
-              && agent.session.header.origin !== 'subagent' && fullCollaboration(cut.policy) && cut.policy.tools.record === true
-              && passiveAdmission.get(agent) === signal && mayUseInstruments(agent, agent.id)
-              && stepKey !== undefined && active.coordinatorAdmissible?.(agent, stepKey, signal) === true }
+            recovery: cut.policy.recovery }
         },
       }, disposers)
       const permissions = new WeakMap<Agent, AbortSignal>()
       const warn = () => ctx.logger('workflows-controls').warn('Delivery proof unavailable; no new authority inferred.')
       const optional = (m: UserMessage) => immutableSnapshots.has(m) && isOwnedSnapshot(m) && m.source.kind === 'workflows-controls'
         && m.source.sections[0]?.name === 'collaboration-instrument'
-      const steps = deliverySteps(roles, async ({ agent, signal, step, turn }, claimed, quiet) => {
+      const steps = deliverySteps(uses, async ({ agent, signal, step, turn }, claimed, quiet) => {
         if (permissions.get(agent) !== signal) return
         const cut = await readPreStepPolicy(agent, signal)
         const authorized = () => !!cut && cut.ownerSessionId === agent.id && fullCollaboration(cut.policy)
@@ -3589,7 +3792,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         const proposal = await track(() => delivery!.propose(agentCaller(ctx, agent), signal, turn, claimed, coordinator))
         if (!proposal || !authorized()) return
         return { ...proposal, valid: () => authorized() && proposal.valid() }
-      }, optional, warn, options.eventReminders === true, sample => {
+      }, optional, warn, sample => {
         ctx.logger('workflows-controls').info('delivery request change: %s', JSON.stringify(sample))
       }, message => ctx.get('tokenMeter')?.estimateMessage(message))
       // The outer delivery middleware runs after the inner pre-step timer. Count even
@@ -3636,8 +3839,8 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         await refresh()
         return result
       }, { prepend: true }))
-      type RoleStep = { agent: Agent; signal: AbortSignal; turn: number; step: number }
-      const finish = async ({ agent, signal, turn, step }: RoleStep, messages: UserMessage[], claimed: UserMessage[]) => {
+      type DeliveryStep = { agent: Agent; signal: AbortSignal; turn: number; step: number }
+      const finish = async ({ agent, signal, turn, step }: DeliveryStep, messages: UserMessage[], claimed: UserMessage[]) => {
         const session = agent.session
         const plan = await timedDelivery('deliveryPrepare', () => steps.prepare({ agent, signal, turn, step }, messages, claimed))
         if (session instanceof NativeSession && session === agent.session) {
@@ -3653,7 +3856,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
       // In rc.2 a permanent prepend listener can itself be wrapped. Install a
       // single-use observer at actual ToolStep assembly, outside all pre-registered
       // middleware. Neither step/start nor the inner enter proves the final batch.
-      const finalizing = new WeakMap<RoleStep, Set<UserMessage>>()
+      const finalizing = new WeakMap<DeliveryStep, Set<UserMessage>>()
       const waiting = new Map<Agent, () => void>()
       disposers.push(() => { for (const clear of waiting.values()) clear() })
       disposers.push(ctx.on('system-prompt/assemble', async (_, { agent, signal, toolStep, modelSelection }, next) => {
@@ -3674,16 +3877,16 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
           }
           if (offered('workflows_inbox')) permissions.set(agent, signal)
         }
-        if (!(session instanceof NativeSession) || !enabled && !options.eventReminders && !roles.needsReplay(session) && !hasDeliverySurface(session)) return assembly
+        if (!(session instanceof NativeSession) || !enabled && !uses.needsReplay(session) && !hasDeliverySurface(session)) return assembly
         waiting.get(agent)?.()
         const remove = ctx.on('agent/pre-step', async (position, next) => {
           if (position.agent !== agent || position.signal !== signal || agent.session !== session) return next()
           clear()
           const previous = session.requestHeader()?.config
           if (previous && (previous.model !== modelSelection.model || previous.provider !== modelSelection.provider)) {
-            roles.beforeRouteChange(session, position.turn, position.step)
+            uses.beforeRouteChange(session, position.turn, position.step)
           }
-          const claimed = options.eventReminders === true || enabled ? position.messages.slice() : []
+          const claimed = enabled ? position.messages.slice() : []
           const verified = new Set<UserMessage>()
           finalizing.set(position, verified)
           try {
@@ -3733,7 +3936,7 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
     ctx.effect(() => dispose)
     await refreshDeliveryScopes(ctx.agents.list())
     resolveNotificationObserverReady()
-    return { service, ports, workflows, dispose, skillsEnabledForScope: async (scope, signal) => {
+    return { ...(readRunReceipts ? { readRunReceipts } : {}), service, ports, workflows, dispose, skillsEnabledForScope: async (scope, signal) => {
       const agent = liveScope(scope)
       if (agent === undefined) return false
       const policy = await readSessionPolicy(agent.id, signal)

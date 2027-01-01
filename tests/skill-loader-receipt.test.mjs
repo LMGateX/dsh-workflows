@@ -44,7 +44,7 @@ async function fixture(t) {
   t.after(() => { for (const dispose of disposers.reverse()) dispose() })
   const uses = mountSkillUses(ctx, { workspace: () => 'W', persistent: () => true, useStore: async () => store,
     lifetime: signal(), track: fn => fn(), manager: { originOf: () => undefined },
-    authorize: async () => ({ workspace: 'W', persistent: true, current: () => true }) }, disposers, () => true, () => 0)
+    authorize: async () => ({ workspace: 'W', persistent: true, current: () => true }) }, disposers, () => true)
   apply(ctx)
   let step = 0, serial = 0
   async function assemble(filter = () => true) {

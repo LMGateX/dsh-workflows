@@ -21,6 +21,7 @@ import type { NativeSubagentActivity, WindowStorage } from './controls/windows.j
 import type { VersionedStorage } from './controls/versioned-storage.js';
 import type { OwnerDecisionPolicySaveRequest, OwnerDecisionPolicySnapshot, OwnerDecisionPolicySaveResult } from './controls/recommendation-contract.js';
 import type { HostCaller, HostJson, LoaderImpact, RuntimeSnapshot, WorkspaceRow, SessionSummaryRequest, SessionSummaryBatch, InputProgress, ObservedSessionResult, TeamSummary } from './controls/remote-contract.js';
+import { type RunReceiptQuery, type RunReceiptPage } from './controls/run-receipts.js';
 declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'workflows-edit-change': {
@@ -300,14 +301,18 @@ export interface HostPorts {
     authorizeCaller(caller: HostCaller, sessionId?: string, signal?: AbortSignal): Promise<void>;
 }
 export interface HostOptions {
+    /** Isolated observation and operator read. Absent from normal composition. */
+    readonly runReceipts?: boolean;
+    /** Additionally opt in a live Agent. Return its stable grant; abort on withdrawal, never reuse. */
+    readonly runReceiptReader?: (agent: Agent) => AbortSignal | undefined;
     readonly onWorkflows?: WorkflowHandler;
     readonly workflowManager?: WorkflowManager;
     createRuntime(ports: HostPorts): Promise<RuntimeFacade>;
-    readonly eventReminders?: boolean;
     /** Notified after a saved policy change so derived caches can be refreshed. */
     readonly onPolicyChanged?: () => void;
 }
 export interface HostMount {
+    readRunReceipts?(caller: HostCaller, ownerSessionId: string, query: RunReceiptQuery, signal: AbortSignal): Promise<RunReceiptPage>;
     readonly workflows: WorkflowHost;
     /** Workspace Skill delivery follows the trusted session scope, not the current checkout. */
     readonly skillsEnabledForScope: (scope: object | undefined, signal?: AbortSignal) => Promise<boolean>;

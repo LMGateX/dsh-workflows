@@ -21,7 +21,7 @@ async function pathExists(path) {
 
 test('declares one private installable DSH bundle', async () => {
   assert.equal(packageJson.name, '@lmgatex/dsh-workflows')
-  assert.equal(packageJson.version, '0.36.1')
+  assert.equal(packageJson.version, '0.37.0')
   assert.equal(packageJson.private, true)
   assert.equal(packageJson.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.deepEqual(packageJson.dsh?.client, EXPECTED_CLIENT)
@@ -57,7 +57,7 @@ test('the shipped guide separates Team observations from historical project inst
   const guide = await readFile(join(root, 'CONTROLS.md'), 'utf8')
   const section = guide.split('<a id="team-project-rules"></a>')[1].split('## 0.24.0-alpha.11')[0]
   assert.match(section, /改板.*不.*唤醒/)
-  assert.match(section, /workflows_role/)
+  assert.doesNotMatch(section, /workflows_role/)
   assert.doesNotMatch(section, /整票首单模板|本轮就用|派自己的下级|AGENTS[.]md/)
 })
 
@@ -69,13 +69,12 @@ test('exports the closed channel set declared by the vendored distribution', asy
   assert.deepEqual(plugin.CHANNELS, ['beta', 'stable'])
   assert.deepEqual(plugin.CHANNELS, Object.keys(plugin.CATALOG.channels).sort())
   assert.equal(plugin.DEFAULT_CHANNEL, 'stable')
-  const defaults = { channel: 'stable', eventReminders: false }
+  const defaults = { channel: 'stable' }
   assert.deepEqual(plugin.Config({}), defaults)
   assert.deepEqual(plugin.Config({ channel: 'stable' }), defaults)
   assert.deepEqual(plugin.Config({ channel: 'beta' }), { ...defaults, channel: 'beta' })
   assert.equal(Object.hasOwn(plugin.Config({}), 'delegate'), false)
-  assert.deepEqual(plugin.Config({ eventReminders: true }), { ...defaults, eventReminders: true })
-  assert.throws(() => plugin.Config({ eventReminders: 'yes' }))
+  assert.equal(Object.hasOwn(plugin.Config({}), 'eventReminders'), false)
   assert.throws(() => plugin.Config({ channel: 'nightly' }))
 })
 
@@ -96,8 +95,8 @@ test('prebuilt allowlist covers actual root and controls TypeScript modules exac
   const privateBrowserSources = ['client-document-mapping.ts', 'client-delivery.ts', 'client-delivery-map.ts', 'client-delivery-inbox.ts', 'client-delivery-archive.ts', 'client-delivery-settings.ts', 'client-loader.ts', 'client-workflows.ts', 'client-notifications.ts', 'client-notification-sounds.ts', 'client-notification-sound-data.ts', 'client-subagents.ts', 'client-recommendation-policy.ts', 'client-settings-navigation.ts', 'client-input-overview.ts', 'client-input-progress.ts', 'client-task-progress.ts']
   assert.deepEqual(sources.filter(path => path.startsWith('client-')), [...privateBrowserSources].sort())
   assert.equal(sources.filter(path => !path.includes('/')).length, 19 + privateBrowserSources.length)
-  assert.equal(sources.filter(path => path.startsWith('controls/')).length, 53)
-  for (const file of ['recommendation-contract', 'owner-decision-policy', 'read-wait', 'delivery-map', 'delivery-map-source', 'decision-map', 'decision-map-source', 'decision-directory', 'decision-collection', 'document-receipts', 'document-view']) {
+  assert.equal(sources.filter(path => path.startsWith('controls/')).length, 54)
+  for (const file of ['run-receipts', 'recommendation-contract', 'owner-decision-policy', 'read-wait', 'delivery-map', 'delivery-map-source', 'decision-map', 'decision-map-source', 'decision-directory', 'decision-collection', 'document-receipts', 'document-view']) {
     for (const path of ['lib/controls/' + file + '.js', 'lib/types/controls/' + file + '.d.ts']) {
       for (const inventory of [packageJson.files, PACKAGE_FILES_ALLOWLIST, FIXED_PACKED_FILES]) {
         assert.ok(inventory.includes(path), 'installable bundle must include ' + path)

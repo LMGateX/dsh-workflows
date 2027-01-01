@@ -18,7 +18,7 @@ async function bindQuestions(f, decisions = [matter()]) {
 
 const request = (f, command, id = 'root') => f.runtime.deliveryMap(caller(id), id, { kind: 'decisions', ...command }, signal())
 const manage = (f, command) => f.runtime.deliveryMap(operator, 'root', { kind: 'decisions', ...command }, signal())
-const offers = async f => (await request(f, { action: 'mapped' })).recommendations
+const offers = async f => (await request(f, { action: 'prepare' })).recommendations
 const observed = async f => (await f.runtime.readObservedSession(operator, 'root', signal())).records
 async function enabledRuntime(t, durationMs = 10000, questions = []) {
   let clock = 1000
@@ -280,7 +280,7 @@ test('neither a delivery binding nor a copied owner challenge gives a child docu
   assert.equal((await request(f, command)).replayed, false)
 })
 
-test('user mapping inspection never issues a challenge or delegates mapping to a model', async t => {
+test('neither user nor agent mapping inspection issues a recommendation challenge', async t => {
   const f = await enabledRuntime(t)
   const list = () => manage(f, { action: 'mapped' })
   const receipts = () => [...f.units].find(([name]) => name.startsWith('decision_receipts_'))?.[1].read()
@@ -290,7 +290,11 @@ test('user mapping inspection never issues a challenge or delegates mapping to a
     assert.equal(view.configuration, 1)
     assert.doesNotMatch(JSON.stringify(view), /recommendations|challenge|policyEpochId/)
   }
-  await assert.rejects(request(f, { action: 'unmap', workflowId: 'flow', expectedRevision: 1, operationId: 'remove' }), { code: 'access-denied' })
+  const model = await request(f, { action: 'mapped' })
+  assert.equal(model.sources[0].mapping.section, 'decisions')
+  assert.equal(model.recommendations, undefined)
+  assert.equal(model.challenge, undefined)
+  await assert.rejects(manage(f, { action: 'prepare' }), { code: 'access-denied' })
   assert.deepEqual(await receipts(), before)
   assert.equal((await offers(f)).length, 1)
   assert.notDeepEqual(await receipts(), before)

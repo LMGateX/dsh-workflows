@@ -73,11 +73,13 @@ export declare function skillUseSnapshot({ source, content }: UserMessage): {
     revision: number;
     source?: never;
 } | undefined;
-export declare const PERSONAL_ROLE_SECTION = "workflows-personal-role";
-export declare const ROLE_EVENT_SECTION = "workflows-role-event";
-export declare function stripRuntimeContext(message: UserMessage): "unsupported" | UserMessage | null | undefined;
-export declare function hasRoleEvent(message: UserMessage): boolean;
-export declare function stripPersonalContext(message: UserMessage, current?: string): "unsupported" | UserMessage | null | undefined;
+export declare function stripRuntimeContext(message: UserMessage): "unsupported" | ({
+    source: Message["source"];
+    content: {
+        type: "text";
+        text: string;
+    }[];
+} & Pick<UserMessage, "id" | "role">) | null | undefined;
 export declare function stripPtcSystemMessage(message: SystemMessage, scope?: DeclarationScope): SystemMessage | 'unsupported' | undefined;
 interface Position {
     readonly turn: number;
@@ -94,5 +96,4 @@ export interface CollaborationReplayResult {
  * one historical node and contributes no model message, text, or tool change.
  */
 export declare function stripOwnedCollaborationReplay(session: Session, position: Position, scope?: ReplayScope): CollaborationReplayResult;
-export declare function stripPersonalReplay(session: Session, position: Position, current: string): CollaborationReplayResult;
 export {};

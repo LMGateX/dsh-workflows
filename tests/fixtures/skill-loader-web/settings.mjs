@@ -5,7 +5,6 @@ import { capabilities } from './consumption-policy.mjs'
 import { installArchive, verifyInstalledArchive, operatorGateway, ready } from './switch.mjs'
 
 const other = join(process.cwd(), 'other')
-const role = { name: 'workflows_role', args: { request: { action: 'select', skill: 'review' } } }
 const enabled = persistentUse => ({ skills: { persistentUse } })
 
 async function inheritance(run, rpc, { a, b }) {
@@ -24,7 +23,7 @@ async function inheritance(run, rpc, { a, b }) {
       const left = calls(aTurn, first), right = calls(bTurn, second)
       const references = new Map()
       for (const call of [left, right]) {
-        assert.equal(JSON.parse((await call(role)).output).status, 'selected')
+        assert.ok((await call(skill('review'))).output.includes(body('review')))
         const initial = await call(persist('local-note'))
         assert.match(section(initial.after), /BEGIN-local-note/)
         references.set(call, JSON.parse(initial.output).use.useId)
@@ -46,8 +45,7 @@ async function inheritance(run, rpc, { a, b }) {
       assert.deepEqual(await impact(), { revision: 2, cleanup: 'confirmed', incomplete: false, uses: [active(b)] })
       async function verify(call, enabled) {
         const step = await call(skill('example'))
-        assert.match(step.output, /BEGIN-example/)
-        assert.match(sources(step.before, 'runtime-context').map(text).join(' '), /REVIEW_REMINDER/)
+        assert.ok(step.output.includes(body('example')))
         assert.equal(section(step.before).includes('BEGIN-local-note'), enabled)
         const list = JSON.parse((await call(use({ action: 'list' }))).output)
         assert.equal(list.uses.length, enabled ? 1 : 0)
@@ -170,8 +168,8 @@ export async function exercise(ctx, { phase, install, scopes, saved, managed }, 
   await verifyInstalledArchive(ctx)
   const rpc = operatorGateway(ctx)
   if (install) {
-    const a = await configure(ctx, rpc, { reminder: true })
-    const b = await configure(ctx, rpc, { reminder: true, cwd: other })
+    const a = await configure(ctx, rpc)
+    const b = await configure(ctx, rpc, { cwd: other })
     const saved = await rpc('saveLoader', { next: true })
     await assert.rejects(rpc('saveLoader', { next: true }))
     assert.deepEqual(await rpc('readLoader', {}), saved)

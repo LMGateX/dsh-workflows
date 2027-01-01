@@ -10,20 +10,20 @@ import { ControlsError, invalid, record, revision } from '../controls/validation
 import { PROVIDER_NAME } from '../provider.js'
 import { SKILL_USE_SECTION as section, skillUseSnapshot } from '../silent-replay.js'
 import { isWorkflowScope } from '../loader-state.js'
-import { loaderBinding, loaderRequest, managementPosition, observeNativeReader, ownsReader, publicError, registerAccess } from '../loader-access.js'
+import { loaderBinding, loaderRequest, offeredTool, managementPosition, observeNativeReader, ownsReader, publicError, registerAccess } from '../loader-access.js'
 import { filesystemOrigin, mountSkillResults } from './skill-results.js'
 import { authoringOrigin } from './edit-access.js'
 import { AUTHORING } from './settings.js'
 import { visibleState } from './identity.js'
-import type { RolePorts } from './role.js'
-import { conflict, selectionKey } from './role-storage.js'
+import type { WorkflowManager } from './manager.js'
+import { conflict, selectionKey } from './personal-storage.js'
 import { mountRecovery, type RecoveryDecision } from './recovery.js'
 import { useHistory, type Witnessed } from './use-history.js'
 import { admitUse, projectUses, type UseMethod as Method } from './use-budget.js'
 import { managedNodes, mountUsePressure, type UseExtras } from './use-pressure.js'
 import { ownerToken } from './cache.js'
 import { methodName, project, retiredAt, reason, reference, requiredMethods, sameOrigin, useOperation, usePage, UseStorageLimit,
-  type Invalidation, type RefreshMove, type Loss, type Opening, type Origin, type Use, type UseDocument } from './use-storage.js'
+  type Invalidation, type RefreshMove, type Loss, type Opening, type Origin, type Use, type UseDocument, type UseStore } from './use-storage.js'
 
 type ResolvedMethod = Method & { refreshFrom?: Origin }
 function originOnly({ source, version, kind }: Origin): Origin { return { source, version, kind } }
@@ -126,8 +126,23 @@ function replace(session: Session, turn: number, step: number, proof?: Prepared)
   return !unsupported
 }
 
-export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() => unknown)[],
-  offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean, affected?: () => number) => boolean | undefined, epoch: () => number) {
+interface SkillUsePorts {
+  readonly useStore: () => Promise<UseStore>
+  readonly manager: WorkflowManager
+  readonly lifetime: AbortSignal
+  authoring?(agent: Agent): (() => void) | undefined
+  workspace(scope: object): string | undefined
+  persistent(scope: object): boolean
+  authorize(agent: Agent, signal: AbortSignal): Promise<{ workspace: string; current(): boolean; persistent: boolean; recovery?: { mode: 'smart' | 'compression'; preference: 'cache' | 'balanced' | 'space' } } | undefined>
+  track<T>(work: () => Promise<T>): Promise<T>
+}
+
+export function mountSkillUses(ctx: Context, ports: SkillUsePorts, disposers: (() => unknown)[],
+  offered: (agent: Agent, key: string, admission?: AbortSignal, loading?: boolean, affected?: () => number) => boolean | undefined
+    = (agent, key, ...options) => offeredTool(ctx, agent, key, ...options)) {
+  let epoch = 0
+  disposers.push(ctx.on('skills/change', () => { epoch++ }))
+  disposers.push(ctx.on('tools/change', () => { epoch++ }))
   const recovery = mountRecovery(ctx, disposers)
   const pressure = mountUsePressure(ctx, disposers)
   const nativeReader = observeNativeReader(ctx, disposers)
@@ -315,7 +330,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     }
     const { value } = saved
     if (value.revision && value.workspace !== permit.workspace) throw unavailable()
-    const start = epoch()
+    const start = epoch
     const needsLoader = loading || request?.action === 'check' && permit.persistent && ports.persistent(agent)
     const eligible = (affected?: () => number) => {
       const manager = offered(agent, name, request ? undefined : signal, needsLoader, affected)
@@ -326,7 +341,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     const entitled = eligible(request ? undefined : () => (admission ??= project(value)).active.size)
     if (entitled === undefined || !entitled && request) throw unavailable()
     const allowed = () => !signal.aborted && !ports.lifetime.aborted && session === agent.session && permit.current()
-      && (!automatic || automatic()) && (!loading || ports.persistent(agent)) && ports.workspace(agent) === permit.workspace && epoch() === start && eligible() === entitled
+      && (!automatic || automatic()) && (!loading || ports.persistent(agent)) && ports.workspace(agent) === permit.workspace && epoch === start && eligible() === entitled
     const check = () => { if (!allowed()) throw unavailable() }
     check()
     if (!saved.current()) conflict()
@@ -596,7 +611,12 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
       catch { /* Do not block a native model change on an unknown surface. */ }
       gaps.add(session)
     },
-    needsReplay: (session: Session) => gaps.has(session) || !!projected.get(session)?.text,
+    needsReplay: (session: Session) => {
+      if (!session.surface.nodes.length) return false
+      const prior = projected.get(session)
+      // Cold sessions may contain a previous publication even without an open use.
+      return gaps.has(session) || !!prior?.text || prior?.generation !== session.surface.contentGeneration
+    },
     async prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], extras: UseExtras = {},
       retry?: { turn: number; step: number }) {
       const prior = delivered.get(agent)

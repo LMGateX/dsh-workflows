@@ -55,7 +55,7 @@ description: 设计、修改、测试或发布工作流集合及其成员 Skill�
 
 复用项目术语库。遇到歧义或约束变化时，查阅[术语检查](references/terminology.zh-CN.md)。保留标识符，对照执行者、时机、范围、例外与停止条件。
 
-涉及协作时查阅[工具参考](references/collaboration-tools.zh-CN.md)。写明结果与权威来源，不把可选插件写成前提，不另建跟踪器重复登记文档事实。说明集成不可用时的做法，不得绕过授权。
+涉及协作时查阅[工具参考](references/collaboration-tools.zh-CN.md)。工作流用到文档映射时，指导获权普通主会话 Agent 用 `workflows_mapping` 和 `help` 查原件、映射字段并核实结果，不要求交用户到设置页操作。说明原件和工具不可用时的做法。不绕过授权，不另建跟踪器重复登记。
 
 ### 可选：先给 Markdown 决策图，再逐步解释
 

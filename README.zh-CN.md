@@ -1,12 +1,14 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.36.1](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.36.1) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.36.1/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.37.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.37.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.37.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。普通会话中的模型可见主工作流和附加包的有效成员归属，不注入流程指令，也不自动加载入口。协作控制独立于工作流选择。
 
+**0.37.0 · [委派与文档映射](MIGRATION.md#release-037)。** 按实际委派认职责，直接加载 Skill。获权的普通主会话 Agent 可以查询、绑定和解绑交付与裁决原件。仅支持 DSH 0.4.1-alpha.2。
+
 **0.36.0 · [调度参考与版本来源](MIGRATION.md#release-036)。** 交付可绑定工作区内的 Markdown 或纯 YAML；也可单独查看一份计划控制册。工作流详情区分发行版与执行快照。S 在父级不驻留时可利用宿主完整代理路径补全深度。
 
-**0.35.0 · [Skill 接续](MIGRATION.md#skill-continuity)。** 工作区暂未核实不再等同撤权。工作流可声明 Skill 通常由谁调用，只提示方法惯例，不认定调用者身份。仅支持原版 DSH 0.4.1-alpha.1。
+**0.35.0 · [Skill 接续](MIGRATION.md#skill-continuity)。** 工作区暂未核实不再等同撤权。仅支持原版 DSH 0.4.1-alpha.1。
 
 **0.34.0 · [在设置中绑定原件](CONTROLS.md#delivery-map)。** 用户管理交付和裁决来源。Agent 读原件，用 DSH 原生委派和消息，可选收件箱核直属回件。原生 Team 共享板不变。插件不再登记任务、跟踪责任或自动监督交付。
 
@@ -39,7 +41,7 @@
 
 **输入框上方**点「展开 Workflows 摘要」或首行右侧的 ▴「收起 Workflows 摘要」。窄屏默认收起，宽屏默认展开，浏览器分别记住选择；存储不可用时仍可切换。收起保留待裁决提示，不改变权限、订阅、计数或通知。下文输入区操作请先展开摘要。
 
-**绑定一次。** 打开「文档映射」，选择普通主会话，选「交付」「裁决单文件」或「裁决集合」。填工作区相对路径，核实[格式声明](CONTROLS.md#delivery-format)，点「核对绑定 → 确认绑定」，再查已保存的来源。工作流可以建议格式，不授予读取权、不改已有绑定。无需逐项登记。
+**绑定一次。** 直接让普通主会话 Agent [绑定指定的交付文档、裁决文件或目录](CONTROLS.md#delivery-map)。它用 `workflows_mapping` 查已有绑定、按原件填字段并回读，不用手填 JSON 或另行确认。设置页「文档映射」仍可用。读取权限和推荐支持授权由用户管理。
 
 **读数。** 点状态查节点和原因。T 只计进行中。暂停不解除责任。S 看原生运行。缺数据不按零算。Agent 直接读原文；按工作区选择 `injectT` 只提示配置参考值，不提供占用、节点状态或余量。轮内 T/S 调值随下一次自然请求更新，不唤醒 Agent。
 
@@ -71,12 +73,12 @@
 
 要让模型调用 Skill 或协作工具，请新建**标准模式**会话。内置**聊天模式**只向模型提供可用的网页工具；出现斜杠菜单候选不代表聊天模式能加载 Skill。
 
-以下为 **0.36.1 示例**，请在对应发行附件和校验清单可用后执行：
+以下为 **0.37.0 示例**，请在对应发行附件和校验清单可用后执行：
 
 ```sh
-gh release download v0.36.1 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.36.1.tgz' -p 'SHA256SUMS'
+gh release download v0.37.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.37.0.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.36.1.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.37.0.tgz"
 ```
 
 按插件管理器提示完成安装，刷新 Web 后确认加载的是对应版本。保留在用的 DSH 和资料；不要为接管编辑预设。目录位于 **DSH Host 所在机器**，仅选择模型获准读取的可信内容。
@@ -85,20 +87,7 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.36.1.tgz"
 
 退回时取消勾选、核对活动用途与未知范围、确认影响并保存，重启后核实原生。退回不结束用途；关闭持久化则使范围内用途失效。**降级不要直接换包**，见[迁移与回退](MIGRATION.md)。
 
-## 本会话工作方法
-
-作者可在 Skill 提供可选短指导。受托人通过 `workflows_role` 明确[选用或清除](docs/workflow-guide.md#personal-role)，仅查阅其他 Skill 不换职责。提示不授予权限；派工方式由工作流决定。
-
-**可选模型提示（默认关闭）。** 操作者可在启动目标 profile 时用 `--patch <路径>` 配置覆盖层设置 Host 行 `dsh-workflows` 的 `eventReminders`。不是工作区或浏览器的复选框，不弹窗。覆盖会替换整行 `config`，请保留现用渠道等字段。以下示例仅适用于其他选项均为默认值的配置：
-
-```yaml
-- id: dsh-workflows
-  config:
-    channel: stable
-    eventReminders: true
-```
-
-启用协作并允许协作观测。获权协调端还须明确选用[声明事件提示的工作方法](docs/workflow-author-guide.md#event-reminders)。收到直属消息或结束通知时，本步可附一条指路语，不额外唤醒或自动执行。关闭不影响原生消息。
+按委派确认职责、写入范围和交回对象，按名称加载对应的 Skill。读取或持续使用方法不授予权限。
 
 ## 版本化工作流
 
@@ -119,7 +108,7 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.36.1.tgz"
 
 恢复甲、复用旧空会话、分叉、创建子代理或在别区新建均不计。请留意其他页面和计划任务：若它们先在本区成功创建并登记全新顶级会话，也可能用掉这次指定。
 
-从第一步起，插件不向乙及其子代理提供主工作流、附加包、角色提醒、持久用途正文及无关的协作工具和提示。项目指令、其他 Skill 提供方和宿主限制仍然有效；同名时先核对实际来源。创作模式不增加跨会话读取权限，也不豁免编辑保护。
+从第一步起，插件不向乙及其子代理提供主工作流、附加包、持久用途正文及无关的协作工具和提示。项目指令、其他 Skill 提供方和宿主限制仍然有效；同名时先核对实际来源。创作模式不增加跨会话读取权限，也不豁免编辑保护。
 
 **普通会话只想使用助手**，可在「工作区配置 → 工作流创作助手」点「启用创作助手」。这是独立的工作区开关，默认关闭，无需主工作流，也不隔离原有方法。未绑定的集合也能检查，不会自动绑定或发布。
 
@@ -159,6 +148,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.36.1.tgz"
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.36.1/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.36.1/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.36.1/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.37.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.37.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.37.0/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

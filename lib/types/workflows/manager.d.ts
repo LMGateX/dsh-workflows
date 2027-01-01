@@ -1,13 +1,6 @@
-import type { SkillCandidate, SkillDefinition, SkillProvider, SkillSummary, SkillViewOptions } from '@deepseek-ai/dsh-skill';
-import type { RoleReference } from './role-storage.js';
+import type { SkillCandidate, SkillDefinition, SkillProvider } from '@deepseek-ai/dsh-skill';
 import { type WorkflowHost, type WorkflowScope } from './host.js';
-import { type EventReminders, type Info, type ReleaseDetails, type WorkflowRequest, type WorkflowView } from './types.js';
-export interface SkillRole extends Readonly<EventReminders> {
-    readonly source: string;
-    readonly version: string;
-    readonly text: string;
-}
-type RoleCheck = (scope: WorkflowScope, view: SkillViewOptions, expected: RoleReference) => Promise<(() => boolean) | undefined>;
+import { type Info, type ReleaseDetails, type WorkflowRequest, type WorkflowView } from './types.js';
 interface Snapshot {
     primary: string | null;
     sources: Info[];
@@ -37,10 +30,6 @@ export declare class WorkflowManager {
     private readonly unbound;
     private readonly holds;
     private generation;
-    private readonly usualRoles;
-    private readonly roleEntries;
-    private readonly roles;
-    private checkRole?;
     private readonly origins;
     private readonly registrations;
     private indexed?;
@@ -53,9 +42,6 @@ export declare class WorkflowManager {
         source: string;
         version: string;
     }) | undefined;
-    roleOf(definition: SkillDefinition): SkillRole | undefined;
-    matchesRoleEntry(summary: SkillSummary, expected: RoleReference): boolean;
-    registerRoleCheck(check: RoleCheck): () => void;
     constructor(channel: string, changed: () => void, warn: (error: string) => void, nativeNames?: ((scope: WorkflowScope, signal: AbortSignal) => Promise<Set<string>>) | undefined);
     close(): Promise<void>;
     pinnedRoot(owner: string, workspaceId: string): string | undefined;

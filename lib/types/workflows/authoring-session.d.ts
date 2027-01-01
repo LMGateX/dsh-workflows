@@ -31,6 +31,8 @@ export declare class AuthoringSessions {
     private queue;
     private suspend;
     attached(workspace: Workspace, header: SessionHeader, birth?: 'new' | 'existing'): Promise<void>;
+    /** Program-only observation never claims or suspends a pending authoring slot. */
+    captureOrdinary(workspace: Workspace, header: SessionHeader): (() => boolean) | undefined;
     active(workspace: Workspace, owner: string, live?: SessionHeader): Promise<boolean>;
     settings(workspace: Workspace, request: Exclude<AuthoringRequest, {
         action: 'status';

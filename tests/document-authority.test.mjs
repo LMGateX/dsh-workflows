@@ -26,16 +26,19 @@ test('only live ordinary owners can inspect or modify bindings and each view rea
   assert.deepEqual((await f.read()).deliveryMap.rows.map(row => row.localTicketId), ['legacy', 'B07/D02'])
   assert.equal(f.reads, 1)
   await f.created(actualAgent('helper', { parent: 'old-child', managed: true }))
-  for (const id of ['root', 'old-child', 'helper']) {
+  for (const id of ['old-child', 'helper']) {
     for (const request of [{ action: 'mapped' }, { action: 'map', mapping, operationId: 'b2', expectedRevision: 1 },
       { action: 'unmap', batch: mapping.batch, operationId: 'remove', expectedRevision: 1 }]) {
       await assert.rejects(f.runtime.deliveryMap(caller(id), id, request, signal()), { code: 'access-denied' })
-      if (id !== 'root') await assert.rejects(f.runtime.deliveryMap(operator, id, request, signal()), { code: 'access-denied' })
+      await assert.rejects(f.runtime.deliveryMap(operator, id, request, signal()), { code: 'access-denied' })
     }
   }
   assert.equal(f.reads, 1)
   await f.reopen()
   assert.equal((await f.read()).deliveryMap.configuration, 1)
+  const owner = caller('root')
+  assert.equal((await f.runtime.deliveryMap(owner, 'root', { action: 'mapped' }, signal())).configuration, 1)
+  await assert.rejects(f.runtime.deliveryMap(caller('helper'), 'root', { action: 'mapped' }, signal()), { code: 'access-denied' })
   const root = f.agents.get('root')
   f.agents.delete('root'); f.cold.set('root', root)
   await assert.rejects(unbind(f), { code: 'access-denied' })

@@ -1,4 +1,4 @@
-# DSH Workflows 0.36.1 · 协作指南 / Collaboration guide
+# DSH Workflows 0.37.0 · 协作指南 / Collaboration guide
 
 <a id="delivery-map"></a>
 ## 文档映射 / Document mappings
@@ -8,6 +8,21 @@
 **Choose the authoritative writer first.** Delivery and decisions bind independently. Maintain progress and conclusions only in the workflow’s source. The plugin does not write project files, scan the repository or run document code. Skills and direct questions require no mapping. [Reconcile before upgrading](MIGRATION.md#management-cutover).
 
 ### 核源、绑定、解绑 / Check, bind, detach
+
+**Agent 直接操作（推荐）。** 已启用对应功能且获准时，告诉普通主会话要绑定哪一份交付原件、哪一份裁决文件或目录。Agent 查指定检出，按工作流和原件填写字段，无需用户再粘贴 JSON。界面与工具共用绑定；访问权限和推荐支持授权仍由用户管理。
+
+```js
+const call = request => tools.workflows_mapping({ request })
+inspect(await call({ action: "help" }))
+inspect(await call({ action: "mapped", kind: "delivery" }))
+inspect(await call({ action: "mapped", kind: "decisions" }))
+```
+
+按种类逐页沿用 `next`，相符就停。`map` 传 `kind`、`operationId`、`expectedRevision`（该类 `configuration`）和 `mapping`；把下例格式字段与 `workflowId`、`source`、交付 `batch` 合在一层，裁决目录把 `id`、`branch` 放入 `collection`。回读核实绑定、字段和原件修订。`mappingOmitted` 表示格式过大，不是无绑定。获准 `unmap` 时传批次 `batch` 或裁决 `workflowId`，不传 `mapping`。换树另按交接要求。
+
+**Agent path (recommended).** With access enabled, ask the ordinary main-session agent to bind the designated originals. The calls above return the contract and the first page for each kind. Follow `next` unchanged. Supply fields from the actual original in `mapping`, not a nested format string. Use that kind’s `configuration` for `expectedRevision`. Reread the saved mapping and source health. Neither binding nor inspection authorizes a recommendation. User settings remain available as an alternative.
+
+### 设置页备选 / Settings alternative
 
 1. 在 Web 插件设置中核对工作区，启用完整协作和「任务与子代理参考窗口」，在「协作与资源 → 访问权限」核实「协作观测」「文档映射」。交付还需启用交付文档进度，裁决还需启用待裁决事项。保存配置后再选会话。只用收件箱不必绑定原件。
 2. 获权用户在「文档映射 → 选择映射会话」选择本工作区的**普通主会话**。不支持子会话、创作会话和 Team（含 Lead）。无法确认会话或本地读取权限时先核宿主，不能借别的会话代读或靠设置页唤醒冷会话。
@@ -255,7 +270,7 @@ Check **Collaboration → Legacy delivery evidence** under the original access b
 
 ## 先选工作区，再决定要启用什么
 
-0.16.0 的「Skill 加载器」按 Web 配置档单独保存，重启后核对当前实现；「Skill 加载 → 允许持久化加载」按全局或工作区保存，缺省允许，不要求开启协作。只关闭持久化使受影响用途失效，不清个人提醒。原生与接管模式都应对 `skill` 和 `workflows_skill_use` 同时配置权限。见[加载器与退出](docs/workflow-guide.md#temporary-uses)。
+0.16.0 的「Skill 加载器」按 Web 配置档单独保存，重启后核对当前实现；「Skill 加载 → 允许持久化加载」按全局或工作区保存，缺省允许，不要求开启协作。只关闭持久化使受影响用途失效。原生与接管模式都应对 `skill` 和 `workflows_skill_use` 同时配置权限。见[加载器与退出](docs/workflow-guide.md#temporary-uses)。
 
 用户在设置中核实默认值、工作区覆盖与显式关闭，检查全部变更后保存。遇修订冲突重读重建草稿，不丢弃离线工作区的覆盖；不再委托模型读写配置。
 
@@ -272,9 +287,9 @@ Check **Collaboration → Legacy delivery evidence** under the original access b
 - 任务以项目原件为准。按实际委派用 DSH 原生派工与消息；成员、执行、交回、复验、签收及归还分别核对。未结事项不因旧入口退出而解除。
 - Team 继续用宿主共享板和消息。改板不等于发信或唤醒。插件不维护关联、成员报告或 Team 专属计数；普通会话入口不向 Team 或 Lead 开放。
 - 工作树由工作流和 Git 管理。使用获权的原生 `enter_worktree`、`exit_worktree`，另查规范路径、仓库、分支、提交、实际使用和保管。名称与退出都不是清退许可或删除证据。插件不登记、探测或回放建树事件。
-- [本人工作方法提醒](docs/workflow-guide.md#personal-role)用 `workflows_role`，不授予业务权限。
+- 按实际委派确认职责、写区和交回对象，直接加载受托工作所需的 Skill。
 
-Read project originals. Use native dispatch, messages and Team boards; changing a board is not notification or wake-up. There is no plugin Team link, report, counter or lead exception. Check actual delegation, returns, rechecks and acceptance separately. Use native DSH and Git for worktrees. Check path, repository, branch, commit, users and custody; a name or exit proves neither cleanup rights nor deletion. Personal reminders grant no permissions.
+Read project originals. Use native dispatch, messages and Team boards; changing a board is not notification or wake-up. There is no plugin Team link, report, counter or lead exception. Check actual delegation, returns, rechecks and acceptance separately. Use native DSH and Git for worktrees. Check path, repository, branch, commit, users and custody; a name or exit proves neither cleanup rights nor deletion.
 
 ## 通知与历史 / Notifications and history
 

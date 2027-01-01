@@ -14,6 +14,8 @@ export const { test, titles } = webCases(import.meta.url)
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.36.1', commit: '582c218cb6bc52753f45fbdf942f8444d6c92603',
+    sha256: '2f9ee184ccc930aec3e3a5f1d82e9e06f9cda5c3069b36ee844864148e4b7fb7' },
   { version: '0.36.0', commit: '6826eb0357f544770ccb47c3b9d79ebae8926763',
     sha256: '41dfb97c93be1d2bf2cd4451a8582a69eb380da6c74cc195fa226b0bee893187' },
   { version: '0.35.0', commit: '3a6b946064c377c12c4140051191518916a5b258',
@@ -71,18 +73,19 @@ const releases = [
 const matrix = process.env.DSH_UPGRADE_MATRIX ?? 'representative'
 assert(['representative', 'all'].includes(matrix), 'unknown DSH_UPGRADE_MATRIX')
 const all = matrix === 'all'
-const representative = new Set(['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0'])
-const mapped = version => ['0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0'].includes(version)
+const representative = new Set(['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1'])
+const mapped = version => hasUserBindings(version) || ['0.30.0', '0.31.0', '0.32.0', '0.33.0'].includes(version)
 
 for (const { version, commit, sha256 } of releases) {
   if (!all && !representative.has(version)) continue
-  const delivery = hasUserBindings(version) ? ', inbox and personal reminder'
-    : version !== '0.16.0' ? ', retained responsibility evidence and inbox' : ''
+  const userBound = hasUserBindings(version)
+  const delivery = !userBound && version !== '0.16.0' ? ', retained responsibility evidence and inbox' : ''
   const evidence = mapped(version) ? 'single-document decisions' : 'read-only legacy evidence'
-  const identity = hasUserBindings(version) ? 'user bindings'
+  const identity = userBound ? 'user bindings, inbox'
     : version === '0.33.0' ? 'document identity, configuration history'
     : version === '0.32.0' ? 'historical identity, interrupted cleanup' : 'historical identity'
-  test(`Web upgrades ${version} directly to 0.36.1 and restores the native reader, use, ${identity} and ${evidence}${delivery} without reviving old access`,
+  const retired = userBound ? ' or replaying old reminders' : ''
+  test(`Web upgrades ${version} directly to 0.37.0 and restores the native reader, use, ${identity} and ${evidence}${delivery} without reviving old access${retired}`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -91,8 +94,8 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
   await upgrade(t, version, commit, sha256, true)
 })
 
-for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0']) {
-  if (!all && !['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0'].includes(prior)) continue
+for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1']) {
+  if (!all && !['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.36.1'].includes(prior)) continue
   test(`a disabled ${prior} installation stays disabled after upgrading Workflows`, archiveOptions, async t => {
     const { version, commit, sha256 } = releases.find(entry => entry.version === prior)
     await upgrade(t, version, commit, sha256, true)
@@ -101,7 +104,7 @@ for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1',
 
 // Read after the stock HTTP worker has exited. S knowledge may legitimately change
 // on startup; instrument rows, binding evidence and lease receipts may not.
-async function persistedEvidence(home, saved, oldVersion) {
+async function persistedEvidence(home, saved, oldVersion, disabled) {
   const id = saved.state.instance.instrumentInstanceId
   async function table(name) {
     const bytes = await readFile(join(home, '.dsh', 'storages', `workflows_${name}.json`))
@@ -141,11 +144,22 @@ async function persistedEvidence(home, saved, oldVersion) {
   } else if (!userBound) assert.deepEqual(assignments, [{ ...target, workflowId: 'upgrade', ticketIds: ['review-item'] }])
   const evidence = { instruments, assignments }
   if (oldVersion !== '0.16.0') {
-    const entries = Object.values(await table('delivery')).filter(row => row.identity.instrumentInstanceId === id)
+    const inbox = await table('delivery')
+    const entries = Object.values(inbox).filter(row => row.identity.instrumentInstanceId === id)
     assert.equal(entries.length, 1)
     const { links } = entries[0].responsibility
-    if (userBound) assert.deepEqual(links, [])
-    else {
+    if (userBound) {
+      assert.deepEqual(links, [])
+      // Retiring the tool must not delete or repurpose the archived selection.
+      evidence.roles = await table('role_context')
+      assert.deepEqual(Object.values(evidence.roles).map(row => row.selected?.skill), ['review'])
+      if (disabled) {
+        // No live reader in this branch: compare both inbox grants and the use journal on disk.
+        evidence.inbox = inbox
+        evidence.uses = await table('skill_uses')
+        assert.ok(Object.values(evidence.uses).some(row => row.changes.some(change => change.use?.useId === saved.selected.useId)))
+      }
+    } else {
       assert.equal(links.length, 1)
       assert.equal(links[0].memberRef, saved.delivery.before.link.memberRef)
       assert.equal(links[0].reports.length, saved.delivery.before.exceptions.length)
@@ -194,7 +208,7 @@ async function persistedEvidence(home, saved, oldVersion) {
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.36.1')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.37.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)
@@ -211,8 +225,9 @@ async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const installed = await cold('install')
   assert.equal(installed.application, 'applied')
   const saved = await cold('seed')
-  const original = await persistedEvidence(home, saved, oldVersion)
-  const preserved = async () => assert.deepEqual(await persistedEvidence(home, saved, oldVersion), original)
+  const readEvidence = () => persistedEvidence(home, saved, oldVersion, disabled)
+  const original = await readEvidence()
+  const preserved = async () => assert.deepEqual(await readEvidence(), original)
   if (disabled) {
     const stopped = await cold('disable')
     assert.ok(['applied', 'restart-required'].includes(stopped.application))
@@ -236,7 +251,7 @@ async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   await check()
 }
 
-test('Web refreshes 0.23.0 active uses and roles on the first cold Standard and hot PTC requests', archiveOptions, async t => {
+test('Web refreshes 0.23.0 active uses without replaying old reminders on the first cold Standard and hot PTC requests', archiveOptions, async t => {
   const { home, http } = await isolatedWeb(t)
   await archive(t, home)
   const previous = process.env.DSH_WORKFLOWS_023_TARBALL

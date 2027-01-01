@@ -85,7 +85,7 @@ inspect(state)
 | 状态 | 当前加载器 / 下次启动 / 待重启 / 未能确认 | Current loader / Next startup / Restart required / Unverified |
 | 提示 | 保存不会重启 DSH。关后重启将恢复原生加载器。 | Saving does not restart DSH. Turn off and restart to restore the native loader. |
 | 全局 / 工作区 | 允许持久化加载 · 继承全局 / 开 / 关 | Allow persistent loading · Inherit / On / Off |
-| 撤回 | 禁止后停止提供持续正文，原用途失效；普通读取与个人提醒不受此项影响。 | Turning this off invalidates uses and withdraws persistent bodies. Ordinary reads and personal reminders are unchanged. |
+| 撤回 | 禁止后停止提供持续正文，原用途失效；普通读取不受此项影响。 | Turning this off invalidates uses and withdraws persistent bodies. Ordinary reads are unchanged. |
 | 预算 | 新方法未加入：余量不足。已在用的方法未被挤出。 | Not added: insufficient headroom. Existing methods were not displaced. |
 | 未接管 | 此预设采用其他声明，未接管；请检查实际来源。 | Another declaration controls this preset. Check its source. |
 

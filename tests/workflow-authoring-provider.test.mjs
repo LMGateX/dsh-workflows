@@ -188,7 +188,6 @@ test('authoring owner and child offer only the assistant, without binding, resol
     assert.equal(await ctx.skills.get('review', lookup), undefined)
     const assistant = await ctx.skills.get(name, lookup)
     assert.match(assistant.content, /workflows_edit/)
-    assert.equal(manager.roleOf(assistant), undefined)
     assert.equal(manager.originOf(assistant), undefined)
     assert.equal(manager.membership(agent.id, a.id), undefined)
   }

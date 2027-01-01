@@ -180,9 +180,10 @@ test('compaction removes only attributed collaboration content and keeps unrelat
   const keptSection = { name: 'workspace', text: 'Unrelated workspace context.' }
   const ownedSection = { name: 'workflows-controls', text: 'OWNED_POINTER' }
   const personal = { name: 'workflows-personal-role', text: 'PERSONAL_GUIDANCE' }
-  const source = { kind: 'runtime-context', form: 'snapshot', sections: [ownedSection, personal, keptSection] }
+  const event = { name: 'workflows-role-event', text: 'OBSOLETE_EVENT' }
+  const source = { kind: 'runtime-context', form: 'snapshot', sections: [ownedSection, personal, event, keptSection] }
   const reminder = inner => `<system-reminder>\nThe following information describes your current session:\n\n${inner}\n</system-reminder>`
-  const mixed = user(reminder('OWNED_POINTER\n\nPERSONAL_GUIDANCE\n\nUnrelated workspace context.'), source)
+  const mixed = user(reminder('OWNED_POINTER\n\nPERSONAL_GUIDANCE\n\nOBSOLETE_EVENT\n\nUnrelated workspace context.'), source)
   const formatUnknown = user('NONCANONICAL WRAPPER - OWNED_POINTER', source)
   const last = user('Unrelated final turn material.')
   const original = session.snapshotEvents()

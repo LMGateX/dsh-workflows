@@ -2,14 +2,14 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { isDeepStrictEqual } from 'node:util'
 import type { Message, RequestMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
-import type { mountRoles } from '../workflows/role.js'
+import type { mountSkillUses } from '../workflows/skill-use.js'
 import type { DeliveryProposal } from './delivery-service.js'
 import { applyDeliverySurface, clearDeliverySurface, deliverySurfaceWitness, hasDeliverySurface, planDeliverySurface, type DeliverySurfacePlan } from './delivery-surface.js'
 
 interface Position { agent: Agent; signal: AbortSignal; turn: number; step: number }
-type Roles = ReturnType<typeof mountRoles>
+type SkillUses = ReturnType<typeof mountSkillUses>
 /** Explicit allowlist: no source ids, paths, content, usage reasons or provider metadata. */
-export function deliveryMetrics(proof: ReturnType<Roles['delivery']>) {
+export function deliveryMetrics(proof: ReturnType<SkillUses['delivery']>) {
   const p = proof?.actual
   const price = p?.mode === 'metered' ? { measuredTokens: p.measuredTokens, replacedTokens: p.replacedTokens,
     candidateTokens: p.candidateTokens, pendingTokens: p.pendingTokens, totalTokens: p.totalTokens, limitTokens: p.limitTokens,
@@ -68,10 +68,10 @@ interface Witness extends Position {
 
 /** No message is queued by this component. The plan is applied only after a real
  * step/start or the native loop’s explicit decision to retry that exact step. */
-export function deliverySteps(roles: Roles,
+export function deliverySteps(uses: SkillUses,
   offer: (position: Position, claimed: readonly UserMessage[], quiet: boolean) => Promise<DeliveryProposal | undefined>,
   optional: (message: UserMessage) => boolean,
-  warn: () => void, roleEvents: boolean, report: (value: unknown) => void,
+  warn: () => void, report: (value: unknown) => void,
   estimate?: (message: Message) => number | undefined) {
   const previous = new WeakMap<Agent, string>()
   const meters = new WeakMap<Session, ReturnType<typeof requestMeter>>()
@@ -104,8 +104,7 @@ export function deliverySteps(roles: Roles,
     const extras = { optional: messages.filter(optional), ...(plan && { remove: plan.remove,
       current: plan.append.filter(m => m !== hint), missing: !!proposal?.missing || !!plan.missing.length,
       ...(plan.gap && { gap: plan.gap }), ...(hint && { hint }) }) }
-    const budget = retry ? await roles.retry(agent, signal, turn, step, extras)
-      : await roles.prepare(agent, signal, messages, roleEvents ? claimed : [], extras)
+    const budget = await uses.prepare(agent, signal, messages, extras, retry ? { turn, step } : undefined)
     const publish = () => {
       if (signal.aborted || agent.session !== session) return
       const witness: Witness = { agent, signal, turn, step, session, retry, reuse: !!proposal?.reuse, shed: budget.shed }
@@ -119,7 +118,7 @@ export function deliverySteps(roles: Roles,
             if (budget.current.length) witness.recoveryMs = Math.round(performance.now() - began)
           }
           if (ok && proposal?.current.length) witness.originals = proposal.current
-          if (ok && proposal?.reminder) witness.reason = hint && !budget.hint ? budget.roleHint ? 'existing' : 'capacity' : proposal.reminder.reason
+          if (ok && proposal?.reminder) witness.reason = hint && !budget.hint ? 'capacity' : proposal.reminder.reason
           if (ok && budget.hint && proposal) witness.reminder = { message: budget.hint, seen: proposal.witnessed }
         } else if (hasDeliverySurface(session)) ok = clearDeliverySurface(session, turn, step)
         if (!ok) clearDeliverySurface(session, turn, step)
@@ -128,7 +127,7 @@ export function deliverySteps(roles: Roles,
         try { clearDeliverySurface(session, turn, step) } catch { /* reported below */ }
       }
       if (!ok) warn()
-      roles.reconcile(agent, signal, turn, step, ok)
+      uses.reconcile(agent, signal, turn, step, ok)
       active.set(agent, witness)
     }
     return { publish, shed: budget.shed, handoff: proposal?.handoff, valid: proposal?.valid }
@@ -143,7 +142,7 @@ export function deliverySteps(roles: Roles,
     async witness(agent: Agent, signal: AbortSignal, messages: readonly RequestMessage[]) {
       const w = active.get(agent)
       if (!w || w.signal !== signal || signal.aborted || w.session !== agent.session) return
-      roles.witness(agent, signal, w.turn, w.step, messages)
+      uses.witness(agent, signal, w.turn, w.step, messages)
       const candidate = w.reminder
       const shown = !!candidate && messages.some(m => m.role === 'user' && m.id === candidate.message.id
         && isDeepStrictEqual(m.source, candidate.message.source) && isDeepStrictEqual(m.content, candidate.message.content))
@@ -151,7 +150,7 @@ export function deliverySteps(roles: Roles,
       delete w.originals
       try {
         const present = expected ? deliverySurfaceWitness(messages, expected, w.session, w.reuse).length : 0
-        const metrics = deliveryMetrics(roles.delivery(agent, w.turn, w.step))
+        const metrics = deliveryMetrics(uses.delivery(agent, w.turn, w.step))
         const selected = expected?.length ?? 0
         const meter = meters.get(w.session) ?? requestMeter()
         if (!metrics.uses && !w.restored && !previous.has(agent) && !w.retry) return

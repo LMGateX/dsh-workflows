@@ -3,29 +3,26 @@ import { isDeepStrictEqual } from 'node:util'
 import { body, persist, program, text, use } from './consumption-agent.mjs'
 import { capabilities } from './consumption-policy.mjs'
 
-export function observeRequest(request) {
+function observeRequest(request) {
   const methods = [], changes = []
-  let role = false
   request.messages.forEach((message, index) => {
     const source = message.source
     if (source?.kind === 'workflows-skill-use') {
       if (source.form === 'method') methods.push(index)
       if (source.form === 'uses' && text(message).startsWith('Workflows temporary Skills. Changes')) changes.push(index)
     }
-    if (source?.kind === 'runtime-context' && source.sections?.some(s => s.name === 'workflows-personal-role'
-      && s.text.includes('REVIEW_REMINDER')) && text(message).includes('REVIEW_REMINDER')) role = true
   })
-  return { methods, changes, role, bytes: Buffer.byteLength(JSON.stringify(request.messages)) }
+  return { methods, changes, bytes: Buffer.byteLength(JSON.stringify(request.messages)) }
 }
 
 // Identify the original block, not every reference that can now share it.
 // Later references must be witnessed separately by a matching delta.
-function supplied(request, ref) {
+function supplied(request, ref, skill = 'editor') {
   const { methods } = observeRequest(request)
   return methods.filter(i => {
     const m = request.messages[i]
-    return m.source.useId === ref.useId && text(m).startsWith('Skill: editor (workflow, unversioned).') &&
-      text(m).split('\n', 2)[1]?.includes(ref.version) && text(m).endsWith(`\n${body('editor')}`)
+    return m.source.useId === ref.useId && text(m).startsWith(`Skill: ${skill} (workflow, unversioned).`) &&
+      text(m).split('\n', 2)[1]?.includes(ref.version) && text(m).endsWith(`\n${body(skill)}`)
   })
 }
 
@@ -62,11 +59,11 @@ export async function requestProof(ctx, run) {
     }
     function check(label, action, expected, original = action.value.use) {
       const { value, before, turn, step } = action
-      const { methods, changes, bytes, role } = observeRequest(before)
+      const { methods, changes, bytes } = observeRequest(before)
       const positions = supplied(before, original)
       assert.equal(positions.length, Number(expected === 'verified'), label)
       const receipt = value.body
-      observations.push({ preset, label, turn, step, methods, changes, positions, role, bytes, expected,
+      observations.push({ preset, label, turn, step, methods, changes, positions, bytes, expected,
         actual: receipt?.state ?? 'missing', scope: receipt?.scope === 'this_request',
         reason: receipt?.reason === (expected === 'verified' ? undefined : 'not-provided'),
         hint: typeof receipt?.hint === 'string' && !!receipt.hint.trim() })
@@ -77,7 +74,8 @@ export async function requestProof(ctx, run) {
     assert.equal(first.value.current, 'active')
     check('fresh', first, 'incomplete')
     const ref = first.value.use
-    await invoke(persist('review'))
+    const review = await invoke(persist('review'))
+    assert.equal(review.value.status, 'selected')
     const repeat = await invoke(open)
     assert.equal(repeat.value.status, 'reused')
     assert.equal(repeat.value.current, 'active')
@@ -100,16 +98,16 @@ export async function requestProof(ctx, run) {
     assert.equal(replacement.value.use.version, ref.version)
     assert.equal(supplied(replacement.before, ref).length, 1)
     check('reopen', replacement, 'incomplete')
-    const role = await invoke({ name: 'workflows_role', args: { request: { action: 'select', skill: 'review' } } })
-    assert.equal(role.value.status, 'selected')
+    const ready = await invoke(use({ action: 'check', required: ['editor', 'review'] }))
+    assert.deepEqual(ready.value, { status: 'complete' })
     const service = ctx.agentPresets.serviceFor(agent, 'compaction')
     assert.ok(await service.compactNow(agent, new AbortController().signal))
-    assert.ok(!agent.session.deriveMessages().some(m => text(m).includes('BEGIN-editor')))
+    assert.ok(!agent.session.deriveMessages().some(m => /BEGIN-(editor|review)/.test(text(m))))
     const retried = await invoke(open, true)
     assert.equal(retried.value.use.useId, replacement.value.use.useId)
     for (const request of [retried.failedAttempt, retried.before]) {
-      assert.equal(observeRequest(request).role, true)
       assert.equal(supplied(request, replacement.value.use).length, 1)
+      assert.equal(supplied(request, review.value.use, 'review').length, 1)
     }
     check('retry-after-compaction', retried, 'verified')
 

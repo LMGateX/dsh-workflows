@@ -35,7 +35,7 @@ if (hostRoot) {
 const signal = () => new AbortController().signal
 const retiredTools = [
   'workflows_record', 'workflows_assign', 'workflows_delegate', 'workflows_responsibility', 'workflows_team',
-  'workflows_audit', 'workflows_mapping', 'workflows_controls', 'workflows_history',
+  'workflows_audit', 'workflows_controls', 'workflows_history',
   'workflows_resource', 'workflows_window', 'workflows_worktree', 'workflows_decision',
 ]
 function agent(id, cwd, origin, parentSession) {

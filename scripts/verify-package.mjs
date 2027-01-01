@@ -339,6 +339,7 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'lib/controls/owner-decision-policy.js',
   'lib/controls/runtime-state.js',
   'lib/controls/native-executions.js',
+  'lib/controls/run-receipts.js',
   'lib/controls/history.js',
   'lib/types/controls/history.d.ts',
   'lib/types/controls/windows.d.ts',
@@ -349,6 +350,7 @@ export const PACKAGE_FILES_ALLOWLIST = Object.freeze([
   'lib/types/controls/owner-decision-policy.d.ts',
   'lib/types/controls/runtime-state.d.ts',
   'lib/types/controls/native-executions.d.ts',
+  'lib/types/controls/run-receipts.d.ts',
   ...DELIVERY_FILES,
   ...COMPUTE_FILES,
   ...['bridge', 'skill', 'loader', 'loader-catalog', 'loader-state', 'loader-access'].flatMap(name => [
@@ -447,6 +449,7 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'lib/controls/owner-decision-policy.js',
   'lib/controls/runtime-state.js',
   'lib/controls/native-executions.js',
+  'lib/controls/run-receipts.js',
   'lib/controls/history.js',
   'lib/types/controls/history.d.ts',
   'lib/types/controls/windows.d.ts',
@@ -457,12 +460,13 @@ export const FIXED_PACKED_FILES = Object.freeze([
   'lib/types/controls/owner-decision-policy.d.ts',
   'lib/types/controls/runtime-state.d.ts',
   'lib/types/controls/native-executions.d.ts',
+  'lib/types/controls/run-receipts.d.ts',
   ...DELIVERY_FILES,
   ...COMPUTE_FILES,
   ...['bridge', 'skill', 'loader', 'loader-catalog', 'loader-state', 'loader-access'].flatMap(name => [
     `lib/${name}.js`, `lib/types/${name}.d.ts`,
   ]),
-  ...['authoring-session', 'cache', 'contract', 'edit-access', 'edit-notices', 'git-releases', 'host', 'identity', 'loader', 'manager', 'prepare', 'protection', 'release-evidence', 'role', 'role-storage', 'session-policy', 'settings', 'skill-results', 'skill-use', 'source-tree', 'subscriptions', 'types', 'use-budget', 'use-history', 'recovery', 'use-pressure', 'use-storage', 'validate', 'versions'].flatMap(name => [
+  ...['authoring-session', 'cache', 'contract', 'edit-access', 'edit-notices', 'git-releases', 'host', 'identity', 'loader', 'manager', 'prepare', 'protection', 'release-evidence', 'personal-storage', 'session-policy', 'settings', 'skill-results', 'skill-use', 'source-tree', 'subscriptions', 'types', 'use-budget', 'use-history', 'recovery', 'use-pressure', 'use-storage', 'validate', 'versions'].flatMap(name => [
     `lib/workflows/${name}.js`, `lib/types/workflows/${name}.d.ts`,
   ]),
   'LICENSE',
@@ -606,12 +610,12 @@ export function matchesPackedFileBytes(path, sourceBytes, packedBytes) {
 const EXPECTED_LOCALE_META = Object.freeze(Object.fromEntries(Object.entries({
   "locale/en.json": {
     "title": "DSH Workflows",
-    "description": "Choose a primary workflow and optional Skill packs per workspace. Matt Pocock is the default. Bind only trusted folders: the model reads their instructions. Branch mode reads local commits only. Web uses the native Skill loader unless you opt in and restart. Collaboration is optional. In Document mappings, select an ordinary main session and confirm local sources for progress and pending questions. Recommendation support requires separate user preauthorization.",
+    "description": "Choose a primary workflow and optional Skill packs per workspace. Matt Pocock is the default. Bind only trusted folders: the model reads their instructions. Branch mode reads local commits only. Web uses the native Skill loader unless you opt in and restart. Collaboration is optional. An authorized ordinary main-session agent can bind progress and decision documents directly. Settings are also available. Recommendation support requires separate user preauthorization.",
     "detail": "docs/DETAIL.md"
   },
   "locale/zh.json": {
     "title": "DSH Workflows 工作流",
-    "description": "按工作区选择主工作流和附加 Skills 包，默认使用 Matt Pocock。模型可读取指令，请只绑定可信目录。分支模式只读本地提交。Web 默认使用原生 Skill 加载器，可选由 Workflows 接管，重启生效。协作可单独启用。在「文档映射」选择普通主会话，确认进度和待裁决问题的本地来源。推荐支持须用户单独预授权。",
+    "description": "按工作区选择主工作流和附加 Skills 包，默认使用 Matt Pocock。模型可读取指令，请只绑定可信目录。分支模式只读本地提交。Web 默认使用原生 Skill 加载器，可选由 Workflows 接管，重启生效。协作可单独启用。普通主会话的 Agent 可按授权直接绑定交付文档和裁决文件或目录，也可在设置中操作。推荐支持须用户单独预授权。",
     "detail": "docs/DETAIL.zh.md"
   }
 }).map(([path, meta]) => [path, Object.freeze(meta)])))
@@ -632,7 +636,7 @@ async function requirePackageLocales(root) {
 }
 
 export function validatePackagePolicy(packageJson) {
-  assert(PACKAGE_FILES_ALLOWLIST.length === 504, 'internal package allowlist count must remain exactly 504')
+  assert(PACKAGE_FILES_ALLOWLIST.length === 506, 'internal package allowlist count must remain exactly 506')
   assert(FIXED_PACKED_FILES.length === EXPECTED_FIXED_PACKED_FILES, 'internal fixed package file count must remain exactly ' + EXPECTED_FIXED_PACKED_FILES)
   assert(new Set(PACKAGE_FILES_ALLOWLIST).size === PACKAGE_FILES_ALLOWLIST.length && new Set(FIXED_PACKED_FILES).size === FIXED_PACKED_FILES.length, 'duplicate internal package allowlist paths')
   const libPatterns = PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('lib/'))

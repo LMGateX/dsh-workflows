@@ -45,7 +45,7 @@ export const PACKAGE_NAME = '@lmgatex/dsh-workflows'
 export const TAB_KIND = 'workflows-collaboration'
 export const TAB_ID = PACKAGE_NAME + ':collaboration'
 export const ROW_KEY = PACKAGE_NAME + '#dsh-workflows'
-export const OWN_TOOL_NAMES = ['workflows_recommendation'] as const
+export const OWN_TOOL_NAMES = ['workflows_mapping', 'workflows_recommendation'] as const
 export const UNSUPPORTED_SEATS = Object.freeze([
   { key: 'secondary-header', reason: 'No additive full-width secondary session header slot.' },
   { key: 'persistent-session-list-badge', reason: 'Native leading decoration is idle-only; hover detail is hover-only.' },
@@ -2304,7 +2304,7 @@ function AccessSettings(props: { readonly text: DecisionText; readonly preview: 
     const label = settingLabel(text, ACCESS_LABELS[name])
     const selected = explicit === undefined ? 'inherit' : explicit === true ? 'on' : 'off'
     const hint = name === 'record' ? text('允许读取协作状态。收件还需独立授权。', 'Allow collaboration observations. Inbox access requires a separate grant.')
-      : text('允许普通主会话的用户管理交付和裁决文档的绑定。', 'Allow users to manage delivery and decision mappings in ordinary main sessions.')
+      : text('允许用户和普通主会话的 Agent 直接管理交付与裁决文档的绑定。', 'Allow users and agents in ordinary main sessions to manage delivery and decision mappings directly.')
     return h('label', { key: name, style: { ...settingsField, alignItems: 'baseline', justifyContent: 'space-between' } },
       h('span', { style: { flex: '1 1 220px', minWidth: 0 } },
         h('strong', { style: { fontWeight: 600 } }, label),
@@ -2697,8 +2697,8 @@ export function SettingsPage(props: PluginConfigViewProps & DeliveryConnection &
     h('p', { style: settingsCaption }, text('已保存策略：', 'Saved policy: '), savedUse,
       savedUse !== previewUse ? text('；保存后：', '; after saving: ') + previewUse : null),
     cleanupStatus ? h('p', { style: settingsCaption }, text(`已保存修订 ${saved.revision}：`, `Saved revision ${saved.revision}: `), cleanupStatus) : null,
-    h('p', { style: settingsHint }, text('禁止后停止提供持续正文，原用途失效；普通读取与个人提醒不受此项影响。',
-      'Turning this off invalidates uses and withdraws persistent bodies. Ordinary reads and personal reminders are unchanged.')))
+    h('p', { style: settingsHint }, text('禁止后停止提供持续正文，原用途失效；普通读取不受此项影响。',
+      'Turning this off invalidates uses and withdraws persistent bodies. Ordinary reads are unchanged.')))
   const recoverySelect = (key: keyof EffectivePolicy['recovery'], label: string, options: readonly RecoveryValue[]) => {
     const field = `recovery.${key}` as const
     const labels = recoveryLabels(text)

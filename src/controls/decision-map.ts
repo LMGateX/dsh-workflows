@@ -232,7 +232,8 @@ export async function openDecisionMap(instance: InstrumentInstance,
     flight = { force, value }
     return value
   }
-  return { get active() { return !!session().bindings.length }, get configuration() { return session().receipts.length }, apply, view }
+  return { get active() { return !!session().bindings.length }, get configuration() { return session().receipts.length }, apply, view,
+    mapping: (workflowId: string) => session().bindings.find(b => b.workflowId === workflowId) }
 }
 
 export function mappedDecisionsPage(view: DecisionMapView | undefined, configuration: number, request: unknown) {

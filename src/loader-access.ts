@@ -82,7 +82,6 @@ export function ownsLoader(ctx: Context, tool?: ToolDefinition) {
   return !!tool && tool.name === 'skill' && owners.get(tool) === ctx[Context.root]
 }
 const name = 'workflows_skill_use'
-const role = 'workflows_role'
 interface Position { turn: number; step: number; name: string }
 interface Capture {
   step: ToolStep
@@ -139,13 +138,13 @@ export function loaderMode(ctx: Context, agent: Agent, reader: ToolDefinition, e
     return 'pending'
   }
   if (!entry.persistent(agent)) return 'ordinary'
-  const result = offeredTool(ctx, agent, name, undefined, signal, true)
+  const result = offeredTool(ctx, agent, name, signal, true)
   return result === false ? 'ordinary' : result ? 'enhanced' : 'pending'
 }
 
 // false means independent evidence of withdrawal. Missing declarations,
 // stale observations and a registration gap are not such evidence.
-export function offeredTool(ctx: Context, agent: Agent, key: string, roleTool?: ToolDefinition,
+export function offeredTool(ctx: Context, agent: Agent, key: string,
   admission?: AbortSignal, loading = false, countAffected?: () => number): boolean | undefined {
   const entry = access.get(ctx[Context.root])
   if (!entry) return
@@ -156,7 +155,7 @@ export function offeredTool(ctx: Context, agent: Agent, key: string, roleTool?: 
   const inherited = () => ctx.tools.getRegistration('skill', scopeParentOf(agent))
   const inspect = (binding: string) => {
     const current = ctx.tools.getRegistration(binding, agent)
-    const expected = binding === name ? entry.tool : binding === role ? roleTool : undefined
+    const expected = binding === name ? entry.tool : undefined
     const same = !proof || proof.registrations.has(binding) && proof.registrations.get(binding) === current
     const declared = proof ? proof.ptc ? proof.names?.has(binding) === true
       : !!current && proof.step.declares(current) : !ptc
@@ -223,7 +222,7 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
     if (agent && toolStep?.agent === agent && !pinned.has(toolStep)) {
       const ptc = toolStep.declarations.some(t => t.name === 'run_code')
       const registrations = new Map<string, ToolDefinition | undefined>()
-      for (const key of ['skill', name, role]) registrations.set(key, ctx.tools.getRegistration(key, agent))
+      for (const key of ['skill', name]) registrations.set(key, ctx.tools.getRegistration(key, agent))
       const proof = { session: agent.session, step: toolStep, signal, ptc, issued: epoch, workspace: workspace(agent), registrations }
       pinned.set(toolStep, proof)
       captures.set(agent, proof)
@@ -279,7 +278,7 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
       const names = sdk && declaredBindings(sdk.text)
       // A retry can remove but cannot introduce a declaration.
       const kept = new Set<string>()
-      for (const key of ['skill', name, role]) {
+      for (const key of ['skill', name]) {
         if (names?.has(key) && (!proof.names || proof.names.has(key))) kept.add(key)
       }
       proof.names = kept

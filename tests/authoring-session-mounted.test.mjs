@@ -581,7 +581,9 @@ for (const kind of ['enhanced', 'native']) {
         assert.ok(!step.tools.includes('workflows_edit'))
         assert.deepEqual(step.names, ['independent', 'old-extra', 'old-main'])
         assert.ok(!step.tools.includes('workflows_controls') && !step.tools.includes('workflows_record'))
-        for (const tool of ['skill', 'workflows_recommendation', 'workflows_role', 'workflows_skill_use']) {
+        assert.ok(!step.tools.includes('workflows_role'))
+        assert.doesNotMatch(step.text, /LEGACY_ROLE/)
+        for (const tool of ['skill', 'workflows_recommendation', 'workflows_mapping', 'workflows_skill_use']) {
           assert.ok(step.tools.includes(tool), tool)
         }
         assert.match(step.text, /LEGACY_COLLECTION_main/)
@@ -590,8 +592,7 @@ for (const kind of ['enhanced', 'native']) {
       }
       const older = await f.start(f.attach('older'))
       await ordinary(older)
-      const selected = await f.execute('workflows_role', { request: { action: 'select', skill: 'old-main' } }, older)
-      assert.equal(selected.value.status, 'selected')
+      assert.equal((await f.execute('workflows_role', { request: { action: 'select', skill: 'old-main' } }, older)).isError, true)
       const pin = await host.session('older', 'W')
       assert.equal(pin.sessionMode, 'follow')
       await f.arm(await f.read())
@@ -622,8 +623,7 @@ for (const kind of ['enhanced', 'native']) {
       await ordinary(await f.start(f.attach('later')))
       assert.deepEqual(await host.read('W'), settings)
       assert.deepEqual(await host.session('older', 'W'), pin)
-      const current = await f.execute('workflows_role', { request: { action: 'current' } }, older)
-      assert.deepEqual(current.value, selected.value)
+      assert.equal((await f.execute('skill', { name: 'old-main' }, older)).value.content, 'LEGACY_BODY_main')
       assert.equal((await f.status('author')).active, true)
 
       await f.runtime.savePolicy(operator, policy(undefined, { skills: { enabled: false } }), 1, signal())

@@ -4,8 +4,7 @@ export interface Source { git?: { branch: string; commit: string; tree: string }
 // path = directory or repository root (absolute or workspace-relative); subdir relative to path.
 export interface SkillInfo { name: string; description: string }
 export interface ActiveUseCount { workspaceId: string; skill: string; count: number }
-export interface EventReminders { onMessage?: string; onSettled?: string }
-export interface LoadedSkill extends SkillInfo, EventReminders { content: string; resourcePath: string; roleContext?: string; usualRole?: string }
+export interface LoadedSkill extends SkillInfo { content: string; resourcePath: string }
 export interface ReleaseEvidence {
   status: 'verified' | 'unverified'
   sourceKind: 'git' | 'directory'

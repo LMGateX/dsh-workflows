@@ -1,4 +1,4 @@
-import type { DeliveryProgress, DeliveryRow } from './delivery-map-source.js';
+import type { DeliveryMapping, DeliveryProgress, DeliveryRow } from './delivery-map-source.js';
 import type { InstrumentInstance } from './state.js';
 import { type VersionedStorage } from './versioned-storage.js';
 export type DeliverySourceReader = (instance: InstrumentInstance, source: string, signal: AbortSignal, preserveBom?: boolean) => Promise<{
@@ -37,6 +37,7 @@ export declare function openDeliveryMap(instance: InstrumentInstance, open: <T e
         current: DeliveryMapView | undefined;
         lookup: (workflowId: string, localTicketId: string) => string | undefined;
     }>;
+    mapping: (batch: string) => DeliveryMapping | undefined;
     includes: (workflowId: string, localTicketId: string) => boolean;
 }>;
 /** Agent-facing pages describe only bindings and source health, never GUI facts. */

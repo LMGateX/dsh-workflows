@@ -2,7 +2,7 @@ import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
 import type { AuthoringRequest, AuthoringView } from '../controls/remote-contract.js'
 import { array, ControlsError, freeze, id, increment, invalid, record, revision } from '../controls/validation.js'
-import { createDomainVersionedStorage, immutableDocumentParser, type VersionedTable } from '../controls/versioned-storage.js'
+import { createDomainVersionedStorage, immutableDocumentParser, versionedStorageProof, type VersionedTable } from '../controls/versioned-storage.js'
 
 interface Birth { id: string; createdAt: number }
 interface Reservation { since: number; existing: readonly string[]; uncertain?: true }
@@ -121,6 +121,18 @@ export class AuthoringSessions {
     const clear = () => { if (this.attaching.get(header.id) === operation) this.attaching.delete(header.id) }
     void operation.then(clear, clear)
     return operation
+  }
+
+  /** Program-only observation never claims or suspends a pending authoring slot. */
+  captureOrdinary(workspace: Workspace, header: SessionHeader): (() => boolean) | undefined {
+    const storage = createDomainVersionedStorage(this.table, workspace.id, parseAuthoringState)
+    const proof = versionedStorageProof(storage)
+    const current = () => !this.attaching.has(header.id) && !this.owners.has(header.id)
+      && !this.writes.has(workspace.id) && versionedStorageProof(storage) === proof
+    if (typeof proof !== 'number' || !current()) return undefined
+    const raw = this.table.get(workspace.id)
+    const pending = raw === undefined ? undefined : parseAuthoringState(raw).pending
+    return pending && this.candidate(pending, header) ? undefined : current
   }
 
   async active(workspace: Workspace, owner: string, live?: SessionHeader): Promise<boolean> {

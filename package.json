@@ -1,6 +1,6 @@
 {
   "name": "@lmgatex/dsh-workflows",
-  "version": "0.36.1",
+  "version": "0.37.0",
   "private": true,
   "publishConfig": {
     "executableFiles": [
@@ -113,6 +113,7 @@
     "lib/controls/owner-decision-policy.js",
     "lib/controls/runtime-state.js",
     "lib/controls/native-executions.js",
+    "lib/controls/run-receipts.js",
     "lib/controls/history.js",
     "lib/types/controls/history.d.ts",
     "lib/types/controls/windows.d.ts",
@@ -123,6 +124,7 @@
     "lib/types/controls/owner-decision-policy.d.ts",
     "lib/types/controls/runtime-state.d.ts",
     "lib/types/controls/native-executions.d.ts",
+    "lib/types/controls/run-receipts.d.ts",
     "lib/controls/delivery-map.js",
     "lib/types/controls/delivery-map.d.ts",
     "lib/controls/delivery-map-source.js",

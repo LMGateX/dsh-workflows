@@ -384,7 +384,7 @@ test('list observations are gated by committed policy and default to off', async
   visibility.dispose()
 })
 
-test('only users manage mappings and policy; the client has no model grant, responsibility or audit settings endpoint', async t => {
+test('users retain mapping management and exclusive policy control; the client has no model grant, responsibility or audit settings endpoint', async t => {
   const fixture = contextFixture()
   t.after(() => { for (const effect of fixture.effects.reverse()) effect?.() })
   await client.apply(fixture.ctx)
@@ -420,7 +420,7 @@ test('sourceView keeps English wire action and target values without a translate
 test('timeline registration claims exactly this package tools and retains historical result blocks', async () => {
   const fixture = contextFixture(); await client.apply(fixture.ctx)
   const keys = fixture.entries.filter(row => row.options?.name === 'tool.call.toolview').map(row => row.options.key)
-  assert.deepEqual(keys, ['workflows_recommendation'])
+  assert.deepEqual(keys, ['workflows_mapping', 'workflows_recommendation'])
   assert.deepEqual(client.OWN_TOOL_NAMES, keys)
   const summaries = new client.SummaryScheduler(async () => ok({ rows: [] }))
   const block = { kind: 'tool-result', time: 1, seq: 2, call: null, content: [{ type: 'text', text: 'original historical result' }], isError: false }

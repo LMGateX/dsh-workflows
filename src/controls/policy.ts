@@ -107,9 +107,11 @@ export function recordTool(policy: EffectivePolicy): ToolSelection['record'] {
 /** Select names, not authority. Actual registration and caller authorization are still mandatory. */
 export function selectedTools(policy: EffectivePolicy, owner: boolean): string[] {
   // Old sparse policy keys remain readable but cannot register retired tools.
-  return owner && fullCollaboration(policy) && recordTool(policy) && policy.tools.window
-    && policy.features.windows.requested && policy.features.pendingDecisions.status === 'configured'
-    ? ['workflows_recommendation'] : []
+  if (!owner || !fullCollaboration(policy) || !recordTool(policy) || !policy.tools.window || !policy.features.windows.requested)
+    return []
+  const decisions = policy.features.pendingDecisions.status === 'configured'
+  if (decisions) return ['workflows_mapping', 'workflows_recommendation']
+  return policy.features.ticketProgress.status === 'configured' ? ['workflows_mapping'] : []
 }
 
 /** No new-work automation and no guessed numeric capacities. */
@@ -264,8 +266,7 @@ function useBlock(skillsEnabled: boolean, persistentUse: boolean): SkillUseBlock
 }
 
 /** For administrative cleanup of saved references only, never for admission.
- * null selects the defaults for workspaces not mentioned in either snapshot.
- * Only skills-disabled also withdraws a personal role. */
+ * null selects the defaults for workspaces not mentioned in either snapshot. */
 export function skillUseBlock(policy: PolicyIntent, workspace: string | null): SkillUseBlock | null {
   const local = policyPatch(policy, workspace).skills
   const defaults = policy.defaults.skills

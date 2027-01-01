@@ -9,7 +9,7 @@ const owned = [
   'workflows_assign', 'workflows_audit', 'workflows_controls', 'workflows_delegate',
   'workflows_history', 'workflows_inbox', 'workflows_recommendation', 'workflows_record', 'workflows_mapping', 'workflows_responsibility', 'workflows_team',
   // Stale historical declarations must also disappear from replay.
-  'workflows_window', 'workflows_resource', 'workflows_worktree', 'workflows_decision',
+  'workflows_role', 'workflows_window', 'workflows_resource', 'workflows_worktree', 'workflows_decision',
 ]
 
 test('unknown SDK layouts retain definite old declarations and report unsupported', () => {
@@ -86,7 +86,11 @@ test('exact 0.4.1-alpha.2 renderer: paired projection is identical to rendering 
     }
   }
 
-  for (const name of ['workflows_team', 'workflows_record', 'workflows_mapping']) {
+  const current = renderToolsSdk([tool('workflows_mapping'), tool('team_task_get')])
+  assert.equal(stripSilentPtcSdk(current, { names: ['workflows_mapping'], prior: new Set() }).status, 'unchanged')
+  assert.deepEqual(stripSilentPtcSdk(current, { names: [], prior: new Set() }),
+    { status: 'stripped', text: renderToolsSdk([tool('team_task_get')]) })
+  for (const name of ['workflows_team', 'workflows_record']) {
     const previous = renderToolsSdk([tool(name), tool('team_task_get')])
     const scope = { names: [name, 'workflows_inbox'], prior: new Set() }
     assert.deepEqual(stripSilentPtcSdk(previous, scope), { status: 'stripped', text: renderToolsSdk([tool('team_task_get')]) })

@@ -1,5 +1,5 @@
 import { ControlsError } from '../controls/validation.js';
-import { PersonalStore, type PersonalTable } from './role-storage.js';
+import { PersonalStore, type PersonalTable } from './personal-storage.js';
 import type { ActiveUseCount } from './types.js';
 export type Origin = {
     source: string;

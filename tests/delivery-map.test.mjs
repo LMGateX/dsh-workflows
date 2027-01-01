@@ -471,13 +471,29 @@ test('owner binds a batch once; task rows and T read the same fresh revision wit
   assert.equal((await f.observe()).deliveryMap.rows[0].status, 'completed')
 })
 
-test('user Remote returns source health, denies child access and rejects retired commands', async t => {
+test('owner tool and user Remote share one delivery binding, receipts and source health', async t => {
   const f = await mountedFixture(t)
   await f.saveEnabledFixturePolicy(policy())
   f.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text: original })
   const run = (request, id) => f.documentMapping({ kind: 'delivery', ...request }, id)
-  assert.equal((await f.execute('workflows_mapping', { request: bind })).isError, true)
-  assert.equal((await run(bind)).appliedRevision, 1)
+  const agent = async request => {
+    const result = await f.execute('workflows_mapping', { request })
+    assert.notEqual(result.isError, true, result.error?.message)
+    assert.deepEqual(JSON.parse(result.content[0].text), result.value)
+    return result.value
+  }
+  const first = await agent({ action: 'mapped' })
+  assert.equal(first.configuration, 0)
+  assert.deepEqual(first.sources, [])
+  const saved = await agent(bind)
+  assert.equal(saved.kind, 'receipt')
+  assert.equal(saved.appliedRevision, 1)
+  assert.equal(saved.replayed, false)
+  const current = await agent({ action: 'mapped' })
+  assert.equal(current.configuration, 1)
+  assert.equal(current.sources[0].status, 'current')
+  assert.deepEqual(current.sources[0].mapping.display, mapping.display)
+  assert.doesNotMatch(JSON.stringify(current), /handoff1|bob|Pending decision|"(used|capacity|progress)"/)
   assert.equal((await run(bind)).replayed, true)
   await assert.rejects(run({ ...bind, action: 'unmap' }))
   const page = await run({ action: 'mapped' })
@@ -549,7 +565,13 @@ test('a local .agents worktree file feeds the same compact and detailed T; moved
   const yaml = join(root, control.source)
   await mkdir(dirname(yaml), { recursive: true })
   await writeFile(yaml, journal)
-  await run({ ...bind, operationId: 'journal', expectedRevision: 2, mapping: control })
+  const bound = await f.execute('workflows_mapping', { request: { ...bind, operationId: 'journal', expectedRevision: 2, mapping: control } })
+  assert.notEqual(bound.isError, true, bound.error?.message)
+  const config = (await f.execute('workflows_mapping', { request: { action: 'mapped' } })).value
+  assert.equal(config.sources[0].mapping.mode, 'control')
+  assert.equal(config.sources[0].revision, 3)
+  assert.doesNotMatch(JSON.stringify(config), /Juice|"progress"|"used"/)
+  assert.equal((await run({ action: 'mapped' })).configuration, 3)
   const summary = (await compact()).deliveryMap
   assert.deepEqual([summary.mode, summary.used, summary.total, summary.progress], ['control', null, null, null])
   assert.equal(summary.sources[0].status, 'current')

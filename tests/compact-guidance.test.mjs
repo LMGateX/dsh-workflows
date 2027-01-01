@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { loadSDK, mountedFixture, policy, sdk } from './fixtures/runtime-host.mjs'
 
-const retired = ['controls', 'record', 'mapping', 'assign', 'history', 'audit', 'delegate', 'responsibility', 'team', 'window', 'decision', 'resource', 'worktree']
+const retired = ['controls', 'record', 'assign', 'history', 'audit', 'delegate', 'responsibility', 'team', 'window', 'decision', 'resource', 'worktree']
 // 5b436e62, seven mounted descriptions on DSH 0.4.0-rc.1 (formerly 26,556 bytes on 4dbff5d).
 const baselineBytes = 21157
 const supervisionConfig = { schemaVersion: 1, revision: 0, defaults: { enabled: true, dryRun: true }, workspaceOverrides: {} }
@@ -60,6 +60,28 @@ async function execute(f, suffix, request) {
   assert.equal(result.value.representationVersion, 2)
   return result.value
 }
+
+test('the mapping tool teaches the owner to bind both sources and detach by the right key', async t => {
+  const f = await mountedFixture(t)
+  await f.saveEnabledFixturePolicy(policy())
+  const name = 'workflows_mapping'
+  assert.match(f.ctx.tools.get(name, f.root).description, /help/)
+  const before = f.snapshotUnits()
+  const { contract } = await execute(f, 'mapping', { action: 'help' })
+  assert.deepEqual(f.snapshotUnits(), before)
+  for (const word of ['expectedRevision', 'configuration', 'section', 'occupancy', 'pause', 'fields', 'collection', 'branch', 'handoff', 'unmap', 'control'])
+    assert.ok(contract.includes(word), word)
+  const [check, delivery, decisions] = examples(contract)
+  assert.deepEqual(check, { action: 'mapped', kind: 'delivery' })
+  f.mounted.ports.readDeliverySource = async () => ({ root: '/fixture', text:
+    '## delivery\n```yaml\nbatch: B07\nrevision: 1\nnodes: [{node: D01, events: [{kind: claimed}]}]\n```' })
+  const current = await execute(f, 'mapping', check)
+  assert.equal(current.configuration, delivery.expectedRevision)
+  assert.equal((await execute(f, 'mapping', delivery)).appliedRevision, 1)
+  assert.equal(decisions.mapping.collection.branch, 'main')
+  assert.equal((await execute(f, 'mapping', { action: 'unmap', batch: 'B07', operationId: 'remove', expectedRevision: 1 })).appliedRevision, 2)
+  assert.deepEqual((await execute(f, 'mapping', check)).sources, [])
+})
 
 test('recommendation help is read-only, discoverable and includes an executable example', async t => {
   const f = await mountedFixture(t)

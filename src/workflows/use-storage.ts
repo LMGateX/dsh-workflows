@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { isSkillName } from '@deepseek-ai/dsh-skill'
 import { immutableDocumentParser } from '../controls/versioned-storage.js'
 import { array, capacity, ControlsError, freeze, id, invalid, record, revision as parseRevision } from '../controls/validation.js'
-import { PersonalStore, type PersonalTable } from './role-storage.js'
+import { PersonalStore, type PersonalTable } from './personal-storage.js'
 import type { ActiveUseCount } from './types.js'
 
 export type Origin = { source: string; version: string; kind: 'workflow' | 'ordinary' }

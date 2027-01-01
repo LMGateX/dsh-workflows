@@ -106,13 +106,13 @@ test('focus pulls pending mail on an ordinary step even with L1 off and a warm c
 
 test('only an existing quiet continuation may carry an inbox summary, not a retry or new input', async t => {
   const { deliverySteps } = await import('../src/controls/delivery-step.ts')
-  const { mountRoles } = await import('../src/workflows/role.ts')
+  const { mountSkillUses } = await import('../src/workflows/skill-use.ts')
   const { setup } = await import('./fixtures/delivery-mounted.mjs')
   const f = await setup(t), disposers = [], offered = []
   t.after(() => { for (const dispose of disposers.reverse()) dispose() })
   const signal = new AbortController().signal
-  const roles = mountRoles(f.ctx, { workspace: () => undefined, lifetime: signal }, disposers)
-  const steps = deliverySteps(roles, async (_, claimed, quiet) => { offered.push(quiet) }, () => false, assert.fail, false, () => {})
+  const uses = mountSkillUses(f.ctx, { workspace: () => undefined, lifetime: signal }, disposers)
+  const steps = deliverySteps(uses, async (_, claimed, quiet) => { offered.push(quiet) }, () => false, assert.fail, () => {})
   const position = { agent: f.root, signal, turn: 1, step: 2 }
   const user = sdk.createUserMessage({ source: { kind: 'user' }, content: item.blocks })
   await steps.prepare({ ...position, step: 1 }, [], [])

@@ -15,7 +15,7 @@ export declare const PACKAGE_NAME = "@lmgatex/dsh-workflows";
 export declare const TAB_KIND = "workflows-collaboration";
 export declare const TAB_ID: string;
 export declare const ROW_KEY: string;
-export declare const OWN_TOOL_NAMES: readonly ["workflows_recommendation"];
+export declare const OWN_TOOL_NAMES: readonly ["workflows_mapping", "workflows_recommendation"];
 export declare const UNSUPPORTED_SEATS: readonly {
     key: string;
     reason: string;

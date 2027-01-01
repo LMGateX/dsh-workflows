@@ -38,6 +38,41 @@ async function directory(t) {
   return { ...f, root, dir, git, read, permission, ports, instance }
 }
 
+test('agent binds a decision directory and reads selectors without preparing recommendations', local, async t => {
+  const f = await directory(t)
+  const at = '2026-12-28T01:00:00Z'
+  const original = JSON.stringify({ schema: 1, id: 'DEC-20261228-0001', createdAt: at, revision: 1, questionRevision: 1,
+    addressee: 'user', prompt: 'original question', events: [{ kind: 'proposed', ref: 'p', at }] })
+  await writeFile(join(f.dir, member), original)
+  const invoke = request => f.execute('workflows_mapping', { request: { kind: 'decisions', ...request } })
+  const read = () => invoke({ action: 'mapped' })
+  const bind = { action: 'map', expectedRevision: 0, operationId: 'bind-directory',
+    mapping: { ...mapping, fields: { question: 'prompt' } } }
+  const invalid = await invoke({ ...bind, mapping: { ...bind.mapping, collection: { ...collection, branch: 'other' } } })
+  assert.equal(invalid.isError, true)
+  const before = await read()
+  assert.notEqual(before.isError, true, before.error?.message)
+  assert.equal(before.value.configuration, 0)
+  const receipt = await invoke(bind)
+  assert.notEqual(receipt.isError, true, receipt.error?.message)
+  assert.equal(receipt.value.appliedRevision, 1)
+  const current = (await read()).value
+  assert.equal(current.sources[0].revision, 1)
+  assert.deepEqual(current.sources[0].mapping.collection, collection)
+  assert.equal(current.sources[0].mapping.fields.question, 'prompt')
+  assert.equal(current.sources[0].status, 'current')
+  assert.doesNotMatch(JSON.stringify(current), /original question|recommendations|policyEpochId/)
+  assert.equal((await f.documentMapping({ action: 'mapped', kind: 'decisions' })).configuration, 1)
+  assert.equal((await invoke({ action: 'adopt' })).isError, true)
+  assert.equal((await invoke({ action: 'prepare' })).isError, true)
+  assert.equal((await invoke({ action: 'unmap', expectedRevision: 0, workflowId: 'flow', operationId: 'stale' })).isError, true)
+  const detach = { action: 'unmap', expectedRevision: 1, workflowId: 'flow', operationId: 'detach' }
+  assert.equal((await invoke(detach)).value.appliedRevision, 2)
+  assert.equal((await invoke(bind)).value.replayed, true)
+  assert.deepEqual((await read()).value.sources, [])
+  assert.equal(await files.readFile(join(f.dir, member), 'utf8'), original)
+})
+
 test('the authorized working copy yields a complete layout-specific manifest, not file contents', local, async t => {
   const { read, root, dir } = await directory(t)
   assert.deepEqual((await read()).files, [])

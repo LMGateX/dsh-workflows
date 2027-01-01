@@ -22,15 +22,9 @@ export interface ActiveUseCount {
     skill: string;
     count: number;
 }
-export interface EventReminders {
-    onMessage?: string;
-    onSettled?: string;
-}
-export interface LoadedSkill extends SkillInfo, EventReminders {
+export interface LoadedSkill extends SkillInfo {
     content: string;
     resourcePath: string;
-    roleContext?: string;
-    usualRole?: string;
 }
 export interface ReleaseEvidence {
     status: 'verified' | 'unverified';

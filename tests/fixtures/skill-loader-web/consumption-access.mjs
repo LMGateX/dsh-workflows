@@ -55,8 +55,9 @@ export async function direct(ctx, run) {
         assert.doesNotMatch(failed.output, /BEGIN-/)
       }
       await empty(call)
-      const role = await call({ name: 'workflows_role', args: { request: { action: 'current' } } })
-      assert.equal(JSON.parse(role.output).status, 'none')
+      assert.equal(ctx.tools.get('workflows_role', agent), undefined)
+      if (preset === 'ptc') assert.doesNotMatch(sdk(before), /^tools\.workflows_role:/m)
+      else assert.ok(!before.tools.some(tool => tool.name === 'workflows_role'))
     })
   }
 }

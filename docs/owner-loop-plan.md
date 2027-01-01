@@ -46,7 +46,7 @@
 
 ## 3. V：先证明能分辨失败，而不是先换提示语
 
-用独立临时 profile 的本地适配器捕获 **实际** Standard 与 PTC 请求，记录 turn/step、同次重试、工具声明、原生返回、PTC 内外结果、受管块的位置与完整匹配、`current`、角色提醒。使用合成唯一标记和短期不透明引用；只输出布尔值、计数、差异位置、时点和必要摘要，禁止保留真实上下文、邮箱内容或用户身份。分别观测被计划、排入、入请求、仍有效四个时点。
+用独立临时 profile 的本地适配器捕获 **实际** Standard 与 PTC 请求，记录 turn/step、同次重试、工具声明、原生返回、PTC 内外结果、受管块的位置与完整匹配、`current`。使用合成唯一标记和短期不透明引用；只输出布尔值、计数、差异位置、时点和必要摘要，禁止保留真实上下文、邮箱内容或用户身份。分别观测被计划、排入、入请求、仍有效四个时点。
 
 - R 正例：用途持续有效，正文在更早位置，最新仅 Changes。反例：结束最后用途后同源同版重选；新用途不得以旧用途历史为证。对照新会话首次选用。查同一步重入、重试、压缩、工作区切换和工具权限变化，不能预定“未看到就是插件丢文”。
 - E 正例：直属消息和结束结算均归档后，业务例外仍未复验。反例：五项未结、一次最多四项提示，其后没有状态变化；一个供方仅在做别的工作；另一会话已收到明确停令。分别查真实回件、权限、全量事实和实入请求。
@@ -54,7 +54,7 @@
 
 ## 4. R：让复用回执可执行又不误导
 
-先读 [loader](../src/loader.ts#L77-L94) 的封闭回执 schema、[工具描述与校验](../src/loader.ts#L193-L228)，以及 [请求见证](../src/workflows/skill-use.ts#L181-L233)、[按名称集合检查](../src/workflows/skill-use.ts#L279-L327) 和[实际重读返回](../src/workflows/skill-use.ts#L431-L455)。`reused` 目前可以只是复用已选用途，`reread` 不强制重投。普通 `duplicate omitted`、持久用途、个人提醒和 `required` 声明不得混为一谈。
+先读 [loader](../src/loader.ts#L77-L94) 的封闭回执 schema、[工具描述与校验](../src/loader.ts#L193-L228)，以及 [请求见证](../src/workflows/skill-use.ts#L181-L233)、[按名称集合检查](../src/workflows/skill-use.ts#L279-L327) 和[实际重读返回](../src/workflows/skill-use.ts#L431-L455)。`reused` 目前可以只是复用已选用途，`reread` 不强制重投。普通 `duplicate omitted`、持久用途和 `required` 声明不得混为一谈。
 
 **拟定协议。** 旧顶层状态、操作标识、修订号、用途号和 `cause/warning` 原义不变。在持续选用、已有用途复用和按 ID 重读的**当次呈现**附加可选 `body`，别把瞬时证明写进持久操作回执。示例仅示新增字段：
 
@@ -64,10 +64,10 @@
 
 - `verified`：同一有效作用域、请求位置、真实见证和当前表面，引用仍活动且 **该 useId** 在本步被提供，来源与版本一致。复用 `check` 的底层判定，不能把同名另一引用的阳性、缓存命中或响应已生成当证明。定位用已有 `use.skill/version`，无需回显正文、目录、内部消息 ID。
 - `incomplete`：沿用能证实的原因 `not-provided / not-visible / capacity / unavailable`；新选尚未出现时提示等下一次组装再核，不承诺下步必达。缺本步证据、位置变化、撤回竞态或量测不确定则 `unknown`，不得笼统说缺文。`ended/invalidated` 和权限拒绝优先，不为补状态复活用途，不压过原错误。
-- 先选再核的同一 PTC 程序不能给模型补正文。操作重放保留原业务回执但重新判定当次 `body`，无法安全重算则未知。`check(required)` 保持按集合语义，不证明已理解、个人提醒或下一步。修改 schema、序列化、PTC 投影、短提示与合同测试必须同版；只有提示语的过渡版不得宣称已做逐用途验证。
+- 先选再核的同一 PTC 程序不能给模型补正文。操作重放保留原业务回执但重新判定当次 `body`，无法安全重算则未知。`check(required)` 保持按集合语义，不证明已理解或下一步。修改 schema、序列化、PTC 投影、短提示与合同测试必须同版；只有提示语的过渡版不得宣称已做逐用途验证。
 - 将“下一节找全文”改成“核当前受管区任意位置的匹配全文，不只看最新 Changes；本回执不重印”。若完整见证与模型可辨识性冲突，先证位置与作用域，按原引用恢复，不在每步复制方法或反复 `reread`。
 
-回归：`skill-loader-check`、`skill-loader-consumption`、`skill-loader-access`、`skill-loader-recovery`、`skill-loader-switch`、`workflow-skill-results`。同名多用途结束其一、双用途相同版本、关闭再选、重排/剪枝、有旧文无当前见证、缺角色、仅普通模式、权限失效、容量不足和操作重放分证。
+回归：`skill-loader-check`、`skill-loader-consumption`、`skill-loader-access`、`skill-loader-recovery`、`skill-loader-switch`、`workflow-skill-results`。同名多用途结束其一、双用途相同版本、关闭再选、重排/剪枝、有旧文无当前见证、仅普通模式、权限失效、容量不足和操作重放分证。
 
 ## 5. A、E、Q：给未决事项可恢复的下一步
 

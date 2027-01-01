@@ -28,7 +28,7 @@ test('admitted recommendation guidance explains new-question proof and verificat
   const { tools } = await f.ctx.systemPrompt.assemble({ scope: f.root, toolStep })
   const schema = tools.find(tool => tool.name === recommendation)
   assert.ok(schema, 'recommendation is visible in the real model request')
-  assert.ok(!tools.some(tool => ['workflows_decision', 'workflows_mapping', 'workflows_record'].includes(tool.name)))
+  assert.ok(!tools.some(tool => ['workflows_decision', 'workflows_record'].includes(tool.name)))
   assert.match(schema.description, /prepare.*before proposing.*help/)
   assert.match(schema.description, /personal confirmation take priority/i)
   assert.match(schema.description, /Never self-enable or renew recommendation authorization/)
