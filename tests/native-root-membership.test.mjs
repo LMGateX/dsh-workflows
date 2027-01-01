@@ -62,7 +62,9 @@ test('a named cold edge bridges only consistent resident prefixes, never the del
   f.agents.delete(cold.id); await check(true)
   names.set(mid, { self: 'x/b', parent: 'x' }); await check(false)
   names.set(mid, { self: 'a/b', parent: 'a' }); foreign = mid; await check(false)
-  foreign = undefined; f.agents.set(leaf.id, runner(leaf.id, mid.id)); await check(false)
+  f.agents.set(cold.id, cold); await check(false) // A complete ID chain still crosses a verified foreign root.
+  foreign = undefined; await check(true)
+  f.agents.delete(cold.id); f.agents.set(leaf.id, runner(leaf.id, mid.id)); await check(false)
   f.agents.set(cold.id, cold); await check(true)
 })
 

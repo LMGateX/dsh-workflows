@@ -4,7 +4,9 @@
 
 普通主会话不常驻 `workflows_edit`。在本工作区启用创作助手后，调用内置 `/workflow-authoring`，或让模型实际读取该 Skill 的完整正文；从下一次模型请求起检查编辑工具。列出目录、仅打开开关、只拿到持久用途回执或读取其他来源的同名 Skill 都不算。专用创作主会话按原权限从第一步提供工具。恢复本人仍持有的受保护编辑时，可核对和处理原事务，不因此获得新建其他编辑的权限。
 
-首次写入前主会话用 `workflows_edit` 的 `prepare` 传工作区相对 `path`，选择能覆盖本次目标的集合或最小共同目录。无需列出文件。程序归并范围内重叠来源并按发布身份去重。无保护要求返回 `state:ready, protection:not_required`，不创建事务或绑定。需保护时复用本人事务并开始缺少的事务，返回 `state:ready, protection:required, created, resumed, edits`（每项含 sourceId、editId、baseRevision）。不可确定、受限、他人占用、范围变化或部分成功返回 `state:blocked`，停止写入并协调。逐来源 CAS，不承诺批量原子性，不自动撤销已开始事务。
+当 `workflows_edit` 确实不可用时，先按[独立版本发行条件](versioned-releases.md)核实授权、仓库、分支和各路径，确认不覆盖任何已绑定可变来源或未结事务。只有证实独立时才用项目等价校验，Git 发行以单个完整发行提交为事务；原地更新、明确拒绝、调用错误或范围不明均停写。
+
+**有工具时**，首次写入前主会话用 `workflows_edit` 的 `prepare` 传工作区相对 `path`，选择能覆盖本次目标的集合或最小共同目录。无需列出文件。程序归并范围内重叠来源并按发布身份去重。无保护要求返回 `state:ready, protection:not_required`，不创建事务或绑定。需保护时复用本人事务并开始缺少的事务，返回 `state:ready, protection:required, created, resumed, edits`（每项含 sourceId、editId、baseRevision）。不可确定、受限、他人占用、范围变化或部分成功返回 `state:blocked`，停止写入并协调。逐来源 CAS，不承诺批量原子性，不自动撤销已开始事务。
 
 已覆盖范围内的新增、翻译、反复修改、测试、提交、对话换轮和阶段报告不重复准备。范围扩大、绑定变化、接管、换会话或丢失可信上下文时重新确认；变更提示只能辅助，不能替代协调。`resolve` 保留为只读诊断。`validate` 用于阶段检查、修复复查与最终验收，不是写文件钩子。
 

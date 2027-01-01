@@ -138,6 +138,7 @@ interface NativeDepth { readonly distance: number; readonly path?: string }
 interface NativeDepthProof {
   readonly service: NativeSubagentLister | undefined
   readonly exact: ReadonlySet<string>
+  readonly foreign: ReadonlySet<string>
 }
 interface NativeSubagentLister {
   readonly namesOf?: (agent: Agent) => SubagentMemberNames
@@ -761,7 +762,7 @@ class NativeRunningCounter {
     const seen = new Set<string>()
     let cursor = sessionId, depth = 0
     while (cursor !== owner) {
-      if (seen.has(cursor) || depth >= 64) return null
+      if (seen.has(cursor) || depth >= 64 || proof?.foreign.has(cursor)) return null
       const current = live.get(cursor)
       if (current === undefined) return this.#namedDepth(seen, live, proof)
       seen.add(cursor)
@@ -805,8 +806,9 @@ class NativeRunningCounter {
   /** Creator ancestry and runtime-tree ownership are deliberately different proofs. Only an
    * exact registry root owner may use a shared runtime root to bridge cold creator edges.
    * This synchronous fact is count-only: it never enters session/business authorization. */
-  #runtimeMembership(owner: string, membership: NativeRunningMembership, live: ReadonlyMap<string, Agent>, foreign?: Set<string>): NativeDepthProof & { ids: Set<string>; reason: string | null; facts: unknown[] } {
-    const ids = new Set<string>(), exact = new Set<string>(), service = this.#lister(), ownerAgent = live.get(owner)
+  #runtimeMembership(owner: string, membership: NativeRunningMembership, live: ReadonlyMap<string, Agent>): NativeDepthProof & { ids: Set<string>; reason: string | null; facts: unknown[] } {
+    const ids = new Set<string>(), exact = new Set<string>(), foreign = new Set<string>()
+    const service = this.#lister(), ownerAgent = live.get(owner)
     const serviceSource: object | undefined = service === undefined ? undefined : Reflect.get(service, symbols.original) ?? service
     const facts: unknown[] = [serviceSource === undefined ? null : this.#identity(serviceSource), this.#rootMethodIdentity(service)]
     let root: Agent | undefined, reason: string | null = null
@@ -839,7 +841,7 @@ class NativeRunningCounter {
         }
         catch { reason = 'native-subagent-runtime-root-unavailable' }
       }
-      if (sameTree === false) { foreign?.add(String(agent.id)); continue }
+      if (sameTree === false) { foreign.add(String(agent.id)); continue }
       if (sameTree === true && root === ownerAgent) { exact.add(String(agent.id)); ids.add(String(agent.id)); continue }
       // A known catalog member or a closed creator chain proves nonroot ancestry, never siblings.
       let cursor: string | undefined = String(agent.id), relation: boolean | undefined
@@ -856,7 +858,7 @@ class NativeRunningCounter {
       if (relation === true) ids.add(String(agent.id))
       else if (relation === undefined && reason === null) reason = 'native-subagent-membership-unproven'
     }
-    return { ids, service, exact, reason, facts }
+    return { ids, service, exact, foreign, reason, facts }
   }
   /** A live subagent belongs to the owner when its parent chain reaches the owner or a known descendant. */
   #inOwnerSubtree(owner: string, agent: Agent, membership: NativeRunningMembership, live: Map<string, Agent>): boolean {
@@ -1205,9 +1207,8 @@ class NativeRunningCounter {
     if (this.#active(owner) === undefined) return { revision: this.revision(owner), available, known: false,
       memberSessionIds: [], liveMembershipToken: '', reason: available ? 'native-subagent-membership-unestablished' : 'native-subagent-service-unavailable' }
     const membership = this.#members.get(owner)
-    const foreign = new Set<string>()
     const current = live ?? this.#liveIndex()
-    const proof = this.#runtimeMembership(owner, membership ?? { ids: new Set(), known: false, reason: null, total: 0 }, current, foreign)
+    const proof = this.#runtimeMembership(owner, membership ?? { ids: new Set(), known: false, reason: null, total: 0 }, current)
     // Names can disappear or recover without a status/catalog event. Fence prepared and
     // full projections with the same measured distance and source as the published count.
     const running = [...this.#runningIds(current, proof.ids)]
@@ -1216,7 +1217,7 @@ class NativeRunningCounter {
     return { revision: this.revision(owner), available, known: available && membership?.known === true && proof.reason === null,
       memberSessionIds: [...new Set([...(membership?.ids ?? []), ...(this.#lister()?.rootOf === undefined ? [] : proof.ids)])], liveMembershipToken,
       ...(available && membership !== undefined ? { runningSessionIds: running } : {}),
-      foreignSessionIds: foreign,
+      foreignSessionIds: proof.foreign,
       reason: !available ? 'native-subagent-service-unavailable' : proof.reason ?? membership?.reason ?? (membership === undefined ? 'native-subagent-membership-unestablished' : null) }
   }
   /** Monotone count-state revision so a cached snapshot cannot mask an item or a count change. */

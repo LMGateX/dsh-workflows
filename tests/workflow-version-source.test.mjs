@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { WorkflowManager } from '../lib/workflows/manager.js'
 import { SourceCache } from '../lib/workflows/cache.js'
-import { encodeSnapshot, loadSource, restoreSnapshot } from '../lib/workflows/loader.js'
+import { encodeSnapshot, loadSource, publicationIdentity, restoreSnapshot } from '../lib/workflows/loader.js'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 async function fixture(t) {
@@ -172,4 +172,75 @@ test('an offline execution snapshot never borrows a replacement manifest for the
   assert.equal(restored.skills[0].content, 'Plan')
   assert.equal(restored.releaseEvidence.status, 'unverified')
   assert.equal(restored.releaseEvidence.manifestSha256, undefined)
+})
+
+async function sessionFixture(t, running) {
+  const { root, source, put, manifest } = await fixture(t)
+  await put('SHA256SUMS', manifest)
+  const next = { ...source, id: 'next', subdir: 'v2.0.0' }
+  const other = { id: 'other', name: 'Other', path: join(root, 'other') }
+  for (const dir of [join(root, next.subdir), other.path]) {
+    await mkdir(join(dir, 'plan'), { recursive: true })
+    await writeFile(join(dir, 'plan/SKILL.md'), 'Other body')
+  }
+  const binding = { primary: source.id, extras: [other.id], winners: { plan: source.id } }
+  const library = { sources: [source, next, other], fallback: { primary: next.id, extras: [], winners: {} } }
+  const agent = { id: 'pinned', session: {} }
+  const scope = { agent, root, workspaceId: 'w', sessionId: agent.id, running }
+  const host = {
+    scope: async who => ({ ...scope, agent: who, sessionId: who.id }),
+    read: async () => ({ library, binding: null, revision: 1 }),
+    session: async () => running ? { ...binding, sessionMode: 'pin' } : binding, // legacy idle pin
+    guard: async key => ({ key, revision: 0, held: false, manual: false, active: null }),
+    protect: async guard => ({ ...guard, revision: 1 }),
+    impact: async () => ({}),
+  }
+  const native = new Set()
+  const manager = new WorkflowManager('stable', () => {}, () => {}, async () => native)
+  t.after(() => manager.close())
+  const provider = manager.provider(async () => host)
+  const signal = new AbortController().signal
+  const read = (target = scope, changes = {}) => manager.request(host, target, { action: 'read',
+    workspaceId: target.workspaceId, sessionId: target.sessionId, ...changes }, signal)
+  return { read, scope, host, manager, agent, native, source, manifest, signal, provider }
+}
+
+test('a running session reports its own loaded winners without opening its old release for a workspace read', async t => {
+  const { read, scope, host, manager, agent, native, source, manifest, signal } = await sessionFixture(t, true)
+  assert.equal((await read()).sessionReleases, undefined)
+  await manager.begin(host, agent, signal)
+  await rename(join(source.path, source.subdir), join(source.path, 'offline'))
+  const guarded = host.guard
+  const probes = new Set()
+  host.guard = key => { probes.add(key); return guarded(key) }
+  const view = await read()
+  assert.ok(!probes.has(publicationIdentity(source, scope.root).key))
+  assert.equal(view.sources[0].releaseVersion, 'v2.0.0')
+  assert.deepEqual(view.sessionReleases?.map(row => [row.id, row.releaseVersion, row.skills, row.releaseEvidence.manifestSha256]),
+    [['plan', 'v1.0.0', ['plan'], hash(manifest)]])
+  assert.doesNotMatch(JSON.stringify(view.sessionReleases), /Other body|resourcePath|description|SKILL.md/)
+  native.add('plan')
+  assert.equal((await read()).sessionReleases, undefined)
+})
+
+test('a legacy idle session needs its own still-authorized live observation, not another session’s last good entry', async t => {
+  const { read, scope, host, agent, provider } = await sessionFixture(t, false)
+  const peer = { id: 'peer', session: {} }
+  await provider.list({ scope: peer })
+  assert.equal((await read()).sessionReleases, undefined)
+  const [plan] = await provider.list({ scope: agent })
+  assert.equal((await provider.get(plan, { scope: agent })).content, 'Plan')
+  assert.equal((await read()).sessionReleases[0].releaseVersion, 'v1.0.0')
+  for (const changes of [{ sessionId: undefined }, { sessionId: peer.id }, { fromAgent: true }]) {
+    assert.equal((await read(scope, changes)).sessionReleases, undefined)
+  }
+  for (const changes of [{ agent: undefined }, { agent: { ...agent } }, { running: true }]) {
+    assert.equal((await read({ ...scope, ...changes })).sessionReleases, undefined)
+  }
+  const prior = host.scope
+  host.scope = async () => undefined
+  assert.equal((await read()).sessionReleases, undefined)
+  host.scope = prior
+  agent.session = {}
+  assert.equal((await read()).sessionReleases, undefined)
 })

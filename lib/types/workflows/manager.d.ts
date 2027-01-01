@@ -29,6 +29,7 @@ export declare class WorkflowManager {
     private readonly bundled;
     private readonly pinned;
     private readonly previous;
+    private readonly loaded;
     private readonly upgrades;
     private readonly bindings;
     private readonly nativeProbe;
@@ -74,6 +75,7 @@ export declare class WorkflowManager {
     private current;
     private boundSnapshot;
     provider(getHost: (signal?: AbortSignal) => Promise<WorkflowHost | undefined>): SkillProvider;
+    private sessionReleases;
     request(host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal): Promise<WorkflowView>;
 }
 export {};

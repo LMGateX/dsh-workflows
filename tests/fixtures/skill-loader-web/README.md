@@ -47,7 +47,7 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 | 变量 | 原版 CLI | 使用阶段 |
 |---|---|---|
-| `DSH_CONTROLS_HOST_ROOT` | `0.4.1-alpha.1` | 候选、实页及所有 `upgrade`、`cold`、`reopen`、`refresh`、`install-disabled`、`verify-disabled` |
+| `DSH_CONTROLS_HOST_ROOT` | `0.4.1-alpha.1` | 候选、实页、v0.35.0 旧包建态与停用及所有 `upgrade`、`cold`、`reopen`、`refresh`、`install-disabled`、`verify-disabled` |
 | `DSH_CONTROLS_RC1_HOST_ROOT` | `0.4.0-rc.1` | v0.28.0、v0.29.0、v0.29.1、v0.29.2、v0.30.0、v0.31.0、v0.32.0、v0.33.0、v0.34.0 安装旧包、建态和停用 |
 | `DSH_CONTROLS_ALPHA2_HOST_ROOT` | `0.4.0-alpha.2` | v0.26.0、v0.27.0、v0.27.1 安装旧包、建态和停用 |
 | `DSH_CONTROLS_ALPHA1_HOST_ROOT` | `0.4.0-alpha.1` | v0.23.0、v0.24.0、v0.25.0、v0.25.1 安装旧包及建立旧态 |
@@ -61,11 +61,11 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 `skill-loader-check` 包含 `authoring`：直装归档后从安装目录中的指南生成双语示例，单独开启作者助手。两条 PTC 会话各保留本人组合。对同一分页任务分别读正常页 11–19 和 11–20，保留业务输出、另查当步正文，比较每次调用与允许复用。脚本模型不替使用者决定补正或送审。完整归档与回归命令见[实施计划](../../../docs/skill-loading-plan.md#tests)。
 
-`skill-loader-upgrade` 在原宿主建态，换目标 CLI 冷开同一隔离目录。所有启用起点都先核旧包因版本被拒，再安装候选。每个起点核对[固定提交及重包散列](../../skill-loader-upgrade.test.mjs)。禁用入口保留禁用；启用入口核升级和两次冷开、原生加载器、会话原引用与旧证据。仅验证管理器从新文件路径原位更新。
+`skill-loader-upgrade` 在原宿主建态，换目标 CLI 冷开同一隔离目录。异宿主启用起点先核旧包因版本被拒，再安装候选。0.35.0 与候选同宿主，核实旧包已运行、原位更新和后续冷读，不要求旧包先拒载。每个起点核对[固定提交及重包散列](../../skill-loader-upgrade.test.mjs)。禁用入口保留禁用；启用入口核升级和两次冷开、原生加载器、会话原引用与旧证据。仅验证管理器从新文件路径原位更新。
 
-旧主动窗口只在 0.29.2 及更早的前态使用。0.30.0 起核单文档与部分答复，另核 0.31.0 的 T 9 → 8、0.32.0、0.33.0 和 0.34.0 的 T 8 → 8，交付原件和绑定不变。常规 14 次直升、7 次停用升级及一次 0.23.0 冷热切换。`DSH_UPGRADE_MATRIX=all` 可扩展到 23 + 13 + 1；[覆盖分界](../../../docs/adr/0005-passive-slots-and-test-scope.md)。
+旧主动窗口只在 0.29.2 及更早的前态使用。0.30.0 起核单文档与部分答复，另核 0.31.0 的 T 9 → 8、0.32.0、0.33.0、0.34.0 和 0.35.0 的 T 8 → 8，交付原件和绑定不变。常规 15 次直升、8 次停用升级及一次 0.23.0 冷热切换。`DSH_UPGRADE_MATRIX=all` 可扩展到 24 + 14 + 1；[覆盖分界](../../../docs/adr/0005-passive-slots-and-test-scope.md)。
 
-0.34.0 用原包的用户 `documentMapping` 绑定交付和裁决，用会话收件权限保留待办、当前、已办与另一个明确撤权的会话。不创建旧任务授权或责任记录。两次冷开核对原用途、已关闭用途、本人提醒、实际正文、`check`、映射和收件回执；另验停用升级。
+0.34.0、0.35.0 用原包的用户 `documentMapping` 绑定交付和裁决，用会话收件权限保留待办、当前、已办与另一个明确撤权的会话。不创建旧任务授权或责任记录。两次冷开核对原用途、已关闭用途、本人提醒、实际正文、`check`、映射和收件回执；另验停用升级。
 
 仅在对应旧包中用当时的入口建立任务引用、真实直属子会话授权与责任记录。0.33.0 改用交付原件建立任务身份，另有旧模型配置授权及保留与已清理的历史；0.32.0 覆盖清理中断后换浏览器身份：新进程不得接续原操作者的删除，原件及中断凭据保全；同身份接续另见 `source-cleanup-cancel.test.mjs`。升级后停进程读盘核对旧资料，两次冷开验证旧模型授权无效、历史仍按原权查阅。旧责任证据由获权用户通过 `deliverySettings` 的 `evidence` 请求按原柄核对，不再使用责任目录、旧记录工具或模型配置授权接口。
 

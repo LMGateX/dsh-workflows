@@ -129,6 +129,26 @@ test('a directory release without provenance never claims a verified manifest', 
   assert.doesNotMatch(panel.textContent, /Release manifest matches/)
 })
 
+test('session evidence separates the pinned winner from workspace defaults and disappears on retarget', async t => {
+  const [, latest, baseline] = inspection.releases
+  const winner = { id: baseline.id, name: 'Tools', releaseVersion: baseline.subdir, revision: 'pinned-snapshot',
+    skills: ['selected-method'], releaseEvidence: { status: 'verified', revision: 'pinned-snapshot', sourceKind: 'git',
+      hideCompanions: true, workflowId: baseline.id, manifestSha256: 'e'.repeat(64) } }
+  const { panel, press, pick } = await open(t, [latest, baseline], undefined, {
+    effective: { ...fallback, primary: latest.id }, sessionReleases: [winner],
+  })
+  await press('Workspace settings')
+  await pick('Target session', 'A')
+  const details = panel.querySelector('[data-session-releases]')
+  assert.ok(details)
+  assert.match(details.textContent, /v1[.]9[.]0/)
+  assert.match(details.textContent, /selected-method/)
+  assert.match(details.textContent, /pinned-snapshot/)
+  assert.doesNotMatch(details.textContent, /v1[.]10[.]0/)
+  await pick('Target session', '')
+  assert.equal(panel.querySelector('[data-session-releases]'), null)
+})
+
 test('inspect a workflow root, confirm the full baseline, follow stable and pin a rollback', async t => {
   const { panel, calls, press, pick, fill } = await open(t)
   await press('Add workflow')

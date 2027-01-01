@@ -4,10 +4,10 @@
 ## 0.35.0 → 0.36.0 · 文档、来源和层级 / Documents, sources and depth
 
 - 仍用原版 DSH 0.4.1-alpha.1。更新同名插件，保留已有快照、用途和映射。安装不替用户选择工作流，不转换项目原件；切换前保留原配置和旧包。若需回退，先核使用中的新来源和编辑事务；旧版不认识新增 YAML、任意文件名或控制册模式，须先在新版获权解除相关新绑定，或经批准恢复一致的更新前备份。不要手改存储。
-- 设置中展开工作流详情看发行号、执行快照和发行清单。清单匹配指本次加载时，完整 `SHA256SUMS` 与包文件及 `VERSION` 一致，不是签名、许可或对今后工作副本的承诺。未提供清单、超限、离线恢复或无证据显示未核实；不能从版号猜来源。模型方法标题显示可得的版号，完整快照标识保留在内部和机器接口。
+- 设置中展开工作流详情看发行号、执行快照和发行清单。选择已有会话，在「本会话已加载的工作流」查已核得的胜出方法，不把工作区新版本套给固定旧版的会话。无实载凭据则显示不可核实。清单匹配指本次加载时，完整 `SHA256SUMS` 与包文件及 `VERSION` 一致，不是签名、许可或对今后工作副本的承诺。未提供清单、超限、离线恢复或无证据显示未核实；不能从版号猜来源。模型方法标题显示可得的版号，完整快照标识保留在内部和机器接口。
 - [进度映射](CONTROLS.md#delivery-format)不改项目写权。创作助手区分有保护的原地编辑与独立 Git 发行：无工具时，须已证实路径、隔离和项目等价校验，不能绕过受保护编辑、拒绝或未知状态。
 
-Use stock DSH 0.4.1-alpha.1. Upgrade the same bundle. No workflow selection or project conversion is implied. Before downgrade, remove new unsupported mappings with authority in this version or restore a consistent pre-upgrade backup. Do not edit storage directly. A manifest match covers the files and version observed at load time, not authorship or authorization. Missing or unavailable evidence stays unverified. The authoring guide allows an independent Git release without the edit tool only with proven isolation and equivalent checks, never to bypass a refusal.
+Use stock DSH 0.4.1-alpha.1. Upgrade the same bundle. For a selected live session, expand **Workflows loaded by this session** to distinguish its observed winning Skills and versions from the workspace selection. Without a matching observation the session evidence is unavailable; a saved binding is not a load. No workflow selection or project conversion is implied. Before downgrade, remove new unsupported mappings with authority in this version or restore a consistent pre-upgrade backup. Do not edit storage directly. A manifest match covers the files and version observed at load time, not authorship or authorization. Missing or unavailable evidence stays unverified. The authoring guide allows an independent Git release without the edit tool only with proven isolation and equivalent checks, never to bypass a refusal.
 
 <a id="skill-continuity"></a>
 ## 0.34.0 → 0.35.0｜DSH 0.4.1-alpha.1 · Skill 接续 / Skill continuity

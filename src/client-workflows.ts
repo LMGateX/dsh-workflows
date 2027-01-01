@@ -7,7 +7,7 @@ import { waitForAbort } from './controls/read-wait.js'
 import { parseAuthoringView, type AuthoringRequest, type AuthoringView } from './controls/remote-contract.js'
 import { SUPERPOWERS_ID } from './workflows/types.js'
 import { compareVersions, isVersion } from './workflows/versions.js'
-import type { Binding, Info, Operation, Source, WorkflowRequest, WorkflowSettings, WorkflowView } from './workflows/types.js'
+import type { Binding, Info, SessionRelease, Operation, Source, WorkflowRequest, WorkflowSettings, WorkflowView } from './workflows/types.js'
 
 const border = '1px solid var(--dsw-alias-border-l2)'
 const stack = { display: 'grid', gap: '12px', minWidth: 0 }
@@ -79,13 +79,13 @@ function companionFailure(message: string, t: Text) {
   }
   return t('请取消后重新读取，核对策略是否已保存。', 'Cancel and reload to verify whether the policy was saved.')
 }
-function companionStats(info: Info, t: Text) {
+function companionStats(info: Pick<Info, 'companions'>, t: Text) {
   if (!info.companions) return hint(t('中文伴生稿：暂无统计，请重新预览来源。', 'Chinese companion counts unavailable. Preview the source again.'))
   const { paired, excluded } = info.companions
   return hint(t(`中文伴生稿：检测到 ${paired} 个配对稿 · 排除 ${excluded} 个 · 保留 ${paired - excluded} 个`,
     `Chinese companions: ${paired} paired · ${excluded} excluded · ${paired - excluded} kept`))
 }
-function infoDetails(info: Info, t: Text) {
+function infoDetails(info: Info | SessionRelease, t: Text) {
   const evidence = info.releaseEvidence
   return h('details', null, h('summary', { style: summary }, info.name, info.releaseVersion && ' · ' + info.releaseVersion, ' · ', info.skills.length, ' Skills'),
     evidence && hint(evidence.sourceKind === 'git' ? t('发行来源：Git', 'Release source: Git')
@@ -95,7 +95,9 @@ function infoDetails(info: Info, t: Text) {
       : hint(t('发行清单未核实', 'Release manifest not verified'))),
     evidence?.status === 'verified' && evidence.manifestSha256 && hint('SHA256SUMS · SHA-256: ' + evidence.manifestSha256),
     info.sourceCommit && hint('Git: ' + info.sourceCommit), hint(t('执行快照：', 'Execution revision: ') + info.revision),
-    h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, info.skills.map(skill => h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', skill.description))))
+    h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, info.skills.map(skill =>
+      typeof skill === 'string' ? h('li', { key: skill }, skill)
+        : h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', skill.description))))
 }
 
 function releaseComparison(saved: WorkflowView, source: Source, preview: Info, t: Text) {
@@ -829,6 +831,11 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
     ordinaryTarget && hint(t('工作区当前采用：', 'Current workspace selection: ') + describe(saved.effective)),
     ordinaryTarget && h('strong', null, follows ? t('跟随工作区', 'Following workspace') : t('已固定', 'Pinned'), ' · ', describe(sessionBinding)),
     ordinaryTarget && hint(savedSession ? (sameSelection ? t('与工作区一致', 'Matches workspace') : follows ? t('等待更新', 'Update pending') : t('与工作区不同', 'Differs from workspace')) : t('尚无会话绑定', 'No session binding yet')),
+    ordinaryTarget && (saved.sessionReleases?.length
+      ? h('details', { 'data-session-releases': '' }, h('summary', { style: summary }, t('本会话已加载的工作流', 'Workflows loaded by this session')),
+        hint(t('仅列出可核实的已加载来源，不是当前磁盘状态。', 'Verified load observations only, not the current disk state.')),
+        saved.sessionReleases.map(info => h('div', { key: info.id }, info.companions && companionStats(info, t), infoDetails(info, t))))
+      : hint(t('尚无可核实的会话加载记录。', 'No verified session load available.'))),
     ordinaryTarget && switchLocked && hint(t('请先处理草稿，待会话空闲后重新读取。', 'Resolve drafts and reload when idle.')),
     ordinaryTarget && h('div', { style: row }, follows ? action(t('固定当前版本', 'Pin current release'), () => request('switch', { mode: 'pin' }), switchLocked) :
       action(t('解除固定，跟随工作区', 'Unpin and follow workspace'), () => request('switch', { mode: 'follow' }), switchLocked, true)),

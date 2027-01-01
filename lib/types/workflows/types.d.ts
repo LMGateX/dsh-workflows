@@ -118,6 +118,9 @@ export interface WorkflowRequest {
     settings?: WorkflowSettings;
     revision?: number;
 }
+export interface SessionRelease extends Omit<Info, 'skills'> {
+    skills: string[];
+}
 export interface WorkflowView extends Stored {
     inspection?: Inspection;
     warnings?: string[];
@@ -130,6 +133,7 @@ export interface WorkflowView extends Stored {
     usage?: Record<string, string[]>;
     effective: Binding;
     session?: Binding;
+    sessionReleases?: SessionRelease[];
     preview?: Info;
     sources: Info[];
     conflicts: Record<string, string[]>;

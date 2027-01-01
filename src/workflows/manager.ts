@@ -86,6 +86,7 @@ export class WorkflowManager {
   private readonly bundled: Promise<readonly SkillCandidate[]>
   private readonly pinned = new Map<string, { key: string; snapshot: Snapshot; workspaceId: string; root?: string }>()
   private readonly previous = new Map<string, Snapshot>()
+  private readonly loaded = new WeakMap<object, { session: object; snapshot: WeakRef<Snapshot> }>()
   private readonly upgrades = new Map<string, Binding>()
   private readonly bindings = new Map<string, Promise<{ settings: Stored; binding: Binding }>>()
   private readonly nativeProbe = new AsyncLocalStorage<boolean>()
@@ -355,7 +356,11 @@ export class WorkflowManager {
     } else {
       const { settings, binding } = await this.binding(host, scope, signal, sync)
       // Pins can predate removal of another release. Pair them with current grants.
-      snapshot = { ...await this.boundSnapshot(host, scope, settings, binding), settings }
+      const active = await this.boundSnapshot(host, scope, settings, binding)
+      if (scope.agent && scope.agent.id === scope.sessionId && !active.errors.length) {
+        this.loaded.set(scope.agent, { session: scope.agent.session, snapshot: new WeakRef(active) })
+      }
+      snapshot = { ...active, settings }
       if (!settings.authoringEnabled || authoringConflicts(snapshot.sources, binding).length) return snapshot
     }
     // Guidance stays outside session pins, even for an ordinary workspace opt-in.
@@ -494,6 +499,34 @@ export class WorkflowManager {
     }
   }
 
+  // A stored binding or another session's last-good composition isn't evidence of
+  // a load. Recheck the live provider grant after the settings read, without
+  // resolving a historical selection or retaining bodies beyond the normal cache.
+  private async sessionReleases(host: WorkflowHost, scope: WorkflowScope, stored: Stored, binding: Binding,
+    native: Set<string> | undefined, signal: AbortSignal) {
+    const { agent, sessionId, workspaceId, root, running } = scope
+    if (!agent || !sessionId || agent.id !== sessionId || scope.authoringSession) return
+    const proof = this.loaded.get(agent)
+    if (!proof) return
+    try {
+      if ((await host.read(workspaceId)).revision !== stored.revision ||
+          !isDeepStrictEqual(await host.session(sessionId, workspaceId), binding)) return
+      const current = await host.scope(agent, signal)
+      if (!current || current.agent !== agent || current.sessionId !== sessionId || current.workspaceId !== workspaceId ||
+          current.root !== root || current.running !== running || current.authoringSession ||
+          proof !== this.loaded.get(agent) || proof.session !== agent.session) return
+      const key = snapshotKey(workspaceId, root, binding, stored, running)
+      const pin = this.pinned.get(sessionId)
+      const active = running ? (pin?.key === key ? pin.snapshot : undefined) : this.previous.get(key)
+      if (!active || active !== proof.snapshot.deref()) return
+      const rows = active.sources.flatMap(({ skills: _all, ...source }) => {
+        const skills = active.skills.filter(row => row.source === source.id && !native?.has(row.name)).map(row => row.name)
+        return skills.length ? [{ ...source, skills }] : []
+      })
+      return rows.length ? rows : undefined
+    } catch { signal.throwIfAborted(); return }
+  }
+
   async request(host: WorkflowHost, scope: WorkflowScope, request: WorkflowRequest, signal: AbortSignal): Promise<WorkflowView> {
     const { workspaceId, sessionId, root } = scope
     const { action } = request
@@ -613,8 +646,10 @@ export class WorkflowManager {
       catch (error) { errors.unshift(message(error)) }
     }
     let nativeAuthoring = false
+    let nativeWinners: Set<string> | undefined
     if (this.nativeNames && scope.agent && !request.source && !(publication && request.fromAgent)) {
       const names = await this.native(scope, signal)!
+      nativeWinners = names
       nativeAuthoring = names.has(AUTHORING)
       for (const skill of skills) {
         if (!names.has(skill.name)) continue
@@ -682,9 +717,12 @@ export class WorkflowManager {
         ? pin.snapshot : this.previous.get(key)
       for (const id of authoringConflicts(active?.sources ?? [], session)) collisions.add(id)
     }
+    const impact = await host.impact()
+    const sessionReleases = action === 'read' && !request.fromAgent && session && request.sessionId === sessionId &&
+      request.workspaceId === workspaceId ? await this.sessionReleases(host, scope, stored, session, nativeWinners, signal) : undefined
     return { ...stored, ...(warnings.length ? { warnings } : {}), authoringConflicts: [...collisions],
       publications, library: settings.library, binding: settings.binding, effective, sources, skills, errors, conflicts, refreshedAt: Date.now(),
-      ...await host.impact(), ...(lastGood ? { lastGood } : {}),
+      ...impact, ...(sessionReleases ? { sessionReleases } : {}), ...(lastGood ? { lastGood } : {}),
       ...(sessionId ? { canSwitch: !scope.running && !scope.authoringSession } : {}),
       ...(session ? { session } : {}), ...(preview ? { preview } : {}) }
   }
