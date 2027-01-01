@@ -35,13 +35,13 @@ test('prose, comments, literals, nested members, near names and retired tools ar
 })
 
 const hostRoot = process.env.DSH_CONTROLS_HOST_ROOT
-test('exact 0.4.1-alpha.1 renderer: paired projection is identical to rendering with only unrelated tools', {
-  skip: !hostRoot && 'set DSH_CONTROLS_HOST_ROOT to the exact installed 0.4.1-alpha.1 Host',
+test('exact 0.4.1-alpha.2 renderer: paired projection is identical to rendering with only unrelated tools', {
+  skip: !hostRoot && 'set DSH_CONTROLS_HOST_ROOT to the exact installed 0.4.1-alpha.2 Host',
 }, async () => {
   assert(isAbsolute(hostRoot))
   const requireHost = createRequire(pathToFileURL(join(hostRoot, 'package.json')))
   const packageName = '@deepseek-ai/dsh-tool-registry-ptc'
-  assert.equal(requireHost(`${packageName}/package.json`).version, '0.4.1-alpha.1')
+  assert.equal(requireHost(`${packageName}/package.json`).version, '0.4.1-alpha.2')
   const { renderToolsSdk } = await import(pathToFileURL(requireHost.resolve(packageName)).href)
 
   const request = { type: 'object', properties: { request: {} }, required: ['request'] }
@@ -55,6 +55,10 @@ test('exact 0.4.1-alpha.1 renderer: paired projection is identical to rendering 
   } }
   const other = [
     tool('bash', { type: 'object', properties: { command: { type: 'string' }, description: { type: 'string' } }, required: ['command', 'description'] }),
+    tool('schedule_view', request, { title: 'ScheduledTask', oneOf: [
+      { type: 'object', properties: { id: { type: 'string' }, after: { type: 'number' } } },
+      { type: 'object', properties: { id: { type: 'string' }, daily: { type: 'string' } } },
+    ] }),
     tool('a-third-party'),
     tool('cua'),
     tool('workflows_audit-extra', nested, nested, 'References workflows_audit and workflows_record: unknown; must remain verbatim. */'),
@@ -65,12 +69,15 @@ test('exact 0.4.1-alpha.1 renderer: paired projection is identical to rendering 
     tool('read_image'),
     tool('工具'),
   ]
-  const { ordinarySkillSdk } = await import('../src/silent-ptc-sdk.ts')
+  const { ordinarySkillSdk, declaredBindings } = await import('../src/silent-ptc-sdk.ts')
   const enhanced = tool('skill', { type: 'object', properties: { name: { type: 'string' }, mode: { type: 'string' } }, required: ['name'] }, {}, 'Our loader')
   const reader = tool('skill', { type: 'object', properties: { name: { type: 'string' } } }, { type: 'string' }, 'Our reader')
   const narrow = text => ordinarySkillSdk(text, renderToolsSdk([enhanced]), renderToolsSdk([reader]))
   for (const format of ['repl', 'function-body']) {
     const current = renderToolsSdk([...other, enhanced], format)
+    assert.match(current, /type SdkScheduledTask = /)
+    assert.ok(declaredBindings(current)?.has('skill'))
+    assert.equal(declaredBindings(current.replace('type SdkScheduledTask', 'type Other')), undefined)
     assert.equal(narrow(current), renderToolsSdk([...other, reader], format))
     for (const untouched of [renderToolsSdk([...other, tool('workflows_skill_use'), enhanced], format),
       current.replace('Our loader', 'Their loader'), current.replace('readonly toolName: string;', 'readonly toolName: Other;'),

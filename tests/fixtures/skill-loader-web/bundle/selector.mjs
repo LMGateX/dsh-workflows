@@ -15,7 +15,8 @@ export async function apply(ctx, config) {
   } catch {
     await attempt?.dispose()
     const native = await ctx.fiber.entry.parent.tree.import('@deepseek-ai/dsh-tool-skill')
-    const reader = await ctx.plugin(native, config)
+    const reader = ctx.plugin(native, config)
+    await reader
     if (reader.isReady && reader.runtime.callback === native.apply) mounted?.set(key, 'native-fallback')
   }
   ctx.effect(() => () => { mounted?.delete(key) })

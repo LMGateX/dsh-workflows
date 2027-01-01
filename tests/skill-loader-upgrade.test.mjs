@@ -14,6 +14,8 @@ export const { test, titles } = webCases(import.meta.url)
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.36.0', commit: '6826eb0357f544770ccb47c3b9d79ebae8926763',
+    sha256: '41dfb97c93be1d2bf2cd4451a8582a69eb380da6c74cc195fa226b0bee893187' },
   { version: '0.35.0', commit: '3a6b946064c377c12c4140051191518916a5b258',
     sha256: 'da0950414a843e12257483e4786e0db6c56d018d0c42212048d008ca3ef72d05' },
   { version: '0.34.0', commit: '300bfc7a85ef4408a225bb1ff80e4ecf7a5d22e9',
@@ -69,8 +71,8 @@ const releases = [
 const matrix = process.env.DSH_UPGRADE_MATRIX ?? 'representative'
 assert(['representative', 'all'].includes(matrix), 'unknown DSH_UPGRADE_MATRIX')
 const all = matrix === 'all'
-const representative = new Set(['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0'])
-const mapped = version => ['0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0'].includes(version)
+const representative = new Set(['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0'])
+const mapped = version => ['0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0'].includes(version)
 
 for (const { version, commit, sha256 } of releases) {
   if (!all && !representative.has(version)) continue
@@ -80,7 +82,7 @@ for (const { version, commit, sha256 } of releases) {
   const identity = hasUserBindings(version) ? 'user bindings'
     : version === '0.33.0' ? 'document identity, configuration history'
     : version === '0.32.0' ? 'historical identity, interrupted cleanup' : 'historical identity'
-  test(`Web upgrades ${version} directly to 0.36.0 and restores the native reader, use, ${identity} and ${evidence}${delivery} without reviving old access`,
+  test(`Web upgrades ${version} directly to 0.36.1 and restores the native reader, use, ${identity} and ${evidence}${delivery} without reviving old access`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -89,8 +91,8 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
   await upgrade(t, version, commit, sha256, true)
 })
 
-for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0']) {
-  if (!all && !['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0'].includes(prior)) continue
+for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0']) {
+  if (!all && !['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0'].includes(prior)) continue
   test(`a disabled ${prior} installation stays disabled after upgrading Workflows`, archiveOptions, async t => {
     const { version, commit, sha256 } = releases.find(entry => entry.version === prior)
     await upgrade(t, version, commit, sha256, true)
@@ -192,7 +194,7 @@ async function persistedEvidence(home, saved, oldVersion) {
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.36.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.36.1')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)

@@ -111,14 +111,29 @@ export type DeclarationScope = ReplayScope | { readonly names: readonly string[]
 // than two maps. Keep the map reader below for retained rc.4 history.
 const shared = prelude.slice(0, prelude.indexOf('interface ToolArgsMap')) + [
   'declare class ToolCallError extends Error {', '  readonly name: "ToolCallError";',
-  '  readonly toolName: string;', '}', '```',
+  '  readonly toolName: string;', '}',
 ].join('\n')
 const sectionStart = '\n\nAvailable `run_code` tool `'
 function sdkSections(text: string) {
   if (!text.startsWith(heading)) return
   const before = text.indexOf(shared)
   if (before < 0) return
-  const prefix = text.slice(0, before + shared.length)
+  // alpha.2 hoists titled output unions into the shared TypeScript fence.
+  // They are not tool declarations. Keep them byte-for-byte on projection.
+  const start = before + shared.length
+  const end = text.indexOf('\n```', start)
+  if (end < 0) return
+  const aliases = new Set<string>()
+  const [leadingAlias, ...blocksOfTypes] = text.slice(start, end).split('\n\n')
+  if (leadingAlias) return
+  for (const block of blocksOfTypes) {
+    const match = /^type (Sdk[a-zA-Z_$][\w$]*) = ([\s\S]+)$/.exec(block)
+    if (!match || aliases.has(match[1]!)) return
+    const tokens = lex(match[2]! + ';')
+    if (typeEnd(tokens, 0) !== tokens.length - 1 || tokens.some(token => token.text === '=')) return
+    aliases.add(match[1]!)
+  }
+  const prefix = text.slice(0, end + '\n```'.length)
   const sections = new Map<string, string>()
   let previous: string | undefined
   const [leading, ...blocks] = text.slice(prefix.length).split(sectionStart)

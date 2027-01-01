@@ -20,7 +20,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   } catch {
     await attempt?.dispose()
     const stock = await ctx.fiber.entry!.parent.tree.import(native)
-    const reader = await ctx.plugin(stock, config)
+    const reader = ctx.plugin(stock, config)
+    await reader
     if (key && reader.state === active && reader.runtime?.callback === stock.apply) {
       mounted.set(key, { current: 'native', fiber: reader })
     }

@@ -42,7 +42,7 @@ test('native cold creators, cold wake and Host remount keep the exact runtime-ro
   await ctx.plugin(sdk.TypertRegistry)
   await ctx.plugin((await loadSDK('@deepseek-ai/dsh-session-data-persisted')).default)
   await ctx.plugin(sdk.SessionStore)
-  await ctx.plugin(sdk.AgentRegistry); await ctx.plugin(sdk.SessionProjectionRegistry)
+  await ctx.plugin(sdk.SessionProjectionRegistry); await ctx.plugin(sdk.AgentRegistry)
   await ctx.plugin(sdk.SystemPrompt, {}); await ctx.plugin(sdk.ToolRuntime, {})
   await ctx.plugin(await loadSDK('@deepseek-ai/dsh-tool-registry-native'))
   await sdk.jsonl.apply(ctx, { root: join(temp, 'sessions'), compression: 'none' })

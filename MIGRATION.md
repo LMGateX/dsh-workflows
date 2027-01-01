@@ -1,5 +1,12 @@
 # Migration · 迁移与回退
 
+<a id="release-0361"></a>
+## 0.36.0 → 0.36.1 · DSH 0.4.1-alpha.2
+
+0.36.1 只支持 DSH 0.4.1-alpha.2。停写并备份后先升级宿主，再更新同名插件，无需卸载或设置版本豁免。暂留 alpha.1 的用户请保留 0.36.0。本次没有插件存储格式迁移。
+
+After backing up the stopped profile, upgrade DSH first, then update the same bundle. Keep 0.36.0 on alpha.1. No version exemption, uninstall or plugin data conversion is required.
+
 <a id="release-036"></a>
 ## 0.35.0 → 0.36.0 · 文档、来源和层级 / Documents, sources and depth
 

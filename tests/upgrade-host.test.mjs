@@ -12,8 +12,8 @@ const json = async path => JSON.parse(await readFile(new URL(path, import.meta.u
 test('the Web probe matches the release and package policy rejects stale engine or SDK pins', async () => {
   const release = await json('../package.json')
   const probe = await json('./fixtures/skill-loader-web/bundle/package.json')
-  assert.equal(validatePackagePolicy(release).version, '0.36.0')
-  assert.equal(release.engines.dsh, '0.4.1-alpha.1')
+  assert.equal(validatePackagePolicy(release).version, '0.36.1')
+  assert.equal(release.engines.dsh, '0.4.1-alpha.2')
   assert.equal(probe.engines.dsh, release.engines.dsh)
   for (const [name, version] of Object.entries(probe.peerDependencies)) {
     assert.equal(version, release.peerDependencies[name], name)
@@ -28,10 +28,10 @@ test('silent probes and the isolated Web launcher admit the same exact CLI befor
   skip: !process.env.DSH_CONTROLS_HOST_ROOT && 'requires an isolated installed CLI',
 }, async t => {
   const { root, version } = verifyExactHost(process.env.DSH_CONTROLS_HOST_ROOT)
-  assert.equal(version, '0.4.1-alpha.1')
+  assert.equal(version, '0.4.1-alpha.2')
   const inputs = { DSH_CONTROLS_HOST_ROOT: root }
   assert.equal(webHostRoot(version, inputs), root)
-  for (const [old, key] of [['0.3.0-rc.4', 'DSH_CONTROLS_OLD_HOST_ROOT'], ['0.4.0-alpha.1', 'DSH_CONTROLS_ALPHA1_HOST_ROOT'], ['0.4.0-alpha.2', 'DSH_CONTROLS_ALPHA2_HOST_ROOT'], ['0.4.0-rc.1', 'DSH_CONTROLS_RC1_HOST_ROOT']]) {
+  for (const [old, key] of [['0.3.0-rc.4', 'DSH_CONTROLS_OLD_HOST_ROOT'], ['0.4.0-alpha.1', 'DSH_CONTROLS_ALPHA1_HOST_ROOT'], ['0.4.0-alpha.2', 'DSH_CONTROLS_ALPHA2_HOST_ROOT'], ['0.4.0-rc.1', 'DSH_CONTROLS_RC1_HOST_ROOT'], ['0.4.1-alpha.1', 'DSH_CONTROLS_041_ALPHA1_HOST_ROOT']]) {
     assert.throws(() => webHostRoot(old, inputs), new RegExp(key))
     assert.throws(() => webHostRoot(old, { ...inputs, [key]: root }), /expected DSH/)
   }
@@ -41,7 +41,7 @@ test('silent probes and the isolated Web launcher admit the same exact CLI befor
 
 test('the upgrade worker targets the candidate release rather than its predecessor', async () => {
   const { version } = await import('./fixtures/skill-loader-web/upgrade.mjs')
-  assert.equal(version, '0.36.0')
+  assert.equal(version, '0.36.1')
 })
 
 test('upgrade sessions seed on each release’s own CLI and change engine before installing the target', async () => {
@@ -52,16 +52,16 @@ test('upgrade sessions seed on each release’s own CLI and change engine before
     ['0.26.0', '0.4.0-alpha.2'], ['0.27.0', '0.4.0-alpha.2'], ['0.27.1', '0.4.0-alpha.2'],
     ['0.28.0', '0.4.0-rc.1'], ['0.29.0', '0.4.0-rc.1'], ['0.29.1', '0.4.0-rc.1'], ['0.29.2', '0.4.0-rc.1'],
     ['0.30.0', '0.4.0-rc.1'], ['0.31.0', '0.4.0-rc.1'], ['0.32.0', '0.4.0-rc.1'], ['0.33.0', '0.4.0-rc.1'],
-    ['0.34.0', '0.4.0-rc.1'], ['0.35.0', '0.4.1-alpha.1'],
+    ['0.34.0', '0.4.0-rc.1'], ['0.35.0', '0.4.1-alpha.1'], ['0.36.0', '0.4.1-alpha.1'],
   ]) {
     for (const phase of ['install', 'seed', 'disable']) assert.equal(upgradeHost(version, phase), expected)
     for (const phase of ['upgrade', 'cold', 'reopen', 'install-disabled', 'verify-disabled']) {
-      assert.equal(upgradeHost(version, phase), '0.4.1-alpha.1')
+      assert.equal(upgradeHost(version, phase), '0.4.1-alpha.2')
     }
   }
-  assert.equal(upgradeHost('0.23.0', 'refresh'), '0.4.1-alpha.1')
+  assert.equal(upgradeHost('0.23.0', 'refresh'), '0.4.1-alpha.2')
   assert.equal(upgradeHost('0.18.1', 'disable'), '0.3.0-rc.4')
-  for (const phase of ['install-disabled', 'verify-disabled']) assert.equal(upgradeHost('0.18.1', phase), '0.4.1-alpha.1')
+  for (const phase of ['install-disabled', 'verify-disabled']) assert.equal(upgradeHost('0.18.1', phase), '0.4.1-alpha.2')
   assert.throws(() => upgradeHost('0.25.2', 'seed'), /unknown release/)
   assert.throws(() => upgradeHost('0.25.1', 'restart'), /unknown phase/)
 })

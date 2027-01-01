@@ -1,4 +1,7 @@
-# DSH Workflows 0.36.0
+# DSH Workflows 0.36.1
+
+- **[DSH 0.4.1-alpha.2](MIGRATION.md#release-0361)**：修复新版 PTC 共享输出类型导致 Skill 目录为空、持续加载失败的问题。适配 Cordis 的原生加载器回退、可选 Host 启动与客户端服务读取。
+- **DSH 0.4.1-alpha.2 only.** Preserve Skill discovery and persistent reads with shared SDK output types. Adapt native reader fallback, optional Host startup and client service lookup to Cordis 4.3.1-alpha.3.
 
 - **0.36.0 · [调度参考与版本来源](MIGRATION.md#release-036)。** 交付可绑定工作区内的 Markdown 或纯 YAML；也可单独查看一份计划控制册。工作流详情区分发行版与执行快照。S 在父级不驻留时可利用宿主完整代理路径补全深度。
 - **0.36.0 · [Dispatch references and release evidence](MIGRATION.md#release-036).** Map a Markdown or plain YAML progress file, or view one plan control journal. Workflow details distinguish the release from its execution snapshot. S can recover a missing parent’s depth from verified native paths.

@@ -3,8 +3,8 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
 // Independent release pins: a stale candidate manifest must not select its own Host.
-export const workflowsVersion = '0.36.0'
-export const dshVersion = '0.4.1-alpha.1'
+export const workflowsVersion = '0.36.1'
+export const dshVersion = '0.4.1-alpha.2'
 
 export function verifyCli(input, version = dshVersion) {
   assert(input && isAbsolute(input), `set an absolute @deepseek-ai/dsh CLI root for ${version}`)

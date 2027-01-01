@@ -1,3 +1,11 @@
+# Workflows 0.36.1 · DSH 0.4.1-alpha.2
+
+精确匹配 [alpha.2 标签](https://github.com/deepseek-ai/deepseek-harness/tree/361c7c02f1cdfd9afb63042cbbdf7f909d127754)，对照 [alpha.1 到 alpha.2 的差异](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.4.1-alpha.1...dsh-v0.4.1-alpha.2)。以下 0.35.0 记录仅作历史对照。
+
+- [Cordis Fiber](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.1-alpha.2/docs/upgrade-guide/v0.4.1-alpha.1/cordis-fiber-settle/guide.zh.md)：先保留 Fiber 再等待激活。可选 Host 使用 `settle()`，等待依赖不阻塞普通读取，失败仍抛出。原生测试按依赖顺序启动。
+- [服务可见性](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.1-alpha.2/docs/upgrade-guide/v0.4.1-alpha.1/cordis-get-visibility/guide.zh.md)：客户端用单参数 `get`。不依赖布尔监听器释放结果、不写 `fiber.inject`，无需迁移这两处接口。
+- [PTC 渲染器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.1-alpha.2/packages/core/tool-registry-ptc/src/ts-types.ts#L414-L440) 把带标题的输出联合类型提到共享声明区。原版 Web 的 `SdkScheduledTask` 会触发旧解析器拒绝整个 SDK。现保留类型声明，只从独立工具段提取名称；声明不能替代当步注册身份与实际派发证据。
+
 # Workflows 0.35.0 · DSH 0.4.1-alpha.1
 
 只支持 [CLI `0.4.1-alpha.1`](https://github.com/deepseek-ai/deepseek-harness/blob/c66d0951286d8351e85186dc50d660ae2703ba4c/apps/cli/package.json#L1-L5)（`c66d0951`）。从 0.34.0 的宿主逐段比较 [rc.1 → rc.2](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.4.0-rc.1...dsh-v0.4.0-rc.2)、[rc.2 → 0.4.1-alpha.1](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.4.0-rc.2...dsh-v0.4.1-alpha.1)。按离开的版本查指南：目标树无 `v0.4.0-rc.1` 目录，`v0.4.0-rc.2` 有一项；另按[目标目录](https://github.com/deepseek-ai/deepseek-harness/tree/c66d0951286d8351e85186dc50d660ae2703ba4c/docs/upgrade-guide/v0.4.1-alpha.1)筛查该预发布标签的变更。

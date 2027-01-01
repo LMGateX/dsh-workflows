@@ -33,7 +33,7 @@ interface Policy {
 }
 type Compaction = { config?: Policy & { auto: boolean; modelPolicies: (Partial<Policy> & { provider: string; model: string })[] } }
 
-// BasicCompactionEngine (0.4.1-alpha.1) triggers at this input pressure.
+// BasicCompactionEngine (0.4.1-alpha.2) triggers at this input pressure.
 // The output cap still reserves space in our independent admission budget.
 function compression(ctx: Context, agent: Agent, header: EpochHeader, window: number) {
   // Web isolates compaction in a preset subgroup: neither the Host nor agent.ctx

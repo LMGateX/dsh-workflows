@@ -68,7 +68,7 @@ export async function mount(t, options = {}) {
     c.provide('sidebarRightTabs', { register: definition => nativeSidebar.tabs.register(definition) })
   } })
   let provider
-  async function provide(value = sessions) { provider = await ctx.plugin({ name: 'navigation-sessions-scope', apply(c) { c.provide('sessions', value) } }); await settle() }
+  async function provide(value = sessions) { provider = ctx.plugin({ name: 'navigation-sessions-scope', apply(c) { c.provide('sessions', value) } }); await provider; await settle() }
   if (!options.late) await provide()
   await ctx.plugin(client)
   const entry = slots.entriesOfSlot('conversation.input.dock').find(row => row.component === client.InputSummary); assert(entry)

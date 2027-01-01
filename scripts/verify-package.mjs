@@ -496,9 +496,9 @@ const EXPECTED_VERSION = workflowsVersion
 export const EXPECTED_ENGINES = Object.freeze({ node: '^24.22.3 || >=26.13.1', dsh: dshVersion })
 
 export const EXPECTED_PEERS = Object.freeze({
-  '@deepseek-ai/cordis': '4.3.1-alpha.1',
+  '@deepseek-ai/cordis': '4.3.1-alpha.3',
   '@deepseek-ai/dsh-skill': dshVersion,
-  '@deepseek-ai/schemastery': '3.21.1-alpha.1',
+  '@deepseek-ai/schemastery': '3.21.1-alpha.3',
   '@deepseek-ai/dsh-session': dshVersion,
   '@deepseek-ai/dsh-session-store': dshVersion,
   '@deepseek-ai/dsh-workspace': dshVersion,
@@ -507,7 +507,7 @@ export const EXPECTED_PEERS = Object.freeze({
   '@deepseek-ai/dsh-tools': dshVersion,
   '@deepseek-ai/dsh-llm': dshVersion,
   '@deepseek-ai/dsh-typert-protocol': dshVersion,
-  '@deepseek-ai/cordis-plugin-loader': '1.3.1-alpha.1',
+  '@deepseek-ai/cordis-plugin-loader': '1.3.1-alpha.3',
   '@deepseek-ai/dsh-agent': dshVersion,
   '@deepseek-ai/dsh-attachment': dshVersion,
   '@deepseek-ai/dsh-brand': dshVersion,
@@ -516,7 +516,7 @@ export const EXPECTED_PEERS = Object.freeze({
   '@deepseek-ai/dsh-util-values': dshVersion,
   'react': '^19.3.1',
   'react-dom': '^19.3.1',
-  'zod': '^4.6.5',
+  'zod': '^4.6.6',
   '@deepseek-ai/dsh-app-boot': dshVersion,
   '@deepseek-ai/dsh-scope': dshVersion,
   '@deepseek-ai/dsh-tool-registry-ptc': dshVersion,

@@ -8,7 +8,7 @@ import { bundle, elections, native, presets, selector, type Election, type Prese
 export { readLoaderState, saveLoaderState, isWorkflowLoader } from './loader-state.js'
 
 export const Config = Schema.object({ next: Schema.boolean().default(false).volatile() })
-const version = '0.4.1-alpha.1'
+const version = '0.4.1-alpha.2'
 const web = '@deepseek-ai/dsh-web-app'
 type PresetConfig = { id: Preset, plugins: EntryOptions[] }
 

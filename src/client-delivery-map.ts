@@ -68,7 +68,7 @@ interface WorkspaceList {
 export function openDeliveryDocument(ctx: Context, sessionId: string, workspaceId: string, source: string): boolean {
   try {
     if (ctx.sidebarRight.mounted.getSnapshot() !== sessionId) return false
-    const workspaces: WorkspaceList | undefined = ctx.get('workspaces', false)
+    const workspaces: WorkspaceList | undefined = ctx.get('workspaces')
     const workspace = workspaces?.list.getSnapshot().items.find(row => row.workspaceId === workspaceId)
     if (!workspace?.sessionIds.some(id => id === sessionId) || !workspace.path) return false
     const parts = source.split('/')

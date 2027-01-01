@@ -216,7 +216,7 @@ export function registerAccess(ctx: Context, tool: ToolDefinition, allowed: (sco
   const captures = new WeakMap<object, Capture>()
   const pinned = new WeakMap<ToolStep, Capture>()
   const sessions = new WeakMap<Session, Agent>()
-  // 0.4.1-alpha.1 renders the PTC SDK synchronously after the tool providers.
+  // 0.4.1-alpha.2 renders the PTC SDK synchronously after the tool providers.
   // Record the registrations before that projection and keep the first cut
   // across retries, even if no tools/change was emitted.
   const stopProjection = ctx.get('systemPrompt')?.tools(({ agent, toolStep, signal }) => {

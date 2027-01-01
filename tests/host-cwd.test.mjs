@@ -73,8 +73,8 @@ async function fixture(t, { beforeChildDirectory, mounted = false } = {}) {
   await ctx.plugin(sdk.TypertRegistry)
   await ctx.plugin((await load('@deepseek-ai/dsh-session-data-persisted')).default)
   await ctx.plugin(sdk.SessionStore)
-  await ctx.plugin(sdk.AgentRegistry)
   await ctx.plugin(sdk.SessionProjectionRegistry)
+  await ctx.plugin(sdk.AgentRegistry)
   await ctx.plugin(sdk.SystemPrompt, {})
   await ctx.plugin(sdk.ToolRuntime, {})
   await ctx.plugin(await load('@deepseek-ai/dsh-tool-registry-native'))
@@ -86,8 +86,8 @@ async function fixture(t, { beforeChildDirectory, mounted = false } = {}) {
     stream() { modelCalls++; throw new Error('model prohibited') },
   })
   await ctx.plugin(sdk.LocalFs, { cwd: pathA, diffBasisMaxBytes: 10485760 })
-  await ctx.plugin(sdk.fsTools, { readLimit: 2000, readMaxLineLength: 10000, readMaxBytes: 100000, readStreamMinSize: 10000000 })
   await ctx.plugin(sdk.WorkingDirectory, { defaultDirectory: pathA })
+  await ctx.plugin(sdk.fsTools, { readLimit: 2000, readMaxLineLength: 10000, readMaxBytes: 100000, readStreamMinSize: 10000000 })
   await ctx.plugin(sdk.AgentLoop, { maxParallelToolCalls: 10 })
   await ctx.plugin(sdk.Subagents, { maxDepth: 5, maxActiveSubagents: 20 })
   ctx.on('agent/pre-step', async ({ signal: control }) => {

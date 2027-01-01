@@ -40,12 +40,16 @@ export const Config: Schema<Config> = Schema.object({
 /** Settle only this bundle's policy Host activation, not the surrounding loader or profile. */
 async function settleHostMount(fiber: Fiber, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted()
-  if (signal === undefined) { await fiber.await(); return }
+  // A pending optional Host still permits ordinary Skill reads.
+  const settled = fiber.settle().then(snapshot => {
+    if ('reason' in snapshot) throw snapshot.reason
+  })
+  if (signal === undefined) return settled
   let subscription: Disposable | undefined
   const cancelled = new Promise<never>((_, reject) => {
     subscription = addAbortListener(signal, () => reject(signal.reason))
   })
-  try { await Promise.race([fiber.await(), cancelled]) }
+  try { await Promise.race([settled, cancelled]) }
   finally { subscription?.[Symbol.dispose]() }
 }
 

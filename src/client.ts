@@ -3088,13 +3088,13 @@ export async function apply(ctx: Context): Promise<void> {
       if (snapshot.status !== 'ready' || snapshot.value.sessionId !== sessionId || snapshot.value.policy.collaborationEnabled !== true || !snapshot.value.policy.display.rightPanel) return
       ctx.sidebarRight.openTab(TAB_KIND, { preferNewPane: true })
     } })
-    const workflowLocale: WorkflowLocale | undefined = ctx.get?.('locale', false)
+    const workflowLocale: WorkflowLocale | undefined = ctx.get?.('locale')
     const definition: SidebarRightTabDefinition = { id: TAB_ID, kind: TAB_KIND, keepMounted: false,
       title: () => workflowLocale?.resolveText({ zh: '协作', en: 'Collaboration' }) ?? '协作' }
     ctx.effect(() => ctx.sidebarRightTabs.register(definition), 'collaboration: tab type')
-    const deliveryGeneration = ctx.get?.('connection', false)?.generation
+    const deliveryGeneration = ctx.get?.('connection')?.generation
     const workflowTitles = () => {
-      try { return ctx.get?.('sessions', false)?.list.getSnapshot().byId } catch { return undefined }
+      try { return ctx.get?.('sessions')?.list.getSnapshot().byId } catch { return undefined }
     }
     ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key: PACKAGE_NAME,
       inject: () => ({ remote, refreshAll, observe, recommendationPolicy, deliveryGeneration, workflowLocale, workflowTitles }) }, SettingsPage))
