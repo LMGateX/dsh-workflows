@@ -292,7 +292,7 @@ test('Team mode has no M or mapping controls and switching to ordinary mode pres
 
 test('mapped reminders keep settings first and put pending before S in compact and full views', { skip: !hostRoot }, async t => {
   const view = snapshot('native-owner')
-  const source = { batch: 'Fall', source: 'Fall/delivery.md' }
+  const source = { batch: 'Fall', source: 'Fall/updates.md' }
   const counts = { progress: { inProgress: 1, blocked: 1, completed: 1 }, used: 1, capacity: 8 }
   const rows = ['inProgress', 'blocked', 'completed'].map((status, index) => ({ batch: 'Fall', node: String(index),
     workflowId: 'book', localTicketId: String(index), stage: ['claimed', 'blocked', 'returned'][index], status }))
@@ -302,7 +302,7 @@ test('mapped reminders keep settings first and put pending before S in compact a
   const strip = () => f.container.querySelector('[data-wf-document]')
   const buttons = () => [...strip().querySelectorAll('button')]
   const order = () => assert.deepEqual(buttons().map(b => b.textContent || b.getAttribute('aria-label')),
-    ['裁决设置', '交付文档：Fall / delivery.md', '待你裁决 1', 'S 未知', 'T 1/8', '阻塞 1', '完成 1'])
+    ['裁决设置', '交付文档：Fall / updates.md', '待你裁决 1', 'S 未知', 'T 1/8', '阻塞 1', '完成 1'])
   order()
   await React.act(async () => buttons()[0].click())
   order()
@@ -314,7 +314,8 @@ test('mapped reminders keep settings first and put pending before S in compact a
 
 test('the document icon opens each bound file in this session’s right sidebar, never another workspace or session', { skip: !hostRoot }, async t => {
   const view = snapshot('native-owner')
-  const sources = [{ batch: 'Fall', source: '.agents/worktrees/秋/Fall/delivery.md' }, { batch: 'Winter', source: 'Winter/delivery.md' }]
+  const sources = [{ batch: 'Fall', source: '.agents/worktrees/秋/Fall/plan.yaml' }, { batch: 'Winter', source: 'Winter/queue.yml' },
+    { batch: 'Spring', source: 'Spring/updates.md' }]
   const deliveryMap = { sources, used: 0, total: 1, capacity: 8, progress: { completed: 0, inProgress: 0, blocked: 1 } }
   const workspace = { workspaceId: view.instance.controlWorkspaceId, path: '/project #1', sessionIds: [view.sessionId] }
   let mounted = view.sessionId
@@ -334,16 +335,38 @@ test('the document icon opens each bound file in this session’s right sidebar,
     await React.act(async () => path(source).click())
   }
   assert.deepEqual(opened, [
-    ['dsh-resource://file/session/native-owner//project%20%231/.agents/worktrees/%E7%A7%8B/Fall/delivery.md', { destination: 'sidebar' }],
-    ['dsh-resource://file/session/native-owner//project%20%231/Winter/delivery.md', { destination: 'sidebar' }],
+    ['dsh-resource://file/session/native-owner//project%20%231/.agents/worktrees/%E7%A7%8B/Fall/plan.yaml', { destination: 'sidebar' }],
+    ['dsh-resource://file/session/native-owner//project%20%231/Winter/queue.yml', { destination: 'sidebar' }],
+    ['dsh-resource://file/session/native-owner//project%20%231/Spring/updates.md', { destination: 'sidebar' }],
   ])
   mounted = 'another-session'
   await React.act(async () => path(sources[0].source).click())
   assert.match(f.container.textContent, /无法打开文档/)
   mounted = view.sessionId; workspace.sessionIds = ['other-owner']
   await React.act(async () => path(sources[1].source).click())
-  assert.equal(opened.length, 2)
+  assert.equal(opened.length, 3)
   assert.equal(f.initial.fullCalls.length, 0)
+})
+
+for (const status of ['current', 'stale', 'unavailable']) test(`Dispatch reference shows ${status} without task totals or T`, { skip: !hostRoot }, async t => {
+  const view = snapshot('native-owner')
+  const source = { batch: 'Fall', source: 'Fall/control.yml', status, readAt: status === 'unavailable' ? null : 1700000000000 }
+  const deliveryMap = { mode: 'control', sources: [source], used: null, total: null, capacity: null, progress: null }
+  view.deliveryMap = { ...deliveryMap, configuration: 1, sources: [{ ...source, revision: status === 'unavailable' ? null : 4 }],
+    rows: status === 'current' ? [{ batch: 'Fall', node: 'K', stage: 'received', status: 'reference', reason: 'hold A', title: 'Design' }] : [] }
+  const f = await mount(t, { view, components: [0], readInputProgress: async () => ok({ ...progress(view), deliveryMap }) })
+  const entry = f.container.querySelector('[aria-label=查看调度参考]')
+  assert.equal(entry?.textContent, '调度参考')
+  assert.match(f.container.textContent, /S 未知/)
+  assert.doesNotMatch(f.container.textContent, /T 未知|任务|进度未知|完成|未开始/)
+  assert.equal(f.initial.fullCalls.length, 0)
+  await React.act(async () => entry.click())
+  const panel = f.container.querySelector('[data-wf-panel]')
+  assert.match(panel.textContent, /Fall[/]control.yml/)
+  assert.equal(!!panel.querySelector('[data-wf-path]'), status === 'current')
+  assert.equal(!!panel.querySelector('time'), status !== 'unavailable')
+  assert.match(panel.textContent, status === 'current' ? /Fall[/]K.*Design.*已实收.*暂停.*hold A/ : status === 'stale' ? /过期/ : /无法读取/)
+  assert.doesNotMatch(panel.textContent, /T 未知|切换到T|任务|未开始|完成|负责人|进行中/)
 })
 
 test('the compact dock links only current sources while aggregate progress is unknown', { skip: !hostRoot }, async t => {

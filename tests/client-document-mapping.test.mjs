@@ -87,6 +87,41 @@ test('Delivery shows the verified local source and submits only on confirmation,
   } })
 })
 
+for (const source of ['docs/progress.md', 'docs/进度.yaml', '.agents/worktrees/next/activity.yml']) {
+  test(`Delivery binds ${source} without changing field selectors`, async t => {
+    const { requests, fill, click } = await mount(t, acknowledged({ batch: 'B42', source, revision: 1, status: 'current' }))
+    await fill('Workflow ID', 'project')
+    await fill('Batch', 'B42')
+    await fill('Relative path', source)
+    const rules = { rows: 'work', key: ['batch', 'id'], display: { stage: 'state' }, occupancy: { acquire: ['running'] },
+      ...(source.endsWith('.md') ? { section: 'export' } : {}) }
+    await fill('Format JSON', JSON.stringify(rules))
+    await click('Review binding')
+    await click('Confirm binding')
+    assert.deepEqual(requests[1].request.mapping, { workflowId: 'project', batch: 'B42', source, ...rules })
+  })
+}
+
+test('Dispatch reference binds only the selected YAML plan and never submits progress rules', async t => {
+  const source = 'plans/team-control.yml'
+  const { requests, fill, click, body } = await mount(t, acknowledged({ batch: 'Fall', source, revision: 2, status: 'current' }))
+  await fill('Workflow ID', 'project')
+  await fill('Batch', 'Fall')
+  await fill('Relative path', 'plans/team-control.md')
+  await fill('Format JSON', JSON.stringify({ mode: 'control' }))
+  await click('Review binding')
+  assert.match(body.querySelector('[role=alert]')?.textContent ?? '', /YAML/)
+  await fill('Relative path', source)
+  await fill('Format JSON', JSON.stringify({ mode: 'control', rows: 'extra' }))
+  await click('Review binding')
+  assert.match(body.querySelector('[role=alert]')?.textContent ?? '', /Format JSON/)
+  await fill('Format JSON', JSON.stringify({ mode: 'control' }))
+  await click('Review binding')
+  assert.match(body.textContent, /Dispatch reference/)
+  await click('Confirm binding')
+  assert.deepEqual(requests[1].request.mapping, { workflowId: 'project', batch: 'Fall', source, mode: 'control' })
+})
+
 test('confirmation identifies a newly bound second batch even when the first page still shows only the first batch', async t => {
   let saved = false
   const { body, fill, click } = await mount(t, request => {
@@ -239,10 +274,10 @@ test('Only explicit workspace-relative sources can reach confirmation, including
   const { body, fill, click, requests, field } = await mount(t)
   await fill('Workflow ID', 'pilot')
   await fill('Batch', 'B01')
-  for (const path of ['/etc/delivery.md', '../delivery.md', 'docs/other.md', 'private/.tree/delivery.md']) {
+  for (const path of ['/etc/delivery.md', '../delivery.md', 'docs/other.txt', 'private/.tree/delivery.md', 'docs/../p.yml']) {
     await fill('Relative path', path)
     await click('Review binding')
-    assert.match(body.querySelector('[role=alert]')?.textContent ?? '', /delivery.md/)
+    assert.match(body.querySelector('[role=alert]')?.textContent ?? '', /[.]md/)
   }
   await fill('Document type', 'collection')
   await fill('Workflow ID', 'pilot')

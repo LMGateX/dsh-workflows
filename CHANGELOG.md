@@ -1,4 +1,9 @@
-# DSH Workflows 0.35.0
+# DSH Workflows 0.36.0
+
+- **0.36.0 · [调度参考与版本来源](MIGRATION.md#release-036)。** 交付可绑定工作区内的 Markdown 或纯 YAML；也可单独查看一份计划控制册。工作流详情区分发行版与执行快照。S 在父级不驻留时可利用宿主完整代理路径补全深度。
+- **0.36.0 · [Dispatch references and release evidence](MIGRATION.md#release-036).** Map a Markdown or plain YAML progress file, or view one plan control journal. Workflow details distinguish the release from its execution snapshot. S can recover a missing parent’s depth from verified native paths.
+
+- 独立 Git 工作流发行可在明确隔离后使用项目等价校验。 / Independent Git authoring can use equivalent project checks under verified separation.
 
 - **0.35.0 · [Skill 接续](MIGRATION.md#skill-continuity)。** 工作区暂未核实不再等同撤权。工作流可声明 Skill 通常由谁调用，只提示方法惯例，不认定调用者身份。仅支持原版 DSH 0.4.1-alpha.1。
 - **0.35.0 · [Skill continuity](MIGRATION.md#skill-continuity).** A late workspace check is not a revocation. A workflow can name a usual caller for a Skill; a short note describes the method, never assigns the reader a role. Stock DSH 0.4.1-alpha.1 only.

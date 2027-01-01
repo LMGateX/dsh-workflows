@@ -24,8 +24,8 @@ function supplied(request, ref) {
   const { methods } = observeRequest(request)
   return methods.filter(i => {
     const m = request.messages[i]
-    return m.source.useId === ref.useId && text(m).startsWith(`Skill: editor (workflow, ${ref.version}).`) &&
-      text(m).endsWith(`\n${body('editor')}`)
+    return m.source.useId === ref.useId && text(m).startsWith('Skill: editor (workflow, unversioned).') &&
+      text(m).split('\n', 2)[1]?.includes(ref.version) && text(m).endsWith(`\n${body('editor')}`)
   })
 }
 
@@ -86,6 +86,7 @@ export async function requestProof(ctx, run) {
     const [index] = supplied(repeat.before, ref)
     assert.ok(index < observeRequest(repeat.before).changes.at(-1))
     assert.equal(supplied(repeat.before, { ...ref, useId: 'wrong-reference' }).length, 0)
+    assert.equal(supplied(repeat.before, { ...ref, version: 'wrong-version' }).length, 0)
     const omitted = { messages: repeat.before.messages.filter((_, i) => i !== index) }
     assert.equal(supplied(omitted, ref).length, 0)
     const reread = await invoke(use({ action: 'reread', useId: ref.useId }))

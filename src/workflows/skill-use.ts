@@ -55,12 +55,15 @@ function parse(args: unknown, automatic: boolean) {
   invalid('invalid action')
 }
 
-function shortReceipt(receipt: ReturnType<typeof useOperation>, reused?: Use) {
+function shortReceipt(receipt: ReturnType<typeof useOperation>, method?: Method, reused?: Use) {
   if (receipt.status === 'not-found' || receipt.status === 'ended') invalid('missing opening')
   const { operationId, appliedRevision, revision, current, cause } = receipt
-  const { skill, useId, version } = reused ?? receipt.use
+  const use = reused ?? receipt.use
+  const { skill, useId, version } = use
+  // Never label a historical opening from a different current winner.
+  const releaseVersion = method && sameOrigin(method, use) ? method.releaseVersion : undefined
   return { status: reused ? 'reused' : 'selected', operationId, appliedRevision, revision, current,
-    use: { skill, useId, version }, ...(cause && { cause }) }
+    use: { skill, useId, version, ...(releaseVersion && { releaseVersion }) }, ...(cause && { cause }) }
 }
 
 // Respect the short result budget even with six long required sets. The next
@@ -384,7 +387,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
         check()
         if (!saved.current() || method === 'unverified') return { ...receipt, body: bodyReceipt('unknown') }
         const matches = typeof method !== 'string' && sameOrigin(method, use)
-        return { ...receipt, body: matches ? body(use) : bodyReceipt('unavailable') }
+        return { ...(automatic && matches ? shortReceipt(prior, method) : receipt), body: matches ? body(use) : bodyReceipt('unavailable') }
       }
       if (!automatic && request.expectedRevision !== value.revision) conflict()
     }
@@ -501,12 +504,12 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
         if (!automatic || !existing) {
           throw new ControlsError('association-conflict', 'already selected')
         }
-        await verified(skill, existing)
+        const method = await verified(skill, existing)
         check()
         if (!saved.current()) conflict()
         const entry = opening(existing.useId)
         if (!entry) throw unavailable()
-        return { ...shortReceipt(useOperation(value, entry.operationId), existing), body: body(existing) }
+        return { ...shortReceipt(useOperation(value, entry.operationId), method, existing), body: body(existing) }
       }
       const { source, version, kind } = await verified(skill)
       change = { action: 'select', operationId, use: { skill, reason, source, version, kind, useId: randomUUID(), ...(required && { required }) } }
@@ -535,7 +538,7 @@ export function mountSkillUses(ctx: Context, ports: RolePorts, disposers: (() =>
     if (result.status === 'capacity') throw new CapacityError()
     if (!allowed()) throw new ControlsError('storage-uncertain', 'Receipt unavailable')
     const receipt = useOperation(result.value, change.operationId)
-    return { ...(automatic ? shortReceipt(receipt) : receipt), body: body(change.use) }
+    return { ...(automatic ? shortReceipt(receipt, methods.get(change.use.skill)) : receipt), body: body(change.use) }
   }
 
   const tool = loaderBinding(defineTool({ name, host: 'independent',

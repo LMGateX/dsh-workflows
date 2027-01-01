@@ -63,11 +63,16 @@ function emptyDraft(mode: Mode): Draft {
 function object(value: unknown): value is JsonObject { return value !== null && typeof value === 'object' && !Array.isArray(value) }
 function validRevision(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 }
 // Only interpretation rules may come from a workflow. Host validation remains authoritative.
-function checkFormat(mode: Mode, value: unknown, t: Text): asserts value is JsonObject {
+function checkFormat(mode: Mode, source: string, value: unknown, t: Text): asserts value is JsonObject {
   const invalid = new Error(t('格式 JSON 只能含本类型的读取规则。请单独填写路径、分支和标识。', 'Format JSON accepts reading rules only. Enter paths, branch and IDs separately.'))
   const keys = mode === 'delivery' ? ['section', 'rows', 'key', 'revision', 'display', 'occupancy', 'pause', 'handles']
     : mode === 'collection' ? ['collection', 'fields'] : ['section', 'rows', 'revision', 'fields']
   if (!object(value)) throw invalid
+  if (mode === 'delivery' && value.mode === 'control') {
+    if (Object.keys(value).length !== 1) throw invalid
+    if (!/[.]ya?ml$/u.test(source)) throw new Error(t('调度参考只支持纯 YAML 控制册。', 'Dispatch reference requires a plain YAML control file.'))
+    return
+  }
   const list = (v: HostJson) => Array.isArray(v) && v.every(item => typeof item === 'string')
   const nested: Record<string, string[]> = {
     collection: ['layout', 'prefix', 'extension'], display: ['title', 'stage', 'owner', 'reason'],
@@ -87,18 +92,21 @@ function checkFormat(mode: Mode, value: unknown, t: Text): asserts value is Json
       }
     } else if (typeof field !== 'string') throw invalid
   }
-  if (mode === 'delivery' && (!value.section || !value.rows || !value.key || !value.display || !value.occupancy))
-    throw new Error(t('交付格式 JSON 需要 section、rows、key、display 和 occupancy。', 'Delivery Format JSON requires section, rows, key, display and occupancy.'))
+  if (mode !== 'delivery') return
+  if (source.endsWith('.md') ? !value.section : value.section !== undefined && value.section !== 'root')
+    throw new Error(t('Markdown 需填写 section；纯 YAML 请省略 section 或设为 root。', 'Set section for Markdown. For plain YAML omit section or set it to root.'))
+  if (!value.rows || !value.key || !value.display || !value.occupancy)
+    throw new Error(t('交付格式 JSON 需要 rows、key、display 和 occupancy。', 'Delivery Format JSON requires rows, key, display and occupancy.'))
 }
-function checkPath(mode: Mode, source: string, t: Text) {
+export function workspacePath(source: string) {
   const parts = source.split('/')
   const tree = parts[0] === '.agents' && parts[1] === 'worktrees' && parts.length >= 4
-  const allowed = source.length <= 256 && parts.length <= 24 && parts.slice(tree ? 2 : 0).every(p => /^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(p))
-  if (mode === 'delivery') {
-    if (!allowed || parts.at(-1) !== 'delivery.md') throw new Error(t('请填写工作区内 delivery.md 的相对路径。', 'Enter a workspace-relative path ending in delivery.md.'))
-  } else if (!allowed || /[.](md|ya?ml)$/u.test(source) !== (mode === 'decisions')) {
+  return source.length <= 256 && parts.length <= 24 && parts.slice(tree ? 2 : 0).every(p => /^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(p))
+}
+function checkPath(mode: Mode, source: string, t: Text) {
+  if (!workspacePath(source) || /[.](md|ya?ml)$/u.test(source) !== (mode !== 'collection')) {
     throw new Error(mode === 'collection' ? t('集合需填写工作区相对目录。', 'Enter a workspace-relative collection directory.')
-      : t('裁决单文件需填写 .md、.yaml 或 .yml 相对路径。', 'Enter a workspace-relative .md, .yaml or .yml path.'))
+      : t('单文件需填写 .md、.yaml 或 .yml 相对路径。', 'Enter a workspace-relative .md, .yaml or .yml path.'))
   }
 }
 function binding(mode: Mode, draft: Draft, t: Text): JsonObject {
@@ -107,7 +115,7 @@ function binding(mode: Mode, draft: Draft, t: Text): JsonObject {
   checkPath(mode, source, t)
   let format: unknown
   try { format = JSON.parse(draft.format) } catch { throw new Error(t('格式 JSON 无法解析，请检查引号、逗号与括号。', 'Invalid format JSON. Check quotes, commas and brackets.')) }
-  checkFormat(mode, format, t)
+  checkFormat(mode, source, format, t)
   const mapping = { ...format, workflowId, source, ...(mode === 'delivery' ? { batch } : {}) }
   if (mode !== 'collection') return { action: 'map', mapping }
   if (!draft.collectionId.trim() || !draft.branch.trim()) throw new Error(t('请填写集合 ID 和实际检出分支。', 'Enter the collection ID and checked-out branch.'))
@@ -140,6 +148,10 @@ function MappingFields({ t, draft, mode, update }: { t: Text; draft: Draft; mode
     h('div', { style: columns },
       input('workflowId', t('工作流 ID', 'Workflow ID')), mode === 'delivery' && input('batch', t('批次', 'Batch'))),
     input('source', t('相对路径', 'Relative path'), mode === 'delivery' ? 'plans/B07/delivery.md' : mode === 'collection' ? 'docs/decisions' : 'plans/questions.yaml'),
+    mode === 'delivery' && h('p', { style: hint }, t('.md 用 section 指定二级标题；.yaml 或 .yml 读取整个映射，省略 section 或设为 root。', 'For .md, set section to a level-two heading. For .yaml or .yml, omit section or set it to root to read the whole mapping.')),
+    mode === 'delivery' && h('p', { style: hint },
+      t('调度参考：只绑定一份控制册，批次填 plan 的值，格式 JSON 只填 ', 'Dispatch reference: bind one control file. Set Batch to the plan value and Format JSON to '),
+      h('code', null, '{"mode":"control"}'), t('。不统计交付进度。', '. No delivery metrics.')),
     mode === 'collection' && h('div', { style: columns }, input('collectionId', t('集合 ID', 'Collection ID')), input('branch', t('检出分支', 'Checked-out branch'))),
     h('p', { style: hint }, t('只读主工作区内的本地原件。换源请先解绑；解绑不会删除文件。', 'Read-only, local to the main workspace. Unbind before switching sources. This never deletes files.')),
     mode === 'collection' && h('div', { style: grid },
@@ -188,6 +200,8 @@ function MappingReview({ draft, mode, t, review }: { draft: Draft; mode: Mode; t
     h('p', { style: hint }, t('只移除本会话绑定，不会删除原件。交接集合前请记下目录和观察修订。', 'Removes this session binding only, not the original. Note the directory and observed revision before a transfer.')))
   return h('div', { style: grid },
     h('strong', null, draft.source),
+    object(review.request.mapping) && review.request.mapping.mode === 'control' && h('span', null,
+      t('调度参考 · 仅供查看，不统计交付进度。', 'Dispatch reference · read only, no delivery metrics.')),
     h('span', null, t('工作流 ID：', 'Workflow ID: ') + draft.workflowId,
       mode === 'delivery' && t(' · 批次：', ' · Batch: ') + draft.batch,
       mode === 'collection' && t(' · 集合：', ' · Collection: ') + draft.collectionId + t(' · 检出分支：', ' · Checked-out branch: ') + draft.branch),
@@ -266,6 +280,8 @@ function MappingEditor({ t, view, remote, observer, active = true, mode }: Props
     if (!page || !current()) return
     try {
       const action = detach ? { action: 'unmap', [kind === 'delivery' ? 'batch' : 'workflowId']: detach.id } : binding(mode, draft, t)
+      if (!detach && page.sources.length && object(action.mapping) && action.mapping.mode === 'control')
+        throw new Error(t('调度参考只能单独绑定。请先核对并解绑已有交付来源。', 'Dispatch reference requires a single source. Check and unbind existing delivery sources first.'))
       if (!detach && page.sources.some(item => item.id === (kind === 'delivery' ? draft.batch : draft.workflowId)))
         throw new Error(t('该批次或工作流已绑定，请先核对旧来源并解绑。', 'Already bound. Check and unbind the previous source first.'))
       const bytes = crypto.getRandomValues(new Uint8Array(16))

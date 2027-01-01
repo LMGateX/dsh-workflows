@@ -3,7 +3,7 @@ type Command = Record<string, unknown>;
 declare function payload(cmd: Command): {
     readonly action: "delivery";
     readonly stage: "decision" | "proposal";
-    readonly state: "unknown" | "sent" | "received";
+    readonly state: "unknown" | "received" | "sent";
     readonly eventRef: string;
     readonly decision?: never;
     readonly scopeRef?: never;

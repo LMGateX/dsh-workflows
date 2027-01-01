@@ -43,7 +43,7 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 ## 实包、冷启动、实页与尾查（V02、V04–05、V10–11、V14）
 
-目标为 Workflows **0.35.0**。以下五项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
+目标为 Workflows **0.36.0**。以下五项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
 
 | 变量 | 原版 CLI | 使用阶段 |
 |---|---|---|

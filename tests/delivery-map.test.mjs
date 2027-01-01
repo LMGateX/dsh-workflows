@@ -544,6 +544,21 @@ test('a local .agents worktree file feeds the same compact and detailed T; moved
   await writeFile(join(root, 'other.md'), document(4, nodes))
   await symlink(join(root, 'other.md'), file)
   assert.equal((await full()).deliveryMap.used, null)
+
+  await run(detach)
+  const yaml = join(root, control.source)
+  await mkdir(dirname(yaml), { recursive: true })
+  await writeFile(yaml, journal)
+  await run({ ...bind, operationId: 'journal', expectedRevision: 2, mapping: control })
+  const summary = (await compact()).deliveryMap
+  assert.deepEqual([summary.mode, summary.used, summary.total, summary.progress], ['control', null, null, null])
+  assert.equal(summary.sources[0].status, 'current')
+  assert.ok(summary.sources[0].readAt > 0)
+  assert.equal((await full()).deliveryMap.rows[0].stage, 'received')
+  assert.equal(await readFile(yaml, 'utf8'), journal)
+  await rm(yaml)
+  assert.deepEqual((await compact()).deliveryMap.sources, [{ batch: control.batch, source: control.source, status: 'unavailable', readAt: null }])
+  assert.deepEqual((await full()).deliveryMap.rows, [])
 })
 
 test('no explicit sync or reacquisition can override a returned node', async t => {
@@ -573,6 +588,125 @@ test('no explicit sync or reacquisition can override a returned node', async t =
   assert.equal((await observe()).deliveryMap.used, 0)
 })
 
+test('named Markdown sources retain the unique section and fenced block contract', async t => {
+  const f = await ready(t), source = '.agents/worktrees/name/交付进展.md'
+  f.ports.readDeliverySource = async () => ({ root: '/test', text: f.text })
+  await f.map({ ...bind, mapping: { ...mapping, source } })
+  assert.equal((await f.observe()).deliveryMap.rows[0].stage, 'hold')
+  f.text = original + '\n' + original
+  assert.equal((await f.observe()).deliveryMap.sources[0].status, 'unavailable')
+})
+
+for (const suffix of ['yaml', 'yml']) test(`bare .${suffix} binds one whole document and protects its revision`, async t => {
+  const f = await ready(t), source = 'plans/进度.' + suffix
+  const { section, ...fields } = mapping
+  f.ports.readDeliverySource = async () => ({ root: '/test', text: f.text })
+  const body = original.split('\n').slice(2, -1).join('\n')
+  f.text = body
+  const request = { ...bind, mapping: { ...fields, source } }
+  await f.map(request)
+  assert.equal((await f.observe()).deliveryMap.rows[0].owner, 'bob')
+  assert.equal((await f.map({ ...bind, mapping: { ...fields, source, section: 'root' } })).replayed, true)
+  await assert.rejects(f.map({ ...bind, mapping: { ...fields, source, section } }), { code: 'invalid-input' })
+  for (const invalid of [original, body + '\n---\n{}', body + '\nbatch: B07', body + '\n#' + 'x'.repeat(1024 * 1024),
+    body.replace('revision: 1', 'revision: 0'), body.replace('batch:', 'key:'), body + '\nextra: &a 1\ncopy: *a']) {
+    f.text = invalid
+    assert.equal((await f.observe()).deliveryMap.sources[0].status, 'unavailable')
+  }
+  f.text = body + '\n# different bytes'
+  assert.equal((await f.observe()).deliveryMap.sources[0].status, 'stale')
+})
+
+const control = { mode: 'control', workflowId: 'flow', batch: 'orchard', source: 'plans/delivery.yaml' }
+// delivery-reference/1: descending publications; sequence increases within each publication.
+const journal = [
+  'schema: delivery-reference/1', 'source: P', 'role: P', 'actor: Pear', 'plan: orchard', 'events:',
+  '- published_in: 3', '  items:',
+  '  - {seq: 4, id: P:4, kind: display, node: press, label: Juice}',
+  '  - {seq: 5, id: P:5, kind: claimed, node: serve, scan: M:2}',
+  '- published_in: 2', '  items:',
+  '  - {seq: 2, id: P:2, kind: dispatched, node: press, ref: sent}',
+  '  - {seq: 3, id: P:3, kind: received, node: press, ref: taken}',
+  '- published_in: 1', '  items:',
+  '  - {seq: 1, id: P:1, kind: claimed, node: press, scan: M:1}',
+].join('\n')
+
+async function controlFixture(t) {
+  const f = await ready(t)
+  f.text = journal
+  f.ports.readDeliverySource = async (_, path) => ({ root: '/test', text: path === control.source ? f.text : original })
+  return f
+}
+
+test('one control journal folds dispatch by node without projecting tasks, completion or T', async t => {
+  const f = await controlFixture(t)
+  await f.map({ ...bind, mapping: control })
+  await f.reopen()
+  const { instance, deliveryMap: view } = await f.observe()
+  assert.deepEqual([view.mode, view.sources[0].revision, view.progress, view.used, view.capacity], ['control', 3, null, null, null])
+  assert.deepEqual(view.rows.map(r => [r.node, r.stage, r.title, r.status, r.owner]), [
+    ['press', 'received', 'Juice', 'reference', null], ['serve', 'claimed', null, 'reference', null],
+  ])
+  const maps = await openDeliveryMap(instance, f.ports.openUnitStorage, f.ports.readDeliverySource, signal())
+  assert.equal(maps.includes('flow', 'orchard/press'), false)
+  assert.equal((await maps.taskSources()).lookup('flow', 'orchard/press'), undefined)
+  await assert.rejects(f.map({ ...bind, operationId: 'add', expectedRevision: 1 }), { code: 'invalid-input' })
+  assert.equal((await f.map({ action: 'mapped' })).configuration, 1)
+})
+
+test('control summary includes source health and read time but cannot carry task counts', async t => {
+  const f = await controlFixture(t)
+  await f.save(policy(undefined, { display: { inputSummary: true } }))
+  const base = await f.runtime.readInputProgress(operator, 'root', signal())
+  const source = { batch: control.batch, source: control.source, status: 'current', readAt: 1234 }
+  const deliveryMap = { mode: 'control', sources: [source], used: null, capacity: null, total: null, progress: null }
+  const parse = changes => core.parseInputProgress({ ...base, deliveryMap: { ...deliveryMap, ...changes } }).deliveryMap
+  assert.deepEqual(parse({}), deliveryMap)
+  for (const change of [{ capacity: 5 }, { sources: [source, source] }, { mode: 'guess' },
+    { sources: [{ ...source, readAt: null }] }, { sources: [{ ...source, status: 'unavailable' }] },
+    { used: 0, total: 1, progress: { completed: 1, inProgress: 0, blocked: 0 } }]) {
+    assert.throws(() => parse(change), { code: 'invalid-input' })
+  }
+})
+
+const prepend = (text, rev, items) => text.replace('events:', `events:\n- published_in: ${rev}\n  items:\n` +
+  items.map(item => '  - ' + item).join('\n'))
+
+test('lifting one control hold leaves other holds and never overwrites the dispatch stage', async t => {
+  const f = await controlFixture(t)
+  await f.map({ ...bind, mapping: control })
+  f.text = prepend(journal, 4, [
+    '{seq: 6, id: P:6, kind: hold, node: press, reason: A}',
+    '{seq: 7, id: P:7, kind: hold, node: press, reason: B}',
+    '{seq: 8, id: P:8, kind: lifted, node: press, for: P:6}',
+  ])
+  const paused = (await f.observe()).deliveryMap
+  assert.deepEqual([paused.rows[0]?.stage, paused.rows[0]?.reason, paused.progress], ['received', '[P:7] B', null])
+  f.text = prepend(f.text, 5, ['{seq: 9, id: P:9, kind: lifted, node: press, for: P:7}'])
+  const lifted = (await f.observe()).deliveryMap
+  assert.deepEqual([lifted.rows[0].stage, lifted.rows[0].reason, lifted.used], ['received', null, null])
+  f.text = journal
+  assert.equal((await f.observe()).deliveryMap.sources[0].status, 'stale')
+})
+
+test('a wrong, empty or ambiguously ordered control journal exposes no last-known rows', async t => {
+  const f = await controlFixture(t)
+  await f.map({ ...bind, mapping: control })
+  for (const bad of [journal.replace('source: P', 'source: M'), journal.replace('role: P', 'role: N'),
+    journal.replace('orchard', 'other'), journal.replace('delivery-reference/1', 'foreign'),
+    journal.split('events:')[0] + 'events: []', journal.replace('published_in: 2', 'published_in: 1'),
+    journal.replace('seq: 2', 'seq: 3'), journal.replace('id: P:3', 'id: P:2'), journal.replace('received', 'accepted'),
+    prepend(journal, 4, []), prepend(journal, 4, ['{seq: 6, id: P:6, node: press, kind: lifted, for: P:2}'])]) {
+    f.text = bad
+    const view = (await f.observe()).deliveryMap
+    assert.deepEqual([view.mode, view.sources[0].status, view.rows, view.used], ['control', 'unavailable', [], null])
+  }
+  f.text = journal.replace('Juice', 'Apple')
+  assert.equal((await f.observe()).deliveryMap.sources[0].status, 'stale')
+  f.text = journal
+  assert.equal((await f.observe()).deliveryMap.sources[0].status, 'current')
+})
+
 test('the worktree prefix does not admit other hidden directories or ambiguous paths', async t => {
   const f = await ready(t)
   let reads = 0
@@ -581,7 +715,7 @@ test('the worktree prefix does not admit other hidden directories or ambiguous p
     '.agents/delivery.md', '.agents/worktrees/delivery.md', 'other/.agents/worktrees/name/delivery.md',
     '.agents/worktrees/.hidden/delivery.md', '.agents/worktrees/name/.git/delivery.md',
     '.agents/worktrees/../delivery.md', '.agents/worktrees/name/./delivery.md',
-    '.agents/worktrees//delivery.md', '.agents/worktrees/name/other.md',
+    '.agents/worktrees//delivery.md', '.agents/worktrees/name/.other.md',
     '.agents/worktrees/' + 'd/'.repeat(22) + 'delivery.md',
   ]) await assert.rejects(f.map({ ...bind, mapping: { ...mapping, source } }), { code: 'invalid-input' })
   assert.equal(reads, 0)
@@ -591,7 +725,7 @@ test('the worktree prefix does not admit other hidden directories or ambiguous p
 test('invalid selectors, alias data, ambiguous rows or missing versions fail closed without replacing the prior map', async t => {
   const f = await ready(t)
   for (const fields of [
-    { source: '/tmp/delivery.md' }, { source: 'plans/../delivery.md' }, { source: 'notes.md' },
+    { source: '/tmp/delivery.md' }, { source: 'plans/../delivery.md' }, { source: 'notes.md.txt' },
     { display: { stage: 'events[].kind.toString' } }, { key: ['node', 'node'] }, { script: 'command' },
     { occupancy: { acquire: ['claimed'], release: ['claimed'] } }, { handles: { D01: 'same', D02: 'same' } },
     { handles: { D99: 'missing' } }, { batch: 'wrong' },

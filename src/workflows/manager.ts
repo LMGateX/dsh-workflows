@@ -13,7 +13,7 @@ import { editOwner, ownerToken, SourceCache, startEdit } from './cache.js'
 import { AUTHORING, authoringConflicts, authoringSource, compose, describe, selection } from './settings.js'
 import { eligibleSources } from './protection.js'
 import { sourceBirth, type Guard, type WorkflowHost, type WorkflowScope } from './host.js'
-import { SUPERPOWERS_ID, type Binding, type EventReminders, type Info, type Loaded, type WorkflowRequest, type Source, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
+import { SUPERPOWERS_ID, type Binding, type EventReminders, type Info, type Loaded, type ReleaseDetails, type WorkflowRequest, type Source, type Stored, type WorkflowSettings, type WorkflowView } from './types.js'
 
 export interface SkillRole extends Readonly<EventReminders> {
   readonly source: string
@@ -100,7 +100,7 @@ export class WorkflowManager {
   private readonly roles = new WeakMap<SkillCandidate | SkillDefinition, SkillRole>()
   private checkRole?: RoleCheck
 
-  private readonly origins = new WeakMap<SkillCandidate | SkillDefinition, { source: string; version: string }>()
+  private readonly origins = new WeakMap<SkillCandidate | SkillDefinition, ReleaseDetails & { source: string; version: string }>()
   private readonly registrations = new WeakMap<SkillDefinition, { generation: number; index: ReturnType<typeof releaseIndex> }>()
   private indexed?: { host: WorkflowHost; workspaceId: string; root: string; revision: number; index: ReturnType<typeof releaseIndex> }
 
@@ -244,7 +244,9 @@ export class WorkflowManager {
       available.set(source.id, loaded.skills.map(skill => {
         const candidate = customCandidate(skill, loaded.revision)
         const origin = { source: token, version: loaded.revision }
-        this.origins.set(candidate, origin)
+        const { releaseVersion, releaseEvidence } = loaded
+        this.origins.set(candidate, releaseVersion && releaseEvidence
+          ? { ...origin, releaseVersion, releaseEvidence } : origin)
         if (skill.usualRole) this.usualRoles.set(candidate, skill.usualRole)
         if (skill.roleContext) {
           this.roleEntries.set(candidate.invocation, candidate)

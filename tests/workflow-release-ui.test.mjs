@@ -87,6 +87,7 @@ async function open(t, sources = [], inspect = () => inspection, initial = {}, r
         sources: [], usage: { old: ['session:anonymous'] }, skills: [], conflicts: {}, errors: [], refreshedAt: 1 }
       if (input.action === 'inspect') result.inspection = await inspect(input.source)
       if (input.action === 'read' && sources.length) result.sources = [{ ...sources[0], revision: 'active',
+        ...(initial.loadedDetails ?? {}),
         skills: [{ name: 'before', description: 'old' }, { name: 'same', description: 'old' }] }]
       if (input.action === 'preview' && input.source) result.preview = { ...input.source, revision: 'checked',
         skills: [{ name: 'after', description: 'new' }, { name: 'same', description: 'new' }] }
@@ -104,6 +105,29 @@ async function open(t, sources = [], inspect = () => inspection, initial = {}, r
   return { panel, calls, press, pick: (label, value) => select(named(panel, label), value),
     fill: (label, value) => typeText(window, named(panel, label), value) }
 }
+
+test('release evidence distinguishes the active version from its snapshot and a missing manifest', async t => {
+  const source = release('v1.9.0', 2)
+  const loadedDetails = { releaseVersion: 'v1.9.0', releaseEvidence: { status: 'verified', sourceKind: 'git',
+    hideCompanions: true, workflowId: source.id, revision: 'active', manifestSha256: 'd'.repeat(64) } }
+  const { panel, press } = await open(t, [source], undefined, { loadedDetails })
+  await press('Workspace settings')
+  assert.match(panel.textContent, /Release manifest matches/)
+  assert.match(panel.textContent, /Execution revision: active/)
+  assert.ok(panel.textContent.includes('d'.repeat(64)))
+})
+
+
+test('a directory release without provenance never claims a verified manifest', async t => {
+  const local = { ...family, id: 'disk', versioned: true, subdir: 'v1.9.0' }
+  const loadedDetails = { releaseVersion: 'v1.9.0', releaseEvidence: { status: 'unverified', sourceKind: 'directory',
+    hideCompanions: false, workflowId: local.id, revision: 'active' } }
+  const { panel, press } = await open(t, [local], undefined, { loadedDetails })
+  await press('Workspace settings')
+  assert.match(panel.textContent, /Release source: Local directory/)
+  assert.match(panel.textContent, /Release manifest not verified/)
+  assert.doesNotMatch(panel.textContent, /Release manifest matches/)
+})
 
 test('inspect a workflow root, confirm the full baseline, follow stable and pin a rollback', async t => {
   const { panel, calls, press, pick, fill } = await open(t)

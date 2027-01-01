@@ -6,6 +6,7 @@ export type DeliverySourceReader = (instance: InstrumentInstance, source: string
     text: string;
 }>;
 export interface DeliveryMapView {
+    readonly mode?: 'control';
     readonly configuration: number;
     readonly used: number | null;
     readonly capacity: number | null;

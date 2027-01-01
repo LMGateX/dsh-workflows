@@ -86,6 +86,7 @@ const receiptSchema = {
       skill: { type: 'string', required: true },
       useId: { type: 'string', required: true },
       version: { type: 'string', required: true },
+      releaseVersion: { type: 'string' },
     } },
     cause: { type: 'string' },
     warning: { type: 'string' },

@@ -34,6 +34,60 @@ test('root owner counts a runner below two cold creators on its first mounted re
   assert.equal(f.sessionReads.length, sourceReads, 'the public count port never observes cold creators; Runtime ACL remains separate')
 })
 
+test('a named cold edge bridges only consistent resident prefixes, never the delegation budget', async t => {
+  const names = new Map(), calls = []
+  let foreign
+  const f = await mountedFixture(t, { enabledNativeCounter: true, configureBeforeMount({ ctx, agents, root }) {
+    agents.delete('child')
+    ctx.provide('subagents', {
+      rootOf: agent => agent === foreign ? foreign : root,
+      namesOf(agent) { calls.push(agent); return names.get(agent) },
+      async listChildren() { return [direct('cold-id')] },
+    })
+  } })
+  const cold = actualAgent('cold-id', { parent: 'root', managed: true })
+  const mid = actualAgent('mid-id', { parent: cold.id, managed: true }), leaf = runner('leaf-id', mid.id)
+  mid.session.header.delegationDepth = 5; leaf.session.header.delegationDepth = 6
+  names.set(leaf, { self: 'a/b/c', parent: 'a/b' })
+  names.set(mid, { self: 'a/b', parent: 'a' })
+  for (const agent of [cold, mid, leaf]) f.agents.set(agent.id, agent)
+  const check = async known => {
+    const s = await f.mounted.ports.nativeSubagentActivity('root')
+    assert.equal(s.running, 1)
+    assert.equal(s.known, true)
+    assert.deepEqual(s.depth, known ? { direct: 0, deeper: 1, unknown: 0, levels: { '3': 1 } }
+      : { direct: 0, deeper: 0, unknown: 1, levels: {} })
+  }
+  await check(true); assert.equal(calls.length, 0)
+  f.agents.delete(cold.id); await check(true)
+  names.set(mid, { self: 'x/b', parent: 'x' }); await check(false)
+  names.set(mid, { self: 'a/b', parent: 'a' }); foreign = mid; await check(false)
+  foreign = undefined; f.agents.set(leaf.id, runner(leaf.id, mid.id)); await check(false)
+  f.agents.set(cold.id, cold); await check(true)
+})
+
+test('missing, malformed or anonymous native names never repair a broken chain or change S', async t => {
+  let names
+  const f = await mountedFixture(t, { enabledNativeCounter: true, configureBeforeMount({ ctx, agents, root }) {
+    agents.delete('child')
+    ctx.provide('subagents', { rootOf: () => root, namesOf() { return names() }, async listChildren() { return [] } })
+  } })
+  const leaf = runner('id/leaf', 'cold-id'); f.agents.set(leaf.id, leaf)
+  const check = async () => {
+    const s = await f.mounted.ports.nativeSubagentActivity('root')
+    assert.equal(s.running, 1); assert.equal(s.known, true)
+    assert.deepEqual(s.depth, { direct: 0, deeper: 0, unknown: 1, levels: {} })
+  }
+  names = () => { throw new Error('unavailable') }; await check()
+  for (const self of [leaf.id, 'cold-id/leaf', 'a', 'lead/b', 'a//b', 'a/B', 'a/' + 'b'.repeat(33), 'a/'.repeat(64) + 'b']) {
+    names = () => ({ self, parent: self.split('/').slice(0, -1).join('/') }); await check()
+  }
+  names = () => ({ self: 'a/b', parent: 'x' }); await check()
+  names = () => ({ self: 'a/b', parent: 'a' })
+  leaf.session.header.parentSession = leaf.id; await check()
+  delete leaf.session.header.parentSession; await check()
+})
+
 test('a verified cold creator log does not manufacture missing workspace identity', async t => {
   const intermediate = actualAgent('cold-child', { managed: true, parent: 'unverified-root' })
   const unverified = actualAgent('unverified-root', { cwd: '/unverified' })
@@ -68,6 +122,21 @@ test('a nonroot owner excludes siblings and marks an unclosed same-tree creator 
   assert.equal(unclosed.known, false)
   assert.equal(unclosed.reason, 'native-subagent-membership-unproven')
   assert.deepEqual(unclosed.depth, { direct: 1, deeper: 0, unknown: 0, levels: { '1': 1 } })
+})
+
+test('a nonroot observer cannot use a root-relative path for a retained runner', async t => {
+  const f = await mountedFixture(t, { enabledNativeCounter: true, configureBeforeMount({ ctx, root }) {
+    ctx.provide('subagents', { rootOf: () => root, async listChildren() { return [direct('parent-id')] },
+      namesOf: () => ({ self: 'owner/parent/leaf', parent: 'owner/parent' }) })
+  } })
+  const parent = actualAgent('parent-id', { parent: 'child', managed: true })
+  f.agents.set(parent.id, parent); f.agents.set('leaf-id', runner('leaf-id', parent.id))
+  const read = () => f.mounted.ports.nativeSubagentActivity('child')
+  assert.deepEqual((await read()).depth.levels, { '2': 1 })
+  f.agents.delete(parent.id)
+  const retained = await read()
+  assert.equal(retained.running, 1)
+  assert.deepEqual(retained.depth, { direct: 0, deeper: 0, unknown: 1, levels: {} })
 })
 
 test('runtime full and model current reads revalidate root ownership without lifecycle events', async t => {

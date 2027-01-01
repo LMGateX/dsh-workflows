@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { dshVersion, workflowsVersion } from '../../../scripts/lib/release.mjs'
 import { mapping, writeDocument } from './delivery-document.mjs'
 import { restoreHistory, seedHistory, interruptCleanup, verifyInterruptedCleanup } from './upgrade-history.mjs'
-import { sameEngine, upgradeHost } from './upgrade-host.mjs'
+import { hasUserBindings, sameEngine, upgradeHost } from './upgrade-host.mjs'
 import { body, calls, configure, driver, program, section, sources, use } from './consumption-agent.mjs'
 import { sdk } from './consumption-policy.mjs'
 import { observeRequest } from './request-proof.mjs'
@@ -273,7 +273,7 @@ async function verifyCutover(rpc, call, saved) {
 }
 
 export async function exercise(ctx, { oldVersion, phase, saved }, load) {
-  const userBound = oldVersion === '0.34.0'
+  const userBound = hasUserBindings(oldVersion)
   const fromDocuments = userBound || oldVersion === '0.33.0'
   const slots = fromDocuments || oldVersion === '0.31.0' || oldVersion === '0.32.0'
   const documents = slots || oldVersion === '0.30.0'

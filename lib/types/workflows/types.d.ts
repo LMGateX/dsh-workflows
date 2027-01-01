@@ -32,7 +32,20 @@ export interface LoadedSkill extends SkillInfo, EventReminders {
     roleContext?: string;
     usualRole?: string;
 }
-export interface Info {
+export interface ReleaseEvidence {
+    status: 'verified' | 'unverified';
+    sourceKind: 'git' | 'directory';
+    workflowId: string;
+    revision: string;
+    hideCompanions: boolean;
+    sourceCommit?: string;
+    manifestSha256?: string;
+}
+export interface ReleaseDetails {
+    releaseVersion?: string;
+    releaseEvidence?: ReleaseEvidence;
+}
+export interface Info extends ReleaseDetails {
     companions?: {
         paired: number;
         excluded: number;

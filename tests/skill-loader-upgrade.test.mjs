@@ -5,7 +5,7 @@ import { chmod, copyFile, mkdir, readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { webCases } from '../scripts/lib/web-cases.mjs'
 import { promisify } from 'node:util'
-import { upgradeHost } from './fixtures/skill-loader-web/upgrade-host.mjs'
+import { hasUserBindings, upgradeHost } from './fixtures/skill-loader-web/upgrade-host.mjs'
 import { isolatedWeb } from '../scripts/skill-loader-web.mjs'
 import { archive, archiveOptions } from './fixtures/skill-loader-web/switch.mjs'
 
@@ -14,6 +14,8 @@ export const { test, titles } = webCases(import.meta.url)
 const run = promisify(execFile)
 const worker = new URL('./fixtures/skill-loader-web/upgrade.mjs', import.meta.url)
 const releases = [
+  { version: '0.35.0', commit: '3a6b946064c377c12c4140051191518916a5b258',
+    sha256: 'da0950414a843e12257483e4786e0db6c56d018d0c42212048d008ca3ef72d05' },
   { version: '0.34.0', commit: '300bfc7a85ef4408a225bb1ff80e4ecf7a5d22e9',
     sha256: '0771d1615f42f0fec53e1a18ac7d0bb8bf0e9a237ff3151f6f5cfd43b0ce8b9f' },
   { version: '0.33.0', commit: '5327bbe32d0ed6f11896b6a6c30ee0e16e89ef5a',
@@ -67,18 +69,18 @@ const releases = [
 const matrix = process.env.DSH_UPGRADE_MATRIX ?? 'representative'
 assert(['representative', 'all'].includes(matrix), 'unknown DSH_UPGRADE_MATRIX')
 const all = matrix === 'all'
-const representative = new Set(['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0'])
-const mapped = version => ['0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0'].includes(version)
+const representative = new Set(['0.16.0', '0.17.0', '0.18.1', '0.19.0', '0.20.0', '0.22.0', '0.25.1', '0.27.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0'])
+const mapped = version => ['0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0'].includes(version)
 
 for (const { version, commit, sha256 } of releases) {
   if (!all && !representative.has(version)) continue
-  const delivery = version === '0.34.0' ? ', inbox and personal reminder'
+  const delivery = hasUserBindings(version) ? ', inbox and personal reminder'
     : version !== '0.16.0' ? ', retained responsibility evidence and inbox' : ''
   const evidence = mapped(version) ? 'single-document decisions' : 'read-only legacy evidence'
-  const identity = version === '0.34.0' ? 'user bindings'
+  const identity = hasUserBindings(version) ? 'user bindings'
     : version === '0.33.0' ? 'document identity, configuration history'
     : version === '0.32.0' ? 'historical identity, interrupted cleanup' : 'historical identity'
-  test(`Web upgrades ${version} directly to 0.35.0 and restores the native reader, use, ${identity} and ${evidence}${delivery} without reviving old access`,
+  test(`Web upgrades ${version} directly to 0.36.0 and restores the native reader, use, ${identity} and ${evidence}${delivery} without reviving old access`,
     archiveOptions, t => upgrade(t, version, commit, sha256))
 }
 
@@ -87,8 +89,8 @@ test('Web can install the new archive without re-enabling a disabled 0.18.1 bund
   await upgrade(t, version, commit, sha256, true)
 })
 
-for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0']) {
-  if (!all && !['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0'].includes(prior)) continue
+for (const prior of ['0.26.0', '0.27.0', '0.27.1', '0.28.0', '0.29.0', '0.29.1', '0.29.2', '0.30.0', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0']) {
+  if (!all && !['0.27.1', '0.29.2', '0.31.0', '0.32.0', '0.33.0', '0.34.0', '0.35.0'].includes(prior)) continue
   test(`a disabled ${prior} installation stays disabled after upgrading Workflows`, archiveOptions, async t => {
     const { version, commit, sha256 } = releases.find(entry => entry.version === prior)
     await upgrade(t, version, commit, sha256, true)
@@ -125,7 +127,7 @@ async function persistedEvidence(home, saved, oldVersion) {
     assert.match(JSON.stringify(source), /current-copy/)
     assert.equal(JSON.stringify(source).includes('retire-this-copy'), true)
   }
-  const userBound = oldVersion === '0.34.0'
+  const userBound = hasUserBindings(oldVersion)
   const legacyDocumentAssignments = oldVersion === '0.33.0'
   const instruments = legacyDocumentAssignments || userBound ? null : await read('instruments')
   const assignments = userBound ? null : (await table('runtime_bindings')).state.assignments
@@ -190,7 +192,7 @@ async function persistedEvidence(home, saved, oldVersion) {
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
-  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.35.0')
+  assert.equal(JSON.parse(await readFile(join(target, 'package.json'), 'utf8')).version, '0.36.0')
   const source = join(home, 'old')
   const snapshot = join(home, 'old.tar')
   await mkdir(source)

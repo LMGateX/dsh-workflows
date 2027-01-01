@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { encodeSnapshot, loadSource, publicationIdentity, restoreSnapshot, sourceStamp } from './loader.js'
+import { releaseDetails } from './release-evidence.js'
 import type { Guard, WorkflowHost } from './host.js'
 import type { Loaded, Operation, Publication, Source } from './types.js'
 
@@ -32,7 +33,12 @@ interface Entry {
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
-const identify = (value: Loaded, source: Source) => ({ ...value, id: source.id, name: source.name })
+function identify({ releaseVersion, releaseEvidence, ...value }: Loaded, source: Source): Loaded {
+  // A physical publication can serve ordinary and versioned registrations.
+  return { ...value, id: source.id, name: source.name,
+    ...releaseDetails(source, value.revision, value.sourceCommit,
+      releaseVersion === source.subdir ? releaseEvidence?.manifestSha256 : undefined) }
+}
 
 // Publication is serialized per physical selection. Readers never see a candidate
 // before the final stamp check and, for explicit changes, the durable guard CAS.
@@ -109,11 +115,11 @@ export class SourceCache {
 
   private stamp(row: Entry) { return sourceStamp(row.source, row.root, this.controller.signal) }
 
-  private async candidate(row: Entry, stamp: string) {
+  private async candidate(row: Entry, stamp: string, checkRelease = true) {
     const generation = row.generation
     const signal = this.controller.signal
     this.directory ??= mkdtemp(join(tmpdir(), 'dsh-workflows-'))
-    const next = await loadSource(row.source, row.root, await this.directory, signal)
+    const next = await loadSource(row.source, row.root, await this.directory, signal, checkRelease)
     const after = await this.stamp(row)
     if (generation !== row.generation || stamp !== after || (row.source.branch && (next.sourceCommit ?? next.revision) !== stamp)) {
       throw new Error('Workflow changed during validation; retry')
@@ -157,7 +163,8 @@ export class SourceCache {
       }
       if (row.value && (defer || protectedSource || (!force && (row.failure || row.dirtyAt === undefined || Date.now() - row.dirtyAt < quiet)))) return row.value
       if (!row.value && row.failure && !force) throw new Error(row.failure)
-      const next = await this.candidate(row, stamp)
+      // A matching execution digest cannot identify the original unfiltered package.
+      const next = await this.candidate(row, stamp, !protectedSource)
       if (protectedSource && next.revision !== row.guard?.active) throw new Error('Saved snapshot unavailable; review and apply this workflow')
       if (protectedSource) {
         // A 0.5 guard has only a digest. Upgrade it only from identical bytes.
@@ -176,6 +183,8 @@ export class SourceCache {
   async read(source: Source, root: string, observe: boolean, force = false, host?: WorkflowHost, defer = false) {
     const row = this.entry(source, root)
     return this.run(row, async () => {
+      row.source = source
+      row.root = root
       await this.init(row, host)
       if (observe && host) row.observer = host
       try { return identify(await this.observe(row, force, host, defer), source) }
@@ -235,6 +244,8 @@ export class SourceCache {
     }
     const row = this.entry(source, root)
     return this.run(row, async () => {
+      row.source = source
+      row.root = root
       await this.init(row, host)
       const edit = row.guard!.edit
       const current = owner && token(owner)

@@ -13,7 +13,7 @@ export interface UseState {
   omitted: string[]
 }
 export interface UseHistory { scope: string; blocks: MethodBlock[]; state?: UseState; needsBaseline?: boolean }
-export type UseMethod = Origin & { content: string; resources: string }
+export type UseMethod = Origin & { content: string; resources: string; releaseVersion?: string }
 
 /** Supply only the current route's measure(session, header), never historical contextPressure.
  * replaced contains only verified standalone Skill snapshot seqs removed by this projection.
@@ -47,7 +47,7 @@ export interface MethodBlock { key: string; text: string; skill?: string; useIds
 
 export function methodBlock(skill: string, method: UseMethod): MethodBlock {
   const key = ownerToken(JSON.stringify([method.kind, method.source, method.version, skill]))
-  const text = `Skill: ${skill} (${method.kind}, ${method.version}). Historical unless active in the latest Workflows baseline and changes.${method.resources}\n${method.content}`
+  const text = `Skill: ${skill} (${method.kind}, ${method.releaseVersion ?? 'unversioned'}). Historical unless active in the latest Workflows baseline and changes.${method.resources}\n${method.content}`
   return { key, skill, text }
 }
 

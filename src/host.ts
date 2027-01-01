@@ -51,7 +51,7 @@ import { WorkspaceId, workspaceRecord, type Workspace } from '@deepseek-ai/dsh-w
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
 import type { DomainSpec, Domain } from '@deepseek-ai/dsh-storage-domain'
 import { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
-import type { SubagentCatalogEntry, SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent'
+import type { SubagentCatalogEntry, SubagentDescendantListEntry, SubagentMemberNames } from '@deepseek-ai/dsh-subagent'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
@@ -134,7 +134,13 @@ interface NativeSubagentRow {
   readonly activity?: string
   readonly reason?: string
 }
+interface NativeDepth { readonly distance: number; readonly path?: string }
+interface NativeDepthProof {
+  readonly service: NativeSubagentLister | undefined
+  readonly exact: ReadonlySet<string>
+}
 interface NativeSubagentLister {
+  readonly namesOf?: (agent: Agent) => SubagentMemberNames
   readonly rootOf?: (caller: Agent) => Agent
   readonly listDescendants?: (rootSessionId: SessionId, signal?: AbortSignal) => Promise<readonly SubagentDescendantListEntry[]>
   readonly listChildren?: (parentSessionId: SessionId, signal?: AbortSignal) => Promise<readonly SubagentCatalogEntry[]>
@@ -724,32 +730,56 @@ class NativeRunningCounter {
     for (const agent of this.#liveAgents()) index.set(String(agent.id), agent)
     return index
   }
-  /**
-   * Edge distance from the owner to one live descendant; a direct child is 1. A chain that never
-   * reaches the owner, a missing live parent or a cycle is unmeasurable and stays null, never a
-   * fabricated depth. Bounded by the same 64-level walk the resident subtree uses.
-   */
-  #depthOf(owner: string, sessionId: string, live: Map<string, Agent>): number | null {
+  /** Only a missing resident creator can be bridged. The manager returns complete paths
+   * relative to the runtime root, or Session IDs for anonymous history. Validate every
+   * resident edge, including the prefix at the break, without reading a catalog. */
+  #namedDepth(chain: ReadonlySet<string>, live: ReadonlyMap<string, Agent>, proof?: NativeDepthProof): NativeDepth | null {
+    try {
+      const service = proof?.service
+      if (!proof || typeof service?.namesOf !== 'function') return null
+      let expected: string | undefined, path = '', depth = 0
+      for (const id of chain) {
+        const agent = live.get(id)!
+        if (!proof.exact.has(id) || agent.session.header.id !== id) return null
+        const { self, parent } = service.namesOf(agent)
+        if (typeof self !== 'string' || self === id || self.length > 64 * 33 - 1
+          || (expected !== undefined && self !== expected)) return null
+        if (expected === undefined) {
+          path = self
+          const parts = self.split('/')
+          depth = parts.length
+          if (depth <= chain.size || depth > 64 || parts.some(name => name === 'lead' || !/^[a-z][a-z0-9-]{0,31}$/u.test(name))) return null
+        }
+        if (parent !== self.slice(0, self.lastIndexOf('/')) || parent === agent.session.header.parentSession) return null
+        expected = parent
+      }
+      return { distance: depth, path }
+    } catch { return null }
+  }
+  /** Prefer the bounded creator chain. Missing fields, cycles and overflows stay unknown. */
+  #depthOf(owner: string, sessionId: string, live: ReadonlyMap<string, Agent>, proof?: NativeDepthProof): NativeDepth | null {
     const seen = new Set<string>()
     let cursor = sessionId, depth = 0
     while (cursor !== owner) {
       if (seen.has(cursor) || depth >= 64) return null
+      const current = live.get(cursor)
+      if (current === undefined) return this.#namedDepth(seen, live, proof)
       seen.add(cursor)
-      const parent = live.get(cursor)?.session.header.parentSession
-      if (parent === undefined) return null
+      const parent = current.session.header.parentSession
+      if (typeof parent !== 'string' || !parent.trim()) return null
       depth += 1
       cursor = String(parent)
     }
-    return depth
+    return { distance: depth }
   }
   /** Depth structure of one running set: every counted run lands in exactly one bucket. */
-  #depthStructure(owner: string, running: ReadonlySet<string>, live: Map<string, Agent>): NativeRunningDepth {
+  #depthStructure(owner: string, running: ReadonlySet<string>, live: Map<string, Agent>, proof?: NativeDepthProof): NativeRunningDepth {
     const levels = new Map<number, number>()
     let unknown = 0
     for (const sessionId of running) {
-      const depth = this.#depthOf(owner, sessionId, live)
+      const depth = this.#depthOf(owner, sessionId, live, proof)
       if (depth === null) { unknown += 1; continue }
-      levels.set(depth, (levels.get(depth) ?? 0) + 1)
+      levels.set(depth.distance, (levels.get(depth.distance) ?? 0) + 1)
     }
     let direct = 0, deeper = 0
     const published: Record<string, number> = {}
@@ -775,8 +805,8 @@ class NativeRunningCounter {
   /** Creator ancestry and runtime-tree ownership are deliberately different proofs. Only an
    * exact registry root owner may use a shared runtime root to bridge cold creator edges.
    * This synchronous fact is count-only: it never enters session/business authorization. */
-  #runtimeMembership(owner: string, membership: NativeRunningMembership, live: ReadonlyMap<string, Agent>, foreign?: Set<string>): { ids: Set<string>; reason: string | null; token: string } {
-    const ids = new Set<string>(), service = this.#lister(), ownerAgent = live.get(owner)
+  #runtimeMembership(owner: string, membership: NativeRunningMembership, live: ReadonlyMap<string, Agent>, foreign?: Set<string>): NativeDepthProof & { ids: Set<string>; reason: string | null; facts: unknown[] } {
+    const ids = new Set<string>(), exact = new Set<string>(), service = this.#lister(), ownerAgent = live.get(owner)
     const serviceSource: object | undefined = service === undefined ? undefined : Reflect.get(service, symbols.original) ?? service
     const facts: unknown[] = [serviceSource === undefined ? null : this.#identity(serviceSource), this.#rootMethodIdentity(service)]
     let root: Agent | undefined, reason: string | null = null
@@ -810,7 +840,7 @@ class NativeRunningCounter {
         catch { reason = 'native-subagent-runtime-root-unavailable' }
       }
       if (sameTree === false) { foreign?.add(String(agent.id)); continue }
-      if (sameTree === true && root === ownerAgent) { ids.add(String(agent.id)); continue }
+      if (sameTree === true && root === ownerAgent) { exact.add(String(agent.id)); ids.add(String(agent.id)); continue }
       // A known catalog member or a closed creator chain proves nonroot ancestry, never siblings.
       let cursor: string | undefined = String(agent.id), relation: boolean | undefined
       const seen = new Set<string>()
@@ -826,7 +856,7 @@ class NativeRunningCounter {
       if (relation === true) ids.add(String(agent.id))
       else if (relation === undefined && reason === null) reason = 'native-subagent-membership-unproven'
     }
-    return { ids, reason, token: createHash('sha256').update(JSON.stringify([facts, reason])).digest('hex') }
+    return { ids, service, exact, reason, facts }
   }
   /** A live subagent belongs to the owner when its parent chain reaches the owner or a known descendant. */
   #inOwnerSubtree(owner: string, agent: Agent, membership: NativeRunningMembership, live: Map<string, Agent>): boolean {
@@ -1085,7 +1115,7 @@ class NativeRunningCounter {
     const proof = this.#runtimeMembership(owner, membership, live)
     const running = new Set([...proof.ids].filter(id => live.get(id)?.status === 'running'))
     const reason = !available ? 'native-subagent-service-unavailable' : proof.reason ?? (membership.known ? null : membership.reason ?? 'native-subagent-membership-unproven')
-    return { known: reason === null, running: running.size, total: Math.max(membership.total, running.size), reason, depth: this.#depthStructure(owner, running, live) }
+    return { known: reason === null, running: running.size, total: Math.max(membership.total, running.size), reason, depth: this.#depthStructure(owner, running, live, proof) }
   }
   async read(ownerSessionId: string, signal?: AbortSignal): Promise<NativeSubagentActivity> {
     const owner = id(ownerSessionId, 'ownerSessionId')
@@ -1152,7 +1182,7 @@ class NativeRunningCounter {
     }
     const counted = this.#running(owner, live, membership)
     const running = counted.size, total = Math.max(membership.total, running)
-    const depth = this.#depthStructure(owner, counted, live)
+    const depth = this.#depthStructure(owner, counted, live, proof)
     if (proof.reason !== null) return { known: false, running, total, reason: proof.reason, depth }
     if (!membership.known) return { known: false, running, total, reason: membership.reason, depth }
     return { known: true, running, total, reason: null, depth }
@@ -1178,9 +1208,14 @@ class NativeRunningCounter {
     const foreign = new Set<string>()
     const current = live ?? this.#liveIndex()
     const proof = this.#runtimeMembership(owner, membership ?? { ids: new Set(), known: false, reason: null, total: 0 }, current, foreign)
+    // Names can disappear or recover without a status/catalog event. Fence prepared and
+    // full projections with the same measured distance and source as the published count.
+    const running = [...this.#runningIds(current, proof.ids)]
+    const depths = running.map(id => [id, this.#depthOf(owner, id, current, proof)])
+    const liveMembershipToken = createHash('sha256').update(JSON.stringify([proof.facts, proof.reason, depths])).digest('hex')
     return { revision: this.revision(owner), available, known: available && membership?.known === true && proof.reason === null,
-      memberSessionIds: [...new Set([...(membership?.ids ?? []), ...(this.#lister()?.rootOf === undefined ? [] : proof.ids)])], liveMembershipToken: proof.token,
-      ...(available && membership !== undefined ? { runningSessionIds: [...this.#runningIds(current, proof.ids)] } : {}),
+      memberSessionIds: [...new Set([...(membership?.ids ?? []), ...(this.#lister()?.rootOf === undefined ? [] : proof.ids)])], liveMembershipToken,
+      ...(available && membership !== undefined ? { runningSessionIds: running } : {}),
       foreignSessionIds: foreign,
       reason: !available ? 'native-subagent-service-unavailable' : proof.reason ?? membership?.reason ?? (membership === undefined ? 'native-subagent-membership-unestablished' : null) }
   }

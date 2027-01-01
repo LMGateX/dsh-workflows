@@ -197,11 +197,12 @@ export interface InputProgressRecords {
     readonly needsRecordCheck: boolean;
 }
 export interface InputProgress extends Pick<SessionSummary, 'sessionId' | 'caller' | 'instance' | 'policy'> {
-    readonly deliveryMap?: Pick<import('./delivery-map.js').DeliveryMapView, 'used' | 'capacity' | 'progress'> & {
+    readonly deliveryMap?: Pick<import('./delivery-map.js').DeliveryMapView, 'mode' | 'used' | 'capacity' | 'progress'> & {
         readonly total: number | null;
         readonly sources: readonly {
             readonly batch: string;
             readonly source: string;
+            readonly readAt?: number | null;
             readonly status?: 'current' | 'stale' | 'unavailable';
         }[];
     };

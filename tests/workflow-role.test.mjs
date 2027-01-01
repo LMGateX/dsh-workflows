@@ -351,7 +351,7 @@ for (const cold of [false, true]) test(`first resumed child request refreshes bo
   assert.notEqual(historical.body.state, 'verified')
   const compact = receipts(reused.messages).at(-1)
   assert.equal(compact.status, 'reused')
-  assert.deepEqual(compact.use, { skill: first.use.skill, useId: first.use.useId, version })
+  assert.deepEqual(compact.use, { skill: first.use.skill, useId: first.use.useId, version, releaseVersion: 'v1.0.1' })
   assert.equal(compact.body.state, 'verified')
   assert.deepEqual(receipts(stable.messages).at(-1), moved)
   const [other] = await resumeChild(run, 'unselected-reader')
@@ -492,6 +492,19 @@ test('a child follows the new stable release only on its first request after the
   assert.deepEqual(active.uses.map(u => u.useId), original.uses.map(u => u.useId))
 })
 
+test('persistent receipts and method headers follow the selected release without changing stored identities', installed, async t => {
+  const { source, choose } = await releases(t)
+  const run = await loop(t, source, { managed: true })
+  await choose(run, 'one', 1)
+  const messages = await run.follow('Keep alpha.', [['skill', { name: 'alpha', mode: 'persistent' }], listActive])
+  const [opened, listed] = receipts(messages)
+  const { useId, version } = listed.uses[0]
+  assert.match(version, /^[a-f0-9]{64}$/)
+  assert.deepEqual(opened.use, { skill: 'alpha', useId, version, releaseVersion: 'v1.0.0' })
+  assert.ok(!('releaseVersion' in listed.uses[0]))
+  assert.match(section(messages), /Skill: alpha \(workflow, v1\.0\.0\)\./)
+})
+
 test('byte-identical releases still renew the origin and verify the reopened resource root', installed, async t => {
   const { source, choose } = await releases(t, { identical: true })
   const run = await loop(t, source)
@@ -504,6 +517,7 @@ test('byte-identical releases still renew the origin and verify the reopened res
   const [next, checked, reminder] = cold.requests
   assert.equal((await cold.workflows.session(cold.agent.id, 'W')).primary, 'two')
   await checkRelease(next.messages, 'one') // Both releases have exactly the same bytes.
+  assert.match(section(next.messages), /Skill: alpha \(workflow, v1\.0\.1\)\./)
   assert.ok(!section(next.messages).includes(oldRoot))
   const winner = await cold.ctx.skills.get('alpha', { scope: cold.agent, cwd: source.root })
   assert.ok(section(next.messages).includes(`Resource base: ${JSON.stringify(winner.resourceBase)}`))

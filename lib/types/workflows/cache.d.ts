@@ -21,29 +21,9 @@ export declare class SourceCache {
     private publish;
     private commit;
     private observe;
-    read(source: Source, root: string, observe: boolean, force?: boolean, host?: WorkflowHost, defer?: boolean): Promise<{
-        id: string;
-        name: string;
-        skills: import("./types.js").LoadedSkill[];
-        companions?: {
-            paired: number;
-            excluded: number;
-        };
-        sourceCommit?: string;
-        revision: string;
-    }>;
+    read(source: Source, root: string, observe: boolean, force?: boolean, host?: WorkflowHost, defer?: boolean): Promise<Loaded>;
     private init;
     preview(source: Source, root: string): Promise<Loaded>;
     status(source: Source, root: string, owner?: string, fromAgent?: boolean): Publication;
-    operate(source: Source, root: string, host: WorkflowHost, revision: number, operation: Operation, owner?: string, editId?: string, takeoverToken?: string): Promise<{
-        id: string;
-        name: string;
-        skills: import("./types.js").LoadedSkill[];
-        companions?: {
-            paired: number;
-            excluded: number;
-        };
-        sourceCommit?: string;
-        revision: string;
-    } | undefined>;
+    operate(source: Source, root: string, host: WorkflowHost, revision: number, operation: Operation, owner?: string, editId?: string, takeoverToken?: string): Promise<Loaded | undefined>;
 }

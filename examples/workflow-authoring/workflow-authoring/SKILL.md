@@ -22,13 +22,18 @@ Read the project’s release agreement before changing a maintained collection. 
 
 ## Before writing
 
-Agree on a completion milestone with the user. Before the first write of this editing cycle, the owner session calls `workflows_edit` once for the collection or smallest common directory covering the work. Use a workspace-relative path: `{"operation":"prepare","path":"list-lab"}`. This protects publication, not files or write permissions. Coordinate concurrent writers.
+Agree on a milestone and coordinate writers. **If `workflows_edit` is absent**, proceed only with authorization and evidence that no write overlaps a bound mutable source or pending transaction. Missing tools prove neither.
+
+- **Independent Git**: verify the repository, local release branch and separate authoring and release paths against the agreement. Follow the versioned procedure above: draft freely; one release commit is the publication transaction, not a plugin edit.
+- **Independent local directory**: edit ordinary files; deliver local versions only to new directories. For in-place updates or uncertain coverage, stop and coordinate.
+
+**With the tool**, before the first write of this cycle the owner session prepares the collection or smallest covering directory once: `{"operation":"prepare","path":"list-lab"}` (workspace-relative). This protects publication, not files or write permissions.
 
 - `state: ready`, `protection: not_required`: edit ordinary files within permission without a transaction or temporary binding.
 - `state: ready`, `protection: required`: the tool resumes your edits and starts missing ones. Check `created`, `resumed` and retain each entry in `edits` (`sourceId`, `editId`, `baseRevision`).
-- `state: blocked`, unavailable tool or uncertain coverage: stop writing and coordinate with the user. Even partial success blocks writing; transactions already opened stay open. Only the user can take over in settings.
+- `state: blocked`, refusal, tool error or uncertain coverage: stop writing and coordinate with the user; never switch to independent mode to bypass protection. Even partial success blocks writing; transactions already opened stay open. Only the user can take over in settings.
 
-Within scope, do not repeat preparation per file or per turn, including additions, translations, revisions, tests, commits and progress reports. Prepare again on scope expansion, binding changes, takeover, session switch or loss of trusted context. Use `resolve` only for read-only diagnosis.
+Within scope, do not repeat preparation per file or per turn, including additions, translations, revisions, tests, commits and progress reports. Recheck the route and repeat applicable preparation on scope expansion, binding changes, takeover, session switch or loss of trusted context. Use `resolve` only for read-only diagnosis.
 
 ## Compose
 
@@ -62,7 +67,7 @@ For branching methods or handoffs, try a text tree, a decision table or labeled 
 
 ## Check and hand back
 
-At stage checks, after fixes and for final acceptance, not after each write, run `{"operation":"validate","path":"list-lab"}` with the workspace-relative collection directory, not a Skill file. This read-only structure check neither binds, persists nor publishes. Report `valid`, `skillCount`, `pairedCount` and `diagnostics`; flag omissions when `truncated` is true. Check routing, handoffs and resources separately. Passing is not business acceptance. Authoring never auto-binds: the user decides after preview whether to establish the first bound snapshot. Unbinding keeps the files.
+At stage checks, after fixes and for final acceptance, not after each write, use the available tool to run `{"operation":"validate","path":"list-lab"}` with the workspace-relative collection directory, not a Skill file. This read-only structure check neither binds, persists nor publishes. Report `valid`, `skillCount`, `pairedCount` and `diagnostics`; flag omissions when `truncated` is true. Without the tool, run equivalent project checks instead; report actual results and gaps, not plugin results. If required checks cannot pass, stop delivery. Check routing, handoffs and resources separately. Passing is not business acceptance. Authoring never auto-binds: the user decides after preview whether to establish the first bound snapshot. Unbinding keeps the files.
 
 Keep edits open until the agreed milestone (e.g. a coordinated release). Waiting, passing a stage, committing or pushing does not end the cycle. For each open transaction:
 

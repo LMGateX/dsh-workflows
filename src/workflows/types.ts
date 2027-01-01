@@ -6,7 +6,17 @@ export interface SkillInfo { name: string; description: string }
 export interface ActiveUseCount { workspaceId: string; skill: string; count: number }
 export interface EventReminders { onMessage?: string; onSettled?: string }
 export interface LoadedSkill extends SkillInfo, EventReminders { content: string; resourcePath: string; roleContext?: string; usualRole?: string }
-export interface Info { companions?: { paired: number; excluded: number }; sourceCommit?: string; id: string; name: string; revision: string; skills: SkillInfo[] }
+export interface ReleaseEvidence {
+  status: 'verified' | 'unverified'
+  sourceKind: 'git' | 'directory'
+  workflowId: string
+  revision: string
+  hideCompanions: boolean
+  sourceCommit?: string
+  manifestSha256?: string
+}
+export interface ReleaseDetails { releaseVersion?: string; releaseEvidence?: ReleaseEvidence }
+export interface Info extends ReleaseDetails { companions?: { paired: number; excluded: number }; sourceCommit?: string; id: string; name: string; revision: string; skills: SkillInfo[] }
 export interface Loaded extends Info { skills: LoadedSkill[] }
 // primary: 'matt' or SUPERPOWERS_ID = built-in, null = disabled, 'local' = inline, otherwise library id.
 export interface Binding { follow?: string[]; sessionMode?: 'follow' | 'pin'; primary: string | null; local?: Source; extras: string[]; winners: Record<string,string> }

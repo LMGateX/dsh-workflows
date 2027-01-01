@@ -16,6 +16,19 @@ const pressure = { windowTokens: 10000, answerTokens: 1000, toolTokens: 500, err
   logRevision: 9, measurement: { totalTokens: 8500, logRevision: 9, nodes: [{ seq: 5, tokens: 300 }] },
   replaced: new Set([5]), estimate: text => text.includes('Skill: ') ? 100 : 60 }
 
+test('release labels replace header digests but never admit different bytes under the same label', () => {
+  const active = row('review')
+  const render = patch => projectUses(active, new Map([['review', { ...method('BODY'), ...patch }]]), 0, pressure)
+  const releaseVersion = 'v1.0.0'
+  const versioned = render({ releaseVersion })
+  assert.match(versioned.text, /^Skill: review \(workflow, v1\.0\.0\)\./)
+  assert.ok(!versioned.text.includes(origin.version))
+  assert.match(render({}).text, /^Skill: review \(workflow, unversioned\)\./)
+  const changed = render({ releaseVersion, version: 'c'.repeat(64), content: 'CHANGED' })
+  assert.deepEqual(changed.unverified, ['review'])
+  assert.doesNotMatch(changed.text, /CHANGED/)
+})
+
 test('a confirmed old block counts only once; exact safe edge admits, one unit over and stale credit do not', () => {
   const active = row('review')
   const methods = new Map([['review', method('BEGIN BODY END')]])
@@ -219,6 +232,24 @@ test('a very long use list cannot prevent a short, precise capacity notice and f
     estimate: text => text.startsWith('Skill: small') ? 80 : text.length })
   assert.deepEqual(plan.provided, ['small'])
   assert.match(plan.text, /large: not supplied/)
+})
+
+test('cold recovery replaces a digest heading from the old history without changing its method key', async () => {
+  const { useHistory } = await import('../src/workflows/use-history.ts')
+  const { ownerToken } = await import('../src/workflows/cache.ts')
+  const current = row('review')
+  const key = ownerToken(JSON.stringify(['workflow', origin.source, origin.version, 'review']))
+  const text = `Skill: review (workflow, ${origin.version}). Historical unless active in the latest Workflows baseline and changes.\nResource base: fixture\nBODY`
+  const source = { scope: 'scope', form: 'method', methodKey: key, useId: 'ref-0' }
+  const prior = new Map([[key, { seq: 5, id: 'old', text, source }]])
+  const live = { ...method('BODY'), releaseVersion: 'v1.0.0' }
+  const history = await useHistory(current, 'scope', { prior }, undefined, async () => live)
+  const plan = projectUses(current, new Map([['review', live]]), 1, { ...pressure, prior, history, windowTokens: 12000 })
+  assert.deepEqual(plan.blocks.filter(b => b.key === key).map(b => b.text.split('\n')[0]), [
+    'Skill: review (workflow, v1.0.0). Historical unless active in the latest Workflows baseline and changes.',
+  ])
+  assert.match(plan.text, /Baseline r1/)
+  assert.ok(!plan.text.includes(origin.version))
 })
 
 test('a changed release rebuilds the baseline even when the active IDs and method text have not changed', async () => {

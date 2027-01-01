@@ -11,6 +11,7 @@ type Receipt = { readonly operationId: string; readonly hash: string; readonly a
 interface Document { readonly schemaVersion: 1; readonly revision: number; readonly key: string; readonly configuration: number;
   readonly bindings: readonly Binding[]; readonly receipts: readonly Receipt[] }
 export interface DeliveryMapView {
+  readonly mode?: 'control'
   readonly configuration: number; readonly used: number | null; readonly capacity: number | null
   readonly progress: DeliveryProgress | null
   readonly sources: readonly { readonly batch: string; readonly source: string; readonly revision: number | null; readonly readAt: number | null; readonly status: 'current' | 'stale' | 'unavailable' }[]
@@ -19,9 +20,11 @@ export interface DeliveryMapView {
 const keyOf = (workflowId: string, localTicketId: string) => JSON.stringify([workflowId, localTicketId])
 const conflict = (): never => { throw new ControlsError('revision-conflict', 'delivery mapping changed; read mapped again') }
 function identityIndex(bindings: readonly Binding[]) {
+  if (bindings.length > 1 && bindings.some(b => b.mapping.mode === 'control')) invalid('control requires a single source')
   const keys = new Map<string, string>(), batches = new Set<string>(), sources = new Set<string>()
   const conflicts = new Set<string>()
   for (const { mapping, nodes } of bindings) {
+    if (mapping.mode === 'control') continue
     if (batches.has(mapping.batch) || sources.has(mapping.source)) invalid('duplicate batch or source')
     batches.add(mapping.batch); sources.add(mapping.source)
     for (const node of nodes) {
@@ -73,6 +76,7 @@ const sourceKey = (mapping: DeliveryMapping) => digest(JSON.stringify([mapping.s
 // A selector is not a new source. Preserve the meaning of a revision, even on handoff.
 // Workflow handles remain local; only stable document keys participate in the shared mark.
 function selectors({ mapping, legacyPause }: Binding) {
+  if (mapping.mode === 'control') return digest(JSON.stringify([mapping.mode, mapping.batch]))
   const { batch, revision, rows, key, display, occupancy } = mapping
   const pause = pauseRules(mapping, legacyPause)
   const phases = Object.values(occupancy).map(terms => [...terms].sort())
@@ -132,7 +136,8 @@ export async function openDeliveryMap(instance: InstrumentInstance,
   let doc: Document = migrated ?? (legacy === undefined
     ? { schemaVersion: 1, revision: 0, key, configuration: 0, bindings: [], receipts: [] } : parse(legacy))
   if (doc.key !== key) throw new ControlsError('invalid-state', 'wrong delivery map scope')
-  if (legacy !== undefined) doc = parse({ ...doc, bindings: doc.bindings.map(b => b.mapping.pause ? b : { ...b, legacyPause: true }) })
+  if (legacy !== undefined) doc = parse({ ...doc, bindings: doc.bindings.map(b =>
+    b.mapping.mode === 'control' || b.mapping.pause ? b : { ...b, legacyPause: true }) })
   let handles = identityIndex(doc.bindings).keys
   const compatible = (binding: Binding) => {
     const barrier = workspace.barriers.find(b => b.key === sourceKey(binding.mapping))
@@ -252,12 +257,15 @@ export async function openDeliveryMap(instance: InstrumentInstance,
         continue
       }
       rows.push(...result.rows)
+      if (!result.progress) continue
       progress.completed += result.progress.completed
       progress.inProgress += result.progress.inProgress
       progress.blocked += result.progress.blocked
     }
     if (bindings.some((b, i) => b !== doc.bindings[i])) await commit(snapshot, { bindings })
     else await verify(snapshot)
+    if (bindings[0]!.mapping.mode === 'control') return { mode: 'control', configuration: doc.configuration, rows, sources,
+      used: null, capacity: null, progress: null }
     const used = sources.every(row => row.status === 'current') ? progress.inProgress : null
     return { configuration: doc.configuration, rows, sources, used, capacity, progress: used === null ? null : progress }
   }
@@ -267,7 +275,7 @@ export async function openDeliveryMap(instance: InstrumentInstance,
     const current = await view(capacity)
     const bindings = new Map(doc.bindings.map(binding => [binding.mapping.batch, binding]))
     const sources = new Map<string, string>()
-    for (const { batch, node, workflowId, localTicketId } of current?.rows ?? []) {
+    for (const { batch, node, workflowId, localTicketId } of current?.mode === 'control' ? [] : current?.rows ?? []) {
       const { rootHash, mapping } = bindings.get(batch)!
       sources.set(keyOf(workflowId, localTicketId),
         digest(JSON.stringify([key, rootHash, sourceKey(mapping), batch, node, workflowId, localTicketId])))

@@ -1,7 +1,7 @@
 import type { SkillCandidate, SkillDefinition, SkillProvider, SkillSummary, SkillViewOptions } from '@deepseek-ai/dsh-skill';
 import type { RoleReference } from './role-storage.js';
 import { type WorkflowHost, type WorkflowScope } from './host.js';
-import { type EventReminders, type Info, type WorkflowRequest, type WorkflowView } from './types.js';
+import { type EventReminders, type Info, type ReleaseDetails, type WorkflowRequest, type WorkflowView } from './types.js';
 export interface SkillRole extends Readonly<EventReminders> {
     readonly source: string;
     readonly version: string;
@@ -48,10 +48,10 @@ export declare class WorkflowManager {
         source: string;
         version: string;
     }): boolean;
-    originOf(definition: SkillDefinition): {
+    originOf(definition: SkillDefinition): (ReleaseDetails & {
         source: string;
         version: string;
-    } | undefined;
+    }) | undefined;
     roleOf(definition: SkillDefinition): SkillRole | undefined;
     matchesRoleEntry(summary: SkillSummary, expected: RoleReference): boolean;
     registerRoleCheck(check: RoleCheck): () => void;

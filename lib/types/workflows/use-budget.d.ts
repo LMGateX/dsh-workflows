@@ -25,6 +25,7 @@ export interface UseHistory {
 export type UseMethod = Origin & {
     content: string;
     resources: string;
+    releaseVersion?: string;
 };
 /** Supply only the current route's measure(session, header), never historical contextPressure.
  * replaced contains only verified standalone Skill snapshot seqs removed by this projection.

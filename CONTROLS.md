@@ -1,4 +1,4 @@
-# DSH Workflows 0.35.0 · 协作指南 / Collaboration guide
+# DSH Workflows 0.36.0 · 协作指南 / Collaboration guide
 
 <a id="delivery-map"></a>
 ## 文档映射 / Document mappings
@@ -25,6 +25,12 @@ Use local paths relative to the main workspace, optionally under `.agents/worktr
 
 <a id="delivery-format"></a>
 ### 交付示例 / Delivery example
+
+**单文件。** 任意合规 `.md` 文件沿用下例唯一二级标题和围栏；`.yaml` / `.yml` 使用同样的数据，无需标题或围栏，格式 JSON 省略 `section` 或设为 `root`。打开来源会显示整份文件。
+
+**只看调度。** 单独绑定计划控制册时，在交付映射中填入其 `plan` 作为批次，使用裸 YAML 和 `{"mode":"control"}`。只支持 `delivery-reference/1` 的 P 册，发布组倒排，组内事件按序；组数是观察修订。已有普通交付来源不能混用。只读已知调度，不代表验收、完成率或 T，不要求另写总览。允许滞后，以原件为准。
+
+**One file.** Use a named section and fence in any allowed `.md` file. For `.yaml` or `.yml` read the whole mapping, omitting `section` or setting it to `root`. Opening the source shows the entire document. To view dispatch only, bind one plain YAML `delivery-reference/1` P journal, use its plan as batch and `{"mode":"control"}` as the format. Newest groups come first; the group count is the observed revision. Do not mix with ordinary mappings. This may lag and never supplies acceptance, completion or T.
 
 「交付」：工作流 ID / **Workflow ID** `flow`，批次 / **Batch** `B07`，相对路径 / **Relative path** `plans/B07/delivery.md`。格式声明 / **Format JSON**:
 
@@ -64,11 +70,11 @@ nodes:
 ```
 ````
 
-在 `delivery.md` 的唯一指定二级标题下放一个 YAML 或 JSON 围栏。`key` 先取文档批次，再取行内节点；默认柄 `B07/D01`，可用 `handles` 保留既定身份。`display` 读字段或一个扁平事件序列。按项目把阶段分到互斥的 `occupancy` 类别；`pause` 声明暂停与解除事件及关联键。不同暂停用不同引用，解除只指向仍生效的那一项。 新绑定只在事件流的 `occupancy.overlay` 同时列出 `hold` 和 `lifted` 时默认采用这对事件（`ref` / `event_ref`）。改名需显式声明 `pause`。单字段把 `hold` 列入 `retain` 或 `idle` 后还须指定 `pause: {start: ["hold"], end: []}` 才视为暂停。
+在 Markdown 原件的唯一指定二级标题下放一个 YAML 或 JSON 围栏。`key` 先取文档批次，再取行内节点；默认柄 `B07/D01`，可用 `handles` 保留既定身份。`display` 读字段或一个扁平事件序列。按项目把阶段分到互斥的 `occupancy` 类别；`pause` 声明暂停与解除事件及关联键。不同暂停用不同引用，解除只指向仍生效的那一项。 新绑定只在事件流的 `occupancy.overlay` 同时列出 `hold` 和 `lifted` 时默认采用这对事件（`ref` / `event_ref`）。改名需显式声明 `pause`。单字段把 `hold` 列入 `retain` 或 `idle` 后还须指定 `pause: {start: ["hold"], end: []}` 才视为暂停。
 
 **界面预期：T 0、阻塞 2，不重复显示进行中。** D01 只解除了 A，仍有 B；D02 未认领。二者均不占 T。要等名额再恢复时，保持有效暂停直到批准继续。暂停不解除责任。S 统计原生运行；`S 8+5+?2/20` 表示直属 8、更深 5、深度未知 2，总共 15。分母是参考值，不是硬限制。悬停、聚焦或点开 S/T 查组成，点 T 查进行中节点；点阻塞查原因，点文档查来源。
 
-Use one YAML or JSON fence under the unique named level-two heading in `delivery.md`. `key` selects the document batch and row node. The default handle is `B07/D01`; `handles` can retain existing identities. `display` selects literal fields or a flat event stream. Use disjoint `occupancy` classes and declare pause events and reference keys in `pause`. Give each hold its own reference and lift only an active hold. For new bindings only an event stream declaring both `hold` and `lifted` in `occupancy.overlay` defaults to that pair (`ref` / `event_ref`). Declare `pause` for renamed events. For a single field, list `hold` in `retain` or `idle` and specify `pause: {start: ["hold"], end: []}` to treat it as paused.
+Use one YAML or JSON fence under the unique named level-two heading in the Markdown source. `key` selects the document batch and row node. The default handle is `B07/D01`; `handles` can retain existing identities. `display` selects literal fields or a flat event stream. Use disjoint `occupancy` classes and declare pause events and reference keys in `pause`. Give each hold its own reference and lift only an active hold. For new bindings only an event stream declaring both `hold` and `lifted` in `occupancy.overlay` defaults to that pair (`ref` / `event_ref`). Declare `pause` for renamed events. For a single field, list `hold` in `retain` or `idle` and specify `pause: {start: ["hold"], end: []}` to treat it as paused.
 
 **Expected UI: T 0, 2 blocked, no duplicate Active count.** D01 still has pause B. D02 is unclaimed. Neither counts towards T. Keep an effective pause while waiting for permission and room to resume; a pause does not end ownership. S observes native runs: `S 8+5+?2/20` means 8 direct, 5 deeper and 2 of unknown depth, 15 total. Denominators are targets, not limits. Hover, focus or open S/T for details. Select T for active nodes, Blocked for reasons and the document icon for sources.
 

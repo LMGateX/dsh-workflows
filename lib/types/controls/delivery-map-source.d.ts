@@ -1,9 +1,16 @@
-/** Selectors are literal keys, optionally the last matching field of one flat event stream. */
-export interface DeliveryMapping {
+interface Source {
     readonly workflowId: string;
     readonly batch: string;
     readonly source: string;
     readonly section: string;
+}
+interface ControlMapping extends Source {
+    readonly mode: 'control';
+}
+export type DeliveryMapping = NodeMapping | ControlMapping;
+/** Selectors are literal keys, optionally the last matching field of one flat event stream. */
+interface NodeMapping extends Source {
+    readonly mode?: never;
     readonly key: readonly [string, string];
     readonly rows: string;
     readonly revision: string;
@@ -27,7 +34,7 @@ export interface DeliveryRow {
     readonly node: string;
     readonly workflowId: string;
     readonly localTicketId: string;
-    readonly status: keyof DeliveryProgress | 'idle';
+    readonly status: keyof DeliveryProgress | 'idle' | 'reference';
     readonly stage: string;
     readonly owner: string | null;
     readonly title: string | null;
@@ -40,10 +47,15 @@ export interface DeliveryProgress {
 }
 export declare const MAX_SOURCE_BYTES: number;
 export declare const digest: (text: string) => string;
-export declare function pauseRules(mapping: DeliveryMapping, legacy?: boolean): NonNullable<DeliveryMapping['pause']>;
+export declare function pauseRules(mapping: NodeMapping, legacy?: boolean): NonNullable<NodeMapping['pause']>;
 export declare function parseDeliveryMapping(value: unknown): DeliveryMapping;
 export declare const handleFor: (map: DeliveryMapping, node: string) => string;
 export declare function extractDelivery(text: string, map: DeliveryMapping, legacy?: boolean): {
+    rows: DeliveryRow[];
+    progress: null;
+    revision: number;
+    hash: string;
+} | {
     rows: DeliveryRow[];
     progress: {
         completed: number;
@@ -53,3 +65,4 @@ export declare function extractDelivery(text: string, map: DeliveryMapping, lega
     revision: number;
     hash: string;
 };
+export {};

@@ -35,6 +35,15 @@ for (const file of ['SKILL.md', 'SKILL.zh-CN.md']) {
     assert.match(section, /near miss and a must-stop case.*extra reads|易误选.*必须停止.*额外重读/)
   })
 
+  test(`${file}: missing tools allow independent work, never bypass protection`, async () => {
+    const text = await readFile(new URL(file, collection), 'utf8')
+    assert.match(text, /`workflows_edit` is absent.*bound mutable source.*pending transaction|没有 `workflows_edit`.*已绑定的可变来源.*未决事务/)
+    assert.match(text, /Independent Git.*repository.*branch.*paths.*one release commit|Git 独立模式.*仓库.*分支.*路径.*单提交/)
+    assert.match(text, /Independent local.*ordinary files.*in-place.*stop|独立本地目录.*普通文件.*原地更新.*停写/)
+    assert.match(text, /`state: blocked`.*refusal.*never switch|`state: blocked`.*拒绝.*不得改走/)
+    assert.match(text, /equivalent project checks.*gaps.*stop|项目等价校验.*缺口.*停止/)
+  })
+
   test(`${file}: prepare once per editing cycle and validate at milestones`, async () => {
     const text = await readFile(new URL(file, collection), 'utf8')
     const calls = Array.from(text.matchAll(/`(\{[^`]+\})`/g), match => JSON.parse(match[1]))

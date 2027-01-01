@@ -17,7 +17,7 @@ export declare class AmbiguousCollection extends Error {
 }
 export declare const companionSuffix = ".zh-CN.md";
 export declare function executionFiles(files: FileData[]): FileData[];
-export declare function loadSource(source: Source, root: string, cacheDir: string, signal?: AbortSignal): Promise<Loaded>;
+export declare function loadSource(source: Source, root: string, cacheDir: string, signal?: AbortSignal, checkRelease?: boolean): Promise<Loaded>;
 export declare function readCollection(tree: Tree, signal?: AbortSignal, orphan?: (path: string) => void): Promise<{
     dirs: string[];
     collected: FileData[];

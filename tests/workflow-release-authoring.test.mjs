@@ -56,6 +56,8 @@ test('Git publication uses a single scoped tree addition, not a product release 
     assert.match(body, /one commit introduce one complete new version|一个提交中首次引入一个完整的新版本/)
     assert.match(body, /exactly one `Workflow-Release`|恰好有一条 `Workflow-Release`/)
     assert.match(body, /committed tree.*trailer.*squash|已提交的文件树和尾注.*squash/)
+    assert.match(body, /equivalent project checks.*same checks at delivery|项目等价校验.*交付时沿用同一套检查/)
+    assert.match(body, /sole parent.*`git rev-parse <commit>:<path>`.*even if restored|唯一父提交.*`git rev-parse <commit>:<path>`.*恢复也不接受/)
     assert.match(body, /historical versions.*baseline|历史版本作为基线/)
     assert.match(body, /latest stable release.*pin|最新稳定版或固定/)
   }

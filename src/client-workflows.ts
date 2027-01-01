@@ -85,9 +85,16 @@ function companionStats(info: Info, t: Text) {
   return hint(t(`中文伴生稿：检测到 ${paired} 个配对稿 · 排除 ${excluded} 个 · 保留 ${paired - excluded} 个`,
     `Chinese companions: ${paired} paired · ${excluded} excluded · ${paired - excluded} kept`))
 }
-function infoDetails(info: Info) {
-  return h('details', null, h('summary', { style: summary }, info.name, ' · ', info.skills.length, ' Skills'),
-    info.sourceCommit && hint('Git: ' + info.sourceCommit), hint(info.revision),
+function infoDetails(info: Info, t: Text) {
+  const evidence = info.releaseEvidence
+  return h('details', null, h('summary', { style: summary }, info.name, info.releaseVersion && ' · ' + info.releaseVersion, ' · ', info.skills.length, ' Skills'),
+    evidence && hint(evidence.sourceKind === 'git' ? t('发行来源：Git', 'Release source: Git')
+      : t('发行来源：本地目录', 'Release source: Local directory')),
+    info.releaseVersion && (evidence?.status === 'verified' && evidence.manifestSha256
+      ? hint(t('发行清单匹配（不代表已签名）', 'Release manifest matches (not proof of signature)'))
+      : hint(t('发行清单未核实', 'Release manifest not verified'))),
+    evidence?.status === 'verified' && evidence.manifestSha256 && hint('SHA256SUMS · SHA-256: ' + evidence.manifestSha256),
+    info.sourceCommit && hint('Git: ' + info.sourceCommit), hint(t('执行快照：', 'Execution revision: ') + info.revision),
     h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, info.skills.map(skill => h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', skill.description))))
 }
 
@@ -160,7 +167,7 @@ function publicationControls(saved: WorkflowView, target: string, t: Text, send:
         pending === 'hold' && canHold && h('div', { style: row },
           hint(t('这会中断该来源的编辑并暂停应用变更，不会还原磁盘文件。', 'This interrupts any edit for this source and holds updates. Files on disk are not reverted.')),
           action(t('确认暂停', 'Confirm hold'), () => run('hold')), action(t('返回', 'Back'), () => confirm())),
-        saved.preview?.id === sourceId && group(t('候选版本（仅预览）', 'Candidate (preview only)'), companionStats(saved.preview, t), infoDetails(saved.preview)))
+        saved.preview?.id === sourceId && group(t('候选版本（仅预览）', 'Candidate (preview only)'), companionStats(saved.preview, t), infoDetails(saved.preview, t)))
     }))
 }
 
@@ -646,7 +653,7 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
       !item && hint(t('双语资料（相对插件目录）：', 'Bilingual reference (relative to the plugin directory): ')
         + (id === SUPERPOWERS_ID ? 'bilingual/superpowers/' : 'bilingual/mattpocock/')
         + t('。中文译稿不进入执行快照。', '. Chinese translations are excluded from execution snapshots.')),
-      info && item && companionStats(info, t), info && infoDetails(info), impact,
+      info && item && companionStats(info, t), info && infoDetails(info, t), impact,
       item && !item.git && removeControls([item], id, !!referenced))
   }
   // Limit the presentation only. Binding choices, impact checks and mutations always use the whole catalog.
@@ -696,7 +703,7 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
   const appliedPolicy = registered ? !!registered[0]!.hideCompanions : !!editing?.hideCompanions
   const additions = candidates.filter(item => !known.has(item.subdir))
   const selected = candidates.find(item => item.id === candidate)
-  const details = (source: Source) => sample && h('div', { style: stack }, companionStats(sample, t), infoDetails(sample),
+  const details = (source: Source) => sample && h('div', { style: stack }, companionStats(sample, t), infoDetails(sample, t),
     source.versioned && releaseComparison(saved, source, sample, t))
   const editor = editing?.versioned && existing ? h('div', { style: box },
     h('strong', null, name(editing.id)), hint(location(editing, t)), details(editing), feedback(),
@@ -757,8 +764,8 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
     hint(describe(shown.effective) + ' · ' + new Date(shown.refreshedAt).toLocaleString()),
     !choosing && shown.errors.length ? problem(t('校验未通过：', 'Validation failed: ') + shown.errors.join(' · ')) : null,
     !choosing && !!shown.lastGood?.length && h('div', { style: box }, h('strong', null, t('仍在使用上次有效快照', 'Still using last valid snapshot')),
-      shown.lastGood.map(info => h('div', { key: info.id }, hint(info.name + ' · ' + info.revision), infoDetails(info)))),
-    shown.sources.map(info => h('div', { key: info.id }, (info.id === 'local' || sources.has(info.id)) && companionStats(info, t), infoDetails(info))),
+      shown.lastGood.map(info => h('div', { key: info.id }, infoDetails(info, t)))),
+    shown.sources.map(info => h('div', { key: info.id }, (info.id === 'local' || sources.has(info.id)) && companionStats(info, t), infoDetails(info, t))),
     !choosing && h('details', null, h('summary', { style: summary }, t('合并清单', 'Merged list'), ' · ', shown.skills.length, ' Skills'),
       h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, shown.skills.map(skill => h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', name(skill.source), ' — ', skill.description)))),
     !global && !binding && (conflicts.length || Object.keys(resolving.winners).length) ? hint(t('继承的冲突选择仅可在全局默认中调整，或先改为独立配置。', 'Resolve inherited conflicts in Global default or customize this workspace first.')) :

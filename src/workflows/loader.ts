@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 import { gzip, gunzip } from 'node:zlib'
 import { parse } from 'yaml'
 import { verifyReleaseRoot } from './git-releases.js'
+import { releaseDetails, verifyManifest } from './release-evidence.js'
 import { branchTip, diskTree, gitTree, objectTree, relativeDir, type FileData, type Tree } from './source-tree.js'
 import type { Loaded, LoadedSkill, Source } from './types.js'
 
@@ -296,7 +297,8 @@ async function publish(cache: string, files: FileData[], revision: string, signa
   return { revision, target }
 }
 
-export async function loadSource(source: Source, root: string, cacheDir: string, signal?: AbortSignal): Promise<Loaded> {
+export async function loadSource(source: Source, root: string, cacheDir: string, signal?: AbortSignal,
+  checkRelease = true): Promise<Loaded> {
   signal?.throwIfAborted()
   const base = directory(source.path, root)
   const subdir = relativeDir(source.subdir ?? '.', 'subdir')
@@ -314,7 +316,9 @@ export async function loadSource(source: Source, root: string, cacheDir: string,
   const resources = source.hideCompanions ? filtered : collected
   const skills = parseSkills(dirs, resources)
   await tree.verify(signal)
-  const loaded = await materialize(source, cacheDir, skills, resources, paired, digest(resources), tree.commit, signal)
+  const manifest = checkRelease && source.versioned && isVersion(source.subdir)
+    ? await verifyManifest(tree, source.subdir, collected, maxFiles, maxBytes, signal) : undefined
+  const loaded = await materialize(source, cacheDir, skills, resources, paired, digest(resources), tree.commit, signal, manifest)
   const key = JSON.stringify([source, root])
   watches.set(loaded, tree.commit ? { key } : { key, verify: tree.verify })
   return loaded
@@ -356,13 +360,14 @@ export function parseSkills(dirs: string[], resources: FileData[], checks?: Skil
 }
 
 async function materialize(source: Source, cacheDir: string, skills: LoadedSkill[], resources: FileData[],
-  paired: number | undefined, revision: string, commit?: string, signal?: AbortSignal): Promise<Loaded> {
+  paired: number | undefined, revision: string, commit?: string, signal?: AbortSignal, manifest?: string): Promise<Loaded> {
   const snapshot = await publish(cacheDir, resources, revision, signal)
   signal?.throwIfAborted()
   for (const item of skills) item.resourcePath = join(snapshot.target, item.resourcePath)
   const excluded = source.hideCompanions ? paired : undefined
   targets.set(skills, { path: snapshot.target, excluded })
-  return { id: source.id, name: source.name, skills, revision, ...(commit ? { sourceCommit: commit } : {}),
+  return { id: source.id, name: source.name, skills, revision, ...releaseDetails(source, revision, commit, manifest),
+    ...(commit ? { sourceCommit: commit } : {}),
     ...(paired === undefined ? {} : { companions: { paired, excluded: excluded ?? 0 } }) }
 }
 

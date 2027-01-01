@@ -3,17 +3,22 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { DeliveryMapView } from './controls/delivery-map.js'
 import type { InputProgress } from './controls/remote-contract.js'
 import type { DecisionText } from './client-recommendation-policy.js'
+import { workspacePath } from './client-document-mapping.js'
 
 export function mappedCounts(map: DeliveryMapView, t: DecisionText): string {
   const batch = map.sources.map(item => item.batch).join(' / ')
+  if (map.mode === 'control') return batch + ' · ' + referenceStatus(map.sources[0]!, t)
   return batch + ' · ' + (map.used === null ? t('进度未知', 'Progress unknown') : t(`共 ${map.rows.length} 个任务`, `${map.rows.length} tasks`))
 }
 
-export function mappedLabel(map: Pick<DeliveryMapView, 'used' | 'capacity'>, t: DecisionText): string {
+export function mappedLabel(map: Pick<DeliveryMapView, 'used' | 'capacity' | 'mode'>, t: DecisionText): string {
+  if (map.mode === 'control') return t('调度参考', 'Dispatch reference')
   return 'T ' + (map.used === null ? t('未知', 'unknown') : map.used + (map.capacity === null ? '' : '/' + map.capacity))
 }
 
 export function mappedDescription(map: DeliveryMapView | NonNullable<InputProgress['deliveryMap']>, t: DecisionText): string {
+  if (map.mode === 'control') return t('只读控制册，可能滞后。不代表当前工作状态或签收结果。',
+    'Read-only control log. It may lag and does not establish current work or acceptance.')
   const reference = map.capacity ?? t('未配置', 'not set')
   const total = 'total' in map ? map.total : map.rows.length
   if (map.used === null || !map.progress || total === null) return t(
@@ -67,7 +72,7 @@ export function openDeliveryDocument(ctx: Context, sessionId: string, workspaceI
     const workspace = workspaces?.list.getSnapshot().items.find(row => row.workspaceId === workspaceId)
     if (!workspace?.sessionIds.some(id => id === sessionId) || !workspace.path) return false
     const parts = source.split('/')
-    if (parts.at(-1) !== 'delivery.md' || parts.some(part => !part || part === '.' || part === '..' || part.includes('\\'))) return false
+    if (!workspacePath(source) || !/[.](md|ya?ml)$/u.test(source)) return false
     const root = workspace.path.replaceAll('\\', '/').replace(/\/+$/, '')
     const encode = (segment: string) => encodeURIComponent(segment).replace(/%3A/gi, ':')
     const path = [...root.split('/'), ...parts].map(encode).join('/')
@@ -135,7 +140,40 @@ interface DeliveryProps {
   readonly openSource?: OpenSource | undefined
   readonly map: DeliveryMapView; readonly t: DecisionText; readonly filter: DeliveryFilter | 'all'
 }
+type ReferenceSource = NonNullable<InputProgress['deliveryMap']>['sources'][number]
+export function referenceStatus(source: ReferenceSource, t: DecisionText) {
+  if (source.status === 'stale') return t('版本过期，请核对原件。', 'Stale revision. Check the source.')
+  if (source.status !== 'current') return t('无法读取，请核对路径、格式和权限。', 'Unavailable. Check the path, format and permissions.')
+  return t('可读取', 'Current')
+}
+export function referenceTime(source: ReferenceSource, t: DecisionText) {
+  if (source.readAt == null) return null
+  const date = new Date(source.readAt)
+  return h('time', { dateTime: date.toISOString(), style: meta }, t('读取于 ', 'Read at ') + date.toLocaleString())
+}
+function ReferenceCard({ row, t }: { row: NodeRow; t: DecisionText }) {
+  const stage = row.stage === 'claimed' ? t('已认领', 'Claimed') : row.stage === 'dispatched' ? t('已派发', 'Dispatched')
+    : row.stage === 'received' ? t('已实收', 'Received') : null
+  return h('article', { style: card },
+    h('strong', null, row.batch + '/' + row.node, row.title && ' · ' + row.title),
+    stage ? h('div', null, t('最近调度：', 'Last dispatch event: ') + stage)
+      : row.stage !== 'hold' && h('div', null, t('记录活动：', 'Recorded activity: ') + row.stage),
+    row.reason && h('div', { style: { color: warning } }, t('暂停：', 'On hold: ') + row.reason))
+}
+function DispatchReference({ map, t, openSource }: DeliveryProps) {
+  const source = map.sources[0]!
+  return h('section', { style: grid },
+    heading(mappedLabel(map, t), mappedDescription(map, t), deliveryBlue),
+    h('div', { style: wrap }, h('strong', null, source.batch),
+      h(DeliveryPath, { source: source.source, open: source.status === 'current' ? openSource : undefined, t }),
+      h('span', { role: 'status' }, referenceStatus(source, t)), referenceTime(source, t)),
+    source.status !== 'current' ? null : map.rows.length === 0
+      ? h('p', { style: meta }, t('本次未读到调度记录。', 'No dispatch events in this reading.'))
+      : map.rows.map(row => h(ReferenceCard, { key: row.node, row, t })))
+}
+
 export function DeliveryRows({ map, t, filter, openSource }: DeliveryProps): ReactElement {
+  if (map.mode === 'control') return h(DispatchReference, { map, t, filter, openSource })
   if (filter === 'blocked' || filter === 'completed') {
     const { hint, title } = deliveryStatus(filter, t)
     const count = map.progress?.[filter]

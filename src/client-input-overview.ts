@@ -4,7 +4,7 @@ import type { DecisionText } from './client-recommendation-policy.js'
 import type { DeliveryMapView } from './controls/delivery-map.js'
 import type { InputProgress } from './controls/remote-contract.js'
 import type { WindowUsageProjection } from './controls/windows.js'
-import { DeliveryPath, deliveryStatus, mappedDescription, mappedLabel, type DeliveryFilter, type OpenSource } from './client-delivery-map.js'
+import { DeliveryPath, referenceStatus, referenceTime, deliveryStatus, mappedDescription, mappedLabel, type DeliveryFilter, type OpenSource } from './client-delivery-map.js'
 
 type MapSummary = NonNullable<InputProgress['deliveryMap']> | DeliveryMapView
 const secondary = 'var(--dsw-alias-label-secondary, inherit)'
@@ -39,9 +39,9 @@ function DocumentProgress({ map, t, regionId, selected, onStatus, openSource, se
   const total = 'total' in map ? map.total : map.used === null ? null : map.rows.length
   const counts = map.progress
   const parts: DeliveryFilter[] = ['blocked', 'completed']
-  const source = map.sources.length === 1 ? map.sources[0]!.batch + ' / delivery.md'
+  const source = map.sources.length === 1 ? map.sources[0]!.batch + ' / ' + map.sources[0]!.source.split('/').at(-1)
     : t(`${map.sources.length} 份交付文档`, `${map.sources.length} delivery files`)
-  const label = t('交付文档：', 'Delivery: ') + source
+  const label = (map.mode === 'control' ? t('调度参考：', 'Dispatch reference: ') : t('交付文档：', 'Delivery: ')) + source
   const idle = counts && total !== null ? total - counts.completed - counts.inProgress - counts.blocked : null
   return h('div', { 'data-wf-document': '' },
     settings && h('div', { 'data-wf-controls': '' }, settings),
@@ -54,10 +54,12 @@ function DocumentProgress({ map, t, regionId, selected, onStatus, openSource, se
       event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus()
     } }, map.sources.map(item => h('div', { key: item.batch },
       h('strong', null, item.batch), ' · ', h(DeliveryPath, { key: item.source, source: item.source, t,
-        open: total !== null || item.status === 'current' ? openSource : undefined }))),
+        open: item.status === 'current' || item.status === undefined && total !== null ? openSource : undefined }),
+      map.mode === 'control' && referenceTime(item, t))),
       idle ? h('div', null, t(`未开始 ${idle}`, `Not started ${idle}`)) : null) : null,
     actions,
-    h('div', { 'data-wf-counts': '' },
+    map.mode === 'control' ? map.sources[0]!.status !== 'current' && h('span', { role: 'status', style: { color: warning } },
+      referenceStatus(map.sources[0]!, t)) : h('div', { 'data-wf-counts': '' },
       counts && total !== null ? parts.map(key => {
         const value = counts[key]
         if (!value) return null

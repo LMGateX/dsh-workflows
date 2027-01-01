@@ -22,7 +22,7 @@ async function baseline(guard: Guard, source: Source, root: string, signal?: Abo
   const directory = await mkdtemp(join(tmpdir(), 'workflow-prepare-'))
   try {
     const stamp = await sourceStamp(source, root, signal)
-    const value = await loadSource(source, root, directory, signal)
+    const value = await loadSource(source, root, directory, signal, false)
     if ((guard.active && value.revision !== guard.active) || (source.branch && value.sourceCommit !== stamp))
       throw new Error('Workflow baseline mismatch')
     const payload = await encodeSnapshot(value, signal)

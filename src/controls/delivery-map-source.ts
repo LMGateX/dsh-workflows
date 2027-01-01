@@ -2,9 +2,15 @@ import { createHash } from 'node:crypto'
 import { parseDocument } from 'yaml'
 import { boundedArray, id, invalid, record, revision } from './validation.js'
 
-/** Selectors are literal keys, optionally the last matching field of one flat event stream. */
-export interface DeliveryMapping {
+interface Source {
   readonly workflowId: string; readonly batch: string; readonly source: string; readonly section: string
+}
+interface ControlMapping extends Source { readonly mode: 'control' }
+export type DeliveryMapping = NodeMapping | ControlMapping
+
+/** Selectors are literal keys, optionally the last matching field of one flat event stream. */
+interface NodeMapping extends Source {
+  readonly mode?: never
   readonly key: readonly [string, string]; readonly rows: string; readonly revision: string
   readonly handles: Readonly<Record<string, string>>
   readonly display: { readonly stage: string; readonly title?: string; readonly owner?: string; readonly reason?: string }
@@ -13,7 +19,7 @@ export interface DeliveryMapping {
 }
 export interface DeliveryRow {
   readonly batch: string; readonly node: string; readonly workflowId: string; readonly localTicketId: string
-  readonly status: keyof DeliveryProgress | 'idle'
+  readonly status: keyof DeliveryProgress | 'idle' | 'reference'
   readonly stage: string; readonly owner: string | null; readonly title: string | null; readonly reason: string | null
 }
 export interface DeliveryProgress { readonly completed: number; readonly inProgress: number; readonly blocked: number }
@@ -34,7 +40,7 @@ function selector(value: unknown) {
   if (parts.length > 2) invalid('invalid delivery selector')
   return parts.map(field => simple(field, 'display key')).join('[].')
 }
-export function pauseRules(mapping: DeliveryMapping, legacy = false): NonNullable<DeliveryMapping['pause']> {
+export function pauseRules(mapping: NodeMapping, legacy = false): NonNullable<NodeMapping['pause']> {
   if (mapping.pause) return mapping.pause
   const fields = { ref: 'ref', target: 'event_ref' }
   if (legacy) return { ...fields, start: ['hold', 'blocked'], end: ['lifted'] }
@@ -42,7 +48,7 @@ export function pauseRules(mapping: DeliveryMapping, legacy = false): NonNullabl
   return mapping.display.stage.includes('[].') && overlay.includes('hold') && overlay.includes('lifted')
     ? { ...fields, start: ['hold'], end: ['lifted'] } : { ...fields, start: [], end: [] }
 }
-function parsePause(value: unknown, occupancy: DeliveryMapping['occupancy'], stage: string) {
+function parsePause(value: unknown, occupancy: NodeMapping['occupancy'], stage: string) {
   const input = record(value, 'pause', ['start', 'end', 'ref', 'target'])
   const start = boundedArray(input.start, 'pause.start', 48).map(segment)
   const end = boundedArray(input.end, 'pause.end', 48).map(segment)
@@ -56,12 +62,23 @@ function parsePause(value: unknown, occupancy: DeliveryMapping['occupancy'], sta
   return { start, end, ref, target }
 }
 export function parseDeliveryMapping(value: unknown): DeliveryMapping {
-  const raw = record(value, 'delivery mapping', ['workflowId', 'batch', 'source', 'section', 'revision', 'key', 'rows', 'handles', 'display', 'occupancy', 'pause'])
+  const control = record(value, 'delivery mapping').mode === 'control'
+  const raw = record(value, 'delivery mapping', control ? ['mode', 'workflowId', 'batch', 'source', 'section']
+    : ['workflowId', 'batch', 'source', 'section', 'revision', 'key', 'rows', 'handles', 'display', 'occupancy', 'pause'])
   const source = id(raw.source, 'source'), parts = source.split('/')
   // The only hidden directory allowed is the leading worktree container.
   const worktree = parts[0] === '.agents' && parts[1] === 'worktrees' && parts.length >= 4
   const segments = worktree ? parts.slice(2) : parts
-  if (parts.length > 24 || parts.at(-1) !== 'delivery.md' || segments.some(p => !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(p))) invalid('expected a workspace-relative delivery.md')
+  const markdown = source.endsWith('.md')
+  if (parts.length > 24 || !markdown && !/\.ya?ml$/u.test(source)
+      || segments.some(p => !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*$/u.test(p))) invalid('expected a workspace-relative Markdown or YAML file')
+  if (!markdown && raw.section !== undefined && raw.section !== 'root') invalid('bare YAML has no sections')
+  const section = markdown ? segment(raw.section) : 'root'
+  const base = { workflowId: id(raw.workflowId, 'workflowId'), batch: segment(raw.batch), source, section }
+  if (control) {
+    if (markdown) invalid('expected a bare YAML control journal')
+    return { mode: 'control', ...base }
+  }
   const key = boundedArray(raw.key, 'key', 2)
   if (key.length !== 2 || key[0] === key[1]) invalid('expected distinct batch and node keys')
   const display = record(raw.display, 'display', ['stage', 'title', 'owner', 'reason'])
@@ -74,7 +91,7 @@ export function parseDeliveryMapping(value: unknown): DeliveryMapping {
   const handles = Object.entries(record(raw.handles === undefined ? {} : raw.handles, 'delivery handles'))
   if (handles.length > 512) invalid('too many legacy handles')
   const stage = selector(display.stage)
-  return { workflowId: id(raw.workflowId, 'workflowId'), batch: segment(raw.batch), source, section: segment(raw.section),
+  return { ...base,
     rows: simple(raw.rows, 'rows'), key: [simple(key[0], 'batch key'), simple(key[1], 'node key')],
     revision: simple(raw.revision === undefined ? 'revision' : raw.revision, 'revision key'),
     handles: Object.fromEntries(handles.map(([node, handle]) => [segment(node), id(handle, 'localTicketId')])),
@@ -86,7 +103,6 @@ export function parseDeliveryMapping(value: unknown): DeliveryMapping {
 }
 
 function sectionBody(text: string, name: string): string {
-  if (Buffer.byteLength(text) > MAX_SOURCE_BYTES) invalid('delivery source too large')
   const lines = text.replaceAll('\r\n', '\n').split('\n')
   const heading = '## ' + name
   if (lines.filter(line => line.trimEnd() === heading).length !== 1) invalid('expected one delivery section')
@@ -112,12 +128,50 @@ function label(row: Record<string, unknown>, path: string | undefined, lastOnly 
   if (typeof value !== 'string' || value.length > 512 || /[\u0000-\u001f\u007f]/u.test(value)) invalid('invalid display value')
   return value
 }
-export const handleFor = (map: DeliveryMapping, node: string) => Object.hasOwn(map.handles, node) ? map.handles[node]! : map.batch + '/' + node
+export const handleFor = (map: DeliveryMapping, node: string) => map.mode !== 'control' && Object.hasOwn(map.handles, node)
+  ? map.handles[node]! : map.batch + '/' + node
+
+// The coordinator journal publishes newest groups first, but items in ascending sequence.
+// Do not interpret coordinator activity as a task grant, a delivery or a window observation.
+function controlView(doc: Record<string, unknown>, map: ControlMapping, body: string) {
+  if (doc.schema !== 'delivery-reference/1' || doc.source !== 'P' || doc.role !== 'P' || doc.plan !== map.batch)
+    invalid('expected the selected plan control journal')
+  const groups = boundedArray(doc.events, 'control groups', 4096)
+  if (!groups.length) invalid('empty control journal')
+  const nodes = new Map<string, { stage: string | null; last: string; title: string | null; holds: Map<string, string> }>()
+  let seq = 0
+  for (let i = groups.length; i > 0; i--) {
+    const group = record(groups[i - 1], 'control group')
+    const items = boundedArray(group.items, 'control items', 4096)
+    if (group.published_in !== groups.length - i + 1 || !items.length) invalid('invalid control publication')
+    for (const value of items) {
+      const item = record(value, 'control event'), node = segment(item.node), kind = segment(item.kind)
+      if (item.seq !== ++seq || item.id !== 'P:' + seq) invalid('invalid control sequence')
+      const row = nodes.get(node) ?? { stage: null, last: kind, title: null, holds: new Map<string, string>() }
+      row.last = kind
+      if (kind === 'claimed' || kind === 'dispatched' || kind === 'received') row.stage = kind
+      else if (kind === 'display') row.title = label(item, 'label')
+      else if (kind === 'hold') row.holds.set(item.id, label(item, 'reason') || '—')
+      else if (kind === 'lifted') {
+        if (!row.holds.delete(id(item.for, 'hold reference'))) invalid('unknown control hold')
+      } else if (!['amend', 'permit_correction', 'review_route'].includes(kind)) invalid('unknown control event')
+      nodes.set(node, row)
+      if (nodes.size > 512) invalid('too many control nodes')
+    }
+  }
+  const rows = Array.from(nodes, ([node, row]): DeliveryRow => ({ workflowId: map.workflowId, batch: map.batch, node,
+    localTicketId: handleFor(map, node), stage: row.stage ?? (row.holds.size ? 'hold' : row.last), title: row.title,
+    status: 'reference', owner: null, reason: [...row.holds].map(([ref, why]) => `[${ref}] ${why}`).join(' · ') || null }))
+  return { rows, progress: null, revision: groups.length, hash: digest(body) }
+}
+
 export function extractDelivery(text: string, map: DeliveryMapping, legacy = false) {
-  const body = sectionBody(text, map.section)
+  if (Buffer.byteLength(text) > MAX_SOURCE_BYTES) invalid('delivery source too large')
+  const body = map.source.endsWith('.md') ? sectionBody(text, map.section) : text
   const yaml = parseDocument(body, { schema: 'core', uniqueKeys: true, prettyErrors: false, logLevel: 'error' })
   if (yaml.errors.length || yaml.warnings.length) invalid('invalid delivery data')
   const doc = record(yaml.toJS({ maxAliasCount: 0 }), 'delivery document')
+  if (map.mode === 'control') return controlView(doc, map, body)
   if (doc[map.key[0]] !== map.batch) invalid('delivery batch mismatch')
   const version = revision(doc[map.revision], 'delivery revision')
   if (!version) invalid('expected positive delivery revision')

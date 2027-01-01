@@ -52,9 +52,9 @@ function validMembers() {
   ]
 }
 
-test('0.35.0 package policy admits exactly two metadata locale files and exports', () => {
-  const candidate = { ...packageJson, version: '0.35.0' }
-  assert.equal(validatePackagePolicy(candidate).version, '0.35.0')
+test('0.36.0 package policy admits exactly two metadata locale files and exports', () => {
+  const candidate = { ...packageJson, version: '0.36.0' }
+  assert.equal(validatePackagePolicy(candidate).version, '0.36.0')
   assert.deepEqual(PACKAGE_FILES_ALLOWLIST.filter(path => path.startsWith('locale/')), ['locale/en.json', 'locale/zh.json'])
 })
 
@@ -62,7 +62,7 @@ test('package policy accepts the current private source-only manifest', () => {
   const result = validatePackagePolicy(packageJson)
   assert.deepEqual(result, {
     name: '@lmgatex/dsh-workflows',
-    version: '0.35.0',
+    version: '0.36.0',
     private: true,
     files: PACKAGE_FILES_ALLOWLIST.length,
     peerDependencies: Object.keys(EXPECTED_PEERS).sort(),
@@ -120,14 +120,14 @@ test('locale metadata verification rejects unknown structure and changed public 
   ]) assert.throws(() => validatePackageLocale('locale/en.json', candidate), /locale|metadata/i)
 })
 
-test('exact package inventory contains 558 fixed files, 85 vendor files and 208 JS/DTS outputs', async () => {
-  assert.equal(FIXED_PACKED_FILES.length, 558)
-  assert.equal(EXPECTED_PACKED_FILES, 643)
-  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 208)
+test('exact package inventory contains 560 fixed files, 85 vendor files and 210 JS/DTS outputs', async () => {
+  assert.equal(FIXED_PACKED_FILES.length, 560)
+  assert.equal(EXPECTED_PACKED_FILES, 645)
+  assert.equal(FIXED_PACKED_FILES.filter(path => path.startsWith('lib/')).length, 210)
   const inventory = JSON.parse(await readFile(resolve(root, 'vendor-files.json'), 'utf8'))
   assert.equal(inventory.fileCount, 85)
   const members = await expectedTarMembers(root, inventory)
-  assert.equal(members.size, 643)
+  assert.equal(members.size, 645)
   for (const name of ['resources', 'git-worktrees', 'worktree-bindings', 'worktree-observations']) {
     assert.equal(members.has(`package/lib/controls/${name}.js`), false)
     assert.equal(members.has(`package/lib/types/controls/${name}.d.ts`), false)

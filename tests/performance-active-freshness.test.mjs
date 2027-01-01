@@ -35,6 +35,37 @@ test('unrelated roots and other-owner descendants do not rebuild an equivalent f
   assert.equal(reads(), 0, 'unrelated removal performs zero full reads')
 })
 
+test('silent path loss and recovery refresh the same runner in the model, input dock and full projection', async t => {
+  let path, step = 0
+  const f = await mountedFixture(t, { enabledNativeCounter: true, configureBeforeMount({ ctx, agents, root }) {
+    agents.delete('child')
+    const leaf = actualAgent('leaf-id', { parent: 'cold-id', managed: true })
+    leaf.status = 'running'
+    agents.set(leaf.id, leaf)
+    ctx.provide('subagents', { rootOf: () => root, namesOf: () => path, async listChildren() { return [] } })
+  } })
+  const read = () => f.runtime.readSession(operator, 'root', signal())
+  await f.saveEnabledFixturePolicy(policy(undefined, { display: { inputSummary: true } }), 1)
+  await read(); await new Promise(resolve => setImmediate(resolve))
+  const named = { self: 'owner/review', parent: 'owner' }
+  const tokens = []
+  for (path of [named, undefined, named]) {
+    const depth = { direct: 0, deeper: path ? 1 : 0, unknown: path ? 0 : 1 }
+    tokens.push(f.mounted.ports.nativeSubagentCountState('root').liveMembershipToken)
+    const [message] = await f.runtime.preStep(caller('root'), signal(), [], 'paths:' + ++step)
+    const model = JSON.parse(message.content[0].text.split('Current runtime facts (null means unavailable/unknown, not zero):\n')[1])
+    const dock = await f.runtime.readInputProgress(operator, 'root', signal())
+    const full = await read()
+    for (const { windows: { S } } of [model, dock, full]) {
+      assert.equal(S.used, 1)
+      assert.equal(S.countKnown, true)
+      assert.deepEqual(S.depth, S === dock.windows.S ? depth : { ...depth, levels: path ? { '2': 1 } : {} })
+    }
+  }
+  assert.notEqual(tokens[0], tokens[1])
+  assert.notEqual(tokens[1], tokens[2])
+})
+
 test('silent native count capability loss invalidates the full projection', async t => {
   const { f, reads } = await warm(t)
   f.ports.nativeSubagentCountState = () => ({ revision: 0, known: false, available: false, reason: 'native-subagent-service-unavailable' })
