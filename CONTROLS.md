@@ -1,4 +1,4 @@
-# DSH Workflows 0.36.0 · 协作指南 / Collaboration guide
+# DSH Workflows 0.36.1 · 协作指南 / Collaboration guide
 
 <a id="delivery-map"></a>
 ## 文档映射 / Document mappings
