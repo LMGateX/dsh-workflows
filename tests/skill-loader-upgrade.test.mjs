@@ -205,6 +205,17 @@ async function persistedEvidence(home, saved, oldVersion, disabled) {
   return { ...evidence, tickets: windows.tickets, receipts }
 }
 
+// Alpha.1 may only apply the original bundle on startup. install() has already
+// checked the on-disk version; the next process must actually load it to seed state.
+function checkOriginalInstall(version, result) {
+  if (upgradeHost(version, 'install') === '0.4.0-alpha.1' && result.application === 'restart-required') {
+    assert.equal(result.restartReason, 'no-hmr')
+    assert.equal(result.changed, true)
+    return
+  }
+  assert.equal(result.application, 'applied')
+}
+
 async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   const { home, http } = await isolatedWeb(t)
   const target = await archive(t, home)
@@ -223,7 +234,7 @@ async function upgrade(t, oldVersion, commit, sha256, disabled = false) {
   await check()
   const cold = (phase, saved) => http(worker, { oldVersion, phase, saved }, result => result, upgradeHost(oldVersion, phase))
   const installed = await cold('install')
-  assert.equal(installed.application, 'applied')
+  checkOriginalInstall(oldVersion, installed)
   const saved = await cold('seed')
   const readEvidence = () => persistedEvidence(home, saved, oldVersion, disabled)
   const original = await readEvidence()
@@ -262,7 +273,8 @@ test('Web refreshes 0.23.0 active uses without replaying old reminders on the fi
     '152818a50d275276c989b86635d2489899fd0a564f86d3f9738eb4a214325c14')
   const refresh = new URL('./fixtures/skill-loader-web/upgrade-refresh.mjs', import.meta.url)
   const cold = (phase, saved) => http(refresh, { phase, saved }, result => result, upgradeHost('0.23.0', phase))
-  const saved = await cold('seed', await cold('install'))
+  checkOriginalInstall('0.23.0', await cold('install'))
+  const saved = await cold('seed', await cold('configure'))
   const updated = await cold('upgrade')
   t.diagnostic(JSON.stringify(updated))
   assert.equal(updated.changed, true)

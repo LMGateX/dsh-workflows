@@ -17,7 +17,7 @@ export const sameEngine = version => upgradeHost(version, 'seed') === dshVersion
 export function upgradeHost(oldVersion, phase) {
   const source = originalHosts.find(([, versions]) => versions.includes(oldVersion))
   assert(source, `unknown release: ${oldVersion}`)
-  if (['install', 'seed', 'disable'].includes(phase)) return source[0]
+  if (['install', 'seed', 'disable'].includes(phase) || (oldVersion === '0.23.0' && phase === 'configure')) return source[0]
   assert(['upgrade', 'cold', 'reopen', 'refresh', 'install-disabled', 'verify-disabled'].includes(phase),
     `unknown phase: ${phase}`)
   return dshVersion

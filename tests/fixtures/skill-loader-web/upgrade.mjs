@@ -270,12 +270,12 @@ function verifySurface(ctx, agent, request) {
   assert.ok(names.includes('workflows_skill_use'))
   assert.ok(names.includes('workflows_recommendation'))
   assert.ok(names.includes('workflows_mapping'))
-  assert.ok(ctx.tools.get('workflows_mapping', agent))
+  assert.ok(ctx.tools.getRegistration('workflows_mapping', agent))
   for (const key of ['window', 'decision', 'resource', 'worktree', 'record', 'assign', 'delegate', 'responsibility',
     'team', 'audit', 'role', 'controls', 'history']) {
     const name = 'workflows_' + key
     assert.equal(declarations.includes(name), false, name)
-    assert.equal(ctx.tools.get(name, agent), undefined, name)
+    assert.equal(ctx.tools.getRegistration(name, agent), undefined, name)
   }
 }
 

@@ -64,6 +64,7 @@ test('upgrade sessions use the original CLI for setup and switch only when the c
       assert.equal(upgradeHost(version, phase), '0.4.1-alpha.2')
     }
   }
+  assert.equal(upgradeHost('0.23.0', 'configure'), '0.4.0-alpha.1')
   assert.equal(upgradeHost('0.23.0', 'refresh'), '0.4.1-alpha.2')
   assert.equal(upgradeHost('0.18.1', 'disable'), '0.3.0-rc.4')
   for (const phase of ['install-disabled', 'verify-disabled']) assert.equal(upgradeHost('0.18.1', phase), '0.4.1-alpha.2')

@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { calls, driver, persist, section, sources, text, use } from './consumption-agent.mjs'
-import { installArchive, operatorGateway, ready, saveNext, verifyInstalledArchive } from './switch.mjs'
+import { operatorGateway, ready, saveNext, verifyInstalledArchive } from './switch.mjs'
 import { install, verifyRefusal, verifyRetiredReminder, version as target } from './upgrade.mjs'
 export { prepare } from './browser-host.mjs'
 
@@ -70,9 +70,10 @@ async function sample(turn, agent, id, { archived = false } = {}) {
 
 async function exercisePhase(ctx, { phase, saved }, load) {
   const rpc = operatorGateway(ctx)
-  if (phase === 'install') {
-    await installArchive(ctx, join(process.cwd(), 'previous.tgz'))
+  if (phase === 'install') return install(ctx, 'previous.tgz', '0.23.0')
+  if (phase === 'configure') {
     await ready(ctx)
+    assert.equal(ctx.pluginPackages.packageOf(bundle, ctx.baseUrl).version, '0.23.0')
     await saveNext(ctx, true)
     return { workspaceId: await configure(ctx, rpc) }
   }
