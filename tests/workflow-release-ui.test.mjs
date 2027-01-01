@@ -64,7 +64,7 @@ const inspection = { ...family, branch: 'main', head: 'c'.repeat(40), releases: 
 async function open(t, sources = [], inspect = () => inspection, initial = {}, rejectPolicy = false, language = 'en') {
   const calls = []
   let state = { library: { fallback, sources }, binding: null, revision: 3, ...initial }
-  let session = fallback
+  let session = initial.session ?? fallback
   const remote = {
     readPolicy: async () => ok({ revision: 42, extensionEnabled: false, defaults: {}, workspaceOverrides: {} }),
     readSupervisionConfig: async () => ok({ schemaVersion: 1, revision: 0, defaults: {}, workspaceOverrides: {} }),
@@ -135,10 +135,12 @@ test('session evidence separates the pinned winner from workspace defaults and d
     skills: ['selected-method'], releaseEvidence: { status: 'verified', revision: 'pinned-snapshot', sourceKind: 'git',
       hideCompanions: true, workflowId: baseline.id, manifestSha256: 'e'.repeat(64) } }
   const { panel, press, pick } = await open(t, [latest, baseline], undefined, {
-    effective: { ...fallback, primary: latest.id }, sessionReleases: [winner],
+    effective: { ...fallback, primary: latest.id }, session: { ...fallback, primary: baseline.id, sessionMode: 'pin' }, sessionReleases: [winner],
   })
   await press('Workspace settings')
   await pick('Target session', 'A')
+  assert.match(panel.textContent, /Current workspace selection:.*v1[.]10[.]0/)
+  assert.match(panel.textContent, /Pinned · Tools.*v1[.]9[.]0/)
   const details = panel.querySelector('[data-session-releases]')
   assert.ok(details)
   assert.match(details.textContent, /v1[.]9[.]0/)

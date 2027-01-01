@@ -718,7 +718,7 @@ export class WorkflowManager {
       for (const id of authoringConflicts(active?.sources ?? [], session)) collisions.add(id)
     }
     const impact = await host.impact()
-    const sessionReleases = action === 'read' && !request.fromAgent && session && request.sessionId === sessionId &&
+    const sessionReleases = (action === 'read' || action === 'refresh') && !request.fromAgent && session && request.sessionId === sessionId &&
       request.workspaceId === workspaceId ? await this.sessionReleases(host, scope, stored, session, nativeWinners, signal) : undefined
     return { ...stored, ...(warnings.length ? { warnings } : {}), authoringConflicts: [...collisions],
       publications, library: settings.library, binding: settings.binding, effective, sources, skills, errors, conflicts, refreshedAt: Date.now(),

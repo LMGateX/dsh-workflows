@@ -219,6 +219,8 @@ test('a running session reports its own loaded winners without opening its old r
   assert.deepEqual(view.sessionReleases?.map(row => [row.id, row.releaseVersion, row.skills, row.releaseEvidence.manifestSha256]),
     [['plan', 'v1.0.0', ['plan'], hash(manifest)]])
   assert.doesNotMatch(JSON.stringify(view.sessionReleases), /Other body|resourcePath|description|SKILL.md/)
+  const refreshed = await read(scope, { action: 'refresh' })
+  assert.deepEqual(refreshed.sessionReleases, view.sessionReleases)
   native.add('plan')
   assert.equal((await read()).sessionReleases, undefined)
 })

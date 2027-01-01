@@ -766,7 +766,7 @@ function Editor({ workspace, workspaces, remote, visible: panelVisible, delivery
     hint(describe(shown.effective) + ' · ' + new Date(shown.refreshedAt).toLocaleString()),
     !choosing && shown.errors.length ? problem(t('校验未通过：', 'Validation failed: ') + shown.errors.join(' · ')) : null,
     !choosing && !!shown.lastGood?.length && h('div', { style: box }, h('strong', null, t('仍在使用上次有效快照', 'Still using last valid snapshot')),
-      shown.lastGood.map(info => h('div', { key: info.id }, infoDetails(info, t)))),
+      shown.lastGood.map(info => h('div', { key: info.id }, hint(info.releaseVersion ?? info.revision), infoDetails(info, t)))),
     shown.sources.map(info => h('div', { key: info.id }, (info.id === 'local' || sources.has(info.id)) && companionStats(info, t), infoDetails(info, t))),
     !choosing && h('details', null, h('summary', { style: summary }, t('合并清单', 'Merged list'), ' · ', shown.skills.length, ' Skills'),
       h('ul', { style: { maxHeight: '35vh', overflowY: 'auto', paddingLeft: 20 } }, shown.skills.map(skill => h('li', { key: skill.name }, h('strong', null, skill.name), ' · ', name(skill.source), ' — ', skill.description)))),
