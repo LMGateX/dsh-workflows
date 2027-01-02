@@ -1,3 +1,8 @@
+# DSH Workflows 0.38.1
+
+- 修复切换模型或供应商时提前替换持久 Skill 快照、导致会话无法重新打开的问题。未进入步骤时不替换快照。不改写已有日志。
+- Fix session reload failures after a model or provider switch. Persistent Skill snapshots are replaced only after the step starts. Existing logs are not rewritten. [Upgrade notes](MIGRATION.md#release-0381). DSH 0.4.1-alpha.2 only.
+
 # DSH Workflows 0.38.0
 
 - [单源分组映射](CONTROLS.md#grouped-delivery)：指定工作树或提交，按可配置事件和暂停引用归并，显示部分覆盖与未知状态。保留旧绑定，支持显式转换和只读预览。

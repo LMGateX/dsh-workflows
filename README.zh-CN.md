@@ -1,8 +1,10 @@
 # DSH Workflows 工作流
 
-[English](README.md) · [获取 v0.38.0](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.38.0) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.38.0/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
+[English](README.md) · [获取 v0.38.1](https://github.com/LMGateX/dsh-workflows/releases/tag/v0.38.1) · [使用与编写指南](https://github.com/LMGateX/dsh-workflows/blob/v0.38.1/docs/workflow-guide.md) · [协作管理](CONTROLS.md)
 
 让每个 DSH 工作区选择自己的 Skills 集合。默认使用内置 Matt Pocock，也可选择团队维护的目录。普通会话中的模型可见主工作流和附加包的有效成员归属，不注入流程指令，也不自动加载入口。协作控制独立于工作流选择。
+
+**0.38.1 · [会话日志修复](MIGRATION.md#release-0381)。** 切换模型或供应商时，步骤开始后才替换 Skill 快照，避免会话重开失败。
 
 **0.38.0 · [分组事件映射](CONTROLS.md#grouped-delivery)。** 通过 `/workflows-mapping` 按需配置。可读单个工作树文件或本地分支提交，预览已知与未知状态；不改原件。[升级说明](MIGRATION.md#release-038)。
 
@@ -75,12 +77,12 @@
 
 要让模型调用 Skill 或协作工具，请新建**标准模式**会话。内置**聊天模式**只向模型提供可用的网页工具；出现斜杠菜单候选不代表聊天模式能加载 Skill。
 
-以下为 **0.38.0 示例**，请在对应发行附件和校验清单可用后执行：
+以下为 **0.38.1 示例**，请在对应发行附件和校验清单可用后执行：
 
 ```sh
-gh release download v0.38.0 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.38.0.tgz' -p 'SHA256SUMS'
+gh release download v0.38.1 --repo LMGateX/dsh-workflows -p 'lmgatex-dsh-workflows-0.38.1.tgz' -p 'SHA256SUMS'
 sha256sum -c SHA256SUMS
-dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.38.0.tgz"
+dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.38.1.tgz"
 ```
 
 按插件管理器提示完成安装，刷新 Web 后确认加载的是对应版本。保留在用的 DSH 和资料；不要为接管编辑预设。目录位于 **DSH Host 所在机器**，仅选择模型获准读取的可信内容。
@@ -150,6 +152,6 @@ dsh plugin --profile web add "$PWD/lmgatex-dsh-workflows-0.38.0.tgz"
 
 插件只识别集合根下的 `<名称>/SKILL.md` 或 `skills/<名称>/SKILL.md`，忽略外层 `workflow.yaml`。两处都有时会报错，请明确选 `skills/` 子目录或拆分集合。只想试用单个 Skill，可绑定 `examples/notes`，调用 `/brief-note`。
 
-[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.38.0/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.38.0/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.38.0/docs/workflow-design.md)
+[迁移与回退](MIGRATION.md) · [实现与技术边界](https://github.com/LMGateX/dsh-workflows/blob/v0.38.1/docs/architecture.md) · [验收记录](https://github.com/LMGateX/dsh-workflows/blob/v0.38.1/docs/release-validation.md) · [开发计划](https://github.com/LMGateX/dsh-workflows/blob/v0.38.1/docs/workflow-design.md)
 
 基于 [LMGateX/dsh-mattpocock-skills v0.24.0-alpha.22](https://github.com/LMGateX/dsh-mattpocock-skills/tree/v0.24.0-alpha.22) 独立开发。[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)。

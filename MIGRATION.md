@@ -1,5 +1,12 @@
 # Migration · 迁移与回退
 
+<a id="release-0381"></a>
+## 0.38.0 → 0.38.1 · 会话日志顺序 / Session log ordering
+
+原位升级，不需重选工作流或重建用途。若旧会话已因日志错序无法打开，先备份原件；升级只防止新错序，不修复旧记录。不要关闭宿主校验。
+
+Upgrade in place. This prevents new out-of-order messages without changing workflow bindings or persistent uses. Back up any affected sessions before attempting recovery. The update does not repair existing logs.
+
 <a id="release-038"></a>
 ## 0.37.0 → 0.38.0 · 一次绑定与分组日志 / On-demand mapping
 

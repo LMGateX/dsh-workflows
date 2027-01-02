@@ -43,11 +43,11 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 ## 实包、冷启动、实页与尾查（V02、V04–05、V10–11、V14）
 
-目标为 Workflows **0.38.0**。以下六项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
+目标为 Workflows **0.38.1**。以下六项均指向隔离 npm 安装中的 `@deepseek-ai/dsh` 包根（绝对路径），不是 `node_modules` 或 Profile。启动器检查包名和精确版本，不使用版本豁免。
 
 | 变量 | 原版 CLI | 使用阶段 |
 |---|---|---|
-| `DSH_CONTROLS_HOST_ROOT` | `0.4.1-alpha.2` | v0.36.1、v0.37.0 原态、候选、实页及所有 `upgrade`、`cold`、`reopen`、`refresh`、`install-disabled`、`verify-disabled` |
+| `DSH_CONTROLS_HOST_ROOT` | `0.4.1-alpha.2` | v0.36.1、v0.37.0、v0.38.0 原态、候选、实页及所有 `upgrade`、`cold`、`reopen`、`refresh`、`install-disabled`、`verify-disabled` |
 | `DSH_CONTROLS_041_ALPHA1_HOST_ROOT` | `0.4.1-alpha.1` | v0.35.0、v0.36.0 安装旧包、建态和停用 |
 | `DSH_CONTROLS_RC1_HOST_ROOT` | `0.4.0-rc.1` | v0.28.0、v0.29.0、v0.29.1、v0.29.2、v0.30.0、v0.31.0、v0.32.0、v0.33.0、v0.34.0 安装旧包、建态和停用 |
 | `DSH_CONTROLS_ALPHA2_HOST_ROOT` | `0.4.0-alpha.2` | v0.26.0、v0.27.0、v0.27.1 安装旧包、建态和停用 |
@@ -62,11 +62,11 @@ and online model adapters. No real model, GUI or other running profile is used.
 
 `skill-loader-check` 包含 `authoring`：直装归档后从安装目录中的指南生成双语示例，单独开启作者助手。两条 PTC 会话各保留本人组合。对同一分页任务分别读正常页 11–19 和 11–20，保留业务输出、另查当步正文，比较每次调用与允许复用。脚本模型不替使用者决定补正或送审。完整归档与回归命令见[实施计划](../../../docs/skill-loading-plan.md#tests)。
 
-`skill-loader-upgrade` 在原宿主建态，换目标 CLI 冷开同一隔离目录。异宿主启用起点先核旧包因版本被拒，再安装候选。0.35.0 和 0.36.0 均用 0.4.1-alpha.1 建态；0.36.1、0.37.0 与候选共用 alpha.2。每个起点核对[固定提交及重包散列](../../skill-loader-upgrade.test.mjs)。禁用入口保留禁用；启用入口核升级和两次冷开、原生加载器、会话原引用与旧证据。仅验证管理器从新文件路径原位更新。
+`skill-loader-upgrade` 在原宿主建态，换目标 CLI 冷开同一隔离目录。异宿主启用起点先核旧包因版本被拒，再安装候选。0.35.0 和 0.36.0 均用 0.4.1-alpha.1 建态；0.36.1、0.37.0、0.38.0 与候选共用 alpha.2。每个起点核对[固定提交及重包散列](../../skill-loader-upgrade.test.mjs)。禁用入口保留禁用；启用入口核升级和两次冷开、原生加载器、会话原引用与旧证据。仅验证管理器从新文件路径原位更新。
 
-旧主动窗口只在 0.29.2 及更早的前态使用。0.30.0 起核单文档与部分答复，另核 0.31.0 的 T 9 → 8、0.32.0、0.33.0、0.34.0、0.35.0、0.36.0、0.36.1 和 0.37.0 的 T 8 → 8，交付原件和绑定不变。常规 18 次直升、11 次停用升级及一次 0.23.0 冷热切换。`DSH_UPGRADE_MATRIX=all` 可扩展到 27 + 17 + 1；[覆盖分界](../../../docs/adr/0005-passive-slots-and-test-scope.md)。
+旧主动窗口只在 0.29.2 及更早的前态使用。0.30.0 起核单文档与部分答复，另核 0.31.0 的 T 9 → 8、0.32.0、0.33.0、0.34.0、0.35.0、0.36.0、0.36.1、0.37.0 和 0.38.0 的 T 8 → 8，交付原件和绑定不变。常规 19 次直升、12 次停用升级及一次 0.23.0 冷热切换。`DSH_UPGRADE_MATRIX=all` 可扩展到 28 + 18 + 1；[覆盖分界](../../../docs/adr/0005-passive-slots-and-test-scope.md)。
 
-0.34.0、0.35.0、0.36.0、0.36.1、0.37.0 用原包的用户 `documentMapping` 绑定交付和裁决，用会话收件权限保留待办、当前、已办与另一个明确撤权的会话。不创建旧任务授权或责任记录。两次冷开核对原用途、已关闭用途、实际正文、`check`、映射和收件回执；另验停用升级。前四版和 0.23.0 只在旧包建态时选用本人提醒。升级后原始事件仍在，新请求不再带入该提醒。
+0.34.0、0.35.0、0.36.0、0.36.1、0.37.0、0.38.0 用原包的用户 `documentMapping` 绑定交付和裁决，用会话收件权限保留待办、当前、已办与另一个明确撤权的会话。不创建旧任务授权或责任记录。两次冷开核对原用途、已关闭用途、实际正文、`check`、映射和收件回执；另验停用升级。前四版和 0.23.0 只在旧包建态时选用本人提醒。升级后原始事件仍在，新请求不再带入该提醒。
 
 0.37.0 已移除角色提醒。另让 PTC 会话用旧包的 `workflows_mapping` 绑定 `mode: "control"`；两次冷读仍为只读参考，不能升级为在办进度。新包普通请求没有映射工具，核 Standard 普通读取、PTC 实际展示 `workflows-mapping` 指南后同轮回读绑定，次轮不再声明。另核 Standard 斜杠调用与显式 `end` 收回工具。
 
