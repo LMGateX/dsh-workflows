@@ -77,7 +77,6 @@ export declare function mountSkillUses(ctx: Context, ports: SkillUsePorts, dispo
         provided: Use[];
     } | undefined;
     witness: (agent: Agent, signal: AbortSignal, turn: number, step: number, messages: readonly RequestMessage[]) => void;
-    beforeRouteChange(session: Session, turn: number, step: number): void;
     needsReplay: (session: Session) => boolean;
     prepare(agent: Agent, signal: AbortSignal, pending: readonly UserMessage[], extras?: UseExtras, retry?: {
         turn: number;

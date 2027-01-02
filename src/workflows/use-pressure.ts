@@ -315,5 +315,11 @@ export function mountUsePressure(ctx: Context, disposers: (() => unknown)[]) {
     try { return sample(agent, pending, extras) }
     catch { return { pendingTokens: NaN } }
   }
-  return Object.assign(pressure, { prepare })
+  function routeChanged(agent: Agent, signal: AbortSignal) {
+    const step = steps.get(agent)
+    if (!step || step.signal !== signal || step.session !== agent.session) return false
+    const previous = agent.session.requestHeader()?.config
+    return !!previous && (previous.model !== step.selection.model || previous.provider !== step.selection.provider)
+  }
+  return Object.assign(pressure, { prepare, routeChanged })
 }

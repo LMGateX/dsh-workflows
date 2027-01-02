@@ -13,4 +13,5 @@ export interface UseExtras {
 export declare function managedNodes(session: Session): readonly SessionSeq[];
 export declare function mountUsePressure(ctx: Context, disposers: (() => unknown)[]): ((agent: Agent, pending?: readonly UserMessage[], extras?: UseExtras) => UsePressure) & {
     prepare: (agent: Agent, signal: AbortSignal) => Promise<void>;
+    routeChanged: (agent: Agent, signal: AbortSignal) => boolean;
 };

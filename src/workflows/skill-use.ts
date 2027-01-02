@@ -87,6 +87,7 @@ function bodyReceipt(state: 'unknown' | 'verified' | Gap) {
 }
 
 type Prepared = {
+  routeChanged: boolean
   prior?: Witnessed['prior']; decision?: RecoveryDecision; generation: number; scope: string; checkpoint: number
   signal: AbortSignal; plan: Plan; uses: readonly Use[]; retryCatalog?: ReadonlySet<string>; current(): boolean
 }
@@ -105,7 +106,7 @@ function replace(session: Session, turn: number, step: number, proof?: Prepared)
     const snapshot = message?.role === 'user' && skillUseSnapshot(message)
     if (!snapshot) { unsupported = true; continue }
     const block = pending.get(snapshot.key)
-    if (proof && snapshot.source?.scope === proof.scope && block?.text === snapshot.text
+    if (proof && !proof.routeChanged && snapshot.source?.scope === proof.scope && block?.text === snapshot.text
       && (!block.priorId || message && message.id === block.priorId)) { pending.delete(snapshot.key); continue }
     writes.push(['system/message', { turn, step, message: createMessage({ role: 'system', content: [],
       source: { kind: 'system-prompt', sections: [] } }) }, { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] }])
@@ -453,7 +454,15 @@ export function mountSkillUses(ctx: Context, ports: SkillUsePorts, disposers: ((
         && !managedNodes(session).length) return
       await pressure.prepare(agent, signal)
       const sample = pressure(agent, pending, extras)
-      sample.history = await useHistory(proof.value, key, sample, previous, async use => {
+      // Price the withdrawal but never carry history across routes. The actual
+      // replacements belong to reconcile(), once the matching step is open.
+      const routeChanged = pressure.routeChanged(agent, signal)
+      if (routeChanged) {
+        delete sample.prior
+        projected.delete(session)
+        recovery.reset(session)
+      }
+      sample.history = await useHistory(proof.value, key, sample, routeChanged ? undefined : previous, async use => {
         const method = checked.get(use.skill) ?? await resolve(agent, use.skill, signal, pending, use, undefined, retryCatalog)
         return typeof method === 'string' ? undefined : method
       })
@@ -489,7 +498,7 @@ export function mountSkillUses(ctx: Context, ports: SkillUsePorts, disposers: ((
         candidates: optional, forced,
         pressure: { ...sample, pendingTokens: budget.mode === 'metered' && budget.fits
           ? budget.pendingTokens + budget.candidateTokens : NaN } })
-      prepared.set(agent, { signal, plan, scope: key, checkpoint, decision, generation, prior: sample.prior, ...(retryCatalog && { retryCatalog }),
+      prepared.set(agent, { signal, plan, scope: key, checkpoint, decision, generation, routeChanged, prior: sample.prior, ...(retryCatalog && { retryCatalog }),
         uses: [...project(proof.value).active.values()], current: () => allowed() && proof.current() })
       return
     }
@@ -603,16 +612,6 @@ export function mountSkillUses(ctx: Context, ports: SkillUsePorts, disposers: ((
     getAll: scope => visible(scope) ? [tool] : [] }))
   return {
     delivery, witness,
-    // rc.4 prices a model switch before allowing step/start. A large snapshot
-    // in the retained suffix can otherwise make even list/end unreachable.
-    // Withdraw only recognized prior copies; the ledger and old events remain.
-    beforeRouteChange(session: Session, turn: number, step: number) {
-      projected.delete(session)
-      recovery.reset(session)
-      try { if (replace(session, turn, step)) return }
-      catch { /* Do not block a native model change on an unknown surface. */ }
-      gaps.add(session)
-    },
     needsReplay: (session: Session) => {
       if (!session.surface.nodes.length) return false
       const prior = projected.get(session)

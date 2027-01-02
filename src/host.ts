@@ -4030,10 +4030,6 @@ export async function mountHost(ctx: Context, options: HostOptions): Promise<Hos
         const remove = ctx.on('agent/pre-step', async (position, next) => {
           if (position.agent !== agent || position.signal !== signal || agent.session !== session) return next()
           clear()
-          const previous = session.requestHeader()?.config
-          if (previous && (previous.model !== modelSelection.model || previous.provider !== modelSelection.provider)) {
-            uses.beforeRouteChange(session, position.turn, position.step)
-          }
           const claimed = enabled ? position.messages.slice() : []
           const verified = new Set<UserMessage>()
           finalizing.set(position, verified)

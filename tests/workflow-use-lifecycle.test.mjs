@@ -423,6 +423,51 @@ test('persistent receipts and method headers follow the selected release without
   assert.match(section(messages), /Skill: alpha \(workflow, v1\.0\.0\)\./)
 })
 
+for (const change of ['model', 'provider']) test(`${change} switch replaces Skill snapshots only inside the new step and survives cold resume`, installed, async t => {
+  const source = await skills(t)
+  const run = await loop(t, source)
+  assert.match(section(await run.follow('Keep plan.', [useCall(pickUse('plan', 'Plan work'))])), /plan body/)
+  const { session, agent } = run
+  agent.model.select({ provider: 'fixture', model: 'fixture', [change]: 'other' })
+  const start = session.ownEvents().length
+  const messages = await run.follow('Continue on the new model.')
+  const { assertReleasedV4Relationships } = await loadSDK('@deepseek-ai/dsh-session-format-v3-to-v4')
+  const { KNOWN_SESSION_EVENT_TYPES } = await loadSDK('@deepseek-ai/dsh-session')
+  const log = session.ownEvents()
+  assertReleasedV4Relationships({ header: session.header, inheritedEventCount: 0, events: log }, KNOWN_SESSION_EVENT_TYPES)
+  const events = log.slice(start)
+  const opened = events.find(e => e.type === 'step/start')
+  const closed = events.find(e => e.type === 'step/end')
+  const replacements = events.filter(e => e.type === 'system/message' && e.sourceEventSeqs?.some(seq =>
+    session.eventAt(seq).data.source?.kind === 'workflows-skill-use'))
+  assert.equal(replacements.length, 2, 'withdraw both the method and its use baseline')
+  for (const e of replacements) {
+    assert.ok(e.seq > opened.seq, `system/message ${e.seq} preceded step/start ${opened.seq}`)
+    assert.ok(e.seq < closed.seq)
+    assert.equal(e.data.turn, opened.data.turn)
+    assert.equal(e.data.step, opened.data.step)
+  }
+  assert.equal(session.requestHeader().config[change], 'other')
+  assert.equal(section(messages).split('plan body').length, 2)
+  await run.close()
+  const cold = await loop(t, source, { resume: true })
+  assert.match(section(await cold.follow('Continue after reopening.')), /plan body/)
+})
+
+test('a rejected model switch leaves the Skill snapshots untouched', installed, async t => {
+  const run = await loop(t, await skills(t))
+  assert.match(section(await run.follow('Keep plan.', [useCall(pickUse('plan', 'Plan work'))])), /plan body/)
+  const { session, agent } = run
+  agent.model.select({ provider: 'fixture', model: 'other' })
+  const start = session.ownEvents().length
+  run.beforeCommit(() => ({ kind: 'reject' }))
+  agent.followup(sdk.createUserMessage({ content: [{ type: 'text', text: 'Blocked.' }], source: { kind: 'user' } }))
+  await agent.whenIdle()
+  const events = session.ownEvents().slice(start)
+  assert.ok(events.some(e => e.type === 'turn/end' && e.data.reason.kind === 'blocked'))
+  assert.ok(!events.some(e => e.type === 'step/start' || e.surfaceOp))
+})
+
 test('byte-identical releases still renew the origin and verify the reopened resource root', installed, async t => {
   const { source, choose } = await releases(t, { identical: true })
   const run = await loop(t, source)
@@ -1359,7 +1404,7 @@ async function loop(t, { root, path, sessions }, { resume = false, continuable =
     },
   }))
   await ctx.plugin(sdk.LlmRuntime)
-  ctx.llm.registerAdapter(['fixture'], new class extends sdk.LlmAdapter {
+  ctx.llm.registerAdapter(['fixture', 'other'], new class extends sdk.LlmAdapter {
     async resolveModel(provider, id) { return { provider, id, name: id, toolUpdate: 'in-history', context: { contextWindow: window } } }
     async *stream(request) {
       if (request.purpose === 'compaction') {
